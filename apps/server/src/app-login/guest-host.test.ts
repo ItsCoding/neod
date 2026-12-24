@@ -823,6 +823,30 @@ describe("what a guest's own page offers", () => {
 		expect(own.headers["content-security-policy"]).toBe(GUEST_PICTURES_CSP);
 	});
 
+	// an SVG is a picture in an `<img>` and never part of the page
+	test("shows an SVG picture through an image, never inside the page", async () => {
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>';
+		const w = await createWorld(cleanup, {
+			pictures: {
+				loginroute00: { bytes: Buffer.from(svg), mime: "image/svg+xml" },
+			},
+		});
+		const { browser } = await joined(w);
+		const own = await browser.request(at("/"));
+		expect(own.body).toContain(
+			`<img src="data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}" alt="">`,
+		);
+		expect(own.body).not.toContain("<circle r=");
+		expect(own.headers["content-security-policy"]).toBe(GUEST_PICTURES_CSP);
+		// no other page of the sign-in host allows a picture
+		for (const page of [at("/signout"), at("/nothing")])
+			expect(
+				String(
+					(await browser.request(page)).headers["content-security-policy"],
+				),
+			).not.toContain("img-src");
+	});
+
 	test("has no inline script, and the policy gains only the style's hash", async () => {
 		const w = await world();
 		const { browser } = await joined(w);

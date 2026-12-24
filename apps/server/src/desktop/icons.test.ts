@@ -128,6 +128,23 @@ describe("DesktopIcons", () => {
 		).toBeNull();
 	});
 
+	// what `held` gives is put into a page as it is
+	test.each([
+		["a picture larger than the limit", Buffer.alloc(256 * 1024 + 1, 1)],
+		[
+			"an SVG with a script",
+			Buffer.from(
+				'<svg xmlns="http://www.w3.org/2000/svg"><script>x()</script></svg>',
+			),
+		],
+		["a page", Buffer.from("<!doctype html><p>no picture</p>")],
+	])("held gives nothing for %s", async (_, body) => {
+		table["/i.png"] = image(body);
+		const icons = make();
+		await settle(icons);
+		expect(icons.held(routes[0] as GatewayRoute)).toBeNull();
+	});
+
 	test("get serves the bytes with their sniffed type and a content hash", async () => {
 		const icons = make();
 		const got = await icons.get(ID);

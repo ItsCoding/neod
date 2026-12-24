@@ -977,6 +977,30 @@ describe("an address's guests in the same Save", () => {
 		expect(guestsAt(id)).toEqual([ROBIN, KIM]);
 	});
 
+	// `widen` alone is the owner's word nowhere: below this call it counts as their OK for the guests, so the call asks
+	test.each(["app", "stack"] as const)(
+		"`widen` for the guests of a desktop-only %s address always asks for the password",
+		async (kind) => {
+			const id = await addressOf(kind, "nas");
+			await api().set({ id, auth: "neo" });
+			addGuest(ROBIN, "robin");
+			give(ROBIN, id);
+			confirmed = false;
+			for (const change of [
+				{ id, auth: "login" as const, widen: true },
+				{ id, auth: "login" as const, widen: true, guests: [ROBIN] },
+			])
+				await expect(api().set(change)).rejects.toThrow(
+					/Confirm with your password/,
+				);
+			expect(authOf(id)).toBe("neo");
+			confirmed = true;
+			await api().set({ id, auth: "login", widen: true });
+			expect(confirmed).toBe(false);
+			expect(authOf(id)).toBe("login");
+		},
+	);
+
 	test("desktop-only to sign-in with every guest taken lets nobody new in", async () => {
 		const id = await nas("neo");
 		give(ROBIN, id);
