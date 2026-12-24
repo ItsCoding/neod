@@ -13,9 +13,6 @@ import {
 	type NotesDbEvent,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
-import { NOW } from "../../test/notes-today.js";
-import { appOfProcedure, kindOfProcedure } from "../access/map.js";
-import type { createNoteDatabases } from "./databases.js";
 import {
 	cid,
 	cleanup,
@@ -23,7 +20,10 @@ import {
 	MINUTE,
 	nid,
 	setup,
-} from "./databases-test-support.js";
+} from "../../test/notes-databases.js";
+import { NOW } from "../../test/notes-today.js";
+import { appOfProcedure, kindOfProcedure } from "../access/map.js";
+import type { createNoteDatabases } from "./databases.js";
 
 describe("creating a database", () => {
 	test("is a page in the tree with its own columns; nothing of it goes into the audit", async () => {

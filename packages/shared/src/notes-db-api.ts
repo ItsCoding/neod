@@ -235,6 +235,14 @@ export const NotesDbRestoreVersionInput = z.object({
 	id: NoteId,
 	versionId: NotesDbId,
 	commandId: NotesDbCommandId,
+	/**
+	 * To undo a restore: restore its `keptId` and give its `schemaHash` here. Refused when the columns and views were changed
+	 * since.
+	 */
+	expect: z
+		.string()
+		.regex(/^[0-9a-f]{64}$/)
+		.optional(),
 });
 export type NotesDbRestoreVersionInput = z.infer<
 	typeof NotesDbRestoreVersionInput
@@ -280,7 +288,7 @@ export interface NotesDbPage {
 	groups?: NotesDbGroupInfo[];
 }
 
-/** `notes.db.change` (and `history.restoreVersion`). The procedure is not called `apply`: tRPC reserves that name. */
+/** `notes.db.change`. The procedure is not called `apply`: tRPC reserves that name. */
 export interface NotesDbApplied {
 	rev: number;
 	/** To undo: send these with `undo: true`. */
@@ -295,6 +303,16 @@ export interface NotesDbApplied {
 	schema?: DbSchema;
 	/** Too many entries changed to send them: `entries` is empty, read anew. */
 	reload?: true;
+}
+
+/**
+ * `notes.db.history.restoreVersion`. `inverses` is empty: it is undone by restoring `keptId`, so that the columns are never
+ * sent from the device.
+ */
+export interface NotesDbRestored extends NotesDbApplied {
+	/** The version that holds the columns and views as they were before the restore. */
+	keptId: string;
+	schemaHash: string;
 }
 
 /** `notes.db.planType`. To do it: apply `{ op: "column.changeType", column, to }`. */

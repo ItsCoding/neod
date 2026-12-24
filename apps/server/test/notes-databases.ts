@@ -9,15 +9,16 @@ import type {
 } from "@neo/shared";
 import { slateNodesToInsertDelta } from "@slate-yjs/core";
 import { afterEach } from "vitest";
-import { NOW, type RunningApp, startApp } from "../../test/notes-today.js";
-import type { Context } from "../context.js";
-import { createCsrf } from "../csrf.js";
-import { runMigrations } from "../db/migrate.js";
-import { openDb } from "../db/open.js";
-import { appRouter } from "../routers/index.js";
-import { createAttachments } from "./attachments.js";
-import { createNoteDatabases } from "./databases.js";
-import type { NotesLive } from "./events.js";
+import type { Context } from "../src/context.js";
+import { createCsrf } from "../src/csrf.js";
+import { runMigrations } from "../src/db/migrate.js";
+import { openDb } from "../src/db/open.js";
+import { createAttachments } from "../src/notes/attachments.js";
+import { createNoteDatabases } from "../src/notes/databases.js";
+import type { NotesLive } from "../src/notes/events.js";
+import { createNoteVersions } from "../src/notes/versions.js";
+import { appRouter } from "../src/routers/index.js";
+import { NOW, type RunningApp, startApp } from "./notes-today.js";
 
 // The real app with databases through the router, for the tests of Notes databases.
 
@@ -53,6 +54,7 @@ export async function setup() {
 		db.$client.close();
 	});
 	const clock = () => app.clock.now;
+	const versions = createNoteVersions({ db, clock });
 	const live = (app.app as unknown as { notesLive: NotesLive }).notesLive;
 	const csrf = createCsrf(db, NOW);
 	const session = app.session as NonNullable<RunningApp["session"]>;
@@ -76,6 +78,7 @@ export async function setup() {
 			clock,
 			store: app.store,
 			events: app.service.events,
+			versions,
 		});
 		cleanup.push(() => databases.stop());
 		const router = appRouter.createCaller({
@@ -161,6 +164,7 @@ export async function setup() {
 	return {
 		db,
 		app,
+		versions,
 		start,
 		found,
 		audits,
