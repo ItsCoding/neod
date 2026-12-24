@@ -1834,6 +1834,14 @@ export function askAgain(
 
 /** What is left of a copy that is not defined any more, and what the ways on do to it. */
 async function sayNeither(env: MoveEnv, row: OriginalRow): Promise<string> {
+	return whatIsLeft(env, row).catch((error: unknown) => {
+		if (away(error)) throw error;
+		// the boxes answered for the machine: a list of disks that cannot be read must not take the whole notice with it
+		return `${row.name} is on neither box. Its original is kept on ${env.from.label}, but neod cannot list the disks right now, so it cannot say whether "Go back" can bring it back`;
+	});
+}
+
+async function whatIsLeft(env: MoveEnv, row: OriginalRow): Promise<string> {
 	const [from, to] = [env.from.label, env.to.label];
 	const { disks, age } = await copyLook(env, row, null);
 	const left =

@@ -381,6 +381,17 @@ describe("a finished move whose machine no box defines", () => {
 		);
 	});
 
+	// a pool that is off, or one volume in it that cannot be read: the box answers, the list of its disks does not
+	test("the disks cannot be listed: Home still says that the machine is on neither box", async () => {
+		await moved();
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		m.src.volumes = () =>
+			Promise.reject(new NeoError("INTERNAL", "the pool is not active"));
+		expect((await item())?.detail).toMatch(
+			/^mv-1 is on neither box\. Its original is kept on box 1, but neod cannot list the disks right now, so it cannot say whether "Go back" can bring it back$/,
+		);
+	});
+
 	test("a machine that is where it was moved to is not told", async () => {
 		await moved();
 		expect(await home()).toEqual([]);
