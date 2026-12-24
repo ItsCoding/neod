@@ -12,7 +12,7 @@ import { MODELS, modelLabel } from "@/features/assistant/autonomy";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { formatDate, formatTime } from "@/lib/format";
-import { nextMonth } from "./draw-state";
+import { BannerLink, nextMonth } from "./draw-state";
 import { type DrawStatus, factsApi } from "./facts-api";
 import { ago, olderCost } from "./facts-model";
 import { plural } from "./model";
@@ -94,17 +94,12 @@ const Notice = () => (
 function Problem({ status }: { status: DrawStatus }) {
 	const banner: ReactNode =
 		status.state === "no-key" ? (
-			<Banner
-				kind="warn"
-				title="No key for the Assistant"
-				action={
-					<a className="btn btn-sm" href="/assistant/settings">
-						Add a key in Assistant settings
-					</a>
-				}
-			>
+			<Banner kind="warn" title="No key for the Assistant">
 				neod can’t draw facts without it. “Only facts” folders send nothing;
 				what is on your computers stays there.
+				<BannerLink href="/assistant/settings">
+					Add a key in Assistant settings
+				</BannerLink>
 			</Banner>
 		) : status.state === "limit" ? (
 			<Banner
@@ -270,7 +265,7 @@ export function DrawCard() {
 				<Notice />
 				<div className="mm-set mt16">
 					<p className="mm-p">Model</p>
-					<span className="mm-select">
+					<span className="mm-select mf-select">
 						<Select
 							aria-label="Model"
 							disabled={dead || busy}
@@ -289,7 +284,7 @@ export function DrawCard() {
 				</div>
 				<div className="mm-set mt12">
 					<p className="mm-p">Monthly limit for drawing facts</p>
-					<span className="mm-select">
+					<span className="mm-select mf-select">
 						<Select
 							aria-label="Monthly limit"
 							disabled={dead || busy}

@@ -15,6 +15,7 @@ import { memoryNav } from "./app-nav";
 import { waits } from "./model";
 import { memoryKeys, useProjects } from "./queries";
 import "./memory.css";
+import "./facts.css";
 
 export type MemorySection =
 	"search" | "facts" | "projects" | "computers" | "storage";

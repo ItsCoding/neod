@@ -1,7 +1,6 @@
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { drawStatus, fact } from "./facts-fixtures";
 import { resetFactsView } from "./facts-store";

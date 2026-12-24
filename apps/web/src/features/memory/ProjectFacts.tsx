@@ -6,6 +6,7 @@ import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { formatDate, formatTime } from "@/lib/format";
+import { BannerLink } from "./draw-state";
 import { AddFactDialog } from "./FactDialogs";
 import { useFactChange } from "./fact-actions";
 import { FactLink } from "./fact-parts";
@@ -55,17 +56,10 @@ function OnlyFacts({
 
 	if (status.state !== "ready")
 		return (
-			<Banner
-				kind="warn"
-				title="Nothing is taken from this project right now"
-				action={
-					<a className="btn btn-sm" href="/memory/storage">
-						Draw facts
-					</a>
-				}
-			>
+			<Banner kind="warn" title="Nothing is taken from this project right now">
 				neod can’t draw facts ({BLOCKED[status.state]}). The conversations stay
 				on your computer until it can.
+				<BannerLink href="/memory/storage">Draw facts</BannerLink>
 			</Banner>
 		);
 	if (!state) return null;

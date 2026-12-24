@@ -3,12 +3,14 @@ import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { useFeatures } from "@/lib/features";
+import { BannerLink } from "./draw-state";
 import { useFactChange } from "./fact-actions";
 import { LevelBadge } from "./fact-parts";
 import { factsApi } from "./facts-api";
 import { useFact } from "./queries";
 import { visible } from "./safe-text";
 import "./memory.css";
+import "./facts.css";
 
 // What the Assistant's screens show of Memory.
 
@@ -16,16 +18,10 @@ import "./memory.css";
 export function KeptInMemory() {
 	if (!useFeatures()?.includes("memory")) return null;
 	return (
-		<Banner
-			title="Kept in Memory"
-			action={
-				<a className="btn btn-sm" href="/memory/facts">
-					Open in Memory
-				</a>
-			}
-		>
+		<Banner title="Kept in Memory">
 			These are facts without a project. Facts about your projects are there
 			too.
+			<BannerLink href="/memory/facts">Open in Memory</BannerLink>
 		</Banner>
 	);
 }

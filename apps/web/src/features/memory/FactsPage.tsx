@@ -1,13 +1,12 @@
 import { MemoryFactKind, type MemoryFactState } from "@neo/shared";
 import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { useAppHost } from "@/features/native/app-host";
 import { errorText } from "@/lib/errors";
 import { formatDate } from "@/lib/format";
-import { DrawNote } from "./draw-state";
+import { BannerLink, DrawNote } from "./draw-state";
 import { AddFactDialog } from "./FactDialogs";
 import { useFactChange } from "./fact-actions";
 import { FactLink } from "./fact-parts";
@@ -254,16 +253,12 @@ export function FactsPage() {
 			<DrawNote status={status} />
 			{view.project === "none" ? (
 				<div className="mm-gap">
-					<Banner
-						title="The Assistant’s notes are now facts"
-						action={
-							<a className="btn btn-sm" href="/assistant/memory">
-								Open the Assistant’s memory
-							</a>
-						}
-					>
+					<Banner title="The Assistant’s notes are now facts">
 						Its memory shows them as before. Facts without a project are not
 						told to Claude Code.
+						<BannerLink href="/assistant/memory">
+							Open the Assistant’s memory
+						</BannerLink>
 					</Banner>
 				</div>
 			) : null}
@@ -307,7 +302,7 @@ export function FactsPage() {
 						aria-pressed={view.fresh}
 						onClick={() => setFactsView({ fresh: !view.fresh })}
 					>
-						New since your last look <Badge kind="neutral">{newCount}</Badge>
+						New since your last look <em>{newCount}</em>
 					</button>
 				) : null}
 				{filtered(view) ? (

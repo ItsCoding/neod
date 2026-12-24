@@ -1,0 +1,245 @@
+/* facts: their classes start with mf-, as in the approved mock */
+.mf-area {
+	width: 100%;
+	height: auto;
+	padding: 8px 10px;
+	line-height: 1.5;
+	resize: vertical;
+}
+.mf-b {
+	color: var(--fg);
+	font-weight: 600;
+}
+.mf-list,
+.mf-look {
+	overflow: hidden;
+}
+.mf-row {
+	align-items: center;
+	padding: 10px 10px 10px 14px;
+}
+.mf-row .name-2 {
+	min-width: 0;
+}
+.mf-row .name-2 > b {
+	white-space: normal;
+	font-weight: 500;
+	line-height: 1.45;
+	overflow-wrap: anywhere;
+}
+.mf-row .name-2 > span.mf-meta,
+.mf-row .name-2 > span.mf-tags,
+.mf-tags {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+}
+.mf-row .name-2 > span.mf-meta {
+	margin-top: 2px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.mf-row .name-2 > span.mf-tags {
+	margin-top: 5px;
+}
+.mf-meta > span + span:not(.mf-src)::before,
+.mf-meta > .mf-src::before {
+	content: "·";
+	margin-right: 8px;
+}
+.mf-meta > .mf-new::before,
+.mf-meta > .mf-new + span::before {
+	content: none;
+}
+.mf-new {
+	color: var(--accent);
+	font-weight: 600;
+}
+.mf-src {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.mf-row.is-gone .name-2 > b {
+	text-decoration: line-through;
+	color: var(--fg-2);
+}
+.mf-struck {
+	text-decoration: line-through;
+}
+.mf-look {
+	margin-bottom: 16px;
+	border-color: var(--warn);
+}
+.mf-ask {
+	padding: 12px 14px;
+	border-bottom: 1px solid var(--line);
+}
+.mf-ask:last-child {
+	border-bottom: 0;
+}
+.mf-ask-t {
+	font-size: 14px;
+	font-weight: 600;
+	margin-bottom: 4px;
+	overflow-wrap: anywhere;
+}
+.mf-text {
+	margin: 10px 0 8px;
+	font-size: 18px;
+	line-height: 1.45;
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+.mf-text.is-past {
+	text-decoration: line-through;
+	color: var(--fg-2);
+}
+.mf-quote {
+	margin: 0 0 10px;
+	padding: 6px 12px;
+	border-left: 3px solid var(--accent);
+	background: var(--accent-soft);
+	border-radius: 0 var(--r) var(--r) 0;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.mf-hist {
+	list-style: none;
+}
+.mf-hist li {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	position: relative;
+	padding: 0 0 14px 20px;
+	border-left: 1px solid var(--line-2);
+	margin-left: 5px;
+	overflow-wrap: anywhere;
+}
+.mf-hist li:last-child {
+	padding-bottom: 0;
+	border-left-color: transparent;
+}
+.mf-hist li::before {
+	content: "";
+	position: absolute;
+	left: -5px;
+	top: 4px;
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: var(--fg-3);
+}
+.mf-hist li.is-here::before {
+	background: var(--accent);
+}
+.mf-hist li > a:hover {
+	text-decoration: underline;
+}
+.mf-hist li.is-past > a,
+.mf-hist li.is-past > b {
+	text-decoration: line-through;
+	color: var(--fg-2);
+}
+.mf-when,
+.mf-hist small {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.mf-told {
+	margin: 10px 0 0;
+	padding: 10px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r);
+	background: var(--code-bg);
+	font-size: 12px;
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* Draw facts */
+.mm-select.mf-select {
+	width: 210px;
+}
+.mf-select > .select {
+	width: 100%;
+}
+.mf-notice {
+	margin-top: 12px;
+	padding: 12px 14px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+	font-size: 13px;
+	line-height: 1.55;
+	color: var(--fg-2);
+}
+.mf-notice p + p {
+	margin-top: 8px;
+}
+.mf-notice b {
+	color: var(--fg);
+}
+.mm-set > .switch {
+	flex: none;
+}
+.mf-chats {
+	margin-top: 18px;
+	padding-top: 14px;
+	border-top: 1px solid var(--line);
+	flex-wrap: nowrap;
+}
+.mm-set.mf-chats > p {
+	flex: 1 1 0;
+}
+.mf-older {
+	margin-top: 18px;
+	padding-top: 14px;
+	border-top: 1px solid var(--line);
+}
+.mf-older h3 {
+	font-size: 13.5px;
+	font-weight: 600;
+	margin-bottom: 4px;
+}
+.mf-older .list {
+	margin-top: 8px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	overflow: hidden;
+}
+.mf-month {
+	margin-top: 16px;
+}
+
+/* the Assistant: what it just remembered */
+.mf-tool {
+	display: flex;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+}
+.mf-tool > .i {
+	color: var(--ok);
+	margin-top: 3px;
+}
+.mf-tool > div {
+	min-width: 0;
+}
+.mf-tool p {
+	margin: 4px 0 8px;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+@media (max-width: 719px) {
+	.mf-row {
+		min-height: 44px;
+	}
+	.mf-ask .btn {
+		min-height: 40px;
+	}
+}
