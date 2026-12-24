@@ -184,8 +184,8 @@ export const dockerRouter = router({
 				return { ok: true as const };
 			}),
 		// Looking into a volume, read only. What is inside a volume can be anything (keys, databases), so these calls obey the
-		// rules of the file browser and the terminal: the transport rule and a signed-in session. A file
-		// whose name looks like a secret also needs the 5 minute rule, as revealing a secret does.
+		// transport rule of the terminal and need a signed-in session, and Docker's level on the network: a listing (names)
+		// is a view, a download a change. A name that looks like a secret is marked, nothing more.
 		files: router({
 			list: terminalShellProcedure
 				.input(VolumeFilesListInput)

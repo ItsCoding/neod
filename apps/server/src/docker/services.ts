@@ -26,7 +26,7 @@ import { type VolumeHost, VolumeService } from "./volumes.js";
 export interface VolumeTicketValue {
 	volume: string;
 	path: string;
-	/** The name looked like a secret when the link was made: the 5 minute rule is checked again when it is used. */
+	/** The name looked like a secret when the link was made. */
 	secret: boolean;
 }
 
