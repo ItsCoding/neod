@@ -261,6 +261,8 @@ export async function keepLayer(
 	 * try finds what an earlier one merged itself, or a block job it left behind.
 	 */
 	let wholly: boolean | null = null;
+	/** Whether the last try came after one that had looked: only then can its "part" be the work of this unit itself. */
+	let lookedBefore = false;
 
 	/**
 	 * The bases and layers this unit made, known from the snapshot on: a layer the pool does not list and that was never written
@@ -283,6 +285,7 @@ export async function keepLayer(
 					.filter((v) => v.endsWith(`${MARKER}${run}.qcow2`)),
 			]);
 			acts();
+			lookedBefore = wholly !== null;
 			return await vm.endBackupSnapshot(
 				name,
 				run,
@@ -337,9 +340,9 @@ export async function keepLayer(
 		try {
 			const done = await mergeAgain(message);
 			// Never better than the first look: a disk that was not wholly on its layer then was written into while it was read.
-			// And not worse: what a later try no longer finds, this unit merged itself
+			// And not worse: what a later try no longer finds, this unit merged itself. The first look's own "part" stands
 			let { result } = done;
-			if (wholly === true) result = "merged";
+			if (wholly === true && lookedBefore) result = "merged";
 			else if (wholly === false && result === "merged") result = "part";
 			save({
 				phase: "ended",

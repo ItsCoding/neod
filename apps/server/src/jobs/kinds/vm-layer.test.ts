@@ -754,6 +754,27 @@ describe("how a held layer ends", () => {
 			},
 		);
 
+		// another merge got to a disk between the driver's look and its own: the driver's "part" stands, as on this server
+		test("part, when the driver's first look was overtaken by another merge", async () => {
+			clock.at(3_000, () => askEnd());
+			const d = deps();
+			const state = await keep(
+				{
+					...d,
+					vm: {
+						...d.vm,
+						endBackupSnapshot: async (...args) => {
+							args[3]?.judged?.(true);
+							await vm.endBackupSnapshot(args[0], args[1], args[2]);
+							return "part";
+						},
+					},
+				},
+				two(),
+			);
+			expect(state).toMatchObject({ cause: "asked", result: "part" });
+		});
+
 		// a disk that was off its layer (or had somebody's block job) when the read ended was written into while it was read
 		test("never merged, when the first try found a disk that was not wholly its own", async () => {
 			clock.at(3_000, () => askEnd());
