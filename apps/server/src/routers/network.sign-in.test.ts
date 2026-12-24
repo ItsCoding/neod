@@ -235,6 +235,31 @@ describe("to sign-in with neod", () => {
 		});
 	});
 
+	test("new rules for an address that has the sign-in are in the log also when Caddy does not load", async () => {
+		const id = await addressOf("app", "nas");
+		await api().set({ id, auth: "login" });
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		// another change waits to be loaded, so the next apply has something to do
+		await addressOf("stack");
+		const lines = () => db.select().from(audit).all().length;
+		const before = lines();
+		const error = await api()
+			.set({
+				id,
+				auth: "login",
+				policy: { ...DEFAULT_LOGIN_POLICY, require: "passkey" },
+			})
+			.then(
+				() => null,
+				(e: unknown) => e as Error,
+			);
+		expect(error?.message).toMatch(/could not load its configuration/);
+		expect(error?.message).not.toMatch(/still open/);
+		expect(lines()).toBe(before + 1);
+	});
+
 	test("without the feature nothing is set to it", async () => {
 		const id = await addressOf("app", "nas");
 		features = ["gateway"];

@@ -10,6 +10,7 @@ import {
 	DesktopSources,
 	DesktopSourcesInput,
 	defaultDesktopPrefs,
+	type GatewayRoute,
 	NeoError,
 	ownerSlotOf,
 	ServiceApp,
@@ -30,6 +31,7 @@ import {
 } from "../desktop/prefs.js";
 import type { DesktopServices } from "../desktop/service.js";
 import { assertOpeningAllowed, protectedBy } from "../gateway/routes.js";
+import { onNotLive } from "../gateway/service.js";
 import {
 	allowOpening,
 	authedProcedure,
@@ -89,6 +91,14 @@ const audit = (ctx: Context, action: string, target: string) =>
 		target,
 		ip: ctx.ip,
 	});
+
+/** The audit line of a custom app that was stored while its address did not get live. */
+const auditNotLive = (ctx: Context, action: string) => (route: GatewayRoute) =>
+	audit(
+		ctx,
+		`${action} routed ${route.label} (not applied)`,
+		route.owner.kind === "app" ? route.owner.id : route.id,
+	);
 
 /** The top-level sections that differ, for the audit line (values can be long and are not logged). */
 function changedSections(a: DesktopPrefs, b: DesktopPrefs): string[] {
@@ -172,9 +182,11 @@ export const desktopRouter = router({
 				if (input.route) {
 					routingOn(ctx);
 				}
-				const app = await apps.create(input, requestOf(ctx), {
-					allow: allowOpening(ctx, input.widen),
-				});
+				const app = await apps
+					.create(input, requestOf(ctx), {
+						allow: allowOpening(ctx, input.widen),
+					})
+					.catch(onNotLive(auditNotLive(ctx, "desktop.app.create")));
 				audit(
 					ctx,
 					app.route
@@ -194,9 +206,11 @@ export const desktopRouter = router({
 				if (apps.updateNeedsRouting(input)) {
 					routingOn(ctx);
 				}
-				const app = await apps.update(input, requestOf(ctx), {
-					allow: allowOpening(ctx, input.widen),
-				});
+				const app = await apps
+					.update(input, requestOf(ctx), {
+						allow: allowOpening(ctx, input.widen),
+					})
+					.catch(onNotLive(auditNotLive(ctx, "desktop.app.update")));
 				audit(
 					ctx,
 					app.route

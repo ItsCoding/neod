@@ -87,25 +87,45 @@ export const GATEWAY_DEFAULTS = {
  * socket or its JSON: every route change goes through `putRoute`/`removeRoute` and is applied here.
  */
 /**
- * The change is stored, but the gateway did not load it, so what was to be protected is not yet. Not a refusal: a caller
- * keeps what it stored (the next apply that works puts it in place) and hands the error on.
+ * What the loaded configuration asks for where a change should have got further: the value an address had before,
+ * `new` for a name that it does not have at all, null when neod cannot tell.
+ */
+type Running = RouteAuth | "new" | null;
+
+/**
+ * The change is stored, but the gateway did not load it, so it is not in force yet. Not a refusal: a caller keeps what it
+ * stored (the next apply that works puts it in place) and hands the error on.
  */
 export class NotLiveError extends NeoError {
 	constructor(
 		readonly route: GatewayRoute,
-		/** What the configuration that is still loaded asks for. */
-		running: RouteAuth,
+		running: Running,
 		applied: ApplyResult,
 	) {
-		const still =
-			running === "neo" && route.auth === "login"
-				? "it still asks for the neod desktop only"
-				: "the app is still open";
+		const so =
+			running === "new"
+				? "the name is not live yet"
+				: running === "neo" && route.auth === "login"
+					? "it still asks for the neod desktop only"
+					: running === "none"
+						? "the app is still open"
+						: null;
+		const why = applied.message ?? "Caddy did not load the configuration";
 		super(
 			"UNAVAILABLE",
-			`Saved, but the gateway could not apply it yet, so ${still}: ${applied.message ?? "Caddy did not load the configuration"}`,
+			so
+				? `Saved, but the gateway could not apply it yet, so ${so}: ${why}`
+				: `Saved, but the gateway could not load its configuration: ${why}`,
 		);
 	}
+}
+
+/** For `.catch`: a change that is stored but not live is a change all the same, so it is logged before the error goes on. */
+export function onNotLive(log: (route: GatewayRoute) => void) {
+	return (error: unknown): never => {
+		if (error instanceof NotLiveError) log(error.route);
+		throw error;
+	};
 }
 
 export interface GatewayService {
@@ -317,7 +337,7 @@ export class Gateway implements GatewayService {
 	/** Routes left out of the configuration: id to reason (see `disabledRoutes`). */
 	private disabled = new Map<string, string>();
 	/** Routes narrowed since the last apply that worked: route id to what the loaded configuration asks for. */
-	private readonly unapplied = new Map<string, RouteAuth>();
+	private readonly unapplied = new Map<string, RouteAuth | "new">();
 	private retry: ReturnType<typeof setTimeout> | undefined;
 	/** Set by `stop()`: a probe that was in flight must not touch the database or schedule another one. */
 	private stopped = false;
@@ -459,8 +479,27 @@ export class Gateway implements GatewayService {
 		});
 		const applied = await this.apply();
 		const running = this.#running(route, previous, applied);
-		if (running !== null) throw new NotLiveError(route, running, applied);
+		// VS Code's name is desktop-only from the start and nothing else: while it is not loaded it is only unreachable,
+		// which does not stop the server from starting
+		if (running !== null && owner.data.kind !== "vscode")
+			throw new NotLiveError(route, running, applied);
 		return route;
+	}
+
+	/**
+	 * Whether a change only lets more in than the loaded configuration asks, so that a failed apply is nothing to report:
+	 * the stricter configuration stays.
+	 */
+	#opens(route: GatewayRoute, previous: RouteAuth | undefined): boolean {
+		if (route.auth === "none") return true;
+		// off `login`, unless the loaded configuration never got as far as asking for it
+		const loaded = this.unapplied.get(route.id);
+		return (
+			previous === "login" &&
+			route.auth === "neo" &&
+			loaded !== "none" &&
+			loaded !== "new"
+		);
 	}
 
 	/**
@@ -471,18 +510,14 @@ export class Gateway implements GatewayService {
 		route: GatewayRoute,
 		previous: RouteAuth | undefined,
 		applied: ApplyResult,
-	): RouteAuth | null {
+	): RouteAuth | "new" | null {
 		if (applied.ok) return null;
-		// opened or widened: the stricter configuration that is still loaded is no failure
-		if (
-			route.auth === "none" ||
-			(previous === "login" && route.auth === "neo")
-		) {
+		if (this.#opens(route, previous)) {
 			this.unapplied.delete(route.id);
 			return null;
 		}
 		if (previous !== route.auth && !this.unapplied.has(route.id))
-			this.unapplied.set(route.id, previous ?? "none");
+			this.unapplied.set(route.id, previous ?? "new");
 		return this.unapplied.get(route.id) ?? null;
 	}
 
@@ -552,11 +587,9 @@ export class Gateway implements GatewayService {
 		const applied = await this.apply();
 		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays (the safe
 		// direction: the next successful apply puts it in place); the caller is told it is not live yet.
-		// Off `login` is opening too: the stricter configuration Caddy still runs is no failure to report here.
+		const opens = this.#opens(route, previous);
 		const running = this.#running(route, previous, applied);
-		const opened = previous === "login" && parsed.data !== "login";
-		if (parsed.data !== "none" && !opened && !applied.ok)
-			throw new NotLiveError(route, running ?? "none", applied);
+		if (!applied.ok && !opens) throw new NotLiveError(route, running, applied);
 		return route;
 	}
 

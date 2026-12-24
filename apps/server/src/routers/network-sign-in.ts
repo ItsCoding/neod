@@ -118,7 +118,13 @@ export const signInRouter = router({
 				}
 			} else if (input.auth !== "none") {
 				// asked again: the value is stored, the loaded configuration may not have it yet (and is not retried by itself)
-				await gateway.setRouteAuth(route.id, input.auth);
+				try {
+					await gateway.setRouteAuth(route.id, input.auth);
+				} catch (error) {
+					// the rules are stored above, and neod judges by them at once
+					audit();
+					throw error;
+				}
 			}
 			audit();
 			return signInSettings(ctx.deps.db, routeOf(ctx, input.id).route);

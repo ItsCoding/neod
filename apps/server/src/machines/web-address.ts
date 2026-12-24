@@ -19,7 +19,7 @@ import {
 } from "@neo/shared";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
-import type { GatewayService } from "../gateway/service.js";
+import { type GatewayService, onNotLive } from "../gateway/service.js";
 
 export interface WebAddressOptions {
 	db: Db;
@@ -289,25 +289,29 @@ export class WebAddressService {
 				MAX_WEB_ADDRESSES
 		)
 			throw limit();
-		await this.#o.gateway.putRoute({
-			owner: { kind: "machine", uuid: machine.id, slot },
-			label: input.label,
-			upstream: {
-				host,
-				port: input.port,
-				scheme: input.scheme,
-				tlsInsecure: input.tlsInsecure,
-			},
-			access: { kind: "any" },
-			// Omitted: the address keeps its choice (the route is the only record).
-			...(input.auth ? { auth: input.auth } : {}),
-		});
-		writeAudit(this.#o.db, this.#o.clock(), {
-			actor: who.actor,
-			action: `machine.webaddress.set ${input.label} ${input.scheme}:${input.port} slot ${slot}${input.auth ? ` auth:${input.auth}` : ""}${overridden ? ` (acknowledged by the owner: ${overridden})` : ""}`,
-			target: machine.name,
-			ip: who.ip,
-		});
+		const log = () =>
+			writeAudit(this.#o.db, this.#o.clock(), {
+				actor: who.actor,
+				action: `machine.webaddress.set ${input.label} ${input.scheme}:${input.port} slot ${slot}${input.auth ? ` auth:${input.auth}` : ""}${overridden ? ` (acknowledged by the owner: ${overridden})` : ""}`,
+				target: machine.name,
+				ip: who.ip,
+			});
+		await this.#o.gateway
+			.putRoute({
+				owner: { kind: "machine", uuid: machine.id, slot },
+				label: input.label,
+				upstream: {
+					host,
+					port: input.port,
+					scheme: input.scheme,
+					tlsInsecure: input.tlsInsecure,
+				},
+				access: { kind: "any" },
+				// Omitted: the address keeps its choice (the route is the only record).
+				...(input.auth ? { auth: input.auth } : {}),
+			})
+			.catch(onNotLive(log));
+		log();
 		const entry = this.#entries(machine).find((e) => e.slot === slot);
 		if (!entry) throw new NeoError("UNAVAILABLE", "The gateway is not set up");
 		return entry;

@@ -2095,6 +2095,44 @@ describe("the router", { timeout: 30_000 }, () => {
 			csrfHeader: "csrf",
 		} as unknown as Context);
 
+	test("a change that is stored while Caddy does not load it is in the log too", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const { caddy } = (
+			gateway as unknown as {
+				deps: { caddy: { load(config: unknown): Promise<void> } };
+			}
+		).deps;
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		const api = caller(true).stacks.publishing;
+		await expect(
+			api.addInternal({
+				name: "blog",
+				label: "docs",
+				service: "web",
+				port: 80,
+				auth: "neo",
+			}),
+		).rejects.toThrow(/not live yet/);
+		await expect(
+			api.updateInternal({
+				name: "blog",
+				id: await nameId("blog"),
+				auth: "neo",
+			}),
+		).rejects.toThrow(/still open/);
+		expect(
+			h.db.$client.prepare("select action, target from audit").all(),
+		).toEqual([
+			{ action: "stack.publishing.internal", target: "blog docs" },
+			{ action: "stack.publishing.internal-update", target: "blog blog" },
+		]);
+	});
+
 	test("needs a session and the CSRF token, audits the change, and refuses hostile input before any service runs", async () => {
 		await make("blog");
 		await expect(

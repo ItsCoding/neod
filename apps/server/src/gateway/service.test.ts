@@ -18,7 +18,7 @@ import {
 	type HostAddresses,
 	type MockCaddy,
 } from "@neo/host";
-import { type Machine, NeoError, type TcpUpstream } from "@neo/shared";
+import { type Machine, NeoError, type TcpUpstream, VSCODE } from "@neo/shared";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -880,8 +880,11 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		};
 		await expect(put("neo")).rejects.toMatchObject(stillOpen);
 		await expect(put("neo")).rejects.toMatchObject(stillOpen);
-		// a name that is new and protected: what answers there now is not known to be protected either
-		await expect(put("neo", "fresh", "b")).rejects.toMatchObject(stillOpen);
+		// a name that is new was never open: it is only not live
+		await expect(put("neo", "fresh", "b")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringMatching(/the name is not live yet/),
+		});
 		expect(gateway.routes().map((r) => [r.label, r.auth])).toEqual([
 			["fresh", "neo"],
 			["notes", "neo"],
@@ -892,6 +895,48 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		caddy.load = refuse;
 		await expect(put("neo")).resolves.toMatchObject({ auth: "neo" });
 		await expect(put("none")).resolves.toMatchObject({ auth: "none" });
+	});
+
+	test("the VS Code server starts while Caddy cannot load: its new name is only not reachable yet", async () => {
+		const { gateway } = await configured();
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(
+			gateway.putRoute({
+				owner: { kind: "vscode", id: "host" },
+				label: "code-neo",
+				upstream: {
+					kind: "unix",
+					path: `${VSCODE.SOCKET_DIR}/host.sock`,
+					scheme: "http",
+				},
+				auth: "neo",
+			}),
+		).resolves.toMatchObject({ auth: "neo" });
+	});
+
+	test("desktop-only after a sign-in Caddy never loaded is not an opening: the app is still open", async () => {
+		probe = served();
+		const { gateway } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+		});
+		const { id } = await gateway.putRoute({
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+		});
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(gateway.setRouteAuth(id, "login")).rejects.toThrow(
+			/still open/,
+		);
+		for (const attempt of [1, 2])
+			await expect(
+				gateway.setRouteAuth(id, "neo", { widen: true }),
+				`attempt ${attempt}`,
+			).rejects.toThrow(/still open/);
 	});
 
 	test("a machine's address set to desktop-only while Caddy cannot load it says the app is still open", async () => {

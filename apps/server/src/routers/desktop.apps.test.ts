@@ -193,6 +193,38 @@ const auditActions = () =>
 		.all()
 		.map((a) => a.action);
 
+describe("desktop.apps while Caddy does not load", () => {
+	test("what was stored is in the log too", async () => {
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		const address = {
+			label: "nas",
+			auth: "neo" as const,
+			access: { kind: "any" as const },
+			tlsInsecure: false,
+		};
+		await expect(
+			caller().desktop.apps.create({
+				title: "NAS",
+				url: "http://192.168.1.50:5000",
+				route: address,
+			}),
+		).rejects.toThrow(/not live yet/);
+		const [row] = rows();
+		await expect(
+			caller().desktop.apps.update({
+				id: row?.id ?? "",
+				route: { ...address, label: "disk" },
+			}),
+		).rejects.toThrow(/not live yet/);
+		expect(auditActions()).toEqual([
+			expect.stringContaining("desktop.app.create routed nas"),
+			expect.stringContaining("desktop.app.update routed disk"),
+		]);
+	});
+});
+
 describe("desktop.apps access", () => {
 	test("every procedure needs a session", async () => {
 		const c = caller(false);

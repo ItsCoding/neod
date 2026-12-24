@@ -70,6 +70,7 @@ import {
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { onNotLive } from "../gateway/service.js";
 import type { GitStacks } from "../git/service.js";
 import type { Publishing } from "../publishing/service.js";
 import { BOX_TEXT } from "../stacks/boxes.js";
@@ -657,14 +658,16 @@ export const stacksRouter = router({
 			.input(InternalAddInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
-				const result = await publishingOf(ctx).addInternal(input, {
-					allow: allowOpening(ctx, input.widen),
-				});
-				auditStack(
-					ctx,
-					"stack.publishing.internal",
-					`${input.name} ${input.label}`,
-				);
+				const log = () =>
+					auditStack(
+						ctx,
+						"stack.publishing.internal",
+						`${input.name} ${input.label}`,
+					);
+				const result = await publishingOf(ctx)
+					.addInternal(input, { allow: allowOpening(ctx, input.widen) })
+					.catch(onNotLive(log));
+				log();
 				return result;
 			}),
 		updateInternal: authedProcedure
@@ -677,18 +680,18 @@ export const stacksRouter = router({
 				const onlySwitchOff =
 					enabled === false &&
 					Object.values(changes).every((v) => v === undefined);
-				const result = await publishingOf(ctx).updateInternal(input, {
-					allow: allowOpening(ctx, widen),
-				});
-				const label =
-					result.internal.find((n) => n.id === input.id)?.label ?? input.id;
-				auditStack(
-					ctx,
-					onlySwitchOff
-						? "stack.publishing.internal-off"
-						: "stack.publishing.internal-update",
-					`${input.name} ${label}`,
-				);
+				const log = (label: string) =>
+					auditStack(
+						ctx,
+						onlySwitchOff
+							? "stack.publishing.internal-off"
+							: "stack.publishing.internal-update",
+						`${input.name} ${label}`,
+					);
+				const result = await publishingOf(ctx)
+					.updateInternal(input, { allow: allowOpening(ctx, widen) })
+					.catch(onNotLive((route) => log(route.label)));
+				log(result.internal.find((n) => n.id === input.id)?.label ?? input.id);
 				return result;
 			}),
 		removeInternal: authedProcedure
