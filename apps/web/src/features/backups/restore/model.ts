@@ -430,7 +430,7 @@ export function copyText(
 	// an unnamed volume has another name after a redeploy; when neod cannot tell which is which, the copy stays here
 	const unplaced =
 		stoppedWord(item) && what.kind !== "project-dir"
-			? ` An unnamed volume that neod cannot place on the server any more is copied into the restore area of this host instead (${RESTORED_DIR}).`
+			? ` An unnamed volume that neod cannot place on the server any more is copied into the restore area of this host instead (${RESTORED_DIR}); the files there belong to neod, not to their owners on the server.`
 			: "";
 	if (isServer(item) && what.kind === "paths")
 		return `On the server it came from, next to the original: each picked file or folder is written as ${SERVER_COPY}. The originals are not touched. Safe. With root or passwordless sudo on the server, owners and modes are restored as they were; otherwise everything written belongs to the SSH user neod logs in as.${unplaced}`;

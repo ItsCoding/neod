@@ -1,7 +1,7 @@
 import type { ItemConfig, RestorePointView } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { item } from "../test-fixtures";
-import { whatOptions, whatWords } from "./model";
+import { copyText, whatOptions, whatWords } from "./model";
 
 // What a restore of a server's compose project can choose: "The project folder" only when the backup holds one.
 
@@ -72,6 +72,14 @@ describe("an unnamed volume of a server project", () => {
 		expect(option?.title).toBe("Unnamed volume of web, /data");
 		expect(whatWords(project, { kind: "volume", name }, c)).toBe(
 			"Unnamed volume of web, /data",
+		);
+	});
+});
+
+describe("a copy of a server project", () => {
+	it("says whose the files are that stay on this host", () => {
+		expect(copyText(project, { kind: "whole" })).toContain(
+			"the files there belong to neod",
 		);
 	});
 });

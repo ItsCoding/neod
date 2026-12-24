@@ -24,15 +24,12 @@ import { DumpsSection } from "./DumpsSection";
 const serverOf = (item: BackupItemView) => item.group.replace(/^server:/, "");
 
 /** What the last backup or scan saw of a volume or a folder, after what it is. */
-const seenWords = (part: {
-	isNew?: boolean | undefined;
-	gone?: boolean | undefined;
-}) =>
-	part.gone
-		? " · Not on the server any more"
-		: part.isNew
-			? " · New: found on the server"
-			: "";
+const seenWords = (
+	part: { isNew?: boolean | undefined; gone?: boolean | undefined },
+	/** What is true of a part that could not be copied. */
+	gone: string,
+) =>
+	part.gone ? ` · ${gone}` : part.isNew ? " · New: found on the server" : "";
 
 /** The folders of a server's "Folders" item: the list, Add folders… (browsed over SSH), and the patterns left out. */
 export function ServerFoldersIncluded({ item }: { item: BackupItemView }) {
@@ -196,7 +193,7 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 			{c.changes ? (
 				<Banner
 					kind="info"
-					title={`Changed by neod on ${formatDateTime(c.changes.at)}`}
+					title={`Changed by neod, last on ${formatDateTime(c.changes.at)}`}
 				>
 					{c.changes.lines.map((line) => (
 						<div key={line}>{line}.</div>
@@ -226,12 +223,18 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 										<>
 											<b>{volumeTitle(volume)}</b>
 											<i className="mono">{volume.name}</i>
-											<i>Docker volume on the server{seenWords(volume)}</i>
+											<i>
+												Docker volume on the server
+												{seenWords(volume, "Cannot be copied now")}
+											</i>
 										</>
 									) : (
 										<>
 											<b className="mono">{volume.name}</b>
-											<i>Docker volume on the server{seenWords(volume)}</i>
+											<i>
+												Docker volume on the server
+												{seenWords(volume, "Cannot be copied now")}
+											</i>
 										</>
 									)}
 								</span>
@@ -268,7 +271,10 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 							<div className="bk-ir" key={mount.source}>
 								<span className="r-main">
 									<b className="mono">{mount.source}</b>
-									<i>Folder on the server{seenWords(mount)}</i>
+									<i>
+										Folder on the server
+										{seenWords(mount, "Not on the server any more")}
+									</i>
 								</span>
 								<Switch
 									aria-label={`Back up the folder ${mount.source}`}

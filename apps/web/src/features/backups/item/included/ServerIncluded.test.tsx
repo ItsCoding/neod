@@ -170,8 +170,8 @@ describe("the included tab of a container", () => {
 			}),
 		).toBeTruthy();
 		expect(screen.getByText(/New: found on the server/)).toBeTruthy();
-		expect(screen.getByText(/Not on the server any more/)).toBeTruthy();
-		expect(screen.getByText(/Changed by neod on/)).toBeTruthy();
+		expect(screen.getByText(/Cannot be copied now/)).toBeTruthy();
+		expect(screen.getByText(/Changed by neod, last on/)).toBeTruthy();
 		expect(
 			screen.getByText("New and included: unnamed volume at /var/cache/notes."),
 		).toBeTruthy();
