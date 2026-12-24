@@ -76,6 +76,7 @@ export {
 } from "./container-shell.js";
 export { composeArgv, withProjectEnv } from "./docker/compose.js";
 export { dockerEnv } from "./docker/env.js";
+export { parseInspectContainers } from "./docker/parse.js";
 export {
 	MEDIA_LABEL,
 	MEDIA_LABEL_FILTER,

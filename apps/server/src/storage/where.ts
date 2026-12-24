@@ -5,7 +5,9 @@ import { dirname, posix } from "node:path";
 import type { ContainerRecord, ParsedDomain } from "@neo/host";
 import {
 	type BackedUp,
+	DropTarget,
 	ICLOUD_LOCAL_ROOT,
+	IMAGE_PROJECTS,
 	MountName,
 	NOTES_NAS_FOLDER,
 	type PathRef,
@@ -17,6 +19,7 @@ import {
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { OFFLOAD_FOLDER } from "../apps/contract.js";
+import { withoutNested } from "../backups/folders/paths.js";
 import type { Db } from "../db/open.js";
 import {
 	backupItem,
@@ -432,6 +435,22 @@ async function collect(
 			);
 		return true;
 	});
+	const dropUser = { type: "drop", name: "neo Drop" } as const;
+	setting_("drop.settings", dropUser, (value) => {
+		const p = z.looseObject({ target: DropTarget }).safeParse(value);
+		if (!p.success) return false;
+		// a local target is in neod's own folder
+		if (p.data.target.kind === "nas")
+			shareRef(
+				dropUser,
+				"setting",
+				"drop.settings",
+				"target",
+				p.data.target.share,
+				p.data.target.subdir,
+			);
+		return true;
+	});
 	const takeoutUser = { type: "takeout", name: "Google Takeout" } as const;
 	setting_("backups.takeout", takeoutUser, (value) => {
 		const p = z
@@ -528,15 +547,14 @@ async function collect(
 
 	for (const r of deps.db.select().from(backupItem).all()) {
 		const key = `backup_item:${r.id}`;
-		const config = z
-			.looseObject({ kind: z.string().optional() })
-			.safeParse(r.config);
+		const config = z.looseObject({}).safeParse(r.config);
 		if (!config.success) {
 			broken({ type: "backup", name: r.name }, "table", key, "config");
 			continue;
 		}
 		const c = config.data as Record<string, unknown>;
-		switch (c.kind) {
+		// the kind is the row's, never in its config; the rows of a stack, a machine or another server name no folder of this one
+		switch (r.kind) {
 			case "icloud": {
 				const user = { type: "icloud", name: "iCloud" } as const;
 				// an account made before Drive and Photos had folders of their own has one `destination`; a newer one a `drive` and a
@@ -595,22 +613,6 @@ async function collect(
 					);
 				break;
 			}
-			case "machine": {
-				const user = { type: "backup", name: r.name } as const;
-				if (c.target === undefined || c.target === null) break;
-				const p = ShareFolder.safeParse(c.target);
-				if (!p.success) broken(user, "table", key, "config.target");
-				else
-					shareRef(
-						user,
-						"table",
-						key,
-						"config.target",
-						p.data.mount,
-						p.data.folder,
-					);
-				break;
-			}
 			case "host-folders": {
 				const user = { type: "backup", name: r.name } as const;
 				const p = z.array(z.string()).safeParse(c.paths);
@@ -618,18 +620,6 @@ async function collect(
 				else
 					for (const [i, path] of p.data.entries())
 						add(user, "table", key, `config.paths.${i}`, path);
-				break;
-			}
-			case "stack": {
-				const user = { type: "backup", name: r.name } as const;
-				const p = z
-					.array(z.looseObject({ source: z.string() }))
-					.optional()
-					.safeParse(c.bindMounts);
-				if (!p.success) broken(user, "table", key, "config.bindMounts");
-				else
-					for (const [i, m] of (p.data ?? []).entries())
-						add(user, "table", key, `config.bindMounts.${i}.source`, m.source);
 				break;
 			}
 			default:
@@ -658,7 +648,15 @@ async function collect(
 	for (const p of deps.db.select().from(imageProject).all()) {
 		const user = { type: "apps", name: p.name } as const;
 		const key = `image_project:${p.name}`;
-		if (p.folder) add(user, "table", key, "folder", p.folder);
+		// null: the usual place (`ImageProjectService.folderOf`)
+		add(
+			user,
+			"table",
+			key,
+			"folder",
+			p.folder ??
+				posix.join(deps.env.stacksRoot, IMAGE_PROJECTS.FOLDER, p.name),
+		);
 		if (p.offloadShare)
 			shareRef(
 				user,
@@ -801,11 +799,14 @@ function filler(values: ReadonlyMap<string, string>): (text: string) => string {
 /**
  * What one stack uses: its project folder, and what its compose file and `.env` name, more generously than `pathRefs`: a
  * path with blanks counts, and so does a folder of a USB drive, a relative bind and a bind made of variables (the `.env`
- * and the plain variables neod keeps; never a secret).
+ * and the plain variables neod keeps; never a secret). Of a stack on the second computer this server has no files: its
+ * compose text is the one it was saved with, and a `.env` there is not read.
  */
 async function stackUses(
 	deps: WhereDeps,
 	s: typeof stack.$inferSelect,
+	/** The path is on a share or a drive, whose files are gone while it is not there. */
+	mayBeAway: (path: string) => boolean,
 	unread: () => void,
 ): Promise<FolderUseRef[]> {
 	const uses: FolderUseRef[] = [];
@@ -818,9 +819,15 @@ async function stackUses(
 		);
 		add(layout.projectDir, "project");
 		const text = async (file: string) =>
-			(await stackText(layout.projectDir, file, deps.avoid ?? [])) ?? "";
-		const compose = await text(layout.composeFile);
-		const env = await text(layout.dotEnv);
+			s.box === "local"
+				? stackText(layout.projectDir, file, deps.avoid ?? [])
+				: null;
+		const saved =
+			s.box === "local" ? await text(layout.composeFile) : s.composeDraft;
+		// a share that is disconnected is an empty folder: what the file there binds is not known
+		if (saved === null && mayBeAway(layout.projectDir)) unread();
+		const compose = saved ?? "";
+		const env = (await text(layout.dotEnv)) ?? "";
 
 		const values = new Map<string, string>();
 		const filled = filler(values);
@@ -854,7 +861,7 @@ async function stackUses(
 }
 
 /** A folder that a backup only reads: it is not listed. */
-const ONLY_READ = /^config\.(paths|bindMounts)\b/;
+const ONLY_READ = /^config\.paths\b/;
 
 /**
  * The folders neod fills or an app uses, one entry per use: what the Files sidebar marks and asks about. Unlike
@@ -878,12 +885,13 @@ export async function folderUses(
 		.all()
 		.map(({ name }) => deps.storage.pathOf(name as MountName));
 
+	const onShare = (path: string) => shares.some((share) => inside(share, path));
+
 	const uses: FolderUseRef[] = [];
 	/** Of the second computer only what it uses of a share counts: its other paths are folders of that computer. */
 	const add = (use: FolderUseRef, box = "local"): void => {
 		if (box === "local") uses.push(use);
-		else if (shares.some((share) => inside(share, use.path)))
-			uses.push({ ...use, second: true });
+		else if (onShare(use.path)) uses.push({ ...use, second: true });
 	};
 
 	for (const { ref, user, gone } of await collect(deps, {
@@ -907,8 +915,11 @@ export async function folderUses(
 			user.type === "stack" ? boxOf.get(user.name) : undefined,
 		);
 	}
+	const mayBeAway = (path: string) =>
+		onShare(path) || inside("/media/neo", path);
 	for (const s of stacks)
-		for (const use of await stackUses(deps, s, unread)) add(use, s.box);
+		for (const use of await stackUses(deps, s, mayBeAway, unread))
+			add(use, s.box);
 
 	// what is bound right now, whoever wrote it: also containers neod did not start
 	const containers = await listed;
@@ -926,22 +937,22 @@ export async function folderUses(
 	return uses;
 }
 
-/** The folders the folder backups copy, with the backup's name. */
+/**
+ * The folders the folder backups copy, with the backup's name. One that lies in another of the same backup is left out:
+ * the backup copies it with that one, and goes on without it.
+ */
 export function folderBackups(db: Db): { name: string; path: string }[] {
 	return db
 		.select()
 		.from(backupItem)
+		.where(eq(backupItem.kind, "host-folders"))
 		.all()
 		.flatMap(({ name, config }) => {
-			const c = z
-				.object({
-					kind: z.literal("host-folders"),
-					paths: z.array(z.string()),
-				})
-				.safeParse(config);
-			return c.success
-				? c.data.paths.map((path) => ({ name, path: normal(path) }))
-				: [];
+			const c = z.looseObject({ paths: z.array(z.string()) }).safeParse(config);
+			return withoutNested(c.data?.paths ?? []).map((path) => ({
+				name,
+				path: normal(path),
+			}));
 		});
 }
 
@@ -1097,12 +1108,25 @@ export async function usedFolders(deps: WhereDeps): Promise<UsedFolder[]> {
 	for (const e of entries.values()) {
 		const users = [...e.users.values()];
 		if (e.kind === null && users.length === 0) continue;
-		const first = users[0]?.type;
-		const kind = e.kind ?? kindOf(e.path, users, layout, neoMount, homeMount);
+		// a backup that copies a folder does not make it neod's
+		const using = users.filter((u) =>
+			u.refs.some((ref) => !ONLY_READ.test(ref.field)),
+		);
+		const copied = users.length > 0 && using.length === 0;
+		const first = using[0]?.type;
+		const kind =
+			e.kind ??
+			(copied ? "yours" : kindOf(e.path, using, layout, neoMount, homeMount));
 		out.push({
 			path: e.path,
 			kind,
-			purpose: e.purpose ?? (first ? PURPOSE[first] : "A folder neod uses"),
+			purpose:
+				e.purpose ??
+				(first
+					? PURPOSE[first]
+					: copied
+						? "A folder a backup copies"
+						: "A folder neod uses"),
 			users,
 			backedUp: cover(e.path, e.fixed, users),
 			sizeBytes: sizes.get(e.path)?.size ?? null,
@@ -1170,7 +1194,7 @@ async function sizesOf(
 
 /**
  * Whether a backup of neod covers a folder, judged from the backup items that are switched on: host folders cover what they list,
- * the stack items cover `/srv/stacks` (and a bind folder they list), the machine items cover the libvirt folder, the neod item
+ * the stack items cover `/srv/stacks`, the machine items cover the libvirt folder, the neod item
  * covers part of neod's own folders. A backup's own folder is not in a backup. Anything else is not known.
  */
 function coverageOf(
@@ -1182,12 +1206,8 @@ function coverageOf(
 	const listed: string[] = [];
 	for (const i of on) {
 		const c = i.config as Record<string, unknown> | null;
-		if (c?.kind === "host-folders" && Array.isArray(c.paths))
+		if (i.kind === "host-folders" && Array.isArray(c?.paths))
 			listed.push(...c.paths.filter((p): p is string => typeof p === "string"));
-		if (c?.kind === "stack" && Array.isArray(c.bindMounts))
-			for (const m of c.bindMounts as { source?: unknown; enabled?: unknown }[])
-				if (m.enabled === true && typeof m.source === "string")
-					listed.push(m.source);
 	}
 	const share = (kind: string): BackedUp => {
 		const all = items.filter((i) => i.kind === kind);

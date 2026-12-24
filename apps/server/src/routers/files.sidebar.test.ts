@@ -15,6 +15,7 @@ import type { FilesHome, MountName, NfsMountState } from "@neo/shared";
 import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
 import fastify from "fastify";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { addFolderBackup, connectICloud } from "../../test/backup-items.js";
 import { signIn } from "../../test/signin.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
@@ -23,7 +24,6 @@ import { createCsrf } from "../csrf.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import {
-	backupItem,
 	nasMount,
 	setting,
 	stack,
@@ -352,17 +352,7 @@ type T = Awaited<ReturnType<typeof setup>>;
 
 function icloud(t: T, folder = "iCloud Drive") {
 	t.dir(`${HOME}/${folder}`);
-	t.db
-		.insert(backupItem)
-		.values({
-			id: "icloud-1",
-			kind: "icloud",
-			name: "iCloud",
-			config: { kind: "icloud", drive: { place: "home", share: null, folder } },
-			createdAt: 1,
-			updatedAt: 1,
-		})
-		.run();
+	connectICloud(t.db, { drive: { place: "home", share: null, folder } });
 }
 
 function addStack(
@@ -741,26 +731,19 @@ describe("files.favorites.change", () => {
 
 	test("iCloud Drive on a share is no favorite by itself", async () => {
 		const t = await setup();
-		t.db
-			.insert(backupItem)
-			.values({
-				id: "icloud-1",
-				kind: "icloud",
-				name: "iCloud",
-				config: {
-					kind: "icloud",
-					drive: { place: "share", share: "private", folder: "iCloud Drive" },
-				},
-				createdAt: 1,
-				updatedAt: 1,
-			})
-			.run();
+		connectICloud(t.db, {
+			drive: {
+				place: "share",
+				share: "private" as MountName,
+				folder: "iCloud Drive",
+			},
+		});
 		expect(await favorites(t)).not.toContain("iCloud Drive");
 	});
 });
 
 describe("marks and placeInfo", () => {
-	const seed = (t: T) => {
+	const seed = async (t: T) => {
 		icloud(t);
 		addStack(t, "immich", "aaaaaaaaaaaa");
 		addStack(t, "jellyfin", "bbbbbbbbbbbb");
@@ -773,17 +756,7 @@ describe("marks and placeInfo", () => {
 			})
 			.run();
 		// a backup that only reads a folder does not manage it
-		t.db
-			.insert(backupItem)
-			.values({
-				id: "folders-1",
-				kind: "host-folders",
-				name: "Folders",
-				config: { kind: "host-folders", paths: [HOME] },
-				createdAt: 1,
-				updatedAt: 1,
-			})
-			.run();
+		await addFolderBackup(t.db, "Folders", [HOME]);
 		t.db
 			.insert(setting)
 			.values({
@@ -796,7 +769,7 @@ describe("marks and placeInfo", () => {
 
 	test("managed lists the stack folders, iCloud, neod's backups and ~/.neo with the text of the mark", async () => {
 		const t = await setup();
-		seed(t);
+		await seed(t);
 		const managed = (await t.home()).managed ?? [];
 		expect(managed.map((m) => `${m.kind} ${m.path}`).sort()).toEqual([
 			`apps /srv/stacks/immich`,
@@ -859,7 +832,7 @@ describe("marks and placeInfo", () => {
 
 	test("placeInfo: a stack folder, and the folder above the stacks", async () => {
 		const t = await setup();
-		seed(t);
+		await seed(t);
 		expect(
 			await t.caller.files.placeInfo({ paths: ["/srv/stacks/immich"] }),
 		).toEqual({
@@ -881,7 +854,7 @@ describe("marks and placeInfo", () => {
 
 	test("placeInfo: an iCloud target, a system folder, a plain home folder", async () => {
 		const t = await setup();
-		seed(t);
+		await seed(t);
 		expect(await users(t, `${HOME}/iCloud Drive/a`)).toEqual(["icloud iCloud"]);
 		expect(await t.caller.files.placeInfo({ paths: ["/etc"] })).toMatchObject({
 			items: [{ kind: "neod" }],
@@ -970,12 +943,11 @@ describe("marks and placeInfo", () => {
 
 	test("a stack of the second computer is named as one, and only for a share", async () => {
 		const t = await setup({ diskStacks: true });
-		addStack(t, "far", "eeeeeeeeeeee", { box: "box-0a1b2c3d" });
-		t.dir("/projects/far");
-		writeFileSync(
-			join(t.root, "projects/far/compose.yaml"),
-			"services:\n  app:\n    volumes:\n      - /mnt/neo/movies/Films:/films\n      - /srv/far:/far\n",
-		);
+		addStack(t, "far", "eeeeeeeeeeee", {
+			box: "box-0a1b2c3d",
+			composeDraft:
+				"services:\n  app:\n    volumes:\n      - /mnt/neo/movies/Films:/films\n      - /srv/far:/far\n",
+		});
 		const answer = await t.caller.files.placeInfo({
 			paths: ["/mnt/neo/movies/Films"],
 		});
@@ -1537,17 +1509,7 @@ describe("who uses a folder: nothing is silently left out", () => {
 		t.dir("/mnt/neo/movies/Photos");
 		symlinkSync("../../mnt/neo/movies/Photos", join(t.root, HOME, "Photos"));
 		const letters = `${HOME}/Documents/Letters`;
-		t.db
-			.insert(backupItem)
-			.values({
-				id: "folders-1",
-				kind: "host-folders",
-				name: "My files",
-				config: { kind: "host-folders", paths: [letters, `${HOME}/Photos`] },
-				createdAt: 1,
-				updatedAt: 1,
-			})
-			.run();
+		await addFolderBackup(t.db, "My files", [letters, `${HOME}/Photos`]);
 		const named = async (path: string) => (await ask(t, path)).users;
 		const use = {
 			type: "backup",

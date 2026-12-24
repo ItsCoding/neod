@@ -7,9 +7,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DiskNode, MountName } from "@neo/shared";
+import { type DiskNode, ICLOUD_ITEM_ID, type MountName } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { addFolderBackup, connectICloud } from "../../test/backup-items.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import {
@@ -93,7 +94,7 @@ function seedStack(name: string, id: string, compose?: string, env?: string) {
 }
 
 /** One row of everything that names a path. */
-function seedAll() {
+async function seedAll() {
 	db.insert(nasMount)
 		.values({
 			name: "nas",
@@ -143,29 +144,10 @@ function seedAll() {
 			format: "folder",
 		})
 		.run();
-	db.insert(backupItem)
-		.values({
-			id: "icloud-1",
-			kind: "icloud",
-			name: "iCloud",
-			config: {
-				kind: "icloud",
-				destination: { share: "private", folder: "iCloud Drive" },
-			},
-			createdAt: 1,
-			updatedAt: 1,
-		})
-		.run();
-	db.insert(backupItem)
-		.values({
-			id: "folders-1",
-			kind: "host-folders",
-			name: "Folders",
-			config: { kind: "host-folders", paths: ["/home/user/Documents"] },
-			createdAt: 1,
-			updatedAt: 1,
-		})
-		.run();
+	connectICloud(db, {
+		legacy: { share: "private" as MountName, folder: "iCloud Drive" },
+	});
+	await addFolderBackup(db, "Folders", ["/home/user/Documents"]);
 	seedStack(
 		"web",
 		"aaaaaaaaaaaa",
@@ -206,38 +188,28 @@ const find = (
 
 describe("pathRefs", () => {
 	test("an iCloud account with a folder for Drive and one for Photos has a reference for each", async () => {
-		db.insert(backupItem)
-			.values({
-				id: "icloud-1",
-				kind: "icloud",
-				name: "iCloud",
-				config: {
-					kind: "icloud",
-					drive: { place: "home", share: null, folder: "iCloud Drive" },
-					photos: {
-						place: "share",
-						share: "private",
-						folder: "Pictures/iCloud",
-					},
-				},
-				createdAt: 1,
-				updatedAt: 1,
-			})
-			.run();
+		connectICloud(db, {
+			drive: { place: "home", share: null, folder: "iCloud Drive" },
+			photos: {
+				place: "share",
+				share: "private" as MountName,
+				folder: "Pictures/iCloud",
+			},
+		});
 		const refs = await pathRefs(deps());
-		expect(find(refs, "backup_item:icloud-1", "config.drive")[0]?.value).toBe(
-			"/home/user/iCloud Drive",
-		);
-		expect(find(refs, "backup_item:icloud-1", "config.photos")[0]?.value).toBe(
-			"/mnt/neo/private/Pictures/iCloud",
-		);
-		expect(find(refs, "backup_item:icloud-1", "config.destination")).toEqual(
-			[],
-		);
+		expect(
+			find(refs, `backup_item:${ICLOUD_ITEM_ID}`, "config.drive")[0]?.value,
+		).toBe("/home/user/iCloud Drive");
+		expect(
+			find(refs, `backup_item:${ICLOUD_ITEM_ID}`, "config.photos")[0]?.value,
+		).toBe("/mnt/neo/private/Pictures/iCloud");
+		expect(
+			find(refs, `backup_item:${ICLOUD_ITEM_ID}`, "config.destination"),
+		).toEqual([]);
 	});
 
 	test("one reference for each source that holds a path", async () => {
-		seedAll();
+		await seedAll();
 		const refs = await pathRefs(
 			deps({
 				machines: {
@@ -264,8 +236,12 @@ describe("pathRefs", () => {
 		expect(at("nas_mount:nas")).toBe("/mnt/neo/nas");
 		expect(at("backup_schedule:uuid-1")).toBe("/mnt/neo/nas/neo-backups/vms");
 		expect(at("vm_backup:web")).toBe("/mnt/neo/nas/neo-backups/vms");
-		expect(at("backup_item:icloud-1")).toBe("/mnt/neo/private/iCloud Drive");
-		expect(at("backup_item:folders-1")).toBe("/home/user/Documents");
+		expect(at(`backup_item:${ICLOUD_ITEM_ID}`)).toBe(
+			"/mnt/neo/private/iCloud Drive",
+		);
+		expect(refs.find((r) => r.field === "config.paths.0")?.value).toBe(
+			"/home/user/Documents",
+		);
 		expect(at("image_project:site", "folder")).toBe("/srv/apps/site");
 		expect(at("image_project:site", "offload_share")).toBe(
 			"/mnt/neo/nas/neo-apps",
@@ -601,7 +577,7 @@ describe("usedFolders", () => {
 	});
 
 	test("referenced share folders get their users, and the kind of the use", async () => {
-		seedAll();
+		await seedAll();
 		const folders = await usedFolders(deps());
 		const vms = folders.find((f) => f.path === "/mnt/neo/nas/neo-backups/vms");
 		expect(vms?.kind).toBe("neod");
@@ -620,11 +596,16 @@ describe("usedFolders", () => {
 	});
 
 	test("a folder a host-folders item lists is in a backup", async () => {
-		seedAll();
+		await seedAll();
 		const folders = await usedFolders(deps());
 		expect(
-			folders.find((f) => f.path === "/home/user/Documents")?.backedUp,
-		).toBe("yes");
+			folders.find((f) => f.path === "/home/user/Documents"),
+		).toMatchObject({
+			backedUp: "yes",
+			// it stays the owner's
+			kind: "yours",
+			purpose: "A folder a backup copies",
+		});
 	});
 
 	test("disks of machines join the fixed libvirt folder as users", async () => {
@@ -694,7 +675,7 @@ describe("usedFolders", () => {
 	});
 
 	test("sizes and their date come from the last scan; a folder not in a scan has none", async () => {
-		seedAll();
+		await seedAll();
 		const store = new DiskStore(db, () => 5_000);
 		const tree: DiskNode = {
 			name: "/mnt/neo/nas",
@@ -761,7 +742,7 @@ describe("usedFolders", () => {
 					kind,
 					name: id,
 					enabled,
-					config: { kind },
+					config: {},
 					createdAt: 1,
 					updatedAt: 1,
 				})
