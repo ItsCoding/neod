@@ -644,3 +644,35 @@
 		max-width: none;
 	}
 }
+
+/* Access to apps */
+.asst-ac-line {
+	margin: 6px 0 0;
+	font-size: 12px;
+	color: var(--fg-3);
+	overflow-wrap: anywhere;
+}
+.asst-ac-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 10px;
+}
+.asst-ac-log {
+	margin: 10px 0 0;
+	padding: 0;
+	list-style: none;
+	font-size: 12px;
+}
+.asst-ac-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 10px;
+	padding: 4px 0;
+	border-top: 1px solid var(--line);
+}
+.asst-ac-what {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}

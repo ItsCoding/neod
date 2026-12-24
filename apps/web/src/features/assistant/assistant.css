@@ -1764,3 +1764,22 @@ fieldset.asst-sheet-g {
 	min-height: 0;
 	height: auto;
 }
+
+/* the question whether the Assistant may use an app */
+.asst-ac-time {
+	align-self: center;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.asst-ac-sel {
+	height: 28px;
+	padding: 0 8px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	color: var(--fg);
+	font-size: 12.5px;
+}
+.asst-ap .grow {
+	flex: 1;
+}
