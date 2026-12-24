@@ -417,3 +417,25 @@ describe("the changes of an entry", () => {
 		expect(panel.querySelector("img")).toBeNull();
 	});
 });
+
+describe("an undo that puts values away", () => {
+	it.each([
+		[3, "Undone. 3 values typed since are kept in the history."],
+		[1, "Undone. 1 value typed since is kept in the history."],
+	])("says so with %i, and leads to the history", async (hidden, words) => {
+		await mount();
+		const change = api.change.bind(api);
+		api.change = async (input) => ({
+			...(await change(input)),
+			...(input.undo ? { hidden } : {}),
+		});
+		await userEvent.click(
+			screen.getAllByRole("button", { name: /New entry/ })[0] as HTMLElement,
+		);
+		await userEvent.keyboard("{Escape}");
+		await press("Undo");
+		expect(await screen.findByText(words)).toBeTruthy();
+		await press("Show history");
+		expect(await screen.findByRole("dialog")).toBeTruthy();
+	});
+});

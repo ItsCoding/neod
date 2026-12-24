@@ -99,6 +99,8 @@ export type DbStoreOptions = {
 	onMessage?: (message: string) => void;
 	/** The server took a change of this device (not an undo). */
 	onSaved?: (commands: readonly DbCommand[]) => void;
+	/** An undo put away values that were typed since; the database's history keeps them. */
+	onHidden?: (count: number) => void;
 	timeZone?: string;
 	newCommandId?: () => string;
 	now?: () => number;
@@ -243,7 +245,9 @@ export class DbStore {
 		return this.snapshot;
 	};
 
-	setHandlers(handlers: Pick<DbStoreOptions, "onMessage" | "onSaved">): void {
+	setHandlers(
+		handlers: Pick<DbStoreOptions, "onMessage" | "onSaved" | "onHidden">,
+	): void {
 		Object.assign(this.options, handlers);
 	}
 
@@ -881,6 +885,9 @@ export class DbStore {
 			if (stack.length > UNDO_STEPS) stack.shift();
 			const skipped = applied.skipped[0];
 			if (skipped) this.say(skipped.message);
+			// Optional: an older server does not send it.
+			const hidden = (applied as { hidden?: number }).hidden ?? 0;
+			if (job.kind !== "change" && hidden > 0) this.options.onHidden?.(hidden);
 			if (job.kind === "change") this.options.onSaved?.(job.commands);
 			job.done?.({ ok: true });
 			this.changed();

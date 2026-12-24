@@ -207,9 +207,22 @@ export function DatabasePage({
 	const locked = readOnly || !db.online;
 	store.setReadOnly(readOnly);
 
+	const toHistory = useRef(onHistory);
+	toHistory.current = onHistory;
 	useEffect(() => {
 		store.setHandlers({
 			onMessage: (message) => toast(message, { kind: "error" }),
+			onHidden: (count) =>
+				toast(
+					`Undone. ${count.toLocaleString("en-GB")} ${count === 1 ? "value typed since is" : "values typed since are"} kept in the history.`,
+					{
+						kind: "info",
+						action: {
+							label: "Show history",
+							onClick: () => toHistory.current?.("versions"),
+						},
+					},
+				),
 			onSaved: (commands) => {
 				let message = words.current.get(commands);
 				const added = commands.find((c) => c.op === "entry.add");
