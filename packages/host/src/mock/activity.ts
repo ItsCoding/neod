@@ -1,3 +1,4 @@
+import type { DiskCounterGroup, DiskCounters } from "@neo/shared";
 import type {
 	ActivityDriver,
 	DockerDriver,
@@ -79,11 +80,81 @@ export interface MockActivityOptions {
 	processes?: Pick<ProcessScenario, "tables" | "tcp">;
 }
 
+/** When the mock host started, for the counters of disk use: twelve days before `START`, as its uptime says. */
+const BOOT = START - 12 * 86_400_000;
+/** The drives of `disk.drives` of the mock helper (see `drives.ts`), by the kernel's name. */
+const DISKS = [
+	["nvme0n1", 500e9],
+	["sda", 2000e9],
+	["sdb", 4000e9],
+] as const;
+
+/**
+ * The counters of disk use of the mock host: the same scopes as above, each on one of its drives, with a slice over the ones
+ * below it, and drives that hold the sum of the top ones and a little of their own. Every number rises with the clock.
+ */
+function mockDiskCounters(scopes: ScopeSnapshot): DiskCounters {
+	const uptimeMs = Math.max(0, scopes.at - BOOT);
+	const disks = DISKS.map(([name, sizeBytes], i) => ({
+		name,
+		seq: i + 1,
+		sizeBytes,
+		readBytes: 0,
+		writeBytes: 0,
+	}));
+	const groups = new Map<string, DiskCounterGroup>();
+	const add = (path: string, disk: number, read: number, write: number) => {
+		const group = groups.get(path) ?? { path, id: hash(path), io: [] };
+		groups.set(path, group);
+		const dev = DISKS[disk]?.[0] ?? "nvme0n1";
+		const line = group.io?.find((l) => l.dev === dev);
+		if (line) {
+			line.readBytes += read;
+			line.writeBytes += write;
+		} else
+			group.io?.push({
+				dev,
+				layer: "disk",
+				readBytes: read,
+				writeBytes: write,
+			});
+	};
+	const onDisk = (disk: number, read: number, write: number) => {
+		const found = disks[disk];
+		if (!found) return;
+		found.readBytes += read;
+		found.writeBytes += write;
+	};
+	for (const scope of scopes.scopes) {
+		const disk = scope.path.startsWith("machine.slice/") ? 1 : 0;
+		const { ioReadBytes: read, ioWriteBytes: write } = scope;
+		add(scope.path, disk, read, write);
+		const parent = scope.path.split("/")[0] ?? "";
+		if (parent !== scope.path) add(parent, disk, read, write);
+		onDisk(disk, read, write);
+	}
+	// what ended containers left in the slice, and what the file system wrote by itself
+	const seconds = Math.floor(uptimeMs / 1000);
+	add("system.slice", 0, seconds * 4000, seconds * 9000);
+	onDisk(0, seconds * 6000, seconds * 30_000);
+	onDisk(2, seconds * 2000, seconds * 1000);
+	return {
+		bootId: "00000000-0000-4000-8000-000000000001",
+		uptimeMs,
+		disks,
+		groups: [...groups.values()],
+		truncated: false,
+	};
+}
+
 export function createMockActivity(
 	options: MockActivityOptions,
 ): ActivityDriver {
 	const clock = options.clock ?? Date.now;
-	return {
+	const driver: ActivityDriver = {
+		async diskCounters() {
+			return mockDiskCounters(await driver.scopes());
+		},
 		async tcpSockets(nas) {
 			return options.processes?.tcp(nas) ?? { sockets: [], truncated: false };
 		},
@@ -176,4 +247,5 @@ export function createMockActivity(
 			};
 		},
 	};
+	return driver;
 }

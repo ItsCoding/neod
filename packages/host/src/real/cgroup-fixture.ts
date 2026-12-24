@@ -32,6 +32,14 @@ export function standardTree(): Record<string, string> {
 		"proc/meminfo":
 			"MemTotal:       16000000 kB\nMemFree:         1000000 kB\nMemAvailable:    6000000 kB\nBuffers:          100000 kB\nCached:          5000000 kB\nSwapTotal:       2000000 kB\nSwapFree:        1500000 kB\n",
 		"proc/loadavg": "0.52 0.40 0.31 2/512 12345\n",
+		"proc/sys/kernel/random/boot_id": "5f3c1a2e-7a40-4d0b-9a4c-0000000000b1\n",
+		"proc/diskstats":
+			"   8       0 sda 10 0 100 0 20 0 200 0 0 0 0\n   8       1 sda1 1 0 8 0 1 0 8 0 0 0 0\n 259       0 nvme0n1 30 0 300 0 40 0 400 0 0 0 0\n   7       0 loop0 1 0 8 0 0 0 0 0 0 0 0\n",
+		"sys/block/sda/diskseq": "2\n",
+		"sys/block/sda/size": "1000215216\n",
+		"sys/block/nvme0n1/diskseq": "1\n",
+		"sys/block/nvme0n1/size": "2000409264\n",
+		"sys/block/loop0/diskseq": "3\n",
 		"proc/uptime": "86400.50 300000.00\n",
 		"proc/pressure/cpu": "some avg10=1.25 avg60=0.80 avg300=0.50 total=100\n",
 		"proc/pressure/memory":

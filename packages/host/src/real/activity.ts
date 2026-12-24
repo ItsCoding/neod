@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { execFileResult } from "../exec.js";
 import type { ActivityDriver } from "../ports.js";
 import { type CgroupReaderOptions, readScopes } from "./cgroups.js";
+import { readDiskCounters } from "./disk-counters.js";
 import { readSystemFacts, type SysFactsOptions } from "./sysfacts.js";
 import { readTcpSockets } from "./tcp-sockets.js";
 
@@ -16,6 +17,7 @@ export function createRealActivity(
 	const self = join(options.root ?? "/", "proc", "self");
 	return {
 		scopes: () => readScopes(options),
+		diskCounters: () => readDiskCounters(options.root),
 		facts: () => readSystemFacts(options),
 		tcpSockets: (nas) => readTcpSockets(options.exec ?? execFileResult, nas),
 		// This process's own tables: the shares of the host are mounted in its mount namespace too.

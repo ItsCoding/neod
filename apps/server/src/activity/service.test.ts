@@ -62,6 +62,9 @@ function harness() {
 		async nfsTables() {
 			throw new Error("not used");
 		},
+		async diskCounters() {
+			throw new Error("not used");
+		},
 		async scopes() {
 			if (state.scopesFail) throw new Error("scopes");
 			const scope: ScopeCounters = {

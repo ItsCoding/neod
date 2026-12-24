@@ -6,7 +6,7 @@ import { type CounterSnapshot, rates } from "./rates.js";
 const KIB = 1024;
 const SECTOR_BYTES = 512;
 // Whole disks only, so partitions are not counted twice.
-const WHOLE_DISK =
+export const WHOLE_DISK =
 	/^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme\d+n\d+|mmcblk\d+)$/;
 
 /** Counters before boot: a first reading's rates are averages since boot. */

@@ -364,6 +364,7 @@ export {
 export { remoteCommand, shellQuote } from "./quote.js";
 export { createRealAddresses, networkOf } from "./real/addresses.js";
 export { createRealCaddy } from "./real/caddy.js";
+export { readDiskCounters } from "./real/disk-counters.js";
 export { createRealDocker } from "./real/docker.js";
 export { createRealHostShell } from "./real/host-exec.js";
 export { createRealLan } from "./real/lan.js";

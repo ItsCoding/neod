@@ -126,6 +126,9 @@ function world() {
 		async nfsTables() {
 			throw new Error("not used");
 		},
+		async diskCounters() {
+			throw new Error("not used");
+		},
 	};
 	const collector = new ActivityCollector({
 		activity,
@@ -468,6 +471,9 @@ describe("missing sources", () => {
 					throw new Error("not used");
 				},
 				async nfsTables() {
+					throw new Error("not used");
+				},
+				async diskCounters() {
 					throw new Error("not used");
 				},
 				async scopes() {
