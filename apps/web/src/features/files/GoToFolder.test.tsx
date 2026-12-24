@@ -26,7 +26,10 @@ const FOLDERS: Record<string, FileEntry[]> = {
 	"/home/user/Documents": [],
 };
 
-function open(why: (path: string) => string | undefined = () => undefined) {
+function open(
+	why: (path: string) => string | undefined = () => undefined,
+	down = false,
+) {
 	const list = vi.fn(async (path: string) => {
 		const entries = FOLDERS[path];
 		if (!entries) throw trpcError("Not found", "NOT_FOUND");
@@ -44,6 +47,7 @@ function open(why: (path: string) => string | undefined = () => undefined) {
 					{
 						list,
 						listKey: (path: string) => ["list", path],
+						down: () => down,
 					} as unknown as FilesApi
 				}
 				why={why}
@@ -103,6 +107,16 @@ describe("GoToFolder", () => {
 			"/mnt/neo/slow: The NAS does not answer.",
 		);
 		expect(list).not.toHaveBeenCalledWith("/mnt/neo/slow");
+	});
+
+	it("completes nothing by itself for a server that refused: each list is a sign-in", async () => {
+		const { field, list, user } = open(undefined, true);
+		await user.clear(field);
+		await user.type(field, "/home/user/Documents/");
+		expect(list).not.toHaveBeenCalled();
+		// the person's own Enter asks
+		await user.keyboard("{Enter}");
+		expect(list).toHaveBeenCalledTimes(1);
 	});
 
 	it("closes on Escape", async () => {

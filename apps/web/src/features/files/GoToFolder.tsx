@@ -47,12 +47,18 @@ export function GoToFolder({
 	const prefix = text.slice(slash + 1).toLowerCase();
 	const folder = slash < 0 ? null : resolveTyped(head, current, home);
 	const inside = (path: string) => root === undefined || isWithin(path, root);
+	// Completion is nobody's request: nothing is listed of a share or a saved server that does not answer (each question
+	// to a server is a sign-in), and a list the browser already has is used as it is.
 	const listable =
-		folder !== null && why(folder) === undefined && inside(folder);
+		folder !== null &&
+		why(folder) === undefined &&
+		inside(folder) &&
+		!api.down();
 	const listing = useQuery({
 		queryKey: api.listKey(folder ?? ""),
 		queryFn: () => api.list(folder as string),
 		enabled: listable,
+		refetchOnMount: false,
 		retry: false,
 	});
 	const options =

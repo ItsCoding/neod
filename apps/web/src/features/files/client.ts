@@ -103,6 +103,8 @@ export function useFilesApi() {
 			/** One file of an upload, to the folder and by the way of now. */
 			upload: (input: Omit<Parameters<typeof sendUpload>[0], "where">) =>
 				noting(sendUpload({ ...input, where: way.current })),
+			/** The latest thing heard of the saved server is a refusal: nothing is asked of it that the person did not ask for. */
+			down: () => heard?.down === true,
 			/** How often the saved server has refused so far: work notes it when it is queued. Always 0 elsewhere. */
 			refusals: () => heard?.refusals ?? 0,
 			/** What the saved server said, when it has refused since `refusals()` answered `count`; else undefined. */
