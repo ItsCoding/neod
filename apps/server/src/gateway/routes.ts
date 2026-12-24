@@ -10,7 +10,11 @@ import {
 	type RouteUpstream,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
-import { closeOpenings, ensureClient } from "../app-login/clients.js";
+import {
+	closeOpenings,
+	ensureClient,
+	forgetPortsWord,
+} from "../app-login/clients.js";
 import type { Db } from "../db/open.js";
 import { appGrant, gatewayRoute, stackExposure } from "../db/schema.js";
 
@@ -183,6 +187,12 @@ export function protectedBy(
 	});
 }
 
+/** Where an upstream leads. */
+const placeOf = (upstream: RouteUpstream) =>
+	"host" in upstream
+		? `${upstream.scheme}://${upstream.host}:${upstream.port}`
+		: upstream.path;
+
 /** The `gateway_route` table: one route per owner and slot, one owner and slot per label. */
 export class RouteStore {
 	constructor(
@@ -274,6 +284,8 @@ export class RouteStore {
 		if (existing) {
 			assertStaysProtected(existing.auth, wanted);
 			const auth = wanted ?? existing.auth;
+			if (placeOf(existing.upstream) !== placeOf(input.upstream))
+				forgetPortsWord(this.db, input.owner.kind, ref, slot);
 			this.db
 				.update(gatewayRoute)
 				.set({
@@ -359,6 +371,12 @@ export class RouteStore {
 
 	/** Removes exactly the route of this owner and slot (no slot is the slot `""`). */
 	remove(owner: RouteOwner): boolean {
+		forgetPortsWord(
+			this.db,
+			owner.kind,
+			ownerRefOf(owner),
+			ownerSlotOf(owner),
+		);
 		const result = this.db
 			.delete(gatewayRoute)
 			.where(
@@ -374,6 +392,7 @@ export class RouteStore {
 
 	/** Removes every route of one owner, whatever its slot; returns how many. */
 	removeAll(kind: RouteOwner["kind"], ref: string): number {
+		forgetPortsWord(this.db, kind, ref);
 		return this.db
 			.delete(gatewayRoute)
 			.where(

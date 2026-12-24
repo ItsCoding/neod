@@ -4,9 +4,10 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { stack, stackRevision } from "../db/schema.js";
 import { appLoginAttention } from "./attention.js";
-import { saveClient } from "./clients.js";
+import { RouteStore } from "../gateway/routes.js";
+import { saveClient, storedClient } from "./clients.js";
 import { directPorts } from "./ports.js";
-import { openings, type Reach } from "./settings.js";
+import { openings, type Reach, storeSignIn } from "./settings.js";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -184,6 +185,57 @@ describe("the ports that reach an app past the gateway", () => {
 		deploy(d, RESET);
 		deploy(d, PUBLISHED, { rev: 4, result: "failed" });
 		expect(directPorts(d, owner)).toEqual({ seen: true, ports: [8000] });
+	});
+
+	test("the owner's word about unseen ports goes when the address leads elsewhere or is removed", () => {
+		const d = db();
+		const routes = new RouteStore(d, () => 1);
+		const device = {
+			kind: "machine",
+			uuid: "00000000-0000-4000-8000-000000000001",
+		} as const;
+		const put = (port: number, label = "dev") =>
+			routes.put({
+				owner: device,
+				label,
+				upstream: {
+					host: "192.168.1.50",
+					port,
+					scheme: "http",
+					tlsInsecure: false,
+				},
+				access: { kind: "any" },
+			});
+		const word = () =>
+			saveClient(d, 1, device, {
+				name: "dev",
+				policy: DEFAULT_LOGIN_POLICY,
+				enabled: true,
+				portsConfirmed: true,
+			});
+		const holds = () => storedClient(d, device)?.portsConfirmed;
+		put(3000);
+		word();
+		put(3000, "house");
+		expect(holds()).toBe(true);
+		put(3001, "house");
+		expect(holds()).toBe(false);
+		word();
+		routes.remove(device);
+		expect(holds()).toBe(false);
+		word();
+		put(3001);
+		routes.removeAll("machine", device.uuid);
+		expect(holds()).toBe(false);
+	});
+
+	test("no word is kept while neod sees the ports", () => {
+		const d = db();
+		addStack(d, { deployedRev: 3 });
+		deploy(d, RESET);
+		const route = { label: "paperless", owner } as never;
+		storeSignIn(d, 1, route, DEFAULT_LOGIN_POLICY, true);
+		expect(storedClient(d, owner)?.portsConfirmed).toBe(false);
 	});
 
 	test("a deployed file neod cannot read is no sign of a closed port", () => {

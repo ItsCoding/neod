@@ -149,6 +149,9 @@ export function storeSignIn(
 		name: storedClient(db, route.owner)?.name ?? route.label,
 		policy,
 		enabled: true,
-		...(confirmUnknown ? { portsConfirmed: true } : {}),
+		// a word about ports neod does see would hold for whatever it cannot see later
+		...(confirmUnknown && !directPorts(db, route.owner).seen
+			? { portsConfirmed: true }
+			: {}),
 	});
 }

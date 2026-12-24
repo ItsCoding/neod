@@ -121,6 +121,28 @@ export function ensureClient(
 	});
 }
 
+/**
+ * The owner's word about ports neod cannot see was about the thing the address led to: it goes with the address, or when
+ * the address leads elsewhere. Without `slot`, for every address of the owner.
+ */
+export function forgetPortsWord(
+	db: Db,
+	kind: RouteOwner["kind"],
+	ref: string,
+	slot?: string,
+): void {
+	db.update(appClient)
+		.set({ portsConfirmed: false })
+		.where(
+			and(
+				eq(appClient.ownerKind, kind),
+				eq(appClient.ownerRef, ref),
+				...(slot === undefined ? [] : [eq(appClient.ownerSlot, slot)]),
+			),
+		)
+		.run();
+}
+
 /** Takes back what let visitors pass without a sign-in: a later `login` of this owner starts without it. */
 export function closeOpenings(db: Db, now: number, owner: RouteOwner): void {
 	const row = db.select().from(appClient).where(ofOwner(owner)).get();
