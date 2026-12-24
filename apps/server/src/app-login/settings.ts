@@ -11,6 +11,7 @@ import {
 import type { Db } from "../db/open.js";
 import { saveClient, storedClient } from "./clients.js";
 import { directPorts } from "./ports.js";
+import { publicForAnyone } from "./public-rules.js";
 
 // What an address's sign-in may be set to, and what a change opens.
 
@@ -131,10 +132,14 @@ export function planSignIn(
 				`neod cannot see which ports ${route.label} answers on. Whoever reaches it past neod can claim to be anyone. Send confirmUnknown: true if only neod's gateway reaches it.`,
 			);
 	}
-	return {
-		openings: openings(before, { auth: "login", policy }),
-		policy,
-	};
+	const found = openings(before, { auth: "login", policy });
+	// the other order of "no public address for anyone beside a sign-in" (`public-rules.ts`): the address was there first
+	const open = route.auth === "login" ? null : publicForAnyone(db, route);
+	if (open)
+		found.push(
+			`the public address ${open} lets anyone in without this sign-in`,
+		);
+	return { openings: found, policy };
 }
 
 /** Stores the rules of a `login` address; the value of the address itself is the gateway's. */

@@ -141,6 +141,8 @@ export interface Opening {
 	what: string;
 	/** The label of the protected address. */
 	label: string;
+	/** What to do instead where the call cannot carry the password step; default: `openFirst(label)`. */
+	instead?: string;
 }
 
 /** The owner's password step for such a call: it throws when the call may not go on. */

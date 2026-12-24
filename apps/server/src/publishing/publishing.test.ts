@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -13,18 +14,21 @@ import {
 	ownerSlotOf,
 	type TcpUpstream,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { saveClient, storedClient } from "../app-login/clients.js";
+import { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
 import { appPublic, publicHostname, stackExposure } from "../db/schema.js";
 import { reserveLabel } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
 import { machineUpstreamCheck } from "../machines/web-address.js";
 import { appRouter } from "../routers/index.js";
+import { SecretStore } from "../secrets/store.js";
 import { ProxyIpam } from "../stacks/ipam.js";
 import {
 	inlineInput,
@@ -2442,5 +2446,244 @@ describe("the router", { timeout: 30_000 }, () => {
 			{ action: "stack.publishing.internal-off", target: "blog blog" },
 			{ action: "stack.publishing.internal-remove", target: "blog blog" },
 		]);
+	});
+});
+
+describe("publishing: a public address beside a name that asks for sign-in", {
+	timeout: 60_000,
+}, () => {
+	const BASE = "example.test";
+	const ANYONE = { mode: "public" as const };
+	const NAMED = { mode: "access" as const, emails: ["sam@example.com"] };
+	const spec = (access: object, label = "out") => ({
+		label,
+		zone: BASE,
+		service: "web",
+		port: 8080,
+		access: access as never,
+	});
+
+	/** The owner's calls: the panel's session, and whether the password was just asked. */
+	async function world(features = ["gateway", "docker", "app-login"]) {
+		const cloudflare = new CloudflareService({
+			db: h.db,
+			secrets: new SecretStore(h.db, randomBytes(32), () => h.now.value),
+			clock: () => h.now.value,
+			gateway,
+			refreshTunnel: () => publishing.refreshTunnel(),
+			api: fake.api,
+			certsUrl: fake.certs,
+			caddyPort: 8444,
+			stacks: h.service.store,
+			services: async () => ["web", "api"],
+			sleep: async () => {},
+			log: () => {},
+			audit: () => {},
+			onError: (e) => errors.push(e),
+		});
+		await cloudflare.setToken(TOKEN);
+		await cloudflare.accessDefaults({
+			teamDomain: fake.team,
+			sessionDuration: "24h",
+			defaultEmails: ["sam@example.com"],
+		});
+		await cloudflare.createTunnel("neo-host");
+		const step = { confirmed: true };
+		const caller = (over: object = {}) =>
+			appRouter.createCaller({
+				session: {
+					id: "s1",
+					ownerId: "owner",
+					expiresAt: h.now.value + 3_600_000,
+				},
+				ip: "192.168.1.9",
+				network: "lan",
+				peer: "127.0.0.1",
+				forwardedProto: "https",
+				listener: "internal",
+				origin: "https://neo.lab.example.test",
+				policy: { transportMode: () => "gateway" },
+				services: { gateway, publishing, stacks: h.service, cloudflare },
+				deps: {
+					db: h.db,
+					clock: () => h.now.value,
+					config: { features },
+					auth: {
+						isActive: () => true,
+						consumeCritical: () => {
+							if (!step.confirmed)
+								throw new NeoError("FORBIDDEN", "Confirm with your password");
+							step.confirmed = false;
+						},
+					},
+				},
+				csrf: { valid: () => true },
+				csrfHeader: "csrf",
+				...over,
+			} as unknown as Context).stacks.publishing;
+		const names = () =>
+			h.db
+				.select()
+				.from(publicHostname)
+				.all()
+				.map((r) => [r.hostname, (r.access as { mode: string }).mode]);
+		return { cloudflare, caller, step, names };
+	}
+
+	/** A deployed stack whose name `blog` asks for sign-in with neod, on `web`. */
+	async function guarded() {
+		await make("blog");
+		await addName("blog", { auth: "login" });
+		await deployed("blog");
+	}
+
+	const add = (access: object, widen?: boolean) => ({
+		name: "blog",
+		spec: spec(access),
+		...(widen ? { widen } : {}),
+	});
+
+	test("one for anyone needs widen and the password; a token and the Assistant are refused", async () => {
+		await guarded();
+		const { caller, step, names } = await world();
+		await expect(
+			caller({ assistant: { chatId: "c1" } }).hostnames.add(add(ANYONE, true)),
+		).rejects.toThrow();
+		await expect(
+			caller({ apiToken: { id: "t1" } }).hostnames.add(add(ANYONE, true)),
+		).rejects.toThrow();
+		expect(step.confirmed).toBe(true);
+		await expect(caller().hostnames.add(add(ANYONE))).rejects.toThrow(
+			/asks for sign-in with neod.*Send widen: true/,
+		);
+		step.confirmed = false;
+		await expect(caller().hostnames.add(add(ANYONE, true))).rejects.toThrow(
+			/Confirm/,
+		);
+		expect(names()).toEqual([]);
+		step.confirmed = true;
+		await caller().hostnames.add(add(ANYONE, true));
+		expect(names()).toEqual([["out.example.test", "public"]]);
+	});
+
+	test("one behind Access goes in as before, and changing it to anyone asks", async () => {
+		await guarded();
+		const { caller, step, names } = await world();
+		step.confirmed = false;
+		await caller().hostnames.add(add(NAMED));
+		const id = h.db.select().from(publicHostname).get()?.id ?? "";
+		await expect(
+			caller({ apiToken: { id: "t1" } }).hostnames.update({
+				id,
+				access: ANYONE,
+				widen: true,
+			}),
+		).rejects.toThrow();
+		await expect(
+			caller().hostnames.update({ id, access: ANYONE }),
+		).rejects.toThrow(/widen: true/);
+		expect(names()[0]?.[1]).toBe("access");
+		step.confirmed = true;
+		await caller().hostnames.update({ id, access: ANYONE, widen: true });
+		expect(names()[0]?.[1]).toBe("public");
+		expect(step.confirmed).toBe(false);
+	});
+
+	test("an app without a sign-in is as before", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		const { caller, step, names } = await world();
+		step.confirmed = false;
+		await caller().hostnames.add(add(ANYONE));
+		expect(names()).toEqual([["out.example.test", "public"]]);
+	});
+
+	test("the sign-in switched on second says so too", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const { caller, step } = await world();
+		await caller().hostnames.add(add(ANYONE));
+		const second = {
+			name: "blog",
+			label: "side",
+			service: "web",
+			port: 8080,
+			auth: "login" as const,
+		};
+		await expect(caller().addInternal(second)).rejects.toThrow(
+			/out\.example\.test is a public address for anyone.*Send widen: true/,
+		);
+		await expect(
+			caller({ apiToken: { id: "t1" } }).addInternal({
+				...second,
+				widen: true,
+			}),
+		).rejects.toThrow();
+		const blog = await nameId("blog", 0);
+		await expect(
+			caller().updateInternal({ name: "blog", id: blog, auth: "login" }),
+		).rejects.toThrow(/is a public address for anyone/);
+		step.confirmed = true;
+		await caller().addInternal({ ...second, widen: true });
+		expect(step.confirmed).toBe(false);
+		// a name that has its sign-in already asks nothing for another change
+		const side = await nameId("blog", 1);
+		await caller().updateInternal({ name: "blog", id: side, label: "aside" });
+	});
+
+	test("switching Tell the app off asks for the password, also beside an opening with one", async () => {
+		await guarded();
+		const { caller, step } = await world();
+		await caller().hostnames.add(add(NAMED));
+		const id = h.db.select().from(publicHostname).get()?.id ?? "";
+		const told = () =>
+			h.db.select().from(appPublic).where(eq(appPublic.hostnameId, id)).get()
+				?.tellApp;
+		step.confirmed = false;
+		const shown = await caller().hostnames.update({ id, tellApp: true });
+		expect(shown.hostnames?.[0]?.tellApp).toBe(true);
+		expect(told()).toBe(true);
+		await expect(
+			caller({ assistant: { chatId: "c1" } }).hostnames.update({
+				id,
+				tellApp: false,
+			}),
+		).rejects.toThrow();
+		await expect(
+			caller({ apiToken: { id: "t1" } }).hostnames.update({
+				id,
+				tellApp: false,
+			}),
+		).rejects.toThrow();
+		await expect(
+			caller().hostnames.update({ id, tellApp: false }),
+		).rejects.toThrow(/Confirm/);
+		await expect(
+			caller().hostnames.update({ id, access: ANYONE, widen: true }),
+		).rejects.toThrow(/cannot be a public address for anyone/);
+		expect(told()).toBe(true);
+		step.confirmed = true;
+		await caller().hostnames.update({
+			id,
+			tellApp: false,
+			access: ANYONE,
+			widen: true,
+		});
+		expect(told()).toBe(false);
+	});
+
+	test("without the feature nothing can be told", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		const { caller } = await world(["gateway", "docker"]);
+		await caller().hostnames.add(add(NAMED));
+		const id = h.db.select().from(publicHostname).get()?.id ?? "";
+		await expect(
+			caller().hostnames.update({ id, tellApp: true }),
+		).rejects.toThrow(/app-login/);
 	});
 });

@@ -1,0 +1,176 @@
+import { DEFAULT_LOGIN_POLICY, type GatewayRoute, NeoError } from "@neo/shared";
+import { and, eq } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { publicHostname, stackExposure } from "../db/schema.js";
+import { type AllowOpening, assertOpeningAllowed } from "../gateway/routes.js";
+import { publicName } from "./public-names.js";
+import { openings, type Reach } from "./settings.js";
+
+// What may stand beside what, between the public names of an app and its sign-in with neod. "The same app": the same
+// service of a stack, or the same machine. A name that tells the app who signed in holds to it by port.
+
+/** A public name as it is, or as a change would leave it. */
+export interface PublicState {
+	/** Null: not added yet. */
+	id: string | null;
+	kind: "stack" | "machine";
+	stackId: string | null;
+	machineId: string | null;
+	service: string | null;
+	port: number | null;
+	hostname: string;
+	mode: "public" | "access";
+	enabled: boolean;
+	tellApp: boolean;
+}
+
+const SIGN_IN: Reach = { auth: "login", policy: DEFAULT_LOGIN_POLICY };
+
+/** Whether this name lets in more than the sign-in does: anyone, without one. */
+const opens = (name: PublicState) =>
+	openings(SIGN_IN, {
+		auth: name.mode === "public" && name.enabled ? "none" : "login",
+		policy: null,
+	}).length > 0;
+
+/** The label of an address at home of the same app that asks for sign-in with neod; null: none does. */
+function signInBeside(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	name: PublicState,
+): string | null {
+	if (name.kind === "stack")
+		return (
+			db
+				.select({ label: stackExposure.label })
+				.from(stackExposure)
+				.where(
+					and(
+						eq(stackExposure.stackId, name.stackId ?? ""),
+						eq(stackExposure.service, name.service ?? ""),
+						eq(stackExposure.auth, "login"),
+					),
+				)
+				.get()?.label ?? null
+		);
+	return (
+		routes.find(
+			(r) =>
+				r.auth === "login" &&
+				r.owner.kind === "machine" &&
+				r.owner.uuid === name.machineId,
+		)?.label ?? null
+	);
+}
+
+/** The enabled public names of the same app, without `name` itself. */
+function others(db: Db, name: PublicState) {
+	return db
+		.select()
+		.from(publicHostname)
+		.where(eq(publicHostname.enabled, true))
+		.all()
+		.filter(
+			(row) =>
+				row.id !== name.id &&
+				row.kind === name.kind &&
+				(name.kind === "stack"
+					? row.stackId === name.stackId && row.service === name.service
+					: row.machineId === name.machineId),
+		);
+}
+
+const modeOf = (access: unknown): "public" | "access" =>
+	(access as { mode?: unknown } | null)?.mode === "public"
+		? "public"
+		: "access";
+
+/**
+ * Checks a public name that is added (`before` null) or changed, before anything is written. A name that tells the app
+ * is never a public address for anyone, and none stands beside it. A public address for anyone beside a sign-in with neod
+ * needs the owner's step (`allow`), as a direct port or an open name at home does. Throws NeoError.
+ */
+export function assertPublicNameAllowed(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	after: PublicState,
+	before: PublicState | null,
+	allow?: AllowOpening,
+): void {
+	const invalid = (message: string): never => {
+		throw new NeoError("INVALID", message);
+	};
+	if (after.tellApp && after.mode === "public")
+		invalid(
+			`${after.hostname} tells the app who signed in, so it cannot be a public address for anyone. Switch that off first.`,
+		);
+	const beside = others(db, after).filter((row) => row.port === after.port);
+	if (after.mode === "public") {
+		const told = beside.find((row) => publicName(db, row.id).tellApp);
+		if (told)
+			invalid(
+				`${told.hostname} tells the app who signed in, and ${after.hostname} would be a public address for anyone beside it. Switch that off there first.`,
+			);
+	}
+	if (after.tellApp) {
+		const open = beside.find((row) => modeOf(row.access) === "public");
+		if (open)
+			invalid(
+				`${open.hostname} is a public address for anyone and leads to the same app. Remove it or put it behind Cloudflare Access first.`,
+			);
+	}
+	if (!opens(after)) return;
+	const label = signInBeside(db, routes, after);
+	if (label === null) return;
+	// open beside the same sign-in already: nothing opens that was closed
+	if (before && opens(before) && signInBeside(db, routes, before) === label)
+		return;
+	assertOpeningAllowed(
+		{
+			what: `${label} asks for sign-in with neod, and ${after.hostname} would reach the same app without it`,
+			label,
+		},
+		allow,
+	);
+}
+
+/**
+ * The public name for anyone that reaches what the address `route` leads to; null: none does. For the other order: the
+ * sign-in is switched on while such a name stands.
+ */
+export function publicForAnyone(db: Db, route: GatewayRoute): string | null {
+	const owner = route.owner;
+	let rows: (typeof publicHostname.$inferSelect)[] = [];
+	if (owner.kind === "machine")
+		rows = db
+			.select()
+			.from(publicHostname)
+			.where(eq(publicHostname.machineId, owner.uuid))
+			.all();
+	if (owner.kind === "stack") {
+		const service = db
+			.select({ service: stackExposure.service })
+			.from(stackExposure)
+			.where(eq(stackExposure.id, owner.slot ?? ""))
+			.get()?.service;
+		if (service !== undefined)
+			rows = publicNamesOfService(db, owner.id, service);
+	}
+	return (
+		rows.find((row) => row.enabled && modeOf(row.access) === "public")
+			?.hostname ?? null
+	);
+}
+
+export function publicNamesOfService(db: Db, stackId: string, service: string) {
+	return db
+		.select()
+		.from(publicHostname)
+		.where(
+			and(
+				eq(publicHostname.stackId, stackId),
+				eq(publicHostname.service, service),
+			),
+		)
+		.all();
+}

@@ -88,12 +88,14 @@ import {
 	writeStorageSettings,
 } from "../machines/storage-settings.js";
 import {
+	allowOpening,
 	authedProcedure,
 	consoleShellProcedure,
 	criticalProcedure,
 	router,
 	sessionActive,
 } from "../trpc.js";
+import { publicNameSteps } from "./public-tell.js";
 import { Ok } from "./stub.js";
 
 /** The machine service, or UNAVAILABLE when `machines` is not in the features list. */
@@ -1091,15 +1093,19 @@ export const machinesRouter = router({
 			.output(z.array(PublicHostname))
 			.mutation(async ({ ctx, input }) => {
 				const cloudflare = machinePublishingOf(ctx);
-				const view = await cloudflare.addMachineHostname(input.machine, {
-					label: input.label,
-					zone: input.zone,
-					access: input.access,
-					target: input.target,
-					...(input.acknowledgeInfrastructure
-						? { acknowledgeInfrastructure: true }
-						: {}),
-				});
+				const view = await cloudflare.addMachineHostname(
+					input.machine,
+					{
+						label: input.label,
+						zone: input.zone,
+						access: input.access,
+						target: input.target,
+						...(input.acknowledgeInfrastructure
+							? { acknowledgeInfrastructure: true }
+							: {}),
+					},
+					{ allow: allowOpening(ctx, input.widen) },
+				);
 				auditMachine(ctx, "machine.publishing.hostname-add", view.hostname);
 				return namesOfMachine(cloudflare, input.machine);
 			}),
@@ -1110,7 +1116,8 @@ export const machinesRouter = router({
 				const cloudflare = machinePublishingOf(ctx);
 				// before anything is changed: only a machine's own name is edited here
 				const machine = cloudflare.machineNameOfHostname(input.id);
-				const view = await cloudflare.updateHostname(input);
+				const allow = publicNameSteps(ctx, input);
+				const view = await cloudflare.updateHostname(input, { allow });
 				auditMachine(ctx, "machine.publishing.hostname-update", view.hostname);
 				return namesOfMachine(cloudflare, machine);
 			}),

@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
 	type AccessDefaultsInput,
-	type AccessPolicy,
+	AccessPolicy,
 	type AttentionItem,
 	type CloudflareStatus,
 	DnsLabel,
+	type GatewayRoute,
 	type HealthFinding,
 	type HealthFixInput,
 	type HealthReport,
@@ -21,9 +22,23 @@ import {
 	type SetDefaultIdpsResult,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
-import { createAccessAudiences } from "../app-login/public-names.js";
+import {
+	createAccessAudiences,
+	publicName,
+} from "../app-login/public-names.js";
+import {
+	assertPublicNameAllowed,
+	type PublicState,
+} from "../app-login/public-rules.js";
+import {
+	planTellApp,
+	renewedAudience,
+	stateOfRow,
+	toldFields,
+} from "../app-login/public-tell.js";
 import type { Db } from "../db/open.js";
-import { publicHostname } from "../db/schema.js";
+import { appPublic, publicHostname } from "../db/schema.js";
+import type { AllowOpening } from "../gateway/routes.js";
 import type { SecretStore } from "../secrets/store.js";
 import * as access from "./access.js";
 import { createJwtVerifier, type JwtVerifier } from "./access-jwt.js";
@@ -75,11 +90,22 @@ export interface TunnelProcess {
 	}>;
 }
 
+/** How a call may open a name beside an app's sign-in; without it such a change is refused. */
+export interface OpeningStep {
+	allow?: AllowOpening | undefined;
+}
+
 export interface CloudflareServiceOptions {
 	db: Db;
 	secrets: SecretStore;
 	clock: () => number;
-	gateway: { names(): { base: string; sub: string } | null } | undefined;
+	gateway:
+		| {
+				names(): { base: string; sub: string } | null;
+				/** The home addresses, to tell which apps ask for sign-in with neod. */
+				routes?(): GatewayRoute[];
+		  }
+		| undefined;
 	/** The tunnel server's input is rebuilt from `public_hostname` and handed to Caddy. */
 	refreshTunnel: () => Promise<void>;
 	/** `NEO_CLOUDFLARE_API`. */
@@ -787,14 +813,14 @@ export class CloudflareService {
 			if (r.kind === "machine" && r.machineId) {
 				const machine = this.o.machines?.byId(r.machineId);
 				if (machine)
-					return [rowView(r, { stack: null, machine: machine.name })];
+					return [this.shown(r, { stack: null, machine: machine.name })];
 				return this.machineGone(r)
-					? [rowView(r, { stack: null, machine: null, orphan: true })]
+					? [this.shown(r, { stack: null, machine: null, orphan: true })]
 					: [];
 			}
 			if (r.kind !== "stack" || !r.stackId) return [];
 			const stack = this.o.stacks.byId(r.stackId);
-			return stack ? [rowView(r, { stack: stack.name, machine: null })] : [];
+			return stack ? [this.shown(r, { stack: stack.name, machine: null })] : [];
 		});
 	}
 
@@ -810,6 +836,7 @@ export class CloudflareService {
 			target: MachineTarget;
 			acknowledgeInfrastructure?: boolean;
 		},
+		opening: OpeningStep = {},
 	): Promise<PublicHostname> {
 		const machine = this.o.machines?.byName(machineName);
 		if (!machine)
@@ -846,6 +873,7 @@ export class CloudflareService {
 					spec.acknowledgeInfrastructure === true,
 				);
 				const view = await this.addRow({
+					allow: opening.allow,
 					kind: "machine",
 					stackId: null,
 					machineId: machine.id,
@@ -1025,6 +1053,7 @@ export class CloudflareService {
 	async addHostname(
 		stackName: string,
 		spec: HostnameSpec,
+		opening: OpeningStep = {},
 	): Promise<PublicHostname> {
 		const stack = this.o.stacks.byName(stackName);
 		if (!stack) throw new NeoError("NOT_FOUND", `No stack named ${stackName}`);
@@ -1051,7 +1080,42 @@ export class CloudflareService {
 				port: spec.port,
 				policy: spec.access,
 				stackName,
+				allow: opening.allow,
 			}),
+		);
+	}
+
+	private writeAppPublic(
+		hostnameId: string,
+		values: Partial<typeof appPublic.$inferInsert>,
+	): void {
+		this.o.db
+			.insert(appPublic)
+			.values({ hostnameId, ...values })
+			.onConflictDoUpdate({ target: appPublic.hostnameId, set: values })
+			.run();
+	}
+
+	/** The row as a view, with whether its app is told who signed in. */
+	private shown(
+		row: HostRow,
+		extra: Parameters<typeof rowView>[1],
+	): PublicHostname {
+		return { ...rowView(row, extra), ...toldFields(this.o.db, row) };
+	}
+
+	/** What may stand beside what (`app-login/public-rules.ts`), before anything is written. */
+	private checkPublic(
+		after: PublicState,
+		before: PublicState | null,
+		allow: AllowOpening | undefined,
+	): void {
+		assertPublicNameAllowed(
+			this.o.db,
+			this.o.gateway?.routes?.() ?? [],
+			after,
+			before,
+			allow,
 		);
 	}
 
@@ -1069,6 +1133,7 @@ export class CloudflareService {
 		machineTlsInsecure?: boolean;
 		policy: AccessPolicy;
 		stackName: string | null;
+		allow?: AllowOpening | undefined;
 	}): Promise<PublicHostname> {
 		const needs: RequiredScope[] = ["tunnel_edit", "zone_read", "dns_edit"];
 		if (a.policy.mode === "access")
@@ -1084,6 +1149,23 @@ export class CloudflareService {
 			throw new NeoError(
 				"FORBIDDEN",
 				"Set up Cloudflare Access (the team and the login methods) before a name needs it",
+			);
+		if (a.kind === "stack" || a.kind === "machine")
+			this.checkPublic(
+				{
+					id: null,
+					kind: a.kind,
+					stackId: a.stackId,
+					machineId: a.machineId ?? null,
+					service: a.service,
+					port: a.port,
+					hostname,
+					mode: a.policy.mode,
+					enabled: true,
+					tellApp: false,
+				},
+				null,
+				a.allow,
 			);
 		const id = randomUUID();
 		const comment = dns.ownerComment(a.kind, id);
@@ -1188,7 +1270,7 @@ export class CloudflareService {
 	private viewOf(id: string): PublicHostname {
 		const row = this.row(id);
 		if (row.kind === "machine")
-			return rowView(row, {
+			return this.shown(row, {
 				stack: null,
 				// a machine that is gone while its name is being removed has no name any more
 				machine:
@@ -1196,13 +1278,16 @@ export class CloudflareService {
 					"unknown",
 			});
 		const stack = row.stackId ? this.o.stacks.byId(row.stackId) : null;
-		return rowView(row, {
+		return this.shown(row, {
 			stack: stack?.name ?? row.kind,
 			machine: null,
 		});
 	}
 
-	async updateHostname(input: HostnameUpdateInput): Promise<PublicHostname> {
+	async updateHostname(
+		input: HostnameUpdateInput,
+		opening: OpeningStep = {},
+	): Promise<PublicHostname> {
 		return this.serial(async () => {
 			const row = this.row(input.id);
 			if (row.kind !== "stack" && row.kind !== "machine")
@@ -1221,6 +1306,28 @@ export class CloudflareService {
 				);
 			if (row.kind === "stack" && input.target !== undefined)
 				throw new NeoError("INVALID", "Only a machine's name has a target");
+			const before = stateOfRow(this.o.db, row);
+			const after: PublicState = {
+				...before,
+				service: input.service ?? row.service,
+				port: input.port ?? input.target?.port ?? row.port,
+				mode: input.access?.mode ?? before.mode,
+				enabled: input.enabled ?? row.enabled,
+				tellApp: input.tellApp ?? before.tellApp,
+			};
+			this.checkPublic(after, before, opening.allow);
+			const tell =
+				input.tellApp === undefined
+					? null
+					: planTellApp(
+							this.o.db,
+							after,
+							input.tellApp,
+							input.confirmNoOtherWay === true,
+						);
+			// a name pointed at another service or port: its passes are for another app from now on
+			const renewed = renewedAudience(this.o.db, before, after);
+			const audienceBefore = publicName(this.o.db, row.id).passAudience;
 			const needs: RequiredScope[] = ["tunnel_edit"];
 			if (input.access) needs.push("access_apps_edit", "access_org_read");
 			const { s, client } = await this.writable(needs);
@@ -1267,13 +1374,22 @@ export class CloudflareService {
 								`The stack has no service named ${input.service}`,
 							);
 					}
-					this.setRow(row.id, {
-						service: input.service ?? row.service,
-						port: input.port ?? row.port,
+					this.o.db.transaction(() => {
+						this.setRow(row.id, {
+							service: input.service ?? row.service,
+							port: input.port ?? row.port,
+						});
+						if (renewed) this.writeAppPublic(row.id, { passAudience: renewed });
 					});
 				}
 				if (input.access) await this.changeAccess(d, s, row, input.access);
-				if (target) this.setRow(row.id, target);
+				if (target) {
+					const pointed = target;
+					this.o.db.transaction(() => {
+						this.setRow(row.id, pointed);
+						if (renewed) this.writeAppPublic(row.id, { passAudience: renewed });
+					});
+				}
 				try {
 					if (input.enabled !== undefined && input.enabled !== row.enabled) {
 						this.setRow(row.id, { enabled: input.enabled });
@@ -1285,12 +1401,25 @@ export class CloudflareService {
 					if (target) {
 						// the tunnel did not take the new target: the row says what is served again
 						this.setRow(row.id, previousTarget);
+						if (renewed)
+							this.writeAppPublic(row.id, { passAudience: audienceBefore });
 						await this.refreshTunnelQuietly();
 					}
 					throw error;
 				}
 			} catch (error) {
 				return fail(error);
+			}
+			if (tell) {
+				this.writeAppPublic(row.id, {
+					...tell,
+					...(renewed ? { passAudience: renewed } : {}),
+				});
+				if (tell.tellApp !== before.tellApp)
+					this.o.audit(
+						`app-login.public.changed ${tell.tellApp ? "on" : "off"}`,
+						row.id,
+					);
 			}
 			if (target)
 				this.o.audit(

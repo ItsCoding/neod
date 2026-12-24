@@ -1,0 +1,411 @@
+import { randomBytes } from "node:crypto";
+import { DEFAULT_LOGIN_POLICY, type GatewayRoute, NeoError } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	type FakeCloudflare,
+	startFakeCloudflare,
+} from "../../../../tests/fakes/fake-cloudflare.js";
+import { writeAudit } from "../auth/audit.js";
+import {
+	CloudflareService,
+	type CloudflareServiceOptions,
+} from "../cloudflare/service.js";
+import { runMigrations } from "../db/migrate.js";
+import { type Db, openDb } from "../db/open.js";
+import {
+	appPublic,
+	audit,
+	publicHostname,
+	stack,
+	stackExposure,
+} from "../db/schema.js";
+import { SecretStore } from "../secrets/store.js";
+import { saveClient } from "./clients.js";
+import {
+	assertPublicNameAllowed,
+	type PublicState,
+	publicForAnyone,
+} from "./public-rules.js";
+import { planSignIn } from "./settings.js";
+
+const TOKEN = "cf_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
+const BASE = "example.test";
+const STACK = "stack000001a";
+const MACHINE = "11111111-2222-4333-8444-555555555555";
+
+let db: Db;
+const cleanup: Array<() => unknown> = [];
+beforeEach(() => {
+	db = openDb(":memory:");
+	runMigrations(db);
+	db.insert(stack)
+		.values({
+			id: STACK,
+			name: "music",
+			sourceKind: "inline",
+			source: {},
+			tags: [],
+			autoDeploy: {},
+			restartPolicy: "unless-stopped",
+			hooks: [],
+			limits: {},
+			createdAt: 1,
+			updatedAt: 1,
+		})
+		.run();
+});
+afterEach(async () => {
+	for (const fn of cleanup.splice(0).reverse()) await fn();
+	db.$client.close();
+});
+
+/** A home address of the stack. */
+const home = (
+	id: string,
+	over: Partial<typeof stackExposure.$inferInsert> = {},
+) =>
+	db
+		.insert(stackExposure)
+		.values({
+			id,
+			stackId: STACK,
+			label: id,
+			service: "web",
+			port: 8080,
+			access: { kind: "any" },
+			auth: "login",
+			updatedAt: 1,
+			...over,
+		})
+		.run();
+
+const name = (over: Partial<PublicState> = {}): PublicState => ({
+	id: "h1",
+	kind: "stack",
+	stackId: STACK,
+	machineId: null,
+	service: "web",
+	port: 8080,
+	hostname: `music.${BASE}`,
+	mode: "public",
+	enabled: true,
+	tellApp: false,
+	...over,
+});
+
+/** A name that is stored, so that another one can stand beside it. */
+const stored = (over: Partial<PublicState> = {}) => {
+	const n = name({ id: "h2", hostname: `other.${BASE}`, ...over });
+	db.insert(publicHostname)
+		.values({
+			id: n.id as string,
+			kind: n.kind,
+			stackId: n.stackId,
+			machineId: n.machineId,
+			hostname: n.hostname,
+			zone: BASE,
+			service: n.service,
+			port: n.port,
+			enabled: n.enabled,
+			access:
+				n.mode === "public"
+					? { mode: "public" }
+					: { mode: "access", emails: ["sam@example.com"] },
+			createdAt: 1,
+		})
+		.run();
+	if (n.tellApp)
+		db.insert(appPublic)
+			.values({ hostnameId: n.id as string, tellApp: true })
+			.run();
+	return n;
+};
+
+/** What the check asks the owner for; empty: nothing opens. */
+const asked = (
+	after: PublicState,
+	before: PublicState | null = null,
+	routes: GatewayRoute[] = [],
+): string[] => {
+	const found: string[] = [];
+	assertPublicNameAllowed(db, routes, after, before, ({ what }) => {
+		found.push(what);
+	});
+	return found;
+};
+
+describe("a public address for anyone beside the sign-in with neod", () => {
+	test("is asked for, in the words of the other openings", () => {
+		home("music");
+		expect(asked(name())).toEqual([
+			`music asks for sign-in with neod, and music.${BASE} would reach the same app without it`,
+		]);
+	});
+
+	test("without the owner's step it is refused", () => {
+		home("music");
+		expect(() => assertPublicNameAllowed(db, [], name(), null)).toThrow(
+			/would reach the same app without it/,
+		);
+	});
+
+	test.each([
+		["behind Cloudflare Access", { mode: "access" }],
+		["switched off", { enabled: false }],
+		["for another service", { service: "api" }],
+	] as const)("%s nothing is asked", (_, over) => {
+		home("music");
+		expect(asked(name(over))).toEqual([]);
+	});
+
+	test("an app without a sign-in is as before", () => {
+		home("music", { auth: "none" });
+		expect(asked(name())).toEqual([]);
+		expect(() => assertPublicNameAllowed(db, [], name(), null)).not.toThrow();
+	});
+
+	test("is asked when a name is changed to it, and not again for a name that is open already", () => {
+		home("music");
+		const behind = name({ mode: "access" });
+		expect(asked(name(), behind)).toHaveLength(1);
+		expect(asked(name(), name({ enabled: false }))).toHaveLength(1);
+		expect(asked(name(), name({ service: "api" }))).toHaveLength(1);
+		expect(asked(name(), name())).toEqual([]);
+		// closing asks nothing
+		expect(asked(behind, name())).toEqual([]);
+	});
+
+	test("a machine's name, beside an address of that machine", () => {
+		const route = {
+			id: "r".repeat(12),
+			label: "nas",
+			auth: "login",
+			owner: { kind: "machine", uuid: MACHINE },
+			upstream: {
+				host: "192.168.1.60",
+				port: 5000,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+		} as unknown as GatewayRoute;
+		const machine = name({
+			kind: "machine",
+			stackId: null,
+			machineId: MACHINE,
+			service: null,
+			port: 80,
+		});
+		expect(asked(machine, null, [route])).toHaveLength(1);
+		expect(asked(machine, null, [])).toEqual([]);
+	});
+});
+
+describe("beside a name that tells the app", () => {
+	test("no public address for anyone goes in, also with the owner's step", () => {
+		stored({ mode: "access", tellApp: true });
+		expect(() => asked(name())).toThrow(/tells the app who signed in/);
+	});
+
+	test("one behind Access does, and one for another port", () => {
+		stored({ mode: "access", tellApp: true });
+		expect(asked(name({ mode: "access" }))).toEqual([]);
+		expect(asked(name({ port: 9000 }))).toEqual([]);
+	});
+
+	test("the name itself cannot become a public address for anyone", () => {
+		expect(() =>
+			asked(name({ tellApp: true }), name({ mode: "access", tellApp: true })),
+		).toThrow(/cannot be a public address for anyone/);
+	});
+
+	test("a name cannot tell beside a public address for anyone", () => {
+		stored();
+		expect(() =>
+			asked(name({ mode: "access", tellApp: true }), name({ mode: "access" })),
+		).toThrow(/is a public address for anyone/);
+	});
+});
+
+describe("the public address first, the sign-in second", () => {
+	const route = (slot: string) =>
+		({
+			label: slot,
+			owner: { kind: "stack", id: STACK, slot },
+		}) as unknown as GatewayRoute;
+
+	test("says which public address lets anyone in", () => {
+		home("music", { auth: "none" });
+		stored();
+		expect(publicForAnyone(db, route("music"))).toBe(`other.${BASE}`);
+	});
+
+	test("the sign-in that is switched on beside it is something the owner is asked about", () => {
+		home("music", { auth: "none" });
+		stored();
+		const address = { ...route("music"), auth: "none" } as GatewayRoute;
+		const plan = planSignIn(db, address, { id: "x", auth: "login" });
+		expect(plan.openings).toEqual([
+			`the public address other.${BASE} lets anyone in without this sign-in`,
+		]);
+		// an address that has its sign-in already asks nothing for another change of it
+		const signedIn = { ...address, auth: "login" } as GatewayRoute;
+		expect(
+			planSignIn(db, signedIn, { id: "x", auth: "login" }).openings,
+		).toEqual([]);
+	});
+
+	test.each([
+		["behind Access", { mode: "access" }],
+		["switched off", { enabled: false }],
+		["of another service", { service: "api" }],
+	] as const)("none %s", (_, over) => {
+		home("music", { auth: "none" });
+		stored(over);
+		expect(publicForAnyone(db, route("music"))).toBeNull();
+	});
+});
+
+// ---- where the names are added and changed --------------------------------------------------------------------------
+
+describe("the public names of the Cloudflare service", () => {
+	let fake: FakeCloudflare;
+	let svc: CloudflareService;
+
+	beforeEach(async () => {
+		fake = await startFakeCloudflare({
+			zones: [BASE],
+			tokens: { [TOKEN]: {} },
+		});
+		const secrets = new SecretStore(db, randomBytes(32), () => 1);
+		const stacks = [
+			{ id: STACK, name: "music", autoDeploy: { mode: "manual" } },
+		];
+		const options: CloudflareServiceOptions = {
+			db,
+			secrets,
+			clock: () => 1_800_000_000_000,
+			gateway: { names: () => ({ base: BASE, sub: "lab" }), routes: () => [] },
+			refreshTunnel: async () => {},
+			api: fake.api,
+			certsUrl: fake.certs,
+			caddyPort: 8444,
+			stacks: {
+				byName: (n) => stacks.find((s) => s.name === n) ?? null,
+				byId: (i) => stacks.find((s) => s.id === i) ?? null,
+				list: () => stacks,
+			},
+			services: async () => ["web", "api"],
+			sleep: async () => {},
+			log: () => {},
+			audit: (action, target) => writeAudit(db, 1, { action, target }),
+			onError: () => {},
+		};
+		svc = new CloudflareService(options);
+		cleanup.push(async () => {
+			svc.stop();
+			await fake.close();
+		});
+		await svc.setToken(TOKEN);
+		await svc.accessDefaults({
+			teamDomain: fake.team,
+			sessionDuration: "24h",
+			defaultEmails: ["sam@example.com"],
+		});
+		await svc.createTunnel("neo-host");
+		home("music");
+		saveClient(
+			db,
+			1,
+			{ kind: "stack", id: STACK, slot: "music" },
+			{ name: "music", policy: DEFAULT_LOGIN_POLICY, enabled: true },
+		);
+	});
+
+	const spec = (access: object, label = "out") => ({
+		label,
+		zone: BASE,
+		service: "web",
+		port: 8080,
+		access: access as never,
+	});
+	const ANYONE = { mode: "public" };
+	const NAMED = { mode: "access", emails: ["sam@example.com"] };
+	const rows = () => db.select().from(publicHostname).all();
+	const yes = () => {};
+
+	test("without the owner's step nothing is added, in Cloudflare either", async () => {
+		const before = fake.requests.filter((r) => r.method !== "GET").length;
+		const error = await svc.addHostname("music", spec(ANYONE)).catch((e) => e);
+		expect(error).toBeInstanceOf(NeoError);
+		expect(rows()).toEqual([]);
+		expect(fake.requests.filter((r) => r.method !== "GET")).toHaveLength(
+			before,
+		);
+		await svc.addHostname("music", spec(ANYONE), { allow: yes });
+		expect(rows()).toHaveLength(1);
+	});
+
+	test("a name behind Access goes in as before, and opening it up is asked for", async () => {
+		const added = await svc.addHostname("music", spec(NAMED));
+		await expect(
+			svc.updateHostname({ id: added.id, access: ANYONE as never }),
+		).rejects.toThrow(/without it/);
+		expect(rows()[0]?.access).toMatchObject({ mode: "access" });
+		await svc.updateHostname(
+			{ id: added.id, access: ANYONE as never },
+			{ allow: yes },
+		);
+		expect(rows()[0]?.access).toMatchObject({ mode: "public" });
+		// an open name that is changed in no other way asks nothing
+		await svc.updateHostname({ id: added.id, port: 8081 });
+		expect(rows()[0]?.port).toBe(8081);
+	});
+
+	test("Tell the app is written with the change, and a name that leads elsewhere gets new passes", async () => {
+		const added = await svc.addHostname("music", {
+			...spec(NAMED),
+			service: "api",
+		});
+		const kept = () => db.select().from(appPublic).get();
+		const told = await svc.updateHostname({ id: added.id, tellApp: true });
+		expect(told.tellApp).toBe(true);
+		const first = kept()?.passAudience;
+		expect(first).toBeTruthy();
+		// the access rules change: the same app, the same passes
+		await svc.updateHostname({
+			id: added.id,
+			access: { mode: "access", emails: ["robin@example.com"] },
+		});
+		expect(kept()).toMatchObject({ tellApp: true, passAudience: first });
+		await svc.updateHostname({ id: added.id, port: 9000 });
+		expect(kept()?.passAudience).not.toBe(first);
+		expect(kept()?.tellApp).toBe(true);
+		const lines = JSON.stringify(db.select().from(audit).all());
+		expect(lines).toContain("app-login.public.changed on");
+		expect(lines).toContain(added.id);
+		expect(lines).not.toContain("@example.com");
+	});
+
+	test("a told name is kept from being opened up", async () => {
+		const added = await svc.addHostname("music", spec(NAMED));
+		db.insert(appPublic).values({ hostnameId: added.id, tellApp: true }).run();
+		await expect(
+			svc.updateHostname(
+				{ id: added.id, access: ANYONE as never },
+				{ allow: yes },
+			),
+		).rejects.toThrow(/cannot be a public address for anyone/);
+		await expect(
+			svc.addHostname("music", spec(ANYONE, "second"), { allow: yes }),
+		).rejects.toThrow(/tells the app who signed in/);
+		expect(rows()).toHaveLength(1);
+		expect(
+			db
+				.select()
+				.from(publicHostname)
+				.where(eq(publicHostname.id, added.id))
+				.get()?.access,
+		).toMatchObject({ mode: "access" });
+	});
+});

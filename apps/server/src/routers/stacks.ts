@@ -85,6 +85,7 @@ import {
 	terminalShellProcedure,
 } from "../trpc.js";
 import { cloudflareOf } from "./cloudflare.js";
+import { publicNameSteps } from "./public-tell.js";
 import { Ok } from "./stub.js";
 
 // Inside a session nothing asks for the password again (the sign-in carries the security, per network); the network access policy
@@ -758,6 +759,7 @@ export const stacksRouter = router({
 					const view = await cloudflareOf(ctx).addHostname(
 						input.name,
 						input.spec,
+						{ allow: allowOpening(ctx, input.widen) },
 					);
 					auditStack(ctx, "stack.publishing.hostname-add", view.hostname);
 					return publishingOf(ctx).get(input.name);
@@ -769,7 +771,8 @@ export const stacksRouter = router({
 					const cloudflare = cloudflareOf(ctx);
 					// before anything is changed: a machine's name (or the panel's) is not edited through a stack
 					const stack = cloudflare.stackNameOfHostname(input.id);
-					const view = await cloudflare.updateHostname(input);
+					const allow = publicNameSteps(ctx, input);
+					const view = await cloudflare.updateHostname(input, { allow });
 					auditStack(ctx, "stack.publishing.hostname-update", view.hostname);
 					return publishingOf(ctx).get(stack);
 				}),

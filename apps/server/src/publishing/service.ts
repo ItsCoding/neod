@@ -26,6 +26,8 @@ import {
 	renewClient,
 	storedClient,
 } from "../app-login/clients.js";
+import { publicNamesOfService } from "../app-login/public-rules.js";
+import { toldFields } from "../app-login/public-tell.js";
 import type { Db } from "../db/open.js";
 import {
 	gatewayRoute,
@@ -418,7 +420,10 @@ export class Publishing {
 				.from(publicHostname)
 				.where(eq(publicHostname.stackId, row.id))
 				.all()
-				.map((h) => hostnameView(h, row.name as StackName)),
+				.map((h) => ({
+					...hostnameView(h, row.name as StackName),
+					...toldFields(this.d.db, h),
+				})),
 		};
 	}
 
@@ -553,6 +558,28 @@ export class Publishing {
 		);
 	}
 
+	/**
+	 * The other order of "no public address for anyone beside a sign-in" (`app-login/public-rules.ts`): a name gets the
+	 * sign-in while such an address stands. It opens nothing, so a call that cannot carry the owner's step (an install)
+	 * goes on; the panel's calls say it and ask.
+	 */
+	private sayPublicBeside(
+		stackId: string,
+		service: string,
+		label: string,
+		allow: AllowOpening | undefined,
+	): void {
+		const open = publicNamesOfService(this.d.db, stackId, service).find(
+			(r) => r.enabled && (r.access as { mode?: unknown }).mode === "public",
+		);
+		if (!open || !allow) return;
+		allow({
+			what: `${open.hostname} is a public address for anyone and reaches this service, so visitors there get in without the sign-in of ${label}`,
+			label,
+			instead: `remove ${open.hostname} or put it behind Cloudflare Access first`,
+		});
+	}
+
 	/** The name of this stack that asks for sign-in with neod and leads where the name `slot` leads; null: none does. */
 	loginBeside(stackId: string, slot: string): string | null {
 		const found = this.routes.exposure(stackId, slot);
@@ -582,6 +609,8 @@ export class Publishing {
 				: null,
 			allow,
 		);
+		if (input.auth === "login")
+			this.sayPublicBeside(row.id, input.service, input.label, allow);
 		const before = new Set(servedServices(this.d.db, row.id));
 		const id = randomBytes(6).toString("hex");
 		this.d.db
@@ -679,6 +708,12 @@ export class Publishing {
 			this.openedByChange(row.id, previous, next, input.auth ?? previous.auth),
 			allow,
 		);
+		const signsIn = (input.auth ?? previous.auth) === "login";
+		if (
+			signsIn &&
+			(previous.auth !== "login" || next.service !== previous.service)
+		)
+			this.sayPublicBeside(row.id, next.service, next.label, allow);
 		const before = new Set(servedServices(this.d.db, row.id));
 		const moved =
 			next.service !== previous.service || next.port !== previous.port;
