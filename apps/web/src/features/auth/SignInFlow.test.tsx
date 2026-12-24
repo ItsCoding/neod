@@ -12,19 +12,27 @@ import {
 	RUN_CLI,
 	SIGNIN_OFF,
 } from "@neo/shared";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	focusManager,
+	onlineManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/lib/session";
+import { LockScreen } from "./LockScreen";
 import { forgetLogOut, LOGGED_OUT_KEY, logOut } from "./logout";
+import { PASSKEY_ANSWER_MS, PASSKEY_TOO_LATE } from "./passkey";
 import {
 	APPROVAL_POLL_MS,
 	SESSION_ENDED,
 	SignInFlow,
 	SLOW_STATUS_MS,
+	STATUS_RETRY_MS,
 } from "./SignInFlow";
 
 const api = vi.hoisted(() => ({
@@ -114,6 +122,8 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.useRealTimers();
+	focusManager.setFocused(undefined);
+	onlineManager.setOnline(true);
 });
 
 describe("SignInFlow", () => {
@@ -291,6 +301,25 @@ describe("SignInFlow", () => {
 			api.auth.approval.mutate.mockResolvedValue("expired");
 			await act(() => vi.advanceTimersByTimeAsync(APPROVAL_POLL_MS));
 			expect(await screen.findByText(APPROVAL_TIMEOUT)).toBeTruthy();
+		});
+
+		it("an approval that arrives after Back still signs in: its cookies are set", async () => {
+			const onSignedIn = await toApproval("button");
+			let answer!: (state: string) => void;
+			api.auth.approval.mutate.mockReturnValue(
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+			);
+			api.auth.me.query.mockResolvedValue({ csrfToken: "tok" });
+			await act(() => vi.advanceTimersByTimeAsync(APPROVAL_POLL_MS));
+			await userEvent
+				.setup({ advanceTimers: vi.advanceTimersByTime })
+				.click(screen.getByRole("button", { name: "Back" }));
+			await act(async () => answer("approved"));
+			await waitFor(() =>
+				expect(onSignedIn).toHaveBeenCalledWith({ csrfToken: "tok" }),
+			);
 		});
 
 		it("Back leaves the wait and stops asking", async () => {
@@ -780,6 +809,7 @@ describe("SignInFlow asks for the passkey by itself", () => {
 		api.auth.passkeyOptions.mutate.mockResolvedValue(OPTIONS);
 		api.auth.loginPasskey.mutate.mockResolvedValue(session);
 		api.auth.logout.mutate.mockResolvedValue({ ok: true });
+		api.auth.me.query.mockResolvedValue(null);
 		webauthn.startAuthentication.mockResolvedValue(RESPONSE);
 	});
 
@@ -922,6 +952,8 @@ describe("SignInFlow asks for the passkey by itself", () => {
 	it("not after the log out and a reload of that tab", async () => {
 		await logOut(new QueryClient());
 		setCsrfToken("a fresh page knows nothing");
+		// The reload starts a page after the log out: the note for the other tabs no longer counts there.
+		localStorage.setItem(LOGGED_OUT_KEY, String(performance.timeOrigin - 1000));
 		mount();
 		await button();
 		await asked(0);
@@ -971,23 +1003,31 @@ describe("SignInFlow asks for the passkey by itself", () => {
 		"choosing the password ends the prompt: %s does nothing",
 		async (_, end) => {
 			const prompt = later<unknown>();
-			webauthn.startAuthentication.mockReturnValueOnce(prompt.promise);
+			webauthn.startAuthentication
+				.mockReturnValueOnce(new Promise(() => {}))
+				.mockReturnValueOnce(prompt.promise);
 			const onSignedIn = mount();
-			await button();
+			const user = userEvent.setup();
+			// The button's try: what goes wrong with it is said, unlike the automatic one's.
+			const again = await button();
 			await asked(1);
-			await userEvent
-				.setup()
-				.click(screen.getByRole("button", { name: "Use password instead" }));
-			expect(webauthn.cancelCeremony).toHaveBeenCalledTimes(1);
+			await user.click(again);
+			await asked(2);
+			await user.click(
+				screen.getByRole("button", { name: "Use password instead" }),
+			);
+			expect(webauthn.cancelCeremony).toHaveBeenCalledTimes(2);
 			await act(async () => end(prompt));
 			await settle();
 			expect(api.auth.loginPasskey.mutate).not.toHaveBeenCalled();
 			expect(onSignedIn).not.toHaveBeenCalled();
+			await user.click(screen.getByRole("button", { name: "Passkey" }));
+			expect(await button()).toBeTruthy();
 			expect(screen.queryByRole("alert")).toBeNull();
 		},
 	);
 
-	it("an answer of neod that comes after the password was chosen does not sign in", async () => {
+	it("a session neod gave after the password was chosen is taken: its cookie is set", async () => {
 		const verdict = later<unknown>();
 		api.auth.loginPasskey.mutate.mockReturnValue(verdict.promise);
 		const onSignedIn = mount();
@@ -997,8 +1037,178 @@ describe("SignInFlow asks for the passkey by itself", () => {
 			.setup()
 			.click(screen.getByRole("button", { name: "Use password instead" }));
 		await act(async () => verdict.resolve(session));
+		await waitFor(() => expect(onSignedIn).toHaveBeenCalledWith(session));
+	});
+
+	it("a code step that comes after the password was chosen is not taken", async () => {
+		const verdict = later<unknown>();
+		api.auth.loginPasskey.mutate.mockReturnValue(verdict.promise);
+		const onSignedIn = mount();
+		await button();
+		await asked(1);
+		await userEvent
+			.setup()
+			.click(screen.getByRole("button", { name: "Use password instead" }));
+		await act(async () => verdict.resolve({ kind: "code", challenge: "c1" }));
 		await settle();
+		expect(screen.queryByLabelText("Code")).toBeNull();
+		expect(screen.getByLabelText("Password")).toBeTruthy();
 		expect(onSignedIn).not.toHaveBeenCalled();
+	});
+
+	it("a session that is there when the page comes to the front (another tab): signed in with it, no prompt", async () => {
+		page.focused = false;
+		const onSignedIn = mount();
+		await button();
+		api.auth.me.query.mockResolvedValue({ csrfToken: "other-tab" });
+		await focus();
+		await waitFor(() =>
+			expect(onSignedIn).toHaveBeenCalledWith({
+				kind: "session",
+				csrfToken: "other-tab",
+			}),
+		);
+		await asked(0);
+	});
+
+	it.each([
+		["code", { kind: "code", challenge: "c1" }],
+		[
+			"approval",
+			{ kind: "approval", challenge: "ch", via: "cli", expiresAt: 4e12 },
+		],
+	])("not again after Back from the %s step", async (_, next) => {
+		api.auth.loginPasskey.mutate.mockResolvedValue(next);
+		api.auth.approval.mutate.mockResolvedValue("waiting");
+		mount();
+		await userEvent
+			.setup()
+			.click(await screen.findByRole("button", { name: "Back" }));
+		await button();
+		await focus();
+		await asked(1);
+	});
+
+	it("not where sign-in is off for this network, whatever passkey would work", async () => {
+		api.auth.status.query.mockResolvedValue({
+			...passkeyStatus(),
+			signin: { ...lan, allowed: false },
+		});
+		mount();
+		await screen.findByText(SIGNIN_OFF("lan"));
+		await focus();
+		await asked(0);
+	});
+
+	it("the error of a try does not come back with the passkey panel", async () => {
+		webauthn.startAuthentication.mockRejectedValue(named("NotAllowedError"));
+		mount();
+		const user = userEvent.setup();
+		const again = await button();
+		await asked(1);
+		await user.click(again);
+		expect(await screen.findByText(PASSKEY_CANCELLED)).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Password" }));
+		await user.click(screen.getByRole("button", { name: "Passkey" }));
+		expect(await button()).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it.each([
+		["by itself", false],
+		["from the button", true],
+	])(
+		"a yes that comes too late (%s): nothing is sent, and the page says why",
+		async (_, byButton) => {
+			vi.useFakeTimers({ shouldAdvanceTime: true });
+			page.focused = !byButton;
+			const prompt = later<unknown>();
+			webauthn.startAuthentication.mockReturnValue(prompt.promise);
+			const onSignedIn = mount();
+			const again = await button();
+			if (byButton)
+				await userEvent
+					.setup({ advanceTimers: vi.advanceTimersByTime })
+					.click(again);
+			await asked(1);
+			// The computer slept: no timer ran.
+			vi.setSystemTime(Date.now() + PASSKEY_ANSWER_MS);
+			await act(async () => prompt.resolve(RESPONSE));
+			expect((await screen.findByRole("alert")).textContent).toBe(
+				PASSKEY_TOO_LATE,
+			);
+			expect(api.auth.loginPasskey.mutate).not.toHaveBeenCalled();
+			expect(onSignedIn).not.toHaveBeenCalled();
+		},
+	);
+
+	it("closes a prompt that is open too long: its own without a word, the button's with the sentence", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		webauthn.startAuthentication.mockImplementation(
+			() =>
+				new Promise((_, reject) =>
+					webauthn.cancelCeremony.mockImplementation(() =>
+						reject(named("AbortError")),
+					),
+				),
+		);
+		mount();
+		const again = await button();
+		await asked(1);
+		await act(() => vi.advanceTimersByTimeAsync(PASSKEY_ANSWER_MS));
+		expect(webauthn.cancelCeremony).toHaveBeenCalledTimes(1);
+		expect(screen.queryByRole("alert")).toBeNull();
+		await userEvent
+			.setup({ advanceTimers: vi.advanceTimersByTime })
+			.click(again);
+		await asked(2);
+		await act(() => vi.advanceTimersByTimeAsync(PASSKEY_ANSWER_MS));
+		expect(await screen.findByText(PASSKEY_CANCELLED)).toBeTruthy();
+		expect(api.auth.loginPasskey.mutate).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			"on the page",
+			() => <SignInFlow onSignedIn={vi.fn()} />,
+			() => document.body,
+		],
+		[
+			"over the cover",
+			() => <LockScreen onSignedIn={vi.fn()} />,
+			() => screen.getByRole("dialog", { name: "Signed out" }),
+		],
+	])(
+		"a closed automatic prompt leaves the focus on the passkey button (%s)",
+		async (_, view, held) => {
+			const prompt = later<unknown>();
+			webauthn.startAuthentication.mockReturnValueOnce(prompt.promise);
+			render(
+				<QueryClientProvider client={new QueryClient()}>
+					{view()}
+				</QueryClientProvider>,
+			);
+			const again = await button();
+			await asked(1);
+			// Where `useCoverGuards` leaves the focus over a desktop, and where a page has it.
+			if (held() !== document.body) (held() as HTMLElement).focus();
+			expect(document.activeElement).toBe(held());
+			await act(async () => prompt.reject(named("NotAllowedError")));
+			await waitFor(() => expect(document.activeElement).toBe(again));
+		},
+	);
+
+	it("a closed automatic prompt does not take the focus from another control", async () => {
+		const prompt = later<unknown>();
+		webauthn.startAuthentication.mockReturnValueOnce(prompt.promise);
+		mount();
+		await button();
+		await asked(1);
+		const other = screen.getByRole("button", { name: "Password" });
+		other.focus();
+		await act(async () => prompt.reject(named("NotAllowedError")));
+		await settle();
+		expect(document.activeElement).toBe(other);
 	});
 
 	it("the page going away ends the prompt", async () => {
@@ -1029,5 +1239,95 @@ describe("SignInFlow asks for the passkey by itself", () => {
 		view.unmount();
 		await focus();
 		await asked(0);
+	});
+});
+
+describe("SignInFlow: the answer of `auth.status`", () => {
+	const button = () =>
+		screen.findByRole("button", { name: "Sign in with passkey" });
+	const noButton = () =>
+		expect(
+			screen.queryByRole("button", { name: "Sign in with passkey" }),
+		).toBeNull();
+
+	beforeEach(() => {
+		api.auth.passkeyOptions.mutate.mockReturnValue(new Promise(() => {}));
+		api.auth.status.query.mockResolvedValue(passkeyStatus());
+	});
+
+	/** As the app's client: the library retries, and holds its retries while the page is not in focus. */
+	function mountCovered(cached?: unknown) {
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: 2 } },
+		});
+		if (cached)
+			client.setQueryData(["auth", "status"], cached, {
+				updatedAt: Date.now() - 60_000,
+			});
+		render(
+			<QueryClientProvider client={client}>
+				<SignInFlow variant="signed-out" onSignedIn={vi.fn()} />
+			</QueryClientProvider>,
+		);
+	}
+
+	const askedAgain = async () => {
+		await act(() => vi.advanceTimersByTimeAsync(STATUS_RETRY_MS + 100));
+		expect(await button()).toBeTruthy();
+		expect(api.auth.status.query).toHaveBeenCalledTimes(2);
+		// With an answer of its own the screen stops asking.
+		await act(() => vi.advanceTimersByTimeAsync(3 * STATUS_RETRY_MS));
+		expect(api.auth.status.query).toHaveBeenCalledTimes(2);
+	};
+
+	it("covered: a first read that failed is asked again, so the passkey is there without a reload", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		focusManager.setFocused(false);
+		api.auth.status.query.mockRejectedValueOnce(new Error("down"));
+		mountCovered();
+		await settle();
+		noButton();
+		await askedAgain();
+	});
+
+	it("covered and, as the browser says, offline: asked all the same", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		focusManager.setFocused(false);
+		onlineManager.setOnline(false);
+		api.auth.status.query.mockRejectedValueOnce(new Error("down"));
+		mountCovered();
+		await settle();
+		noButton();
+		await askedAgain();
+	});
+
+	it("a cached answer does not count, also when the screen's own read failed; it is asked again", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		focusManager.setFocused(false);
+		page.focused = true;
+		api.auth.status.query.mockRejectedValueOnce(new Error("down"));
+		mountCovered(passkeyStatus({ passwordOff: true }));
+		expect(
+			await screen.findByRole("button", { name: "Use password" }),
+		).toBeTruthy();
+		noButton();
+		expect(screen.queryByText(PASSKEY_ONLY("lan"))).toBeNull();
+		expect(api.auth.passkeyOptions.mutate).not.toHaveBeenCalled();
+		await askedAgain();
+	});
+
+	it("one status element is there from the first moment, and says what changes", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const answer = later<unknown>();
+		api.auth.status.query.mockReturnValue(answer.promise);
+		mount();
+		const said = screen.getByRole("status");
+		expect(said.textContent).toBe("");
+		await act(() => vi.advanceTimersByTimeAsync(SLOW_STATUS_MS + 100));
+		expect(said.textContent).toBe("neod has not answered yet.");
+		await act(async () => answer.resolve(passkeyStatus()));
+		await button();
+		expect(said.isConnected).toBe(true);
+		expect(said.textContent).toBe("The passkey sign-in is ready.");
 	});
 });

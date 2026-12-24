@@ -12,8 +12,14 @@ import {
 	RUN_CLI,
 	SIGNIN_OFF,
 } from "@neo/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	type FormEvent,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { neoCode } from "@/lib/errors";
@@ -45,6 +51,11 @@ const CHALLENGE_GONE = "Your sign-in expired. Enter your password again.";
 
 /** How long the page waits for `auth.status` before it offers the password without it. */
 export const SLOW_STATUS_MS = 3000;
+
+/** How often `auth.status` is asked again while this screen has no answer of its own. */
+export const STATUS_RETRY_MS = 3000;
+
+const STATUS_KEY = ["auth", "status"] as const;
 
 /** How often the page asks whether the host approved this device. */
 export const APPROVAL_POLL_MS = 2000;
@@ -101,10 +112,23 @@ export function SignInFlow({
 	/** `signed-out`: over a desktop whose session ended, so the page is not left. */
 	variant?: "page" | "signed-out";
 }) {
+	// When the answer that was cached as this screen opened was read (0: none).
+	const queryClient = useQueryClient();
+	const [cachedAt] = useState(
+		() => queryClient.getQueryState(STATUS_KEY)?.dataUpdatedAt ?? 0,
+	);
+	// Over the signed-out cover the query library thinks the page is not in focus (`useCoverGuards`) and holds its own retries, so
+	// this screen asks again by itself until it has an answer: without one there may be no way in (passkey only).
 	const status = useQuery({
-		queryKey: ["auth", "status"],
+		queryKey: STATUS_KEY,
 		queryFn: () => trpcClient.auth.status.query(),
 		refetchOnMount: "always",
+		retry: false,
+		refetchInterval: (query) =>
+			query.state.dataUpdatedAt === cachedAt ? STATUS_RETRY_MS : false,
+		refetchIntervalInBackground: true,
+		// A browser that thinks it is offline would hold the read, and covered it would not go on when back online.
+		networkMode: "always",
 	});
 	const [step, setStep] = useState<Step>({ kind: "password" });
 	const [password, setPassword] = useState("");
@@ -113,7 +137,8 @@ export function SignInFlow({
 	// The owner's pick of the switch; until then the passkey is first where one works here.
 	const [picked, setPicked] = useState<"passkey" | "password">();
 	// Only an answer read by this screen counts: a cached one may be from before the session ended, or from another network.
-	const answer = status.isFetchedAfterMount ? status.data : undefined;
+	// (`isFetchedAfterMount` is also true after a failed read.)
+	const answer = status.dataUpdatedAt === cachedAt ? undefined : status.data;
 	const [slow, setSlow] = useState(false);
 	useEffect(() => {
 		const timer = setTimeout(() => setSlow(true), SLOW_STATUS_MS);
@@ -156,7 +181,8 @@ export function SignInFlow({
 	const passkey = useMutation({
 		mutationFn: (tried: PasskeyTry) => signInWithPasskey(tried),
 		onSuccess: (answered, tried) => {
-			if (!tried.signal.aborted) next(answered);
+			// A session is taken also from an ended try: its cookie is set, so the page must not look signed out.
+			if (answered.kind === "session" || !tried.signal.aborted) next(answered);
 		},
 	});
 	const endPasskey = () => {
@@ -164,6 +190,13 @@ export function SignInFlow({
 		attempt.current = null;
 		passkey.reset();
 	};
+	// A try that ended with nothing leaves the focus on the page (or on the cover): Enter would do nothing there.
+	const passkeyButton = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		const button = passkeyButton.current;
+		if (!passkey.isError || !button) return;
+		if (document.activeElement?.contains(button)) button.focus();
+	}, [passkey.isError]);
 	/** The owner's pick of a way in: an open passkey prompt ends. */
 	const choose = (value: "passkey" | "password") => {
 		endPasskey();
@@ -311,6 +344,13 @@ export function SignInFlow({
 		);
 	}
 
+	// The first child of the block that every first-step state shares, so the one element stays while the states change: a screen
+	// reader reads what appears in a status it knows, rarely one that arrives together with its text.
+	const live = (content: ReactNode) => <div role="status">{content}</div>;
+	const announced = live(
+		<span className="sr-only">The passkey sign-in is ready.</span>,
+	);
+
 	// No answer yet: the frame alone, so no password manager takes a field that may be gone a moment later. The owner can ask
 	// for the password when the answer takes long or does not come.
 	if (!answer && picked !== "password") {
@@ -319,11 +359,13 @@ export function SignInFlow({
 			<AuthScreen title={title} subtitle={subtitle} {...screen}>
 				{outerNotice ? <SessionNote text={outerNotice} /> : null}
 				<div className="auth-first">
+					{live(
+						late ? (
+							<p className="auth-hint auth-late">neod has not answered yet.</p>
+						) : null,
+					)}
 					{late ? (
-						<div className="auth-stack">
-							<p className="auth-hint" role="status">
-								neod has not answered yet.
-							</p>
+						<div className="auth-stack is-after-seg">
 							<Button variant="ghost" block onClick={() => choose("password")}>
 								Use password
 							</Button>
@@ -356,6 +398,7 @@ export function SignInFlow({
 						</p>
 					</div>
 					<Button
+						ref={passkeyButton}
 						variant="primary"
 						block
 						// An open automatic prompt can be replaced: a browser may never show it.
@@ -382,6 +425,7 @@ export function SignInFlow({
 			<AuthScreen title={title} subtitle={subtitle} {...screen}>
 				{reason}
 				<div className="auth-first">
+					{works ? announced : live(null)}
 					<div className="auth-stack">
 						{passkeyPanel}
 						{blocked === "no-browser-support" ? (
@@ -432,6 +476,7 @@ export function SignInFlow({
 			<AuthScreen title={title} subtitle={subtitle} {...screen}>
 				{reason}
 				<div className="auth-first">
+					{announced}
 					{methodSwitch}
 					<div className="auth-stack is-after-seg">
 						{passkeyPanel}
@@ -455,6 +500,7 @@ export function SignInFlow({
 		<AuthScreen title={title} subtitle={subtitle} {...screen}>
 			{reason}
 			<div className="auth-first">
+				{live(null)}
 				{methodSwitch}
 				<form
 					className={works ? "auth-stack is-after-seg" : "auth-stack"}
@@ -548,7 +594,8 @@ export function ApprovalWait({
 			void (async () => {
 				try {
 					const state = await trpcClient.auth.approval.mutate({ challenge });
-					if (stopped) return;
+					// An approval carries the cookies: it is followed also when the wait was left meanwhile.
+					if (stopped && state !== "approved") return;
 					if (state === "expired") {
 						stopped = true;
 						clearInterval(poll);
