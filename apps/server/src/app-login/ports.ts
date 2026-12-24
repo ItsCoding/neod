@@ -1,16 +1,20 @@
 import type { RouteOwner } from "@neo/shared";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { parse } from "yaml";
 import type { Db } from "../db/open.js";
 import { stack, stackRevision } from "../db/schema.js";
 
 // The ports of an address's app that are reached past the gateway. Whoever uses one writes the headers that say who signed in
-// himself, so an app with such a port is not told. A stack publishes nothing but its direct port (the override removes every
-// other one), so those are known; a machine's and a device's are not.
+// themselves, so an app with such a port is not told. neod sees the ports of a stack that stays on neod's networks: its
+// direct port and what its override files publish. The rest it cannot see: a machine, a device, a stack with a network of
+// its own or on the host's, and one whose deployed file is not there to read.
 
 export type DirectPorts = { seen: true; ports: number[] } | { seen: false };
 
 const UNSEEN: DirectPorts = { seen: false };
+
+/** The risk keys of a file whose containers can be reached on addresses neod does not publish. */
+const OWN_NETWORK = /^network_(driver|mode_host)(\||$)/;
 
 /** The host ports the deployed override file publishes; null: the file cannot be read. */
 function publishedBy(override: string): number[] | null {
@@ -36,7 +40,10 @@ function publishedBy(override: string): number[] | null {
 	return ports;
 }
 
-/** A planned direct port counts as open, and so does one that only a deploy will close. */
+/**
+ * A planned direct port counts as open, and so does one that only a deploy will close. A revision newer than the deployed
+ * one counts too: a deploy that failed late can have left its containers running.
+ */
 export function directPorts(db: Db, owner: RouteOwner): DirectPorts {
 	if (owner.kind === "panel" || owner.kind === "vscode")
 		return { seen: true, ports: [] };
@@ -46,22 +53,26 @@ export function directPorts(db: Db, owner: RouteOwner): DirectPorts {
 	const ports = new Set<number>();
 	const planned = (row.direct as { hostPort?: unknown } | null)?.hostPort;
 	if (typeof planned === "number") ports.add(planned);
-	if (row.deployedRev !== null) {
-		const override = db
-			.select({ text: stackRevision.overrideText })
-			.from(stackRevision)
-			.where(
-				and(
-					eq(stackRevision.stackId, row.id),
-					eq(stackRevision.rev, row.deployedRev),
-				),
-			)
-			.get()?.text;
-		if (override) {
-			const published = publishedBy(override);
-			if (!published) return UNSEEN;
-			for (const port of published) ports.add(port);
-		}
+	const deployed = row.deployedRev;
+	const revisions = db
+		.select({
+			rev: stackRevision.rev,
+			text: stackRevision.overrideText,
+			risks: stackRevision.risks,
+		})
+		.from(stackRevision)
+		.where(eq(stackRevision.stackId, row.id))
+		.all();
+	let doubt =
+		deployed !== null && !revisions.find((r) => r.rev === deployed)?.text;
+	for (const { rev, text, risks } of revisions) {
+		if (!text || (deployed !== null && rev < deployed)) continue;
+		const published = publishedBy(text);
+		if (!published || risks?.some((key) => OWN_NETWORK.test(key)))
+			doubt = true;
+		for (const port of published ?? []) ports.add(port);
 	}
+	// a port neod does know of is said even so: no word of the owner covers it
+	if (doubt && ports.size === 0) return UNSEEN;
 	return { seen: true, ports: [...ports].sort((a, b) => a - b) };
 }

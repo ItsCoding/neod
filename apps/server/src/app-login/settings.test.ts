@@ -105,7 +105,11 @@ describe("the ports that reach an app past the gateway", () => {
 			} as typeof stack.$inferInsert)
 			.run();
 	}
-	function deploy(to: ReturnType<typeof db>, overrideText: string) {
+	function deploy(
+		to: ReturnType<typeof db>,
+		overrideText: string | null,
+		change: Record<string, unknown> = {},
+	) {
 		to.insert(stackRevision)
 			.values({
 				stackId: "s1",
@@ -120,6 +124,7 @@ describe("the ports that reach an app past the gateway", () => {
 				images: [],
 				risks: [],
 				result: "ok",
+				...change,
 			} as typeof stackRevision.$inferInsert)
 			.run();
 	}
@@ -145,6 +150,39 @@ describe("the ports that reach an app past the gateway", () => {
 		const d = db();
 		addStack(d, { direct: null, deployedRev: 3 });
 		deploy(d, PUBLISHED);
+		expect(directPorts(d, owner)).toEqual({ seen: true, ports: [8000] });
+	});
+
+	test("a stack with a network of its own, or on the host's, has ports neod cannot see", () => {
+		for (const risk of ["network_driver|lan|macvlan", "network_mode_host|web"]) {
+			const d = db();
+			addStack(d, { deployedRev: 3 });
+			deploy(d, RESET, { risks: [risk] });
+			expect(directPorts(d, owner), risk).toEqual({ seen: false });
+			// a port neod does know of is still said
+			d.update(stack).set({ direct: PORT }).run();
+			expect(directPorts(d, owner), risk).toEqual({
+				seen: true,
+				ports: [8000],
+			});
+		}
+	});
+
+	test("a deployed revision that is gone, or has no override file, is no sign of a closed port", () => {
+		const gone = db();
+		addStack(gone, { deployedRev: 3 });
+		expect(directPorts(gone, owner)).toEqual({ seen: false });
+		const bare = db();
+		addStack(bare, { deployedRev: 3 });
+		deploy(bare, null);
+		expect(directPorts(bare, owner)).toEqual({ seen: false });
+	});
+
+	test("what a deploy after the deployed one publishes counts, also when it failed", () => {
+		const d = db();
+		addStack(d, { deployedRev: 3 });
+		deploy(d, RESET);
+		deploy(d, PUBLISHED, { rev: 4, result: "failed" });
 		expect(directPorts(d, owner)).toEqual({ seen: true, ports: [8000] });
 	});
 
