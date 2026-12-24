@@ -7,8 +7,7 @@ routes for computers and no folder for it.
 ## Where it stands
 
 - Computers can be added, send, and be answered; stored conversations can be read, exported, kept for a set time and deleted.
-- **Search does not work yet.** The search screen says so. The index and the model for it come with a later version. Stored
-  conversations are reached from a project's page.
+- What is stored can be searched, by words and by meaning ([Searching](#searching)).
 - **"Only facts" sends nothing yet.** The answer is stored.
 - **The stored conversations are not yet part of neod's backup.** The database (projects, answers, keys) is.
 
@@ -63,6 +62,25 @@ outside the project.
 Work projects may have rules against storing their conversations privately. That is your decision per project; when in doubt,
 answer No.
 
+## Searching
+
+The Memory app searches what your computers sent: messages, answers, commands with what they printed, and file changes; of a
+file that was only read, its name. Filters narrow it to a project, a computer, a time or a kind.
+
+- A word is found wherever it stands. A search by meaning also finds what says the same in other words, in German and
+  English. Of a very long output, only the beginning and the end are found by meaning; words find all of it.
+- In a longer question only what names something (an error code, a file, a service, a word in quotes) is searched as a
+  word; the rest is left to the search by meaning.
+- New messages are found by words within seconds. The vectors for the search by meaning follow; a large first import takes
+  hours. The Storage page says how much is left, and how long once neod has measured its own speed.
+- The index runs in a process of its own, only while something is searched or taken in. When it has just started, neod
+  searches by words until the model is loaded.
+- neod pauses while its disk is almost full or a hardware check runs, and goes on by itself.
+- **Rebuild index** builds a new index beside the old one; search keeps working meanwhile.
+
+What you delete leaves the index before it is gone from the app. When the index cannot delete it, neod throws the whole index
+away and builds it again.
+
 ## Where it is stored
 
 - On neod's own disk, `/var/lib/neo/memory/`, sealed with one key per project. The keys are in neod's secret store.
@@ -71,8 +89,10 @@ answer No.
 - **A move takes what neod knows.** On the old place it removes only the files it has copied and checked (and what you have
   deleted), and folders only when they are empty. Anything else stays; the Storage page says how many files and how much
   space. A file with other content under a name neod is about to use is set aside as `…mem.kept`, not written over.
-- Beside them, never backed up: the list of what was deleted and decided (`/var/lib/neo/memory-deletions/`), and later the
-  search index and its model.
+- Beside them, never backed up: the list of what was deleted and decided (`/var/lib/neo/memory-deletions/`), the search
+  index (`/var/lib/neo/memory-index/`) and its model (`/var/lib/neo/memory-model/`).
+- **The search index holds readable text on neod's own disk, open only to neod and root, never on the NAS and never in the
+  backup.** It can always be built again from the stored conversations.
 
 **Export everything** makes one file while it is downloaded and asks for your password. **The file is not encrypted.**
 
