@@ -1,9 +1,13 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMockTerminal } from "@neo/host";
+import { createHost, createMockTerminal } from "@neo/host";
 import type { Machine, TerminalSession } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { knownDevice, sessionCookieOf } from "../../test/signin.js";
+import { createApp } from "../app.js";
+import { createAuth } from "../auth/sessions.js";
+import { issueSetupToken } from "../auth/setup-token.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { TerminalTargets } from "../terminal/targets.js";
@@ -96,5 +100,93 @@ describe("the files of the mock host's machines", () => {
 		for (const id of [DEV, MEDIA])
 			expect(targets.enrolmentOf({ id })?.user).toBe("user");
 		db.$client.close();
+	});
+});
+
+/** The real app on the mock host, signed in; `stand` gives it the stand-in for the machines' files, as `main` does. */
+async function panel(stand: boolean) {
+	const db = openDb(":memory:");
+	runMigrations(db);
+	enrolMockMachines(db, 1);
+	const auth = createAuth(db, { now: () => Date.now() });
+	const host = createHost({ NEO_HOST: "mock" });
+	const spawn = vi.spyOn(
+		host.terminal as Required<typeof host.terminal>,
+		"spawnRemote",
+	);
+	const origin = "https://neo.test";
+	const app = await createApp({
+		db,
+		auth,
+		host,
+		clock: () => Date.now(),
+		dataKey: Buffer.alloc(32, 1),
+		config: {
+			origins: [origin],
+			features: ["home", "machines", "terminal", "terminal.vms"],
+			version: "1",
+			cookieSecure: "false",
+		},
+		...(stand ? { machineFilesBuild: mockMachineFiles(root) } : {}),
+	});
+	const password = "correct horse battery";
+	await auth.setupWithToken(issueSetupToken(db, Date.now()), password);
+	const login = await app.inject({
+		method: "POST",
+		url: "/trpc/auth.login",
+		headers: {
+			origin,
+			"content-type": "application/json",
+			cookie: knownDevice(auth),
+		},
+		payload: JSON.stringify({ password }),
+	});
+	const cookie = sessionCookieOf(login.headers["set-cookie"]) as string;
+	await app.ready();
+	const query = async (path: string, input: object) =>
+		(
+			await app.inject({
+				method: "GET",
+				url: `/trpc/${path}?input=${encodeURIComponent(JSON.stringify(input))}`,
+				headers: { cookie },
+			})
+		).json();
+	const close = async () => {
+		await app.close();
+		db.$client.close();
+	};
+	return { query, spawn, close };
+}
+
+describe("the panel on the mock host", () => {
+	test("a machine is opened by its name and then its UUID, on a folder of its own", async () => {
+		const t = await panel(true);
+		const stateOf = async (name: string) =>
+			(await t.query("files.machine", { name })).result.data.state;
+		expect(
+			(await t.query("files.machine", { name: "dev-debian-01" })).result.data,
+		).toMatchObject({ id: DEV, user: "user", state: "ready" });
+		expect(await stateOf("win11-desktop")).toBe("setup");
+		expect(await stateOf("haos")).toBe("off");
+		const list = await t.query("files.list", {
+			path: "/home/user",
+			machine: DEV,
+		});
+		expect(
+			list.result.data.entries.map((e: { name: string }) => e.name),
+		).toContain("README.md");
+		expect(t.spawn).not.toHaveBeenCalled();
+		await t.close();
+	});
+
+	test("without the stand-in a machine's files are unavailable, and nothing is run on this computer", async () => {
+		const t = await panel(false);
+		for (const answer of [
+			await t.query("files.machine", { name: "dev-debian-01" }),
+			await t.query("files.list", { path: "/", machine: DEV }),
+		])
+			expect(answer.error.data.neoCode).toBe("UNAVAILABLE");
+		expect(t.spawn).not.toHaveBeenCalled();
+		await t.close();
 	});
 });
