@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import {
@@ -23,6 +24,7 @@ import {
 } from "@playwright/test";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
+import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import {
@@ -38,7 +40,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { appPerson, gatewayRoute, owner, setting } from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
-import { saveClient } from "./clients.js";
+import { saveClient, storedClient } from "./clients.js";
 import { addStack } from "./test-harness.js";
 
 // Signing in to apps in a real browser: Chromium on this machine, the real Caddy in the dev target with the configuration
@@ -61,6 +63,8 @@ const GRAFANA = `https://grafana.${ZONE}`;
 const PANEL = `https://neo.${ZONE}`;
 const LOGIN = `https://login.${ZONE}`;
 const ASK = "Continue as owner with neod";
+/** neod's `secret.key`, the same over restarts: it seals the key that signs the pass. */
+const DATA_KEY = randomBytes(32);
 
 /** The addresses the browser comes from, one per network. */
 const FROM: Record<"home" | "tailnet", string> = {
@@ -89,7 +93,7 @@ function appServer(label: string): Server {
 	const server = createHttpServer((request, response) => {
 		response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 		response.end(
-			`<!doctype html><title>${label}</title><pre id="who">${text(JSON.stringify(told(request.headers)))}</pre><p id="path">${text(request.url ?? "")}</p>`,
+			`<!doctype html><title>${label}</title><pre id="who">${text(JSON.stringify(told(request.headers)))}</pre><pre id="pass">${text(String(request.headers["x-neo-jwt-assertion"] ?? ""))}</pre><p id="path">${text(request.url ?? "")}</p>`,
 		);
 	});
 	const sockets = new WebSocketServer({ server });
@@ -149,6 +153,7 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 			auth,
 			host,
 			clock: () => Date.now(),
+			dataKey: DATA_KEY,
 			config: {
 				port: PANEL_PORT,
 				origins: ["http://127.0.0.1:8080"],
@@ -466,6 +471,27 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 		await page.goto(`${GRAFANA}/d/1`);
 		expect(page.url()).toBe(`${GRAFANA}/d/1`);
 		expect(await who(page)).toEqual(SAM);
+	});
+
+	it("the app is given a pass that checks against the keys of the sign-in host", async () => {
+		const { page } = await owners();
+		await open(page, `${IMMICH}/`);
+		const pass = (await page.locator("#pass").textContent()) ?? "";
+		const listed = await page.goto(`${LOGIN}/.well-known/jwks.json`);
+		const { payload } = await jwtVerify(
+			pass,
+			createLocalJWKSet(await listed?.json()),
+			{
+				issuer: LOGIN,
+				audience: storedClient(db, { kind: "stack", id: "immich" })?.id ?? "",
+				typ: "neod-app+jwt",
+				algorithms: ["ES256"],
+			},
+		);
+		expect(payload).toMatchObject({
+			preferred_username: "sam",
+			email: "sam@example.com",
+		});
 	});
 
 	it("a link on another site leads in, and leads straight in once signed in", async () => {

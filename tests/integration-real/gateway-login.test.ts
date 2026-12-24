@@ -21,6 +21,11 @@ const UNITS = [
 ];
 const APP_PORT = 3000;
 const APP = "immich.lab.example.test";
+/** A desktop-only address and an open one, in front of the same app. */
+const DESKTOP = "grafana.lab.example.test";
+const OPEN = "wiki.lab.example.test";
+/** What the scripted check hands out as the signed pass; Caddy does not look into it. */
+const PASS = "eyJhbGciOiJFUzI1NiJ9.eyJhdWQiOlsiYXBwIl19.c2lnbmF0dXJl";
 
 const APP_SCRIPT = `#!/bin/sh
 cr=$(printf '\\r')
@@ -51,7 +56,7 @@ while IFS= read -r line; do
 	esac
 done
 answer() { printf 'HTTP/1.1 %s\\r\\n%bConnection: close\\r\\nContent-Length: 0\\r\\n\\r\\n' "$1" "$2"; }
-who='Remote-User: owner\\r\\nRemote-Email: owner@example.test\\r\\nRemote-Name: Ren%C3%A9\\r\\nRemote-Groups: owner\\r\\n'
+who='Remote-User: owner\\r\\nRemote-Email: owner@example.test\\r\\nRemote-Name: Ren%C3%A9\\r\\nRemote-Groups: owner\\r\\nX-Neo-Jwt-Assertion: ${PASS}\\r\\n'
 forged='Remote-User: from-a-refusal\\r\\nRemote-Groups: owner\\r\\n'
 case "$path" in
 	/.well-known/neo-login/*) answer '204 No Content' 'X-Answered-By: neod\\r\\n' ;;
@@ -81,24 +86,28 @@ const config = () =>
 		names: { base: "example.test", sub: "lab" },
 		listen: { lan: "127.0.0.1", tailscale: null },
 		panelPort: APP_PORT,
-		routes: [
-			{
-				id: "immichimmich",
-				label: "immich",
-				listener: "internal",
-				owner: { kind: "stack", id: "immich" },
-				upstream: {
-					host: "127.0.0.1",
-					port: APP_PORT,
-					scheme: "http",
-					tlsInsecure: false,
-				},
-				access: { kind: "any" },
-				auth: "login",
-				createdAt: 1,
-				updatedAt: 1,
+		routes: (
+			[
+				["immichimmich", "immich", "login"],
+				["grafanagrafa", "grafana", "neo"],
+				["wikiwikiwiki", "wiki", "none"],
+			] as const
+		).map(([id, label, auth]) => ({
+			id,
+			label,
+			listener: "internal",
+			owner: { kind: "stack", id: label },
+			upstream: {
+				host: "127.0.0.1",
+				port: APP_PORT,
+				scheme: "http",
+				tlsInsecure: false,
 			},
-		],
+			access: { kind: "any" },
+			auth,
+			createdAt: 1,
+			updatedAt: 1,
+		})),
 		issuer: "internal",
 		acmeCa: "staging",
 		tokenFile: DEFAULT_TOKEN_FILE,
@@ -155,7 +164,7 @@ const copied = new Set(COPIED_HEADERS.map((n) => n.toLowerCase()));
 const identityIn = (lines: string[]) =>
 	lines.filter((l) => copied.has(read(l))).sort();
 
-/** The same four names as a visitor can write them himself. */
+/** The same names as a visitor can write them himself. */
 const FORGED = COPIED_HEADERS.flatMap((name) => [
 	`${name}: forged`,
 	`${name.toLowerCase()}: forged`,
@@ -167,7 +176,19 @@ const WHO = [
 	"Remote-Groups: owner",
 	"Remote-Name: Ren%C3%A9",
 	"Remote-User: owner",
+	`X-Neo-Jwt-Assertion: ${PASS}`,
 ];
+
+/** The pass under any spelling a visitor can send it in, and twice. */
+const FORGED_PASS = [
+	"X-Neo-Jwt-Assertion: forged",
+	"X_Neo_Jwt_Assertion: forged",
+	"x-nEO-jWT-aSSERTION: forged",
+	"X-Neo-Jwt_Assertion: forged",
+	"X-Neo-Jwt-Assertion: forged-twice",
+];
+const passIn = (lines: string[]) =>
+	lines.filter((l) => read(l) === "x-neo-jwt-assertion");
 
 const visit = (test: string, headers: string[] = [], version = "--http2") =>
 	ask(APP, "/photos", [`Cookie: test=${test}`, ...headers], [version]);
@@ -314,6 +335,27 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 			hsts,
 		);
 		expect(visit("full").head).not.toContain("strict-transport-security");
+	});
+
+	it("the pass reaches the app as the check wrote it", () => {
+		expect(passIn(visit("full").body)).toEqual([
+			`X-Neo-Jwt-Assertion: ${PASS}`,
+		]);
+	});
+
+	it("a pass a visitor sends never reaches an app", () => {
+		const cases = [
+			[APP, "full", [`X-Neo-Jwt-Assertion: ${PASS}`]],
+			[APP, "silent", []],
+			// neither the desktop-only address nor the open one copies anything from a check
+			[DESKTOP, "full", []],
+			[OPEN, "full", []],
+		] as const;
+		for (const [host, test, passes] of cases) {
+			const got = ask(host, "/", [`Cookie: test=${test}`, ...FORGED_PASS]);
+			expect(got.status, host).toBe(200);
+			expect(passIn(got.body), `${host} ${test}`).toEqual(passes);
+		}
 	});
 
 	// What neod's hosts refuse they refuse with a page of their own, so Caddy must hand all of it to them.
