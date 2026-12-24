@@ -54,6 +54,13 @@ export const HOST_KEY_CHANGED_WORDS =
 export const hostKeyChangedText = (who: string): string =>
 	`${who} ${HOST_KEY_CHANGED_WORDS}. neod did not connect. If the server was reinstalled or its keys were changed, compare the new fingerprint and trust it in Servers › ${who}. Otherwise someone may be between neod and the server.`;
 
+/**
+ * ssh's lines for a reset of a connection that was in use; a drop before that reads otherwise (`kex_exchange_identification`,
+ * `Connection reset by <address> port 22`).
+ */
+export const SSH_RESET_IN_USE =
+	/(read from remote host|client_loop:).*connection reset/i;
+
 /** What ssh says for each kind of trouble (the first that fits), and what neod says and advises instead. */
 const SSH_TROUBLES = [
 	// neod asks for the host key type it trusted: this is most often a server whose keys are new
@@ -89,6 +96,12 @@ const SSH_TROUBLES = [
 		said: /timed out/i,
 		reason: "connection timed out",
 		advice: "Check that it is on and that no firewall drops the connection.",
+	},
+	{
+		said: SSH_RESET_IN_USE,
+		reason: "the connection was reset while in use",
+		advice:
+			"Try again. If it happens again, check the network and the server's ssh log.",
 	},
 	{
 		said: /kex_exchange_identification|ssh_exchange_identification|banner exchange|connection (closed|reset)|closed the connection/i,
