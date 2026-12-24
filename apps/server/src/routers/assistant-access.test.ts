@@ -89,6 +89,8 @@ let stackReason: string | null;
 let duringLook: () => void;
 /** Runs between the Assistant's request and the check Caddy makes for it. */
 let beforeCheck: () => void;
+/** The addresses the requests went to, which are the ones they come from. */
+let askedFrom: string[];
 const clock = { now: 1_800_000_000_000 };
 
 /** What reached the app, past the check. */
@@ -131,6 +133,7 @@ async function throughTheGateway(
 	host: string,
 	request: AppRequest,
 ): Promise<AppReply | null> {
+	askedFrom.push(address);
 	const says = await saidByCaddy(host);
 	beforeCheck();
 	const check = await listener.inject({
@@ -225,6 +228,7 @@ beforeEach(async () => {
 	stackReason = null;
 	duringLook = () => {};
 	beforeCheck = () => {};
+	askedFrom = [];
 	reached = [];
 	answer = () => ({});
 	grants = new ServiceGrants({
@@ -464,6 +468,36 @@ describe("a request with the OK", () => {
 		const reply = await get(route);
 		expect(reply).toMatchObject({ status: 401 });
 		expect(reached).toEqual([]);
+	});
+
+	test("goes from the Tailscale address to an app that is open over Tailscale only", async () => {
+		const route = address();
+		routes.put({
+			owner: APP_OWNER,
+			label: "immich",
+			upstream: APP_UPSTREAM,
+			access: { kind: "tailnet" },
+		});
+		await allow(route);
+		expect(await get(route)).toMatchObject({ status: 200 });
+		expect(askedFrom).toEqual([gateway.ownAddress(route)]);
+		expect(askedFrom[0]).toMatch(/^100\./);
+	});
+
+	test("is not offered for an app that is open to neither of this server's addresses, and takes no confirmation", async () => {
+		const route = address();
+		routes.put({
+			owner: APP_OWNER,
+			label: "immich",
+			upstream: APP_UPSTREAM,
+			access: { kind: "cidrs", cidrs: ["10.9.9.0/24"] },
+		});
+		await gateway.apply();
+		expect((await panel().question({ route })).refused).toMatch(
+			/cannot reach it/,
+		);
+		await expect(allow(route)).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(confirmed).toBe("password");
 	});
 
 	test("ends with the owner's sign-in also while neod looks at the app's containers", async () => {

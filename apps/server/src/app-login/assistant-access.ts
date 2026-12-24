@@ -212,6 +212,11 @@ export function createAssistantAccess(d: AssistantAccessDeps) {
 		}
 		if (identityHeld(db, t.route.owner, t.client))
 			return "neod holds back who signed in at this address: the app is also reached past neod.";
+		// its request comes from this server's own address, at home or on Tailscale
+		if (d.gateway.ownAddress(t.route.id) === null)
+			return t.route.access.kind === "any"
+				? "The gateway is not running."
+				: "This address is open only to addresses that neod's own request does not come from, so the Assistant cannot reach it.";
 		if (t.route.owner.kind !== "stack") return null;
 		try {
 			return await d.stack(t.route.owner.id);
@@ -519,7 +524,7 @@ export function createAssistantAccess(d: AssistantAccessDeps) {
 				return needsOwner(USED_UP);
 			}
 			const person = ownerPerson();
-			const address = d.gateway.ownAddress();
+			const address = d.gateway.ownAddress(t.route.id);
 			if (!person || !address)
 				throw new NeoError("UNAVAILABLE", "The gateway is not running.");
 			// written down before it is sent: what cannot be recorded is not sent

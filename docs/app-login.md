@@ -128,6 +128,8 @@ these are its bounds:
   overview says so while a leave runs.
 - neod sends the request through its own gateway and follows no redirect. The app's cookies stay in neod, in memory, for that
   leave only; no token or cookie comes back to the Assistant, except the value an app wants returned against forged requests.
+- The request comes from this server's own address: its home address, or its Tailscale address where the app is open over
+  Tailscale only. An address that is limited to a list with neither of them in it is not offered, and neod says why.
 
 What it cannot do, and what neod cannot promise:
 

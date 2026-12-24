@@ -234,7 +234,7 @@ export const CSP_HEADERS = [
 ] as const;
 
 /** `remote_ip` ranges of a route's access, or null for "anyone who reaches the listener". */
-function accessRanges(
+export function accessRanges(
 	access: RouteAccess,
 	lanCidr: string | null | undefined,
 ): string[] | null {

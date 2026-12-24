@@ -31,8 +31,10 @@ import { and, eq } from "drizzle-orm";
 import { publicForAnyone } from "../app-login/public-rules.js";
 import type { Db } from "../db/open.js";
 import { setting, stackExposure } from "../db/schema.js";
+import { inCidrRange } from "../desktop/app-target.js";
 import { type AppReply, type AppRequest, appRequest } from "./app-request.js";
 import {
+	accessRanges,
 	buildCaddyConfig,
 	type CaddyConfig,
 	type CaddyTunnelInput,
@@ -175,8 +177,11 @@ export interface GatewayService {
 	checkVisitor(id: string): Promise<VisitorCheck>;
 	/** Throws NeoError INVALID when the route's stored upstream would be refused by the policy now (the frame probe dials it). */
 	assertRouteUpstream(route: GatewayRoute): void;
-	/** This server's own address as the loaded gateway answers on it; null before anything is loaded. */
-	ownAddress(): string | null;
+	/**
+	 * This server's own address, as the loaded gateway answers on it, that this route lets a request in from: a request to
+	 * one of them comes from it. Null before anything is loaded, and for a route whose access takes neither.
+	 */
+	ownAddress(routeId: string): string | null;
 	/** One request to an app through the gateway, at that address. Null: there is none, or no answer came. */
 	appRequest(
 		routeId: string,
@@ -698,8 +703,19 @@ export class Gateway implements GatewayService {
 		this.assertUpstream(route.owner, route.upstream);
 	}
 
-	ownAddress(): string | null {
-		return this.applied?.lan ?? this.applied?.tailscale ?? null;
+	ownAddress(routeId: string): string | null {
+		const route = this.store.byId(routeId);
+		const applied = this.applied;
+		if (!route || !applied) return null;
+		const ranges = accessRanges(route.access, applied.lanCidr);
+		return (
+			[applied.lan, applied.tailscale].find(
+				(address): address is string =>
+					address !== null &&
+					(ranges === null ||
+						ranges.some((range) => inCidrRange(address, range))),
+			) ?? null
+		);
 	}
 
 	async appRequest(
@@ -709,7 +725,7 @@ export class Gateway implements GatewayService {
 	): Promise<AppReply | null> {
 		const route = this.store.byId(routeId);
 		const names = this.names();
-		const address = this.ownAddress();
+		const address = this.ownAddress(routeId);
 		if (!route || !names || !address) return null;
 		return (this.deps.appRequest ?? appRequest)(
 			address,
