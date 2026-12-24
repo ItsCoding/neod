@@ -1,0 +1,471 @@
+import { randomBytes } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { isIP } from "node:net";
+import {
+	PasskeyVerifyAsk,
+	type SignInConfig,
+	type SignInEvent,
+} from "@neo/shared";
+import fastify, {
+	type FastifyInstance,
+	type FastifyReply,
+	type FastifyRequest,
+} from "fastify";
+import Provider, { errors, type JWK } from "oidc-provider";
+import { limitKeyOf } from "../drop/internal-protocol.js";
+import { createAdapter } from "./adapter.js";
+import { NeodUnavailable, type SignInApi } from "./api-client.js";
+import { Counter } from "./limits.js";
+import {
+	homePage,
+	noticePage,
+	PAGE_CSP,
+	START_AGAIN,
+	signInPage,
+} from "./pages.js";
+import { createSignInProvider } from "./provider.js";
+import { SIGNIN_SCRIPT } from "./script.js";
+
+// neo-signin-public: the one part of the sign-in for apps that anyone can reach. It holds no database and nothing of neod.
+// The routes below are all there are; the provider library sees a request only through one of them, and only after its Host
+// was checked and written anew.
+//
+// Nothing of a request is ever printed: no path, no header, no body.
+
+const AUTHORIZE_PER_SENDER = 30;
+const AUTHORIZE_WINDOW_MS = 10 * 60_000;
+const PASSKEY_FAILURES = 10;
+const PASSKEY_WINDOW_MS = 15 * 60_000;
+const REQUESTS_PER_SENDER = 300;
+const REQUESTS_WINDOW_MS = 60_000;
+const BODY_LIMIT = 16 * 1024;
+const MAX_URL = 8 * 1024;
+const MAX_HEADERS = 32 * 1024;
+const EVENT_EVERY_MS = 60_000;
+
+const FLOW_COOKIE = "__Host-neo_flow";
+const SESSION_COOKIE = "__Host-neo_signin";
+
+const HEADERS = {
+	"strict-transport-security": "max-age=86400",
+	"referrer-policy": "no-referrer",
+	"x-content-type-options": "nosniff",
+};
+
+/** A sign-in page of the caller's own, in the place of the passkey's. Only a test harness brings one. */
+export interface LoginPage {
+	show(uid: string): { html: string; csp: string };
+	verify(
+		uid: string,
+		clientId: string,
+		body: unknown,
+	): Promise<{ sub: string } | { reason: string }>;
+}
+
+export interface SignInServerDeps {
+	api: SignInApi;
+	login?: LoginPage;
+	/** Default true; false only in test harnesses. */
+	requirePkce?: boolean;
+	/** Whose `X-Forwarded-For` is believed: the gateway's, on the passed socket or (tests) on loopback. */
+	trustForwardedFrom: "unix" | "loopback";
+}
+
+export type SignInServer = FastifyInstance & {
+	/** Asks neod for the configuration. False while there is none, and every answer is then 503. */
+	refresh(): Promise<boolean>;
+};
+
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+function senderOf(
+	trust: SignInServerDeps["trustForwardedFrom"],
+	request: FastifyRequest,
+): string {
+	const peer = request.raw.socket.remoteAddress ?? "";
+	const gateway = trust === "unix" ? peer === "" : LOOPBACK.has(peer);
+	const said = request.raw.headers["x-forwarded-for"];
+	const ip =
+		gateway && typeof said === "string" && isIP(said.trim())
+			? said.trim()
+			: peer;
+	return limitKeyOf(isIP(ip) ? ip : "0.0.0.0");
+}
+
+function cookieOf(request: FastifyRequest, name: string): string | undefined {
+	for (const part of request.raw.headers.cookie?.split(";") ?? []) {
+		const at = part.indexOf("=");
+		if (at > 0 && part.slice(0, at).trim() === name)
+			return part.slice(at + 1).trim();
+	}
+	return undefined;
+}
+
+export async function createSignInServer(
+	deps: SignInServerDeps,
+): Promise<SignInServer> {
+	const sent = new Map<SignInEvent["reason"], number>();
+	/** Tells neod, at most once a minute for each reason. */
+	const event = (reason: SignInEvent["reason"], client?: string) => {
+		const now = Date.now();
+		if (now - (sent.get(reason) ?? 0) < EVENT_EVERY_MS) return;
+		sent.set(reason, now);
+		void deps.api.event(reason, client);
+	};
+
+	/** An error's kind and code, never its words: they may hold what a visitor sent. */
+	const report = (error: unknown) => {
+		const name = error instanceof Error ? error.name : "Error";
+		const code = (error as { code?: unknown } | null)?.code;
+		const safe =
+			typeof code === "string" && /^[A-Z0-9_]{1,64}$/i.test(code)
+				? ` ${code}`
+				: "";
+		process.stderr.write(`neo-signin-public: server error ${name}${safe}\n`);
+		event("server-error");
+	};
+
+	const adapter = createAdapter(deps.api);
+	// kept over a new configuration, so that a sign-in in progress goes on
+	const cookieKeys = [randomBytes(32).toString("base64url")];
+	type Current = {
+		config: SignInConfig;
+		provider: Provider;
+		handle: (req: IncomingMessage, res: ServerResponse) => unknown;
+	};
+	let current: Current | null = null;
+
+	function build(config: SignInConfig): Current {
+		const provider = createSignInProvider({
+			issuer: `https://${config.hostname}`,
+			adapter,
+			keys: config.keys as unknown as JWK[],
+			cookieKeys,
+			account: (sub, clientId) => deps.api.account(sub, clientId),
+			requirePkce: deps.requirePkce,
+		});
+		// Koa would print the whole of an error it was not asked about
+		provider.silent = true;
+		(provider as unknown as NodeJS.EventEmitter).on("error", report);
+		provider.on("server_error", (ctx, error) => {
+			if (error instanceof NeodUnavailable) ctx.status = 503;
+			report(error);
+		});
+		provider.on("grant.error", (ctx, error) => {
+			if ((error as { error?: string }).error === "invalid_client")
+				event("client-secret", ctx.oidc?.client?.clientId);
+		});
+		// The library's own interaction cookies cannot be `__Host-` ones, which no other name under the same domain can set.
+		// This one is, and the sign-in pages answer only the browser that holds it.
+		provider.use(async (ctx, next) => {
+			await next();
+			const to = ctx.response.get("location");
+			if (ctx.status === 303 && to.startsWith("/interaction/"))
+				ctx.append(
+					"set-cookie",
+					`${FLOW_COOKIE}=${to.slice("/interaction/".length)}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax`,
+				);
+		});
+		return { config, provider, handle: provider.callback() };
+	}
+
+	async function refresh(): Promise<boolean> {
+		try {
+			const config = await deps.api.config();
+			if (!config) current = null;
+			else if (current?.config.version !== config.version)
+				current = build(config);
+		} catch (error) {
+			current = null;
+			if (!(error instanceof NeodUnavailable)) report(error);
+		}
+		return current !== null;
+	}
+
+	const use = (): Current => {
+		if (!current) throw new NeodUnavailable();
+		return current;
+	};
+
+	const plain = (reply: FastifyReply, status: number, text: string) =>
+		reply
+			.code(status)
+			.headers({ ...HEADERS, "cache-control": "no-store" })
+			.type("text/plain; charset=utf-8")
+			.send(text);
+
+	const html = (
+		reply: FastifyReply,
+		body: string,
+		status = 200,
+		csp = PAGE_CSP,
+	) =>
+		reply
+			.code(status)
+			.headers({
+				...HEADERS,
+				"cache-control": "no-store",
+				"content-security-policy": csp,
+			})
+			.type("text/html; charset=utf-8")
+			.send(body);
+
+	const json = (reply: FastifyReply, value: unknown, status = 200) =>
+		reply
+			.code(status)
+			.headers({ ...HEADERS, "cache-control": "no-store" })
+			.send(value);
+
+	const app = fastify({
+		logger: false,
+		bodyLimit: BODY_LIMIT,
+		exposeHeadRoutes: false,
+		http: { maxHeaderSize: MAX_HEADERS },
+		connectionTimeout: 60_000,
+		requestTimeout: 60_000,
+		keepAliveTimeout: 5_000,
+		forceCloseConnections: true,
+		frameworkErrors: (_error, _request, reply) =>
+			plain(reply, 400, "Bad request"),
+	});
+	app.server.headersTimeout = 15_000;
+
+	// bodies are taken as they are: each route reads its own
+	app.removeAllContentTypeParsers();
+	app.addContentTypeParser("*", { parseAs: "string" }, (_request, body, done) =>
+		done(null, body),
+	);
+
+	app.setNotFoundHandler((_request, reply) => plain(reply, 404, "Not found"));
+	app.setErrorHandler((error, _request, reply) => {
+		if (error instanceof NeodUnavailable)
+			return plain(reply, 503, "Unavailable");
+		if (error instanceof errors.SessionNotFound)
+			return html(reply, noticePage(START_AGAIN), 403);
+		const status = (error as { statusCode?: number }).statusCode;
+		if (status && status >= 400 && status < 500)
+			return plain(reply, status, "Refused");
+		report(error);
+		return plain(reply, 500, "Server error");
+	});
+
+	const everyone = new Counter(REQUESTS_PER_SENDER, REQUESTS_WINDOW_MS);
+	const starts = new Counter(AUTHORIZE_PER_SENDER, AUTHORIZE_WINDOW_MS);
+	const failures = new Counter(PASSKEY_FAILURES, PASSKEY_WINDOW_MS);
+
+	app.addHook("onRequest", async (request, reply) => {
+		if (!current) return plain(reply, 503, "Unavailable");
+		const name = current.config.hostname.toLowerCase();
+		const { headers, url = "" } = request.raw;
+		const forwarded = headers["x-forwarded-host"];
+		if (
+			headers.host?.toLowerCase() !== name ||
+			(forwarded !== undefined && String(forwarded).toLowerCase() !== name)
+		)
+			return plain(reply, 421, "Misdirected request");
+		headers.host = name;
+		headers["x-forwarded-host"] = name;
+		headers["x-forwarded-proto"] = "https";
+		if (url.length > MAX_URL) return plain(reply, 414, "Too long");
+		// An app redeems its codes from one address, which others may share: nothing they did there may stop it.
+		if (request.method === "POST" && request.routeOptions.url === "/token")
+			return;
+		const sender = senderOf(deps.trustForwardedFrom, request);
+		if (everyone.spent(sender)) {
+			event("limit-requests");
+			return plain(reply, 429, "Too many requests");
+		}
+		everyone.count(sender);
+	});
+
+	/** Hands the request to the provider library, which answers it. */
+	const provide = (request: FastifyRequest, reply: FastifyReply) => {
+		const { handle } = use();
+		reply.hijack();
+		for (const [name, value] of Object.entries(HEADERS))
+			reply.raw.setHeader(name, value);
+		// the library takes a body that was already read from here
+		if (typeof request.body === "string")
+			(request.raw as IncomingMessage & { body?: string }).body = request.body;
+		handle(request.raw, reply.raw);
+	};
+
+	app.get("/.well-known/openid-configuration", provide);
+	app.get("/jwks", provide);
+	app.post("/token", provide);
+	app.get("/userinfo", provide);
+	app.post("/userinfo", provide);
+
+	app.get("/authorize", (request, reply) => {
+		const sender = senderOf(deps.trustForwardedFrom, request);
+		if (starts.spent(sender)) {
+			event("limit-authorize");
+			return plain(reply, 429, "Too many requests");
+		}
+		starts.count(sender);
+		const query = new URL(request.url, "http://x").searchParams;
+		if (query.getAll("response_mode").some((mode) => mode !== "query"))
+			return plain(reply, 400, "Sign-in refused: unsupported_response_mode");
+		return provide(request, reply);
+	});
+
+	const ofThisBrowser = (request: FastifyRequest) =>
+		cookieOf(request, FLOW_COOKIE) === (request.params as { uid: string }).uid;
+
+	app.get("/authorize/:uid", (request, reply) => {
+		if (!ofThisBrowser(request))
+			return html(reply, noticePage(START_AGAIN), 403);
+		return provide(request, reply);
+	});
+
+	/** The interaction of this browser that the address names. */
+	async function interactionOf(request: FastifyRequest, reply: FastifyReply) {
+		if (!ofThisBrowser(request))
+			throw new errors.SessionNotFound("not this browser's sign-in");
+		const { provider } = use();
+		const details = await provider.interactionDetails(request.raw, reply.raw);
+		if (details.uid !== (request.params as { uid: string }).uid)
+			throw new errors.SessionNotFound("another sign-in");
+		return { provider, details };
+	}
+
+	app.get("/interaction/:uid", async (request, reply) => {
+		const { provider, details } = await interactionOf(request, reply);
+		// No consent screen: who may use an app was decided by the owner of neod.
+		if (details.prompt.name === "consent") {
+			const to = await provider.interactionResult(
+				request.raw,
+				reply.raw,
+				{ consent: {} },
+				{ mergeWithLastSubmission: true },
+			);
+			return reply.headers(HEADERS).redirect(to, 303);
+		}
+		if (details.prompt.name !== "login")
+			return html(reply, noticePage(START_AGAIN), 403);
+		if (!deps.login) return html(reply, signInPage());
+		const shown = deps.login.show(details.uid);
+		return html(reply, shown.html, 200, shown.csp);
+	});
+
+	/** Only a page of this service's own may post: another origin's cannot, whatever cookies the browser sends with it. */
+	const ownPage = async (request: FastifyRequest, reply: FastifyReply) => {
+		const { headers } = request.raw;
+		const site = headers["sec-fetch-site"];
+		if (
+			headers.origin !== `https://${use().config.hostname.toLowerCase()}` ||
+			(site !== undefined && site !== "same-origin")
+		)
+			return plain(reply, 403, "Refused");
+		if (!/^application\/json\s*(;|$)/i.test(headers["content-type"] ?? ""))
+			return plain(reply, 415, "Refused");
+	};
+
+	/** The interaction that waits for a passkey. */
+	async function waiting(request: FastifyRequest, reply: FastifyReply) {
+		const found = await interactionOf(request, reply);
+		if (found.details.prompt.name !== "login")
+			throw new errors.SessionNotFound("nothing to sign in to");
+		return { ...found, sender: senderOf(deps.trustForwardedFrom, request) };
+	}
+
+	/** Answers 429 when `sender` has no try left. */
+	const spent = (sender: string, reply: FastifyReply) => {
+		if (!failures.spent(sender)) return false;
+		event("limit-passkey");
+		plain(reply, 429, "Too many requests");
+		return true;
+	};
+
+	app.post(
+		"/interaction/:uid/options",
+		{ onRequest: ownPage },
+		async (request, reply) => {
+			const { details, sender } = await waiting(request, reply);
+			if (spent(sender, reply)) return reply;
+			if (deps.login) return plain(reply, 404, "Not found");
+			return json(reply, await deps.api.passkeyOptions(details.uid));
+		},
+	);
+
+	app.post(
+		"/interaction/:uid/verify",
+		{ onRequest: ownPage },
+		async (request, reply) => {
+			const { provider, details, sender } = await waiting(request, reply);
+			let body: unknown;
+			try {
+				body = JSON.parse(String(request.body));
+			} catch {
+				return plain(reply, 400, "Refused");
+			}
+			const client = String(details.params.client_id);
+			const asked = PasskeyVerifyAsk.safeParse({
+				interaction: details.uid,
+				client,
+				response: (body as { response?: unknown } | null)?.response,
+			});
+			if (!deps.login && !asked.success) return plain(reply, 400, "Refused");
+			if (spent(sender, reply)) return reply;
+			// counted before the answer is there, so that tries sent at once count too, and given back if it was not wrong
+			failures.count(sender);
+			let wrong = false;
+			let outcome: { sub: string } | { reason: string };
+			try {
+				outcome = deps.login
+					? await deps.login.verify(details.uid, client, body)
+					: await deps.api.passkeyVerify(asked.data as PasskeyVerifyAsk);
+				wrong = "reason" in outcome && outcome.reason === "passkey";
+			} finally {
+				if (!wrong) failures.giveBack(sender);
+			}
+			if ("reason" in outcome)
+				return json(reply, { reason: outcome.reason }, 403);
+			// Somebody else signed in here before. Left in place, the library would answer with a page of a logout that is off.
+			if (details.session && details.session.accountId !== outcome.sub) {
+				const old = await provider.Session.find(String(details.session.cookie));
+				await old?.destroy();
+				delete details.session;
+				await details.save(details.exp - Math.floor(Date.now() / 1000));
+			}
+			const redirectTo = await provider.interactionResult(
+				request.raw,
+				reply.raw,
+				{ login: { accountId: outcome.sub, amr: ["hwk"], remember: false } },
+				{ mergeWithLastSubmission: false },
+			);
+			return json(reply, { redirectTo });
+		},
+	);
+
+	app.get("/signin.js", (_request, reply) =>
+		reply
+			.headers({ ...HEADERS, "cache-control": "no-store" })
+			.type("text/javascript; charset=utf-8")
+			.send(SIGNIN_SCRIPT),
+	);
+
+	const sessionOf = (request: FastifyRequest, reply: FastifyReply) => {
+		const { provider } = use();
+		return provider.Session.get(provider.createContext(request.raw, reply.raw));
+	};
+
+	app.get("/", async (request, reply) =>
+		html(reply, homePage(!!(await sessionOf(request, reply)).accountId)),
+	);
+
+	app.post("/signout", { onRequest: ownPage }, async (request, reply) => {
+		const session = await sessionOf(request, reply);
+		if (session.accountId) await session.destroy();
+		reply.header(
+			"set-cookie",
+			[SESSION_COOKIE, `${SESSION_COOKIE}.sig`].map(
+				(name) => `${name}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
+			),
+		);
+		return json(reply, {});
+	});
+
+	await refresh();
+	return Object.assign(app, { refresh }) as unknown as SignInServer;
+}

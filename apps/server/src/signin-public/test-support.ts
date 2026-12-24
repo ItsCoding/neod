@@ -7,8 +7,10 @@ import {
 	type IncomingHttpHeaders,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { SignInConfig, SignInEvent } from "@neo/shared";
 import { exportJWK, generateKeyPair } from "jose";
 import type { AdapterFactory, AdapterPayload, JWK } from "oidc-provider";
+import { NeodUnavailable, type SignInApi } from "./api-client.js";
 import { createSignInProvider, type SignInAccount } from "./provider.js";
 
 export const HOST = "signin.example.com";
@@ -106,6 +108,123 @@ export function memoryAdapter(clients: readonly TestClient[]): AdapterFactory {
 	};
 }
 
+/**
+ * neod as the public part sees it, in memory and as the plan of its internal socket says: a record's `jti` is not kept
+ * with it and is put back when it is asked for by its id, a code is used once, and a person only counts for an app they
+ * may use. The passkey check is a stand-in: `{ as: <sub> }` signs that person in.
+ */
+export function fakeNeod(options: { config?: SignInConfig | null } = {}) {
+	const records = new Map<
+		string,
+		{ payload: Record<string, unknown>; until: number; used?: number }
+	>();
+	const live = (key: string) => {
+		const row = records.get(key);
+		return row && row.until > Date.now() ? row : undefined;
+	};
+	const state = {
+		config: options.config ?? (null as SignInConfig | null),
+		/** Every call of neod fails while true. */
+		down: false as boolean,
+		/** New records are refused while true. */
+		full: false,
+		clients: [ONE, TWO] as TestClient[],
+		people: new Map([SAM, ROBIN].map((p) => [p.sub, p])),
+		/** `<sub> <client id>` of who may not use which app. */
+		denied: new Set<string>(),
+		/** The names of the calls, in order. */
+		calls: [] as string[],
+		events: [] as SignInEvent["reason"][],
+		records,
+	};
+	const call = (name: string) => {
+		state.calls.push(name);
+		if (state.down) throw new NeodUnavailable();
+	};
+	const person = (sub: string, clientId?: string) =>
+		clientId !== undefined && state.denied.has(`${sub} ${clientId}`)
+			? null
+			: (state.people.get(sub) ?? null);
+	const out = (payload: Record<string, unknown>, used?: number) =>
+		structuredClone({ ...payload, ...(used ? { consumed: used } : {}) });
+	const api: SignInApi = {
+		async config() {
+			call("config");
+			return state.config;
+		},
+		async client(id) {
+			call("client");
+			const found = state.clients.find((c) => c.client_id === id);
+			return found ? { ...found, client_name: found.client_id } : null;
+		},
+		async account(sub, clientId) {
+			call("account");
+			return person(sub, clientId);
+		},
+		records: {
+			async upsert(model, id, payload, expiresIn) {
+				call(`upsert ${model}`);
+				const key = `${model} ${id}`;
+				if (state.full && !records.has(key)) return "full";
+				const { jti: _, ...kept } = payload;
+				records.set(key, {
+					payload: structuredClone(kept),
+					until: Date.now() + expiresIn * 1000,
+					used: records.get(key)?.used,
+				});
+				return "stored";
+			},
+			async find(model, id) {
+				call(`find ${model}`);
+				const row = live(`${model} ${id}`);
+				return row ? { ...out(row.payload, row.used), jti: id } : null;
+			},
+			async findByUid(model, uid) {
+				call(`findByUid ${model}`);
+				for (const key of records.keys()) {
+					const row = key.startsWith(`${model} `) ? live(key) : undefined;
+					if (row && row.payload.uid === uid) return out(row.payload, row.used);
+				}
+				return null;
+			},
+			async consume(model, id) {
+				call(`consume ${model}`);
+				const row = live(`${model} ${id}`);
+				if (!row || row.used) return false;
+				row.used = Math.floor(Date.now() / 1000);
+				return true;
+			},
+			async destroy(model, id) {
+				call(`destroy ${model}`);
+				records.delete(`${model} ${id}`);
+			},
+			async revokeByGrantId(grantId) {
+				call("revoke grant");
+				for (const [key, row] of records)
+					if (row.payload.grantId === grantId || key === `Grant ${grantId}`)
+						records.delete(key);
+			},
+		},
+		async passkeyOptions() {
+			call("passkeyOptions");
+			return { challenge: "stand-in" };
+		},
+		async passkeyVerify({ client, response }) {
+			call("passkeyVerify");
+			const sub = response.as;
+			if (typeof sub !== "string" || !state.people.has(sub))
+				return { reason: "passkey" };
+			return person(sub, client) ? { sub } : { reason: "no-access" };
+		},
+		async event(reason) {
+			state.calls.push("event");
+			state.events.push(reason);
+		},
+	};
+	return { api, state };
+}
+export type FakeNeod = ReturnType<typeof fakeNeod>;
+
 export interface Answer {
 	status: number;
 	headers: IncomingHttpHeaders;
@@ -115,7 +234,11 @@ export interface Answer {
 }
 
 /** A browser on the provider's one name: what Caddy and the tunnel would set, and cookies by name and path. */
-export function createBrowser(port: number) {
+export function createBrowser(
+	port: number,
+	/** Sent with every request, such as the sender's address as Caddy writes it. */
+	always: Record<string, string> = {},
+) {
 	const jar = new Map<string, { name: string; path: string; value: string }>();
 	const send = (
 		method: string,
@@ -139,6 +262,7 @@ export function createBrowser(port: number) {
 						host: HOST,
 						"x-forwarded-proto": "https",
 						...(cookie ? { cookie } : {}),
+						...always,
 						...headers,
 					},
 				},
@@ -176,6 +300,7 @@ export function createBrowser(port: number) {
 		});
 	return {
 		jar,
+		send,
 		get: (path: string, headers?: Record<string, string>) =>
 			send("GET", path, headers),
 		form: (
