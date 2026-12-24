@@ -203,7 +203,7 @@ describe("DiskUseService", () => {
 		await service.look("local");
 		expect(written(service)).toEqual({
 			"program:nginx": 100,
-			"system:Not from one app": 30,
+			"system:": 30,
 		});
 		// only the first look is in the database
 		expect(db.select().from(diskAppDay).all()).toEqual([]);
@@ -217,7 +217,7 @@ describe("DiskUseService", () => {
 		service.flush();
 		expect(written(service)).toEqual({
 			"program:nginx": 100,
-			"system:Not from one app": 30,
+			"system:": 30,
 		});
 		expect(service.ownCount("local", key).bytes).toBe(130);
 		expect(db.select().from(diskDrive).get()).toMatchObject({
@@ -397,7 +397,7 @@ describe("DiskUseService", () => {
 		const rows = service.appRows("local", 1);
 		expect(rows.length).toBeLessThanOrEqual(200);
 		expect(rows.reduce((sum, r) => sum + r.writtenBytes, 0)).toBe(2300);
-		expect(written(service)["ended:Ended containers and builds"]).toBe(330);
+		expect(written(service)["ended:"]).toBe(330);
 		// the ones that have a row keep it, and no other gets one
 		for (const scope of scopes) local.write(scope, 10);
 		pass(MIN);
@@ -418,7 +418,7 @@ describe("DiskUseService", () => {
 		expect(local.asked.containers).toBe(1);
 		expect(written(service)).toEqual({
 			"stack:web/web-1": 7,
-			"ended:Ended containers and builds": 1,
+			"ended:": 1,
 		});
 		pass(1000);
 		await service.look("local");

@@ -1,4 +1,4 @@
-import { DISK_REST_NAMES, type DiskAppKind } from "@neo/shared";
+import type { DiskAppKind } from "@neo/shared";
 import {
 	cleanName,
 	ownerOfScope,
@@ -34,10 +34,11 @@ export const PANEL_APP = "neod";
 /** The part of that row for its one-off containers, which Docker names anew at every run. */
 export const PANEL_CONTAINERS = "neo-containers";
 
+// the rest rows have no name of their own (`DISK_REST_NAMES` says what the page calls them)
 export const REST_ROWS = {
-	ended: { kind: "ended", app: DISK_REST_NAMES.ended, part: "" },
-	host: { kind: "host", app: DISK_REST_NAMES.host, part: "" },
-	system: { kind: "system", app: DISK_REST_NAMES.system, part: "" },
+	ended: { kind: "ended", app: "", part: "" },
+	host: { kind: "host", app: "", part: "" },
+	system: { kind: "system", app: "", part: "" },
 } as const satisfies Record<string, AppRef>;
 
 const DOCKER_LEAF = /^(?:system\.slice\/docker-.*\.scope|docker\/.*)$/;
