@@ -241,6 +241,8 @@ import {
 import { createMaintenance, type Maintenance } from "./maintenance/wiring.js";
 import { MCP_PATH, registerMcpRoute } from "./mcp/route.js";
 import { createMedia } from "./media/wiring.js";
+import { createMockDrawModel } from "./memory/draw/mock.js";
+import { readDrawSettings } from "./memory/draw/settings.js";
 import { registerMemoryExport } from "./memory/export.js";
 import { inProcessIndex } from "./memory/index/mock.js";
 import { socketTransport } from "./memory/index/transport.js";
@@ -3200,6 +3202,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				: undefined,
 			log: (message, detail) => app.log.warn(detail ?? {}, message),
 			...memoryIndexOf(deps),
+			// facts are drawn with the Assistant's key and counted on its meter
+			draw: {
+				apiKey: deps.assistant?.apiKey ?? keyFromSecrets(secrets),
+				usage: createUsage(deps.db, deps.clock),
+				baseURL: deps.assistant?.baseURL,
+				fetch: deps.assistant?.fetch,
+				model: deps.memory?.mockDraw
+					? createMockDrawModel(() => readDrawSettings(deps.db))
+					: undefined,
+			},
 			holds: hwcheckHolds,
 		},
 	);

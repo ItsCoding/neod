@@ -1,0 +1,169 @@
+import { createAnthropic } from "@ai-sdk/anthropic";
+import type { MemoryDrawSettings } from "@neo/shared";
+import { generateText, jsonSchema, Output } from "ai";
+import { anthropicBaseURL } from "../../assistant/runner.js";
+import {
+	type CountedTokens,
+	costMicros,
+	type Usage,
+	usageFromMessage,
+} from "../../assistant/usage.js";
+import { DRAW_CHARS } from "./input.js";
+import { DRAW_SCHEMA, DRAW_SYSTEM, drawPrompt } from "./prompt.js";
+import type { DrawCall, DrawnFact } from "./types.js";
+
+// The one call that draws facts: no tools, a fixed answer shape, a monthly limit that is checked before anything is sent.
+// Nothing of a row or an answer is logged. This is the only place of Memory that sends text to Anthropic.
+
+export type DrawFail =
+	"off" | "no-key" | "limit" | "refused" | "cut" | "invalid" | "api";
+
+export interface DrawModel {
+	ready(): "ready" | "no-key" | "limit" | "off";
+	/** Whether all of these calls still fit below the limit: none of them is made for nothing then. */
+	affords(calls: DrawCall[]): boolean;
+	draw(
+		call: DrawCall,
+		signal?: AbortSignal,
+	): Promise<{ ok: true; facts: DrawnFact[] } | { ok: false; code: DrawFail }>;
+}
+
+const MAX_OUTPUT = 8000;
+/** A call that hangs would stop everything after it. */
+const TIMEOUT_MS = 5 * 60_000;
+
+export interface DrawModelDeps {
+	apiKey(): string | undefined;
+	settings(): MemoryDrawSettings;
+	usage: Pick<Usage, "recordMemory" | "sourceMonthMicros">;
+	/** For tests: the fake's `/v1` address. */
+	baseURL?: string;
+	fetch?: typeof fetch;
+	maxRetries?: number;
+	log?: (message: string, detail?: Record<string, unknown>) => void;
+}
+
+/** The most a call of so many characters can cost: a token is at least three characters, and the answer is full. */
+export const worstCaseMicros = (model: string, chars: number) =>
+	costMicros(model, {
+		inputTokens: Math.ceil(chars / 3),
+		outputTokens: MAX_OUTPUT,
+		cacheWriteTokens: 0,
+		cacheReadTokens: 0,
+	});
+
+/** The characters a call sends. */
+export const charsOf = (call: DrawCall) =>
+	DRAW_SYSTEM.length + drawPrompt(call).length;
+
+export function createDrawModel(deps: DrawModelDeps): DrawModel {
+	const { usage, log } = deps;
+	/** One call at a time, so that two cannot pass the limit together. */
+	let tail: Promise<unknown> = Promise.resolve();
+
+	const over = (settings: MemoryDrawSettings, chars: number) =>
+		usage.sourceMonthMicros("memory") + worstCaseMicros(settings.model, chars) >
+		settings.limitUsd * 1_000_000;
+
+	function blocked(chars: number) {
+		const settings = deps.settings();
+		if (!settings.on) return "off";
+		if (!deps.apiKey()) return "no-key";
+		return over(settings, chars) ? "limit" : null;
+	}
+
+	async function ask(
+		call: DrawCall,
+		signal?: AbortSignal,
+	): ReturnType<DrawModel["draw"]> {
+		const prompt = drawPrompt(call);
+		const code = blocked(charsOf(call));
+		if (code) return { ok: false, code };
+		const { model } = deps.settings();
+		let tokens: CountedTokens | undefined;
+		let stop: unknown;
+		const base = deps.fetch ?? fetch;
+		// read from the answer itself, so that an answer that cannot be used is paid for too
+		const metered: typeof fetch = async (input, init) => {
+			const response = await base(input, init);
+			if (response.ok)
+				try {
+					const body = (await response.clone().json()) as {
+						stop_reason?: unknown;
+					};
+					tokens = usageFromMessage(body);
+					stop = body.stop_reason;
+				} catch {
+					// not an answer of the API: the call below fails on it
+				}
+			return response;
+		};
+		const provider = createAnthropic({
+			apiKey: deps.apiKey() as string,
+			baseURL: anthropicBaseURL(deps.baseURL),
+			fetch: metered,
+		});
+		let output: unknown;
+		let failed: string | null = null;
+		try {
+			const timeout = AbortSignal.timeout(TIMEOUT_MS);
+			const result = await generateText({
+				model: provider(model),
+				system: DRAW_SYSTEM,
+				prompt,
+				output: Output.object({
+					schema: jsonSchema(DRAW_SCHEMA as never),
+				}),
+				providerOptions: {
+					anthropic: { structuredOutputMode: "outputFormat", effort: "low" },
+				},
+				maxOutputTokens: MAX_OUTPUT,
+				maxRetries: deps.maxRetries ?? 2,
+				abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+			});
+			output = result.output;
+		} catch (error) {
+			failed = (error as Error).name;
+		}
+		if (tokens)
+			try {
+				usage.recordMemory(model, tokens);
+			} catch {
+				log?.("memory: the cost of a call could not be recorded");
+			}
+		if (stop === "refusal") return { ok: false, code: "refused" };
+		if (stop === "max_tokens") return { ok: false, code: "cut" };
+		const facts = (output as { facts?: unknown } | undefined)?.facts;
+		if (failed === null && Array.isArray(facts))
+			return { ok: true, facts: facts as DrawnFact[] };
+		const fail = tokens ? "invalid" : "api";
+		log?.("memory: facts could not be drawn", {
+			code: fail,
+			error: failed,
+		});
+		return { ok: false, code: fail };
+	}
+
+	return {
+		ready() {
+			// room for a whole call: what is taken in must be drawable
+			return blocked(DRAW_CHARS) ?? "ready";
+		},
+		affords(calls) {
+			const settings = deps.settings();
+			const worst = calls.reduce(
+				(sum, call) => sum + worstCaseMicros(settings.model, charsOf(call)),
+				0,
+			);
+			return (
+				usage.sourceMonthMicros("memory") + worst <=
+				settings.limitUsd * 1_000_000
+			);
+		},
+		draw(call, signal) {
+			const run = tail.then(() => ask(call, signal));
+			tail = run.catch(() => {});
+			return run;
+		},
+	};
+}

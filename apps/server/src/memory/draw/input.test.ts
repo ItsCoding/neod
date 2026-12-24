@@ -46,6 +46,16 @@ describe("what a call gets", () => {
 		]);
 	});
 
+	test("a message a program sent is not the owner's", () => {
+		expect(
+			whos(
+				drawCalls([row("message", "use tabs", { typed: false })], [], {
+					interactive: true,
+				}),
+			),
+		).toEqual(["agent"]);
+	});
+
 	test("a non-interactive session has no owner rows", () => {
 		const list = [row("message", "use tabs"), row("answer", "ok")];
 		expect(whos(drawCalls(list, [], { interactive: false }))).not.toContain(

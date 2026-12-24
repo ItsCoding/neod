@@ -572,6 +572,7 @@ const app = await createApp({
 		nasBind: env.NEO_HOST === "real",
 		socket: env.NEO_HOST === "real" ? env.NEO_MEMORY_SOCKET : undefined,
 		fetch: env.NEO_HOST === "real" ? globalThis.fetch : undefined,
+		mockDraw: env.NEO_HOST === "mock",
 	},
 	// Updating neo itself needs the root helper and the installer's folders: real host only.
 	neoUpdate: mockUpdate

@@ -549,6 +549,27 @@ describe("createUsage", () => {
 	});
 });
 
+describe("createUsage, Memory's calls", () => {
+	test("a call is recorded with source memory and counts for the month and its own sum", () => {
+		const { db, usage } = setup();
+		expect(
+			usage.recordMemory("claude-sonnet-5-5", {
+				...none,
+				inputTokens: 1_000,
+				outputTokens: 100,
+			}),
+		).toEqual({ costMicros: 3_000 });
+		expect(
+			db.$client
+				.prepare("select * from assistant_usage where source = 'memory'")
+				.get(),
+		).toMatchObject({ chat_id: null, run_id: null, cost_micros: 3_000 });
+		expect(usage.sourceMonthMicros("memory")).toBe(3_000);
+		expect(usage.sourceMonthMicros("maintenance")).toBe(0);
+		expect(usage.monthMicros()).toBe(3_000);
+	});
+});
+
 describe("createUsage, Maintenance calls", () => {
 	test("a changelog call is a row with source maintenance and no chat; its cost is tokens plus searches", () => {
 		const { db, usage, chat } = setup();

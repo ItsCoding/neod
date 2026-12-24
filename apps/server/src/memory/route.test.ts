@@ -12,6 +12,7 @@ import {
 	audit,
 	memoryAnswer,
 	memoryDevice,
+	memoryDraw,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
@@ -461,6 +462,37 @@ describe("receiving", () => {
 		await rows(c, localId, [], "claude-session-1", { title: "Another" });
 		await rows(c, localId, [], "claude-session-2", { title: "Empty" });
 		expect(sessions().map((s) => s.title)).toEqual(["Another"]);
+	});
+
+	test("a delivery says when the session is due for facts, and whether a person typed in it", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		const due = () => h.db.select().from(memoryDraw).all();
+		await rows(c, localId, [message("u1")]);
+		expect(due()).toMatchObject([
+			{ interactive: true, nextAt: h.now.value + 20 * 60_000 },
+		]);
+		h.now.value += 60_000;
+		await rows(c, localId, [message("u2")], undefined, { interactive: false });
+		await rows(c, localId, [message("u3")]);
+		expect(due()).toMatchObject([
+			{ interactive: false, nextAt: h.now.value + 20 * 60_000 },
+		]);
+		// only "no person typed" can be said, never that one did
+		const res = await rows(c, localId, [message("u4")], undefined, {
+			interactive: true,
+		});
+		expect(res.statusCode).toBe(400);
+	});
+
+	test("a row no person typed keeps that mark", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		const list = [{ ...message("u1"), typed: false as const }, message("u2")];
+		await rows(c, localId, list);
+		expect(await stored()).toEqual(list);
+		const res = await rows(c, localId, [{ ...message("u3"), typed: true }]);
+		expect(res.statusCode).toBe(400);
 	});
 
 	test("secrets the computer let through do not reach the disk or the database", async () => {

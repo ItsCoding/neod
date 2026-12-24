@@ -298,10 +298,16 @@ export interface Usage {
 		webSearches: number,
 		runId?: string | null,
 	): { costMicros: number };
+	/** Stores the usage row of one of Memory's calls (`source` `memory`, no chat) and returns its cost. */
+	recordMemory(
+		model: string,
+		usage: TokenUsage,
+		runId?: string | null,
+	): { costMicros: number };
 	/** What the month so far (UTC) has cost, over every chat and every source. */
 	monthMicros(): number;
-	/** What the month so far (UTC) has cost for one source (`chat` or `maintenance`). */
-	sourceMonthMicros(source: "chat" | "maintenance"): number;
+	/** What the month so far (UTC) has cost for one source (`chat`, `maintenance` or `memory`). */
+	sourceMonthMicros(source: "chat" | "maintenance" | "memory"): number;
 	/** What one chat has cost; 0 for an unknown chat. */
 	chatMicros(chatId: string): number;
 	/** The limits that are reached, for the chat (when given) and the month. Advice only: nothing is ever blocked. */
@@ -328,7 +334,9 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 			.from(assistantUsage)
 			.where(gte(assistantUsage.createdAt, monthStart(clock())))
 			.get()?.total ?? 0;
-	const sourceMonthMicros = (source: "chat" | "maintenance"): number =>
+	const sourceMonthMicros = (
+		source: "chat" | "maintenance" | "memory",
+	): number =>
 		db
 			.select({
 				total: sql<number>`coalesce(sum(${assistantUsage.costMicros}), 0)`,
@@ -341,28 +349,42 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 				),
 			)
 			.get()?.total ?? 0;
+	/** The row of a call that belongs to no chat. */
+	const alone = (
+		source: "maintenance" | "memory",
+		model: string,
+		usage: TokenUsage,
+		cost: number,
+		runId: string | null,
+	) => {
+		db.insert(assistantUsage)
+			.values({
+				id: randomUUID(),
+				chatId: null,
+				runId,
+				model,
+				inputTokens: usage.inputTokens,
+				outputTokens: usage.outputTokens,
+				cacheWriteTokens:
+					usage.cacheWriteTokens + (usage.cacheWrite1hTokens ?? 0),
+				cacheReadTokens: usage.cacheReadTokens,
+				costMicros: cost,
+				source,
+				createdAt: clock(),
+			})
+			.run();
+		return { costMicros: cost };
+	};
 	return {
 		recordMaintenance(model, usage, webSearches, runId = null) {
 			const cost =
 				costMicros(model, usage) +
 				Math.max(0, Math.floor(webSearches)) * WEB_SEARCH_PRICE_MICROS;
-			db.insert(assistantUsage)
-				.values({
-					id: randomUUID(),
-					chatId: null,
-					runId,
-					model,
-					inputTokens: usage.inputTokens,
-					outputTokens: usage.outputTokens,
-					cacheWriteTokens:
-						usage.cacheWriteTokens + (usage.cacheWrite1hTokens ?? 0),
-					cacheReadTokens: usage.cacheReadTokens,
-					costMicros: cost,
-					source: "maintenance",
-					createdAt: clock(),
-				})
-				.run();
-			return { costMicros: cost };
+			return alone("maintenance", model, usage, cost, runId);
+		},
+		recordMemory(model, usage, runId = null) {
+			const cost = costMicros(model, usage);
+			return alone("memory", model, usage, cost, runId);
 		},
 		sourceMonthMicros,
 		record(chatId, model, usage, runId = null) {

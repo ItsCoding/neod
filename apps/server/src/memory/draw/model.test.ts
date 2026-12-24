@@ -1,0 +1,268 @@
+import { MemoryDrawSettings } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	type FakeAnthropic,
+	startFakeAnthropic,
+} from "../../../../../tests/support/fake-anthropic/server.js";
+import { createUsage } from "../../assistant/usage.js";
+import { runMigrations } from "../../db/migrate.js";
+import { openDb } from "../../db/open.js";
+import { assistantUsage } from "../../db/schema.js";
+import { createDrawModel } from "./model.js";
+import type { DrawCall } from "./types.js";
+
+// The model is a fake on 127.0.0.1; rows are made up.
+
+const call: DrawCall = {
+	rows: [{ number: 1, who: "owner", text: "zzrow we use tabs in the garden" }],
+	known: [],
+};
+const fact = {
+	kind: "preference",
+	text: "zzanswer use tabs",
+	quote: "we use tabs",
+	row: 1,
+	replaces: null,
+};
+const answer = (facts: unknown = [fact]) => ({
+	content: [{ type: "text" as const, text: JSON.stringify({ facts }) }],
+	usage: { input_tokens: 1_000, output_tokens: 100 },
+});
+
+let fake: FakeAnthropic;
+beforeEach(async () => {
+	fake = await startFakeAnthropic();
+});
+afterEach(async () => {
+	await fake.close();
+});
+
+function setup(
+	over: Partial<MemoryDrawSettings> & { key?: string | null } = {},
+) {
+	const { key = "test-key", ...settings } = over;
+	const db = openDb(":memory:");
+	runMigrations(db);
+	const usage = createUsage(db);
+	const state = {
+		key,
+		settings: MemoryDrawSettings.parse({ on: true, ...settings }),
+	};
+	const logged: unknown[] = [];
+	const model = createDrawModel({
+		apiKey: () => state.key ?? undefined,
+		settings: () => state.settings,
+		usage,
+		baseURL: `${fake.url}/v1`,
+		maxRetries: 0,
+		log: (message, detail) => void logged.push({ message, detail }),
+	});
+	/** Money already spent this month, in micro-dollars of Memory's own calls. */
+	const spend = (micros: number) =>
+		usage.recordMemory("claude-sonnet-5-5", {
+			inputTokens: 0,
+			outputTokens: micros / 10,
+			cacheWriteTokens: 0,
+			cacheReadTokens: 0,
+		});
+	const rows = () => db.select().from(assistantUsage).all();
+	return { db, usage, model, state, spend, rows, logged };
+}
+
+describe("the request", () => {
+	test("has output_config.format and no tools, tool_choice, thinking or temperature", async () => {
+		const s = setup();
+		fake.script([answer()]);
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: true,
+			facts: [fact],
+		});
+		const [request, ...more] = fake.requests();
+		expect(more).toEqual([]);
+		const body = request?.body as unknown as Record<string, never>;
+		expect(body).toMatchObject({
+			model: "claude-sonnet-5-5",
+			max_tokens: 8000,
+			output_config: {
+				effort: "low",
+				format: { type: "json_schema", schema: { type: "object" } },
+			},
+		});
+		for (const field of [
+			"tools",
+			"tool_choice",
+			"thinking",
+			"temperature",
+			"stream",
+		])
+			expect(body[field], field).toBeUndefined();
+		// the rows go as data, after a system text that says so
+		expect(JSON.stringify(body.system)).toContain("data");
+		expect(JSON.stringify(body.messages)).toContain("zzrow");
+		expect(JSON.stringify(body.system)).not.toContain("zzrow");
+	});
+
+	test("asks the model that is set", async () => {
+		const s = setup({ model: "claude-haiku-5-5" });
+		fake.script([answer()]);
+		await s.model.draw(call);
+		expect(fake.requests()[0]?.body.model).toBe("claude-haiku-5-5");
+	});
+
+	test("without a key nothing is requested", async () => {
+		const s = setup({ key: null });
+		expect(s.model.ready()).toBe("no-key");
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: false,
+			code: "no-key",
+		});
+		expect(fake.requests()).toEqual([]);
+	});
+
+	test("switched off nothing is requested", async () => {
+		const s = setup({ on: false });
+		expect(s.model.ready()).toBe("off");
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: false,
+			code: "off",
+		});
+		expect(fake.requests()).toEqual([]);
+	});
+});
+
+describe("the monthly limit", () => {
+	test("a call that could pass it is not made", async () => {
+		const s = setup({ limitUsd: 1 });
+		expect(s.model.ready()).toBe("ready");
+		// 8,000 tokens of answer alone could cost $0.08
+		s.spend(930_000);
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: false,
+			code: "limit",
+		});
+		expect(s.model.ready()).toBe("limit");
+		expect(fake.requests()).toEqual([]);
+		// raised, it goes on
+		s.state.settings = { ...s.state.settings, limitUsd: 2 };
+		fake.script([answer()]);
+		await expect(s.model.draw(call)).resolves.toMatchObject({ ok: true });
+	});
+
+	test("limit 0 draws nothing", async () => {
+		const s = setup({ limitUsd: 0 });
+		expect(s.model.ready()).toBe("limit");
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: false,
+			code: "limit",
+		});
+		expect(fake.requests()).toEqual([]);
+	});
+
+	test("says whether all the calls of a session still fit", () => {
+		const s = setup({ limitUsd: 1 });
+		s.spend(800_000);
+		// each call could cost a little over $0.08
+		expect(s.model.affords([call, call])).toBe(true);
+		expect(s.model.affords([call, call, call])).toBe(false);
+	});
+
+	test("counts Memory's own calls only", async () => {
+		const s = setup({ limitUsd: 1 });
+		s.usage.recordMaintenance(
+			"claude-sonnet-5-5",
+			{
+				inputTokens: 0,
+				outputTokens: 1_000_000,
+				cacheWriteTokens: 0,
+				cacheReadTokens: 0,
+			},
+			0,
+		);
+		expect(s.model.ready()).toBe("ready");
+	});
+
+	test("two calls asked at once run one after the other, and the second sees what the first cost", async () => {
+		const s = setup({ limitUsd: 1 });
+		s.spend(800_000);
+		// the first answer costs $0.15, so no second call fits
+		fake.script([
+			{ ...answer(), usage: { input_tokens: 0, output_tokens: 15_000 } },
+		]);
+		const held = fake.holdNext();
+		const first = s.model.draw(call);
+		const second = s.model.draw(call);
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		expect(fake.requests()).toHaveLength(1);
+		held.release();
+		await expect(first).resolves.toMatchObject({ ok: true });
+		await expect(second).resolves.toEqual({ ok: false, code: "limit" });
+		expect(fake.requests()).toHaveLength(1);
+	});
+});
+
+describe("cost and failures", () => {
+	test("the cost is recorded with source memory", async () => {
+		const s = setup();
+		fake.script([answer()]);
+		await s.model.draw(call);
+		expect(s.rows()).toMatchObject([
+			{ source: "memory", costMicros: 3_000, inputTokens: 1_000 },
+		]);
+	});
+
+	test("a refusal, a cut answer, a schema miss and a 529 each give their code, and what was answered is paid", async () => {
+		const s = setup();
+		const turns = [
+			["refused", { ...answer([]), stopReason: "refusal" as const }],
+			[
+				"cut",
+				{
+					...answer(),
+					content: [{ type: "text" as const, text: '{"facts":[{"ki' }],
+					stopReason: "max_tokens" as const,
+				},
+			],
+			[
+				"invalid",
+				{ ...answer(), content: [{ type: "text" as const, text: "no json" }] },
+			],
+			["invalid", { ...answer(), content: answer("none").content }],
+		] as const;
+		for (const [code, turn] of turns) {
+			fake.script([turn]);
+			await expect(s.model.draw(call), code).resolves.toEqual({
+				ok: false,
+				code,
+			});
+		}
+		expect(s.rows()).toHaveLength(4);
+		fake.refuseNext(1, { status: 529 });
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: false,
+			code: "api",
+		});
+		expect(s.rows()).toHaveLength(4);
+	});
+
+	test("no log line holds a row or the answer", async () => {
+		const s = setup();
+		fake.script([
+			{ ...answer(), content: [{ type: "text", text: "zzanswer no json" }] },
+		]);
+		await s.model.draw(call);
+		fake.refuseNext(1, { status: 500 });
+		await s.model.draw(call);
+		expect(s.logged.length).toBeGreaterThan(0);
+		expect(JSON.stringify(s.logged)).not.toContain("zz");
+	});
+
+	test("a call that is stopped gives api and throws nothing", async () => {
+		const s = setup();
+		const held = fake.holdNext();
+		const stop = new AbortController();
+		const asked = s.model.draw(call, stop.signal);
+		setTimeout(() => stop.abort(), 100);
+		await expect(asked).resolves.toEqual({ ok: false, code: "api" });
+		held.release();
+	});
+});

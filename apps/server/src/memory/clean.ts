@@ -67,6 +67,7 @@ function cleanRow(row: MemoryRow, now: number): MemoryRow {
 		...(file === undefined ? {} : { file: clean(file, MEMORY_FILE_MAX) }),
 		...(cut ? { cut: true as const } : {}),
 		...(lane === undefined ? {} : { lane: clean(lane, LANE_MAX) }),
+		...(row.typed === false ? { typed: false as const } : {}),
 	};
 }
 

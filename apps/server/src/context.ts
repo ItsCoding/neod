@@ -362,6 +362,8 @@ export interface AppDeps {
 		socket?: string;
 		/** Fetches the search model; absent: nothing is downloaded. */
 		fetch?: typeof fetch;
+		/** Facts are drawn by a stand-in that sends nothing (the mock host). */
+		mockDraw?: boolean;
 	};
 	/** Defaults to in-process jobs in a temporary directory. */
 	jobs?: JobsConfig;
