@@ -211,7 +211,10 @@ export function createGuests(
 						"Set your own e-mail first: sudo neo app-login owner --email <address>",
 					);
 				// over every row, removed ones too: an app keeps its accounts by these
-				const taken = (column: typeof appPerson.email, value: string) =>
+				const taken = (
+					column: typeof appPerson.email | typeof appPerson.shortName,
+					value: string,
+				) =>
 					db
 						.select({ id: appPerson.id })
 						.from(appPerson)
