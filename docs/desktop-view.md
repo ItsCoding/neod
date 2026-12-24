@@ -109,8 +109,9 @@ never navigate the desktop) and the real address in a strip above it.
   `X-Original-URL` and `X-Rewrite-URL` go too: they could name another address than the one asked for. So do all `X-Neo-*`
   headers, which are neod's own. An nginx elsewhere (also SWAG or Nginx Proxy Manager) that asks Authelia or authentik
   through its neod name therefore gets no access: point that check at the app's own address and port instead.
-- **A second neod behind this gateway cannot be signed in to.** Publish another neod as an app here and its sign-in cookies
-  and `X-Neo-*` headers are removed, as for any app. Open it at its own address.
+- **A second neod behind this gateway** can be signed in to only at an address you marked for it, see
+  [A second neod](#a-second-neod). At any other address its sign-in cookies and `X-Neo-*` headers are removed, as for any
+  app.
 - **What Cloudflare Access sets.** `Cf-Access-*` headers and the `CF_Authorization` cookie are passed on only on a public
   name that neod knows to be protected: neod made the Access application for it (Publishing, Web address, "Only these e-mail
   addresses"). Everywhere else they are removed: on internal names, on public names open to everyone and on public names whose
@@ -121,6 +122,49 @@ never navigate the desktop) and the real address in a strip above it.
   `*.lab.<base>` resolves and routes: at home (LAN mode) or on the tailnet. Elsewhere a window shows "This app did not answer
   from this network" after 15 seconds, with "Open in new tab" and "Try again". Desktop-only apps are never published through
   the tunnel.
+
+## A second neod
+
+You can publish another neod under a name of this one, such as `second.lab.example.com`, and sign in to it there. That is
+two commands, one on each server.
+
+1. On this server, publish the other neod as usual: an app of your own (or a machine's web address) that leads to it over
+   **https, with the certificate check on**. Then mark that address, here `second`, and give the name of the other neod's
+   own panel, which its certificate is for:
+
+   ```
+   sudo neo gateway other-neod second --host neo.lab2.example.com
+   ```
+
+2. On the other server, add the address it is published under:
+
+   ```
+   sudo neo gateway also-at https://second.lab.example.com
+   ```
+
+The other server needs its own gateway with a certificate. The first command takes effect within a minute, the second
+with the next request.
+
+**What the mark changes, at that one internal address:** the request reaches the other neod under its own name (`Host`
+and the certificate's name), with its session and device cookie and its `X-Neo-*` headers. This server's own cookies for
+the address, its signed pass and every header that says who signed in are still removed, so with sign-in on that address
+the other neod is not told who you are. Public names through the tunnel are not affected: they keep removing all of it.
+
+**Good to know:**
+
+- This server passes your sign-in on, so it sees everything you type and get there: publish only a neod that this server
+  may see that much of.
+- The mark goes when the address leads somewhere else or is removed. A renamed address keeps it; run `also-at` on the
+  other server again with the new name. To take the mark away yourself: `sudo neo gateway other-neod second off`.
+- When you remove or repoint the address, also run `sudo neo gateway also-at off https://second.lab.example.com` on the
+  other server: until then it trusts pages of that address.
+- The other neod sees every visitor with this server's address, so as **home network**. Whatever it allows the home
+  network, it allows everyone who reaches this address; choose who may open it accordingly. Its limits on failed
+  sign-ins also count all these visitors as one.
+- Passkeys of the other neod work there only if the new name is under its own base domain. Otherwise sign in with
+  password and code.
+- The mark is refused for an address over plain http or without the certificate check: the other neod's sign-in would
+  go to whoever answers there.
 
 ## App icons
 
