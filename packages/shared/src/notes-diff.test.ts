@@ -554,9 +554,7 @@ describe("what the owner cannot see", () => {
 			children: [{ text }],
 			...more,
 		});
-		const kept = [0, 1, 2].map((i) =>
-			line(`line ${i}`, { id: "a", _id: "a" }),
-		);
+		const kept = [0, 1, 2].map((i) => line(`line ${i}`, { id: "a", _id: "a" }));
 		const now = [
 			line("line 0", { id: "a" }),
 			line("line 1 edited", { id: "b" }),
