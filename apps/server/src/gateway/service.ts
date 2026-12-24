@@ -532,12 +532,13 @@ export class Gateway implements GatewayService {
 	): void {
 		const existing = this.store.byOwner(owner);
 		if ((wanted ?? existing?.auth ?? "none") !== "none") return;
+		// the machine's address may have changed: an open address that follows it, same port and scheme, opens nothing new
 		const stays =
 			existing?.auth === "none" &&
 			"host" in existing.upstream &&
 			"host" in upstream &&
-			existing.upstream.host === upstream.host &&
-			existing.upstream.port === upstream.port;
+			existing.upstream.port === upstream.port &&
+			existing.upstream.scheme === upstream.scheme;
 		if (stays) return;
 		const beside = protectedBy(this.store.list(), owner, upstream);
 		if (beside)

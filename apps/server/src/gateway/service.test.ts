@@ -939,6 +939,30 @@ describe("route auth and custom app routes (Desktop view)", () => {
 			).rejects.toThrow(/still open/);
 	});
 
+	test("a machine's open address follows the machine to its new address beside one with sign-in", async () => {
+		probe = served();
+		const { gateway } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+		});
+		gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
+		const put = (slot: string, label: string, port: number, host: string) =>
+			gateway.putRoute({
+				owner: { kind: "machine", uuid: MACHINE.id, slot },
+				label,
+				upstream: { host, port, scheme: "http", tlsInsecure: false },
+			});
+		const first = await put("a1a1a1a1a1a1", "dev", 3000, "192.168.122.50");
+		await put("b2b2b2b2b2b2", "side", 3001, "192.168.122.50");
+		await gateway.setRouteAuth(first.id, "login");
+		await expect(
+			put("b2b2b2b2b2b2", "side", 3001, "192.168.122.51"),
+		).resolves.toMatchObject({ auth: "none" });
+		// another port is another thing to reach: that is an opening
+		await expect(
+			put("b2b2b2b2b2b2", "side", 3002, "192.168.122.51"),
+		).rejects.toThrow(/dev asks for sign-in/);
+	});
+
 	test("a machine's address set to desktop-only while Caddy cannot load it says the app is still open", async () => {
 		const { gateway, db } = await configured();
 		gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
