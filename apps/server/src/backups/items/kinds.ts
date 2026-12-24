@@ -36,6 +36,8 @@ export interface DriverItem {
 	target?: BackupTarget | null;
 	/** The parts that are switched on but not in the newest backup yet (a bind mount turned on since), by name: the item is incomplete. */
 	missing?: string[];
+	/** Those of `missing` that the next backup cannot take either (only the server kinds tell them apart). */
+	missingGone?: string[];
 	/** Nothing runs until the owner signs in to the account again. */
 	signInNeeded?: boolean;
 }
