@@ -31,7 +31,11 @@ import {
 } from "./adoption.js";
 import { deleteBoxKeys, loadControlKey } from "./keys.js";
 import type { BoxStore, StoredBox } from "./store.js";
-import { BoxUpdater, type BoxUpdaterDeps } from "./updater.js";
+import {
+	BoxUpdater,
+	type BoxUpdaterDeps,
+	type MachineWork,
+} from "./updater.js";
 
 // The boxes this panel runs: one connection to each (kept for as long as the box is stored), their state for the lists, and what
 // the owner does to them: add, rename, remove, reboot, switch off, wake. Adding is `AdoptionService`; a box is stored only after
@@ -75,6 +79,8 @@ export interface BoxServiceDeps {
 	dockerPollMs?: number;
 	/** How many machines neo lists on a box; remove refuses while it is more than none. */
 	machinesOn?(id: string): number;
+	/** A job works on a machine of the box now: its release is not switched, and the box is not removed. */
+	machineWork?(id: string): MachineWork | null;
 	/** The apps neod keeps on a box. */
 	apps?: {
 		/** How many run there; remove refuses while it is more than none. */
@@ -162,6 +168,7 @@ export class BoxService {
 					source: update.source,
 					ownUpdateRunning: update.ownUpdateRunning,
 					appsBusy: (id) => this.d.apps?.busy(id, false) ?? false,
+					machineWork: (id) => this.d.machineWork?.(id) ?? null,
 					sourceWaitMs: update.sourceWaitMs,
 					onChange: () => this.emit(),
 					expectOffline: (id, ms) => this.expectOffline(id, ms),
@@ -636,6 +643,12 @@ export class BoxService {
 			throw new NeoError(
 				"CONFLICT",
 				`An app on ${box.name} is being deployed or changed. Wait for it to finish, or cancel it, then remove ${box.name}`,
+			);
+		const work = this.d.machineWork?.(id);
+		if (work)
+			throw new NeoError(
+				"CONFLICT",
+				`A machine on ${box.name} ${{ backup: "is being backed up", restore: "is being restored", move: "is being moved" }[work]}. Wait for it to finish, or cancel it, then remove ${box.name}`,
 			);
 		const listed = [
 			["machine", this.d.machinesOn?.(id) ?? 0],

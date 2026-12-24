@@ -92,6 +92,8 @@ export function createBoxes(
 		lan?: Pick<LanParts, "service">;
 		/** The machines whose move names a box: such a box is not removed (see `BoxServiceDeps.movesOn`). */
 		movesOn?: BoxServiceDeps["movesOn"];
+		/** A job that works on a machine of a box (see `BoxServiceDeps.machineWork`). */
+		machineWork?: BoxServiceDeps["machineWork"];
 		apps?: BoxServiceDeps["apps"];
 		log: { warn(o: object, msg: string): void };
 	},
@@ -158,6 +160,7 @@ export function createBoxes(
 				: undefined),
 		machinesOn: vm ? (id) => vm.known(id as BoxId).length : undefined,
 		movesOn: d.movesOn,
+		machineWork: d.machineWork,
 		apps: d.apps,
 		onRemoved: (id) => {
 			vm?.detach(id as BoxId);

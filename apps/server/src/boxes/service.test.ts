@@ -887,6 +887,29 @@ describe("remove", () => {
 		expect(r.store.get(row.id)).toBeDefined();
 	});
 
+	test.each([
+		["backup", "is being backed up"],
+		["restore", "is being restored"],
+		["move", "is being moved"],
+	] as const)(
+		"is refused while a job works on a machine there (%s), whatever else is chosen",
+		async (work, words) => {
+			const r = rig({ machineWork: () => work });
+			const row = seed(r);
+			await r.service.start();
+			await until(() => linkOf(r, row.id) === "online", "online");
+			for (const forget of [false, true])
+				await expect(
+					r.service.remove(row.id, { forget }),
+				).rejects.toMatchObject({
+					code: "CONFLICT",
+					message: `A machine on box-2 ${words}. Wait for it to finish, or cancel it, then remove box-2`,
+				});
+			expect(r.box.helperCalls).toEqual([]);
+			expect(r.store.get(row.id)).toBeDefined();
+		},
+	);
+
 	test("a box that does not let go keeps the apps too", async () => {
 		const { apps, state } = appsOn(1);
 		const r = rig({ apps });

@@ -2779,6 +2779,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 										.filter((r) => r.fromBox === id || r.toBox === id)
 										.map((r) => ({ name: r.name, kept: r.state === "kept" }))
 							: undefined,
+						machineWork: (id) => {
+							const kinds = jobs.activeOn(id as BoxId).map((job) => job.kind);
+							if (kinds.includes("vm.backup")) return "backup";
+							if (kinds.includes("vm.restore")) return "restore";
+							return kinds.includes("machine.move") ? "move" : null;
+						},
 					},
 					deps.boxes,
 				)

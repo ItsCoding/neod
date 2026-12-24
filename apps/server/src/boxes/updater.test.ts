@@ -6,6 +6,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
 	BoxUpdater,
 	type BoxUpdateStep,
+	type MachineWork,
 	type UpdateSource,
 } from "./updater.js";
 import {
@@ -50,6 +51,7 @@ interface Rig {
 	changes: () => number;
 	own: { running: boolean };
 	apps: { busy: boolean };
+	machine: { work: MachineWork | null };
 	sourceDir: string;
 	/** Starts the connection and the way the service uses the updater: every change of the link is a check. */
 	connect(): Promise<void>;
@@ -71,6 +73,8 @@ function rig(
 	const own = { running: false };
 	/** Whether a job of an app works on the box. */
 	const apps = { busy: false };
+	/** What runs on a machine of the box. */
+	const machine = { work: null as MachineWork | null };
 	if (o.boxRelease) box.release = o.boxRelease;
 	for (const name of o.installed ?? []) box.install(name);
 	const sourceDir = mkdtempSync(join(tmpdir(), "neo-update-source-"));
@@ -102,6 +106,7 @@ function rig(
 		},
 		ownUpdateRunning: async () => own.running,
 		appsBusy: () => apps.busy,
+		machineWork: () => machine.work,
 		sourceWaitMs: o.sourceWaitMs ?? 300,
 		waitMs: o.waitMs ?? 3000,
 		pollMs: 10,
@@ -123,6 +128,7 @@ function rig(
 		changes: () => count,
 		own,
 		apps,
+		machine,
 		sourceDir,
 		async connect() {
 			conn.start();
@@ -473,6 +479,36 @@ describe("while a job of an app works on the box", () => {
 		await until("the update to end", () => r.steps.includes("current"));
 		expect(r.box.release).toBe(RELEASE_NEW);
 	});
+
+	test.each(["backup", "restore", "move"] as const)(
+		"a machine's %s is waited for like a deploy, and the owner is told which",
+		async (work) => {
+			let now = 1_000_000;
+			const r = rig({ now: () => now });
+			r.machine.work = work;
+			await r.connect();
+			await until("the waiting", () =>
+				(r.updater.state(ID).message ?? "").includes(`machine's ${work}`),
+			);
+			expect(r.updater.state(ID).message).toBe(
+				`Waiting for a deploy or a machine's ${work} on box-2 to finish`,
+			);
+			expect(applied(r)).toBe(false);
+			now += 31 * 60_000;
+			await until(
+				"the word to the owner",
+				() => r.updater.attention().length > 0,
+			);
+			expect(r.updater.attention()).toEqual([
+				expect.objectContaining({
+					title: `Update of box-2 waits for a machine's ${work}`,
+				}),
+			]);
+			r.machine.work = null;
+			await until("the update to end", () => r.steps.includes("current"));
+			expect(r.box.release).toBe(RELEASE_NEW);
+		},
+	);
 
 	test("a going back waits too", async () => {
 		const r = rig({
