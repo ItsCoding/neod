@@ -22,6 +22,7 @@ import {
 } from "./files.js";
 import { enabledJobKinds } from "./kinds/index.js";
 import { vmLayerJob } from "./kinds/vm-layer.js";
+import { leave } from "./leave.js";
 import { LineRedactor, redact } from "./redact.js";
 import type { JobContext, JobImpl } from "./service.js";
 
@@ -197,7 +198,7 @@ async function main(): Promise<void> {
 	}
 	flushOut();
 	flushErr();
-	process.stdout.write("", () => process.exit(code));
+	leave(code);
 }
 
 const self = process.argv[1];

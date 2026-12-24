@@ -684,4 +684,9 @@ if (import.meta.url === pathToFileURL(entry).href) {
 				}
 			: {}),
 	});
+	// `docker wall-check` looks at shares: one that hangs must not keep the command alive
+	if (process.argv[2] === "docker") {
+		const { leave } = await import("../jobs/leave.js");
+		leave(Number(process.exitCode ?? 0));
+	}
 }
