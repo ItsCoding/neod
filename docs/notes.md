@@ -149,23 +149,31 @@ The old values are not thrown away at once: "Undo" brings the column back as it 
 
 ### Views, filter, sort, search and sums
 
-A **view** is one way of looking at the same entries, as a table or as a board. The tabs above switch between views; "+" beside them adds a table or a board, and "⋯" renames, copies, moves or deletes the open one (the last view cannot be deleted). Deleting a view keeps the entries. A view remembers its filter, order, hidden columns, column order, column widths and sums, for everybody who opens it.
+A **view** is one way of looking at the same entries. There are three kinds:
+
+| Kind | What it shows |
+|---|---|
+| Table | Lines and columns, to read and change values. |
+| Board | Cards in groups by one column, moved from group to group. |
+| To-do list | Lines to tick off, in groups by when they are due. |
+
+The tabs above switch between views. "+" beside them adds one of the three, and "⋯" renames, copies, moves or deletes the open one (the last view cannot be deleted). There you also change a view into another kind ("Change to table", "Change to board…", "Change to to-do list"): filter, sort and column widths stay, also those the new kind does not use. Deleting a view keeps the entries. A view remembers its filter, order, hidden columns, column order, column widths and sums, for everybody who opens it.
 
 - **Filter**: one or more conditions on columns; all of them or any of them have to fit. What can be asked depends on the column (contains, is more than, is before, is overdue, is empty and so on).
-- **Sort**: by up to five columns.
+- **Sort**: by up to five columns (not in a to-do list, where the date decides).
 - **Columns in this view** (the slider button): show or hide columns.
 - **Search** (the magnifier): finds any part of a word or number in the names and cells, so `17` also finds `117`. It does not look into the text of entry pages; the search field above the tree does that. A search is not saved.
-- **Sums**: below a column, "Count", "Filled in" or "Empty"; "Sum" for numbers and "Ticked" for checkboxes. They count what the filter and search let through, also lines not shown yet.
+- **Sums** (tables): below a column, "Count", "Filled in" or "Empty"; "Sum" for numbers and "Ticked" for checkboxes. They count what the filter and search let through, also lines not shown yet.
 
-A long table shows 100 entries at a time; "Load 100 more" shows the next ones (a board: 50 in each group). Search, filters and sorting look through all of them.
+A long table shows 100 entries at a time and "Load 100 more" shows the next ones; a board shows 50 in each group, a to-do list 100. Search, filters and sorting look through all of them.
 
-**Your own order.** Without a sort, drag an entry by the handle before its name, pick a place in the handle's menu, or press Alt+Up and Alt+Down. The order is the same in every view. A sorted view cannot be reordered by hand.
+**Your own order** is one for the whole database. In a table without a sort, drag an entry by the handle before its name, pick a place in the handle's menu, or press Alt+Up and Alt+Down. A sorted table or board cannot be reordered by hand. Boards and to-do lists have their own ways, below.
 
 ### Boards
 
-A board shows the entries as cards, in groups by one column: a choice, several choices or a checkbox. A new board asks which column; if the database has none of these, it offers to add a "Status" column (To do, Doing, Done). "⋯" beside the views changes a table into a board ("Change to board…") and back; filter, sort and column widths stay. There you also find "Group by…" and "Hide empty groups".
+A board shows the entries as cards, in groups by one column: a choice, several choices or a checkbox. A new board, or a view changed into one, asks which column; if the database has none of these, it offers to add a "Status" column (To do, Doing, Done). "⋯" beside the views also has "Group by…" and "Hide empty groups".
 
-- **Groups** follow the choices of the column: their names, colours and order. Entries without a choice stand first, under "No <column>", when there are any. With several choices an entry stands in every group of its choices. A checkbox gives "No <column>" and "<column>". "⋯" at a group renames, recolours, reorders or deletes choices, as in the table, and folds the group away.
+- **Groups** follow the choices of the column: their names, colours and order. Entries without a choice stand first, under "No <column>", when there are any. When there are none, that group appears after the others while you drag a card, so that you can clear the value by dropping it there. With several choices an entry stands in every group of its choices. A checkbox gives "No <column>" and "<column>". "⋯" at a group renames, recolours, reorders or deletes choices, as in the table, and folds the group away.
 - **Cards** show the name and the columns of the view that are filled in (choose them with the slider button). Click a card to open the entry; values are changed there. "+ New" at the foot of a group makes an entry with that group's value, filled in to fit the filter where possible. A group shows 50 cards; "Load more" shows the next 50.
 - **Moving a card**: drag it with the mouse; on a touch screen press and hold it first (a swipe scrolls). Into another group it gets that group's value and the place you drop it, and one "Undo" takes both back. With several choices only the choice you took it from is replaced; dropped into "No <column>", that choice is removed. Within a group you change your own order, which a sorted view does not allow (moving between groups still works there). The board scrolls when you drag to its edge, and Escape gives up.
 - **Without dragging**: "⋯" on a card has "Move to" every group, Up, Down and Open. With the keyboard the arrows go from card to card, Enter opens, Alt with the arrows moves the card, and the menu key (or Shift+F10) opens "⋯".
@@ -174,16 +182,16 @@ If another device moves or deletes a card while you drag it, or deletes its colu
 
 ### A to-do list
 
-A view of this kind shows the entries to tick off, in groups by when they are due: **Overdue**, **Today**, **Next 7 days**, **Later**, **No date** and **Done**. Empty groups are not shown; each heading has its count. "Done" is folded, and its entries are read only when you open it. Inside a group the entries are ordered by when they are due, then by your own order. A date with an end is due at its end. "Today" is the day in the time zone of the server, also for a device somewhere else, and the list moves on by itself at midnight.
+A to-do list shows the entries to tick off, in groups by when they are due: **Overdue**, **Today**, **Next 7 days**, **Later**, **No date** and **Done**. Empty groups are not shown; each heading has its count. "Done" is folded, and its entries are read only when you open it. Inside a group the entries are ordered by when they are due, then by your own order. A date with an end is due at its end. "Today" is the day in the time zone of the server, also for a device somewhere else, and the list moves on by itself at midnight.
 
 - **Adding**: type a title in the line on top, pick a date with the calendar button if you like, and press Enter; the cursor stays in the line. Words such as "tomorrow" are not read, they stay part of the title. A new entry is filled in to fit the view's filter.
 - **Ticking** ticks the checkbox, or sets the choice that means done. The line stays for a few seconds, so that a slip can be taken back, then moves to Done. "Undo" in the message and Ctrl+Z take it back too. Unticking puts back the choice the entry had before (empty if neod does not know it).
 - **A line** shows the title, the date (red when it has passed, with how many days) and the other columns the view shows. Click it to open the entry. Click the date to change it. "⋯" has "Change the date", "Move up", "Move down" and "Delete".
 - **Your own order** counts only among entries due at the same time (for example all of one day, or all without a date): drag such a line by its title with the mouse, or press Alt+Up and Alt+Down.
 - **Keyboard**: up and down move between lines, Space ticks, Enter opens, Delete deletes (with "Undo"), N goes to the line on top.
-- **Which column is "done", which "due"**: the template sets both. When one of them is deleted or changed, the view says so and asks again, with a guess, or offers to add a column. Choosing changes no entry.
+- **Which column is "done", which "due"**: the "To-do list" template sets both. A list made in another database asks for them first, as it does when one of the two is deleted or changed: it guesses, or offers to add a column. Choosing changes no entry.
 
-A to-do list has no "Sort": the date decides. Filter, search and the columns of the view work as in a table. A long group shows 100 entries at a time. In a database inside a note, "+ Add a to-do" opens the line. There are no reminders and no repeats.
+Filter, search and the columns of the view work as in a table. In a database inside a note, "+ Add a to-do" opens the line. There are no reminders and no repeats.
 
 ### Entries and their pages
 
@@ -214,7 +222,7 @@ Type `/` in a page and choose "Show a database" or "New database". The block sho
 ### Several devices, offline, view only
 
 - **Several devices**: a change shows on the other devices that have the database open. Two devices changing different cells never overwrite each other; in the same cell the last change wins.
-- **Offline**: you can read what is on the screen, not change the database, and cards cannot be moved. Another view, or a search, is answered from what was already loaded; if that is not enough, the table says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
+- **Offline**: you can read what is on the screen, not change the database, and cards cannot be moved. Another view, or a search, is answered from what was already loaded; if that is not enough, the view says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
 - **View only** (Settings > Access by network): nothing can be changed. You can still switch views, search, and filter and sort for yourself; that is not saved.
 
 ### How much fits
