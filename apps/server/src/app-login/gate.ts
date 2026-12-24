@@ -12,6 +12,7 @@ import {
 	passkeyPage,
 	renderPage,
 	signedOutPage,
+	signOutPage,
 } from "./pages.js";
 import { pendingCookie, TOKEN } from "./pending.js";
 import {
@@ -309,12 +310,17 @@ export function createGate(state: AppLoginState): LoginGate {
 			// a navigation only: a picture or a script of another page signs nobody out
 			if (!isPageView("GET", request.headers))
 				return text(403, "Refused by neod");
+			const name = address.client?.name ?? "the app";
+			// a link somewhere else signs nobody out either: it leads to a page that asks
+			const site = header(request.headers, "sec-fetch-site");
+			if (site !== undefined && site !== "same-origin" && site !== "none")
+				return page(signOutPage(name, request.host));
 			const grant = cookieOf(request.headers, SVC_COOKIE);
 			if (grant !== null) state.grants.revoke(grant, request.host);
-			return page(
-				signedOutPage(address.client?.name ?? "the app", request.host),
-				[clearCookie(SVC_COOKIE), clearCookie(ROUND_COOKIE)],
-			);
+			return page(signedOutPage(name, request.host), [
+				clearCookie(SVC_COOKIE),
+				clearCookie(ROUND_COOKIE),
+			]);
 		},
 	};
 }

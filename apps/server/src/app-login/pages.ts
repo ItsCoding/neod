@@ -145,6 +145,16 @@ export const heldPage = (app: string, host: string, held: Held): Page => ({
 				],
 });
 
+export const signOutPage = (app: string, host: string): Page => ({
+	status: 200,
+	title: `Sign out of ${app}?`,
+	host,
+	lines: ["You came here from somewhere else, so nothing was done yet."],
+	actions: [
+		{ label: "Sign out", href: `https://${host}/.well-known/neo-login/logout` },
+	],
+});
+
 export const signedOutPage = (app: string, host: string): Page => ({
 	status: 200,
 	title: `You are signed out of ${app}`,

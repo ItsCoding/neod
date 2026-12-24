@@ -958,6 +958,22 @@ describe("signing out of one app", () => {
 		expect((await browser.request(appUrl())).app).toBeUndefined();
 	});
 
+	test("a link somewhere else signs nobody out: it leads to a page that asks", async () => {
+		const w = await world();
+		const browser = w.browser();
+		await signInTo(browser);
+		const url = appUrl("/.well-known/neo-login/logout");
+		for (const site of ["cross-site", "same-site"]) {
+			const asked = await browser.request(url, { site });
+			expect(asked.body, site).toContain("Sign out of Immich?");
+			expect(asked.body, site).toContain(`href="${url}"`);
+		}
+		expect((await browser.request(appUrl())).app).toEqual(WHO);
+		// the page's own link
+		const out = await browser.request(url, { site: "same-origin" });
+		expect(out.body).toContain("You are signed out of Immich");
+	});
+
 	test("another page's picture or script cannot sign anybody out", async () => {
 		const w = await world();
 		const browser = w.browser();
