@@ -61,7 +61,7 @@ describe("the embedded bundle", () => {
 			"1.3.5":
 				"8685988f691f65e3006186062a458a6f180f6ea00e7693f064f8c63eaa9173cf",
 			"1.4.0":
-				"68ea5fdf2661a92c43bea189a778586270ecdcfc65fa0e35eda10340ff2be0cb",
+				"cfaa64567399ee3674a8033b6457192650c9aac5c8d760423bd51c4ec23f8a63",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(

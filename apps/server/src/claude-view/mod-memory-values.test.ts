@@ -370,6 +370,38 @@ describe("values of the project's files of secrets", () => {
 		expect(neod.bytes()).not.toContain("VALUE");
 	});
 
+	it("go without the names they stand under, in a message, an answer and code", async () => {
+		const { neod } = await sent(
+			[
+				typed("Please rename AWS_DEFAULT_REGION and SESSION_LIFETIME"),
+				say({ type: "text", text: "`DJANGO_SETTINGS_MODULE` is read first." }),
+				say({
+					type: "tool_use",
+					id: "edit",
+					name: "Edit",
+					input: {
+						file_path: `${ROOT}/src/a.ts`,
+						old_string: "process.env.MAX_UPLOAD_SIZE_MB",
+						new_string: "env('ANTHROPIC_MODEL', process.env.SESSION_LIFETIMES)",
+					},
+				}),
+			],
+			(pc) =>
+				write(
+					pc,
+					`${ROOT}/.env`,
+					"SESSION_LIFETIME=120\nAWS_DEFAULT_REGION=us-east-1\nMAX_UPLOAD_SIZE_MB=25\nDJANGO_SETTINGS_MODULE=config.settings.v2\nANTHROPIC_MODEL=claude-sonnet-5-6\n",
+				),
+		);
+		for (const kept of [
+			"rename AWS_DEFAULT_REGION and SESSION_LIFETIME",
+			"`DJANGO_SETTINGS_MODULE` is read first",
+			"process.env.MAX_UPLOAD_SIZE_MB",
+			"env('ANTHROPIC_MODEL', process.env.SESSION_LIFETIMES)",
+		])
+			expect(neod.bytes()).toContain(kept);
+	});
+
 	it("are read anew while a long conversation is being sent", async () => {
 		const pc = computer();
 		const neod = new Neod();

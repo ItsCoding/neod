@@ -1,4 +1,5 @@
 import { describe, expect, it, test } from "vitest";
+import { removeSecrets } from "./memory-secrets.js";
 import { blankAssignments, valueCutter } from "./memory-values.js";
 
 // Made-up files and values only. No value has a shape or a name that gives it away: only the file it stands in does.
@@ -457,5 +458,132 @@ describe("less usual shapes", () => {
 	])("%s", (_name, path, text, value) => {
 		const cut = valueCutter([{ text, path }], []);
 		expect(cut(`it is ${value}.`)).toBe("it is [secret removed: secret file].");
+	});
+});
+
+// --------------------------------------------------------------------------------------------------- names are no secrets
+
+/** What such projects have in their files of settings, with values as they are there (made up). */
+const NAMED: Record<string, string> = {
+	Laravel: `APP_NAME=Garden APP_ENV=local APP_KEY=base64:q83vEjRWeJCrze8SNFZ4kKvN7xI0VniQq83vEjRWeJA= APP_DEBUG=true
+		APP_URL=http://garden.test APP_FAKER_LOCALE=en_US BCRYPT_ROUNDS=12 LOG_CHANNEL=stack LOG_DEPRECATIONS_CHANNEL=null
+		DB_CONNECTION=mysql DB_HOST=127.0.0.1 DB_DATABASE=laravel DB_USERNAME=root DB_PASSWORD=laravel SESSION_DRIVER=database
+		SESSION_LIFETIME=120 SESSION_ENCRYPT=false SESSION_DOMAIN=null BROADCAST_CONNECTION=log FILESYSTEM_DISK=local
+		QUEUE_CONNECTION=database CACHE_STORE=database MEMCACHED_HOST=127.0.0.1 REDIS_CLIENT=phpredis REDIS_PASSWORD=SESSION
+		MAIL_MAILER=smtp MAIL_ENCRYPTION=tls MAIL_FROM_ADDRESS=hello@example.com VITE_APP_NAME=Garden PUSHER_APP_CLUSTER=mt1`,
+	Rails: `RAILS_ENV=production RAILS_MASTER_KEY=4f1c0e9a7b3d5c2e8f6a1b0d9c7e5f3a RAILS_MAX_THREADS=5 RAILS_LOG_TO_STDOUT=1
+		RAILS_SERVE_STATIC_FILES=enabled SECRET_KEY_BASE=9d3b7c1f5a8e2046b1d7f3c9a5e80264 WEB_CONCURRENCY=2
+		DATABASE_URL=postgres://garden:tulip-93x@db.example.com:5432/garden_production SOLID_QUEUE_IN_PUMA=true
+		ACTIVE_RECORD_ENCRYPTION_PRIMARY_KEY=hT4kQ9vB2mZ7`,
+	Django: `DJANGO_SETTINGS_MODULE=config.settings.v2 DJANGO_SECRET_KEY=x8!k2v9$mz4qw7 DJANGO_ALLOWED_HOSTS=garden.example.com,localhost
+		DJANGO_DEBUG=False DJANGO_SUPERUSER_PASSWORD=DJANGO CELERY_BROKER_URL=redis://redis:6379/0 EMAIL_HOST_PASSWORD=daisy
+		CSRF_TRUSTED_ORIGINS=https://garden.example.com DATABASE_ENGINE=django.db.backends.postgresql`,
+	Node: `NODE_ENV=development NODE_OPTIONS=--max-old-space-size=4096 NEXT_PUBLIC_API_URL=https://api.example.com/v2
+		NEXTAUTH_SECRET=vN3pLq8sWz1y NEXTAUTH_URL=http://localhost:3000 NPM_CONFIG_REGISTRY=https://registry.example.com
+		MAX_UPLOAD_SIZE_MB=25 JWT_EXPIRES_IN=15m JWT_ACCESS_TOKEN_TTL_SECONDS=900 STRIPE_WEBHOOK_SECRET=whsec_9fK2mQ7xT4bL
+		ANTHROPIC_MODEL=claude-sonnet-5-6 ANTHROPIC_API_KEY=made-up-93-lantern-key`,
+	AWS: `AWS_DEFAULT_REGION=us-east-1 AWS_REGION=eu-central-1 AWS_PROFILE=garden-prod2 AWS_ACCESS_KEY_ID=MADEUPACCESSKEY93X
+		AWS_SECRET_ACCESS_KEY=mADEuPsEcReT/93xLanternHarbour/tulipKEY AWS_USE_PATH_STYLE_ENDPOINT=false
+		AWS_S3_BUCKET_NAME_V2=garden-uploads-2026-eu AWS_BUCKET=garden-uploads`,
+	Docker: `COMPOSE_PROJECT_NAME=garden2 COMPOSE_FILE=compose.yaml:compose.prod.yaml DOCKER_HOST=unix:///var/run/docker.sock
+		POSTGRES_USER=garden POSTGRES_PASSWORD=POSTGRES POSTGRES_INITDB_ARGS=--data-checksums MYSQL_ROOT_PASSWORD=root1
+		MYSQL_RANDOM_ROOT_PASSWORD=yes TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_EMAIL=ops@example.com TZ=Europe/Berlin PUID=1000`,
+};
+const said = (name: string) => [
+	`Please rename ${name}`,
+	`${name} is read twice; drop ${name}S and OLD_${name}.`,
+	`const a = process.env.${name} ?? process.env["${name}"];`,
+	`'x' => env('${name}', 1),`,
+	`config.x = ENV.fetch("${name}") { ENV["${name}"] }`,
+	`X = os.environ["${name}"]; Y = os.getenv('${name}')`,
+	`echo "$${name} \${${name}}" # see ${name.toLowerCase()}`,
+	`- the switch \`${name}\` (see the README)`,
+];
+
+describe("names", () => {
+	const ways: [string, string, (pairs: string[][]) => string][] = [
+		[".env", "/p/.env", (p) => p.map(([n, v]) => `${n}=${v}`).join("\n")],
+		[
+			"a file named for its secrets",
+			"/p/secrets.env",
+			(p) => p.map(([n, v]) => `export ${n}="${v}"`).join("\n"),
+		],
+		[
+			"a list",
+			"/p/secrets/app.yml",
+			(p) =>
+				`services:\n  web:\n    environment:\n${p.map(([n, v], i) => `      - ${i % 2 ? `"${n}=${v}"` : `${n}=${v}`}`).join("\n")}\n    secrets:\n${p.map(([n]) => `      - ${n}`).join("\n")}`,
+		],
+		[
+			"a map",
+			"/p/secrets/app.yaml",
+			(p) => `env:\n${p.map(([n, v]) => `  ${n}: "${v}"`).join("\n")}`,
+		],
+		[
+			"JSON",
+			"/p/secrets/app.json",
+			(p) =>
+				JSON.stringify(Object.fromEntries(p as [string, string][]), null, 1),
+		],
+		[
+			"JSON on one line",
+			"/p/credentials.json",
+			(p) => JSON.stringify(Object.fromEntries(p as [string, string][])),
+		],
+		[
+			"where a secret names the variable",
+			"/p/secrets/k8s.yaml",
+			(p) =>
+				p
+					.map(([n, v]) => `- key: ${n}\n  secretKeyRef: ${n}\n${n}: "${v}"`)
+					.join("\n"),
+		],
+	];
+	for (const [project, text] of Object.entries(NAMED))
+		for (const [way, path, make] of ways)
+			test(`of ${project} in ${way} are never cut`, () => {
+				const pairs = text
+					.split(/\s+/)
+					.filter(Boolean)
+					.map((one) => {
+						const at = one.indexOf("=");
+						return [one.slice(0, at), one.slice(at + 1)];
+					});
+				const cut = valueCutter(
+					[{ text: make(pairs), path, settings: false }],
+					["garden"],
+				);
+				const lost: string[] = [];
+				for (const [name] of pairs)
+					for (const line of said(name as string))
+						if (removeSecrets(cut(line)).text !== line)
+							lost.push(`${line}  =>  ${removeSecrets(cut(line)).text}`);
+				expect(lost).toEqual([]);
+				// and with their value beside them they stay, while the value goes
+				for (const [name, value] of pairs)
+					if (
+						/KEY|SECRET/.test(name as string) &&
+						(value as string).length > 11
+					) {
+						const out = cut(`run it with ${name}=${value} please`);
+						expect(out).toContain(`with ${name}=`);
+						expect(out).not.toContain((value as string).slice(-8));
+					}
+			});
+
+	test("a whole line of such a file still goes whole", () => {
+		const cut = valueCutter(
+			[
+				{
+					text: "SESSION_LIFETIME=120\nAWS_DEFAULT_REGION=us-east-1\n",
+					path: "/p/.env",
+				},
+			],
+			[],
+		);
+		expect(cut("+AWS_DEFAULT_REGION=us-east-1")).not.toContain("REGION");
+		expect(cut("a\nSESSION_LIFETIME=120\nb")).toBe(
+			"a\n[secret removed: secret file]\nb",
+		);
 	});
 });

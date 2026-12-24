@@ -115,7 +115,40 @@ interface Value {
 	value: string;
 	/** Its name, or one around it, says that it is a secret. */
 	secret: boolean;
+	/** It stands behind a name. */
+	named?: boolean;
 }
+
+/** `NAME=value` and `NAME:value` as one word. */
+const ASSIGNED = /^([A-Za-z_][\w.-]{0,80})[=:](?=[^=\s])/;
+/** A name as programs have them in capitals: `AWS_SECRET_ACCESS_KEY`, `S3_BUCKET_V2`. */
+const isConstant = (text: string): boolean =>
+	/^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/.test(text) &&
+	text
+		.split("_")
+		.every((piece) =>
+			/^(?:[A-Z]{1,24}\d{0,3}|[A-Z]?\d{1,4}[A-Z]{0,3})$/.test(piece),
+		);
+/** One in capitals, or made of words: `port`, `sessionLifetime`, `spring.datasource.url`. */
+const isName = (text: string): boolean => {
+	if (isConstant(text)) return true;
+	if (!/^(?:[a-z_][\w.-]{0,80}|[A-Z]{1,30})$/.test(text)) return false;
+	const pieces = piecesOf(text);
+	return (
+		pieces.every(isWord) &&
+		pieces.some((piece) => piece.length < 4 || /[aeiouy]/i.test(piece)) &&
+		(pieces.length === 1
+			? /^(?:[a-z]+|[A-Z]+)$/.test(text)
+			: pieces.every((piece) => piece.length > 1))
+	);
+};
+/** Whether a word is a name with its value behind it. A secret may have a `=` in it: then only one in capitals is a name. */
+const isAssigned = ({ value, secret, named }: Value): boolean => {
+	const name = ASSIGNED.exec(value)?.[1];
+	return (
+		!named && name !== undefined && (secret ? isConstant(name) : isName(name))
+	);
+};
 
 function counts(
 	{ value, secret }: Value,
@@ -134,6 +167,7 @@ function counts(
 			!/^(?:\d{1,3}[a-zA-Z]|[\d.]*\.[\d.]*)$/.test(value)
 		);
 	if (settings) return isToken(value);
+	if (isConstant(value)) return false;
 	return value.length >= LONG && !isOrdinary(value);
 }
 
@@ -173,7 +207,7 @@ function* valuesIn(
 ): Generator<Value> {
 	const secret = around || saysSecret(name);
 	for (const value of settled(written)) {
-		yield { value, secret };
+		yield { value, secret, named: name !== "" };
 		// a key on one line, with its line ends written out
 		if (/\\r?\\n|\\n/.test(value))
 			for (const piece of value.split(/(?:\\r)?\\n/))
@@ -197,7 +231,12 @@ function* valuesIn(
 		]) {
 			const at = part.indexOf("=");
 			if (at > 0 && at < part.length - 1)
-				yield* valuesIn(part.slice(0, at), part.slice(at + 1), false, false);
+				yield* valuesIn(
+					part.slice(0, at),
+					part.slice(at + 1),
+					around && name === "",
+					false,
+				);
 		}
 		yield* quotedIn(value, false);
 		// `redis-server --requirepass …`
@@ -249,9 +288,10 @@ function* quotedIn(text: string, around: boolean): Generator<Value> {
 		if (key !== undefined) continue;
 		const secret = around || saysSecret(name);
 		const value = double ?? single ?? "";
-		yield { value, secret };
+		const named = name !== "";
+		yield { value, secret, named };
 		if (value.includes("\\"))
-			yield { value: value.replace(/\\(["\\/$`])/g, "$1"), secret };
+			yield { value: value.replace(/\\(["\\/$`])/g, "$1"), secret, named };
 		yield* passwordsIn(value);
 	}
 }
@@ -451,17 +491,18 @@ function* meant({ value, secret }: Value): Generator<Value> {
 					code ? String.fromCodePoint(Number(code)) : (ENTITIES[name] ?? whole),
 			),
 			secret,
+			named: true,
 		};
 	if (/%[0-9a-f]{2}/i.test(value))
 		try {
-			yield { value: decodeURIComponent(value), secret };
+			yield { value: decodeURIComponent(value), secret, named: true };
 		} catch {
 			// not written as an address has it
 		}
 	// Kubernetes' secrets, and `user:password` in Docker's settings
 	const text = plainOf(value);
 	if (text === null) return;
-	yield { value: text, secret };
+	yield { value: text, secret, named: true };
 	const at = text.indexOf(":");
 	if (at > 0) yield { value: text.slice(at + 1), secret: true };
 }
@@ -553,8 +594,16 @@ interface Needle {
 	text: string;
 	/** An ordinary word that is a secret by its name: not inside another word. */
 	alone: boolean;
-	/** A part from its beginning is cut too. */
-	part: boolean;
+	/** A part from its beginning is cut too when it is at least this long; 0: only the whole. */
+	part: number;
+}
+
+/** The names that stand before a value in a file. */
+function* namesIn(text: string): Generator<string> {
+	for (const [, name] of text.matchAll(
+		/(?:^|[\s"'{,;?&])([A-Za-z_][\w.-]{0,80})["']?[ \t]{0,20}(?:=>|[=:])(?=[ \t]{0,20}[^=\s])/gm,
+	))
+		if (isName(name as string)) yield name as string;
 }
 
 /** The start of a needle, by which the text is looked through once. */
@@ -572,15 +621,33 @@ function taken(text: string, at: number, needle: Needle): number {
 			return 0;
 		return needle.text.length;
 	}
-	if (!needle.part || !text.startsWith(needle.text.slice(0, PART), at))
+	if (!needle.part || !text.startsWith(needle.text.slice(0, needle.part), at))
 		return 0;
-	let length = PART;
+	let length = needle.part;
 	while (text[at + length] === needle.text[length]) length++;
 	return length;
 }
 
 /** Where any of the needles stands in `text`, replaced. */
-function finder(needles: Iterable<Needle>): (text: string) => string {
+function finder(
+	needles: Iterable<Needle>,
+	names: ReadonlySet<string>,
+): (text: string) => string {
+	/** Whether what is found is, or lies in, a name: one of the files themselves, or a word that is a secret inside one in capitals. */
+	const isPartOfName = (
+		text: string,
+		from: number,
+		to: number,
+		word: boolean,
+	): boolean => {
+		if (/[^\w.-]/.test(text.slice(from, Math.min(to, from + 90)))) return false;
+		const before = /\w*$/.exec(text.slice(Math.max(0, from - 90), from))?.[0];
+		const behind = /^\w*/.exec(text.slice(to, to + 90))?.[0];
+		const name = `${before}${text.slice(from, to)}${behind}`;
+		return (
+			names.has(name) || (word && name.length > to - from && isConstant(name))
+		);
+	};
 	const heads = new Map<string, Needle[]>();
 	/** One bit for each pair of first signs that starts a needle: most places of a text end here. */
 	const pairs = new Uint8Array(1 << 16);
@@ -608,9 +675,13 @@ function finder(needles: Iterable<Needle>): (text: string) => string {
 			const list = heads.get(text.slice(i, i + HEAD));
 			if (!list) continue;
 			let length = 0;
-			for (const needle of list)
-				length = Math.max(length, taken(text, i, needle));
-			if (length === 0) continue;
+			let word = true;
+			for (const needle of list) {
+				const found = taken(text, i, needle);
+				if (found > 0 && !needle.alone) word = false;
+				length = Math.max(length, found);
+			}
+			if (length === 0 || isPartOfName(text, i, i + length, word)) continue;
 			if (i >= reach) {
 				out += text.slice(copied, i) + MARK;
 				copied = i + length;
@@ -665,27 +736,37 @@ export function valueCutter(
 	const own = new Set(names.map((name) => name.toLowerCase()));
 	const lines = new Set<string>();
 	const needles = new Map<string, Needle>();
+	const known = new Set<string>();
 	const add = (value: string) => {
 		const alone = piecesOf(value).length === 1 && isWord(value);
+		// (`name=value` as one word: a part of it is one of the value)
 		const part =
-			value.length >= PART_OF && !/\s|:\/\//.test(value) && isToken(value);
+			value.length >= PART_OF && !/\s|:\/\//.test(value) && isToken(value)
+				? PART + (ASSIGNED.exec(value)?.[0].length ?? 0)
+				: 0;
 		for (const text of written(value)) {
 			const have = needles.get(text);
 			// what is cut everywhere by one name is cut everywhere
 			needles.set(text, {
 				text,
 				alone: alone && (have?.alone ?? true),
-				part: part || (have?.part ?? false),
+				part:
+					part && have?.part
+						? Math.min(part, have.part)
+						: part || (have?.part ?? 0),
 			});
 		}
 	};
 	for (const file of files) {
 		const given = typeof file === "string" ? { text: file } : file;
 		const settings = given.settings === true;
+		for (const name of namesIn(given.text)) known.add(name);
 		for (const found of read(given))
 			if ("value" in found) {
 				for (const one of [found, ...meant(found)]) {
 					const value = one.value.trim();
+					// what is written with its name is known by its value, which was found by itself
+					if (isAssigned({ ...one, value })) continue;
 					if (counts({ ...one, value }, own, settings)) add(value);
 				}
 			} else {
@@ -697,7 +778,9 @@ export function valueCutter(
 			}
 	}
 	if (lines.size === 0 && needles.size === 0) return (text) => text;
-	const values = finder(needles.values());
+	// a value that is a name of the files (`key: DB_PASSWORD`) tells nothing
+	for (const name of known) if (isConstant(name)) needles.delete(name);
+	const values = finder(needles.values(), known);
 	return (text) => {
 		const parts = text.split(BREAK);
 		let changed = false;
