@@ -88,7 +88,7 @@ export const NOTES_INLINE_TYPES: ReadonlySet<string> = new Set([
 ]);
 const MEDIA_TYPES = new Set(["audio", "file", "img", "media_embed", "video"]);
 /** Text blocks that can be turned into one another. */
-const TEXT_TYPES = new Set([
+export const NOTES_TEXT_TYPES: ReadonlySet<string> = new Set([
 	"p",
 	"h1",
 	"h2",
@@ -325,7 +325,7 @@ function compatible(a: Node, b: Node): boolean {
 	if (a.keys.get("type") === b.keys.get("type")) return true;
 	if (kind !== "text") return false;
 	return (
-		(TEXT_TYPES.has(from) && TEXT_TYPES.has(to)) ||
+		(NOTES_TEXT_TYPES.has(from) && NOTES_TEXT_TYPES.has(to)) ||
 		(["td", "th"].includes(from) && ["td", "th"].includes(to))
 	);
 }

@@ -1,4 +1,8 @@
-import { NOTES_INLINE_TYPES, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
+import {
+	NOTES_INLINE_TYPES,
+	NOTES_TEXT_TYPES,
+	NOTES_YJS_CONTENT_KEY,
+} from "@neo/shared";
 import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
 import * as Y from "yjs";
 import type { NotesLive } from "./events.js";
@@ -63,8 +67,13 @@ const textual = (node: Node): boolean =>
 			NOTES_INLINE_TYPES.has(child.type as string),
 	);
 
+/** The type is an attribute like the others, so a text block can become another kind of text block in place. */
 const patchable = (a: Node, b: Node): boolean =>
-	a.type === b.type && textual(a) && textual(b);
+	(a.type === b.type ||
+		(NOTES_TEXT_TYPES.has(a.type as string) &&
+			NOTES_TEXT_TYPES.has(b.type as string))) &&
+	textual(a) &&
+	textual(b);
 
 const plainText = (node: Node): string =>
 	node.text ?? (node.children ?? []).map(plainText).join("");

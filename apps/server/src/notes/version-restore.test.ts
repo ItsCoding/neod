@@ -107,6 +107,8 @@ describe("a restore changes a block in place", () => {
 			el("img", [t("")], { url: "/x", width: 100 }),
 			el("img", [t("")], { url: "/x", width: 300 }),
 		],
+		["another heading level", el("h1", [t("Plan")]), el("h3", [t("Plan")])],
+		["a paragraph that was a heading", el("h2", [t("Plan")]), p("Plan")],
 	])("%s", (_name, now, then) => {
 		const page = pageWith([now, p("end")]);
 		const block = at(page.device, 0);
@@ -177,7 +179,7 @@ describe("a restore changes a block in place", () => {
 			el("code_block", [el("code_line", [t("new")])]),
 			el("code_block", [el("code_line", [t("old")])]),
 		],
-		["another type", el("h1", [t("new")]), p("old")],
+		["another kind of block", el("img", [t("")], { url: "/x" }), p("old")],
 	])(
 		"%s is replaced, and the page reads as the version",
 		(_name, now, then) => {
