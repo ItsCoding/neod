@@ -605,7 +605,7 @@ describe("challenges", () => {
 			)
 		).ok;
 
-	test("open requests of many other addresses leave one address's request open", async () => {
+	test("each address keeps its own open requests", async () => {
 		const setup = await registered();
 		const { pk, b } = setup.t;
 		const mine = { ip: "10.1.0.0" };
