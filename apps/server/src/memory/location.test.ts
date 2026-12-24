@@ -21,6 +21,7 @@ describe("where the conversations are", () => {
 			index: "/x/memory-index",
 			model: "/x/memory-model",
 			restored: "/x/memory-restored",
+			pending: "/x/memory-pending",
 		});
 	});
 

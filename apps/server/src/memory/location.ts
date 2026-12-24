@@ -22,7 +22,7 @@ import { createNasGuard } from "./nas-guard.js";
 /**
  * The one configured folder (`NEO_MEMORY_DIR`) and the folders beside it. Only `raw` is backed up. `restored` is where a
  * restore of neod leaves the backup's copy of it, until what is missing has been taken from there (`after-restore.ts`);
- * it is made and emptied by neod.
+ * it is made and emptied by neod. `pending`: rows of "Only facts" sessions that wait for their facts; never in a backup.
  */
 export const memoryDirs = (dir: string) => ({
 	raw: dir,
@@ -30,6 +30,7 @@ export const memoryDirs = (dir: string) => ({
 	deletions: `${dir}-deletions`,
 	index: `${dir}-index`,
 	model: `${dir}-model`,
+	pending: `${dir}-pending`,
 });
 
 /**

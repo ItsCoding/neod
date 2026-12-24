@@ -6,6 +6,10 @@ import type {
 	HistoryNas,
 	LanDeviceKind,
 	MemoryAnswer,
+	MemoryFactKind,
+	MemoryFactLevel,
+	MemoryFactOrigin,
+	MemoryFactState,
 	Network,
 	PasswordRefusal,
 	RunStep,
@@ -2724,3 +2728,118 @@ export const memorySession = sqliteTable(
 		index("memory_session_device_idx").on(table.deviceId),
 	],
 );
+
+/**
+ * Memory's facts (0101). `sealed` holds the text and the quote, sealed with the project's fact key; no column holds a byte of
+ * either. `projectId` null: a fact of no project.
+ */
+export const memoryFact = sqliteTable(
+	"memory_fact",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id").references(() => memoryProject.id, {
+			onDelete: "cascade",
+		}),
+		kind: text("kind").$type<MemoryFactKind>().notNull(),
+		level: text("level").$type<MemoryFactLevel>().notNull(),
+		state: text("state").$type<MemoryFactState>().notNull(),
+		origin: text("origin").$type<MemoryFactOrigin>().notNull(),
+		pinned: integer("pinned", { mode: "boolean" }).notNull().default(false),
+		sealed: blob("sealed", { mode: "buffer" }).notNull(),
+		/** An HMAC of the text with the project's fact key: the same fact said again is found by it. */
+		hash: text("hash").notNull(),
+		happenedAt: integer("happened_at").notNull(),
+		/** Since when it is no longer current. */
+		endedAt: integer("ended_at"),
+		replaces: text("replaces"),
+		replacedBy: text("replaced_by"),
+		contradicts: text("contradicts"),
+		sessionId: text("session_id"),
+		/** The row's number in its session. */
+		number: integer("number"),
+		/** False: the conversation is not kept ("Only facts"). */
+		stored: integer("stored", { mode: "boolean" }),
+		deviceId: text("device_id"),
+		chatId: text("chat_id"),
+		messageId: text("message_id"),
+		/** Its row in `assistant_memory`, when it is mirrored there. */
+		noteId: text("note_id"),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		index("memory_fact_project_hash_idx").on(table.projectId, table.hash),
+		index("memory_fact_happened_idx").on(table.happenedAt, table.id),
+		index("memory_fact_session_idx").on(table.sessionId),
+		index("memory_fact_device_idx").on(table.deviceId),
+		index("memory_fact_chat_idx").on(table.chatId),
+		uniqueIndex("memory_fact_note_unique").on(table.noteId),
+	],
+);
+
+/** How far a stored session was drawn, and when it is tried again. */
+export const memoryDraw = sqliteTable("memory_draw", {
+	sessionId: text("session_id")
+		.primaryKey()
+		.references(() => memorySession.id, { onDelete: "cascade" }),
+	/** The last row number drawn. */
+	upto: integer("upto").notNull().default(0),
+	/** False: no person typed in it. */
+	interactive: integer("interactive", { mode: "boolean" })
+		.notNull()
+		.default(true),
+	attempts: integer("attempts").notNull().default(0),
+	nextAt: integer("next_at"),
+});
+
+/** A session of an "Only facts" folder whose rows wait in a sealed file for their facts; `rows` 0: drawn or dropped. */
+export const memoryPending = sqliteTable(
+	"memory_pending",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		deviceId: text("device_id").notNull(),
+		externalId: text("external_id").notNull(),
+		interactive: integer("interactive", { mode: "boolean" })
+			.notNull()
+			.default(true),
+		rows: integer("rows").notNull().default(0),
+		bytes: integer("bytes").notNull().default(0),
+		firstAt: integer("first_at").notNull(),
+		lastAt: integer("last_at").notNull(),
+		attempts: integer("attempts").notNull().default(0),
+		nextAt: integer("next_at"),
+	},
+	(table) => [
+		uniqueIndex("memory_pending_project_external_device_unique").on(
+			table.projectId,
+			table.externalId,
+			table.deviceId,
+		),
+	],
+);
+
+/** The ids of rows already taken from a waiting session. */
+export const memoryPendingSeen = sqliteTable(
+	"memory_pending_seen",
+	{
+		pendingId: text("pending_id")
+			.notNull()
+			.references(() => memoryPending.id, { onDelete: "cascade" }),
+		uuid: text("uuid").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.pendingId, table.uuid] })],
+);
+
+/** How far an Assistant chat was drawn. */
+export const memoryChatDraw = sqliteTable("memory_chat_draw", {
+	chatId: text("chat_id")
+		.primaryKey()
+		.references(() => assistantChat.id, { onDelete: "cascade" }),
+	/** The time of its last drawn message. */
+	uptoAt: integer("upto_at").notNull().default(0),
+	attempts: integer("attempts").notNull().default(0),
+	nextAt: integer("next_at"),
+});

@@ -11,6 +11,9 @@ export const AssistantModel = z.enum([
 ]);
 export type AssistantModel = z.infer<typeof AssistantModel>;
 
+/** neod's Sonnet: what the Assistant and the drawing of Memory's facts use until the owner picks another. */
+export const ASSISTANT_DEFAULT_MODEL: AssistantModel = "claude-sonnet-5-5";
+
 /** The autonomy of a chat (spec 2.3). */
 export const AutonomyLevel = z.enum(["ask", "normal", "auto"]);
 export type AutonomyLevel = z.infer<typeof AutonomyLevel>;
@@ -123,7 +126,7 @@ export const AssistantMessage = z.object({
 export type AssistantMessage = z.infer<typeof AssistantMessage>;
 
 export const AssistantSettings = z.object({
-	defaultModel: AssistantModel.default("claude-sonnet-5-5"),
+	defaultModel: AssistantModel.default(ASSISTANT_DEFAULT_MODEL),
 	defaultLevel: AutonomyLevel.default("normal"),
 	/** The non-blocking warning for one chat, in dollars (spec 2.5). */
 	warnChatUsd: z.number().positive().default(5),
