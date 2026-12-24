@@ -281,8 +281,11 @@ export function kindOfProcedure(
 	path: string,
 	type: "query" | "mutation" | "subscription",
 ): Kind {
-	// Memory's search is a POST so that no search text is in an address; it changes nothing.
-	if (type === "mutation") return path === "memory.search" ? "view" : "change";
+	// Memory's search is a POST so that no search text is in an address; it changes nothing, nor does waking its index.
+	if (type === "mutation")
+		return path === "memory.search" || path === "memory.warm"
+			? "view"
+			: "change";
 	if (SHELL_READS.has(path) || path.startsWith("vscode.")) return "change";
 	return "view";
 }

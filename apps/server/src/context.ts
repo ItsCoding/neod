@@ -351,11 +351,10 @@ export interface AppDeps {
 	memory?: {
 		dir: string;
 		nasBind?: boolean;
-		/**
-		 * The index process's socket; the search model is then downloaded too. Absent (the mock host, tests): the index runs in
-		 * this process, with a stand-in for the model.
-		 */
+		/** The index process's socket. Absent (the mock host, tests): the index runs in this process, with a stand-in. */
 		socket?: string;
+		/** Fetches the search model; absent: nothing is downloaded. */
+		fetch?: typeof fetch;
 	};
 	/** Defaults to in-process jobs in a temporary directory. */
 	jobs?: JobsConfig;

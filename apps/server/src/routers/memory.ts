@@ -25,6 +25,7 @@ import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { MemoryLater } from "../memory/errors.js";
 import { MEMORY_EXPORT_PATH } from "../memory/export.js";
+import { IndexDown } from "../memory/index/client.js";
 import { monthsBefore } from "../memory/keep.js";
 import {
 	authedProcedure,
@@ -299,13 +300,26 @@ export const memoryRouter = router({
 			),
 	}),
 	// A mutation so that the client sends it by POST; it changes nothing (access/map.ts counts it as looking).
+	// The question is in no audit entry, and no error says more than that search is not ready.
 	search: panelOnly
 		.input(MemorySearchRequest)
 		.output(MemorySearchReply)
-		.mutation(({ ctx }) => {
-			memoryOf(ctx);
-			throw new NeoError("UNAVAILABLE", "Search is not ready yet");
+		.mutation(async ({ ctx, input }) => {
+			const { search } = memoryOf(ctx);
+			const notReady = new NeoError("UNAVAILABLE", "Search is not ready yet");
+			if (!search) throw notReady;
+			try {
+				// the owner sees every project
+				return await search.search(input, () => ({ projects: null }));
+			} catch (error) {
+				if (error instanceof IndexDown) throw notReady;
+				throw error;
+			}
 		}),
+	/** Starts the index and its model, for a search that is about to come. Waits for neither. */
+	warm: panelOnly.mutation(({ ctx }) => {
+		void memoryOf(ctx).search?.warm();
+	}),
 
 	/** "Add a computer": the command to run there, with a code that is good once. */
 	invite: panelOnly.output(MemoryInvite).mutation(({ ctx }) => {

@@ -58,6 +58,7 @@ import {
 	type MemoryRouteDeps,
 	registerMemoryRoute,
 } from "./route.js";
+import { createSearch, type Search } from "./search.js";
 import { createViews, type MemoryViews } from "./views.js";
 
 // Memory's parts, put together in one place. Nothing here runs while the feature `memory` is off: no folder, no key, no
@@ -138,6 +139,8 @@ export interface Memory {
 	keep: Keep;
 	/** What the app reads. */
 	views: MemoryViews;
+	/** Absent where this server has no search index. */
+	search?: Search;
 	export: MemoryExport;
 	/** What a restore of neod left to do; `start` goes on with it by itself. */
 	restore: AfterRestore;
@@ -446,6 +449,16 @@ export function createMemory(deps: MemoryDeps): Memory {
 		removal,
 		keep,
 		views,
+		search:
+			client &&
+			indexer &&
+			createSearch({
+				db,
+				client,
+				going: indexer.going,
+				rebuilding: () => indexer.rebuildPercent() !== null,
+				ready: indexer.ready,
+			}),
 		export: exporter,
 		restore,
 		async backupSource() {

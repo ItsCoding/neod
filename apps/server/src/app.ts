@@ -370,7 +370,7 @@ function memoryIndexOf({ memory, clock }: AppDeps) {
 	return memory.socket
 		? {
 				index: { transport: socketTransport(memory.socket) },
-				fetch: globalThis.fetch,
+				fetch: memory.fetch,
 			}
 		: {
 				index: {

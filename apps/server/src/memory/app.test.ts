@@ -175,13 +175,11 @@ describe("looking", () => {
 		expect(heavy.next).toBe(heavy.rows.length + 1);
 	});
 
-	test("search is not ready yet, is asked by POST and counts as looking", async () => {
+	test("search is asked by POST and counts as looking", async () => {
 		const got = await app.session.query("memory.search", { q: "secret word" });
 		expect(got.status).not.toBe(200);
-		const res = await app.session.mutate("memory.search", { q: "a word" });
-		expect(res.status).toBe(503);
-		expect(res.body.error.message).toBe("Search is not ready yet");
 		expect(kindOfProcedure("memory.search", "mutation")).toBe("view");
+		expect(kindOfProcedure("memory.warm", "mutation")).toBe("view");
 		expect(kindOfProcedure("memory.storage.delete", "mutation")).toBe("change");
 	});
 });

@@ -355,6 +355,8 @@ export const memoryKeyName = (projectId: string) =>
 /** A search of the app. Sent by POST: the text never stands in an address. */
 export const MemorySearchRequest = z.strictObject({
 	q: z.string().min(1).max(500),
+	/** The same question in the other language; both are searched. */
+	also: z.string().min(1).max(500).optional(),
 	project: MemoryId.optional(),
 	device: MemoryId.optional(),
 	since: At.optional(),
@@ -397,6 +399,8 @@ export const MemorySearchReply = z.strictObject({
 	conversations: z.array(MemorySearchConversation).max(MEMORY_RESULTS_MAX),
 	/** The index is being rebuilt: older passages may be missing. */
 	rebuilding: z.boolean(),
+	/** Searched by words only: the model is loading, or not there. Absent: by words and meaning. */
+	meaning: z.enum(["loading", "off"]).optional(),
 	/** Present when there is a next page. */
 	cursor: z.string().min(1).max(200).optional(),
 });

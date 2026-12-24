@@ -474,6 +474,20 @@ describe("search and reading", () => {
 		expect(ok(MemorySearchRequest, { q: "" })).toBe(false);
 		expect(ok(MemorySearchRequest, { q: "a".repeat(501) })).toBe(false);
 		expect(ok(MemorySearchRequest, { q: "a", limit: 1 })).toBe(false);
+		// the same question in the other language
+		expect(ok(MemorySearchRequest, { q: "a", also: "b" })).toBe(true);
+		expect(ok(MemorySearchRequest, { q: "a", also: "" })).toBe(false);
+		expect(ok(MemorySearchRequest, { q: "a", also: "b".repeat(501) })).toBe(
+			false,
+		);
+	});
+
+	test("a reply says when it searched by words only", () => {
+		const reply = { conversations: [], rebuilding: false };
+		expect(ok(MemorySearchReply, reply)).toBe(true);
+		for (const meaning of ["loading", "off"])
+			expect(ok(MemorySearchReply, { ...reply, meaning })).toBe(true);
+		expect(ok(MemorySearchReply, { ...reply, meaning: "on" })).toBe(false);
 	});
 
 	test("marks stay inside the text", () => {
