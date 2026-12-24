@@ -84,6 +84,24 @@ function requireFilesChange(ctx: Context) {
 	}
 }
 
+/**
+ * A volume that Files shows as a folder (read there with the login user's rights), or does not open at all, has no second
+ * door here, where contents are read as root.
+ */
+async function requireOpenable(docker: DockerServices, volume: string) {
+	const place = (await docker.volumePlaces()).find((p) => p.name === volume);
+	if (place?.closed)
+		throw new NeoError(
+			"INVALID",
+			`Files does not open this volume: ${place.closed}`,
+		);
+	if (place?.folder)
+		throw new NeoError(
+			"INVALID",
+			"This volume is a folder of this server or of the NAS; open that folder in Files",
+		);
+}
+
 /** Runs a read of a volume file's contents and audits it: `volume.files.<action>`, or `….failed`. Names, never contents. */
 async function audited<T>(
 	ctx: Context,
@@ -297,7 +315,7 @@ export const dockerRouter = router({
 				.input(VolumeFilesListInput)
 				.output(VolumeTextResult)
 				.mutation(({ ctx, input, signal }) =>
-					audited(ctx, "open", `${input.volume}:${input.path}`, () => {
+					audited(ctx, "open", `${input.volume}:${input.path}`, async () => {
 						panelOnly(ctx);
 						// HTML is only downloaded: the rule does not hang on the page alone
 						if (isHtmlName(input.path))
@@ -305,11 +323,9 @@ export const dockerRouter = router({
 								"INVALID",
 								"An HTML file is not opened here; download it",
 							);
-						return dockerOf(ctx).volumeFiles.text(
-							input.volume,
-							input.path,
-							signal,
-						);
+						const docker = dockerOf(ctx);
+						await requireOpenable(docker, input.volume);
+						return docker.volumeFiles.text(input.volume, input.path, signal);
 					}),
 				),
 			// A change in Docker (by its path) and in Files (checked here): the file leaves the volume and is written as the
@@ -323,14 +339,12 @@ export const dockerRouter = router({
 						ctx,
 						"copy",
 						`${input.volume}:${input.path} -> ${to}`,
-						() => {
+						async () => {
 							panelOnly(ctx);
 							requireFilesChange(ctx);
-							return dockerOf(ctx).volumeFiles.copyOut(
-								input,
-								filesOf(ctx),
-								signal,
-							);
+							const docker = dockerOf(ctx);
+							await requireOpenable(docker, input.volume);
+							return docker.volumeFiles.copyOut(input, filesOf(ctx), signal);
 						},
 					);
 				}),

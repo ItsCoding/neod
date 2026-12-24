@@ -100,6 +100,8 @@ let routeConfig: { ownCsp?: boolean } | undefined;
 /** What the reading container does instead of the mock's, when a test sets it. */
 let readVolume: DockerDriver["readVolume"] | undefined;
 let volumes: VolumeFiles;
+/** What Files says about the volumes: only what matters to a read, the folder and why it is not opened. */
+let places: { name: string; folder: string | null; closed: string | null }[];
 let tickets: Tickets<VolumeTicketValue>;
 let views: Tickets<VolumeViewTicketValue>;
 
@@ -114,6 +116,7 @@ beforeEach(async () => {
 	network = "lan";
 	peerAddress = "127.0.0.1";
 	idleMs = undefined;
+	places = [{ name: "v", folder: null, closed: null }];
 	readVolume = undefined;
 	db = openDb(":memory:");
 	runMigrations(db);
@@ -144,6 +147,7 @@ beforeEach(async () => {
 		},
 		volumeTickets: tickets,
 		volumeViews: views,
+		volumePlaces: async () => places,
 		volumeListed: new FirstListings(),
 	};
 	const auth = {
@@ -420,6 +424,25 @@ describe("who may get contents out of a volume", () => {
 		// and the refusal used up none of them
 		network = "lan";
 		expect((await get(picture)).statusCode).toBe(200);
+	});
+});
+
+// Files shows such a volume as its folder, read with the login user's rights, or not at all: reading it as root here would
+// be a second door.
+describe("a volume that is a folder, or that Files does not open", () => {
+	test.each([
+		[{ folder: "/mnt/neo/nas", closed: null }, "open that folder in Files"],
+		[{ folder: null, closed: "The NAS does not answer" }, "does not answer"],
+	])("%o: no text is read and nothing is copied out", async (place, words) => {
+		places = [{ name: "v", ...place }];
+		await expect(api().openText(file("/notes.txt"))).rejects.toThrow(words);
+		await expect(copy("/notes.txt")).rejects.toThrow(words);
+		expect(reads()).toBe(0);
+		expect(home()).toEqual([]);
+		expect(rows()).toEqual([
+			["volume.files.open.failed", "v:/notes.txt"],
+			["volume.files.copy.failed", "v:/notes.txt -> /home/copy.txt"],
+		]);
 	});
 });
 
