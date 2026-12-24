@@ -142,12 +142,15 @@ they start, whatever the files say by then. Such a command can open only:
 - what the `build` sections name outside the stack folder, for the `up` that may build: build folders, additional contexts,
   Dockerfiles and their ignore files, build secrets and SSH key files to read, local build cache folders to write. These are the
   places you allowed or that need no question ([stack-approvals.md](stack-approvals.md));
-- a temporary folder and the Docker settings of that one command;
+- a temporary folder, and neod's Docker settings (`/var/lib/neo/docker`, to read and write, with any login kept there); a pull with a
+  saved login gets a folder of its own instead;
 - what any program needs: `/usr`, the certificates in `/etc/ssl/certs` and `/etc/docker/certs.d`, `/etc/resolv.conf`,
   `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/gai.conf`, `/etc/ld.so.cache`, `/etc/passwd`, `/etc/group`, `/etc/localtime`,
   `/dev/null`, `/dev/urandom` and `/proc/cpuinfo`.
 
-So not another stack's folder, not neod's own data, not your home. A folder that holds more than one stack's files (`/`, `/etc`,
+So not neod's own data beyond what is listed here, and not your home. Another stack's folder below `/srv/stacks` is never
+reached through a link; a build section that names one plainly is judged like any other place it names. The folder of a stack
+made from a place elsewhere counts like any other folder. A folder that holds more than one stack's files (`/`, `/etc`,
 `/srv`, `/srv/stacks`, `/mnt`, `/var/lib/neo` and the like) is never given as a whole, also not to a build that names it. A
 build on the Images page can open its project folder.
 
@@ -155,9 +158,13 @@ build on the Images page can open its project folder.
 reason, neod says which file it was: put the file itself into the stack's folder. One kind of link keeps working: what a build
 reads through a link to a place below `/srv`, `/mnt` or `/media` that is not a stack's folder is followed once, at the deploy.
 The deploy log says where it leads, and that place is what the stack builds from until the next deploy. (A build folder or
-Dockerfile written plainly as such a link is refused by the check above already; write the place itself.)
+Dockerfile written plainly as such a link is refused by the check above already; write the place itself.) A link that leads
+into neod's own folders or another stack's folder is not followed: put a file or folder of your own there.
 
-A local build cache written as a relative path is kept in the stack's folder.
+A local build cache written as a relative path is kept in the stack's folder; neod makes the folder before the build.
+
+A folder that does not answer (a share whose server is gone) is left out: a stack can still be stopped and removed, and a build
+that needs it does not start.
 
 **What it does not do.**
 
@@ -165,6 +172,8 @@ A local build cache written as a relative path is kept in the stack's folder.
 - It does not limit the Docker socket. What Docker is asked to mount into a container (volumes, secret and config files) is
   opened by Docker, not by Compose, and stays under the rules for approvals.
 - neod itself does not run under it, and neither do your deploy hooks: a `docker compose` call in a hook is not limited.
+- A credential helper, Docker context or CLI plugin that keeps its files in neod's data folder, outside the Docker settings,
+  does not work under it. The switch below is the way out.
 
 **Checking your stacks.** `sudo neo docker wall-check` says whether this server limits Compose, and for each stack whether
 something its deployed model names would be refused. It starts, stops and writes nothing of a stack. After a start neod looks by
