@@ -61,6 +61,13 @@ for (const run of runs) {
 	}
 }
 
+// Runs without real-host shards (a run on main that reused an earlier one) or a changed log format: an empty list would
+// make every file count the same, and the split would be lopsided without a word.
+if (measured.size === 0)
+	throw new Error(
+		"no real-host test file in these runs: the list is not written",
+	);
+
 const median = (values) => {
 	const sorted = [...values].sort((a, b) => a - b);
 	const half = sorted.length >> 1;

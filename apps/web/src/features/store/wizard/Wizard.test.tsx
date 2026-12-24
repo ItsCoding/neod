@@ -2,6 +2,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { takePrefill } from "@/features/docker/wizard/prefill";
+import { keptApp } from "@/test/kept-app";
 import { app, giteaChoices } from "../fixtures";
 import { type Api, makeApi, renderStore } from "../test-utils";
 import { next, setupWizard } from "./test-setup";
@@ -261,4 +262,16 @@ it("labels the blueprint with the selected source and reserves permission decisi
 	await screen.findByRole("heading", { name: "Make it yours" });
 	expect(screen.getByText("from CasaOS")).toBeTruthy();
 	expect(screen.queryByText("nothing extra")).toBeNull();
+});
+
+describe("the install wizard on a phone", () => {
+	it("keeps its app mounted once something is typed", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		renderStore(INSTALL, { wrapper: Kept });
+		const email = await screen.findByLabelText("Admin email");
+		expect(held()).toBe(false);
+		await user.type(email, "a@example.org");
+		expect(held()).toBe(true);
+	});
 });

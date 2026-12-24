@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keptApp } from "@/test/kept-app";
 import { ApprovalDock, FADE_MS, LOCK_MS } from "./ApprovalDock";
 import { ArmSwitch } from "./ArmSwitch";
 import { PermissionCard } from "./PermissionCard";
@@ -788,3 +789,23 @@ describe("ApprovalDock", () => {
 });
 
 void userEvent;
+
+describe("a reason that is being written", () => {
+	it("keeps the phone app mounted while the card is open", () => {
+		const { Kept, held } = keptApp();
+		render(
+			<PermissionCard
+				view={view()}
+				now={NOW}
+				onAnswer={vi.fn(async () => {})}
+				onShowTerminal={vi.fn()}
+			/>,
+			{ wrapper: Kept },
+		);
+		expect(held()).toBe(false);
+		fireEvent.change(screen.getByLabelText(/Reason for Claude/), {
+			target: { value: "not on this host" },
+		});
+		expect(held()).toBe(true);
+	});
+});

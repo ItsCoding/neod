@@ -29,6 +29,7 @@ import {
 import { servicesKey, useServices } from "@/features/services/queries";
 import { RefreshIconButton } from "@/features/services/RefreshIcon";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 
 export const webAddressKey = (name: string) =>
 	["machines", "webAddress", name] as const;
@@ -287,6 +288,13 @@ function WebAddressForm({
 		address.ipMismatch !== null;
 	const offerAcknowledge =
 		acknowledge || (error?.includes(INFRASTRUCTURE_HINT) ?? false);
+	useKeepMounted(
+		address === null
+			? label !== ""
+			: label !== address.label ||
+					portNumber !== address.port ||
+					scheme !== address.scheme,
+	);
 
 	const save = async () => {
 		const parsed = WebAddressSetInput.safeParse({

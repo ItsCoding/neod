@@ -8,11 +8,13 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { createFakeFs } from "@/features/files/test-fixtures";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import { keptApp } from "@/test/kept-app";
 import { ImageProjectPage } from "./ImageProjectPage";
 
 const fake = createFakeFs();
@@ -119,6 +121,7 @@ beforeEach(() => {
 function renderPage(
 	tab: "files" | "builds" | "settings" = "files",
 	host: AppHost | null = null,
+	wrapper?: (props: { children: ReactNode }) => ReactNode,
 ) {
 	const root = createRootRoute({
 		component: () => (
@@ -147,6 +150,7 @@ function renderPage(
 				<RouterProvider router={router} />
 			</AppHostContext.Provider>
 		</QueryClientProvider>,
+		{ wrapper },
 	);
 }
 
@@ -159,6 +163,27 @@ describe("the image project page", () => {
 			"Builds",
 			"Settings",
 		]);
+	});
+
+	it("keeps its phone app mounted while the editor holds unsaved text", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		mocks.read.mockResolvedValue({
+			kind: "text",
+			content: "FROM debian:13-slim\n",
+			token: "1:1",
+			size: 20,
+			mtime: 1,
+			mode: 0o644,
+		});
+		renderPage("files", null, Kept);
+		await user.dblClick(await screen.findByRole("row", { name: "Dockerfile" }));
+		const editor = await screen.findByRole("textbox", {
+			name: "Contents of Dockerfile",
+		});
+		expect(held()).toBe(false);
+		await user.type(editor, "x");
+		expect(held()).toBe(true);
 	});
 
 	it("the Files tab is the file browser locked to the project's folder", async () => {

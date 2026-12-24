@@ -6,6 +6,7 @@
  */
 import { createContext, useContext, useEffect, useId } from "react";
 import { AppHostContext } from "@/features/native/app-host";
+import { PhoneAppContext } from "@/features/native/phone-app-context";
 
 export type WindowApi = {
 	id: string;
@@ -74,14 +75,27 @@ export function useWindowFullscreen(): boolean {
 }
 
 /**
- * While `message` is not null, closing the window (button, shortcut, `close()`) asks for confirmation first. Pass null
- * when there is nothing to lose. A no-op in the classic view, where leaving a page behaves as it always did.
+ * While `unsaved`, the phone shell does not drop the app this page is in (it keeps only the last six mounted). For text or
+ * an upload that would be lost with the page; a no-op outside the phone shell.
+ */
+export function useKeepMounted(unsaved: boolean): void {
+	const keepMounted = useContext(PhoneAppContext)?.keepMounted;
+	useEffect(
+		() => (unsaved ? keepMounted?.() : undefined),
+		[unsaved, keepMounted],
+	);
+}
+
+/**
+ * While `message` is not null, closing the window (button, shortcut, `close()`) asks for confirmation first, and the phone
+ * shell keeps the app mounted. Pass null when there is nothing to lose.
  */
 export function useWindowCloseGuard(message: string | null): void {
 	const win = useWindow();
 	const winId = win?.id;
 	const setCloseGuard = win?.setCloseGuard;
 	const token = useId();
+	useKeepMounted(message !== null);
 	useEffect(() => {
 		if (!setCloseGuard || winId === undefined) return;
 		// The window has one guard slot; every guard of the window is kept here and the slot gets the first message, so a

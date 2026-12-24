@@ -8,12 +8,14 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
 import { confirmRequiredError } from "@/test/errors";
+import { keptApp } from "@/test/kept-app";
 import { mockViewport } from "@/test/media";
 import {
 	composeService,
@@ -81,6 +83,7 @@ const DOCKER_WINDOW: AppHost = {
 function renderTab(
 	stack = GIT,
 	features: string[] = ["docker", "docker.tunnel", "docker.git"],
+	wrapper?: (props: { children: ReactNode }) => ReactNode,
 ) {
 	mocks.features.mockResolvedValue(features);
 	const queryClient = new QueryClient({
@@ -107,6 +110,7 @@ function renderTab(
 				<RouterProvider router={router} />
 			</AppHostContext.Provider>
 		</QueryClientProvider>,
+		{ wrapper },
 	);
 	return router;
 }
@@ -135,6 +139,16 @@ describe("SettingsTab", () => {
 		expect(name.disabled).toBe(true);
 		expect(name.value).toBe("tracker");
 		expect(screen.getByText(/Duplicate/)).toBeTruthy();
+	});
+
+	it("keeps its phone app mounted while a change is unsaved", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		renderTab(GIT, undefined, Kept);
+		await screen.findByRole("button", { name: "Save" });
+		expect(held()).toBe(false);
+		await user.type(screen.getByLabelText(/^Description/), "Chat bot");
+		expect(held()).toBe(true);
 	});
 
 	it("the save bar sends only the changed keys", async () => {

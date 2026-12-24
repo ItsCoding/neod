@@ -10,6 +10,8 @@ export type PhoneAppValue = {
 	immersive: boolean;
 	setImmersive(on: boolean): void;
 	setBadge(count: number | null): void;
+	/** The shell does not drop this app until the returned function is called; see `useKeepMounted`. */
+	keepMounted(): () => void;
 };
 
 export const PhoneAppContext = createContext<PhoneAppValue | null>(null);

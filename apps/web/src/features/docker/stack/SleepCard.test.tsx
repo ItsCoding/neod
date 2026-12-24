@@ -3,11 +3,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	cleanup,
 	fireEvent,
+	type RenderOptions,
 	render,
 	screen,
 	waitFor,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { keptApp } from "@/test/kept-app";
 import { SleepCard } from "./SleepCard";
 
 const api = vi.hoisted(() => ({
@@ -58,7 +60,7 @@ const status = {
 };
 const on = { ...off, enabled: true, settings, status };
 
-function mount(view: unknown) {
+function mount(view: unknown, wrapper?: RenderOptions["wrapper"]) {
 	api.get.query.mockResolvedValue(view);
 	api.save.mutate.mockResolvedValue(undefined);
 	api.command.mutate.mockResolvedValue(undefined);
@@ -69,6 +71,7 @@ function mount(view: unknown) {
 		<QueryClientProvider client={client}>
 			<SleepCard name="demo" />
 		</QueryClientProvider>,
+		{ wrapper },
 	);
 }
 const saved = async (next: unknown) =>
@@ -229,4 +232,15 @@ test("says in an error when neod has no port for the access log", async () => {
 	mount(on);
 	await screen.findByRole("status", { name: "Sleep state" });
 	expect(screen.queryByText(/cannot open a port/)).toBeNull();
+});
+
+test("keeps its phone app mounted while the text fields are changed and not saved", async () => {
+	const { Kept, held } = keptApp();
+	mount(on, Kept);
+	const ignored = await screen.findByLabelText("Ignored paths");
+	expect(held()).toBe(false);
+	fireEvent.change(ignored, { target: { value: "/health\n/ping" } });
+	expect(held()).toBe(true);
+	fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+	expect(held()).toBe(false);
 });

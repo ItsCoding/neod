@@ -7,6 +7,7 @@ import {
 } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { COMMAND_NAME } from "./composer-input";
 
 const KEY = ["claude", "bridge", "commands"] as const;
@@ -64,6 +65,7 @@ export function OwnerCommands({
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [result, setResult] = useState<Record<string, string> | null>(null);
+	useKeepMounted(draft !== null);
 
 	if (query.isPending)
 		return <p className="t12 muted">Loading the command list…</p>;

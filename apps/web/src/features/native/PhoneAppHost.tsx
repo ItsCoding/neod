@@ -51,6 +51,8 @@ export type PhoneAppHostProps = {
 	onBack?(): void;
 	onImmersive?(on: boolean): void;
 	onBadge?(count: number | null): void;
+	/** The app has (or no longer has) work that unmounting it would lose. */
+	onKeep?(on: boolean): void;
 };
 
 const noop = () => {};
@@ -224,6 +226,7 @@ export function PhoneAppHost({
 	onBack,
 	onImmersive,
 	onBadge,
+	onKeep,
 }: PhoneAppHostProps) {
 	// The shell hears about it (the dock goes away); this app's own chrome reads it here. The callbacks stay the same
 	// functions for the life of the app, so a screen's `useImmersive` effect does not run again at every render.
@@ -240,9 +243,19 @@ export function PhoneAppHost({
 		(count: number | null) => onBadgeRef.current?.(count),
 		[],
 	);
+	// Several pages of an app may hold it at once: the shell hears of the first and of the last one letting go.
+	const onKeepRef = useRef(onKeep);
+	onKeepRef.current = onKeep;
+	const holds = useRef(0);
+	const keepMounted = useCallback(() => {
+		if (holds.current++ === 0) onKeepRef.current?.(true);
+		return () => {
+			if (--holds.current === 0) onKeepRef.current?.(false);
+		};
+	}, []);
 	const value = useMemo<PhoneAppValue>(
-		() => ({ app, visible, immersive, setImmersive, setBadge }),
-		[app, visible, immersive, setImmersive, setBadge],
+		() => ({ app, visible, immersive, setImmersive, setBadge, keepMounted }),
+		[app, visible, immersive, setImmersive, setBadge, keepMounted],
 	);
 	const routeId = app.startsWith("svc:") ? app.slice(4) : null;
 	return (

@@ -5,7 +5,11 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { type RenderResult, render } from "@testing-library/react";
+import {
+	type RenderOptions,
+	type RenderResult,
+	render,
+} from "@testing-library/react";
 import { type Mock, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { buildPageRoutes } from "@/page-routes";
@@ -41,6 +45,7 @@ export type Api = ReturnType<typeof makeApi>;
 /** The store's own pages under a memory router, as a window holds them. */
 export function renderStore(
 	path: string,
+	options?: RenderOptions,
 ): RenderResult & { router: ReturnType<typeof createRouter> } {
 	const root = createRootRoute();
 	const router = createRouter({
@@ -56,6 +61,7 @@ export function renderStore(
 				<RouterProvider router={router} />
 			</ToastProvider>
 		</QueryClientProvider>,
+		options,
 	);
 	return { ...result, router: router as ReturnType<typeof createRouter> };
 }
