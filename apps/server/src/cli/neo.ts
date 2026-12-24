@@ -42,6 +42,7 @@ import {
 	sshKey,
 	stackExposure,
 } from "../db/schema.js";
+import { parseFeatureList } from "../feature-list.js";
 import { RouteStore } from "../gateway/routes.js";
 import { readGatewaySettings, setGatewayLocked } from "../gateway/service.js";
 import { encrypt } from "../secrets/cipher.js";
@@ -486,6 +487,12 @@ async function appLogin(
 				: undefined;
 		db = openDb(env.NEO_DB ?? DEFAULT_DB);
 		runMigrations(db);
+		// The commands work either way. As neod reads it at its start; on stderr, so that the key list stays readable.
+		const listed = parseFeatureList(env.NEO_FEATURES ?? "home").features;
+		if (!listed.includes("app-login"))
+			io.err(
+				"Sign-in to apps is switched off, so no app is told anything: add app-login to NEO_FEATURES and restart neod.",
+			);
 		if (command.sub === "owner")
 			return setOwnerDetails(db, now(), command, io);
 		const keys = createPassKeys(db, new SecretStore(db, dataKey, now), now);

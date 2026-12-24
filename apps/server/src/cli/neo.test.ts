@@ -1125,12 +1125,17 @@ describe("neo gateway route-auth", () => {
 });
 
 describe("neod app-login", () => {
-	async function apps(options: { keyFile?: boolean; names?: boolean } = {}) {
+	async function apps(
+		options: { keyFile?: boolean; names?: boolean; features?: string } = {},
+	) {
 		const dir = mkdtempSync(join(tmpdir(), "neo-cli-app-"));
 		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
 		const keyPath = join(dir, "secret.key");
 		if (options.keyFile !== false) generateKeyFile(keyPath);
-		const made = await fixture({ NEO_SECRET_KEY: keyPath });
+		const made = await fixture({
+			NEO_SECRET_KEY: keyPath,
+			NEO_FEATURES: options.features ?? "home,gateway,app-login",
+		});
 		if (options.names !== false) setGatewayNames(made.db, "example.net");
 		addStack(made.db, "immich");
 		const app = { kind: "stack", id: "immich" } as const;
@@ -1240,8 +1245,20 @@ describe("neod app-login", () => {
 		expect(text).toContain("X-Neo-Jwt-Assertion");
 		expect(text).toContain("no e-mail set");
 		expect(text).toContain(`immich\taudience ${f.audience}\ttold`);
+		expect(f.err.join("\n")).not.toContain("switched off");
 		// reading makes no key
 		expect(f.keys()).toEqual([]);
+	});
+
+	test("says that the sign-in is switched off, beside what it was asked for", async () => {
+		const f = await apps({ features: "home,gateway" });
+		for (const argv of [["show"], ["rotate-key"]]) {
+			f.err.length = 0;
+			await f.printed("app-login", ...argv);
+			expect(f.err.join("\n"), argv[0]).toContain("switched off");
+		}
+		// on stderr: the key list stays one that a program can read
+		expect(await f.listed()).toHaveLength(1);
 	});
 
 	test("says where there is no sign-in address", async () => {
