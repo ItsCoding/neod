@@ -105,7 +105,8 @@ export function sendable(row: MemoryRow): boolean {
 		(row.outputLeftOut === undefined ||
 			(row.outputLeftOut === true && row.kind === "command")) &&
 		(row.file === undefined || (text(row.file, 4096) && row.file !== "")) &&
-		(row.lane === undefined || (text(row.lane, 100) && row.lane !== ""))
+		(row.lane === undefined || (text(row.lane, 100) && row.lane !== "")) &&
+		(row.typed === undefined || row.typed === true)
 	);
 }
 
@@ -119,6 +120,7 @@ const rowOf = (row: MemoryRow): MemoryRow => ({
 	...(row.file === undefined ? {} : { file: row.file }),
 	...(row.cut ? { cut: true } : {}),
 	...(row.lane === undefined ? {} : { lane: row.lane }),
+	...(row.typed ? { typed: true } : {}),
 });
 
 const tells = (answer: MemoryAnswer | null) =>
@@ -128,9 +130,11 @@ const tells = (answer: MemoryAnswer | null) =>
 function answerRequest(project: Project, answer: MemoryAnswer): AnswerRequest {
 	const { localId, name, repository, folder } = project;
 	// a Yes given here and not yet asked about older sessions means "from now on", whatever neod still has from before
-	const older = !tells(answer)
-		? null
-		: (project.older ?? (project.pending && answer === "yes" ? false : null));
+	// "Only facts" has no older sessions: it starts when neod takes it
+	const older =
+		answer !== "yes"
+			? null
+			: (project.older ?? (project.pending ? false : null));
 	return {
 		v: 1,
 		localId,
@@ -146,23 +150,30 @@ declare const granted: unique symbol;
 /** That rows of a folder may be sent: had only from `grantOf`. */
 export interface Grant {
 	readonly localId: string;
+	/** `facts`: neod keeps nothing but facts of what is sent. */
+	readonly store: "keep" | "facts";
 	readonly [granted]: true;
 }
 
 /**
- * A Yes given or taken here, in effect (not just chosen), and the same Yes in neod's last answer. Either side's anything else
- * stops the sending.
+ * A Yes given or taken here, in effect (not just chosen), and the same Yes in neod's last answer; or "Only facts" the same
+ * way, while neod says that it takes it. Either side's anything else stops the sending.
  */
 export function grantOf(
 	project: Project | undefined,
 	server: HelloProject | undefined,
 	now: number,
 ): Grant | null {
-	return project?.answer === "yes" &&
-		!project.pending &&
-		!isHeld(project, now) &&
-		server?.answer === "yes"
-		? ({ localId: project.localId } as Grant)
+	if (!project || project.pending || isHeld(project, now)) return null;
+	const granting = (store: Grant["store"]) =>
+		({ localId: project.localId, store }) as Grant;
+	if (project.answer === "yes" && server?.answer === "yes")
+		return granting("keep");
+	return project.answer === "facts" &&
+		project.taking &&
+		server?.answer === "facts" &&
+		server.take
+		? granting("facts")
 		: null;
 }
 
@@ -259,6 +270,7 @@ function heard(raw: unknown): HelloProject | null {
 				answer: p.answer as MemoryAnswer | null,
 				older: typeof p.older === "boolean" ? p.older : null,
 				revision: p.revision,
+				...(p.take === true ? { take: true } : {}),
 			}
 		: null;
 }
@@ -271,19 +283,44 @@ function adopt(
 	now: number,
 	started: number,
 ): boolean {
-	const wanted = older === true && project.older !== true;
+	const all = answer === "yes" ? older : null;
+	const wanted = all === true && project.older !== true;
 	if (answer !== project.answer) {
 		if (answer === "yes")
 			// what was written under another answer stays here
 			project.since =
 				project.answer === null || project.answer === "later" ? started : now;
 		project.answer = answer;
-		project.older = older;
-	} else if (older !== null) project.older = older;
+		project.older = all;
+		delete project.taking;
+	} else if (all !== null) project.older = all;
 	// what lets less leave, decided in the app, ends the minute; a Yes there does not shorten it
 	if (answer !== "yes") delete project.held;
-	if (project.older === true) project.since = 0;
+	if (project.answer === "yes" && project.older === true) project.since = 0;
 	return wanted;
+}
+
+/**
+ * The first time neod takes an "Only facts" folder, its rows count from then on: nothing written before goes, and there is no
+ * question about older sessions.
+ */
+async function startTaking($: Api, rt: Runtime): Promise<void> {
+	const now = await $.clock.now();
+	const starts = (project: Project) =>
+		project.answer === "facts" &&
+		!project.taking &&
+		!project.pending &&
+		!isHeld(project, now) &&
+		rt.server.get(project.localId)?.take === true;
+	if (!Object.values(await loadProjects($)).some(starts)) return;
+	await updateProjects($, (all) => {
+		for (const project of Object.values(all))
+			if (starts(project)) {
+				project.since = now;
+				project.taking = true;
+				project.older = null;
+			}
+	});
 }
 
 /** Whether a file has something neod has not had. */
@@ -318,7 +355,7 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 			Number(b.localId === rt.open) - Number(a.localId === rt.open) ||
 			b.used - a.used,
 	);
-	const approved = (p: Project) => p.answer === "yes" && !isHeld(p, now);
+	const approved = (p: Project) => tells(p.answer) && !isHeld(p, now);
 	const list: Project[] = [];
 	for (const project of all)
 		if (
@@ -380,6 +417,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 				// neod no longer knows the answer: ask again
 				project.answer = "later";
 				project.older = null;
+				delete project.taking;
 				project.described = false;
 				project.revision = server.revision;
 				delete project.held;
@@ -414,6 +452,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 				mine.answer = stored.answer;
 		});
 	}
+	await startTaking($, rt);
 	return "ok";
 }
 
@@ -471,6 +510,7 @@ async function deliver(
 			if (project?.answer !== "yes") return;
 			project.answer = answer ?? "later";
 			project.older = null;
+			delete project.taking;
 			project.pending = false;
 			delete project.held;
 		});
@@ -543,14 +583,19 @@ async function sendFile(
 		const projects = await loadProjects($);
 		const project = projects[localId];
 		const now = await $.clock.now();
-		if (!project || !grantOf(project, rt.server.get(localId), now))
-			return "stop";
+		const mine = project && grantOf(project, rt.server.get(localId), now);
+		if (!project || !mine) return "stop";
 		if (!(await mayLeave($))) return "blocked";
 		const homes = await homesOf($);
-		// a folder neod was not asked about just now counts as one without a Yes
+		// a folder neod was not asked about just now counts as one without a Yes, and an "Only facts" folder goes along with
+		// nothing that neod keeps
+		const covers = (other: Grant | null) =>
+			!!other && (other.store === "keep" || mine.store === "facts");
 		const rootsWhere = (yes: boolean) =>
 			Object.values(projects)
-				.filter((p) => !!grantOf(p, rt.server.get(p.localId), now) === yes)
+				.filter(
+					(p) => covers(grantOf(p, rt.server.get(p.localId), now)) === yes,
+				)
 				.flatMap((p) => p.roots);
 		const { segments, more } = await readSegments($, file, at, {
 			roots: project.roots,

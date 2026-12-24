@@ -7,7 +7,7 @@ import {
 	NeoError,
 	repositoryKey,
 } from "@neo/shared";
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
@@ -35,8 +35,9 @@ export class TooManyFolders extends Error {
 type Entry = typeof memoryAnswer.$inferSelect;
 type Project = typeof memoryProject.$inferSelect;
 
+/** `store`: the rows are kept (`keep`), or only until their facts are drawn (`facts`). */
 export type Gate =
-	| { allowed: true; projectId: string }
+	| { allowed: true; projectId: string; store: "keep" | "facts" }
 	| { allowed: false; answer: MemoryAnswer | null };
 
 export interface Projects {
@@ -82,6 +83,8 @@ export function createProjects(deps: {
 	clock: () => number;
 	/** Writes a decision to the list beside the database. */
 	record?: (decision: Decision) => void;
+	/** Whether neod can draw facts now: only then is an "Only facts" folder asked for its rows. */
+	takesFacts?: () => boolean;
 }): Projects {
 	const { db, clock } = deps;
 
@@ -125,11 +128,13 @@ export function createProjects(deps: {
 	const view = (deviceId: string, localId: string): AnswerReply => {
 		const entry = entryOf(deviceId, localId) as Entry;
 		const blocked = projectOf(entry.projectId)?.blocked === true;
+		const take = !blocked && entry.answer === "facts" && deps.takesFacts?.();
 		return {
 			localId,
 			answer: blocked ? "no" : entry.answer,
 			older: entry.older,
 			revision: entry.revision,
+			...(take ? { take: true as const } : {}),
 		};
 	};
 
@@ -363,9 +368,11 @@ export function createProjects(deps: {
 			if (!entry) return { allowed: false, answer: null };
 			if (projectOf(entry.projectId)?.blocked !== false)
 				return { allowed: false, answer: "no" };
-			return entry.answer === "yes"
-				? { allowed: true, projectId: entry.projectId }
-				: { allowed: false, answer: entry.answer };
+			const { answer, projectId } = entry;
+			if (answer === "yes") return { allowed: true, projectId, store: "keep" };
+			return answer === "facts" && deps.takesFacts?.()
+				? { allowed: true, projectId, store: "facts" }
+				: { allowed: false, answer };
 		},
 
 		setAnswer: (projectId, deviceId, answer, older) =>
@@ -502,7 +509,7 @@ export function createProjects(deps: {
 				.where(
 					and(
 						eq(memoryAnswer.deviceId, deviceId),
-						eq(memoryAnswer.answer, "yes"),
+						inArray(memoryAnswer.answer, ["yes", "facts"]),
 						eq(memoryProject.blocked, false),
 					),
 				)

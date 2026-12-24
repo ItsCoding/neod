@@ -57,6 +57,7 @@ describe("prepareRow: what the owner typed", () => {
 			at: Date.parse(AT),
 			kind: "message",
 			text: "fix the login bug",
+			typed: true,
 		});
 		expect(valid(user([{ type: "text", text: "hello" }]))?.text).toBe("hello");
 	});
@@ -120,6 +121,54 @@ describe("prepareRow: what the owner typed", () => {
 			prepareRow(user("<ide_opened_file>The user opened x</ide_opened_file>")),
 		).toBeNull();
 		expect(prepareRow(user("<system-reminder>unclosed"))).toBeNull();
+	});
+
+	it("marks a message as typed only where the transcript says a person typed it", () => {
+		const queued = (attachment: object, row: object = {}) => ({
+			...base,
+			type: "attachment",
+			attachment: {
+				type: "queued_command",
+				commandMode: "prompt",
+				prompt: "also the tests",
+				...attachment,
+			},
+			...row,
+		});
+		const human = { origin: { kind: "human" } };
+		for (const [name, raw] of Object.entries({
+			typed: user("x", { ...human, promptSource: "typed" }),
+			"typed, no origin": user("x", { promptSource: "typed" }),
+			"queued while Claude worked": user("x", {
+				...human,
+				promptSource: "queued",
+			}),
+			"an origin of a person": user("x", human),
+			"a queued attachment": queued(human),
+		}))
+			expect(valid(raw), name).toMatchObject({ typed: true });
+		for (const [name, raw] of Object.entries({
+			"nothing says who": user("x the owner typed this"),
+			"claude -p or the SDK": user("x", { ...human, promptSource: "sdk" }),
+			"an SDK program": user("x", { ...human, entrypoint: "sdk-cli" }),
+			"a source this code does not know": user("x", {
+				...human,
+				promptSource: "scheduled",
+			}),
+			"queued without a person": user("x", { promptSource: "queued" }),
+			"a queued attachment of nobody": queued({}),
+			"a queued attachment of the SDK": queued(human, {
+				entrypoint: "sdk-ts",
+			}),
+		})) {
+			const row = valid(raw);
+			expect(row, name).toMatchObject({ kind: "message" });
+			expect(row, name).not.toHaveProperty("typed");
+		}
+		// only a message can be a person's words
+		expect(
+			valid(assistant({ type: "text", text: "done" }, human)),
+		).not.toHaveProperty("typed");
 	});
 
 	it("leaves out rows nobody typed", () => {

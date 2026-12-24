@@ -14,6 +14,7 @@ export interface MemoryRow {
 	file?: string;
 	cut?: true;
 	lane?: string;
+	typed?: true;
 }
 
 export interface HelloRequest {
@@ -26,6 +27,7 @@ export interface HelloProject {
 	answer: MemoryAnswer | null;
 	older: boolean | null;
 	revision: number;
+	take?: true;
 }
 
 export interface AnswerRequest {

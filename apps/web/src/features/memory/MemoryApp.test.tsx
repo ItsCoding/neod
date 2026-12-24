@@ -856,6 +856,7 @@ describe("storage and settings", () => {
 		api.memory.storage.keepSize.query.mockResolvedValue({
 			sessions: 2,
 			bytes: 1_000_000,
+			facts: 0,
 		});
 		api.memory.storage.setKeep.mutate.mockResolvedValue(
 			storage({ settings: { keepMonths: 3, location: "disk" } }),
@@ -885,6 +886,7 @@ describe("storage and settings", () => {
 		api.memory.storage.deleteSize.query.mockResolvedValue({
 			sessions: 3,
 			bytes: 240_000_000,
+			facts: 0,
 		});
 		renderMemory("/memory/storage");
 		await user.click(await button("By age"));
@@ -910,6 +912,7 @@ describe("storage and settings", () => {
 		api.memory.storage.deleteSize.query.mockResolvedValue({
 			sessions: 1,
 			bytes: 2_000_000,
+			facts: 0,
 		});
 		renderMemory("/memory/storage");
 		await user.click(await button("By computer"));

@@ -15,6 +15,7 @@ const row = (
 	number,
 	at: 1,
 	kind,
+	...(kind === "message" ? { typed: true as const } : {}),
 	text,
 	...over,
 });
@@ -49,7 +50,7 @@ describe("what a call gets", () => {
 	test("a message a program sent is not the owner's", () => {
 		expect(
 			whos(
-				drawCalls([row("message", "use tabs", { typed: false })], [], {
+				drawCalls([row("message", "use tabs", { typed: undefined })], [], {
 					interactive: true,
 				}),
 			),

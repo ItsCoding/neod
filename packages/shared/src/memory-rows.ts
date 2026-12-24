@@ -275,7 +275,7 @@ export function splitRow(row: unknown): unknown[] {
 	}));
 }
 
-type Shape = Pick<MemoryRow, "kind" | "text" | "file" | "output">;
+type Shape = Pick<MemoryRow, "kind" | "text" | "file" | "output" | "typed">;
 const fileName = (value: unknown): string | undefined => {
 	const file = string(value);
 	return file !== "" && file.length <= FILE_MAX ? file : undefined;
@@ -394,7 +394,20 @@ function userShape(row: Record_, output: string): Shape | null {
 	const shellMode = BASH_INPUT.exec(raw);
 	if (shellMode) return command(shellMode[1] as string, output);
 	const text = typedText(raw);
-	return text === null ? null : { kind: "message", text };
+	return text === null ? null : message(text, row, origin);
+}
+
+/**
+ * A message, marked as typed only where the transcript says so: `promptSource` typed or queued by a person, or, without one, an
+ * origin that is a person. Never in a session a program drives (`entrypoint` sdk-…), and never because of what the text says.
+ */
+function message(text: string, row: Record_, origin: Record_ | null): Shape {
+	const source = string(row.promptSource);
+	const person = origin?.kind === "human";
+	const typed =
+		!string(row.entrypoint).startsWith("sdk") &&
+		(source === "typed" || ((source === "queued" || source === "") && person));
+	return { kind: "message", text, ...(typed ? { typed: true } : {}) };
 }
 
 // A message typed while Claude was working is kept as an attachment of this one type.
@@ -416,7 +429,13 @@ function queuedShape(row: Record_): Shape | null {
 					.filter(Boolean)
 					.join("\n"),
 	);
-	return text === null ? null : { kind: "message", text };
+	if (text === null) return null;
+	// such an attachment may carry the source in itself instead of an origin
+	return message(
+		text,
+		{ ...row, promptSource: attachment.promptSource ?? row.promptSource },
+		object(attachment.origin),
+	);
 }
 
 function assistantShape(row: Record_, output: string): Shape | null {

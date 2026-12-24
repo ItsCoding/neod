@@ -2,6 +2,7 @@ import type { StoredToolOutcome } from "@neo/shared";
 import type { ModelMessage, StepResult, ToolResultPart, ToolSet } from "ai";
 import { fence } from "./prompt.js";
 import type { ToolResult } from "./registry.js";
+import { isRemovedMemory } from "./scrub-memory.js";
 import type { StoredMessage } from "./store.js";
 
 // How a stored message and what the model reads are converted into each other. A message is stored the way the page shows it
@@ -532,11 +533,14 @@ export async function toModelMessages(
 	deps: ToModelDeps,
 ): Promise<ModelMessage[]> {
 	const out: ModelMessage[] = [];
+	// from the first memory call whose content was deleted on, no reasoning goes back: also not what was stored after that
+	let removed = false;
 	for (const row of rows) {
 		if (row.role === "assistant") {
 			const parts: AssistantPart[] = [];
 			const results: ToolResultPart[] = [];
 			for (const part of row.content) {
+				if (isRemovedMemory(part)) removed = true;
 				const options = part.providerMetadata as
 					| Record<string, Record<string, never>>
 					| undefined;
@@ -548,6 +552,7 @@ export async function toModelMessages(
 						...(options && { providerOptions: options }),
 					});
 				} else if (part.type === "reasoning") {
+					if (removed) continue;
 					parts.push({
 						type: "reasoning",
 						text: String(part.text),

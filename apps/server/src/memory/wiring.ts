@@ -8,6 +8,7 @@ import {
 } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
+import { scrubMemory } from "../assistant/scrub-memory.js";
 import type { Usage } from "../assistant/usage.js";
 import type { Db } from "../db/open.js";
 import type { JobService } from "../jobs/service.js";
@@ -25,6 +26,7 @@ import {
 } from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
 import { createDrawModel, type DrawModel } from "./draw/model.js";
+import { createPending, type Pending } from "./draw/pending.js";
 import { createDrawQueue, type DrawQueue } from "./draw/queue.js";
 import { readDrawSettings } from "./draw/settings.js";
 import { MemoryLater } from "./errors.js";
@@ -57,7 +59,7 @@ import {
 	type RawStore,
 	type RawStoreDeps,
 } from "./raw-store.js";
-import { createRemoval, type Removal } from "./remove.js";
+import { createRemoval, type Drawn, type Removal } from "./remove.js";
 import {
 	type MemoryLimits,
 	type MemoryRouteDeps,
@@ -128,6 +130,7 @@ export interface MemoryDeps {
 /** Without the parts to draw with. */
 const NO_DRAWING: DrawModel = {
 	ready: () => "off",
+	keyed: () => false,
 	affords: () => false,
 	draw: async () => ({ ok: false, code: "off" }),
 };
@@ -155,6 +158,8 @@ export interface Memory {
 	facts: Facts;
 	/** Drawing facts from sessions: the model and what waits for it. */
 	draw: { model: DrawModel; queue: DrawQueue };
+	/** The rows of "Only facts" sessions that wait for their facts. */
+	pending: Pending;
 	places: MemoryLocations;
 	/** The raw folder on neod's disk and the ones beside it (deletions, index, model). */
 	dirs: ReturnType<typeof memoryDirs>;
@@ -263,7 +268,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 			}
 		},
 	});
-	const projects = createProjects({ db, clock, record: note });
+	/** Whether rows of "Only facts" folders are taken: decided once the drawing below is put together. */
+	let takesFacts = () => false;
+	const projects = createProjects({
+		db,
+		clock,
+		record: note,
+		takesFacts: () => takesFacts(),
+	});
 	const facts = createFacts({
 		db,
 		keys: createFactKeys(deps.secrets),
@@ -283,7 +295,35 @@ export function createMemory(deps: MemoryDeps): Memory {
 			projects,
 			devices,
 		});
-	const removal = createRemoval({ db, raw, decisions, clock });
+	const pending = createPending({
+		db,
+		keys: createFactKeys(deps.secrets),
+		dir: dirs.pending,
+		clock,
+		log,
+	});
+	/** What a deletion takes besides the conversations. */
+	const drawn: Drawn = {
+		matching: facts.matching,
+		async remove(what, noted, { whole, touched }) {
+			const of = facts.projectsOf(noted);
+			facts.drop(noted);
+			const waiting = pending.removeFor(what);
+			scrubMemory(db, [...new Set([...whole, ...touched, ...of])]);
+			await waiting;
+			// what was drawn while the waiting text went
+			facts.removeFor(what);
+			facts.dropKeys(whole);
+		},
+		async finish({ facts: noted, projects }) {
+			facts.drop(noted);
+			const waiting = projects.map((id) => pending.removeFor({ forget: id }));
+			scrubMemory(db, projects);
+			await Promise.all(waiting);
+			facts.dropKeys(projects);
+		},
+	};
+	const removal = createRemoval({ db, raw, decisions, clock, drawn });
 	restore.follow(removal);
 	const model = deps.fetch
 		? createModel({
@@ -413,10 +453,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		model: drawModel,
 		clock,
+		pending,
 		open,
 		deleted: () => deletedOf(decisions),
 		log,
 	});
+	takesFacts = () => drawModel.ready() === "ready" && !queue.failing();
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
 	let started = false;
@@ -505,6 +547,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		raw,
 		facts,
 		draw: { model: drawModel, queue },
+		pending,
 		places,
 		dirs,
 		decisions,
@@ -573,6 +616,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			devices,
 			projects,
 			raw,
+			pending,
 			open,
 			limits: deps.limits,
 			log,

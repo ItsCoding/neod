@@ -9,6 +9,7 @@ export const createMockDrawModel = (
 	settings: () => MemoryDrawSettings,
 ): DrawModel => ({
 	ready: () => (settings().on ? "ready" : "off"),
+	keyed: () => true,
 	affords: () => true,
 	async draw(call) {
 		if (!settings().on) return { ok: false, code: "off" };

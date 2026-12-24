@@ -20,6 +20,7 @@ import { ingressOf } from "../ingress/mark.js";
 import { isLoopback, unmapAddress } from "../terminal/transport.js";
 import { cleanFolder, cleanName, cleanRows, cleanTitle } from "./clean.js";
 import type { DeviceRow, Devices } from "./devices.js";
+import type { Pending } from "./draw/pending.js";
 import { MemoryLater, MemoryStopped } from "./errors.js";
 import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
@@ -100,6 +101,8 @@ export interface MemoryRouteDeps {
 	devices: Devices;
 	projects: Projects;
 	raw: RawStore;
+	/** Where the rows of "Only facts" folders wait; without it they are not taken. */
+	pending?: Pick<Pending, "append">;
 	limits?: Partial<MemoryLimits>;
 	/** False while neod may not take anything: its list of decisions is not to be trusted. */
 	open(): boolean;
@@ -274,14 +277,34 @@ export function registerMemoryRoute(
 		// asked again: the answer may have changed while others had their turn
 		const gate = projects.gate(device.id, localId);
 		if (!gate.allowed) return stop();
-		const { projectId } = gate;
+		const { projectId, store } = gate;
 		const stillActive = () =>
 			devices.active(device.id) && tokens.isActive(token.id);
 		const allowed = () => {
 			const now = projects.gate(device.id, localId);
-			return now.allowed && now.projectId === projectId && stillActive();
+			return (
+				now.allowed &&
+				now.projectId === projectId &&
+				now.store === store &&
+				stillActive()
+			);
 		};
 		if (!allowed()) return refuse(reply, 403, "forbidden");
+		if (store === "facts") {
+			// only until its facts are drawn: no session, no title, no index, no export
+			if (list.length === 0 || !deps.pending)
+				return reply.send({ stored: 0, known: 0 } satisfies RowsReply);
+			const result = await deps.pending.append(
+				{
+					project: projectId,
+					device: device.id,
+					external: request.data.session,
+					interactive: request.data.interactive !== false,
+				},
+				list,
+			);
+			return reply.send(result satisfies RowsReply);
+		}
 		const rename = (id: string) => {
 			if (title !== undefined)
 				db.update(memorySession)

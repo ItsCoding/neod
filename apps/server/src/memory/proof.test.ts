@@ -1,20 +1,29 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	fencedMemory,
 	type MemoryProjectSummary,
 	type MemoryStorage,
+	memoryFactKeyName,
 	memoryKeyName,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
+	AT,
 	type MemoryApp,
 	message,
 	startMemoryApp,
 } from "../../test/memory-app.js";
-import { sealedSecret } from "../db/schema.js";
+import { createStore } from "../assistant/store.js";
+import { memoryFact, memorySession, sealedSecret } from "../db/schema.js";
+import { SecretStore } from "../secrets/store.js";
+import { createPending } from "./draw/pending.js";
+import { createFacts } from "./facts/store.js";
+import { createFactKeys } from "./keys.js";
 import { memoryDirs } from "./location.js";
 import { bytesBelow, filesBelow } from "./test-support.js";
 
@@ -51,12 +60,17 @@ let dir: string;
 let dbPath: string;
 let logs: string[];
 let app: MemoryApp;
+const dataKey = randomBytes(32);
 
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "neo-memory-proof-"));
 	dbPath = join(dir, "neo.db");
 	logs = [];
-	app = await startMemoryApp(join(dir, "memory"), { dbPath, logs });
+	app = await startMemoryApp(join(dir, "memory"), {
+		dbPath,
+		logs,
+		appDeps: { dataKey },
+	});
 });
 afterEach(async () => {
 	await app.h.close();
@@ -290,3 +304,132 @@ test("deleting by computer and by age, and forgetting, leave no text in the sear
 	await app.run("memory.projects.forget", { project: project?.id as string });
 	expect(await inTheIndex(markers)).toEqual([]);
 }, 60_000);
+
+/** What is made of conversations: facts with their history, what waits to be drawn, and a copy in an Assistant chat. */
+const DRAWN = {
+	fact: "MARKERfact7qzsanderling",
+	quote: "MARKERquote7qzturnstone",
+	older: "MARKERolder7qzwhimbrel",
+	waiting: "MARKERwaiting7qzruff",
+	tool: "MARKERtool7qzgodwit",
+};
+
+/** Puts one of each into the project, as drawing and the memory tools would. */
+async function draw(project: string, device: string) {
+	const clock = () => AT;
+	const keys = createFactKeys(new SecretStore(app.h.db, dataKey, clock));
+	const facts = createFacts({
+		db: app.h.db,
+		keys,
+		clock,
+		record: () => true,
+		log: () => {},
+	});
+	const [session] = app.h.db
+		.select()
+		.from(memorySession)
+		.where(eq(memorySession.projectId, project))
+		.all();
+	const source = {
+		type: "session" as const,
+		session: session?.id as string,
+		number: 1,
+		device,
+		stored: true,
+	};
+	const fact = {
+		project,
+		kind: "decision" as const,
+		level: "said" as const,
+		origin: "session" as const,
+		source,
+	};
+	const older = facts.add({ ...fact, text: DRAWN.older, happenedAt: AT - 2 });
+	facts.add({
+		...fact,
+		text: DRAWN.fact,
+		quote: DRAWN.quote,
+		happenedAt: AT - 1,
+		replaces: older.fact?.id,
+	});
+	await createPending({
+		db: app.h.db,
+		keys,
+		dir: memoryDirs(join(dir, "memory")).pending,
+		clock,
+	}).append({ project, device, external: "waits", interactive: true }, [
+		message("w1", DRAWN.waiting),
+	]);
+	const chats = createStore(app.h.db);
+	const chat = chats.createChat({
+		model: "claude-sonnet-5-5",
+		level: "normal",
+	});
+	chats.appendMany(chat.id, null, [
+		{
+			role: "assistant",
+			status: "complete",
+			content: [
+				{
+					type: "tool-memory_search",
+					toolCallId: "c1",
+					toolName: "memory_search",
+					state: "output-available",
+					input: { query: "gate" },
+					output: {
+						text: fencedMemory("t4g", [project], [DRAWN.fact, DRAWN.tool]),
+					},
+				},
+			],
+		},
+	]);
+}
+
+const factsOf = (project: string) =>
+	app.h.db
+		.select()
+		.from(memoryFact)
+		.where(eq(memoryFact.projectId, project))
+		.all();
+const factKey = (project: string) =>
+	app.h.db
+		.select()
+		.from(sealedSecret)
+		.where(eq(sealedSecret.name, memoryFactKeyName(project)))
+		.get();
+
+test.each(["delete its data", "forget it"] as const)(
+	"facts, their history, what waits and the copy in a chat go when the owner chooses to %s",
+	async (how) => {
+		const { project, laptop } = await send();
+		await draw(project, laptop.device);
+		const waiting = memoryDirs(join(dir, "memory")).pending;
+		// all of it is there before: sealed where it is kept, readable in the chat
+		expect(factsOf(project)).toHaveLength(2);
+		expect(factKey(project)).toBeDefined();
+		expect(await filesBelow(waiting)).toHaveLength(1);
+		expect(await found(DRAWN)).toEqual(
+			expect.arrayContaining(["tool in the tables", "fact in the tables"]),
+		);
+		const key = factKey(project)?.blob as string;
+
+		await app.confirm();
+		if (how === "forget it")
+			await app.run("memory.projects.forget", { project });
+		else await app.run("memory.storage.delete", { by: "project", project });
+
+		expect(await found({ ...CONTENT, ...DRAWN })).toEqual([]);
+		expect(factsOf(project)).toEqual([]);
+		expect(await filesBelow(waiting)).toEqual([]);
+		expect(factKey(project)).toBeUndefined();
+		const database = Buffer.concat(
+			await Promise.all(
+				[dbPath, `${dbPath}-wal`].map(async (path) =>
+					existsSync(path) ? readFile(path) : Buffer.alloc(0),
+				),
+			),
+		);
+		expect(database.includes(key)).toBe(false);
+	},
+	60_000,
+);

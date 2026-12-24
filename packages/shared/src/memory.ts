@@ -188,8 +188,11 @@ const rowShape = {
 	cut: z.literal(true).optional(),
 	/** Which of several agents of the session wrote it; absent for the main one. */
 	lane: z.string().min(1).max(100).optional(),
-	/** A message no person typed: a program sent it (`claude -p`, the SDK). */
-	typed: z.literal(false).optional(),
+	/**
+	 * A message the computer knows a person typed, from how the transcript records it. Absent: nobody can tell (`claude -p`, an
+	 * SDK program, an older plugin), and nothing of it counts as the owner's word.
+	 */
+	typed: z.literal(true).optional(),
 };
 
 const checkRow = (
@@ -295,6 +298,8 @@ const HelloProject = z.strictObject({
 	older: z.boolean().nullable(),
 	/** Rises with every change of the answer, so the computer notices one made in the app. */
 	revision: Count,
+	/** "Only facts", and neod can draw now: send. Absent: keep what there is to send. */
+	take: z.literal(true).optional(),
 });
 
 export const HelloReply = z.strictObject({
@@ -671,5 +676,6 @@ export type MemoryDelete = z.infer<typeof MemoryDelete>;
 export const MemoryDeleteSize = z.strictObject({
 	sessions: Count,
 	bytes: Count,
+	facts: Count,
 });
 export type MemoryDeleteSize = z.infer<typeof MemoryDeleteSize>;
