@@ -11,6 +11,8 @@ import {
 	MemoryDelete,
 	MemoryDeleteSize,
 	MemoryExportLink,
+	MemoryGithubOwner,
+	MemoryGithubStatus,
 	MemoryId,
 	MemoryInvite,
 	MemoryKeepMonths,
@@ -317,6 +319,40 @@ const usage = router({
 		.query(({ ctx, input }) => memoryOf(ctx).activityViews.days(input)),
 });
 
+/** Pull requests asked from GitHub. A key goes in and is in no answer and no audit line. */
+const github = router({
+	status: panelOnly
+		.output(MemoryGithubStatus)
+		.query(({ ctx }) => memoryOf(ctx).github.status()),
+	setOn: panelOnly
+		.input(z.strictObject({ on: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			const { github } = memoryOf(ctx);
+			github.setOn(input.on);
+			audit(ctx, "memory.github.setOn", input.on ? "on" : "off");
+			void github.tick();
+		}),
+	setKey: panelOnly
+		.input(
+			z.strictObject({ owner: MemoryGithubOwner, key: z.string().max(300) }),
+		)
+		.mutation(({ ctx, input }) => {
+			const { github } = memoryOf(ctx);
+			github.setKey(input.owner, input.key);
+			audit(ctx, "memory.github.setKey", input.owner);
+			void github.tick();
+		}),
+	removeKey: panelOnly
+		.input(z.strictObject({ owner: MemoryGithubOwner }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).github.removeKey(input.owner);
+			audit(ctx, "memory.github.removeKey", input.owner);
+		}),
+	checkNow: panelOnly.mutation(async ({ ctx }) => {
+		await memoryOf(ctx).github.checkNow();
+	}),
+});
+
 const storage = router({
 	/** "Rebuild index": search goes on with the old one until the new one is complete. */
 	rebuild: panelOnly.mutation(async ({ ctx }) => {
@@ -419,6 +455,7 @@ export const memoryRouter = router({
 	agentFiles,
 	timeline,
 	usage,
+	github,
 	storage,
 	conversations: router({
 		/** A part of one conversation, from row `from` on. */

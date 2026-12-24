@@ -164,6 +164,37 @@ describe("memory.timeline and memory.usage", () => {
 		).toMatchObject({ weekStarts: 0 });
 	});
 
+	test("asking GitHub is off; a key is taken and never given back", async () => {
+		const key = "github_pat_MARKERkey0000000000000000";
+		expect(await app.get("memory.github.status")).toEqual({
+			on: false,
+			keys: [],
+			repos: [],
+		});
+		await app.run("memory.github.setOn", { on: true });
+		await app.run("memory.github.setKey", { owner: "Example-User", key });
+		const status = await app.get("memory.github.status");
+		expect(status).toMatchObject({
+			on: true,
+			keys: [{ owner: "example-user", endsIn: "0000" }],
+		});
+		// the mock host has no fetch: nothing is asked, and "Check now" says nothing
+		await app.run("memory.github.checkNow");
+		await expect(
+			app.run("memory.github.setKey", {
+				owner: "example-user",
+				key: "MARKERpassword",
+			}),
+		).rejects.toThrow(/does not look like a GitHub token/);
+		const audit = JSON.stringify(
+			app.h.db.$client.prepare("select * from audit").all(),
+		);
+		expect(audit).toContain("memory.github.setKey");
+		expect(audit).not.toContain("MARKER");
+		await app.run("memory.github.removeKey", { owner: "example-user" });
+		expect(await app.get("memory.github.status")).toMatchObject({ keys: [] });
+	});
+
 	test("a range longer than two months is refused", async () => {
 		await expect(
 			app.get("memory.timeline.range", { from: AT - 90 * DAY, to: AT }),

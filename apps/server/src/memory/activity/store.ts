@@ -19,9 +19,11 @@ import {
 	eq,
 	gte,
 	inArray,
+	isNotNull,
 	isNull,
 	lt,
 	lte,
+	or,
 	type SQL,
 	sql,
 } from "drizzle-orm";
@@ -104,6 +106,21 @@ export interface StoredPrEvent {
 	session: string | null;
 	url: string | null;
 	title: string | null;
+	/** What GitHub said last; null where it was not asked. */
+	state: MemoryPrState | null;
+}
+
+export type MemoryPrState = "open" | "merged" | "closed";
+
+/** One pull request as GitHub told of it. */
+export interface GithubPr {
+	number: number;
+	url: string;
+	title: string;
+	state: MemoryPrState;
+	openedAt: number;
+	mergedAt: number | null;
+	closedAt: number | null;
 }
 
 export interface StoredUsage {
@@ -161,6 +178,12 @@ export interface Activity {
 	/** The token sums of folders answered No. A project filter leaves nothing: they know none. */
 	counts(range: ActivityRange): StoredCount[];
 	limits(since: number): StoredLimit[];
+	/** What GitHub said; the title is sealed like a commit's subject. */
+	github: {
+		put(project: string, pr: GithubPr): void;
+		/** Those opened, merged or closed in the range. */
+		list(range: ActivityRange): (GithubPr & { project: string })[];
+	};
 	notes: {
 		add(project: string | null, at: number, text: string): string;
 		list(range: ActivityRange): StoredNote[];
@@ -223,6 +246,7 @@ const clean = (text: string | undefined) =>
 
 const commitAad = (project: string, sha: string) => `commit:${project}:${sha}`;
 const noteAad = (id: string) => `note:${id}`;
+const prAad = (project: string, number: number) => `pr:${project}:${number}`;
 
 export function createActivity(deps: {
 	db: Db;
@@ -571,9 +595,77 @@ export function createActivity(deps: {
 				session: seen.session,
 				receivedAt: seen.receivedAt,
 				url: pr.url,
-				title: null,
+				title: titleOf(pr),
+				state: pr.state as MemoryPrState | null,
 			}));
 	}
+
+	const titleOf = (pr: {
+		projectId: string;
+		number: number;
+		sealedTitle: Buffer | null;
+	}) =>
+		unseal<string>(
+			keys.get(pr.projectId),
+			prAad(pr.projectId, pr.number),
+			pr.sealedTitle,
+		);
+
+	const github: Activity["github"] = {
+		put(project, pr) {
+			const told = {
+				url: pr.url,
+				sealedTitle: seal(
+					keys.ensure(project),
+					prAad(project, pr.number),
+					removeSecrets(pr.title).text,
+				),
+				state: pr.state,
+				openedAt: pr.openedAt,
+				mergedAt: pr.mergedAt,
+				closedAt: pr.closedAt,
+				fetchedAt: clock(),
+			};
+			db.insert(memoryPr)
+				.values({ projectId: project, number: pr.number, ...told })
+				.onConflictDoUpdate({
+					target: [memoryPr.projectId, memoryPr.number],
+					set: told,
+				})
+				.run();
+		},
+		list(range) {
+			const inRange = (at: SQLiteColumn) =>
+				and(gte(at, range.from), lt(at, range.to));
+			return db
+				.select()
+				.from(memoryPr)
+				.where(
+					and(
+						isNotNull(memoryPr.fetchedAt),
+						range.project === undefined
+							? undefined
+							: eq(memoryPr.projectId, range.project),
+						or(
+							inRange(memoryPr.openedAt),
+							inRange(memoryPr.mergedAt),
+							inRange(memoryPr.closedAt),
+						),
+					),
+				)
+				.all()
+				.map((row) => ({
+					project: row.projectId,
+					number: row.number,
+					url: row.url ?? "",
+					title: titleOf(row) ?? "",
+					state: row.state as MemoryPrState,
+					openedAt: row.openedAt ?? 0,
+					mergedAt: row.mergedAt,
+					closedAt: row.closedAt,
+				}));
+		},
+	};
 
 	function counts(range: ActivityRange): StoredCount[] {
 		if (range.project !== undefined) return [];
@@ -714,7 +806,15 @@ export function createActivity(deps: {
 				),
 			)
 			.run();
-		db.delete(memoryGithubRepo)
+		// the row stays, so that GitHub does not bring back what was opened before this
+		db.update(memoryGithubRepo)
+			.set({
+				floor: Math.min(before, clock()),
+				etag: null,
+				checkedAt: null,
+				triedAt: null,
+				problem: null,
+			})
 			.where(
 				project === undefined
 					? undefined
@@ -792,6 +892,7 @@ export function createActivity(deps: {
 		for (const row of limits(0)) yield line("limit", row);
 		for (const row of commits(EVER)) yield line("commit", row);
 		for (const row of prs(EVER)) yield line("pr", row);
+		for (const row of github.list(EVER)) yield line("githubPr", row);
 		for (const row of counts(EVER)) yield line("count", row);
 		for (const row of notes.list(EVER)) yield line("note", row);
 	}
@@ -801,6 +902,7 @@ export function createActivity(deps: {
 		sessions,
 		exportLines,
 		limits,
+		github,
 		commits,
 		prs,
 		usage,

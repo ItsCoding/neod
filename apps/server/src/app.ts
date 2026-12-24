@@ -3196,6 +3196,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			nas: nasStorage,
 			jobs,
 			...(deps.files && { files: deps.files }),
+			...(deps.memory?.fetch && { githubFetch: deps.memory.fetch }),
 			nasBind: deps.memory?.nasBind
 				? createMemoryNasBind(deps.host.helper)
 				: undefined,

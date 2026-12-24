@@ -35,6 +35,7 @@ import { createDevices, type Devices } from "./devices.js";
 import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
 import { createFacts, type Facts } from "./facts/store.js";
+import { createGithub, type Github } from "./github/sync.js";
 import { createIndexClient } from "./index/client.js";
 import { createIndexer, type Indexer } from "./index/indexer.js";
 import { createModel, type ModelState } from "./index/model.js";
@@ -78,6 +79,8 @@ import { createViews, type MemoryViews } from "./views.js";
 // Memory's parts, put together in one place. Nothing here runs while the feature `memory` is off: no folder, no key, no
 // route and no timer.
 
+/** How often neod looks whether a repository is due to be asked about. */
+const GITHUB_MS = 5 * 60_000;
 /** How often a restore that could not be finished is tried again. */
 const RETRY_MS = 60_000;
 
@@ -92,7 +95,7 @@ function deletedOf(decisions: Pick<DecisionLog, "read">) {
 
 export interface MemoryDeps {
 	db: Db;
-	secrets: Pick<SecretStore, "get" | "put" | "delete">;
+	secrets: Pick<SecretStore, "get" | "put" | "delete" | "list" | "mac">;
 	tokens: TokenService;
 	clock: () => number;
 	/** `NEO_MEMORY_DIR` (`/var/lib/neo/memory`); the other folders of Memory are beside it. */
@@ -123,6 +126,8 @@ export interface MemoryDeps {
 	fetch?: typeof fetch;
 	/** The login user's files: the shared folder "Agent files" is one of them. */
 	files?: FilesService;
+	/** Asks GitHub about pull requests while the owner has it on. Absent: nothing is asked (the mock host). */
+	githubFetch?: typeof fetch;
 }
 
 /** The free bytes of the disk `path` is on. */
@@ -148,6 +153,8 @@ export interface Memory {
 	facts: Facts;
 	activity: Activity;
 	activityViews: ActivityViews;
+	/** Pull requests asked from GitHub. */
+	github: Github;
 	/** The line about a Claude limit, as the settings ask for it. */
 	attention: () => AttentionItem[];
 	agentFiles?: AgentFiles;
@@ -278,6 +285,15 @@ export function createMemory(deps: MemoryDeps): Memory {
 		clock,
 	});
 	const activityViews = createActivityViews({ db, activity, clock });
+	const github = createGithub({
+		db,
+		secrets: deps.secrets,
+		activity,
+		fetch: deps.githubFetch,
+		clock,
+		log,
+	});
+	let asking: ReturnType<typeof setInterval> | undefined;
 	const projectExists = (id: string) =>
 		db
 			.select({ id: memoryProject.id })
@@ -503,6 +519,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		activity,
 		activityViews,
+		github,
 		attention: limitAttention(activityViews, clock),
 		agentFiles,
 		agentRights: createAgentRights(db, clock),
@@ -559,6 +576,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 				sweeping.unref();
 				sweep();
 			}
+			clearInterval(asking);
+			// nothing is asked while a restore may still remove what was there
+			asking = setInterval(() => {
+				if (!restore.pending()) void github.tick();
+			}, GITHUB_MS);
+			asking.unref();
 			if (indexer) {
 				listeners.add(indexer.stored);
 				indexer.start();
@@ -568,6 +591,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		stop() {
 			stopped = true;
 			clearInterval(sweeping);
+			clearInterval(asking);
 			clearTimeout(retry);
 			keep.stop();
 			indexer?.stop();

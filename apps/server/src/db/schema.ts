@@ -2957,8 +2957,15 @@ export const memoryPrSeen = sqliteTable(
 export const memoryGithubRepo = sqliteTable("memory_github_repo", {
 	projectId: memoryProjectRef().primaryKey(),
 	etag: text("etag"),
+	/** The last answer with the list, or that it is unchanged. */
 	checkedAt: integer("checked_at"),
 	problem: text("problem"),
+	/** Whose token gave that answer: `key` or `stack:<id>`. */
+	via: text("via"),
+	/** What was opened before this is not brought back: the project's data was deleted then. */
+	floor: integer("floor"),
+	/** The last time asking was tried. */
+	triedAt: integer("tried_at"),
 });
 
 /** Token sums of folders answered No. Nothing here says which folder. */

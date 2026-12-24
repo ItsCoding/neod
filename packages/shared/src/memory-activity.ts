@@ -375,3 +375,43 @@ export const MemoryDays = z.strictObject({
 	noReport: z.array(z.strictObject({ from: At, to: At })),
 });
 export type MemoryDays = z.infer<typeof MemoryDays>;
+
+/** A GitHub account or organisation name. */
+export const MemoryGithubOwner = z
+	.string()
+	.regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/);
+
+/** Why neod could not ask about a repository the last time. */
+export const MemoryGithubProblem = z.enum([
+	"no-key",
+	"no-access",
+	"refused",
+	"limited",
+	"unreachable",
+]);
+export type MemoryGithubProblem = z.infer<typeof MemoryGithubProblem>;
+
+/** Pull requests asked from GitHub. No answer holds a key. */
+export const MemoryGithubStatus = z.strictObject({
+	on: z.boolean(),
+	keys: z.array(
+		z.strictObject({
+			owner: z.string(),
+			/** The last four characters, to tell keys apart. */
+			endsIn: z.string(),
+			refusedSince: At.optional(),
+		}),
+	),
+	repos: z.array(
+		z.strictObject({
+			/** `owner/name`. */
+			repository: z.string(),
+			via: z.enum(["stack", "key"]).nullable(),
+			/** The stack whose token is used. */
+			stack: z.string().optional(),
+			checkedAt: At.optional(),
+			problem: MemoryGithubProblem.optional(),
+		}),
+	),
+});
+export type MemoryGithubStatus = z.infer<typeof MemoryGithubStatus>;

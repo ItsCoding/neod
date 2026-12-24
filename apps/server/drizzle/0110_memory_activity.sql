@@ -87,7 +87,10 @@ CREATE TABLE IF NOT EXISTS `memory_github_repo` (
 	`project_id` text PRIMARY KEY NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
 	`etag` text,
 	`checked_at` integer,
-	`problem` text
+	`problem` text,
+	`via` text,
+	`floor` integer,
+	`tried_at` integer
 );
 --> statement-breakpoint
 -- Token sums of folders answered No: per computer, hour and model, and nothing that says which folder.

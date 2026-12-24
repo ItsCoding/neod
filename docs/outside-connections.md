@@ -4,9 +4,10 @@ Every connection neod makes to a host outside the server it runs on, what it is 
 list was written from the code (the files are named so you can check them). A change that adds a connection updates this file.
 
 What is not here: nothing contacts the project's own servers. neod has no telemetry and no analytics, and the browser interface loads
-no font, script or image from another site (links in the interface open another site only when you click them). The one thing neod
-asks GitHub is for new neod releases (the first row below); it can be switched off, and a release can always be installed from
-files you give it (Settings > Updates).
+no font, script or image from another site (links in the interface open another site only when you click them). What neod itself
+asks GitHub's API for is new neod releases (the first row below; it can be switched off, and a release can always be installed
+from files you give it, Settings > Updates), the changelog report and, only where you switch it on, the pull requests of your
+memory projects.
 
 Features are switched with `NEO_FEATURES` in `/etc/neo/neo.env` (the settings file keeps the name `neo`); restart the service
 afterwards. A feature that is off does not start the code below.
@@ -46,6 +47,7 @@ afterwards. A feature that is off does not start the code below.
 | **Hardware check** (`apps/server/src/hwcheck/`, `install/hwcheck/run.sh`) | The Debian mirrors configured on the box, through `apt-get`, for four packages only (`smartmontools`, `memtester`, `fio`, `sysbench`), and only when you start a check and agreed in the plan to install what is missing. The network part sends random bytes for 10 seconds each way between the first box and a box you added, through the SSH session that is already open (nothing new connects, nothing is stored) | When you start a check that needs a package that is not installed; the network part when you ask for it | Do not start a check; do not agree to the packages (the parts that need them are not run). Install the four packages yourself with apt if you want to use the check without the first-use install |
 | **Memory's search model** (`apps/server/src/memory/index/model.ts`, `docs/memory.md`) | `huggingface.co/ibm-granite/granite-embedding-107m-multilingual` at one pinned revision, and the download hosts it redirects to (https only, `*.huggingface.co` and `*.hf.co`). About 437 MB in three files, each with a pinned size and checksum; nothing of yours is sent | While the feature `memory` is on and the files are missing or changed; a failed download is tried again after 1, 5 and 15 minutes, then hourly (a file with a wrong checksum three times at most) | Leave the feature `memory` out, or put the three files into `/var/lib/neo/memory-model/granite-107m-d6cffd33/` yourself |
 | **Memory's facts** (`apps/server/src/memory/draw/model.ts`, `docs/memory.md`) | `api.anthropic.com/v1/messages` with the API key of the Assistant (`ANTHROPIC_BASE_URL` as above): the cleaned messages, answers, commands (with the first 500 characters of their output) and file changes (first 1,000 characters) of projects answered "Yes" or "Only facts", and the text of your Assistant chats. Files that were only read are not sent; secrets are removed on the computer and again on neod | Only while "Draw facts" is on (off until you switch it on), for sessions that end after that and for the older ones you ask for, after 20 quiet minutes; never past the monthly limit (10 dollars by default) | Leave "Draw facts" off or switch it off, set the limit to 0, delete the API key, or leave the feature `memory` out |
+| **Pull requests for the timeline** (`apps/server/src/memory/github/`) | `api.github.com` only (a redirect elsewhere is not followed; fixed User-Agent `neod-memory`): the list of pull requests of the GitHub repositories of memory projects you answered Yes, and once per token whose it is. Sent with the token: the one of the stack made from that repository, or your own key for that account or organisation. Nothing about your conversations is sent | Off by default. While on and a token is there: a repository with work in the last two weeks or an open pull request at most every 30 minutes, any other once a day, and on "Check now" | Switch it off in Memory, "Storage and settings", or remove the key |
 
 ## At install and update
 

@@ -185,6 +185,49 @@ export function createActivityViews(deps: {
 			late: lateness(commit.receivedAt, commit.at),
 		}));
 
+	/** What GitHub told of that no computer saw: opened, merged or closed, each on its day. */
+	function githubEntries(range: ActivityRange): MemoryTimelineEntry[] {
+		// GitHub knows of no computer
+		if (range.device !== undefined) return [];
+		const told = activity.github.list(range);
+		if (told.length === 0) return [];
+		const seen = new Set(
+			activity
+				.prs({ ...EVER, project: range.project })
+				.map((e) => JSON.stringify([e.project, e.number, e.action])),
+		);
+		return told.flatMap((pr) =>
+			(
+				[
+					["created", pr.openedAt, "open"],
+					["merged", pr.mergedAt, "merged"],
+					["closed", pr.mergedAt === null ? pr.closedAt : null, "closed"],
+				] as const
+			).flatMap(([action, at, state]) =>
+				at === null ||
+				at < range.from ||
+				at >= range.to ||
+				seen.has(JSON.stringify([pr.project, pr.number, action]))
+					? []
+					: [
+							{
+								kind: "pr" as const,
+								at,
+								project: pr.project,
+								device: null,
+								session: null,
+								key: null,
+								number: pr.number,
+								url: pr.url || null,
+								title: pr.title || null,
+								state,
+								late: null,
+							},
+						],
+			),
+		);
+	}
+
 	function prEntries(range: ActivityRange): MemoryTimelineEntry[] {
 		const groups = new Map<string, StoredPrEvent[]>();
 		for (const event of activity.prs(range)) {
@@ -222,9 +265,11 @@ export function createActivityViews(deps: {
 				number: first.number,
 				url: first.url,
 				title: first.title,
-				state: prState(
-					all.get(JSON.stringify([first.project, first.number])) ?? events,
-				),
+				state:
+					first.state ??
+					prState(
+						all.get(JSON.stringify([first.project, first.number])) ?? events,
+					),
 				late: lateness(Math.max(...events.map((e) => e.receivedAt)), first.at),
 			};
 		});
@@ -306,7 +351,9 @@ export function createActivityViews(deps: {
 		const entries = [
 			...(wanted("session") ? sessionEntries(range) : []),
 			...(git && wanted("commit") ? commitEntries(range) : []),
-			...(prs && wanted("pr") ? prEntries(range) : []),
+			...(prs && wanted("pr")
+				? [...prEntries(range), ...githubEntries(range)]
+				: []),
 			...(wanted("note") ? noteEntries(range) : []),
 		].sort((a, b) => b.at - a.at);
 		const late = new Map<string, number>();
