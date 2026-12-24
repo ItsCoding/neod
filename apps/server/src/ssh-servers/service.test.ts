@@ -353,7 +353,7 @@ describe("probe", () => {
 			hostKey: null,
 			authMethods: [],
 			error:
-				"192.168.1.99 (192.168.1.99:22) cannot be reached: connection timed out.",
+				"192.168.1.99 (192.168.1.99:22) cannot be reached: connection timed out. Check that it is on and that no firewall drops the connection.",
 		});
 		expect(t.auditLines()).toEqual([]);
 	});
@@ -1037,7 +1037,7 @@ describe("test", () => {
 			ok: false,
 			stage: "reach",
 			error:
-				"web-02 (192.168.1.50:22) cannot be reached: connection timed out.",
+				"web-02 (192.168.1.50:22) cannot be reached: connection timed out. Check that it is on and that no firewall drops the connection.",
 		});
 		expect(t.service.get(view.id).last).toMatchObject({ ok: false });
 	});
@@ -1130,7 +1130,7 @@ describe("remove", () => {
 		);
 		expect(result.keyRemoved).toBe(false);
 		expect(result.message).toBe(
-			`neod's key was not removed from web-02. web-02 (192.168.1.50:22) cannot be reached: connection timed out. Remove the line that ends in neod-${view.id} from authorized_keys there.`,
+			`neod's key was not removed from web-02. web-02 (192.168.1.50:22) cannot be reached: connection timed out. Check that it is on and that no firewall drops the connection. Remove the line that ends in neod-${view.id} from authorized_keys there.`,
 		);
 		expect(t.store.list()).toEqual([]);
 	});

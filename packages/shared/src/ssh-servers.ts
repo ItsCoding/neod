@@ -54,10 +54,59 @@ export const HOST_KEY_CHANGED_WORDS =
 export const hostKeyChangedText = (who: string): string =>
 	`${who} ${HOST_KEY_CHANGED_WORDS}. neod did not connect. If the server was reinstalled or its keys were changed, compare the new fingerprint and trust it in Servers › ${who}. Otherwise someone may be between neod and the server.`;
 
+/** What ssh says for each kind of trouble (the first that fits), and what neod says and advises instead. */
+const SSH_TROUBLES = [
+	{
+		said: /no matching (key exchange|host key|cipher|mac)|no common key exchange/i,
+		reason: "no common key exchange or cipher",
+		advice:
+			"Its ssh server and this one have no algorithm in common: update its ssh server.",
+	},
+	{
+		said: /could not resolve|name or service not known|name not found/i,
+		reason: "name not found",
+		advice: "Check the address.",
+	},
+	{
+		said: /connection refused/i,
+		reason: "connection refused",
+		advice: "Check that its ssh server is on and listens on that port.",
+	},
+	{
+		said: /no route|network is unreachable|host is down/i,
+		reason: "no route to it",
+		advice: "Check that it is on, and on the same network.",
+	},
+	{
+		said: /timed out/i,
+		reason: "connection timed out",
+		advice: "Check that it is on and that no firewall drops the connection.",
+	},
+	{
+		said: /kex_exchange_identification|ssh_exchange_identification|banner exchange|connection (closed|reset)|closed the connection/i,
+		reason: "it closed the connection at once",
+		advice:
+			"It may block this server after failed sign-ins (a ban list such as fail2ban), or take no more connections just now: wait before trying again.",
+	},
+];
+
+/**
+ * Why ssh did not get through, in neod's words. ssh's own line is never repeated: the other side chooses much of it.
+ * `said` is what ssh printed; undefined where neod has no words for it.
+ */
+export function sshTrouble(
+	said: string,
+): { reason: string; advice: string } | undefined {
+	const found = SSH_TROUBLES.find((trouble) => trouble.said.test(said));
+	return found && { reason: found.reason, advice: found.advice };
+}
+
 /** The reason in the sentence of a server that was not reached; null for any other sentence. */
 export function unreachableReason(text: string): string | null {
 	// plain string work, not a pattern: on a text that repeats these words a pattern takes minutes
 	const mark = " cannot be reached: ";
+	// the reason, without the advice that may follow it
+	const first = (reason: string) => reason.split(". ", 1)[0] as string;
 	if (text.endsWith(".")) {
 		const body = text.slice(0, -1);
 		const jump = "The jump host ";
@@ -65,11 +114,11 @@ export function unreachableReason(text: string): string | null {
 			// a name may hold the mark: the last one that still has a reason after it
 			const at = body.lastIndexOf(mark, body.length - mark.length - 1);
 			if (at > jump.length)
-				return `the jump host ${body.slice(jump.length, at)}: ${body.slice(at + mark.length)}`;
+				return `the jump host ${body.slice(jump.length, at)}: ${first(body.slice(at + mark.length))}`;
 		}
 		const at = body.indexOf(mark);
 		if (at >= 0 && at + mark.length < body.length)
-			return body.slice(at + mark.length);
+			return first(body.slice(at + mark.length));
 	}
 	if (text.includes(" cannot be reached from it: "))
 		return "not reachable from the jump host";
