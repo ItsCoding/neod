@@ -214,11 +214,14 @@ describe("a seccomp profile on a second computer", () => {
 		"seccomp:profile.json",
 		"seccomp=./p.json",
 		"seccomp:/etc/p.json",
+		"seccomp:{p.json",
+		"seccomp=BUILTIN",
+		'seccomp={"defaultAction":"SCMP_ACT_ALLOW"}',
 	])("%s is refused: the file is not there", (opt) => {
 		expect(codes(model({ security_opt: [opt] }))).toEqual(["profile"]);
 		expect(
 			codes(model({}), {
-				composeText: `services:\n  app:\n    security_opt: ["${opt}"]\n`,
+				composeText: `services:\n  app:\n    security_opt: ['${opt}']\n`,
 			}),
 		).toEqual(["profile"]);
 	});
@@ -226,7 +229,6 @@ describe("a seccomp profile on a second computer", () => {
 	test.each([
 		"seccomp:unconfined",
 		"seccomp=builtin",
-		'seccomp={"defaultAction":"SCMP_ACT_ALLOW"}',
 		"no-new-privileges:true",
 	])("%s names no file", (opt) => {
 		expect(codes(model({ security_opt: [opt] }))).toEqual([]);

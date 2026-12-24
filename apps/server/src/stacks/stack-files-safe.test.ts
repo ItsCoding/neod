@@ -518,6 +518,43 @@ describe("a seccomp profile file", () => {
 		expect(again.note).toContain(RISK);
 	});
 
+	// (Compose takes every value but exactly `unconfined` and `builtin` for the name of a file)
+	test.each(["{p.json", "BUILTIN", "Unconfined"])(
+		"of the name %s is judged and kept as every other",
+		async (name) => {
+			const row = await make(
+				"named",
+				`${SIMPLE_COMPOSE}    security_opt:\n      - "seccomp:${name}"\n`,
+			);
+			write(join(dirOf(row), name), APPROVED);
+			const first = await deploy(row, {
+				acknowledge: [RISK],
+				shown: await shownBy(h.service, "named"),
+			});
+			expect(first.note).toBe("");
+			expect(used(row).startsWith(`${h.service.layoutOf(row).neoDir}/`)).toBe(
+				true,
+			);
+			write(join(dirOf(row), name), WIDER);
+			const again = await deploy(row);
+			expect(again.result).toBe("needs-approval");
+		},
+	);
+
+	test.each([
+		[`seccomp=${WIDER}`, "is not something Compose takes"],
+		["seccomp:~/p.json", "starts with ~"],
+	])("written as %s is refused", async (opt, why) => {
+		const row = await make(
+			"written",
+			`${SIMPLE_COMPOSE}    security_opt:\n      - '${opt}'\n`,
+		);
+		write(join(dirOf(row), "~/p.json"), APPROVED);
+		const done = await deploy(row, { acknowledge: [RISK] });
+		expect(done.result).toBe("failed");
+		expect(done.note).toContain(why);
+	});
+
 	test("that is a link to elsewhere is refused", async () => {
 		const row = await make("linked", COMPOSE);
 		link(join(dirOf(row), "profile.json"), outside(APPROVED, "p.json"));

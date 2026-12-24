@@ -14,8 +14,8 @@ import { isInside } from "./layout.js";
 export type BoxRefusalCode =
 	"build" | "outside" | "env-file" | "volume" | "profile";
 
-/** `seccomp:<file>`: a profile of its own, not `unconfined`, `builtin` or written out. */
-export const SECCOMP_FILE = /^seccomp[:=](?!unconfined$|builtin$|\{)(.+)$/i;
+/** `seccomp:<file>`: Compose takes every value for the name of a file but exactly `unconfined` and `builtin`. */
+export const SECCOMP_FILE = /^seccomp[:=](?!(?:unconfined|builtin)$)([\s\S]+)$/;
 
 export interface BoxRefusal {
 	code: BoxRefusalCode;

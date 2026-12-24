@@ -1404,7 +1404,24 @@ export function profileIssues(
 						`the seccomp profile ${profile} is not allowed (it belongs to neod or to the host's system)`,
 					),
 				];
+			// (Compose takes `~` for its own home folder, not for a folder of the stack)
+			if (profile.startsWith("~"))
+				return [
+					issue(
+						"refused-path",
+						name,
+						`the seccomp profile ${profile} starts with ~, which Compose takes as its own home folder: write the path`,
+					),
+				];
 			if (profileBytes(dirs, profile) !== null) return [];
+			if (profile.startsWith("{"))
+				return [
+					issue(
+						"security_opt_unconfined",
+						name,
+						"A seccomp profile written out in the compose file is not something Compose takes: put it in a file in the stack's folder and name that file",
+					),
+				];
 			// a link that leads away says so, and what to do
 			const path = resolve(base, profile);
 			const away =
