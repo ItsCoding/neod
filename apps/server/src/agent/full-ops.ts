@@ -44,7 +44,7 @@ const helper: AgentHelper = {
 		// NEO_AGENT_MOCK is for dev mode (NEO_MOCK_BOX=1), where this agent runs as a child of the mock host: no neo-helper there
 		const client =
 			process.env.NEO_AGENT_MOCK === "1"
-				? createMockHelper()
+				? createMockHelper({ secondBox: true })
 				: createRealHelper();
 		return await client.call(op as HelperOp, args as never, {
 			signal: opts.signal,

@@ -8,6 +8,7 @@ import {
 	E2E_FLOWS,
 	type HostSshIdentity,
 	loginGates,
+	mockDriveScenario,
 } from "@neo/host";
 import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
@@ -21,6 +22,7 @@ import { isHttps } from "./context.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import { owner } from "./db/schema.js";
+import { seedMockDrives } from "./diskuse/mock-seed.js";
 import { DROP_PUBLIC_SOCKET } from "./drop/internal-protocol.js";
 import { parseFeatureList } from "./feature-list.js";
 import {
@@ -376,6 +378,14 @@ const { features, warning: appLoginWarning } = featuresWithAppLogin(
 nameOwnerPerson(db, env.NEO_LOGIN_USER, Date.now());
 // Mock host only (the guard is inside): 7 scripted days for Activity > Processes > History.
 seedMockHistory(db, { host: env.NEO_HOST, features, now: Date.now() });
+// ... and 30 days written per drive for Disk > Drives, in the situation `NEO_MOCK_DRIVE_HEALTH` names.
+const driveScenario = mockDriveScenario(process.env.NEO_MOCK_DRIVE_HEALTH);
+seedMockDrives(db, {
+	host: env.NEO_HOST,
+	scenario: driveScenario,
+	secondBox: process.env.NEO_MOCK_BOX === "1",
+	now: Date.now(),
+});
 // The file browser. On the real host two systemd socket units serve it, each starting a helper per connection: the
 // host one runs as the account the terminal runs as (home, /etc, /var/log ...), the roots one runs as the neo user in
 // a sandbox that sees the live NAS mounts (shares, stacks, VM images). No ssh: file bytes go straight between the
@@ -659,6 +669,7 @@ const app = await createApp({
 						mock: {
 							entry: new URL("./agent/main.js", import.meta.url).pathname,
 							stackProjects: env.NEO_STACKS_ROOT,
+							offline: driveScenario === "boxoff",
 						},
 					}
 				: undefined
