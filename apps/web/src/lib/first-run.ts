@@ -2,10 +2,20 @@ import { redirect } from "@tanstack/react-router";
 import { isLoggedOut } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
 
+/** A guard holds the page blank while it waits, sign-in button included: a call that hangs counts as one that failed. */
+const LIMIT_MS = 3000;
+
+function inTime<T>(call: Promise<T>): Promise<T> {
+	return new Promise((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error("timeout")), LIMIT_MS);
+		call.then(resolve, reject).finally(() => clearTimeout(timer));
+	});
+}
+
 /** Whether the server still has no owner. Null when the status cannot be read, so the page renders as before. */
 async function needsSetup(): Promise<boolean | null> {
 	try {
-		return (await trpcClient.auth.status.query()).needsSetup;
+		return (await inTime(trpcClient.auth.status.query())).needsSetup;
 	} catch {
 		return null;
 	}
@@ -14,7 +24,7 @@ async function needsSetup(): Promise<boolean | null> {
 /** Whether this browser has a live session. A call that fails says nothing: the sign-in page then renders as before. */
 async function hasSession(): Promise<boolean> {
 	try {
-		return Boolean(await trpcClient.auth.me.query());
+		return Boolean(await inTime(trpcClient.auth.me.query()));
 	} catch {
 		return false;
 	}
