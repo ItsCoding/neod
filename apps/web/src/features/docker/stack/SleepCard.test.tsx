@@ -244,3 +244,16 @@ test("keeps its phone app mounted while the text fields are changed and not save
 	fireEvent.click(screen.getByRole("button", { name: "Discard" }));
 	expect(held()).toBe(false);
 });
+
+// switched off, the fields are gone from the card: nothing on screen is left to save
+test("lets its phone app go once the card is switched off over changed fields", async () => {
+	const { Kept, held } = keptApp();
+	mount(on, Kept);
+	fireEvent.change(await screen.findByLabelText("Ignored paths"), {
+		target: { value: "/other" },
+	});
+	expect(held()).toBe(true);
+	api.get.query.mockResolvedValue(off);
+	fireEvent.click(screen.getByRole("switch", { name: "Sleep when idle" }));
+	await waitFor(() => expect(held()).toBe(false));
+});

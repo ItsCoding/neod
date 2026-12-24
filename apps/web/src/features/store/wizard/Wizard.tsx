@@ -117,6 +117,10 @@ function Manual({ app, taken }: { app: CatalogApp; taken: readonly string[] }) {
 	);
 }
 
+/** What the owner put in, to compare: a field typed and erased again counts as never filled. */
+const entered = (state: ReturnType<typeof initialState>) =>
+	JSON.stringify(state, (_key, value) => (value === "" ? undefined : value));
+
 function Steps({
 	ctx,
 	setup,
@@ -130,7 +134,7 @@ function Steps({
 	const [index, setIndex] = useState(0);
 	const [installed, setInstalled] = useState<Installed | null>(null);
 	// What was typed or chosen, passwords included, is in this component's memory only: it is lost with it.
-	useKeepMounted(!installed && state !== first);
+	useKeepMounted(!installed && entered(state) !== entered(first));
 	const step = STEPS[index] ?? STEPS[0];
 	if (!step) return null;
 	const [title, sub] = HEADINGS[step.id](ctx.app);

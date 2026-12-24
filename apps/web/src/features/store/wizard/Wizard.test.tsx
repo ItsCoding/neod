@@ -273,5 +273,8 @@ describe("the install wizard on a phone", () => {
 		expect(held()).toBe(false);
 		await user.type(email, "a@example.org");
 		expect(held()).toBe(true);
+		// typed and erased again: there is nothing left to lose
+		await user.clear(email);
+		expect(held()).toBe(false);
 	});
 });

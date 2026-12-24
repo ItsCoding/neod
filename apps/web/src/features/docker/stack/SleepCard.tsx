@@ -77,7 +77,8 @@ export function SleepCard({ name }: { name: string }) {
 		readyTimeout: string;
 		ignorePaths: string;
 	} | null>(null);
-	useKeepMounted(text !== null);
+	// the fields are on the card only while it is switched on
+	useKeepMounted(text !== null && query.data?.enabled === true);
 
 	if (query.isError)
 		return (
