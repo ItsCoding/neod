@@ -15,6 +15,7 @@ import {
 } from "@neo/shared";
 import { hostZone } from "../backups/time.js";
 import { dayKey, dayStart } from "./days.js";
+import { addBytes } from "./meter.js";
 import type { CountedApp, DiskUseService } from "./service.js";
 
 // What Activity > Disk use shows of the counted rows: one row per app with its parts, and what is under 0.1 GB folded together.
@@ -25,9 +26,10 @@ interface Amounts {
 	writtenBytes: number;
 }
 
+// every sum stops where the answer can still hold it: each stored one is only limited on its own
 const total = (items: readonly Amounts[]): Amounts => ({
-	readBytes: items.reduce((sum, i) => sum + i.readBytes, 0),
-	writtenBytes: items.reduce((sum, i) => sum + i.writtenBytes, 0),
+	readBytes: items.reduce((sum, i) => addBytes(sum, i.readBytes), 0),
+	writtenBytes: items.reduce((sum, i) => addBytes(sum, i.writtenBytes), 0),
 });
 
 /**
@@ -75,8 +77,8 @@ export function diskUseRows(
 			writtenBytes: 0,
 			parts: [],
 		};
-		row.readBytes += item.readBytes;
-		row.writtenBytes += item.writtenBytes;
+		row.readBytes = addBytes(row.readBytes, item.readBytes);
+		row.writtenBytes = addBytes(row.writtenBytes, item.writtenBytes);
 		if (item.part !== "")
 			row.parts.push({
 				name: item.part,

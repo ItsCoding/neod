@@ -124,6 +124,35 @@ describe("diskUseRows", () => {
 		expect(big?.parts.at(-1)?.name).toBe("201 smaller containers");
 		expect(sum(big?.parts ?? [])).toBe(300 * GB);
 	});
+
+	test("sums of absurd counters stop where the answer can still hold them", () => {
+		const most = Number.MAX_SAFE_INTEGER;
+		const counted: CountedApp[] = [
+			// two parts of one stack, six rows, and more small ones for the folded line
+			...["x", "y"].map((part) => ({
+				kind: "stack" as const,
+				app: "s",
+				part,
+				writtenBytes: most,
+				readBytes: most,
+			})),
+			...["a", "b", "c", "d", "e", "f"].map((name) => ({
+				kind: "machine" as const,
+				app: name,
+				part: "",
+				writtenBytes: most,
+				readBytes: most,
+			})),
+		];
+		const view = diskUseView(deps({ since: NOW, rows: counted }), {
+			box: "local",
+			range: "today",
+		});
+		expect(DiskUseView.parse(view)).toEqual(view);
+		expect(view.writtenBytes).toBe(most);
+		expect(view.readBytes).toBe(most);
+		expect(view.rows.find((r) => r.name === "s")?.writtenBytes).toBe(most);
+	});
 });
 
 const drive = (
