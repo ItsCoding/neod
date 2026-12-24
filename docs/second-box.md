@@ -166,8 +166,9 @@ back), it compares the two releases.
   or one of its machines is being backed up, restored or moved, the box's release is not switched. After half an hour Home says
   so; cancel that job to update at once. Updating the first box does not wait: what runs on the second box goes on, and is
   followed again afterwards.
-- **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
-  again from a signed release); the panel says so on the box's card.
+- **A first box installed by hand** has no signed build to send: `install.sh` keeps none, also when you run it from a signed
+  release. The first update in Settings > Updates keeps one. That needs a release newer than the installed one; until then
+  the panel says on the box's card that it has nothing to send.
 - **Once, after this update:** terminal access that was set up for a machine of the second box while it was on that box's NAT
   network: remove it on the machine's page and set it up again.
 
