@@ -20,10 +20,12 @@ import { owner, setting } from "../db/schema.js";
 import { type CliIo, runNeo } from "./neo.js";
 import {
 	hasOwner,
+	makeStagingRoot,
 	parseRestoreSelfArgs,
 	type RestoreSelfDeps,
 	restoreSelf,
 	RESTORE_SELF_EXIT as X,
+	runAs,
 } from "./restore-self.js";
 
 const PASSWORD = "p".repeat(43);
@@ -773,6 +775,82 @@ describe("finding the repository on a share without --folder", () => {
 		).toBe(X.noRepo);
 		expect(usedFolder()).toBe("neo-backups/docker");
 		expect(err.join("\n")).toContain("no restic repository");
+	});
+});
+
+describe("running work as another user", () => {
+	const processOf = (user: number, group: number) => {
+		const calls: string[] = [];
+		const ids = {
+			geteuid: () => user,
+			getegid: () => group,
+			seteuid: (id: number) => {
+				calls.push(`user ${id}`);
+			},
+			setegid: (id: number) => {
+				calls.push(`group ${id}`);
+			},
+		};
+		return { calls, ids };
+	};
+
+	test("takes that user's rights for the work and its own back afterwards", () => {
+		const { calls, ids } = processOf(0, 0);
+		const done = runAs(
+			998,
+			997,
+			() => {
+				calls.push("work");
+				return 5;
+			},
+			ids,
+		);
+		expect(done).toBe(5);
+		expect(calls).toEqual([
+			"group 997",
+			"user 998",
+			"work",
+			"user 0",
+			"group 0",
+		]);
+	});
+
+	test("takes its own rights back when the work throws", () => {
+		const { calls, ids } = processOf(0, 0);
+		const work = () => {
+			throw new Error("no");
+		};
+		expect(() => runAs(998, 997, work, ids)).toThrow("no");
+		expect(calls).toEqual(["group 997", "user 998", "user 0", "group 0"]);
+	});
+
+	test("changes nothing for that user itself", () => {
+		const { calls, ids } = processOf(998, 997);
+		expect(runAs(998, 997, () => "done", ids)).toBe("done");
+		expect(calls).toEqual([]);
+	});
+});
+
+describe("making the staging folder", () => {
+	const given: string[] = [];
+	const own = async (path: string) => {
+		given.push(path);
+	};
+
+	beforeEach(() => given.splice(0));
+
+	test("what it makes is given away, the folders above included", async () => {
+		const root = join(base, "new", "staging");
+		await makeStagingRoot(root, 998, 997, own);
+		expect(existsSync(root)).toBe(true);
+		expect(given).toEqual([root, join(base, "new")]);
+	});
+
+	test("a folder that is there already keeps its owner", async () => {
+		const root = join(base, "staging");
+		mkdirSync(root);
+		await makeStagingRoot(root, 998, 997, own);
+		expect(given).toEqual([]);
 	});
 });
 

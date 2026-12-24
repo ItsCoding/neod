@@ -361,6 +361,8 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				`rm -f ${STATE}/neo.db ${STATE}/neo.db-wal ${STATE}/neo.db-shm ${STATE}/secret.key`,
 			);
 			sh(`rm -rf /srv/stacks/neo-t-self`);
+			// as on a fresh install: the command makes the staging folder itself
+			sh(`rm -rf ${STATE}/staging`);
 			// the command refuses to run as anybody but root (the dev target's commands run as root; as neo it is refused)
 			const notRoot = run(
 				["neo", "backups", "restore-self", "--repo", REPO],
@@ -409,6 +411,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 					.trim()
 					.split("\n"),
 			).toEqual(["neo:600", "neo:600"]);
+			expect(sh(`stat -c '%U' ${STATE}/staging`).trim()).toBe("neo");
 			// the stacks' folder is back, owned by neo
 			expect(sh(`cat ${STACKS_FILE}`).trim()).toBe("services: {}");
 			// neo has its owner again: a second owner cannot be set up

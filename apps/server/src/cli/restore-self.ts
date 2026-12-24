@@ -11,7 +11,7 @@ import {
 	rm,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { createRealDocker } from "@neo/host";
 import {
 	DEFAULT_DOCKER_BACKUP_FOLDER,
@@ -254,6 +254,52 @@ export function hasOwner(path: string): boolean {
 	} finally {
 		client?.close();
 	}
+}
+
+/** The calls of `process` that `runAs` uses (a stand-in in a test). */
+export interface UserSwitch {
+	geteuid?(): number;
+	getegid?(): number;
+	seteuid?(id: number): void;
+	setegid?(id: number): void;
+}
+
+/** Runs `work` (synchronous) as the user `uid`:`gid`, then goes back. */
+export function runAs<T>(
+	uid: number,
+	gid: number,
+	work: () => T,
+	ids: UserSwitch = process,
+): T {
+	const user = ids.geteuid?.();
+	const group = ids.getegid?.();
+	if (user === undefined || group === undefined || user === uid) return work();
+	// the group first: once the user is switched, the group cannot be
+	ids.setegid?.(gid);
+	try {
+		ids.seteuid?.(uid);
+		return work();
+	} finally {
+		ids.seteuid?.(user);
+		ids.setegid?.(group);
+	}
+}
+
+/**
+ * Makes the staging folder where it is missing. What it makes is `uid:gid`'s, the folders above it included; a folder that was
+ * there already keeps its owner.
+ */
+export async function makeStagingRoot(
+	root: string,
+	uid: number,
+	gid: number,
+	own: (path: string, uid: number, gid: number) => Promise<void> = lchown,
+): Promise<void> {
+	const made = await mkdir(root, { recursive: true, mode: 0o750 });
+	if (made === undefined) return;
+	const top = resolve(made).length;
+	for (let dir = resolve(root); dir.length >= top; dir = dirname(dir))
+		await own(dir, uid, gid);
 }
 
 /** Gives a restored tree to neo: no devices, sockets or pipes, no set-uid bits, every entry owned by `uid:gid`. */
@@ -530,7 +576,11 @@ export async function restoreSelf(
 
 		const swapDeps = await deps.swapDeps(env, (line) => io.out(line));
 		const stagingBase = stagingBaseOf(paths.stagingRoot);
-		await mkdir(paths.stagingRoot, { recursive: true, mode: 0o750 });
+		await makeStagingRoot(
+			paths.stagingRoot,
+			swapDeps.neoUid,
+			swapDeps.neoGid,
+		);
 		await mkdir(stagingBase, { recursive: true, mode: 0o700 });
 		await chown(stagingBase, swapDeps.neoUid, swapDeps.neoGid);
 		await chmod(stagingBase, 0o700);
@@ -574,13 +624,16 @@ export async function restoreSelf(
 			mounted = null;
 		}
 
-		// Before the database is put in place, everybody is signed out of it. A backup without one is refused by the swap.
+		// Before the database is put in place, everybody is signed out of it, as neod's user. A backup without a database is
+		// refused by the swap.
 		const database = SELF_MOUNTS.find((m) => m.swap === "database");
 		const stagedDb =
 			database && join(restoredPathOf(staged, database), "neo.db");
 		const why =
 			stagedDb && existsSync(stagedDb)
-				? signEverybodyOut(stagedDb, deps.now())
+				? runAs(swapDeps.neoUid, swapDeps.neoGid, () =>
+						signEverybodyOut(stagedDb, deps.now()),
+					)
 				: null;
 		if (why !== null) {
 			await rm(staged, { recursive: true, force: true });
