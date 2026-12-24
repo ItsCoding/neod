@@ -279,6 +279,8 @@ export function createProjects(deps: {
 	function setBlocked(project: Project, blocked: boolean, note: boolean) {
 		if (project.blocked === blocked) return;
 		const entries = entriesIn(project.id);
+		// one moment for the whole change: a Yes that starts anew below is never older than the record of it
+		const at = clock();
 		if (note && blocked)
 			deps.record?.({
 				kind: "blocked",
@@ -287,7 +289,7 @@ export function createProjects(deps: {
 					device: e.deviceId,
 					folder: e.localId,
 				})),
-				at: clock(),
+				at,
 			});
 		db.update(memoryProject)
 			.set({ blocked })
@@ -310,7 +312,21 @@ export function createProjects(deps: {
 		}
 		// an end of a block never loosens a database, so it may be written after
 		if (note && !blocked)
-			deps.record?.({ kind: "unblocked", project: project.id, at: clock() });
+			deps.record?.({ kind: "unblocked", project: project.id, at });
+	}
+
+	/**
+	 * A block that ended after the database was saved: what was written while it lasted stays on the computer, so a Yes
+	 * older than the end of the block starts there.
+	 */
+	function startAnew(projectId: string, at: number) {
+		for (const entry of entriesIn(projectId)) {
+			if (entry.answer !== "yes" || (entry.yesAt ?? 0) >= at) continue;
+			db.update(memoryAnswer)
+				.set({ yesAt: at, older: null, revision: entry.revision + 1 })
+				.where(whereEntry(entry))
+				.run();
+		}
 	}
 
 	/** The project and, if it has a repository, every other project of it. */
@@ -436,13 +452,17 @@ export function createProjects(deps: {
 				>();
 				/** The last word on each project: blocked or not. */
 				const blocks = new Map<string, Decision>();
+				/** The folders each project had when it was blocked. */
+				const held = new Map<string, { device: string; folder: string }[]>();
 				for (const d of decisions) {
 					if (d.kind === "no" || d.kind === "facts" || d.kind === "later") {
 						const key = `${d.device} ${d.folder}`;
 						if ((answers.get(key)?.revision ?? -1) < d.revision)
 							answers.set(key, d);
-					} else if (d.kind === "blocked" || d.kind === "unblocked")
+					} else if (d.kind === "blocked" || d.kind === "unblocked") {
 						blocks.set(d.project, d);
+						if (d.kind === "blocked") held.set(d.project, d.folders);
+					}
 				}
 				for (const d of answers.values()) {
 					const entry = entryOf(d.device, d.folder);
@@ -465,14 +485,18 @@ export function createProjects(deps: {
 						.run();
 				}
 				for (const d of blocks.values()) {
-					if (d.kind !== "blocked") continue;
+					if (d.kind !== "blocked" && d.kind !== "unblocked") continue;
 					// the project, and wherever its folders sit in this database
 					const ids = new Set([d.project]);
-					for (const { device, folder } of d.folders) {
+					for (const { device, folder } of held.get(d.project) ?? []) {
 						const entry = entryOf(device, folder);
 						if (entry) ids.add(entry.projectId);
 					}
-					for (const id of ids) if (projectOf(id)) block(id, true, false);
+					for (const id of ids) {
+						if (!projectOf(id)) continue;
+						if (d.kind === "blocked") block(id, true, false);
+						else startAnew(id, d.at);
+					}
 				}
 			});
 		},
