@@ -26,18 +26,20 @@ export interface Converted {
 const YES = new Set(["true", "yes", "1", "x"]);
 const NO = new Set(["false", "no", "0", ""]);
 const NUMBER = /^-?(\d+([.,]\d+)?|[.,]\d+)$/;
+/** "1,000" is a thousand in one country and one in another. */
+const THREE_DECIMALS = /[.,]\d{3}$/;
 const INSTANT =
 	/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
 
-/** The names a text stands for, in a column of several choices. */
-const parts = (text: string): string[] => [
-	...new Set(
-		text
-			.split(",")
-			.map((p) => p.trim())
-			.filter(Boolean),
-	),
-];
+/** The names written in a text, in a column of several choices. */
+const written = (text: string): string[] =>
+	text
+		.split(",")
+		.map((p) => p.trim())
+		.filter(Boolean);
+
+/** The names a text stands for. */
+const parts = (text: string): string[] => [...new Set(written(text))];
 
 const optionByName = (column: DbColumn, name: string): DbOption | undefined =>
 	column.options?.find((o) => o.name === name);
@@ -81,10 +83,14 @@ export function convertValue(
 			return linkHref(text) && PLAIN_TEXT.test(text) ? done(text) : nothing;
 		case "number": {
 			if (ticked) return done(1);
-			const trimmed = text.trim();
-			return NUMBER.test(trimmed)
-				? done(Number(trimmed.replace(",", ".")))
-				: nothing;
+			const typed = text.trim().replace(",", ".");
+			if (!NUMBER.test(typed)) return nothing;
+			const number = Number(typed);
+			// Lost when it is not written back as it was typed: leading or trailing zeros, more digits than a number holds.
+			return done(
+				number,
+				String(number) !== typed || THREE_DECIMALS.test(typed),
+			);
 		}
 		case "checkbox": {
 			if (ticked) return done(true);
@@ -98,13 +104,19 @@ export function convertValue(
 			const word = text.trim();
 			if (DbDay.safeParse(word).success)
 				return done({ time: false, start: word });
-			const at = INSTANT.test(word) ? Date.parse(word) : Number.NaN;
+			// (Date.parse takes the 30th of February as the 2nd of March)
+			const at =
+				INSTANT.test(word) && DbDay.safeParse(word.slice(0, 10)).success
+					? Date.parse(word)
+					: Number.NaN;
 			return Number.isNaN(at) ? nothing : done({ time: true, start: at });
 		}
 		case "choice":
 		case "choices": {
 			const several = to.type === "choices";
 			let found: (string | undefined)[];
+			/** A name written twice is one choice. */
+			let twice = false;
 			if (choiceSource)
 				found = ids.map((id) =>
 					to.options?.some((o) => o.id === id)
@@ -121,13 +133,20 @@ export function convertValue(
 						: several
 							? parts(text)
 							: [text.trim()];
+				twice = several && written(text).length > names.length;
 				found = names.map((name) => optionByName(to, name)?.id);
 			}
 			const known = found.filter((id): id is string => id !== undefined);
 			const first = known[0];
 			if (first === undefined) return nothing;
+			// Two choices of one name become one.
 			return several
-				? done(known, known.length < found.length)
+				? done(
+						known,
+						twice ||
+							known.length < found.length ||
+							new Set(known).size < known.length,
+					)
 				: done(first, found.length > 1 || known.length < found.length);
 		}
 		default:
