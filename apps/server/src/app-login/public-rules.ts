@@ -125,12 +125,13 @@ function assertStaysNamed(
 ): void {
 	let what: string | null = null;
 	let label = "";
+	let toldAt = "";
 	if (
 		before?.id &&
 		publicName(db, before.id).tellApp &&
 		(after === null || placeOf(after) !== placeOf(before))
 	) {
-		label = before.hostname;
+		label = toldAt = before.hostname;
 		what = `${label} tells the app who signed in, and without it the app can get requests that name nobody`;
 	} else if (
 		after?.enabled &&
@@ -140,6 +141,7 @@ function assertStaysNamed(
 		const told = toldBeside(db, after);
 		if (told) {
 			label = after.hostname;
+			toldAt = told.hostname;
 			what = `${told.hostname} tells the app who signed in, and at ${label} the same app would be told nobody`;
 		}
 	}
@@ -149,7 +151,11 @@ function assertStaysNamed(
 			"INVALID",
 			`${what}. That is done in the panel, with your password.`,
 		);
-	allow({ what, label, instead: "leave it as it is" });
+	allow({
+		what,
+		label,
+		instead: `end the telling first (sudo neo app-login public ${toldAt} tell off), or leave it as it is`,
+	});
 }
 
 /** A public name that is removed, before anything is changed. Throws NeoError. */

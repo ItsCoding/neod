@@ -509,6 +509,18 @@ describe("a told app is not left without a name", () => {
 		expect(names()).toEqual([]);
 	});
 
+	test("the question names the command that ends the telling, for a panel that cannot send the yes yet", async () => {
+		const ways: (string | undefined)[] = [];
+		const allow = ({ instead }: { instead?: string }) => {
+			ways.push(instead);
+		};
+		await svc.addHostname("music", { ...MUSIC, label: "second" }, { allow });
+		await svc.removeHostname(told, { allow });
+		const way =
+			"end the telling first (sudo neo app-login public music.example.test tell off), or leave it as it is";
+		expect(ways).toEqual([way, way]);
+	});
+
 	test("pointing the told name elsewhere is asked for", async () => {
 		for (const change of [{ service: "api" }, { port: 8081 }])
 			await expect(svc.updateHostname({ id: told, ...change })).rejects.toThrow(
