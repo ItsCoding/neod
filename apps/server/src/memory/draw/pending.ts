@@ -56,6 +56,9 @@ export interface Pending {
 	removeFor(what: MemoryDelete | { forget: string }): Promise<void>;
 	/** How many sessions went without facts so far. */
 	lost(): number;
+	/** How many of a project did since the owner last said they had seen it, and when the last one did. */
+	lostOf(project: string): { sessions: number; at: number } | null;
+	understood(project: string): void;
 }
 
 export interface PendingDeps {
@@ -85,7 +88,12 @@ const code = (error: unknown) =>
 const Lost = z.object({
 	v: z.literal(1),
 	count: z.number().int().nonnegative(),
+	/** By project, until the owner has seen it. */
+	projects: z
+		.record(z.string(), z.object({ sessions: z.number(), at: z.number() }))
+		.default({}),
 });
+type Lost = z.infer<typeof Lost>;
 
 export function createPending(deps: PendingDeps): Pending {
 	const { db, keys, dir, clock, log } = deps;
@@ -150,8 +158,16 @@ export function createPending(deps: PendingDeps): Pending {
 		return sealed.length;
 	}
 
-	function countLost(more: number) {
-		const value = { v: 1, count: lost() + more };
+	function readLost(): Lost {
+		const row = db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, LOST_KEY))
+			.get();
+		const read = Lost.safeParse(row?.value);
+		return read.success ? read.data : { v: 1, count: 0, projects: {} };
+	}
+	function saveLost(value: Lost) {
 		db.insert(setting)
 			.values({ key: LOST_KEY, value, updatedAt: clock() })
 			.onConflictDoUpdate({
@@ -160,15 +176,22 @@ export function createPending(deps: PendingDeps): Pending {
 			})
 			.run();
 	}
-	function lost(): number {
-		const row = db
-			.select()
-			.from(setting)
-			.where(eq(setting.key, LOST_KEY))
-			.get();
-		const read = Lost.safeParse(row?.value);
-		return read.success ? read.data.count : 0;
+	function countLost(project: string) {
+		const have = readLost();
+		const of = have.projects[project];
+		have.projects[project] = { sessions: (of?.sessions ?? 0) + 1, at: clock() };
+		saveLost({ ...have, count: have.count + 1 });
 	}
+	/** Forgets what was noted for these projects; all of them for null. */
+	function unnote(project: string | null) {
+		const have = readLost();
+		if (project === null) saveLost({ ...have, projects: {} });
+		else if (have.projects[project]) {
+			delete have.projects[project];
+			saveLost(have);
+		}
+	}
+	const lost = () => readLost().count;
 
 	const emptied = (id: string) =>
 		void db
@@ -180,7 +203,7 @@ export function createPending(deps: PendingDeps): Pending {
 	async function discard(id: string, why: "drawn" | "lost" | "deleted") {
 		const s = rowOf(id);
 		if (!s) return;
-		if (s.rows > 0 && why === "lost") countLost(1);
+		if (s.rows > 0 && why === "lost") countLost(s.projectId);
 		// the file first: a crash leaves a row whose file is gone, which the sweep clears
 		await rm(pathOf(s), { force: true });
 		if (why === "deleted")
@@ -244,7 +267,7 @@ export function createPending(deps: PendingDeps): Pending {
 						before = await contentOf(have);
 					} catch {
 						log?.("memory: waiting rows cannot be read", { id });
-						countLost(1);
+						countLost(key.project);
 					}
 				const next = [...before, ...fresh];
 				const session = { id, projectId: key.project };
@@ -290,7 +313,8 @@ export function createPending(deps: PendingDeps): Pending {
 		finish(id, count, store) {
 			return alone(async () => {
 				const s = rowOf(id);
-				if (!s) return;
+				// dropped while it was drawn: nothing of it is stored
+				if (!s || s.rows === 0) return;
 				const left = Math.max(0, s.rows - count);
 				db.transaction(() => {
 					store();
@@ -369,6 +393,9 @@ export function createPending(deps: PendingDeps): Pending {
 				db.delete(memoryPending).where(where).returning().all();
 			// the rows go now, not when the files are free: a drawing that is under way finds nothing and stores nothing
 			const going = remove();
+			if ("forget" in what) unnote(what.forget);
+			else if (what.by === "project" && !what.devices) unnote(what.project);
+			else if (what.by === "everything") unnote(null);
 			return alone(async () => {
 				// again: an append that was under way may have put one back
 				for (const s of [...going, ...remove()])
@@ -377,5 +404,7 @@ export function createPending(deps: PendingDeps): Pending {
 		},
 
 		lost,
+		lostOf: (project) => readLost().projects[project] ?? null,
+		understood: unnote,
 	};
 }

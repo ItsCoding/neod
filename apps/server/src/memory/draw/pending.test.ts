@@ -204,6 +204,43 @@ describe("what waits for its facts", () => {
 		expect(await filesBelow(dir)).toEqual([]);
 	});
 
+	test("what went without facts is noted by project until it was seen or the project goes", async () => {
+		const pending = make();
+		const lose = async (project: string) => {
+			await pending.append(key({ project }), [
+				row(`${project}-${h.now.value}`),
+			]);
+			await pending.drop(
+				rows()
+					.filter((r) => r.rows > 0)
+					.map((r) => r.id),
+				"lost",
+			);
+		};
+		await lose("p1");
+		h.now.value += DAY;
+		await lose("p1");
+		await lose("p2");
+		expect(pending.lostOf("p1")).toEqual({ sessions: 2, at: h.now.value });
+		pending.understood("p1");
+		expect(pending.lostOf("p1")).toBeNull();
+		await pending.removeFor({ forget: "p2" });
+		expect(pending.lostOf("p2")).toBeNull();
+		expect(pending.lost()).toBe(3);
+	});
+
+	test("rows dropped while they were drawn store nothing", async () => {
+		const pending = make();
+		await pending.append(key(), [row("u1")]);
+		const id = only();
+		await pending.drop([id], "drawn");
+		let stored = false;
+		await pending.finish(id, 1, () => {
+			stored = true;
+		});
+		expect(stored).toBe(false);
+	});
+
 	test("deletions reach it: a project, a computer, an age, everything", async () => {
 		const pending = make();
 		const fill = async () => {

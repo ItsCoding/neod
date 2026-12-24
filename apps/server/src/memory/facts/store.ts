@@ -106,6 +106,8 @@ export interface Facts {
 	replace(old: string, by: string): void;
 	/** `replaced` without a successor. */
 	end(id: string): void;
+	/** "It is true": it becomes the owner's, and what it spoke against gives way. */
+	confirm(id: string): MemoryFact;
 	pin(id: string, on: boolean): void;
 	/** Deletes for good; noted first. */
 	delete(ids: string[]): void;
@@ -763,6 +765,28 @@ export function createFacts(deps: FactsDeps): Facts {
 				set(id, { state: "replaced", endedAt: clock(), replacedBy: null });
 				reflect(id);
 				touched.add(id);
+			});
+		},
+
+		confirm(id) {
+			return change((touched) => {
+				const row = must(id);
+				if (row.state !== "current")
+					throw new NeoError("CONFLICT", "This fact is not current any more.");
+				const against = row.contradicts ? rowOf(row.contradicts) : undefined;
+				const gives = against?.state === "current" ? against : undefined;
+				set(id, {
+					level: "owner",
+					contradicts: null,
+					...(gives && { replaces: gives.id }),
+				});
+				if (gives) {
+					supersede(gives.id, id, clock());
+					touched.add(gives.id);
+				}
+				reflect(id);
+				touched.add(id);
+				return factOf(id);
 			});
 		},
 

@@ -2,6 +2,7 @@ import { MemoryDrawSettings } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type FakeAnthropic,
+	type FakeTurn,
 	startFakeAnthropic,
 } from "../../../../../tests/support/fake-anthropic/server.js";
 import { createUsage } from "../../assistant/usage.js";
@@ -212,7 +213,7 @@ describe("cost and failures", () => {
 
 	test("a refusal, a cut answer, a schema miss and a 529 each give their code, and what was answered is paid", async () => {
 		const s = setup();
-		const turns = [
+		const turns: [string, FakeTurn][] = [
 			["refused", { ...answer([]), stopReason: "refusal" as const }],
 			[
 				"cut",
@@ -227,7 +228,7 @@ describe("cost and failures", () => {
 				{ ...answer(), content: [{ type: "text" as const, text: "no json" }] },
 			],
 			["invalid", { ...answer(), content: answer("none").content }],
-		] as const;
+		];
 		for (const [code, turn] of turns) {
 			fake.script([turn]);
 			await expect(s.model.draw(call), code).resolves.toEqual({

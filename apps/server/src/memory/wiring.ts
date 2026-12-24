@@ -31,6 +31,7 @@ import { createDrawQueue, type DrawQueue } from "./draw/queue.js";
 import { readDrawSettings } from "./draw/settings.js";
 import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
+import { createFactsApp, type FactsApp } from "./facts/app.js";
 import {
 	createNoteMirror,
 	createNotes,
@@ -169,6 +170,8 @@ export interface Memory {
 	tools: MemoryTools;
 	/** Drawing facts from sessions: the model and what waits for it. */
 	draw: { model: DrawModel; queue: DrawQueue };
+	/** What the screens ask about facts and drawing. */
+	factsApp: FactsApp;
 	/** The rows of "Only facts" sessions that wait for their facts. */
 	pending: Pending;
 	places: MemoryLocations;
@@ -408,6 +411,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		places,
 		clock,
 		keepMonths: keep.months,
+		facts,
 	});
 	const views = createViews({
 		db,
@@ -590,6 +594,15 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		notes,
 		draw: { model: drawModel, queue },
+		factsApp: createFactsApp({
+			db,
+			facts,
+			queue,
+			pending,
+			model: drawModel,
+			monthMicros: () => drawing?.usage.sourceMonthMicros("memory") ?? 0,
+			clock,
+		}),
 		pending,
 		places,
 		dirs,
