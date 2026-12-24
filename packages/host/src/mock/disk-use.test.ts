@@ -83,7 +83,7 @@ describe("NEO_MOCK_DRIVE_HEALTH", () => {
 		expect(found[0]?.reading).toMatchObject({
 			state: "ok",
 			wearPercent: 2,
-			written: { bytes: 2.4e12 },
+			written: { bytes: 3.2e12 },
 		});
 	});
 
@@ -175,6 +175,23 @@ describe("the seeded days", () => {
 		expect(
 			(await of("healthy", "local", "sdc")).days.filter((d) => d > 0),
 		).toHaveLength(4);
+	});
+
+	// a total below what neod counted is not shown, so a seed above it would hide the drive's own figure
+	test("no drive was seeded with more than it says was written to it", async () => {
+		for (const scenario of MOCK_DRIVE_SCENARIOS)
+			for (const box of ["local", "second"] as const)
+				for (const { drive, reading } of await readings(
+					scenario,
+					box === "second",
+				)) {
+					if (!reading.written) continue;
+					const { days } = await of(scenario, box, drive.path.slice(5));
+					expect(
+						days.reduce((a, b) => a + b, 0),
+						`${scenario} ${box} ${drive.path}`,
+					).toBeLessThan(reading.written.bytes ?? 0);
+				}
 	});
 
 	test("twodays: two days only", async () => {

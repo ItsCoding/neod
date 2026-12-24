@@ -153,7 +153,7 @@ export function mockDriveReading(o: {
 			at,
 			{
 				wear: two ? 0 : 2,
-				written: two ? 0.9e12 : 2.4e12,
+				written: two ? 0.9e12 : 3.2e12,
 				temperature: 41,
 				hours: 2 * MONTH_HOURS,
 				cycles: 12,
