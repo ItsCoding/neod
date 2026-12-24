@@ -17,8 +17,9 @@ const UNSEEN: DirectPorts = { seen: false };
 const OWN_NETWORK = /^network_(driver|mode_host)(\||$)/;
 
 /**
- * How a deploy ends that may have started containers and left no override text: a revision gets its text when its deploy
- * succeeds or is handed over. One that waits for an approval stopped before it started anything.
+ * How a deploy ends that may have started containers and left no override text. A revision gets its text before the
+ * containers are touched, but releases before did that only for one that succeeded or was handed over. One that waits for
+ * an approval stopped before it started anything.
  */
 const UNFINISHED = new Set(["failed", "cancelled", "interrupted"]);
 

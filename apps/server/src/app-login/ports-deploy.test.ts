@@ -12,7 +12,7 @@ import {
 } from "../stacks/test-support.js";
 import { directPorts } from "./ports.js";
 
-// The rows here are the ones a deploy writes: a revision gets its override text only when its deploy succeeds.
+// The rows here are the ones a deploy writes: a revision gets its override text before the containers are touched.
 
 let h: StackHarness;
 beforeEach(() => {
@@ -58,8 +58,47 @@ const directPort = (row: StackRow, on: boolean) =>
 		h.now.value,
 	);
 
-describe("the ports of a stack whose last deploy did not finish", () => {
-	test("are not known until a deploy succeeds", async () => {
+describe("the ports of a stack whose deploy runs or did not finish", () => {
+	test("are those of the file it applies: a port switched off meanwhile still counts", async () => {
+		const { row, owner } = await made();
+		directPort(row, true);
+		const compose = h.host.docker.compose;
+		const up = compose.up.bind(compose);
+		let release = () => {};
+		const gate = new Promise<void>((r) => {
+			release = r;
+		});
+		let reached = false;
+		compose.up = async (...args: Parameters<typeof up>) => {
+			reached = true;
+			await gate;
+			return up(...args);
+		};
+		const { jobId } = await h.service.deploy({
+			name: "web",
+			opId: opId(),
+			acknowledge: [],
+			shown: await shownBy(h.service, "web"),
+		});
+		await waitFor(() => reached, "the deploy to reach up");
+		directPort(row, false);
+		expect(h.service.store.revision(row.id, 2)?.result).toBe("running");
+		expect(directPorts(h.db, owner)).toEqual({ seen: true, ports: [18080] });
+		release();
+		await over(jobId);
+	});
+
+	test("are known after a pull that failed, so an app without a port is not held", async () => {
+		const { row, owner } = await made();
+		h.host.docker.compose.pull = async () => {
+			throw new Error("manifest unknown");
+		};
+		await deploy("web");
+		expect(h.service.store.revision(row.id, 2)?.result).toBe("failed");
+		expect(directPorts(h.db, owner)).toEqual({ seen: true, ports: [] });
+	});
+
+	test("are those of the file a failed deploy applied; a row without one, as releases before wrote it, is unknown", async () => {
 		const { row, owner } = await made();
 		expect(directPorts(h.db, owner)).toEqual({ seen: true, ports: [] });
 
@@ -71,11 +110,11 @@ describe("the ports of a stack whose last deploy did not finish", () => {
 			throw new Error("a service did not become healthy");
 		};
 		await deploy("web");
-		expect(h.service.store.revision(row.id, 2)).toMatchObject({
-			result: "failed",
-			overrideText: null,
-		});
+		expect(h.service.store.revision(row.id, 2)?.result).toBe("failed");
 		directPort(row, false);
+		expect(directPorts(h.db, owner)).toEqual({ seen: true, ports: [18080] });
+		// a release before this one left a failed deploy without its file
+		h.service.store.updateRevision(row.id, 2, { overrideText: null });
 		expect(directPorts(h.db, owner)).toEqual({ seen: false });
 
 		compose.up = up;
