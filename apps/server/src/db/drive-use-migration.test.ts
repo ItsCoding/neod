@@ -12,7 +12,7 @@ import {
 	diskProgramDay,
 } from "./schema.js";
 
-// Migration 0099: the tables of drive health and disk use. Found by tag, so a renumber changes the file name and the journal only.
+// Migration 0160: the tables of drive health and disk use. Found by tag, so a renumber changes the file name and the journal only.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const { entries } = JSON.parse(
 	readFileSync(join(drizzleDir, "meta", "_journal.json"), "utf8"),

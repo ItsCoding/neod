@@ -228,7 +228,7 @@ export class MachineFiles {
 			// the connection never started: that is neod's to say, not the machine's silence
 			return error.own !== undefined
 				? view("notstarted", error.own)
-				: view("unreachable");
+				: view("unreachable", error.why);
 		}
 		if (probe.ok) return view("ready");
 		return view(

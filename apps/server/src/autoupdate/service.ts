@@ -589,12 +589,10 @@ export class AutoUpdateService {
 
 	// ---- runs ----
 
-	private runView(stored: RunRow): AutoUpdateRunView {
+	/** `held`: the kernel holds reboots. It is read from `/boot`: once for a whole list. */
+	private runView(stored: RunRow, held: boolean): AutoUpdateRunView {
 		const item = this.d.store.item(stored.itemId);
-		const r =
-			item?.kind === "host" && this.d.kernelHeld?.()
-				? underKernelHold(stored)
-				: stored;
+		const r = item?.kind === "host" && held ? underKernelHold(stored) : stored;
 		return {
 			id: r.id,
 			itemId: r.itemId,
@@ -614,18 +612,20 @@ export class AutoUpdateService {
 	}
 
 	runs(input: RunsInput): AutoUpdateRunView[] {
+		const held = this.d.kernelHeld?.() ?? false;
 		return this.d.store
 			.runs({
 				...(input.itemId ? { itemId: input.itemId } : {}),
 				limit: input.limit,
 			})
-			.map((r) => this.runView(r));
+			.map((r) => this.runView(r, held));
 	}
 
 	run(id: string): AutoUpdateRunDetail {
 		const r = this.d.store.run(id);
 		if (!r) throw new NeoError("NOT_FOUND", "No such run");
-		return { ...this.runView(r), steps: r.steps };
+		const held = this.d.kernelHeld?.() ?? false;
+		return { ...this.runView(r, held), steps: r.steps };
 	}
 
 	markSeen(runId: string): void {

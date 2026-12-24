@@ -1097,6 +1097,49 @@ describe("small truths", () => {
 		await within(frame).findByRole("row", { name: "deploy.sh" });
 	});
 
+	it("'Try again' of a server that still refuses asks for the folder alone", async () => {
+		const gone = () => trpcError("web-02 refused neod's key", "UNAVAILABLE");
+		api.home.mockRejectedValue(gone());
+		api.list.mockRejectedValue(gone());
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref());
+		await within(frame).findByText("Cannot show this folder");
+		const homes = serverCalls(api.home).length;
+		const lists = serverCalls(api.list).length;
+		await user.click(within(frame).getByRole("button", { name: "Try again" }));
+		await waitFor(() => expect(serverCalls(api.list).length).toBe(lists + 1));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(serverCalls(api.home).length).toBe(homes);
+	});
+
+	it("showing the tree of a server that refuses by now asks for one folder", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref(), "phone");
+		const showTree = async () => {
+			await user.click(
+				await within(frame).findByRole("button", { name: "More actions" }),
+			);
+			await user.click(
+				await screen.findByRole("button", { name: "Folder tree" }),
+			);
+			const sheet = await screen.findByRole("dialog", { name: "Folder tree" });
+			return within(sheet).findByRole("tree", { name: "Folders" });
+		};
+		const tree = await showTree();
+		await within(tree).findByRole("treeitem", { name: /^user/ });
+		await user.keyboard("{Escape}");
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog", { name: "Folder tree" })).toBeNull(),
+		);
+		api.list.mockClear();
+		api.list.mockRejectedValue(
+			trpcError("web-02 refused neod's key", "UNAVAILABLE"),
+		);
+		await showTree();
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(serverCalls(api.list)).toHaveLength(1);
+	});
+
 	it("this server's tree, shown again on the phone, keeps what was folded", async () => {
 		const user = userEvent.setup();
 		const { frame } = await open(

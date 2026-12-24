@@ -46,9 +46,10 @@ const editorVariants = cva(
 			disabled: { true: "cursor-not-allowed opacity-50" },
 			focused: { true: "ring-2 ring-ring" },
 			variant: {
-				// A page in a window: comfortable side margins, narrower on a phone.
+				// A page in a window: comfortable side margins, narrower on a phone. A full-width page (data-width) keeps only
+				// the room the drag handles need.
 				default:
-					"size-full px-4 pt-4 pb-72 text-base sm:px-[max(32px,calc(50%-350px))]",
+					"size-full px-4 pt-4 pb-72 text-base sm:px-[max(32px,calc(50%-350px))] sm:data-[width=full]:px-10",
 			},
 		},
 	},

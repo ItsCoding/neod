@@ -889,6 +889,14 @@ export const note = sqliteTable(
 	(table) => [index("note_parent_idx").on(table.parentId)],
 );
 
+/** How a page is shown (0099). No row: normal width. */
+export const noteView = sqliteTable("note_view", {
+	noteId: text("note_id")
+		.primaryKey()
+		.references(() => note.id, { onDelete: "cascade" }),
+	fullWidth: integer("full_width", { mode: "boolean" }).notNull(),
+});
+
 export const noteTag = sqliteTable(
 	"note_tag",
 	{
@@ -2606,7 +2614,7 @@ export const appGrant = sqliteTable(
 	],
 );
 
-// Drive health and disk use (migration 0099, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
+// Drive health and disk use (migration 0160, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
 // a `DriveKey`. Two parts of neod write `disk_drive` and `disk_drive_day`: the counting and the drive health. An upsert sets only
 // the columns of its writer.
 

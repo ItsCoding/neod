@@ -17,11 +17,14 @@ import {
 	InternalUpdateInput,
 	kernelHoldText,
 	MachineHostnameAddInput,
+	newerKernelNote,
 	Placement,
 	RouteAuth,
+	SECURITY_KERNEL_HOW,
 	SetDirectInput,
 	SetLanAccessInput,
 	SnappingPrefs,
+	securityKernelNote,
 	WallpaperPresetId,
 	WebAddressRemoveInput,
 	WebAddressSetInput,
@@ -241,6 +244,18 @@ const summaries: Record<Section, Summary> = {
 					checkedAt: apt.lastCheck.checkedAt,
 					upgradable: apt.lastCheck.packages.length,
 					keptBack: apt.lastCheck.keptBack.length,
+					// neither is among the upgradable packages: without these "nothing to upgrade" would read as up to date
+					// a held one carries the reason, and nothing is to be promised for it
+					securityKernel: securityKernelNote(
+						apt.lastCheck.packages,
+						apt.lastCheck.kernels,
+					),
+					howASecurityKernelGetsIn: apt.lastCheck.kernels?.some(
+						(k) => k.held === null,
+					)
+						? SECURITY_KERNEL_HOW
+						: null,
+					newerKernel: newerKernelNote(apt.lastCheck.manualKernels),
 				},
 				lastCheckError: apt.lastCheckError,
 				securityUpdates: {

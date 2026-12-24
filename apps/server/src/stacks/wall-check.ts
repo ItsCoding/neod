@@ -136,13 +136,15 @@ async function refusedPath(
 	): Promise<WallDenial | null> =>
 		// what is not there is another matter, and Compose says it
 		(await paths.real(path)) ? judge(path) : null;
-	for (const path of [layout.projectDir, ...builds.read, ...builds.write]) {
+	const inputs = [...builds.read, ...builds.write];
+	for (const path of [layout.projectDir, ...inputs]) {
 		const at = await paths.real(path);
 		if (!at) continue;
-		// what neod may not read at all would arrive empty, which a deploy refuses too
+		// a build input neod may not read would arrive empty, which a deploy refuses too; the stack's folder need only be
+		// entered
 		const denial =
 			(await build(path)) ??
-			((await paths.readable(at.path))
+			(!inputs.includes(path) || (await paths.readable(at.path))
 				? null
 				: { path, unreadable: true as const });
 		if (denial) return wallDeniedError(denial, "stack").message;

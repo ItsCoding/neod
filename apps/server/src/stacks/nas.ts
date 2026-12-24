@@ -221,7 +221,7 @@ export function createNasGate(storage: NasStorage): StorageGate {
 					ok: false,
 					message: `nas-down: ${dep.share} is not a NAS share of this host`,
 				};
-			if (!share.purposes.includes("docker"))
+			if (!dep.folderOnly && !share.purposes.includes("docker"))
 				return {
 					ok: false,
 					message: `nas-down: ${dep.share} is not set up for Docker`,

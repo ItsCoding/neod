@@ -58,6 +58,7 @@ export * from "./neo-self.js";
 export * from "./neo-update.js";
 export * from "./netflows.js";
 export * from "./network.js";
+export * from "./note-copy.js";
 export * from "./notes.js";
 export * from "./notes-files.js";
 export * from "./notifications.js";

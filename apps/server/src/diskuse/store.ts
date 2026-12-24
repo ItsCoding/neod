@@ -9,7 +9,7 @@ import {
 	diskProgramDay,
 } from "../db/schema.js";
 
-// The tables the counting writes (`drizzle/0099_drive_use.sql`). Of `disk_drive` and `disk_drive_day` it sets only its own
+// The tables the counting writes (`drizzle/0160_drive_use.sql`). Of `disk_drive` and `disk_drive_day` it sets only its own
 // columns: the drive health writes the same rows.
 
 export interface AppSum {

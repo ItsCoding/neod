@@ -736,9 +736,39 @@ describe("a machine that cannot serve files says why", () => {
 			true,
 		],
 		[
-			"is silent",
-			"ssh: connect to host 192.168.1.41 port 22: No route to host",
-			"neod cannot reach vm1 over ssh",
+			"refuses the connection",
+			"ssh: connect to host 192.168.1.41 port 22: Connection refused",
+			"neod cannot reach vm1 over ssh: connection refused. Check that its ssh server is on",
+			false,
+		],
+		[
+			"does not answer",
+			"ssh: connect to host 192.168.1.41 port 22: Connection timed out",
+			"connection timed out. Check that it is on and that no firewall drops the connection",
+			false,
+		],
+		[
+			"is not found",
+			"ssh: Could not resolve hostname vm1: Name or service not known",
+			"name not found. Check the address",
+			false,
+		],
+		[
+			"closes at once",
+			"kex_exchange_identification: Connection closed by remote host\r\nConnection closed by 192.168.1.41 port 22",
+			"it closed the connection at once. It may block this server after failed sign-ins",
+			false,
+		],
+		[
+			"shares no algorithm",
+			"Unable to negotiate with 192.168.1.41 port 22: no matching key exchange method found. Their offer: diffie-hellman-group1-sha1",
+			"no common key exchange or cipher",
+			false,
+		],
+		[
+			"says something else",
+			"client_loop: send disconnect: Broken pipe",
+			"neod cannot reach vm1 over ssh. Check that it runs and that its ssh server is on",
 			false,
 		],
 	])(
@@ -759,7 +789,9 @@ describe("a machine that cannot serve files says why", () => {
 					message: expect.stringContaining(said),
 					neodOwn: own,
 				});
-				expect(error?.message).not.toMatch(/Permission|No route|192\.168/);
+				expect(error?.message).not.toMatch(
+					/Permission|192\.168|Their offer|group1|Broken pipe|remote host/,
+				);
 			}
 		},
 	);

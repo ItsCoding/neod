@@ -208,6 +208,14 @@ describe("whether the limit would stop a stack", () => {
 		expect(found.problem).toContain(`neod may not read ${locked}`);
 	});
 
+	test("a stack folder that may be entered but not listed is no build input", async () => {
+		const l = onDisk();
+		chmodSync(l.projectDir, 0o300);
+		const found = await checkStack(compose().deps, stack);
+		chmodSync(l.projectDir, 0o700);
+		expect(found.problem).toBeNull();
+	});
+
 	test("a build section that names a path of neod's", async () => {
 		onDisk();
 		const found = await checkStack(

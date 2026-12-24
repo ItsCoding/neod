@@ -273,7 +273,7 @@ export class PasteService {
 
 	constructor(options: PasteServiceOptions) {
 		this.#o = {
-			maxFiles: PASTE.MAX_FILES,
+			maxFiles: PASTE.MAX_PER_WINDOW,
 			windowMs: PASTE.WINDOW_MS,
 			maxConcurrent: PASTE.MAX_CONCURRENT,
 			idleMs: PASTE.IDLE_MS,

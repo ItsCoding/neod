@@ -18,8 +18,10 @@
 #     exact version from the same source package, pass the same test and are of the host's architecture;
 #   - apt's simulation of `install <meta>=<candidate>` shows those packages at those versions and nothing else.
 # After the install, a kernel without its initramfs (a hook that skips silently) is a failure: no reboot may follow.
-# Any other kernel (not from the security archive) stays manual and is not mentioned. Nothing is removed (--no-remove), no
-# option here touches how apt checks signatures, and the older kernels stay installed.
+# Any other kernel (not from the security archive) stays manual and is never installed here; `check` names a newer one of
+# Debian's main archive as `neo-kernel-manual: <meta> <from> <to>`, with ` security` after it when the security archive has a
+# version newer than the installed one underneath. Nothing is removed (--no-remove), no option here touches
+# how apt checks signatures, and the older kernels stay installed.
 #
 # NEO_APT_GET, NEO_APT_CACHE, NEO_DPKG, NEO_DPKG_QUERY, NEO_DF, NEO_ROOT and NEO_KERNEL are for tests; no unit sets them.
 
@@ -60,7 +62,7 @@ CODENAME=""
 if [ -f "$ROOT/etc/os-release" ]; then
 	CODENAME=$(awk -F= '$1 == "VERSION_CODENAME" { gsub(/"/, "", $2); print $2; exit }' "$ROOT/etc/os-release")
 fi
-# Without a codename no source can be told to be this release's security archive: no kernel.
+# Without a codename no source can be told to be this release's: no kernel.
 [[ $CODENAME =~ ^[a-z]+$ ]] || exit 0
 
 # Every package called linux-image-*: name, want, flag, state, version, architecture.
@@ -68,9 +70,10 @@ fi
 listing=$("$DPKG_QUERY" -W -f='${Package} ${Status} ${Version} ${Architecture}\n' 'linux-image-*' 2>/dev/null) || listing=""
 releases=$("$APT_CACHE" policy)
 
-# $1 = package, $2 = version: whether apt offers that version from Debian only, the security archive among its sources.
-debian_security() {
-	local policy sources source rel found=1
+# $1 = package, $2 = version, $3 = a label, then suite names: whether apt offers that version from Debian only, with a source
+# of that label and of one of those suites among them.
+from_debian() {
+	local policy sources source rel suite label=$3 found=1
 	policy=$("$APT_CACHE" policy "$1") || return 1
 	sources=$(awk -v want="$2" '
 		$0 == "  Version table:" { table = 1; next }
@@ -79,6 +82,7 @@ debian_security() {
 		{ on = (($1 == "***" ? $2 : $1) == want) }
 	' <<<"$policy")
 	[ -n "$sources" ] || return 1
+	shift 3
 	while IFS= read -r source; do
 		[ "$source" != /var/lib/dpkg/status ] || continue
 		rel=$(awk -v want="$source" '
@@ -90,14 +94,34 @@ debian_security() {
 		*) return 1 ;;
 		esac
 		case ",$rel," in
-		*,l=Debian-Security,*)
-			case ",$rel," in
-			*",n=$CODENAME-security,"*) found=0 ;;
-			esac
+		*",l=$label,"*)
+			for suite; do
+				case ",$rel," in
+				*",n=$suite,"*) found=0 ;;
+				esac
+			done
 			;;
 		esac
 	done <<<"$sources"
 	return "$found"
+}
+
+# $1 = package, $2 = version: offered from Debian only, the security archive among its sources.
+debian_security() {
+	from_debian "$1" "$2" Debian-Security "$CODENAME-security"
+}
+
+# $1 = meta package, $2 = its installed version: the security archive has a newer one, under the candidate. The installed
+# kernel still lacks those fixes.
+fixes_waiting() {
+	local version
+	while read -r version; do
+		"$DPKG" --compare-versions "$version" gt "$2" && debian_security "$1" "$version" && return 0
+	done < <("$APT_CACHE" policy "$1" | awk '
+		$0 == "  Version table:" { table = 1; next }
+		table && !/^       / { print ($1 == "***" ? $2 : $1) }
+	')
+	return 1
 }
 
 # $1 = a field, $2 = the text of `apt-cache show`: the field of its first stanza.
@@ -206,7 +230,7 @@ reason_against() {
 		fi
 	done <<<"$meta $candidate"$'\n'"$allowed"
 	if [ -n "$(unfinished_packages)" ]; then
-		echo "An earlier installation did not finish, or another one is running right now. If this stays, run sudo dpkg --configure -a on this computer; after that the kernel is installed."
+		echo "An earlier installation did not finish, or another one is running right now. If this stays, run sudo dpkg --configure -a on this computer; after that the kernel can be installed."
 		return 0
 	fi
 	for dir in "$ROOT"/var/lib/dkms/*/; do
@@ -321,8 +345,17 @@ while read -r meta _want _flag state version arch; do
 	else
 		"$DPKG" --compare-versions "$candidate" gt "$version" || continue
 	fi
-	# A kernel that is not from Debian-Security stays manual and is not mentioned here.
-	debian_security "$meta" "$candidate" || continue
+	# A kernel that is not from Debian-Security stays manual. A newer one of Debian's main archive (a point release) is named,
+	# so that the owner knows of it; one on hold is not, the owner decided that.
+	if ! debian_security "$meta" "$candidate"; then
+		if [ "$MODE" = check ] && [ "$candidate" != "$version" ] && ! on_hold "$meta" &&
+			from_debian "$meta" "$candidate" Debian "$CODENAME" "$CODENAME-updates"; then
+			mark=""
+			if fixes_waiting "$meta" "$version"; then mark=" security"; fi
+			echo "neo-kernel-manual: $meta $version $candidate$mark"
+		fi
+		continue
+	fi
 
 	stanza=$("$APT_CACHE" show "$meta=$candidate") || continue
 	if ! image_of "$stanza" "${meta#linux-image-}" || ! collect_allowed; then

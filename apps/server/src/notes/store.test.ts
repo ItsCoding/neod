@@ -1,7 +1,9 @@
 import { NeoError, NOTES_LIMITS } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { note, noteView, setting } from "../db/schema.js";
 import { createNotesStore } from "./store.js";
 
 const cleanup: Array<() => void> = [];
@@ -451,5 +453,69 @@ describe("tombstones of notes deleted for good", () => {
 		expect(store.pruneDeleted(3000)).toBe(1);
 		expect(store.wasDeleted(a.id)).toBe(false);
 		expect(store.wasDeleted(b.id)).toBe(true);
+	});
+});
+
+describe("page width", () => {
+	test("a page is normal until it is set, and a new page starts with the last choice", () => {
+		const { store, folder, page } = setup();
+		const before = page("Before");
+		expect(before.fullWidth).toBe(false);
+		expect(store.setWidth(before.id, true).fullWidth).toBe(true);
+		const after = page("After");
+		expect(after.fullWidth).toBe(true);
+		expect(folder("F").fullWidth).toBe(false);
+		store.setWidth(after.id, false);
+		expect(page("Third").fullWidth).toBe(false);
+		// a later change of the default moves no page
+		expect(store.get(before.id)?.fullWidth).toBe(true);
+		expect(
+			store
+				.tree()
+				.filter((n) => n.fullWidth)
+				.map((n) => n.id),
+		).toEqual([before.id]);
+	});
+
+	test("setting the width writes the row and the last choice, and no column of the note", () => {
+		const { db, store, time, page } = setup();
+		const p = page("P");
+		const rows = () => db.select().from(note).all();
+		const noteBefore = rows();
+		time.now = 9_000;
+		store.setWidth(p.id, true);
+		expect(rows()).toEqual(noteBefore);
+		expect(store.get(p.id)?.updatedAt).toBe(p.updatedAt);
+		expect(db.select().from(noteView).all()).toEqual([
+			{ noteId: p.id, fullWidth: true },
+		]);
+		expect(
+			db.select().from(setting).where(eq(setting.key, "notes.fullWidth")).get()
+				?.value,
+		).toBe(true);
+	});
+
+	test("a folder, a trashed page and a missing page are refused and nothing is written", () => {
+		const { db, store, folder, page } = setup();
+		const f = folder("F");
+		const p = page("P");
+		store.trash(p.id);
+		expect(code(() => store.setWidth(f.id, true))).toBe("INVALID");
+		expect(code(() => store.setWidth(p.id, true))).toBe("NOT_FOUND");
+		expect(code(() => store.setWidth("zzzzzzzzzzzz", true))).toBe("NOT_FOUND");
+		expect(db.select().from(noteView).all()).toEqual([]);
+		expect(
+			db.select().from(setting).where(eq(setting.key, "notes.fullWidth")).all(),
+		).toEqual([]);
+	});
+
+	test("deleting a page for good removes its row", () => {
+		const { db, store, folder, page } = setup();
+		const f = folder("F");
+		const p = page("P", f.id);
+		store.setWidth(p.id, true);
+		store.trash(f.id);
+		store.deleteForever(f.id);
+		expect(db.select().from(noteView).all()).toEqual([]);
 	});
 });

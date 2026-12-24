@@ -1,11 +1,13 @@
-import type {
-	AptPackage,
-	AptStatusView,
-	Machine,
-	NeoUpdateState,
-	VmCheckView,
+import {
+	type AptPackage,
+	type AptStatusView,
+	type Machine,
+	type NeoUpdateState,
+	OverviewRow,
+	type VmCheckView,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { z } from "zod";
 import type { ExposureFacts } from "./exposure.js";
 import {
 	createOverview,
@@ -147,6 +149,102 @@ describe("host row", () => {
 			expect(host?.summary).not.toContain("reboot waiting");
 		},
 	);
+
+	const kernel = {
+		meta: "linux-image-amd64",
+		from: "6.12.38-1",
+		to: "6.12.48-1",
+		image: "linux-image-6.12.48+deb13-amd64",
+		held: null,
+	};
+	const manual = {
+		meta: "linux-image-amd64",
+		from: "6.12.38-1",
+		to: "6.12.57-1",
+	};
+	test.each([
+		[
+			"a security kernel alone",
+			{ packages: [], kernels: [kernel] },
+			"A security kernel waits",
+			"security",
+		],
+		[
+			"a held security kernel beside other updates",
+			{
+				packages: [pkg("a")],
+				kernels: [{ ...kernel, held: "/boot has 20 MB free." }],
+			},
+			"1 update · a security kernel is held: /boot has 20 MB free",
+			"security",
+		],
+		[
+			"a security kernel that is updated in place (one of the packages)",
+			{ packages: [pkg("linux-image-amd64", true)], kernels: [kernel] },
+			"1 update (1 security)",
+			"security",
+		],
+		[
+			"a newer kernel with security fixes under it",
+			{ packages: [], manualKernels: [{ ...manual, security: true }] },
+			"A newer kernel with security fixes waits: sudo apt upgrade",
+			"ok",
+		],
+		[
+			"a newer kernel of the main archive alone, which is no security update",
+			{ packages: [], manualKernels: [manual] },
+			"A newer kernel waits: sudo apt upgrade",
+			"ok",
+		],
+		[
+			"a newer kernel of the main archive beside other updates",
+			{ packages: [pkg("a")], manualKernels: [manual] },
+			"1 update · a newer kernel waits: sudo apt upgrade",
+			"updates",
+		],
+	])("%s is said in the row", async (_what, check, summary, state) => {
+		const [host] = await rows(
+			deps({
+				apt: {
+					status: async () =>
+						apt({
+							lastCheck: {
+								checkedAt: 1,
+								keptBack: [],
+								downloadBytes: 0,
+								...check,
+							},
+						}),
+				},
+			}),
+		);
+		expect(host).toMatchObject({ summary, state });
+	});
+
+	test("a very long held reason is cut, so the overview can still be read", async () => {
+		const held = `${"x".repeat(399)}.`;
+		const found = await rows(
+			deps({
+				apt: {
+					status: async () =>
+						apt({
+							lastCheck: {
+								checkedAt: 1,
+								packages: [pkg("a")],
+								keptBack: [],
+								downloadBytes: 0,
+								kernels: [{ ...kernel, held }],
+							},
+						}),
+				},
+			}),
+		);
+		const [host] = z.array(OverviewRow).parse(found);
+		expect(host?.summary).toHaveLength(400);
+		expect(host?.summary).toMatch(
+			/^1 update · a security kernel is held: x+…$/,
+		);
+	});
 
 	test("updates without a security one are 'updates'", async () => {
 		const [host] = await rows(
