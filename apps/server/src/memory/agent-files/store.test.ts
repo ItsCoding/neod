@@ -1,0 +1,243 @@
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { runMigrations } from "../../db/migrate.js";
+import { type Db, openDb } from "../../db/open.js";
+import { createLocalExecutor } from "../../files/executor.js";
+import { FilesService } from "../../files/service.js";
+import { agentFileName } from "./names.js";
+import { type AgentFiles, createAgentFiles } from "./store.js";
+
+// The shared folder "Agent files", with the real file helper on a folder of the test. Made-up names and contents only.
+const DAY = 86_400_000;
+
+let root: string;
+let db: Db;
+let clock: number;
+let files: AgentFiles;
+
+beforeEach(() => {
+	root = mkdtempSync(join(tmpdir(), "neo-agent-files-"));
+	mkdirSync(join(root, "home", "user"), { recursive: true });
+	writeFileSync(join(root, "home", "user", "private.txt"), "MARKERprivate");
+	db = openDb(":memory:");
+	runMigrations(db);
+	clock = Date.now();
+	const service = new FilesService({
+		user: "user",
+		maxUploadBytes: 8 * 1024 * 1024,
+		executor: createLocalExecutor({ root, home: "/home/user", user: "user" }),
+	});
+	files = createAgentFiles({ db, files: service, clock: () => clock });
+});
+afterEach(() => {
+	db.$client.close();
+	rmSync(root, { recursive: true, force: true });
+});
+
+const folder = () => join(root, "home", "user", "Agent files");
+const assistant = { by: "assistant" } as const;
+
+describe("names", () => {
+	test("a plain file name is taken", () => {
+		for (const name of ["plan.md", "Garden beds (2).txt", "ä-ö.csv"])
+			expect(agentFileName(name)).toBe(name);
+	});
+
+	test.each([
+		"",
+		".",
+		"..",
+		".env",
+		".trash",
+		"a/b",
+		"a\\b",
+		"../up",
+		"line\nbreak",
+		"nul\0",
+		"‮gnp.txt",
+		"x".repeat(201),
+		"ä".repeat(101),
+		" lead",
+		"trail ",
+	])("%j is refused", (name) => {
+		expect(agentFileName(name)).toBeNull();
+	});
+});
+
+describe("writing and reading", () => {
+	test("the folder is made at the first write, and says who wrote", async () => {
+		expect((await files.list()).files).toEqual([]);
+		expect(existsSync(folder())).toBe(false);
+		await files.write("plan.md", "raise the beds", assistant, false);
+		expect(readFileSync(join(folder(), "plan.md"), "utf8")).toBe(
+			"raise the beds",
+		);
+		const listed = await files.list();
+		expect(listed.files).toEqual([
+			expect.objectContaining({
+				name: "plan.md",
+				size: 14,
+				by: "assistant",
+				changedOutside: false,
+			}),
+		]);
+		expect(listed.bytes).toBe(14);
+		expect(await files.read("plan.md")).toEqual({ text: "raise the beds" });
+	});
+
+	test("a file is replaced only when asked", async () => {
+		await files.write("plan.md", "one", assistant, false);
+		await expect(
+			files.write("plan.md", "two", assistant, false),
+		).rejects.toThrow();
+		await files.write("plan.md", "two", { by: "computer", device: "d1" }, true);
+		expect((await files.list()).files[0]).toMatchObject({
+			by: "computer",
+			device: "d1",
+		});
+	});
+
+	test("a key in the text is removed", async () => {
+		const secret = `ghp_${"A1b2C3d4E5".repeat(4).slice(0, 36)}`;
+		await files.write("notes.txt", `token ${secret}`, assistant, false);
+		expect(readFileSync(join(folder(), "notes.txt"), "utf8")).not.toContain(
+			secret,
+		);
+	});
+
+	test("over 1 MiB is refused and nothing is left", async () => {
+		await expect(
+			files.write("big.txt", "x".repeat(1024 * 1024 + 1), assistant, false),
+		).rejects.toThrow();
+		expect((await files.list()).files).toEqual([]);
+	});
+
+	test("the 501st file and the byte over 200 MiB are refused", async () => {
+		mkdirSync(folder(), { recursive: true });
+		for (let i = 0; i < 500; i++) writeFileSync(join(folder(), `f${i}`), "");
+		await expect(
+			files.write("one-more", "x", assistant, false),
+		).rejects.toThrow();
+		await files.write("f0", "still fits", assistant, true);
+		for (let i = 1; i < 500; i++) rmSync(join(folder(), `f${i}`));
+		writeFileSync(join(folder(), "huge.bin"), Buffer.alloc(200 * 1024 * 1024));
+		await expect(
+			files.write("small.txt", "x", assistant, false),
+		).rejects.toThrow();
+	}, 60_000);
+
+	test("a long text comes in parts", async () => {
+		const text = `${"a".repeat(200 * 1024 - 1)}😀${"b".repeat(10)}`;
+		await files.write("long.txt", text, assistant, false);
+		const first = (await files.read("long.txt")) as {
+			text: string;
+			next: number;
+		};
+		const rest = (await files.read("long.txt", first.next)) as {
+			text: string;
+			next?: number;
+		};
+		expect(first.text + rest.text).toBe(text);
+		expect(rest.next).toBeUndefined();
+	});
+
+	test("a binary file and a large file give no content", async () => {
+		mkdirSync(folder(), { recursive: true });
+		writeFileSync(join(folder(), "p.bin"), Buffer.from([0, 1, 2, 0, 255]));
+		writeFileSync(join(folder(), "large.txt"), "x".repeat(1024 * 1024 + 1));
+		expect(await files.read("p.bin")).toEqual({ binary: true });
+		expect(await files.read("large.txt")).toEqual({ tooLarge: true });
+	});
+
+	test("a file changed outside says so", async () => {
+		await files.write("plan.md", "one", assistant, false);
+		writeFileSync(join(folder(), "plan.md"), "changed by hand");
+		writeFileSync(join(folder(), "mine.txt"), "put there by the owner");
+		const listed = (await files.list()).files;
+		expect(listed.find((f) => f.name === "plan.md")?.changedOutside).toBe(true);
+		expect(listed.find((f) => f.name === "mine.txt")).toMatchObject({
+			by: null,
+			changedOutside: false,
+		});
+	});
+});
+
+describe("the folder is the fence", () => {
+	test("a link inside the folder is not read, written, deleted or listed", async () => {
+		mkdirSync(folder(), { recursive: true });
+		symlinkSync(
+			join(root, "home", "user", "private.txt"),
+			join(folder(), "link.txt"),
+		);
+		expect((await files.list()).files).toEqual([]);
+		await expect(files.read("link.txt")).rejects.toThrow();
+		await expect(
+			files.write("link.txt", "x", assistant, true),
+		).rejects.toThrow();
+		await expect(files.delete("link.txt")).rejects.toThrow();
+		expect(
+			readFileSync(join(root, "home", "user", "private.txt"), "utf8"),
+		).toBe("MARKERprivate");
+	});
+
+	test("a folder that is a link is refused", async () => {
+		mkdirSync(join(root, "home", "user", "elsewhere"));
+		writeFileSync(join(root, "home", "user", "elsewhere", "a.txt"), "MARKER");
+		symlinkSync(join(root, "home", "user", "elsewhere"), folder());
+		await expect(files.list()).rejects.toThrow();
+		await expect(files.read("a.txt")).rejects.toThrow();
+		await expect(files.write("b.txt", "x", assistant, false)).rejects.toThrow();
+		expect(readdirSync(join(root, "home", "user", "elsewhere"))).toEqual([
+			"a.txt",
+		]);
+	});
+
+	test("a name that is no plain name is refused everywhere", async () => {
+		for (const name of ["../private.txt", ".trash", "a/b"]) {
+			await expect(files.read(name)).rejects.toThrow();
+			await expect(files.write(name, "x", assistant, true)).rejects.toThrow();
+			await expect(files.delete(name)).rejects.toThrow();
+		}
+	});
+
+	test("an error never carries a name", async () => {
+		const error = await files.read("MARKERname.txt").catch((e: Error) => e);
+		expect((error as Error).message).not.toContain("MARKERname");
+	});
+});
+
+describe("delete", () => {
+	test("goes to the trash, and the sweep removes it after 30 days", async () => {
+		await files.write("plan.md", "one", assistant, false);
+		await files.delete("plan.md");
+		expect((await files.list()).files).toEqual([]);
+		const trash = () => readdirSync(join(folder(), ".trash"));
+		expect(trash()).toEqual([`${clock}-plan.md`]);
+		clock += 29 * DAY;
+		await files.sweep();
+		expect(trash()).toHaveLength(1);
+		clock += 2 * DAY;
+		await files.sweep();
+		expect(trash()).toEqual([]);
+	});
+
+	test("the same name can be deleted twice", async () => {
+		for (const text of ["one", "two"]) {
+			await files.write("plan.md", text, assistant, false);
+			await files.delete("plan.md");
+			clock += 1;
+		}
+		expect(readdirSync(join(folder(), ".trash"))).toHaveLength(2);
+	});
+});

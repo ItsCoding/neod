@@ -102,6 +102,7 @@ describe("the exclusion list", () => {
 			db: {},
 			shellGate,
 			vm: { driver: {}, shellGate },
+			agentFiles: {},
 		};
 		registerToolModules(registry, deps, toolModules);
 		registerToolModules(registry, deps, [
@@ -1863,6 +1864,10 @@ const EXCLUDED_IN_REAL_REGISTRY: string[] = [
 ];
 const OFFERED: string[] = [
 	"activity_query",
+	"agent_files_delete",
+	"agent_files_list",
+	"agent_files_read",
+	"agent_files_write",
 	"attention_list",
 	"backups_status",
 	"container_logs",

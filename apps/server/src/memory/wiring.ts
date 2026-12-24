@@ -11,6 +11,7 @@ import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
 import type { Db } from "../db/open.js";
 import { memoryProject } from "../db/schema.js";
+import type { FilesService } from "../files/service.js";
 import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
@@ -20,6 +21,8 @@ import {
 	createAfterRestore,
 	createKeptRecord,
 } from "./after-restore.js";
+import { type AgentRights, createAgentRights } from "./agent-files/rights.js";
+import { type AgentFiles, createAgentFiles } from "./agent-files/store.js";
 import {
 	applyDecisions,
 	createDecisionLog,
@@ -115,6 +118,8 @@ export interface MemoryDeps {
 	 * Fetches the search model. Absent: nothing is downloaded, and the index has what it needs (the mock host's stand-in).
 	 */
 	fetch?: typeof fetch;
+	/** The login user's files: the shared folder "Agent files" is one of them. */
+	files?: FilesService;
 }
 
 /** The free bytes of the disk `path` is on. */
@@ -139,6 +144,8 @@ export interface Memory {
 	/** The short facts neod keeps, with their history. */
 	facts: Facts;
 	activity: Activity;
+	agentFiles?: AgentFiles;
+	agentRights: AgentRights;
 	places: MemoryLocations;
 	/** The raw folder on neod's disk and the ones beside it (deletions, index, model). */
 	dirs: ReturnType<typeof memoryDirs>;
@@ -255,6 +262,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 		record: (decision) => decisions.record(decision),
 		log,
 	});
+	const agentFiles =
+		deps.files && createAgentFiles({ db, files: deps.files, clock });
+	// what has lain in the trash of the shared folder long enough goes, once a day
+	let sweeping: ReturnType<typeof setInterval> | undefined;
 	const activity = createActivity({
 		db,
 		keys: createActivityKeys(deps.secrets),
@@ -484,6 +495,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		raw,
 		facts,
 		activity,
+		agentFiles,
+		agentRights: createAgentRights(db, clock),
 		places,
 		dirs,
 		decisions,
@@ -529,6 +542,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 		start() {
 			stopped = false;
 			started = true;
+			if (agentFiles) {
+				const sweep = () =>
+					void agentFiles.sweep().catch(failed("memory: the trash stayed"));
+				clearInterval(sweeping);
+				sweeping = setInterval(sweep, 86_400_000);
+				sweeping.unref();
+				sweep();
+			}
 			if (indexer) {
 				listeners.add(indexer.stored);
 				indexer.start();
@@ -537,6 +558,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		stop() {
 			stopped = true;
+			clearInterval(sweeping);
 			clearTimeout(retry);
 			keep.stop();
 			indexer?.stop();

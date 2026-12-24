@@ -3195,6 +3195,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			nas: nasStorage,
 			jobs,
+			...(deps.files && { files: deps.files }),
 			nasBind: deps.memory?.nasBind
 				? createMemoryNasBind(deps.host.helper)
 				: undefined,
@@ -3493,6 +3494,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 				}),
 				...(apps && { apps }),
+				...(memory?.agentFiles && {
+					agentFiles: { files: memory.agentFiles, rights: memory.agentRights },
+				}),
 				...(machinesOn && { vmDriver: deps.host.vm }),
 				options: deps.assistant,
 			})

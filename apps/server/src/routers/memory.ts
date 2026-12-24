@@ -1,5 +1,9 @@
 import {
 	JobId,
+	MemoryAgentContent,
+	MemoryAgentFileName,
+	MemoryAgentFolder,
+	MemoryAgentRights,
 	MemoryComputer,
 	MemoryConversation,
 	MemoryDelete,
@@ -23,6 +27,7 @@ import {
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { agentFolder } from "../memory/agent-files/views.js";
 import { MemoryLater } from "../memory/errors.js";
 import { MEMORY_EXPORT_PATH } from "../memory/export.js";
 import { IndexDown } from "../memory/index/client.js";
@@ -193,6 +198,50 @@ const computers = router({
 		}),
 });
 
+/** The shared folder "Agent files". No audit line carries a file name. */
+function shared(ctx: Context) {
+	const { agentFiles } = memoryOf(ctx);
+	if (!agentFiles)
+		throw new NeoError("UNAVAILABLE", "The shared folder is not available");
+	return agentFiles;
+}
+const AgentName = z.strictObject({ name: MemoryAgentFileName });
+
+const agentFiles = router({
+	list: panelOnly
+		.output(MemoryAgentFolder)
+		.query(({ ctx }) => agentFolder(ctx.deps.db, memoryOf(ctx).agentFiles)),
+	read: panelOnly
+		.input(AgentName.extend({ offset: z.number().int().min(0).optional() }))
+		.output(MemoryAgentContent)
+		.query(({ ctx, input }) => shared(ctx).read(input.name, input.offset)),
+	delete: panelOnly.input(AgentName).mutation(async ({ ctx, input }) => {
+		await shared(ctx).delete(input.name);
+		audit(ctx, "memory.agentFiles.delete");
+	}),
+	rights: panelOnly
+		.output(MemoryAgentRights)
+		.query(({ ctx }) => memoryOf(ctx).agentRights.get()),
+	setAssistant: panelOnly
+		.input(z.strictObject({ allowed: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			// more for the Assistant asks for the password, as a computer does
+			if (input.allowed && !memoryOf(ctx).agentRights.assistant())
+				consumeConfirmation(ctx);
+			memoryOf(ctx).agentRights.setAssistant(input.allowed);
+			audit(ctx, "memory.agentFiles.assistant", String(input.allowed));
+		}),
+	setComputer: panelOnly
+		.input(z.strictObject({ device: MemoryId, allowed: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			const rights = memoryOf(ctx).agentRights;
+			if (input.allowed && !rights.computer(input.device))
+				consumeConfirmation(ctx);
+			rights.setComputer(input.device, input.allowed);
+			audit(ctx, "memory.agentFiles.computer", input.device);
+		}),
+});
+
 const storage = router({
 	/** "Rebuild index": search goes on with the old one until the new one is complete. */
 	rebuild: panelOnly.mutation(async ({ ctx }) => {
@@ -292,6 +341,7 @@ export const memoryRouter = router({
 		.query(({ ctx }) => memoryOf(ctx).views.overview()),
 	projects,
 	computers,
+	agentFiles,
 	storage,
 	conversations: router({
 		/** A part of one conversation, from row `from` on. */

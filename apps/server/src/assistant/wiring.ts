@@ -32,6 +32,7 @@ import { registerShotsRoute } from "./shots-route.js";
 import { sweepInterrupted } from "./slot.js";
 import { createStore } from "./store.js";
 import { registerChatStream } from "./stream.js";
+import type { AgentFilesDeps } from "./tools/agent-files.js";
 import { shellModule } from "./tools/shell.js";
 import type { VmToolDeps } from "./tools/vm.js";
 import { createUsage } from "./usage.js";
@@ -83,6 +84,8 @@ export interface AssistantWiringDeps extends FilesGateDeps {
 	/** The app builder's service: `container_exec` and the class of its calls need it. Given only while Docker is on. */
 	apps?: AppService;
 	vmDriver?: VmToolDeps["driver"];
+	/** Memory's shared folder; given only while Memory is on. */
+	agentFiles?: AgentFilesDeps;
 	options?: AssistantOptions;
 }
 
@@ -172,6 +175,7 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 			dockerSecretValues: deps.dockerSecretValues,
 		}),
 		...(deps.apps && { apps: deps.apps }),
+		...(deps.agentFiles && { agentFiles: deps.agentFiles }),
 		// The VM tools' own gate is the run's shell gate: every call that types, clicks, runs a command or writes a file goes through it.
 		...(deps.vmDriver && { vm: { driver: deps.vmDriver, shellGate } }),
 	};
