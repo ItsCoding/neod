@@ -52,6 +52,7 @@ export * from "./machine-move.js";
 export * from "./machines.js";
 export * from "./maintenance.js";
 export * from "./memory.js";
+export * from "./memory-activity.js";
 export * from "./memory-facts.js";
 export * from "./memory-quote.js";
 export {
