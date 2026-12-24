@@ -1610,6 +1610,19 @@ describe("neod app-login guest", () => {
 		expect(listed).not.toMatch(/[0-9a-f]{64}/);
 	});
 
+	test("the list prints a stored name as one plain field", async () => {
+		const f = await guests();
+		await f.add();
+		f.db
+			.update(appPerson)
+			.set({ displayName: "Robin\u001b[2J" })
+			.where(eq(appPerson.kind, "guest"))
+			.run();
+		const listed = await f.guest("list");
+		expect(listed).not.toContain("\u001b");
+		expect(listed).toContain("Robin\\u{1b}[2J");
+	});
+
 	test("says who or what is missing", async () => {
 		const f = await guests();
 		await f.add();

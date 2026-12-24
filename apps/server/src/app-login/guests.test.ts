@@ -195,6 +195,8 @@ describe("guest accounts", () => {
 		for (const change of [
 			{ name: "  " },
 			{ name: "a".repeat(101) },
+			{ name: "Robin\nKim" },
+			{ name: "Robin\u001b[2J" },
 			{ email: "robin" },
 			{ shortName: "1a" },
 		])

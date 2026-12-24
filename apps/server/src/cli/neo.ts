@@ -496,7 +496,7 @@ function guestCommand(
 					guest.shortName,
 					guest.state,
 					guest.email,
-					guest.displayName,
+					printable(guest.displayName),
 					`apps: ${apps.join(", ") || "none"}`,
 					...(guest.inviteUntil === null
 						? []
@@ -510,7 +510,7 @@ function guestCommand(
 	const link = (name: string, made: { secret: string; expiresAt: number }) => {
 		if (!names) return;
 		io.out(
-			`Send this link to ${name}. It works once, until ${new Date(made.expiresAt).toISOString()}:`,
+			`Send this link to ${printable(name)}. It works once, until ${new Date(made.expiresAt).toISOString()}:`,
 		);
 		io.out(`https://${internalHost(LOGIN_LABEL, names)}/invite#${made.secret}`);
 	};

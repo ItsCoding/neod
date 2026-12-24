@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { GatewayLabel, RouteAuth } from "./gateway.js";
+import { hasUnsafeNameChar } from "./passkeys.js";
 
 // Sign in to apps with neod (feature `app-login`): what server and web share.
 
@@ -141,7 +142,14 @@ export const PersonId = z.string().regex(/^[0-9a-f]{32}$/);
 
 /** `guests.add`: `apps` are the ids of the addresses the guest may open from the start. */
 export const GuestAdd = z.strictObject({
-	name: z.string().trim().min(1).max(100),
+	name: z
+		.string()
+		.trim()
+		.min(1)
+		.max(100)
+		.refine((name) => !hasUnsafeNameChar(name), {
+			message: "A name is one line of plain characters.",
+		}),
 	email: PersonEmail,
 	shortName: GuestShortName,
 	apps: z.array(RouteId).max(100),

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
 	GuestShortName,
+	hasUnsafeNameChar,
 	NeoError,
 	PersonEmail,
 	type PersonState,
@@ -190,8 +191,11 @@ export function createGuests(
 
 		add(input, by) {
 			const name = input.name.trim();
-			if (name.length === 0 || name.length > 100)
-				throw new NeoError("INVALID", "A name is 1 to 100 letters.");
+			if (name.length === 0 || name.length > 100 || hasUnsafeNameChar(name))
+				throw new NeoError(
+					"INVALID",
+					"A name is one line of 1 to 100 plain characters.",
+				);
 			const email = PersonEmail.safeParse(input.email);
 			if (!email.success)
 				throw new NeoError("INVALID", "That is no e-mail address.");
