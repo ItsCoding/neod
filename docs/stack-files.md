@@ -77,26 +77,40 @@ A file is used only when:
 
 What the compose file names:
 
-- `include`, `extends`, `env_file` and `label_file` stay inside the stack folder, written from the folder or in full. A path that
-  starts with `~`, or a full path with `..` in it, is refused;
+- `include`, `extends`, `env_file` and `label_file` stay inside the stack folder, written from the folder or in full, on one
+  line. Refused: a part of the path that starts with `~`, a full path with `..` in it, and a line break, a tab or another control
+  character in the path (also once a variable is filled in, and also bytes that are not UTF-8);
 - `include` and `extends` name a file of the folder: not one from the network (a Git or OCI address), and without a variable.
-  neod follows them 16 files deep, 64 in all. An include inside an included file cannot give its own `env_file` or
+  A colon, a folder named `github.com` or a name ending in `.git` in such a path is refused, as Compose may take it for an address;
+- neod follows them 16 files deep, 64 files in all (a file that many services extend counts once). A file that others extend is
+  one document, without `---` lines. An `include` entry has only `path`, `env_file` and `project_directory`, written exactly
+  like this. An include inside an included file cannot give its own `env_file` or
   `project_directory` from the folder;
 - an `env_file` or `label_file` path may hold a variable (`${ENV_FILE:-app.env}`). Compose fills it in first, from a file of
-  neod's own that holds nothing but these texts, and the answer is judged by the same rules before Compose opens it;
+  neod's own that holds nothing but these texts, and the answer is judged by the same rules before Compose opens it. Not in a file
+  that is included with an env file, by the entry's `env_file` or by a `.env` in its folder (also the stack's own, for an include
+  from there), and not in what such a file extends or includes: Compose fills those in with other values. Write the path there;
 - a file that is named and is not there is refused, unless the entry says `required: false` or only a profile starts the service.
 
-neod reads only what it can read the way Compose does. It refuses a compose file that is not valid YAML (naming the line), not
-UTF-8, holds one of the unusual line breaks (U+0085, U+2028, U+2029), or uses YAML tags of its own. `!reset` and `!override` are
-accepted under the keys of a service that name no file (`ports`, `volumes`, `environment` and the like).
+neod reads only what it can read the way Compose does, and Compose's YAML reader is another one than neod's. It refuses a compose
+file, naming the line where it can, that:
+
+- is not valid YAML or not UTF-8, holds one of the unusual line breaks (U+0085, U+2028, U+2029), or starts with a `%YAML` or
+  `%TAG` line;
+- names a key twice in one mapping, or has a list, a mapping or an alias as a key, or a merge key `<<` with a tag;
+- has an anchor or alias name with other characters than letters, digits, `-` and `_`;
+- has a word without quotes that starts with `?` or `:` inside `{ }` or `[ ]`;
+- uses YAML tags of its own. `!reset` and `!override` are accepted directly at the keys of a service that name no file (`ports`,
+  `volumes`, `environment` and the like);
+- repeats so much through aliases and merge keys that it stands for more than 200,000 values beyond what is written (for all
+  files of a stack), or has more than 2,000 aliases in one document. Anchors shared by a hundred services are far below that.
 
 Anything else is refused with a sentence of neod's that names what it is about and says what to do: never what a file holds,
 where a link leads or what a variable stands for. It refuses the new deploy (and the editor's check, the compose tab, the list of
 `.env` variables) only: what runs keeps running and can be stopped, started and removed. For a stack without a frozen model those
 actions act on its containers directly, and `up` is refused.
 
-The check comes first and Compose reads afterwards. A program that keeps rewriting the folder at that moment is not fully shut
-out by it.
+neod judges the files as they are when the deploy starts.
 
 A seccomp profile file is copied into the stack's state folder (`profiles/`) as it was checked and approved, and the containers
 are made from the copy, also at an `up` after a `down`. When the file in the folder changes, the next deploy asks again. A stack

@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -94,6 +95,14 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 			projectDir: dir,
 		};
 		return { dir, work, project, reads };
+	}
+
+	/** A link in the stack's folder, here and in the dev target, in place of what is there. */
+	function link(s: ReturnType<typeof stack>, name: string, target: string) {
+		const path = join(s.dir, name);
+		rmSync(path, { force: true });
+		symlinkSync(target, path);
+		execFileSync("docker", ["exec", container, "ln", "-sfn", target, path]);
 	}
 
 	/** neod's gate as the deploy runs it: its own reading, then what Compose answers. */
@@ -199,23 +208,55 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 				"sub/.env": `MARK=${MARK}\n`,
 			},
 		],
+		[
+			"include-env-file",
+			{
+				"compose.yaml": `include: [sub/a.yaml]\n${web}`,
+				".env": "X=../../other/.env\n",
+				"sub/.env": "P=${X:-safe.env}\n",
+				"sub/a.yaml":
+					'services:\n  more:\n    image: busybox:1.37\n    env_file: "${P}"\n',
+				"sub/safe.env": "SAFE=1\n",
+			},
+		],
+		[
+			"escaped-line-break",
+			{
+				"compose.yaml": `${web}    env_file: "x\\Ny\${E:-}"\n`,
+				"x y": "SAFE=1\n",
+			},
+		],
+		[
+			"version-directive",
+			{
+				"compose.yaml": `%YAML 1.1\n---\nservices:\n  on:\n    ${EXT}\n  yes:\n    image: busybox:1.37\n    command: ['true']\n`,
+			},
+		],
+		[
+			"extends-in-two-documents",
+			{
+				"compose.yaml": `${web}    extends: {file: base.yaml, service: svc}\n`,
+				"base.yaml":
+					"services:\n  svc:\n    extends: {file: more.yaml, service: ok}\n---\nservices:\n  svc:\n    extends: {service: hidden}\n",
+				"more.yaml": `services:\n  ok:\n    image: busybox:1.37\n  hidden:\n    ${EXT}\n`,
+			},
+		],
+		[
+			"include-key",
+			{
+				"compose.yaml": `include:\n  - path: sub/a.yaml\n    Env_File: ../other/.env\n${web}`,
+				"sub/a.yaml":
+					"services:\n  more:\n    image: busybox:1.37\n    environment:\n      MARK: ${MARK}\n",
+			},
+		],
 	])(
 		"%s: Compose takes in the other folder's file, and neod refuses it first",
 		async (name, files) => {
 			const s = stack(name, files);
 			// (the included file's `.env` leads to the other folder's)
-			if (name === "empty-env-list") {
-				rmSync(join(s.dir, "sub/.env"));
-				execFileSync("docker", [
-					"exec",
-					container,
-					"ln",
-					"-sfn",
-					"../../other/.env",
-					join(s.dir, "sub/.env"),
-				]);
-				execFileSync("ln", ["-s", "../../other/.env", join(s.dir, "sub/.env")]);
-			}
+			if (name === "empty-env-list") link(s, "sub/.env", "../../other/.env");
+			// (the name the escape stands for; a plain file `x y` lies beside it)
+			if (name === "escaped-line-break") link(s, "x\u0085y", "../other/.env");
 			expect(await seen(s)).toContain(MARK);
 			const refused = await gate(s);
 			expect(refused.length).toBeGreaterThan(0);
@@ -267,8 +308,10 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 		[
 			"ordinary-variables",
 			{
-				"compose.yaml": `x-common: &common\n  restart: "no"\n${web}    <<: *common\n    env_file:\n      - \${ENV_FILE:-app.env}\n      - path: \${NOPE}\n        required: false\n      - path: local.env\n        required: false\n    label_file: labels\n`,
+				"compose.yaml": `x-common: &common\n  restart: "no"\n${web}    <<: *common\n    env_file:\n      - \${ENV_FILE:-app.env}\n      - path: \${NOPE}\n        required: false\n      - path: local.env\n        required: false\n      - \${NAMED:-über-😀.env}\n    label_file: labels\n`,
 				"app.env": "FROM_APP=1\n",
+				// (the file neod writes for Compose holds this name in escapes only)
+				"über-😀.env": "FROM_NAMED=1\n",
 				labels: "a=b\n",
 			},
 		],
@@ -280,7 +323,7 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 				"base.env": "FROM_BASE=1\n",
 				"plain.yaml": "services: {}\n",
 				"sub/a.yaml":
-					'services:\n  more:\n    image: busybox:1.37\n    command: ["sleep", "600"]\n    env_file: "${INNER}"\n',
+					'services:\n  more:\n    image: busybox:1.37\n    command: ["sleep", "600"]\n    env_file: inner.env\n    environment:\n      FROM_INCLUDE: "${INNER}"\n',
 				"sub/.env": "INNER=inner.env\n",
 				"sub/inner.env": "FROM_INNER=1\n",
 			},

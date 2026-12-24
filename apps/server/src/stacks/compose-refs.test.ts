@@ -409,13 +409,16 @@ describe("a path with a variable is filled in by Compose and judged before it is
 		);
 	});
 
-	test("an included file's variable, with the values of that include", async () => {
+	test("an included file's variable, where the include brings an env file, is refused", async () => {
 		const row = await make(`include: [sub/a.yaml]\n${web}`, {
 			"sub/a.yaml":
 				'services:\n  more:\n    image: busybox:1.36\n    env_file: "${WHERE}"\n',
 			"sub/.env": "WHERE=../../other/.env\n",
 		});
-		await refused(row, AWAY);
+		await refused(
+			row,
+			"holds a variable in a file that is included with an env file",
+		);
 	});
 
 	test("what the variable stands for is in no sentence, it may be a secret", async () => {

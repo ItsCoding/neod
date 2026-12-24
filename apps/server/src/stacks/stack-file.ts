@@ -18,6 +18,7 @@ import { readTextOrNull } from "./compose-file.js";
 import {
 	type ComposeRefs,
 	composeRefs,
+	folderOf,
 	MAX_YAML,
 	variableRefIssues,
 } from "./compose-refs.js";
@@ -147,6 +148,8 @@ export interface ReadsInput {
 	composeDir: string;
 	projectDir: string;
 	home?: string | null;
+	/** A second folder of the stack's own files, for a compose text in a private folder of neod's that names it in full. */
+	also?: string;
 	/** `composeFile` is a text neod holds itself. */
 	own?: boolean;
 	/** Compose is given env files of neod's own, so it does not read the `.env` of the folder. */
@@ -159,7 +162,11 @@ export const stackReader =
 	(path: string, max: number): string | null =>
 		o.own && path === o.composeFile
 			? readTextOrNull(path)
-			: readStackFile(path, { root: o.projectDir, home: o.home ?? null }, max);
+			: readStackFile(
+					path,
+					{ root: folderOf(path, o), home: o.home ?? null },
+					max,
+				);
 
 /**
  * What `compose config` would read of a stack's folder, judged before it does (its own messages quote what it reads): the
@@ -175,6 +182,7 @@ export function composeReads(o: ReadsInput): ComposeRefs {
 		composeFile: o.composeFile,
 		base: o.composeDir,
 		projectDir: o.projectDir,
+		...(o.also ? { also: o.also } : {}),
 		read: stackReader(o),
 		strict: true,
 	});
@@ -211,6 +219,7 @@ export async function readsProblem(
 				},
 				work,
 				projectDir: o.projectDir,
+				...(o.also ? { also: o.also } : {}),
 				read: stackReader(o),
 			});
 	return first?.message ?? null;
