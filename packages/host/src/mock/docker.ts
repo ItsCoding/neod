@@ -1168,6 +1168,12 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					"CONFLICT",
 					`conflict: unable to delete ${bare.slice(0, 12)} (cannot be forced) - image is being used by running container ${user.id.slice(0, 12)}`,
 				);
+			// as Docker does: an id stands for one name at most
+			if (img.repoTags.length > 1)
+				throw new NeoError(
+					"CONFLICT",
+					`conflict: unable to delete ${bare.slice(0, 12)} (must be forced) - image is referenced in multiple repositories`,
+				);
 			images.delete(img.id);
 		},
 
