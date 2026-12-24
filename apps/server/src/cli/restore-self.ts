@@ -576,15 +576,16 @@ export async function restoreSelf(
 
 		// Before the database is put in place, everybody is signed out of it. A backup without one is refused by the swap.
 		const database = SELF_MOUNTS.find((m) => m.swap === "database");
-		const stagedDb = database && join(restoredPathOf(staged, database), "neo.db");
-		if (
-			stagedDb &&
-			existsSync(stagedDb) &&
-			!signEverybodyOut(stagedDb, deps.now())
-		) {
+		const stagedDb =
+			database && join(restoredPathOf(staged, database), "neo.db");
+		const why =
+			stagedDb && existsSync(stagedDb)
+				? signEverybodyOut(stagedDb, deps.now())
+				: null;
+		if (why !== null) {
 			await rm(staged, { recursive: true, force: true });
 			io.err(
-				"The database of this backup could not be prepared; nothing was changed.",
+				`The database of this backup could not be prepared (${why}); nothing was changed. Try an older backup with --snapshot.`,
 			);
 			return X.failed;
 		}

@@ -812,7 +812,7 @@ describe("the sign-ins of a restored database", () => {
 			X.failed,
 		);
 		expect(err.join("\n")).toContain(
-			"The database of this backup could not be prepared; nothing was changed.",
+			"The database of this backup could not be prepared (SQLITE_NOTADB); nothing was changed. Try an older backup with --snapshot.",
 		);
 		expect(systemctl).toEqual([]);
 		expect(text(paths.secretKey)).toBe("fresh key");

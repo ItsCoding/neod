@@ -33,12 +33,15 @@ export const KEPT_TABLES: readonly string[] = [
 	"totp_recovery_code",
 ];
 
-/** Signs everybody out in the database file at `database` (not yet in use). False: it could not; the restore must not go on. */
-export function signEverybodyOut(database: string, now: number): boolean {
+/**
+ * Signs everybody out in the database file at `database` (not yet in use). Null: done. Else why not, as the error code of
+ * SQLite or the file system (nothing of the data): the restore must not go on.
+ */
+export function signEverybodyOut(database: string, now: number): string | null {
 	let client: Database.Database | null = null;
 	try {
 		// A link could name another file: only a plain file is written.
-		if (!lstatSync(database).isFile()) return false;
+		if (!lstatSync(database).isFile()) return "NOT_A_FILE";
 		const open = new Database(database, { fileMustExist: true });
 		client = open;
 		open.pragma("secure_delete = ON");
@@ -87,9 +90,12 @@ export function signEverybodyOut(database: string, now: number): boolean {
 					.run(now);
 		})();
 		// The swap moves the database file alone: leaving write-ahead mode puts all of the change into it.
-		return open.pragma("journal_mode = DELETE", { simple: true }) === "delete";
-	} catch {
-		return false;
+		return open.pragma("journal_mode = DELETE", { simple: true }) === "delete"
+			? null
+			: "SQLITE_BUSY";
+	} catch (error) {
+		const code = (error as { code?: unknown }).code;
+		return typeof code === "string" ? code : "UNKNOWN";
 	} finally {
 		client?.close();
 	}

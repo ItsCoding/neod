@@ -508,7 +508,7 @@ describe("restoring neod", () => {
 		await rig.done(jobId);
 		const view = rig.h.jobs.get(jobId);
 		expect(view?.state).toBe("failed");
-		expect(view?.message).toContain("could not be prepared");
+		expect(view?.message).toContain("could not be prepared (SQLITE_NOTADB)");
 		const containers = await rig.h.host.docker.containers({ project: "app" });
 		expect(containers.some((c) => c.state === "running")).toBe(true);
 		expect(existsSync(join(paths.restoredRoot, NEO_SELF_STOPPED_FILE))).toBe(

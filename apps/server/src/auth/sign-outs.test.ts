@@ -72,7 +72,7 @@ const read = (path: string, sql: string): unknown[] => {
 describe("signEverybodyOut", () => {
 	test("everybody is signed out", () => {
 		const path = seeded();
-		expect(signEverybodyOut(path, NOW)).toBe(true);
+		expect(signEverybodyOut(path, NOW)).toBeNull();
 		for (const table of [
 			"app_grant",
 			"login_approval",
@@ -110,23 +110,26 @@ describe("signEverybodyOut", () => {
 
 	test("the change is in the database file itself", () => {
 		const path = seeded();
-		expect(signEverybodyOut(path, NOW)).toBe(true);
+		expect(signEverybodyOut(path, NOW)).toBeNull();
 		expect(existsSync(`${path}-wal`)).toBe(false);
 		expect(existsSync(`${path}-shm`)).toBe(false);
 		const alone = join(folder(), "neo.db");
 		copyFileSync(path, alone);
 		expect(read(alone, "select * from app_grant")).toEqual([]);
 		expect(
-			read(alone, "select count(*) as live from session where revoked_at is null"),
+			read(
+				alone,
+				"select count(*) as live from session where revoked_at is null",
+			),
 		).toEqual([{ live: 0 }]);
 	});
 
-	test("a database somebody else holds open gives false", () => {
+	test("a database somebody else holds open is not ready", () => {
 		const path = seeded();
 		const other = openDb(path);
 		cleanup.push(() => other.$client.close());
 		other.$client.prepare("select count(*) from session").get();
-		expect(signEverybodyOut(path, NOW)).toBe(false);
+		expect(signEverybodyOut(path, NOW)).toMatch(/^SQLITE_BUSY/);
 	}, 20_000);
 
 	test("a database without the newer tables is fine", () => {
@@ -136,37 +139,37 @@ describe("signEverybodyOut", () => {
 			"create table session (id text primary key, revoked_at integer); insert into session values ('s', null)",
 		);
 		client.close();
-		expect(signEverybodyOut(path, NOW)).toBe(true);
+		expect(signEverybodyOut(path, NOW)).toBeNull();
 		expect(read(path, "select revoked_at from session")).toEqual([
 			{ revoked_at: NOW },
 		]);
 	});
 
-	test("a file that is no database gives false", () => {
+	test("a file that is no database is told by SQLite's code", () => {
 		const path = join(folder(), "neo.db");
 		writeFileSync(path, "not a database, only some text\n".repeat(20));
-		expect(signEverybodyOut(path, NOW)).toBe(false);
+		expect(signEverybodyOut(path, NOW)).toBe("SQLITE_NOTADB");
 	});
 
-	test("a missing file gives false and is not created", () => {
+	test("a missing file is said and is not created", () => {
 		const path = join(folder(), "neo.db");
-		expect(signEverybodyOut(path, NOW)).toBe(false);
+		expect(signEverybodyOut(path, NOW)).toBe("ENOENT");
 		expect(existsSync(path)).toBe(false);
 	});
 
-	test("a link in place of the database gives false and leaves the other file alone", () => {
+	test("a link in place of the database leaves the other file alone", () => {
 		const target = seeded();
 		const before = readFileSync(target);
 		const path = join(folder(), "neo.db");
 		symlinkSync(target, path);
-		expect(signEverybodyOut(path, NOW)).toBe(false);
+		expect(signEverybodyOut(path, NOW)).toBe("NOT_A_FILE");
 		expect(readFileSync(target).equals(before)).toBe(true);
 	});
 
 	test("can run twice", () => {
 		const path = seeded();
-		expect(signEverybodyOut(path, NOW)).toBe(true);
-		expect(signEverybodyOut(path, NOW + 1)).toBe(true);
+		expect(signEverybodyOut(path, NOW)).toBeNull();
+		expect(signEverybodyOut(path, NOW + 1)).toBeNull();
 		expect(
 			read(path, "select revoked_at from session where id = 'live'"),
 		).toEqual([{ revoked_at: NOW }]);

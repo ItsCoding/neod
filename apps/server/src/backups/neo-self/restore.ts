@@ -185,16 +185,17 @@ export function createNeoRestoreJob(
 						throw new Error(`this backup holds no ${what.slice(2)}`);
 				}
 				// before a stack is stopped: nobody is signed in to the neod that starts from this database
-				if (
-					!signEverybodyOut(
-						join(folder, "neo-self/database/neo.db"),
-						deps.stack.clock(),
-					)
-				)
+				const why = signEverybodyOut(
+					join(folder, "neo-self/database/neo.db"),
+					deps.stack.clock(),
+				);
+				if (why !== null)
 					throw new Error(
-						"the database of this backup could not be prepared; nothing was changed",
+						`the database of this backup could not be prepared (${why}); nothing was changed`,
 					);
-				ctx.log("In the restored database everybody is signed out.");
+				ctx.log(
+					"In the restored database everybody is signed out. Each browser is approved again: the power button, or sudo neo device approve.",
+				);
 				await writeFile(
 					join(folder, "meta.json"),
 					`${JSON.stringify(p.meta)}\n`,
