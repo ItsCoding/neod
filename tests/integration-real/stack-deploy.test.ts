@@ -36,6 +36,12 @@ const BUSYBOX = TEST_IMAGES.busybox?.tag ?? "busybox:1.37";
 const SECRET = "neo-t-secret-value-1";
 const STACKS_STATE = "/var/lib/neo/stacks";
 const DIR_STACK = "/srv/neo-t-dirstack";
+/** A folder that stacks share, outside every stack's own: a build may name it without a question. */
+const SHARED = "/srv/neo-t-wall-shared";
+/** The line of a deploy log that says Compose was limited. */
+const LIMITED =
+	"Compose may open only this stack's own folder and what it needs to run";
+const OLD_UNIT = "/etc/systemd/system/neo.service.d/zz-neo-t-old-filter.conf";
 const RB_REPO = `${REGISTRY}/neo-test/p-rb`;
 
 let api: Api;
@@ -52,7 +58,20 @@ const names = [
 	"vols2",
 	"envsrc",
 	"keep",
+	"linked",
+	"cancel",
+	"off",
+	"oldunit",
+	"cache",
 ];
+const jobLog = (jobId: string): string =>
+	ok(["cat", `/var/lib/neo/jobs/${jobId}/log`]);
+/** The Home items of the limit on what Compose may open. */
+const wallItems = () =>
+	api
+		.query<{ id: string; title: string; detail: string }[]>("attention.list")
+		.filter((item) => item.id.startsWith("compose-wall"));
+const wallCheck = (): string => run(["neo", "docker", "wall-check"]).out;
 const stackName = (short: string) => `neo-t-${short}`;
 
 /** The last lines of neo's journal, for a call that failed with an internal error. */
@@ -212,7 +231,8 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 			if (ids.length > 0) run(["docker", "rm", "-f", "-v", ...ids]);
 		}
 		cleanupInnerDocker();
-		sh(`rm -rf ${DIR_STACK} /srv/stacks/neo-t-* /srv/stacks/dbg`);
+		sh(`rm -rf ${DIR_STACK} ${SHARED} /srv/stacks/neo-t-* /srv/stacks/dbg`);
+		sh(`rm -f ${OLD_UNIT}`);
 		run([
 			"bash",
 			`${remote}/a/neo/install/uninstall.sh`,
@@ -316,8 +336,10 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 				publicHostname: null,
 				deploy: false,
 			});
-			const { job } = await deploy("dir");
+			const { jobId, job } = await deploy("dir");
 			expect(job.state, job.message).toBe("succeeded");
+			// the owner's folder, and Compose limited to it
+			expect(jobLog(jobId)).toContain(LIMITED);
 			const id = containerIds("dir")[0] ?? "";
 			expect(ok(["docker", "exec", id, "printenv", "GREETING"]).trim()).toBe(
 				"from-dotenv",
@@ -687,6 +709,223 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 			expect(volumes()).not.toContain(`${stackName("vols2")}_data`);
 			expect(containerIds("vols")).toEqual([]);
 			ok(["docker", "volume", "rm", `${stackName("vols")}_data`]);
+		},
+		15 * MINUTES,
+	);
+
+	// ---- the limit on what Compose may open (docs/stack-files.md) ----
+
+	it("neod itself sets the limit: wall-check says yes twice, verify.sh passes it, Home has nothing to say", () => {
+		const out = wallCheck();
+		expect(out).toContain("from this shell: yes");
+		expect(out).toContain("neod itself:     yes");
+		expect(wallItems()).toEqual([]);
+		const verify = run(
+			["bash", `${remote}/a/neo/install/verify.sh`],
+			undefined,
+			10 * MINUTES,
+		);
+		expect(verify.out).toContain(
+			"PASS  neod limits what Compose may open (its own answer)",
+		);
+	});
+
+	it(
+		"a build through a link to a shared folder deploys, and runs from that folder by name afterwards",
+		async () => {
+			const image = `${REGISTRY}/neo-test/plinked:1`;
+			const dir = `/srv/stacks/${stackName("linked")}`;
+			sh(
+				`mkdir -p ${SHARED} && printf 'from-shared\\n' > ${SHARED}/msg.txt && chmod -R a+rX ${SHARED}`,
+			);
+			create(
+				"linked",
+				`services:\n  web:\n    build:\n      context: ./app\n      additional_contexts:\n        lib: ./lib\n    image: ${image}\n    command: ["sleep", "3600"]\n`,
+			);
+			sh(
+				`mkdir -p ${dir}/app && printf 'FROM ${BUSYBOX}\\nCOPY --from=lib msg.txt /msg.txt\\n' > ${dir}/app/Dockerfile && ln -s ${SHARED} ${dir}/lib && chown -R -h neo:neo ${dir}`,
+			);
+			// a link is asked about once, as before
+			await deploy("linked");
+			const { approval } = api.query<{
+				approval: { token: string; risks: string[] } | null;
+			}>("stacks.get", { name: stackName("linked") });
+			expect(approval?.risks).toEqual(["bind_outside_roots"]);
+			const approved = api.do<{ jobId: string }>("stacks.approve", {
+				name: stackName("linked"),
+				opId: api.opId(),
+				acknowledge: approval?.risks ?? [],
+				token: approval?.token ?? "",
+			});
+			const job = await api.job(approved.jobId, 10 * MINUTES);
+			expect(job.state, job.message).toBe("succeeded");
+			const log = jobLog(approved.jobId);
+			expect(log).toContain(LIMITED);
+			expect(log).toContain(`lib leads to ${SHARED}`);
+			const frozen = ok([
+				"cat",
+				`${STACKS_STATE}/${stackDetail("linked").id}/frozen.json`,
+			]);
+			expect(frozen).toContain(SHARED);
+			expect(frozen).not.toContain(`${dir}/lib`);
+			const message = () =>
+				ok([
+					"docker",
+					"exec",
+					containerIds("linked")[0] ?? "",
+					"cat",
+					"/msg.txt",
+				]).trim();
+			expect(message()).toBe("from-shared");
+
+			// the link now leads to another stack's folder, and the image is gone: the `up` builds it again, from where
+			// the deploy judged the link to lead
+			sh(`ln -sfn /srv/stacks/${stackName("inline")} ${dir}/lib`);
+			for (const action of ["down", "up"] as const) {
+				const { jobId } = api.do<{ jobId: string }>("stacks.action", {
+					name: stackName("linked"),
+					action,
+					opId: api.opId(),
+				});
+				const done = await api.job(jobId, 10 * MINUTES);
+				expect(done.state, `${action}: ${done.message}`).toBe("succeeded");
+				if (action === "down") ok(["docker", "rmi", image]);
+			}
+			expect(message()).toBe("from-shared");
+		},
+		30 * MINUTES,
+	);
+
+	it(
+		"a deploy cancelled in the middle of a build leaves no process of Compose or its builder",
+		async () => {
+			const dir = `/srv/stacks/${stackName("cancel")}`;
+			create(
+				"cancel",
+				`services:\n  web:\n    build: ./app\n    image: ${REGISTRY}/neo-test/pcancel:1\n`,
+			);
+			sh(
+				`mkdir -p ${dir}/app && printf 'FROM ${BUSYBOX}\\nRUN sleep 617\\n' > ${dir}/app/Dockerfile && chown -R neo:neo ${dir}`,
+			);
+			const started = api.do<{ jobId: string }>("stacks.deploy", {
+				name: stackName("cancel"),
+				opId: api.opId(),
+				acknowledge: [],
+			});
+			const clients = () =>
+				run([
+					"pgrep",
+					"-af",
+					"docker-compose|docker-buildx|setpriv",
+				]).out.trim();
+			await waitFor(
+				"the build to sleep",
+				() => run(["pgrep", "-f", "sleep 617"]).status === 0,
+				5 * MINUTES,
+				1000,
+			);
+			expect(clients()).not.toBe("");
+			api.do("jobs.cancel", { id: started.jobId });
+			const job = await api.job(started.jobId, 5 * MINUTES);
+			expect(job.state).toBe("failed");
+			await waitFor(
+				"Compose and the builder to be gone",
+				() =>
+					clients() === "" && run(["pgrep", "-f", "sleep 617"]).status !== 0,
+				MINUTES,
+				1000,
+			);
+			expect(stackDetail("cancel").deployedRev).toBeNull();
+		},
+		20 * MINUTES,
+	);
+
+	it(
+		"switched off in neo.env: a deploy says so, Home says so, and jobs are not limited",
+		async () => {
+			setEnv("NEO_COMPOSE_WALL", "off");
+			sh("systemctl restart neo.service");
+			try {
+				await api.waitHealthy();
+				const [item] = await waitFor(
+					"the Home item",
+					() => (wallItems().length > 0 ? wallItems() : undefined),
+					2 * MINUTES,
+					1000,
+				);
+				expect(item?.detail).toContain("It is switched off");
+				expect(wallCheck()).toContain("It is switched off");
+				create("off", web('["sleep", "3600"]'));
+				const { jobId, job } = await deploy("off");
+				expect(job.state, job.message).toBe("succeeded");
+				expect(jobLog(jobId)).toContain(
+					"Compose runs without its second protection: it is switched off",
+				);
+				expect(jobLog(jobId)).not.toContain(LIMITED);
+			} finally {
+				setEnv("NEO_COMPOSE_WALL", "on");
+				sh("systemctl restart neo.service");
+				await api.waitHealthy();
+			}
+		},
+		15 * MINUTES,
+	);
+
+	it(
+		"a local build cache written as a relative path lands in the stack's folder",
+		async ({ skip }) => {
+			// the daemon's own store cannot export a cache unless it is containerd's
+			skip(
+				!ok(["docker", "info", "--format", "{{.DriverStatus}}"]).includes(
+					"io.containerd",
+				),
+				"the daemon keeps its images itself: no local cache export",
+			);
+			const dir = `/srv/stacks/${stackName("cache")}`;
+			create(
+				"cache",
+				`services:\n  web:\n    image: ${REGISTRY}/neo-test/pcache:1\n    command: ["sleep", "3600"]\n    build:\n      context: ./app\n      cache_to:\n        - type=local,dest=./cache\n`,
+			);
+			sh(
+				`mkdir -p ${dir}/app && printf 'FROM ${BUSYBOX}\\n' > ${dir}/app/Dockerfile && chown -R neo:neo ${dir}`,
+			);
+			const { job } = await deploy("cache");
+			expect(job.state, job.message).toBe("succeeded");
+			expect(ok(["ls", `${dir}/cache`])).toContain("index.json");
+		},
+		20 * MINUTES,
+	);
+
+	it(
+		"this neod with a neo.service that lacks the capset line: Home says why, deploys work and are limited",
+		async () => {
+			// the unit's system call filter as it was before
+			sh(
+				`mkdir -p /etc/systemd/system/neo.service.d && printf '[Service]\\nSystemCallFilter=\\nSystemCallFilter=@system-service\\nSystemCallFilter=~@privileged @resources\\n' > ${OLD_UNIT}`,
+			);
+			sh("systemctl daemon-reload && systemctl restart neo.service");
+			try {
+				await api.waitHealthy();
+				const [item] = await waitFor(
+					"the Home item",
+					() => (wallItems().length > 0 ? wallItems() : undefined),
+					2 * MINUTES,
+					1000,
+				);
+				expect(item?.detail).toContain(
+					"The unit neod runs in does not allow it",
+				);
+				expect(wallCheck()).toContain("neod itself:     no:");
+				// the server's own calls (a create reads the file with Compose) work as before; a job has no such filter
+				create("oldunit", web('["sleep", "3600"]'));
+				const { jobId, job } = await deploy("oldunit");
+				expect(job.state, job.message).toBe("succeeded");
+				expect(jobLog(jobId)).toContain(LIMITED);
+			} finally {
+				sh(`rm -f ${OLD_UNIT}`);
+				sh("systemctl daemon-reload && systemctl restart neo.service");
+				await api.waitHealthy();
+			}
 		},
 		15 * MINUTES,
 	);

@@ -314,6 +314,59 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(stateOf()).toBe("stopped");
 		});
 
+		it("a stack whose folder lies on the share is built and started with Compose limited to that folder", async () => {
+			const folder = `${NFS_EXPORT}/proj`;
+			const written = onServer([
+				"bash",
+				"-c",
+				[
+					`rm -rf ${folder}`,
+					`mkdir -p ${folder}/app`,
+					`printf 'FROM ${BUSYBOX}\\nCOPY msg.txt /msg.txt\\n' > ${folder}/app/Dockerfile`,
+					`printf 'from-the-share\\n' > ${folder}/app/msg.txt`,
+					`printf 'GREETING=from-the-env-file\\n' > ${folder}/app.env`,
+					`printf 'services:\\n  web:\\n    build: ./app\\n    image: localhost:5000/neo-test/pnas:1\\n    env_file: app.env\\n    command: ["sleep", "3600"]\\n' > ${folder}/compose.yaml`,
+					`chmod -R 0777 ${folder}`,
+				].join(" && "),
+			]);
+			expect(written.status, written.stderr).toBe(0);
+			host.api.do("stacks.create", {
+				opId: host.api.opId(),
+				name: "neo-t-nasdir",
+				source: {
+					kind: "directory",
+					path: `${SHARE}/proj`,
+					composeFile: "compose.yaml",
+				},
+				tags: [],
+				description: "",
+				env: [],
+				internal: null,
+				publicHostname: null,
+				deploy: false,
+			});
+			const started = host.api.do<{ jobId: string }>("stacks.deploy", {
+				name: "neo-t-nasdir",
+				opId: host.api.opId(),
+				acknowledge: [],
+			});
+			const job = await host.api.job(started.jobId, 10 * MINUTES);
+			expect(job.state, job.message).toBe("succeeded");
+			expect(sh(`cat /var/lib/neo/jobs/${started.jobId}/log`)).toContain(
+				"Compose may open only this stack's own folder and what it needs to run",
+			);
+			const id = sh(
+				"docker ps -q --filter label=com.docker.compose.project=neo-t-nasdir",
+			).trim();
+			expect(run(["docker", "exec", id, "cat", "/msg.txt"]).out.trim()).toBe(
+				"from-the-share",
+			);
+			expect(
+				run(["docker", "exec", id, "printenv", "GREETING"]).out.trim(),
+			).toBe("from-the-env-file");
+			run(["docker", "rm", "-f", "-v", id]);
+		});
+
 		it("an NFS volume of a share has exactly the fixed options and labels, and two containers share what one writes", () => {
 			host.api.do("docker.volumes.create", {
 				name: VOLUME,
