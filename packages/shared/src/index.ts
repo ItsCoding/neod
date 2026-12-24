@@ -58,7 +58,7 @@ export {
 	programName,
 	touchesSecretFile,
 } from "./memory-reach.js";
-export { KINDS as MEMORY_KINDS } from "./memory-rows.js";
+export { KINDS as MEMORY_KINDS, withoutPasteTags } from "./memory-rows.js";
 export {
 	isSecretFile,
 	namesSecretFile,

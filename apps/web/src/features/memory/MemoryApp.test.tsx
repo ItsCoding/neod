@@ -376,6 +376,21 @@ describe("a conversation", () => {
 			conversation(rows, { next: 46 }),
 		);
 	});
+	test("shows a paste as text, without the marks around it", async () => {
+		api.memory.conversations.get.query.mockResolvedValue(
+			conversation(
+				[
+					row(1, {
+						text: '<pasted_content id="a1">\nTypeError: x\n</pasted_content id="a1">\nWhy does it fail?',
+					}),
+				],
+				{ next: 2 },
+			),
+		);
+		renderMemory("/memory/c/s-pdf");
+		const shown = await text(/Why does it fail/);
+		expect(shown.textContent).toBe("TypeError: x\nWhy does it fail?");
+	});
 
 	test("a command whose output was left out says so, another one says it had none", async () => {
 		api.memory.conversations.get.query.mockResolvedValue(

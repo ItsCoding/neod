@@ -370,6 +370,19 @@ describe("values of the project's files of secrets", () => {
 		expect(neod.bytes()).not.toContain("VALUE");
 	});
 
+	it("are cut out of a paste, which is sent with the words around it", async () => {
+		const { neod, got } = await sent([
+			typed(
+				`<pasted_content id="a1">\nKEEP_LOG refused ${VALUE}\n</pasted_content id="a1">\nwhy does the build fail? <task-notification>KEEP_OUT</task-notification>`,
+			),
+		]);
+		expect(got[0]?.text).toContain("KEEP_LOG refused [secret removed");
+		expect(got[0]?.text).toContain("why does the build fail?");
+		expect(neod.bytes()).not.toContain("VALUE");
+		expect(neod.bytes()).not.toContain("KEEP_OUT");
+		expect(neod.bytes()).toContain('"title":"why does the build fail?"');
+	});
+
 	it("go without the names they stand under, in a message, an answer and code", async () => {
 		const { neod } = await sent(
 			[

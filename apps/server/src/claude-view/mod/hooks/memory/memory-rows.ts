@@ -47,15 +47,62 @@ const HIDDEN = [
 	"user-memory-input",
 	"tool_use_error",
 	"fork-boilerplate",
+	"bash-input",
 	"bash-stdout",
 	"bash-stderr",
+	"command-name",
+	"command-message",
+	"command-args",
+	"command-contents",
+	"persisted-output",
+	"interrupted-output",
+	"partial-response",
+	"previous-conversation",
+	"repl-output",
+	"webhook-payload",
+	"system-note",
+	"mcp-server-note",
+	"mcp-resource-update",
+	"mcp-polling-update",
+	"preview-annotation-context",
+	"launch-selected-element",
+	"tools-used-before-summary",
+	"sandbox_violations",
+	"memory_updates",
+	"memory_listing",
+	"memory_listing_additions",
+	"user_memory_snapshot",
+	"claude_md",
 ];
-const HIDDEN_BLOCK = new RegExp(
-	`<(${HIDDEN.join("|")})(?=[\\s>/])[^>]*>[\\s\\S]*?(?:</\\1>|$)`,
-	"g",
-);
-// A message that starts with a tag like `<some-wrapper>` is one a program wrote.
-const WRAPPER = /^<[a-z]+[-_][a-z0-9_-]*(?=[\s>/])/i;
+// Such a block goes wherever it stands. One without an end takes the rest where it begins a line; within a line somebody wrote the
+// word. Any other tag is what the person typed or pasted, `<pasted_content>` around a paste among them: it stays, so that a
+// reader can tell the paste from the person's own words.
+const HIDDEN_TAG = new RegExp(`<(${HIDDEN.join("|")})(?=[\\s>/])[^>]*>`, "g");
+function withoutHidden(text: string): string {
+	let out = "";
+	let from = 0;
+	/** Names without another end further on, so that a long text is gone through once. */
+	const open = new Set<string>();
+	for (const tag of text.matchAll(HIDDEN_TAG)) {
+		if (tag.index < from) continue;
+		const name = tag[1] as string;
+		const end = open.has(name) ? -1 : text.indexOf(`</${name}>`, tag.index);
+		if (end >= 0) {
+			out += text.slice(from, tag.index);
+			from = end + name.length + 3;
+			continue;
+		}
+		open.add(name);
+		const line = text.lastIndexOf("\n", tag.index - 1) + 1;
+		if (tag.index === 0 || text.slice(line, tag.index).trim() === "")
+			return out + text.slice(from, tag.index);
+	}
+	return out + text.slice(from);
+}
+const PASTE_TAG = /<\/?pasted_content(?=[\s>])[^<>]{0,200}>\n?/g;
+/** A message as it reads without the marks around what was pasted. */
+export const withoutPasteTags = (text: string): string =>
+	text.replace(PASTE_TAG, "").trim();
 const NOT_TYPED = [
 	"[Request interrupted by user",
 	"This session is being continued from a previous conversation",
@@ -68,8 +115,8 @@ function typedText(raw: string): string | null {
 		const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(raw)?.[1];
 		return `${name.trim()} ${args?.trim() ?? ""}`.trim();
 	}
-	const text = raw.replace(HIDDEN_BLOCK, "").trim();
-	if (text === "" || WRAPPER.test(text)) return null;
+	const text = withoutHidden(raw).trim();
+	if (withoutPasteTags(text) === "") return null;
 	return NOT_TYPED.some((start) => text.startsWith(start)) ? null : text;
 }
 
@@ -649,10 +696,16 @@ export function plainName(name: string): string {
 	return clean === "" || [".", "..", "~"].includes(clean) ? "folder" : clean;
 }
 
-/** A session's title from its first message: the first line that says something. */
+/** A session's title from its first message: the first line that says something, typed before pasted. */
 export function titleOf(text: string): string {
-	const line = text.split("\n").find((part) => plain(part) !== "") ?? "";
-	return shortened(plain(line), TITLE_MAX);
+	const typed = text.replace(
+		/<pasted_content(?=[\s>])[\s\S]*?(?:<\/pasted_content(?=[\s>])[^<>]*>|$)/g,
+		"\n",
+	);
+	const line = [typed, withoutPasteTags(text)]
+		.flatMap((part) => part.split("\n"))
+		.find((part) => plain(part) !== "");
+	return shortened(plain(line ?? ""), TITLE_MAX);
 }
 
 const SCHEMES = new Set(["https", "http", "ssh", "git", "git+ssh", "ssh+git"]);

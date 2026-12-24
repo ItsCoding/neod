@@ -1,4 +1,4 @@
-import type { MemoryViewRow } from "@neo/shared";
+import { type MemoryViewRow, withoutPasteTags } from "@neo/shared";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
@@ -141,7 +141,9 @@ function Row({
 					{who}
 					<span>{formatTime(row.at)}</span>
 				</div>
-				<p dir="auto">{rich(row.text)}</p>
+				<p dir="auto">
+					{rich(row.kind === "message" ? withoutPasteTags(row.text) : row.text)}
+				</p>
 				{row.cut ? <Cut /> : null}
 			</article>
 		);
