@@ -55,7 +55,9 @@ import {
 // real one. A cut cable is a relay in this process that goes silent. The machines boot nothing: what a guest writes is written
 // through QEMU (`qemu-io` on the disk's device).
 //
-// One thing is not the product's: the unit's lease is patched to 30 seconds in box 2's installed code (it is 5 minutes).
+// Not as on a real box 2: the unit's lease is patched to 30 seconds in the installed code (it is 5 minutes), libvirt-guests
+// waits 5 seconds instead of 300 for guests at a restart (these never answer the power button), and the journal is kept on disk.
+// A case that fails prints what is on both sides before anything is cleared away (`seen`).
 // Not verified here: the job as a unit of its own on box 1 (and a restart of neod), an update of box 2 while a backup runs (both
 // need a real box 1), a second real machine and the speed of a real link.
 
@@ -109,6 +111,24 @@ const sh = (script: string) => second(["bash", "-c", script]);
 // by its path: a `virsh` that holds calls back stands in front of it while a case runs
 const virsh = (...args: string[]) =>
 	second(["/usr/bin/virsh", "-c", "qemu:///system", ...args]);
+
+/** A promise that has to settle: a hang says what hung, not only that the case's own time ran out. */
+function within<T>(
+	what: string,
+	promise: Promise<T>,
+	ms = 120_000,
+): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		promise,
+		new Promise<never>((_done, fail) => {
+			timer = setTimeout(
+				() => fail(new Error(`gave up waiting for ${what}`)),
+				ms,
+			);
+		}),
+	]).finally(() => clearTimeout(timer));
+}
 
 /** Waits for a condition, never for a time: `check` is asked until it answers, and the wait has an end. */
 async function until<T>(
@@ -379,6 +399,27 @@ describe.skipIf(skipRealHost)(
 		const jobLog = (jobId: string) =>
 			rig.jobs.logLines(jobId, 0, 2000, true).lines.join("\n");
 
+		/** What is there when a case failed: the layer units with their journal and logs, the layer files, the jobs of box 1. */
+		const seen = async (): Promise<string> => {
+			const box2 = await sh(
+				[
+					"echo '--- units'; systemctl list-units --all --no-legend 'neo-job-*'",
+					"echo '--- journal'; journalctl -n 80 --no-pager -u 'neo-job-*' -u polkit -u libvirtd -u libvirt-guests",
+					`for d in ${JOBS}/*/; do [ -e "$d/params.json" ] || continue; echo "--- $d"; cat "$d/layer.json"; echo; tail -n 20 "$d/log"; done`,
+					`echo '--- layers'; ls -1 ${POOL}`,
+					"echo '--- machines'; timeout 20 /usr/bin/virsh -c qemu:///system list --all",
+					"true",
+				].join("; "),
+			).catch((error: unknown) => `box 2 does not answer: ${String(error)}`);
+			const jobs = rig.jobs
+				.list()
+				.slice(0, 3)
+				.map(
+					(job) => `${job.id} ${job.state} ${job.message}\n${jobLog(job.id)}`,
+				);
+			return `${box2}\n--- jobs of box 1\n${jobs.join("\n")}\n`;
+		};
+
 		const free = (name: string) =>
 			until(
 				`${name} to be free`,
@@ -539,6 +580,10 @@ describe.skipIf(skipRealHost)(
 				's/from="[^"]*"/from="*"/',
 				"/etc/neo/ssh/agent.keys",
 			]);
+			// the machines here boot nothing and ignore the power button: libvirt-guests would wait 300 s for them at a restart
+			await sh("echo SHUTDOWN_TIMEOUT=5 >> /etc/default/libvirt-guests");
+			// a journal that lives through a restart, so that `seen` can show in which order the services stopped
+			await sh("mkdir -p /var/log/journal && journalctl --flush");
 			// a lease of seconds, so that a case can wait for its end
 			await second([
 				"sed",
@@ -641,7 +686,12 @@ describe.skipIf(skipRealHost)(
 		}, 2_400_000);
 
 		/** Whatever a case left behind, also one that failed: the next one starts on a whole box 2. */
-		afterEach(async () => {
+		afterEach(async ({ task }) => {
+			// first of all, while everything still is as the case left it
+			if (task.result?.state === "fail")
+				process.stderr.write(
+					`[box-vm-backup-stream] what was there when "${task.name}" failed:\n${await seen().catch(String)}`,
+				);
 			letJobGo?.();
 			letJobGo = null;
 			for (const gate of gates.splice(0)) gate.release();
@@ -685,13 +735,13 @@ describe.skipIf(skipRealHost)(
 			const reads = firmwareReads.length;
 			// every file that is in box 2's pool while the backup runs
 			await sh(
-				`touch ${WATCH}; : > ${WATCH}.log; setsid bash -c 'i=0; while [ -e ${WATCH} ] && [ $i -lt 1500 ]; do ls -1 ${POOL} >> ${WATCH}.log; sleep 0.2; i=$((i+1)); done' >/dev/null 2>&1 &`,
+				`rm -f ${WATCH}.done; touch ${WATCH}; : > ${WATCH}.log; setsid bash -c 'i=0; while [ -e ${WATCH} ] && [ $i -lt 1500 ]; do ls -1 ${POOL} >> ${WATCH}.log; sleep 0.2; i=$((i+1)); done; touch ${WATCH}.done' >/dev/null 2>&1 &`,
 			);
 			const gate = holdRead("bs-a");
 			const started = await run("bs-a");
 			await gate.reached();
 
-			// the layer is kept by a unit of box 2, in its sandbox, stopped at a shutdown before libvirt and its guests
+			// the layer is kept by a unit of box 2, in its sandbox, stopped at a shutdown before polkit, libvirt and its guests
 			const unit = await second([
 				"systemctl",
 				"show",
@@ -705,6 +755,7 @@ describe.skipIf(skipRealHost)(
 				"-p",
 				"ReadWritePaths",
 			]);
+			expect(unit).toMatch(/^After=.*\bpolkit\.service\b/m);
 			expect(unit).toMatch(/^After=.*\blibvirtd\.service\b/m);
 			expect(unit).toMatch(/^After=.*\blibvirt-guests\.service\b/m);
 			expect(unit).toContain("KillMode=mixed");
@@ -746,9 +797,13 @@ describe.skipIf(skipRealHost)(
 			await fileHolds(before.vda, "0x5a");
 			await fileHolds(before.vdb, "0x5b");
 			expect(await sha256On(before.vda)).not.toBe(frozen.vda);
-			const seen = await sh(`rm -f ${WATCH}; sleep 0.5; sort -u ${WATCH}.log`);
-			expect(seen).toContain(`.neo-bk-${started.jobId}`);
-			expect(seen).not.toContain("neo-backup-");
+			await second(["rm", "-f", WATCH]);
+			await until("the watch of the pool to end", () =>
+				ok(["test", "-e", `${WATCH}.done`]),
+			);
+			const listed = await sh(`sort -u ${WATCH}.log`);
+			expect(listed).toContain(`.neo-bk-${started.jobId}`);
+			expect(listed).not.toContain("neo-backup-");
 
 			// restored on box 2 and on box 1's driver: the same bytes
 			await restore(started.backupId, "bs-a-two", BOX_ID);
@@ -825,8 +880,8 @@ describe.skipIf(skipRealHost)(
 			// box 2 gives up an upload that says nothing for a minute
 			await Promise.race([other, sleep(40_000)]);
 			rest();
-			await upload;
-			const { view, jobId } = await other;
+			await within("the upload to end", upload);
+			const { view, jobId } = await within("the second backup", other, 300_000);
 			expect(view.state, view.message).toBe("succeeded");
 			// the second machine's layer was made and merged while the first stream was open
 			expect(await downloading("bs-b")).toBe(true);
@@ -913,11 +968,15 @@ describe.skipIf(skipRealHost)(
 			);
 			cable.restore();
 			let got = 0;
-			await expect(
+			const drained = within(
+				"the dead stream to end",
 				(async () => {
 					for await (const chunk of stream.stream) got += chunk.length;
 				})(),
-			).rejects.toThrow();
+				180_000,
+			);
+			// it has to fail by itself: a stream that hangs is not one that ended
+			await expect(drained).rejects.toThrow(/^(?!gave up waiting)/);
 			expect(got).toBeLessThan(stream.bytes);
 			process.stderr.write(
 				`[box-vm-backup-stream] the dead stream ended ${Date.now() - cutAt} ms after the cable was pulled\n`,
@@ -963,7 +1022,7 @@ describe.skipIf(skipRealHost)(
 			await heldAt("snapshot-create-as");
 			// box 1 gives up the call: its session leaves and lets go of what it held itself; the unit goes on
 			gaveUp.abort();
-			expect(await begun).toBe("cut");
+			expect(await within("the cut call", begun)).toBe("cut");
 			const file = fileOf(volumeKey("neo-vms", "bs-b-disk0.qcow2"));
 			await until("only the unit to hold the disk", async () => {
 				const holders = (
@@ -1004,15 +1063,9 @@ describe.skipIf(skipRealHost)(
 			const started = await run("bs-b");
 			await gate.reached();
 			await guestWrites("bs-b", "vda", "0x6a");
-			await second([
-				"systemctl",
-				"kill",
-				"-s",
-				"KILL",
-				`neo-job-${started.jobId}.service`,
-			]);
+			// in one call: the job sees its unit die within half a second, and box 1 must not find libvirt up when it then looks
 			await sh(
-				"systemctl stop libvirtd.socket libvirtd-ro.socket libvirtd-admin.socket libvirtd.service",
+				`systemctl kill -s KILL neo-job-${started.jobId}.service && systemctl stop libvirtd.socket libvirtd-ro.socket libvirtd-admin.socket libvirtd.service`,
 			);
 			gate.release();
 			const view = await ended(started.jobId);
@@ -1070,67 +1123,6 @@ describe.skipIf(skipRealHost)(
 			expect(await diskPaths("bs-b")).toEqual(before);
 			await fileHolds(before.vda, "0x6b");
 		}, 600_000);
-
-		test("box 2 is restarted while a disk is read: the unit merges on the way down, before libvirt and its guests stop", async () => {
-			await fresh("bs-b");
-			const before = await diskPaths("bs-b");
-			const made = heads().length;
-			const gate = holdRead("bs-b");
-			const started = await run("bs-b");
-			await gate.reached();
-			await guestWrites("bs-b", "vda", "0x6c");
-			await docker(["restart", "-t", "180", SECOND_NAME]);
-			await booted();
-			// what the unit wrote on its way down
-			expect(
-				await layerState(started.jobId),
-				await sh(
-					`systemctl is-enabled libvirt-guests.service; cat ${JOBS}/${started.jobId}/log; true`,
-				),
-			).toMatchObject({ cause: "stopped", result: "merged" });
-			expect(await layerFiles()).toEqual([]);
-			gate.release();
-			const view = await ended(started.jobId);
-			expect(view.state, view.message).toBe("failed");
-			expect(heads()).toHaveLength(made);
-			await online();
-			expect(await diskPaths("bs-b", true)).toEqual(before);
-			await fileHolds(before.vda, "0x6c");
-		}, 900_000);
-
-		test("box 2 loses power while a disk is read: nothing merges there, and box 1 merges by itself once box 2 is back", async () => {
-			await fresh("bs-b");
-			const before = await diskPaths("bs-b");
-			const made = heads().length;
-			const gate = holdRead("bs-b");
-			const started = await run("bs-b");
-			await gate.reached();
-			await guestWrites("bs-b", "vda", "0x6d");
-			await docker(["kill", SECOND_NAME]);
-			gate.release();
-			// the box stays off for longer than the job waits for it
-			const view = await ended(started.jobId);
-			expect(view.state, view.message).toBe("failed");
-			expect(view.message).toContain(
-				"If box 2 was restarted or lost power, neod does it when box 2 is connected again",
-			);
-			expect(heads()).toHaveLength(made);
-			await docker(["start", SECOND_NAME]);
-			await booted();
-			// the unit did not live through it: its last word is from before
-			expect((await layerState(started.jobId)).phase).toBe("held");
-			await until(
-				"the recovery",
-				async () => (await layerFiles()).length === 0,
-				180_000,
-				2000,
-			);
-			await until(
-				"the machine's disk",
-				async () => (await diskPaths("bs-b", true)).vda === before.vda,
-			);
-			await fileHolds(before.vda, "0x6d");
-		}, 900_000);
 
 		test("the guest shuts down while a disk is read: the backup is good and the machine stays off, with what it wrote", async () => {
 			await fresh("bs-b");
@@ -1197,7 +1189,7 @@ describe.skipIf(skipRealHost)(
 			);
 			expect(await layerFiles()).toEqual([]);
 			await letGo("convert");
-			await first.done;
+			await within("the first clone", first.done);
 			const view = await ended(started.jobId);
 			expect(view.state, view.message).toBe("succeeded");
 
@@ -1215,7 +1207,7 @@ describe.skipIf(skipRealHost)(
 				true,
 			);
 			await letGo("convert");
-			await during.done;
+			await within("the second clone", during.done);
 			const names = (await driver.volumes("neo-vms")).map((v) => v.name);
 			expect(names).toEqual(
 				expect.arrayContaining(["bks-copy1.qcow2", "bks-copy2.qcow2"]),
@@ -1226,6 +1218,69 @@ describe.skipIf(skipRealHost)(
 				"bks-src.qcow2",
 			])
 				await driver.deleteVolume("neo-vms", name);
+		}, 900_000);
+
+		// The two that take box 2 down come last: if it did not come back whole, every case after them would fail with it.
+
+		test("box 2 is restarted while a disk is read: the unit merges on the way down, before libvirt and its guests stop", async () => {
+			await fresh("bs-b");
+			const before = await diskPaths("bs-b");
+			const made = heads().length;
+			const gate = holdRead("bs-b");
+			const started = await run("bs-b");
+			await gate.reached();
+			await guestWrites("bs-b", "vda", "0x6c");
+			await docker(["restart", "-t", "180", SECOND_NAME]);
+			await booted();
+			// what the unit wrote on its way down
+			expect(
+				await layerState(started.jobId),
+				await sh(
+					`systemctl is-enabled libvirt-guests.service; cat ${JOBS}/${started.jobId}/log; true`,
+				),
+			).toMatchObject({ cause: "stopped", result: "merged" });
+			expect(await layerFiles()).toEqual([]);
+			gate.release();
+			const view = await ended(started.jobId);
+			expect(view.state, view.message).toBe("failed");
+			expect(heads()).toHaveLength(made);
+			await online();
+			expect(await diskPaths("bs-b", true)).toEqual(before);
+			await fileHolds(before.vda, "0x6c");
+		}, 900_000);
+
+		test("box 2 loses power while a disk is read: nothing merges there, and box 1 merges by itself once box 2 is back", async () => {
+			await fresh("bs-b");
+			const before = await diskPaths("bs-b");
+			const made = heads().length;
+			const gate = holdRead("bs-b");
+			const started = await run("bs-b");
+			await gate.reached();
+			await guestWrites("bs-b", "vda", "0x6d");
+			await docker(["kill", SECOND_NAME]);
+			gate.release();
+			// the box stays off for longer than the job waits for it
+			const view = await ended(started.jobId);
+			expect(view.state, view.message).toBe("failed");
+			expect(view.message).toContain(
+				"If box 2 was restarted or lost power, neod does it when box 2 is connected again",
+			);
+			expect(heads()).toHaveLength(made);
+			await docker(["start", SECOND_NAME]);
+			await booted();
+			// the unit did not live through it: its last word is from before
+			expect((await layerState(started.jobId)).phase).toBe("held");
+			await until(
+				"the recovery",
+				async () => (await layerFiles()).length === 0,
+				180_000,
+				2000,
+			);
+			await until(
+				"the machine's disk",
+				async () => (await diskPaths("bs-b", true)).vda === before.vda,
+			);
+			await fileHolds(before.vda, "0x6d");
 		}, 900_000);
 	},
 );
