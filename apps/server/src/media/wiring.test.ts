@@ -70,6 +70,7 @@ function rig(
 	const slowRemoval: { until?: Promise<void> } = {};
 	const jobImpls = new Map<string, { run(ctx: unknown): Promise<unknown> }>();
 	const failStart = { value: "" };
+	const errors: unknown[][] = [];
 	const media = createMedia({
 		db,
 		host: {
@@ -124,7 +125,7 @@ function rig(
 		},
 		nas: nas as never,
 		clock: () => now,
-		onError: () => {},
+		onError: (...said: unknown[]) => errors.push(said),
 	});
 	return {
 		media,
@@ -137,6 +138,7 @@ function rig(
 		slowRemoval,
 		jobImpls,
 		failStart,
+		errors,
 		tick: (ms: number) => {
 			now += ms;
 		},
@@ -361,23 +363,55 @@ describe("createMedia", () => {
 	});
 });
 
-describe("a conversion while the leftover containers of a stopped neod are still being removed", () => {
-	// the removal asks for every media container by label: run beside a conversion it would take that one's ffmpeg too
-	test("starts its work only after them", async () => {
+describe("media work while the leftover containers of a stopped neod are still being removed", () => {
+	// the removal asks for every media container by label: run beside other media work it would take that one's too
+	const held = () => {
 		const t = rig();
 		let release = () => {};
 		t.slowRemoval.until = new Promise<void>((resolve) => {
 			release = resolve;
 		});
-		const starting = t.media.start();
-		const run = t.jobImpls
-			.get("media.tv-version")
-			?.run(jobCtx({ stack: "jellyfin" }).ctx);
+		return { t, release: () => release(), starting: t.media.start() };
+	};
+
+	test.each(["media.tv-version", "media.scan", "media.tidy"])(
+		"%s starts its work only after them",
+		async (kind) => {
+			const { t, release, starting } = held();
+			const run = t.jobImpls
+				.get(kind)
+				?.run(jobCtx({ stack: "jellyfin", items: [] }).ctx);
+			// how the work ends is not the point: the rig has no media folder
+			const over = Promise.allSettled([run]);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(t.configCalls).toHaveLength(0);
+			release();
+			await Promise.all([starting, over]);
+			expect(t.configCalls).toHaveLength(1);
+			t.media.stop();
+		},
+	);
+
+	test("removing a TV version waits for them too", async () => {
+		const { t, release, starting } = held();
+		const over = Promise.allSettled([
+			t.media.service.deleteVersion("jellyfin", "nothing"),
+		]);
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(t.configCalls).toHaveLength(0);
 		release();
-		await Promise.all([starting, run]);
+		await Promise.all([starting, over]);
 		expect(t.configCalls).toHaveLength(1);
+		t.media.stop();
+	});
+
+	test("a removal that fails is said, and the start goes on", async () => {
+		const t = rig();
+		t.slowRemoval.until = Promise.reject(new Error("docker did not finish"));
+		await t.media.start();
+		expect(t.errors.map(String)).toEqual([
+			"the leftover TV-version containers were not removed,Error: docker did not finish",
+		]);
 		t.media.stop();
 	});
 });

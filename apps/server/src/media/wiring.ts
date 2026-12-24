@@ -171,7 +171,9 @@ export function createMedia(deps: MediaWiringDeps): MediaWiring {
 		service,
 		store,
 		start: async () => {
-			leftovers = sweepMedia(mediaDeps);
+			leftovers = sweepMedia(mediaDeps, (e) =>
+				deps.onError("the leftover TV-version containers were not removed", e),
+			);
 			await leftovers;
 			sweepInBackground();
 		},

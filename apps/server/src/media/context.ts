@@ -21,8 +21,8 @@ export interface MediaDeps {
 	 */
 	winding?: Set<string>;
 	/**
-	 * Resolves when the containers a stopped neod left behind are gone. That removal goes by the label alone, so a conversion
-	 * waits for it before it starts one of its own. Absent: nothing is left over (tests).
+	 * Resolves when the containers a stopped neod left behind are gone. That removal goes by the label alone, so everything that
+	 * starts a media container waits for it first. Absent: nothing is left over (tests).
 	 */
 	leftoversGone?(): Promise<void>;
 	/**

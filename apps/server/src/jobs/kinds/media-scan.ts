@@ -135,6 +135,7 @@ export function createMediaScanJob(getDeps: () => MediaDeps) {
 		run: async (ctx) => {
 			const deps = getDeps();
 			const stack = ctx.params.stack;
+			await deps.leftoversGone?.();
 			const svc = await deps.serviceOf(stack);
 			if (!svc) throw new Error(`${stack} has no Jellyfin service`);
 			if (svc.mediaBinds.length === 0)
