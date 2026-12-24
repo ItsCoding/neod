@@ -363,6 +363,26 @@ describe("the changes of an entry", () => {
 		).toEqual(["Put back Remark"]);
 	});
 
+	it("does not call a column deleted whose type changed", async () => {
+		await mount({}, (fake) => {
+			fake.remote([set(COST, 500)]);
+			fake.keep("deletion");
+			fake.remote([
+				{
+					op: "column.changeType",
+					column: COST,
+					to: { id: "costtextaaaa", name: "Cost", type: "text" },
+				},
+			]);
+		});
+		const panel = await changes();
+		await within(panel).findByText(/Cost \(before its type changed\)/);
+		expect(panel.textContent).not.toContain("deleted column");
+		expect(
+			within(panel).queryByRole("button", { name: /Put back/ }),
+		).toBeNull();
+	});
+
 	it("shortens a long text and shows all of it when asked", async () => {
 		const long = `Start ${"word ".repeat(80)}end`;
 		await mount({}, (fake) => fake.remote([set(NOTE, long)]));

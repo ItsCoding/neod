@@ -237,7 +237,13 @@ export function ChangesList({
 		const here = columnOf(field);
 		const column = here ?? gone.data?.[field];
 		if (!column) return "A column that was deleted: changed";
-		const name = here ? column.name : `${column.name} (deleted column)`;
+		// A change of type gives the column a new id under the same name.
+		const retyped = schema.columns.some(
+			(c) => c.name === column.name && c.type !== column.type,
+		);
+		const name = here
+			? column.name
+			: `${column.name} (${retyped ? "before its type changed" : "deleted column"})`;
 		if (column.type === "file")
 			return (
 				<>
