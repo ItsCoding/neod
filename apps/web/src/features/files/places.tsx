@@ -360,6 +360,8 @@ export function PlacesNav({
 						(drop.spot.after ? "fg-after" : "fg-before"),
 				)}
 				data-fav={place.path}
+				// Alt and Up or Down reorder here; the desktop leaves them alone.
+				data-wm-alt-keys
 				draggable
 				onDragStart={(event) => {
 					event.dataTransfer.effectAllowed = "move";
