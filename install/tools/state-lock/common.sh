@@ -512,9 +512,10 @@ conv_window_close_root() { # root (mounted read-write)
 # apps/server/src/backups/docker/eligibility.ts that the backup service itself uses) and keeps the answer on the USB volume as backup-exempt.list:
 #   stack <name>     a stack with nothing to back up
 #   volume <name>    every Docker volume of the host at that moment
-# A stack is exempt only when that list names it, its stored settings STILL switch off the project folder and every named volume (they may have
-# changed since), and no volume folder exists below var/lib/docker/volumes that the list does not name (a volume made after phase 1 could be the
-# stack's). Without the list nothing is exempt.
+# A stack is exempt only when that list names it, its stored settings STILL switch off the project folder and every volume, database dump and bind
+# folder (they may have changed since), and no volume folder exists below var/lib/docker/volumes that the list does not name (a volume made after
+# phase 1 could be the stack's). Without the list nothing is exempt. The query walks each list with json_tree, which also takes a stored value that
+# is not a list: any "enabled": true in it counts, and nothing in it breaks the query.
 CONV_BACKUP_MAX_AGE_HOURS=24
 CONV_EXEMPT_FILE=backup-exempt.list
 
@@ -596,7 +597,7 @@ conv_backup_check() {
 		[ -z "$tmp" ] || rm -rf "$tmp"
 		return 2
 	fi
-	out="$(sqlite3 -readonly "$dbfile" "SELECT s.name, EXISTS (SELECT 1 FROM backup_stack b WHERE b.stack_id = s.id AND json_valid(b.config) AND json_extract(b.config, '\$.projectDir') = 0 AND NOT EXISTS (SELECT 1 FROM json_each(b.config, '\$.volumes') v WHERE json_extract(v.value, '\$.enabled') = 1) AND NOT EXISTS (SELECT 1 FROM json_each(b.config, '\$.unnamed') u WHERE json_extract(u.value, '\$.enabled') = 1)) FROM stack s WHERE s.box = 'local' AND NOT EXISTS (SELECT 1 FROM docker_backup_run r WHERE r.stack_id = s.id AND r.kind = 'backup' AND r.result = 'succeeded' AND r.at >= $cutoff) ORDER BY s.name;" 2>&1)" || {
+	out="$(sqlite3 -readonly "$dbfile" "SELECT s.name, EXISTS (SELECT 1 FROM backup_stack b WHERE b.stack_id = s.id AND json_valid(b.config) AND json_extract(b.config, '\$.projectDir') = 0 AND NOT EXISTS (SELECT 1 FROM json_tree(b.config, '\$.volumes') t WHERE t.key = 'enabled' AND t.atom = 1) AND NOT EXISTS (SELECT 1 FROM json_tree(b.config, '\$.unnamed') t WHERE t.key = 'enabled' AND t.atom = 1) AND NOT EXISTS (SELECT 1 FROM json_tree(b.config, '\$.dumps') t WHERE t.key = 'enabled' AND t.atom = 1) AND NOT EXISTS (SELECT 1 FROM json_tree(b.config, '\$.bindMounts') t WHERE t.key = 'enabled' AND t.atom = 1)) FROM stack s WHERE s.box = 'local' AND NOT EXISTS (SELECT 1 FROM docker_backup_run r WHERE r.stack_id = s.id AND r.kind = 'backup' AND r.result = 'succeeded' AND r.at >= $cutoff) ORDER BY s.name;" 2>&1)" || {
 		CONV_BACKUP_ERROR="the backup records could not be read from $db: $out"
 		[ -z "$tmp" ] || rm -rf "$tmp"
 		return 2

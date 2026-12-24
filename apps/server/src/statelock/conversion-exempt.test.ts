@@ -67,6 +67,27 @@ describe("conversionExempt follows the backup service's rule", () => {
 			[],
 		],
 		["the project folder switched on", { ...off(), projectDir: true }, []],
+		[
+			"only a database dump switched on",
+			{
+				...off([{ name: "web_data", enabled: false }]),
+				dumps: [{ service: "db", engine: "postgres", enabled: true }],
+			},
+			[{ name: "web_data", nfs: false }],
+		],
+		[
+			"only a bind folder switched on",
+			{
+				...off([{ name: "web_data", enabled: false }]),
+				bindMounts: [{ source: "/srv/media", enabled: true }],
+			},
+			[{ name: "web_data", nfs: false }],
+		],
+		[
+			"a dump switched on in stored data that is not a list",
+			{ ...off(), dumps: { service: "db", enabled: true } },
+			[],
+		],
 	])("not exempt: %s", async (_name, config, live) => {
 		const r = await conversionExempt(
 			deps(
@@ -75,6 +96,21 @@ describe("conversionExempt follows the backup service's rule", () => {
 			),
 		);
 		expect(r.ok && r.stacks).toEqual([]);
+	});
+
+	test("dumps and bind folders that are switched off, or odd stored values for them, do not count", async () => {
+		for (const extras of [
+			{
+				dumps: [{ service: "db", engine: "postgres", enabled: false }],
+				bindMounts: [{ source: "/srv/media", enabled: false }],
+			},
+			{ dumps: null, bindMounts: [null, "x"] },
+		]) {
+			const r = await conversionExempt(
+				deps([{ name: "web", config: { ...off(), ...extras } }], []),
+			);
+			expect(r.ok && r.stacks).toEqual(["web"]);
+		}
 	});
 
 	test("a volume on a NAS share is never backed up, whatever the settings say: a stack with only that is exempt", async () => {

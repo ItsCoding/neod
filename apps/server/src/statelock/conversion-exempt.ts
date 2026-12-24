@@ -60,6 +60,7 @@ export async function conversionExempt(
 				parsed.success ? parsed.data : null,
 				live,
 				storedUnnamed(s.config),
+				s.config,
 			);
 		})
 		.map((s) => s.name)
