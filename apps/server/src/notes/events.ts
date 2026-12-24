@@ -57,6 +57,17 @@ export interface NotesLive {
 		id: string,
 		author: NotesAuthor,
 		change: (content: import("yjs").XmlText) => void,
+		/**
+		 * Set for the restore of a version by the device `device`: `before` gets the page as it is, with when and by whom it was
+		 * changed last, and keeps it; when it throws nothing is changed. Without this the change counts as the Assistant's.
+		 */
+		restore?: {
+			device: string;
+			before(
+				content: import("yjs").XmlText,
+				last: { at: number; device: string },
+			): void;
+		},
 	): void;
 }
 
@@ -64,6 +75,8 @@ export interface NotesLive {
 export interface NotesService {
 	store: import("./store.js").NotesStore;
 	events: NotesEvents;
+	/** The kept versions of pages. Absent where a test only needs the tree. */
+	versions?: import("./versions.js").NoteVersions;
 	/** The server-side editor of open pages; present once the sync socket is registered (feature on). */
 	live?: NotesLive;
 	/**

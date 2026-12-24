@@ -22,6 +22,8 @@ import type { RefusalAudit } from "../terminal/ws.js";
 import type { NotesEvents, NotesLive } from "./events.js";
 import { backfillTextIndex } from "./index-backfill.js";
 import type { NotesStore } from "./store.js";
+import { createVersionKeeper, type PageKeeper } from "./version-keeper.js";
+import type { NoteVersions } from "./versions.js";
 
 // `GET /ws/notes/:id`: the Yjs sync of one page, in the message format of y-websocket (a client that speaks it, such as
 // y-websocket's own provider, works unchanged): every message starts with a varuint type, 0 sync (y-protocols/sync),
@@ -53,6 +55,8 @@ export interface NotesSyncDeps {
 	auth: Auth;
 	store: NotesStore;
 	events: NotesEvents;
+	/** Where versions of pages are kept. Absent: none are (tests of the sync alone). */
+	versions?: NoteVersions;
 	policy: PanelPolicy;
 	/** Audit of refused upgrades: `notes.refused <reason>`. */
 	audit: RefusalAudit;
@@ -198,6 +202,8 @@ interface OpenDoc {
 	docBytes: number;
 	/** An update could not be saved: this document is dropped and reloaded from the store. */
 	failed: boolean;
+	/** Keeps the page as it was before a change (see `version-keeper.ts`). */
+	kept: PageKeeper | undefined;
 }
 
 /** How long after the last update the text of a page is stored for the search (it does not wait for a snapshot). */
@@ -240,6 +246,13 @@ export function registerNotesSync(
 			{ name: error instanceof Error ? error.name : "unknown" },
 			what,
 		);
+	const keeper =
+		deps.versions &&
+		createVersionKeeper({
+			versions: deps.versions,
+			store,
+			onError: (what, error) => logError(error, what),
+		});
 
 	/** A page that can be edited: it exists, is a page and is not in the trash. */
 	const livePage = (id: string): boolean => {
@@ -422,11 +435,14 @@ export function registerNotesSync(
 			updatesSinceSnapshot: saved.updates.length,
 			docBytes: bytes,
 			failed: false,
+			kept: keeper?.page(id, doc),
 		};
 
 		// Saved first, then relayed: a device never sees an edit the server could lose.
 		doc.on("update", (update: Uint8Array, origin: unknown) => {
 			if (open.failed) return;
+			// What was there is kept before the change is saved.
+			open.kept?.changed(update);
 			try {
 				open.lastSeq = store.appendUpdate(id, update);
 			} catch (error) {
@@ -566,13 +582,14 @@ export function registerNotesSync(
 	);
 
 	const live: NotesLive = {
-		edit(id, author, change) {
+		edit(id, author, change, restore) {
 			if (!deps.enabled || !livePage(id))
 				throw new NeoError("NOT_FOUND", "No such page");
 			const open = openDoc(id);
 			try {
 				// Far below the limit: the caller bounds what it adds, this only stops a page that is already close to it.
-				if (open.failed || open.docBytes > limits.maxDocBytes / 2)
+				// A restore brings back what the page had, so it only has to fit (below).
+				if (open.failed || (!restore && open.docBytes > limits.maxDocBytes / 2))
 					throw new NeoError("INVALID", "That page is too big to change here");
 				// The result is judged too: the change runs once on a copy, and what it would add must fit under the limit. The
 				// page is then left as it was. Like the socket, fold first when only the not yet folded updates make it too big.
@@ -594,10 +611,21 @@ export function registerNotesSync(
 					timer.unref();
 					presence.set(id, timer);
 				}
-				open.doc.transact(
-					() => change(open.doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)),
-					LIVE_ORIGIN,
+				const content = open.doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText);
+				// Throws when the safety copy cannot be saved: then nothing is changed.
+				restore?.before(
+					content,
+					open.kept?.last() ?? {
+						at: store.get(id)?.updatedAt ?? 0,
+						device: "",
+					},
 				);
+				open.kept?.before(
+					restore
+						? { kind: "restore", device: restore.device }
+						: { kind: "ai", device: "assistant" },
+				);
+				open.doc.transact(() => change(content), LIVE_ORIGIN);
 				if (open.failed) {
 					// Not saved: the memory differs from the store, as in `onSync`. Everybody reconnects and syncs from the store.
 					dropAll(open, 1011, "could not save");
@@ -783,6 +811,11 @@ export function registerNotesSync(
 			}
 			let pending = false;
 			try {
+				doc.kept?.before({
+					kind: "device",
+					device: session.deviceId,
+					update,
+				});
 				Y.applyUpdate(doc.doc, update, conn);
 			} finally {
 				// Also when the apply throws (a delete section that does not decode comes after the structs were integrated and the

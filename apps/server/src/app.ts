@@ -261,6 +261,7 @@ import {
 } from "./notes/storage.js";
 import { createNotesStore } from "./notes/store.js";
 import { registerNotesSync } from "./notes/sync.js";
+import { createNoteVersions } from "./notes/versions.js";
 import {
 	followNotes,
 	rebindWhenMounted,
@@ -2428,6 +2429,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		files: notesFiles,
 		nas: notesBase.nas ?? nasStorage,
 		bind: notesBind,
+		versions:
+			notesBase.versions ??
+			createNoteVersions({ db: deps.db, clock: deps.clock }),
 	};
 	if (notesOn && notesFiles) {
 		// The chosen share cannot be unmounted or removed while the notes keep their files on it.
@@ -2459,8 +2463,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const sweeper = startSweeper(notesFiles.attachments, {
 			onError: (what, error) => failed(what)(error),
 			// the records of deleted notes are kept 30 days
-			also: () =>
-				void notes.store.pruneDeleted(deps.clock() - 30 * 24 * 3_600_000),
+			also: () => {
+				void notes.versions
+					?.thin()
+					.catch(failed("the old versions of pages could not be removed"));
+				notes.store.pruneDeleted(deps.clock() - 30 * 24 * 3_600_000);
+			},
 		});
 		app.addHook("onClose", async () => {
 			unfollow();
@@ -3897,6 +3905,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		networkOf: networkOfRequest,
 		store: notes.store,
 		events: notes.events,
+		versions: notes.versions,
 		policy,
 		audit: notesRefusals,
 		enabled: notesOn,
