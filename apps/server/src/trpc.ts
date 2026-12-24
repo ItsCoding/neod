@@ -26,7 +26,9 @@ const t = initTRPC.context<Context>().create({
 		// An internal error's text is for the log (a database error names tables and values), so the caller gets a fixed message.
 		const neoCode =
 			error.cause instanceof NeoError ? error.cause.code : undefined;
-		const data = { ...shape.data, stack: undefined, neoCode };
+		const neodOwn =
+			error.cause instanceof NeoError && error.cause.neodOwn ? true : undefined;
+		const data = { ...shape.data, stack: undefined, neoCode, neodOwn };
 		// A NeoError thrown inside a subscription's generator arrives here as INTERNAL_SERVER_ERROR (the middleware has long returned); its message is meant for the caller.
 		if (
 			error.code !== "INTERNAL_SERVER_ERROR" ||

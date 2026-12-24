@@ -1,7 +1,7 @@
 import { isFilesBusy } from "@neo/shared";
 import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
-import { neoCode } from "@/lib/errors";
+import { isNeodOwn, neoCode } from "@/lib/errors";
 import { UploadError } from "./upload";
 
 /**
@@ -56,12 +56,16 @@ const subscribe = (listener: () => void) => {
 export const useHeardChanges = () =>
 	useSyncExternalStore(subscribe, () => version);
 
-/** The server itself is not there for neod; neod being full for a moment is not that. */
+/**
+ * The server itself is not there for neod; neod being full for a moment, or saying no by itself (its list of machines is
+ * not read yet, the ssh key vault is off), is not that.
+ */
 export function isRefusal(error: unknown): error is Error {
 	return (
 		error instanceof Error &&
-		(neoCode(error) === "UNAVAILABLE" ||
-			(error instanceof UploadError && error.status === 503)) &&
+		(error instanceof UploadError
+			? error.status === 503 && error.code !== "NEOD"
+			: neoCode(error) === "UNAVAILABLE" && !isNeodOwn(error)) &&
 		!isFilesBusy(error.message)
 	);
 }

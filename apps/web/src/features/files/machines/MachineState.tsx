@@ -71,6 +71,12 @@ export function stateText(view: FilesMachineView, box: string): Said {
 				title: `${name} is not the machine neod knows`,
 				...(text ? { text } : {}),
 			};
+		case "keyrefused":
+			return {
+				icon: "lock",
+				title: `${name} refuses neod's key`,
+				text: `neod reached ${name}, but it does not let ${view.user ?? "the account"} in with neod's key. Remove the terminal access on the machine's page, then set it up again.`,
+			};
 		case "unreachable":
 			return {
 				icon: "alert-triangle",
@@ -228,7 +234,8 @@ export function MachineState({
 				{disks}
 			</>
 		);
-	else if (view.state === "hostkey") actions = machine;
+	else if (view.state === "hostkey" || view.state === "keyrefused")
+		actions = machine;
 	else if (view.state === "unreachable")
 		actions = (
 			<>

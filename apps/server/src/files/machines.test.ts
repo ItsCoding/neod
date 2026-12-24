@@ -702,6 +702,50 @@ describe("whether a machine's files can be opened", () => {
 		expect(answer.text).not.toMatch(/ENOENT|usr/);
 	});
 
+	test("a machine that does not take neod's key is told apart from one that is silent", async () => {
+		vm.options.node = "ssh-down";
+		vm.options.stderr =
+			"devuser@192.168.1.41: Permission denied (publickey,password).";
+		const turnedAway = await state();
+		expect(turnedAway).toMatchObject({ state: "keyrefused", text: null });
+		expect(JSON.stringify(turnedAway)).not.toContain("Permission");
+	});
+
+	test("a vault that is off is said with the command that makes it", async () => {
+		vm.options.refuse = new Error(
+			'the ssh key vault is disabled (secret key file missing): run "sudo neo secrets init"',
+		);
+		expect(await state()).toMatchObject({
+			state: "notstarted",
+			text: expect.stringContaining("sudo neo secrets init"),
+		});
+	});
+
+	test("what neod refuses by itself is marked so; a machine that does not answer is not", async () => {
+		const failed = () =>
+			byUuid()
+				.home()
+				.then(
+					() => undefined,
+					(error: NeoError) => error,
+				);
+		vm.options.refuse = new NeoError("UNAVAILABLE", "No default SSH key");
+		expect(await failed()).toMatchObject({
+			code: "UNAVAILABLE",
+			neodOwn: true,
+		});
+		vm.options.refuse = undefined;
+		vm.options.node = "ssh-down";
+		expect(await failed()).toMatchObject({
+			code: "UNAVAILABLE",
+			neodOwn: false,
+		});
+		listed = undefined;
+		expect(() => byUuid()).toThrow(
+			expect.objectContaining({ code: "UNAVAILABLE", neodOwn: true }),
+		);
+	});
+
 	test("a click costs three connections: the state, the home folder and its listing", async () => {
 		expect((await state()).state).toBe("ready");
 		const service = byUuid();
