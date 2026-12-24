@@ -1101,3 +1101,25 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 		min-height: 40px;
 	}
 }
+/* "New entry" stays in reach, above the sums. */
+.db.is-block .db-table .db-add td {
+	position: sticky;
+	bottom: 32px;
+	z-index: 2;
+	background: var(--surface);
+}
+.db.is-block .db-table td[role="gridcell"] {
+	scroll-margin: 34px 0 70px;
+}
+
+/* The editor gives every border inside it a colour; a ghost button has none. */
+.db-block .btn-ghost {
+	border-color: transparent;
+}
+@media (max-width: 719.98px) {
+	/* One row for the filter and the buttons: the words give way. */
+	.db-only {
+		flex: 0 1 auto;
+		max-width: calc(100% - 172px);
+	}
+}
