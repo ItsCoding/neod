@@ -252,6 +252,30 @@ describe("prepare --plain", () => {
 });
 
 describe("prepare --encrypted", () => {
+	// review of the merge, m6: a disk that was used before, and a TRIM that does not work
+	test("a new disk that cannot be trimmed is overwritten with zeros before anything is put on it, and says so", () => {
+		m = moveHost();
+		m.h.set("blkdiscard-rc", "1");
+		const r = enc();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stderr).toContain("overwritten with zeros now");
+		const calls = m.h.calls();
+		const zeros = calls.indexOf(`blkdiscard -f -z ${NEW}`);
+		expect(zeros).toBeGreaterThan(calls.indexOf(`blkdiscard -f ${NEW}`));
+		expect(calls.findIndex((c) => c.startsWith("mkfs"))).toBeGreaterThan(zeros);
+	});
+
+	test("a new disk that can be neither trimmed nor overwritten is not used", () => {
+		m = moveHost();
+		m.h.set("blkdiscard-rc", "1");
+		m.h.set("blkdiscard-z-rc", "1");
+		const r = enc();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("could not be overwritten with zeros either");
+		expect(m.h.calls().filter((c) => c.startsWith("mkfs"))).toEqual([]);
+		expect(m.record("state")).toBe("preparing");
+	});
+
 	test("LUKS2 with exactly the conversion's parameters, keyslot 1 proven, ext4 inside, the recovery key on the tmpfs", () => {
 		m = moveHost();
 		const r = enc();

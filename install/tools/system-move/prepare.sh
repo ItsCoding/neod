@@ -104,7 +104,17 @@ Type the serial of the new disk to go on."
 	if [ "$MOVE_TO_PREPARED" = 1 ]; then move_wipe_target "$to"; ident_to="$to|$(move_disk_identity "$to")"; fi
 	# the pre-record, before the first write to the new disk
 	move_record_write "$(mp "")" source preparing "$mode" "$ident_from" "$ident_to"
-	blkdiscard -f "$to" >/dev/null 2>&1 || conv_warn "blkdiscard (TRIM) of $to did not work; the partitions are made anyway"
+	# TRIM is what forgets what a used disk held. Where it does not work, an encrypted move must not leave that readable beside the new volume (the reserve
+	# and unused blocks are never written), so the whole disk is overwritten. Nothing is stopped yet; asking instead would offer to leave it readable.
+	if ! blkdiscard -f "$to" >/dev/null 2>&1; then
+		if [ "$mode" = encrypted ]; then
+			conv_warn "blkdiscard (TRIM) of $to did not work. What the disk held before would stay readable outside the encrypted volume, so the whole disk is overwritten with zeros now. This can take hours on a large disk; the system keeps running."
+			blkdiscard -f -z "$to" >/dev/null 2>&1 ||
+				conv_die "$to could not be overwritten with zeros either: an encrypted move onto it could leave its old data readable. Check the disk, then run prepare --redo."
+		else
+			conv_warn "blkdiscard (TRIM) of $to did not work; the partitions are made anyway"
+		fi
+	fi
 	move_sfdisk_script "$layout" | sfdisk --quiet -- "$to" >/dev/null || conv_die "sfdisk failed on $to. The record names the disk; run prepare --redo."
 	partprobe "$to" >/dev/null 2>&1 || true
 	udevadm settle >/dev/null 2>&1 || true

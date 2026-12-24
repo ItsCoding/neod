@@ -120,7 +120,11 @@ id)
 hostname) echo neo-host ;;
 sleep | sync | partprobe | udevadm | chown | blkdiscard | wipefs-real)
 	case "$name" in
-	blkdiscard) exit "$(rc_of blkdiscard-rc 0)" ;;
+	blkdiscard)
+		# the overwrite with zeros has an exit code of its own: it works where TRIM does not
+		case " $* " in *" -z "*) exit "$(rc_of blkdiscard-z-rc 0)" ;; esac
+		exit "$(rc_of blkdiscard-rc 0)"
+		;;
 	esac
 	exit 0
 	;;

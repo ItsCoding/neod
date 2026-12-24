@@ -258,6 +258,11 @@ The disk gets a GPT with three partitions: `neo-efi` (1 GiB, vfat), `neo-boot` (
 inside). The last 48 GiB stay empty (the wear reserve, trimmed). The recovery key (keyslot 1) is made and kept in RAM only. It is not shown
 yet.
 
+**A new disk that held something before:** `prepare` discards it (TRIM). If that does not work, an encrypted move overwrites the whole disk
+with zeros before it goes on (this can take hours; the system keeps running) and stops if that fails too. A discard that works does not
+promise that the old data is gone, and the empty parts of the disk are never written afterwards: for a disk that held something secret,
+erase it yourself first (`sudo blkdiscard -f -z /dev/nvme0n1`, with the right device).
+
 **If the power goes or it stops midway:** the old disk is fine. Run `prepare` again. It says `an earlier run prepared ... Run prepare
 --redo`. With `--redo` it asks `Type exactly  erase the earlier move copy  to go on` and starts over. A stop before the new partition table exists is picked up by a plain `prepare`.
 
