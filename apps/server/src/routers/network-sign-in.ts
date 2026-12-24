@@ -15,7 +15,12 @@ import {
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import type { GatewayService } from "../gateway/service.js";
-import { authedProcedure, consumeConfirmation, router } from "../trpc.js";
+import {
+	authedProcedure,
+	consumeConfirmation,
+	requirePanelSession,
+	router,
+} from "../trpc.js";
 
 // The sign-in settings of an address (`network.gateway.route.*`): the one place where an address is opened to more.
 
@@ -61,6 +66,8 @@ export const signInRouter = router({
 					"INVALID",
 					"Sign-in with neod is not switched on (the feature app-login)",
 				);
+			// the owner's own word about what neod cannot see: not a program's
+			if (input.confirmUnknown) requirePanelSession(ctx);
 			const plan = planSignIn(ctx.deps.db, route, input);
 			const widen = plan.openings.length > 0;
 			if (widen) {

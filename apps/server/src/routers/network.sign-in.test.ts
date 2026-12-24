@@ -380,6 +380,25 @@ describe("telling the app", () => {
 	);
 });
 
+describe("the owner's word about ports", () => {
+	test("is taken from the panel alone, not from an API token or the Assistant", async () => {
+		const id = await addressOf("app", "nas");
+		const word = {
+			id,
+			auth: "login" as const,
+			policy: policy({ tellApp: true }),
+			confirmUnknown: true,
+		};
+		for (const over of [{ apiToken: {} }, { assistant: {} }])
+			await expect(
+				api(over as Partial<Context>).set(word),
+			).rejects.toBeDefined();
+		expect(authOf(id)).toBe("none");
+		await api().set(word);
+		expect(authOf(id)).toBe("login");
+	});
+});
+
 describe("what a visitor who is not signed in gets", () => {
 	test.each([
 		[
