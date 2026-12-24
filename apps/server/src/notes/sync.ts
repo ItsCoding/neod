@@ -357,22 +357,34 @@ export function registerNotesSync(
 		}
 	};
 
+	/**
+	 * The Yjs client id the server's own changes of a page were last made with, and how far it had counted then. Every id
+	 * a page has seen stays in it for good, so it is used again, but only while the document counts exactly as far: then
+	 * it holds everything ever made with that id, and nothing can get the same number twice. Else (a change that was not
+	 * saved after all, another database) a new one is drawn.
+	 */
+	const writers = new Map<string, { client: number; clock: number }>();
+
 	/** What `change` does to the page, made on a copy of it (nothing is saved or relayed): one update, or none. */
 	const updateOfChange = (
 		open: OpenDoc,
 		change: (content: Y.XmlText) => void,
-	): Uint8Array | undefined => {
+	): { update: Uint8Array | undefined; client: number } => {
 		const scratch = new Y.Doc();
 		try {
 			Y.applyUpdate(scratch, Y.encodeStateAsUpdate(open.doc));
-			let made: Uint8Array | undefined;
-			scratch.on("update", (update: Uint8Array) => {
-				made = update;
+			// Set after the page is in: Yjs gives up an id that an update from elsewhere counts for.
+			const writer = writers.get(open.id);
+			if (writer && Y.getState(scratch.store, writer.client) === writer.clock)
+				scratch.clientID = writer.client;
+			let update: Uint8Array | undefined;
+			scratch.on("update", (made: Uint8Array) => {
+				update = made;
 			});
 			scratch.transact(() =>
 				change(scratch.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)),
 			);
-			return made;
+			return { update, client: scratch.clientID };
 		} finally {
 			scratch.destroy();
 		}
@@ -593,7 +605,7 @@ export function registerNotesSync(
 					throw new NeoError("INVALID", "That page is too big to change here");
 				// The result is judged too: the change runs once, on a copy, and what it adds must fit under the limit before it
 				// is applied to the page. Like the socket, fold first when only the not yet folded updates make it too big.
-				const made = updateOfChange(open, change);
+				const { update: made, client } = updateOfChange(open, change);
 				const added = made?.byteLength ?? 0;
 				if (
 					open.docBytes + added > limits.maxDocBytes &&
@@ -633,6 +645,10 @@ export function registerNotesSync(
 					release(open, false);
 					throw new Error("the page could not be saved");
 				}
+				writers.set(id, {
+					client,
+					clock: Y.getState(open.doc.store, client),
+				});
 				// The text for the search goes with the snapshot taken here.
 				compact(open);
 			} finally {

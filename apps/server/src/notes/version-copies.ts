@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, rename, rmdir, unlink } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import type { NotesBackupStatus } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { loginDevice, noteVersion, noteVersionRemoved } from "../db/schema.js";
 import {
@@ -21,6 +22,7 @@ import {
 	joinInside,
 	type NotesRoot,
 } from "./storage.js";
+import { noteNamed } from "./version-copy-names.js";
 import { canonicalContent, type NoteVersions } from "./versions.js";
 
 // The kept versions of pages, copied into the Notes storage: `.versions/<page id>/<time>-<version id>.json.gz`, each what a
@@ -84,6 +86,8 @@ interface Entry {
 	sig: string;
 	/** Of the file's bytes. */
 	hash: string;
+	/** While the file is being written: of the bytes it replaces. */
+	was?: string;
 }
 type List = Record<string, Entry>;
 
@@ -116,7 +120,13 @@ function parseList(text: string): List | null {
 			typeof e.sig === "string" &&
 			typeof e.hash === "string"
 		)
-			list[id] = { page: e.page, name: e.name, sig: e.sig, hash: e.hash };
+			list[id] = {
+				page: e.page,
+				name: e.name,
+				sig: e.sig,
+				hash: e.hash,
+				...(typeof e.was === "string" ? { was: e.was } : {}),
+			};
 	}
 	return list;
 }
@@ -141,6 +151,8 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 	const wait = () => Math.min(DAY, HOUR * 2 ** Math.min(failures++, 5));
 	/** What the database held when everything of it was last in the storage. */
 	let copied: string | null = null;
+	/** Versions whose files could not be written the last time: the others go first. */
+	const failed = new Set<string>();
 	/** Storages whose listed files were looked for since the start. */
 	const checked = new Set<string>();
 
@@ -157,6 +169,12 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			.from(noteVersion)
 			.all();
 	type Version = ReturnType<typeof rows>[number];
+	const exists = (id: string) =>
+		db
+			.select({ id: noteVersion.id })
+			.from(noteVersion)
+			.where(eq(noteVersion.id, id))
+			.get() !== undefined;
 	const signature = (row: Version) =>
 		sha256(JSON.stringify([row.at, row.reason, row.name]));
 	const state = () =>
@@ -238,8 +256,14 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		const root = resolved.root as string;
 		const key = `${resolved.kind}:${resolved.share ?? ""}:${root}`;
 		calls.on(key, "the notes storage");
-		if (!(await answers(root))) throw new Error("The storage is not answering");
 		const wanted = rows();
+		// neod's own folder may not be there before the first page was backed up: a folder that is missing does not answer.
+		// (A share's folder is never made here: one that is gone is an error.)
+		if (resolved.kind === "local") {
+			if (wanted.length > 0) await ensureDirs(resolved);
+			else if ((await present(root)) === null) return null;
+		}
+		if (!(await answers(root))) throw new Error("The storage is not answering");
 		const folder = joinInside(root, FOLDER);
 		const listPath = joinInside(folder, LIST);
 		const there = await present(folder);
@@ -253,8 +277,28 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		await stillHere();
 		await ensureDirs(resolved);
 		await io(ensureDirChain(root, [FOLDER]));
+		/** The first call for one version that failed: the others are still done, then this ends the pass. */
+		let failure: { error: unknown } | null = null;
+		/** One that did not answer ends the pass at once, and so does a storage that is gone. */
+		const keepFailure = async (id: string, error: unknown) => {
+			failed.add(id);
+			if (error instanceof Unanswered) throw error;
+			await stillHere();
+			failure ??= { error };
+		};
 
 		let list: List = {};
+		const note = (keep: boolean) =>
+			noteNamed(
+				db,
+				key,
+				{
+					pages: Object.values(list).map((entry) => entry.page),
+					versions: Object.keys(list),
+				},
+				deps.clock(),
+				keep,
+			);
 		try {
 			const read = parseList(await io(readFile(listPath, "utf8")));
 			if (read === null)
@@ -262,6 +306,7 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 					`The list of copied versions (${FOLDER}/${LIST}) is damaged or of another version of neod; move it away to start a new one`,
 				);
 			list = read;
+			note(false);
 		} catch (error) {
 			if (codeOf(error) !== "ENOENT") throw error;
 		}
@@ -271,16 +316,22 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 					if (error instanceof Unanswered) throw error;
 				});
 
+		/** Whether the file with this hash is what the list says neod wrote. */
+		const ours = (hash: string, entry: Entry | undefined) =>
+			hash === entry?.hash || hash === entry?.was;
 		let dirty = 0;
 		const save = async () => {
 			if (dirty === 0) return;
 			await stillHere();
+			// Before the list names it, so that nothing it names is forgotten; after, only what it names is kept.
+			note(true);
 			await write(
 				folder,
 				folder,
 				LIST,
 				Buffer.from(`${JSON.stringify({ version: 1, files: list })}\n`),
 			);
+			note(false);
 			dirty = 0;
 		};
 
@@ -297,17 +348,22 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		for (const [id, entry] of Object.entries(list)) {
 			if (have.has(id) || !(thinned.has(id) || deps.deleted.has(entry.page)))
 				continue;
-			await stillHere();
-			const dir = joinInside(folder, entry.page);
-			const info = await present(dir);
-			if (info?.isDirectory()) {
-				const file = joinInside(dir, entry.name);
-				// one that was changed by hand is not ours to remove
-				if ((await hashAt(file)) === entry.hash) await io(unlink(file));
-				emptied.add(dir);
+			try {
+				await stillHere();
+				const dir = joinInside(folder, entry.page);
+				const info = await present(dir);
+				if (info?.isDirectory()) {
+					const file = joinInside(dir, entry.name);
+					// one that was changed by hand is not ours to remove
+					const found = await hashAt(file);
+					if (found !== null && ours(found, entry)) await io(unlink(file));
+					emptied.add(dir);
+				}
+				delete list[id];
+				dirty += 1;
+			} catch (error) {
+				await keepFailure(id, error);
 			}
-			delete list[id];
-			dirty += 1;
 		}
 		for (const dir of emptied)
 			await io(rmdir(dir)).catch((error) => {
@@ -317,7 +373,48 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		// -- what is missing or has changed --
 		const lookFor = !checked.has(key);
 		let skipped: string | null = null;
-		for (const row of wanted) {
+		/** Named in the list, not yet written. */
+		let batch: {
+			id: string;
+			dir: string;
+			sig: string;
+			entry: Entry;
+			bytes: Buffer;
+		}[] = [];
+		// The list is saved before the files are written: a process that ends in between leaves no file the list does not
+		// know, and knows both what a file held and what it was about to hold.
+		const writeBatch = async () => {
+			await save();
+			for (const { id, dir, sig, entry, bytes } of batch) {
+				try {
+					await stillHere();
+					const target = joinInside(dir, entry.name);
+					const old = await hashAt(target);
+					if (old !== null && !ours(old, entry))
+						await io(
+							rename(
+								target,
+								joinInside(
+									dir,
+									`${entry.name}.other-${randomBytes(4).toString("hex")}`,
+								),
+							),
+						);
+					await write(folder, dir, entry.name, bytes);
+					const { was: _, ...written } = entry;
+					list[id] = { ...written, sig };
+					dirty += 1;
+					failed.delete(id);
+				} catch (error) {
+					await keepFailure(id, error);
+				}
+			}
+			batch = [];
+		};
+		const order = [...wanted].sort(
+			(a, b) => Number(failed.has(a.id)) - Number(failed.has(b.id)),
+		);
+		for (const row of order) {
 			const node = deps.tree.get(row.noteId);
 			if (!node) continue;
 			const sig = signature(row);
@@ -331,35 +428,41 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			try {
 				bytes = compose(row, node);
 			} catch (error) {
+				// thinned or deleted since this pass began
+				if (!exists(row.id)) continue;
 				// this version alone cannot be copied
 				deps.onError?.("a page version cannot be copied", error);
 				skipped = `A version of "${node.title}" cannot be copied`;
 				continue;
 			}
-			await stillHere();
-			const dir = await io(ensureDirChain(root, [FOLDER, row.noteId]));
-			const name = entry?.name ?? `${stampOf(row.at)}-${row.id}.json.gz`;
-			const hash = sha256(bytes);
-			const target = joinInside(dir, name);
-			const old = await hashAt(target);
-			if (old !== hash) {
-				if (old !== null && old !== entry?.hash)
-					await io(
-						rename(
-							target,
-							joinInside(
-								dir,
-								`${name}.other-${randomBytes(4).toString("hex")}`,
-							),
-						),
-					);
-				await write(folder, dir, name, bytes);
+			try {
+				await stillHere();
+				const dir = await io(ensureDirChain(root, [FOLDER, row.noteId]));
+				const name = entry?.name ?? `${stampOf(row.at)}-${row.id}.json.gz`;
+				const hash = sha256(bytes);
+				const old = await hashAt(joinInside(dir, name));
+				const planned = { page: row.noteId, name, hash };
+				dirty += 1;
+				if (old === hash) {
+					list[row.id] = { ...planned, sig };
+					continue;
+				}
+				// no signature until it is written: the next pass writes it
+				const next = {
+					...planned,
+					sig: "",
+					...(old !== null && ours(old, entry) ? { was: old } : {}),
+				};
+				list[row.id] = next;
+				batch.push({ id: row.id, dir, sig, entry: next, bytes });
+				if (batch.length >= SAVE_EVERY) await writeBatch();
+			} catch (error) {
+				await keepFailure(row.id, error);
 			}
-			list[row.id] = { page: row.noteId, name, sig, hash };
-			dirty += 1;
-			if (dirty >= SAVE_EVERY) await save();
 		}
+		await writeBatch();
 		await save();
+		if (failure) throw (failure as { error: unknown }).error;
 		checked.add(key);
 		return skipped;
 	}

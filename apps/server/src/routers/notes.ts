@@ -21,6 +21,7 @@ import {
 	withDescendants,
 } from "../notes/delete-note.js";
 import type { NotesChange } from "../notes/events.js";
+import { notesPlace } from "../notes/place.js";
 import {
 	chooseNotesShare,
 	listNotesShares,
@@ -29,6 +30,7 @@ import {
 } from "../notes/storage.js";
 import { authedProcedure, router } from "../trpc.js";
 import { notesDbRouter } from "./notes-db.js";
+import { notesThingsRouter } from "./notes-things.js";
 import { notesVersionsRouter } from "./notes-versions.js";
 import { Ok } from "./stub.js";
 
@@ -68,6 +70,7 @@ function done(
 export const notesRouter = router({
 	versions: notesVersionsRouter(notesOf),
 	db: notesDbRouter(notesOf),
+	things: notesThingsRouter(notesOf),
 
 	tree: authedProcedure
 		.output(z.array(NoteNode))
@@ -161,8 +164,17 @@ export const notesRouter = router({
 	search: authedProcedure
 		.input(NoteSearchInput)
 		.output(z.array(NoteNode))
-		.query(({ ctx, input }) => {
+		.query(async ({ ctx, input }) => {
 			const { store, databases } = notesOf(ctx);
+			// An API token and the Assistant cannot read what stands in the cells of a database (`notes_read` says "(empty)"),
+			// so their search does not find it either. Until it is decided whether they may read entries.
+			const outside =
+				ctx.apiToken !== undefined ||
+				ctx.assistant !== undefined ||
+				ctx.session.tokenId !== undefined;
+			if (outside) return store.search(input.query, input.tag);
+			// Read in pieces first, so that a large database does not hold up the server.
+			await databases?.warmTexts();
 			// A database is also found by what its entries say.
 			return store.search(input.query, input.tag, (term) =>
 				databases?.idsWithText(term),
@@ -170,9 +182,12 @@ export const notesRouter = router({
 		}),
 
 	/** Where the files and the JSON backup are kept, how full that is, and how the copy is doing. */
-	status: authedProcedure.output(NotesStatus).query(({ ctx }) => {
+	status: authedProcedure.output(NotesStatus).query(async ({ ctx }) => {
 		const { files } = notesOf(ctx);
-		return files ? files.status() : NO_STORAGE;
+		return {
+			...(files ? await files.status() : NO_STORAGE),
+			place: notesPlace(ctx.deps.db, ctx.deps.clock()),
+		};
 	}),
 
 	/** The NAS shares the notes may be kept on (set up for Docker, writable) and the one chosen now. */

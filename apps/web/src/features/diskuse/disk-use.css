@@ -1,0 +1,305 @@
+/* Activity > Disk use, as its approved mock. Prefix .use- */
+.use,
+.use-numbers {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.use-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+}
+/* a long name of a box stays inside its chip */
+.use-bar .chips {
+	min-width: 0;
+}
+.use-bar .chip {
+	max-width: 100%;
+	overflow: hidden;
+}
+.use-say {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 14px;
+}
+.use-say p {
+	margin: 0;
+	min-width: 0;
+	font-size: 17px;
+	line-height: 1.4;
+	letter-spacing: -0.01em;
+	overflow-wrap: anywhere;
+}
+.use-say b {
+	font-weight: 650;
+}
+.use-say .btn-link {
+	max-width: 100%;
+	min-width: 0;
+}
+.use-cut {
+	display: inline-block;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	vertical-align: bottom;
+}
+.use-tbl {
+	table-layout: fixed;
+}
+.use-tbl col.use-c-share {
+	width: 34%;
+}
+.use-tbl col.use-c-n {
+	width: 120px;
+}
+.use-tbl td {
+	height: 46px;
+}
+/* the name of a row is its head, and looks like the cells beside it, not like a column's head */
+.use-tbl tbody th {
+	position: static;
+	height: 46px;
+	font-size: inherit;
+	font-weight: inherit;
+	color: inherit;
+	white-space: normal;
+	background: transparent;
+}
+.use-tbl tbody tr:last-child th {
+	border-bottom: 0;
+}
+.use-tbl tr.use-row {
+	cursor: pointer;
+}
+.use-tbl tr.use-kid th,
+.use-tbl tr.use-kid td {
+	height: 40px;
+	color: var(--fg-2);
+}
+.use-tbl tr.use-kid th:first-child {
+	padding-left: 54px;
+}
+.use-tbl tr.use-note td {
+	padding: 0;
+}
+.use-tbl tfoot th,
+.use-tbl tfoot td {
+	height: 40px;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--fg);
+	border-top: 1px solid var(--line-2);
+	border-bottom: 0;
+}
+.use-tbl tfoot th {
+	position: static;
+	text-align: left;
+	padding-left: 34px;
+	background: transparent;
+}
+.use-open {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	text-align: left;
+	color: inherit;
+	cursor: pointer;
+}
+.use-exp {
+	flex: none;
+	width: 14px;
+	color: var(--fg-3);
+	font-size: 11px;
+}
+.use-inside {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 16px;
+	padding: 10px 14px 10px 24px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.use-inside p {
+	flex: 1 1 260px;
+	margin: 0;
+	min-width: 0;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.use-inside .btn {
+	max-width: 100%;
+}
+
+.use-share {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.use-share .num {
+	flex: none;
+	width: 46px;
+	text-align: right;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.use-track {
+	flex: 1;
+	height: 8px;
+	min-width: 40px;
+	border-radius: 4px;
+	background: var(--track);
+	overflow: hidden;
+}
+.use-track i {
+	display: block;
+	height: 100%;
+	background: var(--accent);
+	border-radius: 0 4px 4px 0;
+}
+
+.use-order {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 12.5px;
+	color: var(--fg-3);
+}
+.use-order .select {
+	width: auto;
+}
+.use-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	overflow: hidden;
+}
+.use-list > li {
+	border-bottom: 1px solid var(--line);
+}
+.use-list > li:last-child {
+	border-bottom: 0;
+}
+.use-li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	gap: 6px 12px;
+	width: 100%;
+	padding: 11px 14px;
+	text-align: left;
+	color: inherit;
+}
+.use-li .use-share {
+	grid-column: 1 / -1;
+}
+.use-nums {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 2px;
+	font-size: 12px;
+	color: var(--fg-3);
+	white-space: nowrap;
+}
+.use-nums b {
+	font-size: 13px;
+	color: var(--fg);
+}
+.use-nums small {
+	font-weight: 400;
+	color: var(--fg-3);
+}
+.use-kids {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	background: var(--surface-2);
+	border-top: 1px solid var(--line);
+}
+.use-kids li {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px 14px 8px 26px;
+}
+.use-list .use-inside {
+	padding: 10px 14px;
+	background: var(--surface-2);
+	border-top: 1px solid var(--line);
+}
+.use-list .use-inside p {
+	flex-basis: 100%;
+}
+.use-total {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 11px 14px;
+}
+
+.use-foot {
+	margin: -4px 0 0;
+	max-width: 92ch;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.use-drives h2 {
+	margin: 0 0 8px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.use-drives > div {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+.use-drive {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	max-width: 100%;
+	padding: 9px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	color: inherit;
+	text-decoration: none;
+}
+.use-drive:hover {
+	background: var(--hover);
+}
+.use-drive span {
+	min-width: 0;
+}
+.use-drive b {
+	display: block;
+	font-weight: 500;
+}
+.use-drive em {
+	display: block;
+	font-style: normal;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.use-drive em.use-warn {
+	color: var(--warn);
+}
+
+/* names come from the box: they wrap, whatever they hold */
+.use .name-2 {
+	min-width: 0;
+}
+.use .name-2 > b,
+.use .name-2 > span {
+	white-space: normal;
+	overflow-wrap: anywhere;
+}

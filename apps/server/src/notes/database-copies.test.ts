@@ -11,8 +11,10 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { NOW, setup } from "../../test/notes-database-copies.js";
+import type { NotesRoot } from "./storage.js";
 
 const SECOND = 1000;
 const HOUR = 3_600_000;
@@ -122,6 +124,23 @@ describe("the copy of a database", () => {
 		]);
 	});
 
+	test("is written when neod's own folder is not there yet (no page was backed up so far)", async () => {
+		const t = setup();
+		const id = t.create();
+		rmSync(t.root, { recursive: true });
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+		expect(t.names()).toContain(`${id}.json`);
+	});
+
+	test("says nothing is wrong while there is no database and neod's own folder is not there", async () => {
+		const t = setup();
+		rmSync(t.root, { recursive: true });
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+		expect(existsSync(t.root)).toBe(false);
+	});
+
 	test("nothing is made in the storage while there is no database", async () => {
 		const t = setup();
 		await t.copies.runNow();
@@ -181,6 +200,69 @@ describe("the copy of a database", () => {
 	});
 });
 
+describe("a database that changes while its file is made", () => {
+	test("is not put in place half before and half after; it is made again", async () => {
+		const t = setup();
+		const id = t.create();
+		const ids: string[] = [];
+		for (let i = 0; i < 1200; i++) ids.push(t.add(id, `${i}`));
+		await t.copies.runNow();
+		const before = readFileSync(t.path(id), "latin1");
+		/** Changes the first and the last entry together, at every turn of the event loop. */
+		let changes = 0;
+		let on = true;
+		const change = () => {
+			if (!on) return;
+			changes += 1;
+			t.apply(
+				id,
+				...[ids[0], ids.at(-1)].map((entry) => ({
+					op: "entry.set" as const,
+					entry: entry as string,
+					column: "title",
+					value: `change ${changes}`,
+				})),
+			);
+			setImmediate(change);
+		};
+		change();
+		await t.copies.runNow();
+		on = false;
+		expect(changes).toBeGreaterThan(1);
+		// neod may stop now: what is there is whole, the old one
+		expect(readFileSync(t.path(id), "latin1")).toBe(before);
+		expect(t.copies.lastError()).toBeNull();
+		await t.copies.runNow();
+		expect(t.read(id).entries.at(-1)?.title).toBe(`change ${changes}`);
+	});
+
+	test("is made again at once when it only changed once", async () => {
+		const t = setup();
+		const id = t.create();
+		const ids: string[] = [];
+		for (let i = 0; i < 1200; i++) ids.push(t.add(id, `${i}`));
+		const run = t.copies.runNow();
+		let changed = false;
+		const change = () => {
+			// once the entries are being read
+			if (!t.storage.asked) return void setImmediate(change);
+			t.apply(id, {
+				op: "entry.set",
+				entry: ids[0] as string,
+				column: "title",
+				value: "changed",
+			});
+			changed = true;
+		};
+		setImmediate(change);
+		await run;
+		expect(changed).toBe(true);
+		const file = t.read(id);
+		expect(file.rev).toBe(t.databases.entries({ id, timeZone: "UTC" }).rev);
+		expect(file.entries[0]?.title).toBe("changed");
+	});
+});
+
 describe("a database that goes away", () => {
 	test("in the trash, its copy stays and says so, also with its folder", async () => {
 		const t = setup();
@@ -213,6 +295,27 @@ describe("a database that goes away", () => {
 		await t.copies.runNow();
 		expect(t.names()).toEqual([`${stays}.json`]);
 		expect(t.aside()).toEqual({});
+	});
+
+	test("deleted for good while the storage was away for over a month: its files still go", async () => {
+		const t = setup();
+		const id = t.create();
+		const text = t.column(id, "text");
+		t.apply(id, { op: "column.delete", column: text });
+		await t.copies.runNow();
+		t.storage.resolved = { kind: "down", message: "away" } as NotesRoot;
+		t.store.trash(id);
+		t.store.deleteForever(id);
+		await t.copies.runNow();
+		t.clock.now += 40 * DAY;
+		// neod forgets old deletions every hour, but not one a storage still has a copy of
+		t.store.pruneDeleted(t.clock.now - 30 * DAY);
+		t.storage.resolved = { kind: "local", root: t.root };
+		await t.copies.runNow();
+		expect(t.names()).toEqual([]);
+		expect(t.aside()).toEqual({});
+		// once the copy is gone, the deletion is forgotten like any other
+		expect(t.store.pruneDeleted(t.clock.now - 30 * DAY)).toBe(1);
 	});
 
 	test("deleted for good after somebody changed its file: that file is set aside", async () => {
@@ -298,6 +401,67 @@ describe("a file that is not what this neod wrote", () => {
 		await t.make().runNow();
 		expect(statSync(t.path(id)).ino).toBe(inode);
 		expect(t.aside()).toEqual({});
+	});
+});
+
+describe("a kept version that is damaged", () => {
+	test.each([
+		["cannot be unpacked", "x'00'"],
+		["is not what was saved", "?"],
+	])("that %s leaves the history file as it was", async (_how, damage) => {
+		const t = setup();
+		const id = t.create();
+		const first = t.column(id, "text");
+		t.apply(id, { op: "column.delete", column: first });
+		await t.copies.runNow();
+		const good = readFileSync(t.historyPath(id), "latin1");
+		const versions = t.db.$client
+			.prepare("select id from note_database_version")
+			.pluck()
+			.all() as string[];
+		const spoil = (version: string) =>
+			damage === "?"
+				? t.db.$client
+						.prepare(
+							"update note_database_version set content = ? where id = ?",
+						)
+						.run(gzipSync('{"columns":[]}'), version)
+				: t.db.$client.exec(
+						`update note_database_version set content = ${damage} where id = '${version}'`,
+					);
+		for (const version of versions) spoil(version);
+		// every version damaged: not even deleted, also after a restart and another change
+		t.add(id, "One");
+		await t.make().runNow();
+		expect(readFileSync(t.historyPath(id), "latin1")).toBe(good);
+		expect(t.read(id).entries).toHaveLength(1);
+		expect(t.aside()).toEqual({});
+		// one more good one: still not written over with less
+		const second = t.column(id, "text");
+		t.apply(id, { op: "column.delete", column: second });
+		const again = t.make();
+		await again.runNow();
+		expect(readFileSync(t.historyPath(id), "latin1")).toBe(good);
+		expect(again.lastError()).toContain("damaged");
+	});
+
+	test("does not keep the others from a storage that has no history yet", async () => {
+		const t = setup();
+		const id = t.create();
+		const first = t.column(id, "text");
+		t.apply(id, { op: "column.delete", column: first });
+		t.clock.now += DAY;
+		t.column(id, "text");
+		const [one] = t.db.$client
+			.prepare("select id from note_database_version order by kept_at")
+			.pluck()
+			.all() as string[];
+		t.db.$client
+			.prepare("update note_database_version set content = x'00' where id = ?")
+			.run(one);
+		await t.copies.runNow();
+		expect(t.history(id).versions.length).toBeGreaterThan(0);
+		expect(t.copies.lastError()).toContain("damaged");
 	});
 });
 

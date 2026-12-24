@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
+import { createReadStream, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pipeline, Transform } from "node:stream";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { VolumeFiles } from "../../apps/server/src/docker/volume-files.js";
+import { createLocalExecutor } from "../../apps/server/src/files/executor.js";
+import { FilesService } from "../../apps/server/src/files/service.js";
 import {
 	VOLUME_BROWSER_LABEL,
 	VOLUME_PROTOCOL,
@@ -17,12 +23,13 @@ import {
 	innerDocker,
 	TEST_IMAGES,
 } from "./docker-host.js";
-import { run, skipRealHost } from "./helpers.js";
+import { run, runAsync, skipRealHost } from "./helpers.js";
 
 // The reading of a Docker volume against Docker itself: the script in the backup tool's image (busybox applets), the
 // read-only mount, and that no container stays behind. The unit tests run against a mock that imitates the script.
 
 const MINUTES = 60_000;
+const MIB = 1024 * 1024;
 const VOLUME = "neo-t-volread";
 const BUSYBOX = TEST_IMAGES.busybox?.tag ?? "busybox:1.37";
 const IMAGE = TEST_IMAGES.restic?.tag ?? "restic/restic:0.18.1";
@@ -277,6 +284,200 @@ describe.skipIf(skipRealHost)("looking into a volume on Docker", () => {
 			expect(innerDocker(["images", "-q", image]).trim()).toBe("");
 		},
 		2 * MINUTES,
+	);
+
+	/** The sha-256 of `size` bytes of `big` from `start`, as a container of its own sees them. */
+	const partThere = (start: number, size: number) =>
+		innerDocker([
+			"run",
+			"--rm",
+			"-v",
+			`${VOLUME}:/v:ro`,
+			BUSYBOX,
+			"sh",
+			"-c",
+			`tail -c +${start + 1} /v/big | head -c ${size} | sha256sum`,
+		]).split(" ")[0];
+
+	const partHere = async (path: string, start: number, size: number) => {
+		const found = await files.stat(VOLUME, path, { max: null });
+		const piece = await files.view(VOLUME, path, found, { start, size });
+		const chunks: Buffer[] = [];
+		for await (const chunk of piece.body) chunks.push(chunk);
+		return Buffer.concat(chunks);
+	};
+
+	test(
+		"opens a text, and says of a large file that it is too large without reading it",
+		async () => {
+			expect(await files.text(VOLUME, "/notes.txt")).toEqual({
+				kind: "text",
+				content: "plain\n",
+				size: 6,
+			});
+			expect(await files.text(VOLUME, "/big")).toMatchObject({
+				kind: "toolarge",
+			});
+			expect(await readersLeft()).toBe("");
+		},
+		2 * MINUTES,
+	);
+
+	test(
+		"sends a range from the start, the middle and the end as the file has it, also of a file nobody may read",
+		async () => {
+			const total = 300 * MIB;
+			for (const [start, size] of [
+				[0, 1000],
+				[150 * MIB + 12_345, 8 * MIB],
+				[total - 100, 100],
+			] as const) {
+				const here = await timed(`a piece of ${size} bytes`, () =>
+					partHere("/big", start, size),
+				);
+				expect(here.length).toBe(size);
+				expect(createHash("sha256").update(here).digest("hex")).toBe(
+					partThere(start, size),
+				);
+			}
+			expect((await partHere("/locked", 2, 3)).toString("utf8")).toBe("cre");
+		},
+		5 * MINUTES,
+	);
+
+	test(
+		"goes to a byte past 4 GiB without reading up to it",
+		async () => {
+			const volume = "neo-t-volread-far";
+			const at = 4.5 * 1024 * MIB;
+			innerDocker(["volume", "create", volume]);
+			innerDocker([
+				"run",
+				"--rm",
+				"-v",
+				`${volume}:/v`,
+				BUSYBOX,
+				"sh",
+				"-c",
+				`truncate -s 5G /v/far && printf marker | dd of=/v/far bs=1 seek=${at} conv=notrunc 2>/dev/null`,
+			]);
+			const found = await files.stat(volume, "/far", { max: null });
+			expect(found.size).toBe(5 * 1024 * MIB);
+			const piece = await files.view(volume, "/far", found, {
+				start: at,
+				size: 6,
+			});
+			const chunks: Buffer[] = [];
+			for await (const chunk of piece.body) chunks.push(chunk);
+			expect(Buffer.concat(chunks).toString("utf8")).toBe("marker");
+		},
+		// read up to it one byte at a time, this would take hours
+		3 * MINUTES,
+	);
+
+	test(
+		"refuses a piece of a file that was written again at the same size",
+		async () => {
+			const before = await files.stat(VOLUME, "/notes.txt");
+			innerDocker([
+				"run",
+				"--rm",
+				"-v",
+				`${VOLUME}:/v`,
+				BUSYBOX,
+				"sh",
+				"-c",
+				"sleep 2; echo PLAIN > /v/notes.txt",
+			]);
+			await expect(
+				files.view(VOLUME, "/notes.txt", before, { start: 0, size: 6 }),
+			).rejects.toThrow("changed since it was opened");
+			expect(await readersLeft()).toBe("");
+		},
+		2 * MINUTES,
+	);
+
+	/** A Files service over a folder of this machine that stands for the login user's home. */
+	const homeFolder = () => {
+		const root = mkdtempSync(join(tmpdir(), "neo-volread-copy-"));
+		const service = new FilesService({
+			user: "tester",
+			maxUploadBytes: 1024 * MIB,
+			executor: createLocalExecutor({ root, user: "tester" }),
+		});
+		return { root, service };
+	};
+
+	test(
+		"copies a file of 300 MB into a folder, the same byte for byte",
+		async () => {
+			const { root, service } = homeFolder();
+			try {
+				await timed("a copy of 300 MB", () =>
+					files.copyOut(
+						{ volume: VOLUME, path: "/big", dir: "/", name: "big" },
+						service,
+					),
+				);
+				const hash = createHash("sha256");
+				for await (const chunk of createReadStream(join(root, "big")))
+					hash.update(chunk);
+				expect(hash.digest("hex")).toBe(partThere(0, 300 * MIB));
+				expect(readdirSync(root)).toEqual(["big"]);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+		5 * MINUTES,
+	);
+
+	test(
+		"leaves nothing behind when the reader is killed half way through a copy",
+		async () => {
+			const { root, service } = homeFolder();
+			// Not `innerDocker` for the removal: Docker finishes one only once the container's output has been read, and this
+			// process is what reads it. A command that holds the event loop would wait for itself until its time limit.
+			let removal: ReturnType<typeof runAsync> | undefined;
+			let removed = false;
+			const into = {
+				maxUploadBytes: service.maxUploadBytes,
+				stat: (path: string) => service.stat(path),
+				upload: (input: Parameters<FilesService["upload"]>[0]) => {
+					// The first piece is here: the container cannot have sent 300 MB yet, and is removed from outside.
+					const gate = new Transform({
+						transform(chunk, _encoding, done) {
+							removal ??= runAsync([
+								"docker",
+								"rm",
+								"-f",
+								...readers().split("\n"),
+							]).finally(() => {
+								removed = true;
+							});
+							// slowly until the container is gone, so that the copy cannot be through before that
+							if (removed) done(null, chunk);
+							else setTimeout(done, 5, null, chunk);
+						},
+					});
+					pipeline(input.stream, gate, () => {});
+					return service.upload({ ...input, stream: gate });
+				},
+			};
+			try {
+				await expect(
+					files.copyOut(
+						{ volume: VOLUME, path: "/big", dir: "/", name: "big" },
+						into,
+					),
+				).rejects.toThrow("nothing was copied");
+				expect((await removal)?.status).toBe(0);
+				await expect.poll(() => readdirSync(root)).toEqual([]);
+				expect(await readersLeft()).toBe("");
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		},
+		3 * MINUTES,
 	);
 
 	test(

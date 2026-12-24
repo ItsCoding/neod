@@ -62,6 +62,9 @@ function harness() {
 		async nfsTables() {
 			throw new Error("not used");
 		},
+		async diskCounters() {
+			throw new Error("not used");
+		},
 		async scopes() {
 			if (state.scopesFail) throw new Error("scopes");
 			const scope: ScopeCounters = {
@@ -277,7 +280,6 @@ describe("system facts", () => {
 		const first = await h.service.system();
 		expect(first.disks[0]).toMatchObject({ mount: "/", usedBytes: 500 });
 		expect(first.disks[0]?.forecast.reason).toBe("short-history");
-		expect(first.smart.available).toBe(false);
 		const calls = h.state.factsCalls;
 		await h.service.system();
 		expect(h.state.factsCalls).toBe(calls);

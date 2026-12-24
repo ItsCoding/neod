@@ -135,11 +135,11 @@ export function Composer({
 					Load it with "Load into running sessions" in Settings, or type
 					/reload-plugins in the terminal.{" "}
 					<a
-						href="/settings/security"
+						href="/settings/terminal"
 						target="_blank"
 						rel="noopener noreferrer"
 					>
-						Open Settings &gt; Security &amp; keys
+						Open Settings &gt; Terminal &amp; Claude Code
 					</a>
 				</div>
 			) : null}
@@ -148,11 +148,11 @@ export function Composer({
 					The neod mod in this session is older than neod: press Update and then
 					Load in Settings.{" "}
 					<a
-						href="/settings/security"
+						href="/settings/terminal"
 						target="_blank"
 						rel="noopener noreferrer"
 					>
-						Open Settings &gt; Security &amp; keys
+						Open Settings &gt; Terminal &amp; Claude Code
 					</a>
 				</div>
 			) : null}

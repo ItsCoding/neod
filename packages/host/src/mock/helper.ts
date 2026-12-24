@@ -14,8 +14,18 @@ import {
 	type QemuImgInfo,
 } from "@neo/shared";
 import type { HelperClient } from "../ports.js";
-import { createMockApt, type MockApt, type MockAptOptions } from "./apt.js";
+import {
+	createMockApt,
+	type MockApt,
+	type MockAptOptions,
+	mockAptCheckLog,
+} from "./apt.js";
 import { type MockDiskMount, mockDiskScan } from "./disk.js";
+import {
+	type MockDriveScenario,
+	mockDriveReading,
+	mockDriveScenario,
+} from "./disk-use.js";
 import {
 	createMockDriveHost,
 	mockDriveFormats,
@@ -60,6 +70,12 @@ export interface MockHelperOptions {
 	diskScanMs?: number;
 	/** `true`: the USB stick of the mock host is plugged in (`disk.drives`). Default: the `NEO_MOCK_DRIVES=usb` flag of the environment. */
 	usbStick?: boolean;
+	/** `true`: this is the helper of the mock second box, with its own one drive. */
+	secondBox?: boolean;
+	/** What the drives say (`drive.health`). Default: the `NEO_MOCK_DRIVE_HEALTH` of the environment, else `healthy`. */
+	driveHealth?: MockDriveScenario;
+	/** How long a `drive.health` takes, in ms (default 500). */
+	driveHealthMs?: number;
 	/** Where a mounted drive's folder is made (`drive.mount`); default: no folder is made (the mount point is only a name). */
 	mediaRoot?: string;
 	/** The file systems the mock can make (default: the `NEO_MOCK_DRIVES=ext4only` flag says ext4 only, else all three). */
@@ -349,7 +365,11 @@ export function createMockHelperHandle(
 	let bound: string | null = null;
 	let bindFailure: NeoError | null = null;
 	const tailscaleRoutes = opts.tailscaleRoutes ?? createMockAdvertisedRoutes();
+	const driveScenario =
+		opts.driveHealth ?? mockDriveScenario(process.env.NEO_MOCK_DRIVE_HEALTH);
+	const driveHealthMs = opts.driveHealthMs ?? 500;
 	const driveHost = createMockDriveHost({
+		secondBox: opts.secondBox,
 		usb: opts.usbStick ?? mockDrivesFlag(process.env.NEO_MOCK_DRIVES),
 		formats: opts.driveFormats ?? mockDriveFormats(process.env.NEO_MOCK_DRIVES),
 		...(opts.mediaRoot
@@ -433,7 +453,11 @@ export function createMockHelperHandle(
 			...(state === "unmounted" && s?.armed ? { onDemand: true } : {}),
 		};
 	};
-	const apt = createMockApt(opts.apt ?? {}, now);
+	const aptState = mockAptCheckLog(process.env.NEO_MOCK_APT);
+	const apt = createMockApt(
+		{ ...(aptState ? { checkLog: aptState } : {}), ...opts.apt },
+		now,
+	);
 	const hwcheck = createMockHwcheck(opts.hwcheck ?? {}, now);
 	const firmware = new Map<string, MockFirmware>();
 	const staged = new Map<string, MockFirmware>();
@@ -575,6 +599,20 @@ export function createMockHelperHandle(
 			// ... and no state lock to check.
 			if (op === "statelock.lockout.check") return { problems: [] } as never;
 			if (op === "disk.drives") return driveHost.list(now()) as never;
+			if (op === "drive.health") {
+				const { driveId } = checked.data as { driveId: string };
+				// as slow as a drive that is asked, so the page has something to wait for
+				if (driveHealthMs > 0)
+					await new Promise((resolve) => setTimeout(resolve, driveHealthMs));
+				if (!driveHost.list(now()).drives.some((d) => d.id === driveId))
+					throw new NeoError(
+						"NOT_FOUND",
+						"That drive is not there any more. Look at the list again.",
+					);
+				return HELPER_OPS[op].result.parse(
+					mockDriveReading({ scenario: driveScenario, driveId, at: now() }),
+				) as never;
+			}
 			if (op === "drive.mount")
 				return driveHost.mount(checked.data as never) as never;
 			if (op === "drive.unmount")

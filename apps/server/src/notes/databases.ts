@@ -3,10 +3,12 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	applyAll,
 	boardGroups,
+	convertValue,
 	type DbColumn,
 	type DbCommand,
 	type DbContext,
 	type DbEntry,
+	type DbRenumbered,
 	type DbSchema,
 	type DbState,
 	type DbStats,
@@ -22,6 +24,7 @@ import {
 	isDone,
 	isPageContent,
 	type JsonValue,
+	LONG_SORT_KEY,
 	NeoError,
 	NOTES_DB_WEEK_DAYS,
 	type NoteNode,
@@ -32,6 +35,7 @@ import {
 	type NotesDbDeletedPage,
 	type NotesDbEntriesInput,
 	type NotesDbEntryChange,
+	type NotesDbEntryOfPage,
 	type NotesDbEvent,
 	type NotesDbFromListInput,
 	type NotesDbFromListResult,
@@ -59,7 +63,9 @@ import {
 	parseDbCommands,
 	planTypeChange,
 	queryEntries,
+	sameJson,
 	searchable,
+	shortenSorts,
 	sumColumn,
 	valueText,
 } from "@neo/shared";
@@ -85,6 +91,7 @@ import { deletingOf } from "./delete-note.js";
 import type { NotesChange, NotesEvents, NotesLive } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
+import { storedJson, undamaged } from "./stored.js";
 import { createNoteVersions, type NoteVersions } from "./versions.js";
 
 // Notes databases on the server. A database is a `note` page plus a row in `note_database`; its entries are rows of their own.
@@ -101,13 +108,6 @@ const REQUEST_KEPT_MS = 3_600_000;
 /** What is kept for a device that was away a moment: so many events, holding so many entries. */
 const KEPT_EVENTS = 100;
 const KEPT_ENTRIES = 1_000;
-/** What takes columns or their values out of sight: a copy of the columns is kept first, or it is not done. */
-const COPY_FIRST = new Set<DbCommand["op"]>([
-	"column.delete",
-	"column.changeType",
-	"column.revertType",
-	"schema.restore",
-]);
 /** More changed entries than this are not sent back: the device reads anew. */
 const SEND_MAX = 500;
 /** The setting that names the to-do list added to last without naming one; neod's, so that all devices agree. */
@@ -127,7 +127,15 @@ const newId = (): string =>
 		() => ID_ALPHABET[randomInt(ID_ALPHABET.length)],
 	).join("");
 
+/** So many entries are read into memory, then the server does other things. */
+const LOAD_SLICE = 500;
+
 export interface NoteDatabases {
+	/**
+	 * Reads a database into memory a piece at a time, so that the call after this one does not hold up the server for
+	 * reading all of it at once. A database that changes meanwhile is left to that call.
+	 */
+	warm(id: string): Promise<void>;
 	create(input: NotesDbCreateInput, device: string): NoteNode;
 	get(id: string): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): NotesDbPage;
@@ -168,8 +176,11 @@ export interface NoteDatabases {
 		listener: (event: NotesDbEvent) => void,
 	): { missed: NotesDbEvent[]; stop(): void };
 	exists(id: string): boolean;
+	entryByPage(pageId: string): NotesDbEntryOfPage;
 	/** The databases whose entries say this (`searchable` text). */
 	idsWithText(term: string): Set<string>;
+	/** As `warm`, for what a search reads of every database. */
+	warmTexts(): Promise<void>;
 	history: NotesDbHistory;
 	/**
 	 * Forgets the remembered requests that are too old (at once), then the old lines of the change lists, thins the kept
@@ -225,6 +236,80 @@ function auditOf(command: DbCommand): string | null {
 		default:
 			return "schema";
 	}
+}
+
+/**
+ * Whether something of `before` is gone in `after` that only a kept version brings back once the undo is lost: a column, a
+ * choice, a view, or a condition of a view's filter. A value typed into a filter or a new name is no loss.
+ */
+function takesAway(before: DbSchema, after: DbSchema): boolean {
+	const columns = new Map(after.columns.map((c) => [c.id, c]));
+	const views = new Map(after.views.map((v) => [v.id, v]));
+	return (
+		before.columns.some((column) => {
+			const next = columns.get(column.id);
+			if (!next) return true;
+			const options = new Set((next.options ?? []).map((o) => o.id));
+			return (column.options ?? []).some((o) => !options.has(o.id));
+		}) ||
+		before.views.some((view) => {
+			const next = views.get(view.id);
+			return (
+				!next ||
+				(next.filter?.conditions.length ?? 0) <
+					(view.filter?.conditions.length ?? 0)
+			);
+		})
+	);
+}
+
+/**
+ * How many values that could be seen in entries under `before` cannot be seen under `after`: those of a column or a choice
+ * that is gone, unless a column that came in its place says the same.
+ */
+function hiddenValues(
+	before: DbSchema,
+	after: DbSchema,
+	entries: Iterable<DbEntry>,
+): number {
+	const now = new Map(after.columns.map((c) => [c.id, c]));
+	const had = new Set(before.columns.map((c) => c.id));
+	const added = after.columns.filter((c) => !had.has(c.id));
+	const removed = before.columns.filter((c) => !now.has(c.id));
+	const dropped = before.columns.flatMap((column) => {
+		const next = now.get(column.id);
+		if (!next) return [];
+		const kept = new Set((next.options ?? []).map((o) => o.id));
+		const ids = (column.options ?? [])
+			.map((o) => o.id)
+			.filter((id) => !kept.has(id));
+		return ids.length
+			? [{ column: column.id, ids: new Set<unknown>(ids) }]
+			: [];
+	});
+	let hidden = 0;
+	for (const entry of entries) {
+		if (entry.deletedAt !== null) continue;
+		for (const column of removed) {
+			const value = entry.values[column.id];
+			if (value === undefined) continue;
+			const carried = added.some((to) => {
+				const same = convertValue(column, to, value);
+				return (
+					!same.lost &&
+					same.value !== undefined &&
+					sameJson(entry.values[to.id], same.value)
+				);
+			});
+			if (!carried) hidden++;
+		}
+		for (const { column, ids } of dropped) {
+			const value = entry.values[column];
+			if ((Array.isArray(value) ? value : [value]).some((id) => ids.has(id)))
+				hidden++;
+		}
+	}
+	return hidden;
 }
 
 /** A database as it is in the tables. */
@@ -345,51 +430,99 @@ export function createNoteDatabases(deps: {
 				fail("CONFLICT", "This view was deleted."));
 
 	const row = (id: string) =>
-		db.select().from(noteDatabase).where(eq(noteDatabase.noteId, id)).get() ??
-		fail("NOT_FOUND", "No such database");
+		undamaged("database", id, () =>
+			db.select().from(noteDatabase).where(eq(noteDatabase.noteId, id)).get(),
+		) ?? fail("NOT_FOUND", "No such database");
+	/** Every database, one by one: a damaged one is named. */
+	const allRows = () =>
+		db
+			.select({ id: noteDatabase.noteId })
+			.from(noteDatabase)
+			.all()
+			.map((d) => row(d.id));
 
 	const entryFrom = (r: EntryRow): DbEntry => ({
 		id: r.id,
 		title: r.title,
-		values: JSON.parse(r.data) as Record<string, JsonValue>,
+		values: storedJson(r.data, "values", r.id),
 		sort: r.sort,
 		createdAt: r.created_at,
 		deletedAt: r.deleted_at,
 		pageId: r.page_id,
 	});
 
+	const ENTRY_COLUMNS =
+		"select id, title, data, sort, created_at, deleted_at, page_id, bytes from note_entry where database_id = ?";
+	type StoredEntry = EntryRow & { bytes: number };
+
+	const emptyLoaded = (current: ReturnType<typeof row>): Loaded => ({
+		rev: current.rev,
+		schema: current.schema as DbSchema,
+		entries: new Map(),
+		stats: { live: 0, total: 0, bytes: 0 },
+	});
+	const take = (into: Loaded, rows: StoredEntry[]) => {
+		for (const r of rows) {
+			into.entries.set(r.id, entryFrom(r));
+			into.stats.total++;
+			if (r.deleted_at === null) into.stats.live++;
+			into.stats.bytes += r.bytes;
+		}
+	};
+
+	/** Puts one into memory, as the one used last; the oldest one goes out. */
+	const remember = (id: string, loaded: Loaded) => {
+		cache.delete(id);
+		cache.set(id, loaded);
+		for (const old of cache.keys()) {
+			if (cache.size <= CACHED) break;
+			cache.delete(old);
+		}
+	};
+
+	const warming = new Map<string, Promise<void>>();
+	const readSlowly = async (id: string) => {
+		const current = row(id);
+		if (cache.get(id)?.rev === current.rev) return;
+		const found = emptyLoaded(current);
+		const order = client
+			.prepare("select rowid from note_entry where database_id = ?")
+			.pluck()
+			.all(id) as number[];
+		const slice = client.prepare(
+			`${ENTRY_COLUMNS} and rowid in (select value from json_each(?))`,
+		);
+		for (let i = 0; i < order.length; i += LOAD_SLICE) {
+			await new Promise((resolve) => setImmediate(resolve));
+			const part = JSON.stringify(order.slice(i, i + LOAD_SLICE));
+			take(found, slice.all(id, part) as StoredEntry[]);
+		}
+		// every change of an entry or of the columns counts the revision up: unchanged, this is one state
+		const after = db
+			.select({ rev: noteDatabase.rev })
+			.from(noteDatabase)
+			.where(eq(noteDatabase.noteId, id))
+			.get();
+		if (after?.rev === found.rev) remember(id, found);
+	};
+	const warm = (id: string): Promise<void> => {
+		let running = warming.get(id);
+		if (!running) {
+			running = readSlowly(id).finally(() => warming.delete(id));
+			warming.set(id, running);
+		}
+		return running;
+	};
+
 	/** The database with all its entries, read from the tables only when its revision is not the one in memory. */
 	const load = (id: string): Loaded => {
 		const current = row(id);
 		let found = cache.get(id);
 		if (found?.rev !== current.rev) {
-			const entries = new Map<string, DbEntry>();
-			const stats = { live: 0, total: 0, bytes: 0 };
-			const rows = client
-				.prepare(
-					"select id, title, data, sort, created_at, deleted_at, page_id, bytes from note_entry where database_id = ?",
-				)
-				.all(id) as (EntryRow & { bytes: number })[];
-			for (const r of rows) {
-				entries.set(r.id, entryFrom(r));
-				stats.total++;
-				if (r.deleted_at === null) stats.live++;
-				stats.bytes += r.bytes;
-			}
-			found = {
-				rev: current.rev,
-				schema: current.schema as DbSchema,
-				entries,
-				stats,
-			};
+			found = emptyLoaded(current);
+			take(found, client.prepare(ENTRY_COLUMNS).all(id) as StoredEntry[]);
 		}
-		// The one used last goes to the end, the oldest one out.
-		cache.delete(id);
-		cache.set(id, found);
-		for (const old of cache.keys()) {
-			if (cache.size <= CACHED) break;
-			cache.delete(old);
-		}
+		remember(id, found);
 		return found;
 	};
 
@@ -462,15 +595,30 @@ export function createNoteDatabases(deps: {
 				),
 			)
 			.get();
-		return done && done.at >= clock() - REQUEST_KEPT_MS
-			? (JSON.parse(gunzipSync(done.result).toString("utf8")) as NotesDbApplied)
-			: undefined;
+		if (!done || done.at < clock() - REQUEST_KEPT_MS) return undefined;
+		// Emptied when an entry was deleted for good: done all the same, and the device reads anew.
+		if (done.result.length === 0)
+			return {
+				rev: row(id).rev,
+				inverses: [],
+				skipped: [],
+				entries: [],
+				gone: [],
+				reload: true,
+			};
+		return storedJson<NotesDbApplied>(
+			gunzipSync(done.result).toString("utf8"),
+			"answer to a request",
+			id,
+		);
 	};
 
 	const listeners = new Map<string, Set<(event: NotesDbEvent) => void>>();
 	/** The latest events of each database, without a gap; lost with a restart, and then a device reads anew. */
 	const recent = new Map<string, Extract<NotesDbEvent, { rev: number }>[]>();
 	const busy = deletingOf(store);
+	/** Whether a watched database's own page had text, as of its last change. */
+	const texted = new Map<string, boolean>();
 
 	const publish = (id: string, event: NotesDbEvent) => {
 		if ("reset" in event) recent.delete(id);
@@ -574,6 +722,27 @@ export function createNoteDatabases(deps: {
 		}
 	};
 
+	/**
+	 * A page under a database that is no entry's page can only be one an older neod restored after its entry was gone. The
+	 * tree does not show it there, so it goes beside its database at the next start: moved, never dropped. (Restored by
+	 * this neod it goes to the top level, `store.restore`.)
+	 */
+	const takeStrays = () => {
+		const strays = client
+			.prepare(
+				`select n.id, d.parent_id as beside from note n
+					join note_database b on b.note_id = n.parent_id
+					join note d on d.id = b.note_id
+					where n.kind = 'page' and n.trashed_at is null and d.trashed_at is null
+						and not exists (select 1 from note_entry e where e.page_id = n.id)`,
+			)
+			.all() as { id: string; beside: string | null }[];
+		for (const page of strays)
+			store.move(page.id, page.beside, Number.MAX_SAFE_INTEGER);
+		if (strays.length)
+			events.emit({ kind: "tree", ids: strays.map((p) => p.id) });
+	};
+
 	const exists = (id: string) =>
 		db
 			.select({ id: noteDatabase.noteId })
@@ -611,8 +780,22 @@ export function createNoteDatabases(deps: {
 		}
 	};
 
+	/** A database's own page got text, or lost it: whoever has it open reads anew (`hasText`). */
+	const ownText = async (id: string) => {
+		const blocks = await createNoteContentSource(store).slateJson(id);
+		const has = blocks !== null && holdsText(blocks);
+		if (texted.get(id) === has) return;
+		texted.set(id, has);
+		publish(id, { reset: true });
+	};
+
 	const follow = (change: NotesChange) => {
-		if (change.kind === "tree") takeTitles(change.ids);
+		if (change.kind === "content")
+			for (const id of change.ids) {
+				// A failed read says nothing: the next change of the page tries again.
+				if (listeners.has(id)) void ownText(id).catch(() => {});
+			}
+		else if (change.kind === "tree") takeTitles(change.ids);
 		else if (change.kind === "deleted") pagesGone(new Set(change.ids));
 		else if (change.kind === "trashed" || change.kind === "restored")
 			// What can be done with a database changed: watchers read anew.
@@ -699,17 +882,18 @@ export function createNoteDatabases(deps: {
 	};
 
 	/**
-	 * Keeps the columns as they are before a change of them. When that change takes something out of sight, a failure stops
+	 * Keeps the columns as they are before a change of them. When that change takes something away (`takesAway`), a failure stops
 	 * it; otherwise a copy is taken by the interval of the settings, and never stops anything.
 	 */
 	const keepBefore = (
 		id: string,
 		schema: DbSchema,
-		ops: ReadonlySet<DbCommand["op"]>,
+		next: DbSchema,
+		restore: boolean,
 		device: string,
 	): string | undefined => {
-		const must = [...ops].some((op) => COPY_FIRST.has(op));
-		const reason: NotesDbVersionReason = ops.has("schema.restore")
+		const must = restore || takesAway(schema, next);
+		const reason: NotesDbVersionReason = restore
 			? "restore"
 			: must
 				? "deletion"
@@ -784,7 +968,37 @@ export function createNoteDatabases(deps: {
 					: "CONFLICT",
 				done.message,
 			);
-		const { state, touched } = done;
+		let { state, inverses } = done;
+		const { touched } = done;
+		let renumbered: DbRenumbered | undefined;
+		// A key of the own order that grew too long: the entries around it get short ones, as part of this change.
+		const grown = touched.entries.some((entryId) => {
+			const sort = state.entries.get(entryId)?.sort;
+			return (
+				sort !== undefined &&
+				sort.length > LONG_SORT_KEY &&
+				sort !== loaded.entries.get(entryId)?.sort
+			);
+		});
+		if (grown) {
+			const all = new Map(loaded.entries);
+			for (const entryId of touched.entries) {
+				const entry = state.entries.get(entryId);
+				if (entry) all.set(entryId, entry);
+				else all.delete(entryId);
+			}
+			const short = shortenSorts(all.values(), inverses);
+			let entries = state.entries;
+			const ids = new Set(touched.entries);
+			for (const entry of short.moved) {
+				entries = entries.set(entry);
+				ids.add(entry.id);
+			}
+			state = { ...state, entries };
+			touched.entries = [...ids];
+			inverses = short.inverses;
+			renumbered = short.renumbered;
+		}
 		const changed = touched.schema || touched.entries.length > 0;
 		const rev = changed ? loaded.rev + 1 : loaded.rev;
 
@@ -804,12 +1018,13 @@ export function createNoteDatabases(deps: {
 			}
 		let answer: NotesDbApplied = {
 			rev,
-			inverses: done.inverses,
+			inverses,
 			skipped: done.skipped,
 			entries,
 			gone,
 			...(touched.schema ? { schema: state.schema } : {}),
 			...(tooMany ? { reload: true as const } : {}),
+			...(renumbered ? { renumbered } : {}),
 		};
 
 		const skipped = new Set(done.skipped.map((x) => x.index));
@@ -835,10 +1050,20 @@ export function createNoteDatabases(deps: {
 			? keepBefore(
 					id,
 					loaded.schema,
-					new Set(commands.flatMap((c, i) => (skipped.has(i) ? [] : [c.op]))),
+					state.schema,
+					commands.some((c) => c.op === "schema.restore"),
 					device,
 				)
 			: undefined;
+		// An undo or a restore can put away what was typed since; the version just kept brings it back.
+		if ((undo || restore) && touched.schema) {
+			const hidden = hiddenValues(
+				loaded.schema,
+				state.schema,
+				[...loaded.entries.values()].map((e) => state.entries.get(e.id) ?? e),
+			);
+			if (hidden > 0) answer = { ...answer, hidden };
+		}
 		if (restore)
 			// Undone by restoring `keptId`: the columns do not travel back and forth.
 			answer = {
@@ -914,6 +1139,8 @@ export function createNoteDatabases(deps: {
 					databaseId: id,
 					commandId,
 					at: now,
+					// A restore names no entry.
+					holdsValues: !restore,
 					// An inverse of "delete for good" holds the whole entry: not stored.
 					result: gzipSync(
 						JSON.stringify(
@@ -948,6 +1175,7 @@ export function createNoteDatabases(deps: {
 							...(touched.schema ? { schema: state.schema } : {}),
 							entries,
 							gone,
+							...(renumbered ? { renumbered } : {}),
 						},
 			);
 		for (const change of pages.emit) events.emit(change);
@@ -1010,12 +1238,16 @@ export function createNoteDatabases(deps: {
 			.from(noteDatabaseRequest)
 			.where(eq(noteDatabaseRequest.commandId, commandId))
 			.get();
-		return done && done.at >= clock() - REQUEST_KEPT_MS
-			? (JSON.parse(gunzipSync(done.result).toString("utf8")) as T)
-			: undefined;
+		if (!done?.result.length || done.at < clock() - REQUEST_KEPT_MS)
+			return undefined;
+		return storedJson<T>(
+			gunzipSync(done.result).toString("utf8"),
+			"answer to a request",
+			commandId,
+		);
 	};
 
-	const remember = (id: string, commandId: string, answer: unknown) =>
+	const rememberAnswer = (id: string, commandId: string, answer: unknown) =>
 		db
 			.update(noteDatabaseRequest)
 			.set({ result: gzipSync(JSON.stringify(answer), { level: 1 }) })
@@ -1035,7 +1267,12 @@ export function createNoteDatabases(deps: {
 		const rows = db
 			.select({ commandId: noteDatabaseRequest.commandId })
 			.from(noteDatabaseRequest)
-			.where(eq(noteDatabaseRequest.databaseId, id))
+			.where(
+				and(
+					eq(noteDatabaseRequest.databaseId, id),
+					eq(noteDatabaseRequest.holdsValues, true),
+				),
+			)
 			.all();
 		for (const { commandId } of rows) {
 			// Only ids.
@@ -1044,9 +1281,11 @@ export function createNoteDatabases(deps: {
 				? requested<NotesDbQuickAdded>(commandId)
 				: undefined;
 			if (quick)
-				remember(id, commandId, { ...quick, entries: [], inverses: [] });
+				rememberAnswer(id, commandId, { ...quick, entries: [], inverses: [] });
+			// Its id stays, so that nothing is done twice.
 			else
-				db.delete(noteDatabaseRequest)
+				db.update(noteDatabaseRequest)
+					.set({ result: Buffer.alloc(0) })
 					.where(
 						and(
 							eq(noteDatabaseRequest.databaseId, id),
@@ -1140,7 +1379,7 @@ export function createNoteDatabases(deps: {
 					entryId: entry.id,
 					newList: made !== null,
 				};
-				remember(id, commandId, answer);
+				rememberAnswer(id, commandId, answer);
 				if (input.id === undefined || todoLists(db).some((l) => l.id === id))
 					db.insert(setting)
 						.values({ key: LAST_LIST_KEY, value: id, updatedAt: clock() })
@@ -1225,7 +1464,7 @@ export function createNoteDatabases(deps: {
 					viewId: schema.views[0]?.id as string,
 					rev: added.answer.rev,
 				};
-				remember(node.id, commandId, answer);
+				rememberAnswer(node.id, commandId, answer);
 				return {
 					answer,
 					audit: ["create", ...added.audit],
@@ -1379,32 +1618,69 @@ export function createNoteDatabases(deps: {
 
 	/** What the entries of each database say, made when a search asks and the database changed since. */
 	const texts = new Map<string, { rev: number; text: string }>();
-	const textOf = (id: string, rev: number, schema: DbSchema): string => {
-		const known = texts.get(id);
-		if (known?.rev === rev) return known.text;
+	const TEXT_ROWS =
+		"select id, title, data from note_entry where database_id = ? and deleted_at is null";
+	type TextRow = { id: string; title: string; data: string };
+	const textIn = (schema: DbSchema, rows: TextRow[]): string => {
 		const parts: string[] = [];
-		const rows = client
-			.prepare(
-				"select title, data from note_entry where database_id = ? and deleted_at is null",
-			)
-			.all(id) as { title: string; data: string }[];
 		for (const r of rows) {
 			parts.push(r.title);
-			const values = JSON.parse(r.data) as Record<string, unknown>;
+			const values = storedJson<Record<string, unknown>>(
+				r.data,
+				"values",
+				r.id,
+			);
 			for (const column of schema.columns) {
 				const text = valueText(column, values[column.id]);
 				if (text) parts.push(text);
 			}
 		}
-		const text = searchable(parts.join("\n"));
+		return searchable(parts.join("\n"));
+	};
+	const textOf = (id: string, rev: number, schema: DbSchema): string => {
+		const known = texts.get(id);
+		if (known?.rev === rev) return known.text;
+		const rows = client.prepare(TEXT_ROWS).all(id) as TextRow[];
+		const text = textIn(schema, rows);
 		texts.set(id, { rev, text });
 		return text;
+	};
+	const warmTexts = async () => {
+		for (const d of allRows()) {
+			if (texts.get(d.noteId)?.rev === d.rev) continue;
+			const order = client
+				.prepare(
+					"select rowid from note_entry where database_id = ? order by rowid",
+				)
+				.pluck()
+				.all(d.noteId) as number[];
+			const slice = client.prepare(
+				`${TEXT_ROWS} and rowid in (select value from json_each(?))`,
+			);
+			const parts: string[] = [];
+			for (let i = 0; i < order.length; i += LOAD_SLICE) {
+				await new Promise((resolve) => setImmediate(resolve));
+				const part = JSON.stringify(order.slice(i, i + LOAD_SLICE));
+				const rows = slice.all(d.noteId, part) as TextRow[];
+				parts.push(textIn(d.schema as DbSchema, rows));
+			}
+			const after = db
+				.select({ rev: noteDatabase.rev })
+				.from(noteDatabase)
+				.where(eq(noteDatabase.noteId, d.noteId))
+				.get();
+			if (after?.rev === d.rev)
+				texts.set(d.noteId, { rev: d.rev, text: parts.join("\n") });
+		}
 	};
 
 	// What an older neod renamed while this one was not running.
 	takeTitles("all");
+	takeStrays();
 
 	return {
+		warm,
+
 		create(input, device) {
 			return client.transaction(() => {
 				const { node } = insertDatabase(
@@ -1563,6 +1839,14 @@ export function createNoteDatabases(deps: {
 		todos: (input) => dueLists.todos(input.days ?? NOTES_DB_WEEK_DAYS),
 		openPage,
 		exists,
+		entryByPage(pageId) {
+			const found = client
+				.prepare(
+					"select database_id as id, id as entryId from note_entry where page_id = ?",
+				)
+				.get(pageId) as { id: string; entryId: string } | undefined;
+			return found ?? null;
+		},
 		history,
 		housekeeping,
 
@@ -1582,15 +1866,19 @@ export function createNoteDatabases(deps: {
 				missed: whole ? kept : [{ reset: true }],
 				stop() {
 					set.delete(listener);
-					if (set.size === 0 && listeners.get(id) === set) listeners.delete(id);
+					if (set.size > 0 || listeners.get(id) !== set) return;
+					listeners.delete(id);
+					texted.delete(id);
 				},
 			};
 		},
 
+		warmTexts,
+
 		idsWithText(term) {
 			const found = new Set<string>();
 			const wanted = searchable(term);
-			const all = db.select().from(noteDatabase).all();
+			const all = allRows();
 			const ids = new Set(all.map((d) => d.noteId));
 			for (const id of texts.keys()) if (!ids.has(id)) texts.delete(id);
 			for (const d of all)

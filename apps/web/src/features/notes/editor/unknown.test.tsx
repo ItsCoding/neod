@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { NoteEditor } from "./Editor";
 import { installEditorDom } from "./test-dom";
+import { withoutOwnIds } from "./test-ids";
 import { FakeNotesServer } from "./test-socket";
 import { insertBlock, setBlockType } from "./transforms";
 
@@ -23,7 +24,11 @@ vi.mock("./plugins", async (original) => {
 			if (!captured.editors.includes(seen)) captured.editors.push(seen);
 		},
 	});
-	return { NotesEditorKit: [...actual.NotesEditorKit, Capture] };
+	// The block "Database" is left out: for these tests this is a neod from before it, which must keep it like any other.
+	const kit = actual.NotesEditorKit.filter(
+		(plugin) => plugin.key !== "database",
+	);
+	return { NotesEditorKit: [...kit, Capture] };
 });
 
 type Node = {
@@ -56,6 +61,20 @@ const line = (id: string): Node =>
 	p(t(`${id} before `), chip(id), t(` ${id} after`));
 
 const cell = (type: string, ...children: Node[]) => el(type, children);
+
+/** The block "Database" as a later neod stores it. */
+const database = (ref: string, more: object = {}): Node =>
+	el("database", [t("")], {
+		neoVoid: true,
+		databaseId: "database0001",
+		viewId: "viewaaaaaaaa",
+		extra: {
+			match: "all",
+			conditions: [{ column: "areaaaaaaaaa", op: "is", value: "gardenaaaaaa" }],
+		},
+		ref,
+		...more,
+	});
 
 /** Every place an element can sit in. Ends with a paragraph, so the editor adds nothing. */
 const PAGE: Node[] = [
@@ -101,6 +120,11 @@ const PAGE: Node[] = [
 	// inline with text of its own
 	p(t("a "), el("later_span", [t("marked words")], { neoInline: true }), t("")),
 	box("top"),
+	database("database", { id: "abcdefgh14" }),
+	el("column_group", [
+		el("column", [database("column-database")], { width: "50%" }),
+		el("column", [p(t("x"))], { width: "50%" }),
+	]),
 	// blocks an editor inserted carry an id
 	box("with-id", { id: "abcdefgh12" }),
 	el("later_group", [line("id-group")], { id: "abcdefgh13" }),
@@ -209,7 +233,8 @@ async function open(nodes: Node[]) {
 /** Every element of a later version, with its attributes and children. */
 const later = (nodes: Node[], found: Node[] = []): Node[] => {
 	for (const node of nodes) {
-		if (node.type?.startsWith("later_")) found.push(node);
+		if (node.type?.startsWith("later_") || node.type === "database")
+			found.push(node);
 		if (node.children) later(node.children, found);
 	}
 	return found;
@@ -245,7 +270,9 @@ afterEach(() => {
 describe("elements of a later version", () => {
 	it("opens them in every place without changing or sending anything", async () => {
 		const seen = await open(PAGE);
-		expect(seen.content()).toEqual(asStored(PAGE));
+		expect(withoutOwnIds(seen.content(), asStored(PAGE))).toEqual(
+			asStored(PAGE),
+		);
 		expect(seen.sent).toHaveLength(0);
 	});
 
@@ -346,8 +373,8 @@ describe("elements of a later version", () => {
 				node.neoVoid ? node : { ...node, children: undefined },
 			);
 		expect(kept(content)).toEqual(kept(asStored(PAGE)));
-		expect(first.content()).toEqual(content);
-		expect(second.content()).toEqual(content);
+		expect(withoutOwnIds(first.content(), content)).toEqual(content);
+		expect(withoutOwnIds(second.content(), content)).toEqual(content);
 		const all = JSON.stringify(content);
 		expect(all.match(/typed /g)).toHaveLength(refs.length);
 		expect(all.match(/also /g)).toHaveLength(refs.length);
@@ -446,7 +473,9 @@ describe("elements of a later version", () => {
 		const original = later(
 			asStored([line("one"), box("top", { data: { deep: ["x"] } })]),
 		);
-		expect(found).toEqual([...original, ...original]);
+		// a pasted block gets an id of its own
+		const twice = [...original, ...original];
+		expect(withoutOwnIds(found, twice)).toEqual(twice);
 	});
 
 	it("stays when a block is inserted or merged beside it", async () => {

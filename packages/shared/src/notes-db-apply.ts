@@ -122,7 +122,8 @@ export const DbCommandSchema = z.discriminatedUnion("op", [
 	command("column.changeType", {
 		column,
 		to: DbColumn,
-		leaveEmpty: z.array(entryId).max(30_000).optional(),
+		// Deleted entries have no limit, so neither has this but the one of every piece of JSON from outside.
+		leaveEmpty: z.array(entryId).max(NOTES_DB_LIMITS.jsonNodes).optional(),
 	}),
 	command("column.revertType", { column, to: DbColumn, expect: DbColumn }),
 	command("option.add", { column, option: DbOption, index: index.optional() }),

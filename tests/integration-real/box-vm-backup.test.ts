@@ -25,6 +25,7 @@ import {
 	realFixture,
 	removeContractLeftovers,
 	rootVirsh,
+	stopEventProcesses,
 } from "./vm-host.js";
 
 // Backup and restore of a machine on box 2 on a REAL libvirt (the dev target): box 2 is the container's libvirt behind the agent of
@@ -68,7 +69,11 @@ describe.skipIf(skipRealHost)(
 			ensureVmHost();
 			removeContractLeftovers();
 		}, 900_000);
-		afterAll(() => removeContractLeftovers());
+		afterAll(() => {
+			// the box's watch of the machines: its `virsh event` runs on as neo after `box.stop`
+			stopEventProcesses();
+			removeContractLeftovers();
+		});
 
 		test("a running machine is backed up through a scratch volume of box 2, which is gone afterwards; the backup restores as a new machine on box 2 that starts", async () => {
 			const real = createRealVm({ exec: dockerExec, spawn: dockerSpawn });

@@ -13,6 +13,7 @@ import {
 	spanOf,
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
+import { storedJson } from "./stored.js";
 
 // What is due over all to-do lists, for the lists' overview and the Today tile. Reading 50 databases of 10,000 entries for
 // every question would take a second, so of each database a small index stays in memory: id and due time of the entries
@@ -45,7 +46,7 @@ export function todoLists(db: Db): TodoList[] {
 	if (rows.length === 0) return [];
 	const found = new Map<string, TodoList>();
 	for (const row of rows) {
-		const schema = JSON.parse(row.schema) as DbSchema;
+		const schema = storedJson<DbSchema>(row.schema, "database", row.id);
 		const due = dbDueColumn(schema);
 		if (dbDone(schema).ok && due)
 			found.set(row.id, { ...row, schema, due: due.id });
@@ -129,7 +130,7 @@ export function createDbTodos(deps: {
 		const dayOf = dayCounter(timeZone);
 		const dated: (DbSpan & { id: string; sort: string })[] = [];
 		for (const row of rows) {
-			const span = spanOf(JSON.parse(row.due), dayOf);
+			const span = spanOf(storedJson(row.due, "values", row.id), dayOf);
 			if (span) dated.push({ ...span, id: row.id, sort: row.sort });
 		}
 		dated.sort(
@@ -237,7 +238,7 @@ export function createDbTodos(deps: {
 							list: list.title,
 							entryId: item.id,
 							title: row.title,
-							due: JSON.parse(row.due) as DbDateValue,
+							due: storedJson<DbDateValue>(row.due, "values", item.id),
 							overdueDays: Math.max(0, today - item.last),
 						};
 					});

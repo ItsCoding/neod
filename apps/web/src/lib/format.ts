@@ -44,6 +44,10 @@ function formatter(
 	return cached;
 }
 
+/** The IANA name of this device's time zone, to send to the server. */
+export const deviceTimeZone = (): string =>
+	Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 /** "14 Dec 2026". `timeZone` (an IANA name, the host's) reads the instant in that zone; without it the browser's zone is used. */
 export function formatDate(moment: Moment, timeZone?: string): string {
 	if (invalid(moment)) return DASH;
@@ -108,6 +112,21 @@ export function formatWeekdayTime(moment: Moment, timeZone?: string): string {
 export function formatWeekdayDate(moment: Moment, timeZone?: string): string {
 	if (invalid(moment)) return DASH;
 	return `${formatter(undefined, { weekday: "short", timeZone }).format(at(moment))} ${formatShortDate(moment, timeZone)}`;
+}
+
+/** "2026-12-24": the day of the calendar in a zone (the browser's without one). To compare days with, never shown. */
+export function calendarDay(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return "";
+	const part: Record<string, string> = {};
+	// a fixed locale: these are put together for comparing, not for reading
+	for (const p of formatter("en-US", {
+		timeZone,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+	}).formatToParts(at(moment)))
+		part[p.type] = p.value;
+	return `${part.year}-${part.month}-${part.day}`;
 }
 
 /**

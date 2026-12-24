@@ -516,8 +516,13 @@ export class StackSleep {
 				: "Publish a private or Cloudflare URL first.";
 		if (row.source.kind === "git" && row.autoDeploy.mode !== "manual")
 			return "The stack deploys itself from git. Set auto-deploy to manual first: a deploy would wake it each time.";
-		if (await this.d.stacks.draftWaiting(row.name))
-			return "A draft is waiting to be deployed. Deploy or discard it first.";
+		try {
+			if (await this.d.stacks.draftWaiting(row.name))
+				return "A draft is waiting to be deployed. Deploy or discard it first.";
+		} catch (error) {
+			// a folder that does not answer: whether a draft waits is not known
+			return error instanceof Error ? error.message : String(error);
+		}
 		return null;
 	}
 

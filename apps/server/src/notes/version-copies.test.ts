@@ -124,6 +124,24 @@ function setup() {
 }
 
 describe("a copy of each version", () => {
+	test("says nothing is wrong while there is no version and neod's own folder is not there", async () => {
+		const t = setup();
+		rmSync(t.root, { recursive: true });
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+		expect(existsSync(t.root)).toBe(false);
+	});
+
+	test("is written when neod's own folder is not there yet (no page was backed up so far)", async () => {
+		const t = setup();
+		const note = t.page();
+		t.keep(note, "one");
+		rmSync(t.root, { recursive: true });
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+		expect(t.files(note)).toHaveLength(1);
+	});
+
 	test("reads back to exactly the content, with what the version is", async () => {
 		const t = setup();
 		const home = t.store.create({
@@ -420,6 +438,135 @@ describe("a storage that keeps failing", () => {
 		await running;
 		expect(order).toEqual(["pass", "stopped"]);
 	});
+});
+
+describe("neod stopped in the middle of a copy pass", () => {
+	/** The storage goes (nothing more is written, as when the process ends) as soon as `when` is true. */
+	const cutOff = (t: ReturnType<typeof setup>, when: () => boolean) => {
+		const real = t.storage.resolved;
+		const copies = createVersionCopies({
+			db: t.db,
+			versions: t.versions,
+			tree: createNoteTreeReader(t.store),
+			files: { lookup: () => null },
+			deleted: { has: (id) => t.store.wasDeleted(id) },
+			root: async () => (when() ? { kind: "down", warning: "gone" } : real),
+			backup: { status: () => t.backup },
+			clock: () => t.clock.now,
+		});
+		return copies.runNow();
+	};
+
+	test("a page deleted for good afterwards leaves no file behind", async () => {
+		const t = setup();
+		const noteId = t.page();
+		for (const text of ["a", "b", "c", "d", "e"]) t.keep(noteId, text);
+		await cutOff(t, () => t.files(noteId).length >= 3);
+		expect(t.files(noteId)).toHaveLength(3);
+		t.store.trash(noteId);
+		t.store.deleteForever(noteId);
+		await t.make().runNow();
+		expect(existsSync(t.folder(noteId))).toBe(false);
+		expect(t.errors).toEqual([]);
+	});
+
+	test("after names changed, neod's own files are not set aside", async () => {
+		const t = setup();
+		const noteId = t.page();
+		const ids = ["a", "b", "c"].map((text) => t.keep(noteId, text));
+		await t.copies.runNow();
+		const bytes = () =>
+			ids.map((id) => readFileSync(t.fileOf(noteId, id), "base64"));
+		const before = bytes();
+		for (const id of ids) t.versions.setName(id, "first");
+		await cutOff(t, () => bytes().some((now, i) => now !== before[i]));
+		// and named again before neod comes back
+		for (const id of ids) t.versions.setName(id, "second");
+		await t.make().runNow();
+		expect(t.files(noteId)).toHaveLength(3);
+		for (const id of ids)
+			expect(t.read(noteId, id).kept).toMatchObject({ name: "second" });
+	});
+
+	test("a name changed just before is written on the next pass", async () => {
+		const t = setup();
+		const noteId = t.page();
+		const ids = ["a", "b", "c"].map((text) => t.keep(noteId, text));
+		await t.copies.runNow();
+		const bytes = () =>
+			ids.map((id) => readFileSync(t.fileOf(noteId, id), "base64"));
+		const before = bytes();
+		for (const id of ids) t.versions.setName(id, "n");
+		await cutOff(t, () => bytes().some((now, i) => now !== before[i]));
+		await t.make().runNow();
+		for (const id of ids)
+			expect(t.read(noteId, id).kept).toMatchObject({ name: "n" });
+	});
+});
+
+describe("a share that was away for long", () => {
+	test("still loses the copies of a page deleted meanwhile", async () => {
+		const t = setup();
+		const noteId = t.page();
+		t.keep(noteId, "a");
+		await t.copies.runNow();
+		t.store.trash(noteId);
+		t.store.deleteForever(noteId);
+		t.clock.now += 40 * DAY;
+		t.store.pruneDeleted(t.clock.now - 30 * DAY);
+		await t.make().runNow();
+		expect(existsSync(t.folder(noteId))).toBe(false);
+		// and then the deletion is forgotten as before
+		t.store.pruneDeleted(t.clock.now - 30 * DAY);
+		expect(t.store.wasDeleted(noteId)).toBe(false);
+	});
+
+	test("still loses the copy of a version thinned meanwhile", async () => {
+		const t = setup();
+		const noteId = t.page();
+		const old = t.keep(noteId, "old");
+		await t.copies.runNow();
+		for (let i = 0; i < 600 && t.versions.get(old); i += 1) {
+			t.clock.now += DAY;
+			await t.versions.thin();
+		}
+		expect(t.versions.get(old)).toBeUndefined();
+		for (let i = 0; i < 120; i += 1) {
+			t.clock.now += DAY;
+			await t.versions.thin();
+		}
+		await t.make().runNow();
+		expect(t.files(noteId)).toEqual([]);
+	}, 30_000);
+});
+
+test("a version thinned while a pass runs is no fault", async () => {
+	const t = setup();
+	const noteId = t.page();
+	t.keep(noteId, "a");
+	const second = t.keep(noteId, "b");
+	const copies = createVersionCopies({
+		db: t.db,
+		versions: {
+			content: (id) => {
+				if (id !== second)
+					t.db.$client
+						.prepare("delete from note_version where id = ?")
+						.run(second);
+				return t.versions.content(id);
+			},
+		},
+		tree: createNoteTreeReader(t.store),
+		files: { lookup: () => null },
+		deleted: { has: () => false },
+		root: async () => t.storage.resolved,
+		backup: { status: () => t.backup },
+		clock: () => t.clock.now,
+		onError: (_what, error) => t.errors.push(error),
+	});
+	await copies.runNow();
+	expect(copies.lastError()).toBeNull();
+	expect(t.errors).toEqual([]);
 });
 
 describe("in the Notes files service", () => {

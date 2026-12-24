@@ -309,7 +309,7 @@ export function gitFailure(stderr: string): string {
 		)
 	) {
 		if (/has changed|IDENTIFICATION HAS CHANGED/i.test(text))
-			return "The host key of the git server changed. Remove the old key under Settings > Terminal > Known hosts if this is expected.";
+			return "The host key of the git server changed. Remove the old key under Settings > Keys & tokens > Known hosts if this is expected.";
 		return "The host key of the git server is not trusted yet. Test the access and confirm its fingerprint.";
 	}
 	if (/Permission denied \(publickey/i.test(text))

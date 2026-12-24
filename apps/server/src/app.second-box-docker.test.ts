@@ -254,6 +254,8 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			"app.ts",
 			"apps/service.ts",
 			"boxes/wire.ts",
+			// the counting of disk use names a box's containers with that box's Docker, and no other box's
+			"diskuse/wiring.ts",
 			"docker/box-of.ts",
 			"docker/containers.ts",
 			"docker/images.ts",

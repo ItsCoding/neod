@@ -157,6 +157,7 @@ export function createBoxes(
 						vm: mockBoxVm,
 						docker: mockBoxDocker,
 						stackProjects: o.mock.stackProjects,
+						offline: o.mock.offline,
 					})
 				: undefined),
 		machinesOn: vm ? (id) => vm.known(id as BoxId).length : undefined,

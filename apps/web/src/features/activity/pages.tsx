@@ -30,6 +30,28 @@ const networkRedirects: AnyPageDef[] = [
 	redirectRow("/activity/speed", "/network/speed"),
 ];
 
+/** `?range=7` and `?range=30` of Disk use; today has none. The router's parser makes numbers of them. */
+const useSearch = (raw: Record<string, unknown>): { range?: string } =>
+	raw.range === undefined ? {} : { range: String(raw.range) };
+
+/** Disk use with its box and range in the address; one page for both rows, so a switch keeps the order. */
+const diskUsePage = (path: "/activity/use" | "/activity/use/$box") =>
+	definePage({
+		path,
+		app: "activity",
+		validateSearch: useSearch,
+		windowKey: () => "activity",
+		title: () => "Activity",
+		mountKey: "activity-use",
+		render: ({ params, search }) => (
+			<ActivityPage
+				tab="use"
+				box={(params as { box?: string }).box}
+				range={search.range}
+			/>
+		),
+	});
+
 // Activity: one window; the tab is the second segment (`/activity/system`), the Overview is the plain `/activity`.
 export const activityPages: AnyPageDef[] = [
 	definePage({
@@ -46,6 +68,8 @@ export const activityPages: AnyPageDef[] = [
 		title: () => "Activity",
 		render: ({ params }) => <ActivityPage tab={params.tab} />,
 	}),
+	diskUsePage("/activity/use"),
+	diskUsePage("/activity/use/$box"),
 	// The breakdown screens: a row of the Containers or Machines tab opens one, back goes up to that tab.
 	definePage({
 		path: "/activity/containers/$name",

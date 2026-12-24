@@ -6,7 +6,7 @@ import {
 import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
-// Settings > Network on the mock host: names and token, the certificate, the two DNS modes with Verify, the router
+// Settings > Tailscale and Names & DNS on the mock host: names and token, the certificate, the two DNS modes with Verify, the router
 // guides, the public wildcard dialog and the lock card. Desktop and phone.
 test.use({
 	serverEnv: {
@@ -15,12 +15,12 @@ test.use({
 	},
 });
 
-test("Settings > Network: names, certificate, Tailscale mode, LAN mode, router guide and public wildcard", async ({
+test("Settings > Names & DNS: names, certificate, Tailscale mode, LAN mode, router guide and public wildcard", async ({
 	page,
 	server,
 }) => {
 	await firstRunSetup(page, server, { names: "skip" });
-	await gotoApp(page, "/settings/network");
+	await gotoApp(page, "/settings/tailscale");
 	const settings = appFrame(page, "settings");
 
 	// Tailscale is read only: the mock host is logged in.
@@ -28,6 +28,7 @@ test("Settings > Network: names, certificate, Tailscale mode, LAN mode, router g
 	await expect(
 		settings.getByText("example-tailnet.ts.net").first(),
 	).toBeVisible();
+	await settings.getByRole("link", { name: "Names & DNS" }).last().click();
 
 	// Names, token, check, configure.
 	await settings.getByLabel("Base domain").fill("example.test");

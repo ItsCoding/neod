@@ -39,6 +39,18 @@ const PAGE = [
 		],
 	},
 	{ type: "later_text", children: [{ text: "later words" }] },
+	// The block "Database": it names a database and a view, and a filter of this place.
+	{
+		type: "database",
+		neoVoid: true,
+		databaseId: "database0001",
+		viewId: "viewaaaaaaaa",
+		extra: {
+			match: "all",
+			conditions: [{ column: "areaaaaaaaaa", op: "is", value: "gardenaaaaaa" }],
+		},
+		children: [{ text: "" }],
+	},
 ];
 
 const page = () => {

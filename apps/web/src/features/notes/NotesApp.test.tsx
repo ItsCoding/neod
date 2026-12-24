@@ -17,6 +17,11 @@ import { mockViewport } from "@/test/media";
 import { FakeNotesApi, makeNote } from "./fake-api";
 import { NotesApp, type NotesAppProps } from "./NotesApp";
 
+const access = vi.hoisted(() => ({ notes: "full" as "full" | "view" }));
+vi.mock("@/features/access/useAccess", () => ({
+	useAccess: () => ({ levels: { notes: access.notes }, network: "lan" }),
+}));
+
 // The editor is tested on its own (editor/*.test.tsx); here it is a stand-in that says which page is open.
 vi.mock("./NoteEditorLazy", () => ({
 	LazyNoteEditor: ({
@@ -24,7 +29,9 @@ vi.mock("./NoteEditorLazy", () => ({
 		onState,
 		autoFocus,
 		fullWidth,
+		readOnly,
 	}: {
+		readOnly?: boolean;
 		fullWidth?: boolean;
 		noteId: string;
 		onState: (s: "synced") => void;
@@ -35,6 +42,7 @@ vi.mock("./NoteEditorLazy", () => ({
 			<div
 				data-autofocus={String(Boolean(autoFocus))}
 				data-full={String(Boolean(fullWidth))}
+				data-readonly={String(Boolean(readOnly))}
 				data-testid="editor"
 			>
 				editor for {noteId}
@@ -94,6 +102,20 @@ beforeEach(() => {
 });
 afterEach(() => {
 	vi.useRealTimers();
+});
+
+describe("who may only view", () => {
+	afterEach(() => {
+		access.notes = "full";
+	});
+
+	it("cannot type into a normal page", async () => {
+		access.notes = "view";
+		mount({ noteId: id("home") });
+		expect(
+			(await screen.findByTestId("editor")).getAttribute("data-readonly"),
+		).toBe("true");
+	});
 });
 
 describe("the tree", () => {

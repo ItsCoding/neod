@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, open, readFile, rename, unlink } from "node:fs/promises";
+import { lstat, open, rename, unlink } from "node:fs/promises";
 import { type createUnanswered, Unanswered } from "./backup-unanswered.js";
 import { joinInside } from "./storage.js";
 
@@ -13,6 +13,12 @@ export const sha256 = (data: Uint8Array | string) =>
 
 export const codeOf = (error: unknown) =>
 	(error as NodeJS.ErrnoException)?.code;
+
+/**
+ * A file is read and written in pieces of this size, each under the deadline on its own: a large file then gets to a slow
+ * share too, as long as the share moves.
+ */
+export const PIECE = 1024 * 1024;
 
 /** `maxBytes`: a larger file is not one of the writer's. */
 export function createCopyFiles(
@@ -35,7 +41,24 @@ export function createCopyFiles(
 		const info = await present(path);
 		if (info === null) return null;
 		if (!info.isFile() || info.size > maxBytes) return "";
-		return sha256(await io(readFile(path)));
+		const handle = await calls.ioLate(open(path, "r"), (late) => late.close());
+		const close = () => handle.close().catch(() => {});
+		try {
+			const hash = createHash("sha256");
+			const piece = Buffer.alloc(PIECE);
+			for (;;) {
+				const { bytesRead } = await io(handle.read(piece, 0, PIECE, null));
+				if (bytesRead === 0) break;
+				hash.update(piece.subarray(0, bytesRead));
+			}
+			await io(close());
+			return hash.digest("hex");
+		} catch (error) {
+			// Behind a call that did not answer, only once it is back: a hung share gets no more calls.
+			if (error instanceof Unanswered) void error.back.then(close);
+			else await io(close()).catch(() => {});
+			throw error;
+		}
 	};
 
 	/** Writes `dir/name` in one step, by way of a temporary file in `tmpDir`. */
@@ -50,9 +73,12 @@ export function createCopyFiles(
 			late.close(),
 		);
 		try {
-			await io(handle.writeFile(bytes));
-			// on disk before it is renamed into place
-			await io(handle.sync());
+			for (let at = 0; at < bytes.length; at += PIECE) {
+				// goes on where the piece before ended
+				await io(handle.writeFile(bytes.subarray(at, at + PIECE)));
+				// on disk before it is renamed into place; piece by piece, so that no one sync has all of it to do
+				await io(handle.sync());
+			}
 			await io(handle.close());
 			await io(rename(tmp, joinInside(dir, name)));
 		} catch (error) {

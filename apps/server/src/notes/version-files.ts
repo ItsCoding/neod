@@ -30,22 +30,19 @@ function fileIdsOf(values: unknown): string[] {
 	return found;
 }
 
-/** The number of the last change of every document: it only grows, also over a compaction. */
-function lastSeqs(db: Db): Map<string, number> {
-	const seqs = new Map(
-		db
-			.select({ id: noteSnapshot.noteId, seq: noteSnapshot.upToSeq })
-			.from(noteSnapshot)
-			.all()
-			.map((row) => [row.id, row.seq]),
-	);
-	for (const row of db
-		.select({ id: noteUpdate.noteId, seq: max(noteUpdate.seq) })
+/** The number of the last change of one document: it only grows, also over a compaction. */
+function lastSeq(db: Db, id: string): number {
+	const snapshot = db
+		.select({ seq: noteSnapshot.upToSeq })
+		.from(noteSnapshot)
+		.where(eq(noteSnapshot.noteId, id))
+		.get();
+	const update = db
+		.select({ seq: max(noteUpdate.seq) })
 		.from(noteUpdate)
-		.groupBy(noteUpdate.noteId)
-		.all())
-		seqs.set(row.id, Math.max(row.seq ?? 0, seqs.get(row.id) ?? 0));
-	return seqs;
+		.where(eq(noteUpdate.noteId, id))
+		.get();
+	return Math.max(snapshot?.seq ?? 0, update?.seq ?? 0);
 }
 
 /**
@@ -97,13 +94,12 @@ export async function keepSharedFiles(
 	};
 	// Reading a page takes a while: the server does other things in between, and a page may change meanwhile.
 	for (const page of others()) {
-		await look(page.id, lastSeqs(db).get(page.id) ?? 0);
+		await look(page.id, lastSeq(db, page.id));
 		await new Promise((resolve) => setImmediate(resolve));
 	}
 	// What changed meanwhile is looked at again, and from here to the moves nothing else runs.
-	const seqs = lastSeqs(db);
 	for (const page of others()) {
-		const seq = seqs.get(page.id) ?? 0;
+		const seq = lastSeq(db, page.id);
 		if (seen.get(page.id)?.seq !== seq) await look(page.id, seq);
 		uses(page.id, seen.get(page.id)?.files ?? []);
 	}

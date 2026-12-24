@@ -5,9 +5,14 @@ import { gunzip } from "node:zlib";
 import type { NotesBackupStatus } from "@neo/shared";
 import { asc, eq, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { noteDatabase, noteDatabaseVersion, setting } from "../db/schema.js";
+import { noteDatabase, noteDatabaseVersion } from "../db/schema.js";
 import { createUnanswered, Unanswered } from "./backup-unanswered.js";
 import { createCopyFiles, sha256, TEMPORARY } from "./copy-files.js";
+import {
+	copyRecords,
+	type Kind,
+	saveCopyRecords,
+} from "./database-copy-names.js";
 import {
 	type DatabaseRow,
 	type HistoryFile,
@@ -25,6 +30,7 @@ import {
 	type NotesRoot,
 	ORPHANED,
 } from "./storage.js";
+import { storedJson, undamaged } from "./stored.js";
 
 // The copy of every Notes database in the Notes storage: `.databases/<database id>.json` and, when there are kept versions of
 // its columns, `.databases/<database id>.history.json.gz` (database-format.ts). A writer of its own, as version-copies.ts is
@@ -42,11 +48,12 @@ import {
 
 const FOLDER = ".databases";
 const COPY = /^([a-z0-9]{12})\.(json|history\.json\.gz)$/;
-const RECORD_KEY = "notes.databases.copied";
 const TICK_MS = 5000;
 const AT_MOST_MS = 60_000;
 /** So many entries are read, then the server does other things. */
 const SLICE = 500;
+/** So often a file is made anew when its database changed while it was made; then the next pass does. */
+const ATTEMPTS = 3;
 const RETRY_MS = 30_000;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -82,10 +89,6 @@ export interface DatabaseCopies {
 	/** Why the last pass did not copy everything; null when it did. */
 	lastError(): string | null;
 }
-
-type Kind = "json" | "history";
-/** Per storage and database: the hashes neod may have put there (two while a write is under way). */
-type Records = Record<string, Record<string, Partial<Record<Kind, string[]>>>>;
 
 const FILES_IN_DATA = [
 	/\/api\/notes\/files\/([a-z0-9]{12})(?![a-z0-9])/g,
@@ -124,6 +127,8 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 	let copied: { soon: string; full: string; key: string } | null = null;
 	/** Per storage: what each database was when it was copied there. */
 	const done = new Map<string, Map<string, string>>();
+	/** Databases whose files could not be written the last time: the others go first. */
+	const failed = new Set<string>();
 	/** Storages whose files were looked at since the start. */
 	const checked = new Set<string>();
 
@@ -192,26 +197,6 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		};
 	}
 
-	function records(): Records {
-		const value = db
-			.select()
-			.from(setting)
-			.where(eq(setting.key, RECORD_KEY))
-			.get()?.value as { version?: unknown; storages?: unknown } | undefined;
-		return value?.version === 1 ? (value.storages as Records) : {};
-	}
-
-	function saveRecords(storages: Records) {
-		const value = { version: 1, storages };
-		db.insert(setting)
-			.values({ key: RECORD_KEY, value, updatedAt: clock() })
-			.onConflictDoUpdate({
-				target: setting.key,
-				set: { value, updatedAt: clock() },
-			})
-			.run();
-	}
-
 	/**
 	 * The entries of a database, a slice at a time: all of a large one in one go would stop the server for a quarter of a
 	 * second. A change between two slices makes the database differ from what this pass saw of it, so it is copied again.
@@ -238,16 +223,21 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		return rows;
 	}
 
-	/** The bytes of `<id>.json`. */
-	async function compose(id: string): Promise<Buffer> {
+	/** The bytes of `<id>.json`, or null when the database changed while its entries were read. */
+	async function compose(id: string): Promise<Buffer | null> {
 		const node = deps.tree.get(id);
-		const database = db
-			.select()
-			.from(noteDatabase)
-			.where(eq(noteDatabase.noteId, id))
-			.get();
+		const database = undamaged("database", id, () =>
+			db.select().from(noteDatabase).where(eq(noteDatabase.noteId, id)).get(),
+		);
 		if (!node || !database) throw new Error("The database is not there");
 		const rows = await readEntries(id);
+		// Half before a change and half after is a state the database never had.
+		const rev = db
+			.select({ rev: noteDatabase.rev })
+			.from(noteDatabase)
+			.where(eq(noteDatabase.noteId, id))
+			.get()?.rev;
+		if (rev !== database.rev) return null;
 		const named = new Set<string>();
 		return makeDatabaseFile(
 			{
@@ -303,12 +293,17 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		for (const row of rows) {
 			try {
 				const json = await promisify(gunzip)(row.content);
+				if (sha256(json) !== row.sha256) throw new Error("Not what was saved");
 				versions.push({
 					id: row.id,
 					at: row.at,
 					reason: row.reason,
 					name: row.name,
-					schema: JSON.parse(json.toString("utf8")),
+					schema: storedJson(
+						json.toString("utf8"),
+						"version of a database",
+						row.id,
+					),
 				});
 			} catch (error) {
 				deps.onError?.("a version of a database cannot be copied", error);
@@ -326,10 +321,16 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		const root = resolved.root as string;
 		const key = storageKey(resolved);
 		calls.on(key, "the notes storage");
-		if (!(await answers(root))) throw new Error("The storage is not answering");
 		const wanted = ids();
+		// neod's own folder may not be there before the first page was backed up: a folder that is missing does not answer.
+		// (A share's folder is never made here: one that is gone is an error.)
+		if (resolved.kind === "local") {
+			if (wanted.length > 0) await ensureDirs(resolved);
+			else if ((await present(root)) === null) return null;
+		}
+		if (!(await answers(root))) throw new Error("The storage is not answering");
 		const folder = joinInside(root, FOLDER);
-		const storages = records();
+		const storages = copyRecords(db);
 		const known = storages[key] ?? {};
 		storages[key] = known;
 		const lookFor = !checked.has(key);
@@ -366,24 +367,39 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 
 		// -- copies of databases that are not there --
 		const have = new Set(wanted);
+		/** The first call on the storage that failed: the rest is still done, then this ends the pass. */
+		let failure: { error: unknown } | null = null;
+		/** One that did not answer ends the pass at once, and so does a storage that is gone. */
+		const note = async (error: unknown) => {
+			if (error instanceof Unanswered) throw error;
+			await stillHere();
+			failure ??= { error };
+		};
+		/** Files that could not be removed or set aside: what was written there stays remembered. */
+		const stuck = new Set<string>();
 		for (const name of names) {
 			const match = COPY.exec(name);
 			if (!match) continue;
 			const [, id, suffix] = match as unknown as [string, string, string];
 			if (have.has(id)) continue;
 			const ours = known[id]?.[suffix === "json" ? "json" : "history"] ?? [];
-			const hash = await hashAt(joinInside(folder, name));
-			if (hash === null) continue;
-			await stillHere();
-			// deleted only when this database says so, and the file is what was written
-			if (deps.deleted.has(id) && ours.includes(hash))
-				await io(unlink(joinInside(folder, name)));
-			else await setAside(name);
+			try {
+				const hash = await hashAt(joinInside(folder, name));
+				if (hash === null) continue;
+				await stillHere();
+				// deleted only when this database says so, and the file is what was written
+				if (deps.deleted.has(id) && ours.includes(hash))
+					await io(unlink(joinInside(folder, name)));
+				else await setAside(name);
+			} catch (error) {
+				stuck.add(id);
+				await note(error);
+			}
 		}
 		for (const id of Object.keys(known))
-			if (!have.has(id)) {
+			if (!have.has(id) && !stuck.has(id)) {
 				delete known[id];
-				saveRecords(storages);
+				saveCopyRecords(db, storages, clock());
 			}
 
 		/** Makes one file hold `bytes` (null: not be there). */
@@ -397,7 +413,7 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 			const remember = (hashes: string[]) => {
 				if (hashes.length) mine[kind] = hashes;
 				else delete mine[kind];
-				saveRecords(storages);
+				saveCopyRecords(db, storages, clock());
 			};
 			// written last time, and not to be looked at again: the storage is left alone
 			if (!lookFor && ours.join() === (hash ?? "")) return;
@@ -423,16 +439,22 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		};
 
 		let skipped: string | null = null;
-		for (const id of wanted) {
+		const order = [...wanted].sort(
+			(a, b) => Number(failed.has(a)) - Number(failed.has(b)),
+		);
+		for (const id of order) {
 			const sig = signature(id).full;
 			if (memo.get(id) === sig) continue;
 			const title = deps.tree.get(id)?.title;
 			// deleted for good while this pass ran: the next one removes its files
 			if (title === undefined) continue;
-			let bytes: Buffer;
+			let bytes: Buffer | null = null;
 			let history: Awaited<ReturnType<typeof composeHistory>>;
 			try {
-				bytes = await compose(id);
+				for (let i = 0; i < ATTEMPTS && bytes === null; i++)
+					bytes = await compose(id);
+				// still changing: the next pass sees it as changed
+				if (bytes === null) continue;
 				history = await composeHistory(id);
 			} catch (error) {
 				// this database alone cannot be copied
@@ -441,12 +463,23 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 				continue;
 			}
 			await stillHere();
-			await put(id, "json", bytes);
-			await put(id, "history", history.bytes);
+			try {
+				await put(id, "json", bytes);
+				// With a damaged version, what is there may hold more than what can be written now: it is left alone.
+				const target = joinInside(folder, fileName(id, "history"));
+				if (!history.damaged || (await present(target)) === null)
+					await put(id, "history", history.bytes);
+				failed.delete(id);
+			} catch (error) {
+				failed.add(id);
+				await note(error);
+				continue;
+			}
 			if (history.damaged)
 				skipped = `A kept version of the database "${title}" is damaged and was not copied`;
 			else memo.set(id, sig);
 		}
+		if (failure) throw (failure as { error: unknown }).error;
 		checked.add(key);
 		return skipped;
 	}

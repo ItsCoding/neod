@@ -8,6 +8,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { setting } from "../db/schema.js";
+import { storedJson } from "./stored.js";
 import { FIRST_VERSIONS } from "./versions.js";
 
 // The list of changes of each entry (`note_entry_change`): which field, from what, to what, when and by which device.
@@ -89,7 +90,8 @@ export function createDbChanges(deps: {
 					const last = latest.get(databaseId, entry, field) as
 						| { seq: number; device: string; what: string }
 						| undefined;
-					const what = last && (JSON.parse(last.what) as What);
+					const what =
+						last && storedJson<What>(last.what, "change of an entry", entry);
 					if (
 						last &&
 						what &&
@@ -136,7 +138,11 @@ export function createDbChanges(deps: {
 				what: string;
 			}[];
 			return rows.map(({ what, ...row }) => {
-				const { field, before, after } = JSON.parse(what) as What;
+				const { field, before, after } = storedJson<What>(
+					what,
+					"change of an entry",
+					entryId,
+				);
 				return { ...row, field, before, after };
 			});
 		},

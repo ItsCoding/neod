@@ -56,11 +56,12 @@ const emit = () =>
 	act(() => live?.onData({ kind: "snapshot", latest: snapshot() }));
 
 describe("activityNav", () => {
-	it("is a native app with the six sections in the order of the tab strip; Network, Connectivity and Speed moved to the Network app", () => {
+	it("is a native app with the seven sections in the order of the tab strip; Network, Connectivity and Speed moved to the Network app", () => {
 		expect(activityNav.native).toBe(true);
 		expect(activityNav.roots.map((r) => [r.id, r.href])).toEqual([
 			["overview", "/activity"],
 			["processes", "/activity/processes"],
+			["use", "/activity/use"],
 			["hardware", "/activity/hardware"],
 			["containers", "/activity/containers"],
 			["vms", "/activity/vms"],

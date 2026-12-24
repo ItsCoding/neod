@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
+	createMockActivity,
 	createMockDocker,
 	createMockHelper,
 	createMockVm,
@@ -10,6 +11,7 @@ import {
 	type DockerDriver,
 	dockerShellSpawner,
 	localShellSpawner,
+	readDiskCounters,
 } from "@neo/host";
 import type { HelperOp } from "@neo/shared";
 import { offlineInaccessiblePaths } from "../jobs/offline-paths.js";
@@ -42,7 +44,7 @@ const helper: AgentHelper = {
 		// NEO_AGENT_MOCK is for dev mode (NEO_MOCK_BOX=1), where this agent runs as a child of the mock host: no neo-helper there
 		const client =
 			process.env.NEO_AGENT_MOCK === "1"
-				? createMockHelper()
+				? createMockHelper({ secondBox: true })
 				: createRealHelper();
 		return await client.call(op as HelperOp, args as never, {
 			signal: opts.signal,
@@ -141,7 +143,15 @@ function layerDeps(): LayerOpsDeps | undefined {
 export async function createFullOps(release: string) {
 	const wall = await neoEnv("NEO_COMPOSE_WALL");
 	const docker = await dockerDriver(wall);
+	// a dev-mode box counts what its mocks do, never the machine the dev server runs on
+	const mockActivity =
+		process.env.NEO_AGENT_MOCK === "1" && docker
+			? createMockActivity({ docker, vm: createMockVm() })
+			: null;
 	return createAgentOps({
+		diskCounters: mockActivity
+			? () => mockActivity.diskCounters()
+			: () => readDiskCounters(),
 		info: () =>
 			readBoxInfo({
 				...realInfoSources,

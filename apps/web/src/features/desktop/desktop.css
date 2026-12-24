@@ -360,6 +360,10 @@ button.mb-b:focus-visible {
 	overflow: auto;
 	background: var(--surface);
 }
+/* The keyboard's home of a window, focused when nothing in it is: a ring here would lie across the whole window. */
+.wm-body:focus-visible {
+	outline: none;
+}
 /* The body takes the page padding class (`view`), without the page's footer room and entry animation. */
 .wm-body.view {
 	padding: 16px 18px 20px;

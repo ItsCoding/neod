@@ -360,6 +360,7 @@ export class MediaService {
 
 	/** Removes the TV version of a movie (never a movie): only a regular file with the TV-version name next to it. */
 	async deleteVersion(stack: string, id: string): Promise<void> {
+		await this.d.leftoversGone?.();
 		const svc = await this.service(stack);
 		const [row] = this.rowsOf(stack, [id]);
 		if (!row) throw new NeoError("NOT_FOUND", "No such movie");

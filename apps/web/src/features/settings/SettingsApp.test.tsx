@@ -19,24 +19,24 @@ vi.mock("@/lib/trpc", () => ({
 		},
 	},
 }));
-vi.mock("./network/NetworkPage", async () => {
+vi.mock("./network/NamesPage", async () => {
 	const { SettingsHead } = await import("./SettingsHead");
 	return {
-		NetworkPage: () => (
+		NamesPage: () => (
 			<div className="set">
-				<SettingsHead current="network" />
-				<p>network page</p>
+				<SettingsHead current="names" />
+				<p>names page</p>
 			</div>
 		),
 	};
 });
-vi.mock("./SecurityKeysPage", async () => {
+vi.mock("./desktop/DesktopSettingsPage", async () => {
 	const { SettingsHead } = await import("./SettingsHead");
 	return {
-		SecurityKeysPage: () => (
+		DesktopSettingsPage: () => (
 			<div className="set">
-				<SettingsHead current="security" />
-				<p>security page</p>
+				<SettingsHead current="appearance" />
+				<p>appearance page</p>
 			</div>
 		),
 	};
@@ -53,6 +53,7 @@ const FEATURES: FeatureId[] = [
 	"settings.backups",
 	"docker",
 	"docker.tunnel",
+	"terminal",
 	"updates",
 	"desktop",
 ];
@@ -69,14 +70,14 @@ beforeEach(() => {
 });
 
 describe("Settings in a desktop window", () => {
-	it("opens on Security & keys with every section in its sidebar and no tab strip", async () => {
+	it("opens on Appearance & Dock with every section in its sidebar and no tab strip", async () => {
 		renderNative("/settings", {
 			device: "desktop",
 			width: 1000,
 			features: FEATURES,
 		});
 		const frame = await frameOf();
-		await within(frame).findByText("security page");
+		await within(frame).findByText("appearance page");
 		const nav = within(frame).getByRole("navigation", {
 			name: "Settings sections",
 		});
@@ -85,19 +86,21 @@ describe("Settings in a desktop window", () => {
 				.getAllByRole("link")
 				.map((a) => a.textContent),
 		).toEqual([
-			"Security & keys",
-			"API tokens",
-			"This device",
-			"Network",
-			"Access by network",
-			"Cloudflare",
-			"Docker",
-			"Updates",
-			"Backups",
-			"Notifications",
 			"Appearance & Dock",
+			"This device",
+			"Sign-in security",
+			"Keys & tokens",
+			"Names & DNS",
+			"Tailscale",
+			"Cloudflare",
+			"Access by network",
+			"Docker",
+			"Terminal & Claude Code",
+			"Backups",
+			"Disks",
 			"Boxes",
-			"System",
+			"Updates",
+			"Notifications",
 			"About",
 		]);
 		// five titled groups, the same as the phone's list
@@ -106,81 +109,84 @@ describe("Settings in a desktop window", () => {
 				.getAllByRole("group")
 				.map((g) => g.querySelector(".nv-title")?.textContent),
 		).toEqual([
-			"Account and security",
-			"Network",
-			"Apps and data",
-			"Appearance",
+			"General",
+			"Account & security",
+			"Network & remote access",
+			"Apps & data",
 			"System",
 		]);
 		expect(within(frame).queryByRole("tablist")).toBeNull();
 		// the page is headed by its own title; the title bar keeps the app's name
 		expect(
-			within(frame).getByRole("heading", { level: 1, name: "Security & keys" }),
+			within(frame).getByRole("heading", {
+				level: 1,
+				name: "Appearance & Dock",
+			}),
 		).toBeTruthy();
 	});
 
 	it("moves between pages in the same window, whose title bar stays Settings", async () => {
 		const user = userEvent.setup();
-		renderNative("/settings/security", {
+		renderNative("/settings/appearance", {
 			device: "desktop",
 			width: 1000,
 			features: FEATURES,
 		});
 		const frame = await frameOf();
-		await within(frame).findByText("security page");
+		await within(frame).findByText("appearance page");
 		const win = screen.getByRole("region", { name: /^Settings/ });
-		await user.click(within(frame).getByRole("link", { name: "Network" }));
-		await within(frame).findByText("network page");
+		await user.click(within(frame).getByRole("link", { name: "Names & DNS" }));
+		await within(frame).findByText("names page");
 		expect(screen.getByRole("region", { name: /^Settings/ })).toBe(win);
 		expect(
-			within(frame).getByRole("heading", { level: 1, name: "Network" }),
+			within(frame).getByRole("heading", { level: 1, name: "Names & DNS" }),
 		).toBeTruthy();
 		expect(
 			document.querySelectorAll('[data-app-frame="settings"]'),
 		).toHaveLength(1);
 		expect(
 			within(frame)
-				.getByRole("link", { name: "Network" })
+				.getByRole("link", { name: "Names & DNS" })
 				.getAttribute("aria-current"),
 		).toBe("page");
 	});
 
 	it("opens the Backups app in a window of its own from the Backups entry", async () => {
 		const user = userEvent.setup();
-		renderNative("/settings/security", {
+		renderNative("/settings/appearance", {
 			device: "desktop",
 			width: 1000,
 			features: FEATURES,
 		});
 		const frame = await frameOf();
-		await within(frame).findByText("security page");
+		await within(frame).findByText("appearance page");
 		await user.click(within(frame).getByRole("link", { name: "Backups" }));
 		const backups = await frameOf("backups");
 		await within(backups).findByText("backups page");
 		// Settings stays where it was
-		expect(within(frame).getByText("security page")).toBeTruthy();
+		expect(within(frame).getByText("appearance page")).toBeTruthy();
 	});
 
 	it("offers This device and Appearance & Dock without the desktop feature too", async () => {
-		renderNative("/settings/security", {
+		renderNative("/settings/appearance", {
 			device: "desktop",
 			width: 1000,
 			features: ["home", "settings"],
 		});
 		const frame = await frameOf();
-		await within(frame).findByText("security page");
+		await within(frame).findByText("appearance page");
 		const names = within(frame)
 			.getAllByRole("link")
 			.map((a) => a.textContent);
 		expect(names).toEqual([
-			"Security & keys",
-			"API tokens",
-			"This device",
-			"Access by network",
-			"Notifications",
 			"Appearance & Dock",
+			"This device",
+			"Sign-in security",
+			"Keys & tokens",
+			"Access by network",
+			"Disks",
 			"Boxes",
-			"System",
+			"Notifications",
 			"About",
 		]);
 	});
@@ -195,29 +201,24 @@ describe("Settings follows the width of its window", () => {
 			features: FEATURES,
 		});
 		const frame = await frameOf();
-		expect(await within(frame).findByText("Account and security")).toBeTruthy();
+		expect(await within(frame).findByText("Account & security")).toBeTruthy();
 		expect(frame.querySelector(".nx-side")).toBeNull();
-		await user.click(
-			// the row of the Network page, not the Network group title above it
-			within(frame)
-				.getAllByText("Network")
-				.find((el) => el.closest("[data-href]")) as HTMLElement,
-		);
-		await within(frame).findByText("network page");
+		await user.click(within(frame).getByText("Names & DNS"));
+		await within(frame).findByText("names page");
 		const back = within(frame).getByRole("link", { name: "Settings" });
 		expect(back.getAttribute("href")).toBe("/settings");
 		await user.click(back);
-		expect(await within(frame).findByText("Account and security")).toBeTruthy();
+		expect(await within(frame).findByText("Account & security")).toBeTruthy();
 	});
 
 	it("a wide window has no back link above a page: the sidebar is the way", async () => {
-		renderNative("/settings/network", {
+		renderNative("/settings/names", {
 			device: "desktop",
 			width: 1000,
 			features: FEATURES,
 		});
 		const frame = await frameOf();
-		await within(frame).findByText("network page");
+		await within(frame).findByText("names page");
 		expect(frame.querySelector(".nx-side")).not.toBeNull();
 		expect(frame.querySelector(".set-back")).toBeNull();
 	});
@@ -228,19 +229,14 @@ describe("Settings on a phone", () => {
 		const user = userEvent.setup();
 		renderNative("/settings", { device: "phone", features: FEATURES });
 		const frame = await frameOf();
-		expect(await within(frame).findByText("Account and security")).toBeTruthy();
+		expect(await within(frame).findByText("Account & security")).toBeTruthy();
 		expect(frame.querySelector(".nx-side")).toBeNull();
 		expect(
 			within(frame).getAllByRole("heading", { level: 1, name: "Settings" })
 				.length,
 		).toBeGreaterThan(0);
-		await user.click(
-			// the row of the Network page, not the Network group title above it
-			within(frame)
-				.getAllByText("Network")
-				.find((el) => el.closest("[data-href]")) as HTMLElement,
-		);
-		await within(frame).findByText("network page");
+		await user.click(within(frame).getByText("Names & DNS"));
+		await within(frame).findByText("names page");
 		expect(
 			within(frame).getByRole("button", { name: "Back to Settings" }),
 		).toBeTruthy();
@@ -249,19 +245,23 @@ describe("Settings on a phone", () => {
 		await user.click(
 			within(frame).getByRole("button", { name: "Back to Settings" }),
 		);
-		expect(await within(frame).findByText("Account and security")).toBeTruthy();
+		expect(await within(frame).findByText("Account & security")).toBeTruthy();
 	});
 
-	it("lists the sections by group, Appearance & Dock, System and About at the end, and Backups with an arrow", async () => {
+	it("lists the sections by group, General first and System last, and Backups with an arrow", async () => {
 		renderNative("/settings", { device: "phone", features: FEATURES });
 		const frame = await frameOf();
-		await within(frame).findByText("Account and security");
+		await within(frame).findByText("Account & security");
 		const rows = [...frame.querySelectorAll<HTMLElement>("[data-href]")];
 		const hrefs = rows.map((r) => r.dataset.href);
-		expect(hrefs.slice(-4)).toEqual([
+		expect(hrefs.slice(0, 2)).toEqual([
 			"/settings/appearance",
+			"/settings/device",
+		]);
+		expect(hrefs.slice(-4)).toEqual([
 			"/settings/boxes",
-			"/settings/system",
+			"/settings/updates",
+			"/settings/notifications",
 			"/settings/about",
 		]);
 		expect(hrefs).toContain("/backups");
@@ -278,13 +278,13 @@ describe.each(["dark", "light"] as const)(
 	(theme) => {
 		it("follows the chosen theme on the page and its screens use the tokens", async () => {
 			localStorage.setItem("neo-theme", theme);
-			renderNative("/settings/network", {
+			renderNative("/settings/names", {
 				device: "desktop",
 				width: 1000,
 				features: FEATURES,
 			});
 			const frame = await frameOf();
-			await within(frame).findByText("network page");
+			await within(frame).findByText("names page");
 			expect(document.documentElement.dataset.theme).toBe(theme);
 		});
 	},

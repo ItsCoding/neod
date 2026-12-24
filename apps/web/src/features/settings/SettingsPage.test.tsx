@@ -17,6 +17,7 @@ import {
 import type { FeatureId } from "@/lib/trpc";
 import { mockViewport } from "@/test/media";
 import { SettingsPage } from "./SettingsPage";
+import { SETTINGS_GROUPS } from "./sections";
 
 const ALL: FeatureId[] = [
 	"settings",
@@ -57,7 +58,6 @@ function renderRoot(options: {
 		createRoute({ getParentRoute: () => root, path, component });
 	const routeTree = root.addChildren([
 		page("/settings", SettingsPage),
-		page("/settings/security", () => <p>Security page</p>),
 		page("/settings/appearance", () => <p>Appearance page</p>),
 	]);
 	const router = createRouter({
@@ -89,10 +89,10 @@ function renderRoot(options: {
 }
 
 describe("SettingsPage in a native app", () => {
-	it("goes straight to Security & keys in a wide window, where the sidebar lists the pages", async () => {
+	it("goes straight to Appearance & Dock in a wide window, where the sidebar lists the pages", async () => {
 		const router = renderRoot({ host: host() });
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/security"),
+			expect(router.state.location.pathname).toBe("/settings/appearance"),
 		);
 	});
 
@@ -102,19 +102,19 @@ describe("SettingsPage in a native app", () => {
 			await new Promise((resolve) => setTimeout(resolve, 150));
 		});
 		expect(router.state.location.pathname).toBe("/settings");
-		expect(screen.queryByText("Account and security")).toBeNull();
+		expect(screen.queryByText("Account & security")).toBeNull();
 	});
 
-	it("goes to Security & keys as soon as the measured frame is wide (G2 A2 M-1)", async () => {
+	it("goes to Appearance & Dock as soon as the measured frame is wide (G2 A2 M-1)", async () => {
 		const router = renderRoot({ host: host({ measured: true }) });
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/security"),
+			expect(router.state.location.pathname).toBe("/settings/appearance"),
 		);
 	});
 
 	it("is the grouped list in a compact window, under the title Settings", async () => {
 		const router = renderRoot({ host: host({ wide: false }) });
-		expect(await screen.findByText("Account and security")).toBeTruthy();
+		expect(await screen.findByText("Account & security")).toBeTruthy();
 		expect(router.state.location.pathname).toBe("/settings");
 		await waitFor(() =>
 			expect(screen.getByTestId("declared").textContent).toBe("Settings"),
@@ -125,28 +125,29 @@ describe("SettingsPage in a native app", () => {
 
 	it("is the grouped list on the phone, even when its frame is wide (landscape)", async () => {
 		renderRoot({ host: host({ kind: "phone", wide: true }) });
-		expect(await screen.findByText("Account and security")).toBeTruthy();
+		expect(await screen.findByText("Account & security")).toBeTruthy();
 	});
 
 	it("lists every section under its group, in the order of the desktop sidebar, and Backups opening the Backups app", async () => {
 		renderRoot({ host: host({ kind: "phone", wide: false }) });
-		await screen.findByText("Account and security");
+		await screen.findByText("Account & security");
 		const rows = [...document.querySelectorAll<HTMLElement>("[data-href]")];
 		const names = rows.map((l) => l.textContent ?? "");
 		const order = [
-			"Security & keys",
-			"API tokens",
-			"This device",
-			"Network",
-			"Access by network",
-			"Cloudflare",
-			"Docker",
-			"Updates",
-			"Backups",
-			"Notifications",
 			"Appearance & Dock",
+			"This device",
+			"Sign-in security",
+			"Keys & tokens",
+			"Names & DNS",
+			"Tailscale",
+			"Cloudflare",
+			"Access by network",
+			"Docker",
+			"Backups",
+			"Disks",
 			"Boxes",
-			"System",
+			"Updates",
+			"Notifications",
 			"About",
 		];
 		let from = 0;
@@ -158,33 +159,48 @@ describe("SettingsPage in a native app", () => {
 		expect(rows.length).toBe(order.length);
 		const backups = rows.find((l) => l.textContent?.includes("Backups"));
 		expect(backups?.dataset.href).toBe("/backups");
-		// it opens another app: an arrow says so, the other rows have none
+		const disks = rows.find((l) => l.textContent?.includes("Disks"));
+		expect(disks?.dataset.href).toBe("/disk");
+		// they open another app: an arrow says so, the other rows have none
 		expect(backups?.querySelector(".lrow-trail svg")).toBeTruthy();
-		expect(document.querySelectorAll(".lrow-trail")).toHaveLength(1);
+		expect(disks?.querySelector(".lrow-trail svg")).toBeTruthy();
+		expect(document.querySelectorAll(".lrow-trail")).toHaveLength(2);
 		const device = rows.find((l) => l.textContent?.includes("This device"));
 		expect(device?.dataset.href).toBe("/settings/device");
 		// one titled block per group, the same five titles as the desktop sidebar
 		expect(
 			[...document.querySelectorAll(".set-lg-h")].map((h) => h.textContent),
 		).toEqual([
-			"Account and security",
-			"Network",
-			"Apps and data",
-			"Appearance",
+			"General",
+			"Account & security",
+			"Network & remote access",
+			"Apps & data",
 			"System",
 		]);
 	});
 
-	it("says in text that Backups opens another app, and its arrow replaces the chevron (G2 A2 M-4)", async () => {
+	it("names each group of the list for a screen reader", async () => {
+		renderRoot({ host: host({ kind: "phone" }) });
+		const groups = await screen.findAllByRole("group");
+		expect(groups).toHaveLength(SETTINGS_GROUPS.length);
+		for (const { title } of SETTINGS_GROUPS) {
+			expect(screen.getByRole("group", { name: title })).toBeTruthy();
+		}
+	});
+
+	it("says in text that Backups and Disks open another app, and its arrow replaces the chevron (G2 A2 M-4)", async () => {
 		renderRoot({ host: host({ kind: "phone", wide: false }) });
-		await screen.findByText("Account and security");
+		await screen.findByText("Account & security");
 		const rows = [...document.querySelectorAll<HTMLElement>("[data-href]")];
 		const backups = rows.find((l) => l.dataset.href === "/backups");
 		expect(backups?.textContent).toContain("Opens the Backups app");
 		expect(backups?.querySelector(".lrow-chev")).toBeNull();
-		const network = rows.find((l) => l.dataset.href === "/settings/network");
-		expect(network?.querySelector(".lrow-chev")).toBeTruthy();
-		expect(network?.textContent).not.toContain("Opens the");
+		const disks = rows.find((l) => l.dataset.href === "/disk");
+		expect(disks?.textContent).toContain("Opens the Disk app");
+		expect(disks?.querySelector(".lrow-chev")).toBeNull();
+		const names = rows.find((l) => l.dataset.href === "/settings/names");
+		expect(names?.querySelector(".lrow-chev")).toBeTruthy();
+		expect(names?.textContent).not.toContain("Opens the");
 	});
 
 	it("leaves out sections whose feature is off, but keeps Appearance & Dock", async () => {
@@ -192,7 +208,7 @@ describe("SettingsPage in a native app", () => {
 			host: host({ kind: "phone", wide: false }),
 			features: ["settings"],
 		});
-		await screen.findByText("Account and security");
+		await screen.findByText("Account & security");
 		expect(screen.queryByText("Cloudflare")).toBeNull();
 		expect(screen.queryByText("Docker")).toBeNull();
 		expect(screen.getByText("Access by network")).toBeTruthy();
@@ -215,13 +231,13 @@ describe("SettingsPage outside the native shell", () => {
 		expect(
 			await screen.findByRole("heading", { level: 1, name: "Settings" }),
 		).toBeTruthy();
-		expect(screen.getByText("Account and security")).toBeTruthy();
+		expect(screen.getByText("Account & security")).toBeTruthy();
 	});
 
-	it("goes to Security & keys on a wide screen, as before", async () => {
+	it("goes to Appearance & Dock on a wide screen, as before", async () => {
 		const router = renderRoot({ host: null, viewportWide: true });
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/security"),
+			expect(router.state.location.pathname).toBe("/settings/appearance"),
 		);
 	});
 });

@@ -398,6 +398,13 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 							`${error.message}\nwhat neod.service logged:\n${sh("journalctl -u neo.service -n 200 --no-pager")}`,
 						);
 					});
+					// the stack's own pages answer too while its folder does not (`query` throws where the panel gives nothing)
+					for (const page of [
+						"stacks.get",
+						"stacks.env.list",
+						"stacks.storage.list",
+					])
+						host.api.query(page, { name: "neo-t-nasdir" });
 					const stop = host.api.do<{ jobId: string }>("stacks.action", {
 						name: "neo-t-nasdir",
 						action: "stop",
@@ -427,10 +434,9 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			20 * MINUTES,
 		);
 
-		// Not covered above: looks into a share that neod still makes in its own process. They are older than the limit on
-		// what Compose may open: a panel mount or a bind on the stack's page, and a backup of the stack's folder.
+		// Needs a backup target and repository, which this file does not set up; the unit tests of the Docker backups cover it.
 		it.todo(
-			"the panel answers on the pages that look at a bind mount or a backup folder of a share that is gone",
+			"a backup of a stack whose folder lies on a share that is gone fails with a sentence, and the backup pages answer",
 		);
 
 		it("an NFS volume of a share has exactly the fixed options and labels, and two containers share what one writes", () => {

@@ -2,6 +2,7 @@ import {
 	NeoError,
 	NoteNode,
 	NotesDbApplyInput,
+	NotesDbByPageInput,
 	NotesDbCreateInput,
 	NotesDbDeletedInput,
 	NotesDbEntriesInput,
@@ -42,6 +43,12 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 			throw new NeoError("UNAVAILABLE", "Databases are not set up");
 		return { ...notes, databases: notes.databases };
 	};
+	/** The database, read into memory without holding up the server. */
+	const warmed = async (ctx: Context, id: string) => {
+		const notes = of(ctx);
+		await notes.databases.warm(id);
+		return notes;
+	};
 	const device = (ctx: Context) =>
 		(ctx.session as { deviceId: string }).deviceId;
 	const audit = (ctx: Context, action: string, target: string) =>
@@ -69,13 +76,17 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 	const historyRouter = router({
 		entry: authedProcedure
 			.input(NotesDbEntryInput)
-			.query(({ ctx, input }) =>
-				named(ctx, history(ctx).entry(input.id, input.entryId)),
-			),
+			.query(async ({ ctx, input }) => {
+				await warmed(ctx, input.id);
+				return named(ctx, history(ctx).entry(input.id, input.entryId));
+			}),
 
 		deleted: authedProcedure
 			.input(NotesDbDeletedInput)
-			.query(({ ctx, input }) => history(ctx).deleted(input)),
+			.query(async ({ ctx, input }) => {
+				await warmed(ctx, input.id);
+				return history(ctx).deleted(input);
+			}),
 
 		versions: authedProcedure
 			.input(NotesDbIdInput)
@@ -104,7 +115,8 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		restoreVersion: authedProcedure
 			.input(NotesDbRestoreVersionInput)
-			.mutation(({ ctx, input }) => {
+			.mutation(async ({ ctx, input }) => {
+				await warmed(ctx, input.id);
 				const done = history(ctx).restoreVersion(input, device(ctx));
 				for (const action of done.audit) audit(ctx, action, input.id);
 				return done.answer;
@@ -128,11 +140,15 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		get: authedProcedure
 			.input(NotesDbIdInput)
-			.query(({ ctx, input }) => of(ctx).databases.get(input.id)),
+			.query(async ({ ctx, input }) =>
+				(await warmed(ctx, input.id)).databases.get(input.id),
+			),
 
 		entries: authedProcedure
 			.input(NotesDbEntriesInput)
-			.query(({ ctx, input }) => of(ctx).databases.entries(input)),
+			.query(async ({ ctx, input }) =>
+				(await warmed(ctx, input.id)).databases.entries(input),
+			),
 
 		todos: authedProcedure
 			.input(NotesDbTodosInput)
@@ -144,27 +160,33 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		entry: authedProcedure
 			.input(NotesDbEntryInput)
-			.query(({ ctx, input }) =>
-				of(ctx).databases.entry(input.id, input.entryId),
+			.query(async ({ ctx, input }) =>
+				(await warmed(ctx, input.id)).databases.entry(input.id, input.entryId),
 			),
+
+		entryByPage: authedProcedure
+			.input(NotesDbByPageInput)
+			.query(({ ctx, input }) => of(ctx).databases.entryByPage(input.pageId)),
 
 		// Not `apply`: tRPC reserves that name.
 		change: authedProcedure
 			.input(NotesDbApplyInput)
 			.mutation(async ({ ctx, input }) => {
-				const notes = of(ctx);
+				const notes = await warmed(ctx, input.id);
 				const done = notes.databases.apply(input, device(ctx));
 				for (const action of done.audit) audit(ctx, action, input.id);
 				// The pages of entries deleted for good. One whose files cannot be removed now stays in the trash.
+				let pagesKept = 0;
 				for (const pageId of done.purgePages) {
 					try {
 						const ids = await deleteNoteForever(ctx.deps.db, notes, pageId);
 						notes.events.emit({ kind: "deleted", ids });
 					} catch (error) {
 						if (!(error instanceof NeoError)) throw error;
+						pagesKept++;
 					}
 				}
-				return done.answer;
+				return pagesKept > 0 ? { ...done.answer, pagesKept } : done.answer;
 			}),
 
 		quickAdd: authedProcedure
@@ -195,13 +217,14 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		openPage: authedProcedure
 			.input(NotesDbEntryInput)
-			.mutation(({ ctx, input }) => {
-				const { pageId, created } = of(ctx).databases.openPage(
+			.mutation(async ({ ctx, input }) => {
+				const { databases } = await warmed(ctx, input.id);
+				const { pageId, created } = databases.openPage(
 					input.id,
 					input.entryId,
 					device(ctx),
 				);
-				if (created) audit(ctx, "openPage", pageId);
+				if (created) audit(ctx, "openPage", input.id);
 				return { pageId };
 			}),
 
@@ -250,6 +273,8 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		planType: authedProcedure
 			.input(NotesDbPlanTypeInput)
-			.query(({ ctx, input }) => of(ctx).databases.planType(input)),
+			.query(async ({ ctx, input }) =>
+				(await warmed(ctx, input.id)).databases.planType(input),
+			),
 	});
 }

@@ -16,7 +16,8 @@ export const NotesConfig: ConfigSheet = ({ config, onSave, onClose }) => {
 	);
 	const [picked, setPicked] = useState<string | undefined>(current);
 	// what the select shows is what is saved: until the owner picks one, the first page (the tree may arrive after the sheet opens)
-	const noteId = picked ?? pages[0]?.id ?? "";
+	// A chosen page that is not offered (gone, or a database) gives way to the first one.
+	const noteId = pages.find((p) => p.id === picked)?.id ?? pages[0]?.id ?? "";
 	const valid = mode === "recent" || noteId !== "";
 	return (
 		<ConfigShell

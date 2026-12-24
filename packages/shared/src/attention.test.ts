@@ -25,6 +25,21 @@ describe("AttentionItem", () => {
 			expect(AttentionItem.safeParse({ ...ok, href }).success).toBe(false);
 	});
 
+	test("accepts the one link into a part of a page: the API tokens on Keys & tokens", () => {
+		const parse = (href: string) =>
+			AttentionItem.safeParse({ ...ok, href }).success;
+		expect(parse("/settings/keys#api-tokens")).toBe(true);
+		for (const href of [
+			"/settings/keys#other",
+			"/settings/keys#",
+			"/settings/sign-in#api-tokens",
+			"/machines#api-tokens",
+			"#api-tokens",
+			"//evil.test/#api-tokens",
+		])
+			expect(parse(href), href).toBe(false);
+	});
+
 	test("accepts the Backups app's links: item pages, the state filters", () => {
 		for (const href of [
 			"/backups",

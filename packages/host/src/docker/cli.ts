@@ -344,7 +344,7 @@ export function createDockerCli(
 					if (!limited) return follow("docker", args, env, call);
 					for (const path of limited.silent ?? [])
 						call.onLine(
-							`${path} did not answer within 5 seconds: Compose is started without it`,
+							`${path} did not answer within ${grant.must ? 30 : 5} seconds: Compose is started without it`,
 						);
 					try {
 						const result = await follow(

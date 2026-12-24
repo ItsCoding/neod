@@ -38,6 +38,7 @@ let now = 1_800_000_000_000;
 let remote: Record<string, string> = {};
 let remoteCalls: { ref: string; username?: string }[] = [];
 let redeployed: string[] = [];
+let errors: unknown[] = [];
 let jobDeps: StackJobDeps;
 
 beforeEach(() => {
@@ -45,6 +46,7 @@ beforeEach(() => {
 	remote = {};
 	remoteCalls = [];
 	redeployed = [];
+	errors = [];
 	db = openDb(":memory:");
 	runMigrations(db);
 	host = createHost({ NEO_HOST: "mock" });
@@ -78,6 +80,7 @@ beforeEach(() => {
 		redeploy: async (name) => {
 			redeployed.push(name);
 		},
+		onError: (error) => errors.push(error),
 	});
 	// the registry call is replaced: the answer is `remote[ref]`
 	Object.assign(services.updates, {
@@ -263,6 +266,30 @@ describe("images", () => {
 		await jobs.ended(plain.jobId);
 		await new Promise((r) => setTimeout(r, 100));
 		expect(redeployed).toEqual(["jellyfin"]);
+	});
+
+	// nobody waits for what follows a finished pull: a rejection that leaves it ends neod
+	test("a redeploy after a pull that cannot read the containers is reported and ends there", async () => {
+		const unheard: string[] = [];
+		const listen = (error: unknown) => unheard.push(String(error));
+		process.on("unhandledRejection", listen);
+		host.docker.containers = async () => {
+			throw new NeoError("UNAVAILABLE", "docker did not finish in time");
+		};
+		const { jobId } = await services.images.update({
+			ref: "jellyfin/jellyfin:10.10.3",
+			redeploy: true,
+			opId: OP,
+		});
+		await jobs.ended(jobId);
+		await new Promise((r) => setTimeout(r, 100));
+		process.off("unhandledRejection", listen);
+
+		expect(unheard).toEqual([]);
+		expect(errors.map(String)).toContain(
+			"NeoError: docker did not finish in time",
+		);
+		expect(redeployed).toEqual([]);
 	});
 
 	describe("a local image", () => {

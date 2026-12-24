@@ -726,6 +726,322 @@ a.dsk-owner:hover {
 	justify-self: start;
 }
 
+/* Drive health: the chips of a card, its five tiles, the small chart and, in the sheet, the chart of 30 days. Prefix .drv-. */
+.drv-chips {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 8px;
+}
+.dsk-drive .banner,
+.drv-sheet .banner {
+	flex-wrap: wrap;
+}
+.dsk-drive .banner .bt,
+.drv-sheet .banner .bt {
+	flex: 1 1 200px;
+}
+.dsk-sections section > .banner {
+	margin-bottom: 12px;
+}
+.dsk-sections .sh h2 .bx-dot {
+	align-self: center;
+}
+.drv-note {
+	margin: 0;
+	font-size: 13px;
+	color: var(--fg-2);
+}
+.drv-tiles {
+	display: grid;
+	grid-template-columns: repeat(5, minmax(0, 1fr));
+	gap: 1px;
+	margin: 0;
+	background: var(--line);
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	overflow: hidden;
+}
+.drv-tiles > div {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+	padding: 10px 12px;
+	background: var(--surface);
+}
+.drv-tiles dt {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.drv-tiles dd {
+	margin: 0;
+	font-size: 15px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	font-variant-numeric: tabular-nums;
+	line-height: 1.3;
+}
+.drv-tiles dd small {
+	font-size: 12px;
+	font-weight: 400;
+	color: var(--fg-3);
+}
+.drv-tiles dd.x {
+	margin-top: auto;
+	font-size: 12px;
+	font-weight: 400;
+}
+.drv-tiles em {
+	display: block;
+	font-style: normal;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.drv-tiles dd.x .progress {
+	margin: 4px 0 2px;
+}
+.drv-tiles dd.drv-none {
+	font-weight: 500;
+	color: var(--fg-2);
+}
+.drv-tiles dd.drv-warnt {
+	color: var(--warn);
+}
+.drv-why {
+	margin: -4px 0 0;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.drv-why .btn-link {
+	font-size: inherit;
+}
+@container app (max-width: 959.98px) {
+	.drv-tiles {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+	}
+	.drv-tiles > div:nth-child(5) {
+		grid-column: span 2;
+	}
+}
+@container app (max-width: 719.98px) {
+	.drv-tiles {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+.drv-spark {
+	display: flex;
+	align-items: flex-end;
+	gap: 1px;
+	height: 24px;
+	margin: 3px 0 4px;
+	max-width: 150px;
+}
+.drv-spark i {
+	flex: 1;
+	min-width: 1px;
+	background: var(--accent);
+	border-radius: 1px 1px 0 0;
+}
+.drv-spark i.today {
+	opacity: 0.45;
+}
+.drv-spark i.none {
+	height: 2px;
+	background: var(--line-2);
+}
+
+/* The opened drive: it is a panel of its own width, so its tiles ask it, not the window */
+/* from a drive to who writes to it (Activity > Disk use) */
+.drv-go {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	color: inherit;
+	text-decoration: none;
+}
+.drv-go:hover {
+	background: var(--hover);
+}
+.drv-go span {
+	flex: 1;
+	min-width: 0;
+}
+.drv-go b {
+	display: block;
+	font-weight: 500;
+}
+.drv-go em {
+	display: block;
+	font-style: normal;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.drv-sheet {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	container: app / inline-size;
+}
+.drv-sheet .drv-tiles {
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.drv-sheet .drv-tiles > div:nth-child(4) {
+	grid-column: span 2;
+}
+.drv-sheet .drv-tiles > div:nth-child(5) {
+	grid-column: span 1;
+}
+@container app (max-width: 379.98px) {
+	.drv-sheet .drv-tiles {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.drv-sheet .drv-tiles > div:nth-child(4) {
+		grid-column: span 1;
+	}
+	.drv-sheet .drv-tiles > div:nth-child(5) {
+		grid-column: span 2;
+	}
+}
+.drv-state {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	font-size: 13px;
+}
+.drv-state .badge {
+	flex: none;
+}
+.drv-chart {
+	margin: 0;
+}
+.drv-chart figcaption {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	margin-bottom: 8px;
+	font-size: 13px;
+}
+.drv-chart figcaption span {
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.drv-chart figcaption .drv-astable {
+	margin-left: auto;
+	font-size: 12px;
+}
+.drv-plot {
+	display: flex;
+	gap: 8px;
+}
+.drv-y {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	height: 130px;
+	min-width: 44px;
+	margin: -7px 0;
+	text-align: right;
+	font-size: 11px;
+	line-height: 14px;
+	color: var(--fg-3);
+	font-variant-numeric: tabular-nums;
+}
+.drv-bars {
+	position: relative;
+	flex: 1;
+	display: flex;
+	gap: 2px;
+	height: 116px;
+	touch-action: pan-y;
+	border-bottom: 1px solid var(--line-2);
+	background:
+		linear-gradient(var(--grid), var(--grid)) top / 100% 1px no-repeat,
+		linear-gradient(var(--grid), var(--grid)) center / 100% 1px no-repeat;
+}
+.drv-col {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+}
+.drv-col i {
+	width: 100%;
+	max-width: 14px;
+	background: var(--accent);
+	border-radius: 3px 3px 0 0;
+}
+.drv-col i.today {
+	opacity: 0.45;
+}
+.drv-col i.none {
+	height: 2px;
+	background: var(--line-2);
+	border-radius: 0;
+}
+.drv-col.on {
+	background: var(--surface-2);
+}
+.drv-tip {
+	position: absolute;
+	bottom: calc(100% - 14px);
+	transform: translateX(-50%);
+	padding: 3px 8px;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--raised);
+	box-shadow: var(--shadow-pop);
+	font-size: 12px;
+	white-space: nowrap;
+	pointer-events: none;
+	z-index: 2;
+}
+.drv-x {
+	display: flex;
+	justify-content: space-between;
+	margin: 4px 0 0 52px;
+	font-size: 11px;
+	color: var(--fg-3);
+}
+.drv-legend {
+	margin: 6px 0 0;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.drv-tablebox {
+	max-height: 220px;
+	overflow: auto;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.drv-tablebox .tbl td,
+.drv-all .tbl td {
+	height: 32px;
+}
+.drv-h3 {
+	margin: 2px 0 -6px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.drv-all summary {
+	cursor: pointer;
+	font-size: 12.5px;
+	color: var(--accent);
+}
+.drv-all table {
+	margin-top: 6px;
+}
+/* "This box" beside the heading of this box's drives */
+.dsk-sections .sh h2 small {
+	margin-left: 8px;
+}
+
 /* Where things are: a table can be wider than the window; it scrolls sideways instead of running out of the page */
 .dsk-where-scroll {
 	overflow-x: auto;

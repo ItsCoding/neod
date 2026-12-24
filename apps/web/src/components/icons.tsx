@@ -9,7 +9,10 @@ import {
 	ArrowUp,
 	ArrowUpDown,
 	ArrowUpRight,
+	AtSign,
+	Book,
 	Box,
+	Calendar,
 	Camera,
 	ChartPie,
 	Check,
@@ -54,6 +57,8 @@ import {
 	LayoutDashboard,
 	Link,
 	List,
+	ListFilter,
+	ListTodo,
 	Loader,
 	Lock,
 	LockOpen,
@@ -73,6 +78,7 @@ import {
 	NotebookText,
 	Package,
 	PanelLeft,
+	Paperclip,
 	Pause,
 	Pencil,
 	Pin,
@@ -95,11 +101,14 @@ import {
 	Smartphone,
 	Sparkles,
 	Square,
+	SquareKanban,
 	Star,
 	Sun,
+	Table,
 	Tag,
 	Terminal,
 	Trash2,
+	Type,
 	Undo2,
 	Upload,
 	Usb,
@@ -117,16 +126,18 @@ import { cn } from "@/lib/utils";
  * One icon per concept (v1 polish, rule 1). The map the sidebars follow; a new row picks its icon from here:
  *
  *   concept                         icon                 not
- *   Network app, network segments   network              NAS shares, Docker networks, Settings > Network
+ *   Network app, network segments   network              NAS shares, Docker networks
+ *   Tailscale                       network              wifi
  *   NAS shares                      hard-drive           network
  *   Mounts                          plug                 server
  *   Docker networks                 share-2              network
- *   Settings > Network              wifi                 network
+ *   Settings > Names & DNS          globe                network
  *   Network devices                 monitor-smartphone
  *   Traffic / Activity              activity
  *   Speed                           gauge
  *   Automation, schedules           clock
  *   Connectivity (checks)           globe                (the Web apps use their own tiles)
+ *   SSH keys and API tokens         key
  *   Machine (VM)                    monitor              VM reserve (memory)
  *   VM reserve                      memory               monitor
  *   Stack                           layers
@@ -152,6 +163,7 @@ import { cn } from "@/lib/utils";
 // the design system has one). Add more names here as pages need them.
 const ICONS = {
 	archive: Archive,
+	at: AtSign,
 	box: Box,
 	"arrow-right": ArrowRight,
 	cloud: Cloud,
@@ -261,6 +273,14 @@ const ICONS = {
 	"shield-alert": ShieldAlert,
 	wifi: Wifi,
 	star: Star,
+	calendar: Calendar,
+	filter: ListFilter,
+	paperclip: Paperclip,
+	table: Table,
+	"list-todo": ListTodo,
+	kanban: SquareKanban,
+	book: Book,
+	type: Type,
 } satisfies Record<string, ComponentType<SVGProps<SVGSVGElement>>>;
 
 export type IconName = keyof typeof ICONS;

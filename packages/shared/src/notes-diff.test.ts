@@ -271,6 +271,23 @@ describe("diffPages", () => {
 		expect(marks(diffPages(a, b).content)).toEqual(["changed"]);
 	});
 
+	it("marks a database block that shows another view or filter as changed", () => {
+		const block = (viewId: string, more: object = {}) => ({
+			type: "database",
+			neoVoid: true,
+			databaseId: "database0001",
+			viewId,
+			...more,
+			children: [t("")],
+		});
+		const a = [block("one")];
+		const b = [block("two", { extra: { match: "all", conditions: [] } })];
+		reconstructs(a, b);
+		const [out] = diffPages(a, b).content as N[];
+		expect(out?.neoDiffAttributes).toEqual(["extra", "viewId"]);
+		expect(out?.neoDiffWas).toEqual({ viewId: "one" });
+	});
+
 	it("never modifies its inputs, and shares no object with them", () => {
 		const before = [el("table", [row("a b c", "d")], { colSizes: [1, 2] })];
 		const after = [el("table", [row("a x c", "d")], { colSizes: [1, 3] })];

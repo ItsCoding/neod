@@ -2,7 +2,7 @@ import type { NoteNode } from "@neo/shared";
 import clsx from "clsx";
 import { Icon } from "@/components/icons";
 import { Empty, Skeleton } from "@/components/ui/empty";
-import { pathLabel } from "./tree";
+import { iconOfNote, pathLabel } from "./tree";
 
 /** Search and tag-filter hits: title, where it lives, its tags. Opening one opens the note (a folder opens in the tree). */
 export function ResultsList({
@@ -43,14 +43,13 @@ export function ResultsList({
 						onClick={() => onOpen(node)}
 						type="button"
 					>
-						<Icon
-							name={node.kind === "folder" ? "folder" : "file-text"}
-							size="sm"
-						/>
+						<Icon name={iconOfNote(node)} size="sm" />
 						<span className="min0 grow">
 							<span className="truncate nt-result-title">{node.title}</span>
 							<span className="truncate dim t11 nt-result-path">
-								{pathLabel(nodes, node.id)}
+								{node.entryOf
+									? `Entry in ${nodes.find((n) => n.id === node.entryOf)?.title ?? "a database"}`
+									: pathLabel(nodes, node.id)}
 								{node.tags.length > 0 ? ` · ${node.tags.join(", ")}` : ""}
 							</span>
 						</span>

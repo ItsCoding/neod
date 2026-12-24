@@ -34,8 +34,8 @@ export interface AptFiles {
 	bootId?(): string | null;
 	/** `uname -r` of the running kernel (default: `os.release`; the mock host has its own). */
 	kernelRelease?(): string;
-	/** The newest kernel in `/boot` when its version is newer than the running one's, or null. */
-	newerKernel?(): NewerKernel | null;
+	/** The kernel in `/boot` that the boot menu puts before the running one, or null; `"unreadable"` when `/boot` cannot be read. */
+	newerKernel?(): NewerKernel | "unreadable" | null;
 }
 
 export interface NewerKernel {
@@ -200,26 +200,41 @@ export const realAptFiles = (): AptFiles => ({
 		const id = (tailOfFile(BOOT_ID_FILE, 128) ?? "").trim();
 		return /^[0-9a-f-]{36}$/.test(id) ? id : null;
 	},
-	newerKernel() {
-		try {
-			return newerKernelOf(
-				release(),
-				readdirSync(BOOT_DIR)
-					.filter((name) => /^(vmlinuz|initrd\.img)-/.test(name))
-					.map((name) => {
-						const info = statSync(`${BOOT_DIR}/${name}`);
-						return {
-							name,
-							changedAt: Math.floor(info.ctimeMs),
-							size: info.size,
-						};
-					}),
-			);
-		} catch {
-			return null;
-		}
-	},
+	newerKernel: () => readBoot(BOOT_DIR, release()),
 });
+
+const codeOf = (error: unknown): string | undefined =>
+	(error as NodeJS.ErrnoException).code;
+
+/**
+ * `newerKernelOf` for the files of `dir`. No such folder (a container) is "none"; a folder or file that may not be read is
+ * `"unreadable"`, so that nothing reboots on a guess.
+ */
+export function readBoot(
+	dir: string,
+	running: string,
+): NewerKernel | "unreadable" | null {
+	try {
+		const files: BootFile[] = [];
+		for (const name of readdirSync(dir)) {
+			if (!/^(vmlinuz|initrd\.img)-/.test(name)) continue;
+			try {
+				const info = statSync(`${dir}/${name}`);
+				files.push({
+					name,
+					changedAt: Math.floor(info.ctimeMs),
+					size: info.size,
+				});
+			} catch (error) {
+				// removed while the folder was read, or a link to nothing
+				if (codeOf(error) !== "ENOENT") throw error;
+			}
+		}
+		return newerKernelOf(running, files);
+	} catch (error) {
+		return codeOf(error) === "ENOENT" ? null : "unreadable";
+	}
+}
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
 const CONTROL = /[\u0000-\u001f\u007f]/g;

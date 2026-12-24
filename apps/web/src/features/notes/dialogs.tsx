@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
+import { useUnsaved } from "./db/kept";
 import { moveTargets, pathLabel } from "./tree";
 
 /** Asks for the title of a new folder or page, or the new title of an existing one. */
@@ -39,6 +40,7 @@ export function TitleDialog({
 		input.current?.focus();
 		input.current?.select();
 	}, []);
+	useUnsaved(() => value !== initial);
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();

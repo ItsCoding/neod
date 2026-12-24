@@ -14,7 +14,7 @@ import { audit } from "../db/schema.js";
 import { Tickets } from "../files/tickets.js";
 import type { PanelPolicy } from "../panel-policy.js";
 import { appRouter } from "../routers/index.js";
-import type { VolumeTicketValue } from "./services.js";
+import type { VolumeTicketValue, VolumeViewTicketValue } from "./services.js";
 import { FirstListings, VolumeFiles } from "./volume-files.js";
 import { volumePlaces } from "./volume-places.js";
 import { registerVolumeFileRoute } from "./volume-route.js";
@@ -58,6 +58,7 @@ beforeEach(async () => {
 	const dockerServices = {
 		volumeFiles: new VolumeFiles({ docker, image: () => IMAGE }),
 		volumeTickets: tickets.current,
+		volumeViews: new Tickets<VolumeViewTicketValue>(),
 		volumeListed: new FirstListings(),
 		volumePlaces: async () =>
 			volumePlaces({

@@ -1,6 +1,6 @@
 # Notes
 
-A notes app inside neod: pages in folders, with tags and search, written in a rich-text editor. Several of your devices can have the same page open and see each other type. It is a built-in app of neod's shell (a window on the desktop, a full-screen app on the phone; address `/notes`), behind the panel login like everything else. Feature name `notes`; it is on in a fresh install, and switched off by taking `notes` out of `NEO_FEATURES` in `/etc/neo/neo.env` and restarting neod (the app disappears, and the server answers 404 to everything under it).
+A notes app inside neod: pages in folders, with tags and search, written in a rich-text editor, and databases (tables whose lines can each have a page). Several of your devices can have the same page open and see each other type. It is a built-in app of neod's shell (a window on the desktop, a full-screen app on the phone; address `/notes`), behind the panel login like everything else. Feature name `notes`; it is on in a fresh install, and switched off by taking `notes` out of `NEO_FEATURES` in `/etc/neo/neo.env` and restarting neod (the app disappears, and the server answers 404 to everything under it).
 
 
 ## Using it
@@ -8,7 +8,7 @@ A notes app inside neod: pages in folders, with tags and search, written in a ri
 - **Pages and folders.** "New page" and "New folder" in the sidebar; a new item goes into the folder of the page you have open. Rename with the pencil or F2, move by dragging or with "Move to..." in the row's menu (the keyboard way), reorder with Alt+Up and Alt+Down. The tree is an ordinary keyboard tree: arrows, Home and End, Enter, Right and Left to open and close folders.
 - **Page width.** The arrows button beside Rename switches the open page between the usual centred column and the full width of the window. Each page keeps its own width, and a new page (also one the Assistant makes) starts with what you chose last. A phone always uses the whole width, so the button is not there. The width is not part of the JSON backup.
 - **Tags.** On the open page: type a tag and press Enter (lowercase letters, digits, spaces, `-` and `_`, up to 32 characters, up to 20 tags per page). The tag chips above the tree filter by tag.
-- **Search.** The field above the tree searches titles, tags and the text of pages. Escape clears it.
+- **Search.** The field above the tree searches titles, tags and the text of pages. A database is also found by the names of its entries and by what is in its cells. Escape clears it.
 - **Trash.** Deleting a page or folder moves it (and what is in it) to the Trash, with an Undo in the message. The Trash view restores it, or deletes it for good after a question. Deleting for good also removes the attachments of those pages and cannot be undone.
 - **Last page.** Each browser remembers the page it had open and opens it again. `/notes/<id>` is a link to one page; in the Desktop view `/desktop?open=/notes/<id>` opens the Notes window on it.
 
@@ -28,7 +28,9 @@ Type `/` for the block menu (headings, lists, to-do lists, quote, code block, ta
 Everything you type is sent to the server as you type and appears on every other device that has the page open, with that device's cursor and selection in its colour and labelled with its name. The chips in the page header list the other devices that are in the page right now (a device with several tabs is one chip with a number). The text of a page is kept by the server, so closing the browser loses nothing that had been sent.
 
 - **Device name.** The gear at the bottom of the sidebar opens "Notes settings". "This device's name" is what the other devices show for you (Mac, PC, Phone, or anything you type, up to 24 characters); it is kept in this browser, and empty goes back to the automatic name.
-- **Offline.** When the connection drops a banner says so; you can keep typing, and what you typed is merged into the page when the connection is back. It is kept in the open tab only: closing or reloading the tab before the connection returns loses it (nothing of a note is left in the browser on purpose, so signing out leaves no text behind). If a page is opened while offline it stays empty until the connection is back.
+- **Offline.** When the connection drops a banner says so; you can keep typing, and what you typed is merged into the page when the connection is back. A page you open while offline cannot be read until then. Notes itself does not start without the server, so reloading the tab only works once the server can be reached.
+- **Text that has not arrived yet** is also kept in the browser of the device you typed it on, for every page, until neod has it. Only what neod does not have is kept, never a copy of the page. Closing or reloading the tab does not lose it: it is sent when you open that page again on that device (for the page of a database entry: when you open its database). What you typed for a new entry before its page was there waits the same way. **Signing out does not remove it**, so on a computer you share, what you typed and neod did not get stays readable in that browser. It is removed once neod has it, or when you discard it. A notice says "Text on this device was not sent", with "Copy text" and "Discard", when it cannot or should not be sent by itself: the page or entry is in the Trash or deleted (the notice says where to bring it back), you may only view it, it is too large, the part of the page you typed in was removed elsewhere, or neod was put back to an older state, for example from a backup. Text typed into another neod that was reachable at the same address is neither sent nor shown; you can only discard it. If the browser refuses to store it (its storage is full or blocked), it is only in the open tab, and closing the tab loses it. Clearing the browser's data for neod removes it too.
+- **A value or name typed in a database and not saved** (no connection, or neod does not take it) is kept in the open tab only: leave the field and open it again to find it, marked "Not saved yet". Only Enter, Save or typing on saves it then, so it never replaces something newer by itself. The browser asks before such a tab is closed or reloaded; if you close it anyway, it is gone. When the entry, column, view or choice it belongs to is deleted, a notice says so and offers "Copy text".
 - **A page that is trashed or deleted** on another device switches to read-only with a message.
 - A page is limited to 32 MiB of text and edits; a bigger one is refused ("This note is too large to sync"): split it.
 - The list of pages (tree, tags, trash) is read again every 10 seconds and when the window gets focus, so a page created on another device shows up within that time.
@@ -43,10 +45,10 @@ A version is always the page as it was **before** a change:
 
 - while you edit, before the first change and then once every 10 minutes (a page whose content is longer than 8 MiB: at most once an hour);
 - before a large deletion: a quarter of the page's text (at least 200 characters), 2000 characters, or 10 blocks;
-- before the Assistant changes the page;
+- before the Assistant removes or replaces something; what it only adds counts as an ordinary edit;
 - before a restore.
 
-A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing.
+A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing. (Opening a page that does not end with a paragraph adds one, as before, and that is an edit like any other.)
 
 ### In the history
 
@@ -58,16 +60,155 @@ The list is grouped into Today, Yesterday, the ones you kept by a name, and olde
 
 What another device had already sent when the restore happens is part of the page at that moment: it goes back with the rest, and is in the "Before a restore" version. What is typed into ordinary text (paragraphs, headings, lists, links in them) and arrives afterwards stays on the page, also from a device that was offline, though it may stand at an odd spot where the restore changed the words around it. What is typed at that moment, or offline before it arrives, can be lost only here:
 
-- in a table, a code block, columns, or a quote of several paragraphs that the restore changes;
-- in a block that the restored version does not have, has in another place, or has as another kind of block (a picture or a table instead of text);
+- in a table, a code block, columns, or a quote of several paragraphs that the restore changes or removes;
+- in a line or block that the restored version does not have (one added since, also an empty line you start to write on), or has as another kind of block (a picture or a table instead of text);
+- in a line that the restored version has in another place: one that was moved, or that another block was moved past;
+- in one of two lines that the restored version has as one (a line split since);
+- in a line rewritten so much that its words no longer show which one it was, where lines were also added, removed or moved around it;
+- in one of several lines that read the same, when the restored version has fewer of them;
 - in a link that the restored version does not have;
-- in the caption of a picture or in an equation that the restore changes.
+- in the caption of a picture or in an equation that the restore changes;
+- in a paragraph of more than 500,000 characters that the restore changes.
 
 ### How long they stay
 
 Once an hour neod thins the versions out: all of the last 24 hours stay, then the newest of each day for 30 days, then the newest of each week for 52 more weeks. Some stay longer than that: the page as it was before a day's first change stays as long as that day's newest version, a state that had stood unchanged for more than a day stays through the days and the weeks, and one kept before a large deletion, an AI change or a restore stays for all of the 30 days. A version with a name is never thinned; one whose name you take away stays for at least another 24 hours. Deleting a page for good removes its versions, named ones too; the question says how many.
 
-Notes settings (the gear) > Versions sets the four numbers (how often while you edit, and the three spans) and shows how much space the versions use. Lowering one removes older versions within the hour.
+Notes settings (the gear) > Versions sets the four numbers (how often while you edit, and the three spans; they also apply to the history of databases) and shows how much space the versions use. Lowering one removes older versions within the hour.
+
+## Databases
+
+A database is a table of your own: house jobs, books to read, things to renew. Each line is an **entry**, each column holds one kind of thing, and each entry can have a page of its own for longer text. A database sits in the tree like a page: it has a title, tags and a folder, and Rename, Move and the Trash work the same way.
+
+### Making one
+
+Press the arrow beside "New page", choose "New database", type a name and pick what to start with. It goes into the folder of the page you have open.
+
+| Start with | What you get |
+|---|---|
+| Empty table | One column, "Name". |
+| To-do list | "Done" (a checkbox) and "Due" (a date). The view "To do" shows what is not ticked, soonest due first; "All" shows everything. |
+| Project board | "Status", "Area" and "Due". It is a table: the view "By status" lists the entries in the order of their status. |
+| Reading list | "Title", "Author", "Status", "Link" and "Rating" (a number). |
+
+Everything a template makes can be renamed, changed or deleted.
+
+### Entries and cells
+
+"New entry" (on a phone "New") adds a line and lets you type its name. With a filter on, the new entry is filled in to fit it where that is possible.
+
+Click a cell to change it. Enter or "Save" keeps typed text, and so does clicking somewhere else; Escape leaves the cell as it was. A value that does not fit (words in a number column, a text that is too long) is not saved: the field stays open and says why, until you change it or press "Discard". In a text column Shift+Enter starts a new line. With the keyboard the arrow keys move from cell to cell, Enter or F2 changes a cell, Space ticks a checkbox and Delete empties a cell.
+
+### Kinds of columns
+
+The "+" after the last column adds one. A column's header opens its menu: rename, change type, move left or right, wider or narrower, sort, filter, what to show below it, hide, delete. The first column, the name of the entry, can be renamed but not removed or changed in type.
+
+| Kind | What goes in |
+|---|---|
+| Text | Any text. |
+| Number | A number, with a comma or a point. |
+| Checkbox | Ticked or not. |
+| Date | A day, if you like with a time and with an end date. A day without a time is the same day everywhere. |
+| One choice, Several choices | Choices you name yourself, each with a colour. |
+| Link | A web or mail address (`https://…`, `mailto:…`, or just `example.com`). |
+| File | Files you upload. |
+| Reference to a page | One of your other pages. |
+| neod thing | A virtual machine (or this server), a stack, a container, a share, a backup or a saved server. |
+| Status of a neod thing | How that thing is doing now. neod fills it in; you cannot type into it. |
+
+A column of an unknown kind, made by a newer neod, says "Needs a newer neod". It is kept as it is.
+
+**neod things.** "What it can hold" in the column's menu narrows the list to some kinds. Click a cell to search and pick; the card of the thing has a button "Open" that goes to it. A status column shows how one thing of the same line is doing: its stack if there is one, else a container, else a machine, else another thing. Its menu lets you choose which thing column it follows. The status is read again every few seconds while you look. Offline it says how old it is.
+
+| Thing | What its status can say |
+|---|---|
+| Virtual machine | Running, Paused, Stopping, Stopped, Crashed, Suspended, Its computer is away. This server: Running. |
+| Stack | Running, Partly running, Starting, Stopping, Stopped, Deploying, Crash loop, Waiting for NAS, Asleep, Wake failed, On another computer, Unknown. |
+| Container (on this server) | Running, Unhealthy, Keeps restarting, Paused, Not started, Stopped, Dead. |
+| Share | Available, Idle, Not mounted, Not answering, Failed, Unit missing. neod does not wake a NAS to find out. |
+| Backup | Running now, Last run fine, Incomplete, Overdue, Sign-in needed, Last run failed, Never run, Off. |
+| Saved server | Connected, Not checked, Sign-in refused, Last try failed. neod does not connect to a server just to show this. |
+
+A thing that was deleted keeps its name and says "No longer there". From a network where you may not see that part of neod, it shows "Not visible from here" (see Settings > Access by network).
+
+**Choices.** Type a new one while picking, or open "Edit choices and colours" in the cell or the column's menu to add, rename, recolour, reorder and delete them.
+
+### Changing the type of a column
+
+"Change type" in the column's menu first shows what would be lost, entry by entry (the first 100, with the number of the rest). Nothing changes until you confirm, and Cancel leaves everything as it was.
+
+- **Into text** everything keeps its words. Files and neod things keep only their names.
+- **Into a number** only plain numbers survive. Words are lost, and a number that would be written differently (`007`, `1,000`) is listed too.
+- **Into a checkbox**: yes, true, 1 and x tick it; no, false and 0 leave it empty.
+- **Into a date** only days written like `2027-03-14` (and full times such as `2027-03-14T09:00Z`).
+- **Into a choice** the values become the choices (from several choices into one, only the first is kept; at most 200 different values).
+- **Into a link** only web and mail addresses.
+- **Into a file, a page, a neod thing or a status** nothing carries over, and a page reference cannot become anything else.
+
+The old values are not thrown away at once: "Undo" brings the column back as it was, and so does restoring an older state from the history (below).
+
+### Views, filter, sort, search and sums
+
+A **view** is one way of looking at the same entries. The tabs above the table switch between views; "+" beside them adds one, and "⋯" renames, copies, moves or deletes the open one (the last view cannot be deleted). Deleting a view keeps the entries. A view remembers its filter, order, hidden columns, column order, column widths and sums, for everybody who opens it.
+
+- **Filter**: one or more conditions on columns; all of them or any of them have to fit. What can be asked depends on the column (contains, is more than, is before, is overdue, is empty and so on).
+- **Sort**: by up to five columns.
+- **Columns in this view** (the slider button): show or hide columns.
+- **Search** (the magnifier): finds any part of a word or number in the names and cells, so `17` also finds `117`. It does not look into the text of entry pages; the search field above the tree does that. A search is not saved.
+- **Sums**: below a column, "Count", "Filled in" or "Empty"; "Sum" for numbers and "Ticked" for checkboxes. They count what the filter and search let through, also lines not shown yet.
+
+A long database shows 100 entries at a time; "Load 100 more" shows the next ones. Search, filters and sorting look through all of them.
+
+**Your own order.** Without a sort, drag an entry by the handle before its name, pick a place in the handle's menu, or press Alt+Up and Alt+Down. The order is the same in every view. A sorted view, and the view "By status", cannot be reordered by hand.
+
+### Entries and their pages
+
+"Open" beside a name (or Shift+Enter) opens the entry at the side; on a phone tap the name. There you see and change every column, go to the previous or next entry, delete the entry, and below the columns write its **page**. On a computer a button makes the panel fill the window.
+
+Looking at an entry makes no page: the page is made with the first letter you type, and what you type is kept while that happens. It is an ordinary page after that, with the same editor, tags, version history and devices, and the entry's name is its title. It is not listed in the tree; open it through its entry, or find it with the search above the tree.
+
+### Changes, deleted entries and history
+
+- **Changes** (a tab in the open entry) lists what was changed in which column, from what to what, when and by which device. "Put back" sets an old value again. Typing in one cell for up to ten minutes is one line. neod keeps at most 200 lines per entry, and none older than a year. Moving an entry is not listed.
+- **Deleted entries** ("⋯" in the database's header) lists them, newest first, with "Bring it back" and "Delete for good". Nothing there is removed by itself. A deleted entry's page goes to the Trash with it and comes back with it; "Delete for good" removes both and cannot be undone.
+- **Version history** (the same menu) keeps earlier states of the **columns and views**, not of what is in the entries. neod keeps one before a column is deleted or changes its type, before a restore, and now and then while you change columns and views; "Keep this version now" keeps one under a name. Each state says how it differs from now. "Restore" puts the columns and views back, keeps the present state first, and offers "Undo". A column that leaves in a restore takes its values out of sight; a column that comes back shows the values still kept for it. Entries are never added or removed by a restore. How long states stay is set in Notes settings > Versions, as for pages; states with a name stay.
+
+The values of a deleted or retyped column are kept while the columns or a kept state still include it. After the last such state has gone, neod removes them, at the earliest after it has run for another week.
+
+### Undo
+
+"Undo" in the message after a change, or Ctrl+Z (Cmd+Z on a Mac) while the database has the keyboard, takes back your own last changes, up to 50; Ctrl+Shift+Z or Ctrl+Y does them again. It covers cells, entries added, moved, deleted and brought back, columns, choices, type changes and views. It does not cover "Delete for good", a restore from the history (which has its own "Undo") or the text of a page (the editor has its own undo). A value that another device has changed since is left alone, and a message says so. The list is forgotten when you leave the database.
+
+### Text of the database itself
+
+Usually a database has no text of its own. It can get some when you type into its page with an older neod, or when the Assistant writes there. Then a line below the table says "This database also has text of its own". "Show" opens it in the same editor as a page, so you can read it, copy it, change it or delete it; where Notes is view only, you can read it. Looking changes nothing. The line goes when there is no text left and you have closed it. A database block in a note does not have it: open the database. Earlier versions of this text are kept, but there is no screen yet that shows them; "Version history" of a database is about its columns and views.
+
+### A database inside a note
+
+Type `/` in a page and choose "Show a database" or "New database". The block shows the database itself, not a copy: what you change there is changed everywhere. You can switch views, search, and give this one place an extra filter ("+ Filter for this place"), which changes nothing in the database. "Remove this block" in the block's menu takes it out of the note; the database stays. If the database is in the Trash or gone, the block says so. In a page's version history a block shows only the database's name.
+
+### Several devices, offline, view only
+
+- **Several devices**: a change shows on the other devices that have the database open. Two devices changing different cells never overwrite each other; in the same cell the last change wins.
+- **Offline**: you can read what is on the screen, not change the database. Another view, or a search, is answered from what was already loaded; if that is not enough, the table says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
+- **View only** (Settings > Access by network): nothing can be changed. You can still switch views, search, and filter and sort for yourself; that is not saved.
+
+### How much fits
+
+| | At most |
+|---|---|
+| Entries in a database (deleted ones not counted) | 10,000 |
+| Columns | 50 |
+| Views | 20 |
+| Choices in one column | 200 |
+| Conditions in a filter | 20 |
+| Columns to sort by | 5 |
+| Characters in one text | 20,000 |
+| Characters in one link | 2,000 |
+| Characters in a name of a column, choice or view | 100 |
+| Files in one cell | 20, each up to 50 MiB |
+| One entry with all its values | 64 KB |
+| A whole database, deleted entries too | 64 MB |
 
 ## Where things are kept
 
@@ -85,11 +226,11 @@ Versions are also copied to `.versions/` in the Notes folder, one compressed JSO
 
 **Choosing the NAS share:** Notes settings (the gear) > Storage. The list holds the shares that are set up for Docker in Disk > NAS shares and writable; "This machine's data directory" is the other choice. It needs your password (a recent login). Attachments already stored are **not** moved: the choice is refused while any page has an attachment, so choose the share before you attach files (or delete the attachments first). The backup needs no move, it is written anew to the new place. A chosen share that is not mounted never turns into a folder on the host's disk: uploads fail with the reason and the copies wait until the share is back.
 
-So that a NAS can sleep, the backup leaves the share alone while no note or attachment waits to be written or deleted, apart from one look at every page after neod starts and the daily look below. While Notes is in front, its status line asks the share for its free space every 30 seconds. The attachments of a page deleted for good are deleted with it; if they cannot be deleted, the page stays in the Trash. Once a day neod looks for files in `files/` that its database does not know (left over by a crash, or written before the database was lost or restored from an older copy): it moves them to `.orphaned/<timestamp>/files/` and never deletes them. What an interrupted upload or write left in `.tmp/` is deleted (a whole copy of a page the database does not know is moved to `.orphaned/` instead). An attachment you only remove from the text of a page is kept until the page is deleted for good.
+So that a NAS can sleep, the backup leaves the share alone while no note or attachment waits to be written or deleted, apart from one look at every page after neod starts and the daily look below. While Notes is in front, its status line asks the share for its free space every 30 seconds. The attachments of a page deleted for good are deleted with it; if they cannot be deleted, the page stays in the Trash. Once a day neod looks for files in `files/` that its database does not know (left over by a crash, or written before the database was lost or restored from an older copy): it moves them to `.orphaned/<timestamp>/files/` and never deletes them. What an interrupted upload or write left in `.tmp/` is deleted (a whole copy that may be the only one of its kind is moved to `.orphaned/` instead: newer than the database has, of a page it does not know, or written by a newer neod). An attachment you only remove from the text of a page is kept until the page is deleted for good.
 
 ### The backup (JSON)
 
-Every page is written to a `.json` file about five seconds after the last edit (at most a minute after the first), and everything is looked at again after neod starts. Folders become folders, the file is the page title. The file holds the page exactly as the editor has it (the Plate node tree: colours, highlight, font size, alignment, callouts, toggles, columns, tables, code blocks, links, pictures and anything the editor learns later, nothing is converted or dropped), plus the title, the folders above the page, the tags, the dates, and the list of attachments it links to (id, name, stored name under `files/`). It is plain JSON (`"format": "neo-notes-page"`, `"version": 1`), so it can be read, searched and processed with any tool. Trashed pages are moved under `.trash/`. Titles that collide get ` (2)`; a top-level folder called `files` is written as `files (notes)`. The file `.neo-backup-manifest.json` in the same folder remembers which file belongs to which page: leave it alone, apart from its own unfinished files in `.tmp/` neod deletes only files it lists. If that file is there but cannot be read (a share that answers badly), or is damaged or half-written, the backup stops and writes nothing until it can be read; only a missing file counts as an empty list. If it stays that way, move the file away: neod then writes a new list and deletes nothing. On a share, rename it in Files (it is in the share's `neo-notes` folder; turn on "Show hidden files"). Without a share the folder is `/var/lib/neo/notes`, which Files does not open: in a root shell on the machine, `mv /var/lib/neo/notes/.neo-backup-manifest.json /var/lib/neo/notes/manifest.damaged`. A file at the place of a page that differs from the page goes to `.orphaned/`, and copies of pages deleted or moved before stay where they are until you remove them. The status line shows when the backup last worked or what is failing.
+Every page is written to a `.json` file about five seconds after the last edit (at most a minute after the first), and everything is looked at again after neod starts. Folders become folders, the file is the page title. The file holds the page exactly as the editor has it (the Plate node tree: colours, highlight, font size, alignment, callouts, toggles, columns, tables, code blocks, links, pictures and anything the editor learns later, nothing is converted or dropped), plus the title, the folders above the page, the tags, the dates, and the list of attachments it links to (id, name, stored name under `files/`). It is plain JSON (`"format": "neo-notes-page"`, `"version": 1`), so it can be read, searched and processed with any tool. Trashed pages are moved under `.trash/`. Titles that collide get ` (2)`; a top-level folder called `files` is written as `files (notes)`. The file `.neo-backup-manifest.json` in the same folder remembers which file belongs to which page: leave it alone, apart from its own unfinished files in `.tmp/` neod deletes only files it lists. If that file is there but cannot be read (a share that answers badly), or is damaged or half-written, the backup stops and writes nothing until it can be read; only a missing file counts as an empty list. If it stays that way, move the file away: neod then writes a new list and deletes nothing. On a share, rename it in Files (it is in the share's `neo-notes` folder; turn on "Show hidden files"). Without a share the folder is `/var/lib/neo/notes`, which Files does not open: in a root shell on the machine, `mv /var/lib/neo/notes/.neo-backup-manifest.json /var/lib/neo/notes/manifest.damaged`. A file at the place of a page that differs from the page goes to `.orphaned/`, and copies of pages deleted or moved before stay where they are until you remove them. The status line shows when the backup last worked or what is failing. When it has not got through for 30 minutes, Home lists it too, until a run works again.
 
 **A share that hangs.** Every file call of the backup has a time limit. When one passes it, neod asks the share once whether it still answers. If not, the run ends ("The NAS share is not answering"; without a share it says the disk with the notes) and the pages wait for a later run. If it does, only that page failed: the others go on, and it goes after them next time. A call that has not come back holds its page and files until it does, and at three such calls the backup waits until one is back, so a hung share cannot stall the rest of neod. A page file that was being moved when this happened is set aside in `.orphaned/<timestamp>/` by a later run, never deleted.
 
@@ -101,7 +242,7 @@ The backup is for keeping safe (the NAS has its own snapshots and backups) and f
 
 A database is written to `<storage>/.databases/<database id>.json` (plain JSON, `"format": "neo-notes-database"`, `"version": 1`): title, folders above it, tags, dates, whether it is in the Trash, the columns and views, every entry with its values (also deleted entries, with the date of deletion, and values of columns deleted since), the id of each entry's page and the list of files in cells (stored under `files/`). Columns that were kept in the database's history go to `<database id>.history.json.gz` beside it. The name is the id, so renaming or moving a database never moves a file. It is written about five seconds after a change (at most a minute after the first), looked at once after neod starts, and the storage is left alone while nothing changes. The status line says when it fails.
 
-The pages of entries are ordinary pages and are in the page backup, in a folder named after the database. The `.json` of the database's own page is empty.
+The pages of entries are ordinary pages and are in the page backup, in a folder named after the database. The `.json` of the database's own page holds only the database's own text (see Databases), and is empty when there is none.
 
 **Not in these files:** the list of changes of single entries (it is only in neod's own backup). **There is no import yet:** neod cannot read these files back into a database.
 
@@ -109,8 +250,8 @@ A database in the Trash keeps its files, marked as trashed; deleting it for good
 
 ## Between versions of neod
 
-A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. A neod without databases shows one as an empty page and leaves `.databases/` alone: the files stay as they were until the newer neod runs again.
+A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. Its "delete forever" also still removes pictures and files that other pages or versions use. A neod without databases shows one as an ordinary page, empty unless it has text of its own, and leaves `.databases/` alone: the files stay as they were until the newer neod runs again. **Do not delete that page for good there:** that deletes the database with all its entries. What you type into it there is shown below the table when you are back on this neod. The pages of entries are not listed in its tree; its search finds them. A database inside a note looks like an empty line there: do not type into that line, this neod does not show such text.
 
 ## What it does not do
 
-No import, no export to other formats, no sharing with other people (everything is behind the owner's login), no comments, no offline start (the app needs the server), and no tree updates pushed from the server (a 10 second refresh instead).
+No import, no export to other formats, no reading of database entries by the Assistant, no sharing with other people (everything is behind the owner's login), no comments, no offline start (the app needs the server), and no tree updates pushed from the server (a 10 second refresh instead).

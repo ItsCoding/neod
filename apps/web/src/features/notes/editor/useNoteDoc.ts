@@ -10,6 +10,16 @@ import {
 	registerNotesProvider,
 	type SocketLike,
 } from "./collab";
+import {
+	createAsker,
+	createKeeper,
+	currentPlace,
+	type KeptFor,
+	sendKept,
+	stopSender,
+	type Vector,
+	watchUnsent,
+} from "./unsent";
 
 export type NoteDocOptions = {
 	/** The device name shown to the others; defaults to this browser's. */
@@ -17,6 +27,10 @@ export type NoteDocOptions = {
 	/** Tests pass a fake socket factory. */
 	createSocket?: (url: string) => SocketLike;
 	backoff?: Backoff;
+	/** The database entry whose page this is: the database then sends what is left of it. */
+	belongsTo?: KeptFor;
+	/** Nothing is typed here: copies kept on this device are neither applied nor sent. */
+	readOnly?: boolean;
 	/** Overrides the derived `ws(s)://<panel>/ws/notes/<id>`. */
 	url?: string;
 };
@@ -32,6 +46,15 @@ export type NoteDoc = {
 	label: string;
 	color: string;
 	provider: { type: "notes"; options: Record<string, unknown> };
+	/** Takes over text that was just typed into the document for its owner. */
+	keep(): Kept;
+};
+
+export type Kept = {
+	/** It is stored in this browser until the server holds it. */
+	stored: boolean;
+	/** Calls `then` once the server holds it. */
+	onHeld(then: () => void): void;
 };
 
 /**
@@ -48,23 +71,73 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	 * What was typed into the document that is being replaced ("Try again", a changed device name): the next document of the same
 	 * note starts from it, so text typed while the first connection hung is not lost. The server merges it on the next sync.
 	 */
-	const carry = useRef<{ noteId: string; update: Uint8Array } | null>(null);
+	const carry = useRef<{
+		noteId: string;
+		update: Uint8Array;
+		pending: boolean;
+		held: Vector;
+	} | null>(null);
 	/** Something was changed here since the last sync. */
 	const [edited, setEdited] = useState(false);
-	const { createSocket, backoff, url } = options;
+	/** This browser would not store the copy of what is not sent. */
+	const [onlyHere, setOnlyHere] = useState(false);
+	const { createSocket, backoff, url, readOnly = false } = options;
+	const belongsTo = useRef(options.belongsTo);
+	belongsTo.current = options.belongsTo;
 	const label = options.label ?? getDeviceLabel();
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` builds a new document and connection ("Try again")
 	useEffect(() => {
 		registerNotesProvider();
 		const ydoc = new Y.Doc();
-		if (carry.current?.noteId === noteId)
-			Y.applyUpdate(ydoc, carry.current.update);
+		const before = carry.current?.noteId === noteId ? carry.current : null;
+		if (before) Y.applyUpdate(ydoc, before.update);
 		else setEdited(false);
 		carry.current = null;
+		stopSender(noteId);
+		setOnlyHere(false);
+		const keeper = createKeeper(ydoc, noteId, {
+			belongsTo: belongsTo.current,
+			held: before?.held,
+			onStored: (stored) => setOnlyHere(!stored),
+		});
+		// what the document before held and the server does not
+		if (!readOnly && before?.pending) keeper.typed();
+		let synced = false;
+		let ask = () => {};
+		const asker = createAsker(
+			() => ask(),
+			() => synced && keeper.pending,
+		);
 		// an edit of this page, not what came from the server or from the document before
+		// What the server sends before the page is in sync may take away what was typed here and is not there yet.
+		let after: (() => void) | undefined;
+		ydoc.on("beforeTransaction", (transaction: Y.Transaction) => {
+			after =
+				!synced && !transaction.local && !readOnly
+					? keeper.watchLoss()
+					: undefined;
+		});
+		ydoc.on("afterTransaction", () => {
+			after?.();
+			after = undefined;
+		});
 		ydoc.on("update", (_update, _origin, _doc, transaction) => {
-			if (transaction.local) setEdited(true);
+			if (!transaction.local || readOnly) return;
+			setEdited(true);
+			keeper.typed();
+			if (synced) asker.soon();
+		});
+		window.addEventListener("pagehide", keeper.flush);
+		// Which Notes this is may be read after the page is in: what waits for it goes in then.
+		let place = currentPlace();
+		const unwatch = watchUnsent(() => {
+			if (place === currentPlace()) return;
+			place = currentPlace();
+			if (synced && !readOnly && keeper.load()) {
+				setEdited(true);
+				asker.soon();
+			}
 		});
 		const awareness = new Awareness(ydoc);
 		setState("connecting");
@@ -74,13 +147,33 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 			awareness,
 			label,
 			color: deviceColor(label),
+			keep: () => ({ stored: keeper.store(), onHeld: keeper.onHeld }),
 			provider: {
 				type: "notes",
 				options: {
 					url: url ?? notesSocketUrl(noteId),
 					onState: (next: CollabState) => {
 						setState(next);
-						if (next === "synced") setEdited(false);
+						synced = next === "synced";
+						if (!synced) {
+							asker.stop();
+							if (next === "too-big") keeper.refused();
+							else keeper.flush();
+							return;
+						}
+						setEdited(false);
+						// What was left from before, by this tab or another, goes in now that the page and the server's state are
+						// here.
+						if (!readOnly && keeper.load()) setEdited(true);
+						if (keeper.pending) asker.soon();
+					},
+					serverHas: keeper.serverHas,
+					connected: (question: () => void) => {
+						ask = question;
+					},
+					onHeld: () => {
+						asker.stop();
+						keeper.confirmed();
 					},
 					createSocket,
 					backoff,
@@ -89,11 +182,23 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 		});
 		return () => {
 			setDoc(null);
-			carry.current = { noteId, update: Y.encodeStateAsUpdate(ydoc) };
+			carry.current = {
+				noteId,
+				update: Y.encodeStateAsUpdate(ydoc),
+				pending: keeper.pending,
+				held: keeper.held,
+			};
+			asker.stop();
+			unwatch();
+			window.removeEventListener("pagehide", keeper.flush);
+			keeper.flush();
+			// Closed before the server said it has it: sent without the editor.
+			if (keeper.pending && !readOnly)
+				sendKept(noteId, { createSocket, backoff, url });
 			awareness.destroy();
 			ydoc.destroy();
 		};
-	}, [noteId, label, url, createSocket, backoff, attempt]);
+	}, [noteId, label, url, createSocket, backoff, attempt, readOnly]);
 
 	// A connection that is still being made after 15 s is reported; one that never opens leaves the state at "connecting".
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt starts the wait again
@@ -107,7 +212,9 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	}, [state, attempt]);
 
 	// Without a synced connection, what was typed exists only in this document.
-	useKeepMounted(edited && state !== "synced");
+	const unsent = edited && state !== "synced";
+	// Kept on the device, it is safe to leave; only when that failed the window holds on to it.
+	useKeepMounted(unsent && onlyHere);
 
 	const retry = useCallback(() => {
 		setTimedOut(false);
@@ -115,7 +222,7 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	}, []);
 
 	return useMemo(
-		() => ({ doc, state, timedOut, retry }),
-		[doc, state, timedOut, retry],
+		() => ({ doc, state, timedOut, retry, unsent, onlyHere }),
+		[doc, state, timedOut, retry, unsent, onlyHere],
 	);
 }

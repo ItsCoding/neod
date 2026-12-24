@@ -721,8 +721,8 @@ export function PublishingTab({ stack }: { stack: StackDetail }) {
 				<InternalCard stack={stack} exposure={exposure.data} />
 			) : (
 				<Banner kind="warn" title="The gateway is not set up">
-					Internal names need the gateway (Settings, Network). Until then this
-					stack is reached by its direct port only.
+					Internal names need the gateway (Settings, Names &amp; DNS). Until
+					then this stack is reached by its direct port only.
 				</Banner>
 			)}
 			{features.tunnel ? (

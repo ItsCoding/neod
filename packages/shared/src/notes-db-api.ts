@@ -2,6 +2,7 @@ import { z } from "zod";
 import { NoteId, NoteTitle } from "./notes.js";
 import type { DbCommand, DbSkipped, DbStats } from "./notes-db-apply.js";
 import type { TypeLoss } from "./notes-db-convert.js";
+import type { DbRenumbered } from "./notes-db-renumber.js";
 import {
 	type DbColumn,
 	DbDateValue,
@@ -41,12 +42,12 @@ export const NOTES_DB_TEMPLATES: readonly {
 	{
 		id: "todo",
 		name: "To-do list",
-		description: "Done, due date, reminder, repeat.",
+		description: "Done and due date. Shows what is left to do.",
 	},
 	{
 		id: "board",
 		name: "Project board",
-		description: "Status, area, due date. Opens as a board.",
+		description: "Status, area and due date.",
 	},
 	{
 		id: "reading",
@@ -165,6 +166,11 @@ export type NotesDbIdInput = z.infer<typeof NotesDbIdInput>;
 
 export const NotesDbEntryInput = z.object({ id: NoteId, entryId: NotesDbId });
 export type NotesDbEntryInput = z.infer<typeof NotesDbEntryInput>;
+
+export const NotesDbByPageInput = z.object({ pageId: NoteId });
+export type NotesDbByPageInput = z.infer<typeof NotesDbByPageInput>;
+/** Which entry a page belongs to, also a deleted one; null for any other page. */
+export type NotesDbEntryOfPage = { id: string; entryId: string } | null;
 
 const ColumnRef = z.union([NotesDbId, z.literal(TITLE_COLUMN)]);
 
@@ -457,10 +463,22 @@ export interface NotesDbApplied {
 	entries: DbEntry[];
 	/** Entries the request named or changed that are not there at all any more. */
 	gone: string[];
+	/** The own order got new keys: for commands kept that name old ones (`renumberCommands`). */
+	renumbered?: DbRenumbered;
 	/** Only when the columns, views or roles changed. */
 	schema?: DbSchema;
 	/** Too many entries changed to send them: `entries` is empty, read anew. */
 	reload?: true;
+	/**
+	 * Only with `undo` or a restore: so many values of entries are not shown any more (their column or choice went). The
+	 * history keeps the columns as they were, and restoring those shows them again.
+	 */
+	hidden?: number;
+	/**
+	 * Entries deleted for good whose pages could not be deleted with them (their files cannot be reached): so many pages are
+	 * still in the trash.
+	 */
+	pagesKept?: number;
 }
 
 /**
@@ -496,6 +514,7 @@ export type NotesDbEvent =
 			entries: DbEntry[];
 			/** Entries that are not there at all any more. */
 			gone: string[];
+			renumbered?: DbRenumbered;
 	  }
 	/** Something was missed, or too much changed to send: read anew. */
 	| { reset: true };

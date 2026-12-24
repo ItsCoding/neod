@@ -78,7 +78,9 @@ function certificateCheck(
 		cert.state === "valid" || cert.state === "expiring"
 			? `Issued by ${cert.issuer ?? "unknown"}.`
 			: (cert.message ?? `Certificate state: ${cert.state}.`),
-		cert.state === "valid" ? null : "Open Settings > Network and press Renew.",
+		cert.state === "valid"
+			? null
+			: "Open Settings > Names & DNS and press Renew.",
 	);
 }
 
@@ -94,7 +96,7 @@ export async function verifyTailscale(
 			"The gateway has names",
 			"fail",
 			"No names are set.",
-			"Set up the gateway (Settings > Network) first.",
+			"Set up the gateway (Settings > Names & DNS) first.",
 		);
 		return checks.list;
 	}
@@ -250,7 +252,7 @@ export async function verifyLan(ctx: LanVerifyContext): Promise<VerifyCheck[]> {
 			"The gateway has names",
 			"fail",
 			"No names are set.",
-			"Set up the gateway (Settings > Network) first.",
+			"Set up the gateway (Settings > Names & DNS) first.",
 		);
 		return checks.list;
 	}

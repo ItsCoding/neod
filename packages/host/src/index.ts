@@ -199,11 +199,19 @@ export {
 	type MockUnits,
 } from "./mock/caddy.js";
 export {
+	type MockDriveHistory,
+	type MockDriveScenario,
+	mockDriveHistory,
+	mockDriveReading,
+	mockDriveScenario,
+} from "./mock/disk-use.js";
+export {
 	createMockDocker,
 	type MockDocker,
 	type MockDockerOptions,
 } from "./mock/docker.js";
 export { mockRemoteDigest } from "./mock/docker-seed.js";
+export { mockDrives } from "./mock/drives.js";
 export { createMockHardware } from "./mock/hardware.js";
 export {
 	createMockHelper,
@@ -364,6 +372,7 @@ export {
 export { remoteCommand, shellQuote } from "./quote.js";
 export { createRealAddresses, networkOf } from "./real/addresses.js";
 export { createRealCaddy } from "./real/caddy.js";
+export { readDiskCounters } from "./real/disk-counters.js";
 export { createRealDocker } from "./real/docker.js";
 export { createRealHostShell } from "./real/host-exec.js";
 export { createRealLan } from "./real/lan.js";
