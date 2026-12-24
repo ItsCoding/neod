@@ -3,6 +3,13 @@ import { NeoError } from "@neo/shared";
 // What every driver checks of a backup snapshot's arguments, and what can be told of a layer from the bytes of its file and from
 // a machine's definition.
 
+/** A merge that no later try will do: somebody has to change the machine first. */
+export class MergeRefused extends NeoError {
+	constructor(message: string) {
+		super("CONFLICT", message);
+	}
+}
+
 /** The id of a backup run is a job id. It names a file and goes into a snapshot name, so nothing else gets through. */
 export const BACKUP_RUN_ID = /^[a-z0-9]{12}$/;
 /** A drive target as libvirt names it (`vda`, `sda`, `hdb`). */

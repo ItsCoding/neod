@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { HostExec } from "../ports.js";
+import { MergeRefused } from "./backup-layer.js";
 import { createBackupSnapshot } from "./backup-snapshot.js";
 import { createDomains } from "./domains.js";
 import { qcow2Header } from "./qcow2-fixture.js";
@@ -158,7 +159,10 @@ function libvirtd() {
 		}
 		if (command === "vol-list")
 			return reply(
-				` Name   Path\n-----------\n${[...volumes.keys()].map((v) => ` ${v}   ${DIR}/${v}`).join("\n")}\n`,
+				` Name   Path\n-----------\n${[...volumes.keys()]
+					.filter((v) => !hidden.has(v))
+					.map((v) => ` ${v}   ${DIR}/${v}`)
+					.join("\n")}\n`,
 			);
 		if (command === "vol-dumpxml") {
 			// by name in the machine pool, or by path: any pool that knows the file answers
@@ -205,6 +209,8 @@ function libvirtd() {
 			);
 		}
 		if (command === "snapshot-create-as") {
+			// the pool learns of a new file by a refresh only
+			if (behaviour.busyPool) hidden.add(LAYER);
 			if (behaviour.snapshot === "ok") switchToLayer(d);
 			return end(behaviour.snapshot);
 		}
@@ -760,17 +766,50 @@ test("a merge stands when libvirt cannot say what another machine uses", async (
 
 // libvirt refuses a refresh of the pool while a clone or a transfer runs in it
 describe("while libvirt refuses to refresh the pool", () => {
-	test("the layer is still made, listed with its size, and merged", async () => {
+	test("a layer the pool knows is listed with its size and merged", async () => {
 		const l = libvirtd();
-		const web = l.add("web");
+		const web = l.onLayer();
 		l.behaviour.busyPool = true;
-		await l.backup.beginBackupSnapshot("web", ID, ["vda"]);
 		expect(await l.backup.backupLayerVolumes()).toEqual([
 			{ volume: LAYER, allocationBytes: 4096 },
 		]);
 		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("merged");
 		expect(web.live.active).toBe(BASE);
-		expect(l.ran("pool-refresh").length).toBeGreaterThan(0);
+		expect(l.volumes.has(LAYER)).toBe(false);
+		expect(l.waits()).toBe(0);
+	});
+
+	// only a file the pool knows can be deleted, and a merged layer left behind would look like one with data for good
+	test("a layer made meanwhile is deleted after the merge, once the pool has learnt of it", async () => {
+		const l = libvirtd();
+		l.add("web");
+		l.behaviour.busyPool = true;
+		await l.backup.beginBackupSnapshot("web", ID, ["vda"]);
+		expect(await l.backup.backupLayerVolumes()).toEqual([]);
+		l.behaviour.onWait = (n) => {
+			if (n === 3) l.behaviour.busyPool = false;
+		};
+		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("merged");
+		expect(l.waits()).toBe(3);
+		expect(l.volumes.has(LAYER)).toBe(false);
+	});
+
+	test("the wait for the pool ends, and the merge stands", async () => {
+		const l = libvirtd();
+		l.add("web");
+		l.behaviour.busyPool = true;
+		await l.backup.beginBackupSnapshot("web", ID, ["vda"]);
+		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("merged");
+		expect(l.waits()).toBe(120);
+		expect(l.volumes.has(LAYER)).toBe(true);
+	});
+
+	test("a merge the driver will never do is said so", async () => {
+		const l = libvirtd();
+		l.onLayer("web", { managedSave: true, state: "shut off" });
+		await expect(l.backup.endBackupSnapshot("web", ID)).rejects.toBeInstanceOf(
+			MergeRefused,
+		);
 	});
 
 	test("a layer whose size libvirt cannot say is listed without one", async () => {

@@ -105,7 +105,11 @@ export {
 } from "./key-options.js";
 export type { LanDriver, LanInterface } from "./lan.js";
 export { backupVolumeName, isScratchVolume } from "./libvirt/backup.js";
-export { BACKUP_RUN_ID, onBackupLayer } from "./libvirt/backup-layer.js";
+export {
+	BACKUP_RUN_ID,
+	MergeRefused,
+	onBackupLayer,
+} from "./libvirt/backup-layer.js";
 export { OwnerStep } from "./libvirt/backup-snapshot.js";
 export {
 	assertReadable,

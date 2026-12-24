@@ -6,6 +6,7 @@ import {
 	isEmptyLayer,
 	BACKUP_RUN_ID as JOB_ID,
 	MERGE_URI,
+	MergeRefused,
 	mergeMarkOf,
 	backupRunId as runId,
 	DRIVE_TARGET_NAME as TARGET,
@@ -61,6 +62,9 @@ const MERGE_MS = 6 * 3_600_000;
 /** How long a snapshot whose answer never came is waited for, and how often it is looked. */
 const LATE_MS = 60_000;
 const LATE_STEP_MS = 2_000;
+/** How long a merge waits for the pool to learn of a layer it could not be told of, and how often it asks. */
+const UNSEEN_MS = 10 * 60_000;
+const UNSEEN_STEP_MS = 5_000;
 /** How often, and how far apart, libvirt is asked whether it works on a machine before the answer is "yes". */
 const BUSY_LOOKS = 5;
 const BUSY_STEP_MS = 1_000;
@@ -240,13 +244,16 @@ export function createBackupSnapshot(
 
 	const dir = POOL_DIRS["neo-vms"];
 
-	/** The layers of one run that are volumes of the machine pool now. */
-	async function overlaysOf(id: string): Promise<string[]> {
-		await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
+	/** The layers of one run that are volumes of the machine pool now, and whether the pool could look at its folder again. */
+	async function overlaysOf(
+		id: string,
+	): Promise<{ refreshed: boolean; files: string[] }> {
+		const refresh = await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
 		const suffix = `${MARKER}${id}.qcow2`;
-		return parseVolumeNames(
+		const files = parseVolumeNames(
 			await virsh.run(["vol-list", "--pool", "neo-vms"]),
 		).filter((n) => n.endsWith(suffix));
+		return { refreshed: refresh.code === 0, files };
 	}
 
 	/** Every volume of the machine pool that is exactly a backup layer, with its run id. */
@@ -358,6 +365,24 @@ export function createBackupSnapshot(
 		for (const volume of volumes)
 			if (!users.has(volume))
 				await virsh.run(["vol-delete", "--pool", "neo-vms", "--vol", volume]);
+	}
+
+	/**
+	 * Deletes the files of a run that a merge has just made useless (`merged`: the layers it merged). A file made while the pool
+	 * could not be refreshed (a clone ran in it) is unknown to the pool, and only a file it knows can be deleted: it is waited
+	 * for, or it would stay and look like a layer with data for good.
+	 */
+	async function dropMerged(id: string, merged: string[]): Promise<void> {
+		for (let waited = 0; ; waited += UNSEEN_STEP_MS) {
+			const { refreshed, files } = await overlaysOf(id);
+			if (
+				refreshed ||
+				waited >= UNSEEN_MS ||
+				merged.every((volume) => files.includes(volume))
+			)
+				return await dropUnused(files);
+			await wait(UNSEEN_STEP_MS);
+		}
 	}
 
 	/** `backupOverlays` and, from the same look, the machines whose disk files cannot be followed. */
@@ -519,7 +544,7 @@ export function createBackupSnapshot(
 			const mine = top || under.some((b) => basename(b).endsWith(suffix));
 			// a layer of another run is not ours to merge, and ours must not be merged around it
 			if (!mine && isBkOverlay(disk.volume))
-				return conflict(
+				throw new MergeRefused(
 					"The disk is not exactly this backup's layer; nothing was merged",
 				);
 			if (!mine) {
@@ -541,7 +566,7 @@ export function createBackupSnapshot(
 					? `${dir}/${overlayName(basename(base), id, MARKER)}`
 					: null;
 			if (expected === null || disk.path !== expected)
-				return conflict(
+				throw new MergeRefused(
 					"The disk is not exactly this backup's layer; nothing was merged",
 				);
 			found.push({ disk, base: base as string, as });
@@ -676,7 +701,7 @@ export function createBackupSnapshot(
 				if (made.answered) {
 					// libvirt removes what it made when a snapshot fails; a stray layer would only be in the way
 					await overlaysOf(id)
-						.then(dropUnused)
+						.then(({ files }) => dropUnused(files))
 						.catch(() => undefined);
 				} else {
 					// libvirtd may still be at it: wait for the switch, so that the caller can merge it now. Nothing is deleted.
@@ -697,7 +722,7 @@ export function createBackupSnapshot(
 			return { id, disks };
 		},
 
-		async endBackupSnapshot(name, idIn, targets) {
+		async endBackupSnapshot(name, idIn, targets, opts) {
 			const id = runId(idIn);
 			assertDomainName(name);
 			const ref = await domainRef(virsh, name);
@@ -750,12 +775,13 @@ export function createBackupSnapshot(
 					]);
 					if (job.includes("type=")) whole = false;
 				}
+			opts?.judged?.(whole);
 			let failure: unknown;
 			if (stopped) {
 				const info = await virsh.run(["dominfo", "--domain", ref]);
 				// a start would take the saved state up, and the destroy after the merge would throw it away
 				if (/^Managed save:\s+yes/m.test(info))
-					return conflict(
+					throw new MergeRefused(
 						`${name} has a saved state (managed save); start it once, neod then merges its disks`,
 					);
 				// a machine that is off cannot be merged: it starts paused (no guest code runs), merges and is destroyed again. The
@@ -797,9 +823,10 @@ export function createBackupSnapshot(
 			await assertDefinitionLetGo(name, ref, id);
 			// the merge is done, whatever the clean-up meets (another machine libvirt cannot describe): a file that stays is the
 			// recovery's
-			await overlaysOf(id)
-				.then(dropUnused)
-				.catch(() => undefined);
+			await dropMerged(
+				id,
+				layers.map(({ disk }) => basename(disk.path)),
+			).catch(() => undefined);
 			domains.invalidate(name);
 			return whole ? "merged" : "part";
 		},

@@ -30,7 +30,11 @@ import {
 	SnapshotName,
 	type SnapshotSupport,
 } from "@neo/shared";
-import { keptOnLayer, retireOnLayer } from "../libvirt/backup-layer.js";
+import {
+	keptOnLayer,
+	MergeRefused,
+	retireOnLayer,
+} from "../libvirt/backup-layer.js";
 import {
 	firmwareHoldersOf,
 	holdersIn,
@@ -1864,15 +1868,18 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			};
 		},
 
-		async endBackupSnapshot(name, idIn, targets) {
+		async endBackupSnapshot(name, idIn, targets, opts) {
 			const id = backupId(idIn);
 			const r = recOf(name);
 			// a layer of another run is not ours to merge (the real driver refuses it the same way)
 			if (r.backup && r.backup.id !== id)
-				throw conflict(
+				throw new MergeRefused(
 					"The disk is not exactly this backup's layer; nothing was merged",
 				);
 			const layers = r.backup?.id === id ? r.backup.disks : [];
+			const part =
+				targets?.some((t) => !layers.some((l) => l.target === t)) ?? false;
+			if (layers.length > 0) opts?.judged?.(!part);
 			for (const layer of layers) {
 				const disk = r.detail.disks.find((d) => d.target === layer.target);
 				if (disk) {
@@ -1885,9 +1892,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				volumes.delete(volKey("neo-vms", layer.overlay));
 			if (layers.length > 0) r.backup = null;
 			if (layers.length === 0) return "nothing";
-			return targets?.some((t) => !layers.some((l) => l.target === t))
-				? "part"
-				: "merged";
+			return part ? "part" : "merged";
 		},
 
 		async removeBackupLayer(volume, opts) {

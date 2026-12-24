@@ -978,12 +978,14 @@ export interface VmDriver {
 	 * finished by the next call. CONFLICT when a disk is not exactly this run's layer. There is no way to stop it: a merge
 	 * that was started is waited for. `targets`: the disks the caller put on layers and read meanwhile; `"part"` when one of
 	 * them was no longer on its layer, or somebody else's block job ran on one (what was there is merged all the same): a
-	 * file may have been written into while it was read.
+	 * file may have been written into while it was read. `judged` is told that verdict before anything is merged: a caller that
+	 * tries again after a failure keeps the first one.
 	 */
 	endBackupSnapshot(
 		name: string,
 		id: string,
 		targets?: string[],
+		opts?: { judged?: (whole: boolean) => void },
 	): Promise<"merged" | "part" | "nothing">;
 	/** Bytes the machine has written into the overlays of run `id` so far (the allocation of each layer). */
 	backupOverlayBytes(name: string, id: string): Promise<number>;
