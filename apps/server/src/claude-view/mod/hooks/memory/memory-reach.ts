@@ -1347,7 +1347,7 @@ function awkCode(text: string): string | null {
 			continue;
 		}
 		// a pattern stands where no value stands before it: elsewhere the sign divides
-		const value = /[\w)\]$"]/.test(last);
+		const value = /[\w)\]"]/.test(last);
 		if (char === "/" && last !== "") {
 			// `print /x/` and `a++ / 2` look like the other one, and after a line's end it may be either
 			if (
@@ -1392,9 +1392,11 @@ function harmlessAwk(text: string): boolean {
 	const bare = awkCode(text);
 	if (bare === null) return false;
 	// (`1system(…)`: a number ends where a letter begins)
-	return !/(?<![A-Za-z_])(?:getline|system|close|ENVIRON|ARGV|ARGC|ARGIND|PROCINFO|SYMTAB|FUNCTAB)\b|["@]|(?<!\|)\|(?!\|)/.test(
-		bare,
-	);
+	const words =
+		/(?<![A-Za-z_])(?:getline|system|close|ENVIRON|ARGV|ARGC|ARGIND|PROCINFO|SYMTAB|FUNCTAB)\b/;
+	// the kinds of awk do not agree on where a pattern begins: with a `/` in it, such a word may stand nowhere
+	if (words.test(text.includes("/") ? text : bare)) return false;
+	return !/["@]|(?<!\|)\|(?!\|)/.test(bare);
 }
 
 const awk: Rule = ({ ev, args, state }) => {
