@@ -1,7 +1,7 @@
 import type { ItemConfig, RestorePointView } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { item } from "../test-fixtures";
-import { whatOptions } from "./model";
+import { whatOptions, whatWords } from "./model";
 
 // What a restore of a server's compose project can choose: "The project folder" only when the backup holds one.
 
@@ -53,5 +53,25 @@ describe("the project folder of a server project", () => {
 			"volume:g5b2n8zq1x4m7v3c9j6k0rfh_data",
 		]);
 		expect(options[0]?.desc).not.toContain("project folder");
+	});
+});
+
+describe("an unnamed volume of a server project", () => {
+	const name = "a1".repeat(32);
+	const c: ItemConfig = {
+		...(config(true) as Extract<ItemConfig, { kind: "server-project" }>),
+		volumes: [
+			{ name, enabled: true, mounts: [{ service: "web", path: "/data" }] },
+		],
+	};
+
+	it("is offered and named by what it is, not by its long name", () => {
+		const option = whatOptions(project, c).find(
+			(o) => o.id === `volume:${name}`,
+		);
+		expect(option?.title).toBe("Unnamed volume of web, /data");
+		expect(whatWords(project, { kind: "volume", name }, c)).toBe(
+			"Unnamed volume of web, /data",
+		);
 	});
 });
