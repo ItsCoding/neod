@@ -56,6 +56,12 @@ import {
 } from "./password.js";
 import { RateLimiter } from "./ratelimit.js";
 import { checkSetupToken } from "./setup-token.js";
+import {
+	createSigninLimit,
+	FREE_ATTEMPTS,
+	type SigninKey,
+	signinKeyOf,
+} from "./signin-limit.js";
 import { createTotp, type Totp } from "./totp.js";
 
 export const SESSION_COOKIE = "__Host-neo_session";
@@ -159,9 +165,13 @@ export interface Auth {
 	 * Step one. Three refusals come before the password and never touch the failure limiter: sign-in is off on this network, 2FA is
 	 * not set up (off the LAN), the device is unknown and the network takes no new devices. Then the password (limiter as ever);
 	 * with 2FA on the answer is a code challenge; a known device gets its session, an unknown one waits for its approval.
+	 * The password is also counted for the account (`signin-limit.ts`): after ten, each further attempt waits.
 	 */
 	login(input: LoginInput): Promise<LoginResult>;
-	/** Step two: the challenge from `login` (5 minutes, single use, same IP and network) and a 6-digit or recovery code. */
+	/**
+	 * Step two: the challenge from `login` (5 minutes, single use, same IP and network) and a 6-digit or recovery code. Behind a
+	 * password, the first code belongs to the attempt the password was; each further one is counted for the account.
+	 */
 	loginTotp(input: LoginTotpInput): LoginResult;
 	/**
 	 * The browser that waits for its approval asks: `approved` once the NUC's button or the CLI approved it (the device and the
@@ -285,6 +295,8 @@ interface Challenge {
 	/** What made it: a password, or a passkey (then `passkeyId` says which). The code step follows the rules of that method. */
 	method: "password" | "passkey";
 	passkeyId?: string;
+	/** A code was tried against it: the next one is an attempt of its own. */
+	codeTried?: boolean;
 }
 
 /** How a sign-in was proven, for the audit row and the approval. */
@@ -344,6 +356,7 @@ export function endTimedOutOnPurpose(db: Db, where?: SQL): number {
 export function createAuth(db: Db, opts: AuthOptions): Auth {
 	const { now } = opts;
 	const limiter = new RateLimiter(opts.maxFailures, opts.windowMs);
+	const accountLimit = createSigninLimit(db);
 	const devices = createDevices(db, now);
 
 	// `maxAgeSeconds` null: a cookie without `Max-Age` ends with the browser's window.
@@ -551,10 +564,19 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		};
 	};
 
-	/** Password, and the code when TOTP is on, behind the same per-IP limiter as `login`. Throws FORBIDDEN on a miss. */
+	/** Counts an attempt for the account before anything of it is looked at; FORBIDDEN while it has to wait. */
+	const countAttempt = (key: SigninKey, network: Network, t: number) => {
+		const failures = accountLimit.take(key, t);
+		if (failures === 0)
+			throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
+		if (failures === FREE_ATTEMPTS)
+			writeAudit(db, t, { action: "login.slowed", detail: { network } });
+	};
+
+	/** Password, and the code when TOTP is on, behind the same limits as `login`. Throws FORBIDDEN on a miss. */
 	const checkCredentials = async (
 		action: string,
-		sessionId: string,
+		s: Session,
 		password: string,
 		code: string | undefined,
 		ip: string,
@@ -564,6 +586,8 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 		}
 		// Counted before the slow verify, as in `login`.
+		const key = signinKeyOf(s.network, s.deviceId);
+		countAttempt(key, s.network, t);
 		limiter.fail(ip, t);
 		const row = db.select().from(owner).get();
 		let ok = row
@@ -574,11 +598,12 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			ok = code !== undefined && totp.verify(code);
 		}
 		if (!row || !ok) {
-			writeAudit(db, t, { action: `${action}.failure`, target: sessionId, ip });
+			writeAudit(db, t, { action: `${action}.failure`, target: s.id, ip });
 			// FORBIDDEN, not UNAUTHENTICATED: the caller is signed in, and the page treats 401 as signed out.
 			throw new NeoError("FORBIDDEN", BAD_CREDENTIALS);
 		}
 		limiter.reset(ip);
+		accountLimit.clear(key);
 	};
 
 	/**
@@ -800,6 +825,8 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			if (limiter.blocked(ip, t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
+			const key = signinKeyOf(network, device?.id);
+			countAttempt(key, network, t);
 			// Counted before the slow verify: a request that arrives while it runs must see this attempt,
 			// or a burst of parallel guesses all pass the check above. Success resets the count.
 			limiter.fail(ip, t);
@@ -829,6 +856,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				};
 			}
 			limiter.reset(ip);
+			accountLimit.clear(key);
 			return proven(input, rule, device, t, {
 				method: "password",
 				withCode: false,
@@ -904,6 +932,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				};
 			}
 			limiter.reset(ip);
+			accountLimit.clear(signinKeyOf(network, device?.id));
 			return proven(input, rule, device, t, {
 				method: "passkey",
 				passkeyId: result.passkeyId,
@@ -924,6 +953,12 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			if (limiter.blocked(ip, t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
+			const key = signinKeyOf(network, device?.id);
+			// The password step counted an attempt, and the first code belongs to it. A passkey's code is not counted.
+			if (entry?.method === "password") {
+				if (entry.codeTried) countAttempt(key, network, t);
+				entry.codeTried = true;
+			}
 			limiter.fail(ip, t);
 			// UNAUTHENTICATED sends the page back to the password step: the challenge is unknown, expired, used or another IP's.
 			if (!entry) {
@@ -938,6 +973,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			}
 			dropChallenge(entry);
 			limiter.reset(ip);
+			accountLimit.clear(key);
 			return proven(input, rule, device, t, {
 				method: entry.method,
 				...(entry.passkeyId !== undefined && { passkeyId: entry.passkeyId }),
@@ -1010,7 +1046,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			// A current 6-digit app code only (spec 5): a recovery code cannot confirm a critical call, as it cannot turn 2FA off.
 			await checkCredentials(
 				"confirm",
-				s.id,
+				s,
 				password,
 				code !== undefined && /^\d{6}$/.test(code) ? code : undefined,
 				ip,
@@ -1074,6 +1110,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 					return refuse(BAD_CREDENTIALS);
 			}
 			limiter.reset(ip);
+			accountLimit.clear(signinKeyOf(s.network, s.deviceId));
 			db.update(session)
 				.set({ passkeyAt: t })
 				.where(eq(session.id, s.id))
@@ -1119,7 +1156,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			// Only a current app code: a recovery code cannot turn the factor off.
 			await checkCredentials(
 				"totp.disable",
-				s.id,
+				s,
 				password,
 				/^\d{6}$/.test(code) ? code : undefined,
 				ip,
