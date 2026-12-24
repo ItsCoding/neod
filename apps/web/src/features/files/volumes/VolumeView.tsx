@@ -193,6 +193,8 @@ export function VolumeView({
 	useEffect(() => {
 		stopOpening();
 		setShown(null);
+		// a copy of the folder that was left is called off with its dialog
+		setCopying(null);
 	}, [path]);
 	useEffect(() => () => opener.current?.abort(), []);
 

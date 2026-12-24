@@ -1470,6 +1470,72 @@ describe("Copy to…", () => {
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 
+	/** A copy that runs until it is called off. */
+	const hanging = () =>
+		api.copyOut.mockImplementation(
+			(_input: unknown, { signal }: { signal: AbortSignal }) =>
+				new Promise((_resolve, reject) => {
+					signal.addEventListener("abort", () =>
+						reject(new Error("This operation was aborted")),
+					);
+				}),
+		);
+	const signalOfCopy = () =>
+		(api.copyOut.mock.calls[0]?.[1] as { signal: AbortSignal } | undefined)
+			?.signal as AbortSignal;
+	const startCopy = async (
+		me: ReturnType<typeof userEvent.setup>,
+		frame: HTMLElement,
+	) => {
+		await chooseCopy(me, frame, "a.png");
+		const dialog = await picker();
+		await within(dialog).findByRole("button", { name: "docs" });
+		await me.click(within(dialog).getByRole("button", { name: /^Copy to / }));
+		await waitFor(() => expect(api.copyOut).toHaveBeenCalled());
+		return dialog;
+	};
+
+	it.each([
+		["the Stop button", "stop"],
+		["closing the dialog", "close"],
+		["Escape", "escape"],
+		["leaving the volume", "leave"],
+	])(
+		"calls a running copy off with %s, and says that nothing was copied",
+		async (_with, way) => {
+			hanging();
+			const { frame, me } = await open(PLAIN);
+			const dialog = await startCopy(me, frame);
+			expect(signalOfCopy().aborted).toBe(false);
+			expect(
+				within(dialog).queryByRole("button", { name: "Cancel" }),
+			).toBeNull();
+			if (way === "stop")
+				await me.click(within(dialog).getByRole("button", { name: "Stop" }));
+			else if (way === "close")
+				await me.click(within(dialog).getByRole("button", { name: "Close" }));
+			else if (way === "escape") await me.keyboard("{Escape}");
+			else
+				await me.click(
+					within(frame).getByRole("button", { name: "Back to your files" }),
+				);
+			await screen.findByText("Copy stopped. Nothing was copied.");
+			expect(signalOfCopy().aborted).toBe(true);
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+			expect(screen.queryByText(/Could not copy/)).toBeNull();
+		},
+	);
+
+	it("says that it was copied where the server was done before the stop reached it", async () => {
+		hanging();
+		const { frame, me } = await open(PLAIN);
+		const dialog = await startCopy(me, frame);
+		host.nodes.set(`${HOME}/a.png`, { type: "file", content: "x" });
+		await me.click(within(dialog).getByRole("button", { name: "Stop" }));
+		await screen.findByText(`Copied “a.png” to ${HOME}`);
+		expect(screen.queryByText("Copy stopped. Nothing was copied.")).toBeNull();
+	});
+
 	it("asks the question of a download first where a database is writing", async () => {
 		const { frame, me } = await open(DB);
 		await chooseCopy(me, frame, "a.png");

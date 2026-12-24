@@ -239,6 +239,7 @@ export function FolderPickerDialog({
 	checking = false,
 	onSubmit,
 	onClose,
+	onStop,
 }: {
 	/** What moving could break is still being asked. */
 	checking?: boolean;
@@ -266,6 +267,8 @@ export function FolderPickerDialog({
 		onProgress: (done: number) => void,
 	) => Promise<BatchResult[]>;
 	onClose: (results: BatchResult[] | null) => void;
+	/** The work can be called off while it runs: a "Stop" button, and closing the dialog does the same. */
+	onStop?: () => void;
 }) {
 	const [dir, setDir] = useState(from);
 	const { busy, done, total, results, start } = useBatch(
@@ -299,7 +302,11 @@ export function FolderPickerDialog({
 	return (
 		<Dialog
 			open
-			onOpenChange={(open) => !open && !busy && onClose(results)}
+			onOpenChange={(open) => {
+				if (open) return;
+				if (busy) onStop?.();
+				else onClose(results);
+			}}
 			title={`${verb} ${names.length} ${names.length === 1 ? "item" : "items"} to…`}
 			size="md"
 			footer={
@@ -307,9 +314,13 @@ export function FolderPickerDialog({
 					<Button onClick={() => onClose(results)}>Close</Button>
 				) : (
 					<>
-						<Button onClick={() => onClose(null)} disabled={busy}>
-							Cancel
-						</Button>
+						{busy && onStop ? (
+							<Button onClick={onStop}>Stop</Button>
+						) : (
+							<Button onClick={() => onClose(null)} disabled={busy}>
+								Cancel
+							</Button>
+						)}
 						<Button
 							type="submit"
 							form="fb-pick-form"
