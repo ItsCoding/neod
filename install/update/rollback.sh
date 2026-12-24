@@ -138,6 +138,17 @@ main() {
 		fail "release $RELEASE has no Node that runs ($target/node); nothing was changed" 3
 		return 3
 	}
+	# An encrypted host builds its unlock environment from the release that runs. A release from before preboot encryption has no unlock program:
+	# every later build fails, its panel says nothing and holds no reboot back, and it does not know the record of a move (Drives would treat the old
+	# system disk as an ordinary one). The image that is there keeps working. By hand this is refused; the undo of an update that did not stay up goes
+	# on, because a release that does not run is worse.
+	if [ -f "$NEO_UPDATE_PREBOOT_CONF" ] && [ ! -f "$target/app/dist/preboot/main.js" ]; then
+		if [ "$AUTO" -eq 0 ]; then
+			fail "release $RELEASE is from before preboot encryption and this host is encrypted: it could not rebuild the unlock environment; nothing was changed" 3
+			return 3
+		fi
+		update_say "warning: release $RELEASE is from before preboot encryption: the unlock environment cannot be rebuilt while it runs. Update again before the next kernel update."
+	fi
 	if [ "$mode" = with-db ]; then
 		# The undo of an update prefers the copy stage 40 made with neod stopped: it holds the last write before the update.
 		if [ "$AUTO" -eq 1 ]; then upgrade_copy="$(newest_upgrade_copy || true)"; fi

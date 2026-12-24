@@ -468,6 +468,41 @@ describe("run.sh", () => {
 			expect(preboot()).toEqual([HOLD, "neo-preboot refresh --now"]);
 		});
 
+		// review m10: such a release cannot rebuild the unlock environment and its panel does not know the host is encrypted
+		const beforePreboot = () =>
+			rmSync(p(`opt/releases/${OLD}/app/dist/preboot/main.js`));
+
+		test("a rollback by hand to a release from before preboot encryption is refused, and nothing is touched", () => {
+			releases();
+			beforePreboot();
+			encryptedHost();
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(3);
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+			expect(preboot()).toEqual([]);
+			expect(calls()).not.toContain("systemctl stop neo.service");
+			expect(status().message).toContain("before preboot encryption");
+		});
+
+		test("the undo of an update goes back to it all the same, and says what that means", () => {
+			releases();
+			beforePreboot();
+			encryptedHost();
+			writeFileSync(p("neo-answers"), "");
+			const r = sh("rollback.sh", [RUN, OLD, "no-db", "--auto"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+			expect(r.stdout).toContain("cannot be rebuilt");
+		});
+
+		test("a plain host rolls back to it as before", () => {
+			releases();
+			beforePreboot();
+			writeFileSync(p("neo-answers"), "");
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+		});
+
 		test("a rollback holds the reboot back and rebuilds the images", () => {
 			releases();
 			encryptedHost();
