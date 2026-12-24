@@ -9,11 +9,13 @@ import { renderNative } from "@/test/render-native";
 import { createFakeFs, HOME } from "./test-fixtures";
 
 /**
- * The remote view: the Files app showing the files of a machine, reached through the terminal session its Files button came
- * from. What the browser does with a machine's files is tested in FilesBrowser.machine.test.tsx; this is the app around it.
+ * The remote view: the Files app showing the files of a machine, here opened from the terminal session its Files button came
+ * from. What the browser does with a machine's files is tested in FilesBrowser.machine.test.tsx and the machines in the
+ * sidebar in FilesMachines.test.tsx; this is the app around it.
  */
 
 const SESSION = "k3j2h1a9b0";
+const UUID = "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b";
 const DEV = "/home/dev";
 const fake = createFakeFs();
 const api = vi.hoisted(() => ({
@@ -21,8 +23,10 @@ const api = vi.hoisted(() => ({
 	list: vi.fn(),
 	sessions: vi.fn(),
 	machines: vi.fn(),
+	machine: vi.fn(),
 	read: vi.fn(),
 	send: vi.fn(),
+	stat: vi.fn(),
 }));
 
 vi.mock("./upload", async (importOriginal) => ({
@@ -40,17 +44,39 @@ vi.mock("@/lib/trpc", () => ({
 				watch: { subscribe: () => ({ unsubscribe: vi.fn() }) },
 			},
 		},
-		machines: { list: { query: api.machines } },
+		machines: {
+			list: { query: api.machines },
+			watch: { subscribe: () => ({ unsubscribe: vi.fn() }) },
+			terminal: { status: { query: vi.fn() } },
+		},
 		files: {
+			machine: { query: api.machine },
 			home: { query: api.home },
 			list: { query: api.list },
-			stat: { query: vi.fn() },
+			stat: { query: api.stat },
 			read: { query: api.read },
 		},
 	},
 }));
 
-const FEATURES = ["home", "terminal", "machines", "settings"] as const;
+const FEATURES = [
+	"home",
+	"terminal",
+	"terminal.vms",
+	"machines",
+	"settings",
+] as const;
+
+const machineRow = (more: Record<string, unknown> = {}) => ({
+	id: UUID,
+	name: "vm-web",
+	box: "local",
+	state: "running",
+	ip: "192.168.1.21",
+	offline: false,
+	busy: null,
+	...more,
+});
 
 const sessionOf = (
 	controller: boolean,
@@ -66,13 +92,15 @@ const sessionOf = (
 	paneCommand: null,
 	scrollbackLines: 5000,
 	state: "running",
-	controller: controller
-		? {
-				device: { id: deviceId(), label: "Desktop", kind: "desktop" },
-				attachedAt: 1,
-				lastSeenAt: 1,
-			}
-		: null,
+	controller: {
+		device: {
+			id: controller ? deviceId() : "another-device",
+			label: "Desktop",
+			kind: "desktop",
+		},
+		attachedAt: 1,
+		lastSeenAt: 1,
+	},
 	mirrors: [],
 });
 
@@ -86,12 +114,12 @@ beforeEach(() => {
 		type: "file",
 		content: "x",
 	});
-	api.home.mockImplementation(async (where?: { session?: string }) => ({
+	api.home.mockImplementation(async (where?: { machine?: string }) => ({
 		...fake.home(),
-		home: where?.session ? DEV : HOME,
-		machine: where?.session ? "vm-web" : undefined,
-		user: where?.session ? "dev" : "user",
-		places: where?.session
+		home: where?.machine ? DEV : HOME,
+		machine: where?.machine ? "vm-web" : undefined,
+		user: where?.machine ? "dev" : "user",
+		places: where?.machine
 			? [
 					{
 						id: "home",
@@ -103,14 +131,23 @@ beforeEach(() => {
 				]
 			: fake.home().places,
 	}));
-	api.list.mockImplementation(
-		async (input: { path: string; session?: string }) => {
-			const result = await fake.calls.list(input);
-			return result;
-		},
-	);
+	api.list.mockImplementation(async (input: { path: string }) => {
+		const result = await fake.calls.list(input);
+		return result;
+	});
 	api.sessions.mockResolvedValue([sessionOf(true)]);
-	api.machines.mockResolvedValue([{ name: "vm-web", ip: "192.168.1.21" }]);
+	// no name is taken
+	api.stat.mockRejectedValue(trpcError("Not found", "NOT_FOUND"));
+	api.machines.mockResolvedValue([machineRow()]);
+	api.machine.mockResolvedValue({
+		id: UUID,
+		name: "vm-web",
+		box: "local",
+		address: "192.168.1.21",
+		user: "dev",
+		state: "ready",
+		text: null,
+	});
 	api.read.mockResolvedValue({
 		kind: "text",
 		content: "echo hi\n",
@@ -147,10 +184,8 @@ describe("the remote view", () => {
 		expect(
 			await within(frame).findByRole("row", { name: "deploy.sh" }),
 		).toBeTruthy();
-		// every call carries the session, which is how the server finds the machine
-		expect(api.list).toHaveBeenCalledWith(
-			expect.objectContaining({ path: DEV, session: SESSION }),
-		);
+		// every call names the machine by its UUID, and by nothing else
+		expect(api.list).toHaveBeenCalledWith({ path: DEV, machine: UUID });
 		// one strip, not two
 		expect(within(frame).queryByText(/Files in the machine/)).toBeNull();
 		expect(within(frame).queryByText(/View only/)).toBeNull();
@@ -168,11 +203,13 @@ describe("the remote view", () => {
 
 		it("keeps this server's own places, with the machine marked as the open one", async () => {
 			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
-			const { nav } = await places();
+			const { frame, nav } = await places();
 			// the host's places, asked for without the session
 			await within(nav).findByRole("button", { name: "Shares" });
 			expect(api.home).toHaveBeenCalledWith();
-			const machine = within(nav).getByRole("button", { name: "vm-web" });
+			const machine = await within(
+				await within(frame).findByRole("navigation", { name: "Machines" }),
+			).findByRole("button", { name: "vm-web" });
 			expect(machine.getAttribute("aria-current")).toBe("true");
 			for (const name of ["Home", "Host (/)", "Shares"])
 				expect(
@@ -183,15 +220,19 @@ describe("the remote view", () => {
 		});
 
 		it("draws the open machine in the colour that was picked for it", async () => {
-			api.machines.mockResolvedValue([
-				{ name: "vm-web", ip: "192.168.1.21", color: "#a1b2c3" },
-			]);
+			api.machines.mockResolvedValue([machineRow({ color: "#a1b2c3" })]);
 			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
-			const { nav } = await places();
-			await waitFor(() => {
-				const machine = within(nav).getByRole("button", { name: "vm-web" });
-				expect(machine.style.getPropertyValue("--c-dark")).toBe("#a1b2c3");
-			});
+			const { frame } = await places();
+			const machine = await within(
+				await within(frame).findByRole("navigation", { name: "Machines" }),
+			).findByRole("button", { name: "vm-web" });
+			await waitFor(() =>
+				expect(
+					machine
+						.querySelector<HTMLElement>(".bx-dot")
+						?.style.getPropertyValue("--c-dark"),
+				).toBe("#a1b2c3"),
+			);
 		});
 
 		it("an own place leaves for that folder of this server's files", async () => {
@@ -443,7 +484,7 @@ describe("the remote view", () => {
 		);
 	});
 
-	it("can be left after the session ended under a running upload, which ended with it", async () => {
+	it("stays open when the session ends: the files do not need it, and a running upload goes on", async () => {
 		api.send.mockReturnValue(new Promise(() => {}));
 		const user = userEvent.setup();
 		const { queryClient } = renderNative(remoteHref(), {
@@ -459,15 +500,12 @@ describe("the remote view", () => {
 		await within(frame).findByRole("region", { name: "Uploads" });
 		api.sessions.mockResolvedValue([]);
 		act(() => queryClient.setQueryData(sessionsKey, []));
-		// the refusal is drawn once more while the frame settles: the button of a moment ago would be gone
-		await within(frame).findByText(/is not there any more/);
-		await act(() => new Promise((resolve) => setTimeout(resolve, 500)));
-		await user.click(
-			within(frame).getByRole("button", { name: "Back to your files" }),
-		);
 		expect(
-			await within(frame).findByRole("row", { name: "notes.txt" }),
+			await within(frame).findByRole("button", { name: "Open terminal" }),
 		).toBeTruthy();
+		expect(within(frame).getByRole("row", { name: "deploy.sh" })).toBeTruthy();
+		expect(within(frame).getByText("big.iso")).toBeTruthy();
+		expect(api.send).toHaveBeenCalledTimes(1);
 	});
 
 	it("'Back to your files' leaves the remote view for the host's files", async () => {
@@ -487,7 +525,28 @@ describe("the remote view", () => {
 		expect(within(frame).queryByRole("row", { name: "deploy.sh" })).toBeNull();
 	});
 
-	it("a machine without a session cannot be opened: the files are reached through its terminal session", async () => {
+	it("opens a machine without a terminal session, by the UUID its name stands for", async () => {
+		api.sessions.mockResolvedValue([]);
+		renderNative("/files?target=vm-web", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		expect(api.machine).toHaveBeenCalledWith(
+			{ name: "vm-web" },
+			expect.anything(),
+		);
+		expect(api.list).toHaveBeenCalledWith({ path: DEV, machine: UUID });
+		expect(
+			within(frame).getByRole("button", { name: "Open terminal" }),
+		).toBeTruthy();
+	});
+
+	it("shows the 'cannot open' state with the server's reason when neod has no such machine", async () => {
+		api.machine.mockRejectedValue(
+			trpcError("There is no machine called vm-web", "NOT_FOUND"),
+		);
 		renderNative("/files?target=vm-web", {
 			device: "desktop",
 			features: FEATURES,
@@ -496,71 +555,59 @@ describe("the remote view", () => {
 		expect(
 			await within(frame).findByText("Cannot open the files of vm-web"),
 		).toBeTruthy();
-		expect(api.home).not.toHaveBeenCalled();
-	});
-
-	it("shows the 'cannot open' state with the server's reason when the machine or its session is not there", async () => {
-		api.home.mockRejectedValue(trpcError("Session not found", "NOT_FOUND"));
-		renderNative(`/files?target=vm-web&session=${SESSION}`, {
-			device: "desktop",
-			features: FEATURES,
-		});
-		const frame = await frameOf();
 		expect(
-			await within(frame).findByText("Cannot open the files of vm-web"),
+			within(frame).getByText("There is no machine called vm-web"),
 		).toBeTruthy();
-		expect(within(frame).getByText("Session not found")).toBeTruthy();
+		// nothing of the machine; the sidebar beside it has this server's own places
+		expect(
+			api.home.mock.calls.filter(([where]) => where !== undefined),
+		).toEqual([]);
+		expect(api.list).not.toHaveBeenCalled();
+		expect(
+			within(frame).queryByRole("button", { name: "Try again" }),
+		).toBeNull();
 	});
 
-	describe("the machine is the session's, not the address's", () => {
-		const refusedFrame = async () => {
+	describe("a session in the address that is not this machine's is not gone through", () => {
+		const filesCalls = () => [
+			...api.home.mock.calls.filter(([where]) => where !== undefined),
+			...api.list.mock.calls,
+		];
+		const byItself = async () => {
 			const frame = await frameOf();
-			await within(frame).findByText("Cannot open the files of vm-web");
-			return frame;
+			await within(frame).findByRole("row", { name: "deploy.sh" });
+			// the machine's files, never this server's under the machine's name
+			expect(
+				within(frame).queryByRole("row", { name: "notes.txt" }),
+			).toBeNull();
+			for (const [input] of filesCalls()) {
+				expect(input).toHaveProperty("machine", UUID);
+				expect(input).not.toHaveProperty("session");
+			}
+			// no one watches it: files can be changed, and there is a way to a terminal of its own
+			expect(
+				(
+					within(frame).getByRole("button", {
+						name: "New",
+					}) as HTMLButtonElement
+				).disabled,
+			).toBe(false);
+			expect(
+				within(frame).getByRole("button", { name: "Open terminal" }),
+			).toBeTruthy();
 		};
-		const filesCallsForSession = () =>
-			[...api.home.mock.calls, ...api.list.mock.calls].filter(
-				([where]) => (where as { session?: string } | undefined)?.session,
-			);
 
-		it("refuses a host session named as a machine: the server would serve the host's files under the machine's name", async () => {
-			api.sessions.mockResolvedValue([sessionOf(true, "host")]);
+		it.each([
+			["a host session", [sessionOf(false, "host")]],
+			["a session of another machine", [sessionOf(false, "vm-db")]],
+			["a session that is not in the list", []],
+		])("%s", async (_what, list) => {
+			api.sessions.mockResolvedValue(list);
 			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
-			const frame = await refusedFrame();
-			expect(
-				within(frame).getByText(/runs on the host, not on vm-web/),
-			).toBeTruthy();
-			expect(
-				within(frame).queryByRole("region", { name: "Remote files" }),
-			).toBeNull();
-			expect(
-				within(frame).queryByRole("row", { name: "deploy.sh" }),
-			).toBeNull();
-			expect(filesCallsForSession()).toEqual([]);
+			await byItself();
 		});
 
-		it("refuses a session of another machine and says which machine it is", async () => {
-			api.sessions.mockResolvedValue([sessionOf(true, "vm-db")]);
-			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
-			const frame = await refusedFrame();
-			expect(
-				within(frame).getByText(/runs on vm-db, not on vm-web/),
-			).toBeTruthy();
-			expect(
-				within(frame).queryByRole("region", { name: "Remote files" }),
-			).toBeNull();
-			expect(filesCallsForSession()).toEqual([]);
-		});
-
-		it("refuses a session that is not in the list", async () => {
-			api.sessions.mockResolvedValue([]);
-			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
-			const frame = await refusedFrame();
-			expect(within(frame).getByText(/is not there any more/)).toBeTruthy();
-			expect(filesCallsForSession()).toEqual([]);
-		});
-
-		it("asks nothing of the machine until the session list says which machine the session reaches", async () => {
+		it("asks nothing of the machine until the session list says who controls the session", async () => {
 			api.sessions.mockReturnValue(new Promise(() => {}));
 			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
 			const frame = await frameOf();
@@ -568,37 +615,26 @@ describe("the remote view", () => {
 			expect(
 				within(frame).queryByRole("region", { name: "Remote files" }),
 			).toBeNull();
-			expect(filesCallsForSession()).toEqual([]);
+			expect(api.machine).not.toHaveBeenCalled();
+			expect(filesCalls()).toEqual([]);
 		});
 
-		it("the refusal offers the way back to the host's own files", async () => {
-			const user = userEvent.setup();
-			api.sessions.mockResolvedValue([sessionOf(true, "host")]);
+		it("the window title names the machine only once neod says which machine it is", async () => {
+			api.machine.mockReturnValue(new Promise(() => {}));
 			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
-			const frame = await refusedFrame();
-			await user.click(
-				within(frame).getByRole("button", { name: "Back to your files" }),
-			);
-			expect(
-				await within(frame).findByRole("row", { name: "notes.txt" }),
-			).toBeTruthy();
+			await frameOf();
+			await waitFor(() => expect(api.machine).toHaveBeenCalled());
+			expect(document.querySelector(".wm-title")?.textContent).toBe("Files");
 		});
 
-		it("the window title names the machine only once the session says it is that machine", async () => {
-			api.sessions.mockResolvedValue([sessionOf(true, "host")]);
-			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
-			await refusedFrame();
-			await waitFor(() =>
-				expect(document.querySelector(".wm-title")?.textContent).toBe("Files"),
-			);
-		});
-
-		it("the title of a verified remote view names the machine", async () => {
+		it("the title of a remote view names the machine", async () => {
 			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
 			const frame = await frameOf();
 			await within(frame).findByRole("row", { name: "deploy.sh" });
-			expect(document.querySelector(".wm-title")?.textContent).toMatch(
-				/^Files on vm-web/,
+			await waitFor(() =>
+				expect(document.querySelector(".wm-title")?.textContent).toMatch(
+					/^Files on vm-web/,
+				),
 			);
 		});
 	});

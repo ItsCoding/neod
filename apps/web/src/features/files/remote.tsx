@@ -1,12 +1,13 @@
-import { refusalMessage, type SshServerView } from "@neo/shared";
-import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useRef, useState } from "react";
-import { useGo } from "@/components/shell/nav";
-import { Button } from "@/components/ui/button";
-import { Empty } from "@/components/ui/empty";
+import {
+	type FilesMachineView,
+	refusalMessage,
+	type SshServerView,
+} from "@neo/shared";
+import { type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useAccess } from "@/features/access/useAccess";
-import { fetchMachines, machinesKey } from "@/features/machines/queries";
-import { useScreen } from "@/features/native/ScreenChrome";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
+import { usePower } from "@/features/machines/useMachines";
 import { errorText } from "@/features/settings/format";
 import { deviceId } from "@/features/terminal/device";
 import { useSessionList } from "@/features/terminal/queries";
@@ -16,136 +17,232 @@ import {
 	useServersFeature,
 } from "@/features/terminal/servers/queries";
 import { serverState } from "@/features/terminal/servers/server-state";
+import { neoCode } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
+import { boxNameOf } from "./machines/MachinesNav";
+import {
+	type MachineRow,
+	troubleOf,
+	useMachineRows,
+	useMachineState,
+	useMachinesOn,
+} from "./machines/queries";
 import { heardOf } from "./server-heard";
-import { type FilesTarget, FilesTargetProvider } from "./target";
-
-/** What the remote view knows about the machine it was asked to show. */
-export type RemoteTarget =
-	/** The session list is not there yet: nothing is asked of any machine. */
-	| { status: "loading" }
-	/** The address does not match what the session reaches: nothing is shown, and `reason` says why. */
-	| { status: "refused"; reason: string }
-	| {
-			status: "ready";
-			/** The target that goes to the files calls. */
-			files: FilesTarget;
-			/** The machine's address, for the banner. */
-			address: string | undefined;
-	  };
+import type { FilesTarget } from "./target";
 
 /**
- * What the remote view needs to know about the machine it shows: the target that goes to the files calls (the terminal
- * session that reaches the machine, this device, and whether this device only watches that session), and the machine's
- * address for the banner.
- *
- * The server finds the machine from the session alone, so the machine's name is the session's, never the address's: a
- * `?target=` that the session does not reach (a host session, another machine's, one that is gone) is refused rather than
- * labelled with a name the files do not belong to. Until the session list is known nothing is asked. The session list also
- * says who controls the session (as the Terminal's own view does): until it is known the device counts as watching, so
- * nothing can be changed by a guess. The server decides in the end.
+ * The terminal session the files of a machine or a saved server were opened from, while it runs and is one of that place
+ * (`target` is what a session calls it). `asked` is false while a session is named and the list is not there yet.
  */
-export function useRemoteTarget(
-	target: string | undefined,
+function useOpenedFrom(
 	session: string | undefined,
-): RemoteTarget {
+	target: string | undefined,
+) {
 	const sessions = useSessionList();
-	const features = useFeatures();
-	const found = sessions.data?.find((s) => s.id === session);
-	const machine = found?.target;
-	const machines = useQuery({
-		queryKey: machinesKey,
-		queryFn: fetchMachines,
-		enabled: target !== undefined && features?.includes("machines") === true,
-		staleTime: 30_000,
-	});
-	const controls = found?.controller?.device.id === deviceId();
-	const verified = target !== undefined && machine === target;
-	const files = useMemo<FilesTarget | null>(
-		() =>
-			verified && session !== undefined
-				? {
-						kind: "machine",
-						sessionId: session,
-						device: deviceId(),
-						machine: target,
-						readOnly: !controls,
-					}
-				: null,
-		[verified, target, session, controls],
+	// a session that has ended, or is another place's, is not gone through: the place is then opened by itself
+	const live = sessions.data?.find(
+		(s) => s.id === session && s.target === target && s.state !== "ended",
 	);
-	if (target === undefined || session === undefined)
-		return { status: "refused", reason: "No terminal session was named." };
-	if (sessions.data === undefined) {
-		return sessions.isError
-			? {
-					status: "refused",
-					reason: "The terminal sessions could not be read.",
-				}
-			: { status: "loading" };
-	}
-	if (found === undefined)
-		return {
-			status: "refused",
-			reason: `The terminal session that reached ${target} is not there any more. Open the files again from the Terminal.`,
-		};
-	if (files === null)
-		return {
-			status: "refused",
-			reason:
-				machine === "host"
-					? `That terminal session runs on the host, not on ${target}. Its files are the host's own.`
-					: `That terminal session runs on ${machine}, not on ${target}.`,
-		};
+	// with no controller (the Terminal page was left) there is no one to watch
+	const through = live?.controller ? live.id : undefined;
 	return {
-		status: "ready",
-		files,
-		address: machines.data?.find((m) => m.name === target)?.ip ?? undefined,
+		through,
+		controls: live?.controller?.device.id === deviceId(),
+		asked:
+			session === undefined || sessions.data !== undefined || sessions.isError,
 	};
 }
 
+/** Why nothing can be changed in a machine or a server from this network. */
+function useShellsViewOnly(): string | undefined {
+	const access = useAccess();
+	return access?.levels?.shells === "view" && access.network
+		? refusalMessage("shells", access.network, "view")
+		: undefined;
+}
+
+/** What stands in the way since the files were opened: a short line for the banner, and the whole sentence. */
+export interface PlaceProblem {
+	line: string;
+	text: string;
+}
+
+/** After "Start machine", how often a machine that does not answer yet is tried, and how far apart. */
+export const START_TRIES = 6;
+export const START_WAIT_MS = 10_000;
+
+/** What the view of a machine's files knows about it. */
+export type MachinePlace =
+	/** neod is asked: nothing is shown of the machine yet. */
+	| { status: "loading" }
+	/** Its files are not opened, and `reason` says why. */
+	| { status: "refused"; reason: string; retry?: () => void }
+	/** It cannot show its files now; `view.state` says why. */
+	| {
+			status: "state";
+			view: FilesMachineView;
+			row: MachineRow | undefined;
+			box: string;
+			machines: boolean;
+			checking: boolean;
+			starting: boolean;
+			retry: () => void;
+			start: () => void;
+	  }
+	| {
+			status: "ready";
+			/** The target that goes to the files calls. */
+			files: FilesTarget & { kind: "machine" };
+			/** What `files.machine` answered when the files were opened. */
+			view: FilesMachineView;
+			row: MachineRow | undefined;
+			viewOnly?: string;
+			problem?: PlaceProblem;
+			/** The session to offer "Open this folder in the terminal" for: one this device controls. */
+			session?: string;
+			/** The files were opened by a button that is gone now: the focus goes to the banner. */
+			focus: boolean;
+	  };
+
 /**
- * Hands `children` what the remote view knows about its machine, with the browser's calls pointed at that machine. Only the
- * remote view mounts it: the host's files need neither the terminal's sessions nor the machines. A machine the session does
- * not reach is not shown: the refusal says so, and the window does not carry the machine's name while it is unverified.
+ * The machine whose files are shown. The window's address has its name; `files.machine` answers the UUID once and every
+ * call after that carries the UUID alone, so a machine made again under the same name is another one. That question is an
+ * ssh sign-in: it is asked when the files are opened, and again only while the page of its state is on screen (another
+ * state or address in neod's list, "Try again", the tries after "Start machine").
+ *
+ * Once the files are open they stay open whatever the list or the sessions say next: the browser holds unsaved text and
+ * running uploads, which taking it away would drop. The server decides about every call anyway. Files opened from a
+ * terminal session that another device controls are looked at, not changed.
  */
-export function WithRemote({
-	target,
-	session,
-	home = "/files",
-	children,
-}: {
-	target: string;
-	session: string;
-	/** The address of the host's own files in this window (it keeps the window's instance). */
-	home?: string;
-	children: (address: string | undefined) => ReactNode;
-}) {
-	const remote = useRemoteTarget(target, session);
-	const go = useGo();
-	// The window's own title is made from the address; until the session confirms it, it says nothing about the machine.
-	useScreen(remote.status === "ready" ? null : { title: "Files" });
-	if (remote.status === "loading") return null;
-	if (remote.status === "refused")
-		return (
-			<div className="fb-state">
-				<Empty
-					icon="alert-circle"
-					title={`Cannot open the files of ${target}`}
-					text={remote.reason}
-					actions={
-						<Button size="sm" icon="arrow-left" onClick={() => go(home)}>
-							Back to your files
-						</Button>
-					}
-				/>
-			</div>
-		);
-	return (
-		<FilesTargetProvider target={remote.files}>
-			{children(remote.address)}
-		</FilesTargetProvider>
+export function useMachinePlace(
+	name: string,
+	session: string | undefined,
+): MachinePlace {
+	const on = useMachinesOn();
+	const { rows, failed } = useMachineRows(on === true);
+	const boxes = useMachineBoxes(on === true, false);
+	const opened = useRef<FilesMachineView>(undefined);
+	const from = useOpenedFrom(session, name);
+	const viewOnly = useShellsViewOnly();
+	const power = usePower();
+	useNoAskingOnFocus();
+	const row = rows?.find((r) =>
+		opened.current ? r.id === opened.current.id : r.name === name,
 	);
+	const listed = on === false || rows !== undefined || failed;
+	const query = useMachineState(
+		name,
+		row,
+		opened.current === undefined && on !== undefined && listed && from.asked,
+	);
+	if (
+		opened.current === undefined &&
+		!query.isPlaceholderData &&
+		query.data?.state === "ready"
+	)
+		opened.current = query.data;
+
+	const [powering, setPowering] = useState(false);
+	const [started, setStarted] = useState(false);
+	// the person used a button of the state page, which goes when the files open
+	const [acted, setActed] = useState(false);
+	const tries = useRef(0);
+	const counted = useRef(0);
+	const silent =
+		!query.isPlaceholderData && query.data?.state === "unreachable";
+	const answeredAt = query.dataUpdatedAt;
+	const refetch = query.refetch;
+	// A machine that was just started is not there at once: it is tried a few times, only while this page is on screen.
+	useEffect(() => {
+		if (!started || !silent) return;
+		if (counted.current !== answeredAt) {
+			counted.current = answeredAt;
+			tries.current += 1;
+		}
+		if (tries.current >= START_TRIES) return;
+		const timer = setTimeout(() => void refetch(), START_WAIT_MS);
+		return () => clearTimeout(timer);
+	}, [started, silent, answeredAt, refetch]);
+
+	const view = opened.current;
+	const current = row?.name ?? view?.name ?? name;
+	const account = view?.user ?? "";
+	const readOnly = from.through !== undefined && !from.controls;
+	const id = view?.id;
+	const files = useMemo<(FilesTarget & { kind: "machine" }) | null>(
+		() =>
+			id === undefined
+				? null
+				: {
+						kind: "machine",
+						machineId: id,
+						machine: current,
+						account,
+						readOnly,
+					},
+		[id, current, account, readOnly],
+	);
+
+	if (view && files) {
+		const trouble = row && troubleOf(row, boxNameOf(boxes, row.box));
+		const problem =
+			rows && !row
+				? {
+						line: `${current} was deleted`,
+						text: `${current} was deleted. What is open here stays until you close it.`,
+					}
+				: trouble
+					? {
+							line: trouble,
+							text: "Files of a machine can be seen only while it runs.",
+						}
+					: undefined;
+		return {
+			status: "ready",
+			files,
+			view,
+			row,
+			focus: acted,
+			...(problem ? { problem } : {}),
+			...(viewOnly ? { viewOnly } : {}),
+			...(from.through !== undefined && from.controls
+				? { session: from.through }
+				: {}),
+		};
+	}
+	if (!query.data) {
+		if (!query.isError) return { status: "loading" };
+		return {
+			status: "refused",
+			reason: errorText(query.error),
+			// the list was not read yet, or the call did not arrive: asking again can help
+			...(neoCode(query.error) === "UNAVAILABLE" ||
+			neoCode(query.error) === undefined
+				? { retry: () => void refetch() }
+				: {}),
+		};
+	}
+	const machine = query.data;
+	return {
+		status: "state",
+		view: machine,
+		row,
+		box: boxNameOf(boxes, machine.box),
+		machines: on === true,
+		checking: query.isFetching,
+		starting: powering,
+		retry: () => {
+			setActed(true);
+			void refetch();
+		},
+		start: () => {
+			setActed(true);
+			setStarted(true);
+			setPowering(true);
+			tries.current = 0;
+			void power(machine.name, "start").finally(() => setPowering(false));
+		},
+	};
 }
 
 /** What the view of a saved server's files knows about it. */
@@ -162,7 +259,7 @@ export type ServerPlace =
 			/** Why nothing can be changed here from this network. */
 			viewOnly?: string;
 			/** What stands in the way since the files were opened. */
-			problem?: { line: string; text: string };
+			problem?: PlaceProblem;
 	  };
 
 /**
@@ -181,19 +278,14 @@ export function useServerPlace(
 	const features = useFeatures();
 	const on = useServersFeature();
 	const list = useServers(on);
-	const sessions = useSessionList();
-	const access = useAccess();
 	const now = useNow();
 	const opened = useRef<SshServerView>(undefined);
+	const from = useOpenedFrom(session, id);
+	const viewOnly = useShellsViewOnly();
 	useNoAskingOnFocus();
 	const found = list.data?.find((s) => s.id === id);
 	const state = found && serverState(found, list.data ?? [], now);
-	// a session that has ended, or is another place's, is not gone through: the server is then named itself
-	const live = sessions.data?.find(
-		(s) => s.id === session && s.target === id && s.state !== "ended",
-	);
-	const through = live?.controller ? live.id : undefined;
-	const controls = live?.controller?.device.id === deviceId();
+	const { through, controls } = from;
 	const name = found?.name ?? opened.current?.name;
 	const at = found ?? opened.current;
 	const account = at
@@ -211,8 +303,6 @@ export function useServerPlace(
 		}),
 		[id, name, account, through, controls],
 	);
-	const asked =
-		session === undefined || sessions.data !== undefined || sessions.isError;
 	if (opened.current === undefined) {
 		if (features === undefined) return { status: "loading" };
 		if (!on)
@@ -233,7 +323,7 @@ export function useServerPlace(
 				reason: state.text ?? state.line,
 				subject: state.subject,
 			};
-		if (!asked) return { status: "loading" };
+		if (!from.asked) return { status: "loading" };
 	}
 	const server = (found ?? opened.current) as SshServerView;
 	opened.current = server;
@@ -245,32 +335,24 @@ export function useServerPlace(
 		: state?.blocked
 			? { line: state.line, text: state.text ?? state.line }
 			: undefined;
-	return {
-		status: "ready",
-		files,
-		server,
-		problem,
-		viewOnly:
-			access?.levels?.shells === "view" && access.network
-				? refusalMessage("shells", access.network, "view")
-				: undefined,
-	};
+	return { status: "ready", files, server, problem, viewOnly };
 }
 
 /**
- * Each call to a saved server that neod cannot reach, or that refused its key, is one ssh sign-in. While the last thing
- * heard of a server is that (`server-heard`), nothing of it is asked again by itself when the tab gets the focus or the
- * network is back: "Try again" does that, and once something of it was answered again, asking goes on as before.
+ * Each call to a machine or a saved server that neod cannot reach, or that refused its key, is one ssh sign-in. While the
+ * last thing heard of one is that (`server-heard`), nothing of it is asked again by itself when the tab gets the focus or
+ * the network is back: "Try again" does that, and once something of it was answered again, asking goes on as before.
  */
 function useNoAskingOnFocus() {
 	const queryClient = useQueryClient();
 	useState(() => {
-		// ["files", "server", id, …]
+		// ["files", "server" | "machine", id, …]
 		const ask = (query: { queryKey: QueryKey }) =>
 			!heardOf(queryClient, String(query.queryKey[2])).down;
-		queryClient.setQueryDefaults(["files", "server"], {
-			refetchOnWindowFocus: ask,
-			refetchOnReconnect: ask,
-		});
+		for (const kind of ["server", "machine"])
+			queryClient.setQueryDefaults(["files", kind], {
+				refetchOnWindowFocus: ask,
+				refetchOnReconnect: ask,
+			});
 	});
 }

@@ -35,6 +35,23 @@ export function markFor(
 
 export type ChangeVerb = "rename" | "delete" | "move";
 
+/**
+ * The question before `paths` of a machine are renamed, deleted or moved: none for what lies below its home folder. The
+ * home folder itself asks, and so does everything while the home folder is not known. Nothing is called for it, and it
+ * protects nothing: the machine's own rights decide.
+ */
+export function machineQuestion(
+	paths: readonly string[],
+	home: string | undefined,
+	machine: string,
+): string | undefined {
+	const outside = paths.some(
+		(path) => home === undefined || path === home || !isWithin(path, home),
+	);
+	if (!outside) return undefined;
+	return `${paths.length > 1 ? "These are in" : "This is"} a system folder of ${machine}, which is running. A change here can stop the machine from working.`;
+}
+
 const DOING: Record<ChangeVerb, string> = {
 	rename: "renaming",
 	delete: "deleting",

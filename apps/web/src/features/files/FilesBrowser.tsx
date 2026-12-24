@@ -80,7 +80,14 @@ import { GoToFolder } from "./GoToFolder";
 import { useFilesHome } from "./home";
 import { InfoDialog } from "./InfoDialog";
 import { filesLayout } from "./layout";
-import { answerFor, badgeFor, type ChangeVerb, markFor } from "./outside";
+import { MachinesNav } from "./machines/MachinesNav";
+import {
+	answerFor,
+	badgeFor,
+	type ChangeVerb,
+	machineQuestion,
+	markFor,
+} from "./outside";
 import { FilesToolbar } from "./parts/FilesToolbar";
 import { FolderState } from "./parts/FolderState";
 import type { CrumbDrag } from "./parts/PathCrumbs";
@@ -449,6 +456,8 @@ export function FilesBrowser({
 			!listing.isError ||
 			// no connection (a saved server, a machine): the folder is not gone, and the person stays where they are
 			neoCode(listing.error) === "UNAVAILABLE" ||
+			// a machine that was deleted, or whose access was taken back, under an open folder: it stays on screen
+			(target?.kind === "machine" && listing.data !== undefined) ||
 			navigated ||
 			!home.data ||
 			current === home.data.home
@@ -458,7 +467,16 @@ export function FilesBrowser({
 			`${current} could not be opened (${errorText(listing.error)}). Showing your home folder instead.`,
 		);
 		setCwd(home.data.home);
-	}, [listing.isError, listing.error, navigated, home.data, current, root]);
+	}, [
+		listing.isError,
+		listing.error,
+		listing.data,
+		target,
+		navigated,
+		home.data,
+		current,
+		root,
+	]);
 
 	// The last folder this browser showed (and told its host about): an `initialPath` that differs from it was set by the
 	// host (a folder opened onto this window), not echoed back from here.
@@ -919,13 +937,15 @@ export function FilesBrowser({
 			setSelected(null);
 		};
 		let question: string | undefined;
-		// a copy changes nothing; another computer's folders are not neod's to know
+		// a copy changes nothing. Another computer's folders are not neod's to know: a server's are not asked about, a
+		// machine's only by where they lie
+		const moved = payload.names.map((name) => joinPath(payload.dir, name));
 		if (decision.kind !== "copy" && mine) {
-			const asked = await askBeforeMove(
-				payload.names.map((name) => joinPath(payload.dir, name)),
-			);
+			const asked = await askBeforeMove(moved);
 			if (asked === null) return;
 			question = asked.question;
+		} else if (decision.kind !== "copy" && target?.kind === "machine") {
+			question = machineQuestion(moved, home.data?.home, target.machine);
 		}
 		if (question === undefined) await run(payload.names);
 		else
@@ -966,7 +986,7 @@ export function FilesBrowser({
 				MOVE_TYPE,
 				encodeMove({
 					target: dragTargetOf(target),
-					session: target?.sessionId,
+					session: target?.kind === "server" ? target.sessionId : undefined,
 					dir: current,
 					names,
 				}),
@@ -1111,6 +1131,15 @@ export function FilesBrowser({
 			? changing?.names.map((name) => joinPath(current, name))
 			: undefined,
 	);
+	// in a machine there is nothing to check: the question is about leaving its home folder
+	const warning =
+		target?.kind === "machine" && changing && current !== undefined
+			? machineQuestion(
+					changing.names.map((name) => joinPath(current, name)),
+					home.data?.home,
+					target.machine,
+				)
+			: question.warning;
 
 	// Names the server holds that cannot be shown: said under a list, and where there is no list.
 	const skipped = listing.data?.skipped
@@ -1488,19 +1517,14 @@ export function FilesBrowser({
 				? createPortal(
 						<>
 							{target && onOwnPlace ? (
-								<OwnPlacesNav
-									open={
-										target.kind === "machine"
-											? {
-													label: target.machine,
-													onOpen: () => home.data && go(home.data.home),
-												}
-											: undefined
-									}
-									onOpen={onOwnPlace}
-								/>
+								<OwnPlacesNav onOpen={onOwnPlace} />
 							) : places.length > 1 && root === undefined ? (
 								<PlacesSidebar current={current} onOpen={go} />
+							) : null}
+							{root === undefined ? (
+								<MachinesNav
+									onCurrent={() => home.data && go(home.data.home)}
+								/>
 							) : null}
 							{onServer && root === undefined ? (
 								<ServersNav
@@ -1563,7 +1587,7 @@ export function FilesBrowser({
 					initial={dialog.entry.name}
 					submitLabel="Rename"
 					taken={takenNames}
-					warning={question.warning}
+					warning={warning}
 					checking={question.checking}
 					onSubmit={(name) => renameItem(dialog.entry, name)}
 					onClose={() => setDialog(null)}
@@ -1574,7 +1598,7 @@ export function FilesBrowser({
 					entry={dialog.entry}
 					path={joinPath(current, dialog.entry.name)}
 					api={api}
-					warning={question.warning}
+					warning={warning}
 					checking={question.checking}
 					onConfirm={(recursive) => deleteItem(dialog.entry, recursive)}
 					onClose={() => setDialog(null)}
@@ -1584,7 +1608,7 @@ export function FilesBrowser({
 				<BulkDeleteDialog
 					names={dialog.names}
 					entries={byName}
-					warning={question.warning}
+					warning={warning}
 					checking={question.checking}
 					onConfirm={deleteTicked}
 					onClose={(results) => {
@@ -1602,7 +1626,7 @@ export function FilesBrowser({
 					places={places}
 					grouped={grouped}
 					why={why}
-					warning={question.warning}
+					warning={warning}
 					checking={question.checking}
 					home={home.data?.home}
 					root={root}

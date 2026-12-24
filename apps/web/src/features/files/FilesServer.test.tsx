@@ -45,6 +45,7 @@ const api = vi.hoisted(() => ({
 	dropSettings: vi.fn(),
 	send: vi.fn(),
 	access: vi.fn(),
+	machine: vi.fn(),
 }));
 
 // what the network of this browser may do (null: the server has not said, and nothing is restricted)
@@ -74,6 +75,7 @@ vi.mock("@/lib/trpc", () => ({
 			links: { shareFromFiles: { mutate: api.share } },
 		},
 		files: {
+			machine: { query: api.machine },
 			home: { query: api.home },
 			list: { query: api.list },
 			stat: { query: api.stat },
@@ -126,8 +128,10 @@ const ALL = {
 	folderSize: true,
 };
 
-type Where = { server?: string; session?: string };
-const onServer = (where?: Where) => !!(where?.server || where?.session);
+type Where = { server?: string; session?: string; machine?: string };
+const onServer = (where?: Where) =>
+	!!(where?.server || where?.session || where?.machine);
+const MACHINE = "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b";
 
 const session = (controller: boolean): TerminalSession => ({
 	id: SESSION,
@@ -155,6 +159,15 @@ const session = (controller: boolean): TerminalSession => ({
 beforeEach(() => {
 	vi.clearAllMocks();
 	api.access.mockReturnValue(undefined);
+	api.machine.mockResolvedValue({
+		id: MACHINE,
+		name: "web-02",
+		box: "local",
+		address: "192.168.1.21",
+		user: "user",
+		state: "ready",
+		text: null,
+	});
 	localStorage.clear();
 	host.seed();
 	remote.seed();
@@ -1225,7 +1238,7 @@ describe("a machine and a server of the same name", () => {
 			.map((q) => JSON.stringify(q.queryKey));
 		const account = "user@192.168.1.50:22";
 		expect(keys).toContain(
-			JSON.stringify(["files", "machine", "web-02", "list", ROOT]),
+			JSON.stringify(["files", "machine", MACHINE, "list", "user", ROOT]),
 		);
 		expect(keys).toContain(
 			JSON.stringify(["files", "server", SRV, "list", account, ROOT]),

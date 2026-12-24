@@ -1,5 +1,6 @@
 import {
-	ResourceName,
+	DomainName,
+	DriveTarget,
 	SessionId,
 	SshServerId,
 	VolumeGroupId,
@@ -26,8 +27,18 @@ const token = (value: unknown) =>
 	typeof value === "string" && /^[a-z0-9]{1,16}$/.test(value)
 		? value
 		: undefined;
+// A name typed into an address unmarked (`?target=2026`) arrives as a number: it is still a name. Dropped, the window
+// would show this server's files.
 const machineName = (value: unknown) => {
-	const parsed = ResourceName.safeParse(value);
+	const parsed = DomainName.safeParse(
+		typeof value === "number" || typeof value === "boolean"
+			? String(value)
+			: value,
+	);
+	return parsed.success ? parsed.data : undefined;
+};
+const diskName = (value: unknown) => {
+	const parsed = DriveTarget.safeParse(value);
 	return parsed.success ? parsed.data : undefined;
 };
 const serverId = (value: unknown) => {
@@ -41,7 +52,8 @@ const sessionId = (value: unknown) => {
 
 /**
  * `?path=` is the folder shown and `?file=` the file open in the editor (both absolute). `?target=` is the machine whose files
- * these are (the remote view, opened by a machine session's Files button) and `?session=` the terminal session that reaches it.
+ * these are, `?session=` the terminal session they were opened from (its Files button), and `?disk=` one of its disks instead of
+ * its files.
  * `?server=` is the saved ssh server whose files these are; it needs no session.
  * `?instance=` tells the windows of Files apart (a short token the desktop makes for each new window; one that is not a token
  * is dropped, which makes the window the plain one). `?split=` is the folder of the second pane of a split window.
@@ -55,21 +67,26 @@ const volumeName = (value: unknown) => {
 	return parsed.success ? parsed.data : undefined;
 };
 
-const validateFolderSearch = (search: Record<string, unknown>) => ({
-	instance: token(search.instance),
-	path: absolute(search.path),
-	file: absolute(search.file),
-	split: absolute(search.split),
-	target: machineName(search.target),
-	// one place at a time: a machine's address never names a server as well
-	server:
-		machineName(search.target) === undefined
-			? serverId(search.server)
-			: undefined,
-	session: sessionId(search.session),
-	volumes: undefined as string | undefined,
-	volume: undefined as string | undefined,
-});
+const validateFolderSearch = (search: Record<string, unknown>) => {
+	const instance = token(search.instance);
+	const target = machineName(search.target);
+	const disk = target === undefined ? undefined : diskName(search.disk);
+	// a disk has no folders: its page names nothing of the files
+	const files = disk === undefined;
+	return {
+		instance,
+		path: files ? absolute(search.path) : undefined,
+		file: files ? absolute(search.file) : undefined,
+		split: files ? absolute(search.split) : undefined,
+		target,
+		disk,
+		// one place at a time: a machine's address never names a server as well
+		server: target === undefined ? serverId(search.server) : undefined,
+		session: files ? sessionId(search.session) : undefined,
+		volumes: undefined as string | undefined,
+		volume: undefined as string | undefined,
+	};
+};
 
 /** A volume page names nothing of the files: `path` is the folder inside the volume. */
 const validateFilesSearch = (search: Record<string, unknown>) => {
@@ -84,6 +101,7 @@ const validateFilesSearch = (search: Record<string, unknown>) => {
 		file: undefined,
 		split: undefined,
 		target: undefined,
+		disk: undefined,
 		server: undefined,
 		session: undefined,
 		volumes,
@@ -121,7 +139,8 @@ export const filesPages: AnyPageDef[] = [
 							path: up === "/" ? undefined : up,
 						});
 			}
-			if (volumes !== undefined) return filesAddress({ instance });
+			if (volumes !== undefined || search.disk !== undefined)
+				return filesAddress({ instance });
 			const view = {
 				instance: search.instance,
 				target: search.target,
@@ -157,6 +176,7 @@ export const filesPages: AnyPageDef[] = [
 					file={search.file}
 					split={search.split}
 					target={search.target}
+					disk={search.disk}
 					server={search.server}
 					session={search.session}
 					volumes={search.volumes}

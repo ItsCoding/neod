@@ -141,3 +141,50 @@ describe("filesAddress keeps the remote view", () => {
 		);
 	});
 });
+
+describe("the address of a machine's files and of one of its disks", () => {
+	const searchOf = (href: string) => matchPage(href)?.search;
+
+	it("keeps a machine whose name reads as a number or a word of JSON", () => {
+		for (const target of ["2026", "true", "null", "vm-web"]) {
+			const view = { target, path: "/srv" };
+			expect(searchOf(filesAddress(view))).toMatchObject(view);
+		}
+		// typed by hand: still that machine, never this server's files under no name
+		expect(searchOf("/files?target=2026")).toMatchObject({ target: "2026" });
+	});
+
+	it("is the disk's page with nothing of the files beside it", () => {
+		expect(filesAddress({ target: "vm-web", disk: "vda" })).toBe(
+			"/files?target=vm-web&disk=vda",
+		);
+		expect(
+			searchOf(
+				"/files?target=vm-web&disk=vda&path=%2Fetc&file=%2Fetc%2Fhosts&split=%2Fsrv&session=k3j2h1a9b0",
+			),
+		).toMatchObject({
+			target: "vm-web",
+			disk: "vda",
+			path: undefined,
+			file: undefined,
+			split: undefined,
+			session: undefined,
+		});
+		// a disk of no machine is nothing
+		expect(searchOf("/files?disk=vda")).toMatchObject({ disk: undefined });
+		expect(searchOf("/files?target=vm-web&disk=..%2Fx")).toMatchObject({
+			disk: undefined,
+		});
+	});
+
+	it("names the machine and the disk in the window's title, and goes up to the places", () => {
+		const match = matchPage("/files?target=vm-web&disk=vda&instance=k3j2h1");
+		if (!match) throw new Error("no page");
+		expect(match.page.title?.(match.params, match.search)).toBe(
+			"Files: vm-web vda",
+		);
+		expect(match.page.parent?.(match.params, match.search)).toBe(
+			"/files?instance=k3j2h1",
+		);
+	});
+});
