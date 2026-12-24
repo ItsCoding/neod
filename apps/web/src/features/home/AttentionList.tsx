@@ -54,6 +54,10 @@ function Command({ text }: { text: string }) {
 			>
 				{copied ? "Copied" : "Copy"}
 			</Button>
+			{/* the button keeps its name, so its new word is said here */}
+			<span role="status" className="sr-only">
+				{copied ? "Copied" : ""}
+			</span>
 		</span>
 	);
 }
