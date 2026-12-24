@@ -431,7 +431,17 @@ describe("a restore on the app", () => {
 				reason: "edit",
 				json: canonicalContent(blocks),
 			});
-		return { versions, live, noteId, keep };
+		/** The page as the store has it. */
+		const stored = () => {
+			const doc = new Y.Doc();
+			const saved = running.store.loadDoc(noteId);
+			if (saved.snapshot) Y.applyUpdate(doc, saved.snapshot);
+			for (const update of saved.updates) Y.applyUpdate(doc, update.bytes);
+			return doc;
+		};
+		const clients = () =>
+			Y.decodeStateVector(Y.encodeStateVector(stored())).size;
+		return { versions, live, noteId, keep, stored, clients, running };
 	}
 
 	test("the change is made once, also when its size is checked", async () => {
@@ -444,6 +454,35 @@ describe("a restore on the app", () => {
 			);
 		});
 		expect(made).toBe(1);
+	});
+
+	test("restores add one writer to the page, not one each", async () => {
+		const env = await app();
+		const one = env.keep([p("one")]);
+		const two = env.keep([p("two")]);
+		for (const id of [one, two, one, two, one])
+			restoreVersion(env.versions, env.live, id, env.noteId, "");
+		expect(env.clients()).toBe(1);
+		expect(texts(env.stored())).toEqual(["one"]);
+	});
+
+	test("after a change that could not be saved the next one is made right", async () => {
+		const env = await app();
+		const one = env.keep([p("one")]);
+		const two = env.keep([p("two, longer")]);
+		restoreVersion(env.versions, env.live, one, env.noteId, "");
+		const save = vi
+			.spyOn(env.running.store, "appendUpdate")
+			.mockImplementationOnce(() => {
+				throw new Error("disk full");
+			});
+		expect(() =>
+			restoreVersion(env.versions, env.live, two, env.noteId, ""),
+		).toThrow();
+		save.mockRestore();
+		restoreVersion(env.versions, env.live, two, env.noteId, "");
+		expect(texts(env.stored())).toEqual(["two, longer"]);
+		expect(env.clients()).toBe(1);
 	});
 
 	test("onto an empty page keeps no blank version and offers no undo", async () => {
