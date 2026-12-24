@@ -1403,7 +1403,7 @@ export function DatabasePage({
 					message={
 						goneMessage(removing.before, schema, removing.column) ??
 						(db.online
-							? "The column and what is in it are not shown any more, in no view. The entries stay. Undo brings the column back with its values."
+							? "The column and what is in it are not shown any more, in no view. The entries stay. Undo brings the column back with its values, and the columns as they were stay in the database’s history."
 							: OFFLINE)
 					}
 					onConfirm={() => {

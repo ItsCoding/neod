@@ -184,7 +184,8 @@ export function TypeChangeDialog({
 						</p>
 					) : null}
 					<p className="dim t12 db-kept">
-						The old values are kept: Undo brings the column back as it was.
+						The old values are kept: Undo brings the column back as it was, and
+						the state before stays in the database’s history.
 					</p>
 				</>
 			)}
