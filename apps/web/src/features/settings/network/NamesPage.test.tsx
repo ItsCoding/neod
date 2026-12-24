@@ -72,6 +72,18 @@ beforeEach(() => {
 	api.network.dns.status.query.mockResolvedValue(dnsStatus());
 });
 
+describe("NamesPage and the Tailscale page", () => {
+	it.each([
+		["with the gateway", ["settings", "settings.network", "gateway"]],
+		["without the gateway", ["settings", "settings.network"]],
+	])("links to Tailscale %s", async (_name, features) => {
+		api.features.list.query.mockResolvedValue(features);
+		renderAt("/settings/names");
+		const link = await screen.findByRole("link", { name: "Tailscale" });
+		expect(link.getAttribute("href")).toBe("/settings/tailscale");
+	});
+});
+
 describe("NamesPage states", () => {
 	it("shows a skeleton under the heading while the gateway loads, not a blank page", async () => {
 		api.network.gateway.status.query.mockReturnValue(new Promise(() => {}));

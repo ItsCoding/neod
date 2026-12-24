@@ -1,4 +1,5 @@
 import { zoneOf } from "@neo/shared";
+import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Skeleton } from "@/components/ui/empty";
 import { SectionHead } from "@/components/ui/page-header";
@@ -111,6 +112,12 @@ export function NamesPage() {
 						) : null}
 						<LockCard status={gateway.data} />
 					</>
+				) : null}
+				{features ? (
+					<p className="set-ts-names">
+						The Tailscale connection and its routes are under{" "}
+						<NavLink href="/settings/tailscale">Tailscale</NavLink>.
+					</p>
 				) : null}
 			</div>
 		</div>

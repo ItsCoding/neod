@@ -189,4 +189,12 @@ export const reachabilityTile: TileDef = {
 	defaultSize: "1x1",
 	component: ({ size }) => <ReachabilityTileBody size={size} />,
 	open: () => "/settings/names",
+	useOpen: () => {
+		const features = useFeatures();
+		// Without the gateway there is nothing to set up under Names & DNS: what this host has to show is Tailscale.
+		return features?.includes("settings.network") &&
+			!features.includes("gateway")
+			? "/settings/tailscale"
+			: "/settings/names";
+	},
 };

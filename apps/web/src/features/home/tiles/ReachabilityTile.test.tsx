@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import {
@@ -7,7 +7,7 @@ import {
 	tailscaleStatus,
 	unconfiguredGateway,
 } from "@/features/settings/network/fixtures";
-import { ReachabilityBody } from "./ReachabilityTile";
+import { ReachabilityBody, reachabilityTile } from "./ReachabilityTile";
 
 const api = vi.hoisted(() => ({
 	features: { list: { query: vi.fn() } },
@@ -35,6 +35,11 @@ beforeEach(() => {
 	api.network.tailscale.status.query.mockResolvedValue(tailscaleStatus());
 	api.network.gateway.status.query.mockResolvedValue(gatewayStatus());
 });
+
+/** Where a press on the whole tile goes. */
+function Target() {
+	return <span>{reachabilityTile.useOpen?.(undefined)}</span>;
+}
 
 describe("ReachabilityBody", () => {
 	it("lists the LAN, Tailscale and gateway rows from the status", async () => {
@@ -69,6 +74,28 @@ describe("ReachabilityBody", () => {
 		});
 		expect(link.getAttribute("href")).toBe("/settings/names");
 	});
+
+	it.each([
+		{
+			has: "the gateway",
+			features: ["home", "settings.network", "gateway"],
+			page: "names",
+		},
+		{
+			has: "no gateway",
+			features: ["home", "settings.network"],
+			page: "tailscale",
+		},
+		{ has: "neither", features: ["home"], page: "names" },
+	])(
+		"as a whole opens /settings/$page with $has",
+		async ({ features, page }) => {
+			api.features.list.query.mockResolvedValue(features);
+			renderNet(<Target />);
+			await waitFor(() => expect(api.features.list.query).toHaveBeenCalled());
+			expect(await screen.findByText(`/settings/${page}`)).toBeTruthy();
+		},
+	);
 
 	it("adds the NAS row with the storage feature, and says when a share does not answer", async () => {
 		api.features.list.query.mockResolvedValue(["home", "settings.storage"]);
