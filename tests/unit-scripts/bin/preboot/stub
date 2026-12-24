@@ -100,11 +100,15 @@ update-initramfs)
 		if [ "$rc" != 0 ] || grep -qxF "$1" "$S/fx/update-initramfs-fails" 2>/dev/null; then return 1; fi
 		# update_initramfs=no, or a read-only /boot: Debian's exits 0 and writes nothing
 		[ ! -f "$S/fx/update-initramfs-noop" ] || return 0
+		# fx/keys-before-<v> and keys-after-<v>: the owner changes the keys while the builds run (each once)
+		keys="$NEO_CONV_ROOT/etc/neo/preboot/authorized_keys"
+		[ ! -f "$S/fx/keys-before-$1" ] || /bin/mv -f "$S/fx/keys-before-$1" "$keys"
 		# as mkinitramfs: a new file beside the old one, moved over it
-		{ echo image; cat "$NEO_CONV_ROOT/etc/neo/preboot/authorized_keys" 2>/dev/null || true; } >"$boot/initrd.img-$1.new" &&
+		{ echo image; cat "$keys" 2>/dev/null || true; } >"$boot/initrd.img-$1.new" &&
 			/bin/mv -f "$boot/initrd.img-$1.new" "$boot/initrd.img-$1" || return 1
-		# fx/update-initramfs-then-keys: the owner changes the keys while the builds run (once)
-		[ ! -f "$S/fx/update-initramfs-then-keys" ] || /bin/mv -f "$S/fx/update-initramfs-then-keys" "$NEO_CONV_ROOT/etc/neo/preboot/authorized_keys"
+		# as the hook of the unlock environment: it notes the keys it copied (preboot-hook.test.ts)
+		[ ! -f "$keys" ] || { mkdir -p "$NEO_CONV_ROOT/var/lib/neo-preboot" && cat "$keys" >>"$NEO_CONV_ROOT/var/lib/neo-preboot/keys.seen"; }
+		[ ! -f "$S/fx/keys-after-$1" ] || /bin/mv -f "$S/fx/keys-after-$1" "$keys"
 	}
 	if [ "${3:-}" = all ]; then
 		# as Debian's: every kernel that has an image, newest first, and the first failure ends the loop (set -e)

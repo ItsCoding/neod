@@ -517,7 +517,6 @@ cmd_check() {
 	done
 	ts="$(conf_value tailscale)"
 	[ -f "$(p "$UNLOCK_DNS/lan.conf")" ] || [ -f "$(p "$UNLOCK_DNS/ts.conf")" ] && dns=1
-	check_locked keys_note || true
 	local versions
 	if [ -n "$image" ]; then
 		versions="${kernel:-image}"
@@ -727,34 +726,38 @@ check_json_ok() { # version -> true|false
 
 # ============================================================ keys that may be in an image
 
-# Every ssh key that check or refresh saw since all images were last built: any of them may be in an image that can still boot, whatever the input hash says
-# (a kernel that could not be rebuilt, an apt build inside the hour in which refresh pauses). Public keys. Both writers run under the lock of check.json.
+# The hook of every build appends the keys it copied into the image to keys.seen (public keys, under the lock of check.json). A refresh that builds sets
+# that aside as keys.older; once every image was built keys.older is gone, and keys.seen holds what those builds copied. So the two files together name
+# every key that can be in an image that can still boot, also one that the owner added and took away again while a build ran.
 keys_now() { cat "$(p "$PB_DIR/authorized_keys")" 2>/dev/null || true; }
 
-keys_write() { # lines
-	local f
-	f="$(p "$PB_STATE/keys.seen")"
-	mkdir -p "$(p "$PB_STATE")"
-	{ (umask 077 && printf '%s\n' "$1" | sed '/^$/d' | sort -u >"$f.new.$$") && mv -f "$f.new.$$" "$f"; } || {
-		rm -f -- "$f.new.$$"
-		conv_warn "$f could not be written: a removed ssh key may stay in an image until it is rebuilt"
+keys_recorded() { cat "$(p "$PB_STATE/keys.older")" "$(p "$PB_STATE/keys.seen")" 2>/dev/null || true; }
+
+# type and key only: a comment or an option changes nothing about who gets in
+keys_of() {
+	sed '/^[[:space:]]*#/d' | grep -oE '(sk-)?(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)(@openssh\.com)? +[A-Za-z0-9+/=]+' | tr -s ' ' || true
+}
+
+keys_set_aside() {
+	local older seen
+	older="$(p "$PB_STATE/keys.older")"
+	seen="$(p "$PB_STATE/keys.seen")"
+	[ -f "$seen" ] || return 0
+	{ (umask 077 && keys_recorded | sort -u >"$older.new.$$") && mv -f "$older.new.$$" "$older" && rm -f -- "$seen"; } || {
+		rm -f -- "$older.new.$$"
+		conv_warn "$older could not be written: the next run builds every image once more"
 	}
 }
 
-keys_note() { keys_write "$({ cat "$(p "$PB_STATE/keys.seen")" 2>/dev/null || true; keys_now; })"; }
-
-# after a run that built every image: only the keys it read can be in one. A file that changed meanwhile keeps the list.
-keys_reset() { # keys-at-the-start
-	[ "$(keys_now)" != "$1" ] || keys_write "$1"
-}
+keys_settle() { rm -f -- "$(p "$PB_STATE/keys.older")"; }
 
 # whether a key that may be in an image is not authorized any more
 keys_removed() {
-	local line now
-	now="$(keys_now)"
-	while IFS= read -r line; do
-		grep -qxF -- "$line" <<<"$now" || return 0
-	done < <(cat "$(p "$PB_STATE/keys.seen")" 2>/dev/null || true)
+	local key now
+	now="$(keys_now | keys_of)"
+	while IFS= read -r key; do
+		[ -z "$key" ] || grep -qxF -- "$key" <<<"$now" || return 0
+	done < <(keys_recorded | keys_of)
 	return 1
 }
 
@@ -812,7 +815,6 @@ refresh_locked() { # 1 when asked with --now
 	# An image that does not pass (apt wrote it) is built again too, whatever the hash says.
 	local failed bad started v how broken="" img before unbuilt="" why next keys removed=""
 	keys="$(keys_now)"
-	check_locked keys_note || true
 	# a removed key: every image is built at once, whatever the hash and the hour say, and one that cannot be built is not booted by choice
 	! keys_removed || removed=1
 	failed="$(build_entry)"
@@ -839,6 +841,8 @@ refresh_locked() { # 1 when asked with --now
 		conv_say "an input of the unlock environment changed: rebuilding the initramfs images"
 	fi
 	started="$(conv_now)"
+	# from here the builds note what they copy, apart from what the images held before
+	check_locked keys_set_aside || true
 	# One build per kernel, not `-u -k all`: Debian's loop ends at the first kernel that fails, and the image that boots must not keep what was taken
 	# away (a removed ssh key) because another kernel cannot be built. `-u` is for an image that is there; after a failed build, or when asked to, a
 	# kernel without one gets it made.
@@ -906,15 +910,22 @@ refresh_locked() { # 1 when asked with --now
 	# only now, after the check: the hold is never cleared before it
 	cmd_build_ok
 	check_locked end_future_hold
-	check_locked keys_reset "$keys" || true
+	check_locked keys_settle || true
 	cmd_pin || true
 	printf '%s\n' "$hash" >"$(p "$PB_STATE/inputs.sha256")"
 	printf '%s\n' "$(conv_now)" >"$(p "$PB_STATE/refresh.at")"
-	[ "$(keys_now)" = "$keys" ] || refresh_again
+	# the file may be what it was and one image still have copied another key in between
+	if [ "$(keys_now)" != "$keys" ] || keys_removed; then refresh_again; fi
 }
 
 # The path unit starts no second run while one is running: keys that changed under this one are dealt with before it ends.
 refresh_again() {
+	# twice is a change during a change; more is a file that does not stop changing, or a record that cannot be cleared
+	REFRESH_AGAIN=$((${REFRESH_AGAIN:-0} + 1))
+	if [ "$REFRESH_AGAIN" -gt 2 ]; then
+		conv_warn "the ssh keys and what the images hold still differ: run sudo neo-preboot refresh --now"
+		return 1
+	fi
 	conv_say "the ssh keys changed while the images were built: looking again"
 	refresh_locked 0
 }

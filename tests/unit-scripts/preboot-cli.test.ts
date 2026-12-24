@@ -1621,12 +1621,19 @@ describe("one kernel that cannot be built does not stop the others (N1)", () => 
 	const rebuilds = () =>
 		h.calls().filter((c) => c.startsWith("update-initramfs"));
 	/** 6.12.1 boots and holds the laptop's key; then that key is removed and `cannot` can no longer be built. */
+	const sshKey = (name: string) => `ssh-ed25519 AAAAC3${name} ${name}`;
+	const keyFile = (text: string) =>
+		h.put("etc/neo/preboot/authorized_keys", text, 0o600);
+	/** The authorized keys of the unlock environment, by the names in their comments. */
+	const authorize = (...names: string[]) =>
+		keyFile(`${names.map(sshKey).join("\n")}\n`);
+	const image = (version: string) => h.read(`boot/initrd.img-${version}`);
 	const lostLaptop = (kernels: string[], cannot: string[]) => {
 		bootHost(Object.fromEntries(kernels.map((v) => [v, listing()])));
-		h.put("etc/neo/preboot/authorized_keys", "laptop\nphone\n", 0o600);
+		authorize("laptop", "phone");
 		expect(h.run(["refresh", "--now"]).status).toBe(0);
 		expect(h.read("boot/initrd.img-6.12.1")).toContain("laptop");
-		h.put("etc/neo/preboot/authorized_keys", "phone\n", 0o600);
+		authorize("phone");
 		h.fx("update-initramfs-fails", `${cannot.join("\n")}\n`);
 	};
 
@@ -1714,10 +1721,6 @@ describe("one kernel that cannot be built does not stop the others (N1)", () => 
 		expect(hold()).toBeUndefined();
 	});
 
-	const authorize = (...keys: string[]) =>
-		h.put("etc/neo/preboot/authorized_keys", `${keys.join("\n")}\n`, 0o600);
-	const image = (version: string) => h.read(`boot/initrd.img-${version}`);
-
 	// review of the merge, m1: the inputs are those of the last full build again, and the newer image still holds the key that came and went
 	test("a key added and removed again while builds fail is in no image that is booted by choice", () => {
 		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
@@ -1762,7 +1765,15 @@ describe("one kernel that cannot be built does not stop the others (N1)", () => 
 		authorize("phone", "laptop");
 		h.run(["refresh"]);
 		newKernel("6.12.2", listing());
-		h.put("boot/initrd.img-6.12.2", "image\nphone\nlaptop\n");
+		// what apt's build would do: the image holds both keys, and its hook notes them (preboot-hook.test.ts)
+		h.put(
+			"boot/initrd.img-6.12.2",
+			`image\n${sshKey("phone")}\n${sshKey("laptop")}\n`,
+		);
+		h.put(
+			"var/lib/neo-preboot/keys.seen",
+			`${sshKey("phone")}\n${sshKey("laptop")}\n`,
+		);
 		h.run(
 			["6.12.2", "/boot/initrd.img-6.12.2"],
 			{ NEO_PREBOOT_BIN: CLI },
@@ -1776,11 +1787,41 @@ describe("one kernel that cannot be built does not stop the others (N1)", () => 
 	test("a key removed while the images are built is dealt with in the same run", () => {
 		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
 		authorize("phone", "laptop");
-		h.fx("update-initramfs-then-keys", "phone\n");
+		h.fx("keys-after-6.12.2", `${sshKey("phone")}\n`);
 		const r = h.run(["refresh", "--now"]);
 		expect(r.status, r.stdout + r.stderr).toBe(0);
 		expect(image("6.12.1")).not.toContain("laptop");
 		expect(image("6.12.2")).not.toContain("laptop");
+	});
+
+	// review of the merge fix, n1: the file is the same before and after the run, and one image got the key in between
+	test("a key added and removed again within one run stays in no image", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+		authorize("phone");
+		h.fx("keys-before-6.12.1", `${sshKey("phone")}\n${sshKey("laptop")}\n`);
+		h.fx("keys-after-6.12.1", `${sshKey("phone")}\n`);
+		const r = h.run(["refresh", "--now"]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(image("6.12.1")).not.toContain("laptop");
+		expect(image("6.12.2")).not.toContain("laptop");
+		expect(rebuilds()).toHaveLength(4);
+	});
+
+	// review of the merge fix, n3
+	test("a changed comment, option or comment line is not a removed key", () => {
+		bootHost({ "6.12.1": listing() });
+		keyFile(
+			`# the old phone\ncommand="/neo-preboot/ssh-menu",no-port-forwarding ${sshKey("phone")}\n`,
+		);
+		expect(h.run(["refresh"]).status).toBe(0);
+		keyFile(
+			`command="/neo-preboot/ssh-menu" ssh-ed25519 AAAAC3phone the phone, renamed\n`,
+		);
+		const r = h.run(["refresh"]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout).not.toContain("removed");
+		expect(r.stdout).toContain("less than an hour ago");
+		expect(rebuilds()).toHaveLength(1);
 	});
 
 	test("every installed kernel is tried and every failure is named", () => {

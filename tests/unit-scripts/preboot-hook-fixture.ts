@@ -80,6 +80,7 @@ export class FakeHost {
 			"node",
 			"sleep",
 			"mkdir-stub",
+			"flock",
 		])
 			symlinkSync(join(BIN, "stub"), join(this.bin, name));
 		writeFileSync(join(this.state, "calls"), "");

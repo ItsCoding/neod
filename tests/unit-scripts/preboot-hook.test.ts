@@ -176,6 +176,18 @@ describe("the hook, a complete host", () => {
 		expect(keys).not.toContain("from dropbear-initramfs");
 	});
 
+	// review of the merge fix, n1: `neo-preboot refresh` must know which keys an image really got, whoever built it
+	test("the keys that went into the image are noted, added to those of earlier builds", () => {
+		host();
+		h.put("var/lib/neo-preboot/keys.seen", "an earlier build\n");
+		const r = run();
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.stderr).not.toContain("could not be noted");
+		expect(
+			readFileSync(join(h.root, "var/lib/neo-preboot/keys.seen"), "utf8"),
+		).toBe(`an earlier build\n${h.image("root-AbC123/.ssh/authorized_keys")}`);
+	});
+
 	test("the DNS configs lose their user and group (the initramfs has no `dnsmasq` user) and run as root", () => {
 		host();
 		run();
