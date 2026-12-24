@@ -1,5 +1,5 @@
 // The block "Database": an element without text of its own that names a database and a view.
-import type { PathRef } from "platejs";
+import { PathApi, type PathRef } from "platejs";
 import {
 	createPlatePlugin,
 	type PlateEditor,
@@ -54,17 +54,31 @@ export const DatabasePlugin = createPlatePlugin({
 	options: { picking: null as Picking | null },
 	render: { afterEditable: PickerHost },
 	handlers: {
-		// Enter on the block goes into its table.
 		onKeyDown: ({ editor, event }) => {
-			if (event.key !== "Enter" || event.shiftKey || event.ctrlKey) return;
+			if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey)
+				return;
 			const block = editor.api.block();
 			if (block?.[0].type !== DATABASE_BLOCK) return;
-			const cell = editor.api
-				.toDOMNode(block[0])
-				?.querySelector<HTMLElement>('.db-table [tabindex="0"]');
-			if (!cell) return;
+			const [element, path] = block;
+			// Enter on the block goes into its table.
+			if (event.key === "Enter") {
+				const cell = editor.api
+					.toDOMNode(element)
+					?.querySelector<HTMLElement>('.db-table [tabindex="0"]');
+				if (!cell) return;
+				event.preventDefault();
+				cell.focus();
+				return true;
+			}
+			// Past it: the browser cannot move the cursor up or down out of a block without text.
+			if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+			const up = event.key === "ArrowUp";
+			const to = up ? PathApi.previous(path) : PathApi.next(path);
+			const point =
+				to && editor.api.node(to) && editor.api[up ? "end" : "start"](to);
+			if (!point) return;
 			event.preventDefault();
-			cell.focus();
+			editor.tf.select(point);
 			return true;
 		},
 	},

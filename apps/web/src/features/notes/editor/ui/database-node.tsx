@@ -14,6 +14,7 @@ import {
 import {
 	type KeyboardEvent,
 	lazy,
+	type RefObject,
 	Suspense,
 	type SyntheticEvent,
 	useContext,
@@ -52,6 +53,26 @@ function useNear() {
 
 const stop = (event: SyntheticEvent) => event.stopPropagation();
 
+/**
+ * The browser keeps one list of undo steps for the whole document: "undo" in a cell's text field, once that field has
+ * nothing left, reaches the page's text. With a block here, the text is only undone while the cursor is in it.
+ */
+function useUndoStaysOutside(box: RefObject<HTMLElement | null>) {
+	useEffect(() => {
+		const guard = (event: Event) => {
+			if (!(event as InputEvent).inputType?.startsWith("history")) return;
+			const root = box.current?.closest("[data-slate-editor]");
+			const target = event.target as HTMLElement;
+			if (!root?.contains(target) || target.matches("input, textarea")) return;
+			if (document.activeElement === root) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+		};
+		document.addEventListener("beforeinput", guard, true);
+		return () => document.removeEventListener("beforeinput", guard, true);
+	}, [box]);
+}
+
 export function DatabaseElement(
 	props: PlateElementProps<DatabaseBlockElement>,
 ) {
@@ -62,6 +83,7 @@ export function DatabaseElement(
 	const selected = useSelected();
 	const focused = useFocused();
 	const [near, box] = useNear();
+	useUndoStaysOutside(box);
 	const { element } = props;
 	const read = readDatabaseBlock(element);
 

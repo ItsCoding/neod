@@ -343,6 +343,39 @@ describe("the database block in a note", () => {
 		]).toEqual([editor.children[1]?.id]);
 	});
 
+	it("is passed with arrow up and down, which the browser cannot do itself", async () => {
+		await mount([paragraph("before"), block(), paragraph("after")]);
+		await grid();
+		screen.getByRole("textbox", { name: "Note text" }).focus();
+		for (const [key, line] of [
+			["ArrowDown", 2],
+			["ArrowUp", 0],
+		] as const) {
+			act(() => editor.tf.select({ path: [1, 0], offset: 0 }));
+			await userEvent.keyboard(`{${key}}`);
+			await waitFor(() => expect(editor.selection?.anchor.path[0]).toBe(line));
+		}
+	});
+
+	it("keeps the browser's undo in a cell away from the text", async () => {
+		await mount();
+		await grid();
+		const text = screen.getByRole("textbox", { name: "Note text" });
+		const undo = () => {
+			const event = new InputEvent("beforeinput", {
+				inputType: "historyUndo",
+				bubbles: true,
+				cancelable: true,
+			});
+			text.dispatchEvent(event);
+			return event.defaultPrevented;
+		};
+		// The browser hands the page's text an "undo" while the cursor is in the table.
+		(await grid()).querySelector<HTMLElement>("[tabindex='0']")?.focus();
+		expect(undo()).toBe(true);
+		expect(stored()[0]).toEqual(block());
+	});
+
 	it("loads only the blocks near the screen", async () => {
 		showAll = false;
 		await mount([...Array.from({ length: 20 }, () => block()), paragraph("")]);
