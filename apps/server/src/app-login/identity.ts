@@ -2,6 +2,7 @@ import { PersonEmail, PersonShortName } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { appPerson } from "../db/schema.js";
+import type { GrantHolder } from "../desktop/grant-store.js";
 
 // The headers that tell an app who signed in, and the pass beside them. Only the answer of neod's `/check` carries them, and Caddy copies them from a
 // 2xx answer alone; what a visitor sends under these names is removed before (`gateway/identity-headers.ts`).
@@ -56,15 +57,21 @@ export interface PassPerson {
 	via?: "cloudflare";
 }
 
-/** Null: there is nobody to name (not active, or a short name that is none). */
-export function personOf(db: Db, personId: string): PassPerson | null {
+/**
+ * Null: there is nobody to name (not active, not of the kind that signed in, or a short name that is none). The kind is
+ * said by whoever holds the grant, and it gives the group: a guest is never told to an app as the owner.
+ */
+export function personOf(
+	db: Db,
+	personId: string,
+	as: GrantHolder = "owner",
+): PassPerson | null {
 	const person = db
 		.select()
 		.from(appPerson)
 		.where(eq(appPerson.id, personId))
 		.get();
-	// only the owner signs in today: a guest would need a group of its own
-	if (person?.state !== "active" || person.kind !== "owner") return null;
+	if (person?.state !== "active" || person.kind !== as) return null;
 	const user = PersonShortName.safeParse(person.shortName);
 	if (!user.success) return null;
 	const email = PersonEmail.safeParse(person.email);
@@ -73,7 +80,7 @@ export function personOf(db: Db, personId: string): PassPerson | null {
 		shortName: user.data,
 		email: email.success ? email.data : null,
 		name: person.displayName.trim() ? person.displayName : user.data,
-		groups: ["owner"],
+		groups: [as],
 	};
 }
 
@@ -90,7 +97,8 @@ export function headersOf(person: PassPerson): Record<string, string> {
 export function identityHeaders(
 	db: Db,
 	personId: string,
+	as: GrantHolder = "owner",
 ): Record<string, string> | null {
-	const person = personOf(db, personId);
+	const person = personOf(db, personId, as);
 	return person && headersOf(person);
 }

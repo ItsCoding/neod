@@ -174,8 +174,8 @@ export async function createSignInApp(
 		if (!state.ownerIsActive()) return send(reply, noAccessPage(client.name));
 		const code = state.appCodes.issue({
 			state: hop.state,
-			sessionId: value.sessionId,
 			network: value.network,
+			who: { holder: "owner", sessionId: value.sessionId },
 		});
 		return redirect(
 			reply,

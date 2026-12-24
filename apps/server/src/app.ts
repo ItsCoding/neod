@@ -65,6 +65,7 @@ import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
 import { appLoginAttention } from "./app-login/attention.js";
 import { storedClient } from "./app-login/clients.js";
+import { createGuestSessions } from "./app-login/guest-sessions.js";
 import { createPassKeys } from "./app-login/keys.js";
 import { publicRouteIdAt } from "./app-login/public-names.js";
 import { createAppLogin } from "./app-login/wiring.js";
@@ -2292,11 +2293,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		config.features.includes("desktop.services");
 	const appLoginOn = config.features.includes("app-login");
 	if (gateway && !desktop && (desktopOn || appLoginOn)) {
+		// the sign-ins of guests, with the feature only: without it no grant of a guest is live
+		const guestSessions = appLoginOn
+			? createGuestSessions(deps.db, deps.clock)
+			: undefined;
 		serviceGrants ??= new ServiceGrants({
 			clock: deps.clock,
 			routes: () => gateway.routes(),
 			names: () => gateway.names(),
 			isLive: (id) => deps.auth.isActive(id),
+			isGuestLive: (id) => guestSessions?.live(id) ?? false,
 			db: deps.db,
 			loginEnabled: () => config.features.includes("app-login"),
 		});
@@ -2304,6 +2310,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const sweeper = setInterval(() => {
 			try {
 				kept.sweep();
+				guestSessions?.sweep();
 			} catch (error) {
 				app.log.warn(
 					{ name: error instanceof Error ? error.name : "unknown" },

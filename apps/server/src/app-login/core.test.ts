@@ -5,7 +5,7 @@ import { type Db, openDb } from "../db/open.js";
 import { appClient, appGrant, appPerson } from "../db/schema.js";
 import { clientOf, renewClient, saveClient } from "./clients.js";
 import { CODE_TTL_MS, Codes } from "./codes.js";
-import { headerValue, identityHeaders } from "./identity.js";
+import { headerValue, identityHeaders, personOf } from "./identity.js";
 import { askPage, renderPage } from "./pages.js";
 import {
 	PENDING_PER_APP,
@@ -262,6 +262,32 @@ describe("the identity headers", () => {
 			"remote-name": "owner",
 			"remote-groups": "owner",
 		});
+	});
+
+	test("a guest has the group guest, and each is nobody under the other's kind", () => {
+		const db = memoryDb();
+		const guest = "b".repeat(32);
+		db.insert(appPerson)
+			.values({
+				id: guest,
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		expect(personOf(db, guest, "guest")).toMatchObject({
+			shortName: "robin",
+			groups: ["guest"],
+		});
+		expect(personOf(db, guest, "owner")).toBeNull();
+		expect(personOf(db, ownerId(db), "guest")).toBeNull();
+		for (const state of ["invited", "off", "removed"] as const) {
+			db.update(appPerson).set({ state }).where(eq(appPerson.id, guest)).run();
+			expect(personOf(db, guest, "guest"), state).toBeNull();
+		}
 	});
 
 	test("nothing for somebody unknown or a short name that is none", () => {

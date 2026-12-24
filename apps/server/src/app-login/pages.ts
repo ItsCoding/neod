@@ -134,13 +134,23 @@ export const expiredPage = (app: string | null, link: string | null): Page => ({
 			: [{ label: `Open ${app ?? "the app"} again`, href: link }],
 });
 
-export const noAccessPage = (app: string): Page => ({
+/** `signOut`: the address that ends this browser's sign-in to the app, so that a shared browser is not stuck. */
+export const noAccessPage = (app: string, signOut?: string): Page => ({
 	status: 403,
 	title: `You can’t open ${app}`,
 	lines: [
 		"This app is not shared with you.",
 		"If you need it, ask the person who invited you.",
 	],
+	...(signOut ? { actions: [{ label: "Sign out", href: signOut }] } : {}),
+});
+
+/** For a guest: the app is not opened, and why is the owner's business. */
+export const notOpenedPage = (app: string, host: string): Page => ({
+	status: 403,
+	title: `${app} was not opened`,
+	host,
+	lines: ["Ask the person who invited you."],
 });
 
 export const passkeyPage = (

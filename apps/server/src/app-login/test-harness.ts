@@ -12,13 +12,27 @@ import fastify, { type FastifyInstance } from "fastify";
 import { createAuth } from "../auth/sessions.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { appPerson, loginDevice, owner, session, stack } from "../db/schema.js";
+import {
+	appPasskey,
+	appPerson,
+	loginDevice,
+	owner,
+	session,
+	stack,
+} from "../db/schema.js";
 import { ServiceGrants } from "../desktop/grants.js";
 import { createServiceAuthApp } from "../desktop/listener.js";
-import { buildCaddyConfig, CHECK_PATH } from "../gateway/caddy-config.js";
+import {
+	buildCaddyConfig,
+	CHECK_PATH,
+	SVC_COOKIE,
+} from "../gateway/caddy-config.js";
 import { LEADS_TO_HEADER } from "../gateway/leads-to.js";
 import { SecretStore } from "../secrets/store.js";
 import { renewClient, saveClient, storedClient } from "./clients.js";
+import { giveAccess, takeAccess } from "./guest-access.js";
+import { createGuestSessions, GUEST_COOKIE } from "./guest-sessions.js";
+import { createGuests } from "./guests.js";
 import { createPassKeys } from "./keys.js";
 import { createAppLogin } from "./wiring.js";
 
@@ -225,13 +239,27 @@ export async function createWorld(
 	let held: Map<string, string> | null = null;
 	const saysAt = (host: string) => (held ?? written()).get(host);
 
+	const guests = createGuests(db, () => clock.now);
+	const guestSessions = createGuestSessions(db, () => clock.now);
+	/** Every session id the grants asked the owner's session table about. */
+	const ownerAskedAbout: string[] = [];
+	const routeOf = (label: string): GatewayRoute => {
+		const found = routes.find((r) => r.label === label);
+		if (!found) throw new Error(`no address ${label}`);
+		return found;
+	};
+
 	/** As at a start of neod: everything that is kept in memory is new. */
 	const start = async () => {
 		const grants = new ServiceGrants({
 			clock: () => clock.now,
 			routes: () => routes,
 			names: () => NAMES,
-			isLive: (id) => auth.isActive(id),
+			isLive: (id) => {
+				ownerAskedAbout.push(id);
+				return auth.isActive(id);
+			},
+			isGuestLive: (id) => guestSessions.live(id),
 			db,
 			loginEnabled: () => true,
 		});
@@ -312,6 +340,87 @@ export async function createWorld(
 		/** The address gets another name; the app and its id stay. */
 		rename(label: string, to: string) {
 			routes = routes.map((r) => (r.label === label ? { ...r, label: to } : r));
+		},
+		guests,
+		guestSessions,
+		ownerAskedAbout,
+		/**
+		 * A guest who set up a passkey, has these apps and is signed in on the sign-in host from the browser's network. The
+		 * passkey is a row without a key: a test of the ceremony makes its own.
+		 */
+		guest(
+			name: string,
+			apps: ReadonlyArray<"immich" | "grafana">,
+			browser: Browser,
+		) {
+			const { id } = guests.add(
+				{ name, email: `${name}@example.com`, shortName: name },
+				{},
+			);
+			const passkeyId = randomUUID();
+			db.insert(appPasskey)
+				.values({
+					id: passkeyId,
+					personId: id,
+					credentialId: randomUUID(),
+					publicKey: Buffer.from([1]),
+					counter: 0,
+					rpId: NAMES.base,
+					name: "Phone",
+					createdAt: clock.now,
+				})
+				.run();
+			db.update(appPerson)
+				.set({ state: "active" })
+				.where(eq(appPerson.id, id))
+				.run();
+			for (const label of apps)
+				giveAccess(db, clock.now, id, routeOf(label), {});
+			const made = guestSessions.create({
+				personId: id,
+				passkeyId,
+				network: network({}, browser.ip),
+				userAgent: "Test browser",
+			});
+			browser.set(LOGIN, GUEST_COOKIE, made.token);
+			return {
+				id,
+				passkeyId,
+				sessionId: made.id,
+				sessionEndsAt: made.expiresAt,
+			};
+		},
+		/** The grant a sign-in to the app gives, set as the browser's cookie on the app's host. */
+		grantTo(
+			browser: Browser,
+			guest: { id: string; sessionId: string; sessionEndsAt: number },
+			label: "immich" | "grafana",
+		): string {
+			const result = doors.grants.issueLogin({
+				holder: "guest",
+				personId: guest.id,
+				sessionId: guest.sessionId,
+				sessionEndsAt: guest.sessionEndsAt,
+				routeId: routeOf(label).id,
+				clientId: clients[label],
+				network: network({}, browser.ip),
+			});
+			if (!result.ok) throw new Error(result.reason);
+			browser.set(label === "immich" ? APP : APP2, SVC_COOKIE, result.grant);
+			return result.grant;
+		},
+		give(guest: { id: string }, label: "immich" | "grafana") {
+			giveAccess(db, clock.now, guest.id, routeOf(label), {});
+		},
+		take(guest: { id: string }, label: "immich" | "grafana") {
+			takeAccess(db, clock.now, guest.id, routeOf(label), {});
+		},
+		/** A state written behind the back of the calls, as a command or a restore could. */
+		setState(guest: { id: string }, state: "active" | "off" | "removed") {
+			db.update(appPerson)
+				.set({ state })
+				.where(eq(appPerson.id, guest.id))
+				.run();
 		},
 		setAuth(label: string, value: RouteAuth) {
 			routes = routes.map((r) =>

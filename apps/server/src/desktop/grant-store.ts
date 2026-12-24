@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Network } from "@neo/shared";
 import { and, asc, eq, lte, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { appGrant, appPerson } from "../db/schema.js";
+import { appGrant, appPerson, appSession } from "../db/schema.js";
 
 // Where the grants of `grants.ts` are, keyed by the SHA-256 of the cookie value. `TableGrants` keeps nothing in memory: the
 // command line writes the same database, so whatever can take a right away is read again for every request.
@@ -10,9 +10,13 @@ import { appGrant, appPerson } from "../db/schema.js";
 
 export type GrantKind = "desktop" | "login";
 
+/** Who holds a grant: the owner (a session of the panel) or a guest (a session of the sign-in host, `app_session`). */
+export type GrantHolder = "owner" | "guest";
+
 export interface GrantEntry {
 	kind: GrantKind;
-	/** The owner's sign-in to neod. */
+	holder: GrantHolder;
+	/** The sign-in it ends with: a session of the panel for the owner, of the sign-in host for a guest. */
 	sessionId: string;
 	/** Who it is for (`app_person.id`); null without a database. */
 	personId: string | null;
@@ -33,7 +37,7 @@ export interface GrantStore {
 	put(key: string, entry: GrantEntry): boolean;
 	delete(key: string): void;
 	/** The keys of a session's grants, oldest first. */
-	ofSession(sessionId: string): string[];
+	ofSession(holder: GrantHolder, sessionId: string): string[];
 	ofRoute(routeId: string): string[];
 	removeExpired(now: number): void;
 	seen(key: string, at: number): void;
@@ -56,9 +60,9 @@ export class MemoryGrants implements GrantStore {
 		this.all.delete(key);
 	}
 
-	ofSession(sessionId: string): string[] {
+	ofSession(holder: GrantHolder, sessionId: string): string[] {
 		return [...this.all]
-			.filter(([, g]) => g.sessionId === sessionId)
+			.filter(([, g]) => g.holder === holder && g.sessionId === sessionId)
 			.map(([key]) => key);
 	}
 
@@ -84,17 +88,38 @@ export class TableGrants implements GrantStore {
 
 	get(key: string): GrantEntry | undefined {
 		const found = this.db
-			.select({ grant: appGrant })
+			.select({
+				grant: appGrant,
+				personKind: appPerson.kind,
+				guestPerson: appSession.personId,
+			})
 			.from(appGrant)
 			.innerJoin(appPerson, eq(appPerson.id, appGrant.personId))
+			.leftJoin(appSession, eq(appSession.id, appGrant.guestSessionId))
 			.where(and(eq(appGrant.tokenHash, key), eq(appPerson.state, "active")))
 			.get();
 		const row = found?.grant;
-		// a grant without a session would be a guest's: nothing makes one yet, and nothing here could end it
-		if (!row || row.sessionId === null) return undefined;
+		if (!row) return undefined;
+		// one sign-in or the other, never both and never none
+		const { sessionId: ownerSession, guestSessionId } = row;
+		const holder: GrantHolder = guestSessionId === null ? "owner" : "guest";
+		const sessionId =
+			holder === "owner"
+				? ownerSession
+				: ownerSession === null
+					? guestSessionId
+					: null;
+		// and whoever it is for is the one who signed in: the owner with the panel's, a guest with their own
+		if (
+			sessionId === null ||
+			found?.personKind !== holder ||
+			(holder === "guest" && found.guestPerson !== row.personId)
+		)
+			return undefined;
 		return {
 			kind: row.kind,
-			sessionId: row.sessionId,
+			holder,
+			sessionId,
 			personId: row.personId,
 			clientId: row.clientId,
 			routeId: row.routeId,
@@ -117,7 +142,8 @@ export class TableGrants implements GrantStore {
 				tokenHash: key,
 				kind: entry.kind,
 				personId,
-				sessionId: entry.sessionId,
+				sessionId: entry.holder === "owner" ? entry.sessionId : null,
+				guestSessionId: entry.holder === "guest" ? entry.sessionId : null,
 				routeId: entry.routeId,
 				clientId: entry.clientId,
 				host: entry.host,
@@ -135,11 +161,13 @@ export class TableGrants implements GrantStore {
 		this.db.delete(appGrant).where(eq(appGrant.tokenHash, key)).run();
 	}
 
-	ofSession(sessionId: string): string[] {
+	ofSession(holder: GrantHolder, sessionId: string): string[] {
+		const column =
+			holder === "owner" ? appGrant.sessionId : appGrant.guestSessionId;
 		return this.db
 			.select({ key: appGrant.tokenHash })
 			.from(appGrant)
-			.where(eq(appGrant.sessionId, sessionId))
+			.where(eq(column, sessionId))
 			.orderBy(asc(appGrant.createdAt), sql`rowid`)
 			.all()
 			.map((r) => r.key);

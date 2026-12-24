@@ -10,11 +10,12 @@ import {
 import { eq } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
-import { appPerson, session } from "../db/schema.js";
+import { appPerson, appSession, session } from "../db/schema.js";
 import type { ServiceGrants } from "../desktop/grants.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { clientOf, type LoginClient } from "./clients.js";
 import { Codes } from "./codes.js";
+import { createGuestSessions } from "./guest-sessions.js";
 import type { PassKeys } from "./keys.js";
 import { Pending } from "./pending.js";
 
@@ -62,10 +63,15 @@ export interface HopCode {
 	network: Network;
 }
 
+/** Who a code for an app was made for, and the sign-in it hangs on. */
+export type Who =
+	| { holder: "owner"; sessionId: string }
+	| { holder: "guest"; sessionId: string; personId: string };
+
 export interface AppCode {
 	state: string;
-	sessionId: string;
 	network: Network;
+	who: Who;
 }
 
 export type AppLoginState = ReturnType<typeof createState>;
@@ -101,6 +107,8 @@ export function createState(deps: AppLoginDeps) {
 
 	return {
 		...deps,
+		/** The sign-ins of guests; the owner's are the panel's and are asked through `isLive` and `session`. */
+		guestSessions: createGuestSessions(db, clock),
 		appSignIns: new Pending<AppSignIn>(clock),
 		/** The id of the app's sign-in that a hop belongs to. */
 		hops: new Pending<{ state: string }>(clock),
@@ -139,6 +147,12 @@ export function createState(deps: AppLoginDeps) {
 				.from(appPerson)
 				.where(eq(appPerson.kind, "owner"))
 				.get()?.state === "active",
+		guestSessionEnds: (sessionId: string): number | null =>
+			db
+				.select({ at: appSession.expiresAt })
+				.from(appSession)
+				.where(eq(appSession.id, sessionId))
+				.get()?.at ?? null,
 		sessionEnds: (sessionId: string): number | null =>
 			db
 				.select({ at: session.expiresAt })

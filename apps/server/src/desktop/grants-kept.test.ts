@@ -79,6 +79,7 @@ const issue = (
 	over: Partial<Parameters<ServiceGrants["issueLogin"]>[0]> = {},
 ) =>
 	grants.issueLogin({
+		holder: "owner",
 		personId: db
 			.select({ id: appPerson.id })
 			.from(appPerson)
