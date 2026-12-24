@@ -35,6 +35,8 @@ import { stampOf } from "../backups/docker/service.js";
 import {
 	NEO_ENV_FILE,
 	neoSelfPathsFromEnv,
+	restoredPathOf,
+	SELF_MOUNTS,
 	SELF_TREE,
 	stagingBaseOf,
 } from "../backups/neo-self/paths.js";
@@ -333,6 +335,23 @@ async function findRepoFolder(
 	return { folder: found[0] ?? legacy };
 }
 
+/**
+ * Sign-ins to apps are not taken over from a backup: the restored neod starts without any. Done on the staged database,
+ * before it is put in place. False: they could not be taken out; a database without them (an older neod's) is fine.
+ */
+export function endAppSignIns(database: string): boolean {
+	let client: Database.Database | null = null;
+	try {
+		client = new Database(database, { fileMustExist: true });
+		client.prepare("delete from app_grant").run();
+		return true;
+	} catch (error) {
+		return /no such table/i.test(String(error));
+	} finally {
+		client?.close();
+	}
+}
+
 export async function restoreSelf(
 	args: string[],
 	env: Record<string, string | undefined>,
@@ -571,6 +590,14 @@ export async function restoreSelf(
 			mounted = null;
 		}
 
+		const database = SELF_MOUNTS.find((m) => m.swap === "database");
+		if (
+			database &&
+			!endAppSignIns(join(restoredPathOf(staged, database), "neo.db"))
+		)
+			io.err(
+				"The sign-ins to apps in the backup could not be ended; each ends by itself within 12 hours.",
+			);
 		const result = await swapIn(stagingId, { ...swapDeps, settleMs: 0 });
 		io.out(result.message);
 		if (result.keptAside)

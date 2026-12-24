@@ -112,7 +112,7 @@ describe("stack sleep in the gateway configuration", () => {
 	test("the gate is always in the configuration and only a marker file of the stack's route switches it on", () => {
 		const config = buildCaddyConfig({ ...input, sleep: sleep() });
 		const { internal } = servers(config);
-		const gate = internal.routes[1].handle[2];
+		const gate = internal.routes[1].handle[3];
 		expect(gate.handler).toBe("subroute");
 		expect(gate.routes).toHaveLength(1);
 		expect(gate.routes[0].match).toEqual([
@@ -155,13 +155,18 @@ describe("stack sleep in the gateway configuration", () => {
 		expect(openRoute.match[0].remote_ip.ranges).toEqual(["100.64.0.0/10"]);
 		expect(kinds(openRoute.handle)).toEqual([
 			"headers",
+			"headers",
 			"subroute",
 			"subroute",
 			"reverse_proxy",
 		]);
 		expect(JSON.stringify(plainRoute)).not.toContain("neo_sleep");
-		expect(kinds(plainRoute.handle)).toEqual(["headers", "reverse_proxy"]);
-		const [wellKnown, app] = secureRoute.handle[0].routes;
+		expect(kinds(plainRoute.handle)).toEqual([
+			"headers",
+			"headers",
+			"reverse_proxy",
+		]);
+		const [wellKnown, app] = secureRoute.handle[1].routes;
 		expect(JSON.stringify(wellKnown)).not.toContain("X-Neo-Wake");
 		// auth check, neo's framing header, the not-activity marks, the gate, the app
 		expect(kinds(app.handle)).toEqual([
@@ -171,8 +176,9 @@ describe("stack sleep in the gateway configuration", () => {
 			"subroute",
 			"reverse_proxy",
 		]);
-		expect(app.handle[0].rewrite.uri).toBe("/check");
+		expect(app.handle[0].rewrite.uri).toBe("/check/address");
 		expect(kinds(tunnel.routes[0].handle)).toEqual([
+			"headers",
 			"subroute",
 			"subroute",
 			"reverse_proxy",
@@ -182,7 +188,7 @@ describe("stack sleep in the gateway configuration", () => {
 
 	test("the gate asks neod with no body and no credentials, and overwrites what the client sent", () => {
 		const gate = servers(buildCaddyConfig({ ...input, sleep: sleep() }))
-			.internal.routes[1].handle[2].routes[0].handle[0];
+			.internal.routes[1].handle[3].routes[0].handle[0];
 		expect(gate.upstreams).toEqual([
 			{ dial: "unix//var/lib/neo-gateway/caddy/stack-wake.sock" },
 		]);
@@ -240,7 +246,7 @@ describe("stack sleep in the gateway configuration", () => {
 		expect(sleep_heartbeat.listen).toEqual([
 			"unix//run/neo-caddy/heartbeat.sock|0660",
 		]);
-		const skip = tunnel.routes[0].handle[0];
+		const skip = tunnel.routes[0].handle[1];
 		expect(skip.routes[0].match).toEqual([
 			{ path: ["/robots.txt", "/favicon.ico", "/.well-known/*", "/health"] },
 		]);

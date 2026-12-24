@@ -61,6 +61,109 @@
 							],
 							"handle": [
 								{
+									"handler": "headers",
+									"request": {
+										"delete": [
+											"Remote-User",
+											"Remote_User",
+											"Remote-Email",
+											"Remote_Email",
+											"Remote-Name",
+											"Remote_Name",
+											"Remote-Groups",
+											"Remote_Groups",
+											"X-Forwarded-User",
+											"X-Forwarded_User",
+											"X_Forwarded-User",
+											"X_Forwarded_User",
+											"X-Forwarded-Email",
+											"X-Forwarded_Email",
+											"X_Forwarded-Email",
+											"X_Forwarded_Email",
+											"X-Forwarded-Preferred-Username",
+											"X-Forwarded-Preferred_Username",
+											"X-Forwarded_Preferred-Username",
+											"X-Forwarded_Preferred_Username",
+											"X_Forwarded-Preferred-Username",
+											"X_Forwarded-Preferred_Username",
+											"X_Forwarded_Preferred-Username",
+											"X_Forwarded_Preferred_Username",
+											"X-Forwarded-Groups",
+											"X-Forwarded_Groups",
+											"X_Forwarded-Groups",
+											"X_Forwarded_Groups",
+											"X-Webauth-User",
+											"X-Webauth_User",
+											"X_Webauth-User",
+											"X_Webauth_User",
+											"X-Neo-Jwt-Assertion",
+											"X-Neo-Jwt_Assertion",
+											"X-Neo_Jwt-Assertion",
+											"X-Neo_Jwt_Assertion",
+											"X_Neo-Jwt-Assertion",
+											"X_Neo-Jwt_Assertion",
+											"X_Neo_Jwt-Assertion",
+											"X_Neo_Jwt_Assertion",
+											"X-Authenticated-User",
+											"X-Authenticated_User",
+											"X_Authenticated-User",
+											"X_Authenticated_User",
+											"X-Remote-*",
+											"X-Remote_*",
+											"X_Remote-*",
+											"X_Remote_*",
+											"X-Auth-Request-*",
+											"X-Auth-Request_*",
+											"X-Auth_Request-*",
+											"X-Auth_Request_*",
+											"X_Auth-Request-*",
+											"X_Auth-Request_*",
+											"X_Auth_Request-*",
+											"X_Auth_Request_*",
+											"X-Authentik-*",
+											"X-Authentik_*",
+											"X_Authentik-*",
+											"X_Authentik_*",
+											"X-Webauth-*",
+											"X-Webauth_*",
+											"X_Webauth-*",
+											"X_Webauth_*",
+											"Tailscale-User-*",
+											"Tailscale-User_*",
+											"Tailscale_User-*",
+											"Tailscale_User_*",
+											"X-Neo_*",
+											"X_Neo-*",
+											"X_Neo_*",
+											"Cf-Access-*",
+											"Cf-Access_*",
+											"Cf_Access-*",
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
+									}
+								},
+								{
+									"handler": "headers",
+									"response": {
+										"deferred": true,
+										"set": {
+											"Strict-Transport-Security": ["max-age=31536000"]
+										}
+									}
+								},
+								{
 									"handler": "reverse_proxy",
 									"upstreams": [
 										{
@@ -92,6 +195,109 @@
 							"handle": [
 								{
 									"handler": "headers",
+									"request": {
+										"delete": [
+											"Remote-User",
+											"Remote_User",
+											"Remote-Email",
+											"Remote_Email",
+											"Remote-Name",
+											"Remote_Name",
+											"Remote-Groups",
+											"Remote_Groups",
+											"X-Forwarded-User",
+											"X-Forwarded_User",
+											"X_Forwarded-User",
+											"X_Forwarded_User",
+											"X-Forwarded-Email",
+											"X-Forwarded_Email",
+											"X_Forwarded-Email",
+											"X_Forwarded_Email",
+											"X-Forwarded-Preferred-Username",
+											"X-Forwarded-Preferred_Username",
+											"X-Forwarded_Preferred-Username",
+											"X-Forwarded_Preferred_Username",
+											"X_Forwarded-Preferred-Username",
+											"X_Forwarded-Preferred_Username",
+											"X_Forwarded_Preferred-Username",
+											"X_Forwarded_Preferred_Username",
+											"X-Forwarded-Groups",
+											"X-Forwarded_Groups",
+											"X_Forwarded-Groups",
+											"X_Forwarded_Groups",
+											"X-Webauth-User",
+											"X-Webauth_User",
+											"X_Webauth-User",
+											"X_Webauth_User",
+											"X-Neo-Jwt-Assertion",
+											"X-Neo-Jwt_Assertion",
+											"X-Neo_Jwt-Assertion",
+											"X-Neo_Jwt_Assertion",
+											"X_Neo-Jwt-Assertion",
+											"X_Neo-Jwt_Assertion",
+											"X_Neo_Jwt-Assertion",
+											"X_Neo_Jwt_Assertion",
+											"X-Authenticated-User",
+											"X-Authenticated_User",
+											"X_Authenticated-User",
+											"X_Authenticated_User",
+											"X-Remote-*",
+											"X-Remote_*",
+											"X_Remote-*",
+											"X_Remote_*",
+											"X-Auth-Request-*",
+											"X-Auth-Request_*",
+											"X-Auth_Request-*",
+											"X-Auth_Request_*",
+											"X_Auth-Request-*",
+											"X_Auth-Request_*",
+											"X_Auth_Request-*",
+											"X_Auth_Request_*",
+											"X-Authentik-*",
+											"X-Authentik_*",
+											"X_Authentik-*",
+											"X_Authentik_*",
+											"X-Webauth-*",
+											"X-Webauth_*",
+											"X_Webauth-*",
+											"X_Webauth_*",
+											"Tailscale-User-*",
+											"Tailscale-User_*",
+											"Tailscale_User-*",
+											"Tailscale_User_*",
+											"X-Original-URL",
+											"X-Original_URL",
+											"X_Original-URL",
+											"X_Original_URL",
+											"X-Rewrite-URL",
+											"X-Rewrite_URL",
+											"X_Rewrite-URL",
+											"X_Rewrite_URL",
+											"X-Neo-*",
+											"X-Neo_*",
+											"X_Neo-*",
+											"X_Neo_*",
+											"Cf-Access-*",
+											"Cf-Access_*",
+											"Cf_Access-*",
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
+									}
+								},
+								{
+									"handler": "headers",
 									"response": {
 										"deferred": true,
 										"add": {
@@ -113,6 +319,18 @@
 											"set": {
 												"X-Neo-Listener": ["internal"],
 												"X-Forwarded-For": ["{http.vars.client_ip}"]
+											},
+											"replace": {
+												"Cookie": [
+													{
+														"search_regexp": "(^|;)\\s*(__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
+														"replace": ""
+													},
+													{
+														"search_regexp": "^\\s*;\\s*",
+														"replace": ""
+													}
+												]
 											}
 										},
 										"response": {
@@ -174,6 +392,109 @@
 							"handle": [
 								{
 									"handler": "headers",
+									"request": {
+										"delete": [
+											"Remote-User",
+											"Remote_User",
+											"Remote-Email",
+											"Remote_Email",
+											"Remote-Name",
+											"Remote_Name",
+											"Remote-Groups",
+											"Remote_Groups",
+											"X-Forwarded-User",
+											"X-Forwarded_User",
+											"X_Forwarded-User",
+											"X_Forwarded_User",
+											"X-Forwarded-Email",
+											"X-Forwarded_Email",
+											"X_Forwarded-Email",
+											"X_Forwarded_Email",
+											"X-Forwarded-Preferred-Username",
+											"X-Forwarded-Preferred_Username",
+											"X-Forwarded_Preferred-Username",
+											"X-Forwarded_Preferred_Username",
+											"X_Forwarded-Preferred-Username",
+											"X_Forwarded-Preferred_Username",
+											"X_Forwarded_Preferred-Username",
+											"X_Forwarded_Preferred_Username",
+											"X-Forwarded-Groups",
+											"X-Forwarded_Groups",
+											"X_Forwarded-Groups",
+											"X_Forwarded_Groups",
+											"X-Webauth-User",
+											"X-Webauth_User",
+											"X_Webauth-User",
+											"X_Webauth_User",
+											"X-Neo-Jwt-Assertion",
+											"X-Neo-Jwt_Assertion",
+											"X-Neo_Jwt-Assertion",
+											"X-Neo_Jwt_Assertion",
+											"X_Neo-Jwt-Assertion",
+											"X_Neo-Jwt_Assertion",
+											"X_Neo_Jwt-Assertion",
+											"X_Neo_Jwt_Assertion",
+											"X-Authenticated-User",
+											"X-Authenticated_User",
+											"X_Authenticated-User",
+											"X_Authenticated_User",
+											"X-Remote-*",
+											"X-Remote_*",
+											"X_Remote-*",
+											"X_Remote_*",
+											"X-Auth-Request-*",
+											"X-Auth-Request_*",
+											"X-Auth_Request-*",
+											"X-Auth_Request_*",
+											"X_Auth-Request-*",
+											"X_Auth-Request_*",
+											"X_Auth_Request-*",
+											"X_Auth_Request_*",
+											"X-Authentik-*",
+											"X-Authentik_*",
+											"X_Authentik-*",
+											"X_Authentik_*",
+											"X-Webauth-*",
+											"X-Webauth_*",
+											"X_Webauth-*",
+											"X_Webauth_*",
+											"Tailscale-User-*",
+											"Tailscale-User_*",
+											"Tailscale_User-*",
+											"Tailscale_User_*",
+											"X-Original-URL",
+											"X-Original_URL",
+											"X_Original-URL",
+											"X_Original_URL",
+											"X-Rewrite-URL",
+											"X-Rewrite_URL",
+											"X_Rewrite-URL",
+											"X_Rewrite_URL",
+											"X-Neo-*",
+											"X-Neo_*",
+											"X_Neo-*",
+											"X_Neo_*",
+											"Cf-Access-*",
+											"Cf-Access_*",
+											"Cf_Access-*",
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
+									}
+								},
+								{
+									"handler": "headers",
 									"response": {
 										"deferred": true,
 										"add": {
@@ -195,6 +516,18 @@
 											"set": {
 												"X-Neo-Listener": ["internal"],
 												"X-Forwarded-For": ["{http.vars.client_ip}"]
+											},
+											"replace": {
+												"Cookie": [
+													{
+														"search_regexp": "(^|;)\\s*(__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
+														"replace": ""
+													},
+													{
+														"search_regexp": "^\\s*;\\s*",
+														"replace": ""
+													}
+												]
 											}
 										},
 										"response": {
@@ -253,6 +586,109 @@
 							"handle": [
 								{
 									"handler": "headers",
+									"request": {
+										"delete": [
+											"Remote-User",
+											"Remote_User",
+											"Remote-Email",
+											"Remote_Email",
+											"Remote-Name",
+											"Remote_Name",
+											"Remote-Groups",
+											"Remote_Groups",
+											"X-Forwarded-User",
+											"X-Forwarded_User",
+											"X_Forwarded-User",
+											"X_Forwarded_User",
+											"X-Forwarded-Email",
+											"X-Forwarded_Email",
+											"X_Forwarded-Email",
+											"X_Forwarded_Email",
+											"X-Forwarded-Preferred-Username",
+											"X-Forwarded-Preferred_Username",
+											"X-Forwarded_Preferred-Username",
+											"X-Forwarded_Preferred_Username",
+											"X_Forwarded-Preferred-Username",
+											"X_Forwarded-Preferred_Username",
+											"X_Forwarded_Preferred-Username",
+											"X_Forwarded_Preferred_Username",
+											"X-Forwarded-Groups",
+											"X-Forwarded_Groups",
+											"X_Forwarded-Groups",
+											"X_Forwarded_Groups",
+											"X-Webauth-User",
+											"X-Webauth_User",
+											"X_Webauth-User",
+											"X_Webauth_User",
+											"X-Neo-Jwt-Assertion",
+											"X-Neo-Jwt_Assertion",
+											"X-Neo_Jwt-Assertion",
+											"X-Neo_Jwt_Assertion",
+											"X_Neo-Jwt-Assertion",
+											"X_Neo-Jwt_Assertion",
+											"X_Neo_Jwt-Assertion",
+											"X_Neo_Jwt_Assertion",
+											"X-Authenticated-User",
+											"X-Authenticated_User",
+											"X_Authenticated-User",
+											"X_Authenticated_User",
+											"X-Remote-*",
+											"X-Remote_*",
+											"X_Remote-*",
+											"X_Remote_*",
+											"X-Auth-Request-*",
+											"X-Auth-Request_*",
+											"X-Auth_Request-*",
+											"X-Auth_Request_*",
+											"X_Auth-Request-*",
+											"X_Auth-Request_*",
+											"X_Auth_Request-*",
+											"X_Auth_Request_*",
+											"X-Authentik-*",
+											"X-Authentik_*",
+											"X_Authentik-*",
+											"X_Authentik_*",
+											"X-Webauth-*",
+											"X-Webauth_*",
+											"X_Webauth-*",
+											"X_Webauth_*",
+											"Tailscale-User-*",
+											"Tailscale-User_*",
+											"Tailscale_User-*",
+											"Tailscale_User_*",
+											"X-Original-URL",
+											"X-Original_URL",
+											"X_Original-URL",
+											"X_Original_URL",
+											"X-Rewrite-URL",
+											"X-Rewrite_URL",
+											"X_Rewrite-URL",
+											"X_Rewrite_URL",
+											"X-Neo-*",
+											"X-Neo_*",
+											"X_Neo-*",
+											"X_Neo_*",
+											"Cf-Access-*",
+											"Cf-Access_*",
+											"Cf_Access-*",
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
+									}
+								},
+								{
+									"handler": "headers",
 									"response": {
 										"deferred": true,
 										"add": {
@@ -274,6 +710,18 @@
 											"set": {
 												"X-Neo-Listener": ["internal"],
 												"X-Forwarded-For": ["{http.vars.client_ip}"]
+											},
+											"replace": {
+												"Cookie": [
+													{
+														"search_regexp": "(^|;)\\s*(__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
+														"replace": ""
+													},
+													{
+														"search_regexp": "^\\s*;\\s*",
+														"replace": ""
+													}
+												]
 											}
 										},
 										"response": {
@@ -336,6 +784,109 @@
 							"handle": [
 								{
 									"handler": "headers",
+									"request": {
+										"delete": [
+											"Remote-User",
+											"Remote_User",
+											"Remote-Email",
+											"Remote_Email",
+											"Remote-Name",
+											"Remote_Name",
+											"Remote-Groups",
+											"Remote_Groups",
+											"X-Forwarded-User",
+											"X-Forwarded_User",
+											"X_Forwarded-User",
+											"X_Forwarded_User",
+											"X-Forwarded-Email",
+											"X-Forwarded_Email",
+											"X_Forwarded-Email",
+											"X_Forwarded_Email",
+											"X-Forwarded-Preferred-Username",
+											"X-Forwarded-Preferred_Username",
+											"X-Forwarded_Preferred-Username",
+											"X-Forwarded_Preferred_Username",
+											"X_Forwarded-Preferred-Username",
+											"X_Forwarded-Preferred_Username",
+											"X_Forwarded_Preferred-Username",
+											"X_Forwarded_Preferred_Username",
+											"X-Forwarded-Groups",
+											"X-Forwarded_Groups",
+											"X_Forwarded-Groups",
+											"X_Forwarded_Groups",
+											"X-Webauth-User",
+											"X-Webauth_User",
+											"X_Webauth-User",
+											"X_Webauth_User",
+											"X-Neo-Jwt-Assertion",
+											"X-Neo-Jwt_Assertion",
+											"X-Neo_Jwt-Assertion",
+											"X-Neo_Jwt_Assertion",
+											"X_Neo-Jwt-Assertion",
+											"X_Neo-Jwt_Assertion",
+											"X_Neo_Jwt-Assertion",
+											"X_Neo_Jwt_Assertion",
+											"X-Authenticated-User",
+											"X-Authenticated_User",
+											"X_Authenticated-User",
+											"X_Authenticated_User",
+											"X-Remote-*",
+											"X-Remote_*",
+											"X_Remote-*",
+											"X_Remote_*",
+											"X-Auth-Request-*",
+											"X-Auth-Request_*",
+											"X-Auth_Request-*",
+											"X-Auth_Request_*",
+											"X_Auth-Request-*",
+											"X_Auth-Request_*",
+											"X_Auth_Request-*",
+											"X_Auth_Request_*",
+											"X-Authentik-*",
+											"X-Authentik_*",
+											"X_Authentik-*",
+											"X_Authentik_*",
+											"X-Webauth-*",
+											"X-Webauth_*",
+											"X_Webauth-*",
+											"X_Webauth_*",
+											"Tailscale-User-*",
+											"Tailscale-User_*",
+											"Tailscale_User-*",
+											"Tailscale_User_*",
+											"X-Original-URL",
+											"X-Original_URL",
+											"X_Original-URL",
+											"X_Original_URL",
+											"X-Rewrite-URL",
+											"X-Rewrite_URL",
+											"X_Rewrite-URL",
+											"X_Rewrite_URL",
+											"X-Neo-*",
+											"X-Neo_*",
+											"X_Neo-*",
+											"X_Neo_*",
+											"Cf-Access-*",
+											"Cf-Access_*",
+											"Cf_Access-*",
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
+									}
+								},
+								{
+									"handler": "headers",
 									"response": {
 										"deferred": true,
 										"add": {
@@ -357,6 +908,18 @@
 											"set": {
 												"X-Neo-Listener": ["internal"],
 												"X-Forwarded-For": ["{http.vars.client_ip}"]
+											},
+											"replace": {
+												"Cookie": [
+													{
+														"search_regexp": "(^|;)\\s*(__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
+														"replace": ""
+													},
+													{
+														"search_regexp": "^\\s*;\\s*",
+														"replace": ""
+													}
+												]
 											}
 										},
 										"response": {
@@ -424,6 +987,109 @@
 							"handle": [
 								{
 									"handler": "headers",
+									"request": {
+										"delete": [
+											"Remote-User",
+											"Remote_User",
+											"Remote-Email",
+											"Remote_Email",
+											"Remote-Name",
+											"Remote_Name",
+											"Remote-Groups",
+											"Remote_Groups",
+											"X-Forwarded-User",
+											"X-Forwarded_User",
+											"X_Forwarded-User",
+											"X_Forwarded_User",
+											"X-Forwarded-Email",
+											"X-Forwarded_Email",
+											"X_Forwarded-Email",
+											"X_Forwarded_Email",
+											"X-Forwarded-Preferred-Username",
+											"X-Forwarded-Preferred_Username",
+											"X-Forwarded_Preferred-Username",
+											"X-Forwarded_Preferred_Username",
+											"X_Forwarded-Preferred-Username",
+											"X_Forwarded-Preferred_Username",
+											"X_Forwarded_Preferred-Username",
+											"X_Forwarded_Preferred_Username",
+											"X-Forwarded-Groups",
+											"X-Forwarded_Groups",
+											"X_Forwarded-Groups",
+											"X_Forwarded_Groups",
+											"X-Webauth-User",
+											"X-Webauth_User",
+											"X_Webauth-User",
+											"X_Webauth_User",
+											"X-Neo-Jwt-Assertion",
+											"X-Neo-Jwt_Assertion",
+											"X-Neo_Jwt-Assertion",
+											"X-Neo_Jwt_Assertion",
+											"X_Neo-Jwt-Assertion",
+											"X_Neo-Jwt_Assertion",
+											"X_Neo_Jwt-Assertion",
+											"X_Neo_Jwt_Assertion",
+											"X-Authenticated-User",
+											"X-Authenticated_User",
+											"X_Authenticated-User",
+											"X_Authenticated_User",
+											"X-Remote-*",
+											"X-Remote_*",
+											"X_Remote-*",
+											"X_Remote_*",
+											"X-Auth-Request-*",
+											"X-Auth-Request_*",
+											"X-Auth_Request-*",
+											"X-Auth_Request_*",
+											"X_Auth-Request-*",
+											"X_Auth-Request_*",
+											"X_Auth_Request-*",
+											"X_Auth_Request_*",
+											"X-Authentik-*",
+											"X-Authentik_*",
+											"X_Authentik-*",
+											"X_Authentik_*",
+											"X-Webauth-*",
+											"X-Webauth_*",
+											"X_Webauth-*",
+											"X_Webauth_*",
+											"Tailscale-User-*",
+											"Tailscale-User_*",
+											"Tailscale_User-*",
+											"Tailscale_User_*",
+											"X-Original-URL",
+											"X-Original_URL",
+											"X_Original-URL",
+											"X_Original_URL",
+											"X-Rewrite-URL",
+											"X-Rewrite_URL",
+											"X_Rewrite-URL",
+											"X_Rewrite_URL",
+											"X-Neo-*",
+											"X-Neo_*",
+											"X_Neo-*",
+											"X_Neo_*",
+											"Cf-Access-*",
+											"Cf-Access_*",
+											"Cf_Access-*",
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
+									}
+								},
+								{
+									"handler": "headers",
 									"response": {
 										"deferred": true,
 										"add": {
@@ -445,6 +1111,18 @@
 											"set": {
 												"X-Neo-Listener": ["internal"],
 												"X-Forwarded-For": ["{http.vars.client_ip}"]
+											},
+											"replace": {
+												"Cookie": [
+													{
+														"search_regexp": "(^|;)\\s*(__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
+														"replace": ""
+													},
+													{
+														"search_regexp": "^\\s*;\\s*",
+														"replace": ""
+													}
+												]
 											}
 										},
 										"response": {
@@ -503,6 +1181,109 @@
 							"handle": [
 								{
 									"handler": "headers",
+									"request": {
+										"delete": [
+											"Remote-User",
+											"Remote_User",
+											"Remote-Email",
+											"Remote_Email",
+											"Remote-Name",
+											"Remote_Name",
+											"Remote-Groups",
+											"Remote_Groups",
+											"X-Forwarded-User",
+											"X-Forwarded_User",
+											"X_Forwarded-User",
+											"X_Forwarded_User",
+											"X-Forwarded-Email",
+											"X-Forwarded_Email",
+											"X_Forwarded-Email",
+											"X_Forwarded_Email",
+											"X-Forwarded-Preferred-Username",
+											"X-Forwarded-Preferred_Username",
+											"X-Forwarded_Preferred-Username",
+											"X-Forwarded_Preferred_Username",
+											"X_Forwarded-Preferred-Username",
+											"X_Forwarded-Preferred_Username",
+											"X_Forwarded_Preferred-Username",
+											"X_Forwarded_Preferred_Username",
+											"X-Forwarded-Groups",
+											"X-Forwarded_Groups",
+											"X_Forwarded-Groups",
+											"X_Forwarded_Groups",
+											"X-Webauth-User",
+											"X-Webauth_User",
+											"X_Webauth-User",
+											"X_Webauth_User",
+											"X-Neo-Jwt-Assertion",
+											"X-Neo-Jwt_Assertion",
+											"X-Neo_Jwt-Assertion",
+											"X-Neo_Jwt_Assertion",
+											"X_Neo-Jwt-Assertion",
+											"X_Neo-Jwt_Assertion",
+											"X_Neo_Jwt-Assertion",
+											"X_Neo_Jwt_Assertion",
+											"X-Authenticated-User",
+											"X-Authenticated_User",
+											"X_Authenticated-User",
+											"X_Authenticated_User",
+											"X-Remote-*",
+											"X-Remote_*",
+											"X_Remote-*",
+											"X_Remote_*",
+											"X-Auth-Request-*",
+											"X-Auth-Request_*",
+											"X-Auth_Request-*",
+											"X-Auth_Request_*",
+											"X_Auth-Request-*",
+											"X_Auth-Request_*",
+											"X_Auth_Request-*",
+											"X_Auth_Request_*",
+											"X-Authentik-*",
+											"X-Authentik_*",
+											"X_Authentik-*",
+											"X_Authentik_*",
+											"X-Webauth-*",
+											"X-Webauth_*",
+											"X_Webauth-*",
+											"X_Webauth_*",
+											"Tailscale-User-*",
+											"Tailscale-User_*",
+											"Tailscale_User-*",
+											"Tailscale_User_*",
+											"X-Original-URL",
+											"X-Original_URL",
+											"X_Original-URL",
+											"X_Original_URL",
+											"X-Rewrite-URL",
+											"X-Rewrite_URL",
+											"X_Rewrite-URL",
+											"X_Rewrite_URL",
+											"X-Neo-*",
+											"X-Neo_*",
+											"X_Neo-*",
+											"X_Neo_*",
+											"Cf-Access-*",
+											"Cf-Access_*",
+											"Cf_Access-*",
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
+									}
+								},
+								{
+									"handler": "headers",
 									"response": {
 										"deferred": true,
 										"add": {
@@ -524,6 +1305,18 @@
 											"set": {
 												"X-Neo-Listener": ["internal"],
 												"X-Forwarded-For": ["{http.vars.client_ip}"]
+											},
+											"replace": {
+												"Cookie": [
+													{
+														"search_regexp": "(^|;)\\s*(__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
+														"replace": ""
+													},
+													{
+														"search_regexp": "^\\s*;\\s*",
+														"replace": ""
+													}
+												]
 											}
 										},
 										"response": {

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 
@@ -32,10 +32,14 @@ function freePort(): Promise<number> {
 	});
 }
 
-function check(socketPath: string): Promise<number> {
+function check(
+	socketPath: string,
+	path = "/check",
+	listener = "svc-auth",
+): Promise<number> {
 	return new Promise((resolve, reject) => {
 		const req = request(
-			{ socketPath, path: "/check", headers: { "x-neo-listener": "svc-auth" } },
+			{ socketPath, path, headers: { "x-neo-listener": listener } },
 			(res) => {
 				res.resume();
 				resolve(res.statusCode ?? 0);
@@ -83,6 +87,7 @@ async function start(
 			NEO_BIND: "127.0.0.1",
 			NEO_FEATURES: features,
 			NEO_SVC_AUTH_SOCKET: socket,
+			NEO_APP_LOGIN_SOCKET: join(dirname(socket), "login.sock"),
 		},
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -105,6 +110,20 @@ describe.skipIf(!existsSync(MAIN))(
 			}, 20_000);
 			expect(up, logs.join("")).toBe(true);
 			expect(status).toBe(403);
+		}, 40_000);
+
+		test("with app-login alone it answers on NEO_SVC_AUTH_SOCKET and on NEO_APP_LOGIN_SOCKET", async () => {
+			const { socket, logs } = await start("home,gateway,app-login");
+			const signIn = join(dirname(socket), "login.sock");
+			const up = await until(async () => {
+				await check(socket);
+				await check(signIn, "/start", "app-login");
+				return true;
+			}, 20_000);
+			expect(up, logs.join("")).toBe(true);
+			expect(await check(socket)).toBe(403);
+			// no names are set up, so it is nobody's sign-in host yet
+			expect(await check(signIn, "/start", "app-login")).toBe(421);
 		}, 40_000);
 
 		test("with the desktop features off there is no listener", async () => {

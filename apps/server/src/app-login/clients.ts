@@ -1,0 +1,164 @@
+import { randomUUID } from "node:crypto";
+import {
+	DEFAULT_LOGIN_POLICY,
+	LoginPolicy,
+	ownerRefOf,
+	ownerSlotOf,
+	type RouteOwner,
+} from "@neo/shared";
+import { and, eq } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { appClient, appGrant } from "../db/schema.js";
+
+// The addresses that ask for sign-in (`app_client`), by the owner of the route: routes are deleted and made again. Read for
+// every request, never kept in memory.
+
+export interface LoginClient {
+	id: string;
+	name: string;
+	policy: LoginPolicy;
+	/** The owner's word that ports neod cannot see do not matter here. */
+	portsConfirmed: boolean;
+}
+
+const ofOwner = (owner: RouteOwner) =>
+	and(
+		eq(appClient.ownerKind, owner.kind),
+		eq(appClient.ownerRef, ownerRefOf(owner)),
+		eq(appClient.ownerSlot, ownerSlotOf(owner)),
+	);
+
+/** What is stored for this owner, switched on or off; null: nothing, or unreadable. */
+export function storedClient(
+	db: Db,
+	owner: RouteOwner,
+): (LoginClient & { enabled: boolean }) | null {
+	const row = db.select().from(appClient).where(ofOwner(owner)).get();
+	if (!row) return null;
+	const policy = LoginPolicy.safeParse(row.policy);
+	return policy.success
+		? {
+				id: row.id,
+				name: row.name,
+				policy: policy.data,
+				enabled: row.enabled,
+				portsConfirmed: row.portsConfirmed,
+			}
+		: null;
+}
+
+/** The sign-in rules of the address this owner has; null: none, switched off or unreadable (the address stays closed). */
+export function clientOf(db: Db, owner: RouteOwner): LoginClient | null {
+	const stored = storedClient(db, owner);
+	if (!stored?.enabled) return null;
+	const { enabled: _, ...client } = stored;
+	return client;
+}
+
+/** Stores the sign-in rules of an address; its id stays the same for as long as the owner of the route does. */
+export function saveClient(
+	db: Db,
+	now: number,
+	owner: RouteOwner,
+	input: {
+		name: string;
+		policy: LoginPolicy;
+		enabled: boolean;
+		/** Omitted: what is stored stays. */
+		portsConfirmed?: boolean;
+	},
+): string {
+	const values = {
+		name: input.name,
+		policy: LoginPolicy.parse(input.policy),
+		enabled: input.enabled,
+		updatedAt: now,
+		...(input.portsConfirmed === undefined
+			? {}
+			: { portsConfirmed: input.portsConfirmed }),
+	};
+	const found = db
+		.select({ id: appClient.id })
+		.from(appClient)
+		.where(ofOwner(owner))
+		.get();
+	if (found) {
+		db.update(appClient).set(values).where(eq(appClient.id, found.id)).run();
+		// Switched off ends the sign-ins: switching it on again must not bring them back.
+		if (!input.enabled)
+			db.delete(appGrant).where(eq(appGrant.clientId, found.id)).run();
+		return found.id;
+	}
+	const id = randomUUID();
+	db.insert(appClient)
+		.values({
+			id,
+			ownerKind: owner.kind,
+			ownerRef: ownerRefOf(owner),
+			ownerSlot: ownerSlotOf(owner),
+			createdAt: now,
+			...values,
+		})
+		.run();
+	return id;
+}
+
+/** A `login` address has rules of sign-in: the strict ones are made when it has none. What is stored stays as it is. */
+export function ensureClient(
+	db: Db,
+	now: number,
+	owner: RouteOwner,
+	name: string,
+): void {
+	if (
+		db.select({ id: appClient.id }).from(appClient).where(ofOwner(owner)).get()
+	)
+		return;
+	saveClient(db, now, owner, {
+		name,
+		policy: DEFAULT_LOGIN_POLICY,
+		enabled: true,
+	});
+}
+
+/**
+ * The owner's word about ports neod cannot see was about the thing the address led to: it goes with the address, or when
+ * the address leads elsewhere. Without `slot`, for every address of the owner.
+ */
+export function forgetPortsWord(
+	db: Db,
+	kind: RouteOwner["kind"],
+	ref: string,
+	slot?: string,
+): void {
+	db.update(appClient)
+		.set({ portsConfirmed: false })
+		.where(
+			and(
+				eq(appClient.ownerKind, kind),
+				eq(appClient.ownerRef, ref),
+				...(slot === undefined ? [] : [eq(appClient.ownerSlot, slot)]),
+			),
+		)
+		.run();
+}
+
+/** The sign-in pages call an address by its name: one that got another is called by the new one. */
+export function nameClient(db: Db, owner: RouteOwner, name: string): void {
+	db.update(appClient).set({ name }).where(ofOwner(owner)).run();
+}
+
+/** Takes back what let visitors pass without a sign-in: a later `login` of this owner starts without it. */
+export function closeOpenings(db: Db, now: number, owner: RouteOwner): void {
+	const row = db.select().from(appClient).where(ofOwner(owner)).get();
+	const policy = LoginPolicy.safeParse(row?.policy);
+	if (!row || !policy.success) return;
+	if (!policy.data.skipLan && policy.data.openPaths.length === 0) return;
+	db.update(appClient)
+		.set({
+			policy: { ...policy.data, skipLan: false, openPaths: [] },
+			updatedAt: now,
+		})
+		.where(eq(appClient.id, row.id))
+		.run();
+}

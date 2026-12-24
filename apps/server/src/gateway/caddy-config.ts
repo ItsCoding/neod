@@ -3,6 +3,7 @@ import {
 	type GatewayRoute,
 	internalHost,
 	isUnixUpstream,
+	LOGIN_LABEL,
 	NeoError,
 	panelHost,
 	panelOrigin,
@@ -10,6 +11,7 @@ import {
 	type RouteUpstream,
 	zoneOf,
 } from "@neo/shared";
+import { COPIED_HEADERS } from "../app-login/identity.js";
 import {
 	IGNORE_PATH,
 	type SleepInput,
@@ -18,6 +20,7 @@ import {
 	sleepLogging,
 	sleepServerLogs,
 } from "./caddy-sleep.js";
+import { stripIdentity } from "./identity-headers.js";
 import {
 	AUTH_DOWN,
 	authDownExpression,
@@ -25,6 +28,7 @@ import {
 	NOT_FOUND,
 	pageRoutes,
 	refusal,
+	SIGN_IN_DOWN,
 	TUNNEL_NOT_FOUND,
 	TUNNEL_UPSTREAM_DOWN,
 	UPSTREAM_DOWN,
@@ -48,6 +52,8 @@ export interface TunnelRoute {
 		| { kind: "drop" };
 	/** `/hooks/` limits the route to the webhook paths (the hooks hostname). */
 	pathPrefix: "/hooks/" | null;
+	/** neod's data says a Cloudflare Access policy protects this name; without it what Cloudflare would set is removed. */
+	cloudflareAccess?: boolean;
 }
 
 /**
@@ -74,10 +80,25 @@ export const TUNNEL_DEFAULT_PORT = 8444;
 export const SVC_AUTH_DEFAULT_SOCKET = "/run/neo/svc-auth.sock";
 /** The `X-Neo-Listener` value Caddy writes on a request to the service-auth listener. */
 export const SVC_AUTH_LISTENER = "svc-auth";
+
+/**
+ * Where Caddy asks about a request. Only here does neod read `X-Neo-Uri`: each route with this path removes what a
+ * visitor sent under `X-Neo-*` and writes it itself. A check on plain `/check` comes with no address.
+ */
+export const CHECK_PATH = "/check/address";
+
 /** The grant cookie of a desktop-only app (a `__Host-` cookie: Secure, host-only, Path=/). */
 export const SVC_COOKIE = "__Host-neo_svc";
 /** The path prefix on a desktop-only host that belongs to neo's listener and never reaches the app. */
 export const SVC_WELL_KNOWN = "/.well-known/neo-desktop/";
+/**
+ * What the private listener takes of request headers, with sign-in to apps: neod takes up to 64 KiB (`header-limit.ts`)
+ * and answers what is larger itself, so Caddy has to hand it on. The tunnel's server keeps Caddy's own limit.
+ */
+const CADDY_MAX_HEADER_BYTES = 1024 * 1024;
+
+/** The paths of a `login` app's own host that neod answers: the end of a sign-in and signing out. */
+export const LOGIN_WELL_KNOWN = "/.well-known/neo-login/";
 
 export interface CaddyInput {
 	names: GatewayNames;
@@ -99,6 +120,8 @@ export interface CaddyInput {
 	 * `SVC_AUTH_DEFAULT_SOCKET`.
 	 */
 	svcAuthSocket?: string;
+	/** The socket of the sign-in host `login.<zone>`; without it the zone has none (feature `app-login` off). */
+	appLogin?: { socket: string };
 	/**
 	 * The https origins that may frame an internal app (`frame-ancestors`): the panel, and a published panel name of
 	 * the same site. Default: the panel's own origin.
@@ -235,6 +258,19 @@ function upstreamTransport(
 	};
 }
 
+// neod's cookies on an app's host, and those of the panel should a browser ever send them there. Each pair is taken out
+// wherever it stands in the line, also a second one of the same name.
+const NEOD_COOKIES =
+	"__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device";
+const NEOD_COOKIE_STRIP = [
+	{
+		search_regexp: `(^|;)\\s*(${NEOD_COOKIES})\\s*=[^;]*`,
+		replace: "",
+	},
+	// the separator left in front when the first pair went
+	{ search_regexp: "^\\s*;\\s*", replace: "" },
+];
+
 /**
  * A reverse_proxy to one upstream. Caddy sets `X-Neo-Listener` itself and replaces whatever the client sent
  * (`set` overwrites), and `X-Forwarded-For` is the one client address Caddy saw, written as the placeholder
@@ -242,7 +278,8 @@ function upstreamTransport(
  */
 function reverseProxy(
 	upstream: RouteUpstream,
-	app?: { desktopOnly: boolean },
+	/** The upstream is an app, not neod: none of neod's cookies reaches it, and neod says who may frame it. */
+	app = false,
 ): Record<string, unknown> {
 	const requestHeaders: Record<string, unknown> = {
 		set: {
@@ -251,15 +288,8 @@ function reverseProxy(
 		},
 	};
 	const headers: Record<string, unknown> = { request: requestHeaders };
-	if (app?.desktopOnly) {
-		// The grant never reaches the app: stripped from every `Cookie` line, first or later in the line (spike 4.4).
-		requestHeaders.replace = {
-			Cookie: [
-				{ search_regexp: `^${SVC_COOKIE}=[^;]*;?\\s*`, replace: "" },
-				{ search_regexp: `;\\s*${SVC_COOKIE}=[^;]*`, replace: "" },
-			],
-		};
-	}
+	// Stripped from every `Cookie` line (spike 4.4), also on an open address: its app may have had grants before.
+	if (app) requestHeaders.replace = { Cookie: NEOD_COOKIE_STRIP };
 	if (app) {
 		// The app's own framing policy goes (an internal app is framed by the panel, FA): `X-Frame-Options` is removed and
 		// `frame-ancestors` is cut out of its Content-Security-Policy lines, every other directive stays. neo's own
@@ -282,6 +312,15 @@ function reverseProxy(
 	if (transport) handler.transport = transport;
 	return handler;
 }
+
+/** Browsers keep to https for this host from then on. This host only. */
+const HSTS = {
+	handler: "headers",
+	response: {
+		deferred: true,
+		set: { "Strict-Transport-Security": ["max-age=31536000"] },
+	},
+};
 
 /** The `@id` of the panel's route: the uninstaller deletes it by this id from the Caddy that keeps running. */
 export const PANEL_ROUTE_ID = "neo-panel";
@@ -324,7 +363,7 @@ function route(
 				...(ranges ? { remote_ip: { ranges } } : {}),
 			},
 		],
-		handle: [reverseProxy(upstream)],
+		handle: [stripIdentity({ toNeod: true }), HSTS, reverseProxy(upstream)],
 		terminal: true,
 	};
 }
@@ -345,13 +384,55 @@ function appRoute(
 			},
 		],
 		handle: [
+			stripIdentity(),
 			frameAncestorsHeader(frameAncestors),
 			...sleep,
-			reverseProxy(upstream, { desktopOnly: false }),
+			reverseProxy(upstream, true),
 		],
 		terminal: true,
 	};
 }
+
+/** The sign-in host: everything on it goes to neod's sign-in socket, which serves its few addresses and nothing else. */
+function signInRoute(host: string, socket: string): Record<string, unknown> {
+	return {
+		match: [{ host: [host] }],
+		handle: [
+			stripIdentity(),
+			HSTS,
+			{
+				handler: "reverse_proxy",
+				upstreams: [{ dial: `unix/${socket}` }],
+				headers: {
+					request: {
+						set: {
+							"X-Neo-Listener": ["app-login"],
+							"X-Forwarded-For": ["{http.vars.client_ip}"],
+						},
+					},
+				},
+				transport: {
+					protocol: "http",
+					dial_timeout: "2s",
+					response_header_timeout: "10s",
+				},
+			},
+		],
+		terminal: true,
+	};
+}
+
+/**
+ * The headers that say who signed in, copied from the check's 2xx answer onto the request, each only when the answer has
+ * it (the shape Caddy's own `forward_auth` produces). What a visitor sent under these names is gone before.
+ */
+const copyIdentity = COPIED_HEADERS.map((name) => {
+	const value = `{http.reverse_proxy.header.${name}}`;
+	return {
+		match: [{ not: [{ vars: { [value]: [""] } }] }],
+		handle: [{ handler: "headers", request: { set: { [name]: [value] } } }],
+	};
+});
 
 /** A request to neo's service-auth listener: same loopback proxy shape for the well-known path and the auth subrequest. */
 function svcAuthProxy(
@@ -383,7 +464,7 @@ function svcAuthProxy(
 /**
  * The route of a desktop-only app (`auth: "neo"`): one `subroute` handler (M0, `desktop-forward-auth-spike.md` section 3).
  * 1. `/.well-known/neo-desktop/*` goes to neo's listener and never to the app (the ticket exchange).
- * 2. Everything else asks the listener first (`GET /check` with the original method, host, URI and upgrade). Only a 2xx
+ * 2. Everything else asks the listener first (`GET /check/address` with the original method, host, URI and upgrade). Only a 2xx
  *    continues; every other answer (and a dead, hung or garbling listener) is written to the client as it came and the
  *    app is never asked. The `handle_response` must match the 2xx class and nothing else: a matcher for 4xx or none at
  *    all is an authentication bypass (the denial matrix of the real-host spike sees both).
@@ -397,9 +478,18 @@ function desktopOnlyRoute(
 	svcAuthSocket: string,
 	frameAncestors: string[],
 	sleep: Record<string, unknown>[],
+	/** A `login` address: also neod's sign-in paths, and who signed in is handed to the app. */
+	login = false,
 ): Record<string, unknown> {
 	const wellKnown = {
-		match: [{ path: [`${SVC_WELL_KNOWN}*`] }],
+		match: [
+			{
+				path: [
+					`${SVC_WELL_KNOWN}*`,
+					...(login ? [`${LOGIN_WELL_KNOWN}*`] : []),
+				],
+			},
+		],
 		handle: [svcAuthProxy(svcAuthSocket, {})],
 		terminal: true,
 	};
@@ -407,14 +497,20 @@ function desktopOnlyRoute(
 		...svcAuthProxy(svcAuthSocket, {
 			"X-Forwarded-Method": ["{http.request.method}"],
 			"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"],
+			// The address as it was asked for: open paths and where a sign-in ends go by it. Every protected route
+			// writes it, so an address whose sign-in changed is served rightly by the route that is still loaded.
+			"X-Neo-Uri": ["{http.request.uri}"],
 		}),
-		rewrite: { method: "GET", uri: "/check" },
+		rewrite: { method: "GET", uri: CHECK_PATH },
 		handle_response: [
 			{
 				match: { status_code: [2] },
 				// Caddy's own adapter output for the 2xx case: a route with a no-op handler, so continuing does not
 				// depend on an unspecified edge of an empty `routes`.
-				routes: [{ handle: [{ handler: "vars" }] }],
+				routes: [
+					{ handle: [{ handler: "vars" }] },
+					...(login ? copyIdentity : []),
+				],
 			},
 		],
 	};
@@ -426,6 +522,7 @@ function desktopOnlyRoute(
 			},
 		],
 		handle: [
+			stripIdentity(),
 			{
 				handler: "subroute",
 				routes: [
@@ -436,7 +533,7 @@ function desktopOnlyRoute(
 							frameAncestorsHeader(frameAncestors),
 							// Only after the grant check: whoever may not use the app cannot wake it either.
 							...sleep,
-							reverseProxy(upstream, { desktopOnly: true }),
+							reverseProxy(upstream, true),
 						],
 						terminal: true,
 					},
@@ -453,9 +550,16 @@ function errorRoutes(
 	frameAncestors: readonly string[] | null,
 	/** The internal server's: a failure of neo's sign-in check (its listener socket) is not the app's. */
 	svcAuthSocket?: string,
+	/** The internal server's: the sign-in host has no app behind it. */
+	signInSocket?: string,
 ): Record<string, unknown> {
 	return {
 		routes: [
+			...(signInSocket === undefined
+				? []
+				: pageRoutes(SIGN_IN_DOWN, null, {
+						expression: authDownExpression(signInSocket),
+					})),
 			...(svcAuthSocket === undefined
 				? []
 				: pageRoutes(AUTH_DOWN, frameAncestors, {
@@ -613,6 +717,13 @@ function tunnelServer(
 				},
 			],
 			handle: [
+				// the panel's public name is the only one that leads to neod with neod's own page behind it
+				stripIdentity({
+					cloudflareAccess: r.cloudflareAccess === true,
+					toNeod: r.to.kind === "ingress" && r.pathPrefix === null,
+				}),
+				// the panel's public name
+				...(r.to.kind === "ingress" && r.pathPrefix === null ? [HSTS] : []),
 				...(r.to.kind === "upstream"
 					? sleepHandlers(sleep, `public:${r.host}`)
 					: []),
@@ -671,6 +782,13 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 			frameAncestors.every((o) => HTTPS_ORIGIN.test(o)),
 		"the panel origins of the frame-ancestors",
 	);
+
+	const signInSocket = input.appLogin?.socket;
+	if (signInSocket !== undefined)
+		mustBe(
+			/^\/[A-Za-z0-9._/-]{1,200}\.sock$/.test(signInSocket),
+			"the sign-in socket",
+		);
 
 	const sleep = input.sleep?.routes.size ? input.sleep : undefined;
 	if (sleep) {
@@ -735,6 +853,14 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 			null,
 			PANEL_ROUTE_ID,
 		),
+		...(input.appLogin
+			? [
+					signInRoute(
+						internalHost(LOGIN_LABEL, input.names),
+						input.appLogin.socket,
+					),
+				]
+			: []),
 		...[...input.routes]
 			.sort((a, b) => a.label.localeCompare(b.label))
 			.map((r) =>
@@ -755,6 +881,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 							svcAuthSocket,
 							frameAncestors,
 							sleepHandlers(sleep, `private:${r.id}`),
+							r.auth === "login",
 						),
 			),
 		// A name whose access did not admit the client is a 403 that says so; only a name nobody serves is a 404.
@@ -800,10 +927,16 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 			// One wildcard certificate, no certificate per name: a per-name certificate would also put every
 			// name into the public certificate transparency logs. Redirects from port 80 stay on (Caddy's own).
 			automatic_https: { disable_certificates: true },
+			...(input.appLogin ? { max_header_bytes: CADDY_MAX_HEADER_BYTES } : {}),
 			// Strict SNI: a handshake for a name outside the zone (or without a name) fails.
 			tls_connection_policies: [{ match: { sni: [wildcard] } }],
 			routes,
-			errors: errorRoutes(UPSTREAM_DOWN, frameAncestors, svcAuthSocket),
+			errors: errorRoutes(
+				UPSTREAM_DOWN,
+				frameAncestors,
+				svcAuthSocket,
+				signInSocket,
+			),
 			...sleepServerLogs(
 				input.routes
 					.filter((r) => sleep?.routes.has(`private:${r.id}`))

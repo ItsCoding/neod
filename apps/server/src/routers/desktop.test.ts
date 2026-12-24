@@ -46,6 +46,7 @@ let desktop: DesktopServices;
 let features: string[];
 let active: boolean;
 let csrfOk: boolean;
+let confirmed: boolean;
 let mode: "gateway" | "interim";
 let probed: string[];
 let iconAsked: string[];
@@ -81,13 +82,18 @@ beforeEach(async () => {
 		caddy,
 		units: createMockUnits(["neo-caddy.service"]),
 		addresses: createMockAddresses({ tailscale: createMockTailscale() }),
+		appLoginSocket: "/run/neo/app-login.sock",
 		panelPort: 8080,
 		issuer: "internal",
 		acmeCa: "production",
 		tokenFile: join(dir, "caddy", "cf-dns-token"),
 		cloudflare: { api: fake.api },
 		debounceMs: 1,
-		probe: async () => null,
+		probe: async () => ({
+			issuer: "Test CA",
+			notAfter: T0 + 90 * 86_400_000,
+			sans: ["*.lab.example.test"],
+		}),
 	});
 	await gateway.configure({ names: NAMES, token: TOKEN });
 	grants = new ServiceGrants({
@@ -147,6 +153,7 @@ beforeEach(async () => {
 	features = ["gateway", "desktop", "desktop.services"];
 	active = true;
 	csrfOk = true;
+	confirmed = false;
 	mode = "gateway";
 });
 afterEach(async () => {
@@ -176,6 +183,11 @@ const ctx = (signedIn = true, over: Partial<Context> = {}): Context =>
 			config: { features },
 			auth: {
 				isActive: () => active,
+				consumeCritical: () => {
+					if (!confirmed)
+						throw new NeoError("FORBIDDEN", "Confirm with your password");
+					confirmed = false;
+				},
 			},
 		},
 		csrf: { valid: () => csrfOk },
@@ -527,6 +539,89 @@ describe("desktop.services.setAuth", () => {
 			{ action: "desktop.service.auth neo", target: "notes" },
 		]);
 		expect(db.select().from(audit).all()).toHaveLength(2);
+	});
+
+	test("to `login` the session is enough, and a switch Caddy did not take is retried like the one to desktop-only", async () => {
+		const r = await stackRoute("notes", "notes", "none");
+		const load = caddy.load.bind(caddy);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		const set = () =>
+			caller().desktop.services.setAuth({ routeId: r.id, auth: "login" });
+		await expect(set()).rejects.toSatisfy(isCode("UNAVAILABLE"));
+		expect(gateway.routes()[0]?.auth).toBe("login");
+		await expect(set()).rejects.toSatisfy(isCode("UNAVAILABLE"));
+		caddy.load = load;
+		await set();
+		expect(JSON.stringify(await caddy.config())).toContain("handle_response");
+	});
+
+	test("an address behind the sign-in is taken off it by neither value", async () => {
+		const r = await stackRoute("notes", "notes", "none");
+		await caller().desktop.services.setAuth({ routeId: r.id, auth: "login" });
+		for (const auth of ["none", "neo"] as const)
+			await expect(
+				caller().desktop.services.setAuth({ routeId: r.id, auth }),
+			).rejects.toThrow(/sign-in with neod/);
+		expect(gateway.routes()[0]?.auth).toBe("login");
+	});
+
+	test("opening an address beside one that asks for sign-in takes the owner's step", async () => {
+		features.push("app-login");
+		const guarded = await stackRoute("notes", "notes", "neo", "aaaaaaaaaaaa");
+		const side = await stackRoute("notes", "side", "neo", "bbbbbbbbbbbb");
+		await caller().desktop.services.setAuth({
+			routeId: guarded.id,
+			auth: "login",
+		});
+		await expect(
+			caller().desktop.services.setAuth({ routeId: side.id, auth: "none" }),
+		).rejects.toThrow(/notes asks for sign-in with neod.*widen: true/s);
+		expect(gateway.routes().find((r) => r.id === side.id)?.auth).toBe("neo");
+		// what the panel's switch sends: the password is asked first, and the retry opens it
+		const asked = { routeId: side.id, auth: "none" as const, widen: true };
+		await expect(caller().desktop.services.setAuth(asked)).rejects.toThrow(
+			/Confirm with your password/,
+		);
+		confirmed = true;
+		await caller().desktop.services.setAuth(asked);
+		expect(gateway.routes().find((r) => r.id === side.id)?.auth).toBe("none");
+		expect(confirmed).toBe(false);
+	});
+
+	test("with no address behind the sign-in, or without the feature, opening one needs the session only", async () => {
+		const first = await stackRoute("notes", "notes", "neo", "aaaaaaaaaaaa");
+		const side = await stackRoute("notes", "side", "neo", "bbbbbbbbbbbb");
+		const open = () =>
+			caller().desktop.services.setAuth({ routeId: side.id, auth: "none" });
+		const authOfSide = () =>
+			gateway.routes().find((r) => r.id === side.id)?.auth;
+
+		features.push("app-login");
+		await open();
+		expect(authOfSide()).toBe("none");
+
+		// an address left behind the sign-in from a time when the feature was on
+		await caller().desktop.services.setAuth({ routeId: side.id, auth: "neo" });
+		await caller().desktop.services.setAuth({
+			routeId: first.id,
+			auth: "login",
+		});
+		features = features.filter((f) => f !== "app-login");
+		await open();
+		expect(authOfSide()).toBe("none");
+	});
+
+	test("`widen` asks for no password where no sign-in lies beside", async () => {
+		features.push("app-login");
+		const r = await stackRoute("notes", "notes", "neo");
+		await caller().desktop.services.setAuth({
+			routeId: r.id,
+			auth: "none",
+			widen: true,
+		});
+		expect(gateway.routes().find((x) => x.id === r.id)?.auth).toBe("none");
 	});
 
 	test("setting what it already is changes nothing", async () => {

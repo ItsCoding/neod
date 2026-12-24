@@ -229,7 +229,8 @@ export function WebView({
 
 	// The one message that is believed: the frame's own "my grant is dead" (spec 5.4 step 5).
 	useEffect(() => {
-		if (!frameable || auth !== "neo") return;
+		// Every address that asks for a sign-in has a grant that can die, `neo` and `login` alike.
+		if (!frameable || auth === "none") return;
 		const onMessage = (event: MessageEvent) => {
 			if (!isAuthSignal(event, iframeRef.current?.contentWindow, origin))
 				return;

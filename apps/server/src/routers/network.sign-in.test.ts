@@ -1,0 +1,473 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	createMockAddresses,
+	createMockCaddy,
+	createMockTailscale,
+	createMockUnits,
+} from "@neo/host";
+import { DEFAULT_LOGIN_POLICY, type LoginPolicy, NeoError } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	type FakeCloudflare,
+	startFakeCloudflare,
+} from "../../../../tests/fakes/fake-cloudflare.js";
+import { clientOf } from "../app-login/clients.js";
+import type { Context } from "../context.js";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+import { audit, stack } from "../db/schema.js";
+import { Gateway } from "../gateway/service.js";
+import { appRouter } from "./index.js";
+
+// The sign-in settings of an address: the one place where an address is opened to more, and what it takes there.
+
+const TOKEN = "cf_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
+const NAMES = { base: "example.test", sub: "lab" };
+const T0 = 1_800_000_000_000;
+const MACHINE = "00000000-0000-4000-8000-000000000001";
+
+let dir: string;
+let fake: FakeCloudflare;
+let db: ReturnType<typeof openDb>;
+let gateway: Gateway;
+let caddy: ReturnType<typeof createMockCaddy>;
+let features: string[];
+let confirmed: boolean;
+let seen: { status: number; location: string | null } | null;
+let asked: string[];
+let stackCalls: unknown[][];
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "neo-sign-in-"));
+	fake = await startFakeCloudflare({
+		zones: ["example.test"],
+		tokens: { [TOKEN]: {} },
+	});
+	db = openDb(":memory:");
+	runMigrations(db);
+	seen = null;
+	asked = [];
+	caddy = createMockCaddy();
+	gateway = new Gateway({
+		db,
+		clock: () => T0,
+		caddy,
+		units: createMockUnits(["neo-caddy.service"]),
+		addresses: createMockAddresses({ tailscale: createMockTailscale() }),
+		panelPort: 8080,
+		issuer: "internal",
+		acmeCa: "production",
+		tokenFile: join(dir, "caddy", "cf-dns-token"),
+		cloudflare: { api: fake.api },
+		debounceMs: 1,
+		probe: async () => ({
+			issuer: "Test CA",
+			notAfter: T0 + 90 * 86_400_000,
+			sans: ["*.lab.example.test"],
+		}),
+		visitorRequest: async (_address, host) => {
+			asked.push(host);
+			return seen;
+		},
+		appLoginSocket: "/run/neo/app-login.sock",
+	});
+	await gateway.configure({ names: NAMES, token: TOKEN });
+	features = ["gateway", "app-login"];
+	confirmed = false;
+	stackCalls = [];
+});
+afterEach(async () => {
+	gateway.stop();
+	await fake.close();
+	db.$client.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const publishing = {
+	setAuth: async (
+		id: string,
+		slot: string,
+		auth: "none" | "neo" | "login",
+		options?: { widen?: boolean },
+	) => {
+		stackCalls.push([id, slot, auth, options]);
+		const route = gateway.routesOf("stack", id)[0];
+		await gateway.setRouteAuth(route?.id as string, auth, options);
+	},
+};
+
+const ctx = (over: Partial<Context> = {}): Context =>
+	({
+		session: { id: "s1", ownerId: "owner", expiresAt: T0 + 3_600_000 },
+		ip: "10.0.0.9",
+		network: "lan",
+		peer: "127.0.0.1",
+		forwardedProto: "https",
+		listener: "internal",
+		origin: "https://neo.lab.example.test",
+		policy: { transportMode: () => "gateway" },
+		services: { gateway, publishing },
+		deps: {
+			db,
+			clock: () => T0,
+			config: { features },
+			auth: {
+				isActive: () => true,
+				consumeCritical: () => {
+					if (!confirmed)
+						throw new NeoError("FORBIDDEN", "Confirm with your password");
+					confirmed = false;
+				},
+			},
+		},
+		csrf: { valid: () => true },
+		csrfHeader: "csrf",
+		...over,
+	}) as unknown as Context;
+
+const api = (over: Partial<Context> = {}) =>
+	appRouter.createCaller(ctx(over)).network.gateway.route;
+
+const code = (error: unknown) =>
+	(error as { cause?: { code?: string } }).cause?.code ??
+	(error as { code?: string }).code;
+
+async function addressOf(
+	kind: "stack" | "machine" | "app",
+	name = "paperless",
+) {
+	if (kind === "stack")
+		db.insert(stack)
+			.values({
+				id: name,
+				name,
+				sourceKind: "inline",
+				source: { kind: "inline" },
+				tags: [],
+				autoDeploy: {},
+				restartPolicy: "unless-stopped",
+				hooks: {},
+				limits: {},
+				createdAt: 1,
+				updatedAt: 1,
+			} as unknown as typeof stack.$inferInsert)
+			.run();
+	const owner =
+		kind === "stack"
+			? ({ kind, id: name } as const)
+			: kind === "machine"
+				? ({ kind, uuid: MACHINE } as const)
+				: ({ kind, id: kind === "app" ? "nasappnasapp" : name } as const);
+	return (
+		await gateway.putRoute({
+			owner,
+			label: name,
+			upstream: {
+				host: "172.30.1.2",
+				port: 80,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+		})
+	).id;
+}
+
+const policy = (change: Partial<LoginPolicy> = {}): LoginPolicy => ({
+	...DEFAULT_LOGIN_POLICY,
+	...change,
+});
+const authOf = (id: string) => gateway.routes().find((r) => r.id === id)?.auth;
+const actions = () =>
+	db
+		.select()
+		.from(audit)
+		.all()
+		.map((row) => `${row.action} ${row.target ?? ""}`.trim());
+const addPort = (name: string) =>
+	db
+		.update(stack)
+		.set({ direct: { service: "web", containerPort: 80, hostPort: 8000 } })
+		.run() && name;
+
+describe("to sign-in with neod", () => {
+	test("narrowing needs no password, and the view says what holds", async () => {
+		const id = await addressOf("stack");
+		await expect(api().get({ id })).resolves.toEqual({
+			id,
+			label: "paperless",
+			auth: "none",
+			policy: null,
+			ports: { seen: true, direct: [] },
+			portsConfirmed: false,
+			identity: "off",
+		});
+		await expect(api().set({ id, auth: "login" })).resolves.toMatchObject({
+			auth: "login",
+			policy: DEFAULT_LOGIN_POLICY,
+			identity: "off",
+		});
+		expect(authOf(id)).toBe("login");
+		expect(actions()).toContain("gateway.route.sign-in login paperless");
+	});
+
+	test("a stack's name is switched by way of its stack, so a deploy keeps it", async () => {
+		const id = await addressOf("stack");
+		await api().set({ id, auth: "login" });
+		expect(stackCalls).toEqual([["paperless", "", "login", { widen: false }]]);
+	});
+
+	test("asked again while Caddy does not take it, the answer is again that the app is open", async () => {
+		const id = await addressOf("app", "nas");
+		const load = caddy.load.bind(caddy);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		for (const attempt of [1, 2])
+			await expect(
+				api().set({ id, auth: "login" }),
+				`attempt ${attempt}`,
+			).rejects.toThrow(/still open/);
+		caddy.load = load;
+		await expect(api().set({ id, auth: "login" })).resolves.toMatchObject({
+			auth: "login",
+		});
+	});
+
+	test("new rules for an address that has the sign-in are in the log also when Caddy does not load", async () => {
+		const id = await addressOf("app", "nas");
+		await api().set({ id, auth: "login" });
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		// another change waits to be loaded, so the next apply has something to do
+		await addressOf("stack");
+		const lines = () => db.select().from(audit).all().length;
+		const before = lines();
+		const error = await api()
+			.set({
+				id,
+				auth: "login",
+				policy: { ...DEFAULT_LOGIN_POLICY, require: "passkey" },
+			})
+			.then(
+				() => null,
+				(e: unknown) => e as Error,
+			);
+		expect(error?.message).toMatch(/could not load its configuration/);
+		expect(error?.message).not.toMatch(/still open/);
+		expect(lines()).toBe(before + 1);
+	});
+
+	test("without the feature nothing is set to it", async () => {
+		const id = await addressOf("app", "nas");
+		features = ["gateway"];
+		await expect(api().set({ id, auth: "login" })).rejects.toThrow(
+			/not switched on/,
+		);
+		expect(authOf(id)).toBe("none");
+	});
+
+	test("there is no setting for the panel's own, for VS Code or for an address that is not", async () => {
+		await expect(api().get({ id: "nosuchroute1" })).rejects.toSatisfy(
+			(e) => code(e) === "NOT_FOUND",
+		);
+	});
+});
+
+describe("opening to more", () => {
+	const opening: [
+		string,
+		LoginPolicy,
+		"none" | "neo" | "login",
+		LoginPolicy?,
+	][] = [
+		["to everyone", policy(), "none"],
+		["to desktop-only", policy(), "neo"],
+		[
+			"a passkey no longer asked",
+			policy({ require: "passkey" }),
+			"login",
+			policy(),
+		],
+		["the home network passing", policy(), "login", policy({ skipLan: true })],
+		["a new open path", policy(), "login", policy({ openPaths: ["/api/*"] })],
+	];
+
+	test.each(opening)(
+		"%s takes `widen` and the password",
+		async (_name, before, auth, after) => {
+			const id = await addressOf("app", "nas");
+			// the strictest start: nothing here opens anything compared to an open address
+			await api().set({ id, auth: "login", policy: before });
+			const change = { id, auth, ...(after ? { policy: after } : {}) };
+			const stands = async () => {
+				expect(authOf(id)).toBe("login");
+				await expect(api().get({ id })).resolves.toMatchObject({
+					policy: before,
+				});
+			};
+			await expect(api().set(change)).rejects.toThrow(/widen: true/);
+			await stands();
+			await expect(api().set({ ...change, widen: true })).rejects.toThrow(
+				/Confirm with your password/,
+			);
+			await stands();
+			confirmed = true;
+			await api().set({ ...change, widen: true });
+			expect(authOf(id)).toBe(auth);
+			expect(confirmed).toBe(false);
+			expect(actions()).toContain(`gateway.route.sign-in ${auth} widened nas`);
+		},
+	);
+
+	test("never by an API token or the Assistant, whatever they say", async () => {
+		const id = await addressOf("app", "nas");
+		await api().set({ id, auth: "login" });
+		confirmed = true;
+		for (const over of [{ apiToken: {} }, { assistant: {} }])
+			await expect(
+				api(over as Partial<Context>).set({ id, auth: "none", widen: true }),
+			).rejects.toBeDefined();
+		expect(authOf(id)).toBe("login");
+		expect(confirmed).toBe(true);
+	});
+
+	test("a stack's name is opened by way of its stack too", async () => {
+		const id = await addressOf("stack");
+		await api().set({ id, auth: "login" });
+		confirmed = true;
+		await api().set({ id, auth: "none", widen: true });
+		expect(stackCalls.at(-1)).toEqual([
+			"paperless",
+			"",
+			"none",
+			{ widen: true },
+		]);
+		expect(authOf(id)).toBe("none");
+	});
+
+	test("narrowing needs neither, and a password is not spent", async () => {
+		const id = await addressOf("app", "nas");
+		await api().set({ id, auth: "login" });
+		confirmed = true;
+		await api().set({
+			id,
+			auth: "login",
+			policy: policy({ require: "passkey" }),
+			widen: true,
+		});
+		expect(confirmed).toBe(true);
+	});
+
+	test("works without the feature too, as the way back", async () => {
+		const id = await addressOf("app", "nas");
+		await api().set({ id, auth: "login" });
+		features = ["gateway"];
+		confirmed = true;
+		await api().set({ id, auth: "none", widen: true });
+		expect(authOf(id)).toBe("none");
+	});
+});
+
+describe("telling the app", () => {
+	const telling = policy({ tellApp: true });
+
+	test("is refused with a direct port", async () => {
+		const id = await addressOf("stack");
+		addPort("paperless");
+		await expect(
+			api().set({ id, auth: "login", policy: telling }),
+		).rejects.toThrow(/also has a direct port \(8000\)/);
+		await expect(
+			api().set({ id, auth: "login", policy: telling, confirmUnknown: true }),
+		).rejects.toThrow(/direct port/);
+		expect(authOf(id)).toBe("none");
+	});
+
+	test("a port added later is said at once", async () => {
+		const id = await addressOf("stack");
+		await api().set({ id, auth: "login", policy: telling });
+		await expect(api().get({ id })).resolves.toMatchObject({
+			identity: "told",
+		});
+		addPort("paperless");
+		await expect(api().get({ id })).resolves.toMatchObject({
+			ports: { seen: true, direct: [8000] },
+			identity: "held-direct-port",
+		});
+	});
+
+	test.each(["machine", "app"] as const)(
+		"for a %s the owner's word is needed once, and kept",
+		async (kind) => {
+			const id = await addressOf(kind, "nas");
+			await expect(
+				api().set({ id, auth: "login", policy: telling }),
+			).rejects.toThrow(/confirmUnknown/);
+			await api().set({
+				id,
+				auth: "login",
+				policy: telling,
+				confirmUnknown: true,
+			});
+			await expect(api().get({ id })).resolves.toMatchObject({
+				ports: { seen: false, direct: [] },
+				portsConfirmed: true,
+				identity: "told",
+			});
+			await api().set({
+				id,
+				auth: "login",
+				policy: policy({ tellApp: true, require: "passkey" }),
+			});
+			const owner = gateway.routes().find((r) => r.id === id)?.owner;
+			expect(owner && clientOf(db, owner)?.portsConfirmed).toBe(true);
+		},
+	);
+});
+
+describe("the owner's word about ports", () => {
+	test("is taken from the panel alone, not from an API token or the Assistant", async () => {
+		const id = await addressOf("app", "nas");
+		const word = {
+			id,
+			auth: "login" as const,
+			policy: policy({ tellApp: true }),
+			confirmUnknown: true,
+		};
+		for (const over of [{ apiToken: {} }, { assistant: {} }])
+			await expect(
+				api(over as Partial<Context>).set(word),
+			).rejects.toBeDefined();
+		expect(authOf(id)).toBe("none");
+		await api().set(word);
+		expect(authOf(id)).toBe("login");
+	});
+});
+
+describe("what a visitor who is not signed in gets", () => {
+	test.each([
+		[
+			{
+				status: 302,
+				location: "https://login.lab.example.test/start?app=secret",
+			},
+			"sign-in",
+			"https://login.lab.example.test/start",
+		],
+		[{ status: 200, location: null }, "app", null],
+		[{ status: 302, location: "/login" }, "app", "/login"],
+		[{ status: 401, location: null }, "refused", null],
+		[{ status: 502, location: null }, "down", null],
+		[null, "down", null],
+	] as const)("%j", async (answer, outcome, to) => {
+		const id = await addressOf("app", "nas");
+		seen = answer;
+		const got = await api().check({ id });
+		expect(got).toMatchObject({ outcome, to, status: answer?.status ?? null });
+		expect(JSON.stringify(got)).not.toContain("secret");
+		expect(asked).toEqual(["nas.lab.example.test"]);
+	});
+});

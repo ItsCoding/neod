@@ -106,13 +106,13 @@ describe("route auth and the app owner", () => {
 		updatedAt: 1,
 	};
 
-	test("a route without auth is `none`; only none and neod exist", () => {
+	test("a route without auth is `none`; only none, neo and login exist", () => {
 		expect(GatewayRoute.parse(route).auth).toBe("none");
 		expect(GatewayRoute.parse({ ...route, auth: "neo" }).auth).toBe("neo");
 		expect(GatewayRoute.safeParse({ ...route, auth: "all" }).success).toBe(
 			false,
 		);
-		expect(RouteAuth.options).toEqual(["none", "neo"]);
+		expect(RouteAuth.options).toEqual(["none", "neo", "login"]);
 	});
 
 	test("the app owner id is the 12-character id of its row", () => {
