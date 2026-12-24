@@ -166,10 +166,13 @@ that runs longer than `MEMORY_BENCH_ENGINE_MINUTES` (300) is ended; its partial 
 that fails, so run the engines one call at a time:
 
 ```sh
-for stage in sqlite-vec sqlite-per-project vec1-per-project lancedb qdrant zvec-per-project compare-words; do
+for stage in sqlite-vec sqlite-per-project vec1-per-project lancedb qdrant compare-words; do
 	sh scripts/memory-bench/run.sh "$stage"
 done
 ```
+
+`zvec-per-project` is not part of the million run, and `all` leaves it out: in the rehearsal with 100,000 pieces (no final
+numbers) one search over 300 projects took 228 s and loading peaked at 2.3 GB. It still runs when named.
 
 The index is built anew in `engines/<name>/` of the data folder. `results/exact.json` holds the exact neighbours all engines
 are compared with, `results/engine-<name>.partial.json` what was measured before a run died. A stored result is only used again

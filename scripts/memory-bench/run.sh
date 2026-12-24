@@ -3,7 +3,7 @@
 # Data goes to $MEMORY_BENCH_DIR (default ~/.cache/neod-memory-bench), never into the repository.
 set -eu
 
-# Every stage, in the order `all` runs them. A new one is a name here and a function stage_<name> below.
+# Every stage, in the order `all` runs them (it leaves out zvec-per-project). A new one is a name here and a function stage_<name> below.
 STAGES="prepare check models speed vectors"
 
 # `prepare` downloads the pinned sources and model files: the only stage with network.
@@ -150,9 +150,11 @@ usage() {
 }
 
 [ $# -gt 0 ] || usage
+# `all` leaves out zvec-per-project: with the million pieces one search over many projects takes minutes. It runs when named.
 if [ "$1" = all ]; then
-	# shellcheck disable=SC2086
-	set -- $STAGES
+	# The names are words.
+	# shellcheck disable=SC2046,SC2086
+	set -- $(printf '%s\n' $STAGES | grep -vx zvec-per-project)
 fi
 for stage in "$@"; do
 	case " $STAGES " in

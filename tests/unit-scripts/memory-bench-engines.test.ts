@@ -173,6 +173,18 @@ describe("run.sh for the databases", () => {
 		]);
 		expect(runs()[0]).toContain("--network none");
 	});
+	// One search over many projects takes minutes there: not part of the measurement of the million.
+	test("leaves zvec-per-project out of all, but runs it when named", () => {
+		const env = {
+			MEMORY_BENCH_SAMPLE_SECONDS: "0",
+			MEMORY_BENCH_MAX_BUSY: "100000",
+		};
+		expect(run("all", env).status).toBe(0);
+		const all = runs().join("\n");
+		expect(all).toContain("node bench-engine.mjs vec1-per-project");
+		expect(all).toContain("node compare-words.mjs");
+		expect(all).not.toContain("zvec");
+	});
 	test("compares the word searches of the stored results", () => {
 		expect(run("compare-words").status).toBe(0);
 		expect(runs()[0]).toContain("node compare-words.mjs");
