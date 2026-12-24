@@ -1,5 +1,5 @@
 import type { GatewayRoute, RouteOwner } from "@neo/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { appPublic, publicHostname, stackExposure } from "../db/schema.js";
 import { clientOf } from "./clients.js";
@@ -39,11 +39,27 @@ export interface PublicTarget {
 	port: number | null;
 }
 
-/** The place the owner confirms nothing else reaches; another machine or port is not confirmed any more. */
+/** The place the owner confirms nothing else reaches; another machine, service or port is not confirmed any more. */
 export const targetOf = (name: PublicTarget): string =>
 	name.kind === "machine"
 		? `machine:${name.machineId}:${name.port}`
-		: `stack:${name.stackId}`;
+		: `stack:${name.stackId}:${name.service}:${name.port}`;
+
+/** Takes the owner's word back for every public name of a stack: something new reaches it (a direct port). */
+export function forgetPublicPortsWord(db: Db, stackId: string): void {
+	db.update(appPublic)
+		.set({ confirmedTarget: null })
+		.where(
+			inArray(
+				appPublic.hostnameId,
+				db
+					.select({ id: publicHostname.id })
+					.from(publicHostname)
+					.where(eq(publicHostname.stackId, stackId)),
+			),
+		)
+		.run();
+}
 
 /**
  * The id the passes of a public name are made for: that of the address at home that asks for sign-in and leads to the

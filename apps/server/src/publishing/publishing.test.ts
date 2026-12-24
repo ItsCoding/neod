@@ -1382,6 +1382,80 @@ describe("publishing: nothing opens beside a name that asks for sign-in", {
 		expect(asked).toEqual(["blog", "blog", "blog"]);
 	});
 
+	/** A public name for anyone of the stack's service `api`. */
+	const openName = () =>
+		h.db
+			.insert(publicHostname)
+			.values({
+				id: "p-api",
+				stackId: h.service.store.byName("blog")?.id ?? "",
+				kind: "stack",
+				hostname: "api.example.test",
+				zone: "example.test",
+				service: "api",
+				port: 8080,
+				access: { mode: "public" },
+				createdAt: h.now.value,
+			})
+			.run();
+
+	test("a change that opens two things beside the sign-in asks once: a password counts once", async () => {
+		const { login } = await guarded();
+		openName();
+		const change = { name: "blog", id: login, service: "api" };
+		let asked = 0;
+		const allow = () => {
+			if (asked++ > 0)
+				throw new NeoError("INVALID", "Confirm with your password");
+		};
+		await publishing.updateInternal(change, { allow });
+		expect(asked).toBe(1);
+		asked = 0;
+		await publishing.addInternal(
+			{
+				name: "blog",
+				label: "second",
+				service: "api",
+				port: 8080,
+				auth: "login",
+			},
+			{ allow },
+		);
+		expect(asked).toBe(1);
+	});
+
+	test("a direct port takes back the owner's word about what reaches a public name", async () => {
+		await guarded();
+		openName();
+		h.db
+			.insert(appPublic)
+			.values({
+				hostnameId: "p-api",
+				tellApp: false,
+				confirmedTarget: "stack:x:api:8080",
+			})
+			.run();
+		const word = () => h.db.select().from(appPublic).get()?.confirmedTarget;
+		await publishing.setDirect({ ...direct, enabled: false });
+		expect(word()).toBe("stack:x:api:8080");
+		await publishing.setDirect(direct, { allow: () => {} });
+		expect(word()).toBeNull();
+	});
+
+	test("sign-in switched on beside a public name for anyone takes the owner's step", async () => {
+		const { open } = await guarded();
+		openName();
+		const id = h.service.store.byName("blog")?.id ?? "";
+		const stored = () => publishing.routes.exposure(id, open)?.auth;
+		const before = stored();
+		await expect(publishing.setAuth(id, open, "login")).rejects.toThrow(
+			/api\.example\.test lets anyone in/,
+		);
+		expect(stored()).toBe(before);
+		await publishing.setAuth(id, open, "login", { allow: () => {} });
+		expect(stored()).toBe("login");
+	});
+
 	test("over the API the Assistant and a token are refused; the panel needs widen and the password", async () => {
 		const { login } = await guarded();
 		let confirmed = true;

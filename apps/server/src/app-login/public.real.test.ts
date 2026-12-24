@@ -164,7 +164,7 @@ describe.skipIf(skipRealHost)(
 		const tell = (on: boolean) => {
 			const row = {
 				tellApp: on,
-				confirmedTarget: `stack:${STACK}`,
+				confirmedTarget: `stack:${STACK}:web:8080`,
 				passAudience: "a1b2".repeat(8),
 			};
 			db.insert(appPublic)

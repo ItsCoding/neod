@@ -183,7 +183,7 @@ const tell = (over: Partial<typeof appPublic.$inferInsert> = {}) => {
 	const row = {
 		tellApp: true,
 		passAudience: OWN_AUD,
-		confirmedTarget: `stack:${STACK}`,
+		confirmedTarget: `stack:${STACK}:web:8080`,
 		...over,
 	};
 	db.insert(appPublic)

@@ -26,6 +26,7 @@ import {
 	renewClient,
 	storedClient,
 } from "../app-login/clients.js";
+import { forgetPublicPortsWord } from "../app-login/public-names.js";
 import { publicNamesOfService } from "../app-login/public-rules.js";
 import { toldFields } from "../app-login/public-tell.js";
 import type { Db } from "../db/open.js";
@@ -1004,6 +1005,7 @@ export class Publishing {
 			this.pending(row, `the direct port ${input.hostPort} needs a deploy`);
 			// the word about ports neod cannot see was about the stack without this one
 			forgetPortsWord(this.d.db, "stack", row.id);
+			forgetPublicPortsWord(this.d.db, row.id);
 		}
 		this.d.stacks.touch(row.name);
 		return this.get(input.name);

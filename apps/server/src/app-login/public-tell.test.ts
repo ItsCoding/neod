@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { appPublic, publicHostname, stack } from "../db/schema.js";
-import { publicName } from "./public-names.js";
+import { publicName, targetOf } from "./public-names.js";
 import type { PublicState } from "./public-rules.js";
 import { heldOf, planTellApp, renewedAudience } from "./public-tell.js";
 
@@ -126,6 +126,17 @@ describe("switching Tell the app at a public name", () => {
 		// off and on again asks nothing: the word was given for this target
 		write(n, false);
 		expect(() => planTellApp(db, n, true, false)).not.toThrow();
+	});
+
+	test("the owner's word about a stack's name is about its service and port", () => {
+		const n = stored();
+		write(n, true, true);
+		const word = publicName(db, "h1").confirmedTarget;
+		const of = (over: Partial<PublicState>) =>
+			targetOf({ ...n, ...over, id: "h1" });
+		expect(of({})).toBe(word);
+		expect(of({ service: "api" })).not.toBe(word);
+		expect(of({ port: 9000 })).not.toBe(word);
 	});
 
 	test("a name that leads elsewhere gets new passes; a rename or another address keeps them", () => {
