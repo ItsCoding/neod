@@ -143,6 +143,11 @@ export function forgetPortsWord(
 		.run();
 }
 
+/** The sign-in pages call an address by its name: one that got another is called by the new one. */
+export function nameClient(db: Db, owner: RouteOwner, name: string): void {
+	db.update(appClient).set({ name }).where(ofOwner(owner)).run();
+}
+
 /** Takes back what let visitors pass without a sign-in: a later `login` of this owner starts without it. */
 export function closeOpenings(db: Db, now: number, owner: RouteOwner): void {
 	const row = db.select().from(appClient).where(ofOwner(owner)).get();

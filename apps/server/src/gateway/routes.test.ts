@@ -267,6 +267,17 @@ describe("RouteStore and an address that asks for sign-in with neod", () => {
 		});
 	});
 
+	test("its rules are called by the name the address has now", () => {
+		const routes = store();
+		put(routes, { auth: "login" });
+		const name = () => clientOf(db, stack("wiki"))?.name;
+		put(routes, { label: "handbook" });
+		expect(name()).toBe("handbook");
+		routes.remove(stack("wiki"));
+		put(routes, { auth: "login", label: "notes" });
+		expect(name()).toBe("notes");
+	});
+
 	test("rules that were set stay, also switched off", () => {
 		const routes = store();
 		saveClient(db, 1, stack("wiki"), {

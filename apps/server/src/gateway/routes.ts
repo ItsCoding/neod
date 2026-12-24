@@ -14,6 +14,7 @@ import {
 	closeOpenings,
 	ensureClient,
 	forgetPortsWord,
+	nameClient,
 } from "../app-login/clients.js";
 import type { Db } from "../db/open.js";
 import { appGrant, gatewayRoute, stackExposure } from "../db/schema.js";
@@ -286,6 +287,8 @@ export class RouteStore {
 			const auth = wanted ?? existing.auth;
 			if (placeOf(existing.upstream) !== placeOf(input.upstream))
 				forgetPortsWord(this.db, input.owner.kind, ref, slot);
+			if (existing.label !== input.label)
+				nameClient(this.db, input.owner, input.label);
 			this.db
 				.update(gatewayRoute)
 				.set({
@@ -321,6 +324,8 @@ export class RouteStore {
 			updatedAt: now,
 		};
 		this.db.insert(gatewayRoute).values(row).run();
+		// rules kept from an address this owner had before are called by the new one's name
+		nameClient(this.db, input.owner, input.label);
 		this.#follow(input.owner, input.label, row.auth, row.id);
 		return rowToRoute(row);
 	}
