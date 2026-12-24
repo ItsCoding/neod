@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
+import { rangeWords } from "./format";
 
 // Activity > Disk use: the sentence, the table and the list, what each kind of row opens to, the ranges and the box switch,
 // the first day, a box that is away, and names as a box may send them.
@@ -585,5 +586,21 @@ describe("Activity > Disk use", () => {
 		await user.click(opener(all, "photos"));
 		expect(within(all).getByText("photos-db-1")).toBeTruthy();
 		expect(within(all).getByText("All together")).toBeTruthy();
+	});
+});
+
+describe("the words of a range", () => {
+	it("steps back by days of the calendar, across a change of the clock", () => {
+		// 29 March 2027, 00:30 in Berlin: the clock went forward the night before
+		const at = Date.UTC(2027, 2, 28, 22, 30);
+		// the day before the seven days of this range
+		const since = Date.UTC(2027, 2, 22, 9);
+		expect(rangeWords({ at, range: "7", since }, "Europe/Berlin")).toBe(
+			"in the last 7 days",
+		);
+		// their first day
+		expect(
+			rangeWords({ at, range: "7", since: since + DAY }, "Europe/Berlin"),
+		).toBe("since 23 Mar 2027");
 	});
 });

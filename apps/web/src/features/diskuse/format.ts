@@ -8,8 +8,6 @@ import { dateText, whenText } from "@/features/disk/drives/health-format";
 // The words of Activity > Disk use. neod counts from the day it was installed, so a range is only named by its length where
 // the numbers reach back that far.
 
-const DAY_MS = 86_400_000;
-
 /** `2026-12-24` in the server's zone. */
 const dayOf = (at: number, timeZone: string | undefined): string =>
 	new Intl.DateTimeFormat("en-CA", {
@@ -42,13 +40,19 @@ export function sinceWords(
 		: `since ${dateText(since, timeZone)}`;
 }
 
+/** The day `back` days of the calendar before `day`: a day with a change of the clock is not 24 hours long. */
+function daysBefore(day: string, back: number): string {
+	const [y = 0, m = 0, d = 0] = day.split("-").map(Number);
+	return new Date(Date.UTC(y, m - 1, d - back)).toISOString().slice(0, 10);
+}
+
 /** What the sentence's numbers are of: "today", "in the last 7 days", or since when where neod has not counted that long. */
 export function rangeWords(
 	view: Pick<DiskUseView, "at" | "range" | "since">,
 	timeZone: string | undefined,
 ): string {
 	const days = DISK_USE_RANGE_DAYS[view.range];
-	const first = dayOf(view.at - (days - 1) * DAY_MS, timeZone);
+	const first = daysBefore(dayOf(view.at, timeZone), days - 1);
 	if (view.since !== null && dayOf(view.since, timeZone) >= first)
 		return sinceWords(view, view.since, timeZone);
 	return view.range === "today" ? "today" : `in the last ${days} days`;
