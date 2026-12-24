@@ -9,7 +9,7 @@ import { Tabs } from "@/components/ui/tabs";
 import { signInListKey, useAppLogin } from "@/features/app-access/queries";
 import { SignInPanel } from "@/features/app-access/SignInPanel";
 import { useSignInDraft } from "@/features/app-access/useSignInDraft";
-import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { useWidening } from "@/features/app-access/widening";
 import { refreshPublishing } from "@/features/docker/tunnel";
 import { messageOf } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
@@ -86,7 +86,7 @@ export function InternalNameDialog({
 	const sign = routeId ? draft : undefined;
 	const queryClient = useQueryClient();
 	const [tab, setTab] = useState("address");
-	const retry = useRetryAfterConfirm();
+	const widening = useWidening();
 	const [label, setLabel] = useState(edit?.label ?? suggest);
 	const [target, setTarget] = useState(
 		edit
@@ -180,8 +180,9 @@ export function InternalNameDialog({
 			}
 			if (edit) {
 				if (!sign || addressChanged)
-					await retry(() =>
+					await widening((extra) =>
 						trpcClient.stacks.publishing.updateInternal.mutate({
+							...extra,
 							name: stackName,
 							id: edit.id,
 							label,
@@ -194,8 +195,9 @@ export function InternalNameDialog({
 						}),
 					);
 			} else {
-				await retry(() =>
+				await widening((extra) =>
 					trpcClient.stacks.publishing.addInternal.mutate({
+						...extra,
 						name: stackName,
 						label,
 						service,

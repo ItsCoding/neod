@@ -410,3 +410,52 @@ describe("InternalNameDialog", () => {
 		expect(Object.keys(mocks.update.mock.calls[0]?.[0])).not.toContain("auth");
 	});
 });
+
+describe("InternalNameDialog: a name that would open an app beside its sign-in", () => {
+	const WHAT =
+		"wiki.lab.example.org asks for sign-in with neod, and api would be open beside it";
+	const refusing = async (input: { widen?: boolean }) => {
+		if (!input.widen)
+			throw trpcError(
+				`${WHAT}. Send widen: true (your password is asked), or switch that sign-in off first.`,
+				"INVALID",
+			);
+		return {};
+	};
+
+	it.each([
+		{ does: "adding a name", call: mocks.add, props: {}, button: "Add name" },
+		{
+			does: "changing a name",
+			call: mocks.update,
+			props: {
+				edit: internalName({ label: "webapp", id: "r1", auth: "none" }),
+			},
+			button: "Save changes",
+		},
+	])(
+		"$does says what would open and sends widen after the password",
+		async ({ call, props, button }) => {
+			call.mockImplementation(refusing);
+			const user = userEvent.setup();
+			const { onOpenChange } = renderDialog(props);
+			const dialog = await screen.findByRole("dialog");
+			await user.click(within(dialog).getByRole("button", { name: button }));
+			const question = await screen.findByRole("dialog", {
+				name: "Confirm it's you",
+			});
+			expect(within(question).getByText(`${WHAT}.`)).toBeTruthy();
+			expect(call).toHaveBeenCalledTimes(1);
+			await user.type(within(question).getByLabelText("Password"), "pw");
+			await user.click(
+				within(question).getByRole("button", { name: "Confirm" }),
+			);
+			await waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+			expect(call.mock.calls[1]?.[0]).toEqual({
+				...(call.mock.calls[0]?.[0] as object),
+				widen: true,
+			});
+			await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		},
+	);
+});
