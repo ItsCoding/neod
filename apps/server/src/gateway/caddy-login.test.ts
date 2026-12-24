@@ -249,3 +249,17 @@ describe("Strict-Transport-Security", () => {
 		expect(text).not.toMatch(/includeSubDomains|preload/i);
 	});
 });
+
+describe("large headers", () => {
+	// Cloudflare and Caddy would otherwise answer before neod can: Caddy's own limit is about 20 KiB, with a bare line.
+	test("Caddy takes more than a browser holds for one domain, so neod is the one to refuse, with its page", () => {
+		const { appLogin: _, ...without } = input;
+		for (const config of [input, without]) {
+			const built = servers(buildCaddyConfig(config));
+			for (const server of ["internal", "tunnel"])
+				expect(built[server].max_header_bytes).toBeGreaterThanOrEqual(
+					180 * 4096,
+				);
+		}
+	});
+});
