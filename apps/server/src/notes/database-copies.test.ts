@@ -131,6 +131,14 @@ describe("the copy of a database", () => {
 		expect(t.names()).toContain(`${id}.json`);
 	});
 
+	test("says nothing is wrong while there is no database and neod's own folder is not there", async () => {
+		const t = setup();
+		rmSync(t.root, { recursive: true });
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+		expect(existsSync(t.root)).toBe(false);
+	});
+
 	test("nothing is made in the storage while there is no database", async () => {
 		const t = setup();
 		await t.copies.runNow();
