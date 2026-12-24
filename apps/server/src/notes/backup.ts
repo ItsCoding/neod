@@ -835,6 +835,8 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 				from: string;
 				to: string[];
 				tmp: string;
+				/** The file name of `tmp`: held with the page while it is moved, so that `keepParked` leaves it alone. */
+				parked: string;
 			}[] = [];
 			for (const [id, entry] of Object.entries(data.notes)) {
 				const to = paths.get(id);
@@ -850,11 +852,8 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 					const name = segs[segs.length - 1] as string;
 					const file = joinInside(dir, name);
 					// the name stays in it: a file that is left here can still be told by it
-					const tmp = joinInside(
-						root,
-						TMP_DIR,
-						`mv-${randomBytes(8).toString("hex")}-${name}`,
-					);
+					const parked = `mv-${randomBytes(8).toString("hex")}-${name}`;
+					const tmp = joinInside(root, TMP_DIR, parked);
 					const proof = await holds(file, entry.hash);
 					if (proof === "absent")
 						throw Object.assign(new Error("gone"), { code: "ENOENT" });
@@ -864,8 +863,9 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 						toWrite.add(id);
 						continue;
 					}
+					calls.also(parked);
 					await io(rename(file, tmp));
-					staged.push({ id, from: entry.path, to, tmp });
+					staged.push({ id, from: entry.path, to, tmp, parked });
 				} catch (error) {
 					if (
 						(error as NodeJS.ErrnoException).code === "ENOENT" ||
@@ -877,7 +877,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 				}
 			}
 			for (const move of staged) {
-				calls.workOn(keysOf(move.id));
+				calls.workOn([...keysOf(move.id), move.parked]);
 				try {
 					const dirs = move.to.slice(0, -1);
 					const dir = await io(ensureDirChain(root, dirs));

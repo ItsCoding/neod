@@ -328,6 +328,31 @@ describe("files that were being moved", () => {
 		expect(read("Renamed.json")).toContain("edited");
 	});
 
+	test("a parked file whose move into place is still out is left alone by the next run", async () => {
+		await backedUp();
+		const w = make();
+		rename(1, "Renamed");
+		let moves = 0;
+		let out: (() => Promise<void>) | undefined;
+		share.fault = (call) => {
+			if (call.op !== "rename" || !call.path.includes("/.tmp/mv-"))
+				return undefined;
+			moves++;
+			if (out) return undefined;
+			const h = held(call);
+			out = h.release;
+			return h.promise;
+		};
+		ask(w, 1);
+		await run(w);
+		await run(w);
+		expect(moves).toBe(1);
+		await out?.();
+		await run(w);
+		expect(live()).toEqual(["Renamed.json"]);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
 	test("a move that fails both ways keeps the file in .tmp/", async () => {
 		const w = await backedUp();
 		const before = read("Page 1.json");

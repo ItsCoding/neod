@@ -46,6 +46,10 @@ export function createUnanswered(deadlineMs: number) {
 		workOn(keys: string[]) {
 			working = keys;
 		},
+		/** One more thing the calls from now on are working on. */
+		also(key: string) {
+			working = [...working, key];
+		},
 		/** A file call under the deadline. */
 		io: <T>(call: Promise<T>): Promise<T> =>
 			counted(call, within(call, deadlineMs)),
