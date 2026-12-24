@@ -155,7 +155,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 
 		restore: authedProcedure
 			.input(NoteVersionIdInput)
-			.output(z.object({ keptId: z.string() }))
+			.output(z.object({ keptId: z.string().nullable() }))
 			.mutation(({ ctx, input }) => {
 				const { versions, live } = of(ctx);
 				const { noteId } = version(ctx, input.id);

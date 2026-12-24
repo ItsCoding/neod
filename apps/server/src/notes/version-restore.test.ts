@@ -3,10 +3,14 @@
 
 import { NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
-import { replaceBlocks } from "./version-restore.js";
-import { canonicalContent } from "./versions.js";
+import { startApp } from "../../test/notes-today.js";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+import type { NotesLive } from "./events.js";
+import { replaceBlocks, restoreVersion } from "./version-restore.js";
+import { canonicalContent, createNoteVersions } from "./versions.js";
 
 type Node = { text?: string; children?: Node[]; [key: string]: unknown };
 
@@ -136,6 +140,36 @@ describe("a restore changes a block in place", () => {
 		);
 	});
 
+	test("a link stays also when the words before and after it change", () => {
+		const url = "https://example.com/a";
+		const now = el("p", [t("now see "), link(url, "here"), t(" for more")]);
+		const then = el("p", [t("then read "), link(url, "here"), t(", please")]);
+		const page = pageWith([now]);
+		at(page.device, 0, 0).insert(4, " too");
+		page.restore([then]);
+		page.merge();
+		expect(read(page.server)).toEqual(
+			canonical([
+				el("p", [t("then read "), link(url, "here too"), t(", please")]),
+			]),
+		);
+	});
+
+	test("a link stays also in a very long block", () => {
+		const url = "https://example.com/a";
+		const block = (word: string) =>
+			el("p", [
+				t(`${word} ${"x".repeat(3000)}`),
+				link(url, "here"),
+				t(`${"y".repeat(3000)} ${word}`),
+			]);
+		const page = pageWith([block("new")]);
+		at(page.device, 0, 0).insert(4, " too");
+		page.restore([block("old")]);
+		page.merge();
+		expect(texts(page.server)[0]).toContain("here too");
+	});
+
 	test("a paragraph that is only a link is text all the same", () => {
 		const page = pageWith([
 			el("p", [link("https://example.com/b", "here")], { indent: 1 }),
@@ -189,6 +223,152 @@ describe("a restore changes a block in place", () => {
 			page.merge();
 		},
 	);
+});
+
+describe("a change of formatting is small", () => {
+	const long = "some words to fill it ".repeat(250);
+	const mention = el("mention", [t("")], { value: "someone" });
+
+	/** Restores and returns how many delta ops the longest change to one element had, and how much the page grew. */
+	function measured(now: Node, then: Node) {
+		const page = pageWith([now]);
+		const size = () => Y.encodeStateAsUpdate(page.server).length;
+		const before = size();
+		const apply = vi.spyOn(Y.XmlText.prototype, "applyDelta");
+		page.restore([then]);
+		const ops = Math.max(
+			...apply.mock.calls.map((call) => (call[0] as unknown[]).length),
+		);
+		apply.mockRestore();
+		expect(read(page.server)).toEqual(canonical([then]));
+		page.merge();
+		return { ops, grown: size() - before };
+	}
+
+	test.each([
+		["bold comes on plain text", p(long), el("p", [t(long, { bold: true })])],
+		["bold goes from plain text", el("p", [t(long, { bold: true })]), p(long)],
+		[
+			"a link's text",
+			el("p", [link("https://example.com/a", long)]),
+			el("p", [
+				el("a", [t(long, { italic: true })], {
+					url: "https://example.com/a",
+				}),
+			]),
+		],
+		[
+			"text around another inline element",
+			el("p", [t(long), mention, t(long)]),
+			el("p", [t(long, { bold: true }), mention, t(long, { bold: true })]),
+		],
+	])("%s", (_name, now, then) => {
+		const { ops, grown } = measured(now, then);
+		expect(ops).toBeLessThanOrEqual(5);
+		expect(grown).toBeLessThan(500);
+	});
+});
+
+describe("text typed during a restore stays", () => {
+	const items = (words: string, indent: number) =>
+		Array.from({ length: 250 }, (_, i) =>
+			p(`item ${i} ${words}`, { indent, listStyleType: "disc" }),
+		);
+
+	test.each([
+		["indented otherwise", "stays the same"],
+		["reworded too", "was written anew here"],
+	])("250 paragraphs %s, and one added since", (_name, words) => {
+		const page = pageWith([...items("stays the same", 2), p("added")]);
+		at(page.device, 100).insert(0, "typed ");
+		page.restore(items(words, 1));
+		page.merge();
+		expect(texts(page.server)[100]).toBe(`typed item 100 ${words}`);
+		expect(texts(page.server)).toHaveLength(250);
+	});
+
+	test("a reworded block, when the counts differ", () => {
+		const page = pageWith([
+			p("Buy apples and pears at the market tomorrow morning"),
+			p("added"),
+		]);
+		at(page.device, 0).insert(0, "typed ");
+		page.restore([p("Tomorrow we get the pears and apples from a market")]);
+		page.merge();
+		expect(texts(page.server)[0]).toContain("typed ");
+	});
+
+	test("blocks with nothing alike are paired by their place", () => {
+		const page = pageWith([p("completely different"), p("added")]);
+		at(page.device, 0).insert(0, "typed ");
+		page.restore([p("nothing in common"), p("second"), p("third")]);
+		page.merge();
+		expect(texts(page.server)[0]).toBe("typed nothing in common");
+	});
+
+	test("likeness goes before place", () => {
+		const page = pageWith([p("call the plumber about the sink"), p("x")]);
+		at(page.device, 0).insert(0, "typed ");
+		page.restore([p("a new first line"), p("call a plumber for that sink")]);
+		page.merge();
+		expect(texts(page.server)).toEqual([
+			"a new first line",
+			"typed call a plumber for that sink",
+		]);
+	});
+});
+
+describe("a restore on the app", () => {
+	const cleanup: (() => Promise<void> | void)[] = [];
+	afterEach(async () => {
+		for (const fn of cleanup.splice(0).reverse()) await fn();
+	});
+
+	async function app() {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		const running = await startApp(db);
+		cleanup.push(async () => {
+			await running.close();
+			db.$client.close();
+		});
+		const versions = createNoteVersions({ db, clock: () => running.clock.now });
+		const live = (running.app as unknown as { notesLive: NotesLive }).notesLive;
+		const noteId = running.store.create({
+			parentId: null,
+			kind: "page",
+			title: "P",
+		}).id;
+		const keep = (blocks: unknown[]) =>
+			versions.save({
+				noteId,
+				at: 1,
+				device: "",
+				reason: "edit",
+				json: canonicalContent(blocks),
+			});
+		return { versions, live, noteId, keep };
+	}
+
+	test("the change is made once, also when its size is checked", async () => {
+		const env = await app();
+		let made = 0;
+		env.live.edit(env.noteId, null, (content) => {
+			made += 1;
+			content.applyDelta(
+				slateNodesToInsertDelta([p("once")] as never) as never,
+			);
+		});
+		expect(made).toBe(1);
+	});
+
+	test("onto an empty page keeps no blank version and offers no undo", async () => {
+		const env = await app();
+		const id = env.keep([p("back again")]);
+		const done = restoreVersion(env.versions, env.live, id, env.noteId, "");
+		expect(done).toEqual({ keptId: null });
+		expect(env.versions.list(env.noteId).map((v) => v.id)).toEqual([id]);
+	});
 });
 
 describe("random pages", () => {

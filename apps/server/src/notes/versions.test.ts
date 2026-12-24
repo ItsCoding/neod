@@ -354,10 +354,10 @@ describe("restore", () => {
 		expect(await env.stored(id)).toEqual(want);
 		await vi.waitFor(() => expect(shown(desk)).toEqual(want));
 		expect(
-			(await env.caller.notes.versions.get({ id: keptId })).content,
+			(await env.caller.notes.versions.get({ id: keptId as string })).content,
 		).toEqual(before);
 
-		await env.caller.notes.versions.restore({ id: keptId });
+		await env.caller.notes.versions.restore({ id: keptId as string });
 		expect(await env.stored(id)).toEqual(before);
 		await vi.waitFor(() => expect(shown(desk)).toEqual(before));
 	});
@@ -398,7 +398,7 @@ describe("restore", () => {
 			expect(texts(shown(phone))).toEqual(want);
 			expect(texts(shown(desk))).toEqual(want);
 		});
-		expect(env.versions.content(keptId).length).toBe(4);
+		expect(env.versions.content(keptId as string).length).toBe(4);
 	});
 
 	// A restore is the owner's own doing, from this very screen: nobody else came into the page.
