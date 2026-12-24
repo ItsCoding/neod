@@ -5,6 +5,65 @@ import { NeoError } from "@neo/shared/errors";
 
 const MAX_LINE = 300;
 
+/**
+ * A call the limit on what Compose may open stopped (`denied`), or one that could not be limited and was not started
+ * (`setup`). Its sentence is whole and for the owner: nothing cuts it or puts another line of Compose's in its place.
+ */
+export class WallError extends NeoError {
+	constructor(
+		readonly reason: "denied" | "setup",
+		message: string,
+	) {
+		super(reason === "denied" ? "INVALID" : "UNAVAILABLE", message);
+	}
+}
+
+export const isWallError = (error: unknown): error is WallError =>
+	error instanceof WallError;
+
+/** A path as it is shown: no control characters, and not endless. */
+const named = (path: string): string => {
+	const clean = path.replace(/\p{Cc}/gu, "?");
+	return clean.length > 320
+		? `${clean.slice(0, 150)}…${clean.slice(-150)}`
+		: clean;
+};
+
+/** The sentence for a path the call was not allowed to open. */
+export function wallDeniedError(
+	found: { path: string; below?: string },
+	build?: "stack" | "folder",
+): WallError {
+	const path = named(found.path);
+	// a link that leads out is named by where it is, never by where it leads
+	if (found.below !== undefined)
+		return new WallError(
+			"denied",
+			`${named(found.below)} leads to a place outside ${build === "folder" ? "the folder it is built from" : "this stack's folder"}. Put the file itself there.`,
+		);
+	if (build === "folder")
+		return new WallError(
+			"denied",
+			`The build tried to read ${path}, which is outside the folder it is built from.`,
+		);
+	if (build === "stack")
+		return new WallError(
+			"denied",
+			`The build tried to read ${path}, which is outside this stack's folder and not one of the folders its build section names.`,
+		);
+	return new WallError(
+		"denied",
+		`Compose may read only this stack's own folder. It tried to open ${path}, which is outside. Put the file into the stack's folder and change the path.`,
+	);
+}
+
+export function wallSetupError(reason: string): WallError {
+	return new WallError(
+		"setup",
+		`neod could not limit what Compose may read, so it did not start it: ${named(reason).replace(/\.$/, "")}.`,
+	);
+}
+
 /** The line that says what went wrong: the first `Error` line, else the first non-empty line; cut and trimmed. */
 export function firstErrorLine(text: string): string {
 	const lines = text

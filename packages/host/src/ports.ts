@@ -37,6 +37,12 @@ import type {
 import type { BoxedDocker } from "./box/boxed-docker.js";
 import type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 import type { VolumeReadSpec } from "./docker/volume-read.js";
+import type {
+	WallGrant,
+	WallMode,
+	WallPaths,
+	WallState,
+} from "./docker/wall.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
@@ -1238,6 +1244,10 @@ export interface ComposeProject {
 	name: string;
 	/** `--project-directory` */
 	directory: string;
+	/** The stack's folder when it is more than `directory` (a git stack's checkout): Compose may read and write it. */
+	root?: string;
+	/** What Compose may read besides the stack's folder and the files it is called with: the stack's state folder. */
+	reads?: string[];
 	/** `-f` files, in order (the user's file first, neo's override last). */
 	files: string[];
 	/** `--env-file` files, in order (later files win). */
@@ -1418,6 +1428,8 @@ export interface ComposeRunner {
 			wait: boolean;
 			waitTimeoutS: number;
 			services?: string[];
+			/** Outside the stack's folder, what the `build` sections of the model name: Compose may open it for this `up`. */
+			builds?: Pick<WallGrant, "read" | "write" | "make" | "list">;
 			onLine(line: string): void;
 			signal?: AbortSignal;
 		},
@@ -1554,6 +1566,8 @@ export type ShellPty = Pick<
 /** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
 export interface DockerDriver {
 	info(): Promise<DockerInfo>;
+	/** Whether Compose and builds are limited here (docker/wall.ts). A driver that runs no Docker of its own has none. */
+	wall?(): Promise<WallState>;
 	containers(filter?: {
 		project?: string;
 		all?: boolean;
@@ -1679,8 +1693,14 @@ export interface RealDockerOptions {
 	dockerConfigDir?: string;
 	/** `HOME` of every child (default `/var/lib/neo`, D2). */
 	home?: string;
-	/** Where a per-call `DOCKER_CONFIG` for registry credentials is made (default the OS temp dir). */
+	/** Where a call's temporary folders are made: registry credentials, a build's `TMPDIR` (default the OS temp dir). */
 	tmpDir?: string;
+	/** Limit what Compose and builds may open. Default "on": a caller that says nothing is limited, not open. */
+	wall?: WallMode;
+	/** How paths are looked at for that limit (default: this file system). */
+	wallPaths?: WallPaths;
+	/** Folders never given to a call as a whole besides the fixed ones: where the stacks and their state are kept. */
+	wallNever?: string[];
 	/** How long an aborted `runOnce` waits before it removes a container again that was not there yet (default 2000 ms). */
 	removeRetryMs?: number;
 	/**
