@@ -11,7 +11,6 @@ import {
 } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { errorText } from "@/lib/errors";
 import { useKeepMounted } from "@/lib/window";
 import type { SocketLike } from "../editor/collab";
 import { unsentRecords } from "../editor/unsent";
@@ -20,6 +19,7 @@ import { History } from "../versions/History";
 import type { PageNow } from "../versions/model";
 import { typeInto } from "./draft-editor";
 import { clearDraft, readDraft, writeDraft } from "./drafts";
+import { plainError } from "./plain-error";
 
 export const PAGE_HINT =
 	"Write something, or press / for blocks. The page is made with your first letter.";
@@ -117,7 +117,7 @@ export function EntryPage({
 			},
 			(error) => {
 				making.current = false;
-				setFailed(errorText(error));
+				setFailed(plainError(error));
 			},
 		);
 	};

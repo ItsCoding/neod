@@ -8,7 +8,7 @@ import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
-import { errorText } from "@/features/settings/format";
+import { plainError } from "./plain-error";
 
 const ICONS: Record<NotesDbTemplate, IconName> = {
 	empty: "table",
@@ -48,7 +48,7 @@ export function NewDatabaseDialog({
 			await onSubmit({ title: parsed.data, template });
 			onClose();
 		} catch (error) {
-			setProblem(errorText(error));
+			setProblem(plainError(error));
 			setBusy(null);
 		}
 	};

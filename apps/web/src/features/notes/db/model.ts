@@ -245,13 +245,24 @@ const columnByRef = (schema: DbSchema, ref: string): DbColumn | undefined =>
 		? titleColumn(schema)
 		: schema.columns.find((c) => c.id === ref);
 
-/** "Area is Garden"; null for a condition on a column that is gone. */
+/** False for a condition that still waits for what to compare with. */
+export function isComplete(schema: DbSchema, condition: DbCondition): boolean {
+	const column = columnByRef(schema, condition.column);
+	const needs = column
+		? operatorsFor(column.type).find((o) => o.op === condition.op)?.needs
+		: undefined;
+	if (needs === undefined || needs === "nothing") return true;
+	const { value } = condition;
+	return value !== undefined && value !== "";
+}
+
+/** "Area is Garden"; null for a condition on a column that is gone, or one that says nothing yet. */
 export function conditionLabel(
 	schema: DbSchema,
 	condition: DbCondition,
 ): string | null {
 	const column = columnByRef(schema, condition.column);
-	if (!column) return null;
+	if (!column || !isComplete(schema, condition)) return null;
 	const operator = operatorsFor(column.type).find((o) => o.op === condition.op);
 	if (!operator) return `${column.name}: not understood`;
 	if (operator.needs === "nothing") return `${column.name} ${operator.label}`;
@@ -266,7 +277,7 @@ export function conditionLabel(
 				.join(" or ") || "a deleted choice";
 	} else if (operator.needs === "yesno") {
 		text = value === true ? "ticked" : "not ticked";
-	} else text = String(value ?? "…");
+	} else text = String(value);
 	return `${column.name} ${operator.label} ${text}`;
 }
 

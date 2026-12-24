@@ -27,6 +27,7 @@ import { TRPCClientError } from "@trpc/client";
 import { deviceTimeZone } from "@/lib/format";
 import type { NotesDbApi } from "./api";
 import { type DbQuestion, questionKey, ReadAnswers } from "./offline-view";
+import { plainError } from "./plain-error";
 
 export const PART = 100;
 const UNDO_STEPS = 50;
@@ -119,7 +120,7 @@ export const storeOf = (api: NotesDbApi, id: string, place = ""): DbStore =>
 	unsent.get(api)?.get(id + place) ?? new DbStore(api, id, {}, place);
 
 const errorMessage = (error: unknown) =>
-	error instanceof Error ? error.message : "That did not work.";
+	plainError(error, "That did not work.");
 
 /** A new filter or order for a view. */
 const changesWhatIsShown = (command: DbCommand) =>
@@ -416,6 +417,8 @@ export class DbStore {
 
 	/** One entry; one that neod says is not there is remembered as deleted for good. */
 	private async readEntry(id: string): Promise<DbEntry | undefined> {
+		// Gone for good: asking again only gets the same "not found".
+		if (this.purged.has(id)) return undefined;
 		try {
 			const entry = await this.api.entry({ id: this.id, entryId: id });
 			this.purged.delete(id);

@@ -6,6 +6,7 @@ import {
 	type DbSchema,
 	type DbSort,
 	type DbView,
+	NOTES_DB_LIMITS,
 	type NoteNode,
 	orderBetween,
 	TITLE_COLUMN,
@@ -28,13 +29,12 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { Menu } from "@/components/ui/menu";
 import { RetryButton } from "@/components/ui/retry-button";
 import { type ToastHandle, useToast } from "@/components/ui/toast";
-import { errorText } from "@/lib/errors";
 import { useIsDesktop } from "@/lib/hooks";
 import type { CollabState, SocketLike } from "../editor/collab";
 import { staleWords, ThingsProvider, useStaleSince } from "../things/react";
 import { chosenFrom, statusChoices } from "../things/source";
 import { BlockBar, type DbPlace } from "./BlockBar";
-import { CellEditor } from "./CellEditor";
+import { CellEditor, type EditorGuard } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
 import { ChangesList } from "./ChangesList";
@@ -64,6 +64,7 @@ import {
 	viewColumns,
 } from "./model";
 import { OwnText } from "./OwnText";
+import { plainError } from "./plain-error";
 import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
 import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
 import { PART } from "./store";
@@ -203,7 +204,7 @@ export function DatabasePage({
 	const treeChanged = useRef(onTreeChanged);
 	treeChanged.current = onTreeChanged;
 	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-	const leave = useRef<(() => void) | null>(null);
+	const leave = useRef<EditorGuard | null>(null);
 	const saved = useRef<ToastHandle | null>(null);
 	/** What the toast of a change says, by its list of commands. */
 	const words = useRef(new WeakMap<readonly DbCommand[], string>());
@@ -218,9 +219,9 @@ export function DatabasePage({
 	const [retype, setRetype] = useState<(ColumnRefTo & { to: string }) | null>(
 		null,
 	);
-	const menuLeave = useRef<(() => void) | null>(null);
+	const menuLeave = useRef<(() => unknown) | null>(null);
 	const [popup, setPopup] = useState<Popup | null>(null);
-	const popupLeave = useRef<(() => void) | null>(null);
+	const popupLeave = useRef<(() => unknown) | null>(null);
 	const [searching, setSearching] = useState(false);
 	const [deletingView, setDeletingView] = useState<DbView | null>(null);
 	const filterButton = useRef<HTMLButtonElement>(null);
@@ -375,9 +376,14 @@ export function DatabasePage({
 			? change([{ op: "view.change", view: view.id, patch }], message)
 			: false;
 
+	/** False while a typed name is not taken: nothing else opens over it, or in its place. */
+	const settleNames = () =>
+		!(menu && menuLeave.current?.() === false) &&
+		!(popup && popupLeave.current?.() === false);
+
 	const openColumn = (column: string, mode: ColumnMode = "menu") => {
 		const schema = store.getSnapshot().schema;
-		if (!schema) return;
+		if (!schema || !settle() || !settleNames()) return;
 		menuLeave.current = null;
 		setSaid("");
 		setMenu({ column, mode, before: schema });
@@ -414,6 +420,7 @@ export function DatabasePage({
 	};
 
 	const openPopup = (next: Popup) => {
+		if (!settle() || !settleNames()) return;
 		popupLeave.current = null;
 		setPopup(next);
 	};
@@ -482,14 +489,29 @@ export function DatabasePage({
 			openColumn(column.id, "rename");
 	};
 
+	/** Saves what is typed in an editor that is open, and closes it. False: it stays, with the keyboard back in it. */
+	const settle = (): boolean => {
+		if (!editing) return true;
+		if (leave.current && !leave.current.save()) {
+			leave.current.focus();
+			return false;
+		}
+		leave.current = null;
+		setEditing(null);
+		return true;
+	};
+
 	const open = (ref: Editing) => {
-		// What is typed for a column that is gone stays until it is closed by hand.
-		if (
+		// The second click of a double one: the keyboard goes back into the editor.
+		const again =
 			editing &&
-			editing.column !== TITLE_COLUMN &&
-			!db.schema?.columns.some((c) => c.id === editing.column)
-		)
+			cellKey(editing) === cellKey(ref) &&
+			!!editing.panel === !!ref.panel;
+		if (again) {
+			leave.current?.focus();
 			return;
+		}
+		if (!settle() || !settleNames()) return;
 		store.pin(ref.entry);
 		leave.current = null;
 		setEditing(ref);
@@ -505,17 +527,8 @@ export function DatabasePage({
 		if (ref && refocus) focusSoon(() => editedElement(ref));
 	};
 
-	/** Saves what is typed in an editor that is open, and closes it. */
-	const settle = () => {
-		if (!editing) return;
-		const at = store.getSnapshot().entry(editing.entry);
-		if (at && at.deletedAt === null) leave.current?.();
-		leave.current = null;
-		setEditing(null);
-	};
-
 	const showEntry = (entry: string, next: Omit<Panel, "entry" | "gone">) => {
-		settle();
+		if (!settle()) return;
 		store.pin(entry);
 		void store.show(entry);
 		setPanel({ entry, gone: false, ...next });
@@ -534,7 +547,7 @@ export function DatabasePage({
 
 	const closePanel = () => {
 		const at = panel;
-		settle();
+		if (!settle()) return;
 		setPanel(null);
 		setWide(false);
 		store.pin(null);
@@ -544,7 +557,8 @@ export function DatabasePage({
 
 	const rowOfPanel = db.rows.findIndex((e) => e.id === panel?.entry);
 	const step = async (by: 1 | -1) => {
-		if (!panel || rowOfPanel < 0) return;
+		// Before the address names another entry.
+		if (!panel || rowOfPanel < 0 || !settle()) return;
 		if (rowOfPanel + by >= db.rows.length) await store.loadMore();
 		const next = store.getSnapshot().rows[rowOfPanel + by];
 		if (!next) return;
@@ -556,7 +570,7 @@ export function DatabasePage({
 	const deleteEntry = () => {
 		if (!panel?.entry) return;
 		const { entry, follows } = panel;
-		settle();
+		if (!settle()) return;
 		store.pin(null);
 		if (!change([{ op: "entry.delete", entry, at: now() }], "Entry deleted"))
 			return;
@@ -606,7 +620,7 @@ export function DatabasePage({
 			(error) => {
 				if (stale) return;
 				setPanel(null);
-				toast(errorText(error), { kind: "error" });
+				toast(plainError(error), { kind: "error" });
 			},
 		);
 		return () => {
@@ -637,7 +651,14 @@ export function DatabasePage({
 			},
 		]);
 
+	// The panel went to another entry, or away, by the address: the editor of its field goes too, and keeps what was typed.
+	const panelEntry = panel?.entry ?? null;
+	useEffect(() => {
+		setEditing((now) => (now?.panel && now.entry !== panelEntry ? null : now));
+	}, [panelEntry]);
+
 	const addEntry = () => {
+		if (!settle()) return;
 		const last = db.rows.reduce<string | null>(
 			(max, e) => (max === null || e.sort > max ? e.sort : max),
 			null,
@@ -781,7 +802,7 @@ export function DatabasePage({
 	const onlyHere = (place?.extra?.conditions.length ?? 0) > 0;
 	const filtered = onlyHere || (filter?.conditions.length ?? 0) > 0;
 	const nothing = none && !empty && (filtered || db.query.search !== "");
-	const full = (db.stats?.live ?? 0) >= 10_000;
+	const full = (db.stats?.live ?? 0) >= NOTES_DB_LIMITS.entries;
 
 	const popupContent = () => {
 		if (!popup) return null;
@@ -1109,7 +1130,10 @@ export function DatabasePage({
 			)}
 			{full && !locked ? (
 				<div className="db-offline">
-					<Banner kind="warn" title="This database is full: 10,000 entries">
+					<Banner
+						kind="warn"
+						title={`This database is full: ${NOTES_DB_LIMITS.entries.toLocaleString("en-GB")} entries`}
+					>
 						Reading and changing work. For new entries, delete old ones first.
 					</Banner>
 				</div>
@@ -1284,12 +1308,13 @@ export function DatabasePage({
 			{editing && anchor && entry && column ? (
 				<CellPopup
 					anchor={anchor.isConnected ? anchor : (root.current ?? anchor)}
+					keepOnAnchor
 					key={cellKey(editing)}
 					label={`${column.name} of ${entry.title}`}
 					onDismiss={(reason) => {
-						// Typed text of a column that is gone is not thrown away by a click elsewhere.
-						if (reason === "outside" && cellNotice) return;
-						if (reason === "outside") leave.current?.();
+						// Typed text that cannot be saved is not thrown away by a click elsewhere.
+						if (reason === "outside" && leave.current?.save() === false) return;
+						if (reason === "escape") leave.current?.discard();
 						close(reason === "escape");
 					}}
 				>
@@ -1315,6 +1340,14 @@ export function DatabasePage({
 						}}
 						entry={entry}
 						leave={leave}
+						keptKey={`${id}:${cellKey(editing)}`}
+						lost={!!(cellGone || entryGone)}
+						onKept={() =>
+							toast(
+								`Not saved: ${column.name} of ${entry.title}. What you typed is kept, open it again.`,
+								{ kind: "warn" },
+							)
+						}
 						notify={(message) => toast(message, { kind: "error" })}
 						pages={pages}
 						save={(value) => (entryGone ? false : set(editing, value))}
@@ -1419,10 +1452,7 @@ export function DatabasePage({
 					key={`${menu.column}:${menu.mode}`}
 					label={`Column ${menuColumn.name}`}
 					onDismiss={(reason) => {
-						const stuck =
-							!db.online || goneMessage(menu.before, schema, menu.column);
-						if (reason === "outside" && stuck && menuLeave.current) return;
-						if (reason === "outside") menuLeave.current?.();
+						if (reason === "outside" && menuLeave.current?.() === false) return;
 						closeColumn(reason === "escape");
 					}}
 				>
@@ -1562,7 +1592,9 @@ export function DatabasePage({
 										: "Below the column"
 					}
 					onDismiss={(reason) => {
-						if (reason === "outside") popupLeave.current?.();
+						// A filter has nothing to give up: Escape keeps what was typed, as a click does.
+						const keeps = reason === "outside" || popup.kind === "filter";
+						if (keeps && popupLeave.current?.() === false) return;
 						if (reason === "escape") closePopup();
 						else setPopup(null);
 					}}

@@ -319,6 +319,13 @@ textarea.db-input {
 	grid-template-columns: repeat(7, 1fr);
 	gap: 2px;
 }
+/* The rows of the grid are for the ears only: the days stand in one grid. */
+.db-week {
+	display: contents;
+}
+.db-week[role="gridcell"] > button {
+	width: 100%;
+}
 .db-dow {
 	text-align: center;
 	color: var(--fg-3);
@@ -1327,5 +1334,25 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	}
 	.db-more .btn {
 		min-height: 40px;
+	}
+}
+
+.db-refused {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.db-refused .err {
+	flex: 1;
+	min-width: 0;
+}
+
+/* At its button the popup takes the room there is below or above, also in a low window; more than that scrolls. */
+@media (min-width: 761px) {
+	.db-pop.menu.rx {
+		max-height: min(
+			420px,
+			var(--radix-popover-content-available-height, 420px)
+		);
 	}
 }
