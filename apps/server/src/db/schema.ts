@@ -2093,6 +2093,13 @@ export const loginApproval = sqliteTable("login_approval", {
 	withCode: integer("with_code", { mode: "boolean" }).notNull().default(false),
 });
 
+/** Sign-in attempts counted for the account (0124, `auth/signin-limit.ts`): one row per known device or network. */
+export const signinFailure = sqliteTable("signin_failure", {
+	key: text("key").primaryKey(),
+	failures: integer("failures").notNull(),
+	lastAt: integer("last_at").notNull(),
+});
+
 // ---- notifications (refine round, B7) ----
 
 /** A browser of the owner that turned on push for neo. The endpoint is the push service's address for it. */

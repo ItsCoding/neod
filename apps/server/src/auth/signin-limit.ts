@@ -1,0 +1,76 @@
+import type { Network } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { signinFailure } from "../db/schema.js";
+
+// Sign-in attempts counted for the account, beside the per-address limiter of `ratelimit.ts`. A known device has a count
+// of its own, everybody else shares one per network. It makes the next attempt wait and never locks: the wait ends by itself,
+// the count is forgotten after a day, and `neo signin unlock` clears it. Kept in the database, so a restart keeps it and
+// the command line can clear it.
+
+export const FREE_ATTEMPTS = 10;
+export const FIRST_WAIT_MS = 1_000;
+export const MAX_WAIT_MS = 5 * 60_000;
+export const FORGET_MS = 24 * 60 * 60_000;
+
+export type SigninKey = `network:${Network}` | `device:${string}`;
+
+/** A known device counts for itself; everybody else together, per network. */
+export function signinKeyOf(
+	network: Network,
+	deviceId: string | null | undefined,
+): SigninKey {
+	return deviceId ? `device:${deviceId}` : `network:${network}`;
+}
+
+export interface SigninLimit {
+	/** Counts an attempt and returns the count; 0: it has to wait, nothing is counted. One synchronous step. */
+	take(key: SigninKey, now: number): number;
+	clear(key: SigninKey): void;
+	/** How many keys were cleared. */
+	clearAll(): number;
+}
+
+/** How long after the last counted attempt the next one may come. */
+const waitAfter = (failures: number): number =>
+	failures < FREE_ATTEMPTS
+		? 0
+		: Math.min(MAX_WAIT_MS, FIRST_WAIT_MS * 2 ** (failures - FREE_ATTEMPTS));
+
+export function createSigninLimit(db: Db): SigninLimit {
+	return {
+		take(key, now) {
+			return db.$client.transaction(() => {
+				const row = db
+					.select()
+					.from(signinFailure)
+					.where(eq(signinFailure.key, key))
+					.get();
+				const lastAt = row ? Math.min(row.lastAt, now) : now;
+				// A time from the future (the clock went back) is set to now, so that the wait runs from here.
+				if (row && row.lastAt > now)
+					db.update(signinFailure)
+						.set({ lastAt })
+						.where(eq(signinFailure.key, key))
+						.run();
+				const before = row && now - lastAt < FORGET_MS ? row.failures : 0;
+				if (now - lastAt < waitAfter(before)) return 0;
+				const failures = before + 1;
+				db.insert(signinFailure)
+					.values({ key, failures, lastAt: now })
+					.onConflictDoUpdate({
+						target: signinFailure.key,
+						set: { failures, lastAt: now },
+					})
+					.run();
+				return failures;
+			})();
+		},
+		clear(key) {
+			db.delete(signinFailure).where(eq(signinFailure.key, key)).run();
+		},
+		clearAll() {
+			return db.delete(signinFailure).run().changes;
+		},
+	};
+}
