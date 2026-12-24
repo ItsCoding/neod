@@ -35,10 +35,27 @@ export interface LinkedFiles {
 export type PreviewSource =
 	Pick<FilesApi, "key" | "read" | "where"> | LinkedFiles;
 
+/** How long the stepping must rest before a file that was stepped to is asked for: each asking starts a container. */
+const STEP_REST_MS = 200;
+const rest = (signal: AbortSignal) =>
+	new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(resolve, STEP_REST_MS);
+		signal.addEventListener(
+			"abort",
+			() => {
+				clearTimeout(timer);
+				reject(signal.reason);
+			},
+			{ once: true },
+		);
+	});
+
 interface BodyProps {
 	path: string;
 	kind: FilePreviewKind | null;
 	api: PreviewSource;
+	/** Reached by Previous, Next or an arrow key, not by the click that opened the dialog. */
+	stepped: boolean;
 	onDownload: (path: string) => void;
 }
 
@@ -80,13 +97,17 @@ function CannotShow({
  * The text of a file, read only. Markdown is rendered by the App Store's renderer: no HTML of it is drawn and no image is
  * loaded. Any other text (of a volume: elsewhere it opens in the editor) stands in the editor, which changes nothing here.
  */
-function TextPreview({ path, kind, api, onDownload }: BodyProps) {
+function TextPreview({ path, kind, api, stepped, onDownload }: BodyProps) {
 	const linked = "link" in api;
 	const text = useQuery({
 		queryKey: api.key("preview-text", path),
 		// the signal is taken only where it stops a read: a volume's
 		queryFn: (context): Promise<VolumeTextResult | { kind: string }> =>
-			"link" in api ? api.text(path, context.signal) : api.read(path),
+			!("link" in api)
+				? api.read(path)
+				: stepped
+					? rest(context.signal).then(() => api.text(path, context.signal))
+					: api.text(path, context.signal),
 		retry: false,
 		// Read again on the next look: the file may have been edited meanwhile.
 		gcTime: 0,
@@ -214,16 +235,21 @@ function LinkedPreview({
 	path,
 	kind,
 	api,
+	stepped,
 	onDownload,
 }: {
 	path: string;
 	kind: "image" | "video" | "audio";
 	api: LinkedFiles;
+	stepped: boolean;
 	onDownload: (path: string) => void;
 }) {
 	const link = useQuery({
 		queryKey: api.key("preview-link", path),
-		queryFn: ({ signal }) => api.link(path, signal),
+		queryFn: async ({ signal }) => {
+			if (stepped) await rest(signal);
+			return api.link(path, signal);
+		},
 		retry: false,
 		gcTime: 0,
 		// a new link restarts the player: none is fetched behind the person's back
@@ -293,7 +319,7 @@ function LinkedPreview({
 
 /** One file. Keyed by path, so that a failure does not stay for the next one. */
 function PreviewBody(props: BodyProps) {
-	const { path, kind, api, onDownload } = props;
+	const { path, kind, api, stepped, onDownload } = props;
 	const [failed, setFailed] = useState(false);
 	// without a kind of its own a file is only shown where there is no editor to open it in
 	if (kind === "markdown" || (kind === null && "link" in api))
@@ -305,6 +331,7 @@ function PreviewBody(props: BodyProps) {
 					path={path}
 					kind={kind}
 					api={api}
+					stepped={stepped}
 					onDownload={onDownload}
 				/>
 			);
@@ -360,6 +387,11 @@ export function FilePreview({
 	const previous = at > 0 ? siblings[at - 1] : undefined;
 	const next = at >= 0 ? siblings[at + 1] : undefined;
 	const body = useRef<HTMLDivElement>(null);
+	const [stepped, setStepped] = useState(false);
+	const go = (to: string) => {
+		setStepped(true);
+		onNavigate(to);
+	};
 
 	// A step that disables the button which had the focus would leave the arrow keys nowhere.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs after each step
@@ -382,7 +414,7 @@ export function FilePreview({
 					: undefined;
 		if (to === undefined) return;
 		event.preventDefault();
-		onNavigate(to);
+		go(to);
 	};
 
 	return (
@@ -403,13 +435,13 @@ export function FilePreview({
 							<>
 								<Button
 									disabled={previous === undefined}
-									onClick={() => previous && onNavigate(previous)}
+									onClick={() => previous && go(previous)}
 								>
 									Previous
 								</Button>
 								<Button
 									disabled={next === undefined}
-									onClick={() => next && onNavigate(next)}
+									onClick={() => next && go(next)}
 								>
 									Next
 								</Button>
@@ -432,6 +464,7 @@ export function FilePreview({
 						path={path}
 						kind={kind}
 						api={api}
+						stepped={stepped}
 						onDownload={onDownload}
 					/>
 				</div>

@@ -1089,6 +1089,39 @@ describe("opening a file of a volume", () => {
 		expect(player.hasAttribute("src")).toBe(false);
 	});
 
+	it.each([
+		["the button", "button"],
+		["the arrow key", "key"],
+	])(
+		"asks only for the file the stepping stops at, with %s",
+		async (_with, way) => {
+			const { frame, me } = await open(PLAIN);
+			await me.click(await rowButton(frame, "a.png"));
+			const dialog = await preview("a.png");
+			// a click asks at once
+			expect(api.prepare).toHaveBeenCalledTimes(1);
+			const next = () =>
+				way === "key"
+					? me.keyboard("{ArrowRight}")
+					: me.click(
+							within(screen.getByRole("dialog")).getByRole("button", {
+								name: "Next",
+							}),
+						);
+			within(dialog).getByRole("button", { name: "Next" }).focus();
+			await next();
+			await preview("b.jpg");
+			await next();
+			const last = await preview("clip.mp4");
+			await waitFor(() => expect(last.querySelector("video")).toBeTruthy());
+			// b.jpg was stepped over before its turn came
+			expect(api.prepare.mock.calls.map((call) => call[0].path)).toEqual([
+				"/a.png",
+				"/clip.mp4",
+			]);
+		},
+	);
+
 	it("renders Markdown as own files do", async () => {
 		api.openText.mockResolvedValue(text("# Heading\n\n<script>x</script>"));
 		const { frame, me } = await open(PLAIN);
