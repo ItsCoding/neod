@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { type KeyboardEvent, useMemo } from "react";
 import { Icon } from "@/components/icons";
-import type { FilesApi } from "./client";
+import { BUSY_RETRY, type FilesApi } from "./client";
 import { endDrag, FOLDER_TYPE, startDrag } from "./drag";
 import { baseName, isFolder, parentOf } from "./paths";
 
@@ -33,7 +33,7 @@ function Node(props: NodeProps) {
 		queryKey: api.listKey(path),
 		queryFn: () => api.list(path),
 		enabled: open,
-		retry: false,
+		...BUSY_RETRY,
 	});
 	const folders = useMemo(
 		() =>

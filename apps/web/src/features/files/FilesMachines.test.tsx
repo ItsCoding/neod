@@ -1660,9 +1660,27 @@ describe("what the review of the screens asked for", () => {
 				),
 			].sort();
 		await waitFor(() => expect(paths()).toEqual(["/", "/home", DEV]));
-		api.list.mockClear();
+		const list = api.list.getMockImplementation() as NonNullable<
+			ReturnType<typeof api.list.getMockImplementation>
+		>;
+		// a machine takes so many calls at once and refuses the rest: here one
+		let running = 0;
+		const answered = new Set<string>();
+		api.list.mockImplementation(async (input: { path: string } & Where) => {
+			if (running > 0)
+				throw trpcError("vm-web is busy; try again in a moment", "UNAVAILABLE");
+			running += 1;
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			running -= 1;
+			answered.add(input.path);
+			return list(input);
+		});
 		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
-		await waitFor(() => expect(paths()).toEqual(["/", "/home", DEV]));
+		await waitFor(
+			() => expect([...answered].sort()).toEqual(["/", "/home", DEV]),
+			{ timeout: 4000 },
+		);
+		expect(within(frame).queryByText(/is busy/)).toBeNull();
 	});
 
 	it("access set up anew with another account while files are open: Home is read as that account", async () => {

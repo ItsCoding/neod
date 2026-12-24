@@ -45,7 +45,7 @@ import {
 	summarize,
 } from "./bulk";
 import { BulkDeleteDialog, FolderPickerDialog } from "./bulk-dialogs";
-import { useFilesApi } from "./client";
+import { BUSY_RETRY, useFilesApi } from "./client";
 import {
 	CHECKING,
 	DeleteDialog,
@@ -407,7 +407,7 @@ export function FilesBrowser({
 		queryKey: api.listKey(current ?? ""),
 		queryFn: () => api.list(current as string),
 		enabled: current !== undefined && blocked === undefined && !waits,
-		retry: false,
+		...BUSY_RETRY,
 	});
 
 	const changed = useRef(onChanged);
