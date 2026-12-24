@@ -366,7 +366,10 @@ export class MachineService {
 		if (COPIES_DISKS.has(op)) {
 			// A disk on the working layer of a backup holds only what was written since: a copy of that one file, or new disks in
 			// its place, would lose the rest. Taken first and looked at second, so that nothing slips in between.
-			const detail = await this.driver.get(name).catch(() => null);
+			// Layers are only ever made on box 1: it is asked itself. By the name the other box would answer where both define it.
+			const detail = await vmOn(this.driver, "local")
+				.get(name)
+				.catch(() => null);
 			if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
 				release();
 				throw new NeoError(
