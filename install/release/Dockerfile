@@ -97,7 +97,8 @@ RUN set -eux; \
     test -f /out/neo/web/index.html
 
 # Prune what the server does not load: sources, tests, TypeScript build caches, and better-sqlite3
-# prebuilds for other platforms (only linux-<this arch> is loaded). @lydell/node-pty needs no pruning: pnpm installs
+# prebuilds for other platforms (only linux-<this arch> is loaded) and the binaries of other systems and processors that the
+# onnxruntime-node package carries (Memory's search model). @lydell/node-pty needs no pruning: pnpm installs
 # only the optional platform package of this build, and the test below insists on it. pnpm's install state files are dropped too:
 # they hold build-time timestamps, which would make the release non-reproducible. app/dist/ and app/drizzle/ stay.
 RUN set -eux; \
@@ -108,6 +109,9 @@ RUN set -eux; \
     find /out/neo/app -path '*/better-sqlite3/prebuilds/*.node' ! -name "linux-${node_arch}.node" -delete; \
     test -f "/out/neo/app/node_modules/better-sqlite3/prebuilds/linux-${node_arch}.node"; \
     test -n "$(find /out/neo/app/node_modules/.pnpm -path "*/@lydell/node-pty-linux-${node_arch}/pty.node" -type f)"; \
+    find /out/neo/app/node_modules/.pnpm -path '*/onnxruntime-node/bin/napi-v6/*/*' -prune -type d ! -path "*/linux/${node_arch}" -exec rm -rf {} +; \
+    test -n "$(find /out/neo/app/node_modules/.pnpm -path "*/onnxruntime-node/bin/napi-v6/linux/${node_arch}/onnxruntime_binding.node" -type f)"; \
+    test -n "$(find /out/neo/app/node_modules/.pnpm -path "*/onnxruntime-node/bin/napi-v6/linux/${node_arch}/libonnxruntime.so.1" -type f)"; \
     test -f /out/neo/app/dist/main.js
 
 # The app templates (apps/server/templates) ship next to dist/ and drizzle/. They are copied after the prune above, which
