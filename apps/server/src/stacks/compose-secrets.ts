@@ -71,6 +71,8 @@ function walkValues(
 		merge: true,
 		uniqueKeys: false,
 		logLevel: "silent",
+		// with them every mistake of a broken file is looked up in the whole text
+		prettyErrors: false,
 	});
 	if (!Array.isArray(documents)) return;
 	for (const document of documents as Document[]) {
