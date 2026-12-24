@@ -1,8 +1,10 @@
 import { DEFAULT_AUTO_UPDATE } from "@neo/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { aptStatusKey } from "@/features/settings/updates/queries";
 import { renderNative } from "@/test/render-native";
+import { statusKey } from "./keys";
 import {
 	api,
 	ENROL_ROW,
@@ -35,6 +37,14 @@ async function frameOf(): Promise<HTMLElement> {
 		expect(frames).toHaveLength(1);
 		return frames[0] as HTMLElement;
 	});
+}
+/** Renders with the app's 30 s of freshness: what is cached is shown and not asked again because another part mounts. */
+function renderFresh(href: string) {
+	const view = renderNative(href, { device: "desktop", features: FEATURES });
+	view.queryClient.setDefaultOptions({
+		queries: { staleTime: 30_000, retry: false },
+	});
+	return view;
 }
 const hero = (frame: HTMLElement) =>
 	frame.querySelector<HTMLElement>("section.hero") as HTMLElement;
@@ -214,6 +224,70 @@ describe("Maintenance in a desktop window", () => {
 		const note = await within(frame).findByText(/held back/);
 		expect(note.textContent).toContain("1 package is held back");
 		expect(note.textContent).not.toContain("linux-image-amd64");
+	});
+
+	it("a Check all pressed while the first apt status is still on its way shows the finished check, not that old answer", async () => {
+		let answerFirst: (view: unknown) => void = () => {};
+		api.updates.apt.status.query.mockReturnValueOnce(
+			new Promise((resolve) => {
+				answerFirst = resolve;
+			}),
+		);
+		api.maintenance.checkAll.mutate.mockResolvedValue({ started: true });
+		const user = userEvent.setup();
+		renderFresh("/maintenance");
+		const frame = await frameOf();
+		await within(frame).findByTestId("mx-row-host:host");
+		await user.click(screen.getByRole("button", { name: "Check all" }));
+		await waitFor(() =>
+			expect(api.maintenance.status.query).toHaveBeenCalledTimes(2),
+		);
+		// asked before the check, so it knows nothing of it
+		await act(async () => answerFirst(status({ lastCheck: null })));
+		await user.click(within(frame).getByTestId("mx-row-host:host"));
+		expect(await within(frame).findByText("libssl3t64")).toBeTruthy();
+	});
+
+	it("the host's screen on its own reads the apt status again when a check has ended", async () => {
+		api.updates.apt.status.query.mockResolvedValueOnce(
+			status({ lastCheck: null }),
+		);
+		api.maintenance.status.query.mockResolvedValueOnce({
+			checking: true,
+			checkedAt: null,
+		});
+		const { queryClient } = renderFresh(
+			`/maintenance/targets/${encodeURIComponent("host:host")}`,
+		);
+		const frame = await frameOf();
+		await waitFor(() => {
+			expect(queryClient.getQueryData(aptStatusKey)).toBeDefined();
+			expect(queryClient.getQueryData(statusKey)).toBeDefined();
+		});
+		expect(within(hero(frame)).getByText("never")).toBeTruthy();
+		// the next look at the maintenance status (every 2.5 s while checking), not the apt status' idle 30 s
+		await act(() => queryClient.invalidateQueries({ queryKey: statusKey }));
+		expect(await within(frame).findByText("libssl3t64")).toBeTruthy();
+		expect(within(hero(frame)).queryByText("never")).toBeNull();
+	});
+
+	it("the Overview reads the apt status again when a check started elsewhere has ended", async () => {
+		api.maintenance.status.query.mockResolvedValueOnce({
+			checking: true,
+			checkedAt: null,
+		});
+		const { queryClient } = renderFresh("/maintenance");
+		const frame = await frameOf();
+		await within(frame).findByTestId("mx-row-host:host");
+		await waitFor(() => {
+			expect(queryClient.getQueryData(aptStatusKey)).toBeDefined();
+			expect(queryClient.getQueryData(statusKey)).toBeDefined();
+		});
+		expect(api.updates.apt.status.query).toHaveBeenCalledTimes(1);
+		await act(() => queryClient.invalidateQueries({ queryKey: statusKey }));
+		await waitFor(() =>
+			expect(api.updates.apt.status.query).toHaveBeenCalledTimes(2),
+		);
 	});
 
 	it("the hero's back link goes up to the Overview", async () => {

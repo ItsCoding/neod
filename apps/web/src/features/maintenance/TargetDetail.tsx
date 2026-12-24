@@ -29,7 +29,11 @@ import { AutoUpdateLine } from "./autoupdate/AutoUpdateLine";
 import { ChangelogVerdict } from "./changelogs/ChangelogVerdict";
 import { ageText, spanText } from "./labels";
 import { PackageTable } from "./PackageTable";
-import { maintenanceRefreshKeys, overviewKey } from "./queries";
+import {
+	maintenanceRefreshKeys,
+	overviewKey,
+	useRefreshHostAfterCheck,
+} from "./queries";
 import { RecentHostRuns, RecentJobRuns } from "./RecentRuns";
 import { InstallBanner, type LogSource, RunLog } from "./RunLog";
 import { VmUpgradeDialog } from "./VmUpgradeDialog";
@@ -120,6 +124,7 @@ function HostDetail({
 }) {
 	const status = useAptStatus();
 	const queryClient = useQueryClient();
+	useRefreshHostAfterCheck();
 	const [installing, setInstalling] = useState(false);
 	const [rebooting, setRebooting] = useState(false);
 	const data = status.data;
