@@ -15,7 +15,10 @@ afterEach(async () => {
 const UUID = "11111111-2222-3333-4444-555555555555";
 
 /** What the job logs while it writes the definition of a UEFI machine whose variables are in `nvram`. */
-const logged = async (nvram: string) => {
+const logged = async (
+	nvram: string,
+	domainXml = `<domain><name>web01</name><uuid>${UUID}</uuid><os firmware='efi'><loader type='pflash'/><nvram>${nvram}</nvram></os><devices/></domain>`,
+) => {
 	const lines: string[] = [];
 	await writeBackupMeta({
 		dir,
@@ -29,7 +32,7 @@ const logged = async (nvram: string) => {
 		firmware: null,
 		key: null,
 		backupId: "b1",
-		domainXml: `<domain><name>web01</name><uuid>${UUID}</uuid><os firmware='efi'><loader type='pflash'/><nvram>${nvram}</nvram></os><devices/></domain>`,
+		domainXml,
 		log: (line) => lines.push(line),
 	});
 	return lines;
@@ -49,5 +52,13 @@ describe("a backup of a machine whose UEFI file has another name", () => {
 		expect(
 			await logged("/var/lib/libvirt/qemu/nvram/web01_VARS.qcow2"),
 		).toEqual([]);
+	});
+});
+
+describe("a definition neod cannot read", () => {
+	test("does not fail the backup: the job says that neod could not tell", async () => {
+		expect(await logged("", "<other/>")).toEqual([
+			expect.stringContaining("neod could not tell"),
+		]);
 	});
 });

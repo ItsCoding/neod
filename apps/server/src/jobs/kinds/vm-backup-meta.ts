@@ -211,14 +211,21 @@ export async function writeBackupMeta(opts: {
 	);
 	if (tpmSkipped.length > 0)
 		opts.log(`not copied from the TPM directory: ${tpmSkipped.join(", ")}`);
-	// the helper reads at libvirt's usual places only: state the definition keeps elsewhere is not in here
-	const elsewhere = firmwareElsewhere(opts.domainXml, [
-		manifestBase.machine.name,
-	]);
-	if (elsewhere.length > 0) {
-		const where = [...new Set(elsewhere.map((f) => f.text))].join(" and ");
+	// The helper reads at libvirt's usual places only: state the definition keeps elsewhere is not in here. A remark, so it
+	// never fails the backup.
+	try {
+		const elsewhere = firmwareElsewhere(opts.domainXml, [
+			manifestBase.machine.name,
+		]);
+		if (elsewhere.length > 0) {
+			const where = [...new Set(elsewhere.map((f) => f.text))].join(" and ");
+			opts.log(
+				`not in this backup: ${where}. neod does not reach that state, so a restore starts with a fresh one (docs/vm-backups.md)`,
+			);
+		}
+	} catch {
 		opts.log(
-			`not in this backup: ${where}. neod does not reach that state, so a restore starts with a fresh one (docs/vm-backups.md)`,
+			"neod could not tell from the definition whether UEFI or TPM state is kept in another place",
 		);
 	}
 
