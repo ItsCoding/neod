@@ -24,7 +24,8 @@ An allowance belongs to one stack. It is asked for again when:
 - a variable changed what a setting points at;
 - you took the setting out, deployed, and put it back.
 
-A rollback may also do what the revision it goes back to was allowed.
+A rollback may also do what the revision it goes back to was allowed. That also holds when the deploy of that revision failed
+or was stopped after you had approved it: going back to it does not ask again.
 
 ## When neod waits for you
 
