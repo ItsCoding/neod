@@ -598,6 +598,10 @@ test("the text of a message can be selected and copied while a terminal looks fo
 		.filter({ hasText: "Could not log out" });
 	const reason = message.locator("small");
 	await expect(reason).toContainText("The session is still open");
+	// The message slides in: before it stands still, a point measured on its text is not on the text any more.
+	await message.evaluate((el) =>
+		Promise.all(el.getAnimations().map((running) => running.finished)),
+	);
 	const at = await textBox(reason);
 	const middle = [at.x + at.width / 2, at.y + at.height / 2] as const;
 
@@ -627,7 +631,7 @@ test("the text of a message can be selected and copied while a terminal looks fo
 		const copy = copied();
 		await page.keyboard.press("ControlOrMeta+c");
 		expect(await copy, way).toMatch(text);
-		expect(await selected(page), way).toMatch(text);
+		await expect(terminal.locator(".xterm-helper-textarea"), way).toBeFocused();
 		const word = `after-${way.replace(" ", "-")}`;
 		await page.keyboard.type(`echo ${word}`);
 		await page.keyboard.press("Enter");
@@ -647,6 +651,134 @@ test("the text of a message can be selected and copied while a terminal looks fo
 	expect(
 		await settings.evaluate((el) => el.contains(document.activeElement)),
 	).toBe(true);
+});
+
+/** A real sandboxed frame with a text field, as an embedded app, at the top of the content of `win`. */
+async function embed(page: Page, win: Locator) {
+	await win.locator(".wm-body").evaluate((body) => {
+		const frame = document.createElement("iframe");
+		frame.setAttribute("sandbox", "allow-scripts");
+		frame.title = "Embedded app";
+		frame.style.cssText =
+			"position:absolute;inset:0;z-index:9;width:100%;height:160px;background:#fff";
+		frame.srcdoc = `<input aria-label="File" style="width:200px;height:40px">`;
+		body.append(frame);
+	});
+	return page
+		.frameLocator("iframe[title='Embedded app']")
+		.getByRole("textbox", { name: "File" });
+}
+
+test("a press on the front window's title bar, edge or border takes the keyboard out of an embedded app", async ({
+	page,
+	server,
+}) => {
+	const { settings, terminal } = await terminalInFront(page, server);
+	const field = await embed(page, settings);
+	const bar = await box(terminal.getByRole("toolbar").first());
+	const onBar = [bar.x + bar.width * 0.62, bar.y + 10] as const;
+	const clickMiddle = async (target: Locator) => {
+		const at = await box(target);
+		await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+	};
+	const ways: [string, () => Promise<unknown>][] = [
+		["bar", () => page.mouse.click(...onBar)],
+		[
+			"drag",
+			async () => {
+				await page.mouse.move(...onBar);
+				await page.mouse.down();
+				await page.mouse.move(onBar[0] - 80, onBar[1] + 120, { steps: 6 });
+				await expect(page.locator(".wm-dragging")).toHaveCount(1);
+				// Given up: the frame must not have got this key.
+				await page.keyboard.press("Escape");
+				await expect(page.locator(".wm-dragging")).toHaveCount(0);
+				await page.mouse.up();
+				await expect(terminal).toHaveAttribute("data-state", "tiled");
+			},
+		],
+		["edge", () => clickMiddle(terminal.locator(".wm-rz-s"))],
+		[
+			"border",
+			() => clickMiddle(page.getByRole("separator", { name: /^Border/ })),
+		],
+	];
+	let typed = "";
+	for (const [way, press] of ways) {
+		await field.click();
+		await page.keyboard.type("x");
+		typed += "x";
+		await expect(field, way).toHaveValue(typed);
+		// The page hears nothing of a click inside the frame.
+		await expect(terminal, way).toHaveClass(/is-focus/);
+		await press();
+		// Within a moment, sooner than anyone types.
+		await expect(terminal.locator(".xterm-helper-textarea"), way).toBeFocused();
+		await page.keyboard.type(`echo ${way}`);
+		await page.keyboard.press("Enter");
+		await expect(
+			terminal
+				.locator(".xterm-rows > div")
+				.filter({ hasText: new RegExp(`^${way}\\s*$`) }),
+			way,
+		).toHaveCount(1);
+		await expect(field, way).toHaveValue(typed);
+	}
+
+	// On its own window's title bar a press leaves the cursor in the app.
+	const own = await box(settings.getByRole("toolbar").first());
+	const ownBar = [own.x + own.width * 0.62, own.y + 10] as const;
+	await page.mouse.click(...ownBar);
+	await expect(settings).toHaveClass(/is-focus/);
+	await field.click();
+	await page.mouse.click(...ownBar);
+	await page.keyboard.type("y");
+	await expect(field).toHaveValue(`${typed}y`);
+});
+
+test("a right click that is never let go, as on a Mac, leaves a message's text to be copied, then typing goes on", async ({
+	page,
+	server,
+}) => {
+	const { terminal } = await terminalInFront(page, server);
+	await page.evaluate(() => {
+		const message = document.createElement("p");
+		message.textContent = "RIGHT-CLICKED";
+		message.style.cssText = "position:fixed;top:60px;left:40px;z-index:999";
+		document.body.append(message);
+	});
+	const at = await textBox(page.getByText("RIGHT-CLICKED"));
+	const cdp = await page.context().newCDPSession(page);
+	const rightPress = (x: number, y: number) =>
+		cdp.send("Input.dispatchMouseEvent", {
+			type: "mousePressed",
+			button: "right",
+			buttons: 2,
+			clickCount: 1,
+			x,
+			y,
+		});
+	const typesInTerminal = async (word: string) => {
+		await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+		await page.keyboard.type(`echo ${word}`);
+		await page.keyboard.press("Enter");
+		await expect(
+			terminal
+				.locator(".xterm-rows > div")
+				.filter({ hasText: new RegExp(`^${word}\\s*$`) }),
+		).toHaveCount(1);
+	};
+	await page.mouse.dblclick(at.x + 20, at.y + at.height / 2);
+	await rightPress(at.x + 20, at.y + at.height / 2);
+	await page.waitForTimeout(150);
+	expect(await selected(page)).not.toBe("");
+	// What Copy in the browser's own menu does.
+	await page.evaluate(() => document.execCommand("copy"));
+	await typesInTerminal("menu");
+
+	const bar = await box(terminal.getByRole("toolbar").first());
+	await rightPress(bar.x + bar.width * 0.62, bar.y + 10);
+	await typesInTerminal("bar");
 });
 
 test("the layouts opened by right click give the terminal the keyboard back on Escape", async ({
