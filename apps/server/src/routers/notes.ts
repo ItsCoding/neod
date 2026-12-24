@@ -161,8 +161,10 @@ export const notesRouter = router({
 	search: authedProcedure
 		.input(NoteSearchInput)
 		.output(z.array(NoteNode))
-		.query(({ ctx, input }) => {
+		.query(async ({ ctx, input }) => {
 			const { store, databases } = notesOf(ctx);
+			// Read in pieces first, so that a large database does not hold up the server.
+			await databases?.warmTexts();
 			// A database is also found by what its entries say.
 			return store.search(input.query, input.tag, (term) =>
 				databases?.idsWithText(term),

@@ -123,6 +123,8 @@ export interface NoteDatabases {
 	exists(id: string): boolean;
 	/** The databases whose entries say this (`searchable` text). */
 	idsWithText(term: string): Set<string>;
+	/** As `warm`, for what a search reads of every database. */
+	warmTexts(): Promise<void>;
 	history: NotesDbHistory;
 	/**
 	 * Forgets the remembered requests that are too old (at once), then the old lines of the change lists, thins the kept
@@ -1174,15 +1176,11 @@ export function createNoteDatabases(deps: {
 
 	/** What the entries of each database say, made when a search asks and the database changed since. */
 	const texts = new Map<string, { rev: number; text: string }>();
-	const textOf = (id: string, rev: number, schema: DbSchema): string => {
-		const known = texts.get(id);
-		if (known?.rev === rev) return known.text;
+	const TEXT_ROWS =
+		"select title, data from note_entry where database_id = ? and deleted_at is null";
+	type TextRow = { title: string; data: string };
+	const textIn = (schema: DbSchema, rows: TextRow[]): string => {
 		const parts: string[] = [];
-		const rows = client
-			.prepare(
-				"select title, data from note_entry where database_id = ? and deleted_at is null",
-			)
-			.all(id) as { title: string; data: string }[];
 		for (const r of rows) {
 			parts.push(r.title);
 			const values = JSON.parse(r.data) as Record<string, unknown>;
@@ -1191,9 +1189,43 @@ export function createNoteDatabases(deps: {
 				if (text) parts.push(text);
 			}
 		}
-		const text = searchable(parts.join("\n"));
+		return searchable(parts.join("\n"));
+	};
+	const textOf = (id: string, rev: number, schema: DbSchema): string => {
+		const known = texts.get(id);
+		if (known?.rev === rev) return known.text;
+		const rows = client.prepare(TEXT_ROWS).all(id) as TextRow[];
+		const text = textIn(schema, rows);
 		texts.set(id, { rev, text });
 		return text;
+	};
+	const warmTexts = async () => {
+		for (const d of db.select().from(noteDatabase).all()) {
+			if (texts.get(d.noteId)?.rev === d.rev) continue;
+			const order = client
+				.prepare(
+					"select rowid from note_entry where database_id = ? order by rowid",
+				)
+				.pluck()
+				.all(d.noteId) as number[];
+			const slice = client.prepare(
+				`${TEXT_ROWS} and rowid in (select value from json_each(?))`,
+			);
+			const parts: string[] = [];
+			for (let i = 0; i < order.length; i += LOAD_SLICE) {
+				await new Promise((resolve) => setImmediate(resolve));
+				const part = JSON.stringify(order.slice(i, i + LOAD_SLICE));
+				const rows = slice.all(d.noteId, part) as TextRow[];
+				parts.push(textIn(d.schema as DbSchema, rows));
+			}
+			const after = db
+				.select({ rev: noteDatabase.rev })
+				.from(noteDatabase)
+				.where(eq(noteDatabase.noteId, d.noteId))
+				.get();
+			if (after?.rev === d.rev)
+				texts.set(d.noteId, { rev: d.rev, text: parts.join("\n") });
+		}
 	};
 
 	// What an older neod renamed while this one was not running.
@@ -1343,6 +1375,8 @@ export function createNoteDatabases(deps: {
 				},
 			};
 		},
+
+		warmTexts,
 
 		idsWithText(term) {
 			const found = new Set<string>();

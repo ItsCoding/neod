@@ -70,13 +70,17 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 	const historyRouter = router({
 		entry: authedProcedure
 			.input(NotesDbEntryInput)
-			.query(({ ctx, input }) =>
-				named(ctx, history(ctx).entry(input.id, input.entryId)),
-			),
+			.query(async ({ ctx, input }) => {
+				await warmed(ctx, input.id);
+				return named(ctx, history(ctx).entry(input.id, input.entryId));
+			}),
 
 		deleted: authedProcedure
 			.input(NotesDbDeletedInput)
-			.query(({ ctx, input }) => history(ctx).deleted(input)),
+			.query(async ({ ctx, input }) => {
+				await warmed(ctx, input.id);
+				return history(ctx).deleted(input);
+			}),
 
 		versions: authedProcedure
 			.input(NotesDbIdInput)
@@ -105,7 +109,8 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		restoreVersion: authedProcedure
 			.input(NotesDbRestoreVersionInput)
-			.mutation(({ ctx, input }) => {
+			.mutation(async ({ ctx, input }) => {
+				await warmed(ctx, input.id);
 				const done = history(ctx).restoreVersion(input, device(ctx));
 				for (const action of done.audit) audit(ctx, action, input.id);
 				return done.answer;
@@ -141,8 +146,8 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		entry: authedProcedure
 			.input(NotesDbEntryInput)
-			.query(({ ctx, input }) =>
-				of(ctx).databases.entry(input.id, input.entryId),
+			.query(async ({ ctx, input }) =>
+				(await warmed(ctx, input.id)).databases.entry(input.id, input.entryId),
 			),
 
 		// Not `apply`: tRPC reserves that name.
@@ -168,8 +173,9 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		openPage: authedProcedure
 			.input(NotesDbEntryInput)
-			.mutation(({ ctx, input }) => {
-				const { pageId, created } = of(ctx).databases.openPage(
+			.mutation(async ({ ctx, input }) => {
+				const { databases } = await warmed(ctx, input.id);
+				const { pageId, created } = databases.openPage(
 					input.id,
 					input.entryId,
 					device(ctx),
