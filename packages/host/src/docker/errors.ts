@@ -79,14 +79,25 @@ export function wallSetupError(reason: string): WallError {
 	);
 }
 
-/** The line that says what went wrong: the first `Error` line, else the first non-empty line; cut and trimmed. */
+/** What Compose and the builder print on the way (`--progress plain`): status lines, steps and the source they quote. */
+const PROGRESS =
+	/^((Image|Container|Network|Volume)\s+\S+(\s+(Building|Built|Pulling|Pulled|Creating|Created|Recreate|Recreated|Starting|Started|Running|Waiting|Healthy|Stopping|Stopped|Removing|Removed|Killing|Killed|Exited|Error|Skipped|Interrupted))?$|[0-9a-f]{12}\s|#\d+\s|-{4,}|>|\d+\s*\||Dockerfile:\d+$|time="[^"]*" level=(warning|info))/;
+
+/**
+ * The line that says what went wrong: the first `Error` line, else the builder's last word, else the first line that is not
+ * progress; cut and trimmed.
+ */
 export function firstErrorLine(text: string): string {
 	const lines = text
 		.split("\n")
 		.map((l) => l.trim())
 		.filter((l) => l.length > 0);
 	const line =
-		lines.find((l) => /^(error|level=error)/i.test(l)) ?? lines[0] ?? "";
+		lines.find((l) => /^(error|level=error)/i.test(l)) ??
+		lines.findLast((l) => /^(target \S+: )?failed to solve/.test(l)) ??
+		lines.find((l) => !PROGRESS.test(l)) ??
+		lines[0] ??
+		"";
 	const cleaned = line
 		.replace(/^level=error msg="?/i, "")
 		.replace(/"$/, "")

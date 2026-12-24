@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from "node:path";
 import { NeoError } from "@neo/shared";
 import type {
 	ComposeModel,
@@ -83,6 +84,23 @@ function warningsOf(stderr: string): string[] {
 		.map((l) => /^level=warning msg="?(.*?)"?$/i.exec(l)?.[1] ?? l);
 }
 
+/** What the builds of a model read on this machine, as `config` renders it: asked about after a build that failed. */
+function buildInputs(model: ComposeModel): string[] {
+	const local = (path: unknown): path is string =>
+		typeof path === "string" && !/:\/\/|^git@/.test(path);
+	return Object.values(model.services).flatMap((service) => {
+		const build = (service as { build?: Record<string, unknown> }).build;
+		const context = build?.context;
+		if (!local(context)) return [];
+		const more = Object.values(build?.additional_contexts ?? {});
+		return [build?.dockerfile, ...more]
+			.filter(local)
+			.map((path) => resolve(context, path))
+			.concat(context)
+			.filter(isAbsolute);
+	});
+}
+
 export function createComposeRunner(
 	cli: DockerCli,
 	options: { tmpDir?: string } = {},
@@ -98,6 +116,7 @@ export function createComposeRunner(
 			timeoutMs: number;
 			env?: Record<string, string>;
 			wall: WallGrant;
+			inputs?: () => Promise<string[]>;
 		},
 	) => {
 		const { code, tail } = await cli.stream(args, opts);
@@ -123,7 +142,7 @@ export function createComposeRunner(
 		);
 	};
 
-	return {
+	const runner: ComposeRunner = {
 		async config(p, opts) {
 			const r = await cli.raw(
 				argv(p, "config", [
@@ -177,6 +196,8 @@ export function createComposeRunner(
 				{
 					...opts,
 					timeoutMs: DOCKER_TIMEOUTS.long,
+					inputs: async () =>
+						buildInputs((await runner.config(p, { interpolate: true })).model),
 					wall: {
 						...grant,
 						read: [...grant.read, ...(opts.builds?.read ?? [])],
@@ -262,4 +283,5 @@ export function createComposeRunner(
 			return composeArgv(p, verb).map(shellQuote).join(" ");
 		},
 	};
+	return runner;
 }

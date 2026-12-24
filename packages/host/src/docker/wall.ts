@@ -77,11 +77,12 @@ export interface ComposeWall {
 		env: Record<string, string>,
 		grant: WallGrant,
 	): Promise<{ file: string; args: string[] }>;
-	/** What a failed call was not allowed to open, when the limit was the reason; null otherwise. */
+	/** What a failed call was not allowed to open, when the limit was the reason; null otherwise. `inputs`: what it reads. */
 	denied(
 		output: string,
 		env: Record<string, string>,
 		grant: WallGrant,
+		inputs?: readonly string[],
 	): Promise<WallDenial | null>;
 }
 
@@ -632,7 +633,7 @@ export function createComposeWall(options: {
 			};
 		},
 
-		async denied(output, env, grant) {
+		async denied(output, env, grant, inputs = []) {
 			const judge = wallJudge(env, grant, paths, places);
 			for (const line of lastLines(output)) {
 				if (NOT_THE_CLIENT.test(line)) continue;
@@ -640,6 +641,11 @@ export function createComposeWall(options: {
 					const found = await judge(path as string);
 					if (found) return found;
 				}
+			}
+			// buildx says nothing of a folder it could not list: it sends an empty one, and the daemon misses a file in it
+			for (const path of inputs) {
+				const found = (await paths.real(path)) ? await judge(path) : null;
+				if (found) return found;
 			}
 			return null;
 		},

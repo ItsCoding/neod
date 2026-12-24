@@ -69,6 +69,8 @@ export interface DockerCli {
 			env?: Record<string, string>;
 			timeoutMs?: number;
 			wall?: WallGrant;
+			/** What a build of this call reads, asked for only after a limited one failed. */
+			inputs?: () => Promise<string[]>;
 		},
 	): Promise<{ code: number; tail: string }>;
 	/** A long-running `docker` child with stdout and stderr as streams (events, logs). */
@@ -235,6 +237,7 @@ export function createDockerCli(
 		grant: WallGrant,
 		code: number,
 		said: string,
+		inputs?: () => Promise<string[]>,
 	): Promise<void> => {
 		if (code === 0) return;
 		const gaveUp = code === 127 || code === 1 ? onlySetpriv(said) : null;
@@ -243,10 +246,16 @@ export function createDockerCli(
 				throw new NeoError("UNAVAILABLE", "docker is not installed");
 			throw wallSetupError(gaveUp);
 		}
+		const built =
+			inputs &&
+			/failed to solve|failed to read dockerfile|unable to prepare context/.test(
+				said,
+			);
 		const found = await (opts.wall as ComposeWall).denied(
 			said,
 			call.env,
 			grant,
+			built ? await inputs().catch(() => []) : [],
 		);
 		if (found) throw wallDeniedError(found, grant.build);
 	};
@@ -319,7 +328,7 @@ export function createDockerCli(
 							limited.env,
 							call,
 						);
-						await judge(limited, grant, result.code, result.tail);
+						await judge(limited, grant, result.code, result.tail, call.inputs);
 						return result;
 					} finally {
 						await limited.done();

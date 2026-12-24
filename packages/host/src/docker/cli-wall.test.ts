@@ -341,6 +341,51 @@ describe("a limited call", () => {
 		expect(spawn.calls).toEqual([]);
 	});
 
+	test("a failed build whose words name no path: the folders it reads are asked about", async () => {
+		const exec: HostExec = async (_file, args) =>
+			args.at(-1) === "/etc/passwd"
+				? { code: 1, stdout: "", stderr: "cat: Permission denied\n" }
+				: {
+						code: 0,
+						stdout: JSON.stringify({
+							services: { web: { build: { context: "/srv/more" } } },
+						}),
+						stderr: "",
+					};
+		const wall = createComposeWall({
+			exec,
+			paths: {
+				real: async (path) => ({ path, dir: true }),
+				readable: async () => true,
+				make: async () => {},
+			},
+		});
+		const spawn = fakeSpawn(1, [
+			" Image web:1 Building",
+			"failed to solve: failed to read dockerfile: open Dockerfile: no such file or directory",
+		]);
+		const runner = createComposeRunner(
+			createDockerCli(exec, spawn.spawn, { wall }),
+		);
+		const project = {
+			name: "web",
+			directory: "/srv/stacks/web",
+			files: ["/srv/stacks/web/compose.yaml"],
+			envFiles: [],
+		};
+		const error = await failure(
+			runner.up(project, {
+				pull: "never",
+				build: true,
+				wait: false,
+				waitTimeoutS: 1,
+				onLine: () => {},
+			}),
+		);
+		expect(isWallError(error)).toBe(true);
+		expect(error.message).toContain("The build tried to read /srv/more,");
+	});
+
 	test("a temporary folder that cannot be removed does not replace the result of the call", async () => {
 		const { wall } = fakeWall();
 		let locked = "";
