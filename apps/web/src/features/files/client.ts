@@ -3,6 +3,7 @@ import {
 	type FileExtractInput,
 	type FilePlaceInfo,
 	type FileSaveInput,
+	isFilesBusy,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
@@ -54,6 +55,16 @@ function inTime<T>(answer: Promise<T>, ms: number): Promise<T> {
 		}),
 	]).finally(() => clearTimeout(timer));
 }
+
+/**
+ * For a listing: a machine and a server take four small calls at once and refuse the rest, so a tree with more folders
+ * unfolded than that asks again. A refused one never reached the place, so this costs no sign-in.
+ */
+export const BUSY_RETRY = {
+	retry: (failures: number, error: Error) =>
+		failures < 10 && isFilesBusy(error.message),
+	retryDelay: 500,
+};
 
 export const homeKey = ["files", "home"] as const;
 export const listKey = (path: string) => ["files", "list", path] as const;

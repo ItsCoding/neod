@@ -16,7 +16,7 @@ import { HelperUnavailable } from "./executor.js";
 import { type NodeProbe, probeMessage } from "./node-lookup.js";
 import type { AllowShells, ServerFiles } from "./servers.js";
 import { FilesService } from "./service.js";
-import { createSshExecutor } from "./vm-executor.js";
+import { createSshExecutor, KEY_REFUSED } from "./vm-executor.js";
 
 /** A machine's file service and the check of its Node. */
 export interface BuiltMachineFiles {
@@ -74,9 +74,6 @@ const STOPPED: Record<Exclude<Machine["state"], "running">, string> = {
 	crashed: "has crashed",
 	suspended: "is suspended",
 };
-
-/** ssh's words when the other side does not take the key it was offered. */
-const KEY_REFUSED = /Permission denied \([^)]*publickey/;
 
 /** A terminal target that is a second server. Not `local`: a machine may be called that, and no added server is. */
 const isSecondServer = (target: string) =>
@@ -221,15 +218,16 @@ export class MachineFiles {
 			probe = await held.probe();
 		} catch (error) {
 			if (!(error instanceof HelperUnavailable)) throw error;
-			// the connection never started: that is neod's to say, not the machine's silence
-			if (error.own !== undefined) return view("notstarted", error.own);
 			const { cause } = error;
 			// neod's own sentence about a changed key; ssh's words about anything else are not shown
 			if (cause instanceof NeoError && cause.code === "CONFLICT")
 				return view("hostkey", cause.message);
 			// ssh got an answer and was turned away: the machine is there, so it must not read as silent
-			return cause instanceof Error && KEY_REFUSED.test(cause.message)
-				? view("keyrefused")
+			if (cause instanceof Error && KEY_REFUSED.test(cause.message))
+				return view("keyrefused");
+			// the connection never started: that is neod's to say, not the machine's silence
+			return error.own !== undefined
+				? view("notstarted", error.own)
 				: view("unreachable");
 		}
 		if (probe.ok) return view("ready");

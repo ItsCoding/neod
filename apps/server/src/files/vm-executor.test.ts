@@ -14,7 +14,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { NeoError } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	onTestFinished,
+	test,
+	vi,
+} from "vitest";
 import {
 	createFakeVm,
 	type FakeVm,
@@ -719,13 +727,75 @@ describe("a machine that cannot serve files says why", () => {
 		expect((await service.home()).machine).toBe("vm1");
 	});
 
-	test("ssh itself failing is reported with ssh's reason", async () => {
+	// The first call asks for Node (the probe); once that is remembered the helper's own ssh is what fails.
+	test.each([
+		[
+			"refuses the key",
+			"devuser@192.168.1.41: Permission denied (publickey).",
+			"vm1 refuses neod's key",
+			true,
+		],
+		[
+			"is silent",
+			"ssh: connect to host 192.168.1.41 port 22: No route to host",
+			"neod cannot reach vm1 over ssh",
+			false,
+		],
+	])(
+		"a call to a machine that %s says so in neod's words",
+		async (_what, stderr, said, own) => {
+			const fresh = sshSide({ node: { node: "ssh-down", stderr } });
+			const known = sshSide();
+			await known.service.home();
+			known.vm.options.node = "ssh-down";
+			known.vm.options.stderr = stderr;
+			for (const side of [fresh, known]) {
+				const error = await side.service
+					.list(side.p(""))
+					.then(() => undefined)
+					.catch((thrown: NeoError) => thrown);
+				expect(error).toMatchObject({
+					code: "UNAVAILABLE",
+					message: expect.stringContaining(said),
+					neodOwn: own,
+				});
+				expect(error?.message).not.toMatch(/Permission|No route|192\.168/);
+			}
+		},
+	);
+
+	test("a problem of neod's own in a call names no path", async () => {
 		const side = sshSide({
-			node: { node: "ssh-down", stderr: "Connection refused" },
+			node: {
+				refuse: new Error(
+					"EACCES: permission denied, open '/run/neo/neo-ssh-x1/id'",
+				),
+			},
 		});
 		const message = await code(side.service.home());
-		expect(message).toContain("UNAVAILABLE");
-		expect(message).toContain("ssh to the machine failed");
+		expect(message).toContain("ssh key vault");
+		expect(message).not.toMatch(/EACCES|neo-ssh|\/run/);
+	});
+
+	test("a machine account without its home folder has no Home, at the cost of no further call", async () => {
+		vi.stubEnv("HOME", join(dir, "gone"));
+		onTestFinished(() => void vi.unstubAllEnvs());
+		const vm = createFakeVm({ node: "ok" });
+		fakes.push(vm);
+		const service = new FilesService({
+			executor: createSshExecutor({ driver: () => vm.driver, target: "vm1" }),
+			machine: "vm1",
+			placesExist: true,
+			user: "vm1",
+			maxUploadBytes: 100,
+		});
+		const home = await service.home();
+		expect(home.places.map((p) => [p.id, p.available])).toEqual([
+			["home", false],
+			["host", true],
+		]);
+		// the Node probe and the home answer
+		expect(vm.started).toBe(2);
 	});
 
 	test("a pinned host key that changed is told as it is", async () => {
