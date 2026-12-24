@@ -644,9 +644,14 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	/**
 	 * What a run left in `.tmp/` (it ended, or a call did not answer). A page file that was being moved (`mv-`) is set aside
 	 * in `.orphaned/`: kept and not left where nobody looks. A write that never got into place (`bk-`) is removed when it is
-	 * spent (see `isSpent`), and set aside too when not.
+	 * spent (see `isSpent`), and set aside too when not. A file whose call does not answer stays held and waits; `carryOn`
+	 * says whether the others are still looked at.
 	 */
-	async function keepParked(root: string, stamp: string) {
+	async function keepParked(
+		root: string,
+		stamp: string,
+		carryOn: () => Promise<void>,
+	) {
 		calls.workOn([]);
 		const names = await io(readdir(joinInside(root, TMP_DIR)));
 		for (const name of names) {
@@ -665,8 +670,8 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 				const aside = await io(ensureDirChain(root, [ORPHANED, stamp]));
 				await io(rename(file, joinInside(aside, name)));
 			} catch (error) {
-				if (error instanceof Unanswered) throw error;
 				// one file that cannot be dealt with must not stop the backup of every page
+				if (error instanceof Unanswered) await carryOn();
 				deps.onError?.("a file left in .tmp could not be cleared", error);
 			}
 		}
@@ -766,9 +771,14 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			`${calls.count()} file calls on ${calls.where() ?? place} have not come back; neod waits for them. ${help()}`;
 		if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
 		if (calls.count() > 0 && !(await answers(root))) throw new Error(silent);
+		/** After a call that did not answer: the run goes on only if few calls are out and the storage still answers. */
+		const carryOn = async () => {
+			if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
+			if (!(await answers(root))) throw new Error(silent);
+		};
 		await ensureDirs(resolved);
 		const stamp = new Date(deps.clock()).toISOString().replace(/[:.]/g, "-");
-		await keepParked(root, stamp);
+		await keepParked(root, stamp, carryOn);
 		const kept = manifest;
 		const loaded = await loadManifest(root, resolved);
 		const data = loaded.data;
@@ -875,8 +885,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			);
 			if (!silentCall) return;
 			late.add(id);
-			if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
-			if (!(await answers(root))) throw new Error(silent);
+			await carryOn();
 		};
 
 		/** One pass over the pages `member` picks: first those that are gone, then the moved ones, then the writes. */

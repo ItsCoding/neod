@@ -418,6 +418,24 @@ describe("what a run left in .tmp/", () => {
 		expect(aside.map(read)).toEqual([later, newer, newerList]);
 	});
 
+	test("one that never answers does not stop the backup of the pages", async () => {
+		const w = await backedUp();
+		writeFileSync(join(root, ".tmp/bk-bad"), "{");
+		share.fault = (call) =>
+			call.op === "lstat" && call.path.endsWith("bk-bad") ? never() : undefined;
+		nodes = [page(1), page(2)];
+		ask(w, 2);
+		await run(w);
+		expect(read("Page 2.json")).toContain("first");
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+		// still out: not asked for again
+		bodies.set(id(2), "edited");
+		ask(w, 2);
+		await run(w);
+		expect(read("Page 2.json")).toContain("edited");
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
 	test("one whose call is still out is left alone", async () => {
 		nodes = [page(1), page(2)];
 		const w = await backedUp();
