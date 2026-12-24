@@ -316,6 +316,90 @@ describe("text typed during a restore stays", () => {
 			"typed call a plumber for that sink",
 		]);
 	});
+
+	test("an id that many blocks have says nothing about which is which", () => {
+		const same = (text: string) => p(text, { id: "one" });
+		const version = [
+			same("Groceries"),
+			same("milk and eggs"),
+			same("call the plumber"),
+			same("end"),
+		];
+		const page = pageWith([
+			same("Groceries"),
+			same("a line added since"),
+			same("milk and oat eggs"),
+			same("call the plumber today"),
+			same("end"),
+		]);
+		at(page.device, 3).insert(0, "typed ");
+		page.restore(version);
+		page.merge();
+		expect(texts(page.server)[2]).toBe("typed call the plumber");
+	});
+
+	test("an id does not put a block onto an empty line that has it too", () => {
+		const page = pageWith([
+			p("", { id: "a" }),
+			p("milk and fresh eggs", { id: "b" }),
+		]);
+		at(page.device, 1).insert(0, "typed ");
+		page.restore([p("milk and eggs", { id: "a" })]);
+		page.merge();
+		expect(texts(page.server)).toEqual(["typed milk and eggs"]);
+	});
+
+	test("a link the version has keeps its text when a link before it goes", () => {
+		const a = link("https://example.com/a", "first");
+		const b = link("https://example.com/b", "second");
+		const page = pageWith([el("p", [t("see "), a, t(" and "), b])]);
+		at(page.device, 0, 1).insert(3, "typed");
+		page.restore([el("p", [t("only "), b, t(" now")])]);
+		page.merge();
+		expect(texts(page.server)[0]).toContain("typed");
+	});
+
+	test.each([
+		[
+			"2,100 blocks, with 200 added at the top and one at the end",
+			2100,
+			(now: Node[]) => [
+				...Array.from({ length: 200 }, (_, i) => p(`added at the top ${i}`)),
+				...now,
+				p("added at the end"),
+			],
+		],
+		[
+			"300 reworded and 500 added lines",
+			300,
+			(now: Node[]) => [
+				...Array.from({ length: 500 }, (_, i) => p(`fresh${i} new${i}`)),
+				...now.map((_, i) => p(`line${i} about thing${i} once more`)),
+			],
+		],
+	])("%s", (_name, count, edit) => {
+		const version = Array.from({ length: count }, (_, i) =>
+			p(`line${i} about thing${i}`),
+		);
+		const now = edit(version);
+		const page = pageWith(now);
+		const added = now.length - count;
+		const types = (
+			contentOf(page.device).toDelta() as { insert: Y.XmlText }[]
+		).map((op) => op.insert);
+		// every line the version has, where it is on the page now
+		const first = texts(page.device).findIndex((x) => x.startsWith("line0 "));
+		expect(first).toBeLessThanOrEqual(added);
+		page.device.transact(() => {
+			for (let i = 0; i < count; i += 1)
+				types[first + i]?.insert(0, `typed${i} `);
+		});
+		page.restore(version);
+		page.merge();
+		expect(texts(page.server)).toEqual(
+			version.map((block, i) => `typed${i} ${textOf(block)}`),
+		);
+	});
 });
 
 describe("a restore on the app", () => {
