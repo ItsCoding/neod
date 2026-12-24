@@ -30,6 +30,7 @@ import { serializeBackup } from "./backup-format.js";
 import type { NotesLive } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import { keepSharedFiles } from "./version-files.js";
+import { createVersionKeeper } from "./version-keeper.js";
 import { canonicalContent, createNoteVersions } from "./versions.js";
 
 const MINUTE = 60_000;
@@ -172,6 +173,33 @@ describe("what is kept", () => {
 		expect(rest).toEqual([]);
 		expect(version).toMatchObject({ reason: "edit", name: null, at: before });
 		expect(await env.contentsOf(id)).toEqual([[p("as it was")]]);
+	});
+
+	test("'last changed' is the content's time also after a rename and a restart", async () => {
+		const env = await setup();
+		const id = env.seed([p("a")]);
+		const device = await env.app.open(id);
+		await type(env, id, device, "b");
+		const changedAt = env.app.clock.now;
+		env.later(100);
+		await env.caller.notes.rename({ id, title: "Renamed" });
+		const kept = await env.caller.notes.versions.keepNow({
+			noteId: id,
+			name: "now",
+		});
+		expect(kept.at).toBe(changedAt);
+		// As the server after a restart: it remembers nothing of the page.
+		const keeper = createVersionKeeper({
+			versions: createNoteVersions({
+				db: env.db,
+				clock: () => env.app.clock.now,
+			}),
+			store: env.app.store,
+			onError: () => {},
+		});
+		const last = keeper.page(id, new Y.Doc()).last();
+		expect(last.at).toBe(changedAt);
+		expect(last.device).not.toBe("");
 	});
 
 	test("opening a page keeps nothing", async () => {

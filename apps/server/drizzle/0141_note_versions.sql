@@ -21,7 +21,9 @@ CREATE INDEX IF NOT EXISTS `note_version_note_idx` ON `note_version` (`note_id`,
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS `note_last_edit` (
 	`note_id` text PRIMARY KEY NOT NULL REFERENCES `note`(`id`) ON DELETE cascade,
-	`device` text NOT NULL
+	`device` text NOT NULL,
+	-- when the content was changed: the page's own `updated_at` also moves on a rename
+	`at` integer NOT NULL
 );
 --> statement-breakpoint
 -- Versions that were removed on purpose (thinned): only for these is the copy in the Notes storage removed.

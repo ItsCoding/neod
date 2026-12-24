@@ -141,10 +141,11 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 						"INVALID",
 						"There is nothing on this page to keep",
 					);
+				const last = versions.lastEdit(node.id);
 				const id = versions.save({
 					noteId: node.id,
-					at: node.updatedAt,
-					device: versions.lastDevice(node.id),
+					at: last?.at ?? node.updatedAt,
+					device: last?.device ?? "",
 					reason: "edit",
 					name: input.name,
 					json: canonicalContent(content ?? []),

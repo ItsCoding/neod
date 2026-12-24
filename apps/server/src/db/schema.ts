@@ -1002,6 +1002,7 @@ export const noteLastEdit = sqliteTable("note_last_edit", {
 		.primaryKey()
 		.references(() => note.id, { onDelete: "cascade" }),
 	device: text("device").notNull(),
+	at: integer("at").notNull(),
 });
 
 /** Settings > Updates: one run of an apt unit that neo started (0028). `result` is the parsed list of a check. */

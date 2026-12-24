@@ -120,8 +120,9 @@ export interface NoteVersions {
 	save(input: VersionInput): string;
 	setName(id: string, name: string | null): void;
 	count(noteIds: readonly string[]): { count: number; named: number };
-	lastDevice(noteId: string): string;
-	setLastDevice(noteId: string, device: string): void;
+	/** When the content of a page was changed last, and by which device; undefined when neod has not seen a change. */
+	lastEdit(noteId: string): { at: number; device: string } | undefined;
+	setLastEdit(noteId: string, edit: { at: number; device: string }): void;
 	/** Removes what the settings no longer keep, one page per turn of the event loop. Returns how many went. */
 	thin(): Promise<number>;
 }
@@ -360,20 +361,18 @@ export function createNoteVersions(deps: {
 			return total;
 		},
 
-		lastDevice(noteId) {
-			return (
-				db
-					.select({ device: noteLastEdit.device })
-					.from(noteLastEdit)
-					.where(eq(noteLastEdit.noteId, noteId))
-					.get()?.device ?? ""
-			);
+		lastEdit(noteId) {
+			return db
+				.select({ at: noteLastEdit.at, device: noteLastEdit.device })
+				.from(noteLastEdit)
+				.where(eq(noteLastEdit.noteId, noteId))
+				.get();
 		},
 
-		setLastDevice(noteId, device) {
+		setLastEdit(noteId, edit) {
 			db.insert(noteLastEdit)
-				.values({ noteId, device })
-				.onConflictDoUpdate({ target: noteLastEdit.noteId, set: { device } })
+				.values({ noteId, ...edit })
+				.onConflictDoUpdate({ target: noteLastEdit.noteId, set: edit })
 				.run();
 		},
 

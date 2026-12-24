@@ -161,10 +161,20 @@ export function createVersionKeeper(deps: {
 					known.big ? HOUR : 0,
 				);
 
-			const last = () => ({
-				at: known.changedAt ?? store.get(id)?.updatedAt ?? versions.clock(),
-				device: known.device ?? versions.lastDevice(id),
-			});
+			const last = () => {
+				if (known.changedAt !== undefined && known.device !== undefined)
+					return { at: known.changedAt, device: known.device };
+				// The page's own `updatedAt` is moved by a rename too: it only stands in for a page neod has no change of.
+				const noted = versions.lastEdit(id);
+				return {
+					at:
+						known.changedAt ??
+						noted?.at ??
+						store.get(id)?.updatedAt ??
+						versions.clock(),
+					device: known.device ?? noted?.device ?? "",
+				};
+			};
 
 			return {
 				last,
@@ -229,13 +239,11 @@ export function createVersionKeeper(deps: {
 					copy = undefined;
 					due = much = false;
 					known.changedAt = now;
-					if (cause.device !== known.device) {
-						try {
-							versions.setLastDevice(id, cause.device);
-							known.device = cause.device;
-						} catch (error) {
-							onError("notes device not noted", error);
-						}
+					known.device = cause.device;
+					try {
+						versions.setLastEdit(id, { at: now, device: cause.device });
+					} catch (error) {
+						onError("notes change not noted", error);
 					}
 				},
 			};
