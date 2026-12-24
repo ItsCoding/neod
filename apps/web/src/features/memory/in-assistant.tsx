@@ -41,21 +41,22 @@ export function RememberedCard({
 	fallback,
 }: {
 	id: string;
-	/** The plain tool line, while neod has no such fact. */
+	/** The plain tool line, when neod has no such fact. */
 	fallback: ReactNode;
 }) {
 	const query = useFact(id);
 	const { busy, run } = useFactChange();
 	const fact = query.data?.fact;
-	if (!fact || query.error) return <>{fallback}</>;
+	// the tool said it made the fact: the card stands at once, and gives way only when neod has no such fact
+	if (query.error) return <>{fallback}</>;
 	return (
 		<div className="mf-tool">
 			<Icon name="check" size="sm" />
 			<div>
-				<b>Remembered in Memory</b> <LevelBadge fact={fact} />
-				<p dir="auto">“{visible(fact.text)}”</p>
+				<b>Remembered in Memory</b> {fact ? <LevelBadge fact={fact} /> : null}
+				{fact ? <p dir="auto">“{visible(fact.text)}”</p> : null}
 				<div className="row g8 wrap-f">
-					<a className="btn btn-sm" href={`/memory/facts/${fact.id}`}>
+					<a className="btn btn-sm" href={`/memory/facts/${id}`}>
 						Open
 					</a>
 					<Button

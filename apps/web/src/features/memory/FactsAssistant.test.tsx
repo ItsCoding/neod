@@ -58,7 +58,7 @@ describe("what the Assistant just remembered", () => {
 			<RememberedCard id="f-hosts" fallback={<p>tool line</p>} />,
 		);
 		expect(await screen.findByText("Remembered in Memory")).toBeTruthy();
-		expect(screen.getByText("You said")).toBeTruthy();
+		expect(await screen.findByText("You said")).toBeTruthy();
 		expect(container.querySelector("b b")).toBeNull();
 		expect(container.textContent).toContain("The NAS <b>sleeps</b>.");
 		await userEvent.click(screen.getByRole("button", { name: "Undo" }));
@@ -67,6 +67,18 @@ describe("what the Assistant just remembered", () => {
 				ids: ["f-hosts"],
 			}),
 		);
+	});
+
+	// the plain line stood there until the fact was read, and longer when that call shared its batch with a slow one
+	test("is the card while the fact is still being read, never the plain line first", () => {
+		api.memory.facts.get.query.mockReturnValue(new Promise(() => {}));
+		show(<RememberedCard id="f-hosts" fallback={<p>tool line</p>} />);
+		expect(screen.getByText("Remembered in Memory")).toBeTruthy();
+		expect(screen.queryByText("tool line")).toBeNull();
+		expect(
+			screen.getByRole("link", { name: "Open" }).getAttribute("href"),
+		).toBe("/memory/facts/f-hosts");
+		expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
 	});
 
 	test("a fact that is gone leaves the plain tool line", async () => {
