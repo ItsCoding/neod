@@ -178,7 +178,7 @@ export function ApiTokensSection() {
 		);
 
 	return (
-		<section id="api-tokens" aria-label="API tokens">
+		<section id="api-tokens" aria-label="API tokens" tabIndex={-1}>
 			<SectionHead
 				title="API tokens"
 				desc="Let Claude Code on another computer use neod over MCP, with a token that has a ceiling. Its calls work only while you are signed in to neod, on any network."

@@ -107,6 +107,8 @@ test("the old API tokens address lands on the tokens, further down Keys & tokens
 	await expect(
 		tokens.getByRole("heading", { name: "API tokens", exact: true }),
 	).toBeInViewport();
+	// where the eye goes, the keyboard and the screen reader go too
+	await expect(tokens).toBeFocused();
 });
 
 test("on the phone, Back from an old address is the list", async ({

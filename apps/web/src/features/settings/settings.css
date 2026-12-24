@@ -12,6 +12,11 @@
 	margin-top: 32px;
 }
 
+/* Focused on arrival by its address, and nothing to operate: no ring around the whole part. */
+#api-tokens:focus {
+	outline: none;
+}
+
 .set-lg {
 	margin-top: 22px;
 }

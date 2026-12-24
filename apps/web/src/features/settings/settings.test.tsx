@@ -508,6 +508,47 @@ describe("Keys & tokens: the API tokens", () => {
 		}
 	});
 
+	it("takes the focus on arrival by /settings/keys#api-tokens", async () => {
+		Element.prototype.scrollIntoView = () => {};
+		try {
+			renderAt("/settings/keys#api-tokens");
+			const tokens = await screen.findByRole("region", { name: "API tokens" });
+			await waitFor(() => expect(document.activeElement).toBe(tokens));
+			expect(tokens.tabIndex).toBe(-1);
+		} finally {
+			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+		}
+	});
+
+	it.each(["wheel", "touchmove", "pointerdown", "keydown"])(
+		"is not pulled back to when a list arrives late, after a %s of the user",
+		async (input) => {
+			const scrolled: string[] = [];
+			Element.prototype.scrollIntoView = function (this: Element) {
+				scrolled.push(this.id);
+			};
+			let answer: (hosts: KnownHost[]) => void = () => {};
+			api.knownHosts.list.query.mockReturnValue(
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+			);
+			try {
+				renderAt("/settings/keys#api-tokens");
+				await waitFor(() => expect(scrolled).not.toEqual([]));
+				// the router scrolls to the fragment once by itself; let that pass
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				const before = scrolled.length;
+				document.body.dispatchEvent(new Event(input, { bubbles: true }));
+				answer([host]);
+				await screen.findByText("neo-host.lan:22");
+				expect(scrolled).toHaveLength(before);
+			} finally {
+				Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+			}
+		},
+	);
+
 	it("is not scrolled to without the fragment", async () => {
 		const scroll = vi.fn();
 		Element.prototype.scrollIntoView = scroll;
