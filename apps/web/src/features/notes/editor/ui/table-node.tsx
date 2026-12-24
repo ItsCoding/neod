@@ -63,6 +63,7 @@ import {
 	withHOC,
 } from "platejs/react";
 import * as React from "react";
+import { stillThere, takeUp } from "@/features/notes/editor/block-ids-drag";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import {
@@ -1102,7 +1103,9 @@ export function TableRowElement({
 				PathApi.parent(dragEntry[1]),
 				PathApi.parent(dropEntry[1]),
 			),
+		drag: takeUp(editor, element.id),
 		onDropHandler: (_, { dragItem }) => {
+			if (!stillThere(editor, dragItem)) return true;
 			const dragElement = (dragItem as { element: TElement }).element;
 
 			if (dragElement) {

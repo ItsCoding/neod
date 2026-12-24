@@ -20,6 +20,7 @@ import {
 	withHOC,
 } from "platejs/react";
 import * as React from "react";
+import { stillThere, takeUp } from "@/features/notes/editor/block-ids-drag";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import {
@@ -40,6 +41,7 @@ export const ColumnElement = withHOC(
 	ResizableProvider,
 	function ColumnElement(props: PlateElementProps<TColumnElement>) {
 		const { width } = props.element;
+		const editor = useEditorRef();
 		const readOnly = useReadOnly();
 		const isSelectionAreaVisible = usePluginOption(
 			BlockSelectionPlugin,
@@ -50,6 +52,8 @@ export const ColumnElement = withHOC(
 			element: props.element,
 			orientation: "horizontal",
 			type: "column",
+			drag: takeUp(editor, props.element.id),
+			onDropHandler: (_, { dragItem }) => !stillThere(editor, dragItem),
 			canDropNode: ({ dragEntry, dropEntry }) =>
 				!!dragEntry &&
 				PathApi.equals(

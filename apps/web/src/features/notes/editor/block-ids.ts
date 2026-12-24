@@ -8,6 +8,7 @@
 //
 // Pages stored before this have equal ids, and an editor of that time still adds such blocks, or blocks with none. They
 // are not touched on opening or arriving; `repairBlockIds` gives them ids of their own right before something goes by id.
+import { DndPlugin } from "@platejs/dnd";
 import { BlockSelectionPlugin } from "@platejs/selection/react";
 import { TogglePlugin } from "@platejs/toggle/react";
 import {
@@ -104,14 +105,33 @@ const selected = (editor: PlateEditor): Set<string> =>
 const opened = (editor: PlateEditor): Set<string> =>
 	editor.getOption(TogglePlugin, "openIds") ?? new Set();
 
+/** Editors in which a drag handle is pressed: from then on the drag goes by the ids it finds. */
+const pressed = new WeakSet<object>();
+
+export function holdHandle(editor: PlateEditor, down: boolean) {
+	if (down) pressed.add(editor);
+	else pressed.delete(editor);
+}
+
+/** The blocks a pressed handle is about to take along (Plate keeps their ids; one block alone needs none here). */
+const dragged = (editor: PlateEditor): Set<string> => {
+	if (!pressed.has(editor)) return new Set();
+	const id = editor.getOption(DndPlugin, "draggingId") as unknown;
+	return new Set(Array.isArray(id) ? (id as string[]) : []);
+};
+
 /**
- * Remembers where the selected blocks and the open toggles are, and gives back what puts both onto those blocks again
- * after a change from elsewhere: that change can bring a block with the same id above one of them, or give it another
- * id. A block that was moved or removed has no place any more: it leaves the selection, and its id goes to no other
- * block's.
+ * Remembers where the selected blocks, the open toggles and the blocks to drag are, and gives back what puts all of them
+ * onto those blocks again after a change from elsewhere: that change can bring a block with the same id above one of
+ * them, or give it another id. A block that was moved or removed has no place any more: it leaves the selection, and its
+ * id goes to no other block's.
  */
 function keepPlaces(editor: PlateEditor) {
-	const ids = new Set([...selected(editor), ...opened(editor)]);
+	const ids = new Set([
+		...selected(editor),
+		...opened(editor),
+		...dragged(editor),
+	]);
 	if (ids.size === 0) return null;
 	const places: { id: string; ref: PathRef }[] = [];
 	for (const [node, path] of NodeApi.nodes(editor)) {
@@ -121,6 +141,8 @@ function keepPlaces(editor: PlateEditor) {
 	}
 
 	return () => {
+		// with a handle pressed, a drag is about to go by ids: they have to mean one block each
+		if (pressed.has(editor)) repairBlockIds(editor, { missing: false });
 		// a selection that now means two blocks: tell them apart first
 		const seen = new Set<string>();
 		for (const [node] of NodeApi.nodes(editor)) {
@@ -165,6 +187,8 @@ function keepPlaces(editor: PlateEditor) {
 		}
 		const open = follow(opened(editor), "keep");
 		if (open) editor.setOption(TogglePlugin, "openIds", open);
+		const carried = follow(dragged(editor), "leave");
+		if (carried) editor.setOption(DndPlugin, "draggingId", [...carried]);
 	};
 }
 

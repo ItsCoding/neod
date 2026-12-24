@@ -1,7 +1,7 @@
 import { useEditorRef } from "platejs/react";
 import { useEffect } from "react";
 import { flushSync } from "react-dom";
-import { repairBlockIds } from "@/features/notes/editor/block-ids";
+import { holdHandle, repairBlockIds } from "@/features/notes/editor/block-ids";
 
 /** The drag handles and a toggle's button: pressing one goes by the block's id. */
 const HANDLE = "[data-block-handle]";
@@ -36,8 +36,10 @@ export function BlockIdRepair() {
 			if (!inPage(event.target)) return;
 			if (event.button === 2) repair();
 			if (event.button !== 0) return;
-			if (event.target.closest(HANDLE)) repair();
-			else if (event.pointerType !== "touch" && emptySpace(event.target))
+			if (event.target.closest(HANDLE)) {
+				repair();
+				holdHandle(editor, true);
+			} else if (event.pointerType !== "touch" && emptySpace(event.target))
 				armed = { x: event.clientX, y: event.clientY };
 		};
 		// The first movement, before the few pixels after which the area is drawn and reads the ids.
@@ -47,8 +49,10 @@ export function BlockIdRepair() {
 			armed = null;
 			repair();
 		};
+		// (a drag that starts ends the pointer too, after it has taken its blocks along)
 		const onPointerEnd = () => {
 			armed = null;
+			holdHandle(editor, false);
 		};
 		// Also the menu key, and a finger held on a picture or on text (Android sends this for it): a menu goes by id, so
 		// this may write on a long press too.

@@ -830,6 +830,202 @@ describe("a finger", () => {
 	});
 });
 
+describe("a drag during which the other device changes the page", () => {
+	const lines = [
+		p("one", { id: "a" }),
+		p("two", { id: "b" }),
+		p("three", { id: "c" }),
+		p("four", { id: "d" }),
+	];
+	/** The block of the page that shows this text, where a drop is aimed. */
+	const shown = (a: Device, text: string) =>
+		[...a.root.querySelectorAll("[data-slate-string]")].find(
+			(el) => el.textContent === text,
+		) as Element;
+
+	const transfer = () => {
+		const data = new Map<string, string>();
+		return {
+			dropEffect: "none",
+			effectAllowed: "all",
+			files: [],
+			items: [],
+			get types() {
+				return [...data.keys()];
+			},
+			setData: (type: string, value: string) => data.set(type, value),
+			getData: (type: string) => data.get(type) ?? "",
+			setDragImage: () => {},
+		};
+	};
+
+	/** Presses the handle of the block at `index` and starts to drag it; `drop` lets go below the block showing `text`. */
+	async function drag(a: Device, index: number, pressed?: () => void) {
+		const dataTransfer = transfer();
+		const grip = handle(a, index);
+		await change(() => {
+			fireEvent.pointerDown(grip, { button: 0, buttons: 1 });
+			fireEvent.mouseDown(grip, { button: 0 });
+		});
+		if (pressed) await change(pressed);
+		await act(async () => {
+			fireEvent.dragStart(grip, { dataTransfer });
+			await new Promise((resolve) => setTimeout(resolve));
+		});
+		return async (text: string) => {
+			// jsdom has no DragEvent: without a MouseEvent the pointer would have no place
+			const at = (type: string) => {
+				const event = new MouseEvent(type, {
+					bubbles: true,
+					cancelable: true,
+					clientX: 1,
+					clientY: 1,
+				});
+				Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+				return event;
+			};
+			await act(async () => {
+				for (const type of ["dragenter", "dragover", "drop"])
+					fireEvent(shown(a, text), at(type));
+				fireEvent.dragEnd(grip.isConnected ? grip : a.root, { dataTransfer });
+				await Promise.resolve();
+			});
+		};
+	}
+
+	const selection = (a: Device) =>
+		a.editor.children
+			.filter((n) =>
+				a.editor
+					.getOption(BlockSelectionPlugin, "selectedIds")
+					?.has(n.id as string),
+			)
+			.map((n) => a.editor.api.string([a.editor.children.indexOf(n)]));
+
+	const insert = (
+		server: FakeNotesServer,
+		at: number,
+		text: string,
+		id: string,
+	) => {
+		const block = new Y.XmlText();
+		block.setAttribute("type", "p");
+		block.setAttribute("id", id);
+		block.insert(0, text);
+		server.doc.get("content", Y.XmlText).insertEmbed(at, block);
+	};
+	const remove = (server: FakeNotesServer, at: number) =>
+		server.doc.get("content", Y.XmlText).delete(at, 1);
+
+	it("drops the dragged block", async () => {
+		const server = new FakeNotesServer();
+		seed(server, lines);
+		const a = await open(server);
+		const drop = await drag(a, 1);
+		await drop("four");
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe("[one][three][four][two]");
+		a.close();
+	});
+
+	it("moves the block that was taken up, not one that arrived above it with its id", async () => {
+		const server = new FakeNotesServer();
+		seed(server, lines);
+		const a = await open(server);
+		const drop = await drag(a, 1);
+		await change(() => insert(server, 1, "new", "b"));
+		await drop("four");
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe("[one][new][three][four][two]");
+		expect(selection(a)).toEqual(["two"]);
+		a.close();
+	});
+
+	it("moves all the selected blocks that were taken up", async () => {
+		const server = new FakeNotesServer();
+		seed(server, lines);
+		const a = await open(server);
+		await change(() =>
+			a.editor.getApi(BlockSelectionPlugin).blockSelection.set(["a", "b"]),
+		);
+		const drop = await drag(a, 1);
+		await change(() => {
+			insert(server, 0, "new", "a");
+			insert(server, 2, "newer", "b");
+		});
+		await drop("four");
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe(
+			"[new][newer][three][four][one][two]",
+		);
+		expect(selection(a)).toEqual(["one", "two"]);
+		a.close();
+	});
+
+	it("takes up all the pressed blocks when the change comes before the drag starts", async () => {
+		const server = new FakeNotesServer();
+		seed(server, lines);
+		const a = await open(server);
+		await change(() =>
+			a.editor.getApi(BlockSelectionPlugin).blockSelection.set(["a", "b"]),
+		);
+		const drop = await drag(a, 1, () => {
+			insert(server, 0, "new", "a");
+			insert(server, 2, "newer", "b");
+		});
+		await drop("four");
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe(
+			"[new][newer][three][four][one][two]",
+		);
+		a.close();
+	});
+
+	it("takes up the pressed block when the change comes before the drag starts", async () => {
+		const server = new FakeNotesServer();
+		seed(server, lines);
+		const a = await open(server);
+		const drop = await drag(a, 1, () => insert(server, 1, "new", "b"));
+		await drop("four");
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe("[one][new][three][four][two]");
+		a.close();
+	});
+
+	it("does nothing and selects nothing when the blocks are gone", async () => {
+		const server = new FakeNotesServer();
+		seed(server, lines);
+		const a = await open(server);
+		const drop = await drag(a, 1);
+		await change(() => {
+			server.doc.transact(() => {
+				remove(server, 1);
+				insert(server, 0, "new", "b");
+			});
+		});
+		await drop("four");
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe("[new][one][three][four]");
+		expect(selection(a)).toEqual([]);
+		a.close();
+	});
+
+	it("moves what is left when some of the blocks are gone", async () => {
+		const server = new FakeNotesServer();
+		seed(server, lines);
+		const a = await open(server);
+		await change(() =>
+			a.editor.getApi(BlockSelectionPlugin).blockSelection.set(["a", "b"]),
+		);
+		const drop = await drag(a, 1);
+		await change(() => remove(server, 1));
+		await drop("four");
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe("[three][four][one]");
+		a.close();
+	});
+});
+
 describe("an action on selected blocks touches those and no more", () => {
 	const blocks = () => ({
 		remove: (e: PlateEditor) =>

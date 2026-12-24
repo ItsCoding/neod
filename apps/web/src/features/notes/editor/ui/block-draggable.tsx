@@ -14,6 +14,7 @@ import {
 	useSelected,
 } from "platejs/react";
 import * as React from "react";
+import { stillThere, takeUp } from "@/features/notes/editor/block-ids-drag";
 
 import { Button } from "@/features/notes/editor/ui/button";
 import {
@@ -74,7 +75,12 @@ function Draggable(props: PlateElementProps) {
 	const { isAboutToDrag, isDragging, nodeRef, previewRef, handleRef } =
 		useDraggable({
 			element,
+			drag: takeUp(editor, element.id),
 			onDropHandler: (_, { dragItem }) => {
+				if (!stillThere(editor, dragItem)) {
+					resetPreview();
+					return true;
+				}
 				const id = (dragItem as { id: string[] | string }).id;
 
 				if (blockSelectionApi) {
