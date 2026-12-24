@@ -194,3 +194,180 @@ describe("a name in capitals with its value, wherever it comes from", () => {
 		}
 	});
 });
+
+const V = "VALUEq7-lantern-9";
+
+describe("a value is found in every usual shape of a secret file", () => {
+	test.each<[string, string, string?]>([
+		["a plain one", `K=${V}`],
+		["Windows line ends", `K=${V}\r\nZ=1\r\n`],
+		["export and a comment", `export K="${V}" # what it is for`],
+		["single quotes", `K='${V}'`],
+		["spaces around the sign", `K = ${V}`],
+		["a name with a space", `the key = ${V}`],
+		["words in quotes", `K="${V} second half"`, `${V} second half`],
+		[
+			"quotes over two lines, the first",
+			`K="${V} words here\nlast ones"`,
+			`${V} words here`,
+		],
+		[
+			"quotes over two lines, the last",
+			`K="first words here\n${V} and more"`,
+			`${V} and more`,
+		],
+		[
+			"a key on one line with its line ends written out",
+			`K="-----BEGIN X PRIVATE KEY-----\\n${V}abc\\n-----END X PRIVATE KEY-----"`,
+			`${V}abc`,
+		],
+		["a dollar shown twice", "K='VALUE$q7abc'", "VALUE$$q7abc"],
+		["switched off with a comment sign", `# K=${V}`],
+		["a connection string", `CONN=Server=db;User Id=sa;Password=${V};`],
+		["the password of an address", `URL=postgres://app:${V}@db.example.com/x`],
+		[
+			"the same, written as addresses write it",
+			"URL=postgres://app:VALUE%23q7@db.example.com/x",
+			"VALUE#q7",
+		],
+		["a token in an address", `URL=https://h.example.com/x?a=1&token=${V}`],
+		["Laravel's base64", `APP_KEY=base64:${V}`],
+		["a header", `H="Authorization: Bearer ${V}"`],
+		["an option", `CMD=redis-server --requirepass ${V}`],
+		[".npmrc", `//registry.example.com/:_authToken=${V}`],
+		["a list in YAML", `keys:\n  - ${V}`],
+		["a pair in a list in YAML", `env:\n  - name: X\n    value: ${V}`],
+		["a block in YAML", `phrase: |\n  ${V} and more\nnext: 1`, `${V} and more`],
+		["a folded block in YAML", `a:\n  b: >-\n    ${V} x y\n`, `${V} x y`],
+		["YAML with a comment", `a:\n  password: ${V} # why`],
+		["JSON", `{"a":{"b":"${V}"}}`],
+		["JSON over lines", `{\n  "tokens": [\n    "${V}"\n  ]\n}`],
+		["INI", `[pypi]\npassword = ${V}`],
+		["properties without a sign", `spring.datasource.password ${V}`],
+		["netrc", `machine h\n  login u\n  password ${V}`],
+		["pgpass", `db.example.com:5432:app:user:${V}`],
+		["htpasswd", `user:${V}`],
+		["XML", `<pw>${V}</pw>`],
+		["HCL", `m = { a = "${V}" }`],
+		["PowerShell", `$env:K = '${V}'`],
+		["a token alone", V],
+		[
+			"a private key",
+			`-----BEGIN PRIVATE KEY-----\n${V}\n-----END PRIVATE KEY-----`,
+		],
+	])("%s", (_name, file, value = V) => {
+		const cutter = valueCutter([file], []);
+		const out = cutter(`KEEP it ${value} KEEP2`);
+		expect(out).not.toContain("VALUE");
+		expect(out).toBe("KEEP it [secret removed: secret file] KEEP2");
+	});
+
+	test.each<[string, string, string]>([
+		["a number", "PIN=4821", "4821"],
+		["a longer number", "DOOR_PIN=93481277", "93481277"],
+		["a word", "DB_PASSWORD=sunflower", "sunflower"],
+		["a short one", "password: ab12", "ab12"],
+		["camelCase", '{"clientSecret":"sunflower"}', "sunflower"],
+		["a name around it", "passwords:\n  db: sunflower", "sunflower"],
+		[
+			"what looks like a host",
+			"API_TOKEN=sunflower7ab.lantern",
+			"sunflower7ab.lantern",
+		],
+	])("under a name that says secret: %s", (_name, file, value) => {
+		expect(valueCutter([file], [])(`it is ${value}, KEEP`)).toBe(
+			"it is [secret removed: secret file], KEEP",
+		);
+	});
+
+	test("a word that is a secret is not cut out of longer words", () => {
+		const cutter = valueCutter(["PASSWORD=sunflower"], []);
+		expect(cutter("sunflowers and sunflower")).toBe(
+			"sunflowers and [secret removed: secret file]",
+		);
+	});
+
+	test("a part from its beginning goes too", () => {
+		const cutter = valueCutter(["K=VALUEq7xk2q7xk2q7xk2q7xk2"], []);
+		expect(cutter("KEEP VALUEq7xk2q7x… KEEP")).toBe(
+			"KEEP [secret removed: secret file]… KEEP",
+		);
+	});
+});
+
+describe("ordinary words stay where they are no whole line", () => {
+	const TEXT =
+		"Add an index to the database; the migration runs a single time, uses sqlite in Laravel tests, and the frontend settings page on eu-central-1 calls the customer-service health endpoint. The dashboard shows garden_dev, see /var/www/app and https://example.com/api, port 8080, at 2026-01-02.";
+	test.each([
+		[
+			"Laravel",
+			"SESSION_DRIVER=database\nLOG_STACK=single\nDB_CONNECTION=sqlite\nQUEUE_CONNECTION=database\nCACHE_STORE=database\nFILESYSTEM_DISK=local\nDB_PASSWORD=password\n",
+		],
+		[
+			"comments",
+			"# Stripe account dashboard\n# login settings of the frontend\n# password: ask for the database\n; Token: see the settings page\nA=1\n",
+		],
+		[
+			"plain settings",
+			"SERVICE=frontend\nREGION=eu-central-1\nDB_NAME=garden_dev\nROOT=/var/www/app\nURL=https://example.com/api\nPORT=8080\nSINCE=2026-01-02\n",
+		],
+		[
+			"YAML",
+			"spring:\n  application:\n    name: customer-service\n  include: health\n",
+		],
+		[
+			"a public certificate",
+			"-----BEGIN CERTIFICATE-----\nendpoint\nsettings\n-----END CERTIFICATE-----\n",
+		],
+		["a template", "API_KEY=your-api-key\nTOKEN=<token>\nSECRET=changeme\n"],
+	])("%s", (_name, file) => {
+		expect(valueCutter([file], ["app"])(TEXT)).toBe(TEXT);
+	});
+
+	test("and go as the lines they are", () => {
+		const cutter = valueCutter(["SESSION_DRIVER=database\n"], []);
+		expect(cutter("a\nSESSION_DRIVER=database\nb")).toBe(
+			"a\n[secret removed: secret file]\nb",
+		);
+		expect(cutter("web-1  | SESSION_DRIVER=database")).toBe(
+			"[secret removed: secret file]",
+		);
+	});
+
+	test("of a settings file only what is surely a secret goes", () => {
+		const file = {
+			settings: true,
+			text: "services:\n  db:\n    image: postgres:17-alpine\n    environment:\n      POSTGRES_PASSWORD: sunflower7\n      POSTGRES_DB: garden_planner_two\n",
+		};
+		const cutter = valueCutter([file], []);
+		expect(cutter("image: postgres:17-alpine\ngarden_planner_two")).toBe(
+			"image: postgres:17-alpine\ngarden_planner_two",
+		);
+		expect(cutter("x sunflower7 y")).toBe("x [secret removed: secret file] y");
+	});
+});
+
+describe("the net for names in capitals, behind what programs put before a line", () => {
+	test.each([
+		"web-1  | UPSTREAM_DSN=VALUE",
+		"2026-12-24T10:00:00Z UPSTREAM_DSN=VALUE",
+		"++ UPSTREAM_DSN=VALUE",
+		"[dev] UPSTREAM_DSN=VALUE",
+		"    - UPSTREAM_DSN=VALUE",
+		"| UPSTREAM_DSN | VALUE |",
+		"env UPSTREAM_DSN=VALUE",
+		"#5 [2/3] ENV UPSTREAM_DSN=VALUE",
+		"    Environment=UPSTREAM_DSN=VALUE",
+		"-e UPSTREAM_DSN=VALUE",
+		"$env:UPSTREAM_DSN = 'VALUE'",
+		"UPSTREAM_DSN='VALUE old VALUE'",
+		"UPSTREAM_DSN=first VALUE",
+		'UPSTREAM_DSN="first\nVALUE"',
+		"run with UPSTREAM_DSN=VALUE now",
+	])("%s", (text) => {
+		const out = blankAssignments(text);
+		expect(out).not.toContain("VALUE");
+		expect(out).toContain("UPSTREAM_DSN");
+		expect(blankAssignments(out)).toBe(out);
+	});
+});

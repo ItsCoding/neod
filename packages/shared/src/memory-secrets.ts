@@ -1853,7 +1853,9 @@ const SECRET_NAMES = new Set(
 	.credentials.json kubeconfig .htpasswd htpasswd .secrets .smbcredentials .s3cfg .boto .my.cnf .vault-token
 	.vault_pass .vault-pass vault_pass vault-password .terraformrc credentials.tfrc.json .dockercfg .authinfo
 	rclone.conf local.settings.json wp-config.php wpa_supplicant.conf private_key.json accesstokens.json
-	msal_token_cache.json master.key`.split(/\s+/),
+	msal_token_cache.json master.key .token .tokens token.txt tokens.txt password.txt passwords.txt`.split(
+		/\s+/,
+	),
 );
 const SECRET_FOLDERS = new Set([
 	".ssh",
@@ -1867,6 +1869,8 @@ const SECRET_ENDS =
 	/\.(?:pem|key|p12|pfx|p8|jks|jceks|bks|keystore|keytab|kdb|kdbx|ppk|ovpn|tfstate|tfvars|tfplan|kubeconfig|agekey|secret|secrets|vault|nmconnection)$/;
 const SECRET_PATTERNS = [
 	/^\.env(?:$|[.\-_*?])/,
+	// Cloudflare's `.env`
+	/^\.dev\.vars(?:$|\.)/,
 	/\.tfstate\./,
 	/\.tfvars\.json$/,
 	// keys for a machine to sign in with
@@ -1878,13 +1882,20 @@ const SECRET_PATTERNS = [
 	/[-_]kubeconfig$|^kubeconfig\.ya?ml$/,
 	/^(?:[\w-]{1,60}[._-])?vault\.ya?ml$/,
 	// `db.secrets.yaml`
-	/\.secrets?\.(?:ya?ml|json|toml|properties|ini|txt|xml)$/,
+	/[-_.]secrets?\.(?:ya?ml|json|toml|properties|ini|txt|xml)$/,
 	// WireGuard: `wg0.conf`, `wg-home.conf`
 	/^wg(?:\d{1,3}|[-_][\w-]{1,40})?\.conf$/,
 	// profiles of an application that runs for real
 	/^application-(?:prod|production|staging|stage|live|secrets?|local)\.(?:properties|ya?ml)$/,
 	/^appsettings\.(?:production|staging|live|secrets?|local)\.json$/,
 ];
+/**
+ * Settings files that often hold a password among much else: they count as ordinary files, and what in them is surely a secret
+ * is cut by its value.
+ */
+const SETTINGS =
+	/^(?:appsettings(?:\.[\w-]{1,40})?\.json|\.?mcp\.json|database\.ya?ml|(?:docker-)?compose(?:\.[\w-]{1,40})?\.ya?ml|application(?:-[\w-]{1,40})?\.(?:properties|ya?ml)|settings(?:\.local)?\.json|config\.(?:json|ya?ml|toml|ini|php)|wrangler\.(?:toml|jsonc?)|(?:local_)?settings\.py|parameters\.ya?ml|web\.config|\.yarnrc\.yml|pip\.conf|nuget\.config|gradle\.properties|values(?:-[\w-]{1,40})?\.ya?ml)$/;
+
 /** Code and documents: a `secrets.ts` or a folder named `secrets` in a source tree is not a store of secrets. */
 const CODE =
 	/\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|scala|rb|php|swift|c|h|cc|cpp|hpp|cs|mdx?|html?|s?css|vue|svelte|astro|exs?|erl|hs|ml|cljs?|dart|lua|r|proto|graphql|gql|snap)$/;
@@ -1967,6 +1978,26 @@ export function isSecretFile(path: string): boolean {
 		SECRET_NAMES.has(base)
 	);
 }
+
+const baseOf = (path: string) =>
+	path.replaceAll("\\", "/").split("/").at(-1)?.toLowerCase() ?? "";
+
+/** A settings file that may hold a secret among much else. */
+export const isSettingsFile = (path: string): boolean =>
+	SETTINGS.test(baseOf(path));
+
+/** The file a project keeps its own secrets in: `.env`, `.env.local`, `prod.env`, `.envrc`, `.dev.vars`. */
+export const isEnvFile = (path: string): boolean =>
+	/^\.env(?:rc)?(?:$|[.\-_])|\.env$|^\.dev\.vars(?:$|\.)/.test(baseOf(path));
+
+/** Which of the files of secrets matter most when there are too many: accounts and tokens, then keys, then the rest. */
+export const secretRank = (path: string): number => {
+	const base = baseOf(path);
+	if (isEnvFile(path)) return 0;
+	if (SECRET_NAMES.has(base) || /secret|credential|token|password/.test(base))
+		return 1;
+	return /\.(?:pem|crt|key)$/.test(base) ? 3 : 2;
+};
 
 /** A filter of `jq` or `yq` that reads like a file's name: `.event.key`. `.env…` is never one. */
 const PROPERTY =
