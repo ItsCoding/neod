@@ -9,6 +9,7 @@ import { installEditorDom } from "../editor/test-dom";
 import { FakeNotesServer } from "../editor/test-socket";
 import { FakeNotesApi } from "../fake-api";
 import { NotesApiContext } from "../queries";
+import type { DbPlace } from "./BlockBar";
 import { DatabasePage } from "./DatabasePage";
 import { DB_ID, FakeNotesDbApi, fakeEntry } from "./fake-db-api";
 
@@ -47,7 +48,7 @@ async function mount(
 					id={DB_ID}
 					name="House jobs"
 					pages={[]}
-					place={options.place ? { key: "block1" } : undefined}
+					place={options.place ? ({ key: "block1" } as DbPlace) : undefined}
 					readOnly={options.readOnly ?? false}
 				/>
 			</NotesApiContext.Provider>

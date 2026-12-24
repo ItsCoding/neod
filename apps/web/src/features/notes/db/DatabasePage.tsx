@@ -54,7 +54,6 @@ import { EntryPanel } from "./EntryPanel";
 import { focusSoon } from "./focus-soon";
 import { HistoryDialog, type HistoryView } from "./HistoryDialog";
 import { newDbId } from "./ids";
-import { OwnText } from "./OwnText";
 import {
 	dayOfInstant,
 	OFFERED_TYPES,
@@ -64,6 +63,7 @@ import {
 	typeInfo,
 	viewColumns,
 } from "./model";
+import { OwnText } from "./OwnText";
 import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
 import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
 import { PART } from "./store";
@@ -756,7 +756,7 @@ export function DatabasePage({
 	const shownIds = columns.map((c) => c.id);
 	const views = schema.views;
 	const foot: Record<string, Foot> = {};
-	for (const c of columns) {
+	for (const c of db.unread ? [] : columns) {
 		const fn = sumOf(c.id);
 		if (fn === "none") continue;
 		foot[c.id] = {
@@ -1218,6 +1218,13 @@ export function DatabasePage({
 						icon="table"
 						text="An entry is one line here, with a page of its own behind it."
 						title="No entries yet"
+					/>
+				) : null}
+				{db.unread ? (
+					<Empty
+						icon="table"
+						text="They are shown when the connection is back."
+						title="The entries of this view cannot be read without a connection"
 					/>
 				) : null}
 				{nothing ? (
