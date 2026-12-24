@@ -5,9 +5,14 @@ import { gunzip } from "node:zlib";
 import type { NotesBackupStatus } from "@neo/shared";
 import { asc, eq, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { noteDatabase, noteDatabaseVersion, setting } from "../db/schema.js";
+import { noteDatabase, noteDatabaseVersion } from "../db/schema.js";
 import { createUnanswered, Unanswered } from "./backup-unanswered.js";
 import { createCopyFiles, sha256, TEMPORARY } from "./copy-files.js";
+import {
+	copyRecords,
+	type Kind,
+	saveCopyRecords,
+} from "./database-copy-names.js";
 import {
 	type DatabaseRow,
 	type HistoryFile,
@@ -42,7 +47,6 @@ import {
 
 const FOLDER = ".databases";
 const COPY = /^([a-z0-9]{12})\.(json|history\.json\.gz)$/;
-const RECORD_KEY = "notes.databases.copied";
 const TICK_MS = 5000;
 const AT_MOST_MS = 60_000;
 /** So many entries are read, then the server does other things. */
@@ -82,10 +86,6 @@ export interface DatabaseCopies {
 	/** Why the last pass did not copy everything; null when it did. */
 	lastError(): string | null;
 }
-
-type Kind = "json" | "history";
-/** Per storage and database: the hashes neod may have put there (two while a write is under way). */
-type Records = Record<string, Record<string, Partial<Record<Kind, string[]>>>>;
 
 const FILES_IN_DATA = [
 	/\/api\/notes\/files\/([a-z0-9]{12})(?![a-z0-9])/g,
@@ -190,26 +190,6 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 			soon: sha256(all.map((s) => s.soon).join("\n")),
 			full: sha256(all.map((s) => s.full).join("\n")),
 		};
-	}
-
-	function records(): Records {
-		const value = db
-			.select()
-			.from(setting)
-			.where(eq(setting.key, RECORD_KEY))
-			.get()?.value as { version?: unknown; storages?: unknown } | undefined;
-		return value?.version === 1 ? (value.storages as Records) : {};
-	}
-
-	function saveRecords(storages: Records) {
-		const value = { version: 1, storages };
-		db.insert(setting)
-			.values({ key: RECORD_KEY, value, updatedAt: clock() })
-			.onConflictDoUpdate({
-				target: setting.key,
-				set: { value, updatedAt: clock() },
-			})
-			.run();
 	}
 
 	/**
@@ -330,7 +310,7 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		if (!(await answers(root))) throw new Error("The storage is not answering");
 		const wanted = ids();
 		const folder = joinInside(root, FOLDER);
-		const storages = records();
+		const storages = copyRecords(db);
 		const known = storages[key] ?? {};
 		storages[key] = known;
 		const lookFor = !checked.has(key);
@@ -384,7 +364,7 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		for (const id of Object.keys(known))
 			if (!have.has(id)) {
 				delete known[id];
-				saveRecords(storages);
+				saveCopyRecords(db, storages, clock());
 			}
 
 		/** Makes one file hold `bytes` (null: not be there). */
@@ -398,7 +378,7 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 			const remember = (hashes: string[]) => {
 				if (hashes.length) mine[kind] = hashes;
 				else delete mine[kind];
-				saveRecords(storages);
+				saveCopyRecords(db, storages, clock());
 			};
 			// written last time, and not to be looked at again: the storage is left alone
 			if (!lookFor && ours.join() === (hash ?? "")) return;

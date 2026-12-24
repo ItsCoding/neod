@@ -32,6 +32,7 @@ import {
 	noteView,
 	setting,
 } from "../db/schema.js";
+import { databasesInCopies } from "./database-copy-names.js";
 import { namedInCopies } from "./version-copy-names.js";
 
 /** Folders inside folders: a note at the top level is level 1. */
@@ -533,8 +534,11 @@ export function createNotesStore(
 		},
 
 		pruneDeleted(before) {
-			// Not a page whose versions a storage still lists (a share that has been away).
-			const listed = namedInCopies(db).pages;
+			// Not a page whose versions, or a database whose copy, a storage still has (a share that has been away).
+			const listed = new Set([
+				...namedInCopies(db).pages,
+				...databasesInCopies(db),
+			]);
 			const forgotten = db
 				.select({ id: noteDeleted.id })
 				.from(noteDeleted)

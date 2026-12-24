@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { NOW, setup } from "../../test/notes-database-copies.js";
+import type { NotesRoot } from "./storage.js";
 
 const SECOND = 1000;
 const HOUR = 3_600_000;
@@ -214,6 +215,27 @@ describe("a database that goes away", () => {
 		await t.copies.runNow();
 		expect(t.names()).toEqual([`${stays}.json`]);
 		expect(t.aside()).toEqual({});
+	});
+
+	test("deleted for good while the storage was away for over a month: its files still go", async () => {
+		const t = setup();
+		const id = t.create();
+		const text = t.column(id, "text");
+		t.apply(id, { op: "column.delete", column: text });
+		await t.copies.runNow();
+		t.storage.resolved = { kind: "down", message: "away" } as NotesRoot;
+		t.store.trash(id);
+		t.store.deleteForever(id);
+		await t.copies.runNow();
+		t.clock.now += 40 * DAY;
+		// neod forgets old deletions every hour, but not one a storage still has a copy of
+		t.store.pruneDeleted(t.clock.now - 30 * DAY);
+		t.storage.resolved = { kind: "local", root: t.root };
+		await t.copies.runNow();
+		expect(t.names()).toEqual([]);
+		expect(t.aside()).toEqual({});
+		// once the copy is gone, the deletion is forgotten like any other
+		expect(t.store.pruneDeleted(t.clock.now - 30 * DAY)).toBe(1);
 	});
 
 	test("deleted for good after somebody changed its file: that file is set aside", async () => {
