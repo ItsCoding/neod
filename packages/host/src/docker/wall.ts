@@ -399,12 +399,12 @@ function isForeign(
 	const there = stackOf(places.stacks, real);
 	if (there !== null) return stackOf(places.stacks, written) !== there;
 	if (written !== real && NAS_NEOD.test(real)) {
-		// a stack folder of such a name, moved below the share's `docker` folder, has the same shape and is the stack's:
-		// the folder itself, not a link inside it
-		const [, , , , above, name = ""] = real.split("/");
+		// a stack folder of such a name, moved below the share's `docker` folder, has the same shape and is the stack's, and
+		// so is a plain path inside it: written below the stack folder as it lies below the moved one. A link inside differs
+		const [, , , , above, name = "", ...tail] = real.split("/");
 		if (
 			above !== "docker" ||
-			!places.stacks.some((root) => written === join(root, name))
+			!places.stacks.some((root) => written === join(root, name, ...tail))
 		)
 			return true;
 	}
