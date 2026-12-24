@@ -14,6 +14,7 @@ import {
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { stackMount } from "../db/schema.js";
+import { firstSilent, mustAnswer } from "./answers.js";
 import { isElsewhere } from "./boxes.js";
 import type { HomeBinds, HomeReport } from "./home-binds.js";
 import { homeClass, plainPath } from "./home-path.js";
@@ -30,7 +31,7 @@ import type { StackRow, StackStore } from "./store.js";
 const BIND_ROOTS = ["/srv", "/mnt", "/media"];
 const REFUSED_TARGETS = ["/proc", "/sys", "/dev"];
 const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-const NAS_TOKEN = /\/mnt\/neo\/[^\s"'`:,}\]#]+/g;
+export const NAS_TOKEN = /\/mnt\/neo\/[^\s"'`:,}\]#]+/g;
 
 /** The mounts of a stack, as the deploy job and the override builder read them. */
 export function readNeoMounts(db: Db, stackId: string): NeoMount[] {
@@ -185,6 +186,15 @@ export class StackMounts {
 				const verdict = await this.d.homeBinds?.verdict(folder, m.source);
 				inHome.set(m.source, verdict?.problem === null && verdict.exists);
 			}
+		// a folder whose share does not answer is not looked at: whether it is there is then not known
+		const silent = new Set<string>();
+		for (const m of stored)
+			if (
+				m.kind === "bind" &&
+				!inHome.has(m.source) &&
+				(await firstSilent([m.source])) !== null
+			)
+				silent.add(m.source);
 		const added: MountView[] = stored.map((m) => {
 			const nasMount =
 				m.kind === "nas"
@@ -200,7 +210,8 @@ export class StackMounts {
 				origin: "neo" as const,
 				exists:
 					m.kind === "bind"
-						? (inHome.get(m.source) ?? existsSync(realPath(m.source)))
+						? (inHome.get(m.source) ??
+							(silent.has(m.source) ? null : existsSync(realPath(m.source))))
 						: m.kind === "nas"
 							? mountedOf(nasMount ?? "")
 							: null,
@@ -263,6 +274,8 @@ export class StackMounts {
 		// judged as written (after `..`) and after symlinks: a link in /srv to /etc is not a folder of /srv
 		// G1-7 m-23: without a trailing `/`, which `realPath` would not have
 		const source = plainPath(written);
+		// (before `realPath` below, which would wait for a share that is gone and hold up neod)
+		await mustAnswer([source]);
 		// A folder in the login user's home: neo cannot see /home, so it is looked at through the file helper, never by
 		// `realPath`. The folders below /srv, /mnt and /media keep their own rules.
 		const home = await this.homeSource(source);
@@ -348,6 +361,8 @@ export class StackMounts {
 				.slice(MOUNT_ROOT.length + 1)
 				.split("/");
 			subdirSegments(rest.join("/"), { allowRoot: true });
+			// (a share that is mounted and silent would hold up the looks below, and neod with them)
+			await mustAnswer([source]);
 			source = await nasPathFor(
 				{ mount, subdir: rest.join("/"), readOnly: input.readOnly },
 				this.d.storage,

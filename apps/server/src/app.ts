@@ -1274,11 +1274,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				},
 				layoutOf: (row) => stacks.layoutOf(row),
 				services: async (name) =>
-					(await stacks.get(name))?.services.map((s) => ({
+					(await stacks.knownServices(name)).map((s) => ({
 						name: s.name,
 						image: s.image,
 						mounts: s.mounts,
-					})) ?? [],
+					})),
 				busy: (name) => stacks.busyByName().has(name),
 			},
 			volumes: () => docker.volumes.list(),
@@ -1905,7 +1905,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			caddyPort: deps.cloudflare?.caddyPort ?? tunnelPort,
 			stacks: stacks.store,
 			services: async (name) =>
-				(await stacks.get(name))?.services.map((s) => s.name) ?? [],
+				(await stacks.knownServices(name)).map((s) => s.name),
 			// the public names of machines own their target; its checks are the web address's (`assertMachineUpstream`)
 			machines:
 				machines && webAddress

@@ -170,6 +170,11 @@ export async function resolveScope(
 	}
 	// its folder is on that box: the one of the same path here is not it
 	if (detail.box) throw new ToolFailure(BOX_TEXT.files("another computer"));
+	// which of its files are live data cannot be told then
+	if (detail.unanswered !== undefined)
+		throw new ToolFailure(
+			`${detail.unanswered} does not answer (is the server of that share reachable?), so neod cannot tell which files of ${name} are in use`,
+		);
 	// An inline or git stack lives in the Stacks place under its name (the Files app may see the place at another path than
 	// the stack's `projectDir`); a directory stack's folder is wherever its source says, by its real path (final review I-1): a
 	// folder that is a link inside the roots works, the helper refuses a link at any level swapped in after this, and a folder
