@@ -80,10 +80,16 @@ function appServer(label: string): Server {
 		Object.fromEntries(
 			Object.entries(headers).filter(([name]) => name.startsWith("remote-")),
 		);
+	// what a request brought is shown as text: the page reads it back as it was
+	const text = (value: string) =>
+		value
+			.replaceAll("&", "&amp;")
+			.replaceAll("<", "&lt;")
+			.replaceAll(">", "&gt;");
 	const server = createHttpServer((request, response) => {
 		response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 		response.end(
-			`<!doctype html><title>${label}</title><pre id="who">${JSON.stringify(told(request.headers))}</pre><p id="path">${request.url?.replaceAll("&", "&amp;")}</p>`,
+			`<!doctype html><title>${label}</title><pre id="who">${text(JSON.stringify(told(request.headers)))}</pre><p id="path">${text(request.url ?? "")}</p>`,
 		);
 	});
 	const sockets = new WebSocketServer({ server });
