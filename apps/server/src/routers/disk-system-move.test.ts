@@ -64,11 +64,7 @@ const helper = {
 		if (op === "system-move.erase-plan") {
 			if (fake.planError) throw fake.planError;
 			return {
-				methods: [
-					"ata-secure-erase-enhanced",
-					"blkdiscard-secure",
-					"zero-fill",
-				],
+				methods: ["nvme-format-user", "blkdiscard-secure", "zero-fill"],
 				note: "",
 			};
 		}
@@ -145,7 +141,7 @@ describe("disk.systemMove.plan", () => {
 			serial: "NEOSSD000001",
 			tableId: "aaaa-1",
 		});
-		expect(plan.methods[0]).toBe("ata-secure-erase-enhanced");
+		expect(plan.methods[0]).toBe("nvme-format-user");
 		expect(fake.calls).toEqual([
 			[
 				"system-move.erase-plan",

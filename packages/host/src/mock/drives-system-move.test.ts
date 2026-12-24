@@ -92,7 +92,13 @@ describe("target-kept-due", () => {
 
 	test("the plan names the methods in order", () => {
 		const h = host("target-kept-due");
-		expect(h.erasePlan(args(h)).methods[0]).toBe("ata-secure-erase-enhanced");
+		const plan = h.erasePlan(args(h));
+		expect(plan.methods).toEqual([
+			"blkdiscard-secure",
+			"blkdiscard-zero",
+			"zero-fill",
+		]);
+		expect(plan.note).toMatch(/SATA drive's own secure erase/);
 	});
 
 	test("refuses a wrong serial, a wrong table id and another drive", () => {
@@ -124,9 +130,11 @@ describe("target-kept-due", () => {
 		});
 		expect(out).toMatchObject({
 			ok: true,
-			method: "ata-secure-erase-enhanced",
+			method: "blkdiscard-zero",
 		});
-		expect(seen[0]).toBe("Trying: firmware secure erase (enhanced):0");
+		expect(seen[0]).toBe(
+			"Trying: zeroing by the drive (discard with zeroes):0",
+		);
 		expect(seen.length).toBe(4);
 		const after = h.list(2);
 		const d = after.drives.find((x) => x.path === "/dev/sdd");
@@ -140,7 +148,7 @@ describe("target-kept-due", () => {
 		expect(after.systemMove).toMatchObject({
 			state: "erased",
 			canErase: false,
-			method: "ata-secure-erase-enhanced",
+			method: "blkdiscard-zero",
 		});
 		await expect(h.eraseOld(args(h))).rejects.toThrow(/erased already/);
 	});
@@ -173,7 +181,7 @@ describe("target-kept-due", () => {
 		const out = await helper.call("system-move.erase-old", a, {
 			onProgress: (p) => steps.push(p.bytes),
 		});
-		expect(out.method).toBe("ata-secure-erase-enhanced");
+		expect(out.method).toBe("blkdiscard-zero");
 		expect(steps.at(-1)).toBeGreaterThan(0);
 		// the helper checks the arguments like the real one
 		await expect(

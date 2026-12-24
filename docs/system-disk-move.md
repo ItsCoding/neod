@@ -65,8 +65,8 @@ sudo apt install attr dosfstools smartmontools efibootmgr rsync parted sqlite3 o
 ```
 
 (`attr` for `getfattr`, `dosfstools` for `mkfs.vfat`, `parted` for `partprobe`, `sqlite3` for the backup check.) For passwords with letters outside plain ASCII, `perl`
-must be there too (the tool checks Unicode normal form C). `hdparm` and `nvme-cli` are used by the erase on day 7; without them the erase
-falls back to weaker methods (see G4).
+must be there too (the tool checks Unicode normal form C). `nvme-cli` is used by the erase on day 7; without it an NVMe drive is erased by
+the weaker methods only (see G4).
 
 ### Your part
 
@@ -542,20 +542,26 @@ Before you erase, check that you have:
 Then, in the panel: **Disk > Drives**, the card with the badge `Old system disk`, **Erase the old system disk…**. The dialog names the disk
 (model, size, serial), tells you the way back ends, and lists the methods in the order it tries them. It stops at the first that works:
 
-1. NVMe: format with user-data erase, then format with cryptographic erase, then NVMe sanitize (each only where the drive says it supports it).
-   A sanitize reaches the whole drive, so it is used only on a drive that has room for one namespace; so is a format on a drive that says a
-   format reaches all of its namespaces.
-2. SATA: the drive's own secure erase (the enhanced one when offered), unless the drive is "frozen". For a moment the drive has the temporary password `neod`, which is recorded first so that
-   a stop in between can be put right.
-3. A secure discard of every block (`blkdiscard --secure`).
-4. A discard with zeroes (`blkdiscard -z`).
-5. A zero fill with `dd`. **This is the weakest:** an SSD keeps some blocks aside, and zeros do not reach them.
+1. NVMe: format with user-data erase, then format with cryptographic erase (each only where the drive says it supports it). A drive
+   that says a format reaches all of its namespaces is formatted only when it has room for one namespace.
+2. A secure discard of every block (`blkdiscard --secure`).
+3. A discard with zeroes (`blkdiscard -z`).
+4. A zero fill with `dd`. **This is the weakest:** an SSD keeps some blocks aside, and zeros do not reach them.
 
-**The firmware erase (1 and 2) has not been tried on a real drive yet.** The commands were checked against the source of the programs, not
-against hardware. A method that fails goes to the next one, and the result names the one that worked.
+**Two firmware erases are left out on purpose.** A SATA drive's own secure erase (ATA security erase) needs a temporary password on the
+drive: cut off by a power cut, the drive stays locked after it is powered again and can be neither read nor written, so no other method
+could run and neod has no step that unlocks it. `nvme sanitize` leaves a drive refusing writes when it fails. neod has run neither on
+real hardware, so it offers neither. **A SATA drive therefore gets methods 2 to 4 only**, and they may not reach the blocks an SSD keeps
+aside.
 
-Type the device name (for example `sda`), confirm with your sign-in, and wait. A firmware erase takes minutes. A zero fill of a big disk
-takes hours. At the end the dialog names the method that worked.
+**The drive's own format (1) has not been tried on a real drive yet.** The command was checked against the source of nvme-cli, not
+against hardware. A method that fails goes to the next one, and the result names the one that worked. If the power fails while a drive
+formats, it can refuse reading and writing until a format has finished: run the erase again. If neod no longer offers the drive, find
+the name that carries its serial number (`lsblk -o NAME,SERIAL`; names can change between starts) and run
+`sudo nvme format /dev/NAME --ses=1` on the host. Do not add `--force`: without it the program refuses a disk that is in use.
+
+Type the device name (for example `sda`), confirm with your sign-in, and wait. A format of the drive takes minutes. A zero fill of a big
+disk takes hours. At the end the dialog names the method that worked.
 
 The tool refuses unless the record says `kept`, the 7 days are over, `/` runs from the new disk, and the old disk is the one in the record
 (by serial number and table id). If you give the disk away, destroy it: the old system was stored there **unencrypted**.

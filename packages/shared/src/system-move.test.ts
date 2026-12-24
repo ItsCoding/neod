@@ -106,7 +106,7 @@ describe("SystemMoveRecord", () => {
 			role: "target",
 			state: "erased",
 			erasedAt: 1767000000000,
-			method: "ata-secure-erase-enhanced",
+			method: "nvme-format-user",
 		};
 		expect(SystemMoveRecord.safeParse(record).success).toBe(true);
 		expect(
@@ -139,8 +139,15 @@ describe("EraseMethod", () => {
 		expect(ERASE_METHOD_TEXT["zero-fill"]).toBe(
 			"zeros only: remapped blocks may keep old data",
 		);
-		expect(ERASE_METHOD_TEXT["ata-secure-erase-enhanced"]).toBe(
-			"firmware secure erase (enhanced)",
+		expect(ERASE_METHOD_TEXT["nvme-format-user"]).toBe(
+			"NVMe format with user-data erase",
 		);
+		// neither is offered: a sanitize that fails leaves a drive refusing writes, a cut ATA erase leaves it locked
+		for (const gone of [
+			"nvme-sanitize",
+			"ata-secure-erase",
+			"ata-secure-erase-enhanced",
+		])
+			expect(EraseMethod.safeParse(gone).success).toBe(false);
 	});
 });

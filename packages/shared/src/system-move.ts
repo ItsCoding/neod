@@ -42,9 +42,6 @@ export const TARGET_STATES = ["trial", "kept", "erased"] as const;
 export const EraseMethod = z.enum([
 	"nvme-format-crypto",
 	"nvme-format-user",
-	"nvme-sanitize",
-	"ata-secure-erase-enhanced",
-	"ata-secure-erase",
 	"blkdiscard-secure",
 	"blkdiscard-zero",
 	"zero-fill",
@@ -75,11 +72,6 @@ export const SystemMoveRecord = z
 		/** Written by neod when the old disk was erased (`erased` is written last). */
 		erasedAt: Ms.optional(),
 		method: EraseMethod.optional(),
-		/**
-		 * Set before neod puts the temporary ATA password `neod` on the old disk (firmware secure erase) and removed when it is gone, so
-		 * that a cut in between can be unlocked by a second run (`hdparm --security-disable neod`). Not a secret: the word is fixed.
-		 */
-		ataPasswordSet: z.literal("neod").optional(),
 	})
 	.superRefine((record, ctx) => {
 		const allowed: readonly string[] =
@@ -97,9 +89,6 @@ export type SystemMoveRecord = z.infer<typeof SystemMoveRecord>;
 export const ERASE_METHOD_TEXT: Record<EraseMethod, string> = {
 	"nvme-format-crypto": "NVMe format with cryptographic erase",
 	"nvme-format-user": "NVMe format with user-data erase",
-	"nvme-sanitize": "NVMe sanitize",
-	"ata-secure-erase-enhanced": "firmware secure erase (enhanced)",
-	"ata-secure-erase": "firmware secure erase",
 	"blkdiscard-secure": "secure discard of every block",
 	"blkdiscard-zero": "zeroing by the drive (discard with zeroes)",
 	"zero-fill": "zeros only: remapped blocks may keep old data",
@@ -116,10 +105,10 @@ export type SystemMoveEraseProgress = z.infer<typeof SystemMoveEraseProgress>;
 export const SystemMoveEraseResult = z.strictObject({
 	ok: z.literal(true),
 	method: EraseMethod,
-	/** One or two sentences: the method, and why a stronger one was not used (a frozen drive, no support). */
+	/** One or two sentences: the method, and why a stronger one was not used (no support, not used on purpose). */
 	note: z.string().max(400),
 });
 export type SystemMoveEraseResult = z.infer<typeof SystemMoveEraseResult>;
 
-/** The helper's kill timer for the erase of the old disk: a big SATA disk needs hours (firmware erase, or a zero fill at 150 MB/s). */
+/** The helper's kill timer for the erase of the old disk: a zero fill of a big disk at 150 MB/s needs hours. */
 export const SYSTEM_MOVE_ERASE_TIMEOUT_MS = 24 * 60 * 60 * 1000;

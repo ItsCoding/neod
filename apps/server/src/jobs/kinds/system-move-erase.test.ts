@@ -75,20 +75,17 @@ describe("the system-move.erase job", () => {
 	});
 
 	test("a step with no byte count is shown as a step", async () => {
-		const t = ctx(
-			{ ok: true, method: "ata-secure-erase-enhanced", note: "x" },
-			[
-				{
-					step: "Trying: firmware secure erase (enhanced)",
-					bytes: 0,
-					total: 2 ** 30,
-				},
-			],
-		);
+		const t = ctx({ ok: true, method: "nvme-format-user", note: "x" }, [
+			{
+				step: "Trying: NVMe format with user-data erase",
+				bytes: 0,
+				total: 2 ** 30,
+			},
+		]);
 		await systemMoveEraseJob.run(t.c);
 		expect(t.progress[1]).toEqual([
 			null,
-			"Trying: firmware secure erase (enhanced)",
+			"Trying: NVMe format with user-data erase",
 		]);
 	});
 

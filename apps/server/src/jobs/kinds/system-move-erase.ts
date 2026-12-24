@@ -8,7 +8,7 @@ import { defineJob } from "../service.js";
 
 // "Erase the old system disk" (Disk > Drives, after a system move): one call of the root helper's `system-move.erase-old`, which reads the
 // record and the drives again, refuses everything that is not exactly the old disk after its keep period, tries the strongest erase the
-// drive supports and writes the record last. It can take hours (a firmware erase, or a zero fill); the helper reports the step and the
+// drive supports and writes the record last. It can take hours (a drive's own format, or a zero fill); the helper reports the step and the
 // bytes written, and a run that was cut can be started again. The answer names the method that worked.
 
 export const SystemMoveEraseParams = SystemMoveEraseArgs;

@@ -331,8 +331,10 @@ const BASE_LOCK: Readonly<Record<string, string>> = {
 	[NVME.id]: "Holds the system",
 	[SATA_DATA.id]: "Holds the disks of the machines",
 };
+// The mock's old disk is a SATA one: the real helper asks none of its firmware and says why.
+const MOCK_ERASE_NOTE =
+	"Neod does not use a SATA drive's own secure erase: cut off, it leaves the drive locked.";
 const MOCK_ERASE_METHODS: SystemMoveErasePlan["methods"] = [
-	"ata-secure-erase-enhanced",
 	"blkdiscard-secure",
 	"blkdiscard-zero",
 	"zero-fill",
@@ -669,13 +671,13 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 		},
 		erasePlan(args) {
 			eraseCheck(args);
-			return { methods: MOCK_ERASE_METHODS, note: "" };
+			return { methods: MOCK_ERASE_METHODS, note: MOCK_ERASE_NOTE };
 		},
 		async eraseOld(args, ctx) {
 			const d = eraseCheck(args);
 			const report = (step: string, bytes: number): void =>
 				ctx?.onProgress?.({ step, bytes, total: d.sizeBytes });
-			report("Trying: firmware secure erase (enhanced)", 0);
+			report("Trying: zeroing by the drive (discard with zeroes)", 0);
 			for (let i = 1; i <= 3; i += 1) {
 				await new Promise((resolve) =>
 					setTimeout(resolve, opts.eraseStepMs ?? 400),
@@ -704,12 +706,12 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 				...(move as SystemMoveInfo),
 				state: "erased",
 				canErase: false,
-				method: "ata-secure-erase-enhanced",
+				method: "blkdiscard-zero",
 			};
 			return {
 				ok: true,
-				method: "ata-secure-erase-enhanced",
-				note: "Erased with firmware secure erase (enhanced).",
+				method: "blkdiscard-zero",
+				note: "Erased with zeroing by the drive (discard with zeroes).",
 			};
 		},
 		partition({ driveId, expect, parts }) {

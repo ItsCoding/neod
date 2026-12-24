@@ -43,33 +43,25 @@ import {
 //  2. The record must be the new system's (role target) in state `kept`, the keep period must be over, and `/` must be on the record's
 //     target. The disk must be the record's source by serial AND table id (never the `/dev` name), is not the system, holds nothing
 //     neod needs and has nothing mounted; the rule of `eligibility` is applied with only the lock of the old disk itself taken off.
-//  3. Methods, strongest first, each only where the drive says it supports it (every program runs in a transient unit with a fixed argv):
-//       NVMe: `nvme format --ses=1` (user data erase), `--ses=2` (cryptographic erase), then `nvme sanitize`; a method that would
-//       reach other namespaces of the drive than the old disk is not used;
-//       SATA: ATA security erase (enhanced if offered) with the temporary password `neod`, unless the drive is frozen;
+//  3. Methods, strongest first, each only where it can be offered (every program runs in a transient unit with a fixed argv):
+//       NVMe: `nvme format --ses=1` (user data erase), then `--ses=2` (cryptographic erase), where the drive says it supports them;
+//       a format that would reach other namespaces of the drive than the old disk is not used;
 //       any: `blkdiscard --secure`, `blkdiscard -z`, and last a zero fill with `dd`, in chunks, with the byte count.
 //     A method that fails goes to the next one; the one that worked is named in the answer and in the record. No program is told
 //     to ignore that the disk is in use, and before each one the helper asks the rule of `eligibility` again.
+//     Not offered, on purpose: `nvme sanitize` (never run on hardware; one that fails leaves the drive refusing writes) and the ATA
+//     security erase of a SATA drive (never run on hardware; cut off it leaves the drive locked, with no read and no write).
 //  4. `wipefs -a`, the firmware entries named `neod old disk` are deleted, and the record (`erased`, the method) is written LAST: a cut
 //     before it leaves a record that still says `kept`, and the operation can run again (the table is gone, so the disk is then known
 //     by its serial alone, only for this state).
-//
-// The temporary ATA password is put into the record BEFORE it is set on the drive (`ataPasswordSet`), so a run that was cut in between
-// can take it off again (`hdparm --security-disable neod`) or use it to finish the erase.
-
-/** `/dev/nvme0n1` -> `nvme0n1`, as nvme-cli names a device in its JSON. */
-const deviceName = (path: string): string =>
-	path.slice(path.lastIndexOf("/") + 1);
 
 const GIB = 2 ** 30;
-const ATA_PASSWORD = "neod";
 const OLD_DISK_LABEL = "neod old disk";
 const HOUR = 60 * 60 * 1000;
 
 export interface EraseBins {
 	systemdRun: string;
 	nvme: string;
-	hdparm: string;
 	blkdiscard: string;
 	wipefs: string;
 	efibootmgr: string;
@@ -82,7 +74,6 @@ export interface EraseBins {
 export const ERASE_BINS: EraseBins = {
 	systemdRun: FIXED.systemdRun,
 	nvme: "/usr/sbin/nvme",
-	hdparm: "/usr/sbin/hdparm",
 	blkdiscard: "/usr/sbin/blkdiscard",
 	wipefs: "/usr/sbin/wipefs",
 	// Debian 13 ships it in /usr/bin (found by the QEMU proof G14: the entry stayed)
@@ -117,63 +108,22 @@ export interface EraseDeps {
 	exec: (call: ExecCall) => Promise<ExecResult>;
 	/** The drives and the facts of the rule, read fresh as root. */
 	readDrives: () => Promise<{ list: DriveList; facts: DriveFacts }>;
-	/** Whether a program is installed (nvme-cli and hdparm are optional parts). */
+	/** Whether a program is installed (nvme-cli is an optional part). */
 	exists: (path: string) => Promise<boolean>;
 	readRecord: () => Promise<MoveRecordRead>;
 	writeRecord: (record: SystemMoveRecord) => Promise<void>;
 	now: () => number;
-	sleep: (ms: number) => Promise<void>;
 	/** How much of the disk one `dd` unit writes (a multiple of 1 MiB). */
 	chunkBytes: number;
-	/** How often and how long `nvme sanitize-log` is asked. */
-	sanitizePollMs: number;
-	sanitizeMaxMs: number;
 }
 
 // ---- pure pieces ----------------------------------------------------------------------------------------------------------------
-
-export interface AtaSecurity {
-	supported: boolean;
-	enhanced: boolean;
-	enabled: boolean;
-	locked: boolean;
-	frozen: boolean;
-}
-
-/** The Security block of `hdparm -I`. Anything missing reads as "no": nothing is assumed supported. */
-export function parseHdparm(text: string): AtaSecurity {
-	const out: AtaSecurity = {
-		supported: false,
-		enhanced: false,
-		enabled: false,
-		locked: false,
-		frozen: false,
-	};
-	const at = text.indexOf("Security:");
-	if (at < 0) return out;
-	const block = text.slice(at).split(/\r?\n/);
-	for (const raw of block.slice(1)) {
-		// the block ends at the next unindented heading
-		if (raw !== "" && !/^\s/.test(raw)) break;
-		const line = raw.trim().replace(/\s+/g, " ");
-		if (line === "supported") out.supported = true;
-		else if (line === "supported: enhanced erase") out.enhanced = true;
-		else if (line === "enabled") out.enabled = true;
-		else if (line === "locked") out.locked = true;
-		else if (line === "frozen") out.frozen = true;
-	}
-	return out;
-}
 
 export interface NvmeCaps {
 	/** Format NVM is supported (OACS bit 1): a user data erase may be asked. */
 	format: boolean;
 	/** Cryptographic erase is supported by Format (FNA bit 2). */
 	crypto: boolean;
-	/** Sanitize capabilities (SANICAP bits 0, 1, 2: crypto erase, block erase, overwrite). */
-	sanCrypto: boolean;
-	sanBlock: boolean;
-	sanOverwrite: boolean;
 	/** The drive has room for one namespace only (NN = 1), so nothing but the disk that was chosen is on it. */
 	oneNamespace: boolean;
 	/** A Format, or a secure erase by Format, reaches every namespace of the drive (FNA bits 0 and 1). */
@@ -194,61 +144,13 @@ export function parseNvmeIdCtrl(text: string): NvmeCaps | null {
 	};
 	const oacs = num("oacs");
 	const fna = num("fna");
-	const san = num("sanicap");
 	return {
 		format: (oacs & 0x2) !== 0,
 		crypto: (fna & 0x4) !== 0,
-		sanCrypto: (san & 0x1) !== 0,
-		sanBlock: (san & 0x2) !== 0,
-		sanOverwrite: (san & 0x4) !== 0,
 		// An answer without NN says nothing: the drive is then taken to hold more.
 		oneNamespace: num("nn") === 1,
 		formatsAll: (fna & 0x3) !== 0,
 	};
-}
-
-/**
- * `sstat` of `nvme sanitize-log -o json`: its low three bits say how the sanitize ended (1 completed, 2 running, 3 failed, 4 completed
- * with deallocation of the media: also a success, many SSDs end this way). A sanitize that succeeded must never read as a failure, or
- * the next methods would write over an erased SSD for hours. nvme-cli 2.13 puts the log under the name of the device it was asked for
- * and writes the status as text, `{"nvme0n1":{"sstat":{"status":"(2) Sanitize in Progress."}}}`; a plain number is read as well.
- */
-export function sanitizeState(
-	text: string,
-	device = "",
-): "done" | "running" | "failed" | null {
-	let json: unknown;
-	try {
-		json = JSON.parse(text);
-	} catch {
-		return null;
-	}
-	if (typeof json !== "object" || json === null) return null;
-	const top = json as Record<string, unknown>;
-	const entry = top[device];
-	const raw =
-		typeof entry === "object" && entry !== null
-			? (entry as Record<string, unknown>).sstat
-			: top.sstat;
-	const field =
-		typeof raw === "object" && raw !== null
-			? (raw as Record<string, unknown>).status
-			: raw;
-	const sstat =
-		typeof field === "number"
-			? field
-			: typeof field === "string"
-				? Number(/^\((\d+)\)/.exec(field)?.[1] ?? Number.NaN)
-				: Number.NaN;
-	if (!Number.isInteger(sstat)) return null;
-	const status = sstat & 7;
-	return status === 1 || status === 4
-		? "done"
-		: status === 2
-			? "running"
-			: status === 3
-				? "failed"
-				: null;
 }
 
 /** The numbers of the firmware entries labelled exactly `neod old disk` in the output of `efibootmgr`. */
@@ -265,12 +167,6 @@ export function oldDiskEntries(text: string): string[] {
 
 type Candidate =
 	| { method: "nvme-format-user" | "nvme-format-crypto"; ses: 1 | 2 }
-	| { method: "nvme-sanitize"; sanact: 2 | 3 | 4 }
-	| {
-			method: "ata-secure-erase" | "ata-secure-erase-enhanced";
-			/** The drive already has our password (a run was cut). */
-			passwordSet: boolean;
-	  }
 	| { method: "blkdiscard-secure" | "blkdiscard-zero" | "zero-fill" };
 
 interface Plan {
@@ -278,9 +174,6 @@ interface Plan {
 	/** Why a stronger method is not on the list. */
 	notes: string[];
 }
-
-const FROZEN_NOTE =
-	"the drive was frozen; a suspend/resume or a cold plug can unfreeze it";
 
 const sentence = (text: string): string =>
 	text === "" ? "" : `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
@@ -293,8 +186,7 @@ const CONTROL = /[\u0000-\u001f\u007f]/g;
 
 /**
  * What a failed program said, for the job: `exit 1: <last line of its error output>`, one line, at most 110 characters. The line goes
- * through the secret redaction and the temporary ATA password is taken out of it (the word is fixed and not secret, but it is
- * never shown). Only the LAST line: the beginning of such output is usage text and device names.
+ * through the secret redaction. Only the LAST line: the beginning of such output is usage text and device names.
  */
 export function failureOf(out: ExecResult): string {
 	const lastLine = (text: string | undefined): string =>
@@ -303,9 +195,10 @@ export function failureOf(out: ExecResult): string {
 			.map((l) => l.replace(CONTROL, " ").trim())
 			.filter((l) => l !== "")
 			.pop() ?? "";
-	const line = redact(lastLine(out.stderr) || lastLine(out.stdout))
-		.replace(/\bneod\b/gi, "[redacted]")
-		.slice(0, 90);
+	const line = redact(lastLine(out.stderr) || lastLine(out.stdout)).slice(
+		0,
+		90,
+	);
 	const code = out.code === null ? "no exit code" : `exit ${out.code}`;
 	return line === "" ? code : `${code}: ${line}`;
 }
@@ -446,8 +339,8 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 
 	/**
 	 * The disk behind `found.drive.path` is still the one that was checked: same serial, model, bus and size, and still free by the
-	 * whole rule of the page (not the system, nothing mounted, no swap, LVM, RAID or open volume: `dd`, `hdparm` and `nvme sanitize`
-	 * do not refuse a disk in use themselves). Asked from lsblk again, as root, right before EVERY program that touches the disk and before every chunk of the zero
+	 * whole rule of the page (not the system, nothing mounted, no swap, LVM, RAID or open volume: `dd` does not refuse a disk in use
+	 * itself). Asked from lsblk again, as root, right before EVERY program that touches the disk and before every chunk of the zero
 	 * fill, because the run lasts hours and the kernel may hand the name `/dev/sdb` to another drive meanwhile (a USB enclosure that
 	 * resets, a backup disk plugged in). Anything else stops the whole run: the next method is not tried on a name that might be
 	 * another disk. A drive that cannot be read fails closed.
@@ -495,23 +388,21 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 	}
 
 	/**
-	 * A program that works on the disk: the disk is checked right before it runs. `destroys`: the program may remove the partition
-	 * table (every erase method and `wipefs`; not the ATA set-password or a read), so later checks no longer ask for it.
+	 * A program that works on the disk: the disk is checked right before it runs. Every such program may remove the partition table
+	 * (each erase method and `wipefs`), so later checks no longer ask for it.
 	 */
 	async function runOn(
 		found: Found,
 		call: Omit<ExecCall, "capture">,
-		capture = false,
-		destroys = false,
 	): Promise<ExecResult> {
 		await pin(found);
-		if (destroys) found.wiping = true;
-		return run(call, capture);
+		found.wiping = true;
+		return run(call);
 	}
 
 	/** What the drive says it can do, as a list of methods to try. Reads only. */
 	async function plan(found: Found): Promise<Plan> {
-		const { drive, record } = found;
+		const { drive } = found;
 		const candidates: Candidate[] = [];
 		const notes: string[] = [];
 		if (drive.bus === "nvme") {
@@ -533,69 +424,24 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 				);
 			const caps = out.code === 0 ? parseNvmeIdCtrl(out.stdout) : null;
 			if (caps) {
-				// A Format reaches one namespace unless the drive says all; a sanitize always reaches the whole drive. What lies in
-				// another namespace is another disk to this host, and nothing checked it.
+				// A Format reaches one namespace unless the drive says all. What lies in another namespace is another disk to this host,
+				// and nothing checked it.
 				const formatOk = caps.format && (caps.oneNamespace || !caps.formatsAll);
-				const sanact = caps.sanBlock
-					? 2
-					: caps.sanCrypto
-						? 4
-						: caps.sanOverwrite
-							? 3
-							: null;
 				if (formatOk) candidates.push({ method: "nvme-format-user", ses: 1 });
 				if (formatOk && caps.crypto)
 					candidates.push({ method: "nvme-format-crypto", ses: 2 });
-				if (sanact !== null && caps.oneNamespace)
-					candidates.push({ method: "nvme-sanitize", sanact });
-				if (
-					(caps.format && !formatOk) ||
-					(sanact !== null && !caps.oneNamespace)
-				)
+				if (caps.format && !formatOk)
 					notes.push(
-						"the drive can hold more than one namespace, so a firmware erase that would reach all of them is not used",
+						"the drive can hold more than one namespace, so a format that would reach all of them is not used",
 					);
-				else if (candidates.length === 0)
-					notes.push("the drive offers no firmware erase");
+				else if (!formatOk) notes.push("the drive offers no firmware erase");
 			} else if (installed) {
 				notes.push("the drive did not tell what erase it supports");
 			}
 		} else if (drive.bus === "sata") {
-			const installed = await deps.exists(deps.bins.hdparm);
-			const out = installed
-				? await run(
-						{
-							file: deps.bins.hdparm,
-							args: ["-I", drive.path],
-							timeoutMs: 30_000,
-							label: "hdparm -I",
-						},
-						true,
-					)
-				: { code: null, stdout: "" };
-			if (!installed) {
-				notes.push(
-					"the hdparm package is not installed, so no firmware erase was tried",
-				);
-			} else if (out.code !== 0) {
-				notes.push("the drive did not tell what erase it supports");
-			} else {
-				const sec = parseHdparm(out.stdout);
-				const ours = record.ataPasswordSet === ATA_PASSWORD;
-				if (!sec.supported) notes.push("the drive offers no firmware erase");
-				else if (sec.frozen) notes.push(FROZEN_NOTE);
-				else if (sec.enabled && !ours)
-					notes.push(
-						"the drive has a password that neod did not set, so the firmware erase was skipped",
-					);
-				else
-					candidates.push({
-						method: sec.enhanced
-							? "ata-secure-erase-enhanced"
-							: "ata-secure-erase",
-						passwordSet: sec.enabled && ours,
-					});
-			}
+			notes.push(
+				"neod does not use a SATA drive's own secure erase: cut off, it leaves the drive locked",
+			);
 		}
 		candidates.push({ method: "blkdiscard-secure" });
 		candidates.push({ method: "blkdiscard-zero" });
@@ -610,161 +456,16 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 
 	async function nvmeFormat(found: Found, ses: 1 | 2): Promise<boolean> {
 		const path = found.drive.path;
-		const out = await runOn(
-			found,
-			{
-				file: deps.bins.nvme,
-				// No --force: nvme-cli 2.13 then opens the disk for itself alone (a disk in use is refused) and waits 10 seconds,
-				// with no question to answer. With it, both the refusal and the wait are gone.
-				args: ["format", path, `--ses=${ses}`],
-				timeoutMs: 2 * HOUR,
-				label: "nvme format",
-			},
-			false,
-			true,
-		);
+		const out = await runOn(found, {
+			file: deps.bins.nvme,
+			// No --force: nvme-cli 2.13 then opens the disk for itself alone (a disk in use is refused) and waits 10 seconds,
+			// with no question to answer. With it, both the refusal and the wait are gone.
+			args: ["format", path, `--ses=${ses}`],
+			timeoutMs: 2 * HOUR,
+			label: "nvme format",
+		});
 		return out.code === 0;
 	}
-
-	async function nvmeSanitize(
-		found: Found,
-		sanact: number,
-		signal: AbortSignal | undefined,
-	): Promise<boolean> {
-		const path = found.drive.path;
-		const start = await runOn(
-			found,
-			{
-				file: deps.bins.nvme,
-				// nvme-cli 2.13 has no --force here (an unknown option ends it before it starts), asks nothing, and does not open the
-				// disk for itself alone: the check right before it (`pin`) is what keeps a disk in use out.
-				args: ["sanitize", path, `--sanact=${sanact}`],
-				timeoutMs: 10 * 60_000,
-				label: "nvme sanitize",
-			},
-			false,
-			true,
-		);
-		if (start.code !== 0) return false;
-		const began = deps.now();
-		let unreadable = 0;
-		while (deps.now() - began < deps.sanitizeMaxMs) {
-			// The owner's Stop is honoured between two polls; the drive goes on sanitizing by itself, which is said.
-			if (signal?.aborted)
-				throw new NeoError(
-					"CONFLICT",
-					"The erase was stopped. The drive may still be sanitizing on its own; run it again when that is over.",
-				);
-			// The name may have gone to another drive during the hours of a sanitize: its log would say nothing about ours.
-			const log = await runOn(
-				found,
-				{
-					file: deps.bins.nvme,
-					args: ["sanitize-log", path, "--output-format=json"],
-					timeoutMs: 30_000,
-					label: "nvme sanitize-log",
-				},
-				true,
-			);
-			const state =
-				log.code === 0 ? sanitizeState(log.stdout, deviceName(path)) : null;
-			if (state === "done") return true;
-			if (state === "failed") return false;
-			if (state === null) {
-				unreadable += 1;
-				if (unreadable >= 3) return false;
-			} else unreadable = 0;
-			await deps.sleep(deps.sanitizePollMs);
-		}
-		return false;
-	}
-
-	/** A firmware erase of a SATA drive. The password goes into the record first; it is taken off again when the erase did not happen. */
-	async function ataErase(
-		found: Found,
-		enhanced: boolean,
-		passwordSet: boolean,
-	): Promise<boolean> {
-		const path = found.drive.path;
-		const hd = (
-			args: string[],
-			label: string,
-			timeoutMs: number,
-			destroys = false,
-		) =>
-			runOn(
-				found,
-				{ file: deps.bins.hdparm, args, timeoutMs, label },
-				false,
-				destroys,
-			);
-		if (!passwordSet) {
-			// Before the set: a cut right after it leaves the word in the record, and the next run can use it or take it off.
-			await deps.writeRecord({ ...found.record, ataPasswordSet: ATA_PASSWORD });
-			const set = await hd(
-				["--user-master", "u", "--security-set-pass", ATA_PASSWORD, path],
-				"hdparm security-set-pass",
-				60_000,
-			);
-			if (set.code !== 0) {
-				await forgetPassword(found);
-				return false;
-			}
-		}
-		const erase = await hd(
-			[
-				"--user-master",
-				"u",
-				enhanced ? "--security-erase-enhanced" : "--security-erase",
-				ATA_PASSWORD,
-				path,
-			],
-			"hdparm security-erase",
-			12 * HOUR,
-			true,
-		);
-		if (erase.code === 0) return true;
-		await forgetPassword(found);
-		return false;
-	}
-
-	/** Takes the temporary password off the drive and out of the record. The record keeps it when the drive could not be unlocked. */
-	async function forgetPassword(found: Found): Promise<void> {
-		const off = await runOn(found, {
-			file: deps.bins.hdparm,
-			args: [
-				"--user-master",
-				"u",
-				"--security-disable",
-				ATA_PASSWORD,
-				found.drive.path,
-			],
-			timeoutMs: 60_000,
-			label: "hdparm security-disable",
-		});
-		// Exit 0: disabled. Otherwise nothing was set (or the drive refuses): only a drive that is surely free of it loses the word.
-		if (off.code === 0 || (await ataPasswordGone(found)))
-			await deps.writeRecord(withoutPassword(found.record));
-	}
-
-	async function ataPasswordGone(found: Found): Promise<boolean> {
-		const out = await runOn(
-			found,
-			{
-				file: deps.bins.hdparm,
-				args: ["-I", found.drive.path],
-				timeoutMs: 30_000,
-				label: "hdparm -I",
-			},
-			true,
-		);
-		return out.code === 0 && !parseHdparm(out.stdout).enabled;
-	}
-
-	const withoutPassword = (record: SystemMoveRecord): SystemMoveRecord => {
-		const { ataPasswordSet: _gone, ...rest } = record;
-		return rest;
-	};
 
 	// Neither blkdiscard nor wipefs is ever forced: without --force both open the disk for themselves only, so a disk
 	// that something still holds (a mount, swap, LVM, LUKS) is refused by the kernel.
@@ -772,17 +473,12 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		found: Found,
 		mode: "--secure" | "-z",
 	): Promise<boolean> {
-		const out = await runOn(
-			found,
-			{
-				file: deps.bins.blkdiscard,
-				args: [mode, found.drive.path],
-				timeoutMs: 8 * HOUR,
-				label: "blkdiscard",
-			},
-			false,
-			true,
-		);
+		const out = await runOn(found, {
+			file: deps.bins.blkdiscard,
+			args: [mode, found.drive.path],
+			timeoutMs: 8 * HOUR,
+			label: "blkdiscard",
+		});
 		return out.code === 0;
 	}
 
@@ -808,27 +504,22 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			// Every chunk is its own program, so the disk is asked for again before each one (see `pin`).
 			let out: ExecResult;
 			try {
-				out = await runOn(
-					found,
-					{
-						file: deps.bins.dd,
-						args: [
-							"if=/dev/zero",
-							`of=${path}`,
-							"bs=1M",
-							"oflag=direct,seek_bytes",
-							"iflag=count_bytes",
-							"conv=fsync",
-							"status=none",
-							`seek=${done}`,
-							`count=${count}`,
-						],
-						timeoutMs: 2 * HOUR,
-						label: "dd",
-					},
-					false,
-					true,
-				);
+				out = await runOn(found, {
+					file: deps.bins.dd,
+					args: [
+						"if=/dev/zero",
+						`of=${path}`,
+						"bs=1M",
+						"oflag=direct,seek_bytes",
+						"iflag=count_bytes",
+						"conv=fsync",
+						"status=none",
+						`seek=${done}`,
+						`count=${count}`,
+					],
+					timeoutMs: 2 * HOUR,
+					label: "dd",
+				});
 			} catch (e) {
 				// The disk was swapped (or went away) part-way: say how far the zeros had come on the disk that was checked.
 				if (e instanceof NeoError && done > 0)
@@ -949,17 +640,6 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 							case "nvme-format-crypto":
 								ok = await nvmeFormat(found, c.ses);
 								break;
-							case "nvme-sanitize":
-								ok = await nvmeSanitize(found, c.sanact, ctx?.signal);
-								break;
-							case "ata-secure-erase":
-							case "ata-secure-erase-enhanced":
-								ok = await ataErase(
-									found,
-									c.method === "ata-secure-erase-enhanced",
-									c.passwordSet,
-								);
-								break;
 							case "blkdiscard-secure":
 								ok = await discard(found, "--secure");
 								break;
@@ -994,17 +674,12 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 
 					report("Clearing the signatures", size);
 					firstFailure = "";
-					const wipe = await runOn(
-						found,
-						{
-							file: deps.bins.wipefs,
-							args: ["-a", found.drive.path],
-							timeoutMs: 120_000,
-							label: "wipefs",
-						},
-						false,
-						true,
-					);
+					const wipe = await runOn(found, {
+						file: deps.bins.wipefs,
+						args: ["-a", found.drive.path],
+						timeoutMs: 120_000,
+						label: "wipefs",
+					});
 					if (wipe.code !== 0)
 						throw new NeoError(
 							"UNAVAILABLE",
@@ -1015,7 +690,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 					// Last: a cut before this line leaves `kept`, and the run can be repeated.
 					const latest = (await deps.readRecord()).record ?? found.record;
 					await deps.writeRecord({
-						...withoutPassword(latest),
+						...latest,
 						role: "target",
 						state: "erased",
 						erasedAt: deps.now(),
@@ -1055,8 +730,6 @@ export function recordText(record: SystemMoveRecord): string {
 		extra.push(`  "erasedAt": ${record.erasedAt}`);
 	if (record.method !== undefined)
 		extra.push(`  "method": ${JSON.stringify(record.method)}`);
-	if (record.ataPasswordSet !== undefined)
-		extra.push(`  "ataPasswordSet": ${JSON.stringify(record.ataPasswordSet)}`);
 	const lines = [
 		"{",
 		`  "version": 1,`,
@@ -1191,10 +864,7 @@ export function defaultEraseDeps(
 		writeRecord: (record) =>
 			writeMoveRecordVia(exec, bins, SYSTEM_MOVE_RECORD, record),
 		now: Date.now,
-		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 		chunkBytes: 4 * GIB,
-		sanitizePollMs: 10_000,
-		sanitizeMaxMs: 6 * HOUR,
 	};
 }
 
