@@ -160,6 +160,18 @@ describe("the panel of an entry", () => {
 		expect(noPanel()).toBeNull();
 	});
 
+	it("opens with a tap on the name on the phone", async () => {
+		mockViewport(false);
+		await mount();
+		await userEvent.click(titleCell("Order tiles"));
+		expect(
+			await screen.findByRole("dialog", { name: "Entry in House jobs" }),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("textbox", { name: "Name of Order tiles" }),
+		).toBeNull();
+	});
+
 	it("goes to the next and the previous entry", async () => {
 		await mount();
 		await openFirst();

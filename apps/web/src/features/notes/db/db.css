@@ -727,6 +727,19 @@ button.db-sum:hover {
 	background: var(--hover);
 }
 
+/* The phone has no room for it: a tap on the name opens the entry, and the button stays for a screen reader. */
+@media (max-width: 719.98px) {
+	.db-open {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		margin: 0;
+		padding: 0;
+		overflow: hidden;
+		opacity: 0;
+	}
+}
+
 /* The entry panel: a drawer at the side, the whole screen on the phone. */
 .db-entry-scrim[hidden] {
 	display: none;
@@ -737,6 +750,16 @@ button.db-sum:hover {
 }
 .dlg.is-drawer.db-entry.is-wide {
 	max-width: none;
+}
+@media (max-width: 719.98px) {
+	.dlg.is-drawer.db-entry {
+		height: 100dvh;
+		max-height: none;
+		padding-top: env(safe-area-inset-top, 0px);
+	}
+}
+.db-entry .dlg-b > .banner {
+	margin-bottom: 12px;
 }
 .db-entry-h {
 	align-items: center;
@@ -842,5 +865,6 @@ button.db-field-v:hover {
 }
 /* The editor's own menus go to the body: above the panel. */
 body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
+	/* biome-ignore lint/complexity/noImportantStyles: Radix writes the z-index inline on this wrapper */
 	z-index: 130 !important;
 }

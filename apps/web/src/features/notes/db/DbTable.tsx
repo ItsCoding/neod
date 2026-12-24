@@ -41,6 +41,7 @@ export function DbTable({
 	readOnly,
 	onEdit,
 	onOpen,
+	titleOpens,
 	onToggle,
 	onClear,
 	addRow,
@@ -62,6 +63,8 @@ export function DbTable({
 	onEdit(cell: CellRef): void;
 	/** The entry of a cell, in the panel. */
 	onOpen(cell: CellRef): void;
+	/** On the phone a tap on the name opens the entry, where the name can be changed. */
+	titleOpens?: boolean;
 	/** A checkbox. */
 	onToggle(cell: CellRef): void;
 	onClear(cell: CellRef): void;
@@ -243,8 +246,9 @@ export function DbTable({
 		// A link in the cell leads where it says.
 		if ((event.target as Element).closest("a")) return;
 		event.currentTarget.focus();
+		if (column.isTitle && titleOpens) onOpen(ref);
 		// Looking is no reason to open an entry from here: that is what "Open" is for.
-		if (!(readOnly && column.isTitle)) activate(ref, column);
+		else if (!(readOnly && column.isTitle)) activate(ref, column);
 	};
 
 	return (

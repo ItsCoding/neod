@@ -143,7 +143,9 @@ export function EntryPage({
 					{failed}
 				</p>
 			) : null}
-			{handed ? null : readOnly && pageId === null && draft === "" ? (
+			{handed && pageId !== null ? null : readOnly &&
+				pageId === null &&
+				draft === "" ? (
 				<p className="dim">No page yet.</p>
 			) : deleted && draft === "" ? null : trashed && draft === "" ? null : (
 				<textarea

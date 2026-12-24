@@ -1025,6 +1025,7 @@ export function DatabasePage({
 					}
 					name={name}
 					onOpen={(ref) => showEntry(ref.entry, { opener: ref })}
+					titleOpens={!desktop}
 					onClear={(ref) => set(ref, undefined)}
 					onEdit={open}
 					onToggle={(ref) => {
