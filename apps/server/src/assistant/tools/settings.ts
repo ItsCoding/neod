@@ -17,7 +17,6 @@ import {
 	InternalUpdateInput,
 	MachineHostnameAddInput,
 	Placement,
-	RouteAuth,
 	SetDirectInput,
 	SetLanAccessInput,
 	SnappingPrefs,
@@ -117,6 +116,7 @@ const summaries: Record<Section, Summary> = {
 				url: app.url,
 				icon: app.icon,
 				route: app.route && {
+					routeId: app.route.routeId,
 					label: app.route.label,
 					origin: app.route.origin,
 					auth: app.route.auth,
@@ -385,12 +385,17 @@ const DesktopLayoutPatch = z.strictObject({
 	clearOverrides: z.array(AppRef).max(256).optional(),
 });
 
-/** The route of a custom app as the tool takes it: LAN or Tailscale access only (never open to everybody or to an address list). */
+/**
+ * The route of a custom app as the tool takes it: LAN or Tailscale access only (never open to everybody or to an address list),
+ * and no sign-in with neod, which `app_signin_on` switches on and only the owner takes off.
+ */
 const AppRouteInput = z.strictObject({
 	label: GatewayLabel.describe("The name under the gateway zone."),
-	auth: RouteAuth.describe(
-		"neo: only the neod desktop may open it. none: anyone who reaches the name.",
-	),
+	auth: z
+		.enum(["neo", "none"])
+		.describe(
+			"neo: only the neod desktop may open it. none: anyone who reaches the name.",
+		),
 	access: z.enum(["lan", "tailnet"]).default("lan"),
 	tlsInsecure: z.boolean().default(false),
 });
@@ -637,6 +642,7 @@ async function publish(ctx: ToolCtx, input: Publishing): Promise<string> {
 async function exposureOf(
 	ctx: ToolCtx,
 	input: { stack?: string; machine?: string },
+	appLogin: boolean,
 ): Promise<unknown> {
 	const { caller } = ctx;
 	if ((input.stack === undefined) === (input.machine === undefined))
@@ -657,6 +663,7 @@ async function exposureOf(
 				url: n.url,
 				access: n.access,
 				auth: n.auth,
+				routeId: n.routeId,
 			})),
 			direct: view.direct,
 			lanAccess: view.lanAccess,
@@ -673,6 +680,10 @@ async function exposureOf(
 		asOwner(ctx, () => caller.machines.webAddress.get({ name: machine })),
 		asOwner(ctx, () => caller.machines.hostnames.list({ name: machine })),
 	]);
+	// the id app_signin_on takes: a web address does not carry it, the desktop's list of addresses does
+	const services = appLogin
+		? await asOwner(ctx, () => caller.desktop.services.list()).catch(() => [])
+		: [];
 	return {
 		machine,
 		webAddresses: addresses.map((a) => ({
@@ -683,6 +694,9 @@ async function exposureOf(
 			auth: a.auth,
 			url: a.url,
 			ipMismatch: a.ipMismatch,
+			...(appLogin && {
+				routeId: services.find((s) => s.origin === a.url)?.routeId ?? null,
+			}),
 		})),
 		publicNames: names.map((h) => ({
 			id: h.id,
@@ -697,7 +711,7 @@ async function exposureOf(
 const json = (value: unknown): string =>
 	JSON.stringify(maskSecrets(value), null, 1);
 
-export const settingsTools: ToolModule = (registry) => {
+export const settingsTools: ToolModule = (registry, deps) => {
 	registry.registerTool({
 		name: "settings_get",
 		description:
@@ -869,7 +883,9 @@ export const settingsTools: ToolModule = (registry) => {
 			machine: z.string().max(100).optional(),
 		}),
 		async execute(input, ctx): Promise<ToolResult> {
-			return { text: json(await exposureOf(ctx, input)) };
+			return {
+				text: json(await exposureOf(ctx, input, Boolean(deps.appLogin))),
+			};
 		},
 	});
 

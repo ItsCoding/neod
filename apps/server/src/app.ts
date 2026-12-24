@@ -3557,6 +3557,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				}),
 				...(apps && { apps }),
 				...(machinesOn && { vmDriver: deps.host.vm }),
+				...(config.features.includes("app-login") && { appLogin: true }),
 				options: deps.assistant,
 			})
 		: undefined;

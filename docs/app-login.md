@@ -128,7 +128,8 @@ What it cannot do, and what neod cannot promise:
 - A shell on the server that you let the Assistant use is as strong as you are, leave or no leave.
 
 The Assistant may also switch a sign-in **on** for an address, where that lets nobody new in. It can never switch one off,
-loosen its rules or tell an app who signed in.
+loosen its rules or tell an app who signed in. In a conversation these are the tools `app_list`, `app_request` and
+`app_signin_on`.
 
 The calls are `network.gateway.assistant.*`; the screens for them come later.
 
