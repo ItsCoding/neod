@@ -95,9 +95,10 @@ to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out
   app again without the passkey; the page says so and leads to "Sign out everywhere".
 - **At a public address** behind Cloudflare Access, Cloudflare decides who gets in, not the apps you gave. neod tells the
   app a guest as `external`, and refuses one who is switched off or removed.
-- **Taking away works at the next request:** an app taken, a guest switched off or removed, a passkey removed. A connection
-  that is already open (a websocket, a download) goes on until it ends, and a signed pass an app was given stays good for up
-  to five minutes.
+- **Taking away works at the next request, at home and over Tailscale:** an app taken, a guest switched off or removed, a
+  passkey removed. At a public address only switching off and removing count, and "Sign out everywhere" ends nothing that
+  Cloudflare holds. A connection that is already open (a websocket, a download) goes on until it ends, and a signed pass an
+  app was given stays good for up to five minutes.
 - **The audit log** says when a guest was added, given or refused an app, signed in or was switched off, by id.
 
 ### After a restore
@@ -137,8 +138,8 @@ What it cannot do, and what neod cannot promise:
 
 - Requests only: no pages clicked through, no script run, no websockets, no file upload.
 - neod cannot see what a machine or a device can reach from there.
-- An app that fetches addresses itself may reach other containers on the proxy network.
-- The container check stops the plain cases, not every way out of a container.
+- neod does not limit what an app connects to by itself.
+- neod judges a stack by what its containers are given (privileged, the Docker socket, host networking and the like).
 - A shell on the server that you let the Assistant use is as strong as you are, leave or no leave.
 
 The Assistant may also switch a sign-in **on** for an address, where that lets nobody new in. It can never switch one off,
