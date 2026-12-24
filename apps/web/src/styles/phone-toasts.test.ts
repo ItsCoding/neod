@@ -20,7 +20,7 @@ describe("phone toasts and what they must not cover", () => {
 		for (const rule of sheets) expect(rule).toContain(SHEET_HEIGHT);
 	});
 
-	it("a page with a bar at its foot gets its toasts from the top; a hidden app's bar does not count", () => {
+	it("a page with a bar or approval buttons at its foot gets its toasts from the top; a hidden app's bar does not count", () => {
 		const rule = css
 			.split("\n")
 			.find((line) => line.includes("body:has(:where(.actionbar"));
@@ -29,6 +29,10 @@ describe("phone toasts and what they must not cover", () => {
 			".form-footer.is-dirty",
 			".asst-pane-savebar",
 			".mch-wiz",
+			// Allow and Deny of a Claude or an Assistant approval, and the buttons of the App Store's wizard
+			".cv-approval-actions",
+			".asst-ap-a",
+			".sto-actions",
 		])
 			expect(rule).toContain(bar);
 		expect(rule).toContain(":not(:where([hidden] *))");

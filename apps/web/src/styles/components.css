@@ -528,8 +528,8 @@ html[data-idle] .progress.is-indeterminate > i { width: 100% !important; opacity
   .menu.is-wide { width: auto; }
   .menu-scrim { background: var(--scrim); }
   .toasts { left: 12px; right: 12px; bottom: calc(70px + var(--safe-b)); align-items: stretch; max-width: none; } .toast { max-width: none; min-width: 0; }
-  /* a page with a bar of buttons at its foot: toasts come from the top, below the navigation bar (not for a hidden app) */
-  body:has(:where(.actionbar, .form-footer.is-dirty, .asst-pane-savebar, .mch-wiz):not(:where([hidden] *))) .toasts { top: calc(64px + env(safe-area-inset-top, 0px)); bottom: auto; }
+  /* a page with a bar of buttons at its foot, or approval buttons: toasts come from the top, below the navigation bar (not for a hidden app) */
+  body:has(:where(.actionbar, .form-footer.is-dirty, .asst-pane-savebar, .mch-wiz, .sto-actions, .cv-approval-actions, .asst-ap-a):not(:where([hidden] *))) .toasts { top: calc(64px + env(safe-area-inset-top, 0px)); bottom: auto; }
   /* an open sheet has its buttons at the bottom: toasts come from the top then, below the header of a full-height sheet */
   body:has(.dlg-scrim, .menu-scrim, .nx-sheet-scrim) .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; }
   body:has(.dlg[data-phone='full'], .pal) .toasts { top: calc(64px + env(safe-area-inset-top, 0px)); }
