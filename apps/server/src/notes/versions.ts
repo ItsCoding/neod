@@ -1,0 +1,318 @@
+import { createHash, randomInt } from "node:crypto";
+import { gunzipSync, gzipSync } from "node:zlib";
+import {
+	NOTES_VERSIONS_DEFAULTS,
+	NotesVersionsSettings,
+	type NotesVersionsState,
+	type NoteVersionInfo,
+	type NoteVersionReason,
+	thinningClock,
+	thinVersions,
+} from "@neo/shared";
+import { asc, desc, eq, inArray, sql } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { noteLastEdit, noteVersion, setting } from "../db/schema.js";
+import { attachmentIdsOf } from "./backup-format.js";
+
+// The kept versions of pages in the database: each is a full copy of its own (compaction deletes old Yjs updates). Nothing
+// here ever touches a page. When a version is taken is in `version-keeper.ts`.
+
+const SETTING_KEY = "notes.versions";
+/** The "now" the last thinning went by (see `thinningClock`). */
+const THINNED_KEY = "notes.versions.thinnedAt";
+const MAX_DEPTH = 128;
+const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+const newId = (): string =>
+	Array.from(
+		{ length: 12 },
+		() => ID_ALPHABET[randomInt(ID_ALPHABET.length)],
+	).join("");
+
+function sorted(value: unknown, depth = 0): unknown {
+	if (depth > MAX_DEPTH) throw new Error("The note is nested too deeply");
+	if (Array.isArray(value)) return value.map((v) => sorted(v, depth + 1));
+	if (value !== null && typeof value === "object") {
+		const out: Record<string, unknown> = {};
+		for (const key of Object.keys(value).sort()) {
+			const v = (value as Record<string, unknown>)[key];
+			if (v !== undefined) out[key] = sorted(v, depth + 1);
+		}
+		return out;
+	}
+	return value;
+}
+
+/** A page's blocks as JSON with sorted keys, the form `content` has in the JSON backup. */
+export const canonicalContent = (content: unknown): string =>
+	JSON.stringify(sorted(content));
+
+export interface VersionInput {
+	noteId: string;
+	/** When this content was last changed. */
+	at: number;
+	/** `login_device.id`, "assistant", or "" when it is not known. */
+	device: string;
+	reason: NoteVersionReason;
+	name?: string;
+	/** `canonicalContent` of the page's blocks. */
+	json: string;
+}
+
+/** A version as stored: `device` is the id, not yet the device's name. */
+export type StoredVersion = Omit<NoteVersionInfo, "device"> & {
+	device: string;
+};
+
+export interface NoteVersions {
+	clock(): number;
+	settings(): NotesVersionsSettings;
+	setSettings(settings: NotesVersionsSettings): void;
+	state(): NotesVersionsState;
+	/** Newest content first. */
+	list(noteId: string): StoredVersion[];
+	get(id: string): StoredVersion | undefined;
+	/** The blocks of a version. Throws when the stored copy is not what was saved. */
+	content(id: string): unknown[];
+	/**
+	 * Keeps a copy and returns its id. When the newest version of the page already has this content, that one stands for it
+	 * (and counts as taken now): without a name, or by getting the name if it had none. Throws when it cannot be saved.
+	 */
+	save(input: VersionInput): string;
+	setName(id: string, name: string | null): void;
+	count(noteIds: readonly string[]): number;
+	lastDevice(noteId: string): string;
+	setLastDevice(noteId: string, device: string): void;
+	/** Removes what the settings no longer keep, one page per turn of the event loop. Returns how many went. */
+	thin(): Promise<number>;
+}
+
+const COLUMNS = {
+	id: noteVersion.id,
+	noteId: noteVersion.noteId,
+	at: noteVersion.at,
+	device: noteVersion.device,
+	reason: noteVersion.reason,
+	name: noteVersion.name,
+	size: noteVersion.size,
+};
+
+export function createNoteVersions(deps: {
+	db: Db;
+	clock: () => number;
+	timeZone?: string;
+}): NoteVersions {
+	const { db, clock } = deps;
+	const timeZone =
+		deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+	let cached: NotesVersionsSettings | undefined;
+	let thinning: Promise<number> | null = null;
+
+	const readSetting = (key: string): unknown =>
+		db.select().from(setting).where(eq(setting.key, key)).get()?.value;
+	const writeSetting = (key: string, value: unknown) => {
+		const updatedAt = clock();
+		db.insert(setting)
+			.values({ key, value, updatedAt })
+			.onConflictDoUpdate({ target: setting.key, set: { value, updatedAt } })
+			.run();
+	};
+
+	const settings = (): NotesVersionsSettings => {
+		if (cached) return cached;
+		const parsed = NotesVersionsSettings.safeParse(readSetting(SETTING_KEY));
+		cached = parsed.success ? parsed.data : NOTES_VERSIONS_DEFAULTS;
+		return cached;
+	};
+
+	const thinNow = async (): Promise<number> => {
+		const previous = readSetting(THINNED_KEY);
+		const oldest = db
+			.select({ at: sql<number | null>`min(${noteVersion.keptAt})` })
+			.from(noteVersion)
+			.get()?.at;
+		const now = thinningClock(
+			typeof previous === "number" ? previous : null,
+			clock(),
+			oldest,
+		);
+		writeSetting(THINNED_KEY, now);
+		const pages = db
+			.selectDistinct({ noteId: noteVersion.noteId })
+			.from(noteVersion)
+			.all();
+		let removed = 0;
+		for (const { noteId } of pages) {
+			const rows = db
+				.select({
+					id: noteVersion.id,
+					at: noteVersion.keptAt,
+					name: noteVersion.name,
+				})
+				.from(noteVersion)
+				.where(eq(noteVersion.noteId, noteId))
+				.all();
+			const gone = thinVersions(rows, {
+				settings: settings(),
+				now,
+				timeZone,
+			});
+			for (let i = 0; i < gone.length; i += 400)
+				removed += db
+					.delete(noteVersion)
+					.where(inArray(noteVersion.id, gone.slice(i, i + 400)))
+					.run().changes;
+			await new Promise((resolve) => setImmediate(resolve));
+		}
+		return removed;
+	};
+
+	return {
+		clock,
+		settings,
+
+		setSettings(next) {
+			const value = NotesVersionsSettings.parse(next);
+			writeSetting(SETTING_KEY, value);
+			cached = value;
+		},
+
+		state() {
+			const sums = db
+				.select({
+					bytes: sql<number>`coalesce(sum(length(${noteVersion.content})), 0)`,
+					versions: sql<number>`count(*)`,
+					pages: sql<number>`count(distinct ${noteVersion.noteId})`,
+					named: sql<number>`count(${noteVersion.name})`,
+				})
+				.from(noteVersion)
+				.get();
+			return {
+				settings: settings(),
+				bytes: sums?.bytes ?? 0,
+				versions: sums?.versions ?? 0,
+				pages: sums?.pages ?? 0,
+				named: sums?.named ?? 0,
+			};
+		},
+
+		list(noteId) {
+			return db
+				.select(COLUMNS)
+				.from(noteVersion)
+				.where(eq(noteVersion.noteId, noteId))
+				.orderBy(desc(noteVersion.at), desc(sql`rowid`))
+				.all();
+		},
+
+		get(id) {
+			return db
+				.select(COLUMNS)
+				.from(noteVersion)
+				.where(eq(noteVersion.id, id))
+				.get();
+		},
+
+		content(id) {
+			const row = db
+				.select({ content: noteVersion.content, sha256: noteVersion.sha256 })
+				.from(noteVersion)
+				.where(eq(noteVersion.id, id))
+				.get();
+			if (!row) throw new Error("no such version");
+			const json = gunzipSync(row.content);
+			if (createHash("sha256").update(json).digest("hex") !== row.sha256)
+				throw new Error("the stored version is damaged");
+			return JSON.parse(json.toString("utf8")) as unknown[];
+		},
+
+		save(input) {
+			const bytes = Buffer.from(input.json, "utf8");
+			const sha256 = createHash("sha256").update(bytes).digest("hex");
+			const keptAt = clock();
+			const newest = db
+				.select({
+					id: noteVersion.id,
+					sha256: noteVersion.sha256,
+					name: noteVersion.name,
+				})
+				.from(noteVersion)
+				.where(eq(noteVersion.noteId, input.noteId))
+				.orderBy(desc(noteVersion.keptAt), desc(sql`rowid`))
+				.limit(1)
+				.get();
+			if (
+				newest?.sha256 === sha256 &&
+				(input.name === undefined || newest.name === null)
+			) {
+				db.update(noteVersion)
+					.set({ keptAt, ...(input.name ? { name: input.name } : {}) })
+					.where(eq(noteVersion.id, newest.id))
+					.run();
+				return newest.id;
+			}
+			const id = newId();
+			db.insert(noteVersion)
+				.values({
+					id,
+					noteId: input.noteId,
+					at: input.at,
+					keptAt,
+					device: input.device,
+					reason: input.reason,
+					name: input.name ?? null,
+					content: gzipSync(bytes),
+					sha256,
+					size: bytes.byteLength,
+					fileIds: attachmentIdsOf(JSON.parse(input.json)),
+				})
+				.run();
+			return id;
+		},
+
+		setName(id, name) {
+			db.update(noteVersion)
+				// A version that loses its name starts again as a young one, not as one that is due at once.
+				.set({ name, ...(name === null ? { keptAt: clock() } : {}) })
+				.where(eq(noteVersion.id, id))
+				.run();
+		},
+
+		count(noteIds) {
+			let total = 0;
+			for (let i = 0; i < noteIds.length; i += 400)
+				total +=
+					db
+						.select({ n: sql<number>`count(*)` })
+						.from(noteVersion)
+						.where(inArray(noteVersion.noteId, noteIds.slice(i, i + 400)))
+						.orderBy(asc(noteVersion.id))
+						.get()?.n ?? 0;
+			return total;
+		},
+
+		lastDevice(noteId) {
+			return (
+				db
+					.select({ device: noteLastEdit.device })
+					.from(noteLastEdit)
+					.where(eq(noteLastEdit.noteId, noteId))
+					.get()?.device ?? ""
+			);
+		},
+
+		setLastDevice(noteId, device) {
+			db.insert(noteLastEdit)
+				.values({ noteId, device })
+				.onConflictDoUpdate({ target: noteLastEdit.noteId, set: { device } })
+				.run();
+		},
+
+		thin() {
+			thinning ??= thinNow().finally(() => {
+				thinning = null;
+			});
+			return thinning;
+		},
+	};
+}

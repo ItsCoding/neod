@@ -48,10 +48,7 @@ function folder(entries: Entry[], extra: Record<string, string> = {}): string {
 	for (const e of entries) {
 		const sql = extra[e.tag];
 		if (sql === undefined)
-			copyFileSync(
-				join(drizzleDir, `${e.tag}.sql`),
-				join(dir, `${e.tag}.sql`),
-			);
+			copyFileSync(join(drizzleDir, `${e.tag}.sql`), join(dir, `${e.tag}.sql`));
 		else writeFileSync(join(dir, `${e.tag}.sql`), sql);
 	}
 	return dir;
@@ -97,7 +94,7 @@ describe("0141 note versions", () => {
 			"insert into note (id, kind, title, sort, created_at, updated_at) values ('aaaaaaaaaaaa', 'page', 'P', 0, 1, 1)",
 		);
 		run(
-			"insert into note_version (id, note_id, at, device, reason, content, sha256, size, file_ids) values ('v', 'aaaaaaaaaaaa', 1, '', 'edit', x'00', 'x', 1, '[]')",
+			"insert into note_version (id, note_id, at, kept_at, device, reason, content, sha256, size, file_ids) values ('v', 'aaaaaaaaaaaa', 1, 1, '', 'edit', x'00', 'x', 1, '[]')",
 		);
 		run(
 			"insert into note_last_edit (note_id, device) values ('aaaaaaaaaaaa', 'd')",

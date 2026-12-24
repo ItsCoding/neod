@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS `note_version` (
 	`id` text PRIMARY KEY NOT NULL,
 	`note_id` text NOT NULL REFERENCES `note`(`id`) ON DELETE cascade,
 	`at` integer NOT NULL,
+	-- when the copy was taken (the content was about to be replaced): what thinning goes by
+	`kept_at` integer NOT NULL,
 	`device` text NOT NULL DEFAULT '',
 	`reason` text NOT NULL,
 	`name` text,

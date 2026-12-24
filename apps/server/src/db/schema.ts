@@ -956,7 +956,8 @@ export const noteDeleted = sqliteTable("note_deleted", {
 
 /**
  * A kept version of a page (0141): `content` is the gzip of the canonical JSON of its blocks, `at` when that content was
- * last changed, `device` who changed it. `name` is the owner's: a named version is never thinned.
+ * last changed, `device` who changed it, `keptAt` when the copy was taken. Thinning goes by `keptAt`, so that the state
+ * before today's edit of a page nobody touched for a year is not old at once. `name` is the owner's: never thinned.
  */
 export const noteVersion = sqliteTable(
 	"note_version",
@@ -966,6 +967,7 @@ export const noteVersion = sqliteTable(
 			.notNull()
 			.references(() => note.id, { onDelete: "cascade" }),
 		at: integer("at").notNull(),
+		keptAt: integer("kept_at").notNull(),
 		device: text("device").notNull().default(""),
 		reason: text("reason", {
 			enum: ["edit", "deletion", "restore", "ai"],
