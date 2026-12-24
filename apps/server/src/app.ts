@@ -287,6 +287,7 @@ import { Publishing } from "./publishing/service.js";
 import { healthStatus } from "./routers/health.js";
 import { appRouter } from "./routers/index.js";
 import { SecretStore } from "./secrets/store.js";
+import { readAlsoAt } from "./settings/also-at.js";
 import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
@@ -2003,6 +2004,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		// the published panel's https origin and Host name, only while publishing is on (S8, R5)
 		const known = cloudflare;
 		const unregister = registerOriginSource(() => known.panelOrigins());
+		app.addHook("onClose", async () => unregister());
+	}
+	{
+		// the addresses `neo gateway also-at` added: read on every request, so the command acts at the next one
+		const unregister = registerOriginSource(() => readAlsoAt(deps.db));
 		app.addHook("onClose", async () => unregister());
 	}
 	// Origins, Host names, transport mode and client address: re-evaluated on every request (S7, S8).
