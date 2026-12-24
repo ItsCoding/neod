@@ -152,6 +152,15 @@ export const signedOutPage = (app: string, host: string): Page => ({
 	actions: [{ label: "Sign in again", href: `https://${host}/` }],
 });
 
+export const oldBrowserPage = (app: string, host: string): Page => ({
+	status: 403,
+	title: `This browser cannot open ${app}`,
+	host,
+	lines: [
+		"neod checks where each request comes from, and this browser does not say (it sends no fetch metadata). Update it, or use another one.",
+	],
+});
+
 /** Two automatic rounds did not open the app. */
 export const loopPage = (app: string, host: string): Page => ({
 	status: 401,

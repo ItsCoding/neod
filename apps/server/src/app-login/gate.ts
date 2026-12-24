@@ -7,6 +7,7 @@ import {
 	expiredPage,
 	heldPage,
 	loopPage,
+	oldBrowserPage,
 	type Page,
 	passkeyPage,
 	renderPage,
@@ -190,6 +191,12 @@ export function createGate(state: AppLoginState): LoginGate {
 			}
 			if (!isPageView(request.method, headers))
 				return text(401, SIGN_IN_AGAIN, dead);
+			// without fetch metadata every request is refused once signed in, so it is said before a sign-in, not after
+			if (
+				!header(headers, "sec-fetch-site") &&
+				!header(headers, "sec-fetch-mode")
+			)
+				return page(oldBrowserPage(client.name, request.host));
 			if (reason === "passkey-needed")
 				return page(passkeyPage(client.name, request.host, panel()));
 

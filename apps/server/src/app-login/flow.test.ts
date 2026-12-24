@@ -740,7 +740,23 @@ describe("what is not a page view", () => {
 		expect(browser.setCookies).toEqual([]);
 	});
 
-	test("an older browser without fetch metadata is sent on for a page it asks for", async () => {
+	test("a browser with no fetch metadata at all is told so at once, and no sign-in is started", async () => {
+		const w = await world();
+		const browser = w.browser();
+		const answer = await browser.request(appUrl("/x"), {
+			headers: {
+				"sec-fetch-mode": "",
+				"sec-fetch-dest": "",
+				"sec-fetch-site": "",
+			},
+		});
+		expect(answer.status).toBe(403);
+		expect(answer.body).toContain("sends no fetch metadata");
+		expect(answer.headers.location).toBeUndefined();
+		expect(browser.setCookies).toEqual([]);
+	});
+
+	test("a page view that says where it is from, though not how, is sent on", async () => {
 		const w = await world();
 		const answer = await w.browser().request(appUrl("/x"), {
 			headers: { "sec-fetch-mode": "", "sec-fetch-dest": "" },
