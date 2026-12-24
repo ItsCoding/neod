@@ -470,7 +470,13 @@ export function DatabasePage({
 				view: at,
 				patch: { kind: "board", groupBy: column, collapsed: null },
 			});
-			change(commands, "The view is a board");
+			const name =
+				added?.name ?? db.schema.columns.find((c) => c.id === column)?.name;
+			const was = db.schema.views.find((v) => v.id === at)?.kind;
+			change(
+				commands,
+				was === "board" ? `Grouped by ${name}` : "The view is a board",
+			);
 			return;
 		}
 		const id = newDbId();

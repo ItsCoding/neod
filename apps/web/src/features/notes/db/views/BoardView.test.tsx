@@ -466,6 +466,7 @@ describe("choosing what a board groups by", () => {
 		).toBeTruthy();
 		await press("Group by Area");
 		await shows("Roof", "Tiles");
+		expect(screen.getByText("Grouped by Area")).toBeTruthy();
 	});
 
 	it("adds a board from the plus, asking for its column", async () => {
