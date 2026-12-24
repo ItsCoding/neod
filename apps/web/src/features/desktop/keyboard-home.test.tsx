@@ -332,3 +332,33 @@ describe("after a mouse action the keyboard is in the window that looks focused"
 		expect(document.activeElement).toBe(icon);
 	});
 });
+
+describe("the layout picker opened by key from a terminal", () => {
+	it("gives the terminal the keyboard back on Escape", async () => {
+		const d = setup();
+		d.typeIn("list");
+		d.key("KeyS", { altKey: true, shiftKey: true });
+		const picker = screen.getByRole("dialog", { name: /^Layouts for/ });
+		expect(picker.contains(document.activeElement)).toBe(true);
+		d.key("Escape");
+		await wait();
+		d.expectHome("list");
+	});
+
+	it("leaves the keyboard in the window after a pick by key from its button", async () => {
+		const d = setup();
+		const green = d.button("list", "Maximize");
+		act(() => green.focus());
+		fireEvent.keyDown(green, { key: "ArrowDown" });
+		// One window only: no offer takes the keyboard.
+		act(() =>
+			d.controller.store.dispatch({ type: "close", id: d.win("counter").id }),
+		);
+		const left = pick();
+		act(() => left.focus());
+		fireEvent.keyDown(left, { key: "Enter" });
+		fireEvent.click(left, { detail: 0 });
+		await wait();
+		expect(d.frame("list").contains(document.activeElement)).toBe(true);
+	});
+});

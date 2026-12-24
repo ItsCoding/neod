@@ -7,13 +7,26 @@ import {
 	useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { arrowFocus } from "./arrow-focus";
+import { arrowFocus, focusWindow } from "./arrow-focus";
 import { useController, useWindowTitles } from "./context";
 import { isTyping } from "./keyboard";
 import { type Layout, offeredLayouts } from "./layouts";
 import { placeWindow } from "./snap-actions";
-import { useStoreSelector } from "./store";
+import { type DesktopController, useStoreSelector } from "./store";
 import type { WinId } from "./types";
+
+/** Where the layouts were opened from, when that was a place to type in this window. */
+function typingIn(
+	controller: DesktopController,
+	id: WinId,
+): HTMLElement | null {
+	const from = controller.picker.get()?.from as HTMLElement | null;
+	return from?.isConnected &&
+		isTyping(from) &&
+		from.closest(`[data-wm-id="${id}"]`)
+		? from
+		: null;
+}
 
 /** The small picture of one layout. Its places are buttons (`onPick`) or plain boxes with `hit` lit (the drag bar). */
 export function LayoutTile({
@@ -22,7 +35,8 @@ export function LayoutTile({
 	hit,
 }: {
 	layout: Layout;
-	onPick?: (index: number) => void;
+	/** `byKey`: Enter or Space (such a click has no count), not a mouse or a finger. */
+	onPick?: (index: number, byKey: boolean) => void;
 	hit?: number | null;
 }) {
 	return (
@@ -41,7 +55,7 @@ export function LayoutTile({
 						style={style}
 						aria-label={place.name}
 						data-name={place.name}
-						onClick={() => onPick(index)}
+						onClick={(event) => onPick(index, event.detail === 0)}
 					/>
 				) : (
 					<b
@@ -127,8 +141,9 @@ export function LayoutPicker({
 			event.preventDefault();
 			event.stopPropagation();
 			const inside = ref.current?.contains(document.activeElement);
+			const back = typingIn(controller, id) ?? anchor.current;
 			controller.picker.set(null);
-			if (inside) anchor.current?.focus({ preventScroll: true });
+			if (inside) back?.focus({ preventScroll: true });
 		};
 		document.addEventListener("pointerdown", outside, true);
 		document.addEventListener("keydown", onEscape, true);
@@ -136,7 +151,7 @@ export function LayoutPicker({
 			document.removeEventListener("pointerdown", outside, true);
 			document.removeEventListener("keydown", onEscape, true);
 		};
-	}, [controller, anchor]);
+	}, [controller, anchor, id]);
 
 	if (!win || !host) return null;
 
@@ -170,15 +185,14 @@ export function LayoutPicker({
 					<LayoutTile
 						key={layout.id}
 						layout={layout}
-						onPick={(index) => {
-							// Chosen by keys (the click came from Enter): the offer takes the focus.
-							const keyboard =
-								document.activeElement?.matches(":focus-visible") === true;
-							// Opened while typing: the keyboard goes back there first, and the offer leaves it there.
-							const from = controller.picker.get()?.from as HTMLElement | null;
-							if (from?.isConnected && isTyping(from))
-								from.focus({ preventScroll: true });
+						onPick={(index, keyboard) => {
+							// Chosen by keys, the offer takes the focus.
+							// Opened while typing in this window: the keyboard goes back there first, and the offer leaves it there.
+							const typing = typingIn(controller, id);
+							typing?.focus({ preventScroll: true });
 							placeWindow(controller, id, layout.id, index, { keyboard });
+							// Chosen by keys with no offer to take it, the keyboard would be nowhere (a mouse: keyboard-home.ts).
+							if (!typing && keyboard) focusWindow(id);
 						}}
 					/>
 				))}
