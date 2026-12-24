@@ -102,20 +102,24 @@ export function serverHolds(doc: Y.Doc, answer: Uint8Array): boolean {
 	for (const [client, clock] of clocks) {
 		if ((ends.get(client) ?? 0) < clock) return false;
 	}
-	// Deletions do not move a clock: each one here must be in the server's list.
-	const mine = Y.decodeUpdate(
-		Y.encodeStateAsUpdate(doc, Y.encodeStateVector(doc)),
-	).ds;
+	// Deletions do not move a clock: each one here must be in the server's list. Both lists are walked once, side by side:
+	// a page with a long past has tens of thousands of them, and this is asked after every pause in typing.
+	const mine = Y.createDeleteSetFromStructStore(doc.store);
 	for (const [client, items] of mine.clients) {
 		const held = [...(theirs.ds.clients.get(client) ?? [])].sort(
 			(a, b) => a.clock - b.clock,
 		);
+		let next = 0;
+		// how far the server's ranges that start at or before the place looked at reach
+		let to = 0;
 		for (const item of items) {
-			let from = item.clock;
-			for (const range of held) {
-				if (range.clock <= from) from = Math.max(from, range.clock + range.len);
-			}
-			if (from < item.clock + item.len) return false;
+			for (
+				let range = held[next];
+				range && range.clock <= Math.max(item.clock, to);
+				range = held[++next]
+			)
+				to = Math.max(to, range.clock + range.len);
+			if (to < item.clock + item.len) return false;
 		}
 	}
 	return true;
