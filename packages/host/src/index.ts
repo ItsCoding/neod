@@ -104,6 +104,7 @@ export {
 } from "./docker/volume-read.js";
 export {
 	type ComposeWall,
+	nodeWallPaths,
 	projectGrant,
 	type WallDenial,
 	type WallGrant,
