@@ -449,6 +449,7 @@ export const stacksRouter = router({
 			.input(ComposeSaveInput)
 			.output(z.object({ sha256: z.string() }))
 			.mutation(async ({ ctx, input }) => {
+				stacksOf(ctx).assertShown(input.name, input.id);
 				const result = await stacksOf(ctx).composeSave(input);
 				auditStack(ctx, "stack.compose.save", input.name);
 				return result;
@@ -710,6 +711,7 @@ export const stacksRouter = router({
 			.input(SetDirectInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
+				ctx.services.stacks?.assertShown(input.name, input.id);
 				const result = await publishingOf(ctx).setDirect(input);
 				auditStack(
 					ctx,
@@ -724,6 +726,7 @@ export const stacksRouter = router({
 			.input(SetLanAccessInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
+				ctx.services.stacks?.assertShown(input.name, input.id);
 				const result = await publishingOf(ctx).setLanAccess(input);
 				auditStack(
 					ctx,

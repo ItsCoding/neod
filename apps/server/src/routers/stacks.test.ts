@@ -336,6 +336,30 @@ describe("stacks.env (3.6)", () => {
 					id,
 					patch: { description: "typed for another" },
 				}),
+			async () =>
+				caller().stacks.compose.save({
+					name: "envr",
+					id,
+					text: "services: {}\n",
+					// the same text as the old stack's: the file alone does not tell them apart
+					baseSha256: (await caller().stacks.compose.get({ name: "envr" }))
+						.sha256,
+				}),
+			() =>
+				caller().stacks.publishing.setDirect({
+					name: "envr",
+					id,
+					enabled: true,
+					service: "web",
+					containerPort: 80,
+					hostPort: 8090,
+				}),
+			() =>
+				caller().stacks.publishing.setLanAccess({
+					name: "envr",
+					id,
+					enabled: true,
+				}),
 		])
 			await expect(save()).rejects.toMatchObject({ code: "CONFLICT" });
 		expect((await caller().stacks.env.list({ name: "envr" })).vars).toEqual([

@@ -435,6 +435,7 @@ export function ComposeTab({ stack }: { stack: StackDetail }) {
 			retry(() =>
 				trpcClient.stacks.compose.save.mutate({
 					name: stack.name,
+					id: stack.id,
 					text,
 					baseSha256: compose.data?.sha256 ?? "",
 				}),

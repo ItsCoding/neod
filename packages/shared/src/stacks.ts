@@ -673,6 +673,7 @@ export const Sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const ComposeSaveInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	text: ComposeText,
 	baseSha256: Sha256Hex,
 });

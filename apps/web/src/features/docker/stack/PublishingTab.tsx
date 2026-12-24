@@ -130,6 +130,7 @@ function DirectPortSwitch({
 			return retry(() =>
 				trpcClient.stacks.publishing.setDirect.mutate({
 					name: stack.name,
+					id: stack.id,
 					enabled,
 					service: t.service,
 					containerPort: t.port,
@@ -365,6 +366,7 @@ function InternalCard({
 			retry(() =>
 				trpcClient.stacks.publishing.setLanAccess.mutate({
 					name: stack.name,
+					id: stack.id,
 					enabled,
 				}),
 			),
