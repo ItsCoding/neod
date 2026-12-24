@@ -160,7 +160,7 @@ export function DriveSheet({
 						<Icon name="activity" size="sm" />
 						<span>
 							<b>See which apps write</b>
-							<em>Activity, Disk use</em>
+							<em>{`Activity, Disk use: all drives of ${box.name}`}</em>
 						</span>
 						<Icon name="chevron-right" size="sm" />
 					</NavLink>

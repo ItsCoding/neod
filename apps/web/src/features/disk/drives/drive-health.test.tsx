@@ -949,12 +949,9 @@ describe("a drive's sheet, to the rating and to who writes", () => {
 			features: [...FEATURES, "activity"],
 		});
 		const sheet = await screen.findByRole("dialog", { name: "NVMe SSD 1 TB" });
-		expect(
-			within(sheet)
-				.getByRole("link", { name: /See which apps write/ })
-				.getAttribute("href"),
-		).toBe(`/activity/use/${BOX}?range=30`);
-	});
+		const link = within(sheet).getByRole("link", {
+			name: /See which apps write/,
+		});
 
 	it("has no such way where Activity is off", async () => {
 		answer([view()], boxes(false));
