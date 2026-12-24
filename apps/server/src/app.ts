@@ -196,6 +196,7 @@ import { mockGitCompose, mockGitSource } from "./git/mock.js";
 import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
+import { headerLimit, PANEL_COOKIES } from "./header-limit.js";
 import type { HwcheckService } from "./hwcheck/service.js";
 import {
 	createHwcheck,
@@ -388,6 +389,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		forceCloseConnections: true,
 		// A foreign domain may have a name of 200 non-ASCII characters; encoded in a path it is far over the default 100.
 		routerOptions: { maxParamLength: 4096 },
+		...headerLimit(PANEL_COOKIES),
 	});
 	// Before the first request, so a client on the LAN is not taken for the Internet for a moment at start.
 	app.addHook("onReady", async () => accessService.refresh());
