@@ -244,6 +244,27 @@ describe("host row", () => {
 		expect(host?.summary).toMatch(
 			/^1 update · a security kernel is held: x+…$/,
 		);
+
+		// the reboot hint is never the part that is cut
+		const [waiting] = await rows(
+			deps({
+				apt: {
+					status: async () =>
+						apt({
+							reboot: { required: true, packages: ["linux-image"] },
+							lastCheck: {
+								checkedAt: 1,
+								packages: [pkg("a")],
+								keptBack: [],
+								downloadBytes: 0,
+								kernels: [{ ...kernel, held }],
+							},
+						}),
+				},
+			}),
+		);
+		expect(waiting?.summary).toHaveLength(400);
+		expect(waiting?.summary).toMatch(/x… · reboot waiting$/);
 	});
 
 	test("updates without a security one are 'updates'", async () => {

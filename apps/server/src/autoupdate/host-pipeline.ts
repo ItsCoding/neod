@@ -3,6 +3,7 @@ import {
 	type AptKernelUpdate,
 	type AptPackage,
 	type AptRun,
+	type HeldPart,
 	type KernelHold,
 	type KernelLines,
 	kernelFlavour,
@@ -104,6 +105,27 @@ const plural = (n: number, one: string, many = `${one}s`): string =>
 const waits = (n: number, adverb = ""): string =>
 	`${plural(n, "service")} ${adverb}${n === 1 ? "waits" : "wait"}`;
 
+/** The summary of a run with the security kernel the root side holds, said with its sentence. */
+const withHeldKernel = (summary: string, held: string | null): string =>
+	held
+		? `${summary.replace(/\.$/, "")}. A security kernel is held: ${held}`
+		: summary;
+
+/** What the held part of a kernel says when the root script gave no reason: that is not a held kernel. */
+const KERNEL_NOT_OFFERED =
+	"The security kernel was not installed: apt no longer offered it. The next run looks again.";
+
+const KERNEL_META = /^linux-image-(cloud-|rt-)?(amd64|arm64)(-16k)?$/;
+
+/** The held kernel's sentence, read back from the parts of a run (a run that was left open has no other trace of it). */
+const heldKernelOf = (parts: HeldPart[]): string | null =>
+	parts.find(
+		(p) =>
+			p.reason === "other" &&
+			KERNEL_META.test(p.what) &&
+			p.detail !== KERNEL_NOT_OFFERED,
+	)?.detail ?? null;
+
 /**
  * The security kernels of a check apart from the other packages. A kernel that Debian ships under the same name (an image
  * updated in place) is in both lists and counts once, as a kernel.
@@ -150,8 +172,8 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			};
 		// A kernel the root side holds, said in every summary of this run with its sentence.
 		let heldKernel = kernels.find((k) => k.held !== null)?.held ?? null;
-		const heldNote = (): string =>
-			heldKernel ? `. A security kernel is held: ${heldKernel}` : "";
+		const said = (summary: string): string =>
+			withHeldKernel(summary, heldKernel);
 
 		const classes = classifyHost(packages, {
 			scope,
@@ -205,9 +227,11 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 				summary: cut(
 					asks.length === 0
 						? `Nothing was installed. ${waiting[0]?.detail}`
-						: `${plural(asks.length, "update")} ${asks.length === 1 ? "waits" : "wait"} for your permission: ${asks
-								.map((h) => h.what)
-								.join(", ")}${heldNote()}`,
+						: said(
+								`${plural(asks.length, "update")} ${asks.length === 1 ? "waits" : "wait"} for your permission: ${asks
+									.map((h) => h.what)
+									.join(", ")}`,
+							),
 				),
 			};
 		}
@@ -238,7 +262,9 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			return {
 				outcome: "failed",
 				summary: cut(
-					`No safety copy could be made, so nothing was installed: ${messageOf(error)}`,
+					said(
+						`No safety copy could be made, so nothing was installed: ${messageOf(error)}`,
+					),
 				),
 				level: "warn",
 			};
@@ -301,11 +327,7 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 						rec.held({
 							what: kernel.meta,
 							reason: "other",
-							detail: cut(
-								why ??
-									"The security kernel was not installed: apt no longer offered it. The next run looks again.",
-								500,
-							),
+							detail: cut(why ?? KERNEL_NOT_OFFERED, 500),
 						});
 					}
 				} catch (error) {
@@ -322,7 +344,9 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			return {
 				outcome: "failed",
 				summary: cut(
-					`${listIn ? "The other updates were installed. " : ""}${messageOf(error).slice(0, 140)}. The saved copy is in ${bundleDir}. A downgrade is manual.`,
+					said(
+						`${listIn ? "The other updates were installed. " : ""}${messageOf(error).slice(0, 140)}. The saved copy is in ${bundleDir}. A downgrade is manual.`,
+					),
 				),
 				level: "warn",
 			};
@@ -362,7 +386,9 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			return {
 				outcome: "held",
 				summary: cut(
-					`Nothing was installed: ${plural(count, "update")} ${count === 1 ? "was" : "were"} held back${heldNote()}`,
+					said(
+						`Nothing was installed: ${plural(count, "update")} ${count === 1 ? "was" : "were"} held back`,
+					),
 				),
 			};
 		}
@@ -385,9 +411,11 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		// A kernel alone and no log: there is no count to give.
 		const unreadKernel = !logRead && names.length === 0;
 		const installed = (extra = ""): string =>
-			unreadKernel
-				? `Whether the security kernel was installed was not read${serviceNote}${extra}`
-				: `${what} installed${scopeNote}${backNote}${logNote}${serviceNote}${extra}${heldNote()}`;
+			said(
+				unreadKernel
+					? `Whether the security kernel was installed was not read${serviceNote}${extra}`
+					: `${what} installed${scopeNote}${backNote}${logNote}${serviceNote}${extra}`,
+			);
 		const installedButFailed = (
 			what: string,
 			error: unknown,
@@ -395,7 +423,9 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		): PipelineResult => ({
 			outcome: "failed",
 			summary: cut(
-				`The updates were installed, but ${what}: ${messageOf(error).slice(0, note ? 70 : 120)}${note ? `. ${note}` : ""}`,
+				said(
+					`The updates were installed, but ${what}: ${messageOf(error).slice(0, note ? 70 : 120)}${note ? `. ${note}` : ""}`,
+				),
 			),
 			level: "warn",
 		});
@@ -778,7 +808,7 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		const note = await startAgain();
 		return {
 			outcome: "failed",
-			summary: cut(`The reboot did not happen${note ? `. ${note}` : ""}`),
+			summary: cut(said(`The reboot did not happen${note ? `. ${note}` : ""}`)),
 			level: "warn",
 		};
 	};
@@ -834,6 +864,8 @@ export function createHostSettle(
 	return async (run, ctx = { live: false }) => {
 		const steps = run.steps;
 		const last = steps.at(-1);
+		const said = (summary: string): string =>
+			cut(withHeldKernel(summary, heldKernelOf(run.held)));
 		/** Starts the machines the run turned off, and says what came of it ("" when none was named and the list is whole). */
 		const startStopped = async (): Promise<string> => {
 			const { names, cut: listCut } = stoppedMachines(steps);
@@ -911,7 +943,7 @@ export function createHostSettle(
 				);
 			return {
 				outcome: "failed",
-				summary: cut(
+				summary: said(
 					`Interrupted: neod restarted, and the reboot did not happen.${note ? ` ${note}` : ""}`,
 				),
 				level: "warn",
@@ -956,14 +988,14 @@ export function createHostSettle(
 		if (rebooted)
 			return {
 				outcome: "updated",
-				summary: cut(restarted),
+				summary: said(restarted),
 				...(oldKernel ? { level: "warn" as const } : {}),
 			};
 		// The machines were stopped for a reboot that did not come: they run again.
 		const note = await startStopped();
 		return {
 			outcome: "failed",
-			summary: cut(`The reboot did not happen${note ? `. ${note}` : ""}`),
+			summary: said(`The reboot did not happen${note ? `. ${note}` : ""}`),
 			level: "warn",
 		};
 	};

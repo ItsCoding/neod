@@ -10,7 +10,7 @@ import {
 	SECURITY_KERNEL_HOW,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -123,20 +123,10 @@ function HostDetail({
 	verdict: ReactNode;
 }) {
 	const status = useAptStatus();
-	const queryClient = useQueryClient();
 	useRefreshHostAfterCheck();
 	const [installing, setInstalling] = useState(false);
 	const [rebooting, setRebooting] = useState(false);
 	const data = status.data;
-	// When a run ends the overview row (its summary and dot) is read again at once, not at the next poll.
-	const wasRunning = useRef(false);
-	const runningNow = data?.running != null;
-	useEffect(() => {
-		if (wasRunning.current && !runningNow)
-			for (const queryKey of maintenanceRefreshKeys)
-				void queryClient.invalidateQueries({ queryKey });
-		wasRunning.current = runningNow;
-	}, [runningNow, queryClient]);
 	if (status.isError)
 		return frame({
 			verdict,
