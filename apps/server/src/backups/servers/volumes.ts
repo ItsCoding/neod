@@ -512,7 +512,7 @@ export function missingUnit(
 	const copied = memory.copied && stale ? [] : memory.copied;
 	// A picked folder is held by the copy of a folder around it, unless the item leaves files out: a pattern may match the inner
 	// one. A volume and a bind mount are held by their own name.
-	const excludes = config.excludes as string[] | undefined;
+	const { excludes } = config as { excludes?: string[] };
 	const nested = folderPaths(config).length > 0 && !excludes?.length;
 	const held = (key: string) =>
 		!copied ||
