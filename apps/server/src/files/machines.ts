@@ -398,6 +398,7 @@ export class MachineFiles {
 			executor,
 			user: name,
 			machine: name,
+			placesExist: true,
 			maxUploadBytes:
 				this.#o.maxUploadBytes ??
 				this.#o.host()?.maxUploadBytes ??

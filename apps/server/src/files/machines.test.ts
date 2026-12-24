@@ -702,6 +702,18 @@ describe("whether a machine's files can be opened", () => {
 		expect(answer.text).not.toMatch(/ENOENT|usr/);
 	});
 
+	test("a click costs three connections: the state, the home folder and its listing", async () => {
+		expect((await state()).state).toBe("ready");
+		const service = byUuid();
+		const home = await service.home();
+		await service.list(dir);
+		expect(vm.started).toBe(3);
+		expect(home.places.map((p) => [p.label, p.available])).toEqual([
+			["Home", true],
+			["vm1 (/)", true],
+		]);
+	});
+
 	test("it asks the machine again every time, and two questions at once ask once", async () => {
 		const [a, b] = await Promise.all([state(), state()]);
 		expect([a.state, b.state]).toEqual(["ready", "ready"]);

@@ -82,6 +82,7 @@ export function mockMachineFiles(
 				executor,
 				user: "user",
 				machine: name,
+				placesExist: true,
 				maxUploadBytes:
 					options.maxUploadBytes ?? FILES.DEFAULT_MAX_UPLOAD_BYTES,
 			}),
