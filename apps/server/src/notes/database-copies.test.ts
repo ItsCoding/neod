@@ -11,6 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
 import { NOW, setup } from "../../test/notes-database-copies.js";
 
@@ -298,6 +299,67 @@ describe("a file that is not what this neod wrote", () => {
 		await t.make().runNow();
 		expect(statSync(t.path(id)).ino).toBe(inode);
 		expect(t.aside()).toEqual({});
+	});
+});
+
+describe("a kept version that is damaged", () => {
+	test.each([
+		["cannot be unpacked", "x'00'"],
+		["is not what was saved", "?"],
+	])("that %s leaves the history file as it was", async (_how, damage) => {
+		const t = setup();
+		const id = t.create();
+		const first = t.column(id, "text");
+		t.apply(id, { op: "column.delete", column: first });
+		await t.copies.runNow();
+		const good = readFileSync(t.historyPath(id), "latin1");
+		const versions = t.db.$client
+			.prepare("select id from note_database_version")
+			.pluck()
+			.all() as string[];
+		const spoil = (version: string) =>
+			damage === "?"
+				? t.db.$client
+						.prepare(
+							"update note_database_version set content = ? where id = ?",
+						)
+						.run(gzipSync('{"columns":[]}'), version)
+				: t.db.$client.exec(
+						`update note_database_version set content = ${damage} where id = '${version}'`,
+					);
+		for (const version of versions) spoil(version);
+		// every version damaged: not even deleted, also after a restart and another change
+		t.add(id, "One");
+		await t.make().runNow();
+		expect(readFileSync(t.historyPath(id), "latin1")).toBe(good);
+		expect(t.read(id).entries).toHaveLength(1);
+		expect(t.aside()).toEqual({});
+		// one more good one: still not written over with less
+		const second = t.column(id, "text");
+		t.apply(id, { op: "column.delete", column: second });
+		const again = t.make();
+		await again.runNow();
+		expect(readFileSync(t.historyPath(id), "latin1")).toBe(good);
+		expect(again.lastError()).toContain("damaged");
+	});
+
+	test("does not keep the others from a storage that has no history yet", async () => {
+		const t = setup();
+		const id = t.create();
+		const first = t.column(id, "text");
+		t.apply(id, { op: "column.delete", column: first });
+		t.clock.now += DAY;
+		t.column(id, "text");
+		const [one] = t.db.$client
+			.prepare("select id from note_database_version order by kept_at")
+			.pluck()
+			.all() as string[];
+		t.db.$client
+			.prepare("update note_database_version set content = x'00' where id = ?")
+			.run(one);
+		await t.copies.runNow();
+		expect(t.history(id).versions.length).toBeGreaterThan(0);
+		expect(t.copies.lastError()).toContain("damaged");
 	});
 });
 

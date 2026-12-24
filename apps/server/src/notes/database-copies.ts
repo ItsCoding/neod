@@ -303,6 +303,7 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		for (const row of rows) {
 			try {
 				const json = await promisify(gunzip)(row.content);
+				if (sha256(json) !== row.sha256) throw new Error("Not what was saved");
 				versions.push({
 					id: row.id,
 					at: row.at,
@@ -442,7 +443,10 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 			}
 			await stillHere();
 			await put(id, "json", bytes);
-			await put(id, "history", history.bytes);
+			// With a damaged version, what is there may hold more than what can be written now: it is left alone.
+			const target = joinInside(folder, fileName(id, "history"));
+			if (!history.damaged || (await present(target)) === null)
+				await put(id, "history", history.bytes);
 			if (history.damaged)
 				skipped = `A kept version of the database "${title}" is damaged and was not copied`;
 			else memo.set(id, sig);
