@@ -107,19 +107,25 @@ function spanOf(value: unknown, dayOf: (at: number) => number): Span | null {
 const ASCII = /^[\x20-\x7e\n]*$/;
 
 /**
- * A text as it is compared: accents and case do not count, "ß" is "ss", and a run of digits counts as the number it is
- * (its length goes in front of it). Then plain code unit order: the same on every machine, whatever its language.
+ * A text as it is searched: accents and case do not count, "ß" is "ss". Any part of it can be found, also of a number.
  */
-export function foldText(text: string): string {
+export function searchable(text: string): string {
 	// Most texts are plain ASCII and need no taking apart.
-	const plain = ASCII.test(text)
+	return ASCII.test(text)
 		? text.toLowerCase()
 		: text
 				.normalize("NFKD")
 				.replace(/\p{M}/gu, "")
 				.toLowerCase()
 				.replace(/ß/g, "ss");
-	return plain.replace(/\d+/g, (run) => {
+}
+
+/**
+ * A text as it is sorted: as `searchable`, and a run of digits counts as the number it is (its length goes in front of
+ * it). Then plain code unit order: the same on every machine, whatever its language.
+ */
+export function foldText(text: string): string {
+	return searchable(text).replace(/\d+/g, (run) => {
 		const digits = run.replace(/^0+(?=\d)/, "");
 		return `0${String.fromCharCode(digits.length)}${digits}`;
 	});
@@ -262,9 +268,9 @@ function predicate(
 		return op === is ? any : op === isNot ? not(any) : null;
 	}
 	if (typeof value !== "string" || value === "") return null;
-	const wanted = foldText(value);
+	const wanted = searchable(value);
 	const contains: Predicate = (e) =>
-		foldText(cellText(e, column, ctx)).includes(wanted);
+		searchable(cellText(e, column, ctx)).includes(wanted);
 	if (op === "contains") return contains;
 	if (op === "notContains") return not(contains);
 	if (type === "file") return null;
@@ -276,7 +282,7 @@ function predicate(
 						const thing = DbThingValue.safeParse(rawValue(e, column)).data;
 						return !!thing && `${thing.kind}:${thing.id}` === value;
 					}
-				: (e) => foldText(cellText(e, column, ctx)) === wanted;
+				: (e) => searchable(cellText(e, column, ctx)) === wanted;
 	return op === "is" ? is : op === "isNot" ? not(is) : null;
 }
 
@@ -353,7 +359,7 @@ function searchTest(
 	search: string | undefined,
 	ctx: DbContext,
 ): Predicate | null {
-	const words = (search ?? "").split(/\s+/).filter(Boolean).map(foldText);
+	const words = (search ?? "").split(/\s+/).filter(Boolean).map(searchable);
 	if (!words.length) return null;
 	return (entry) => {
 		const all = [entry.title];
@@ -361,7 +367,7 @@ function searchTest(
 			const text = cellText(entry, column, ctx);
 			if (text) all.push(text);
 		}
-		const folded = foldText(all.join("\n"));
+		const folded = searchable(all.join("\n"));
 		return words.every((word) => folded.includes(word));
 	};
 }
