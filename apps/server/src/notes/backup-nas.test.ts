@@ -196,6 +196,48 @@ describe("calls that do not come back are counted across runs", () => {
 		},
 	);
 
+	/** Lets real calls finish, then lets the deadline of what hangs pass. */
+	const expire = async () => {
+		for (let idle = 0; idle < 4; idle = share.busy === 0 ? idle + 1 : 0)
+			await new Promise((resolve) => setImmediate(resolve));
+		await vi.advanceTimersByTimeAsync(DEADLINE_MS + 1);
+	};
+
+	test.each(["handle.sync", "open"])(
+		"the clean-up behind a late %s is counted, and holds the page it was made for",
+		async (hangs) => {
+			nodes = [page(1), page(2)];
+			const w = await backedUp();
+			bodies.set(id(1), "edited");
+			let out: (() => Promise<void>) | undefined;
+			let cleanUp = false;
+			share.fault = (call) => {
+				if (!call.path.includes("/.tmp/bk-")) return undefined;
+				// the share is slow once, and then the removal of the temporary file does not come back
+				if (call.op === "unlink") {
+					cleanUp = true;
+					return never();
+				}
+				if (out || call.op !== hangs) return undefined;
+				const h = held(call);
+				out = h.release;
+				return h.promise;
+			};
+			ask(w, 1);
+			await run(w);
+			await out?.();
+			await expire();
+			expect(cleanUp).toBe(true);
+			bodies.set(id(2), "edited");
+			ask(w, 1, 2);
+			await run(w);
+			expect(read("Page 2.json")).toContain("edited");
+			expect(read("Page 1.json")).not.toContain("edited");
+			expect(w.status()).toMatchObject({ pending: 1 });
+			expect(w.status().lastError).toContain("earlier call");
+		},
+	);
+
 	test("a hung clean-up is waited for, not repeated: a write that hangs leaves one call out", async () => {
 		const w = make();
 		let cleanUps = 0;

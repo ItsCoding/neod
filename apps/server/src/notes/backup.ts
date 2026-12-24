@@ -22,6 +22,7 @@ import {
 	createUnanswered,
 	MAX_UNANSWERED,
 	Unanswered,
+	type Work,
 } from "./backup-unanswered.js";
 import type {
 	NoteContentSource,
@@ -305,21 +306,34 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	 * call made (`made`, for `wx`) is removed again: nothing else ever cleans `.tmp/` of these.
 	 */
 	const ioOpen = (call: Promise<FileHandle>, made?: string) =>
-		calls.ioLate(call, async (late) => {
-			await late.close().catch(() => {});
-			if (made) await unlink(made).catch(() => {});
+		calls.ioLate(call, async (late, work) => {
+			// always closed; counted like every call of the writer
+			await quietly(late.close(), work).catch(() => {});
+			if (made) await removeTemporary(made, work).catch(() => {});
 		});
 	/** A clean-up call: its failure does not matter, unless it did not answer (that one is counted and must be heard). */
-	const quietly = (call: Promise<unknown>): Promise<void> =>
-		io(call).then(
+	const quietly = (call: Promise<unknown>, work?: Work): Promise<void> =>
+		io(call, work).then(
 			() => {},
 			(error) => {
 				if (error instanceof Unanswered) throw error;
 			},
 		);
-	/** Tidies up after a failure. Behind a call that did not answer, only once it is back: a hung share gets no more calls. */
-	async function tidyAfter(error: unknown, tidy: () => Promise<unknown>) {
-		if (error instanceof Unanswered) void error.back.then(tidy).catch(() => {});
+	/** Removes a temporary file, unless as many calls are out as there may be: then a later run removes it. */
+	const removeTemporary = async (path: string, work?: Work): Promise<void> => {
+		if (work && calls.count() >= MAX_UNANSWERED) return;
+		await quietly(unlink(path), work);
+	};
+	/**
+	 * Tidies up after a failure. Behind a call that did not answer, only once it is back (a hung share gets no more calls),
+	 * and then for the same page and files (`work`), whatever the writer is doing by that time.
+	 */
+	async function tidyAfter(
+		error: unknown,
+		tidy: (work?: Work) => Promise<unknown>,
+	) {
+		if (error instanceof Unanswered)
+			void error.back.then(() => tidy(error.work)).catch(() => {});
 		else await tidy();
 	}
 	/** Whether something is at `path`. Only "not found" means no: any other failure is thrown, never taken for a free place. */
@@ -488,9 +502,9 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			await io(rename(tmp, joinInside(dir, name)));
 		} catch (error) {
 			const left = handle;
-			await tidyAfter(error, async () => {
-				if (left) await quietly(left.close());
-				await quietly(unlink(tmp));
+			await tidyAfter(error, async (work) => {
+				if (left) await quietly(left.close(), work);
+				await removeTemporary(tmp, work);
 			});
 			throw error;
 		}
@@ -647,7 +661,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			failure = error;
 			throw error;
 		} finally {
-			await tidyAfter(failure, () => quietly(handle.close()));
+			await tidyAfter(failure, (work) => quietly(handle.close(), work));
 		}
 	}
 

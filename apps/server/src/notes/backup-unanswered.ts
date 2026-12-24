@@ -8,35 +8,44 @@ import { DeadlineError, within, withinOrLate } from "../storage/browse.js";
 /** At this many calls out, a run ends and no new one starts until one of them is back. */
 export const MAX_UNANSWERED = 3;
 
+/** What a call is working on. */
+export interface Work {
+	keys: string[];
+}
+
 /** A file call that did not come back within the deadline. `back` resolves when it does, whichever way. */
 export class Unanswered extends Error {
-	constructor(readonly back: Promise<void>) {
+	constructor(
+		readonly back: Promise<void>,
+		/** What it was working on, for the calls that tidy up after it. */
+		readonly work: Work,
+	) {
 		super("A file of the notes storage did not answer in time");
 	}
 }
 
 export function createUnanswered(deadlineMs: number) {
-	const out = new Set<{ keys: string[] }>();
+	const out = new Set<Work>();
 	/** What the calls made from now on are working on (runs are one at a time, and so are their pages). */
-	let working: string[] = [];
+	let current: Work = { keys: [] };
 
-	const giveUp = (call: Promise<unknown>, keys: string[]): Unanswered => {
-		const entry = { keys };
+	const giveUp = (call: Promise<unknown>, work: Work): Unanswered => {
+		// a copy: two calls of the same work are two entries, each removed by its own call
+		const entry = { ...work };
 		out.add(entry);
 		const gone = () => {
 			out.delete(entry);
 		};
-		return new Unanswered(call.then(gone, gone));
+		return new Unanswered(call.then(gone, gone), work);
 	};
 	const counted = <T>(
 		call: Promise<unknown>,
 		bounded: Promise<T>,
-	): Promise<T> => {
-		const keys = working;
-		return bounded.catch((error) => {
-			throw error instanceof DeadlineError ? giveUp(call, keys) : error;
+		work: Work,
+	): Promise<T> =>
+		bounded.catch((error) => {
+			throw error instanceof DeadlineError ? giveUp(call, work) : error;
 		});
-	};
 
 	return {
 		count: () => out.size,
@@ -44,17 +53,26 @@ export function createUnanswered(deadlineMs: number) {
 		holds: (keys: string[]) =>
 			[...out].some((entry) => entry.keys.some((k) => keys.includes(k))),
 		workOn(keys: string[]) {
-			working = keys;
+			current = { keys };
 		},
 		/** One more thing the calls from now on are working on. */
 		also(key: string) {
-			working = [...working, key];
+			current = { keys: [...current.keys, key] };
 		},
-		/** A file call under the deadline. */
-		io: <T>(call: Promise<T>): Promise<T> =>
-			counted(call, within(call, deadlineMs)),
+		/** A file call under the deadline. `work`: for a call made later, what it was made for. */
+		io: <T>(call: Promise<T>, work: Work = current): Promise<T> =>
+			counted(call, within(call, deadlineMs), work),
 		/** The same for a call that hands back something to close (see `withinOrLate`). */
-		ioLate: <T>(call: Promise<T>, late: (value: T) => unknown): Promise<T> =>
-			counted(call, withinOrLate(call, deadlineMs, late)),
+		ioLate: <T>(
+			call: Promise<T>,
+			late: (value: T, work: Work) => unknown,
+		): Promise<T> => {
+			const work = current;
+			return counted(
+				call,
+				withinOrLate(call, deadlineMs, (value) => late(value, work)),
+				work,
+			);
+		},
 	};
 }
