@@ -669,7 +669,7 @@ describe("the session list", () => {
 		await expect(t.registry.create({ target: web.id })).rejects.toThrow();
 		expect(t.service.get(web.id).last).toMatchObject({
 			ok: false,
-			text: "web-02 (192.168.1.50:22) cannot be reached: connection refused.",
+			text: "web-02 (192.168.1.50:22) cannot be reached: connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
 		});
 	});
 });

@@ -889,7 +889,7 @@ export const note = sqliteTable(
 	(table) => [index("note_parent_idx").on(table.parentId)],
 );
 
-/** How a page is shown (0140). No row: normal width. */
+/** How a page is shown (0099). No row: normal width. */
 export const noteView = sqliteTable("note_view", {
 	noteId: text("note_id")
 		.primaryKey()
@@ -1103,7 +1103,11 @@ export const noteDatabaseRequest = sqliteTable(
 			.references(() => noteDatabase.noteId, { onDelete: "cascade" }),
 		commandId: text("command_id").notNull(),
 		at: integer("at").notNull(),
+		/** Empty: the answer was dropped, the request is still done. */
 		result: blob("result", { mode: "buffer" }).notNull(),
+		holdsValues: integer("holds_values", { mode: "boolean" })
+			.notNull()
+			.default(true),
 	},
 	(table) => [primaryKey({ columns: [table.databaseId, table.commandId] })],
 );

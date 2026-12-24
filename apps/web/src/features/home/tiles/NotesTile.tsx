@@ -72,6 +72,20 @@ function NotesBody({
 	if (!tree.data) return <TileLoading icon="notebook" title="Notes" />;
 	const pages = livePages(tree.data);
 	if (noteId) {
+		// A database chosen before databases were left out of the list keeps its name here.
+		const database = tree.data.find(
+			(n) => n.id === noteId && n.database && n.trashedAt === null,
+		);
+		if (database)
+			return (
+				<div className="hm-body hm-note">
+					<TileHead icon="notebook" title="Notes" />
+					<h3 className="hm-note-title">
+						<RowLink href={noteHref(database.id)}>{database.title}</RowLink>
+					</h3>
+					<p className="hm-empty">This is a database. Open it in Notes.</p>
+				</div>
+			);
 		const note = pages.find((p) => p.id === noteId);
 		if (!note)
 			return (

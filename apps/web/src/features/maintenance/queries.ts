@@ -1,7 +1,11 @@
 import type { JobView, OverviewRow } from "@neo/shared";
-import { useQuery } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useAptStatus } from "@/features/settings/updates/queries";
+import {
+	aptRunsKey,
+	aptStatusKey,
+	useAptStatus,
+} from "@/features/settings/updates/queries";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 import { useRefreshWhenDone } from "@/lib/use-watch-job";
@@ -49,6 +53,27 @@ export function useMaintenanceStatus() {
 		refetchInterval: (query) =>
 			query.state.data?.checking ? BUSY_MS : IDLE_MS,
 	});
+}
+
+/**
+ * After "Check all" was started: everything it changes is asked again. A first fetch still on its way was asked before the
+ * check, and invalidating alone would settle for its answer (only a fetch of a query that has data is replaced): cancel first.
+ */
+export async function refreshAfterCheckStart(client: QueryClient) {
+	const keys = [...maintenanceRefreshKeys, aptStatusKey, aptRunsKey];
+	await Promise.all(keys.map((queryKey) => client.cancelQueries({ queryKey })));
+	await Promise.all(
+		keys.map((queryKey) => client.invalidateQueries({ queryKey })),
+	);
+}
+
+/**
+ * A check that has ended, wherever it was started, has changed the host's apt status and runs, which are otherwise looked at
+ * only every 30 s: read them again. (`checking` is the server's word for a Check all.)
+ */
+export function useRefreshHostAfterCheck() {
+	const checking = useMaintenanceStatus().data?.checking === true;
+	useRefreshWhenDone(checking, [aptStatusKey, aptRunsKey]);
 }
 
 export function useOverview(busy: boolean, enabled = true) {

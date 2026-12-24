@@ -72,6 +72,54 @@ describe("a share with faults", () => {
 		expect(t.aside()).toEqual({});
 	});
 
+	test("a large file gets to a slow share, piece by piece, each under its own deadline", async () => {
+		const t = one();
+		// 40 MB of text in the entries
+		const text = t.column(t.id, "text");
+		for (let i = 0; i < 2000; i++)
+			t.add(t.id, `${i}`, { values: { [text]: "x".repeat(20_000) } });
+		const pieces = { "handle.writeFile": 0, "handle.read": 0 };
+		/** Each piece takes four fifths of the deadline: any two together take longer than one call may. */
+		share.fault = (call) => {
+			if (!(call.op in pieces)) return undefined;
+			pieces[call.op as keyof typeof pieces] += 1;
+			return call.run().then(async (value) => {
+				await vi.advanceTimersByTimeAsync(DEADLINE * 0.8);
+				return value;
+			});
+		};
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+		expect(pieces["handle.writeFile"]).toBeGreaterThan(30);
+		// and reading it again, to see whether it is still what was written
+		await t.make().runNow();
+		expect(pieces["handle.read"]).toBeGreaterThan(30);
+		expect(t.read(t.id).entries).toHaveLength(2000);
+		expect(t.aside()).toEqual({});
+	}, 60_000);
+
+	test("a database whose file cannot be written does not hold up the ones after it", async () => {
+		const t = one();
+		const others = [t.create("B"), t.create("C")];
+		const [first] = [t.id, ...others].sort();
+		share.fault = (call) =>
+			call.op === "rename" && call.to?.endsWith(`${first}.json`)
+				? Promise.reject(failure("EACCES"))
+				: undefined;
+		await t.run();
+		expect(t.copies.lastError()).toContain("EACCES");
+		expect(t.names()).toEqual(
+			[t.id, ...others]
+				.filter((id) => id !== first)
+				.map((id) => `${id}.json`)
+				.sort(),
+		);
+		share.fault = null;
+		await t.run();
+		expect(t.copies.lastError()).toBeNull();
+		expect(t.names()).toHaveLength(3);
+	});
+
 	test("a full share is said, and the next run writes what is missing", async () => {
 		const t = one();
 		await t.run();

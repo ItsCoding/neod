@@ -118,6 +118,8 @@ export interface BackupWriter {
 	/** Resolves when no export is running or queued. */
 	whenIdle(): Promise<void>;
 	status(): NotesBackupStatus;
+	/** Since when every run has left something not backed up; null when the last one got everything through. */
+	failingSince(): number | null;
 	/** Cancels the timers (pending notes stay in memory only). */
 	stop(): void;
 }
@@ -289,6 +291,10 @@ const defaultTimers: BackupTimers = {
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : "unknown error";
 
+/** What the owner can do about calls on `place` that stay out. */
+const advice = (place: string): string =>
+	`If this stays, restart ${place.startsWith("the NAS") ? "the NAS or neod" : "neod"}`;
+
 // ---- the writer ----
 
 export function createBackupWriter(deps: BackupDeps): BackupWriter {
@@ -359,6 +365,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	/** The pages that failed in the last run, and whether that run could not go through at all. */
 	let failing = new Set<string>();
 	let down = false;
+	let failingSince: number | null = null;
 	/** Set by `scheduleAll`: the next run also removes the copies of notes that no longer exist (see `runBatch`). */
 	let reconcile = false;
 	let tail: Promise<unknown> = Promise.resolve();
@@ -432,14 +439,14 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	async function loadManifest(
 		root: string,
 		resolved: NotesRoot,
+		waiting: () => Error,
 	): Promise<NonNullable<typeof manifest>> {
 		const kind = resolved.kind;
 		// every share is bound onto the same path, so the path alone does not say whose list this is
 		const key = `${kind}:${resolved.share ?? ""}:${root}`;
 		if (manifest?.key === key) return manifest;
 		calls.workOn([MANIFEST]);
-		if (calls.holds([MANIFEST]))
-			throw new Error("Still waiting for the list of backed-up pages");
+		if (calls.holds([MANIFEST])) throw waiting();
 		let data: Manifest = { version: 1, notes: {} };
 		try {
 			data = parseManifest(await io(readFile(join(root, MANIFEST), "utf8")));
@@ -463,7 +470,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 						? 'move that file away in Files (it is in the share\'s neo-notes folder; turn on "Show hidden files")'
 						: `move ${join(root, MANIFEST)} away in a root shell on this machine (Files does not open that folder)`;
 				throw new Error(
-					`The backup stopped: its list of files (${MANIFEST}) could not be read (${why}). neod tries again. To start a new list, ${move}; no copy is deleted.`,
+					`The backup stopped: its list of files (${MANIFEST}) could not be read (${why}). neod tries again. ${error instanceof OtherVersion ? "Update neod to go on with this list. " : ""}To start a new list, ${move}; no copy is deleted.`,
 				);
 			}
 		}
@@ -608,12 +615,50 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		await io(rename(file, target));
 	}
 
+	/** Whether a copy says it is from a later state of the page than this database has (see `baseline`). */
+	const isLater = (updatedAt: number | null, node: NoteTreeNode): boolean =>
+		updatedAt !== null &&
+		node.updatedAt !== undefined &&
+		updatedAt >
+			Math.min(node.updatedAt, baseline.get(node.id) ?? node.updatedAt);
+
+	/**
+	 * Whether the file a write left behind (`bk-`) holds nothing that is not elsewhere: it was never finished, it is a list
+	 * of files, or it is a copy of a page no later than the database has. Everything else whole may be the only one of its
+	 * kind (a copy newer than a restored database, of a page it does not know, or of a newer neod).
+	 */
+	function isSpent(bytes: Buffer): boolean {
+		const text = bytes.toString("utf8");
+		try {
+			JSON.parse(text);
+		} catch {
+			return true;
+		}
+		const parsed = parseBackup(bytes);
+		if (parsed.ok) {
+			const node = deps.tree.get(parsed.file.id);
+			if (node === null) return deps.deleted?.has(parsed.file.id) === true;
+			return !isLater(parsed.file.updatedAt, node);
+		}
+		try {
+			parseManifest(text);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	/**
 	 * What a run left in `.tmp/` (it ended, or a call did not answer). A page file that was being moved (`mv-`) is set aside
-	 * in `.orphaned/`: kept and not left where nobody looks. A write that never got into place (`bk-`) is removed, as the copy
-	 * it was to replace is still there; only a whole copy of a page this database does not know is set aside too.
+	 * in `.orphaned/`: kept and not left where nobody looks. A write that never got into place (`bk-`) is removed when it is
+	 * spent (see `isSpent`), and set aside too when not. A file whose call does not answer stays held and waits; `carryOn`
+	 * says whether the others are still looked at.
 	 */
-	async function keepParked(root: string, stamp: string) {
+	async function keepParked(
+		root: string,
+		stamp: string,
+		carryOn: () => Promise<void>,
+	) {
 		calls.workOn([]);
 		const names = await io(readdir(joinInside(root, TMP_DIR)));
 		for (const name of names) {
@@ -622,13 +667,9 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			const file = joinInside(root, TMP_DIR, name);
 			try {
 				if (name.startsWith("bk-")) {
+					// what cannot be read here (too large, not a plain file) is set aside, not judged
 					const bytes = await readBounded(file);
-					const parsed = bytes === null ? null : parseBackup(bytes);
-					if (
-						!parsed?.ok ||
-						deps.tree.get(parsed.file.id) !== null ||
-						deps.deleted?.has(parsed.file.id)
-					) {
+					if (bytes !== null && isSpent(bytes)) {
 						await io(unlink(file));
 						continue;
 					}
@@ -636,8 +677,8 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 				const aside = await io(ensureDirChain(root, [ORPHANED, stamp]));
 				await io(rename(file, joinInside(aside, name)));
 			} catch (error) {
-				if (error instanceof Unanswered) throw error;
 				// one file that cannot be dealt with must not stop the backup of every page
+				if (error instanceof Unanswered) await carryOn();
 				deps.onError?.("a file left in .tmp could not be cleared", error);
 			}
 		}
@@ -699,24 +740,16 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	async function mayBeLater(
 		file: string,
 		node: NoteTreeNode,
-		baseline: number | undefined,
 	): Promise<boolean> {
 		if (node.updatedAt === undefined) return false;
 		const bytes = await readBounded(file);
 		if (bytes === null) return true;
 		const parsed = parseBackup(bytes);
 		if (!parsed.ok || parsed.file.id !== node.id) return true;
-		if (parsed.file.updatedAt === null) return false;
-		return (
-			parsed.file.updatedAt >
-			Math.min(node.updatedAt, baseline ?? node.updatedAt)
-		);
+		return isLater(parsed.file.updatedAt, node);
 	}
 
 	// -- one export run --
-
-	const sameStorage = async (began: NotesRoot): Promise<boolean> =>
-		isSameStorage(began, await deps.root().catch(() => null));
 
 	async function runBatch(ids: string[]): Promise<Map<string, string>> {
 		const errors = new Map<string, string>();
@@ -739,32 +772,48 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		// calls out on another storage, chosen before, neither hold anything here nor lose their name in a message
 		calls.on(`${resolved.kind}:${resolved.share ?? ""}:${root}`, place);
 		/** What the owner can do about calls that stay out. */
-		const help = () =>
-			`If this stays, restart ${(calls.where() ?? place).startsWith("the NAS") ? "the NAS or neod" : "neod"}`;
+		const help = () => advice(calls.where() ?? place);
 		const stillOut = () =>
 			`${calls.count()} file calls on ${calls.where() ?? place} have not come back; neod waits for them. ${help()}`;
+		const waitingForList = () =>
+			new Error(
+				`Still waiting for the list of backed-up pages on ${calls.where() ?? place}. ${help()}`,
+			);
 		if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
 		if (calls.count() > 0 && !(await answers(root))) throw new Error(silent);
+		/** After a call that did not answer: the run goes on only if few calls are out and the storage still answers. */
+		const carryOn = async () => {
+			if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
+			if (!(await answers(root))) throw new Error(silent);
+		};
 		await ensureDirs(resolved);
 		const stamp = new Date(deps.clock()).toISOString().replace(/[:.]/g, "-");
-		await keepParked(root, stamp);
-		const loaded = await loadManifest(root, resolved);
+		await keepParked(root, stamp, carryOn);
+		const kept = manifest;
+		const loaded = await loadManifest(root, resolved, waitingForList);
 		const data = loaded.data;
+		/** False while a list read just now is not yet known to be this storage's. */
+		let checked = loaded === kept;
 		/**
 		 * Ends the run when the storage is no longer the one it began on (another share was chosen, or the mount went away).
 		 * Every share is bound onto the same path: its list must never reach another one, and "not found" then says nothing
-		 * about the files of this one. What the run changed in the list is forgotten, and everything is looked at again.
+		 * about the files of this one. Everything is looked at again.
 		 */
 		const stillHere = async () => {
-			if (await sameStorage(resolved)) return;
-			manifest = null;
+			const now = await deps.root().catch(() => null);
+			if (isSameStorage(resolved, now)) return;
+			// A list read just now may be another storage's, or "none yet" only because the mount went away. One that passed
+			// this check before is this storage's, line by line: it keeps what is not saved yet.
+			if (!checked) manifest = null;
 			reconcile = true;
+			// a storage that is only away says so itself
 			throw new StorageChanged(
-				"The notes storage changed during the backup; neod runs it again",
+				(now?.kind === "down" && now.warning) ||
+					"The notes storage changed during the backup; neod runs it again",
 			);
 		};
-		// the list just read may be another storage's, or "none yet" only because the mount went away
 		await stillHere();
+		checked = true;
 		/** Takes a page out of the list. */
 		const drop = async (id: string) => {
 			await stillHere();
@@ -849,8 +898,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			);
 			if (!silentCall) return;
 			late.add(id);
-			if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
-			if (!(await answers(root))) throw new Error(silent);
+			await carryOn();
 		};
 
 		/** One pass over the pages `member` picks: first those that are gone, then the moved ones, then the writes. */
@@ -869,6 +917,8 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 						dir === null ||
 						(await holds(joinInside(dir, name), hash)) !== "yes"
 					) {
+						// "not found" says nothing when the mount has just gone away
+						await stillHere();
 						unsure.delete(id);
 						continue;
 					}
@@ -1062,8 +1112,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 							(await holds(file, entry.hash)) === "yes";
 						// The manifest vouches for the file, but a database restored from an older copy has the older state of the
 						// page: a file from a later state is kept in .orphaned/, not replaced.
-						if (mine && (await mayBeLater(file, node, baseline.get(id))))
-							mine = false;
+						if (mine && (await mayBeLater(file, node))) mine = false;
 						if (!mine) {
 							// Not a file this writer put there (or changed since): never overwritten. When it is exactly what would be
 							// written, nothing to do; otherwise it is set aside (a newer or foreign copy stays recoverable).
@@ -1098,8 +1147,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		if (loaded.dirty) {
 			calls.workOn([MANIFEST]);
 			// an earlier write of the list that is still out could land on top of this one
-			if (calls.holds([MANIFEST]))
-				throw new Error("Still waiting for the list of backed-up pages");
+			if (calls.holds([MANIFEST])) throw waitingForList();
 			await stillHere();
 			await atomicWrite(root, [], MANIFEST, `${JSON.stringify(data)}\n`);
 			loaded.dirty = false;
@@ -1122,13 +1170,21 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			errors = await runBatch(ids);
 			down = false;
 		} catch (error) {
-			errors = new Map(ids.map((id) => [id, messageOf(error)]));
+			// a call of the run itself (the list, `.tmp/`) says where it was made and what helps, as a page's message does
+			const why =
+				error instanceof Unanswered
+					? `A file on ${error.work.place} did not answer in time. ${advice(error.work.place)}`
+					: messageOf(error);
+			errors = new Map(ids.map((id) => [id, why]));
 			deps.onError?.("the notes backup could not run", error);
 			down = true;
 		}
 		inflight = new Set();
 		failing = new Set(errors.keys());
 		for (const id of errors.keys()) pending.add(id);
+		// a page that cannot be a backup at all counts too: the status line calls that failing
+		if (errors.size === 0 && skipped.size === 0) failingSince = null;
+		else failingSince ??= deps.clock();
 		if (errors.size === 0) {
 			lastOk = deps.clock();
 			lastError = null;
@@ -1197,6 +1253,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 				await seen;
 			} while (seen !== tail);
 		},
+		failingSince: () => failingSince,
 		status() {
 			const first = skipped.values().next().value;
 			return {

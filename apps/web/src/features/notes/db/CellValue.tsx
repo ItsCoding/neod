@@ -4,6 +4,7 @@ import {
 	type DbEntry,
 	type DbFileRef,
 	type DbSchema,
+	DbThingValue,
 	linkHref,
 	noteFileUrl,
 	TITLE_COLUMN,
@@ -11,7 +12,9 @@ import {
 import clsx from "clsx";
 import { memo } from "react";
 import { Icon } from "@/components/icons";
-import { dateLabel, dateTone, isEditableType } from "./model";
+import { ThingStatusValue, ThingValue } from "../things/react";
+import { statusThing } from "../things/source";
+import { dateLabel, dateTone, isShownType } from "./model";
 
 export type CellContext = {
 	schema: DbSchema;
@@ -52,8 +55,12 @@ export const CellValue = memo(function CellValue({
 	context: CellContext;
 }) {
 	const value = rawCell(entry, column);
-	if (!isEditableType(column.type))
+	if (!isShownType(column.type))
 		return <span className="dim">Needs a newer neod</span>;
+	if (column.type === "status") {
+		const thing = statusThing(context.schema, entry, column);
+		return thing ? <ThingStatusValue value={thing} /> : null;
+	}
 	if (column.type === "checkbox")
 		return (
 			// The whole cell ticks it (and Space or Enter on the cell): the box only shows.
@@ -126,6 +133,10 @@ export const CellValue = memo(function CellValue({
 					))}
 				</>
 			);
+		case "thing": {
+			const thing = DbThingValue.safeParse(value);
+			return thing.success ? <ThingValue value={thing.data} /> : null;
+		}
 		case "page":
 			return (
 				<span className="db-file">

@@ -14,6 +14,7 @@ import * as Y from "yjs";
 import { NoteEditor } from "./Editor";
 import { NotesEditorKit } from "./plugins";
 import { installEditorDom } from "./test-dom";
+import { withoutOwnIds } from "./test-ids";
 import { FakeNotesServer } from "./test-socket";
 
 const captured: { editor?: PlateEditor } = {};
@@ -128,7 +129,11 @@ describe("pages written before the upgrade, in the editor", () => {
 			.filter((type) => !NEVER_STORED.includes(type));
 		expect(kit.length).toBeGreaterThan(20);
 		const used = kindsOf(fixture.pages.blocks?.content ?? []);
-		expect(kit.filter((type) => !used.has(type))).toEqual([]);
+		// Elements of the upgrade itself cannot be on a page written before it.
+		const newer = ["database"];
+		expect(
+			kit.filter((type) => !used.has(type) && !newer.includes(type)),
+		).toEqual([]);
 		// what the kit does with attributes on a block, not with a type of its own
 		const all = JSON.stringify(fixture.pages.blocks?.content);
 		for (const attribute of [
@@ -154,7 +159,7 @@ describe("pages written before the upgrade, in the editor", () => {
 			const seen = await open((doc) => load(doc, page.id));
 			expect(seen.updates).toBe(0);
 			expect(seen.sameState).toBe(true);
-			expect(seen.children).toEqual(page.content);
+			expect(withoutOwnIds(seen.children, page.content)).toEqual(page.content);
 		},
 	);
 
@@ -184,10 +189,11 @@ describe("pages written before the upgrade, in the editor", () => {
 			});
 			expect(seen.updates).toBe(0);
 			expect(seen.sameState).toBe(true);
-			expect(seen.children).toEqual([
+			const expected = [
 				...page.content.slice(first, index + 1),
-				page.content.at(-1),
-			]);
+				page.content.at(-1) as Node,
+			];
+			expect(withoutOwnIds(seen.children, expected)).toEqual(expected);
 		},
 	);
 
@@ -202,10 +208,11 @@ describe("pages written before the upgrade, in the editor", () => {
 			const content = doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText);
 			content.delete(1, content.length - 1);
 		});
-		expect(seen.children).toEqual([
-			page.content[0],
+		const expected = [
+			page.content[0] as Node,
 			{ type: "p", children: [{ text: "" }] },
-		]);
+		];
+		expect(withoutOwnIds(seen.children, expected)).toEqual(expected);
 		expect(seen.updates).toBeGreaterThan(0);
 	});
 });

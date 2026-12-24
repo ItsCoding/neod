@@ -25,6 +25,19 @@ describe("convertValue", () => {
 		[column("number"), column("text"), 1.5, "1.5", false],
 		[column("text"), column("number"), " 1,5 ", 1.5, false],
 		[column("text"), column("number"), "1.000,5", undefined, true],
+		[column("text"), column("number"), "-12,5", -12.5, false],
+		// three digits after it: a thousand or one and a bit, nobody can tell
+		[column("text"), column("number"), "1,000", 1, true],
+		[column("text"), column("number"), "1.234", 1.234, true],
+		[column("text"), column("number"), "0049170", 49170, true],
+		[column("text"), column("number"), "1.50", 1.5, true],
+		[
+			column("text"),
+			column("number"),
+			"12345678901234567890",
+			Number("12345678901234567890"),
+			true,
+		],
 		[column("text"), column("number"), "0x10", undefined, true],
 		[column("text"), column("checkbox"), "Yes", true, false],
 		[column("text"), column("checkbox"), "no", undefined, false],
@@ -40,6 +53,8 @@ describe("convertValue", () => {
 			false,
 		],
 		[column("text"), column("date"), "24.12.2026", undefined, true],
+		[column("text"), column("date"), "2026-02-30", undefined, true],
+		[column("text"), column("date"), "2026-02-30T10:00:00Z", undefined, true],
 		[column("date"), column("text"), day, "2026-12-24", false],
 		[column("date"), column("number"), day, undefined, true],
 		[column("link"), column("number"), "example.com/tiles", undefined, true],
@@ -56,6 +71,22 @@ describe("convertValue", () => {
 		[choices, column("text"), [RED, BLUE], "red, blue", false],
 		[column("text"), choices, "blue, red", [BLUE, RED], false],
 		[column("text"), choices, "blue, green", [BLUE], true],
+		[column("text"), choices, "blue, blue", [BLUE], true],
+		[column("text"), choices, "blue, red,", [BLUE, RED], false],
+		[
+			column("choices", {
+				options: [
+					...options,
+					{ id: "o00000000003", name: "red", colour: "red" },
+				],
+			}),
+			column("choices", {
+				options: [{ id: "o00000000009", name: "red", colour: "red" }],
+			}),
+			[RED, "o00000000003"],
+			["o00000000009"],
+			true,
+		],
 		[column("thing"), column("text"), thing, "media", true],
 		[column("page"), column("text"), "p00000000001", undefined, true],
 		[
@@ -123,6 +154,26 @@ describe("planTypeChange", () => {
 				before: "example.com/timber",
 				after: "",
 			},
+		]);
+	});
+
+	it("lists a number that would change, with the text as it was typed", () => {
+		const before = state(
+			column("text"),
+			entry(1, "1,000"),
+			entry(2, " 7,5 "),
+			entry(3, "0049170"),
+		);
+		const plan = planTypeChange(
+			before,
+			"c00000000001",
+			{ type: "number" },
+			ids(),
+		);
+		if (!plan.ok) throw new Error(plan.message);
+		expect(plan.lost.map((l) => [l.before, l.after])).toEqual([
+			["1,000", "1"],
+			["0049170", "49170"],
 		]);
 	});
 

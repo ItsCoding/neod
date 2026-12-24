@@ -154,4 +154,21 @@ describe("a share with faults", () => {
 			),
 		).toEqual([]);
 	});
+
+	test("a version whose file cannot be written does not hold up the ones after it", async () => {
+		const t = setup();
+		let renames = 0;
+		share.fault = (call) => {
+			if (call.op !== "rename" || !call.to?.endsWith(".json.gz")) return;
+			renames += 1;
+			return renames === 1 ? Promise.reject(failure("EACCES")) : undefined;
+		};
+		await t.run();
+		expect(t.copies.lastError()).toContain("EACCES");
+		expect(t.written()).toHaveLength(2);
+		share.fault = null;
+		await t.run();
+		expect(t.written()).toHaveLength(3);
+		expect(t.copies.lastError()).toBeNull();
+	});
 });

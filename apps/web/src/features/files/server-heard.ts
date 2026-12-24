@@ -56,26 +56,32 @@ const subscribe = (listener: () => void) => {
 export const useHeardChanges = () =>
 	useSyncExternalStore(subscribe, () => version);
 
-/**
- * The server itself is not there for neod; neod being full for a moment, or saying no by itself (its list of machines is
- * not read yet, the ssh key vault is off), is not that.
- */
+/** The place cannot be asked now, so what waits for it is not tried; neod being full for a moment is not that. */
 export function isRefusal(error: unknown): error is Error {
 	return (
 		error instanceof Error &&
 		(error instanceof UploadError
-			? error.status === 503 && error.code !== "NEOD"
-			: neoCode(error) === "UNAVAILABLE" && !isNeodOwn(error)) &&
+			? error.status === 503
+			: neoCode(error) === "UNAVAILABLE") &&
 		!isFilesBusy(error.message)
 	);
 }
+
+/**
+ * neod's own word (the place is stopped, its list of machines is not read yet, the ssh key vault is off, the key was
+ * refused): not silence, so it marks nothing as "Not responding".
+ */
+const isOwn = (error: Error) =>
+	error instanceof UploadError ? error.code === "NEOD" : isNeodOwn(error);
 
 export function noteRefusal(heard: Heard, error: unknown, at?: string) {
 	if (!isRefusal(error)) return;
 	heard.refusals += 1;
 	heard.message = error.message;
+	if (!isOwn(error)) heard.at = at;
+	// an earlier silence that was answered since is not brought back
+	else if (!heard.down) heard.at = undefined;
 	heard.down = true;
-	heard.at = at;
 	changed();
 }
 

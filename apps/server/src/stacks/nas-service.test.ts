@@ -73,7 +73,7 @@ beforeEach(() => {
 	});
 	service.attachNas({
 		gates,
-		pathsOf,
+		depsOf: async (row) => gates.depsOf(await pathsOf(row)),
 		refused: (row, message) => watch.refused(row.id, message),
 		stopped: (row) => wanted.clear(row.id),
 		waiting: (row) => watch.isWaiting(row.id),

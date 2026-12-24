@@ -510,6 +510,40 @@ describe("reconcile", () => {
 		expect(s.calls).toEqual([]);
 	});
 
+	test("the status of a foreign unit is kept as long as that of neod's own shares", async () => {
+		await helper.call("mount.write", { spec: spec("old") });
+		const s = spy(helper);
+		const db = openDb(":memory:");
+		runMigrations(db);
+		const service = new StorageService({
+			db,
+			helper: s.helper,
+			clock: () => clock,
+			mountRoot,
+			statusMaxAgeMs: 20_000,
+		});
+		// neod has a share of its own, as a host where a caller asks often has
+		await service.add(spec("nas"));
+		await service.reconcile();
+		const asked = () =>
+			s.calls.filter(
+				(c) =>
+					c.op === "mount.status" &&
+					(c.args as { name: string }).name === "old",
+			).length;
+		clock += 20_000;
+		s.calls.length = 0;
+		await service.list();
+		await service.list();
+		expect(asked()).toBe(1);
+		clock += 20_000;
+		expect((await service.list()).map((m) => m.spec.name)).toEqual([
+			"nas",
+			"old",
+		]);
+		expect(asked()).toBe(2);
+	});
+
 	test("with the helper down, reconcile does nothing and does not throw", async () => {
 		const { service } = make({
 			helper: createMockHelperHandle({ running: false }),

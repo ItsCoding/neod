@@ -20,6 +20,8 @@ import { useLayer } from "@/components/ui/layer";
 import { Segmented } from "@/components/ui/segmented";
 import { useIsDesktop } from "@/lib/hooks";
 import { useSheetPresence } from "@/lib/sheet-presence";
+import { StaleLine } from "../things/react";
+import { statusThing } from "../things/source";
 import { type CellContext, CellValue, rawCell } from "./CellValue";
 import { isEditableType, titleColumn, typeInfo } from "./model";
 
@@ -154,12 +156,20 @@ export function EntryPanel({
 		const label = `${ids}-${column.id}-l`;
 		const shown = `${ids}-${column.id}-v`;
 		const editable = !locked && !deleted && isEditableType(column.type);
-		const content =
-			rawCell(of, column) === undefined ? (
-				<span className="db-field-empty">Empty</span>
-			) : (
-				<CellValue column={column} context={context} entry={of} />
-			);
+		// The card of a thing and of its status is there also for whoever only looks.
+		const card =
+			column.type === "status"
+				? statusThing(context.schema, of, column) !== null
+				: column.type === "thing" && rawCell(of, column) !== undefined;
+		const content = (
+			column.type === "status"
+				? !card
+				: rawCell(of, column) === undefined
+		) ? (
+			<span className="db-field-empty">Empty</span>
+		) : (
+			<CellValue column={column} context={context} entry={of} />
+		);
 		if (column.type === "checkbox")
 			return (
 				<div className="db-field-v">
@@ -174,7 +184,7 @@ export function EntryPanel({
 					/>
 				</div>
 			);
-		if (!editable)
+		if (!editable && !card)
 			return (
 				<div className="db-field-v" id={shown}>
 					{content}
@@ -249,6 +259,7 @@ export function EntryPanel({
 						{notice}
 					</p>
 				) : null}
+				<StaleLine />
 				{deleted ? (
 					<Banner
 						action={

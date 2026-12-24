@@ -24,7 +24,8 @@ import { addSort, columnByRef, pickSort } from "./query";
 
 const columnsOf = (schema: DbSchema) => [
 	{ id: TITLE_COLUMN, name: schema.titleName, type: "text" },
-	...schema.columns,
+	// A status is neod's, not the entry's: there is nothing to filter or sort it by.
+	...schema.columns.filter((c) => c.type !== "status"),
 ];
 
 const iconOf = (column: { id: string; type: string }): IconName =>

@@ -29,6 +29,7 @@ import {
 } from "../notes/storage.js";
 import { authedProcedure, router } from "../trpc.js";
 import { notesDbRouter } from "./notes-db.js";
+import { notesThingsRouter } from "./notes-things.js";
 import { notesVersionsRouter } from "./notes-versions.js";
 import { Ok } from "./stub.js";
 
@@ -68,6 +69,7 @@ function done(
 export const notesRouter = router({
 	versions: notesVersionsRouter(notesOf),
 	db: notesDbRouter(notesOf),
+	things: notesThingsRouter(notesOf),
 
 	tree: authedProcedure
 		.output(z.array(NoteNode))
@@ -161,8 +163,10 @@ export const notesRouter = router({
 	search: authedProcedure
 		.input(NoteSearchInput)
 		.output(z.array(NoteNode))
-		.query(({ ctx, input }) => {
+		.query(async ({ ctx, input }) => {
 			const { store, databases } = notesOf(ctx);
+			// Read in pieces first, so that a large database does not hold up the server.
+			await databases?.warmTexts();
 			// A database is also found by what its entries say.
 			return store.search(input.query, input.tag, (term) =>
 				databases?.idsWithText(term),

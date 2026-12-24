@@ -354,12 +354,7 @@ function ServerFilesView({
 	const place = useServerPlace(id, session);
 	const go = useGo();
 	const host = useAppHost();
-	const name =
-		place.status === "ready"
-			? place.server.name
-			: place.status === "refused"
-				? place.name
-				: undefined;
+	const name = place.status === "ready" ? place.server.name : place.name;
 	// Until the list says which server this is, the window does not carry a title that reads as the host's.
 	useScreen(
 		place.status === "ready"

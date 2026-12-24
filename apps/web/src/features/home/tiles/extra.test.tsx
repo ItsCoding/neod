@@ -467,3 +467,64 @@ describe("the Notes tile with one note", () => {
 		expect(await screen.findByText("This note is empty.")).toBeTruthy();
 	});
 });
+
+describe("the Notes tile and databases", () => {
+	const node = (id: string, title: string, more: object = {}) => ({
+		id,
+		parentId: null,
+		kind: "page",
+		title,
+		sort: 0,
+		tags: [],
+		createdAt: 1,
+		updatedAt: 2,
+		trashedAt: null,
+		...more,
+	});
+	const DB = "database0001";
+
+	it("leaves databases and the pages of entries out of the recent notes", async () => {
+		mocks.notes = [
+			node("abcdefghij12", "Shopping"),
+			node(DB, "Services", { database: true }),
+			node("entrypage001", "Photos", { parentId: DB, entryOf: DB }),
+		];
+		show("notes", "2x2");
+		expect(await screen.findByRole("link", { name: /Shopping/ })).toBeTruthy();
+		expect(screen.queryByText("Services")).toBeNull();
+		expect(screen.queryByText("Photos")).toBeNull();
+		expect(screen.getByText("1 notes")).toBeTruthy();
+	});
+
+	it("says so for a database that was chosen before, and reads no text", async () => {
+		mocks.notes = [node(DB, "Services", { database: true })];
+		mocks.noteText.mockClear();
+		show("notes", "2x2", { noteId: DB } as never);
+		expect(await screen.findByRole("link", { name: "Services" })).toBeTruthy();
+		expect(screen.getByText(/This is a database/)).toBeTruthy();
+		expect(mocks.noteText).not.toHaveBeenCalled();
+	});
+
+	it("does not offer databases or entry pages to choose", async () => {
+		mocks.notes = [
+			node(DB, "Services", { database: true }),
+			node("entrypage001", "Photos", { parentId: DB, entryOf: DB }),
+			node("abcdefghij12", "Shopping"),
+		];
+		const onSave = vi.fn();
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<NotesConfig
+					config={{ noteId: DB } as never}
+					onSave={onSave}
+					onClose={vi.fn()}
+				/>
+			</QueryClientProvider>,
+		);
+		await screen.findByRole("option", { name: "Shopping" });
+		expect(screen.queryByRole("option", { name: "Services" })).toBeNull();
+		expect(screen.queryByRole("option", { name: "Photos" })).toBeNull();
+		await userEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(onSave).toHaveBeenCalledWith({ noteId: "abcdefghij12" });
+	});
+});

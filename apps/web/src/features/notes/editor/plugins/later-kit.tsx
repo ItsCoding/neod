@@ -9,6 +9,7 @@ import {
 	type SlateEditor,
 } from "platejs";
 import { createPlatePlugin } from "platejs/react";
+import { DATABASE_BLOCK } from "../database-element";
 
 /** The normalizing of Slate and Plate alone, without that of the plugins of this editor. */
 const plain = new WeakMap<SlateEditor, SlateEditor["tf"]["normalizeNode"]>();
@@ -22,6 +23,11 @@ const isLater = (editor: SlateEditor, node: unknown): node is Marked =>
 
 const isLaterVoid = (editor: SlateEditor, node: unknown) =>
 	isLater(editor, node) && node.neoVoid === true;
+
+/** A block without text that the shortcuts must not turn into something else. */
+const isBox = (editor: SlateEditor, node: unknown) =>
+	isLaterVoid(editor, node) ||
+	(ElementApi.isElement(node) && node.type === DATABASE_BLOCK);
 
 export const LaterKit = [
 	createPlatePlugin({ key: "neoLater" }).overrideEditor(
@@ -50,7 +56,7 @@ export const LaterKit = [
 						editor.api.some({
 							at,
 							voids: true,
-							match: (node) => isLaterVoid(editor, node),
+							match: (node) => isBox(editor, node),
 						})
 					)
 						return;

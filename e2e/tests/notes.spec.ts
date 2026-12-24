@@ -241,6 +241,42 @@ test.describe("Notes", () => {
 		await expect(editor(page)).toContainText("no click needed");
 	});
 
+	test("deleting one selected line of a page written with Enter leaves the others", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await openNotes(page);
+		await createPage(page, "Lines");
+		const synced = expect(page.getByRole("status", { name: "Status" }));
+		const lines = editor(page).locator("[data-block-id]");
+
+		await editor(page).click();
+		await page.keyboard.type("one");
+		await page.keyboard.press("Enter");
+		await page.keyboard.type("two");
+		await synced.toContainText("Synced");
+		// written on in a second sitting: what Enter makes of a stored line must not share its id
+		await page.reload();
+		await editor(page).getByText("two").click();
+		await page.keyboard.press("End");
+		for (const word of ["three", "four"]) {
+			await page.keyboard.press("Enter");
+			await page.keyboard.type(word);
+		}
+		await expect(lines).toHaveText(["one", "two", "three", "four"]);
+		await synced.toContainText("Synced");
+		await page.reload();
+		await expect(lines).toHaveText(["one", "two", "three", "four"]);
+
+		await editor(page).getByText("three").click();
+		await page.keyboard.press("Escape");
+		await page.keyboard.press("Delete");
+		await expect(lines).toHaveText(["one", "two", "four"]);
+		await page.reload();
+		await expect(lines).toHaveText(["one", "two", "four"]);
+	});
+
 	test("folders, tags, search, the trash and the device name", async ({
 		page,
 		server,

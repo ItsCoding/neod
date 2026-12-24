@@ -45,7 +45,13 @@ test("Check all finds the host's packages; install them with the acknowledgement
 	await expect(detail.getByText("libssl3t64")).toBeVisible();
 	await expect(detail.getByText("openssh-server")).toBeVisible();
 	await expect(detail.getByText("Restarts services")).toBeVisible();
-	await expect(detail.getByText(/1 package is held back/)).toBeVisible();
+	// the one package `upgrade` keeps back here is a security kernel: it has its own sentence and is not also "held back"
+	await expect(
+		detail.getByText(
+			"A security kernel waits (linux-image-amd64). Auto-update installs a security kernel only when the host is set to update by itself and may reboot; otherwise sudo apt upgrade installs it, and it runs after the next reboot.",
+		),
+	).toBeVisible();
+	await expect(detail.getByText(/held back/)).toHaveCount(0);
 
 	// installing needs the extra acknowledgement for the SSH server
 	await detail.getByRole("button", { name: "Install 3 updates" }).click();

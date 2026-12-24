@@ -1,7 +1,8 @@
-import { constants, readFileSync } from "node:fs";
-import { open, readdir, readlink } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFileSync, readlinkSync } from "node:fs";
+import { readdir, readlink, statfs } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { BUILD_ANSWER_MS, counted } from "@neo/host";
+import { NeoError } from "@neo/shared";
 import { isInside } from "./layout.js";
 
 // Whether a folder answers at all, asked before anything looks at it in a way that would hold up neod: a share whose server
@@ -13,10 +14,15 @@ export interface Asking {
 	/** How long an answer may take (default 5 s), and the question itself (tests). */
 	answerMs?: number;
 	stat?: (path: string) => Promise<unknown>;
-	/** Mounts, and paths outside any, that did not answer before: they are not asked again. */
+	/** Shares, and paths outside any, that did not answer before: they are not asked again. */
 	silent?: Set<string>;
-	/** The mount points of this server (tests). */
-	mounts?: readonly string[];
+	/** The mount points of the shares of this server (tests). */
+	mounts?: readonly (string | Mount)[];
+}
+
+export interface Mount {
+	at: string;
+	place: string;
 }
 
 /**
@@ -40,62 +46,194 @@ export async function silentForBuild(
 	});
 }
 
-/** Looks that have not ended, by mount: a share whose server is gone holds one of neod's file threads, not one per question. */
-const pending = new Map<string, Promise<void>>();
+/** A look that has not ended: it holds one of neod's file threads until it does. */
+interface Look {
+	place: string;
+	share: boolean;
+	done: Promise<void>;
+}
 
-/** Opening asks the server of a share again, where looking alone may be answered from what the kernel remembers. */
-async function openOnce(path: string): Promise<void> {
-	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
-	await handle.close();
+/**
+ * Looks that may be under way at one share (or one path of a local disk), at all shares together, and in all: neod has 16
+ * file threads, and what is left to the local disk is never taken by shares.
+ */
+const PER_PLACE = 4;
+const MAX_SHARES = 8;
+const MAX_OPEN = 12;
+
+/** Every look that has not ended. */
+const open = new Set<Look>();
+/**
+ * The latest look of a path. While it is out no second one starts, unless the share was mounted again since, which is another
+ * place.
+ */
+const newest = new Map<string, Look>();
+
+/**
+ * Asks the file system about `path`. A share's server is asked every time (`statfs`), where looking at a file or folder may
+ * be answered from what the kernel remembers.
+ */
+const askOnce = (path: string): Promise<unknown> => statfs(path);
+
+function start(path: string, place: string, share: boolean, o: Asking): void {
+	const look = { place, share } as Look;
+	const ended = () => {
+		open.delete(look);
+		if (newest.get(path) === look) newest.delete(path);
+	};
+	look.done = counted((o.stat ?? askOnce)(path)).then(ended, ended);
+	open.add(look);
+	newest.set(path, look);
+}
+
+/** The looks of which one has to end before another starts at `place`, else null. */
+function inTheWay(place: string, share: boolean): Look[] | null {
+	const here = [...open].filter((look) => look.place === place);
+	if (here.length >= PER_PLACE) return here;
+	if (share) {
+		const shares = [...open].filter((look) => look.share);
+		// a share has its first look while any is left to shares, more only while few are out: one dead NAS with several
+		// shares must not take what the others need
+		if (here.length > 0 && shares.length >= PER_PLACE) return here;
+		if (shares.length >= MAX_SHARES) return shares;
+	}
+	return open.size >= MAX_OPEN ? [...open] : null;
 }
 
 /** Whether the file system answers about `path` at all; that nothing is there is an answer. */
-function answers(key: string, path: string, o: Asking): Promise<boolean> {
-	let look = pending.get(key);
-	if (!look) {
-		const ended = () => void pending.delete(key);
-		look = counted((o.stat ?? openOnce)(path)).then(ended, ended);
-		pending.set(key, look);
+async function answers(
+	path: string,
+	place: string,
+	share: boolean,
+	o: Asking,
+): Promise<boolean> {
+	let timer: NodeJS.Timeout | undefined;
+	const late = new Promise<false>((done) => {
+		timer = setTimeout(() => done(false), o.answerMs ?? ANSWER_MS);
+	});
+	/** True once one of `looks` has ended, false when the time is up. */
+	const one = (looks: Look[]) =>
+		Promise.race([late, ...looks.map((l) => l.done.then(() => true))]);
+	try {
+		for (;;) {
+			const known = newest.get(path);
+			if (known?.place === place) return await one([known]);
+			const full = inTheWay(place, share);
+			if (!full) start(path, place, share, o);
+			// no further look until one of these has ended
+			else if (!(await one(full))) return false;
+		}
+	} finally {
+		clearTimeout(timer);
 	}
-	return new Promise((done) => {
-		const timer = setTimeout(() => done(false), o.answerMs ?? ANSWER_MS);
-		look.then(() => {
-			clearTimeout(timer);
-			done(true);
-		});
+}
+
+/**
+ * The mounts of a `/proc/self/mountinfo` text whose server or device can go away: shares, automounts, FUSE. A local mount
+ * (neod's own bind of the stacks folder is one) is none: what lies on it is asked path by path. The place carries the mount's
+ * number, so a share that is mounted again starts afresh.
+ */
+export function shareMounts(table: string): Mount[] {
+	return table.split("\n").flatMap((line) => {
+		const fields = line.split(" ");
+		const at = fields[4]?.replaceAll("\\040", " ");
+		const type = fields[fields.indexOf("-") + 1] ?? "";
+		return at && at !== "/" && /^(nfs|cifs|smb|autofs|fuse|9p|ceph)/.test(type)
+			? [{ at, place: `${fields[0]}:${at}` }]
+			: [];
 	});
 }
 
-/** Where file systems are mounted below `/`; empty where the system does not say. */
-function mountPoints(): string[] {
+function mountTable(): Mount[] {
 	try {
-		return readFileSync("/proc/self/mounts", "utf8")
-			.split("\n")
-			.map((line) => line.split(" ")[1]?.replaceAll("\\040", " ") ?? "")
-			.filter((path) => path.startsWith("/") && path !== "/");
+		return shareMounts(readFileSync("/proc/self/mountinfo", "utf8"));
 	} catch {
 		return [];
 	}
 }
 
-/** The first of `paths` that does not answer. After one without an answer, its mount is not asked again. */
+/** `path` with its first link followed; null where there is none before a share is reached. */
+function oneLink(path: string, mounts: readonly Mount[]): string | null {
+	// written as a place on a share: that is where it is
+	if (mounts.some((m) => isInside(m.at, path))) return null;
+	const parts = resolve(path).split("/");
+	for (let end = 2; end <= parts.length; end++) {
+		const prefix = parts.slice(0, end).join("/");
+		if (mounts.some((m) => isInside(m.at, prefix))) return null;
+		try {
+			return resolve(
+				dirname(prefix),
+				readlinkSync(prefix),
+				...parts.slice(end),
+			);
+		} catch {
+			// not a link, or not there
+		}
+	}
+	return null;
+}
+
+/**
+ * Where `path` leads, followed on this server's own disk only: a stack folder that is a link into a share is on that share.
+ * Nothing on a share is asked.
+ */
+function leadsTo(path: string, mounts: readonly Mount[]): string {
+	let at = path;
+	// (a loop of links ends here)
+	for (let hops = 0; hops < 8; hops++) {
+		const next = oneLink(at, mounts);
+		if (next === null) break;
+		at = next;
+	}
+	return at;
+}
+
+/** The first of `paths` that does not answer. A share that did not is not asked again (`silent`). */
 export async function firstSilent(
 	paths: readonly string[],
 	o: Asking = {},
 ): Promise<string | null> {
-	const mounts = paths.length > 0 ? (o.mounts ?? mountPoints()) : [];
+	if (paths.length === 0) return null;
+	const mounts =
+		o.mounts?.map((m) => (typeof m === "string" ? { at: m, place: m } : m)) ??
+		mountTable();
 	for (const path of paths) {
-		const [mount] = mounts
-			.filter((m) => isInside(m, path))
-			.sort((a, b) => b.length - a.length);
-		const key = mount ?? path;
-		if (o.silent?.has(key)) return path;
-		if (!(await answers(key, path, o))) {
-			o.silent?.add(key);
+		const to = mounts.length > 0 ? leadsTo(path, mounts) : path;
+		// the deepest, and of two on one folder the upper one, which is listed later
+		let mount: Mount | undefined;
+		for (const m of mounts)
+			if (isInside(m.at, to) && m.at.length >= (mount?.at.length ?? 0))
+				mount = m;
+		const place = mount?.place ?? path;
+		if (o.silent?.has(place)) return path;
+		if (!(await answers(path, place, mount !== undefined, o))) {
+			o.silent?.add(place);
 			return path;
 		}
 	}
 	return null;
+}
+
+/** The sentence for a folder that does not answer. It is not a folder that is not there. */
+export const noAnswer = (path: string, seconds: 5 | 30): string =>
+	`${path} did not answer within ${seconds} seconds (is the server of that share reachable?). Try again.`;
+
+/** Said where the services of a stack are not known: its compose file cannot be read. That is not a stack without any. */
+export const UNREAD_COMPOSE = "The compose file of the stack cannot be read";
+
+/**
+ * Throws where one of `paths` does not answer, before anything looks at it in a way that would hold up neod or take it for
+ * missing. `patient` waits as long as a sleeping disk may need.
+ */
+export async function mustAnswer(
+	paths: readonly string[],
+	o: Asking & { patient?: boolean; patientMs?: number } = {},
+): Promise<void> {
+	const silent = o.patient
+		? await silentForBuild(paths, () => {}, o)
+		: await firstSilent(paths, o);
+	if (silent !== null)
+		throw new NeoError("UNAVAILABLE", noAnswer(silent, o.patient ? 30 : 5));
 }
 
 /**

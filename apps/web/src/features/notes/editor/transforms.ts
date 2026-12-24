@@ -16,6 +16,7 @@ import {
 	type TElement,
 } from "platejs";
 import type { PlateEditor } from "platejs/react";
+import { DATABASE_BLOCK } from "./database-element";
 
 const ACTION_THREE_COLUMNS = "action_three_columns";
 
@@ -135,13 +136,14 @@ export const setBlockType = (
 	type: string,
 	{ at }: { at?: Path } = {},
 ) => {
-	// A box of a later version keeps its type and its place.
+	// A database, or a box of a later version, keeps its type and its place.
 	const isLaterBox = (path: Path) => {
 		const node = editor.api.node<TElement>(path)?.[0];
 		return (
 			!!node &&
 			editor.api.isVoid(node) &&
-			!getPluginByType(editor, node.type)?.node.isElement
+			(node.type === DATABASE_BLOCK ||
+				!getPluginByType(editor, node.type)?.node.isElement)
 		);
 	};
 	if (at && isLaterBox(at)) return;

@@ -15,6 +15,7 @@ export function ToggleElement(props: PlateElementProps) {
 			<Button
 				className="absolute top-0 -left-0.5 size-6 cursor-pointer select-none items-center justify-center rounded-md p-px text-muted-foreground transition-colors hover:bg-hover [&_svg]:size-4"
 				contentEditable={false}
+				data-block-handle
 				size="icon"
 				variant="ghost"
 				{...buttonProps}

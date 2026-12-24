@@ -151,6 +151,8 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 	const wait = () => Math.min(DAY, HOUR * 2 ** Math.min(failures++, 5));
 	/** What the database held when everything of it was last in the storage. */
 	let copied: string | null = null;
+	/** Versions whose files could not be written the last time: the others go first. */
+	const failed = new Set<string>();
 	/** Storages whose listed files were looked for since the start. */
 	const checked = new Set<string>();
 
@@ -269,6 +271,15 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		await stillHere();
 		await ensureDirs(resolved);
 		await io(ensureDirChain(root, [FOLDER]));
+		/** The first call for one version that failed: the others are still done, then this ends the pass. */
+		let failure: { error: unknown } | null = null;
+		/** One that did not answer ends the pass at once, and so does a storage that is gone. */
+		const keepFailure = async (id: string, error: unknown) => {
+			failed.add(id);
+			if (error instanceof Unanswered) throw error;
+			await stillHere();
+			failure ??= { error };
+		};
 
 		let list: List = {};
 		const note = (keep: boolean) =>
@@ -331,18 +342,22 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		for (const [id, entry] of Object.entries(list)) {
 			if (have.has(id) || !(thinned.has(id) || deps.deleted.has(entry.page)))
 				continue;
-			await stillHere();
-			const dir = joinInside(folder, entry.page);
-			const info = await present(dir);
-			if (info?.isDirectory()) {
-				const file = joinInside(dir, entry.name);
-				// one that was changed by hand is not ours to remove
-				const found = await hashAt(file);
-				if (found !== null && ours(found, entry)) await io(unlink(file));
-				emptied.add(dir);
+			try {
+				await stillHere();
+				const dir = joinInside(folder, entry.page);
+				const info = await present(dir);
+				if (info?.isDirectory()) {
+					const file = joinInside(dir, entry.name);
+					// one that was changed by hand is not ours to remove
+					const found = await hashAt(file);
+					if (found !== null && ours(found, entry)) await io(unlink(file));
+					emptied.add(dir);
+				}
+				delete list[id];
+				dirty += 1;
+			} catch (error) {
+				await keepFailure(id, error);
 			}
-			delete list[id];
-			dirty += 1;
 		}
 		for (const dir of emptied)
 			await io(rmdir(dir)).catch((error) => {
@@ -365,27 +380,35 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		const writeBatch = async () => {
 			await save();
 			for (const { id, dir, sig, entry, bytes } of batch) {
-				await stillHere();
-				const target = joinInside(dir, entry.name);
-				const old = await hashAt(target);
-				if (old !== null && !ours(old, entry))
-					await io(
-						rename(
-							target,
-							joinInside(
-								dir,
-								`${entry.name}.other-${randomBytes(4).toString("hex")}`,
+				try {
+					await stillHere();
+					const target = joinInside(dir, entry.name);
+					const old = await hashAt(target);
+					if (old !== null && !ours(old, entry))
+						await io(
+							rename(
+								target,
+								joinInside(
+									dir,
+									`${entry.name}.other-${randomBytes(4).toString("hex")}`,
+								),
 							),
-						),
-					);
-				await write(folder, dir, entry.name, bytes);
-				const { was: _, ...written } = entry;
-				list[id] = { ...written, sig };
-				dirty += 1;
+						);
+					await write(folder, dir, entry.name, bytes);
+					const { was: _, ...written } = entry;
+					list[id] = { ...written, sig };
+					dirty += 1;
+					failed.delete(id);
+				} catch (error) {
+					await keepFailure(id, error);
+				}
 			}
 			batch = [];
 		};
-		for (const row of wanted) {
+		const order = [...wanted].sort(
+			(a, b) => Number(failed.has(a.id)) - Number(failed.has(b.id)),
+		);
+		for (const row of order) {
 			const node = deps.tree.get(row.noteId);
 			if (!node) continue;
 			const sig = signature(row);
@@ -406,29 +429,34 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 				skipped = `A version of "${node.title}" cannot be copied`;
 				continue;
 			}
-			await stillHere();
-			const dir = await io(ensureDirChain(root, [FOLDER, row.noteId]));
-			const name = entry?.name ?? `${stampOf(row.at)}-${row.id}.json.gz`;
-			const hash = sha256(bytes);
-			const old = await hashAt(joinInside(dir, name));
-			const planned = { page: row.noteId, name, hash };
-			dirty += 1;
-			if (old === hash) {
-				list[row.id] = { ...planned, sig };
-				continue;
+			try {
+				await stillHere();
+				const dir = await io(ensureDirChain(root, [FOLDER, row.noteId]));
+				const name = entry?.name ?? `${stampOf(row.at)}-${row.id}.json.gz`;
+				const hash = sha256(bytes);
+				const old = await hashAt(joinInside(dir, name));
+				const planned = { page: row.noteId, name, hash };
+				dirty += 1;
+				if (old === hash) {
+					list[row.id] = { ...planned, sig };
+					continue;
+				}
+				// no signature until it is written: the next pass writes it
+				const next = {
+					...planned,
+					sig: "",
+					...(old !== null && ours(old, entry) ? { was: old } : {}),
+				};
+				list[row.id] = next;
+				batch.push({ id: row.id, dir, sig, entry: next, bytes });
+				if (batch.length >= SAVE_EVERY) await writeBatch();
+			} catch (error) {
+				await keepFailure(row.id, error);
 			}
-			// no signature until it is written: the next pass writes it
-			const next = {
-				...planned,
-				sig: "",
-				...(old !== null && ours(old, entry) ? { was: old } : {}),
-			};
-			list[row.id] = next;
-			batch.push({ id: row.id, dir, sig, entry: next, bytes });
-			if (batch.length >= SAVE_EVERY) await writeBatch();
 		}
 		await writeBatch();
 		await save();
+		if (failure) throw (failure as { error: unknown }).error;
 		checked.add(key);
 		return skipped;
 	}

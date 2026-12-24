@@ -55,7 +55,10 @@ export function DbTable({
 	onWidth,
 	addColumn,
 	keep,
+	onLeave,
 }: {
+	/** An arrow past the first or last row, where the table is part of something larger (a note). */
+	onLeave?: (to: "up" | "down") => void;
 	/** Entries that are drawn also when scrolled far away: the one being typed in, the one in the panel. */
 	keep?: readonly string[];
 	name: string;
@@ -178,6 +181,9 @@ export function DbTable({
 	const activate = (ref: CellRef, column: ShownColumn) => {
 		// Nothing to change here: the title still opens its entry.
 		if (readOnly && column.isTitle) return onOpen(ref);
+		// A thing and its status have a card with "Open", for whoever only looks too.
+		if (column.type === "status" || (readOnly && column.type === "thing"))
+			return onEdit(ref);
 		if (readOnly || !isEditableType(column.type)) return;
 		if (column.type === "checkbox") onToggle(ref);
 		else onEdit(ref);
@@ -208,6 +214,17 @@ export function DbTable({
 		if (event.key === "ArrowUp" && row === 0 && !readOnly) {
 			event.preventDefault();
 			focusOn({ entry: HEAD, column: ref.column });
+			return;
+		}
+		const past =
+			event.key === "ArrowUp" && row === 0
+				? "up"
+				: event.key === "ArrowDown" && row === rows.length - 1
+					? "down"
+					: null;
+		if (past && onLeave && !event.ctrlKey && !event.metaKey) {
+			event.preventDefault();
+			onLeave(past);
 			return;
 		}
 		const to = moveCell(
@@ -254,7 +271,13 @@ export function DbTable({
 			next = { entry: HEAD, column: columns[0].id };
 		const last = columns.at(-1);
 		if (event.key === "End" && last) next = { entry: HEAD, column: last.id };
-		if (!next) return;
+		if (!next) {
+			if (event.key === "ArrowUp" && onLeave) {
+				event.preventDefault();
+				onLeave("up");
+			}
+			return;
+		}
 		event.preventDefault();
 		focusOn(next);
 	};
@@ -281,7 +304,10 @@ export function DbTable({
 				// Marked text is copied as it is; else the focused cell.
 				if (window.getSelection()?.toString()) return;
 				const cell = (event.target as Element).closest("td[data-cell]");
-				const text = cell?.querySelector(".db-cell")?.textContent;
+				// A cell with more than its words on it says which of them are meant.
+				const text =
+					cell?.querySelector<HTMLElement>("[data-copy]")?.dataset.copy ??
+					cell?.querySelector(".db-cell")?.textContent;
 				if (!text) return;
 				event.preventDefault();
 				event.clipboardData.setData("text/plain", text);

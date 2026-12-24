@@ -11,8 +11,10 @@ import {
 	NOTES_DB_LIMITS,
 	NoteNode,
 	type NotesDbEvent,
+	parseDbCommands,
 } from "@neo/shared";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import WebSocket from "ws";
 import {
 	cid,
 	cleanup,
@@ -338,6 +340,71 @@ describe("what is refused", () => {
 	});
 });
 
+describe("a redo of a change of type", () => {
+	test("is not refused for the number of entries it leaves empty", () => {
+		const leaveEmpty = Array.from(
+			{ length: 45_000 },
+			(_, i) => `e${String(i).padStart(11, "0")}`,
+		);
+		const parsed = parseDbCommands([
+			{
+				op: "column.changeType",
+				column: "c00000000001",
+				to: { id: "c00000000002", name: "X", type: "text" },
+				leaveEmpty,
+			},
+		]);
+		expect(parsed.ok).toBe(true);
+	});
+});
+
+describe("the own order", () => {
+	test("gives new keys in the same change when one got too long, and undo stays right", async () => {
+		const t = await setup();
+		const id = await t.make();
+		await t.add(id, "One", { sort: "a1" });
+		const two = await t.add(id, "Two", { sort: "a2" });
+		const three = await t.add(id, "Three", { sort: "a3" });
+		await t.apply(id, { op: "entry.delete", entry: two, at: 0 });
+		const titles = async () =>
+			(await t.list(id)).entries.map((e) => (e as { title: string }).title);
+		const keys = () =>
+			t.db.$client
+				.prepare("select length(sort) from note_entry")
+				.pluck()
+				.all() as number[];
+		const { rev } = await t.dbs.get({ id });
+		const moved = await t.apply(id, {
+			op: "entry.move",
+			entry: three,
+			sort: `a1${"0".repeat(120)}1`,
+		});
+		expect(moved.rev).toBe(rev + 1);
+		expect(Math.max(...keys())).toBeLessThanOrEqual(100);
+		expect(await titles()).toEqual(["One", "Three"]);
+		expect(moved.entries.map((e) => (e as { id: string }).id)).toContain(three);
+		// the deleted one keeps its place
+		await t.apply(id, { op: "entry.restore", entry: two });
+		expect(await titles()).toEqual(["One", "Three", "Two"]);
+		const undone = await t.dbs.change({
+			id,
+			commandId: cid(),
+			commands: moved.inverses,
+			undo: true,
+		});
+		expect(undone.skipped).toEqual([]);
+		expect(await titles()).toEqual(["One", "Two", "Three"]);
+		const redone = await t.dbs.change({
+			id,
+			commandId: cid(),
+			commands: undone.inverses,
+			undo: true,
+		});
+		expect(redone.skipped).toEqual([]);
+		expect(await titles()).toEqual(["One", "Three", "Two"]);
+	});
+});
+
 describe("text in a database's own page", () => {
 	test("is said to be there", async () => {
 		const t = await setup();
@@ -448,6 +515,48 @@ describe("reading", () => {
 			patch: { hideEmptyGroups: true },
 		});
 		expect((await t.list(id, { view })).groups).toHaveLength(3);
+	});
+});
+
+describe("reading a large database into memory", () => {
+	test("lets the server do other things, and a change meanwhile is not lost", async () => {
+		const t = await setup();
+		const id = await t.make();
+		for (let i = 0; i < 1500; i += 500)
+			await t.apply(
+				id,
+				...Array.from({ length: 500 }, (_, k) => ({
+					op: "entry.add" as const,
+					entry: entry(`${i + k}`),
+				})),
+			);
+		const server = t.start();
+		let turns = 0;
+		let changed = false;
+		const turn = () => {
+			turns++;
+			if (turns === 2) {
+				// a change that arrives while the entries are being read
+				server.databases.apply(
+					{
+						id,
+						commandId: cid(),
+						commands: [{ op: "entry.add", entry: entry("late") }],
+					},
+					"dev",
+				);
+				changed = true;
+			}
+			if (turns < 50) setImmediate(turn);
+		};
+		setImmediate(turn);
+		await server.databases.warm(id);
+		expect(turns).toBeGreaterThanOrEqual(2);
+		expect(changed).toBe(true);
+		expect((await server.dbs.get({ id })).stats.total).toBe(1501);
+		expect((await server.dbs.entries({ id, timeZone: "UTC" })).total).toBe(
+			1501,
+		);
 	});
 });
 
@@ -708,6 +817,39 @@ describe("files", () => {
 		Buffer.alloc(64),
 	]);
 
+	test("delete for good says when an entry's page stays, and that page comes back at the top level", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const two = await t.add(id, "Two");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		const other = await t.dbs.openPage({ id, entryId: two });
+		await t.attachments.store({
+			noteId: pageId,
+			name: "a.png",
+			size: PNG.length,
+			stream: Readable.from([PNG]),
+		});
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		await t.apply(id, { op: "entry.delete", entry: two, at: 0 });
+		// an entry that is still there keeps its page under the database
+		await t.notes.restore({ id: other.pageId });
+		expect((await t.node(other.pageId))?.parentId).toBe(id);
+		t.storage.up = false;
+		const done = await t.apply(id, { op: "entry.purge", entry: one });
+		expect(done.pagesKept).toBe(1);
+		expect((await t.node(pageId))?.trashedAt).not.toBeNull();
+		expect(
+			(await t.apply(id, { op: "entry.purge", entry: two })).pagesKept,
+		).toBeUndefined();
+		await t.notes.restore({ id: pageId });
+		expect(await t.node(pageId)).toMatchObject({
+			parentId: null,
+			trashedAt: null,
+		});
+		expect((await t.node(pageId))?.entryOf).toBeUndefined();
+	});
+
 	test("a file that an entry uses, also a deleted one, goes to the database when its page is deleted", async () => {
 		const t = await setup();
 		const id = await t.make();
@@ -919,6 +1061,19 @@ describe("more about entry pages and files", () => {
 });
 
 describe("remembered answers and the audit", () => {
+	test("opening an entry's page names the database, as every line of it does", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		await t.dbs.openPage({ id, entryId: one });
+		expect(
+			t.db.$client
+				.prepare("select target from audit where action = 'notes.db.openPage'")
+				.pluck()
+				.all(),
+		).toEqual([id]);
+	});
+
 	test("an answer is kept for an hour", async () => {
 		const t = await setup();
 		const id = await t.make();
@@ -945,9 +1100,63 @@ describe("remembered answers and the audit", () => {
 			.prepare("select result from note_database_request")
 			.pluck()
 			.all() as Buffer[];
-		expect(rows).toHaveLength(1);
-		expect(gunzipSync(rows[0] as Buffer).toString()).not.toContain("private");
+		// the answers before are empty now; the purge's own holds none of it
+		expect(rows.map((r) => r.length > 0)).toEqual([false, false, true]);
+		expect(gunzipSync(rows[2] as Buffer).toString()).not.toContain("private");
 		expect(await t.dbs.change(request)).toEqual({ ...first, inverses: [] });
+	});
+
+	test("a request sent again after an entry was deleted for good is still not done twice", async () => {
+		const t = await setup();
+		const id = await t.make();
+		await t.column(id, "text", "a");
+		const one = await t.add(id, "One");
+		const gone = await t.add(id, "Very private words");
+		await t.apply(id, {
+			op: "column.add",
+			column: { id: nid(), name: "b", type: "text" },
+		});
+		const add = {
+			id,
+			commandId: cid(),
+			commands: [{ op: "entry.add", entry: entry("Once") } as DbCommand],
+		};
+		await t.dbs.change(add);
+		const move = {
+			id,
+			commandId: cid(),
+			commands: [{ op: "entry.move", entry: one, sort: "z" } as DbCommand],
+		};
+		await t.dbs.change(move);
+		const [version] = await t.dbs.history.versions({ id });
+		const restore = {
+			id,
+			versionId: version?.id as string,
+			commandId: cid(),
+		};
+		const restored = await t.dbs.history.restoreVersion(restore);
+		await t.apply(id, { op: "entry.delete", entry: gone, at: 0 });
+		await t.apply(id, { op: "entry.purge", entry: gone });
+		const { rev, stats } = await t.dbs.get({ id });
+		const answer = {
+			rev,
+			inverses: [],
+			skipped: [],
+			entries: [],
+			gone: [],
+			reload: true,
+		};
+		expect(await t.dbs.change(add)).toEqual(answer);
+		expect(await t.dbs.change(move)).toEqual(answer);
+		// a restore holds no value of an entry, so its answer stays
+		expect(await t.dbs.history.restoreVersion(restore)).toEqual(restored);
+		expect(await t.dbs.get({ id })).toMatchObject({ rev, stats });
+		for (const result of t.db.$client
+			.prepare("select result from note_database_request")
+			.pluck()
+			.all() as Buffer[])
+			if (result.length > 0)
+				expect(gunzipSync(result).toString()).not.toContain("private");
 	});
 
 	test("values and moving write no line, entries and columns one each", async () => {
@@ -976,6 +1185,74 @@ describe("remembered answers and the audit", () => {
 			"notes.db.entry.delete",
 			"notes.db.entry.purge",
 		]);
+	});
+});
+
+describe("history over real HTTP", () => {
+	test("lists, keeps, restores and shows what was deleted", async () => {
+		const t = await setup();
+		const port = (t.app.app.server.address() as AddressInfo).port;
+		const headers = {
+			"content-type": "application/json",
+			origin: "https://neo.test",
+			cookie: t.app.cookie,
+			"x-neo-csrf": t.csrf.token(t.session.id),
+		};
+		const answer = async (res: Response) => {
+			expect(res.status).toBe(200);
+			return ((await res.json()) as { result: { data: unknown } }).result.data;
+		};
+		const send = async (path: string, input: unknown) =>
+			answer(
+				await fetch(`http://127.0.0.1:${port}/trpc/notes.db.${path}`, {
+					method: "POST",
+					headers,
+					body: JSON.stringify(input),
+				}),
+			);
+		const ask = async (path: string, input: unknown) =>
+			answer(
+				await fetch(
+					`http://127.0.0.1:${port}/trpc/notes.db.${path}?input=${encodeURIComponent(JSON.stringify(input))}`,
+					{ headers },
+				),
+			);
+		const { id } = (await send("create", {
+			parentId: null,
+			title: "Jobs",
+			template: "empty",
+		})) as { id: string };
+		const column = { id: nid(), name: "Note", type: "text" };
+		const one = entry("One", { values: { [column.id]: "x" } });
+		const change = (...commands: DbCommand[]) =>
+			send("change", { id, commandId: cid(), commands });
+		await change({ op: "column.add", column }, { op: "entry.add", entry: one });
+		await change({ op: "column.delete", column: column.id });
+		await change({ op: "entry.delete", entry: one.id, at: 0 });
+		const [version] = (await ask("history.versions", { id })) as {
+			id: string;
+		}[];
+		const versionId = version?.id as string;
+		expect(
+			await ask("history.versionContent", { id, versionId }),
+		).toMatchObject({ schema: { columns: [column] }, device: "Test browser" });
+		expect(
+			await send("history.keepVersion", { id, versionId, name: "Before" }),
+		).toMatchObject({ name: "Before" });
+		expect(await ask("history.entry", { id, entryId: one.id })).toContainEqual(
+			expect.objectContaining({ field: "deleted" }),
+		);
+		expect(await ask("history.deleted", { id })).toMatchObject({
+			entries: [{ id: one.id }],
+			next: null,
+		});
+		expect(
+			await send("history.restoreVersion", {
+				id,
+				versionId,
+				commandId: cid(),
+			}),
+		).toMatchObject({ schema: { columns: [column] } });
 	});
 });
 
@@ -1031,6 +1308,55 @@ describe("the size of a request", () => {
 });
 
 describe("watching through the router", () => {
+	test("works over a real WebSocket", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const port = (t.app.app.server.address() as AddressInfo).port;
+		const socket = new WebSocket(`ws://127.0.0.1:${port}/trpc`, {
+			headers: { origin: "https://neo.test", cookie: t.app.cookie },
+		});
+		cleanup.push(() => socket.terminate());
+		const got: { type: string; data?: unknown }[] = [];
+		socket.on("message", (raw) => {
+			const message = JSON.parse(String(raw));
+			if (message.result) got.push(message.result);
+		});
+		await new Promise((resolve, reject) => {
+			socket.once("open", resolve);
+			socket.once("error", reject);
+		});
+		socket.send(
+			JSON.stringify({
+				id: 1,
+				method: "subscription",
+				params: { path: "notes.db.watch", input: { id, rev: 0 } },
+			}),
+		);
+		await vi.waitFor(() => expect(got[0]?.type).toBe("started"));
+		// the app's own databases, not the test's: a change over HTTP reaches the socket
+		const res = await fetch(`http://127.0.0.1:${port}/trpc/notes.db.change`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				origin: "https://neo.test",
+				cookie: t.app.cookie,
+				"x-neo-csrf": t.csrf.token(t.session.id),
+			},
+			body: JSON.stringify({
+				id,
+				commandId: cid(),
+				commands: [{ op: "entry.add", entry: entry("Over the wire") }],
+			}),
+		});
+		expect(res.status).toBe(200);
+		await vi.waitFor(() => expect(got).toHaveLength(2));
+		expect(got[1]?.data).toMatchObject({
+			rev: 1,
+			device: "Test browser",
+			entries: [{ title: "Over the wire" }],
+		});
+	});
+
 	test("sends each change with the device's name, and ends with the database", async () => {
 		const t = await setup();
 		const id = await t.make();

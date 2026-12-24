@@ -36,7 +36,8 @@ a power cut nothing is lost that was not lost without the lock: the NUC is locke
 were due while it was locked (backups, scans, update checks) run once after the unlock.
 
 neod never reboots the NUC by itself while the lock is on. Auto-update installs what it can, then Home shows "reboot waiting"
-until you press Reboot.
+until you press Reboot (unless a newer kernel is one that did not start or cannot start: then Home says that instead, see
+`docs/updates.md`).
 
 ## If neo-unlock does not work
 
