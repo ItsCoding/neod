@@ -178,6 +178,10 @@ The values of a deleted or retyped column are kept while the columns or a kept s
 
 "Undo" in the message after a change, or Ctrl+Z (Cmd+Z on a Mac) while the database has the keyboard, takes back your own last changes, up to 50; Ctrl+Shift+Z or Ctrl+Y does them again. It covers cells, entries added, moved, deleted and brought back, columns, choices, type changes and views. It does not cover "Delete for good", a restore from the history (which has its own "Undo") or the text of a page (the editor has its own undo). A value that another device has changed since is left alone, and a message says so. The list is forgotten when you leave the database.
 
+### Text of the database itself
+
+Usually a database has no text of its own. It can get some when you type into its page with an older neod, or when the Assistant writes there. Then a line below the table says "This database also has text of its own". "Show" opens it in the same editor as a page, so you can read it, copy it, change it or delete it; where Notes is view only, you can read it. Looking changes nothing. The line goes when there is no text left and you have closed it. A database block in a note does not have it: open the database. Earlier versions of this text are kept, but there is no screen yet that shows them; "Version history" of a database is about its columns and views.
+
 ### A database inside a note
 
 Type `/` in a page and choose "Show a database" or "New database". The block shows the database itself, not a copy: what you change there is changed everywhere. You can switch views, search, and give this one place an extra filter ("+ Filter for this place"), which changes nothing in the database. "Remove this block" in the block's menu takes it out of the note; the database stays. If the database is in the Trash or gone, the block says so. In a page's version history a block shows only the database's name.
@@ -185,7 +189,7 @@ Type `/` in a page and choose "Show a database" or "New database". The block sho
 ### Several devices, offline, view only
 
 - **Several devices**: a change shows on the other devices that have the database open. Two devices changing different cells never overwrite each other; in the same cell the last change wins.
-- **Offline**: you can read what is on the screen, not change the database. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
+- **Offline**: you can read what is on the screen, not change the database. Another view, or a search, is answered from what was already loaded; if that is not enough, the table says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
 - **View only** (Settings > Access by network): nothing can be changed. You can still switch views, search, and filter and sort for yourself; that is not saved.
 
 ### How much fits
@@ -237,7 +241,7 @@ The backup is for keeping safe (the NAS has its own snapshots and backups) and f
 
 A database is written to `<storage>/.databases/<database id>.json` (plain JSON, `"format": "neo-notes-database"`, `"version": 1`): title, folders above it, tags, dates, whether it is in the Trash, the columns and views, every entry with its values (also deleted entries, with the date of deletion, and values of columns deleted since), the id of each entry's page and the list of files in cells (stored under `files/`). Columns that were kept in the database's history go to `<database id>.history.json.gz` beside it. The name is the id, so renaming or moving a database never moves a file. It is written about five seconds after a change (at most a minute after the first), looked at once after neod starts, and the storage is left alone while nothing changes. The status line says when it fails.
 
-The pages of entries are ordinary pages and are in the page backup, in a folder named after the database. The `.json` of the database's own page is empty.
+The pages of entries are ordinary pages and are in the page backup, in a folder named after the database. The `.json` of the database's own page holds only the database's own text (see Databases), and is empty when there is none.
 
 **Not in these files:** the list of changes of single entries (it is only in neod's own backup). **There is no import yet:** neod cannot read these files back into a database.
 
@@ -245,7 +249,7 @@ A database in the Trash keeps its files, marked as trashed; deleting it for good
 
 ## Between versions of neod
 
-A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. Its "delete forever" also still removes pictures and files that other pages or versions use. A neod without databases shows one as an empty page and leaves `.databases/` alone: the files stay as they were until the newer neod runs again. **Do not delete that empty page for good there, and do not type into it.** Deleting it for good deletes the database with all its entries, and text typed into it is not shown when you are back on this neod. The pages of entries are not listed in its tree; its search finds them.
+A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. Its "delete forever" also still removes pictures and files that other pages or versions use. A neod without databases shows one as an ordinary page, empty unless it has text of its own, and leaves `.databases/` alone: the files stay as they were until the newer neod runs again. **Do not delete that page for good there:** that deletes the database with all its entries. What you type into it there is shown below the table when you are back on this neod. The pages of entries are not listed in its tree; its search finds them.
 
 ## What it does not do
 
