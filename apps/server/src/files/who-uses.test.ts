@@ -351,6 +351,24 @@ describe("stacks", () => {
 			expect(new Set(await users(path)), path).toEqual(new Set(["stack web"]));
 	});
 
+	test("a compose file of two documents: the binds of both", async () => {
+		const more = "/mnt/neo/media/more films";
+		const dir = join(h.dirs.base, "both");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "compose.yaml"),
+			`${binds(FILMS)}---\n${binds(more)}`,
+		);
+		await h.service.create(
+			inlineInput("both", {
+				source: { kind: "directory", path: dir, composeFile: "compose.yaml" },
+			}),
+		);
+		expect(await users(FILMS)).toEqual(["stack both"]);
+		expect(await users(more)).toEqual(["stack both"]);
+		expect(await users(join(home, "Documents"))).toEqual([]);
+	});
+
 	test("a folder that was adopted", async () => {
 		const path = join(h.dirs.base, "adopted");
 		mkdirSync(path);

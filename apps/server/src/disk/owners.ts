@@ -7,7 +7,7 @@ import {
 	type VmDriver,
 } from "@neo/host";
 import type { Stack } from "@neo/shared";
-import { parse as parseYaml } from "yaml";
+import { parseAllDocuments } from "yaml";
 
 // Who uses a folder (docs/superpowers/specs/2026-11-26-disk-app-design.md, 4): Docker containers (their binds and named volumes,
 // stopped ones too), stacks that were never deployed (the binds of their compose file), machines (disk files, CD images, shared
@@ -164,29 +164,31 @@ const isHostPath = (source: string): boolean =>
 /**
  * The bind mounts a compose file asks for, relative sources resolved against the project folder. Named volumes, tmpfs and any
  * source with a `$` (a variable that is not resolved here) are left out. Null when the text is not YAML; an empty list when it
- * has no services. `fill` fills in the variables of a source before it is judged.
+ * has no services. Compose reads every document of the file, so all of them count. `fill` fills in the variables of a source before
+ * it is judged.
  */
 export function plannedBinds(
 	text: string,
 	projectDir: string,
 	fill: (written: string) => string = (written) => written,
 ): PlannedBind[] | null {
-	let doc: unknown;
+	let docs: unknown[];
 	try {
 		// no duplicate-key check: it is quadratic, and Compose refuses a duplicate itself
-		doc = parseYaml(text, { uniqueKeys: false });
+		const read = [...parseAllDocuments(text, { uniqueKeys: false })];
+		if (read.some((doc) => doc.errors.length > 0)) return null;
+		docs = read.map((doc) => doc.toJS());
 	} catch {
 		return null;
 	}
-	const services = (doc as { services?: unknown } | null)?.services;
-	if (
-		typeof services !== "object" ||
-		services === null ||
-		Array.isArray(services)
-	)
-		return [];
+	const services = docs.flatMap((doc) => {
+		const map = (doc as { services?: unknown } | null)?.services;
+		return typeof map === "object" && map !== null && !Array.isArray(map)
+			? Object.entries(map)
+			: [];
+	});
 	const out: PlannedBind[] = [];
-	for (const [service, def] of Object.entries(services)) {
+	for (const [service, def] of services) {
 		const volumes = (def as { volumes?: unknown } | null)?.volumes;
 		if (!Array.isArray(volumes)) continue;
 		for (const raw of volumes) {

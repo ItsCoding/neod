@@ -496,6 +496,18 @@ describe("stacks that were never deployed", () => {
 		expect(plannedBinds("not: [yaml", "/x")).toBeNull();
 		expect(plannedBinds("- a\n- b", "/x")).toEqual([]);
 	});
+
+	test("plannedBinds: a file of several documents", () => {
+		const doc = (path: string) =>
+			`services:\n  app:\n    volumes:\n      - ${path}:/data\n`;
+		expect(
+			plannedBinds(`${doc("/srv/a")}---\n${doc("/srv/b")}`, "/x")?.map(
+				(b) => b.source,
+			),
+		).toEqual(["/srv/a", "/srv/b"]);
+		expect(plannedBinds(`${doc("/srv/a")}---\nnot: [yaml`, "/x")).toBeNull();
+		expect(plannedBinds("", "/x")).toEqual([]);
+	});
 });
 
 describe("machines (libvirt)", () => {
