@@ -489,6 +489,32 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 		expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
 	});
 
+	test("without the feature no name is newly set to sign-in, switched on or off, and nothing is stored", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog");
+		await addName("blog", { label: "docs", service: "api" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 2, "the routes");
+		await editName("blog", { enabled: false }, 1);
+		// the sign-in host is there only with the feature
+		delete (gateway as unknown as { deps: { appLoginSocket?: string } }).deps
+			.appLoginSocket;
+		const stored = () =>
+			h.db
+				.select()
+				.from(stackExposure)
+				.all()
+				.filter((r) => r.stackId === id);
+		const before = stored();
+		for (const call of [
+			() => editName("blog", { auth: "login" }),
+			() => editName("blog", { auth: "login", label: "journal" }, 1),
+			() => addName("blog", { label: "side", service: "api", auth: "login" }),
+		])
+			await expect(call()).rejects.toThrow(/not switched on/);
+		expect(stored()).toEqual(before);
+	});
+
 	test("a name that asks for sign-in with neod is not opened by an edit, switched on or off", async () => {
 		await make("blog");
 		await addName("blog");

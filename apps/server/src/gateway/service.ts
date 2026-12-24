@@ -130,6 +130,8 @@ export interface GatewayService {
 		options?: { widen?: boolean },
 	): Promise<GatewayRoute>;
 	/** No-op when absent. */
+	/** Throws INVALID when an address holding `stored` may not be set to `login`: the feature is off. */
+	assertLoginOffered(stored: RouteAuth | undefined): void;
 	removeRoute(owner: RouteOwner): Promise<void>;
 	/** Removes every route of one stack or machine, whatever its slot; returns how many (0 when none, then nothing is applied). */
 	removeOwnerRoutes(kind: "stack" | "machine", ref: string): Promise<number>;
@@ -438,7 +440,7 @@ export class Gateway implements GatewayService {
 				`The name ${label.data} is already in use`,
 			);
 		const previous = this.store.byOwner(owner.data)?.auth;
-		if (input.auth === "login") this.#assertLoginOffered(previous);
+		if (input.auth === "login") this.assertLoginOffered(previous);
 		if (owner.data.kind === "machine")
 			this.#assertMachineNotOpened(owner.data, upstream.data, input.auth);
 		const route = this.store.put({
@@ -508,7 +510,7 @@ export class Gateway implements GatewayService {
 	}
 
 	/** `login` leads to the sign-in host, which is there only with the feature: nothing is newly set to it without. */
-	#assertLoginOffered(stored: RouteAuth | undefined): void {
+	assertLoginOffered(stored: RouteAuth | undefined): void {
 		if (stored !== "login" && !this.deps.appLoginSocket)
 			throw new NeoError(
 				"INVALID",
@@ -530,7 +532,7 @@ export class Gateway implements GatewayService {
 		if (!parsed.success)
 			throw new NeoError("INVALID", "That route access is not valid");
 		const previous = this.store.byId(id)?.auth;
-		if (parsed.data === "login") this.#assertLoginOffered(previous);
+		if (parsed.data === "login") this.assertLoginOffered(previous);
 		const route = this.store.setAuth(id, parsed.data, options);
 		const applied = await this.apply();
 		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays (the safe
