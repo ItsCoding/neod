@@ -5,9 +5,30 @@ Feature `app-login`, **off by default**: add `app-login` to `NEO_FEATURES` (it n
 then has an address of its own, `login.<your zone>`, and no app can take that name. If an app already holds the name, the
 feature stays off and neod says which one.
 
-It signs in the owner of neod and the [guests](#guests) the owner invites. It has no screens for the owner yet: an address
-is set through neod's API (`network.gateway.route.set`), once the gateway has its certificate, and guests are managed with
-the API (`guests.*`) or on the server.
+It signs in the owner of neod and the [guests](#guests) the owner invites. Both are set up [in the panel](#in-the-panel),
+once the gateway has its certificate, and also through neod's API (`network.gateway.route.set`, `guests.*`) or on the
+server.
+
+## In the panel
+
+**An address.** Every internal address of a stack, a machine or an app of your own carries a badge that says how it opens
+(its Publishing tab, or the app's dialog in the desktop). The badge opens the choice: no sign-in at neod, only inside the
+neod desktop, or sign in with neod. With sign-in you choose which guests get in and, further down, whether the app is told
+who signed in, whether the home network passes and which paths its phone app may reach. "Check" asks the address as a
+visitor who is not signed in and shows what was answered. A change that lets more in says what would open and asks for your
+password; so does the same change made beside the address, such as switching on a direct port of the app.
+
+**Guests.** Settings > Guests has your own e-mail and short name (set them first), the list of guests, "Add guest" with its
+link, which is shown once, and one page per guest: their apps, passkeys and sign-ins, a new link, switching off and
+removing. The key that signs what apps are told is changed there too.
+
+**A public address** behind Cloudflare Access has its line under "Who gets in at public addresses" in the Publishing tab:
+what neod does with the people Cloudflare lets in, "Tell the app who signed in" and "Check". See
+[below](#public-addresses-behind-cloudflare-access).
+
+**The Assistant.** When it needs an app, the chat shows a question of neod's under its request: the app, its address, for
+how long. While it may use the app, the chat says until when, with "End". "Access to apps", reached from the Assistant's
+settings, lists what it was let into and every request it sent there.
 
 ## What a visitor goes through
 
@@ -341,7 +362,7 @@ the change. A change made with the command line is loaded within a minute.
   with `--nothing-else-reaches-it`, that only neod reaches it. A name that tells the app is never a public address for
   anyone, and no such address stands beside it on the same port. `tell off` ends it.
 - **Which audience.** `sudo neo app-login public` lists the names, whether each one is told or held, and the audience of a
-  told one. It is the audience of the address at home that asks for sign-in and leads to the same service and port, so the
+  told one; the panel shows it under "For people building an app". It is the audience of the address at home that asks for sign-in and leads to the same service and port, so the
   app takes both as itself; without such an address it is the name's own. It changes when the name leads somewhere else.
 
 Such an app may take a request without a name for its owner's. So these take your password too, as `tell off` does, and
