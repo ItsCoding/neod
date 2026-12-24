@@ -200,7 +200,19 @@ describe("range", () => {
 		await c.put("beta", day("2027-03-02"));
 		await c.put("gamma", day("2027-03-03"), true);
 		await c.put("delta");
-		const open = c.schema.views[0]?.id;
+		const open = nid();
+		await c.t.apply(c.id, {
+			op: "view.add",
+			view: {
+				id: open,
+				name: "Open",
+				kind: "table",
+				filter: {
+					match: "all",
+					conditions: [{ column: c.done, op: "is", value: false }],
+				},
+			},
+		});
 		expect((await c.range({ view: open })).entries.map((e) => e.title)).toEqual(
 			["alpha", "beta"],
 		);

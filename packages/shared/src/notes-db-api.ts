@@ -57,8 +57,8 @@ export const NOTES_DB_TEMPLATES: readonly {
 ];
 
 /**
- * The columns, views and roles of a new database. `newId` gives a fresh id at every call. Board and to-do views come with a
- * later milestone: until then these are tables.
+ * The columns, views and roles of a new database. `newId` gives a fresh id at every call. The board view comes with a later
+ * milestone: until then it is a table.
  */
 export function notesDbTemplate(
 	template: NotesDbTemplate,
@@ -92,16 +92,7 @@ export function notesDbTemplate(
 			return {
 				titleName: "Name",
 				columns: [done, due],
-				views: [
-					table("To do", {
-						filter: {
-							match: "all",
-							conditions: [{ column: done.id, op: "is", value: false }],
-						},
-						sorts: [{ column: due.id, dir: "asc" }],
-					}),
-					table("All"),
-				],
+				views: [{ ...table("To do"), kind: "todo" }, table("All")],
 				roles: { done: { column: done.id }, due: { column: due.id } },
 			};
 		}
