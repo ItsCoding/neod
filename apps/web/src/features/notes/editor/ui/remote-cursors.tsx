@@ -31,6 +31,8 @@ export function RemoteCursors() {
 			subtree: true,
 			childList: true,
 			characterData: true,
+			// A page switched to full width (or back) moves the text without changing it.
+			attributeFilter: ["data-width"],
 		});
 		return () => watch.disconnect();
 	}, [refresh]);
