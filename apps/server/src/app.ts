@@ -2317,6 +2317,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let serviceGrants = deps.services?.serviceGrants;
 	let assistantAccess = deps.services?.assistantAccess;
 	let desktop = deps.services?.desktop;
+	// the panel changes the pass key through the same object the sign-in signs with
+	let passKeys = deps.services?.passKeys;
 	const desktopOn =
 		config.features.includes("desktop") &&
 		config.features.includes("desktop.services");
@@ -2358,7 +2360,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			headers: IncomingHttpHeaders,
 			ip: string | undefined,
 		) => forceNetwork?.(headers) ?? accessService.classify(ip, "main");
-		const passKeys = appLoginOn
+		passKeys = appLoginOn
 			? createPassKeys(deps.db, secrets, deps.clock)
 			: undefined;
 		// a key that left the list while neod was down, or long after the last pass
@@ -3447,6 +3449,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		desktop,
 		serviceGrants,
 		assistantAccess,
+		passKeys,
 		appTargets,
 		desktopApps,
 		stacks,

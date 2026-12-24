@@ -24,7 +24,7 @@ import {
 	zoneOf,
 } from "@neo/shared";
 import Database from "better-sqlite3";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { PRESET, writePolicy } from "../access/policy.js";
 import { storedClient } from "../app-login/clients.js";
 import { keepGone } from "../app-login/gone.js";
@@ -44,6 +44,7 @@ import {
 	KEYS_PATH,
 	PASS_KEY_TAIL_MS,
 } from "../app-login/keys.js";
+import { setOwnerDetails } from "../app-login/owner.js";
 import { PASS_HEADER } from "../app-login/pass.js";
 import { publicAudience } from "../app-login/public-names.js";
 import { assertPublicNameAllowed } from "../app-login/public-rules.js";
@@ -634,10 +635,8 @@ function guestCommand(
 	return EXIT.done;
 }
 
-const MAX_DISPLAY_NAME = 100;
-
 /** `app-login owner`: what apps are told about the owner besides the short name. Returns the exit code. */
-function setOwnerDetails(
+function ownerCommand(
 	db: Db,
 	now: number,
 	input: { email: string; name: string | undefined },
@@ -648,54 +647,20 @@ function setOwnerDetails(
 		io.err("That is not an e-mail address. To remove it: --email none");
 		return EXIT.failed;
 	}
-	const name = input.name?.trim();
-	if (
-		name !== undefined &&
-		(name.length > MAX_DISPLAY_NAME || /\p{Cc}/u.test(name))
-	) {
-		io.err(`A name is one line of at most ${MAX_DISPLAY_NAME} characters.`);
+	try {
+		setOwnerDetails(
+			db,
+			now,
+			{ email: none ? null : input.email, displayName: input.name },
+			{ actor: ACTOR },
+		);
+	} catch (error) {
+		if (!(error instanceof NeoError)) throw error;
+		io.err(error.message);
 		return EXIT.failed;
 	}
-	return db.$client.transaction(() => {
-		const person = db
-			.select()
-			.from(appPerson)
-			.where(eq(appPerson.kind, "owner"))
-			.get();
-		if (!person) {
-			io.err("There is no owner yet; finish the first-run setup first.");
-			return EXIT.failed;
-		}
-		// one e-mail names one person, here and at a public address
-		const theirs =
-			!none &&
-			db
-				.select({ id: appPerson.id })
-				.from(appPerson)
-				.where(
-					and(
-						ne(appPerson.id, person.id),
-						sql`${appPerson.email} = ${input.email} COLLATE NOCASE`,
-					),
-				)
-				.get() !== undefined;
-		if (theirs) {
-			io.err("A guest has this e-mail address, or had it: use another one.");
-			return EXIT.failed;
-		}
-		db.update(appPerson)
-			.set({
-				email: none ? null : input.email,
-				...(name === undefined ? {} : { displayName: name }),
-				// 0 says that the short name has not been taken from the install yet, and stays
-				updatedAt: person.updatedAt === 0 ? 0 : now,
-			})
-			.where(eq(appPerson.id, person.id))
-			.run();
-		writeAudit(db, now, { actor: ACTOR, action: "app-login.owner.changed" });
-		io.out(none ? "Apps are told no e-mail address." : "Saved.");
-		return EXIT.done;
-	})();
+	io.out(none ? "Apps are told no e-mail address." : "Saved.");
+	return EXIT.done;
 }
 
 /** The public names of stacks and machines behind Cloudflare Access. */
@@ -850,7 +815,7 @@ async function appLogin(
 			io.err(
 				"Sign-in to apps is switched off, so no app is told anything: add app-login to NEO_FEATURES and restart neod.",
 			);
-		if (command.sub === "owner") return setOwnerDetails(db, now(), command, io);
+		if (command.sub === "owner") return ownerCommand(db, now(), command, io);
 		if (command.sub === "public") {
 			// switched on while neod does not ask anything, the name would close at some later time
 			if (command.tell?.on && !listed.includes("app-login")) {

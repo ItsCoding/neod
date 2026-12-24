@@ -10,6 +10,7 @@ import type { ProcessOverview } from "./activity/procs/overview.js";
 import type { ActivityService } from "./activity/service.js";
 import type { TokenService } from "./api-tokens/service.js";
 import type { AssistantAccess } from "./app-login/assistant-access.js";
+import type { PassKeys } from "./app-login/keys.js";
 import type { AppOffload } from "./apps/offload.js";
 import type { AppService } from "./apps/service.js";
 import type { AppsSettingsService } from "./apps/settings.js";
@@ -238,6 +239,8 @@ export interface AppServices {
 	serviceGrants?: ServiceGrants;
 	/** The owner's leaves for the Assistant to use an app; present with `app-login` and `gateway`. */
 	assistantAccess?: AssistantAccess;
+	/** The keys that sign the pass apps are told; present with `app-login` and `gateway`. */
+	passKeys?: PassKeys;
 	/** The custom wallpaper's folder (spec 9.8); present with `desktop`. */
 	wallpaper?: WallpaperStore;
 	/** The target check and resolution of custom LAN apps (9.11); present with `gateway`. */

@@ -102,6 +102,7 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	// Settings and system.
 	["settings", "settings"],
 	["apiTokens", "settings"],
+	["appLogin", "settings"],
 	["devices", "settings"],
 	["sshKeys", "settings"],
 	["knownHosts", "settings"],

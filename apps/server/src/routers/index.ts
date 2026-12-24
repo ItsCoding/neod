@@ -3,6 +3,7 @@ import { router } from "../trpc.js";
 import { accessRouter } from "./access.js";
 import { activityRouter } from "./activity.js";
 import { apiTokensRouter } from "./api-tokens.js";
+import { appLoginRouter } from "./app-login.js";
 import { appsRouter } from "./apps.js";
 import { attentionRouter } from "./attention.js";
 import { authRouter } from "./auth.js";
@@ -58,6 +59,7 @@ export const appRouter = router({
 	access: accessRouter,
 	activity: activityRouter,
 	apiTokens: apiTokensRouter,
+	appLogin: appLoginRouter,
 	apps: appsRouter,
 	assistant: assistantRouter,
 	attention: attentionRouter,
