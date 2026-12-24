@@ -205,10 +205,17 @@ describe("the copy of the signed pass", () => {
 			appLogin: { socket: "/run/neo/app-login.sock" },
 		});
 
+	/** As the gateway service asks for them: the sign-in host's error page names its socket. */
+	const allowed = caddyPlaceholders(
+		DEFAULT_TOKEN_FILE,
+		undefined,
+		"/run/neo/app-login.sock",
+	);
+
 	test("is allowed where the check's answer is copied", () => {
 		const made = built();
 		expect(JSON.stringify(made)).toContain(value);
-		expect(() => assertNoPlaceholders(made, CADDY_PLACEHOLDERS)).not.toThrow();
+		expect(() => assertNoPlaceholders(made, allowed)).not.toThrow();
 	});
 
 	test("is refused anywhere else", () => {
@@ -223,8 +230,6 @@ describe("the copy of the signed pass", () => {
 				request: { set: { "X-Neo-Jwt-Assertion": [value] } },
 			},
 		])
-			expect(() =>
-				assertNoPlaceholders(config([handle]), CADDY_PLACEHOLDERS),
-			).toThrow();
+			expect(() => assertNoPlaceholders(config([handle]), allowed)).toThrow();
 	});
 });
