@@ -36,6 +36,9 @@ describe("preconditions of removing the classic layout", () => {
 			// The tab rows: each tab is a root of its app.
 			"/activity/$tab",
 			"/maintenance/$tab",
+			// Disk use with another computer's numbers: the box is a switch of the section (it replaces the address), and the
+			// sidebar and the phone's tabs still show Disk use. No back: there is nothing above it but the section itself.
+			"/activity/use/$box",
 		]);
 		const orphans = PAGES.filter(
 			(page) =>
