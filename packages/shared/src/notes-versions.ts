@@ -149,6 +149,21 @@ export function thinVersions(
 	return gone;
 }
 
+/** A page nested deeper than this cannot be kept as a version; the same limit as the page backup's. */
+export const NOTES_VERSION_MAX_DEPTH = 128;
+
+/** Whether the content of a page is nested too deeply to be kept. */
+export function isTooDeepForVersion(content: unknown): boolean {
+	const stack: [unknown, number][] = [[content, 0]];
+	while (stack.length > 0) {
+		const [value, depth] = stack.pop() as [unknown, number];
+		if (depth > NOTES_VERSION_MAX_DEPTH) return true;
+		if (value !== null && typeof value === "object")
+			for (const item of Object.values(value)) stack.push([item, depth + 1]);
+	}
+	return false;
+}
+
 /** The most characters of the name the owner gives a version. */
 export const NOTES_VERSION_NAME_MAX = 120;
 

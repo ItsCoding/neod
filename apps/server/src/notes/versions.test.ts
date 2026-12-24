@@ -4,7 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { NOTES_VERSIONS_DEFAULTS, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
+import {
+	isTooDeepForVersion,
+	NOTES_VERSIONS_DEFAULTS,
+	NOTES_YJS_CONTENT_KEY,
+} from "@neo/shared";
 import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
@@ -710,6 +714,20 @@ describe("the router", () => {
 			env.db.$client.prepare("select count(*) from note_version").pluck().get(),
 		).toBe(0);
 	});
+});
+
+test("what is too deep to keep is what the web says it is", () => {
+	for (let levels = 60; levels < 70; levels += 1) {
+		let node: unknown = { text: "deep" };
+		for (let i = 0; i < levels; i += 1) node = { type: "p", children: [node] };
+		let refused = false;
+		try {
+			canonicalContent([node]);
+		} catch {
+			refused = true;
+		}
+		expect(isTooDeepForVersion([node]), `${levels}`).toBe(refused);
+	}
 });
 
 describe("a picture that two pages use", () => {

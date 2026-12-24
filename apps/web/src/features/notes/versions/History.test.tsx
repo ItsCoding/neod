@@ -360,6 +360,18 @@ describe("keeping and restoring", () => {
 		expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 	});
 
+	it("says that no version can be kept of a page nested too deeply", async () => {
+		let node: unknown = { text: "deep" };
+		for (let i = 0; i < 70; i += 1) node = { type: "p", children: [node] };
+		live.value = [node];
+		mount([]);
+		await openHistory();
+		expect(panel().textContent).toContain(
+			"This page is nested too deeply, so no version of it can be kept.",
+		);
+		expect(panel().textContent).not.toContain("neod keeps one while you edit");
+	});
+
 	it("restores after a question, and undoes it from the message", async () => {
 		const u = user();
 		mount();

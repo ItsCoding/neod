@@ -1,8 +1,12 @@
 // "Version history" of one page: the list at the side and the version that is open. On a narrow screen one of the two.
-import type { NoteVersionContent, NoteVersionInfo } from "@neo/shared";
+import {
+	isTooDeepForVersion,
+	type NoteVersionContent,
+	type NoteVersionInfo,
+} from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -90,6 +94,10 @@ export function History(props: HistoryProps) {
 		void queryClient.invalidateQueries({ queryKey: key });
 	});
 	const [changes, setChanges] = useState(false);
+	const tooDeep = useMemo(
+		() => pageNow !== null && isTooDeepForVersion(pageNow),
+		[pageNow],
+	);
 
 	// With room for both, the newest version is shown right away. Only once: later ones must not take its place.
 	const chosen = useRef(versionId !== null);
@@ -129,6 +137,7 @@ export function History(props: HistoryProps) {
 					onRetry={() => void list.refetch()}
 					onSelect={onSelect}
 					selected={versionId}
+					tooDeep={tooDeep}
 					versions={list.data}
 				/>
 			) : null}
@@ -146,6 +155,7 @@ function VersionList({
 	onSelect,
 	onClose,
 	onRetry,
+	tooDeep,
 }: {
 	versions: NoteVersionInfo[] | undefined;
 	error: unknown;
@@ -156,6 +166,8 @@ function VersionList({
 	onSelect: (id: string) => void;
 	onClose: () => void;
 	onRetry: () => void;
+	/** The page as it is now cannot be kept. */
+	tooDeep: boolean;
 }) {
 	const box = useRef<HTMLElement>(null);
 	const focusOnOpen = useRef(focusId);
@@ -192,6 +204,11 @@ function VersionList({
 				className="nt-history-b scroll-thin"
 				onKeyDown={(event) => moveFocusOnArrows(event.currentTarget, event)}
 			>
+				{tooDeep ? (
+					<p className="nt-history-none" role="status">
+						This page is nested too deeply, so no version of it can be kept.
+					</p>
+				) : null}
 				{error ? (
 					<Banner
 						action={<RetryButton loading={loading} onClick={onRetry} />}
@@ -203,9 +220,11 @@ function VersionList({
 				) : !versions ? (
 					<Skeleton kind="rows" lines={5} />
 				) : versions.length === 0 ? (
-					<p className="nt-history-none">
-						No versions yet. neod keeps one while you edit.
-					</p>
+					tooDeep ? null : (
+						<p className="nt-history-none">
+							No versions yet. neod keeps one while you edit.
+						</p>
+					)
 				) : (
 					groupVersions(versions, now).map((group) => (
 						<div key={group.label}>

@@ -1,6 +1,7 @@
 import { createHash, randomInt } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
+	NOTES_VERSION_MAX_DEPTH,
 	NOTES_VERSIONS_DEFAULTS,
 	NotesVersionsSettings,
 	type NotesVersionsState,
@@ -25,7 +26,6 @@ import { attachmentIdsOf } from "./backup-format.js";
 const SETTING_KEY = "notes.versions";
 /** The "now" the last thinning went by (see `thinningClock`). */
 const THINNED_KEY = "notes.versions.thinnedAt";
-const MAX_DEPTH = 128;
 /** No version is older than this: an earlier time comes from a clock that was wrong, and thinning does not start there. */
 const FIRST_VERSIONS = Date.UTC(2026, 0, 1);
 /** How long it is remembered that a version was thinned, for the copy of it in the storage. */
@@ -39,7 +39,8 @@ const newId = (): string =>
 	).join("");
 
 function sorted(value: unknown, depth = 0): unknown {
-	if (depth > MAX_DEPTH) throw new Error("The note is nested too deeply");
+	if (depth > NOTES_VERSION_MAX_DEPTH)
+		throw new Error("The note is nested too deeply");
 	if (Array.isArray(value)) return value.map((v) => sorted(v, depth + 1));
 	if (value !== null && typeof value === "object") {
 		const out: Record<string, unknown> = {};
