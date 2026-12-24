@@ -92,9 +92,15 @@ export function buildReads(
 		for (const ref of buildRefs(name, service, dirs.base)) {
 			const path = allowed(ref.raw);
 			if (path === null) continue;
+			// buildx refuses a local cache folder that is not there yet (its own check reads no further than the part of a path
+			// that exists), so it is made first; a source outside the stack's folder is the owner's to bring
+			if (
+				ref.writes ||
+				(ref.what === "the build cache" && isInside(dirs.root, path))
+			)
+				add(out.make, path);
 			if (ref.writes) {
 				add(out.write, path);
-				if (!isInside(dirs.root, path)) add(out.make, path);
 				continue;
 			}
 			add(out.read, path);

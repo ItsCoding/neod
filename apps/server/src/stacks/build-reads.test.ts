@@ -129,18 +129,27 @@ describe("what the build sections of a model name", () => {
 		).toEqual(["/srv/app", "/srv/secrets/a", "/srv/stacks/blog/deploy/b"]);
 	});
 
-	test("a local build cache is read from and written to; one outside the folder is made first", () => {
+	test("a local build cache is read from and written to; its folder is made first", () => {
 		expect(
 			reads({
 				context: "/srv/app",
-				cache_from: ["type=local,src=/srv/cache/in", "type=registry,ref=x"],
+				cache_from: [
+					"type=local,src=/srv/cache/in",
+					"type=local,src=./old",
+					"type=registry,ref=x",
+				],
 				cache_to: ["type=local,dest=/srv/cache/out", "type=local,dest=./c"],
 			}),
 		).toEqual({
 			...nothing,
-			read: ["/srv/app", "/srv/cache/in"],
+			read: ["/srv/app", "/srv/cache/in", "/srv/stacks/blog/deploy/old"],
 			write: ["/srv/cache/out", "/srv/stacks/blog/deploy/c"],
-			make: ["/srv/cache/out"],
+			// a source outside the stack's folder is not made
+			make: [
+				"/srv/stacks/blog/deploy/old",
+				"/srv/cache/out",
+				"/srv/stacks/blog/deploy/c",
+			],
 		});
 	});
 
