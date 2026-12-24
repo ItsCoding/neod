@@ -113,6 +113,19 @@ const COPIES_DISKS: ReadonlySet<MachineOp> = new Set([
 ]);
 
 /**
+ * `hold` refuses because the machine sits on the layer of a backup. A class of its own: nothing else is working on the
+ * machine then, and a caller that words a busy machine for itself has to pass this reason on.
+ */
+export class OnBackupLayer extends NeoError {
+	constructor(name: string) {
+		super(
+			"CONFLICT",
+			`${name} still runs on the working layer of a backup; neod merges it first. Try again in a few minutes`,
+		);
+	}
+}
+
+/**
  * The server's view of the machines: a cache kept in step with the driver (events, resync, poll), the per-machine
  * operation queue, and the change feed behind `machines.watch`. A mutation of a machine goes through `run`, which
  * serialises it, shows the machine as busy and re-reads it afterwards (L7: some operations raise no event).
@@ -372,10 +385,7 @@ export class MachineService {
 				.catch(() => null);
 			if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
 				release();
-				throw new NeoError(
-					"CONFLICT",
-					`${name} still runs on the working layer of a backup; neod merges it first. Try again in a few minutes`,
-				);
+				throw new OnBackupLayer(name);
 			}
 		}
 		return release;

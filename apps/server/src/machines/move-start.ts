@@ -27,7 +27,7 @@ import {
 } from "./move-ops.js";
 import { planSettle, type SettleSubject, settleMove } from "./move-settle.js";
 import type { FirmwareKind, OriginalRow } from "./originals.js";
-import type { MachineService } from "./service.js";
+import { type MachineService, OnBackupLayer } from "./service.js";
 
 // Starting a move, going back and deleting an original: what is refused before anything is touched, and the hold that keeps every other
 // action off the machine until the job is over.
@@ -369,9 +369,12 @@ export async function settleStuckMove(
 	const release = deps.machines.originals.claim(first.uuid);
 	if (!release) throw busy();
 	try {
-		const held = await deps.machines.hold(first.name, "move").catch(() => {
-			throw busy();
-		});
+		// a backup's layer is said as it is: nothing is working on the machine then, and it stays so while the merge fails
+		const held = await deps.machines
+			.hold(first.name, "move")
+			.catch((error: unknown) => {
+				throw error instanceof OnBackupLayer ? error : busy();
+			});
 		try {
 			// read again under the claim: a job or the recovery may have changed it since
 			const subject = await settleSubject(deps, input.uuid);

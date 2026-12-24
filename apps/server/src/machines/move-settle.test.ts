@@ -802,7 +802,10 @@ describe("a machine on the layer of a backup, defined on both boxes", () => {
 		await layeredOnBox1();
 		await expect(
 			settle(m.startDeps, { choice: `keep:${m.dstBox}` }),
-		).rejects.toMatchObject({ code: "CONFLICT" });
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(LAYERED),
+		});
 		expect(await onBox1()).toEqual({ state: "running", layers: 1 });
 		expect(await m.dst.get(MV)).not.toBeNull();
 	});
