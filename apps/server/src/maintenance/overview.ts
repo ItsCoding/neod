@@ -78,6 +78,15 @@ async function waitAtMost(
 	}
 }
 
+const HOLD_SUFFIX: Record<
+	NonNullable<AptStatusView["kernelHold"]>["why"],
+	string
+> = {
+	"not-used": " · old kernel still running",
+	incomplete: " · do not reboot, kernel incomplete",
+	unreadable: " · /boot cannot be read",
+};
+
 const MAX_REASON = 300;
 const reasonOf = (error: unknown): string =>
 	(error instanceof Error ? error.message : String(error))
@@ -128,7 +137,12 @@ export function createOverview(deps: OverviewDeps): Overview {
 				updates: null,
 				reason: "the host's helper does not answer",
 			};
-		const reboot = status.reboot.required ? " · reboot waiting" : "";
+		// while the kernel holds reboots the row must not say that one is waiting
+		const reboot = status.kernelHold
+			? HOLD_SUFFIX[status.kernelHold.why]
+			: status.reboot.required
+				? " · reboot waiting"
+				: "";
 		if (status.lastCheckError)
 			return {
 				...base,

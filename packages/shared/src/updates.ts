@@ -293,8 +293,8 @@ export function kernelFlavour(release: string): string | null {
 }
 
 /**
- * Whether Debian kernel release `a` has a newer version than `b` (false when either is of another shape). The flavour does not
- * count: the boot menu starts the highest version, whatever it is called.
+ * Whether the boot menu puts Debian kernel release `a` before `b` (false when either is of another shape): the higher version,
+ * whatever the flavour; of two equal versions the later flavour name (cloud and rt before the plain one, as `sort -V` has it).
  */
 export function isNewerKernel(a: string, b: string): boolean {
 	const [ma, mb] = [KERNEL_RELEASE.exec(a), KERNEL_RELEASE.exec(b)];
@@ -305,7 +305,43 @@ export function isNewerKernel(a: string, b: string): boolean {
 		const diff = (x[i] ?? -1) - (y[i] ?? -1);
 		if (diff !== 0) return diff > 0;
 	}
-	return false;
+	return (ma[2] ?? "") > (mb[2] ?? "");
+}
+
+// ---- a kernel that holds automatic reboots ----
+
+export const KernelHold = z.object({
+	/**
+	 * Why the host must not reboot by itself. `not-used`: a newer kernel was there before the last start and does not run;
+	 * `incomplete`: the newer kernel has no initramfs; `unreadable`: `/boot` cannot be listed.
+	 */
+	why: z.enum(["not-used", "incomplete", "unreadable"]),
+	running: z.string().max(120),
+	/** The newer kernel (null when `/boot` cannot be listed). */
+	newest: z.string().max(120).nullable(),
+});
+export type KernelHold = z.infer<typeof KernelHold>;
+
+/** What the owner reads wherever the hold shows. None of it asks for a reboot. */
+export function kernelHoldText(hold: KernelHold): {
+	title: string;
+	detail: string;
+} {
+	const { why, running, newest } = hold;
+	if (why === "unreadable")
+		return {
+			title: "Automatic reboots are off: /boot cannot be read",
+			detail: `neod cannot list /boot, so it cannot tell which kernel the next start would use, and auto-update does not reboot this host. A stock Debian allows it: sudo chmod 755 /boot.`,
+		};
+	if (why === "incomplete")
+		return {
+			title: `Do not reboot: kernel ${newest} has no initramfs`,
+			detail: `This computer would not start with kernel ${newest}; it runs ${running} now. Do not reboot. First run sudo dpkg --configure -a, then, if the initramfs is still missing, sudo dpkg-reconfigure linux-image-${newest}.`,
+		};
+	return {
+		title: "The old kernel is still running",
+		detail: `This computer runs kernel ${running}. The newer ${newest} is installed, but the last start did not use it, so auto-update does not reboot this host. Stay on this kernel until a newer one arrives, or try the newer one only when you can reach the boot menu.`,
+	};
 }
 
 // ---- the check ----
@@ -393,6 +429,8 @@ export const AptStatusView = z.object({
 		required: z.boolean(),
 		packages: z.array(z.string().max(120)).max(100),
 	}),
+	/** Set while a reboot would be wrong or cannot be judged: then nothing asks for one. */
+	kernelHold: KernelHold.nullable().optional(),
 	securityUpdates: z.object({
 		/** Automatic upgrades are on in the effective apt configuration (whoever turned them on). */
 		enabled: z.boolean(),

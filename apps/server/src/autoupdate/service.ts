@@ -22,7 +22,7 @@ import {
 } from "@neo/shared";
 import type { JobContext } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
-import { autoUpdateAttention } from "./attention.js";
+import { autoUpdateAttention, underKernelHold } from "./attention.js";
 import type { InventoryEntry } from "./inventory.js";
 import { type RunRecorder, RunRecorderImpl } from "./recorder.js";
 import { computeDue } from "./schedule.js";
@@ -91,6 +91,8 @@ export interface AutoUpdateDeps {
 	zone: () => string;
 	/** The state lock is configured: Home says "reboot waiting, unlock after it" with a Reboot button. Absent: the item as it was. */
 	stateLocked?: () => boolean;
+	/** The host must not reboot by itself because of `/boot`: nothing of a host run asks for a reboot then. */
+	kernelHeld?: () => boolean;
 	/** False: not yet (the catch-up gate after neo started); a tick starts nothing. Default: always. */
 	gate?: () => boolean;
 	inventory: () => Promise<InventoryEntry[]>;
@@ -424,7 +426,11 @@ export class AutoUpdateService {
 		item: ItemRow,
 		defaults: AutoUpdateDefaults,
 	): AutoUpdateItemView {
-		const last = item.lastRunId ? this.d.store.run(item.lastRunId) : null;
+		const stored = item.lastRunId ? this.d.store.run(item.lastRunId) : null;
+		const last =
+			stored && item.kind === "host" && this.d.kernelHeld?.()
+				? underKernelHold(stored)
+				: stored;
 		return {
 			id: item.id,
 			kind: item.kind as AutoUpdateKind,
@@ -583,8 +589,12 @@ export class AutoUpdateService {
 
 	// ---- runs ----
 
-	private runView(r: RunRow): AutoUpdateRunView {
-		const item = this.d.store.item(r.itemId);
+	private runView(stored: RunRow): AutoUpdateRunView {
+		const item = this.d.store.item(stored.itemId);
+		const r =
+			item?.kind === "host" && this.d.kernelHeld?.()
+				? underKernelHold(stored)
+				: stored;
 		return {
 			id: r.id,
 			itemId: r.itemId,
@@ -626,6 +636,7 @@ export class AutoUpdateService {
 	attention(): AttentionItem[] {
 		return autoUpdateAttention(this.d.store, {
 			stateLocked: this.d.stateLocked?.() ?? false,
+			kernelHeld: this.d.kernelHeld?.() ?? false,
 		});
 	}
 }

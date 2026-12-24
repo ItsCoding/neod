@@ -92,9 +92,13 @@ it, and no further kernels would arrive. neod never removes a kernel; `sudo apt 
 other one.
 
 While this computer runs an older kernel than one that was already installed at the last start, auto-update does not reboot it, for
-whatever reason a reboot is wanted: updates are still installed, the run says which kernel runs, and the Reboot button stays yours.
-This ends by itself when a still newer kernel is installed, or when you reboot into the newer one. The same holds while a newer
-kernel has no initramfs.
+whatever reason a reboot is wanted: updates are still installed, neod does not ask you to reboot, Home and the run say which kernel
+runs, and the Reboot button stays yours. This ends when you reboot into the newer one, or when a still newer kernel is installed.
+With the default pinned to an older kernel this stays so after the next one; remove the pin to get automatic restarts back.
+
+The same holds while a newer kernel has no initramfs: Home says not to reboot. `sudo dpkg --configure -a` finishes an interrupted
+installation; if the initramfs is still missing, `sudo dpkg-reconfigure linux-image-<version>` builds it. It also holds while neod
+cannot list `/boot` (a stock Debian lets everybody list it), because it cannot tell then what the next start would use.
 
 With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod,
 and neod never reboots it by itself.

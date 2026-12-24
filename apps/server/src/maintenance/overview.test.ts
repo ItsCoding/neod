@@ -125,6 +125,29 @@ describe("host row", () => {
 		expect((host?.updates as AptPackage[] | undefined)?.length).toBe(3);
 	});
 
+	test.each([
+		["not-used", " · old kernel still running"],
+		["incomplete", " · do not reboot, kernel incomplete"],
+		["unreadable", " · /boot cannot be read"],
+	] as const)(
+		"a kernel hold (%s) is said instead of a waiting reboot",
+		async (why, said) => {
+			const [host] = await rows(
+				deps({
+					apt: {
+						status: async () =>
+							apt({
+								reboot: { required: true, packages: ["linux-image"] },
+								kernelHold: { why, running: "6.12.38", newest: "6.12.48" },
+							}),
+					},
+				}),
+			);
+			expect(host?.summary).toMatch(new RegExp(`${said}$`));
+			expect(host?.summary).not.toContain("reboot waiting");
+		},
+	);
+
 	test("updates without a security one are 'updates'", async () => {
 		const [host] = await rows(
 			deps({

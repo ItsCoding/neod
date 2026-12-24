@@ -5,6 +5,8 @@ import {
 	type AptRun,
 	DEFAULT_AUTO_UPDATE,
 	type HeldPart,
+	type KernelHold,
+	kernelHoldText,
 	type MachineState,
 	type RunStep,
 	resolveSettings,
@@ -12,6 +14,7 @@ import {
 	workloadReason,
 } from "@neo/shared";
 import { describe, expect, test, vi } from "vitest";
+import { underKernelHold } from "./attention.js";
 import {
 	createHostPipeline,
 	createHostSettle,
@@ -42,8 +45,10 @@ interface Opts {
 	kernels?: AptKernelUpdate[];
 	/** `uname -r` of the host. */
 	kernelRelease?: string;
-	/** A newer kernel that an automatic reboot would start although the last start did not use it. */
-	kernelHold?: ReturnType<HostPipelineDeps["kernelHold"]>;
+	/** Why the host must not reboot by itself because of `/boot`. */
+	kernelHold?: KernelHold | null;
+	/** The encrypted state is configured. */
+	stateLocked?: boolean;
 	overrides?: Parameters<typeof resolveSettings>[2];
 	installState?: "succeeded" | "failed";
 	installSummary?: string;
@@ -277,6 +282,7 @@ function rig(o: Opts = {}) {
 		bootId: () => o.bootId ?? null,
 		kernelRelease: () => o.kernelRelease ?? "6.12.38+deb13-amd64",
 		kernelHold: () => o.kernelHold ?? null,
+		...(o.stateLocked ? { stateLocked: () => true } : {}),
 		audit: (action, target) => calls.push(`audit ${action} ${target}`),
 	};
 	const pipeline = createHostPipeline(deps);
@@ -1585,6 +1591,17 @@ describe("security kernels", () => {
 		held,
 	});
 	const INSTALLED = `neo-kernel-begin\nneo-kernel-installed: linux-image-amd64 6.12.48-1 linux-image-${NEW}\n`;
+	const NOT_USED: KernelHold = { why: "not-used", running: OLD, newest: NEW };
+	const INCOMPLETE: KernelHold = {
+		why: "incomplete",
+		running: OLD,
+		newest: NEW,
+	};
+	const UNREADABLE: KernelHold = {
+		why: "unreadable",
+		running: OLD,
+		newest: null,
+	};
 	const rebooting = (o: Opts) => {
 		const t = rig(o);
 		t.deps.sleep = async () => {
@@ -1758,46 +1775,104 @@ describe("security kernels", () => {
 			await free.go();
 			expect(free.calls).toContain("reboot");
 
-			const t = rebooting({
-				...opts,
-				kernelHold: { running: OLD, newest: NEW, incomplete: false },
-			});
+			const t = rebooting({ ...opts, kernelHold: NOT_USED });
 			const out = await t.go();
 			expect(t.calls.some((c) => c.startsWith("install "))).toBe(true);
 			expect(t.calls).not.toContain("reboot");
 			expect(t.calls.some((c) => c.startsWith("power"))).toBe(false);
-			expect(out).toMatchObject({
-				outcome: "updated",
-				level: "warn",
-				rebootWaiting: true,
-			});
+			expect(out).toMatchObject({ outcome: "updated", level: "warn" });
 			expect(out.summary).toContain(
-				`no reboot: kernel ${NEW} did not start last time`,
+				`no reboot: the last start did not use kernel ${NEW}`,
 			);
 			expect(out.summary.length).toBeLessThanOrEqual(300);
+		},
+	);
+
+	// Whatever else the settings say: a held kernel means the run neither reboots nor asks the owner to.
+	test.each<[string, Opts, KernelHold, string]>(
+		[
+			["reboot allowed", { overrides: { allowReboot: true } }],
+			["reboot not allowed", { overrides: { allowReboot: false } }],
+			[
+				"the encrypted state",
+				{ overrides: { allowReboot: true }, stateLocked: true },
+			],
+		].flatMap(([label, o]) =>
+			(
+				[
+					[NOT_USED, `the last start did not use kernel ${NEW}`],
+					[INCOMPLETE, `do not reboot: kernel ${NEW} has no initramfs`],
+					[UNREADABLE, "/boot cannot be read"],
+				] as const
+			).map(
+				([hold, said]) =>
+					[`${label}, ${hold.why}`, o as Opts, hold, said] as [
+						string,
+						Opts,
+						KernelHold,
+						string,
+					],
+			),
+		),
+	)(
+		"a held kernel, %s: nothing asks for a reboot",
+		async (_l, o, hold, said) => {
+			const t = rebooting({ ...o, rebootRequired: true, kernelHold: hold });
+			const out = await t.go();
+			expect(t.calls).not.toContain("reboot");
+			expect(out.rebootWaiting).toBeUndefined();
+			expect(out.level).toBe("warn");
+			expect(out.summary).toContain(said);
+			expect(out.summary).not.toMatch(/reboot is waiting|unlock/);
 			expect(t.held).toEqual([
 				{
-					what: "Reboot",
+					what: "Kernel",
 					reason: "other",
-					detail: `This computer runs kernel ${OLD} although ${NEW} was installed before the last start, so auto-update does not reboot; try it with Reboot while you can reach the boot menu, or stay on this one until a newer kernel arrives.`,
+					detail: kernelHoldText(hold).detail,
 				},
 			]);
 		},
 	);
 
-	test("a newer kernel without its initramfs holds the reboot and names the commands", async () => {
-		const t = rebooting({
-			packages: [pkg("libc6")],
-			overrides: { allowReboot: true },
-			kernelHold: { running: OLD, newest: NEW, incomplete: true },
-		});
-		const out = await t.go();
-		expect(t.calls).not.toContain("reboot");
-		expect(out.summary).toContain(`kernel ${NEW} is not complete`);
-		expect(t.held[0]?.detail).toContain(
-			`no initramfs, so it would not start and auto-update does not reboot; run sudo dpkg --configure -a or sudo update-initramfs -c -k ${NEW} first.`,
-		);
-	});
+	// An earlier run may have said that a reboot waits; under a hold none of its words or parts may still ask for one.
+	test.each<[string, Opts]>([
+		["not allowed", {}],
+		["encrypted", { overrides: { allowReboot: true }, stateLocked: true }],
+		[
+			"blocked",
+			{
+				overrides: { allowReboot: true },
+				rebootBlocked:
+					"A job is running (vm.backup); a reboot would cut it off",
+			},
+		],
+		[
+			"cancelled",
+			{
+				overrides: { allowReboot: true },
+				running: ["haos"],
+				abortDuringStop: true,
+			},
+		],
+	])(
+		"what a run said to ask for a reboot (%s) is left out under a hold",
+		async (_label, o) => {
+			const out = await rig({ ...o, rebootRequired: true }).go();
+			const t = rig({ ...o, rebootRequired: true });
+			await t.go();
+			expect(out.rebootWaiting).toBe(true);
+			expect(out.summary).toMatch(/waiting/);
+			const shown = underKernelHold({
+				summary: out.summary,
+				held: t.held,
+				rebootWaiting: true,
+			} as RunRow);
+			expect(shown.summary).not.toMatch(/waiting|reboot/);
+			expect(shown.summary).toContain("installed");
+			expect(shown.held).toEqual([]);
+			expect(shown.rebootWaiting).toBe(false);
+		},
+	);
 
 	test("a failed kernel install says that the other updates are in", async () => {
 		const failed = (installLog: string, packages = [pkg("curl")]) =>

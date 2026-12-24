@@ -847,9 +847,14 @@ describe("security kernels", () => {
 	});
 
 	// the host booted an hour before T0
-	test("kernelHold: a kernel the last start did not use, or without its initramfs; not one that waits for its first start", () => {
-		const hold = (kernel: ReturnType<typeof newer> | null) =>
-			mk({ files: { newerKernel: () => kernel } }).apt.kernelHold();
+	test("kernelHold: a kernel the last start did not use, one without its initramfs, or an unreadable /boot; not one that waits for its first start", () => {
+		const hold = (kernel: ReturnType<typeof newer> | "unreadable" | null) =>
+			mk({
+				files: {
+					newerKernel: () => kernel,
+					kernelRelease: () => "6.12.38+deb13-amd64",
+				},
+			}).apt.kernelHold();
 		const both = {
 			running: "6.12.38+deb13-amd64",
 			newest: "6.12.48+deb13-amd64",
@@ -857,31 +862,51 @@ describe("security kernels", () => {
 		expect(hold(null)).toBeNull();
 		expect(hold(newer(T0 - 60_000))).toBeNull();
 		expect(hold(newer(T0 - 2 * 3_600_000))).toEqual({
+			why: "not-used",
 			...both,
-			incomplete: false,
 		});
 		expect(hold(newer(T0 - 60_000, false))).toEqual({
+			why: "incomplete",
 			...both,
-			incomplete: true,
+		});
+		expect(hold("unreadable")).toEqual({
+			why: "unreadable",
+			running: "6.12.38+deb13-amd64",
+			newest: null,
 		});
 	});
 
-	test("the old kernel is said beside the reboot flag too; a kernel without its initramfs is not said to wait", () => {
-		const beside = mk({
-			files: {
-				rebootRequired: () => ({ required: true, packages: [] }),
-				newerKernel: () => newer(T0 - 2 * 3_600_000),
-			},
-		});
-		expect(beside.apt.attention().map((a) => a.id)).toEqual([
-			"apt-reboot-required",
+	test.each([
+		[
 			"apt-old-kernel",
-		]);
-		const cut = mk({
-			files: { newerKernel: () => newer(T0 - 60_000, false) },
-		});
-		expect(cut.apt.attention()).toEqual([]);
-	});
+			"The old kernel is still running",
+			newer(T0 - 2 * 3_600_000),
+		],
+		[
+			"apt-kernel-incomplete",
+			"Do not reboot: kernel 6.12.48+deb13-amd64 has no initramfs",
+			newer(T0 - 60_000, false),
+		],
+		[
+			"apt-boot-unreadable",
+			"Automatic reboots are off: /boot cannot be read",
+			"unreadable" as const,
+		],
+	])(
+		"%s: Home has its own line and, whatever the reboot flag says, asks for no reboot",
+		async (id, title, kernel) => {
+			const r = mk({
+				files: {
+					rebootRequired: () => ({ required: true, packages: ["libc6"] }),
+					newerKernel: () => kernel,
+				},
+			});
+			expect(r.apt.attention()).toEqual([
+				expect.objectContaining({ id, title }),
+			]);
+			expect((await r.apt.status()).kernelHold?.why).toBeDefined();
+		},
+	);
 
 	test("a newer kernel installed since the start is a waiting reboot; one the last start did not use is said so", () => {
 		// the host booted an hour before T0
