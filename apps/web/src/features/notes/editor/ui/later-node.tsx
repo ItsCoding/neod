@@ -31,7 +31,7 @@ function LaterElement(props: PlateElementProps) {
 		<span
 			className={
 				inline
-					? "mx-0.5 rounded-md border border-border bg-muted px-1.5 text-muted-foreground text-sm"
+					? "mx-0.5 inline-block rounded-md border border-border bg-muted px-1.5 text-muted-foreground text-sm"
 					: "block select-none rounded-md border border-border border-dashed bg-muted/50 px-3 py-2 text-muted-foreground text-sm"
 			}
 			contentEditable={false}
@@ -44,6 +44,7 @@ function LaterElement(props: PlateElementProps) {
 	const body = (
 		<PlateElement
 			{...props}
+			editor={editor}
 			as={inline ? "span" : "div"}
 			// the indent the editor gives its own blocks
 			style={

@@ -101,6 +101,9 @@ const PAGE: Node[] = [
 	// inline with text of its own
 	p(t("a "), el("later_span", [t("marked words")], { neoInline: true }), t("")),
 	box("top"),
+	// blocks an editor inserted carry an id
+	box("with-id", { id: "abcdefgh12" }),
+	el("later_group", [line("id-group")], { id: "abcdefgh13" }),
 	// a later version forgot the marks: a block with blocks in it
 	el("later_group", [line("group"), box("in-group")], { ref: "a-group" }),
 	el("callout", [el("later_group", [line("nested")], { ref: "a-nested" })]),
@@ -120,14 +123,13 @@ const PAGE: Node[] = [
 /** As it can be stored: Yjs has no empty text beside an inline element (the editor keeps one in memory). */
 const asStored = (nodes: Node[]): Node[] =>
 	nodes.map((node) => {
-		const { id: _id, ...rest } = node;
 		const children = node.children;
-		if (!children) return rest;
+		if (!children) return node;
 		const kept =
 			children.length > 1
 				? children.filter((child) => child.text !== "")
 				: children;
-		return { ...rest, children: asStored(kept) };
+		return { ...node, children: asStored(kept) };
 	});
 
 const json = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
