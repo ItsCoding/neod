@@ -683,7 +683,16 @@
 }
 
 /* a choice as a settings row */
-.mm-pick .select {
+.mm-pick .select,
+.mm-pick .mm-keyrow {
 	flex: none;
 	width: 250px;
+}
+.mm-keyrow {
+	display: flex;
+	gap: 8px;
+}
+.mm-keyrow .input {
+	min-width: 0;
+	flex: 1;
 }

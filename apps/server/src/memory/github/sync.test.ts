@@ -186,7 +186,7 @@ describe("what is asked", () => {
 		expect(LOG.join("\n")).not.toContain("MARKERtitle");
 		expect(JSON.stringify(github.status())).not.toContain(OWN);
 		expect(github.status().keys).toEqual([
-			{ owner: "example-user", endsIn: "0000" },
+			{ owner: "example-user", endsIn: "0000", addedAt: NOW },
 		]);
 	});
 
@@ -271,7 +271,12 @@ describe("whose key", () => {
 		fake.forget(OWN);
 		await on();
 		expect(github.status().keys).toEqual([
-			{ owner: "example-user", endsIn: "0000", refusedSince: NOW },
+			{
+				owner: "example-user",
+				endsIn: "0000",
+				addedAt: NOW,
+				refusedSince: NOW,
+			},
 		]);
 		expect(repos()).toMatchObject([{ via: null, problem: "refused" }]);
 		const before = fake.asked.length;

@@ -19,6 +19,7 @@ export const memoryKeys = {
 	timeline: (input: MemoryTimelineRequest) =>
 		["memory", "timeline", input] as const,
 	timelineSettings: ["memory", "timelineSettings"] as const,
+	github: ["memory", "github"] as const,
 	search: (input: MemorySearchRequest) => ["memory", "search", input] as const,
 	conversation: (session: string, at: number) =>
 		["memory", "conversation", session, at] as const,
@@ -69,6 +70,15 @@ export function useComputers(every = POLL_MS) {
 export function useNames(): ReadonlyMap<string, string> {
 	const computers = useComputers().data;
 	return new Map(computers?.map((c) => [c.id, c.name]));
+}
+
+/** Looked at again now and then while it is on: neod asks in the background. */
+export function useGithubStatus() {
+	return useQuery({
+		queryKey: memoryKeys.github,
+		queryFn: () => trpcClient.memory.github.status.query(),
+		refetchInterval: (query) => (query.state.data?.on ? 30_000 : false),
+	});
 }
 
 export function useTimelineSettings() {

@@ -23,7 +23,7 @@ export type GithubState = z.infer<typeof State>;
 
 export type GithubSecrets = Pick<
 	SecretStore,
-	"get" | "put" | "delete" | "list" | "mac"
+	"get" | "put" | "delete" | "list" | "mac" | "updatedAt"
 >;
 
 export function createGithubKeys(
@@ -93,6 +93,7 @@ export function createGithubKeys(
 						{
 							owner,
 							endsIn: token.slice(-4),
+							addedAt: secrets.updatedAt(`${PREFIX}${owner}`) ?? 0,
 							...(since !== undefined && { refusedSince: since }),
 						},
 					];

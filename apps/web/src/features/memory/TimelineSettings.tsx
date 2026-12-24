@@ -1,23 +1,16 @@
 import type { MemoryTimelineSettings } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId } from "react";
+import { useId } from "react";
 import { Select, Switch } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { GithubCard } from "./GithubSettings";
 import { memoryKeys, useComputers, useTimelineSettings } from "./queries";
+import { Group } from "./SettingsGroup";
 import { visible } from "./safe-text";
 
 // What the timeline and the usage screen take and how they show it. Every change is saved at once.
-
-const Group = ({ title, children }: { title: string; children: ReactNode }) => (
-	<section className="card" aria-label={title}>
-		<div className="card-h">
-			<h2 className="card-title">{title}</h2>
-		</div>
-		<div className="card-b">{children}</div>
-	</section>
-);
 
 function Pick({
 	label,
@@ -83,7 +76,7 @@ export function TimelineSettingsCards() {
 				/>
 				<Switch
 					label="Pull requests"
-					desc="Only what your computers see while you work. neod does not ask GitHub or GitLab itself."
+					desc="What your computers see while you work. neod can also ask GitHub, below."
 					checked={collect.prs}
 					onChange={(event) => take({ prs: event.target.checked })}
 				/>
@@ -107,6 +100,8 @@ export function TimelineSettingsCards() {
 					onPick={(v) => void save({ weekStarts: v === "0" ? 0 : 1 })}
 				/>
 			</Group>
+
+			<GithubCard />
 
 			<Group title="Usage">
 				<Switch

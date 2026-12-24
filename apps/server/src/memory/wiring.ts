@@ -95,7 +95,10 @@ function deletedOf(decisions: Pick<DecisionLog, "read">) {
 
 export interface MemoryDeps {
 	db: Db;
-	secrets: Pick<SecretStore, "get" | "put" | "delete" | "list" | "mac">;
+	secrets: Pick<
+		SecretStore,
+		"get" | "put" | "delete" | "list" | "mac" | "updatedAt"
+	>;
 	tokens: TokenService;
 	clock: () => number;
 	/** `NEO_MEMORY_DIR` (`/var/lib/neo/memory`); the other folders of Memory are beside it. */

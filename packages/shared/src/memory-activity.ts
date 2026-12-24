@@ -399,6 +399,7 @@ export const MemoryGithubStatus = z.strictObject({
 			owner: z.string(),
 			/** The last four characters, to tell keys apart. */
 			endsIn: z.string(),
+			addedAt: At,
 			refusedSince: At.optional(),
 		}),
 	),

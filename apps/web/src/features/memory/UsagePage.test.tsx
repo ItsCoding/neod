@@ -23,7 +23,6 @@ vi.mock("@/features/auth/ConfirmDialog", () => ({
 const at = (day: number, hour = 10, minute = 0) =>
 	new Date(2026, 11, day, hour, minute).getTime();
 const NOW = at(23, 10, 14); // a Wednesday
-const HOUR = 3_600_000;
 
 const limit = (over: Partial<MemoryLimit> = {}): MemoryLimit => ({
 	window: "seven_day",

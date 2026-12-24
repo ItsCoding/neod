@@ -33,6 +33,8 @@ export type Api = {
 		timeline: Record<"range" | "place" | "settings", Q> &
 			Record<"noteAdd" | "noteDelete" | "setSettings", M>;
 		usage: Record<"limits" | "spend" | "days", Q>;
+		github: Record<"status", Q> &
+			Record<"setOn" | "setKey" | "removeKey" | "checkNow", M>;
 		storage: Record<"get" | "keepSize" | "deleteSize", Q> &
 			Record<
 				"setKeep" | "delete" | "move" | "stopMove" | "export" | "rebuild",
@@ -78,6 +80,13 @@ export const makeApi = (): Api => ({
 			setSettings: mutate(),
 		},
 		usage: { limits: query(), spend: query(), days: query() },
+		github: {
+			status: query(),
+			setOn: mutate(),
+			setKey: mutate(),
+			removeKey: mutate(),
+			checkNow: mutate(),
+		},
 		storage: {
 			rebuild: mutate(),
 			get: query(),
