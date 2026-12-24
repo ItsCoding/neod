@@ -251,8 +251,8 @@ this server and for each other box. It looks back over stored days; the Processe
   and wrote; an ending container's last minute lands here. **Other programs of the host**: a computer whose services have no
   counter of their own counts them together. **Not from one app**: what the drives did beyond all control groups, such as the
   file system's own notes; a stopping machine's last minute lands here.
-- **Small ones.** Rows that read and wrote under 0.1 GB each are one line, which names them. All lines together add up to
-  "All together".
+- **Small ones.** The five rows that wrote the most are always listed. Further rows that read and wrote under 0.1 GB each
+  are one line, which names them. All lines together add up to "All together".
 - **A box that does not answer** (or runs another release, while it is being updated) shows the stored numbers and until when
   they go. What it did meanwhile is added when it answers again, unless it was also restarted before that.
 - **Storage.** The sums are neod's own data in its database (`/var/lib/neo`): the day, the box, the names of the app and its

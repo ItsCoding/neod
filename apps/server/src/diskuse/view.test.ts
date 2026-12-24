@@ -68,13 +68,24 @@ describe("diskUseRows", () => {
 	test("rows under 0.1 GB are one line, and the sums still add up", () => {
 		const counted = [
 			app("machine", "build", 12),
+			app("machine", "a", 4),
+			app("machine", "b", 3),
+			app("machine", "c", 2),
+			app("machine", "d", 1),
 			app("program", "chrony", 0.01),
 			app("program", "cron", 0.09, 0.09),
 			// reads a lot and writes next to nothing: it stays
 			app("program", "scrub", 0.001, 4),
 		];
 		const { rows, small, writtenBytes, readBytes } = diskUseRows(counted);
-		expect(rows.map((r) => r.name)).toEqual(["build", "scrub"]);
+		expect(rows.map((r) => r.name)).toEqual([
+			"build",
+			"a",
+			"b",
+			"c",
+			"d",
+			"scrub",
+		]);
 		expect(small).toEqual({
 			count: 2,
 			writtenBytes: 0.1 * GB,
@@ -84,6 +95,72 @@ describe("diskUseRows", () => {
 		expect(sum(rows) + (small?.writtenBytes ?? 0)).toBe(writtenBytes);
 		expect(writtenBytes).toBe(sum(counted));
 		expect(readBytes).toBe(4.09 * GB);
+	});
+
+	const tiny = (n: number) =>
+		Array.from({ length: n }, (_, i) =>
+			app("program", `p${i}`, (n - i) / 1000),
+		);
+
+	test("the five that wrote the most are listed, however little that is", () => {
+		const { rows, small, writtenBytes } = diskUseRows([
+			...tiny(8),
+			// a rest row counts among the five like any row
+			app("ended", "", 0.05),
+		]);
+		expect(rows.map((r) => r.name)).toEqual([
+			"Ended containers and builds",
+			"p0",
+			"p1",
+			"p2",
+			"p3",
+		]);
+		expect(small?.names).toEqual(["p4", "p5", "p6", "p7"]);
+		expect(sum(rows) + (small?.writtenBytes ?? 0)).toBeCloseTo(writtenBytes);
+	});
+
+	test("six tiny rows are six rows: folding one saves nothing", () => {
+		const { rows, small } = diskUseRows(tiny(6));
+		expect(rows).toHaveLength(6);
+		expect(small).toBeNull();
+	});
+
+	test("the parts of a row have no such minimum", () => {
+		const { rows } = diskUseRows([
+			app("stack", "ci", 0.03, 0, "ci-a"),
+			app("stack", "ci", 0.02, 0, "ci-b"),
+			app("stack", "ci", 0.01, 0, "ci-c"),
+		]);
+		expect(rows[0]?.parts.map((p) => p.name)).toEqual(["3 smaller containers"]);
+	});
+
+	test("sums of absurd counters stop where the answer can still hold them", () => {
+		const most = Number.MAX_SAFE_INTEGER;
+		const counted: CountedApp[] = [
+			// two parts of one stack, six rows, and more small ones for the folded line
+			...["x", "y"].map((part) => ({
+				kind: "stack" as const,
+				app: "s",
+				part,
+				writtenBytes: most,
+				readBytes: most,
+			})),
+			...["a", "b", "c", "d", "e", "f"].map((name) => ({
+				kind: "machine" as const,
+				app: name,
+				part: "",
+				writtenBytes: most,
+				readBytes: most,
+			})),
+		];
+		const view = diskUseView(deps({ since: NOW, rows: counted }), {
+			box: "local",
+			range: "today",
+		});
+		expect(DiskUseView.parse(view)).toEqual(view);
+		expect(view.writtenBytes).toBe(most);
+		expect(view.readBytes).toBe(most);
+		expect(view.rows.find((r) => r.name === "s")?.writtenBytes).toBe(most);
 	});
 
 	test("one row under 0.1 GB stays a row", () => {
@@ -123,35 +200,6 @@ describe("diskUseRows", () => {
 		expect(big?.parts).toHaveLength(100);
 		expect(big?.parts.at(-1)?.name).toBe("201 smaller containers");
 		expect(sum(big?.parts ?? [])).toBe(300 * GB);
-	});
-
-	test("sums of absurd counters stop where the answer can still hold them", () => {
-		const most = Number.MAX_SAFE_INTEGER;
-		const counted: CountedApp[] = [
-			// two parts of one stack, six rows, and more small ones for the folded line
-			...["x", "y"].map((part) => ({
-				kind: "stack" as const,
-				app: "s",
-				part,
-				writtenBytes: most,
-				readBytes: most,
-			})),
-			...["a", "b", "c", "d", "e", "f"].map((name) => ({
-				kind: "machine" as const,
-				app: name,
-				part: "",
-				writtenBytes: most,
-				readBytes: most,
-			})),
-		];
-		const view = diskUseView(deps({ since: NOW, rows: counted }), {
-			box: "local",
-			range: "today",
-		});
-		expect(DiskUseView.parse(view)).toEqual(view);
-		expect(view.writtenBytes).toBe(most);
-		expect(view.readBytes).toBe(most);
-		expect(view.rows.find((r) => r.name === "s")?.writtenBytes).toBe(most);
 	});
 });
 

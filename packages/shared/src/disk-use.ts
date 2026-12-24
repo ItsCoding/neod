@@ -145,8 +145,12 @@ export const BoxAway = z.strictObject({
 });
 export type BoxAway = z.infer<typeof BoxAway>;
 
-/** A row or part that read and wrote less than this is folded into one line with the others like it. */
+/**
+ * A row or part that read and wrote less than this is folded into one line with the others like it. The
+ * `DISK_USE_ROWS_SHOWN_MIN` rows that wrote the most are listed however little that is.
+ */
 export const DISK_USE_SMALL_BYTES = 1e8;
+export const DISK_USE_ROWS_SHOWN_MIN = 5;
 export const DISK_USE_ROWS_MAX = 500;
 export const DISK_USE_PARTS_MAX = 100;
 export const DISK_USE_SMALL_NAMES_MAX = 50;

@@ -3,6 +3,7 @@ import {
 	DISK_USE_PARTS_MAX,
 	DISK_USE_RANGE_DAYS,
 	DISK_USE_ROWS_MAX,
+	DISK_USE_ROWS_SHOWN_MIN,
 	DISK_USE_SMALL_BYTES,
 	DISK_USE_SMALL_NAMES_MAX,
 	type DiskUseInput,
@@ -33,16 +34,22 @@ const total = (items: readonly Amounts[]): Amounts => ({
 });
 
 /**
- * The items to list, biggest first, at most `max`, and the ones to fold: those under 0.1 GB (when there is more than one, as
- * folding one saves nothing) and what is over `max`.
+ * The items to list, biggest first, at most `max`, and the ones to fold: those under 0.1 GB that are not among the `atLeast`
+ * that wrote the most (when there is more than one, as folding one saves nothing) and what is over `max`.
  */
-function fold<T extends Amounts>(items: T[], max: number): [T[], T[]] {
+function fold<T extends Amounts>(
+	items: T[],
+	max: number,
+	atLeast = 0,
+): [T[], T[]] {
 	const size = (i: T) => Math.max(i.readBytes, i.writtenBytes);
 	const sorted = items.sort(
 		(a, b) => b.writtenBytes - a.writtenBytes || b.readBytes - a.readBytes,
 	);
-	const big = sorted.filter((i) => size(i) >= DISK_USE_SMALL_BYTES);
-	const little = sorted.filter((i) => size(i) < DISK_USE_SMALL_BYTES);
+	const keep = (i: T, at: number) =>
+		at < atLeast || size(i) >= DISK_USE_SMALL_BYTES;
+	const big = sorted.filter(keep);
+	const little = sorted.filter((i, at) => !keep(i, at));
 	const listed = little.length === 1 ? [...big, ...little] : big;
 	const folded = little.length === 1 ? [] : little;
 	return [listed.slice(0, max), [...listed.slice(max), ...folded]];
@@ -89,7 +96,7 @@ export function diskUseRows(
 	}
 	const all = [...apps.values()];
 	const sums = total(all);
-	const [rows, folded] = fold(all, DISK_USE_ROWS_MAX);
+	const [rows, folded] = fold(all, DISK_USE_ROWS_MAX, DISK_USE_ROWS_SHOWN_MIN);
 	for (const row of rows)
 		row.parts = parts(row.parts, row.kind === "panel" ? "units" : "containers");
 	return {
