@@ -171,12 +171,19 @@ export function createIndexer(deps: {
 	/** Throws the index away: it is filled again from the start. */
 	async function drop() {
 		await client.drop();
-		setAll(() => 0);
 		next = null;
 		counts.live = NONE;
 		counts.next = NONE;
 		snapshot = null;
-		compared = true;
+		try {
+			setAll(() => 0);
+		} catch (error) {
+			// the database cannot be written now: the next comparison reads them from the empty index
+			changed = true;
+			deps.log?.("memory: the index's progress could not be reset", {
+				code: codeOf(error),
+			});
+		}
 	}
 
 	/** Removes from both generations; an index that cannot do it is thrown away. */
@@ -227,7 +234,11 @@ export function createIndexer(deps: {
 				session,
 				project,
 			}));
-			if (!(await removeFromIndex([], list))) return;
+			// thrown away: there is nothing left to compare
+			if (!(await removeFromIndex([], list))) {
+				compared = true;
+				return;
+			}
 		}
 		const holds = (list: typeof entries) =>
 			new Map(
@@ -279,9 +290,18 @@ export function createIndexer(deps: {
 			if (await placeAnswers()) fail(s.id, "later");
 			return;
 		}
+		if (rows.length === 0 && !gone.has(s.id)) return fail(s.id, "no-rows");
+		await alone(() => add(to, s, mark, rows));
+	}
+
+	async function add(
+		to: Generation,
+		s: Session,
+		mark: number,
+		rows: MemoryRow[],
+	) {
 		// deleted while it was read
 		if (gone.has(s.id)) return;
-		if (rows.length === 0) return fail(s.id, "no-rows");
 		let reply: Reply;
 		try {
 			reply = await call({
@@ -357,7 +377,7 @@ export function createIndexer(deps: {
 			const restarted = changed;
 			changed = false;
 			try {
-				await compare();
+				await alone(compare);
 			} catch (error) {
 				changed = restarted;
 				throw error;
@@ -383,19 +403,24 @@ export function createIndexer(deps: {
 			}
 		}
 		if (deps.model.state().state === "ready") {
-			if (counts.live.unembedded > 0) return embed("live");
-			if (rebuilt && counts.next.unembedded > 0) return embed("next");
+			if (counts.live.unembedded > 0) return alone(() => embed("live"));
+			if (rebuilt && counts.next.unembedded > 0)
+				return alone(() => embed("next"));
 		}
 		if (
 			rebuilt &&
 			counts.next.unembedded === 0 &&
 			!all.some((s) => usable(s) && s.rows > (rebuilt.get(s.id) ?? 0))
 		) {
-			await call({ op: "swap" });
-			setAll((s) => rebuilt.get(s.id) ?? 0);
-			counts.live = counts.next;
-			counts.next = NONE;
-			next = null;
+			await alone(async () => {
+				// a removal meanwhile may have thrown the index away
+				if (next !== rebuilt) return;
+				await call({ op: "swap" });
+				setAll((s) => rebuilt.get(s.id) ?? 0);
+				counts.live = counts.next;
+				counts.next = NONE;
+				next = null;
+			});
 			return true;
 		}
 		return false;
@@ -438,7 +463,7 @@ export function createIndexer(deps: {
 		while (!stopped) {
 			let more: boolean;
 			try {
-				more = await alone(step);
+				more = await step();
 			} catch (error) {
 				more = await trouble(error).catch((second) => {
 					paused = "unavailable";
@@ -517,12 +542,19 @@ export function createIndexer(deps: {
 		async remove({ projects, sessions: list }) {
 			// marked at once: the queue leaves them, a search drops them
 			for (const session of list) gone.add(session.id);
-			await alone(() =>
-				removeFromIndex(
+			await alone(async () => {
+				const deleted = await removeFromIndex(
 					projects,
 					list.map((s) => ({ session: s.id, project: s.projectId })),
-				),
-			);
+				);
+				if (!deleted || !projects.length) return;
+				// a project's pieces went as a whole: what of it is still stored is read again
+				for (const s of sessions())
+					if (projects.includes(s.projectId) && !gone.has(s.id)) {
+						setIndexed(s.id, 0);
+						next?.delete(s.id);
+					}
+			});
 			wake();
 		},
 		async rebuild() {

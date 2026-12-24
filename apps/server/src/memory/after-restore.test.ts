@@ -478,9 +478,16 @@ describe("without the list of deletions", () => {
 			const again = await restore(copy);
 			await again.memory.restore.run();
 
+			// the search index hears which rows go, before they do
+			const told: string[] = [];
+			again.memory.removal.onRemove(({ sessions }) => {
+				expect(rowOf(again.db, lost)).toBeDefined();
+				told.push(...sessions.map((s) => s.id));
+			});
 			again.memory.restore.answer(false);
 			expect(await again.memory.restore.run()).toBe(true);
 
+			expect(told).toEqual([lost.id]);
 			expect(rowOf(again.db, lost)).toBeUndefined();
 			expect(rowOf(again.db, kept)?.rows).toBe(1);
 			expect(existsSync(fileIn(root, lost))).toBe(false);

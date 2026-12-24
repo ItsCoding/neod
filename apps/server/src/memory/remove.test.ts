@@ -181,7 +181,9 @@ describe("deleting conversations", () => {
 		for (let i = 0; i < 60; i++) made.push(await stored("p1"));
 		const seen: { noted: number; rows: number; files: number; n: number }[] =
 			[];
-		memory.removal.onRemove(async ({ sessions: going }) => {
+		const whole: string[][] = [];
+		memory.removal.onRemove(async ({ projects, sessions: going }) => {
+			if (projects.length) whole.push(projects);
 			seen.push({
 				noted: noted().length,
 				rows: sessions().length,
@@ -192,7 +194,9 @@ describe("deleting conversations", () => {
 		await memory.removal.delete({ by: "everything" });
 		// all are noted before the first one goes, so a restart goes on with all of them
 		expect(seen[0]).toEqual({ noted: 60, rows: 60, files: 60, n: 25 });
-		expect(seen.map((s) => s.n)).toEqual([25, 25, 10]);
+		// at the end the projects that went as a whole, for what a listener holds of them beyond these sessions
+		expect(seen.map((s) => s.n)).toEqual([25, 25, 10, 0]);
+		expect(whole).toEqual([["p1"]]);
 		expect(await files()).toEqual([]);
 	});
 

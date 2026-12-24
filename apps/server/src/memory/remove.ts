@@ -49,6 +49,8 @@ export interface Removal {
 	 * not know. When it throws, nothing more is deleted now.
 	 */
 	onRemove(listener: RemovalListener): () => void;
+	/** Tells the listeners of rows that go without a deletion here (a restore takes them out), before they do. */
+	tell(going: Removing): Promise<void>;
 }
 
 export function createRemoval(deps: {
@@ -207,6 +209,8 @@ export function createRemoval(deps: {
 		for (const projectId of whole)
 			if (!projects.has(projectId))
 				await erase(projectId, [], () => {}, { folder: true });
+		// all of a project: also what of it a listener holds and the database does not know
+		if (whole.size) await tell({ projects: [...whole], sessions: [] });
 		answerWhatIsGone();
 		checkpoint();
 	}
@@ -239,6 +243,8 @@ export function createRemoval(deps: {
 		await erase(projectId, null, () => {
 			db.delete(memoryProject).where(eq(memoryProject.id, projectId)).run();
 		});
+		// once more: rows that arrived between the first telling and the project's end
+		await tell({ projects: [projectId], sessions: [] });
 		checkpoint();
 	}
 
@@ -294,6 +300,7 @@ export function createRemoval(deps: {
 		after: (work) => {
 			tail = Promise.all([tail, work]);
 		},
+		tell,
 		onRemove(listener) {
 			listeners.add(listener);
 			return () => void listeners.delete(listener);

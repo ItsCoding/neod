@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { type MemoryRow, NeoError } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -601,5 +601,157 @@ describe("the indexer", () => {
 			},
 		});
 		expect(logged.join("\n")).not.toContain("Zebra");
+	});
+});
+
+describe("deleting", () => {
+	const going = (session: { id: string; projectId: string }) => ({
+		projects: [],
+		sessions: [session],
+	});
+
+	it("takes a session out, and it does not come back", async () => {
+		const gone = h.session();
+		const stays = h.session();
+		put(gone, "nginx gone");
+		put(stays, "nginx stays");
+		const { indexer, client: index } = await run();
+		await indexer.remove(going(gone));
+		await indexer.settled();
+		expect(await found(index, "nginx")).toEqual(["nginx stays"]);
+		// still in the database here, as before its row goes
+		put(gone, "nginx late");
+		indexer.stored(gone);
+		await indexer.settled();
+		expect(await found(index, "nginx")).toEqual(["nginx stays"]);
+		expect([...indexer.going()]).toEqual([gone.id]);
+	});
+
+	it("does not wait for a read, and what was read meanwhile is not added", async () => {
+		const session = h.session();
+		put(session, "nginx");
+		let deleted = false;
+		const made = make({
+			raw: {
+				read: async (s, from, count) => {
+					if (!deleted) {
+						deleted = true;
+						await made.indexer.remove(going(session));
+					}
+					return raw.read(s, from, count);
+				},
+			},
+		});
+		made.indexer.start();
+		await made.indexer.settled();
+		expect(deleted).toBe(true);
+		expect((await counts(made.client)).pieces).toBe(0);
+	});
+
+	for (const code of ["unreachable", "no-space", "damaged", "timeout"] as const)
+		it(`throws the index away when it cannot delete (${code}), and builds it again`, async () => {
+			const gone = h.session();
+			const stays = h.session();
+			put(gone, "Zebrakennwort");
+			put(stays, "nginx stays");
+			const made = client();
+			const { indexer, client: index } = await run({
+				client: {
+					...made,
+					call: async (request, options) => {
+						if (request.op === "remove") throw new IndexDown(code);
+						return made.call(request, options);
+					},
+				},
+			});
+			indexer.stop();
+			await indexer.remove(going(gone));
+			expect(await readdir(dirs.index)).toEqual([]);
+			expect(indexed(stays)).toBe(0);
+			indexer.start();
+			await indexer.settled();
+			expect(await found(index, "nginx Zebrakennwort")).toEqual([
+				"nginx stays",
+			]);
+			expect(logged.join("\n")).not.toContain("Zebra");
+		});
+
+	it("applies a deletion that was noted before neod started, told before it runs", async () => {
+		const session = h.session();
+		put(session, "nginx");
+		const first = await run();
+		first.indexer.stop();
+		first.client.close();
+		const { indexer, client: index } = make();
+		await indexer.remove(going(session));
+		h.db.delete(memorySession).where(eq(memorySession.id, session.id)).run();
+		indexer.start();
+		await indexer.settled();
+		expect(await found(index, "nginx")).toEqual([]);
+	});
+
+	it("keeps the deletion waiting when the folder cannot be emptied", async () => {
+		const session = h.session();
+		put(session, "nginx");
+		const made = client();
+		const { indexer } = await run({
+			client: {
+				...made,
+				call: async (request, options) => {
+					if (request.op === "remove") throw new IndexDown("failed");
+					return made.call(request, options);
+				},
+				drop: async () => {
+					throw new Error("cannot be emptied");
+				},
+			},
+		});
+		await expect(indexer.remove(going(session))).rejects.toThrow();
+	});
+
+	it("takes a project out as a whole, and reads again what is still there", async () => {
+		const known = h.session("p1");
+		const unknown = h.session("p1");
+		put(known, "nginx known");
+		put(unknown, "nginx unknown");
+		const { indexer, client: index } = await run();
+		indexer.stop();
+		// the database has lost it without anyone being told
+		h.db.delete(memorySession).where(eq(memorySession.id, unknown.id)).run();
+		await indexer.remove({ projects: ["p1"], sessions: [] });
+		expect(await found(index, "nginx")).toEqual([]);
+		expect(indexed(known)).toBe(0);
+		indexer.start();
+		await indexer.settled();
+		expect(await found(index, "nginx")).toEqual(["nginx known"]);
+	});
+
+	it("takes it out of the index in use and of the one being built", async () => {
+		const gone = h.session();
+		const stays = h.session();
+		put(gone, "nginx gone");
+		put(stays, "nginx stays");
+		let held = false;
+		const { indexer, client: index } = await run({
+			raw: {
+				read: async (s, from, count) => {
+					while (held) await new Promise((r) => setTimeout(r, 1));
+					return raw.read(s, from, count);
+				},
+			},
+		});
+		// half built: the new index has one of the two
+		await indexer.rebuild();
+		await indexer.settled();
+		held = true;
+		await indexer.rebuild();
+		await indexer.remove(going(gone));
+		held = false;
+		await indexer.settled();
+		expect(await found(index, "nginx")).toEqual(["nginx stays"]);
+		await indexer.rebuild();
+		await expect.poll(() => indexer.rebuildPercent()).toBeNull();
+		await indexer.settled();
+		expect(await found(index, "nginx")).toEqual(["nginx stays"]);
 	});
 });

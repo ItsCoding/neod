@@ -2,7 +2,11 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type MemoryProjectSummary, memoryKeyName } from "@neo/shared";
+import {
+	type MemoryProjectSummary,
+	type MemoryStorage,
+	memoryKeyName,
+} from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import {
@@ -155,8 +159,22 @@ async function send() {
 	const list = await app.get<MemoryProjectSummary[]>("memory.projects.list");
 	const project = list.find((p) => p.name === NAMES.name)?.id as string;
 	const kept = list.find((p) => p.name === "keeps")?.id as string;
+	await indexed();
 	return { project, kept, laptop };
 }
+
+/** Words and vectors of everything sent are in the search index. */
+const indexed = () =>
+	expect
+		.poll(async () => {
+			const { index } = await app.get<MemoryStorage>("memory.storage.get");
+			return index.paused === null && index.rowsLeft + index.meaningLeft === 0;
+		})
+		.toBe(true);
+
+/** The markers that stand readable in the search index now. */
+const inTheIndex = async (markers: Record<string, string>) =>
+	(await found(markers)).filter((hit) => hit.endsWith("in the index folder"));
 
 /** The sealed key of a project as the database holds it. */
 const sealedKey = (project: string) =>
@@ -191,6 +209,10 @@ test("deleting a project's conversations leaves no text of them anywhere; forget
 			"repository in the tables",
 		]),
 	);
+
+	// the index holds the text itself: what is deleted has to leave it
+	const { title, ...rows } = CONTENT;
+	expect(await inTheIndex(rows)).toHaveLength(Object.keys(rows).length);
 
 	await app.confirm();
 	await app.run("memory.storage.delete", { by: "project", project });
@@ -227,4 +249,44 @@ test("deleting a project's conversations leaves no text of them anywhere; forget
 	expect(
 		(await filesBelow(raw)).filter((f) => f.startsWith(kept)),
 	).toHaveLength(1);
+}, 60_000);
+
+test("deleting by computer and by age, and forgetting, leave no text in the search index", async () => {
+	const laptop = await app.computer("laptop");
+	const tower = await app.computer("tower");
+	const site = laptop.folder("site");
+	await site.answer("yes");
+	await site.send("ext-1", [message("u1", "MARKERlaptop7qzibis")]);
+	const other = tower.folder("other");
+	await other.answer("yes");
+	await other.send("ext-2", [message("u1", "MARKERold7qzegret", 400)]);
+	await other.send("ext-3", [message("u1", "MARKERnew7qzcrane")]);
+	const markers = {
+		laptop: "MARKERlaptop7qzibis",
+		old: "MARKERold7qzegret",
+		new: "MARKERnew7qzcrane",
+	};
+	await indexed();
+	expect(await inTheIndex(markers)).toHaveLength(3);
+
+	await app.confirm();
+	await app.run("memory.storage.delete", {
+		by: "device",
+		device: laptop.device,
+	});
+	expect(await inTheIndex(markers)).toEqual([
+		"old in the index folder",
+		"new in the index folder",
+	]);
+
+	await app.confirm();
+	await app.run("memory.storage.delete", { by: "age", months: 6 });
+	expect(await inTheIndex(markers)).toEqual(["new in the index folder"]);
+
+	const [project] = (
+		await app.get<MemoryProjectSummary[]>("memory.projects.list")
+	).filter((p) => p.name === "other");
+	await app.confirm();
+	await app.run("memory.projects.forget", { project: project?.id as string });
+	expect(await inTheIndex(markers)).toEqual([]);
 }, 60_000);

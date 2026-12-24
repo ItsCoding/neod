@@ -410,6 +410,29 @@ describe("search in the app", () => {
 		]);
 	});
 
+	it("does not return what the keep time's round or the owner deleted", async () => {
+		const laptop = await app.computer("laptop");
+		const demo = laptop.folder("demo");
+		await demo.answer("yes");
+		const DAY = 24 * 60 * 60_000;
+		await demo.send("ext-old", [
+			row("u1", "nginx a year ago", { at: app.h.clock.now - 200 * DAY }),
+		]);
+		await demo.send("ext-new", [
+			row("u1", "nginx today", { at: app.h.clock.now - 1000 }),
+		]);
+		await indexed();
+		expect(texts(await search({ q: "nginx" }))).toHaveLength(2);
+		await app.confirm();
+		await app.run("memory.storage.setKeep", { keepMonths: 3 });
+		await expect
+			.poll(async () => texts(await search({ q: "nginx" })))
+			.toEqual(["nginx today"]);
+		await app.confirm();
+		await app.run("memory.storage.delete", { by: "everything" });
+		expect(texts(await search({ q: "nginx" }))).toEqual([]);
+	});
+
 	it("gives Search is not ready yet when the index cannot be reached, and keeps the question out of everything", async () => {
 		await app.h.close();
 		app = await startMemoryApp(join(dir, "other"), {

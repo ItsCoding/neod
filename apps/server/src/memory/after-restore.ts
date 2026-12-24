@@ -160,7 +160,9 @@ export function createAfterRestore(deps: {
 	/** Whether the list of decisions is there and can be read. */
 	listed: boolean;
 	log?: Log;
-}): AfterRestore & { follow(removal: Pick<Removal, "onRemove">): void } {
+}): AfterRestore & {
+	follow(removal: Pick<Removal, "onRemove" | "tell">): void;
+} {
 	const { db, record, places, restoredDir } = deps;
 
 	// neod's own from the start: the root swap of a restore would make a missing one root's, and neod could not read it
@@ -265,6 +267,8 @@ export function createAfterRestore(deps: {
 		}
 	}
 
+	let heard: Pick<Removal, "tell"> | undefined;
+
 	async function finish(): Promise<boolean> {
 		try {
 			if (open === "unknown") open = detect();
@@ -286,13 +290,23 @@ export function createAfterRestore(deps: {
 				asking = true;
 				return false;
 			}
-			if (putBack === false)
-				for (const session of missing)
-					db.delete(memorySession)
+			if (putBack === false) {
+				const taken = missing.filter((session) =>
+					db
+						.select({ id: memorySession.id })
+						.from(memorySession)
 						.where(
 							and(eq(memorySession.id, session.id), gt(memorySession.rows, 0)),
 						)
+						.get(),
+				);
+				// what else holds their text hears of it first
+				if (taken.length) await heard?.tell({ projects: [], sessions: taken });
+				for (const session of taken)
+					db.delete(memorySession)
+						.where(eq(memorySession.id, session.id))
 						.run();
+			}
 			if (copy) await putBackStrangers(new Set(sessions.map((s) => s.id)));
 			asking = false;
 			// the backup still has it; here it would hold what is deleted from now on
@@ -337,6 +351,7 @@ export function createAfterRestore(deps: {
 			return running;
 		},
 		follow(removal) {
+			heard = removal;
 			// what is deleted while this is open goes from the backup's copy too
 			removal.onRemove(async ({ projects, sessions }) => {
 				for (const project of projects)
