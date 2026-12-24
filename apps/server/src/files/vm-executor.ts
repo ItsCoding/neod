@@ -48,8 +48,11 @@ export interface SshExecutorOptions {
 }
 
 export interface SshExecutor extends FilesExecutor {
-	/** Whether the machine can run the helper (asks once, then remembers; a "no" is asked again after a short while). */
-	probe(): Promise<NodeProbe>;
+	/**
+	 * Whether the machine can run the helper (asks once, then remembers; a "no" is asked again after a short while).
+	 * `fresh` asks the machine again whatever is remembered; calls that run at once ask once.
+	 */
+	probe(options?: { fresh?: boolean }): Promise<NodeProbe>;
 }
 
 /** A failure of the driver (a machine that is stopped, ssh refused) as the "cannot be reached" of the file service. */
@@ -136,14 +139,21 @@ export function createSshExecutor(options: SshExecutorOptions): SshExecutor {
 		if (!exit) {
 			throw new HelperUnavailable(`${machine} did not answer in time`);
 		}
-		if (exit.failure) throw new HelperUnavailable(exit.failure.message);
+		// the cause tells a changed host key from a machine that does not answer
+		if (exit.failure) {
+			throw new HelperUnavailable(exit.failure.message, {
+				cause: exit.failure,
+			});
+		}
 		return parseProbe(Buffer.concat(chunks).toString("utf8"));
 	}
 
-	const probe = (): Promise<NodeProbe> => {
-		if (known?.probe.ok) return Promise.resolve(known.probe);
-		if (known && clock() - known.at < MISSING_TTL_MS) {
-			return Promise.resolve(known.probe);
+	const probe = (options?: { fresh?: boolean }): Promise<NodeProbe> => {
+		if (!options?.fresh) {
+			if (known?.probe.ok) return Promise.resolve(known.probe);
+			if (known && clock() - known.at < MISSING_TTL_MS) {
+				return Promise.resolve(known.probe);
+			}
 		}
 		asking ??= ask()
 			.then((result) => {

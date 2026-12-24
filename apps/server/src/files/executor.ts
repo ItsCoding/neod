@@ -11,8 +11,8 @@ import {
 
 /** The helper could not be reached or gave no answer (the socket is not there, the process died): not a file system error. */
 export class HelperUnavailable extends Error {
-	constructor(message: string) {
-		super(message);
+	constructor(message: string, options?: ErrorOptions) {
+		super(message, options);
 		this.name = "HelperUnavailable";
 	}
 }
