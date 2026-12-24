@@ -4,7 +4,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { createKeeper, unsentRecords } from "./editor/unsent";
+import { createKeeper, setPlace, unsentRecords } from "./editor/unsent";
 import { makeNote } from "./fake-api";
 import { UnsentNotice } from "./UnsentNotice";
 
@@ -44,6 +44,7 @@ const show = (nodes: NoteNode[], readOnly = false, treeAt = Date.now() + 1) =>
 
 beforeEach(() => {
 	localStorage.clear();
+	setPlace("neod-one");
 	copied.text = [];
 	copied.works = true;
 });

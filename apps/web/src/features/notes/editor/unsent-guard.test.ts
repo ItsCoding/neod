@@ -144,20 +144,19 @@ describe("the kept copy", () => {
 		expect(unsentText(NOTE)).toBe("charlie");
 	});
 
-	it("is not sent to another neod at the same address, and its text is not shown", async () => {
+	it("goes to its page also when the Notes got a new id: a page that is here is the page it was typed into", async () => {
 		server = serverWith("Mine");
 		const tab = await open();
 		lose();
-		tab.type(" private words");
+		tab.type(" kept words");
 		await wait(500);
 		tab.kill();
 		setPlace("neod-two");
-		const other = serverWith("Theirs");
-		await open(other);
+		server.reachable = true;
+		await open();
 		await wait();
-		expect(textOf(other.doc)).toBe("Theirs");
-		expect(unsentText(NOTE)).toBe("");
-		expect(unsentRecords(NOTE)).toHaveLength(1);
+		expect(textOf(server.doc)).toBe("Mine kept words");
+		expect(unsentRecords(NOTE)).toEqual([]);
 	});
 
 	it("is not sent by itself once the server went back to an older state", async () => {
@@ -206,6 +205,24 @@ describe("the kept copy", () => {
 		await wait();
 		expect(unsentText(NOTE)).toBe("typed offline");
 		expect(unsentRecords(NOTE)).toMatchObject([{ stale: true }]);
+	});
+
+	it("keeps both when a second block goes after the first", async () => {
+		server = serverWith("Keep", "One", "Two");
+		const tab = await open();
+		for (const [words, at] of [
+			[" first loss", 1],
+			[" second loss", 1],
+		] as const) {
+			lose();
+			tab.type(words, at);
+			await wait(500);
+			root(server.doc).delete(at, 1);
+			comeBack();
+			await wait();
+		}
+		expect(unsentText(NOTE)).toContain("first loss");
+		expect(unsentText(NOTE)).toContain("second loss");
 	});
 
 	it("of an old and a new tab both reach the page, each once", async () => {

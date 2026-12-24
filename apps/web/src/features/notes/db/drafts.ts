@@ -1,11 +1,6 @@
 // What is typed for an entry's page before the page is there. It is kept in this browser until the page's kept copy holds
 // it, or the server does, so that closing the panel, a reload or a page that could not be made loses nothing.
-import {
-	currentPlace,
-	isElsewhere,
-	notifyUnsent,
-	unsentRecords,
-} from "../editor/unsent";
+import { currentPlace, notifyUnsent, unsentRecords } from "../editor/unsent";
 
 const PREFIX = "neo.notes.entry-draft.";
 const CLAIM = "neo.notes.draft-claim.";
@@ -20,12 +15,20 @@ type Draft = {
 	at: number;
 };
 
+// Every box that takes text for an entry has a draft of its own (two blocks of a database, two tabs), so that one never
+// writes over what another holds. They are all typed into the page, each once.
 /** Also when the browser refuses to store: the draft then lasts as long as this window. */
 const memory = new Map<string, Draft>();
 /** Drafts the browser would not take: the window's copy is the newer one. */
 const refused = new Set<string>();
 /** Drafts that are in a page of this window and still stored, because nothing else holds them yet. */
 const given = new Set<string>();
+/** The boxes of this window that are there now, and the draft each of them writes. */
+const open = new Map<string, { entryId: string; box: string }>();
+
+/** Entry ids hold no dot. A draft without a box is one of its own. */
+const nameOf = (entryId: string, box: string) =>
+	box === "" ? entryId : `${entryId}.${box}`;
 
 function parse(raw: string | null): Draft | undefined {
 	try {
@@ -36,19 +39,46 @@ function parse(raw: string | null): Draft | undefined {
 	}
 }
 
-function stored(entryId: string): Draft | undefined {
-	if (refused.has(entryId)) return memory.get(entryId);
+function stored(name: string): Draft | undefined {
+	if (refused.has(name)) return memory.get(name);
 	try {
-		return parse(localStorage.getItem(PREFIX + entryId));
+		return parse(localStorage.getItem(PREFIX + name));
 	} catch {
-		return memory.get(entryId);
+		return memory.get(name);
 	}
 }
 
-/** The draft of an entry; empty for one that is in a page already, or that was typed into another neod. */
-export function readDraft(entryId: string): string {
-	const draft = stored(entryId);
-	return !draft || given.has(entryId) || isElsewhere(draft) ? "" : draft.text;
+/** The draft of one box; empty for one that is in a page already. */
+export function readDraft(entryId: string, box = ""): string {
+	const name = nameOf(entryId, box);
+	return given.has(name) ? "" : (stored(name)?.text ?? "");
+}
+
+/**
+ * The draft a box writes: the oldest one that no other box of this window writes, so that what was typed before is shown
+ * and goes on; else a new one. `id` names the box for as long as it is there.
+ */
+export function openBox(entryId: string, id: string): string {
+	const has = open.get(id);
+	if (has?.entryId === entryId) return has.box;
+	const taken = new Set(
+		[...open.values()]
+			.filter((other) => other.entryId === entryId)
+			.map((other) => other.box),
+	);
+	const left = draftsOf(entryId).find((draft) => !taken.has(draft.box));
+	const box = left ? left.box : Math.random().toString(36).slice(2, 8);
+	open.set(id, { entryId, box });
+	return box;
+}
+
+/** The box is there (again). */
+export function holdBox(entryId: string, id: string, box: string): void {
+	open.set(id, { entryId, box });
+}
+
+export function closeBox(id: string): void {
+	open.delete(id);
 }
 
 /** False when this browser would not store it. */
@@ -56,12 +86,14 @@ export function writeDraft(
 	entryId: string,
 	text: string,
 	databaseId: string,
+	box = "",
 ): boolean {
 	if (!text) {
-		clearDraft(entryId);
+		clearDraft(entryId, box);
 		return true;
 	}
-	given.delete(entryId);
+	const name = nameOf(entryId, box);
+	given.delete(name);
 	const draft: Draft = {
 		v: 2,
 		text,
@@ -69,25 +101,26 @@ export function writeDraft(
 		place: currentPlace(),
 		at: Date.now(),
 	};
-	memory.set(entryId, draft);
+	memory.set(name, draft);
 	let kept = true;
 	try {
-		localStorage.setItem(PREFIX + entryId, JSON.stringify(draft));
-		refused.delete(entryId);
+		localStorage.setItem(PREFIX + name, JSON.stringify(draft));
+		refused.delete(name);
 	} catch {
-		refused.add(entryId);
+		refused.add(name);
 		kept = false;
 	}
 	notifyUnsent();
 	return kept;
 }
 
-export function clearDraft(entryId: string): void {
-	memory.delete(entryId);
-	refused.delete(entryId);
-	given.delete(entryId);
+export function clearDraft(entryId: string, box = ""): void {
+	const name = nameOf(entryId, box);
+	memory.delete(name);
+	refused.delete(name);
+	given.delete(name);
 	try {
-		localStorage.removeItem(PREFIX + entryId);
+		localStorage.removeItem(PREFIX + name);
 	} catch {
 		// Nothing was stored.
 	}
@@ -95,8 +128,18 @@ export function clearDraft(entryId: string): void {
 }
 
 /** It is in a page, but nothing is stored that holds it: it stays until the server does, and is not typed again. */
-export function givenDraft(entryId: string): void {
-	given.add(entryId);
+export function givenDraft(entryId: string, box = ""): void {
+	given.add(nameOf(entryId, box));
+}
+
+/** The drafts of an entry that are in no page yet, the oldest first. */
+export function draftsOf(entryId: string): KeptDraft[] {
+	return drafts()
+		.filter(
+			(draft) =>
+				draft.entryId === entryId && !given.has(nameOf(entryId, draft.box)),
+		)
+		.sort((a, b) => a.at - b.at);
 }
 
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -146,8 +189,10 @@ export async function claimDraft(
 const parseTab = (raw: string | null): string | undefined =>
 	(JSON.parse(raw ?? "null") as { tab?: string } | null)?.tab;
 
+export type KeptDraft = Draft & { entryId: string; box: string };
+
 /** Every draft of this browser, with what says where it belongs. */
-export function drafts(): (Draft & { entryId: string })[] {
+export function drafts(): KeptDraft[] {
 	const found = new Map<string, Draft>();
 	try {
 		for (let i = 0; i < localStorage.length; i++) {
@@ -159,11 +204,14 @@ export function drafts(): (Draft & { entryId: string })[] {
 	} catch {
 		// Nothing is stored here.
 	}
-	for (const entryId of refused) {
-		const draft = memory.get(entryId);
-		if (draft) found.set(entryId, draft);
+	for (const name of refused) {
+		const draft = memory.get(name);
+		if (draft) found.set(name, draft);
 	}
-	return [...found].map(([entryId, draft]) => ({ ...draft, entryId }));
+	return [...found].map(([name, draft]) => {
+		const [entryId = "", box = ""] = name.split(".");
+		return { ...draft, entryId, box };
+	});
 }
 
 /** The entries of this database with text typed here that may not be in their page yet. */
@@ -171,11 +219,9 @@ export function waitingEntries(databaseId: string): string[] {
 	const found = new Set<string>();
 	for (const record of unsentRecords()) {
 		if (record.databaseId !== databaseId || !record.entryId) continue;
-		if (!record.refused && !record.stale && !isElsewhere(record))
-			found.add(record.entryId);
+		if (!record.refused && !record.stale) found.add(record.entryId);
 	}
 	for (const draft of drafts())
-		if (draft.databaseId === databaseId && !isElsewhere(draft))
-			found.add(draft.entryId);
+		if (draft.databaseId === databaseId) found.add(draft.entryId);
 	return [...found];
 }

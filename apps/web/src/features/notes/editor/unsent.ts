@@ -75,9 +75,12 @@ export function setPlace(next: string | undefined): void {
 
 export const currentPlace = () => place;
 
-/** Typed into another neod than the one at this address now. */
+/**
+ * Asked only of what is for a page (or database) this Notes does not have: page ids are random and exist in one Notes,
+ * so what is for one that is here belongs here, whatever it says.
+ */
 export const isElsewhere = (kept: { place?: string }) =>
-	kept.place !== undefined && kept.place !== place;
+	kept.place === undefined || kept.place !== place;
 
 /** Told when a copy appears, changes or goes, in this tab or another one. */
 export function watchUnsent(listener: () => void): () => void {
@@ -146,17 +149,9 @@ export function discardRecords(records: readonly UnsentRecord[]): void {
 	changed();
 }
 
-/** Removes what belongs to another neod; what was typed into this one stays. */
-export function discardElsewhere(): void {
-	for (const record of unsentRecords())
-		if (isElsewhere(record)) removeUnchanged(record.key, record.raw);
-	changed();
-}
-
-/** The words that are kept of a page. Never those of another neod. */
+/** The words that are kept of a page that is here. */
 export function unsentText(noteId: string): string {
 	const texts = unsentRecords(noteId)
-		.filter((record) => !isElsewhere(record))
 		.map((record) => record.text)
 		.filter(Boolean);
 	return [...new Set(texts)].join("\n");
@@ -171,11 +166,11 @@ type Item = {
 	content: { str?: string; type?: object };
 };
 
-/** The words in `doc` beyond `held`, one line per block, and where they are. */
+/** What `doc` holds of typed letters beyond `held`: where they are, and on request the words, one line per block. */
 function typedBeyond(doc: Y.Doc, held: Vector) {
 	const ranges: Range[] = [];
-	const walk = (type: object): string => {
-		let out = "";
+	const parts: string[] = [];
+	const walk = (type: object) => {
 		let item = (type as unknown as { _start: Item | null })._start;
 		for (; item; item = item.right) {
 			if (item.deleted) continue;
@@ -184,32 +179,65 @@ function typedBeyond(doc: Y.Doc, held: Vector) {
 				const { client, clock } = item.id;
 				const from = Math.max(clock, held.get(client) ?? 0);
 				if (from >= clock + item.length) continue;
-				out += str.slice(from - clock);
+				parts.push(from === clock ? str : str.slice(from - clock));
 				ranges.push({ client, clock: from, end: clock + item.length });
 			} else if (nested) {
-				const inner = walk(nested);
-				if (inner === "") continue;
-				if (out !== "" && !out.endsWith("\n")) out += "\n";
-				out += `${inner}\n`;
+				const before = parts.length;
+				walk(nested);
+				// A block with typed words in it is a line of its own.
+				if (parts.length === before) continue;
+				if (before > 0 && parts[before - 1] !== "\n")
+					parts.splice(before, 0, "\n");
+				if (parts[parts.length - 1] !== "\n") parts.push("\n");
 			}
 		}
-		return out;
 	};
-	const text = walk(doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText))
-		.replace(/\n{2,}/g, "\n")
-		.trim();
+	walk(doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText));
+	const text = () =>
+		parts
+			.join("")
+			.replace(/\n{2,}/g, "\n")
+			.trim();
 	return { text, ranges };
 }
 
-/** Whether every place of `wanted` is among `there`. */
-function covers(there: Range[], wanted: Range): boolean {
-	let at = wanted.clock;
-	const sorted = there
-		.filter((r) => r.client === wanted.client)
-		.sort((a, b) => a.clock - b.clock);
-	for (const range of sorted)
-		if (range.clock <= at) at = Math.max(at, range.end);
-	return at >= wanted.end;
+/** The places of each writer, sorted, and joined where they touch: each question then is one search. */
+type Spans = Map<number, Range[]>;
+
+function spansOf(ranges: Iterable<Range>): Spans {
+	const spans: Spans = new Map();
+	for (const range of ranges) {
+		const of = spans.get(range.client);
+		if (of) of.push({ ...range });
+		else spans.set(range.client, [{ ...range }]);
+	}
+	for (const [client, of] of spans) {
+		of.sort((a, b) => a.clock - b.clock);
+		const joined: Range[] = [];
+		for (const range of of) {
+			const last = joined[joined.length - 1];
+			if (last && range.clock <= last.end)
+				last.end = Math.max(last.end, range.end);
+			else joined.push(range);
+		}
+		spans.set(client, joined);
+	}
+	return spans;
+}
+
+/** Whether every place of `wanted` is among `spans`. */
+function covers(spans: Spans, wanted: Range): boolean {
+	const of = spans.get(wanted.client) ?? [];
+	// the last span that starts at or before it
+	let low = 0;
+	let high = of.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if ((of[middle] as Range).clock <= wanted.clock) low = middle + 1;
+		else high = middle;
+	}
+	const span = of[low - 1];
+	return span !== undefined && span.end >= wanted.end;
 }
 
 const vectorBytes = (vector: Vector) => {
@@ -232,7 +260,7 @@ const contains = (has: Vector, wanted: Iterable<[number, number]>) => {
  * Whether the copy can go into `doc` as it is: the server, or the document it is about to get, has what it builds on,
  * nothing of it would wait for data that is missing, and every letter of it that is new here would be in the page to read.
  */
-function fits(doc: Y.Doc, server: Vector, record: Stored): boolean {
+export function fits(doc: Y.Doc, server: Vector, record: Stored): boolean {
 	// What the document holds beyond the server's word came from the server or goes there on the same connection.
 	const has = new Map(server);
 	for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc)))
@@ -244,22 +272,21 @@ function fits(doc: Y.Doc, server: Vector, record: Stored): boolean {
 		Y.applyUpdate(trial, Y.encodeStateAsUpdate(doc));
 		Y.applyUpdate(trial, update);
 		if (trial.store.pendingStructs || trial.store.pendingDs) return false;
-		const there = typedBeyond(trial, new Map()).ranges;
 		const { structs, ds } = Y.decodeUpdate(update);
+		// Each letter the copy brings is to be read in the page, or was deleted again by the copy itself.
+		const there = typedBeyond(trial, new Map()).ranges;
+		for (const [client, items] of ds.clients)
+			for (const d of items)
+				there.push({ client, clock: d.clock, end: d.clock + d.len });
+		const spans = spansOf(there);
 		for (const struct of structs) {
 			const item = struct as unknown as Item;
 			if (item.content?.str === undefined) continue;
 			const { client, clock } = item.id;
-			const removed = (ds.clients.get(client) ?? []).map((d) => ({
-				client,
-				clock: d.clock,
-				end: d.clock + d.len,
-			}));
-			let at = Math.max(clock, has.get(client) ?? 0);
-			for (; at < clock + item.length; at++) {
-				const one = { client, clock: at, end: at + 1 };
-				if (!covers(removed, one) && !covers(there, one)) return false;
-			}
+			const from = Math.max(clock, has.get(client) ?? 0);
+			const end = clock + item.length;
+			if (from < end && !covers(spans, { client, clock: from, end }))
+				return false;
 		}
 		return true;
 	} catch {
@@ -322,7 +349,7 @@ export function createKeeper(
 		timer = undefined;
 		wrote = Date.now();
 		const stored = store(key, {
-			...record(typedBeyond(ydoc, held).text),
+			...record(typedBeyond(ydoc, held).text()),
 			...(refused ? { refused } : null),
 		});
 		// What was taken over is in this copy now.
@@ -339,7 +366,9 @@ export function createKeeper(
 	const keepLost = (text: string) => {
 		if (!text) return;
 		const lost = { ...record(text), update: "", stale: true };
-		onStored?.(store(`${key}.lost`, lost));
+		// One of its own each time: a later loss does not write over an earlier one.
+		const at = `${key}.lost-${Math.random().toString(36).slice(2, 8)}`;
+		onStored?.(store(at, lost));
 		changed();
 	};
 
@@ -365,7 +394,6 @@ export function createKeeper(
 					!kept.refused &&
 					!kept.stale &&
 					kept.key !== key &&
-					!isElsewhere(kept) &&
 					absorbed.get(kept.key) !== kept.raw,
 			);
 			// One copy can build on what another brings: as long as one more goes in.
@@ -390,10 +418,11 @@ export function createKeeper(
 			if (!own && absorbed.size === 0) return;
 			const was = typedBeyond(ydoc, held);
 			if (was.ranges.length === 0) return;
+			// Read before the change: afterwards they may be gone.
+			const words = was.text();
 			return () => {
-				const now = typedBeyond(ydoc, new Map()).ranges;
-				if (!was.ranges.every((range) => covers(now, range)))
-					keepLost(was.text);
+				const now = spansOf(typedBeyond(ydoc, new Map()).ranges);
+				if (!was.ranges.every((range) => covers(now, range))) keepLost(words);
 			};
 		},
 		/** Something was typed. */

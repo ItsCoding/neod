@@ -9,6 +9,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { installEditorDom } from "../editor/test-dom";
@@ -57,6 +58,29 @@ const page = (readOnly = false, key = "a") => (
 		pageId={PAGE}
 		pageTrashed={() => false}
 		readOnly={readOnly}
+		visible
+	/>
+);
+
+/** A box for an entry that has no page yet. */
+const waiting = (key: string, opening: Promise<string>) => (
+	<EntryPage
+		createSocket={server.createSocket}
+		databaseId={DB}
+		deleted={false}
+		entryId={ENTRY}
+		history={false}
+		key={key}
+		notify={() => {}}
+		now={Date.now}
+		onHistory={() => {}}
+		onPagesChanged={() => {}}
+		onPending={() => {}}
+		online
+		openPage={() => opening}
+		pageId={null}
+		pageTrashed={() => false}
+		readOnly={false}
 		visible
 	/>
 );
@@ -195,17 +219,67 @@ describe("a draft for an entry's page", () => {
 		expect(times(onServer(), "Full up")).toBe(1);
 	});
 
-	it("of another neod at this address is neither shown nor typed", async () => {
-		writeDraft(ENTRY, "Theirs", DB);
+	it("is typed where this database is, also when the Notes got a new id (a database from before)", async () => {
+		writeDraft(ENTRY, "Mine after all", DB);
 		setPlace("neod-two");
 		render(page());
-		await screen.findByRole(
-			"textbox",
-			{ name: "Note text" },
-			{ timeout: 5000 },
+		await waitFor(() => expect(onServer()).toContain("Mine after all"));
+	});
+
+	it("is shown, and not written over, while it is not known yet which Notes this is", async () => {
+		writeDraft(ENTRY, "Typed before", DB);
+		setPlace(undefined);
+		render(waiting("a", new Promise<string>(() => {})));
+		const box = await screen.findByRole("textbox", { name: "Page text" });
+		expect((box as HTMLTextAreaElement).value).toBe("Typed before");
+	});
+
+	it("of two boxes without a page yet: each text reaches the page, once", async () => {
+		let made = (_: string) => {};
+		const opening = new Promise<string>((done) => {
+			made = done;
+		});
+		render(
+			<>
+				{waiting("a", opening)}
+				{waiting("b", opening)}
+			</>,
 		);
-		await pause(300);
-		expect(onServer()).toBe("");
-		expect(screen.queryByDisplayValue("Theirs")).toBeNull();
+		const [first, second] = await screen.findAllByRole("textbox", {
+			name: "Page text",
+		});
+		await userEvent.type(first as HTMLElement, "From the first");
+		await userEvent.type(second as HTMLElement, "From the second");
+		expect((first as HTMLTextAreaElement).value).toBe("From the first");
+		made(PAGE);
+		await waitFor(() => expect(onServer()).toContain("From the second"));
+		await waitFor(() => expect(onServer()).toContain("From the first"));
+		await pause(1800);
+		expect(times(onServer(), "From the first")).toBe(1);
+		expect(times(onServer(), "From the second")).toBe(1);
+		expect(localStorage.length).toBe(0);
+	});
+
+	it("of two boxes is still there after a reload, and reaches the page once", async () => {
+		const never = new Promise<string>(() => {});
+		const view = render(
+			<>
+				{waiting("a", never)}
+				{waiting("b", never)}
+			</>,
+		);
+		const [first, second] = await screen.findAllByRole("textbox", {
+			name: "Page text",
+		});
+		await userEvent.type(first as HTMLElement, "Kept one");
+		await userEvent.type(second as HTMLElement, "Kept two");
+		view.unmount();
+		render(page());
+		await waitFor(() => expect(onServer()).toContain("Kept two"));
+		await waitFor(() => expect(onServer()).toContain("Kept one"));
+		await pause(1800);
+		expect(times(onServer(), "Kept one")).toBe(1);
+		expect(times(onServer(), "Kept two")).toBe(1);
+		expect(localStorage.length).toBe(0);
 	});
 });

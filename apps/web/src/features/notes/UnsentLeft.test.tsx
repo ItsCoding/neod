@@ -42,7 +42,11 @@ function mount(nodes: NoteNode[], deletedAt: number | null = null) {
 	return render(
 		<QueryClientProvider client={new QueryClient()}>
 			<NotesApiContext.Provider value={api}>
-				<UnsentNotice nodes={nodes} readOnly={false} treeAt={10} />
+				<UnsentNotice
+					nodes={nodes}
+					readOnly={false}
+					treeAt={Date.now() + 1}
+				/>
 			</NotesApiContext.Provider>
 		</QueryClientProvider>,
 	);
