@@ -125,14 +125,35 @@ export function EntryPanel({
 		return () => onDialogOpenChange(false);
 	}, [open, windowed, onDialogOpenChange]);
 
+	/** Whether the last editor that had the keyboard is the panel's. */
+	const inside = useRef(false);
+	useEffect(() => {
+		if (!open) return;
+		const onFocus = (event: FocusEvent) => {
+			const target = event.target as Element;
+			if (panelRef.current?.contains(target)) inside.current = true;
+			else if (target.closest("[data-slate-editor]")) inside.current = false;
+		};
+		onFocus({ target: document.activeElement ?? document.body } as never);
+		document.addEventListener("focusin", onFocus);
+		return () => document.removeEventListener("focusin", onFocus);
+	}, [open, panelRef]);
+
 	// Escape closes the innermost thing: whatever is open inside has taken the key before it arrives here.
 	useEffect(() => {
 		if (!open) return;
 		const onKeyDown = (event: globalThis.KeyboardEvent) => {
 			if (event.key !== "Escape" || event.defaultPrevented || busy.current)
 				return;
-			const target = event.target as Node;
-			if (target !== document.body && !panelRef.current?.contains(target))
+			const target = event.target as Element;
+			// A block that is selected has the keyboard in a hidden field of its editor, outside the panel.
+			const selected =
+				inside.current && target.classList.contains("slate-shadow-input");
+			if (
+				!selected &&
+				target !== document.body &&
+				!panelRef.current?.contains(target)
+			)
 				return;
 			if (!layer.isActive()) return;
 			event.preventDefault();
