@@ -12,6 +12,10 @@ const root = fileURLToPath(new URL("../../../../../", import.meta.url));
 const STORE_FILES =
 	/^apps\/server\/src\/memory\/index\/(engine|per-project|vec1|sqlite-vec|sqlite-errors|train-child|progress|database-words)(\.test)?\.ts$/;
 
+/** What reads the owner's commands and files of secrets names their programs, `sqlite3` among them. */
+const READERS =
+	/^packages\/shared\/src\/memory-(code|reach|values)(\.test)?\.ts$/;
+
 async function filesBelow(path: string): Promise<string[]> {
 	const entries = await readdir(join(root, path), {
 		recursive: true,
@@ -50,10 +54,18 @@ describe("the search database", () => {
 		expect(index.length).toBeGreaterThan(10);
 		expect(app.length).toBeGreaterThan(3);
 		expect(shared.length).toBeGreaterThan(0);
-		expect(await naming(server, /vec1|sqlite-?vec|fts5/i)).toEqual([]);
+		const readers = shared.filter((file) => READERS.test(file));
+		expect(
+			await naming([...server, ...readers], /vec1|sqlite-?vec|fts5/i),
+		).toEqual([]);
 		expect(
 			await naming(
-				[...index, ...app, ...shared, "docs/memory.md"],
+				[
+					...index,
+					...app,
+					...shared.filter((file) => !READERS.test(file)),
+					"docs/memory.md",
+				],
 				/sqlite|vec1|fts5/i,
 			),
 		).toEqual([]);
