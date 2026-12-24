@@ -302,7 +302,7 @@ function BoxNotes({
 	const good = revisions.data?.find((r) => r.result === "succeeded");
 	if (!far) return null;
 	return (
-		<div className="stack-12 mb12">
+		<div className="bx-away">
 			{isAway(stack) ? (
 				<AwayBoxes entries={[stack]} boxes={boxes}>
 					{(box) => (

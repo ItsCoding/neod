@@ -201,22 +201,26 @@ export function BoxLost({ box, jobId }: { box: string; jobId: string }) {
 		onError: (error) => toast.error(`Could not cancel on ${box}`, error),
 	});
 	return (
-		<Banner
-			kind="warn"
-			title={`The connection to ${box} was lost`}
-			action={
-				<Button
-					size="sm"
-					disabled={cancel.isSuccess}
-					loading={cancel.isPending}
-					onClick={() => cancel.mutate()}
-				>
-					Cancel the deploy
-				</Button>
-			}
-		>
-			The deploy keeps running on {box}. neod looks at it again as soon as {box}{" "}
-			answers, and carries on from where it is. You do not need to do anything.
-		</Banner>
+		// the wrapper puts the button under the text on a phone
+		<div className="bx-away">
+			<Banner
+				kind="warn"
+				title={`The connection to ${box} was lost`}
+				action={
+					<Button
+						size="sm"
+						disabled={cancel.isSuccess}
+						loading={cancel.isPending}
+						onClick={() => cancel.mutate()}
+					>
+						Cancel the deploy
+					</Button>
+				}
+			>
+				The deploy keeps running on {box}. neod looks at it again as soon as{" "}
+				{box} answers, and carries on from where it is. You do not need to do
+				anything.
+			</Banner>
+		</div>
 	);
 }

@@ -101,6 +101,7 @@ function renderWizard() {
 			</ConfirmProvider>
 		</QueryClientProvider>,
 	);
+	return queryClient;
 }
 
 type User = ReturnType<typeof userEvent.setup>;
@@ -177,6 +178,34 @@ describe("NewStackWizard with a second box", () => {
 			await screen.findByRole("heading", { name: /Deploying web on\s*box-2/ }),
 		).toBeTruthy();
 		expect(page()).toContain("Streaming from box-2.");
+	});
+
+	it("says when the box of a running deploy is lost, and sends a cancel", async () => {
+		const user = userEvent.setup();
+		const queryClient = renderWizard();
+		await screen.findByText("Step 1 of 6");
+		await next(user);
+		await user.click(await screen.findByRole("radio", { name: /box-2/ }));
+		await next(user);
+		await user.type(await screen.findByLabelText(/Stack name/), "web");
+		await next(user);
+		await next(user);
+		await next(user);
+		await next(user, /^Deploy stack$/);
+		await screen.findByTestId("deploy-progress");
+		expect(page()).not.toContain("was lost");
+		mocks.boxesList.mockResolvedValue([
+			LOCAL,
+			{ ...second, link: "offline", since: Date.now() },
+		]);
+		await queryClient.invalidateQueries();
+		expect(
+			await screen.findByText("The connection to box-2 was lost"),
+		).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Cancel the deploy" }));
+		await waitFor(() =>
+			expect(mocks.cancel).toHaveBeenCalledWith({ id: "job-1" }),
+		);
 	});
 
 	it("creates on this server without naming a box", async () => {
