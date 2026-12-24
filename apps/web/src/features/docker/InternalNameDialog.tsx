@@ -5,6 +5,10 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Select, Switch } from "@/components/ui/fields";
+import { Tabs } from "@/components/ui/tabs";
+import { signInListKey, useAppLogin } from "@/features/app-access/queries";
+import { SignInPanel } from "@/features/app-access/SignInPanel";
+import { useSignInDraft } from "@/features/app-access/useSignInDraft";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { refreshPublishing } from "@/features/docker/tunnel";
 import { messageOf } from "@/features/docker/useStacks";
@@ -42,20 +46,7 @@ export function suggestLabel(...parts: string[]): string {
 		.replace(/^-+|-+$/g, "");
 }
 
-/**
- * Add or edit an internal name of a stack: the `.lab` name the gateway serves on the private network, the service and port
- * it forwards to, who may open it and (with the desktop on) whether only the neo desktop may.
- */
-export function InternalNameDialog({
-	open,
-	onOpenChange,
-	stackName,
-	targets,
-	services = [],
-	suggest = "",
-	desktop,
-	edit,
-}: {
+type Props = {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	stackName: string;
@@ -71,8 +62,30 @@ export function InternalNameDialog({
 	/** The neo desktop is available: the "Only through the neo desktop" switch is shown and sent. */
 	desktop: boolean;
 	edit?: InternalName;
-}) {
+};
+
+/**
+ * Add or edit an internal name of a stack: the `.lab` name the gateway serves on the private network, the service and port
+ * it forwards to, who may open it and (with the desktop on) whether only the neo desktop may. With sign-in for apps, a
+ * name that is served has a second tab for it.
+ */
+export function InternalNameDialog({
+	open,
+	onOpenChange,
+	stackName,
+	targets,
+	services = [],
+	suggest = "",
+	desktop,
+	edit,
+}: Props) {
+	const appLogin = useAppLogin();
+	const routeId = appLogin && edit?.enabled ? edit.routeId : null;
+	const draft = useSignInDraft(routeId);
+	/** The sign-in of the name, where it has one to set. */
+	const sign = routeId ? draft : undefined;
 	const queryClient = useQueryClient();
+	const [tab, setTab] = useState("address");
 	const retry = useRetryAfterConfirm();
 	const [label, setLabel] = useState(edit?.label ?? suggest);
 	const [target, setTarget] = useState(
@@ -132,9 +145,20 @@ export function InternalNameDialog({
 			disabled: true,
 		});
 
+	/** Something on the address tab differs from the stored name. */
+	const addressChanged =
+		!edit ||
+		label !== edit.label ||
+		(byHand
+			? `${otherService}:${handPort}` !== `${edit.service}:${edit.port}`
+			: target !== `${edit.service}:${edit.port}`) ||
+		kind !== edit.access.kind ||
+		(edit.access.kind === "cidrs" &&
+			cidrList.join() !== edit.access.cidrs.join());
+
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
-		if (!ready) return;
+		if (!ready || busy || sign?.needsTick) return;
 		const at = target.lastIndexOf(":");
 		const service = byHand ? otherService : target.slice(0, at);
 		const port = byHand ? handPort : Number(target.slice(at + 1));
@@ -146,19 +170,29 @@ export function InternalNameDialog({
 		setBusy(true);
 		setError(undefined);
 		try {
+			// the sign-in first: nothing of the address is saved unless that went through
+			if (sign) {
+				const result = await sign.save();
+				if (result !== "saved" && result !== "unchanged") {
+					setTab("signin");
+					return;
+				}
+			}
 			if (edit) {
-				await retry(() =>
-					trpcClient.stacks.publishing.updateInternal.mutate({
-						name: stackName,
-						id: edit.id,
-						label,
-						service,
-						port,
-						access,
-						// without the switch (no desktop, or a name that asks for sign-in) the stored choice stays
-						...(desktop && !signIn ? { auth } : {}),
-					}),
-				);
+				if (!sign || addressChanged)
+					await retry(() =>
+						trpcClient.stacks.publishing.updateInternal.mutate({
+							name: stackName,
+							id: edit.id,
+							label,
+							service,
+							port,
+							access,
+							// with sign-in for apps, who may open it is only ever set on its own tab; else the stored
+							// choice stays without the switch (no desktop, or a name that asks for sign-in)
+							...(desktop && !signIn && !appLogin ? { auth } : {}),
+						}),
+					);
 			} else {
 				await retry(() =>
 					trpcClient.stacks.publishing.addInternal.mutate({
@@ -172,9 +206,11 @@ export function InternalNameDialog({
 				);
 			}
 			void refreshPublishing(queryClient, { stack: stackName });
+			void queryClient.invalidateQueries({ queryKey: signInListKey });
 			onOpenChange(false);
 		} catch (cause) {
 			setError(messageOf(cause, "The name could not be saved."));
+			setTab("address");
 		} finally {
 			setBusy(false);
 		}
@@ -191,12 +227,17 @@ export function InternalNameDialog({
 			phone="full"
 			footer={
 				<>
+					{sign?.needsTick ? (
+						<span className="muted mr-auto" style={{ fontSize: 12 }}>
+							Tick the box to save
+						</span>
+					) : null}
 					<Button onClick={() => onOpenChange(false)}>Cancel</Button>
 					<Button
 						variant="primary"
 						type="submit"
 						form="internal-name-form"
-						disabled={!ready || busy}
+						disabled={!ready || busy || sign?.needsTick}
 						loading={busy}
 					>
 						{edit ? "Save changes" : "Add name"}
@@ -204,7 +245,28 @@ export function InternalNameDialog({
 				</>
 			}
 		>
-			<form id="internal-name-form" className="stack-16" onSubmit={submit}>
+			{sign ? (
+				<Tabs
+					label="Name settings"
+					className="mb-4"
+					items={[
+						{ id: "address", label: "Address" },
+						{ id: "signin", label: "Sign-in" },
+					]}
+					value={tab}
+					onValueChange={setTab}
+				/>
+			) : null}
+			{sign && tab === "signin" ? (
+				<SignInPanel sign={sign} onClose={() => onOpenChange(false)} />
+			) : null}
+			{/* kept while the other tab shows: the Save button submits it from there too */}
+			<form
+				id="internal-name-form"
+				className="stack-16"
+				hidden={Boolean(sign) && tab !== "address"}
+				onSubmit={submit}
+			>
 				<Field
 					label="Name"
 					htmlFor="in-label"
@@ -285,7 +347,14 @@ export function InternalNameDialog({
 						/>
 					</Field>
 				) : null}
-				{signIn ? (
+				{appLogin && edit ? (
+					// who may open it is on the sign-in tab, which a switched-off name does not have
+					sign ? null : (
+						<p className="muted" style={{ margin: 0, fontSize: 13 }}>
+							Switch the name on to set its sign-in.
+						</p>
+					)
+				) : signIn ? (
 					<p className="muted" style={{ margin: 0, fontSize: 13 }}>
 						This address asks for sign-in with neod.
 					</p>
@@ -296,6 +365,11 @@ export function InternalNameDialog({
 						checked={desktopOnly}
 						onChange={(e) => setDesktopOnly(e.target.checked)}
 					/>
+				) : null}
+				{appLogin && !edit ? (
+					<p className="muted" style={{ margin: 0, fontSize: 13 }}>
+						You can choose how visitors sign in once the name exists.
+					</p>
 				) : null}
 				{error ? (
 					<Banner kind="error" title="Could not save">

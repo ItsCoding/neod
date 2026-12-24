@@ -2,18 +2,36 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { address as signInAddress } from "@/features/app-access/fixtures";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
-import { trpcError } from "@/test/errors";
+import { confirmRequiredError, trpcError } from "@/test/errors";
 import { InternalNameDialog } from "./InternalNameDialog";
 import { internalName } from "./test-fixtures";
 
 const mocks = vi.hoisted(() => ({
 	add: vi.fn(),
 	update: vi.fn(),
+	features: vi.fn(),
+	get: vi.fn(),
+	set: vi.fn(),
+	confirm: vi.fn(),
+	totp: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
+		features: { list: { query: mocks.features } },
+		totp: { status: { query: mocks.totp } },
+		auth: { confirm: { mutate: mocks.confirm } },
+		network: {
+			gateway: {
+				route: {
+					get: { query: mocks.get },
+					list: { query: async () => ({ keysUrl: null, addresses: [] }) },
+					set: { mutate: mocks.set },
+				},
+			},
+		},
 		stacks: {
 			publishing: {
 				addInternal: { mutate: mocks.add },
@@ -56,6 +74,11 @@ function renderDialog(
 beforeEach(() => {
 	mocks.add.mockReset().mockResolvedValue({});
 	mocks.update.mockReset().mockResolvedValue({});
+	mocks.features.mockReset().mockResolvedValue(["gateway"]);
+	mocks.get.mockReset();
+	mocks.set.mockReset();
+	mocks.confirm.mockReset().mockResolvedValue({ csrfToken: "c" });
+	mocks.totp.mockReset().mockResolvedValue({ enabled: false });
 });
 
 describe("InternalNameDialog", () => {
@@ -230,5 +253,146 @@ describe("InternalNameDialog", () => {
 		expect(mocks.update).toHaveBeenCalledTimes(1);
 		expect(screen.getAllByRole("dialog")).toHaveLength(1);
 		expect(onOpenChange).not.toHaveBeenCalled();
+	});
+
+	const existing = () =>
+		internalName({
+			label: "webapp",
+			id: "r1",
+			routeId: "aaaaaaaaaaaa",
+			auth: "login",
+		});
+
+	/** The sign-in of that name as the server holds it, and a server that takes what it is sent. */
+	function withAppLogin() {
+		let stored = signInAddress({ label: "webapp" });
+		mocks.features.mockResolvedValue(["app-login", "gateway"]);
+		mocks.get.mockImplementation(async () => stored);
+		mocks.set.mockImplementation(async (body) => {
+			if (body.widen && mocks.confirm.mock.calls.length === 0)
+				throw confirmRequiredError();
+			stored = { ...stored, auth: body.auth, policy: body.policy ?? null };
+			return stored;
+		});
+	}
+
+	it("has no tabs without app-login", async () => {
+		renderDialog({ edit: existing() });
+		const dialog = await screen.findByRole("dialog");
+		await waitFor(() => expect(mocks.features).toHaveBeenCalled());
+		expect(within(dialog).queryByRole("tab")).toBeNull();
+		expect(mocks.get).not.toHaveBeenCalled();
+	});
+
+	it("one save: the sign-in first, then the address without auth", async () => {
+		withAppLogin();
+		const order: string[] = [];
+		const set = mocks.set.getMockImplementation() as (
+			body: unknown,
+		) => Promise<unknown>;
+		mocks.set.mockImplementation((body) => {
+			order.push("sign-in");
+			return set(body);
+		});
+		mocks.update.mockImplementation(async () => order.push("address"));
+		const user = userEvent.setup();
+		const { onOpenChange } = renderDialog({ edit: existing(), desktop: true });
+		const dialog = await screen.findByRole("dialog");
+		await user.click(
+			await within(dialog).findByRole("tab", { name: "Sign-in" }),
+		);
+		await user.click(
+			await within(dialog).findByRole("switch", {
+				name: "Only after a passkey",
+			}),
+		);
+		await user.click(within(dialog).getByRole("tab", { name: "Address" }));
+		await user.clear(within(dialog).getByLabelText("Name"));
+		await user.type(within(dialog).getByLabelText("Name"), "webapp-new");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Save changes" }),
+		);
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(order).toEqual(["sign-in", "address"]);
+		expect(Object.keys(mocks.update.mock.calls[0]?.[0])).not.toContain("auth");
+	});
+
+	it("saves only the sign-in when no address field changed", async () => {
+		withAppLogin();
+		const user = userEvent.setup();
+		const { onOpenChange } = renderDialog({ edit: existing(), desktop: true });
+		const dialog = await screen.findByRole("dialog");
+		await user.click(
+			await within(dialog).findByRole("tab", { name: "Sign-in" }),
+		);
+		await user.click(
+			await within(dialog).findByRole("switch", {
+				name: "Only after a passkey",
+			}),
+		);
+		await user.click(
+			within(dialog).getByRole("button", { name: "Save changes" }),
+		);
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(mocks.set).toHaveBeenCalledTimes(1);
+		expect(mocks.update).not.toHaveBeenCalled();
+	});
+
+	it("a cancelled password saves neither", async () => {
+		withAppLogin();
+		const user = userEvent.setup();
+		const { onOpenChange } = renderDialog({ edit: existing(), desktop: true });
+		const dialog = await screen.findByRole("dialog");
+		await user.clear(within(dialog).getByLabelText("Name"));
+		await user.type(within(dialog).getByLabelText("Name"), "webapp-new");
+		await user.click(
+			await within(dialog).findByRole("tab", { name: "Sign-in" }),
+		);
+		await user.click(
+			await within(dialog).findByRole("radio", { name: /No sign-in at neod/ }),
+		);
+		await user.click(
+			within(dialog).getByRole("button", { name: "Save changes" }),
+		);
+		const confirm = await screen.findByRole("dialog", {
+			name: "Confirm it's you",
+		});
+		await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(confirm.isConnected).toBe(false));
+		expect(mocks.set).toHaveBeenCalledTimes(1);
+		expect(mocks.update).not.toHaveBeenCalled();
+		expect(onOpenChange).not.toHaveBeenCalled();
+	});
+
+	it("with app-login, a new name keeps the switch and says when sign-in can be chosen", async () => {
+		mocks.features.mockResolvedValue(["app-login", "gateway"]);
+		renderDialog({ desktop: true });
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			await within(dialog).findByText(
+				"You can choose how visitors sign in once the name exists.",
+			),
+		).toBeTruthy();
+		expect(within(dialog).getByRole("switch")).toBeTruthy();
+		expect(within(dialog).queryByRole("tab")).toBeNull();
+	});
+
+	it("with app-login, a switched-off name says how to set its sign-in and sends no auth", async () => {
+		mocks.features.mockResolvedValue(["app-login", "gateway"]);
+		const user = userEvent.setup();
+		renderDialog({
+			edit: internalName({ label: "webapp", id: "r1", enabled: false }),
+			desktop: true,
+		});
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			await within(dialog).findByText("Switch the name on to set its sign-in."),
+		).toBeTruthy();
+		expect(within(dialog).queryByRole("switch")).toBeNull();
+		await user.click(
+			within(dialog).getByRole("button", { name: "Save changes" }),
+		);
+		await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+		expect(Object.keys(mocks.update.mock.calls[0]?.[0])).not.toContain("auth");
 	});
 });
