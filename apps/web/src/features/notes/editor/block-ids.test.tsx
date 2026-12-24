@@ -947,6 +947,32 @@ describe("an action on selected blocks touches those and no more", () => {
 		},
 	);
 
+	it("lets a block that is gone leave the selection, whoever has its id now", async () => {
+		const server = new FakeNotesServer();
+		seed(server, [
+			p("one", { id: "a" }),
+			p("two", { id: "b" }),
+			p("three", { id: "c" }),
+		]);
+		const a = await open(server);
+		await change(() =>
+			a.editor.getApi(BlockSelectionPlugin).blockSelection.set(["b", "c"]),
+		);
+		// moved by taking it out and putting it in again, as one update: it has no place to follow
+		await change(() => {
+			server.doc.transact(() => {
+				server.doc.get("content", Y.XmlText).delete(1, 1);
+				fromElsewhere(server, 0, "moved", "b");
+			});
+		});
+		await change(() =>
+			a.editor.getTransforms(BlockSelectionPlugin).blockSelection.removeNodes(),
+		);
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe("[moved][one]");
+		a.close();
+	});
+
 	it("gives a block that came without an id one only when something goes by it", async () => {
 		const server = new FakeNotesServer();
 		seed(server, [p("one", { id: "a" }), p("two", { id: "b" })]);

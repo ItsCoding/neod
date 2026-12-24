@@ -107,7 +107,8 @@ const opened = (editor: PlateEditor): Set<string> =>
 /**
  * Remembers where the selected blocks and the open toggles are, and gives back what puts both onto those blocks again
  * after a change from elsewhere: that change can bring a block with the same id above one of them, or give it another
- * id. A block that was moved or removed has no place any more, so its id stands.
+ * id. A block that was moved or removed has no place any more: it leaves the selection, and its id goes to no other
+ * block's.
  */
 function keepPlaces(editor: PlateEditor) {
 	const ids = new Set([...selected(editor), ...opened(editor)]);
@@ -139,24 +140,30 @@ function keepPlaces(editor: PlateEditor) {
 			const now = (node as TElement | undefined)?.id as string | undefined;
 			if (now !== undefined) moved.set(id, [...(moved.get(id) ?? []), now]);
 		}
-		const follow = (before: Set<string>) => {
-			const after = new Set([...before].flatMap((id) => moved.get(id) ?? [id]));
+		const had = new Set(places.map((place) => place.id));
+		const follow = (before: Set<string>, gone: "leave" | "keep") => {
+			const after = new Set(
+				[...before].flatMap(
+					(id) =>
+						moved.get(id) ?? (gone === "leave" && had.has(id) ? [] : [id]),
+				),
+			);
 			const same =
 				after.size === before.size && [...after].every((id) => before.has(id));
 			return same ? null : after;
 		};
-		const selection = follow(selected(editor));
+		const selection = follow(selected(editor), "leave");
 		if (selection) {
 			const anchor = editor.getOption(BlockSelectionPlugin, "anchorId");
 			if (anchor)
 				editor.setOption(
 					BlockSelectionPlugin,
 					"anchorId",
-					moved.get(anchor)?.[0] ?? anchor,
+					moved.get(anchor)?.[0] ?? (had.has(anchor) ? null : anchor),
 				);
 			editor.setOption(BlockSelectionPlugin, "selectedIds", selection);
 		}
-		const open = follow(opened(editor));
+		const open = follow(opened(editor), "keep");
 		if (open) editor.setOption(TogglePlugin, "openIds", open);
 	};
 }
