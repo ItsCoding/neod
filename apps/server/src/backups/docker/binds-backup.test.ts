@@ -390,3 +390,45 @@ describe("a compose file that cannot be read is not a stack without bind mounts"
 		]);
 	});
 });
+
+describe("a saved draft that is not deployed does not end a switch", () => {
+	const draft = async (...binds: string[]) => {
+		const { sha256 } = await rig.h.service.composeGet("app");
+		await rig.h.service.composeSave({
+			name: "app" as never,
+			text: composeWith(...binds),
+			baseSha256: sha256,
+		});
+	};
+
+	for (const [what, renamed] of [
+		["drops", false],
+		["renames", true],
+	] as const)
+		test(`a draft that ${what} a bind mount: the run still takes the folder the app runs with, until it is deployed`, async () => {
+			const media = join(rig.bindsDir, "media");
+			const other = join(rig.bindsDir, "other");
+			put(join(media, "a.txt"), "a");
+			put(join(other, "b.txt"), "b");
+			await stackWithBind(media);
+			await rig.service.setBinds("app", [{ source: media, enabled: true }]);
+			const binds = renamed ? [`${other}:/media`] : [];
+			await draft(...binds);
+
+			const { jobId } = await rig.service.runNow("app");
+			await rig.done(jobId);
+			expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+			expect(rig.restic.repo?.snapshots[0]?.tags).toContain(
+				`bind:${bindKey(media)}`,
+			);
+			expect(await rig.service.bindsOf("app")).toContainEqual(
+				expect.objectContaining({ source: media, enabled: true }),
+			);
+
+			// deployed: the app does not bind it any more, so the switch is forgotten
+			await rig.redeploy("app", ["bind_outside_roots"]);
+			expect(
+				(await rig.service.bindsOfHealed("app")).map((b) => b.source),
+			).toEqual(renamed ? [other] : []);
+		});
+});

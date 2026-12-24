@@ -27,7 +27,8 @@ const readText = (path: string): string | null => {
 	}
 };
 
-const modelBinds = (path: string): string[] => {
+/** What a resolved model file binds; none for one that is not there or cannot be read. */
+export const modelBinds = (path: string): string[] => {
 	const text = readText(path);
 	if (text === null) return [];
 	try {

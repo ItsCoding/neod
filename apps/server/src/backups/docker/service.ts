@@ -44,12 +44,14 @@ import type { VolumeRestoreParams } from "../../jobs/kinds/volume-restore.js";
 import type { JobService } from "../../jobs/service.js";
 import { readStorageSettings } from "../../machines/storage-settings.js";
 import type { SecretStore } from "../../secrets/store.js";
+import { NAS_ROOT } from "../../stacks/analyze.js";
 import {
 	firstSilent,
 	mustAnswer,
 	silentForBuild,
 	UNREAD_COMPOSE,
 } from "../../stacks/answers.js";
+import { modelBinds } from "../../stacks/files-protect.js";
 import { isInside, type StackLayout } from "../../stacks/layout.js";
 import type { StackRow } from "../../stacks/store.js";
 import type { StorageService } from "../../storage/service.js";
@@ -1374,6 +1376,19 @@ export class DockerBackupService {
 		const switches = new Map(
 			storedBinds(this.d.db, row.id).map((b) => [b.source, b.enabled]),
 		);
+		// the list above is that of the saved draft, the app runs what was deployed: a folder with a switch that the deployed
+		// model still binds is still bound, though a draft that is not deployed yet dropped or renamed it
+		const running = new Set([
+			...modelBinds(layout.frozen),
+			...modelBinds(layout.frozenNext),
+		]);
+		for (const source of switches.keys())
+			if (
+				!found.has(source) &&
+				running.has(source) &&
+				!isInside(layout.projectDir, source)
+			)
+				found.set(source, isInside(NAS_ROOT, source));
 		const env = this.bindEnv();
 		const keys = new Map<string, number>();
 		for (const source of found.keys())
