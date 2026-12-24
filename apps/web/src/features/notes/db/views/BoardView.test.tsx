@@ -560,6 +560,57 @@ describe("choosing what a board groups by", () => {
 		expect(api.schema.views[0]).toEqual({ ...table, ...kept });
 	});
 
+	it("offers all three kinds from the plus and the view menu, keeping filter, sorts and widths", async () => {
+		const kept = {
+			filter: {
+				match: "all" as const,
+				conditions: [{ column: STATUS, op: "is", value: IDEA }],
+			},
+			sorts: [{ column: "title", dir: "desc" as const }],
+			widths: { [COST]: 222 },
+		};
+		await mount({ views: [{ ...table, ...kept }] });
+		await screen.findByRole("grid");
+		await press("View options: Table");
+		expect(
+			screen.getByRole("button", { name: "Change to board…" }),
+		).toBeTruthy();
+		await press("Change to to-do list");
+		// No date and nothing that means done: it asks, as the board asks for its column.
+		expect(
+			await screen.findByRole("heading", { name: "Show as a to-do list" }),
+		).toBeTruthy();
+		expect(api.schema.views[0]).toEqual({ ...table, ...kept, kind: "todo" });
+		await press("Show the list");
+		await press("View options: Table");
+		expect(screen.queryByRole("button", { name: /to-do list/ })).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "Change to table" }),
+		).toBeTruthy();
+		await press("Change to board…");
+		await press("Group by Status");
+		await shows("Idea", "Tiles", "Paint");
+		await press("View options: Table");
+		await press("Change to to-do list");
+		await screen.findByRole("textbox", { name: "Add a to-do" });
+		expect(api.schema.views[0]).toEqual({ ...table, ...kept, kind: "todo" });
+		await press("View options: Table");
+		await press("Change to table");
+		await screen.findByRole("grid");
+		expect(api.schema.views[0]).toEqual({ ...table, ...kept });
+	});
+
+	it("adds a to-do list from the plus", async () => {
+		await mount();
+		await press("Add a view");
+		await userEvent.click(screen.getByRole("menuitem", { name: "To-do list" }));
+		expect(
+			await screen.findByRole("heading", { name: "Show as a to-do list" }),
+		).toBeTruthy();
+		expect(await screen.findByRole("tab", { name: "To do" })).toBeTruthy();
+		expect(api.schema.views.at(-1)).toMatchObject({ kind: "todo" });
+	});
+
 	it("hides empty groups and folds one", async () => {
 		await mount({ entries: cards().slice(0, 2) });
 		await shows("Done");

@@ -496,6 +496,33 @@ export function DatabasePage({
 		const column = statusColumn(db.schema, newDbId);
 		groupBy(at, column.id, column);
 	};
+	/** A table or a to-do list groups by nothing of its own. Filter, sorts and widths are the view's and stay. */
+	const changeKind = (at: string, kind: "table" | "todo") => {
+		closePopup();
+		change(
+			[
+				{
+					op: "view.change",
+					view: at,
+					patch: {
+						kind,
+						groupBy: null,
+						collapsed: null,
+						hideEmptyGroups: null,
+					},
+				},
+			],
+			`The view is a ${kind === "table" ? "table" : "to-do list"}`,
+		);
+	};
+	/** Without the columns it needs the list asks for them itself. */
+	const addTodo = () => {
+		if (!db.schema) return;
+		const id = newDbId();
+		const name = newViewName(db.schema.views, "To do");
+		const view: DbView = { id, name, kind: "todo" };
+		if (change([{ op: "view.add", view }], "View added")) showView(id);
+	};
 	/** After a menu or popup has closed, at the button of the views. */
 	const askGroup = (at: string | null) =>
 		setTimeout(() => {
@@ -1042,11 +1069,11 @@ export function DatabasePage({
 						change([{ op: "view.change", view: seenView.id, patch: { name } }])
 					}
 					view={seenView}
-					more={
-						seenView.kind === "board"
+					more={[
+						...(seenView.kind === "board"
 							? [
 									{
-										icon: "layers",
+										icon: "layers" as const,
 										label: "Group by…",
 										onClick: () => {
 											setPopup(null);
@@ -1054,7 +1081,9 @@ export function DatabasePage({
 										},
 									},
 									{
-										icon: seenView.hideEmptyGroups ? "eye" : "eye-off",
+										icon: seenView.hideEmptyGroups
+											? ("eye" as const)
+											: ("eye-off" as const),
 										label: seenView.hideEmptyGroups
 											? "Show empty groups"
 											: "Hide empty groups",
@@ -1073,43 +1102,39 @@ export function DatabasePage({
 											]);
 										},
 									},
+								]
+							: []),
+						...(seenView.kind === "table"
+							? []
+							: [
 									{
-										icon: "table",
+										icon: "table" as const,
 										label: "Change to table",
+										onClick: () => changeKind(seenView.id, "table"),
+									},
+								]),
+						...(seenView.kind === "board"
+							? []
+							: [
+									{
+										icon: "kanban" as const,
+										label: "Change to board…",
 										onClick: () => {
-											closePopup();
-											// Filter, sorts and widths are the view's and stay.
-											change(
-												[
-													{
-														op: "view.change",
-														view: seenView.id,
-														patch: {
-															kind: "table",
-															groupBy: null,
-															collapsed: null,
-															hideEmptyGroups: null,
-														},
-													},
-												],
-												"The view is a table",
-											);
+											setPopup(null);
+											askGroup(seenView.id);
 										},
 									},
-								]
-							: seenView.kind === "table"
-								? [
-										{
-											icon: "kanban",
-											label: "Change to board…",
-											onClick: () => {
-												setPopup(null);
-												askGroup(seenView.id);
-											},
-										},
-									]
-								: []
-					}
+								]),
+						...(seenView.kind === "todo"
+							? []
+							: [
+									{
+										icon: "list-todo" as const,
+										label: "Change to to-do list",
+										onClick: () => changeKind(seenView.id, "todo"),
+									},
+								]),
+					]}
 				/>
 			);
 		}
@@ -1296,6 +1321,13 @@ export function DatabasePage({
 											icon: "kanban",
 											onSelect: () => {
 												afterAdd.current = () => askGroup(null);
+											},
+										},
+										{
+											label: "To-do list",
+											icon: "list-todo",
+											onSelect: () => {
+												afterAdd.current = addTodo;
 											},
 										},
 									]}
