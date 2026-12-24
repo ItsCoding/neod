@@ -248,10 +248,7 @@ export function createLayers(
 			if (active && state?.phase === "held" && state.disks)
 				return { ok: true as const, disks: state.disks };
 			// a refusal that passes is answered once the unit is gone, so that asking again starts a new one
-			if (
-				!active ||
-				(state && state.phase !== "starting" && !passing(id))
-			)
+			if (!active || (state && state.phase !== "starting" && !passing(id)))
 				return {
 					ok: false as const,
 					reason: cutReason(state?.ownerStep || state?.message || NOT_HELD),

@@ -401,14 +401,12 @@ export async function keepLayer(
 				acts();
 				const snapshot = await vm.beginBackupSnapshot(name, run, targets);
 				made = snapshot.disks.flatMap((d) => [d.base, d.overlay]);
-				const listed = await vm
-					.backupLayerVolumes()
-					.catch((error: unknown) => {
-						say(
-							`the layers could not be listed: ${error instanceof Error ? error.message : "?"}`,
-						);
-						return [];
-					});
+				const listed = await vm.backupLayerVolumes().catch((error: unknown) => {
+					say(
+						`the layers could not be listed: ${error instanceof Error ? error.message : "?"}`,
+					);
+					return [];
+				});
 				// a copy started just now, so the pool does not know the file: nobody would hold its base. Merged here, under the locks
 				if (
 					snapshot.disks.some(

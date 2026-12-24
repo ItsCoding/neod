@@ -1,13 +1,13 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import { stat, unlink } from "node:fs/promises";
-import { Readable } from "node:stream";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
 	type BoxId,
 	IsoName,
-	type LayerEndWire,
 	isNasPool,
+	type LayerEndWire,
 	NeoError,
 	NormalisedAbsolutePath,
 	PoolName,
@@ -451,9 +451,7 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 				});
 			if (own && own.phase !== "ended") return outcomeOf(await layers.end(id));
 			const uuid = await uuidOf(name);
-			return outcomeOf(
-				await conn.call("vm.layer.merge", { id, name, uuid }),
-			);
+			return outcomeOf(await conn.call("vm.layer.merge", { id, name, uuid }));
 		},
 		async backupOverlayBytes(_name, idIn) {
 			const suffix = `.neo-bk-${backupRunId(idIn)}.qcow2`;
