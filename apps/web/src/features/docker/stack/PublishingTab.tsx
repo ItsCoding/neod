@@ -278,6 +278,14 @@ function BoxPublishing({
 	);
 }
 
+/** The address is shown whole: it may run over more than one line. */
+const WHOLE_NAME = {
+	height: "auto",
+	minHeight: 34,
+	paddingBlock: 6,
+	textAlign: "left",
+} as const;
+
 /**
  * The internal names of a stack: each one is its own gateway route with its own label, target, access and desktop switch.
  * Empty state: no name yet, the add button says what it is for.
@@ -426,10 +434,12 @@ function InternalCard({
 					const routeCheck = n.check;
 					return (
 						<div key={n.id} className="dkr-int-item">
-							<div className="dkr-int-namerow">
+							{/* a long name takes a line of its own, on a phone too, and the buttons go below it */}
+							<div className="dkr-int-namerow" style={{ flexWrap: "wrap" }}>
 								<button
 									type="button"
 									className="dkr-int-name mono"
+									style={WHOLE_NAME}
 									aria-label={`Copy ${hostOf(n.url)}`}
 									onClick={() => void copyText(hostOf(n.url))}
 								>
