@@ -82,14 +82,17 @@ describe.skipIf(skipRealHost)("drive.health on the dev target", () => {
 		).not.toBe("active");
 	});
 
-	it("answers for every listed drive, without health data and without an error", async () => {
+	it("answers for every listed drive without an error", async () => {
 		const list = await drives();
 		expect(list.length).toBeGreaterThan(0);
 		for (const drive of list) {
 			const reading = DriveReading.parse(
 				await helper().call("drive.health", { driveId: drive.id }),
 			);
-			expect(["unsupported", "failed"], drive.path).toContain(reading.state);
+			// the runner's own disk may answer (NVMe), a container's may not: either is an answer
+			expect(["ok", "unsupported", "failed"], drive.path).toContain(
+				reading.state,
+			);
 		}
 		const journal = sh("journalctl -u neo-helper.service -o cat --no-pager");
 		expect(journal.out).toMatch(
@@ -123,7 +126,7 @@ describe.skipIf(skipRealHost)("drive.health on the dev target", () => {
 			smartctl: { exit_status: number };
 		};
 		expect(out.status).toBe(json.smartctl.exit_status);
-		expect(["unsupported", "failed"]).toContain(
+		expect(["ok", "unsupported", "failed"]).toContain(
 			readSmart(out.out, out.status, Date.now()).state,
 		);
 	}, 60_000);
