@@ -9,6 +9,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
@@ -296,7 +297,7 @@ describe("StackHeader as a hero card", () => {
 		await user.type(screen.getByLabelText(/Type/), "jellyfin");
 		await user.click(screen.getByRole("button", { name: "Delete stack" }));
 		await waitFor(() => expect(mocks.del).toHaveBeenCalledTimes(1));
-		await waitFor(() => expect(replace).toHaveBeenCalledWith("/docker"));
+		await waitFor(() => expect(replace).toHaveBeenCalledWith("/docker", DONE));
 	});
 });
 

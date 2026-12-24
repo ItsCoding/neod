@@ -519,6 +519,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 					lastLoginAt: t,
 					network,
 					deviceId: device.id,
+					passkeyAt: proof.method === "passkey" ? t : null,
 				})
 				.returning()
 				.get() as OwnedRow;
@@ -1073,6 +1074,10 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 					return refuse(BAD_CREDENTIALS);
 			}
 			limiter.reset(ip);
+			db.update(session)
+				.set({ passkeyAt: t })
+				.where(eq(session.id, s.id))
+				.run();
 			markCritical(s, t, ip, {
 				method: "passkey",
 				passkeyId: result.passkeyId,

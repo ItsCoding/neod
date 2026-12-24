@@ -54,6 +54,7 @@ import {
 	readMemory,
 	refreshUnit,
 	remember,
+	seedCopied,
 	stableName,
 	storedUnit,
 	writeMemory,
@@ -909,8 +910,17 @@ export class ServersService {
 			paths: [...new Set(config.paths)],
 			excludes: [...new Set(config.excludes)],
 		};
-		if (existing) this.d.items.update(id, { config: clean }, this.d.clock());
-		else
+		if (existing) {
+			// what was picked until now is what an item of the release before is taken to hold
+			const now = this.d.clock();
+			writeMemory(
+				this.d.db,
+				id,
+				seedCopied(readMemory(this.d.db, id), existing.config as object),
+				now,
+			);
+			this.d.items.update(id, { config: clean }, now);
+		} else
 			this.d.items.insert({
 				id,
 				kind: "server-folders",

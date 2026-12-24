@@ -9,6 +9,8 @@ a backup runs, how much room it needs, and how to get a machine back without neo
    layer next to each disk (`<disk>.neo-bk-<id>.qcow2` in the VM pool), and the disk files stay as they are.
 2. It reads the frozen disk files where they lie and sends them to the repository, one restic snapshot per disk. A last small
    snapshot holds the definition, the manifest with the checksum of every disk, and the UEFI and TPM state.
+   neod reads that state at libvirt's usual places only: where the definition names another file (made or renamed by hand), the
+   backup is made without it and the job's log says so.
 3. It merges the working layers back into the disks and deletes them.
 
 No copy of a disk is made. A disk that arrives shorter or different than it was read is not kept.

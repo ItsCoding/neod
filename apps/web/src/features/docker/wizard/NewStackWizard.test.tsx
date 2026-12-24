@@ -17,10 +17,12 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
 import { type WindowApi, WindowContext } from "@/lib/window";
+import { AskingRouter } from "@/test/asking-router";
 import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { composeCheck, JELLYFIN_DETAIL, SEED_STACKS } from "../test-fixtures";
@@ -238,8 +240,38 @@ describe("NewStackWizard as a screen of the Docker app", () => {
 		const replace = vi.spyOn(router.history, "replace");
 		await toReview(user);
 		await waitFor(() =>
-			expect(replace).toHaveBeenCalledWith("/docker/paperless"),
+			expect(replace).toHaveBeenCalledWith("/docker/paperless", DONE),
 		);
+	});
+
+	// the wizard still holds its input at that moment: the stack is made, so nothing is lost with it
+	it("a stack created without a deploy is opened without the leave question", async () => {
+		const user = userEvent.setup();
+		let at = () => "";
+		render(
+			<QueryClientProvider
+				client={
+					new QueryClient({ defaultOptions: { queries: { retry: false } } })
+				}
+			>
+				<AppHostContext.Provider value={HOST}>
+					<ToastProvider>
+						<ConfirmProvider>
+							<AskingRouter
+								at="/docker/new"
+								page={<NewStackWizard />}
+								onRouter={(href) => {
+									at = href;
+								}}
+							/>
+						</ConfirmProvider>
+					</ToastProvider>
+				</AppHostContext.Provider>
+			</QueryClientProvider>,
+		);
+		await toReview(user);
+		await waitFor(() => expect(at()).toBe("/docker/paperless"));
+		expect(screen.queryByText("Discard unsaved changes?")).toBeNull();
 	});
 
 	it("a deploy that succeeded replaces the wizard with the stack", async () => {

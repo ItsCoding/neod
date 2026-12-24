@@ -63,6 +63,7 @@ jobs:
           NEO_RELEASE_NIGHTLY_BASE: ${{ inputs.nightly_base }}
           # After the cleanup above a runner has well over this free.
           NEO_DEV_TARGET_MIN_FREE_GB: "15"
+          NEO_PREFLIGHT_WAIT_S: "120"
         run: bash install/release/build.sh
       - name: Load the native modules on a clean Debian
         env:

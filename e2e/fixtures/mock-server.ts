@@ -215,6 +215,7 @@ export async function startMockServer(
 			NEO_TUNNEL_INGRESS_PORT: String(await freePort()),
 			// The Desktop view's service-auth socket (it only starts with the desktop features and the gateway), per worker.
 			NEO_SVC_AUTH_SOCKET: join(dir, "svc.sock"),
+			NEO_APP_LOGIN_SOCKET: join(dir, "login.sock"),
 			NEO_WALLPAPER_DIR: join(dir, "wallpaper"),
 			NEO_ICONS_DIR: join(dir, "icons"),
 			...(geoip ? { NEO_GEOIP_DIR: geoip } : {}),

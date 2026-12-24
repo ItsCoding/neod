@@ -588,7 +588,13 @@ export type HostExec = (
 export type SpawnStream = (
 	file: string,
 	args: string[],
-	opts?: { env?: Record<string, string>; stderr?: boolean; stdin?: boolean },
+	opts?: {
+		env?: Record<string, string>;
+		stderr?: boolean;
+		stdin?: boolean;
+		/** `kill` ends whatever the child has started too (a pipeline behind a shell), not the child alone. */
+		group?: boolean;
+	},
 ) => {
 	stdout: NodeJS.ReadableStream;
 	stderr?: NodeJS.ReadableStream;

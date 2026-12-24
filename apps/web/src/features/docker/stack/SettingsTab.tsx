@@ -8,7 +8,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
-import { NavLink } from "@/components/shell/nav";
+import { DONE, NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -838,7 +838,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 					far={far}
 					open
 					onOpenChange={(open) => !open && setDeleting(false)}
-					onDeleted={() => replace("/docker")}
+					onDeleted={() => replace("/docker", DONE)}
 				/>
 			) : null}
 			{secret ? (

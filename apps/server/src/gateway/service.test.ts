@@ -18,7 +18,7 @@ import {
 	type HostAddresses,
 	type MockCaddy,
 } from "@neo/host";
-import { NeoError, type TcpUpstream } from "@neo/shared";
+import { type Machine, NeoError, type TcpUpstream, VSCODE } from "@neo/shared";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -28,7 +28,12 @@ import {
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit, setting, stackExposure } from "../db/schema.js";
+import {
+	machineUpstreamCheck,
+	WebAddressService,
+} from "../machines/web-address.js";
 import type { CertProbe } from "./certs.js";
+import { RouteStore, reserveLabel } from "./routes.js";
 import { Gateway, type GatewayDeps, setGatewayLocked } from "./service.js";
 
 const TOKEN = "cf_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
@@ -40,6 +45,39 @@ const UPSTREAM = {
 	tlsInsecure: false,
 };
 const STACK = (id: string) => ({ kind: "stack" as const, id });
+/** A certificate the gateway serves, without which nothing is newly set to sign-in. */
+const served = (): CertProbe => ({
+	issuer: "Test CA",
+	notAfter: 1_900_000_000_000,
+	sans: ["*.lab.example.test"],
+});
+const MACHINE: Machine = {
+	id: "5b1b1b8e-0000-4000-8000-000000000001",
+	name: "dev-vm",
+	title: null,
+	managed: true,
+	preset: null,
+	os: { family: "linux", label: "Debian" },
+	state: "running",
+	pausedReason: null,
+	busy: null,
+	vcpus: 2,
+	memoryMiB: 2048,
+	maxMemoryMiB: 2048,
+	diskCapacityBytes: 1,
+	diskAllocationBytes: 1,
+	ip: "192.168.122.50",
+	ipSource: "lease",
+	autostart: false,
+	firmware: "bios",
+	tpm: false,
+	startedAt: 1,
+	stoppedAt: null,
+	cpuPercent: null,
+	memoryUsedMiB: null,
+	box: "local",
+	offline: false,
+};
 
 let dir: string;
 let fake: FakeCloudflare;
@@ -433,6 +471,19 @@ describe("routes", () => {
 		expect(caddy.loads).toHaveLength(0);
 	});
 
+	test("no address takes the name of the sign-in host while it is reserved", async () => {
+		const { gateway, db } = await configured();
+		const put = () =>
+			gateway.putRoute({
+				owner: STACK("a"),
+				label: "login",
+				upstream: UPSTREAM,
+			});
+		reserveLabel(db, "login");
+		await expect(put()).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(gateway.routes()).toEqual([]);
+	});
+
 	test("putRoute upserts by owner; a label of another owner is a CONFLICT", async () => {
 		const { gateway } = await configured();
 		const a = await gateway.putRoute({
@@ -808,6 +859,186 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		).not.toContain("handle_response");
 	});
 
+	test("a put that narrows while Caddy cannot load it says so, also when it is asked again", async () => {
+		const { gateway } = await configured();
+		const put = (auth?: "none" | "neo", label = "notes", id = "a") =>
+			gateway.putRoute({
+				owner: STACK(id),
+				label,
+				upstream: UPSTREAM,
+				...(auth ? { auth } : {}),
+			});
+		await put();
+		const load = caddy.load.bind(caddy);
+		const refuse = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		caddy.load = refuse;
+		const stillOpen = {
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("still open"),
+		};
+		await expect(put("neo")).rejects.toMatchObject(stillOpen);
+		await expect(put("neo")).rejects.toMatchObject(stillOpen);
+		// a name that is new was never open: it is only not live
+		await expect(put("neo", "fresh", "b")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringMatching(/the name is not live yet/),
+		});
+		expect(gateway.routes().map((r) => [r.label, r.auth])).toEqual([
+			["fresh", "neo"],
+			["notes", "neo"],
+		]);
+		caddy.load = load;
+		await expect(put("neo")).resolves.toMatchObject({ auth: "neo" });
+		// live now: a later refusal of the same value is not about an open app, and opening is none either
+		caddy.load = refuse;
+		await expect(put("neo")).resolves.toMatchObject({ auth: "neo" });
+		await expect(put("none")).resolves.toMatchObject({ auth: "none" });
+	});
+
+	test("the VS Code server starts while Caddy cannot load: its new name is only not reachable yet", async () => {
+		const { gateway } = await configured();
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(
+			gateway.putRoute({
+				owner: { kind: "vscode", id: "host" },
+				label: "code-neo",
+				upstream: {
+					kind: "unix",
+					path: `${VSCODE.SOCKET_DIR}/host.sock`,
+					scheme: "http",
+				},
+				auth: "neo",
+			}),
+		).resolves.toMatchObject({ auth: "neo" });
+	});
+
+	test("desktop-only after a sign-in Caddy never loaded is not an opening: the app is still open", async () => {
+		probe = served();
+		const { gateway } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+		});
+		const { id } = await gateway.putRoute({
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+		});
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(gateway.setRouteAuth(id, "login")).rejects.toThrow(
+			/still open/,
+		);
+		for (const attempt of [1, 2])
+			await expect(
+				gateway.setRouteAuth(id, "neo", { widen: true }),
+				`attempt ${attempt}`,
+			).rejects.toThrow(/still open/);
+	});
+
+	test("a machine's open address follows the machine to its new address beside one with sign-in", async () => {
+		probe = served();
+		const { gateway } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+		});
+		gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
+		const put = (slot: string, label: string, port: number, host: string) =>
+			gateway.putRoute({
+				owner: { kind: "machine", uuid: MACHINE.id, slot },
+				label,
+				upstream: { host, port, scheme: "http", tlsInsecure: false },
+			});
+		const first = await put("a1a1a1a1a1a1", "dev", 3000, "192.168.122.50");
+		await put("b2b2b2b2b2b2", "side", 3001, "192.168.122.50");
+		await gateway.setRouteAuth(first.id, "login");
+		await expect(
+			put("b2b2b2b2b2b2", "side", 3001, "192.168.122.51"),
+		).resolves.toMatchObject({ auth: "none" });
+		// another port is another thing to reach: that is an opening
+		await expect(
+			put("b2b2b2b2b2b2", "side", 3002, "192.168.122.51"),
+		).rejects.toThrow(/dev asks for sign-in/);
+	});
+
+	test("a machine's address set to desktop-only while Caddy cannot load it says the app is still open", async () => {
+		const { gateway, db } = await configured();
+		gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
+		const web = new WebAddressService({
+			db,
+			gateway,
+			machines: () => [MACHINE],
+			clock: () => now,
+		});
+		const input = {
+			name: MACHINE.name,
+			label: "dev",
+			port: 3000,
+			scheme: "http" as const,
+			tlsInsecure: false,
+			opId: "11111111-1111-4111-8111-111111111111",
+		};
+		const who = { actor: "owner", ip: "192.168.1.9" };
+		const { slot } = await web.set(input, who);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		for (const attempt of [1, 2])
+			await expect(
+				web.set({ ...input, slot, auth: "neo" }, who),
+				`attempt ${attempt}`,
+			).rejects.toThrow(/still open/);
+		expect(gateway.routes()).toMatchObject([{ label: "dev", auth: "neo" }]);
+	});
+
+	test("a machine's address that asks for sign-in is not removed or opened beside itself", async () => {
+		probe = served();
+		const { gateway } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+		});
+		gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
+		const put = (
+			slot: string,
+			label: string,
+			port: number,
+			auth?: "none" | "neo",
+		) =>
+			gateway.putRoute({
+				owner: { kind: "machine", uuid: MACHINE.id, slot },
+				label,
+				upstream: {
+					host: "192.168.122.50",
+					port,
+					scheme: "http",
+					tlsInsecure: false,
+				},
+				...(auth ? { auth } : {}),
+			});
+		const first = await put("a1a1a1a1a1a1", "dev", 3000);
+		await gateway.setRouteAuth(first.id, "login");
+
+		await expect(gateway.removeRoute(first.owner)).rejects.toThrow(
+			/route-auth dev none/,
+		);
+		await expect(put("b2b2b2b2b2b2", "side", 3001)).rejects.toThrow(
+			/dev asks for sign-in/,
+		);
+		await put("b2b2b2b2b2b2", "side", 3001, "neo");
+		await expect(put("b2b2b2b2b2b2", "side", 3001, "none")).rejects.toThrow(
+			/dev asks for sign-in/,
+		);
+		expect(gateway.routes().map((r) => [r.label, r.auth])).toEqual([
+			["dev", "login"],
+			["side", "neo"],
+		]);
+		// the machine itself goes with everything it has
+		await expect(
+			gateway.removeOwnerRoutes("machine", MACHINE.id),
+		).resolves.toBe(2);
+	});
+
 	test("narrowing to neod while Caddy cannot load it fails visibly (the app is still open); the choice stays stored, widening does not fail", async () => {
 		const { gateway } = await configured();
 		const r = await gateway.putRoute({
@@ -837,6 +1068,89 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		await expect(gateway.setRouteAuth(r.id, "none")).resolves.toMatchObject({
 			auth: "none",
 		});
+	});
+
+	test("without the sign-in host, nothing is newly set to `login`; an address that holds it keeps being served", async () => {
+		const { gateway, db } = await configured();
+		const put = (auth?: "login" | "none") =>
+			gateway.putRoute({
+				owner: STACK("a"),
+				label: "notes",
+				upstream: UPSTREAM,
+				...(auth ? { auth } : {}),
+			});
+		await expect(put("login")).rejects.toThrow(/not switched on/);
+		const r = await put();
+		await expect(gateway.setRouteAuth(r.id, "login")).rejects.toThrow(
+			/not switched on/,
+		);
+		expect(gateway.routes()[0]?.auth).toBe("none");
+		// stored while the feature was on
+		new RouteStore(db, () => now).setAuth(r.id, "login");
+		await expect(put("login")).resolves.toMatchObject({ auth: "login" });
+		await expect(gateway.setRouteAuth(r.id, "login")).resolves.toMatchObject({
+			auth: "login",
+		});
+	});
+
+	test("nothing is newly set to `login` while there is no valid certificate", async () => {
+		const { gateway } = await configured({ appLoginSocket: "/run/login.sock" });
+		const r = await gateway.putRoute({
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+		});
+		await expect(gateway.setRouteAuth(r.id, "login")).rejects.toThrow(
+			/certificate/,
+		);
+		expect(gateway.routes()[0]?.auth).toBe("none");
+		probe = served();
+		await expect(gateway.setRouteAuth(r.id, "login")).resolves.toMatchObject({
+			auth: "login",
+		});
+	});
+
+	test("off `login` only with `widen`", async () => {
+		probe = served();
+		const { gateway } = await configured({ appLoginSocket: "/run/login.sock" });
+		const r = await gateway.putRoute({
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+			auth: "login",
+		});
+		for (const auth of ["none", "neo"] as const)
+			await expect(gateway.setRouteAuth(r.id, auth)).rejects.toThrow(
+				/sign-in with neod/,
+			);
+		await expect(
+			gateway.setRouteAuth(r.id, "none", { widen: true }),
+		).resolves.toMatchObject({ auth: "none" });
+	});
+
+	test("`login` is served behind the check like desktop-only, and narrowing to it fails visibly too", async () => {
+		probe = served();
+		const { gateway } = await configured({
+			appLoginSocket: "/run/login.sock",
+		});
+		const r = await gateway.putRoute({
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+		});
+		const load = caddy.load.bind(caddy);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(gateway.setRouteAuth(r.id, "login")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("still open"),
+		});
+		caddy.load = load;
+		await gateway.apply({ force: true });
+		expect(
+			JSON.stringify(await loadedRoute("notes.lab.example.test")),
+		).toContain("handle_response");
 	});
 
 	test("the panel origins that may frame: the panel's own, plus published names of the same site, nothing else", async () => {

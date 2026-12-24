@@ -143,6 +143,14 @@ describe("ServiceWindow", () => {
 		expect(screen.queryByText("Desktop only")).toBeNull();
 	});
 
+	it("an app behind neod's sign-in is tagged so, not as open and not as desktop only", async () => {
+		mocks.list.mockResolvedValue([{ ...WIKI, auth: "login" }]);
+		renderWindow();
+		await screen.findByTitle("Wiki");
+		expect(screen.getByText("Sign-in")).toBeTruthy();
+		expect(screen.queryByText("Desktop only")).toBeNull();
+	});
+
 	it("Reload fetches a new ticket and Open in new tab opens a real tab with another one", async () => {
 		renderWindow();
 		await screen.findByTitle("Wiki");

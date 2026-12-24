@@ -63,6 +63,8 @@ import {
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
+import { appLoginAttention } from "./app-login/attention.js";
+import { createAppLogin } from "./app-login/wiring.js";
 import { startIdleSweep } from "./apps/idle.js";
 import { createAppOffload, startOffloadSweep } from "./apps/offload.js";
 import { createAppService } from "./apps/service.js";
@@ -199,6 +201,7 @@ import { mockGitCompose, mockGitSource } from "./git/mock.js";
 import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
+import { headerLimit, PANEL_COOKIES } from "./header-limit.js";
 import type { HwcheckService } from "./hwcheck/service.js";
 import {
 	createHwcheck,
@@ -393,6 +396,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		forceCloseConnections: true,
 		// A foreign domain may have a name of 200 non-ASCII characters; encoded in a path it is far over the default 100.
 		routerOptions: { maxParamLength: 4096 },
+		// the larger limit and its page come with sign-in to apps
+		...(config.features.includes("app-login")
+			? headerLimit(PANEL_COOKIES)
+			: {}),
 	});
 	// Before the first request, so a client on the LAN is not taken for the Internet for a moment at start.
 	app.addHook("onReady", async () => accessService.refresh());
@@ -1003,6 +1010,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => poller.stop());
 		if (deps.git?.ingress) {
 			const ingress = await createIngressApp({
+				largeHeaders: config.features.includes("app-login"),
 				hooks: git,
 				clock: deps.clock,
 				audit: createRefusalAudit(deps.db, deps.clock, "webhook"),
@@ -1542,6 +1550,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					// Desktop-only routes ask neo's service-auth socket; a published panel name of the same site may frame them
 					// (the gateway keeps only the https origins of the zone's site).
 					svcAuthSocket: deps.desktop?.svcAuth?.socket,
+					// the sign-in host, only while the feature is on
+					appLoginSocket: config.features.includes("app-login")
+						? deps.appLogin?.socket
+						: undefined,
 					sleep: () => stackSleep?.gatewayInput(),
 					extraPanelOrigins: () => cloudflareRef?.panelOrigins() ?? [],
 					...(unlockTls
@@ -2220,70 +2232,118 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			}
 		});
 	}
-	// The Desktop view's service apps: tickets and grants in memory, the service-auth listener Caddy asks.
+	// The protected apps: the grants, and the service-auth listener Caddy asks, for the Desktop view's desktop-only apps and
+	// for signing in to apps (`app-login`), which needs neither of the desktop features.
 	let serviceGrants = deps.services?.serviceGrants;
 	let desktop = deps.services?.desktop;
-	if (
-		gateway &&
-		!desktop &&
+	const desktopOn =
 		config.features.includes("desktop") &&
-		config.features.includes("desktop.services")
-	) {
+		config.features.includes("desktop.services");
+	const appLoginOn = config.features.includes("app-login");
+	if (gateway && !desktop && (desktopOn || appLoginOn)) {
 		serviceGrants ??= new ServiceGrants({
 			clock: deps.clock,
 			routes: () => gateway.routes(),
 			names: () => gateway.names(),
 			isLive: (id) => deps.auth.isActive(id),
+			db: deps.db,
+			loginEnabled: () => config.features.includes("app-login"),
 		});
-		desktop = new DesktopServices({
-			gateway,
-			grants: serviceGrants,
-			clock: deps.clock,
-			stackName: (id) => stacks?.store.byId(id)?.name,
-			machineName: (uuid) => machines?.list().find((m) => m.id === uuid)?.name,
-			appName: (id) => desktopApps?.titleOf(id),
-			vscodeName: (id) => vscode?.nameOf(id),
-			setStackAuth: publishing
-				? (id, slot, auth) => publishing.setAuth(id, slot, auth)
-				: undefined,
-			probeGet: deps.desktop?.probeGet,
-			iconsDir: deps.desktop?.iconsDir,
-			iconGet: deps.desktop?.iconGet,
-			// The owner's compose file, read as data: a `neo.icon` label on the service that this internal name (slot) of the
-			// stack points at.
-			stackIconLabel: stacks
-				? async (stackId, slot) => {
-						const row = stacks.store.byId(stackId);
-						const name = exposuresOf(deps.db, stackId).find(
-							(e) => e.id === slot,
-						);
-						if (!row || !name) return undefined;
-						// (a file neod does not read gives no icon)
-						const text = await stacks.composeText(row).catch(() => null);
-						return text === null ? undefined : iconLabelOf(text, name.service);
-					}
-				: undefined,
-			// Whether the stack behind a route runs: one bounded, shared read of Docker's containers, then a lookup per route.
-			ownerRun: stacks
-				? stackOwnerRun({
-						runningServices: () => stacks.runningServices(),
-						stackName: (id) => stacks.store.byId(id)?.name,
-						serviceOf: (id, slot) =>
-							exposuresOf(deps.db, id).find((e) => e.id === slot)?.service,
-						// opening the app of a sleeping stack wakes it: no "not running, Start" next to the moon
-						asleep: (id) => !!stackSleep?.dormant(id),
-					})
-				: undefined,
-			onError: (error) =>
+		const kept = serviceGrants;
+		const sweeper = setInterval(() => {
+			try {
+				kept.sweep();
+			} catch (error) {
 				app.log.warn(
-					{ err: error instanceof Error ? error.message : String(error) },
-					"desktop icons",
-				),
-		});
+					{ name: error instanceof Error ? error.name : "unknown" },
+					"sweeping app grants failed",
+				);
+			}
+		}, 10 * 60_000);
+		sweeper.unref();
+		app.addHook("onClose", async () => clearInterval(sweeper));
+		const networkOfHeaders = (
+			headers: IncomingHttpHeaders,
+			ip: string | undefined,
+		) => forceNetwork?.(headers) ?? accessService.classify(ip, "main");
+		const appLogin = appLoginOn
+			? createAppLogin({
+					db: deps.db,
+					clock: deps.clock,
+					routes: () => gateway.routes(),
+					names: () => gateway.names(),
+					grants: kept,
+					isLive: (id) => deps.auth.isActive(id),
+					session: (cookie, network) => deps.auth.validate(cookie, network),
+					network: networkOfHeaders,
+				})
+			: undefined;
+		if (appLogin) {
+			attentionSources.push(() => appLoginAttention(deps.db, gateway.routes()));
+			appLogin.panel(app, (request) => networkOfRequest(request));
+			if (deps.appLogin) {
+				const signIn = await appLogin.signIn();
+				const { socket } = deps.appLogin;
+				app.addHook("onReady", async () => {
+					await listenOnSocket(signIn, socket);
+				});
+				app.addHook("onClose", async () => signIn.close());
+			}
+		}
+		if (desktopOn)
+			desktop = new DesktopServices({
+				gateway,
+				grants: serviceGrants,
+				clock: deps.clock,
+				stackName: (id) => stacks?.store.byId(id)?.name,
+				machineName: (uuid) =>
+					machines?.list().find((m) => m.id === uuid)?.name,
+				appName: (id) => desktopApps?.titleOf(id),
+				vscodeName: (id) => vscode?.nameOf(id),
+				setStackAuth: publishing
+					? (id, slot, auth) => publishing.setAuth(id, slot, auth)
+					: undefined,
+				probeGet: deps.desktop?.probeGet,
+				iconsDir: deps.desktop?.iconsDir,
+				iconGet: deps.desktop?.iconGet,
+				// The owner's compose file, read as data: a `neo.icon` label on the service that this internal name (slot) of the
+				// stack points at.
+				stackIconLabel: stacks
+					? async (stackId, slot) => {
+							const row = stacks.store.byId(stackId);
+							const name = exposuresOf(deps.db, stackId).find(
+								(e) => e.id === slot,
+							);
+							if (!row || !name) return undefined;
+							// (a file neod does not read gives no icon)
+							const text = await stacks.composeText(row).catch(() => null);
+							return text === null
+								? undefined
+								: iconLabelOf(text, name.service);
+						}
+					: undefined,
+				// Whether the stack behind a route runs: one bounded, shared read of Docker's containers, then a lookup per route.
+				ownerRun: stacks
+					? stackOwnerRun({
+							runningServices: () => stacks.runningServices(),
+							stackName: (id) => stacks.store.byId(id)?.name,
+							serviceOf: (id, slot) =>
+								exposuresOf(deps.db, id).find((e) => e.id === slot)?.service,
+							// opening the app of a sleeping stack wakes it: no "not running, Start" next to the moon
+							asleep: (id) => !!stackSleep?.dormant(id),
+						})
+					: undefined,
+				onError: (error) =>
+					app.log.warn(
+						{ err: error instanceof Error ? error.message : String(error) },
+						"desktop icons",
+					),
+			});
 		if (deps.desktop?.svcAuth) {
-			const grants = serviceGrants;
 			const listener = await createServiceAuthApp({
-				grants,
+				grants: kept,
+				login: appLogin?.gate,
+				network: networkOfHeaders,
 				panelOrigins: () => gateway.framePanelOrigins(),
 				audit: createRefusalAudit(deps.db, deps.clock, "desktop-ticket"),
 			});

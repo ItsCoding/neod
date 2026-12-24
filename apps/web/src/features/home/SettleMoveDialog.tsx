@@ -120,7 +120,9 @@ export function SettleMoveDialog({
 		}
 	}
 
-	const two = (data?.choices.length ?? 0) > 1;
+	const several = (data?.choices.length ?? 0) > 1;
+	// defined on two boxes: the choice is which one stays
+	const two = several && data?.choices.every((c) => c.id.startsWith("keep:"));
 	const buttons = (data?.choices.length ? data.choices : [null]).map((c) => (
 		<Button
 			key={c?.id ?? "none"}
@@ -144,7 +146,7 @@ export function SettleMoveDialog({
 						: `Settle the move of ${data.name}`
 					: "Settle this move"
 			}
-			subtitle="neod deletes nothing: it shows what is on each box and what settling does."
+			subtitle="neod deletes no disk: it shows what is on each box and what settling does."
 			icon="alert-triangle"
 			tone="bad"
 			size="sm"
@@ -156,8 +158,11 @@ export function SettleMoveDialog({
 						<Button onClick={onClose} disabled={busy}>
 							Cancel
 						</Button>
-						{two ? (
-							<fieldset className="stl-choices" aria-label="Which one to keep">
+						{several ? (
+							<fieldset
+								className="stl-choices"
+								aria-label={two ? "Which one to keep" : "What to do"}
+							>
 								{buttons}
 							</fieldset>
 						) : (
@@ -207,7 +212,7 @@ export function SettleMoveDialog({
 								<h3>{two ? "Choose the one to keep" : "What settling does"}</h3>
 								{data.choices.map((c) => (
 									<div key={c.id} className="stack-8">
-										{two ? <strong>{c.label}</strong> : null}
+										{several ? <strong>{c.label}</strong> : null}
 										<p>{c.will}</p>
 									</div>
 								))}

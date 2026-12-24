@@ -70,12 +70,14 @@ import {
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { onNotLive } from "../gateway/service.js";
 import type { GitStacks } from "../git/service.js";
 import type { Publishing } from "../publishing/service.js";
 import { BOX_TEXT } from "../stacks/boxes.js";
 import type { StackMounts } from "../stacks/mounts.js";
 import type { StackService } from "../stacks/service.js";
 import {
+	allowOpening,
 	authedProcedure,
 	requirePanelSession,
 	router,
@@ -661,12 +663,16 @@ export const stacksRouter = router({
 			.input(InternalAddInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
-				const result = await publishingOf(ctx).addInternal(input);
-				auditStack(
-					ctx,
-					"stack.publishing.internal",
-					`${input.name} ${input.label}`,
-				);
+				const log = () =>
+					auditStack(
+						ctx,
+						"stack.publishing.internal",
+						`${input.name} ${input.label}`,
+					);
+				const result = await publishingOf(ctx)
+					.addInternal(input, { allow: allowOpening(ctx, input.widen) })
+					.catch(onNotLive(log));
+				log();
 				return result;
 			}),
 		updateInternal: authedProcedure
@@ -675,20 +681,22 @@ export const stacksRouter = router({
 			.mutation(async ({ ctx, input }) => {
 				// Only switching a name off, and nothing else in the same call, is free; any other change can make a name
 				// reachable or wider.
-				const { name: _name, id: _id, enabled, ...changes } = input;
+				const { name: _name, id: _id, widen, enabled, ...changes } = input;
 				const onlySwitchOff =
 					enabled === false &&
 					Object.values(changes).every((v) => v === undefined);
-				const result = await publishingOf(ctx).updateInternal(input);
-				const label =
-					result.internal.find((n) => n.id === input.id)?.label ?? input.id;
-				auditStack(
-					ctx,
-					onlySwitchOff
-						? "stack.publishing.internal-off"
-						: "stack.publishing.internal-update",
-					`${input.name} ${label}`,
-				);
+				const log = (label: string) =>
+					auditStack(
+						ctx,
+						onlySwitchOff
+							? "stack.publishing.internal-off"
+							: "stack.publishing.internal-update",
+						`${input.name} ${label}`,
+					);
+				const result = await publishingOf(ctx)
+					.updateInternal(input, { allow: allowOpening(ctx, widen) })
+					.catch(onNotLive((route) => log(route.label)));
+				log(result.internal.find((n) => n.id === input.id)?.label ?? input.id);
 				return result;
 			}),
 		removeInternal: authedProcedure
@@ -699,7 +707,9 @@ export const stacksRouter = router({
 					(await publishingOf(ctx).get(input.name)).internal.find(
 						(n) => n.id === input.id,
 					)?.label ?? input.id;
-				const result = await publishingOf(ctx).removeInternal(input);
+				const result = await publishingOf(ctx).removeInternal(input, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				auditStack(
 					ctx,
 					"stack.publishing.internal-remove",
@@ -712,7 +722,9 @@ export const stacksRouter = router({
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
 				ctx.services.stacks?.assertShown(input.name, input.id);
-				const result = await publishingOf(ctx).setDirect(input);
+				const result = await publishingOf(ctx).setDirect(input, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				auditStack(
 					ctx,
 					input.enabled

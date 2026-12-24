@@ -3,6 +3,7 @@ import {
 	GatewayLabel,
 	RouteAccess,
 	RouteAuth,
+	RouteAuthChoice,
 	RouteCheck,
 	RouteSlot,
 } from "./gateway.js";
@@ -173,7 +174,9 @@ export const InternalAddInput = z.object({
 	port: Port,
 	access: StackRouteAccess.optional(),
 	/** Omitted: `none` for a new name. */
-	auth: RouteAuth.optional(),
+	auth: RouteAuthChoice.optional(),
+	/** The call may open what another address asks sign-in for (the password is asked). */
+	widen: z.boolean().optional(),
 });
 export type InternalAddInput = z.infer<typeof InternalAddInput>;
 
@@ -186,13 +189,17 @@ export const InternalUpdateInput = z.object({
 	service: ServiceName.optional(),
 	port: Port.optional(),
 	access: StackRouteAccess.optional(),
-	auth: RouteAuth.optional(),
+	auth: RouteAuthChoice.optional(),
+	/** As for a new name. */
+	widen: z.boolean().optional(),
 });
 export type InternalUpdateInput = z.infer<typeof InternalUpdateInput>;
 
 export const InternalRemoveInput = z.object({
 	name: StackName,
 	id: RouteSlot,
+	/** As for a new name. */
+	widen: z.boolean().optional(),
 });
 export type InternalRemoveInput = z.infer<typeof InternalRemoveInput>;
 
@@ -203,6 +210,8 @@ export const SetDirectInput = z.object({
 	service: ServiceName,
 	containerPort: Port,
 	hostPort: z.number().int().min(1024).max(65535),
+	/** As for a new name. */
+	widen: z.boolean().optional(),
 });
 export type SetDirectInput = z.infer<typeof SetDirectInput>;
 

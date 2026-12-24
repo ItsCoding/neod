@@ -1,4 +1,5 @@
 import { expect, test } from "../fixtures/mock-server.ts";
+import { gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup, neoCli, PASSWORD } from "../fixtures/session.ts";
 
 // The cover over the desktop: a session that the server ended shows the signed-out sign-in over the windows, which stay mounted
@@ -45,7 +46,12 @@ test("a session that was revoked: the sign-in over the desktop says why, and the
 		cover.getByText("Your session ended. Sign in to continue."),
 	).toBeVisible();
 	// The live status behind the cover says why it is silent (the retries are backing off meanwhile: 1 s, 2 s, 4 s, ...).
-	await expect(status.getByRole("heading")).toHaveText("Signed out");
+	// (behind the cover it is out of the accessibility tree, like the rest of the inert desktop)
+	await expect(
+		page
+			.getByRole("region", { name: "System status", includeHidden: true })
+			.getByRole("heading", { includeHidden: true }),
+	).toHaveText("Signed out");
 	await page.waitForTimeout(9_000);
 
 	// Keys typed in the sign-in are its own: the window shortcuts (close, the launcher) do not act behind it.
@@ -68,6 +74,34 @@ test("a session that was revoked: the sign-in over the desktop says why, and the
 		{ timeout: 3_500 },
 	);
 	await expect(status.getByText("Reconnecting")).toHaveCount(0);
+});
+
+test("over an open confirm dialog the sign-in takes the pointer and the keys, and the dialog's password field is out of sight", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/settings/access");
+	await page.getByLabel("Docker on Tailscale").selectOption("full");
+	await page.getByRole("button", { name: "Save" }).click();
+	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
+	await confirm.getByLabel("Password", { exact: true }).fill(PASSWORD);
+	// the session ends on the server; the call the dialog makes finds out
+	neoCli(server, "sessions", "revoke");
+	await confirm.getByRole("button", { name: "Confirm" }).click();
+	const cover = page.getByRole("dialog", { name: "Signed out" });
+	await expect(cover).toBeVisible();
+	// the field below is still in the page, but not there for a password manager to fill
+	const below = page.locator('.dlg input[type="password"]');
+	await expect(below).toHaveCount(1);
+	await expect(below).toBeHidden();
+	await cover.getByLabel("Password", { exact: true }).click();
+	await page.keyboard.type(PASSWORD);
+	await cover.getByRole("button", { name: "Sign in" }).click();
+	await expect(cover).toHaveCount(0);
+	// the dialog is as it was, and takes the pointer again
+	await confirm.getByRole("button", { name: "Cancel" }).click();
+	await expect(confirm).toHaveCount(0);
 });
 
 test("there is no Lock that keeps the session: the neod menu has none, and Log out ends the session on the server", async ({

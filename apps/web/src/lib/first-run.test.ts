@@ -1,5 +1,5 @@
 import { isRedirect } from "@tanstack/react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loginGuard, setupGuard } from "@/lib/first-run";
 import { markLoggedOut, setCsrfToken } from "@/lib/session";
 
@@ -112,5 +112,36 @@ describe("login guard: a signed-in visitor", () => {
 		expect(await thrown(loginGuard)).toMatchObject({
 			options: { to: "/setup" },
 		});
+	});
+});
+
+describe("a call that hangs", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		setCsrfToken("tok");
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it.each([
+		["the status", loginGuard],
+		["the session", loginGuard],
+		["the status", setupGuard],
+	] as const)("%s does not hold the page", async (which, guard) => {
+		const hangs = new Promise(() => {});
+		status
+			.mockReset()
+			.mockReturnValue(
+				which === "the status" ? hangs : Promise.resolve({ needsSetup: false }),
+			);
+		me.mockReset().mockReturnValue(hangs);
+		if (which === "the status") me.mockResolvedValue(null);
+
+		const done = vi.fn();
+		void thrown(guard).then(done);
+		await vi.advanceTimersByTimeAsync(3000);
+
+		expect(done).toHaveBeenCalledWith(undefined);
 	});
 });

@@ -311,6 +311,7 @@ describe.each([
 			);
 			expect((await plan()).choices.map((c) => c.id)).toEqual([
 				"define-original",
+				"forget",
 			]);
 			const view = await goBack();
 			expect(view?.state, view?.message).toBe("succeeded");

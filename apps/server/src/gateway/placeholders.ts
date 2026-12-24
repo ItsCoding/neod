@@ -1,4 +1,5 @@
 import { NeoError } from "@neo/shared";
+import { COPIED_HEADERS } from "../app-login/identity.js";
 import { SVC_AUTH_DEFAULT_SOCKET } from "./caddy-config.js";
 import { pagePlaceholders } from "./pages.js";
 
@@ -18,6 +19,8 @@ export interface AllowedPlaceholder {
 	path: string;
 	/** The whole string; a placeholder inside a longer string is never allowed. */
 	value: string;
+	/** `value` is a key of the object at `path`, not the string there. */
+	key?: true;
 }
 
 /** The file the DNS token is written to (S4). */
@@ -64,6 +67,22 @@ export const FORWARD_AUTH_PLACEHOLDERS: readonly AllowedPlaceholder[] = [
 		path: set("1.handle.0", "X-Forwarded-Upgrade"),
 		value: "{http.request.header.Upgrade}",
 	},
+	// the address that was asked for; and on a `login` address who signed in, copied from the check's answer
+	{
+		path: set("1.handle.0", "X-Neo-Uri"),
+		value: "{http.request.uri}",
+	},
+	...COPIED_HEADERS.flatMap((name): AllowedPlaceholder[] => {
+		const copy = `${SUBROUTE}.1.handle.0.handle_response.*.routes.*`;
+		const value = `{http.reverse_proxy.header.${name}}`;
+		return [
+			{ path: `${copy}.match.*.not.*.vars`, value, key: true },
+			{
+				path: `${copy}.handle.*[handler=headers].request.set.${name}.*`,
+				value,
+			},
+		];
+	}),
 ];
 
 /** The gate of a sleeping stack (caddy-sleep.ts): in a subroute switched by the marker file, on a route of its own or in route 1 of a desktop-only `subroute`. */
@@ -93,6 +112,7 @@ const SLEEP_GATE_PLACEHOLDERS: readonly AllowedPlaceholder[] = [
 export const caddyPlaceholders = (
 	tokenFile: string,
 	svcAuthSocket: string = SVC_AUTH_DEFAULT_SOCKET,
+	signInSocket?: string,
 ): readonly AllowedPlaceholder[] => [
 	{ path: TOKEN_PATH, value: `{file.${tokenFile}}` },
 	{ path: FORWARDED_FOR, value: "{http.vars.client_ip}" },
@@ -100,7 +120,7 @@ export const caddyPlaceholders = (
 	...FORWARD_AUTH_PLACEHOLDERS,
 	...SLEEP_GATE_PLACEHOLDERS,
 	// the fallback pages: the host and the status of the request, inside the fixed body of a page (pages.ts)
-	...pagePlaceholders(svcAuthSocket),
+	...pagePlaceholders(svcAuthSocket, signInSocket),
 ];
 
 /** `caddyPlaceholders` for the production token file; phase 3 passes the same list. */
@@ -125,9 +145,10 @@ function allowedAt(
 	keys: string[],
 	chain: unknown[],
 	value: string,
+	isKey = false,
 ): boolean {
 	return allowed.some((entry) => {
-		if (entry.value !== value) return false;
+		if (entry.value !== value || Boolean(entry.key) !== isKey) return false;
 		const patterns = entry.path.split(".");
 		if (patterns.length !== keys.length) return false;
 		return patterns.every((pattern, i) =>
@@ -166,7 +187,8 @@ export function assertNoPlaceholders(
 		}
 		if (typeof node === "object" && node !== null) {
 			for (const [key, item] of Object.entries(node)) {
-				if (hasBrace(key)) refuse([...keys, key]);
+				if (hasBrace(key) && !allowedAt(allowed, keys, chain, key, true))
+					refuse([...keys, key]);
 				walk(item, [...keys, key], [...chain, item]);
 			}
 		}

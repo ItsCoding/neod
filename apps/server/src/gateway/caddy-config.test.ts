@@ -13,6 +13,7 @@ import {
 	type CaddyInput,
 	FRAME_ANCESTORS_STRIP,
 } from "./caddy-config.js";
+import { stripIdentity } from "./identity-headers.js";
 import {
 	assertNoPlaceholders,
 	CADDY_PLACEHOLDERS,
@@ -256,7 +257,10 @@ describe("buildCaddyConfig", () => {
 	});
 
 	test("the proxied route sets the listener header and the client address itself", () => {
-		const handle = servers(buildCaddyConfig(base)).internal.routes[0].handle[0];
+		// ahead of it: the removal of the visitor's identity headers, and the panel's https rule
+		const handle = servers(buildCaddyConfig(base)).internal.routes[0].handle.at(
+			-1,
+		);
 		expect(handle.headers.request.set).toEqual({
 			"X-Neo-Listener": ["internal"],
 			"X-Forwarded-For": ["{http.vars.client_ip}"],
@@ -317,12 +321,12 @@ describe("buildCaddyConfig", () => {
 			],
 		});
 		const [, a, b, c] = servers(config).internal.routes;
-		expect(a.handle[1].transport).toEqual({ protocol: "http", tls: {} });
-		expect(b.handle[1].transport).toEqual({
+		expect(a.handle[2].transport).toEqual({ protocol: "http", tls: {} });
+		expect(b.handle[2].transport).toEqual({
 			protocol: "http",
 			tls: { insecure_skip_verify: true },
 		});
-		expect(c.handle[1].transport).toBeUndefined();
+		expect(c.handle[2].transport).toBeUndefined();
 	});
 
 	test("an https upstream with a server name verifies the certificate for that name (the dial stays the pinned IP)", () => {
@@ -348,16 +352,16 @@ describe("buildCaddyConfig", () => {
 			],
 		});
 		const [, a, b, c] = servers(config).internal.routes;
-		expect(a.handle[1].upstreams).toEqual([{ dial: "192.168.1.50:3000" }]);
-		expect(a.handle[1].transport).toEqual({
+		expect(a.handle[2].upstreams).toEqual([{ dial: "192.168.1.50:3000" }]);
+		expect(a.handle[2].transport).toEqual({
 			protocol: "http",
 			tls: { server_name: "nas.example.com" },
 		});
-		expect(b.handle[1].transport).toEqual({
+		expect(b.handle[2].transport).toEqual({
 			protocol: "http",
 			tls: { insecure_skip_verify: true },
 		});
-		expect(c.handle[1].transport).toEqual({ protocol: "http", tls: {} });
+		expect(c.handle[2].transport).toEqual({ protocol: "http", tls: {} });
 		golden("https-server-name.json", servers(config).internal.routes[1]);
 	});
 
@@ -464,7 +468,7 @@ describe("buildCaddyConfig", () => {
 		/** The three parts of the first desktop-only route: the subroute's two routes, and its auth and app handlers. */
 		const parts = (config: unknown) => {
 			const route = routesOf(config)[1] as Record<string, any>;
-			const sub = route.handle[0].routes as Array<Record<string, any>>;
+			const sub = route.handle[1].routes as Array<Record<string, any>>;
 			const handlers = (sub[1] as Record<string, any>).handle as Array<
 				Record<string, any>
 			>;
@@ -514,6 +518,9 @@ describe("buildCaddyConfig", () => {
 			for (const proxy of [authProxy, wellKnown])
 				proxy.upstreams = [{ dial: "unix//run/neo/svc-auth.sock" }];
 			delete authProxy.headers.request.set["X-Forwarded-Uri"];
+			// the address travels under a name no visitor can send, and only this path reads it
+			authProxy.headers.request.set["X-Neo-Uri"] = ["{http.request.uri}"];
+			authProxy.rewrite.uri = "/check/address";
 			const appHandlers = expected.handle[0].routes[1].handle;
 			const draftApp = appHandlers[1];
 			// and the policy neo adds also names the app itself (`'self'`), which the draft did not
@@ -536,6 +543,17 @@ describe("buildCaddyConfig", () => {
 				handler: "headers",
 				response: { deferred: true, add: added },
 			});
+			// app-login: every route starts by removing the visitor's identity headers, and every cookie of neod's is kept
+			// from the app, also a second one of the same name
+			expected.handle.unshift(stripIdentity());
+			draftApp.headers.request.replace.Cookie = [
+				{
+					search_regexp:
+						"(^|;)\\s*(__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
+					replace: "",
+				},
+				{ search_regexp: "^\\s*;\\s*", replace: "" },
+			];
 			const config = buildCaddyConfig({
 				...labBase,
 				routes: [neoRoute("app")],
@@ -598,9 +616,11 @@ describe("buildCaddyConfig", () => {
 			for (const r of routesOf(config).slice(1, 3)) {
 				expect(r.handle.map((h: any) => h.handler)).toEqual([
 					"headers",
+					"headers",
 					"reverse_proxy",
 				]);
-				expect(r.handle[1].headers.request.replace).toBeUndefined();
+				// an open address keeps neod's cookies from its app too
+				expect(r.handle[2].headers.request.replace.Cookie).toHaveLength(2);
 			}
 			expect(buildCaddyConfig({ ...base, routes: [route("a")] })).toEqual(
 				buildCaddyConfig({ ...base, routes: [route("a", { auth: "none" })] }),
@@ -628,11 +648,11 @@ describe("buildCaddyConfig", () => {
 			expect(sub[1]?.terminal).toBe(true);
 		});
 
-		test("the auth subrequest sets every forwarded header (set, never add) and rewrites to GET /check", () => {
+		test("the auth subrequest sets every forwarded header (set, never add) and rewrites to GET /check/address", () => {
 			const { auth } = parts(
 				buildCaddyConfig({ ...base, routes: [neoRoute("x")] }),
 			);
-			expect(auth.rewrite).toEqual({ method: "GET", uri: "/check" });
+			expect(auth.rewrite).toEqual({ method: "GET", uri: "/check/address" });
 			expect(Object.keys(auth.headers.request)).toEqual(["set"]);
 			expect(auth.headers.request.set).toEqual({
 				"X-Neo-Listener": ["svc-auth"],
@@ -640,6 +660,7 @@ describe("buildCaddyConfig", () => {
 				"X-Forwarded-Host": ["{http.request.host}"],
 				"X-Forwarded-Method": ["{http.request.method}"],
 				"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"],
+				"X-Neo-Uri": ["{http.request.uri}"],
 			});
 		});
 
@@ -790,11 +811,13 @@ describe("buildCaddyConfig", () => {
 		/** The handlers of the app part of a route: neo's `headers` handler and the reverse proxy behind it. */
 		const handlersOf = (r: Record<string, any>) => {
 			const list: Array<Record<string, any>> =
-				r.handle[0].handler === "subroute"
-					? r.handle[0].routes[1].handle
+				r.handle[1]?.handler === "subroute"
+					? r.handle[1].routes[1].handle
 					: r.handle;
 			return {
-				frame: list.find((h) => h.handler === "headers") as Record<string, any>,
+				frame: list.find(
+					(h) => h.handler === "headers" && h.response,
+				) as Record<string, any>,
 				// the last one: on a desktop-only route the auth subrequest is a reverse_proxy too
 				proxy: list.findLast((h) => h.handler === "reverse_proxy") as Record<
 					string,
@@ -1104,9 +1127,11 @@ describe("buildCaddyConfig", () => {
 
 		test("the panel's own route keeps its policy, and the tunnel's routes keep the apps'", () => {
 			const { panel, config } = internalRoutes();
-			expect(panel.handle).toHaveLength(1);
-			expect(panel.handle[0].handler).toBe("reverse_proxy");
-			expect(panel.handle[0].headers.response).toBeUndefined();
+			// the removal of identity headers and the proxy: nothing that touches the framing policy
+			expect(panel.handle).toHaveLength(2);
+			expect(panel.handle[0].response).toBeUndefined();
+			expect(panel.handle[1].handler).toBe("reverse_proxy");
+			expect(panel.handle[1].headers.response).toBeUndefined();
 			const tunnel = buildCaddyConfig({
 				...base,
 				routes: [route("plain"), route("secure", { auth: "neo" })],
@@ -1129,8 +1154,13 @@ describe("buildCaddyConfig", () => {
 					],
 				},
 			});
-			// the two proxied routes (the fallback pages after them have a policy of their own)
-			const text = JSON.stringify(servers(tunnel).tunnel.routes.slice(0, 2));
+			// the two proxied routes (the fallback pages after them have a policy of their own), without the handler in front
+			// that removes the visitor's identity headers
+			const text = JSON.stringify(
+				servers(tunnel)
+					.tunnel.routes.slice(0, 2)
+					.map((r: { handle: unknown[] }) => r.handle.slice(1)),
+			);
 			for (const never of [
 				"frame-ancestors",
 				"Frame-Options",
@@ -1517,7 +1547,7 @@ describe("the fallback pages of the gateway", () => {
 			expect(
 				evil((c) => {
 					const page = servers(c).internal.routes.at(-2);
-					servers(c).internal.routes[0].handle[0].headers.response = {
+					servers(c).internal.routes[0].handle.at(-1).headers.response = {
 						set: { "X-Test": [page.handle[0].body] },
 					};
 				}),

@@ -296,13 +296,15 @@ export function DeleteDialog({
 	);
 }
 
-/** Unsaved changes are about to be dropped. */
+/** Unsaved changes are about to be dropped: the one question for it, here and on other screens. */
 export function DiscardDialog({
 	name,
+	text = "Your changes to this file have not been saved.",
 	onKeep,
 	onDiscard,
 }: {
-	name: string;
+	name?: string;
+	text?: string;
 	onKeep: () => void;
 	onDiscard: () => void;
 }) {
@@ -324,7 +326,7 @@ export function DiscardDialog({
 			}
 		>
 			<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-				Your changes to this file have not been saved.
+				{text}
 			</p>
 		</Dialog>
 	);

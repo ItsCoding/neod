@@ -4,9 +4,9 @@
 #   GATE        result of the gate job             (success | failure | cancelled | skipped)
 #   WANTED      the gate's output `run`            (true | false)
 #   EARLIER_RUN the gate's output `earlier_run`    (the url of the earlier full run of this commit; only set when WANTED is false)
-#   UNIT, WEB, STATE_LOCK, RELEASE, REAL_HOST, E2E   results of the unit and contract shards, the web shards, the state-lock job,
-#               the release job, ALL real-host shards, ALL e2e jobs (a matrix job reports success only when every leg succeeded)
-# Exit 0 only when every one of the six succeeded. "skipped" and "cancelled" are not success: the run was supposed to happen, so a
+#   UNIT, WEB, STATE_LOCK, TAKEOUT, RELEASE, REAL_HOST, E2E   results of the unit and contract shards, the web shards, the
+#               state-lock job, the Python worker job, the release job, ALL real-host shards, ALL e2e jobs (a matrix job reports success only when every leg succeeded)
+# Exit 0 only when every one of the seven succeeded. "skipped" and "cancelled" are not success: the run was supposed to happen, so a
 # job that did not finish is a test that did not run. The one exception is a push to main whose exact commit already has a
 # successful full run (WANTED false, EARLIER_RUN set by the gate from GitHub's record): the tests are not repeated, this says so
 # plainly with the link, and is green because that run is. Without that link, "not wanted" is never green.
@@ -28,7 +28,7 @@ fi
 
 if [ "${WANTED:-}" != true ]; then
 	if [ -n "${EARLIER_RUN:-}" ]; then
-		say "The tests were NOT repeated: this exact commit already passed the full run (unit, web, state-lock, real host and e2e)."
+		say "The tests were NOT repeated: this exact commit already passed the full run (unit, web, state-lock, Python worker, real host and e2e)."
 		say "Earlier run: ${EARLIER_RUN}"
 		exit 0
 	fi
@@ -36,7 +36,7 @@ if [ "${WANTED:-}" != true ]; then
 	exit 1
 fi
 
-for pair in "unit and contract shards:${UNIT:-unknown}" "web shards:${WEB:-unknown}" "state-lock tests:${STATE_LOCK:-unknown}" "release build:${RELEASE:-unknown}" "real-host shards:${REAL_HOST:-unknown}" "e2e jobs:${E2E:-unknown}"; do
+for pair in "unit and contract shards:${UNIT:-unknown}" "web shards:${WEB:-unknown}" "state-lock tests:${STATE_LOCK:-unknown}" "Python worker tests:${TAKEOUT:-unknown}" "release build:${RELEASE:-unknown}" "real-host shards:${REAL_HOST:-unknown}" "e2e jobs:${E2E:-unknown}"; do
 	name="${pair%%:*}"
 	result="${pair#*:}"
 	if [ "$result" = success ]; then
@@ -48,6 +48,6 @@ for pair in "unit and contract shards:${UNIT:-unknown}" "web shards:${WEB:-unkno
 done
 
 if [ "$fail" -eq 0 ]; then
-	say "All unit, web, state-lock, real-host and e2e jobs succeeded."
+	say "All unit, web, state-lock, Python worker, real-host and e2e jobs succeeded."
 fi
 exit "$fail"

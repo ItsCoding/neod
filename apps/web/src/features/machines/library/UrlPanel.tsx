@@ -74,6 +74,8 @@ export function UrlPanel({ onDone }: { onDone: () => void }) {
 		running
 			? "A download is running. It continues on the host, but this window will not show its progress."
 			: null,
+		// the download goes on without this page: a link or a tab loses nothing
+		"safe",
 	);
 	const ready =
 		isWebAddress(url) &&

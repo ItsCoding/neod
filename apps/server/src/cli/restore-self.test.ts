@@ -18,6 +18,7 @@ import { openDb } from "../db/open.js";
 import { owner, setting } from "../db/schema.js";
 import { type CliIo, runNeo } from "./neo.js";
 import {
+	endAppSignIns,
 	hasOwner,
 	parseRestoreSelfArgs,
 	type RestoreSelfDeps,
@@ -92,7 +93,7 @@ const write = (p: string, t: string) => {
 
 function seed(
 	time = Date.UTC(2026, 11, 14, 2, 30),
-	extra: Record<string, string> = {},
+	extra: Record<string, string | Buffer> = {},
 ) {
 	const files = new Map<string, Buffer>([
 		["/neo-self/database/neo.db", Buffer.from(`database of ${time}`)],
@@ -102,7 +103,8 @@ function seed(
 			Buffer.from("restored compose"),
 		],
 		...Object.entries(extra).map(
-			([k, v]) => [k, Buffer.from(v)] as [string, Buffer],
+			([k, v]) =>
+				[k, typeof v === "string" ? Buffer.from(v) : v] as [string, Buffer],
 		),
 	]);
 	return restic.seed({
@@ -722,5 +724,66 @@ describe("finding the repository on a share without --folder", () => {
 		).toBe(X.noRepo);
 		expect(usedFolder()).toBe("neo-backups/docker");
 		expect(err.join("\n")).toContain("no restic repository");
+	});
+});
+
+describe("the sign-ins to apps of a restored database", () => {
+	const made = () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-restore-grants-"));
+		return { dir, file: join(dir, "neo.db") };
+	};
+
+	/** A database of neod with one sign-in to an app in it. */
+	function withSignIn(file: string): void {
+		const db = openDb(file);
+		runMigrations(db);
+		db.$client
+			.prepare(
+				"insert into app_grant (id, token_hash, kind, person_id, route_id, host, subject, network, created_at, expires_at, last_seen_at) values ('g1', 'h', 'login', (select id from app_person limit 1), 'r', 'wiki.example.test', 's', 'lan', 1, 2, 1)",
+			)
+			.run();
+		db.$client.close();
+	}
+	function signInsIn(file: string): unknown {
+		const db = openDb(file);
+		const row = db.$client.prepare("select count(*) as n from app_grant").get();
+		db.$client.close();
+		return row;
+	}
+
+	test("are taken out before it is put in place", () => {
+		const { dir, file } = made();
+		withSignIn(file);
+		expect(endAppSignIns(file)).toBe(true);
+		expect(signInsIn(file)).toEqual({ n: 0 });
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("a restore puts a database in place that signs nobody in to an app", async () => {
+		const { dir, file } = made();
+		withSignIn(file);
+		expect(signInsIn(file)).toEqual({ n: 1 });
+		seed(Date.UTC(2026, 11, 14, 2, 30), {
+			"/neo-self/database/neo.db": readFileSync(file),
+		});
+		const code = await restoreSelf(
+			["--repo", "/mnt/neo/nas/neo-backups/docker"],
+			env,
+			io(),
+			deps(),
+		);
+		expect(code).toBe(X.done);
+		expect(signInsIn(paths.db)).toEqual({ n: 0 });
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("a database that has no such table is fine, a file that is none is not", () => {
+		const { dir, file } = made();
+		writeFileSync(file, "");
+		expect(endAppSignIns(file)).toBe(true);
+		writeFileSync(file, "not a database, and long enough to be read as one");
+		expect(endAppSignIns(file)).toBe(false);
+		expect(endAppSignIns(join(dir, "missing.db"))).toBe(false);
+		rmSync(dir, { recursive: true, force: true });
 	});
 });

@@ -90,10 +90,17 @@ export const PASSKEY_TOO_LATE =
 
 const closePrompt = () => WebAuthnAbortService.cancelCeremony();
 
+/** The newest prompt: closing is global, so only its own timer may close it. */
+let latest = 0;
+
 /** The browser's prompt for a challenge asked for at `askedAt` (the client's clock, which starts before the server's): closed in time. */
 function promptInTime(options: unknown, askedAt: number) {
+	const mine = ++latest;
 	const timer = setTimeout(
-		closePrompt,
+		() => {
+			// A password manager that ignores the abort never settles: its timer outlives its prompt.
+			if (mine === latest) closePrompt();
+		},
 		PASSKEY_ANSWER_MS - (Date.now() - askedAt),
 	);
 	return startAuthentication({ optionsJSON: asRequest(options) }).finally(() =>
@@ -187,6 +194,8 @@ export async function addPasskey(
 	> = () => trpcClient.passkeys.registerOptions.mutate(),
 ): Promise<PasskeyView> {
 	const optionsJSON = await getOptions();
+	// this prompt is the newest now: the timer of an unsettled one must not close it (closing is global)
+	latest += 1;
 	const response = await startRegistration({
 		optionsJSON: asCreation(optionsJSON),
 	});

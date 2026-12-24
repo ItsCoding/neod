@@ -176,7 +176,11 @@ export function AppDialog({
 	const [routed, setRouted] = useState(app ? app.route !== null : true);
 	const [label, setLabel] = useState(app?.route?.label ?? "");
 	const [labelTouched, setLabelTouched] = useState(app?.route != null);
-	const [auth, setAuth] = useState<"neo" | "none">(app?.route?.auth ?? "neo");
+	// an address with `login` is sent back as it is: it is not taken off the sign-in here
+	const signIn = app?.route?.auth === "login";
+	const [auth, setAuth] = useState<DesktopAppRouteInput["auth"]>(
+		app?.route?.auth ?? "neo",
+	);
 	const [access, setAccess] = useState<SimpleAccess>(
 		app?.route && app.route.access.kind !== "cidrs"
 			? app.route.access.kind
@@ -428,12 +432,20 @@ export function AppDialog({
 								<Field
 									label="Who may open it"
 									htmlFor="ap-auth"
-									help="“Only through the neod desktop” makes the gateway ask neod about every request. The device stays reachable at its own address on your network either way."
+									help={
+										signIn
+											? "Visitors sign in with neod. This is not changed here."
+											: "“Only through the neod desktop” makes the gateway ask neod about every request. The device stays reachable at its own address on your network either way."
+									}
 								>
 									<Select
 										id="ap-auth"
 										value={auth}
+										disabled={signIn}
 										options={[
+											...(signIn
+												? [{ value: "login", label: "Sign in with neod" }]
+												: []),
 											{ value: "neo", label: "Only through the neod desktop" },
 											{
 												value: "none",

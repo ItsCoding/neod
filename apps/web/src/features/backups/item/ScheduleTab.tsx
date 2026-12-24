@@ -1,6 +1,6 @@
 import type { BackupItemView, ItemSchedule, Weekday } from "@neo/shared";
 import { useState } from "react";
-import { useGo } from "@/components/shell/nav";
+import { DONE, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -221,7 +221,7 @@ export function ScheduleTab({ item }: { item: BackupItemView }) {
 										confirm: item.name,
 									});
 									toast(`${item.name} was deleted`, { kind: "success" });
-									go("/backups");
+									go("/backups", DONE);
 								}}
 							/>
 						) : null}
