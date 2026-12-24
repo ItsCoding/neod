@@ -418,7 +418,7 @@ describe("NVMe", () => {
 		expect(destructive(r)).toEqual([
 			"record kept started",
 			"nvme format /dev/sda --ses=1 --force",
-			"wipefs -a --force /dev/sda",
+			"wipefs -a /dev/sda",
 			"record erased nvme-format-user",
 		]);
 		expect(r.records.at(-1)).toMatchObject({
@@ -519,7 +519,7 @@ describe("SATA", () => {
 			"record kept +password",
 			"hdparm --user-master u --security-set-pass neod /dev/sda",
 			"hdparm --user-master u --security-erase-enhanced neod /dev/sda",
-			"wipefs -a --force /dev/sda",
+			"wipefs -a /dev/sda",
 			"record erased ata-secure-erase-enhanced",
 		]);
 		expect(r.records.at(-1)?.ataPasswordSet).toBeUndefined();
@@ -633,8 +633,8 @@ describe("the discard and the zero fill", () => {
 		});
 		const out = await erase(r);
 		expect(out.method).toBe("blkdiscard-zero");
-		expect(r.events).toContain("blkdiscard --secure --force /dev/sda");
-		expect(r.events).toContain("blkdiscard -z --force /dev/sda");
+		expect(r.events).toContain("blkdiscard --secure /dev/sda");
+		expect(r.events).toContain("blkdiscard -z /dev/sda");
 	});
 
 	it("dd in chunks with the exact byte counts, and the progress in bytes; the result says what zeros cannot do", async () => {
@@ -769,7 +769,7 @@ describe("the name goes to another disk during the run (I1)", () => {
 		swapWhen(r, swapped);
 		await expect(erase(r)).rejects.toThrow(/not the old system disk any more/);
 		expect(r.events.filter((e) => e.startsWith("blkdiscard"))).toEqual([
-			"blkdiscard --secure --force /dev/sda",
+			"blkdiscard --secure /dev/sda",
 		]);
 		expect(afterSwap(r, 2)).toEqual([]);
 		onlyStarted(r);

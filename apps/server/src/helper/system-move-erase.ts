@@ -725,6 +725,8 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		return rest;
 	};
 
+	// Neither blkdiscard nor wipefs is ever forced: without --force both open the disk for themselves only, so a disk
+	// that something still holds (a mount, swap, LVM, LUKS) is refused by the kernel.
 	async function discard(
 		found: Found,
 		mode: "--secure" | "-z",
@@ -733,7 +735,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			found,
 			{
 				file: deps.bins.blkdiscard,
-				args: [mode, "--force", found.drive.path],
+				args: [mode, found.drive.path],
 				timeoutMs: 8 * HOUR,
 				label: "blkdiscard",
 			},
@@ -955,7 +957,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 						found,
 						{
 							file: deps.bins.wipefs,
-							args: ["-a", "--force", found.drive.path],
+							args: ["-a", found.drive.path],
 							timeoutMs: 120_000,
 							label: "wipefs",
 						},
