@@ -133,7 +133,8 @@ with it. Their files stay where they are, sealed, and are not shown. A restore n
 
 ## Who is called
 
-Only your neod. Computers send to neod's private name over HTTPS, and neod sends nothing about Memory anywhere.
+Computers send to your neod only, at its private name over HTTPS, and neod sends nothing about Memory anywhere. The one
+call Memory makes outside is the download of the search model from `huggingface.co` (below), which sends nothing of yours.
 
 ## The search model
 
