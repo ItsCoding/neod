@@ -1837,7 +1837,10 @@ async function sayNeither(env: MoveEnv, row: OriginalRow): Promise<string> {
 	return whatIsLeft(env, row).catch((error: unknown) => {
 		if (away(error)) throw error;
 		// the boxes answered for the machine: a list of disks that cannot be read must not take the whole notice with it
-		return `${row.name} is on neither box. Its original is kept on ${env.from.label}, but neod cannot list the disks right now, so it cannot say whether "Go back" can bring it back`;
+		env.log(
+			`the disks of ${row.name} cannot be listed: ${error instanceof Error ? error.message : "unknown error"}`,
+		);
+		return `${row.name} is on neither box. Its original is kept on ${env.from.label}, but neod cannot list the disks right now, so it cannot say whether "Go back" can bring it back. Check the machine storage on both computers; neod looks again by itself`;
 	});
 }
 
@@ -2167,7 +2170,7 @@ async function deleteOriginalNow(
 		}
 		throw new NeoError(
 			"CONFLICT",
-			`${row.name} is not on ${env.to.label} any more, so its original on ${env.from.label} is the only copy and is kept. Go back to it, or keep it`,
+			`${row.name} is not on ${env.to.label} any more, so its original on ${env.from.label} is the only copy and is kept. Go back to it if all its disks are still there, or keep it`,
 		);
 	}
 	for (const v of row.volumes) {

@@ -372,6 +372,16 @@ describe("a finished move whose machine no box defines", () => {
 		expect(await home()).toEqual([]);
 	});
 
+	test("a delete of the original is refused without a promise about its disks", async () => {
+		await moved();
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		await expect(
+			startOriginalDelete(m.startDeps, { uuid: m.uuid }),
+		).rejects.toThrow(
+			/is the only copy and is kept\. Go back to it if all its disks are still there, or keep it$/,
+		);
+	});
+
 	test("the original is not complete either: no promise that going back works", async () => {
 		await moved();
 		await m.dst.deleteMachine(MV, { deleteDisks: true });
@@ -387,8 +397,14 @@ describe("a finished move whose machine no box defines", () => {
 		await m.dst.deleteMachine(MV, { deleteDisks: true });
 		m.src.volumes = () =>
 			Promise.reject(new NeoError("INTERNAL", "the pool is not active"));
+		const lines: string[] = [];
+		m.startDeps.log = (line) => lines.push(line);
 		expect((await item())?.detail).toMatch(
-			/^mv-1 is on neither box\. Its original is kept on box 1, but neod cannot list the disks right now, so it cannot say whether "Go back" can bring it back$/,
+			/^mv-1 is on neither box\. Its original is kept on box 1, but neod cannot list the disks right now, so it cannot say whether "Go back" can bring it back\. Check the machine storage on both computers; neod looks again by itself$/,
+		);
+		// what was wrong is not swallowed
+		expect(lines).toContain(
+			"the disks of mv-1 cannot be listed: the pool is not active",
 		);
 	});
 
