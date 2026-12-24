@@ -1,13 +1,15 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHECK_UNREADABLE, STEP_RECORD_UNREADABLE } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	isPrebootHost,
+	OUTDATED_IMAGE_REASON,
 	REBOOT_ARMED_NOTE,
 	REBOOT_INCOMPLETE,
 	REBOOT_NOTE,
+	REBOOT_OUTDATED,
 	REBOOT_SPLIT,
 	REBOOT_SPLIT_ARMED_NOTE,
 	rebootBlocker,
@@ -324,5 +326,105 @@ describe("a failed build of the unlock environment holds the reboot back althoug
 			check: [verdict("6.12.1", false), failed],
 		});
 		expect(await rebootBlocker(p)).toBe(REBOOT_INCOMPLETE);
+	});
+});
+
+describe("an image that is only outdated (E9)", () => {
+	// check.json as part E9 of the proof left it, the ssh keys taken away
+	const KERNEL = "6.12.122+deb13-amd64";
+	const E9_CHECK = `[{"kernel":"6.12.122+deb13-amd64","ok":false,"missing":["not rebuilt since its inputs changed: it may still hold what was taken away ?a removed ssh key?"],"builtAt":1798116112000},{"kernel":"unlock-build","ok":false,"missing":["an authorized ssh key"],"builtAt":1798116686000}]`;
+	const expected =
+		"The unlock environment is not rebuilt (an authorized ssh key), so a reboot is held back. If something failed, repair it, then run sudo neo-preboot refresh --now";
+	const fromStatus = (
+		pinnedKernel: string | null,
+		initramfs: ReturnType<typeof verdict>[],
+	) =>
+		rebootBlockerFromStatus({
+			status: async () => ({
+				...NOT_CONFIGURED,
+				configured: true,
+				pinnedKernel,
+				initramfs,
+			}),
+		});
+
+	test("with the failed build known, its sentence names the cause (files and status)", async () => {
+		const p = await host({ pinned: KERNEL, rawCheck: E9_CHECK });
+		expect(await rebootBlocker(p)).toBe(expected);
+		expect(await fromStatus(KERNEL, JSON.parse(E9_CHECK))).toBe(expected);
+	});
+
+	test("without a failed build it is called outdated, not incomplete", async () => {
+		const [stale] = JSON.parse(E9_CHECK);
+		const p = await host({ pinned: KERNEL, check: [stale] });
+		expect(await rebootBlocker(p)).toBe(REBOOT_OUTDATED);
+		expect(await fromStatus(KERNEL, [stale])).toBe(REBOOT_OUTDATED);
+		expect(REBOOT_OUTDATED).toContain("sudo neo-preboot refresh --now");
+		expect(REBOOT_OUTDATED).not.toContain("incomplete");
+	});
+
+	test("every combination is refused exactly when it was before, with the sentence that fits", async () => {
+		const outdated = `${OUTDATED_IMAGE_REASON}: it may still hold what was taken away`;
+		const images: [string, { ok: boolean; missing: string[] } | null][] = [
+			["absent", null],
+			["ok", { ok: true, missing: [] }],
+			["no reason", { ok: false, missing: [] }],
+			["part missing", { ok: false, missing: ["dropbear"] }],
+			["outdated", { ok: false, missing: [outdated] }],
+			["outdated first", { ok: false, missing: [outdated, "dropbear"] }],
+			["outdated last", { ok: false, missing: ["dropbear", outdated] }],
+		];
+		const builds = [
+			[],
+			[
+				{
+					kernel: "unlock-build",
+					ok: false,
+					missing: ["why"],
+					builtAt: 1,
+				},
+			],
+			[{ kernel: "unlock-build", ok: true, missing: [], builtAt: 1 }],
+		];
+		for (const pinned of [null, "", KERNEL])
+			for (const [name, image] of images)
+				for (const build of builds) {
+					const checks = [
+						...(image ? [{ kernel: KERNEL, ...image, builtAt: 1 }] : []),
+						...build,
+					];
+					const known = pinned === KERNEL;
+					const failed = build[0]?.ok === false;
+					// the rule before: the pinned kernel's image is ok and no build failed
+					const refused = !(known && image?.ok === true) || failed;
+					let want: string | null = null;
+					if (refused) {
+						if (known && name === "outdated")
+							want = failed
+								? expected.replace("an authorized ssh key", "why")
+								: REBOOT_OUTDATED;
+						else if (known && name === "ok")
+							want = expected.replace("an authorized ssh key", "why");
+						else want = REBOOT_INCOMPLETE;
+					}
+					const label = `${pinned} / ${name} / ${JSON.stringify(build)}`;
+					const p = await host({ pinned, check: checks });
+					expect(await rebootBlocker(p), label).toBe(want);
+					expect(await fromStatus(pinned, checks), label).toBe(want);
+				}
+	});
+
+	test("the reason is the one neo-preboot writes, and it reaches check.json unchanged", async () => {
+		const script = await readFile(
+			new URL("../../../../install/preboot/neo-preboot", import.meta.url),
+			"utf8",
+		);
+		const body = script.slice(script.indexOf("\nstale_problem() {"));
+		const printed = body
+			.slice(0, body.indexOf("\n}"))
+			.match(/printf '([^']*)\\n'/);
+		expect(printed?.[1]?.startsWith(OUTDATED_IMAGE_REASON)).toBe(true);
+		// json_str turns every other character into `?`
+		expect(OUTDATED_IMAGE_REASON).toMatch(/^[A-Za-z0-9._/+:@%,= -]{1,120}$/);
 	});
 });

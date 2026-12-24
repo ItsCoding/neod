@@ -21,14 +21,32 @@ export const REBOOT_INCOMPLETE =
 /** A build failed, or has to happen (a rollback): the kept image would still unlock, but it may not match this system. */
 const rebootBuildFailed = (why: string) =>
 	`The unlock environment is not rebuilt (${why}), so a reboot is held back. If something failed, repair it, then run sudo neo-preboot refresh --now`;
-/** The image of the kernel that boots next first (the worse news), then a failed build. */
+export const REBOOT_OUTDATED =
+	"The unlock environment is outdated: it was not rebuilt after its inputs changed and may still hold what was taken away (such as a removed ssh key), so a reboot is held back. Run sudo neo-preboot refresh --now";
+/** How `neo-preboot check` begins its reason for an image that a refresh could not replace (`stale_problem` in install/preboot/neo-preboot). */
+export const OUTDATED_IMAGE_REASON = "not rebuilt since its inputs changed";
+/** Whether the image of the kernel that boots next is held back for no other reason than being outdated: nothing is missing from it. */
+export function pinnedImageOnlyOutdated(
+	pinned: string | null,
+	checks: EncryptionStatus["initramfs"],
+): boolean {
+	const mine = checks.find((c) => c.kernel === pinned);
+	if (!mine || mine.ok || mine.missing.length === 0) return false;
+	return mine.missing.every((m) => m.startsWith(OUTDATED_IMAGE_REASON));
+}
+/**
+ * An image of the kernel that boots next with a part missing first (the worse news), then a failed build (the cause of an image that is only
+ * outdated), then the outdated image on its own.
+ */
 function unlockBlocker(
 	pinned: string | null,
 	checks: EncryptionStatus["initramfs"],
 ): string | null {
-	if (!pinnedImageOk(pinned, checks)) return REBOOT_INCOMPLETE;
+	const outdated = pinnedImageOnlyOutdated(pinned, checks);
+	if (!outdated && !pinnedImageOk(pinned, checks)) return REBOOT_INCOMPLETE;
 	const failed = unlockBuildFailure(checks);
-	return failed === null ? null : rebootBuildFailed(failed);
+	if (failed !== null) return rebootBuildFailed(failed);
+	return outdated ? REBOOT_OUTDATED : null;
 }
 export const REBOOT_SPLIT =
 	"The split of the boot partition is not finished: rebooting now could leave the host unable to start. Run sudo neo-preboot inplace finish";
