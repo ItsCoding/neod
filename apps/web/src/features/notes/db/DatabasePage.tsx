@@ -6,6 +6,7 @@ import {
 	type DbSchema,
 	type DbSort,
 	type DbView,
+	NOTES_DB_LIMITS,
 	type NoteNode,
 	orderBetween,
 	TITLE_COLUMN,
@@ -800,7 +801,7 @@ export function DatabasePage({
 	const onlyHere = (place?.extra?.conditions.length ?? 0) > 0;
 	const filtered = onlyHere || (filter?.conditions.length ?? 0) > 0;
 	const nothing = none && !empty && (filtered || db.query.search !== "");
-	const full = (db.stats?.live ?? 0) >= 10_000;
+	const full = (db.stats?.live ?? 0) >= NOTES_DB_LIMITS.entries;
 
 	const popupContent = () => {
 		if (!popup) return null;
@@ -1128,7 +1129,10 @@ export function DatabasePage({
 			)}
 			{full && !locked ? (
 				<div className="db-offline">
-					<Banner kind="warn" title="This database is full: 10,000 entries">
+					<Banner
+						kind="warn"
+						title={`This database is full: ${NOTES_DB_LIMITS.entries.toLocaleString("en-GB")} entries`}
+					>
 						Reading and changing work. For new entries, delete old ones first.
 					</Banner>
 				</div>
