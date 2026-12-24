@@ -177,6 +177,9 @@ export function createGate(state: AppLoginState): LoginGate {
 					if (!identity) return text(403, "Refused by neod");
 					// an app that is reached past neod too could be told anything by anybody: whoever signed in hears why
 					const held = identityHeld(state.db, route.owner, client);
+					// an open path passes anyway, so there it passes without the name
+					if (held && isOpenPath(client.policy.openPaths, request.uri))
+						return allow();
 					if (held) {
 						state.refuse("identity-held", request.ip, client.id);
 						return page(heldPage(client.name, request.host, held));

@@ -615,6 +615,10 @@ describe("who passes, and what the app is told", () => {
 		// whoever is not signed in learns nothing of it
 		const other = await w.browser({ signedIn: false }).go(appUrl());
 		expect(other.body).not.toContain("direct port");
+		// an open path passes for them as for anybody, without a name
+		w.setPolicy("immich", { openPaths: ["/api/*"] });
+		expect((await browser.request(appUrl("/api/x"))).app).toEqual({});
+		expect((await browser.request(appUrl())).status).toBe(403);
 		// nothing is named any more, so the app opens again
 		w.setPolicy("immich", { tellApp: false });
 		expect((await browser.request(appUrl())).app).toEqual({});
