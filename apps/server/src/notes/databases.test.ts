@@ -13,7 +13,8 @@ import {
 	type NotesDbEvent,
 	parseDbCommands,
 } from "@neo/shared";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import WebSocket from "ws";
 import {
 	cid,
 	cleanup,
@@ -1175,6 +1176,74 @@ describe("remembered answers and the audit", () => {
 	});
 });
 
+describe("history over real HTTP", () => {
+	test("lists, keeps, restores and shows what was deleted", async () => {
+		const t = await setup();
+		const port = (t.app.app.server.address() as AddressInfo).port;
+		const headers = {
+			"content-type": "application/json",
+			origin: "https://neo.test",
+			cookie: t.app.cookie,
+			"x-neo-csrf": t.csrf.token(t.session.id),
+		};
+		const answer = async (res: Response) => {
+			expect(res.status).toBe(200);
+			return ((await res.json()) as { result: { data: unknown } }).result.data;
+		};
+		const send = async (path: string, input: unknown) =>
+			answer(
+				await fetch(`http://127.0.0.1:${port}/trpc/notes.db.${path}`, {
+					method: "POST",
+					headers,
+					body: JSON.stringify(input),
+				}),
+			);
+		const ask = async (path: string, input: unknown) =>
+			answer(
+				await fetch(
+					`http://127.0.0.1:${port}/trpc/notes.db.${path}?input=${encodeURIComponent(JSON.stringify(input))}`,
+					{ headers },
+				),
+			);
+		const { id } = (await send("create", {
+			parentId: null,
+			title: "Jobs",
+			template: "empty",
+		})) as { id: string };
+		const column = { id: nid(), name: "Note", type: "text" };
+		const one = entry("One", { values: { [column.id]: "x" } });
+		const change = (...commands: DbCommand[]) =>
+			send("change", { id, commandId: cid(), commands });
+		await change({ op: "column.add", column }, { op: "entry.add", entry: one });
+		await change({ op: "column.delete", column: column.id });
+		await change({ op: "entry.delete", entry: one.id, at: 0 });
+		const [version] = (await ask("history.versions", { id })) as {
+			id: string;
+		}[];
+		const versionId = version?.id as string;
+		expect(
+			await ask("history.versionContent", { id, versionId }),
+		).toMatchObject({ schema: { columns: [column] }, device: "Test browser" });
+		expect(
+			await send("history.keepVersion", { id, versionId, name: "Before" }),
+		).toMatchObject({ name: "Before" });
+		expect(await ask("history.entry", { id, entryId: one.id })).toContainEqual(
+			expect.objectContaining({ field: "deleted" }),
+		);
+		expect(await ask("history.deleted", { id })).toMatchObject({
+			entries: [{ id: one.id }],
+			next: null,
+		});
+		expect(
+			await send("history.restoreVersion", {
+				id,
+				versionId,
+				commandId: cid(),
+			}),
+		).toMatchObject({ schema: { columns: [column] } });
+	});
+});
+
 describe("the size of a request", () => {
 	test("a change too large for HTTP is refused in plain words", async () => {
 		const t = await setup();
@@ -1227,6 +1296,55 @@ describe("the size of a request", () => {
 });
 
 describe("watching through the router", () => {
+	test("works over a real WebSocket", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const port = (t.app.app.server.address() as AddressInfo).port;
+		const socket = new WebSocket(`ws://127.0.0.1:${port}/trpc`, {
+			headers: { origin: "https://neo.test", cookie: t.app.cookie },
+		});
+		cleanup.push(() => socket.terminate());
+		const got: { type: string; data?: unknown }[] = [];
+		socket.on("message", (raw) => {
+			const message = JSON.parse(String(raw));
+			if (message.result) got.push(message.result);
+		});
+		await new Promise((resolve, reject) => {
+			socket.once("open", resolve);
+			socket.once("error", reject);
+		});
+		socket.send(
+			JSON.stringify({
+				id: 1,
+				method: "subscription",
+				params: { path: "notes.db.watch", input: { id, rev: 0 } },
+			}),
+		);
+		await vi.waitFor(() => expect(got[0]?.type).toBe("started"));
+		// the app's own databases, not the test's: a change over HTTP reaches the socket
+		const res = await fetch(`http://127.0.0.1:${port}/trpc/notes.db.change`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				origin: "https://neo.test",
+				cookie: t.app.cookie,
+				"x-neo-csrf": t.csrf.token(t.session.id),
+			},
+			body: JSON.stringify({
+				id,
+				commandId: cid(),
+				commands: [{ op: "entry.add", entry: entry("Over the wire") }],
+			}),
+		});
+		expect(res.status).toBe(200);
+		await vi.waitFor(() => expect(got).toHaveLength(2));
+		expect(got[1]?.data).toMatchObject({
+			rev: 1,
+			device: "Test browser",
+			entries: [{ title: "Over the wire" }],
+		});
+	});
+
 	test("sends each change with the device's name, and ends with the database", async () => {
 		const t = await setup();
 		const id = await t.make();

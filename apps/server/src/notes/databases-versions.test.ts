@@ -488,6 +488,38 @@ describe("kept columns and views", () => {
 		]);
 	}, 60_000);
 
+	test("one kept while the clock was far in the past does not stop the thinning for years", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const now = t.app.clock.now;
+		// a device without a battery for its clock thins before it has asked for the time
+		t.app.clock.now = 1000;
+		await t.databases.housekeeping();
+		t.app.clock.now = now;
+		const column = (name: string) =>
+			t.databases.apply(
+				{
+					id,
+					commandId: cid(),
+					commands: [
+						{ op: "column.add", column: { id: nid(), name, type: "text" } },
+					],
+				},
+				"dev",
+			);
+		for (let i = 0; i < 6; i++) {
+			column(`c${i}`);
+			t.app.clock.now += 2 * INTERVAL;
+		}
+		const before = t.databases.history.versions(id).length;
+		for (let day = 0; day < 4; day++) {
+			t.app.clock.now += DAY;
+			await t.databases.housekeeping();
+		}
+		// one of that day is left of the six
+		expect(t.databases.history.versions(id).length).toBeLessThan(before - 3);
+	});
+
 	test("a clock that jumped far ahead does not thin them all at once", async () => {
 		const t = await setup();
 		const id = await t.make();

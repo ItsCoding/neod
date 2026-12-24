@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { createHost } from "@neo/host";
 import { type FeatureId, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import { slateNodesToInsertDelta } from "@slate-yjs/core";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { signIn } from "../../test/signin.js";
 import { createApp } from "../app.js";
@@ -90,7 +90,7 @@ async function boot(features: FeatureId[], clock: () => number = () => T0) {
 			url,
 			headers: { cookie, "sec-fetch-site": "same-origin" },
 		});
-	return { db, app, store, events, upload, download, cookie };
+	return { db, app, store, events, upload, download, cookie, csrf };
 }
 
 describe("the notes files and the JSON backup, as the app wires them", () => {
@@ -171,6 +171,33 @@ describe("the notes files and the JSON backup, as the app wires them", () => {
 		}
 		t.db.$client.close();
 	}, 20_000);
+
+	test("feature on: a database is copied by the app's own timer", async () => {
+		const t = await boot(["home", "notes"]);
+		try {
+			const res = await t.app.inject({
+				method: "POST",
+				url: "/trpc/notes.db.create",
+				headers: {
+					cookie: t.cookie,
+					origin: ORIGIN,
+					"x-neo-csrf": t.csrf,
+					"content-type": "application/json",
+				},
+				payload: { parentId: null, title: "Jobs", template: "empty" },
+			});
+			const { id } = res.json().result.data as { id: string };
+			const file = join(notesDir, ".databases", `${id}.json`);
+			// nothing asks for a pass: the writer's timer looks every five seconds
+			await vi.waitFor(() => expect(existsSync(file)).toBe(true), {
+				timeout: 30_000,
+				interval: 100,
+			});
+		} finally {
+			await t.app.close();
+		}
+		t.db.$client.close();
+	}, 40_000);
 
 	test("feature off: no file routes, no copy, whatever the caller sends", async () => {
 		const t = await boot(["home"]);
