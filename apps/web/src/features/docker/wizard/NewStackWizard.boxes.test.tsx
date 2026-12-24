@@ -638,6 +638,23 @@ describe("NewStackWizard: the direct port of a stack for another box", () => {
 		expect(input).not.toHaveProperty("direct");
 	});
 
+	it("is on for a web page on a port that a database uses too", async () => {
+		const user = userEvent.setup();
+		await withFile(
+			user,
+			'services:\n  home:\n    image: homeassistant/home-assistant\n    ports: ["8123:8123"]\n',
+			[
+				composeService({
+					name: "home",
+					ports: [{ container: 8123, protocol: "tcp" }],
+				}),
+			],
+		);
+		expect(directSwitch().checked).toBe(true);
+		expect(portField().value).toBe("8123");
+		expect(page()).not.toContain("is a database's");
+	});
+
 	it("is not sent with a port that another app of that box has", async () => {
 		mocks.stacksList.mockResolvedValue([
 			stack({ name: "other", box: SECOND.id, directPort: "8090" }),
