@@ -130,6 +130,12 @@ export async function execute(options: ExecuteOptions): Promise<number> {
 	}
 }
 
+/** What a unit can run: the panel's job kinds, and `vm-layer`, which only the agent of a second box starts. */
+export const unitImpls = (): JobImpl<unknown>[] => [
+	...enabledJobKinds(),
+	vmLayerJob as JobImpl<unknown>,
+];
+
 async function main(): Promise<void> {
 	const [kind, id] = process.argv.slice(2);
 	if (!kind || !id || !JobId.safeParse(id).success) {
@@ -167,8 +173,7 @@ async function main(): Promise<void> {
 			id,
 			root,
 			host,
-			// `vm-layer` is no job of a panel: only the agent of a second box starts it, as a unit
-			impls: [...enabledJobKinds(), vmLayerJob as JobImpl<unknown>],
+			impls: unitImpls(),
 			signal: controller.signal,
 			log: (line) => void process.stdout.write(`${line}\n`),
 		});
