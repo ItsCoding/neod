@@ -399,12 +399,97 @@ test.describe("Notes", () => {
 		await expect(caption).toHaveValue("dot");
 		for (let n = 0; n < 40; n++) await page.keyboard.press("Control+z");
 		await expect(editor(page)).toContainText("Above the picture");
+		// ... also after leaving the caption by a click beside the note
+		await page.locator("h1.nt-name").click();
+		for (let n = 0; n < 40; n++) await page.keyboard.press("Control+z");
+		await expect(editor(page)).toContainText("Above the picture");
 		await expect(image).toBeVisible();
 		await synced.toContainText("Synced");
 		await page.reload();
 		await expect(editor(page)).toContainText("Above the picture");
 		await expect(image).toBeVisible();
 	});
+
+	// A desktop window keeps the focus on its own body or on a button after a click beside the text.
+	for (const where of ["a desktop window", "the plain page"] as const) {
+		test.describe(`undo after a click beside the note, in ${where}`, () => {
+			if (where === "the plain page")
+				test.use({ serverEnv: { NEO_FEATURES: "home,settings,notes" } });
+
+			test("Ctrl+Z still undoes what was typed into the note", async ({
+				page,
+				server,
+			}) => {
+				await firstRunSetup(page, server);
+				await openNotes(page);
+				await createPage(page, "Beside");
+				await editor(page).click();
+				await page.keyboard.type("Start");
+
+				const sidebar = page.getByRole("complementary", {
+					name: "Notes sidebar",
+				});
+				const beside: [string, () => Promise<unknown>][] = [
+					["title", () => page.locator("h1.nt-name").click()],
+					[
+						"status",
+						() => page.getByRole("status", { name: "Status" }).click(),
+					],
+					[
+						"sidebar space",
+						async () => {
+							const box = await sidebar.boundingBox();
+							if (!box) throw new Error("no sidebar");
+							await page.mouse.click(
+								box.x + box.width / 2,
+								box.y + box.height / 2,
+							);
+						},
+					],
+					[
+						"sidebar button",
+						() =>
+							sidebar
+								.getByRole("button", { name: "Notes", exact: true })
+								.click(),
+					],
+					[
+						"menu",
+						async () => {
+							await page.getByRole("button", { name: "Page actions" }).click();
+							await expect(page.getByRole("menu")).toBeVisible();
+							await page.keyboard.press("Escape");
+							await expect(page.getByRole("menu")).toHaveCount(0);
+						},
+					],
+				];
+				if (where === "a desktop window")
+					beside.push([
+						"title bar",
+						() =>
+							page
+								.locator(".wm-bar")
+								.filter({ hasText: "Notes" })
+								.click({ position: { x: 400, y: 8 } }),
+					]);
+
+				const note = editor(page);
+				for (const [name, click] of beside) {
+					await note.locator("[data-block-id]").last().click();
+					await page.keyboard.press("End");
+					await page.keyboard.press("Enter");
+					const word = `after ${name}`;
+					await page.keyboard.type(word);
+					await click();
+					await page.keyboard.press("Control+z");
+					await expect(note, name).not.toContainText(word);
+					await page.keyboard.press("Control+Shift+z");
+					await expect(note, `redo, ${name}`).toContainText(word);
+					await expect(note).toContainText("Start");
+				}
+			});
+		});
+	}
 
 	test("a right click on a line in a table cell is about that line, not the table", async ({
 		page,
