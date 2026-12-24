@@ -58,8 +58,12 @@ The list is grouped into Today, Yesterday, the ones you kept by a name, and olde
 
 What another device had already sent when the restore happens is part of the page at that moment: it goes back with the rest, and is in the "Before a restore" version. What is typed into ordinary text (paragraphs, headings, lists, links in them) and arrives afterwards stays on the page, also from a device that was offline, though it may stand at an odd spot where the restore changed the words around it. What is typed at that moment, or offline before it arrives, can be lost only here:
 
-- in a table, a code block, columns, or a quote of several paragraphs that the restore changes;
-- in a block that the restored version does not have, has in another place, or has as another kind of block (a picture or a table instead of text);
+- in a table, a code block, columns, or a quote of several paragraphs that the restore changes or removes;
+- in a line or block that the restored version does not have (one added since, also an empty line you start to write on), or has as another kind of block (a picture or a table instead of text);
+- in a line that the restored version has in another place: one that was moved, or that another block was moved past;
+- in one of two lines that the restored version has as one (a line split since);
+- in a line rewritten so much that its words no longer show which one it was, where lines were also added, removed or moved around it;
+- in one of several lines that read the same, when the restored version has fewer of them;
 - in a link that the restored version does not have;
 - in the caption of a picture or in an equation that the restore changes.
 
