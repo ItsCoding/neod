@@ -62,6 +62,8 @@ export const MEMORY_MOUNT = "memory";
 export interface Conversations {
 	dir: string;
 	mark: string | null;
+	/** Some of them are elsewhere just now (a move or a restore was cut off): what is here is backed up, and said so. */
+	partial?: true;
 }
 
 /** Inside the restic container and inside every snapshot: the one tree a backup of neo writes. */

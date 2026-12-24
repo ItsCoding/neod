@@ -186,7 +186,7 @@ export function itemsAttention(input: ItemsAttentionInput): AttentionItem[] {
 				level: "warn",
 				title: "Backup of neod is not complete",
 				detail:
-					"The conversations of Memory are not in the latest backup. Earlier backups keep them; the next run that can read them takes them again.",
+					"Conversations of Memory are missing in the latest backup. Earlier backups keep them; the next run that can read them takes them again.",
 				href: itemHref(item.id),
 			});
 			continue;

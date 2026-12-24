@@ -1,4 +1,12 @@
-import { chmod, copyFile, mkdir, readdir, rm, stat } from "node:fs/promises";
+import {
+	chmod,
+	copyFile,
+	mkdir,
+	readdir,
+	rm,
+	stat,
+	type statfs,
+} from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
 	BackupItemId,
@@ -23,6 +31,7 @@ import {
 	resticFailure,
 	resticRun,
 } from "../docker/restic.js";
+import { copyConversations } from "./conversations-copy.js";
 import {
 	type Conversations,
 	MEMORY_MOUNT,
@@ -64,6 +73,8 @@ export const NeoBackupParams = z.strictObject({
 	conversationsMark: NormalisedAbsolutePath.optional(),
 	/** The conversations could not be read when the run was made ready. */
 	conversationsMissing: z.boolean().optional(),
+	/** The folder holds only a part of them. */
+	conversationsPartial: z.boolean().optional(),
 });
 export type NeoBackupParams = z.infer<typeof NeoBackupParams>;
 
@@ -71,7 +82,10 @@ const PERCENT = /"percent_done":\s*([0-9.]+)/;
 
 /** The note of a run without Memory's conversations: the run does not count as complete. */
 export const NO_CONVERSATIONS =
-	"The conversations of Memory are not in this backup: neod could not read them (the NAS share is not there, or a restore is still being finished). Earlier backups keep them.";
+	"The conversations of Memory are not in this backup: neod could not read them (the NAS share is not there or refuses it, neod's disk has no room for the copy, or a restore is still being finished). Earlier backups keep them.";
+/** The same for a run that has a part of them. */
+export const SOME_CONVERSATIONS =
+	"Not all conversations of Memory are in this backup: neod could not read some of them, or some are elsewhere while a move or a restore is unfinished. Earlier backups keep them.";
 
 /** `total_bytes_processed` of restic's backup summary: the size of what the snapshot covers. */
 function parseProcessed(lines: string[]): number | null {
@@ -104,7 +118,11 @@ export const setupOf = (
 });
 
 /** Backs up neo: one snapshot tagged `item:neo`, then the item's retention over its series. */
-export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
+export function createNeoBackupJob(
+	getDeps: () => BackupJobDeps,
+	/** How much room neod's disk has (tests). */
+	room: { free?: typeof statfs } = {},
+) {
 	return defineJob({
 		kind: "neo.backup",
 		params: NeoBackupParams,
@@ -131,12 +149,29 @@ export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
 						throw new Error(`${mount.id} is not in the staging folder`);
 				}
 				let missing = p.conversationsMissing === true;
-				const gone = async () =>
-					p.conversationsMark !== undefined &&
-					!(await exists(p.conversationsMark));
-				if (byId.has(MEMORY_MOUNT) && (await gone())) {
-					byId.delete(MEMORY_MOUNT);
-					missing = true;
+				let partial = p.conversationsPartial === true;
+				const share = byId.get(MEMORY_MOUNT);
+				// on a NAS (it has a mark): neod reads them itself and the container gets the copy
+				if (share !== undefined && p.conversationsMark !== undefined) {
+					ctx.progress(null, "Copy the conversations of Memory");
+					const copy = join(p.staged, MEMORY_MOUNT);
+					const outcome = (await exists(p.conversationsMark))
+						? await copyConversations(share, copy, {
+								signal: ctx.signal,
+								free: room.free,
+							})
+						: "none";
+					// a share that went while it was read may have left an empty folder behind
+					if (
+						(outcome === "all" || outcome === "some") &&
+						(await exists(p.conversationsMark))
+					) {
+						byId.set(MEMORY_MOUNT, copy);
+						partial ||= outcome === "some";
+					} else {
+						byId.delete(MEMORY_MOUNT);
+						missing = true;
+					}
 				}
 				const mounts = SELF_MOUNTS.filter((m) => byId.has(m.id)).map((m) => ({
 					target: m.target,
@@ -193,13 +228,16 @@ export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
 
 				ctx.step(2, "running");
 				ctx.progress(null, "Retention");
-				// the share may have gone while restic read it
-				if (byId.has(MEMORY_MOUNT) && (await gone())) missing = true;
-				let note: string | null = missing ? NO_CONVERSATIONS : null;
-				if (missing) ctx.log(NO_CONVERSATIONS);
+				const lacking = missing
+					? NO_CONVERSATIONS
+					: partial
+						? SOME_CONVERSATIONS
+						: null;
+				let note = lacking;
+				if (lacking) ctx.log(lacking);
 				try {
 					// nothing is forgotten by a run that lacks them: an older one may be the last that has them
-					if (!missing)
+					if (!lacking)
 						await cleanUpItemSnapshots({
 							setup,
 							db: deps.stack.db,
@@ -226,7 +264,7 @@ export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
 					bytesAdded: summary.bytesAdded,
 					bytes,
 					note,
-					...(missing ? { warnings: 1 } : {}),
+					...(lacking ? { warnings: 1 } : {}),
 				};
 			} finally {
 				await rm(p.staged, { recursive: true, force: true }).catch((error) =>
@@ -274,6 +312,7 @@ export async function prepareStaging(
 	sources: { id: string; source: string }[];
 	conversationsMark?: string;
 	conversationsMissing?: true;
+	conversationsPartial?: true;
 }> {
 	const base = stagingBaseOf(deps.paths.stagingRoot);
 	const staged = join(base, runId);
@@ -336,6 +375,9 @@ export async function prepareStaging(
 			sources,
 			...(found?.mark && !missing ? { conversationsMark: found.mark } : {}),
 			...(missing ? { conversationsMissing: true as const } : {}),
+			...(found?.partial && !missing
+				? { conversationsPartial: true as const }
+				: {}),
 		};
 	} catch (error) {
 		await rm(staged, { recursive: true, force: true });

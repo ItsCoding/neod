@@ -289,6 +289,53 @@ describe("what a backup of neod takes of Memory", () => {
 		expect(prepared.sources.find((s) => s.id === "memory")?.source).toBe(
 			box.dir,
 		);
+		expect(prepared.conversationsPartial).toBeUndefined();
+	});
+
+	/** neod started with the feature off: nothing of Memory runs. */
+	const whileOff = (box: Box) =>
+		prepareStaging(randomUUID(), {
+			paths: box.paths,
+			db: box.db.$client,
+			conversations: conversationsForBackup(
+				{
+					db: box.db,
+					clock: () => NOW,
+					dir: box.dir,
+					nas: box.nas,
+					hostname: () => "neo-host",
+				},
+				() => undefined,
+			),
+		});
+
+	test("while the feature is off, a restore that was not finished makes the run incomplete", async () => {
+		const box = await start("box");
+		const session = await conversation(box);
+		// still in the folder a restore fills
+		const waiting = join(`${box.dir}-restored`, session.projectId);
+		await mkdir(waiting, { recursive: true });
+		await writeFile(join(waiting, `${session.id}.mem`), "sealed");
+		const prepared = await whileOff(box);
+		expect(prepared.sources.find((s) => s.id === "memory")?.source).toBe(
+			box.dir,
+		);
+		expect(prepared.conversationsPartial).toBe(true);
+	});
+
+	test("while the feature is off, a move that was cut off still gives what is at its start", async () => {
+		const box = await start("box");
+		await conversation(box);
+		box.memory.places.save({
+			at: { location: "disk" },
+			moving: { location: "nas", share: "nas1", folder: "box1/memory" },
+		});
+		const prepared = await whileOff(box);
+		expect(prepared.sources.find((s) => s.id === "memory")?.source).toBe(
+			box.dir,
+		);
+		expect(prepared.conversationsMissing).toBeUndefined();
+		expect(prepared.conversationsPartial).toBe(true);
 	});
 });
 
