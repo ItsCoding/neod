@@ -829,10 +829,28 @@ describe("a copy that is deleted after the move", () => {
 			"define-original",
 			"forget",
 		]);
+		// the row is the only place that keeps the definition: the text says that it goes
+		expect(seen.choices[1]?.will).toBe(
+			`For a machine you deleted on purpose. Settling forgets the move, so that Home stops asking and the name is free again. neod also drops the saved definition of the original: "Go back" is over, and neod cannot bring the machine back. Only its files stay, on box 1 (${DISK}) and on box 2 (${DISK}). If you may want the machine, choose "Define it on box 1".`,
+		);
 		await settle(m.startDeps, { choice: "forget" });
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 		expect(await m.src.get(MV).catch(() => null)).toBeNull();
 		expect(await names(m.src)).toEqual([DISK]);
+	});
+
+	// forgetting drops the only saved definition: offered for a finished move with both boxes in sight and nowhere else
+	test.each([
+		["the copy's box is called gone, where it may still run", "kept", true],
+		["the move is still open", "copying", false],
+	] as const)("m-3: no forgetting while %s", async (_, state, gone) => {
+		await moved();
+		m.rig.machines.originals.update(m.uuid, { state });
+		await m.dst.retire(MV);
+		stuckToo();
+		if (gone) goOffline();
+		const seen = await plan(m.startDeps, gone ? m.dstBox : undefined);
+		expect(seen.choices.map((c) => c.id)).toEqual(["define-original"]);
 	});
 
 	test.each([
@@ -851,6 +869,10 @@ describe("a copy that is deleted after the move", () => {
 			const seen = await plan(m.startDeps, m.srcBox);
 			expect(seen.choices.map((c) => c.id)).toEqual(["forget"]);
 			expect(seen.warning).toMatch(/neod cannot look at box 2/);
+			expect(willOf(seen)).toContain(
+				'neod also drops the saved definition of the original: "Go back" is over, and neod cannot define the machine again, also if box 2 comes back. Only its files stay',
+			);
+			expect(willOf(seen)).not.toContain("Nothing is deleted");
 			await settle(m.startDeps, { lost: m.srcBox });
 			expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 			expect(await names(m.dst)).toEqual([DISK]);

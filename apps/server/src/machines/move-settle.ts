@@ -386,19 +386,28 @@ export async function planSettle(
 			const will = `${name} is on no box that neod can look at, and its definition and every disk of the original are on ${env.from.label}. Settling defines it there again from the saved definition, and forgets the move. It is not started${lostLabel === null ? "" : ` and does not start by itself, because it may still run on ${lostLabel}${row.autostart ? `; switch autostart on again once you know that ${lostLabel} is gone` : ""}`}. Nothing is deleted.${stay(env.to.label, copyDisks)}`;
 			if (lost !== null || row.state !== "kept")
 				return one("define-original", will, row.fromBox);
-			// a finished move whose machine may have been deleted on purpose: the owner can also just be done with it
+			// a finished move whose machine may have been deleted on purpose: the owner can also just be done with it. The row is
+			// the only place that keeps the definition, so the text says that it goes.
+			const files = [
+				[env.from.label, originalDisks] as const,
+				[env.to.label, copyDisks] as const,
+			]
+				.filter(([, disks]) => disks.length > 0)
+				.map(([label, disks]) => `on ${label} (${list(disks)})`)
+				.join(" and ");
+			const defineLabel = `Define it on ${env.from.label}`;
 			return make(
 				[
 					{
 						id: "define-original",
-						label: `Define it on ${env.from.label}`,
+						label: defineLabel,
 						will,
 						keeps: row.fromBox,
 					},
 					{
 						id: "forget",
 						label: "Forget the move",
-						will: `For a machine you deleted on purpose. Settling forgets the move: Home stops asking, the name is free again, and "Go back" is not offered any more.${stay(env.from.label, originalDisks)}${stay(env.to.label, copyDisks)}`,
+						will: `For a machine you deleted on purpose. Settling forgets the move, so that Home stops asking and the name is free again. neod also drops the saved definition of the original: "Go back" is over, and neod cannot bring the machine back. Only its files stay${files ? `, ${files}` : ""}. If you may want the machine, choose "${defineLabel}".`,
 					},
 				],
 				null,
@@ -412,7 +421,7 @@ export async function planSettle(
 	// the first box is gone for good and the copy with it: nothing is left to decide, but the name would stay reserved for ever
 	return one(
 		"forget",
-		`${name} is on no box that answers: ${env.from.label} is gone, and ${env.to.label} has no machine of that name. Settling forgets the move, so that Home stops asking and the name is free again. Nothing is deleted: if ${env.from.label} comes back, what is there of the original stays there as files.${stay(env.to.label, copyDisks)}`,
+		`${name} is on no box that answers: ${env.from.label} is gone, and ${env.to.label} has no machine of that name. Settling forgets the move, so that Home stops asking and the name is free again. neod also drops the saved definition of the original: "Go back" is over, and neod cannot define the machine again, also if ${env.from.label} comes back. Only its files stay: what is there of the original on ${env.from.label} is not touched.${stay(env.to.label, copyDisks)}`,
 	);
 }
 

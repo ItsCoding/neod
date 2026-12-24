@@ -146,7 +146,7 @@ export function SettleMoveDialog({
 						: `Settle the move of ${data.name}`
 					: "Settle this move"
 			}
-			subtitle="neod deletes nothing: it shows what is on each box and what settling does."
+			subtitle="neod deletes no disk: it shows what is on each box and what settling does."
 			icon="alert-triangle"
 			tone="bad"
 			size="sm"
