@@ -177,7 +177,10 @@ const rowShape = {
 	text: z.string().max(MEMORY_TEXT_MAX),
 	/** What a command printed. */
 	output: z.string().max(MEMORY_TEXT_MAX).optional(),
-	/** A command that names a secret file: what it printed is not kept. Nothing about what that was. */
+	/**
+	 * A command whose printed text is not kept: it names a secret file, or may reach a place outside the project. Nothing
+	 * about what that text was, and not which of the two.
+	 */
 	outputLeftOut: z.literal(true).optional(),
 	/** The file changed or read. */
 	file: z.string().min(1).max(MEMORY_FILE_MAX).optional(),

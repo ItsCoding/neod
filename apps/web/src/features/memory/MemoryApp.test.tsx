@@ -300,7 +300,7 @@ describe("a conversation", () => {
 		await user.click(screen.getByText("mkdir dist"));
 		const [left, none] = container.querySelectorAll("details");
 		expect(left?.textContent).toContain(
-			"Output left out: the command names a secret file",
+			"Output left out: the command may reach a secret file or a place outside the project",
 		);
 		expect(left?.textContent).not.toContain("No output");
 		expect(none?.textContent).toContain("No output");

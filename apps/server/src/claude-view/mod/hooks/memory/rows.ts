@@ -361,6 +361,7 @@ async function finish(
 			at,
 			kind: "command",
 			text,
+			outputLeftOut: true,
 			...(lane ? { lane } : {}),
 		});
 	}
@@ -394,11 +395,11 @@ async function finish(
 			if (row.kind === "change") text = file;
 		}
 	}
-	// what it printed may be from elsewhere
-	if (reached === "line") output = undefined;
 	const secret = row.kind === "command" && namesSecretFile(text);
+	// what it printed may be from elsewhere, or be what the secret file holds; the row says only that it is not there
+	const leftOut = row.kind === "command" && (secret || reached === "line");
+	if (reached === "line" || secret) output = undefined;
 	if (secret) {
-		output = undefined;
 		// a heredoc or here-string writes into such a file what follows the first line
 		if (/<<|@["']/.test(text)) text = `${text.split("\n")[0]}\n[left out]`;
 	}
@@ -417,7 +418,7 @@ async function finish(
 		...rest,
 		text,
 		...(output?.trim() ? { output } : {}),
-		...(secret ? { outputLeftOut: true } : {}),
+		...(leftOut ? { outputLeftOut: true } : {}),
 		...(file && file.length <= 4096 ? { file } : {}),
 	});
 }

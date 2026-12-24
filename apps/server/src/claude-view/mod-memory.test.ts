@@ -1775,6 +1775,7 @@ describe("what a command or a change reaches outside the project", () => {
 		expect(rows).toEqual(
 			commands.map(([, text]) => ({ kind: "command", text })),
 		);
+		expect(neod.all().every((r) => r.outputLeftOut === true)).toBe(true);
 		expect(neod.bytes()).not.toMatch(/NO-|customer|private-thing"?[/ ]/);
 	});
 
@@ -1813,6 +1814,7 @@ describe("what a command or a change reaches outside the project", () => {
 			].map((text) => ({ kind: "command", text })),
 		);
 		expect(neod.bytes()).not.toContain("NO-");
+		expect(neod.all().every((r) => r.outputLeftOut === true)).toBe(true);
 	});
 
 	it("keeps back what a search over a folder with a No inside it prints", async () => {
@@ -1846,7 +1848,7 @@ describe("what a command or a change reaches outside the project", () => {
 			"sed -i 's/a/b/c/' src/OK-SIX",
 			"curl https://example.com/../OK-SEVEN",
 		];
-		const { rows } = await sent((at) =>
+		const { neod, rows } = await sent((at) =>
 			commands.flatMap((command, i) => bash(command, `OUT-${i}`, at)),
 		);
 		expect(rows).toEqual(
@@ -1856,6 +1858,8 @@ describe("what a command or a change reaches outside the project", () => {
 				output: `OUT-${i}`,
 			})),
 		);
+		// nothing was left out, so nothing says it was
+		expect(neod.all().filter((r) => "outputLeftOut" in r)).toEqual([]);
 	});
 
 	it("gives a file outside the project by its name only", async () => {
