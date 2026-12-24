@@ -478,6 +478,35 @@ describe("run.sh", () => {
 			expect(status().state).toBe("succeeded");
 		});
 
+		// review of the merge fix, n2: recover.sh finds a switched release and calls the run done, so a hold recorded after the switch is lost with the power
+		test("the hold is recorded before the release is switched", () => {
+			releases();
+			encryptedHost();
+			writeFileSync(
+				p("neo-preboot"),
+				`#!/bin/bash\n[ "$1" != build-failed ] || readlink '${p("opt/current")}' >'${p("at-hold")}'\n`,
+			);
+			writeFileSync(p("neo-answers"), "");
+			sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(readFileSync(p("at-hold"), "utf8").trim()).toBe(`releases/${NEW}`);
+		});
+
+		test("a switch that fails says so and builds with the release that still runs, which ends the hold", () => {
+			releases();
+			encryptedHost();
+			writeFileSync(p("neo-answers"), "");
+			writeFileSync(
+				p("bin/mv"),
+				'#!/bin/bash\nfor a in "$@"; do case "$a" in */current.new) exit 1 ;; esac; done\nexec /bin/mv "$@"\n',
+			);
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(4);
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+			expect(preboot()).toEqual([HOLD, "neo-preboot refresh --now"]);
+			expect(calls()).toContain("systemctl start neo.service");
+			expect(status()).toMatchObject({ state: "failed" });
+		});
+
 		test("a rollback after which neod does not answer leaves the hold and builds nothing with that release", () => {
 			releases();
 			encryptedHost();

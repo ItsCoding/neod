@@ -174,14 +174,24 @@ main() {
 	fi
 
 	# The Node is part of the release (<release>/node, and /opt/neo/node is a link to current/node): this is its switch as well.
-	ln -sfn "releases/$RELEASE" "$NEO_UPDATE_OPT/current.new"
-	mv -T "$NEO_UPDATE_OPT/current.new" "$NEO_UPDATE_OPT/current"
+	# the reboot is held before the switch: a power cut right after it leaves a run that recover.sh only calls done
+	update_preboot_hold "$RELEASE"
+	if ! { ln -sfn "releases/$RELEASE" "$NEO_UPDATE_OPT/current.new" && mv -T "$NEO_UPDATE_OPT/current.new" "$NEO_UPDATE_OPT/current"; }; then
+		# nothing was switched: the images are built with the release that still runs, which ends the hold
+		if [ "$BOOT" -eq 1 ]; then
+			[ ! -f "$NEO_UPDATE_PREBOOT_CONF" ] || systemctl start --no-block neo-preboot-refresh.service 2>/dev/null || true
+		else
+			start_neo
+			update_preboot_refresh "${active#releases/}"
+		fi
+		fail "the release could not be switched; the one that ran keeps running" 4
+		return 4
+	fi
 	# The helper keeps the code and the Node it started with: stop it, as stage 67 does on every update, so the socket starts it again
 	# from the release that runs now.
 	systemctl stop neo-helper.service 2>/dev/null || true
 	# The newest modification time marks the release activated last (stage 40 keeps the newest ones).
 	touch "$target"
-	update_preboot_hold "$RELEASE"
 	if [ "$BOOT" -eq 1 ]; then
 		# not waited for: neo.service starts after this unit, and a build takes minutes
 		[ ! -f "$NEO_UPDATE_PREBOOT_CONF" ] || systemctl start --no-block neo-preboot-refresh.service 2>/dev/null || true
