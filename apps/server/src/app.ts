@@ -3252,6 +3252,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 											.filter((m) => m.box === "local")
 											.map(async (m) => ({
 												name: m.name,
+												uuid: m.id,
 												...(o?.definitions
 													? await machinePaths(
 															parseDomainXml(

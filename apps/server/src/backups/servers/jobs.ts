@@ -1163,6 +1163,7 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 						{
 							...readMemory(deps.stack.db, p.itemId),
 							copied: p.config.paths,
+							copiedExcluding: p.config.excludes.length > 0,
 							copiedAt: clock(),
 						},
 						clock(),

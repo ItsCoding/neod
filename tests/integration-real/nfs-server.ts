@@ -104,6 +104,43 @@ export interface NfsServerOptions {
 	squash?: string;
 }
 
+/** `up.sh` of the server container. A failed start shows its last lines and is tried once more, from no container. */
+export function startServerContainer(
+	up: () => { status: number | null; output: string },
+	remove: () => void,
+	log: (text: string) => void = console.warn,
+): void {
+	for (let attempt = 1; ; attempt++) {
+		const r = up();
+		if (r.status === 0) return;
+		const tail = r.output.trimEnd().split("\n").slice(-40).join("\n");
+		const said = `${nfsServerName()}: up.sh failed (${r.status ?? "timed out"}):\n${tail}`;
+		if (attempt === 2) throw new Error(said);
+		log(`${said}\nTrying once more.`);
+		// A half-made container that is running would be kept by `up.sh`, and fail the same way.
+		remove();
+	}
+}
+
+function upServer() {
+	const r = spawnSync("bash", ["install/dev-target/up.sh"], {
+		cwd: root,
+		env: {
+			...process.env,
+			NEO_DEV_TARGET_NAME: nfsServerName(),
+			NEO_DEV_TARGET_SSH_PORT: serverPort(),
+		},
+		encoding: "utf8",
+		// the image build prints a lot
+		maxBuffer: 64 * 1024 * 1024,
+		timeout: 10 * 60_000,
+	});
+	return {
+		status: r.status,
+		output: `${r.stdout ?? ""}${r.stderr ?? ""}${r.error?.message ?? ""}`,
+	};
+}
+
 /**
  * Starts the server container (`up.sh`), installs `nfs-kernel-server` once, exports a fresh tmpfs at `NFS_EXPORT` to
  * everybody (the containers share one private bridge) and returns the address to mount from. Safe to run again.
@@ -115,16 +152,7 @@ export function startNfsServer(opts: NfsServerOptions = {}): {
 	const status = nfsAvailable();
 	if (!status.client || !status.server)
 		throw new Error(status.reason ?? "no NFS");
-	execFileSync("bash", ["install/dev-target/up.sh"], {
-		cwd: root,
-		env: {
-			...process.env,
-			NEO_DEV_TARGET_NAME: nfsServerName(),
-			NEO_DEV_TARGET_SSH_PORT: serverPort(),
-		},
-		stdio: "ignore",
-		timeout: 10 * 60_000,
-	});
+	startServerContainer(upServer, removeNfsServer);
 	if (onServer(["test", "-x", "/usr/sbin/exportfs"]).status !== 0) {
 		mustOnServer(["apt-get", "update", "-qq"], 300_000);
 		mustOnServer(

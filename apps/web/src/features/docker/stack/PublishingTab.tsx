@@ -82,8 +82,9 @@ function DirectPortSwitch({
 	const targets = serviceTargets(stack.services);
 	// on another box the port is opened with no choice of service: not a database's while the file has another
 	const first =
-		(box ? targets.find((t) => !isDatabasePort(t.port)) : undefined) ??
-		targets[0];
+		(box
+			? targets.find((t) => !isDatabasePort(t, stack.services))
+			: undefined) ?? targets[0];
 	const settled = [
 		publishingKey(stack.name),
 		stackDetailKey(stack.name),
