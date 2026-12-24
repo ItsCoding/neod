@@ -209,7 +209,13 @@ describe("files router with a terminal session on a machine", () => {
 		const host = await t.caller.files.home();
 		expect(host.machine).toBeUndefined();
 		expect(host.user).toBe("tester");
-		expect(host.places.map((p) => p.label)).toEqual(["Home", "Host (/)"]);
+		expect(host.places.map((p) => p.label)).toEqual([
+			"Home",
+			"Documents",
+			"Downloads",
+			"Pictures",
+			"This server (/)",
+		]);
 	});
 
 	test("lists, reads, saves, creates, renames and deletes in the machine as its controller, auditing the machine too", async () => {

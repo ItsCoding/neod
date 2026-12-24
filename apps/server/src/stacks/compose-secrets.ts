@@ -14,6 +14,7 @@ import {
 	isScalar,
 	isSeq,
 	parseAllDocuments,
+	visit,
 } from "yaml";
 import { hideSecretLines } from "./compose-secret-lines.js";
 
@@ -71,13 +72,24 @@ function walkValues(
 		merge: true,
 		uniqueKeys: false,
 		logLevel: "silent",
+		// with them every mistake of a broken file is looked up in the whole text
+		prettyErrors: false,
 	});
 	if (!Array.isArray(documents)) return;
 	for (const document of documents as Document[]) {
+		// where each alias leads, found in one walk: the library's own look-up walks the document once for every alias
+		const anchors = new Map<string, unknown>();
+		const targets = new Map<unknown, unknown>();
+		visit(document, {
+			Node: (_key, node) => {
+				if (isAlias(node)) targets.set(node, anchors.get(node.source));
+				else if (node.anchor) anchors.set(node.anchor, node);
+			},
+		});
 		// a node is read once under each name: an alias may lead back to where it stands
 		const seen = new Map<unknown, Set<string>>();
 		const walk = (node: unknown, path: string[]): void => {
-			const found = isAlias(node) ? node.resolve(document) : node;
+			const found = isAlias(node) ? targets.get(node) : node;
 			if (isScalar(found)) {
 				if (typeof found.value === "string" || typeof found.value === "number")
 					see(String(found.value), path);

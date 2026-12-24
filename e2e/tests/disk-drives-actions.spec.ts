@@ -62,7 +62,11 @@ test("mount the stick, open it in Files, unmount it and eject it", async ({
 	await expect(files).toBeVisible();
 	// a wide window lists the place in its sidebar
 	if (testInfo.project.name === "desktop")
-		await expect(files.getByRole("button", { name: "Drives" })).toBeVisible();
+		await expect(
+			files
+				.getByRole("navigation", { name: "Places" })
+				.getByRole("button", { name: "TRAVEL", exact: true }),
+		).toBeVisible();
 	await expect(files.getByText("This folder is empty")).toBeVisible();
 
 	// back to Disk: unmount, mount again, eject

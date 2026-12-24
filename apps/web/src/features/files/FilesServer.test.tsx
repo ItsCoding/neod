@@ -14,6 +14,7 @@ import { serversKey } from "@/features/terminal/servers/queries";
 import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
 import { createFakeFs, HOME } from "./test-fixtures";
+import { UploadError } from "./upload";
 
 /**
  * The files of a saved ssh server: the same browser as for the host and a machine, with the server as its target. What this
@@ -281,7 +282,9 @@ describe("the Servers group", () => {
 	it("is a group of its own between the places and the folders, each server with its colour", async () => {
 		const { frame } = await open("/files");
 		const servers = await nav(frame, "Servers");
-		const buttons = within(servers).getAllByRole("button");
+		// the group's head, which folds it, comes first
+		const [head, ...buttons] = within(servers).getAllByRole("button");
+		expect(head?.getAttribute("aria-expanded")).toBe("true");
 		expect(buttons.map((b) => b.textContent?.split(" ")[0])).toEqual([
 			"web-02",
 			"nas-01",
@@ -1055,6 +1058,144 @@ describe("small truths", () => {
 		await refocus();
 		expect(lists()).toBe(before);
 		expect(serverCalls(api.home).length).toBe(homes);
+	});
+
+	const refusedKey = () =>
+		trpcError("web-02 refused neod's key", "UNAVAILABLE");
+
+	it("asks nothing again on focus after a file that was opened met a refused key", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.read.mockRejectedValue(refusedKey());
+		await user.dblClick(within(frame).getByRole("row", { name: "deploy.sh" }));
+		await within(frame).findByText("Cannot open this file");
+		await user.click(
+			within(frame).getByRole("button", { name: "Close the editor" }),
+		);
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		const lists = serverCalls(api.list).length;
+		const homes = serverCalls(api.home).length;
+		await refocus();
+		expect(serverCalls(api.list).length).toBe(lists);
+		expect(serverCalls(api.home).length).toBe(homes);
+	});
+
+	it("asks nothing again on focus after a change met a refused key", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.rename.mockRejectedValue(refusedKey());
+		await user.click(
+			within(frame).getByRole("button", { name: "Actions for deploy.sh" }),
+		);
+		await user.click(await screen.findByRole("menuitem", { name: /Rename/ }));
+		const dialog = await screen.findByRole("dialog", { name: "Rename" });
+		await user.type(within(dialog).getByLabelText("New name"), "x");
+		await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+		await within(dialog).findByText("web-02 refused neod's key");
+		await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		const lists = serverCalls(api.list).length;
+		await refocus();
+		expect(serverCalls(api.list).length).toBe(lists);
+	});
+});
+
+describe("a refused key stops what is queued", () => {
+	const eight = () =>
+		Array.from(
+			{ length: 8 },
+			(_, i) => new File(["x"], `up-${i}.txt`, { type: "text/plain" }),
+		);
+	const refused = () => trpcError("web-02 refused neod's key", "UNAVAILABLE");
+	const notThere = () => trpcError("Not found", "NOT_FOUND");
+	const uploads = (frame: HTMLElement) =>
+		within(frame).findByRole("region", { name: "Uploads" });
+
+	it("tries no more than the two uploads on their way, says it once, and 'Try again' sends all", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.stat.mockRejectedValue(refused());
+		await user.upload(within(frame).getByTestId("fb-picker"), eight());
+		const tray = await uploads(frame);
+		await within(tray).findByRole("button", { name: "Try again" });
+		await waitFor(() =>
+			expect(within(tray).getAllByText("Not uploaded")).toHaveLength(8),
+		);
+		expect(api.stat.mock.calls.length).toBeLessThanOrEqual(2);
+		expect(within(tray).getAllByText("web-02 refused neod's key")).toHaveLength(
+			1,
+		);
+		expect(
+			within(tray).getAllByRole("button", { name: "Try again" }),
+		).toHaveLength(1);
+		expect(api.send).not.toHaveBeenCalled();
+
+		api.stat.mockRejectedValue(notThere());
+		api.send.mockResolvedValue(undefined);
+		await user.click(within(tray).getByRole("button", { name: "Try again" }));
+		await waitFor(() => expect(api.send).toHaveBeenCalledTimes(8));
+	});
+
+	it("stops the queue when the upload itself is refused", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.stat.mockRejectedValue(notThere());
+		api.send.mockRejectedValue(
+			new UploadError("web-02 refused neod's key", 503),
+		);
+		await user.upload(within(frame).getByTestId("fb-picker"), eight());
+		const tray = await uploads(frame);
+		await waitFor(() =>
+			expect(within(tray).getAllByText("Not uploaded")).toHaveLength(8),
+		);
+		expect(api.send.mock.calls.length).toBeLessThanOrEqual(2);
+	});
+
+	it("goes on when neod is only busy", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.stat.mockRejectedValue(
+			trpcError("web-02 is busy; try again in a moment", "UNAVAILABLE"),
+		);
+		await user.upload(within(frame).getByTestId("fb-picker"), eight());
+		await waitFor(() => expect(api.stat).toHaveBeenCalledTimes(8));
+	});
+
+	it("stops a batch delete at once and offers the rest again", async () => {
+		const names = ["one", "two", "three", "four", "five", "six"];
+		for (const name of names)
+			remote.nodes.set(`${ROOT}/${name}`, { type: "file", content: name });
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.remove.mockRejectedValue(refused());
+		for (const name of names)
+			await user.click(
+				within(frame).getByRole("checkbox", { name: `Select ${name}` }),
+			);
+		await user.click(within(frame).getByRole("button", { name: "Delete" }));
+		const dialog = await screen.findByRole("dialog", {
+			name: "Delete 6 items?",
+		});
+		await user.click(
+			within(dialog).getByRole("button", { name: "Delete 6 items" }),
+		);
+		await within(dialog).findByRole("button", { name: "Try again" });
+		// a paragraph holds text only, no list, box or other paragraph
+		expect(dialog.querySelectorAll("p p, p ul, p div")).toHaveLength(0);
+		// the three on their way at once share one sign-in
+		expect(api.remove.mock.calls.length).toBeLessThanOrEqual(3);
+		expect(
+			within(dialog).getAllByText(/web-02 refused neod's key/),
+		).toHaveLength(1);
+
+		api.remove.mockImplementation(
+			(input: { path: string; recursive: boolean }) =>
+				remote.calls.remove(input),
+		);
+		await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+		await waitFor(() =>
+			expect(names.some((n) => remote.nodes.has(`${ROOT}/${n}`))).toBe(false),
+		);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 });
 

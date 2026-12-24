@@ -25,6 +25,7 @@ import {
 	hideUserinfo,
 	isNeoWorkerImageRef,
 	isRiskMarker,
+	NeoError,
 	RISK_MORE,
 	type RiskCode,
 	type RiskLevel,
@@ -33,12 +34,13 @@ import {
 	riskDetail,
 	splitRiskKey,
 } from "@neo/shared";
-import { parse as parseYaml } from "yaml";
 import { SECCOMP_FILE } from "./box-rules.js";
+import { writeFileAtomic } from "./compose-file.js";
 import { homeClass, plainPath } from "./home-path.js";
 import { cidrOverlaps } from "./ipam.js";
 import { isInside } from "./layout.js";
 import { type Seal, unkeptSeal } from "./seal.js";
+import { type StackDirs, stackFileProblem } from "./stack-file.js";
 
 type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
@@ -409,7 +411,7 @@ export function realPath(path: string, base = "/", depth = 0): string {
 }
 
 /** What D7 judges: the path as written (resolved) and its real path. Either one matching refuses. */
-const refusedEither = (
+export const refusedEither = (
 	path: string,
 	base: string,
 	readOnly = false,
@@ -495,7 +497,7 @@ interface HostRef {
 
 const LOCAL_CONTEXT_REMOTE = /^([a-z][a-z0-9+.-]*:|[\w.-]+@[\w.-]+:)/i;
 /** A build context, `additional_contexts` value or Dockerfile that names a path on this host. */
-const isLocalContext = (value: string): boolean =>
+export const isLocalContext = (value: string): boolean =>
 	!LOCAL_CONTEXT_REMOTE.test(value);
 
 /** Propagation modes that hand mounts made inside on to the host, or take the host's in. */
@@ -627,6 +629,10 @@ function pathsInOptions(value: unknown, skip: string[]): string[] {
  * paths start (Compose's project directory: the compose file's folder of a git stack). A plain string is both.
  */
 export interface ProjectDirs {
+	/** The owner's home folder, where a link of the stack's folder may lead too; absent for a git stack. */
+	linkHome?: string | null;
+	/** The seccomp profiles as they were read, by path: what is judged and what Compose gets are then the same bytes. */
+	profiles?: Map<string, Buffer | null>;
 	root: string;
 	base: string;
 }
@@ -951,98 +957,6 @@ export function refusedPaths(
 /** The log drivers that write on the host and connect nowhere. */
 const LOG_DRIVERS = new Set(["local", "json-file", "journald", "none"]);
 
-/**
- * M-b: `include` (its `path`, `env_file` and `project_directory`) and `extends.file` are read by Compose as neo and are
- * merged away before the model reaches the checks above. Reads the compose file itself (and what it names inside the
- * project, a few levels deep) and refuses every such path that leaves the project folder.
- */
-export function outsideReferences(
-	composeFile: string,
-	base: string,
-	projectDir: string,
-	read: (path: string) => string | null,
-	seen = new Set<string>(),
-	depth = 0,
-): ComposeIssue[] {
-	const out: ComposeIssue[] = [];
-	const project = realPath(projectDir);
-	const text = read(composeFile);
-	if (text === null || depth > 5 || seen.has(composeFile)) return out;
-	seen.add(composeFile);
-	let doc: unknown;
-	try {
-		// no duplicate-key check: it is quadratic, and Compose refuses a duplicate itself
-		doc = parseYaml(text, { uniqueKeys: false });
-	} catch {
-		return out;
-	}
-	if (!isObj(doc)) return out;
-	const check = (raw: unknown, from: string, what: string, follow: boolean) => {
-		if (typeof raw !== "string") return;
-		// A value Compose interpolates from the project's own `.env` (which a container can write) cannot be judged here.
-		if (raw.includes("$")) {
-			out.push(
-				issue(
-					"env-file",
-					null,
-					`${what} ${raw} holds a variable and cannot be checked: write the path`,
-				),
-			);
-			return;
-		}
-		const resolved = isAbsolute(raw) ? resolve(raw) : resolve(from, raw);
-		const hit = refusedEither(raw, from);
-		if (hit)
-			out.push(
-				issue(
-					"refused-path",
-					null,
-					`${what} ${raw} is not allowed (${hit} belongs to neod or to the host's system)`,
-				),
-			);
-		else if (!isInside(project, realPath(resolved)))
-			out.push(
-				issue(
-					"env-file",
-					null,
-					`${what} ${raw} must be inside the project folder`,
-				),
-			);
-		else if (follow)
-			out.push(
-				...outsideReferences(
-					resolved,
-					dirname(resolved),
-					projectDir,
-					read,
-					seen,
-					depth + 1,
-				),
-			);
-	};
-	const each = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
-	for (const entry of list(doc.include)) {
-		if (typeof entry === "string") check(entry, base, "the include", true);
-		else if (isObj(entry)) {
-			for (const p of each(entry.path)) check(p, base, "the include", true);
-			for (const p of each(entry.env_file))
-				check(p, base, "the include env_file", false);
-			check(
-				entry.project_directory,
-				base,
-				"the include project_directory",
-				false,
-			);
-		}
-	}
-	if (isObj(doc.services))
-		for (const svc of Object.values(doc.services)) {
-			const ext = isObj(svc) ? svc.extends : undefined;
-			if (isObj(ext)) check(ext.file, base, "the extends file", true);
-		}
-	return out;
-}
-
 const SECURITY_UNCONFINED = /^(seccomp|apparmor|systempaths)[:=]unconfined$/i;
 
 /** D8: a bind from the project folder, `/srv`, `/mnt` or `/media` is not a risk by itself. */
@@ -1248,9 +1162,15 @@ const hasher =
 const MAX_PROFILE = 1024 * 1024;
 
 /** What a profile file says; null for one that is not a small readable file of the owner's. */
-function readProfile(path: string): Buffer | null {
+function readProfile(path: string, folder: StackDirs): Buffer | null {
 	let fd: number | null = null;
 	try {
+		// one in the stack's folder is read by the rule of the folder's files
+		if (
+			isInside(folder.root, path) &&
+			stackFileProblem(path, folder, MAX_PROFILE) !== null
+		)
+			return null;
 		const real = realPath(path);
 		if (isRefusedPath(real)) return null;
 		// what was judged is what is read: no link in its place since, and a pipe is not waited for
@@ -1268,6 +1188,59 @@ function readProfile(path: string): Buffer | null {
 	}
 }
 
+/** The profile `dirs` names as `profile`, read once per `dirs.profiles`. */
+function profileBytes(
+	dirs: string | ProjectDirs,
+	profile: string,
+): Buffer | null {
+	const { root, base, linkHome, profiles } = dirsOf(dirs);
+	const path = resolve(base, profile);
+	let bytes = profiles?.get(path);
+	if (bytes === undefined) {
+		bytes = readProfile(path, { root, home: linkHome ?? null });
+		profiles?.set(path, bytes);
+	}
+	return bytes;
+}
+
+/**
+ * The model with every seccomp profile file replaced by a copy in `into`, neod's own, of the bytes that were judged:
+ * Compose reads the profile again at each `up`, and the file in the folder may have been written since.
+ */
+export function pinProfiles(
+	model: ComposeModel,
+	dirs: string | ProjectDirs,
+	into: string,
+): ComposeModel {
+	const pinned = (opt: unknown): unknown => {
+		const profile = typeof opt === "string" && SECCOMP_FILE.exec(opt)?.[1];
+		if (!profile) return opt;
+		const bytes = profileBytes(dirs, profile);
+		if (bytes === null)
+			throw new NeoError(
+				"INVALID",
+				`The seccomp profile ${profile} cannot be read or is larger than 1 MB`,
+			);
+		const file = join(
+			into,
+			`${createHash("sha256").update(bytes).digest("hex")}.json`,
+		);
+		writeFileAtomic(file, bytes.toString("utf8"), { mode: 0o600 });
+		return `seccomp:${file}`;
+	};
+	return {
+		...model,
+		services: Object.fromEntries(
+			Object.entries(model.services).map(([name, value]) => [
+				name,
+				isObj(value) && Array.isArray(value.security_opt)
+					? { ...value, security_opt: value.security_opt.map(pinned) }
+					: value,
+			]),
+		),
+	};
+}
+
 /**
  * The profile files of the model that cannot be read: what they say cannot be kept with the approval, so a stack that
  * names one is not deployed.
@@ -1276,7 +1249,7 @@ export function profileIssues(
 	model: ComposeModel,
 	dirs: string | ProjectDirs,
 ): ComposeIssue[] {
-	const { base } = dirsOf(dirs);
+	const { root, base, linkHome } = dirsOf(dirs);
 	return Object.entries(model.services).flatMap(([name, value]) =>
 		strings(isObj(value) ? value.security_opt : []).flatMap((opt) => {
 			const profile = SECCOMP_FILE.exec(opt)?.[1];
@@ -1289,7 +1262,31 @@ export function profileIssues(
 						`the seccomp profile ${profile} is not allowed (it belongs to neod or to the host's system)`,
 					),
 				];
-			if (readProfile(resolve(base, profile)) !== null) return [];
+			// (Compose takes `~` for its own home folder, not for a folder of the stack)
+			if (profile.startsWith("~"))
+				return [
+					issue(
+						"refused-path",
+						name,
+						`the seccomp profile ${profile} starts with ~, which Compose takes as its own home folder: write the path`,
+					),
+				];
+			if (profileBytes(dirs, profile) !== null) return [];
+			if (profile.startsWith("{"))
+				return [
+					issue(
+						"security_opt_unconfined",
+						name,
+						"A seccomp profile written out in the compose file is not something Compose takes: put it in a file in the stack's folder and name that file",
+					),
+				];
+			// a link that leads away says so, and what to do
+			const path = resolve(base, profile);
+			const away =
+				isInside(root, path) && !isInside(realPath(root), realPath(path))
+					? stackFileProblem(path, { root, home: linkHome ?? null })
+					: null;
+			if (away) return [issue("refused-path", name, away)];
 			return [
 				issue(
 					"security_opt_unconfined",
@@ -1982,8 +1979,7 @@ export function riskFlags(
 					profile
 						? {
 								hash: seal.mac(
-									readProfile(resolve(dirsOf(dirs).base, profile)) ??
-										"unreadable profile",
+									profileBytes(dirs, profile) ?? "unreadable profile",
 								),
 							}
 						: undefined,

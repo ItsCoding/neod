@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
-import { createFakeFs, HOME } from "./test-fixtures";
+import { createFakeFs, HOME, nobodyUses } from "./test-fixtures";
 
 /**
  * Files inside the native shell (a window on a desktop, full screen on a phone): where the places, the tree, the folder and
@@ -41,6 +41,9 @@ vi.mock("@/lib/trpc", () => ({
 			create: { mutate: api.create },
 			remove: { mutate: api.remove },
 			rename: { mutate: api.rename },
+			placeInfo: {
+				mutate: (input: { paths: string[] }) => nobodyUses(input),
+			},
 			copy: { mutate: api.copy },
 		},
 	},

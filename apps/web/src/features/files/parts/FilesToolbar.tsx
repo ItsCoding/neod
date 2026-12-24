@@ -1,18 +1,14 @@
 import type { FilePlace } from "@neo/shared";
-import {
-	type FocusEvent,
-	type FormEvent,
-	type ReactNode,
-	useEffect,
-	useRef,
-} from "react";
+import { type FocusEvent, type ReactNode, useEffect, useRef } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input, Select } from "@/components/ui/fields";
 import { Menu, type MenuItem } from "@/components/ui/menu";
 import { Tip } from "@/components/ui/tooltip";
+import { detectPlatform } from "@/features/desktop/keyboard";
 import type { FilesLayout } from "../layout";
+import { Mark } from "../Mark";
 import { parentOf } from "../paths";
-import { placeOf } from "../places";
+import { groupsOf, PlaceSelect, placeOf } from "../places";
 import { type CrumbDrag, PathCrumbs } from "./PathCrumbs";
 import "../files.css";
 
@@ -26,15 +22,18 @@ export function FilesToolbar({
 	hidden,
 	paneLabel,
 	places,
+	grouped,
 	current,
 	root,
 	rootLabel,
 	onOpen,
 	onRefresh,
 	crumbDrag,
-	typing,
-	onType,
-	onSubmitTyped,
+	goToField,
+	onGoTo,
+	mark,
+	badge,
+	onCopyPath,
 	onShowTree,
 	folderActions,
 	showHidden,
@@ -57,6 +56,8 @@ export function FilesToolbar({
 	paneLabel?: string;
 	/** The places the bar offers to switch between (none where the host offers no switch). */
 	places: readonly FilePlace[];
+	/** They are this server's own, shown in their groups. */
+	grouped: boolean;
 	/** The folder shown, once known. */
 	current: string | undefined;
 	/** The folder the browser is locked to, and its name. */
@@ -66,10 +67,14 @@ export function FilesToolbar({
 	onRefresh: (path: string) => void;
 	/** Rows dragged onto a crumb. */
 	crumbDrag?: CrumbDrag;
-	/** The path being typed, or null while the crumbs are shown. */
-	typing: string | null;
-	onType: (value: string | null) => void;
-	onSubmitTyped: (event: FormEvent) => void;
+	/** The "Go to folder" field, in the place of the path while it is open. */
+	goToField: ReactNode;
+	onGoTo: () => void;
+	/** What the folder shown is, where neod fills it or an app uses it. */
+	mark?: { name: string; text: string };
+	/** "App" or "System", outside the owner's own places. */
+	badge?: string;
+	onCopyPath: () => void;
 	onShowTree: () => void;
 	/** The folder's actions are offered (no file is open in the editor). */
 	folderActions: boolean;
@@ -131,21 +136,28 @@ export function FilesToolbar({
 		to?.focus();
 	}, [narrow]);
 
+	const placeItem = (place: FilePlace): MenuItem => ({
+		label: place.label,
+		// which one is open is said, as the Place select of the wide bar says it
+		toggle: true,
+		checked: place.id === placeOf(current, places)?.id,
+		disabled: !place.available,
+		onSelect: () => onOpen(place.path),
+	});
 	const placeItems: MenuItem[] =
 		layout.places === "menu" && switchable
 			? [
 					{ divider: true },
-					{ heading: "Places" },
-					...places.map((place) => ({
-						label: place.label,
-						// which one is open is said, as the Place select of the wide bar says it
-						toggle: true,
-						checked: place.id === placeOf(current, places)?.id,
-						disabled: !place.available,
-						onSelect: () => onOpen(place.path),
-					})),
+					...(grouped
+						? groupsOf(places).flatMap((group) => [
+								{ heading: group.title },
+								...group.rows.map(placeItem),
+							])
+						: [{ heading: "Places" }, ...places.map(placeItem)]),
 				]
 			: [];
+	const mac = detectPlatform() === "mac";
+	const keys = (key: string) => `${mac ? "Cmd" : "Ctrl"}+Shift+${key}`;
 	// Every control the wide bar has and the narrow bar does not show as a button (New, Upload and the host's stay buttons).
 	const moreItems: MenuItem[] = [
 		...(folderActions
@@ -177,14 +189,11 @@ export function FilesToolbar({
 				]
 			: []),
 		{
-			label: "Type a path",
+			label: "Go to folder…",
 			icon: "edit",
 			disabled: !current,
 			onSelect: () => {
-				afterMenu.current = {
-					run: () => onType(current ?? ""),
-					takesFocus: true,
-				};
+				afterMenu.current = { run: onGoTo, takesFocus: true };
 			},
 		},
 		...(folderActions && !frozen
@@ -220,18 +229,11 @@ export function FilesToolbar({
 		>
 			{paneLabel ? <span className="fb-pane-tag">{paneLabel}</span> : null}
 			{layout.places === "select" && switchable ? (
-				<Select
-					aria-label="Place"
-					value={placeOf(current, places)?.id ?? ""}
-					options={places.map((p) => ({
-						value: p.id,
-						label: p.label,
-						disabled: !p.available,
-					}))}
-					onChange={(event) => {
-						const place = places.find((p) => p.id === event.target.value);
-						if (place) onOpen(place.path);
-					}}
+				<PlaceSelect
+					places={places}
+					grouped={grouped}
+					current={current}
+					onOpen={onOpen}
 				/>
 			) : null}
 			<Tip text="Parent folder">
@@ -256,20 +258,7 @@ export function FilesToolbar({
 					onClick={() => current && onRefresh(current)}
 				/>
 			</Tip>
-			{typing !== null ? (
-				<form className="fb-addr" onSubmit={onSubmitTyped}>
-					<Input
-						aria-label="Go to path"
-						mono
-						autoFocus
-						value={typing}
-						onChange={(e) => onType(e.target.value)}
-						onKeyDown={(e) => e.key === "Escape" && onType(null)}
-						onBlur={() => onType(null)}
-						placeholder="/path/to/folder or ~"
-					/>
-				</form>
-			) : (
+			{goToField ?? (
 				<>
 					{current ? (
 						<PathCrumbs
@@ -284,24 +273,44 @@ export function FilesToolbar({
 					) : (
 						<span className="grow" />
 					)}
+					{mark ? <Mark name={mark.name} text={mark.text} /> : null}
+					{badge ? (
+						<Badge kind="outline" className="fg-kind">
+							{badge}
+						</Badge>
+					) : null}
+					{current ? (
+						<Tip text="Copy path">
+							<Button
+								variant="ghost"
+								size="sm"
+								iconOnly
+								icon="copy"
+								aria-label="Copy path"
+								onClick={onCopyPath}
+							/>
+						</Tip>
+					) : null}
 					{narrow ? null : (
-						<Tip text="Type a path">
+						<Tip text={`Go to folder… (${keys("G")})`}>
 							<Button
 								variant="ghost"
 								size="sm"
 								iconOnly
 								icon="edit"
-								aria-label="Type a path"
+								aria-label="Go to folder…"
 								ref={typeButton}
 								disabled={!current}
-								onClick={() => onType(current ?? "")}
+								onClick={onGoTo}
 							/>
 						</Tip>
 					)}
 				</>
 			)}
 			{!narrow && folderActions ? (
-				<Tip text={showHidden ? "Hide hidden files" : "Show hidden files"}>
+				<Tip
+					text={`${showHidden ? "Hide" : "Show"} hidden files (${keys(".")})`}
+				>
 					<Button
 						variant="ghost"
 						size="sm"

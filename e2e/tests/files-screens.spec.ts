@@ -31,7 +31,7 @@ for (const theme of ["dark", "light"] as const) {
 		await gotoApp(page, "/files");
 		if (device === "phone") {
 			await expect(
-				appFrame(page, "files").getByRole("list", { name: "Places" }),
+				appFrame(page, "files").getByRole("list", { name: "Favorites" }),
 			).toBeVisible();
 			await shot(page, device, "places", theme);
 			await appFrame(page, "files").getByRole("link", { name: /Home/ }).click();

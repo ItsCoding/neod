@@ -4,7 +4,7 @@ import { neoCode } from "@/lib/errors";
 import { formatBytes } from "@/lib/format";
 import { useFilesApi } from "./client";
 import { joinPath } from "./paths";
-import { sendUpload, UploadError } from "./upload";
+import { UploadError } from "./upload";
 
 export type UploadState =
 	| "queued"
@@ -26,6 +26,10 @@ export interface UploadItem {
 	/** When the bytes started to go (the speed and the time left come from it). */
 	startedAt?: number;
 	error?: string;
+	/** `api.refusals()` when it was queued: a saved server that refused since is not tried again by itself. */
+	since?: number;
+	/** Not uploaded because the saved server refused; `error` is what it said. */
+	stopped?: boolean;
 }
 
 /** Files that go up at the same time; the server takes four transfers in all. */
@@ -72,6 +76,7 @@ export function useUploads(options: {
 					if (neoCode(error) !== "NOT_FOUND") {
 						patch(item.id, {
 							state: "error",
+							stopped: api.refused(error),
 							error:
 								error instanceof Error
 									? error.message
@@ -84,18 +89,15 @@ export function useUploads(options: {
 			const controller = new AbortController();
 			controllers.current.set(item.id, controller);
 			patch(item.id, { state: "uploading", loaded: 0, startedAt: Date.now() });
-			const send = () =>
-				sendUpload({
+			try {
+				await api.upload({
 					dir: item.dir,
 					name: item.name,
 					overwrite,
 					file: item.file,
-					where: api.where,
 					signal: controller.signal,
 					onProgress: (loaded) => patch(item.id, { loaded }),
 				});
-			try {
-				await send();
 				patch(item.id, { state: "done", loaded: item.file.size });
 				settled.current?.(item.dir);
 				landed.current?.({ dir: item.dir, name: item.name });
@@ -107,6 +109,7 @@ export function useUploads(options: {
 				} else {
 					patch(item.id, {
 						state: "error",
+						stopped: api.refused(error),
 						error: error instanceof Error ? error.message : "The upload failed",
 					});
 				}
@@ -117,19 +120,39 @@ export function useUploads(options: {
 		[api, patch],
 	);
 
-	// Starts queued files while fewer than PARALLEL are on their way.
+	// Starts queued files while fewer than PARALLEL are on their way. What was queued before a saved server refused is not
+	// tried: each try would be another failed sign-in.
 	useEffect(() => {
 		let active = items.filter(
 			(i) => i.state === "checking" || i.state === "uploading",
 		).length;
+		const held = new Map<number, string>();
 		for (const item of items) {
-			if (active >= PARALLEL) break;
 			if (item.state !== "queued" || started.current.has(item.id)) continue;
+			const refusal = api.refusedSince(item.since ?? 0);
+			if (refusal !== undefined) {
+				held.set(item.id, refusal);
+				continue;
+			}
+			if (active >= PARALLEL) continue;
 			started.current.add(item.id);
 			active += 1;
 			void run(item).finally(() => started.current.delete(item.id));
 		}
-	}, [items, run]);
+		if (held.size > 0)
+			setItems((all) =>
+				all.map((item) =>
+					held.has(item.id)
+						? {
+								...item,
+								state: "error",
+								stopped: true,
+								error: held.get(item.id),
+							}
+						: item,
+				),
+			);
+	}, [items, run, api]);
 
 	useEffect(
 		() => () => {
@@ -148,6 +171,7 @@ export function useUploads(options: {
 					file,
 					state: "queued",
 					loaded: 0,
+					since: api.refusals(),
 				};
 				if (!FileName.safeParse(file.name).success) {
 					return {
@@ -167,16 +191,22 @@ export function useUploads(options: {
 			});
 			setItems((all) => [...all, ...fresh]);
 		},
-		[options.maxBytes, api.serverName],
+		[options.maxBytes, api],
 	);
 
 	const restart = useCallback(
 		(id: number, overwrite: boolean) => {
 			if (overwrite) overwrites.current.add(id);
 			else overwrites.current.delete(id);
-			patch(id, { state: "queued", loaded: 0, error: undefined });
+			patch(id, {
+				state: "queued",
+				loaded: 0,
+				error: undefined,
+				stopped: false,
+				since: api.refusals(),
+			});
 		},
-		[patch],
+		[patch, api],
 	);
 
 	return {
@@ -191,6 +221,11 @@ export function useUploads(options: {
 			},
 			[patch],
 		),
+		/** "Try again" after a saved server refused: everything it held back. */
+		retryStopped: () => {
+			for (const item of items)
+				if (item.stopped) restart(item.id, overwrites.current.has(item.id));
+		},
 		replace: useCallback((id: number) => restart(id, true), [restart]),
 		retry: useCallback(
 			(id: number) => restart(id, overwrites.current.has(id)),

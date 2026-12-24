@@ -168,6 +168,7 @@ export const FolderUserType = z.enum([
 	"apps",
 	"drop",
 	"neod",
+	"container",
 ]);
 export type FolderUserType = z.infer<typeof FolderUserType>;
 

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	type ComposeCheck,
@@ -16,6 +15,7 @@ import type { SecretStore } from "../secrets/store.js";
 import { parseDotenv } from "./dotenv.js";
 import { envFileLine, writeEnvFile } from "./envfile.js";
 import type { StackLayout } from "./layout.js";
+import { readStackFile } from "./stack-file.js";
 import type { StackRow, StackStore } from "./store.js";
 
 /** What `StackEnv` needs from the stack service (kept narrow so the two do not import each other). */
@@ -64,8 +64,10 @@ export class StackEnv {
 
 	private dotenv(row: StackRow): { key: string; value: string }[] {
 		try {
-			return parseDotenv(readFileSync(this.host.layoutOf(row).dotEnv, "utf8"))
-				.entries;
+			const layout = this.host.layoutOf(row);
+			// (a `.env` neod does not read lists nothing: these values go to the browser)
+			const text = readStackFile(layout.dotEnv, { root: layout.projectDir });
+			return parseDotenv(text ?? "").entries;
 		} catch {
 			return [];
 		}

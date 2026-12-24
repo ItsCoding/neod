@@ -30,6 +30,8 @@ export interface DeployHost {
 	layoutOf(row: StackRow): StackLayout;
 	/** Takes back the files of a rollback whose job ended without making its containers. */
 	putBackRollback(row: StackRow): Promise<void>;
+	/** The put-back of a stack that runs now: two must not write its folder at once. */
+	putBackDone(name: string): Promise<void> | undefined;
 	composeText(row: StackRow): Promise<string | null>;
 	busy(name: string): Busy | undefined;
 	nasMounts(): Promise<
@@ -102,13 +104,38 @@ export class Deployer {
 			);
 	}
 
+	/**
+	 * The stacks whose deploy is on its way to a job, and how many calls are: nothing else may begin on their folders
+	 * before the last of them is through.
+	 */
+	private readonly starting = new Map<string, number>();
+
+	isStarting(name: string): boolean {
+		return this.starting.has(name);
+	}
+
 	/** Creates the revision and starts the job. A stack deploys one revision at a time. */
 	async start(
 		row: StackRow,
 		input: StartDeployInput,
 	): Promise<{ jobId: string; rev: number }> {
+		this.starting.set(row.name, (this.starting.get(row.name) ?? 0) + 1);
+		try {
+			return await this.startJob(row, input);
+		} finally {
+			const left = (this.starting.get(row.name) ?? 1) - 1;
+			if (left > 0) this.starting.set(row.name, left);
+			else this.starting.delete(row.name);
+		}
+	}
+
+	private async startJob(
+		row: StackRow,
+		input: StartDeployInput,
+	): Promise<{ jobId: string; rev: number }> {
 		// first: while a stack's box is away, that is why nothing starts (not the deploy that waits for it)
 		const box = this.host.box?.(row);
+		await this.host.putBackDone(row.name);
 		this.ensureIdle(row.name);
 		await this.host.gate?.(row);
 		const { store } = this.host;
@@ -265,6 +292,7 @@ export class Deployer {
 	): Promise<{ jobId: string }> {
 		// first: while a stack's box is away, that is why nothing starts (not what waits for it)
 		const box = this.host.box?.(row);
+		await this.host.putBackDone(row.name);
 		this.ensureIdle(row.name);
 		if (
 			input.action === "up" ||

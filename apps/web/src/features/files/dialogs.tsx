@@ -1,4 +1,4 @@
-import type { FileEntry } from "@neo/shared";
+import type { FileEntry, FilesHome } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
@@ -7,24 +7,85 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
 import type { FilesApi } from "./client";
+import { answerFor, type ChangeVerb } from "./outside";
 import { isFolder, nameProblem } from "./paths";
+
+/**
+ * The question before `paths` of this server are renamed, deleted or moved: `files.placeInfo` says who uses them. Nothing
+ * is submitted while it is being asked; without `paths` (another computer's files) nothing is asked.
+ */
+export function useQuestion(
+	api: FilesApi,
+	home: FilesHome | undefined,
+	verb: ChangeVerb | undefined,
+	paths: readonly string[] | undefined,
+): { warning?: string; checking: boolean } {
+	const asked = verb !== undefined && paths !== undefined && paths.length > 0;
+	const info = useQuery({
+		queryKey: api.key("place-info", ...(paths ?? [])),
+		queryFn: () => api.placeInfo(paths as readonly string[]),
+		enabled: asked,
+		gcTime: 0,
+		retry: false,
+		refetchOnWindowFocus: false,
+		refetchOnReconnect: false,
+	});
+	if (!asked) return { checking: false };
+	if (info.isPending) return { checking: true };
+	return {
+		checking: false,
+		warning: answerFor(paths, verb, home, info.data ?? null),
+	};
+}
+
+/** What the question says, above a dialog's own words; while it is being asked, that it is. */
+export function Question({
+	text,
+	checking = false,
+}: {
+	text: string | undefined;
+	checking?: boolean;
+}) {
+	if (checking)
+		return (
+			<p className="fg-checking muted" role="status">
+				{CHECKING}
+			</p>
+		);
+	return text ? (
+		<div className="fg-question">
+			<Banner kind="warn">{text}</Banner>
+		</div>
+	) : null;
+}
+
+export const CHECKING = "Checking what uses this…";
 
 /** Asks for a file or folder name: a new item, or the new name of an existing one. */
 export function NameDialog({
 	title,
+	subtitle,
 	label,
 	initial = "",
 	submitLabel,
 	taken,
+	warning,
+	checking = false,
 	onSubmit,
 	onClose,
 }: {
 	title: string;
+	/** What is being renamed, by path. */
+	subtitle?: string;
 	label: string;
 	initial?: string;
 	submitLabel: string;
 	/** Names in the folder: a taken one is said so before the host has to. */
 	taken: ReadonlySet<string>;
+	/** What the change could break; the button then says "anyway". */
+	warning?: string;
+	/** That is still being asked. */
+	checking?: boolean;
 	onSubmit: (name: string) => Promise<void>;
 	onClose: () => void;
 }) {
@@ -49,7 +110,7 @@ export function NameDialog({
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
-		if (problem || busy) return;
+		if (problem || busy || checking) return;
 		setBusy(true);
 		setError(undefined);
 		try {
@@ -66,6 +127,7 @@ export function NameDialog({
 			open
 			onOpenChange={(open) => !open && !busy && onClose()}
 			title={title}
+			subtitle={subtitle}
 			size="sm"
 			footer={
 				<>
@@ -76,15 +138,20 @@ export function NameDialog({
 						type="submit"
 						form="fb-name-form"
 						variant="primary"
-						loading={busy}
-						disabled={Boolean(problem) || (initial !== "" && name === initial)}
+						loading={busy || checking}
+						disabled={
+							checking ||
+							Boolean(problem) ||
+							(initial !== "" && name === initial)
+						}
 					>
-						{submitLabel}
+						{warning ? `${submitLabel} anyway` : submitLabel}
 					</Button>
 				</>
 			}
 		>
 			<form id="fb-name-form" onSubmit={submit} noValidate>
+				<Question text={warning} checking={checking} />
 				<Field
 					label={label}
 					htmlFor="fb-name"
@@ -115,12 +182,18 @@ export function DeleteDialog({
 	entry,
 	path,
 	api,
+	warning,
+	checking = false,
 	onConfirm,
 	onClose,
 }: {
 	entry: FileEntry;
 	path: string;
 	api: FilesApi;
+	/** What deleting could break. */
+	warning?: string;
+	/** That is still being asked. */
+	checking?: boolean;
 	onConfirm: (recursive: boolean) => Promise<void>;
 	onClose: () => void;
 }) {
@@ -131,7 +204,7 @@ export function DeleteDialog({
 		enabled: folder,
 		retry: false,
 	});
-	const looking = folder && content.isPending;
+	const looking = checking || (folder && content.isPending);
 	const full =
 		folder && (content.isError || (content.data?.entries.length ?? 0) > 0);
 	const [typed, setTyped] = useState("");
@@ -194,6 +267,7 @@ export function DeleteDialog({
 			}
 		>
 			<form id="fb-delete-form" onSubmit={submit}>
+				<Question text={warning} checking={checking} />
 				<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
 					{entry.type === "symlink"
 						? `Only the link will be deleted; what it points at (${entry.link?.target ?? "?"}) stays.`

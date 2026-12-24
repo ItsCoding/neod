@@ -22,6 +22,7 @@ const MODULES = [
 	"tree",
 	"unzip",
 	"search",
+	"walk",
 	"ops",
 	"helper",
 	"helper-main",

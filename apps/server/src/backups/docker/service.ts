@@ -72,6 +72,7 @@ import {
 	PASSWORD_SECRET,
 	readDockerBackup,
 	type StoredDockerBackup,
+	stackBackupOn,
 	writeDockerBackup,
 } from "./settings.js";
 
@@ -1742,7 +1743,7 @@ export class DockerBackupService {
 		const overlay = new ItemStore(this.d.db).overlay(row.id);
 		const own = overlay ? ownScheduleOf(overlay) : null;
 		return {
-			enabled: overlay ? overlay.enabled : s.enabled && s.schedule.enabled,
+			enabled: stackBackupOn(s, overlay),
 			own: own !== null,
 			at: own?.at ?? s.schedule.at,
 			days: own?.days ?? s.schedule.days,

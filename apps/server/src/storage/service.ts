@@ -256,17 +256,26 @@ export class StorageService {
 		return [...mounts, ...foreign];
 	}
 
-	/** The Home items for shares that do not answer, from the last status of each (no helper call). */
-	attention(): AttentionItem[] {
-		return storageAttention(
-			this.rows().map((row) =>
-				this.mountOf(
-					row,
-					this.statuses.get(row.spec.name)?.status ??
-						absentStatus(row.spec.name, "", "unmounted"),
-				),
+	/**
+	 * Every configured share with its last known state (the health check keeps it): no helper call, so a share that hangs
+	 * delays nobody. One that was not asked yet (just after the start) counts as waiting for its first use, as a share that is
+	 * set up does.
+	 */
+	known(): NasMount[] {
+		return this.rows().map((row) =>
+			this.mountOf(
+				row,
+				this.statuses.get(row.spec.name)?.status ?? {
+					...absentStatus(row.spec.name, "", "unmounted"),
+					onDemand: true,
+				},
 			),
 		);
+	}
+
+	/** The Home items for shares that do not answer, from the last status of each (no helper call). */
+	attention(): AttentionItem[] {
+		return storageAttention(this.known());
 	}
 
 	// ---- changing ----

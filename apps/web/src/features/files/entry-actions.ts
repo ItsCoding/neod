@@ -39,10 +39,14 @@ export interface EntryContext {
 	shareLink: boolean;
 	/** The host page offers "Open in terminal". */
 	openInTerminal: boolean;
+	/** A folder of this server can be put into Favorites or taken out; left out, neither is offered. */
+	favorite?: "add" | "remove";
 }
 
 export type EntryCommand =
 	| "open"
+	| "favorite"
+	| "unfavorite"
 	| "download"
 	| "downloadZip"
 	| "info"
@@ -76,6 +80,7 @@ export function entryActions(
 		pinned,
 		shareLink,
 		openInTerminal,
+		favorite,
 	}: EntryContext,
 ): EntryMenuRow[] {
 	// Looked at, not edited: a frozen browser, or a file that opens in the preview.
@@ -90,6 +95,17 @@ export function entryActions(
 			disabled: !isFolder(entry) && !isRegular(entry),
 		},
 	];
+	// a choice of the sidebar, not a change of the folder: offered whatever may be done with the files
+	if (favorite && isFolder(entry))
+		rows.push(
+			favorite === "add"
+				? { command: "favorite", label: "Add to Favorites", icon: "plus" }
+				: {
+						command: "unfavorite",
+						label: "Remove from Favorites",
+						icon: "x",
+					},
+		);
 	if (isRegular(entry) && !isFolder(entry))
 		rows.push({ command: "download", label: "Download", icon: "download" });
 	if (capabilities.zip && entry.type === "dir")

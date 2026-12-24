@@ -1,6 +1,8 @@
+import { hostname } from "node:os";
 import {
 	FileArchiveInput,
 	FileArchiveTicket,
+	type FileAreas,
 	FileCopyInput,
 	FileCopyResult,
 	FileCount,
@@ -8,11 +10,14 @@ import {
 	FileEntry,
 	FileExtractInput,
 	FileExtractResult,
+	FileFavoritesChange,
 	FileGrepInput,
 	FileGrepResult,
 	FileInfo,
 	FileListResult,
 	FilePathInput,
+	FilePlaceInfo,
+	FilePlaceInfoInput,
 	FileReadInput,
 	FileReadResult,
 	FileRemoveInput,
@@ -28,9 +33,14 @@ import {
 import { checkAccess } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { editFavorites, readFavorites } from "../files/favorites.js";
+import { managedFolders } from "../files/managed.js";
+import { placeInfo } from "../files/place-info.js";
+import { areasOf, shareStates, sidebarPlaces } from "../files/places.js";
 import { auditPath } from "../files/routes.js";
 import type { AllowServers } from "../files/servers.js";
 import type { FilesService } from "../files/service.js";
+import { readLayout } from "../storage/layout.js";
 import { isPanelSession, router, terminalShellProcedure } from "../trpc.js";
 import { Ok } from "./stub.js";
 
@@ -110,6 +120,50 @@ async function audited<T>(
 	}
 }
 
+/** The sidebar of this server's own files: its places and favorites are the panel's, not an API token's or the Assistant's. */
+async function sidebar(ctx: Context, service: FilesService, base: FilesHome) {
+	const favorites = readFavorites(ctx.deps.db, base.home);
+	const shares = ctx.services.storage?.known() ?? null;
+	const { places, areas } = await sidebarPlaces(base, {
+		layout: readLayout(ctx.deps.db, hostname),
+		shares,
+		favorites,
+		resolve: (paths) => service.resolve(paths),
+		stat: (path) => service.stat(path),
+	});
+	return {
+		...base,
+		places,
+		favorites,
+		areas,
+		shares: shareStates(shares ?? []),
+	};
+}
+
+/** What the marks of the sidebar are made from. No machine is asked: that takes a look at every one of them. */
+async function managed(
+	ctx: Context,
+	home: string,
+	areas: FileAreas,
+	stacksShown: string | undefined,
+) {
+	const where = ctx.services.storageWhere;
+	if (!where) return [];
+	const deps = await where({ home });
+	return managedFolders(
+		{ ...deps, machines: undefined, avoid: filesOf(ctx).avoided() },
+		home,
+		areas,
+		undefined,
+		stacksShown,
+	);
+}
+
+function panelOnly(ctx: Context) {
+	if (!isPanelSession(ctx))
+		throw new NeoError("FORBIDDEN", "Only the panel does this.");
+}
+
 /**
  * The file browser next to the terminal (docs/files-browser.md). Every call passes the gate of creating a terminal
  * session: a signed-in session, the transport rule, and for a change the CSRF token. The
@@ -120,7 +174,59 @@ export const filesRouter = router({
 	home: terminalShellProcedure
 		.input(FilesWhere.optional())
 		.output(FilesHome)
-		.query(({ ctx, input }) => filesOf(ctx, input).home()),
+		.query(async ({ ctx, input }) => {
+			const service = filesOf(ctx, input);
+			const base = await service.home();
+			if (base.machine !== undefined || !isPanelSession(ctx)) return base;
+			const answer = await sidebar(ctx, service, base);
+			return {
+				...answer,
+				managed: await managed(
+					ctx,
+					base.home,
+					answer.areas,
+					service.placePath("stacks"),
+				),
+			};
+		}),
+
+	/** Favorites of the sidebar, the same for every device: one change at a time, made on the list the server has. */
+	favorites: router({
+		change: terminalShellProcedure
+			.input(FileFavoritesChange)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				panelOnly(ctx);
+				const home = await filesOf(ctx).homePath();
+				const count = editFavorites(ctx.deps.db, home, input, ctx.deps.clock());
+				audit(ctx, "files.favorites", `${count} folders`);
+				return { ok: true as const };
+			}),
+	}),
+
+	/**
+	 * Who uses these paths of this server, folders they lie in or folders below them: asked before a rename, delete or move
+	 * (files/place-info.ts). A read, sent as a mutation: thousands of paths do not fit into the URL of a query. The access
+	 * policy judges it as a view (access/map.ts).
+	 */
+	placeInfo: terminalShellProcedure
+		.input(FilePlaceInfoInput)
+		.output(FilePlaceInfo)
+		.mutation(({ ctx, input }) => {
+			panelOnly(ctx);
+			const service = filesOf(ctx);
+			const where = ctx.services.storageWhere;
+			const shares = ctx.services.storage?.known() ?? null;
+			return placeInfo(input.paths, {
+				service,
+				areas: areasOf(
+					readLayout(ctx.deps.db, hostname),
+					service.placePath("stacks"),
+					shares,
+				).areas,
+				where: where && ((home) => where({ home, definitions: true })),
+			});
+		}),
 
 	list: terminalShellProcedure
 		.input(FilePathInput)
