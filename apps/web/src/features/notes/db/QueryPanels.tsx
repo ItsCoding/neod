@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { newDbId } from "./ids";
 import {
 	conditionLabel,
+	isComplete,
 	type Operator,
 	operatorsFor,
 	parseNumberInput,
@@ -142,7 +143,12 @@ export function FilterPanel({
 	const commit = () => {
 		if (typing) save(typed());
 	};
-	leave.current = commit;
+	// Left for good: what was typed counts, and a condition that compares with nothing is not kept.
+	leave.current = () => {
+		const next = typed();
+		const rows = next.rows.filter((row) => isComplete(schema, row));
+		if (typing || rows.length !== next.rows.length) save({ ...next, rows });
+	};
 
 	const add = (ref: string) =>
 		save({

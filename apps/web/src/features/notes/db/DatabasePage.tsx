@@ -1571,8 +1571,9 @@ export function DatabasePage({
 										: "Below the column"
 					}
 					onDismiss={(reason) => {
-						if (reason === "outside" && popupLeave.current?.() === false)
-							return;
+						// A filter has nothing to give up: Escape keeps what was typed, as a click does.
+						const keeps = reason === "outside" || popup.kind === "filter";
+						if (keeps && popupLeave.current?.() === false) return;
 						if (reason === "escape") closePopup();
 						else setPopup(null);
 					}}

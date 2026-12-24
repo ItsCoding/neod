@@ -637,3 +637,38 @@ describe("the focus around the choices of a cell", () => {
 		await waitFor(() => expect(document.activeElement).toBe(edit()));
 	});
 });
+
+describe("a value of the filter", () => {
+	const open = async () => {
+		await mount();
+		await userEvent.click(screen.getByRole("button", { name: "Filter" }));
+		await userEvent.click(
+			screen.getByRole("button", { name: "Add a condition" }),
+		);
+	};
+	const conditions = () => api.schema.views[0]?.filter?.conditions;
+
+	it("applies when the panel is closed with Escape", async () => {
+		await open();
+		await userEvent.type(
+			screen.getByRole("textbox", { name: "Value" }),
+			"tiles",
+		);
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() =>
+			expect(conditions()).toMatchObject([{ value: "tiles" }]),
+		);
+	});
+
+	it.each(["{Escape}", "click"])(
+		"that was never given leaves no chip and no condition (%s)",
+		async (how) => {
+			await open();
+			expect(screen.queryByRole("button", { name: /Remove the/ })).toBeNull();
+			if (how === "click") await elsewhere();
+			else await userEvent.keyboard(how);
+			await waitFor(() => expect(conditions() ?? []).toEqual([]));
+			expect(screen.queryByRole("button", { name: /Remove the/ })).toBeNull();
+		},
+	);
+});
