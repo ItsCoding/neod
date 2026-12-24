@@ -85,6 +85,8 @@ export function createIndexer(deps: {
 	holds?: () => boolean;
 	/** A restore still puts conversations back: none are imported meanwhile. */
 	restoring?: () => boolean;
+	/** The index process answered and was compared with the database, the first time. */
+	answered?: () => void;
 	/** The free bytes of the disk `path` is on. */
 	free: (path: string) => Promise<number>;
 	clock: () => number;
@@ -251,7 +253,9 @@ export function createIndexer(deps: {
 		next = other.sessions ? holds(other.sessions) : null;
 		if (!next) counts.next = NONE;
 		snapshot = null;
+		const first = !compared;
 		compared = true;
+		if (first) deps.answered?.();
 	}
 
 	function fail(id: string, code: string) {

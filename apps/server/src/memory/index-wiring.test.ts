@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MemoryRow, MemoryStorage } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AT, type MemoryApp, startMemoryApp } from "../../test/memory-app.js";
 import { memorySession } from "../db/schema.js";
 
@@ -51,5 +51,25 @@ describe("the search index in the app", () => {
 		expect((await storage()).indexBytes).toBeGreaterThan(0);
 		expect((await storage()).rebuildPercent).toBeNull();
 		expect(app.h.db.select().from(memorySession).all()[0]?.indexedRows).toBe(2);
+	});
+
+	it("downloads no model while the index process has never answered", async () => {
+		await app.h.close();
+		const fetch = vi.fn(async () => new Response(null, { status: 500 }));
+		app = await startMemoryApp(join(dir, "other"), {
+			appDeps: {
+				memory: {
+					dir: join(dir, "other"),
+					socket: join(dir, "no-such.sock"),
+					fetch,
+				},
+			},
+		});
+		await expect
+			.poll(async () => (await storage()).index.paused)
+			.toBe("unavailable");
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(fetch).not.toHaveBeenCalled();
+		expect((await storage()).index.model.state).toBe("missing");
 	});
 });

@@ -139,6 +139,8 @@ export interface Memory {
 	keep: Keep;
 	/** What the app reads. */
 	views: MemoryViews;
+	/** Builds the search index anew beside the one in use; absent where this server has none. Throws `NeoError`. */
+	rebuild?: () => Promise<void>;
 	/** Absent where this server has no search index. */
 	search?: Search;
 	export: MemoryExport;
@@ -278,6 +280,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 			model,
 			holds: deps.holds,
 			restoring: () => restore.pending(),
+			// the model is fetched only for a process that runs: a server without the unit downloads nothing
+			answered: () => void model.ensure(),
 			free: freeOn,
 			clock,
 			log,
@@ -449,6 +453,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		removal,
 		keep,
 		views,
+		rebuild: indexer?.rebuild,
 		search:
 			client &&
 			indexer &&
@@ -488,7 +493,6 @@ export function createMemory(deps: MemoryDeps): Memory {
 			stopped = false;
 			started = true;
 			if (indexer) {
-				void model.ensure();
 				listeners.add(indexer.stored);
 				indexer.start();
 			}
