@@ -1,5 +1,6 @@
 import type { Color } from "@neo/shared";
 import { ColourDot } from "@/components/ColourDot";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
@@ -43,7 +44,7 @@ export function RemoteBanner({
 	/** Runs instead of going to the host's files at once (the page asks about unsaved text first). */
 	onBack?: () => void;
 	/** Set for a saved server: its colour and ssh port. */
-	server?: { colour: string; port: number };
+	server?: { colour: Color; port: number };
 	/** What stands in the way since the files were opened (a short line, and the whole sentence on hover). */
 	problem?: { line: string; text: string };
 }) {
@@ -62,7 +63,7 @@ export function RemoteBanner({
 			label="Remote files"
 			mark={
 				server ? (
-					<i className="bx-dot" data-c={server.colour} />
+					<i className="bx-dot" {...colourMark(server.colour)} />
 				) : (
 					<>
 						<ColourDot color={colour} />

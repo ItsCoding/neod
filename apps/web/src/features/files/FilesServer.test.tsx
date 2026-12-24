@@ -269,6 +269,14 @@ const type = async (
 	return box;
 };
 
+/** The dot as it is really drawn: marked with `colourMark`, which the colour's CSS reads. web-02 is blue. */
+const expectBlueDot = (inside: Element | undefined) => {
+	const dot = inside?.querySelector<HTMLElement>(".bx-dot");
+	expect(dot?.hasAttribute("data-colour")).toBe(true);
+	expect(dot?.style.getPropertyValue("--c-dark")).toBe("#5aa0ff");
+	expect(dot?.style.getPropertyValue("--c-light")).toBe("#0b63e5");
+};
+
 describe("the Servers group", () => {
 	it("is a group of its own between the places and the folders, each server with its colour", async () => {
 		const { frame } = await open("/files");
@@ -279,7 +287,7 @@ describe("the Servers group", () => {
 			"nas-01",
 			"db-01",
 		]);
-		expect(buttons[0]?.querySelector('.bx-dot[data-c="blue"]')).toBeTruthy();
+		expectBlueDot(buttons[0]);
 		// a server that cannot be used says so; one that answers says nothing
 		expect(buttons[0]?.textContent).toBe("web-02");
 		expect(buttons[2]?.textContent).toContain("Not reachable");
@@ -315,6 +323,7 @@ describe("the Servers group", () => {
 		const user = userEvent.setup();
 		const { frame } = await open("/files", "phone");
 		const list = await within(frame).findByRole("list", { name: "Servers" });
+		expectBlueDot(within(list).getByRole("link", { name: /web-02/ }));
 		await user.click(within(list).getByRole("link", { name: /web-02/ }));
 		const places = await within(frame).findByRole("list", { name: "Places" });
 		expect(
@@ -342,7 +351,7 @@ describe("a server's files", () => {
 		const strip = await banner(frame);
 		expect(strip.textContent).toContain("web-02");
 		expect(strip.textContent).toContain("user@192.168.1.50 · over SFTP");
-		expect(strip.querySelector('.bx-dot[data-c="blue"]')).toBeTruthy();
+		expectBlueDot(strip);
 		// opened from the sidebar: there is no terminal to go to
 		expect(
 			within(strip)

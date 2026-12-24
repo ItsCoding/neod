@@ -204,7 +204,7 @@ export function ServersNav({
 						onClick={() => onOpen(server.id)}
 					>
 						<span className="nv-l">
-							<i className="bx-dot" data-c={server.colour} />
+							<i className="bx-dot" {...colourMark(server.colour)} />
 						</span>
 						<span className="nv-t">{server.name}</span>
 						{problem ? (
@@ -239,7 +239,7 @@ function ServersList({ onOpen }: { onOpen: (id: string) => void }) {
 							}}
 						>
 							<span className="fb-place-ico">
-								<i className="bx-dot" data-c={server.colour} />
+								<i className="bx-dot" {...colourMark(server.colour)} />
 							</span>
 							<span className="fb-place-text">
 								<b>{server.name}</b>
