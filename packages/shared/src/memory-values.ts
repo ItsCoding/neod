@@ -12,7 +12,7 @@ const VALUE_MIN = 6;
 
 /** Words that are settings and not secrets: a value that is one of them is cut only as a whole line of its file. */
 const WORDS = new Set(
-	"false true null none undefined enabled disabled default localhost development production staging testing verbose warning warnings postgres postgresql mariadb mongodb sqlite password changeme example secret public private console silent stdout stderr strict always never automatic unknown internal external primary replica master server client".split(
+	"false true null none undefined enabled disabled default localhost development production staging testing verbose warning warnings postgres postgresql mariadb mongodb password changeme example secret public private console silent stdout stderr strict always never automatic unknown internal external primary replica master server client".split(
 		" ",
 	),
 );
