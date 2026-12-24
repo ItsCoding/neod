@@ -24,6 +24,8 @@ export const PARAMS_FILE = "params.json";
 export const STATE_FILE = "layer.json";
 export const RENEW_FILE = "renew";
 export const END_FILE = "end";
+/** The layer unit's own time to merge after a stop, before systemd kills it (as the direct backup of box 1's own machines). */
+export const STOP_SECONDS = 900;
 
 export const VmLayerParams = z.strictObject({
 	kind: z.literal(LAYER_KIND),

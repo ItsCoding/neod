@@ -11,6 +11,7 @@ import {
 	RENEW_FILE,
 	readLayerState,
 	type VmLayerParams,
+	writeLayerState,
 } from "../../agent/layer-files.js";
 import { addMachine, emptyMockVm } from "../../agent/test-rig.js";
 import { memoryLocks, type VolumeLocks } from "../../agent/volume-locks.js";
@@ -237,19 +238,253 @@ describe("how a held layer ends", () => {
 		]);
 	});
 
-	test("a look at the room that fails stops nothing, and is said once", async () => {
+	const unread = async (): Promise<never> => {
+		throw new NeoError("INTERNAL", "libvirt did not answer");
+	};
+
+	test("a free room that cannot be read counts as full", async () => {
 		let looks = 0;
-		const d = deps({
-			freeBytes: async () => {
-				looks += 1;
-				if (looks > 1) throw new Error("no statfs");
-				return free;
-			},
+		clock.at(1_000_000, () => askEnd());
+		const state = await keep(
+			deps({
+				freeBytes: async () => {
+					looks += 1;
+					if (looks > 1) throw new Error("no statfs");
+					return free;
+				},
+			}),
+		);
+		expect(state).toMatchObject({ cause: "room", result: "merged" });
+		expect(state.message).toMatch(/could not be read/);
+		expect(await onDisk()).toBe(BASE);
+	});
+
+	test("layer sizes that cannot be read stop nothing while the room stays, and are said once", async () => {
+		const d = deps();
+		let held = false;
+		clock.at(1_000, () => {
+			held = true;
 		});
 		clock.at(100_000, () => askEnd());
-		const state = await keep(d);
+		const state = await keep({
+			...d,
+			vm: {
+				...d.vm,
+				backupLayerVolumes: async () =>
+					held ? await unread() : await vm.backupLayerVolumes(),
+				backupOverlayBytes: unread,
+			},
+		});
 		expect(state).toMatchObject({ cause: "asked", result: "merged" });
-		expect(log.filter((l) => l.includes("room"))).toHaveLength(1);
+		expect(log.filter((l) => l.includes("size"))).toHaveLength(1);
+	});
+
+	test.each(["the list of layers", "the size of one layer"])(
+		"when %s cannot be read, all the room that went is taken to be in the layers",
+		async (what) => {
+			const d = deps();
+			let held = false;
+			clock.at(1_000, () => {
+				held = true;
+			});
+			// 60 GiB went since the last whole reading: the merge is taken to need them, and there are only 40
+			clock.at(20_000, () => {
+				free = 40 * GIB;
+			});
+			clock.at(1_000_000, () => askEnd());
+			const state = await keep({
+				...d,
+				vm: {
+					...d.vm,
+					backupOverlayBytes: unread,
+					backupLayerVolumes: async () => {
+						const listed = await vm.backupLayerVolumes();
+						if (!held) return listed;
+						if (what === "the list of layers") return await unread();
+						return listed.map((v) => ({ ...v, allocationBytes: null }));
+					},
+				},
+			});
+			expect(state).toMatchObject({ cause: "room", result: "merged" });
+		},
+	);
+
+	// libvirt refuses a refresh of the pool while a clone or a transfer runs in it
+	describe("while libvirt refuses to refresh the pool", () => {
+		const busy = (): VmLayerDeps => {
+			const d = deps();
+			return {
+				...d,
+				vm: {
+					...d.vm,
+					volumes: async () => {
+						throw new NeoError(
+							"INTERNAL",
+							"pool 'neo-vms' has asynchronous jobs running",
+						);
+					},
+				},
+			};
+		};
+
+		test("the layer is made, held and merged on request", async () => {
+			clock.at(40_000, () => askEnd());
+			const state = await keep(busy());
+			expect(state).toMatchObject({ cause: "asked", result: "merged" });
+			expect(await volumes()).toEqual([BASE]);
+		});
+
+		test("too little room still merges it", async () => {
+			clock.at(20_000, () => {
+				free = 0;
+			});
+			clock.at(1_000_000, () => askEnd());
+			const state = await keep(busy());
+			expect(state).toMatchObject({ cause: "room", result: "merged" });
+		});
+	});
+
+	describe("on a full disk, where nothing can be written", () => {
+		const full = (): never => {
+			throw Object.assign(new Error("no space left on device"), {
+				code: "ENOSPC",
+			});
+		};
+		/** Every write fails once `when` is true of a state about to be written; a log line cannot be written then either. */
+		const keepFull = async (when: (s: LayerState) => boolean) => {
+			let filled = false;
+			const d = deps({
+				write: (folder, state, durable) => {
+					filled ||= when(state);
+					if (filled) full();
+					writeLayerState(folder, state, durable);
+				},
+			});
+			return await keepLayer(params(), dir, d, stop.signal, (line) => {
+				if (filled) full();
+				log.push(line);
+			});
+		};
+
+		test("from the start: no layer is made", async () => {
+			const state = await keepFull(() => true);
+			expect(state).toMatchObject({ result: "failed", disks: null });
+			expect(await volumes()).toEqual([BASE]);
+			expect(await onDisk()).toBe(BASE);
+		});
+
+		test("when the layer is made: it is merged at once", async () => {
+			clock.at(1_000_000, () => askEnd());
+			const state = await keepFull((s) => s.phase === "held");
+			expect(state).toMatchObject({ cause: "room", result: "merged" });
+			expect(merges[0]?.at).toBe(0);
+			expect(await onDisk()).toBe(BASE);
+		});
+
+		test.each([
+			[
+				"the room goes",
+				"room",
+				() => {
+					free = 0;
+				},
+			],
+			["box 1 asks", "asked", () => askEnd()],
+			["box 1 is gone", "lease", () => {}],
+		] as const)("later: it is merged when %s", async (_what, cause, happen) => {
+			let filled = false;
+			clock.at(5_000, () => {
+				filled = true;
+			});
+			clock.at(20_000, happen);
+			const state = await keepFull(() => filled);
+			expect(state).toMatchObject({ cause, result: "merged" });
+			expect(await onDisk()).toBe(BASE);
+			expect(await volumes()).toEqual([BASE]);
+		});
+	});
+
+	describe("a merge that fails for a passing reason", () => {
+		/** The driver's merge, failing the first `times` times. */
+		const failing = (times: number) => {
+			const tries: number[] = [];
+			const written: string[] = [];
+			const d = deps({
+				write: (folder, state, durable) => {
+					written.push(state.message);
+					writeLayerState(folder, state, durable);
+				},
+			});
+			return {
+				tries,
+				written,
+				deps: {
+					...d,
+					vm: {
+						...d.vm,
+						endBackupSnapshot: async (name: string, id: string) => {
+							tries.push(clock.elapsed());
+							if (tries.length <= times)
+								throw new NeoError(
+									"CONFLICT",
+									"cannot acquire state change lock",
+								);
+							return await vm.endBackupSnapshot(name, id);
+						},
+					},
+				},
+			};
+		};
+
+		test("is tried again with a pause, and each try is written down", async () => {
+			clock.at(1_000, () => askEnd());
+			const f = failing(2);
+			const state = await keep(f.deps);
+			expect(state).toMatchObject({ cause: "asked", result: "merged" });
+			expect(state.message).toBe("");
+			expect(f.tries).toHaveLength(3);
+			expect((f.tries[1] as number) - (f.tries[0] as number)).toBe(30_000);
+			expect(log.filter((l) => l.includes("state change lock"))).toHaveLength(
+				2,
+			);
+			expect(f.written.filter((m) => m.includes("Try 2"))).not.toHaveLength(0);
+		});
+
+		test("is given up at the unit's stop limit", async () => {
+			clock.at(1_000, () => askEnd());
+			const f = failing(Number.POSITIVE_INFINITY);
+			const state = await keep(f.deps);
+			expect(state).toMatchObject({ cause: "asked", result: "failed" });
+			expect(state.message).toContain("state change lock");
+			const spent = (f.tries.at(-1) as number) - (f.tries[0] as number);
+			expect(spent).toBeGreaterThanOrEqual(14 * 60_000);
+			expect(spent).toBeLessThanOrEqual(15 * 60_000);
+			expect(await onDisk()).toBe(LAYER);
+		}, 30_000);
+	});
+
+	describe("two disks", () => {
+		const two = () => params({ targets: ["vda", "vdb"] });
+		beforeEach(async () => {
+			await vm.addDisk("web", 64 * 2 ** 20, "virtio");
+		});
+
+		test("both still on their layers: merged", async () => {
+			clock.at(3_000, () => askEnd());
+			const state = await keep(deps(), two());
+			expect(state).toMatchObject({ cause: "asked", result: "merged" });
+			expect(state.disks).toHaveLength(2);
+		});
+
+		test("one merged by someone else while box 1 read: part, never merged", async () => {
+			clock.at(1_000, () => vm.mergeBackupTarget("web", "vdb"));
+			clock.at(3_000, () => askEnd());
+			const state = await keep(deps(), two());
+			expect(state.result).toBe("part");
+			expect((await volumes()).filter((v) => v.includes(".neo-bk-"))).toEqual(
+				[],
+			);
+		});
 	});
 
 	test("on SIGTERM while held", async () => {
@@ -314,7 +549,7 @@ describe("how a held layer ends", () => {
 		expect(state.message.length).toBe(1000);
 	});
 
-	test("a part of the disks no longer on its layer is said", async () => {
+	test("a disk merged by someone else while held leaves nothing to merge, which is not merged", async () => {
 		clock.at(1_000, () => {
 			void vm.endBackupSnapshot("web", RUN);
 		});
