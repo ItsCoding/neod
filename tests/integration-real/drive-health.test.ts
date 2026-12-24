@@ -95,10 +95,8 @@ describe.skipIf(skipRealHost)("drive.health on the dev target", () => {
 			);
 		}
 		const journal = sh("journalctl -u neo-helper.service -o cat --no-pager");
-		expect(journal.out).toMatch(
-			/op=drive\.health args=\{"drive":"[0-9a-f]{12}"\}/,
-		);
-		expect(journal.out).not.toContain("driveId");
+		expect(journal).toMatch(/op=drive\.health args=\{"drive":"[0-9a-f]{12}"\}/);
+		expect(journal).not.toContain("driveId");
 	}, 120_000);
 
 	it("an id that is not listed runs nothing", async () => {
@@ -123,11 +121,14 @@ describe.skipIf(skipRealHost)("drive.health on the dev target", () => {
 			...smartArgs("sata", drive.path),
 		]);
 		const json = JSON.parse(out.out) as {
-			smartctl: { exit_status: number };
+			smartctl: { exit_status: number; messages?: unknown };
 		};
 		expect(out.status).toBe(json.smartctl.exit_status);
-		expect(["ok", "unsupported", "failed"]).toContain(
-			readSmart(out.out, out.status, Date.now()).state,
-		);
+		// Never asleep: a runner's disk asked as a SATA drive cannot say its power mode, and smartctl then says "SLEEP" with
+		// the status of standby. What it said is in the failure message.
+		expect(
+			["ok", "unsupported", "failed"],
+			JSON.stringify(json.smartctl.messages),
+		).toContain(readSmart(out.out, out.status, Date.now()).state);
 	}, 60_000);
 });
