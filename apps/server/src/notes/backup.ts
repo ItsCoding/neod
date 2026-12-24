@@ -739,9 +739,6 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 
 	// -- one export run --
 
-	const sameStorage = async (began: NotesRoot): Promise<boolean> =>
-		isSameStorage(began, await deps.root().catch(() => null));
-
 	async function runBatch(ids: string[]): Promise<Map<string, string>> {
 		const errors = new Map<string, string>();
 		const resolved = await deps.root();
@@ -772,23 +769,28 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		await ensureDirs(resolved);
 		const stamp = new Date(deps.clock()).toISOString().replace(/[:.]/g, "-");
 		await keepParked(root, stamp);
+		const kept = manifest;
 		const loaded = await loadManifest(root, resolved);
 		const data = loaded.data;
+		/** False while a list read just now is not yet known to be this storage's. */
+		let checked = loaded === kept;
 		/**
 		 * Ends the run when the storage is no longer the one it began on (another share was chosen, or the mount went away).
 		 * Every share is bound onto the same path: its list must never reach another one, and "not found" then says nothing
-		 * about the files of this one. What the run changed in the list is forgotten, and everything is looked at again.
+		 * about the files of this one. Everything is looked at again.
 		 */
 		const stillHere = async () => {
-			if (await sameStorage(resolved)) return;
-			manifest = null;
+			if (isSameStorage(resolved, await deps.root().catch(() => null))) return;
+			// A list read just now may be another storage's, or "none yet" only because the mount went away. One that passed
+			// this check before is this storage's, line by line: it keeps what is not saved yet.
+			if (!checked) manifest = null;
 			reconcile = true;
 			throw new StorageChanged(
 				"The notes storage changed during the backup; neod runs it again",
 			);
 		};
-		// the list just read may be another storage's, or "none yet" only because the mount went away
 		await stillHere();
+		checked = true;
 		/** Takes a page out of the list. */
 		const drop = async (id: string) => {
 			await stillHere();
@@ -893,6 +895,8 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 						dir === null ||
 						(await holds(joinInside(dir, name), hash)) !== "yes"
 					) {
+						// "not found" says nothing when the mount has just gone away
+						await stillHere();
 						unsure.delete(id);
 						continue;
 					}

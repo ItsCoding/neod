@@ -784,6 +784,63 @@ describe("the storage changes or goes away during a run", () => {
 		},
 	);
 
+	test("a share that is away for a moment mid-run does not cost the lines already noted", async () => {
+		const w = await backedUp();
+		nodes = [page(1), page(4), page(5)];
+		share.fault = (call) => {
+			if (call.op !== "rename" || !call.to?.endsWith("Page 5.json"))
+				return undefined;
+			return call.run().then((value) => {
+				kind = "down";
+				return value;
+			});
+		};
+		ask(w, 4, 5);
+		await run(w);
+		share.fault = null;
+		kind = "nas";
+		remove(4);
+		ask(w, 4);
+		await run(w);
+		expect(live().sort()).toEqual(["Page 1.json", "Page 5.json"]);
+		expect(listed()).toEqual([id(1), id(5)]);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
+	test("a late write is not given up because the mount was away when it was looked for", async () => {
+		nodes = [page(1), page(2)];
+		const w = make();
+		let out: (() => Promise<void>) | undefined;
+		share.fault = (call) => {
+			if (out || call.op !== "rename" || !call.to?.endsWith("Page 1.json"))
+				return undefined;
+			const h = held(call);
+			out = h.release;
+			return h.promise;
+		};
+		ask(w, 1);
+		await run(w);
+		await out?.();
+		remove(1);
+		let restore: (() => void) | undefined;
+		share.fault = (call) => {
+			if (
+				!restore &&
+				call.op === "lstat" &&
+				call.path.endsWith("Page 1.json")
+			)
+				restore = unmount();
+			return undefined;
+		};
+		ask(w, 1);
+		await run(w);
+		share.fault = null;
+		restore?.();
+		await run(w);
+		expect(live()).toEqual([]);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
 	test("a list not found because the mount went away is not an empty list", async () => {
 		nodes = [page(1), page(2)];
 		await backedUp();
