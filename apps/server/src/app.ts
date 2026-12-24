@@ -2322,7 +2322,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				})
 			: undefined;
 		if (appLogin) {
-			attentionSources.push(() => appLoginAttention(deps.db, gateway.routes()));
+			attentionSources.push(() =>
+				appLoginAttention(deps.db, gateway.routes(), passKeys?.usable()),
+			);
 			appLogin.panel(app, (request) => networkOfRequest(request));
 			if (deps.appLogin) {
 				const signIn = await appLogin.signIn();

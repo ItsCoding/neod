@@ -270,6 +270,34 @@ describe("the ports that reach an app past the gateway", () => {
 		expect(appLoginAttention(d, [route("login")])).toEqual([]);
 	});
 
+	test("the overview says so when neod cannot sign", () => {
+		const d = db();
+		addStack(d);
+		const route = (auth: "login" | "none") =>
+			({ id: "aaaaaaaaaaaa", label: "paperless", owner, auth }) as never;
+		const tell = (tellApp: boolean) =>
+			saveClient(d, 1, owner, {
+				name: "Paperless",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp },
+				enabled: true,
+			});
+		tell(true);
+		expect(appLoginAttention(d, [route("login")])).toEqual([]);
+		expect(appLoginAttention(d, [route("login")], true)).toEqual([]);
+		expect(appLoginAttention(d, [route("none")], false)).toEqual([]);
+		expect(appLoginAttention(d, [route("login")], false)).toEqual([
+			expect.objectContaining({
+				id: "app-login-pass",
+				level: "warn",
+				detail: expect.stringContaining(
+					"sudo neo app-login rotate-key --now",
+				),
+			}),
+		]);
+		tell(false);
+		expect(appLoginAttention(d, [route("login")], false)).toEqual([]);
+	});
+
 	test("a machine's and a device's ports are not to be seen, nor those of a stack that is gone", () => {
 		const d = db();
 		for (const other of [

@@ -1,8 +1,11 @@
 import { eq } from "drizzle-orm";
+import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterEach, describe, expect, test } from "vitest";
-import { appGrant, audit, session } from "../db/schema.js";
+import { createTokenService } from "../api-tokens/service.js";
+import { appGrant, appPerson, audit, session } from "../db/schema.js";
 import { CHECK_PATH } from "../gateway/caddy-config.js";
 import { CODE_TTL_MS } from "./codes.js";
+import { PASS_TYPE } from "./pass.js";
 import {
 	APP,
 	APP2,
@@ -1115,5 +1118,136 @@ describe("the public keys", () => {
 			},
 		});
 		expect(answer.statusCode).toBe(421);
+	});
+});
+
+describe("the signed pass", () => {
+	type World = Awaited<ReturnType<typeof world>>;
+	/** As the app at `audience` checks it. */
+	const verify = (w: World, pass: string | undefined, audience: string) =>
+		jwtVerify(pass ?? "", createLocalJWKSet(w.passKeys.published()), {
+			issuer: `https://${LOGIN}`,
+			audience,
+			typ: PASS_TYPE,
+			algorithms: ["ES256"],
+			currentDate: new Date(w.clock.now),
+		});
+
+	test("arrives with the headers, for this app", async () => {
+		const w = await world();
+		const done = await signInTo(w.browser());
+		expect(done.app).toEqual(WHO);
+		const { payload } = await verify(w, done.pass, w.clients.immich);
+		const owner = w.db
+			.select()
+			.from(appPerson)
+			.where(eq(appPerson.kind, "owner"))
+			.get();
+		expect(payload.sub).toBe(owner?.id);
+		expect(payload.email).toBe(done.app?.["remote-email"]);
+		expect(payload.preferred_username).toBe("sam");
+	});
+
+	test("differs per app", async () => {
+		const w = await world();
+		const browser = w.browser();
+		await signInTo(browser);
+		const other = await browser.go(appUrl("/", APP2));
+		await expect(verify(w, other.pass, w.clients.grafana)).resolves.toBeDefined();
+		await expect(
+			verify(w, other.pass, w.clients.immich),
+		).rejects.toMatchObject({ claim: "aud" });
+	});
+
+	test("none when the app is not to be told", async () => {
+		const w = await world();
+		w.setPolicy("immich", { tellApp: false });
+		const done = await signInTo(w.browser());
+		expect(done.app).toEqual({});
+		expect(done.pass).toBeUndefined();
+	});
+
+	test("none on an open path without a sign-in, one there for the owner who is signed in", async () => {
+		const w = await world();
+		w.setPolicy("immich", { openPaths: ["/api/*"] });
+		const unknown = await w
+			.browser({ signedIn: false })
+			.request(appUrl("/api/x"));
+		expect(unknown.app).toEqual({});
+		expect(unknown.pass).toBeUndefined();
+		const browser = w.browser();
+		await signInTo(browser);
+		const known = await browser.request(appUrl("/api/x"));
+		await expect(verify(w, known.pass, w.clients.immich)).resolves.toBeDefined();
+	});
+
+	test("none while a direct port holds the identity back", async () => {
+		const w = await world();
+		const browser = w.browser();
+		expect((await signInTo(browser)).pass).toBeDefined();
+		w.addPort("immich");
+		const refused = await browser.request(appUrl());
+		expect(refused.status).toBe(403);
+		expect(refused.pass).toBeUndefined();
+		w.setPolicy("immich", { openPaths: ["/api/*"] });
+		const open = await browser.request(appUrl("/api/x"));
+		expect(open.app).toEqual({});
+		expect(open.pass).toBeUndefined();
+	});
+
+	test("a visitor cannot send one", async () => {
+		const w = await world();
+		w.setPolicy("immich", { openPaths: ["/api/*"] });
+		const got = await w
+			.browser({ signedIn: false })
+			.request(appUrl("/api/x"), {
+				headers: { "x-neo-jwt-assertion": "x" },
+			});
+		expect(got.app).toEqual({});
+		expect(got.pass).toBeUndefined();
+	});
+
+	test("without the vault key the app still opens, with the headers and no pass", async () => {
+		const w = await createWorld(cleanup, { vaultKey: false });
+		const done = await signInTo(w.browser());
+		expect(done.status).toBe(200);
+		expect(done.app).toEqual(WHO);
+		expect(done.pass).toBeUndefined();
+		expect(
+			w.db
+				.select()
+				.from(audit)
+				.all()
+				.map((r) => r.action),
+		).toContain("app-login.refused pass-missing");
+	});
+
+	test("neod takes its pass nowhere", async () => {
+		const w = await world();
+		const { pass = "" } = await signInTo(w.browser());
+		expect(pass).not.toBe("");
+
+		// as the cookie of the app's host
+		const atApp = w.browser({ signedIn: false });
+		atApp.set(APP, "__Host-neo_svc", pass);
+		const refused = await atApp.request(appUrl());
+		expect(refused.app).toBeUndefined();
+		expect(refused.status).toBe(302);
+
+		// as a session of the panel
+		expect(w.auth.validate(`__Host-neo_session=${pass}`, "lan")).toBeNull();
+		const atPanel = w.browser({ signedIn: false });
+		const confirm = await upTo(atPanel, "/app-login/confirm");
+		atPanel.set(PANEL, "neo_session", pass);
+		atPanel.set(PANEL, "__Host-neo_session", pass);
+		const answer = await atPanel.request(confirm, { site: "same-site" });
+		expect(answer.status).toBe(200);
+		expect(answer.body).toContain("Sign in to neod first");
+		expect(answer.headers.location).toBeUndefined();
+
+		// as an API token
+		expect(
+			createTokenService(w.db, () => w.clock.now).authenticate(pass),
+		).toBeNull();
 	});
 });

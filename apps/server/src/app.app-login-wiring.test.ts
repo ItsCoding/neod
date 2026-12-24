@@ -6,10 +6,11 @@ import { join } from "node:path";
 import { createHost, type MockCaddy } from "@neo/host";
 import { DEFAULT_GATEWAY_SETTINGS } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
+import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { sessionOn } from "../test/signin.js";
 import { createApp } from "./app.js";
-import { saveClient } from "./app-login/clients.js";
+import { saveClient, storedClient } from "./app-login/clients.js";
 import { addStack } from "./app-login/test-harness.js";
 import { createAuth } from "./auth/sessions.js";
 import { runMigrations } from "./db/migrate.js";
@@ -239,6 +240,21 @@ describe("with the feature app-login and no desktop", () => {
 		expect(passed.status).toBe(204);
 		expect(passed.headers["remote-user"]).toBe("owner");
 		expect(passed.headers["remote-groups"]).toBe("owner");
+
+		// and the pass, which the keys of the sign-in host check
+		const keys = await atSignIn("/.well-known/jwks.json");
+		const { payload } = await jwtVerify(
+			String(passed.headers["x-neo-jwt-assertion"]),
+			createLocalJWKSet(JSON.parse(keys.body)),
+			{
+				issuer: `https://${LOGIN}`,
+				audience: storedClient(db, { kind: "stack", id: "immich" })?.id ?? "",
+				typ: "neod-app+jwt",
+				algorithms: ["ES256"],
+				currentDate: new Date(T0),
+			},
+		);
+		expect(payload.preferred_username).toBe("owner");
 	}, 30_000);
 
 	test("the gateway serves the sign-in host and guards the app", async () => {

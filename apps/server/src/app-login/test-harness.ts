@@ -71,6 +71,8 @@ export interface Answer {
 	body: string;
 	/** For a request that reached the app: the identity headers it was given. */
 	app?: Record<string, string>;
+	/** And the signed pass, when it was given one. */
+	pass?: string;
 }
 
 const sha256 = (text: string) =>
@@ -426,7 +428,15 @@ export class Browser {
 				return value ? [[name, String(value)]] : [];
 			}),
 		);
-		return { url, status: 200, headers: {}, body: "the app", app };
+		const pass = check.headers["x-neo-jwt-assertion"];
+		return {
+			url,
+			status: 200,
+			headers: {},
+			body: "the app",
+			app,
+			...(pass ? { pass: String(pass) } : {}),
+		};
 	}
 
 	/** A navigation: redirects followed, at most 20; the trail says where it went. */

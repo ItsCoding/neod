@@ -122,6 +122,7 @@ describe("a login address", () => {
 			"Remote-Email",
 			"Remote-Name",
 			"Remote-Groups",
+			"X-Neo-Jwt-Assertion",
 		]);
 		for (const copy of copies) {
 			const name = Object.keys(copy.handle[0].request.set)[0] as string;

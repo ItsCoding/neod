@@ -6,12 +6,28 @@ import { stackHref } from "../stacks/attention.js";
 import { clientOf } from "./clients.js";
 import { identityHeld } from "./settings.js";
 
-/** The overview: the apps that are to be told who signed in and are held back. */
+/**
+ * The overview: the apps that are to be told who signed in and are held back, and that the pass cannot be signed
+ * (`passUsable`, `PassKeys.usable`).
+ */
 export function appLoginAttention(
 	db: Db,
 	routes: readonly GatewayRoute[],
+	passUsable = true,
 ): AttentionItem[] {
 	const items: AttentionItem[] = [];
+	const told = (route: GatewayRoute) =>
+		route.auth === "login" &&
+		clientOf(db, route.owner)?.policy.tellApp === true;
+	if (!passUsable && routes.some(told))
+		items.push({
+			id: "app-login-pass",
+			level: "warn",
+			title: "Apps are told who signed in without the signed pass",
+			detail:
+				"neod cannot open the key that signs it. On the server: sudo neo app-login rotate-key --now. If secret.key is missing, bring it back first (sudo neo secrets recover).",
+			href: null,
+		});
 	for (const route of routes) {
 		if (route.auth !== "login") continue;
 		const client = clientOf(db, route.owner);

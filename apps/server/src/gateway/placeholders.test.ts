@@ -1,4 +1,6 @@
+import { GatewayNames } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { buildCaddyConfig } from "./caddy-config.js";
 import {
 	assertNoPlaceholders,
 	CADDY_PLACEHOLDERS,
@@ -167,5 +169,62 @@ describe("assertNoPlaceholders", () => {
 				[],
 			),
 		).not.toThrow();
+	});
+});
+
+describe("the copy of the signed pass", () => {
+	const value = "{http.reverse_proxy.header.X-Neo-Jwt-Assertion}";
+	const built = () =>
+		buildCaddyConfig({
+			names: GatewayNames.parse({ base: "example.net", sub: "lab" }),
+			listen: { lan: "192.168.1.20", tailscale: null },
+			panelPort: 8080,
+			routes: [
+				{
+					id: "loginroute00",
+					label: "immich",
+					listener: "internal",
+					owner: { kind: "stack", id: "immich" },
+					upstream: {
+						host: "192.168.1.50",
+						port: 3000,
+						scheme: "http",
+						tlsInsecure: false,
+					},
+					access: { kind: "any" },
+					auth: "login",
+					createdAt: 1,
+					updatedAt: 1,
+				},
+			],
+			issuer: "internal",
+			acmeCa: "staging",
+			tokenFile: DEFAULT_TOKEN_FILE,
+			adminSocket: "unix//run/neo-caddy/admin.sock|0660",
+			storageRoot: "/var/lib/neo-caddy/data",
+			appLogin: { socket: "/run/neo/app-login.sock" },
+		});
+
+	test("is allowed where the check's answer is copied", () => {
+		const made = built();
+		expect(JSON.stringify(made)).toContain(value);
+		expect(() => assertNoPlaceholders(made, CADDY_PLACEHOLDERS)).not.toThrow();
+	});
+
+	test("is refused anywhere else", () => {
+		for (const handle of [
+			proxy({
+				headers: {
+					request: { set: { "X-Neo-Jwt-Assertion": [value] } },
+				},
+			}),
+			{
+				handler: "headers",
+				request: { set: { "X-Neo-Jwt-Assertion": [value] } },
+			},
+		])
+			expect(() =>
+				assertNoPlaceholders(config([handle]), CADDY_PLACEHOLDERS),
+			).toThrow();
 	});
 });

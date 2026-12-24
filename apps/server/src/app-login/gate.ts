@@ -2,7 +2,7 @@ import type { IncomingHttpHeaders } from "node:http";
 import type { CheckResult } from "../desktop/grants.js";
 import { SVC_COOKIE } from "../gateway/caddy-config.js";
 import type { LoginClient } from "./clients.js";
-import { identityHeaders } from "./identity.js";
+import { headersOf, type PassPerson, personOf } from "./identity.js";
 import {
 	expiredPage,
 	heldPage,
@@ -14,6 +14,7 @@ import {
 	signedOutPage,
 	signOutPage,
 } from "./pages.js";
+import { PASS_HEADER, signPass } from "./pass.js";
 import { pendingCookie, TOKEN } from "./pending.js";
 import {
 	BINDING_COOKIE,
@@ -64,7 +65,7 @@ export interface FrameRefusal {
 
 export interface LoginGate {
 	/** Null: not a `login` address, the caller decides as for any other. */
-	check(request: CheckRequest): GateAnswer | FrameRefusal | null;
+	check(request: CheckRequest): Promise<GateAnswer | FrameRefusal | null>;
 	/** Null: no `login` address at this host. */
 	callback(request: GateRequest, query: unknown): GateAnswer | null;
 	logout(request: GateRequest): GateAnswer | null;
@@ -147,8 +148,37 @@ export function createGate(state: AppLoginState): LoginGate {
 		headers: identity,
 	});
 
+	/**
+	 * The headers and the pass. Everything about who gets in is decided before this; a pass that cannot be signed is left
+	 * out and never closes the app.
+	 */
+	const told = async (
+		person: PassPerson,
+		client: LoginClient,
+		ip: string,
+	): Promise<Record<string, string>> => {
+		const headers = headersOf(person);
+		try {
+			const key = await state.passKeys.signing();
+			const login = state.loginHost();
+			if (key && login) {
+				const pass = await signPass(key, {
+					person,
+					issuer: `https://${login}`,
+					audience: client.id,
+					now: state.clock(),
+				});
+				return { ...headers, [PASS_HEADER.toLowerCase()]: pass };
+			}
+		} catch {
+			// the same as no key
+		}
+		state.refuse("pass-missing", ip, client.id);
+		return headers;
+	};
+
 	return {
-		check(request) {
+		async check(request) {
 			const address = state.addressAt(request.host);
 			if (!address) return null;
 			const { client, route } = address;
@@ -171,10 +201,10 @@ export function createGate(state: AppLoginState): LoginGate {
 				const broken = ruleBroken(result, client);
 				if (broken === null) {
 					if (!client.policy.tellApp) return allow();
-					const identity = result.grant?.personId
-						? identityHeaders(state.db, result.grant.personId)
+					const person = result.grant?.personId
+						? personOf(state.db, result.grant.personId)
 						: null;
-					if (!identity) return text(403, "Refused by neod");
+					if (!person) return text(403, "Refused by neod");
 					// an app that is reached past neod too could be told anything by anybody: whoever signed in hears why
 					const held = identityHeld(state.db, route.owner, client);
 					// an open path passes anyway, so there it passes without the name
@@ -184,7 +214,7 @@ export function createGate(state: AppLoginState): LoginGate {
 						state.refuse("identity-held", request.ip, client.id);
 						return page(heldPage(client.name, request.host, held));
 					}
-					return allow(identity);
+					return allow(await told(person, client, request.ip));
 				}
 				reason = broken;
 			} else reason = result.reason;

@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { appPerson } from "../db/schema.js";
 
-// The headers that tell an app who signed in. Only the answer of neod's `/check` carries them, and Caddy copies them from a
+// The headers that tell an app who signed in, and the pass beside them. Only the answer of neod's `/check` carries them, and Caddy copies them from a
 // 2xx answer alone; what a visitor sends under these names is removed before (`gateway/identity-headers.ts`).
 //
 // A header value is printable ASCII. A display name may be anything, so it is written like this: control characters and line
@@ -16,6 +16,8 @@ export const COPIED_HEADERS = [
 	"Remote-Email",
 	"Remote-Name",
 	"Remote-Groups",
+	// the signed pass (`pass.ts`)
+	"X-Neo-Jwt-Assertion",
 ] as const;
 
 const DROPPED = /[\p{Cc}\u2028\u2029]/gu;

@@ -174,7 +174,7 @@ export async function createServiceAuthApp(
 		if (!host || !HOST.test(host) || !method || upgrade === undefined)
 			return send(reply, 403, "bad-request", false);
 		const ip = clientIp(request);
-		const login = deps.login?.check({
+		const login = await deps.login?.check({
 			headers: request.headers,
 			host,
 			ip,
