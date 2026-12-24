@@ -287,7 +287,7 @@ import {
 	ProxyIpam,
 	releaseAddressesOnDelete,
 } from "./stacks/ipam.js";
-import { StackMounts } from "./stacks/mounts.js";
+import { composeViewOf, StackMounts } from "./stacks/mounts.js";
 import { createNasGate, type NasStorage, nfsVolumeSpec } from "./stacks/nas.js";
 import { NasWanted, NasWatch } from "./stacks/nas-watch.js";
 import { policyFrom } from "./stacks/risk.js";
@@ -1142,15 +1142,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			docker: deps.host.docker,
 			storage: nasStorage,
 			volumes: () => docker.volumes.list(),
-			composeView: async (name) => {
-				const detail = await stacks.get(name);
-				return detail
-					? {
-							services: detail.services.map((s) => s.name),
-							mounts: detail.services.flatMap((s) => s.mounts),
-						}
-					: null;
-			},
+			composeView: composeViewOf(stacks),
 			composeText: (row) => stacks.composeText(row),
 			projectsRoot: stacks.roots.projects,
 			overrideText: (row) => {

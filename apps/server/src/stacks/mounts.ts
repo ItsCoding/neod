@@ -22,6 +22,7 @@ import { isInside } from "./layout.js";
 import { isOnNas, type NasStorage, nasPathFor, subdirSegments } from "./nas.js";
 import type { NeoMount } from "./override.js";
 import { isRefusedPath, realPath } from "./risk.js";
+import type { StackService } from "./service.js";
 import {
 	depKey,
 	type StackStorageDep,
@@ -37,6 +38,26 @@ const BIND_ROOTS = ["/srv", "/mnt", "/media"];
 const REFUSED_TARGETS = ["/proc", "/sys", "/dev"];
 const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const NAS_TOKEN = /\/mnt\/neo\/[^\s"'`:,}\]#]+/g;
+
+/**
+ * The services and their mounts as the panel mounts are judged against. An addition or a change (`acting`) throws where
+ * the services are not known: that is not "no such service".
+ */
+export function composeViewOf(
+	stacks: Pick<StackService, "get" | "knownServices">,
+): MountsDeps["composeView"] {
+	return async (name, acting) => {
+		const services = acting
+			? await stacks.knownServices(name)
+			: (await stacks.get(name))?.services;
+		return services
+			? {
+					services: services.map((s) => s.name),
+					mounts: services.flatMap((s) => s.mounts),
+				}
+			: null;
+	};
+}
 
 /** The mounts of a stack, as the deploy job and the override builder read them. */
 export function readNeoMounts(db: Db, stackId: string): NeoMount[] {
@@ -149,6 +170,8 @@ export interface MountsDeps {
 	volumes: () => Promise<DockerVolume[]>;
 	composeView: (
 		name: string,
+		/** A mount is added or changed: throws where the services are not known. */
+		acting?: boolean,
 	) => Promise<{ services: string[]; mounts: MountView[] } | null>;
 	composeText: (row: StackRow) => Promise<string | null>;
 	overrideText: (row: StackRow) => string | null;
@@ -348,7 +371,7 @@ export class StackMounts {
 
 	async add(input: AddMountInput): Promise<void> {
 		const row = this.row(input.name);
-		const view = await this.d.composeView(input.name);
+		const view = await this.d.composeView(input.name, true);
 		if (view && !view.services.includes(input.service))
 			throw new NeoError(
 				"INVALID",
@@ -423,7 +446,7 @@ export class StackMounts {
 	async update(input: UpdateMountInput): Promise<void> {
 		const row = this.row(input.name);
 		const edited = normalize(input.target);
-		const view = await this.d.composeView(input.name);
+		const view = await this.d.composeView(input.name, true);
 		const key = and(
 			eq(stackMount.stackId, row.id),
 			eq(stackMount.service, input.service),

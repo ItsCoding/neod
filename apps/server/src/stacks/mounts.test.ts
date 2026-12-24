@@ -19,6 +19,7 @@ import { FilesService } from "../files/service.js";
 import { HomeTargets } from "../storage/home-targets.js";
 import { HomeBinds } from "./home-binds.js";
 import {
+	composeViewOf,
 	nasMountError,
 	panelSourceProblem,
 	readNeoMounts,
@@ -450,6 +451,37 @@ describe("StackMounts.update", () => {
 		);
 		expect(await code(update({ name: "gone" }))).toBe("NOT_FOUND");
 		expect(rows()).toEqual(before);
+	});
+});
+
+describe("a compose file that cannot be read", () => {
+	test("a mount is not added with 'no such service': that the file cannot be read is said", async () => {
+		const { sha256 } = await h.service.composeGet("blog");
+		await h.service.composeSave({
+			name: "blog" as never,
+			text: "services: [",
+			baseSha256: sha256,
+		});
+		const m = new StackMounts({
+			db: h.db,
+			store: h.service.store,
+			docker: h.host.docker,
+			storage: nas,
+			volumes: async () => [],
+			composeView: composeViewOf(h.service),
+			composeText: (row) => h.service.composeText(row),
+			overrideText: () => null,
+		});
+		await expect(
+			m.add({
+				name: "blog",
+				service: "web",
+				kind: "bind",
+				source: "/srv/data",
+				target: "/data",
+				readOnly: false,
+			}),
+		).rejects.toThrow(/compose file of the stack cannot be read/);
 	});
 });
 
