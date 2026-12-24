@@ -309,6 +309,19 @@ test("on a 320 px phone the bar keeps the whole title, and the way back keeps it
 	await expect.poll(labelShows).toBe(false);
 	await expect(back).toBeVisible();
 
+	// a bar with actions on the right is laid out as ever: the title stays clear of them
+	const clear = await title.evaluate((el) => {
+		const right = el.parentElement?.querySelector(".nx-nav-r") as HTMLElement;
+		right.innerHTML =
+			'<button type="button" class="nx-nav-act"></button>'.repeat(3);
+		const first = right.firstElementChild as HTMLElement;
+		const free =
+			el.getBoundingClientRect().right <= first.getBoundingClientRect().left;
+		right.innerHTML = "";
+		return free;
+	});
+	expect(clear).toBe(true);
+
 	// a short title leaves the word its room, and so does a wider phone
 	await gotoApp(page, "/settings/about");
 	await expect.poll(labelShows).toBe(true);
