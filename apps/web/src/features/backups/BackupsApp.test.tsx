@@ -186,9 +186,10 @@ describe("the Backups app on the desktop", () => {
 		});
 		const win = await screen.findByRole("region", { name: "Backups" });
 		await within(win).findByRole("region", { name: "Incomplete" });
-		expect(within(win).getByTestId("bk-row").textContent).toContain(
-			"Part cannot be copied: volume old_db, volume new_logs",
-		);
+		const row = within(win).getByTestId("bk-row").textContent;
+		expect(row).toContain("Part cannot be copied: volume old_db ·");
+		// the one that only waits can be copied
+		expect(row).not.toContain("new_logs");
 	});
 
 	it("tells on the item's page what cannot be copied from what waits for the next backup", async () => {
