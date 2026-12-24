@@ -160,30 +160,28 @@ function ReceivingBanner() {
 					<Banner
 						kind="warn"
 						title="Put back the conversations from the backup?"
-						action={
-							<>
-								<Button
-									size="sm"
-									disabled={putBack.isPending}
-									onClick={() => putBack.mutate(true)}
-								>
-									Yes, put back
-								</Button>
-								<Button
-									size="sm"
-									variant="ghost"
-									disabled={putBack.isPending}
-									onClick={() => putBack.mutate(false)}
-								>
-									No
-								</Button>
-							</>
-						}
 					>
 						neod was restored and the list of what you deleted is gone. Yes puts
 						back only what is missing and overwrites nothing. What was deleted
 						after that backup comes back too. With No, conversations whose files
 						are gone leave the list.
+						{/* under the words: beside them two buttons leave no room for them on a phone */}
+						<span className="row g8 wrap-f mt8">
+							<Button
+								size="sm"
+								disabled={putBack.isPending}
+								onClick={() => putBack.mutate(true)}
+							>
+								Yes, put back
+							</Button>
+							<Button
+								size="sm"
+								disabled={putBack.isPending}
+								onClick={() => putBack.mutate(false)}
+							>
+								No
+							</Button>
+						</span>
 					</Banner>
 				</div>
 			) : null}
@@ -210,10 +208,12 @@ function ReceivingBanner() {
 			) : null}
 			{state.confirmKeep ? (
 				<div className="mm-gap">
-					<Banner
-						kind="warn"
-						title="Check how long conversations are kept"
-						action={
+					<Banner kind="warn" title="Check how long conversations are kept">
+						neod was restored with the keep time of that backup: conversations
+						are kept {keep === null ? "with no limit" : `for ${keep} months`}.
+						Nothing is deleted by age until you confirm. To change it, open
+						Storage.
+						<span className="row g8 wrap-f mt8">
 							<Button
 								size="sm"
 								loading={confirmKeep.isPending}
@@ -221,12 +221,7 @@ function ReceivingBanner() {
 							>
 								Confirm keep time
 							</Button>
-						}
-					>
-						neod was restored with the keep time of that backup: conversations
-						are kept {keep === null ? "with no limit" : `for ${keep} months`}.
-						Nothing is deleted by age until you confirm. To change it, open
-						Storage.
+						</span>
 					</Banner>
 				</div>
 			) : null}
