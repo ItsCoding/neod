@@ -599,7 +599,9 @@ describe("what a server prints", () => {
 				expect(said.join("\n")).not.toContain(shape);
 			// neod's own words: the exit code of a command that failed, or why ssh did not get through
 			expect(said[0]).toMatch(
-				code === 1 ? /: exit code 1$/ : /connection refused\.$/,
+				code === 1
+					? /: exit code 1$/
+					: /connection refused\. Check that its ssh server is on and listens on that port\.$/,
 			);
 		},
 		30_000,
@@ -1082,7 +1084,7 @@ describe("the login gate", () => {
 		);
 		for (const text of said)
 			expect(text).toBe(
-				"web-02 (192.168.1.50:22) cannot be reached: connection refused.",
+				"web-02 (192.168.1.50:22) cannot be reached: connection refused. Check that its ssh server is on and listens on that port.",
 			);
 		expect(fake.calls).toHaveLength(1);
 		await message(driver.list(TARGET));
@@ -1272,7 +1274,7 @@ describe.each([
 
 	test("is the jump host's failure, in the words of the design", async () => {
 		expect(await at({ jump: { unreachable: "Connection refused" } })).toBe(
-			"The jump host bastion cannot be reached: connection refused.",
+			"The jump host bastion cannot be reached: connection refused. Check that its ssh server is on and listens on that port.",
 		);
 		expect(await at({ jump: { hostKey: OTHER_HOST_KEY } })).toMatch(
 			/^bastion answered with a different host key/,

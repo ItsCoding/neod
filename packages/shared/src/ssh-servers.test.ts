@@ -324,6 +324,15 @@ describe("the reason of a server that was not reached", () => {
 			"not reachable from the jump host",
 		],
 		["web-02 (fd00::12:22) cannot be reached: no route.", "no route"],
+		// the advice after the reason is not part of it
+		[
+			"web-02 (192.168.1.50:22) cannot be reached: connection refused. Check that its ssh server is on and listens on that port.",
+			"connection refused",
+		],
+		[
+			"The jump host bastion cannot be reached: name not found. Check the address.",
+			"the jump host bastion: name not found",
+		],
 		["web-02 did not answer in time", "did not answer in time"],
 		// a name that holds the words: the last ones end a jump host's name, the first ones a server's
 		[
