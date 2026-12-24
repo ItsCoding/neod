@@ -575,6 +575,9 @@ export function createMockHelperHandle(
 			// ... and no state lock to check.
 			if (op === "statelock.lockout.check") return { problems: [] } as never;
 			if (op === "disk.drives") return driveHost.list(now()) as never;
+			// The mock host has no drive health yet.
+			if (op === "drive.health")
+				throw new NeoError("UNAVAILABLE", "Drive health cannot be read yet");
 			if (op === "drive.mount")
 				return driveHost.mount(checked.data as never) as never;
 			if (op === "drive.unmount")

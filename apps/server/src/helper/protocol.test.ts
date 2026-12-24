@@ -177,6 +177,7 @@ describe("helper protocol", () => {
 			"disk.scan",
 			"drive.eject",
 			"drive.format",
+			"drive.health",
 			"drive.mount",
 			"drive.partition",
 			"drive.unmount",

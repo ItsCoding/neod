@@ -74,6 +74,7 @@ import {
 	defaultShareFilesDeps,
 	type ShareFilesDeps,
 } from "./share-files.js";
+import { createSmartModule } from "./smart.js";
 import {
 	createSocketsModule,
 	defaultSocketsDeps,
@@ -448,6 +449,7 @@ export function createOps(deps: OpsDeps): Handlers {
 		handlers,
 		createHwcheckModule(deps.hwcheck ?? defaultHwcheckDeps()),
 	);
+	registerOps(handlers, createSmartModule());
 	return complete(handlers);
 }
 

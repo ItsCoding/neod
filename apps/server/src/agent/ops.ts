@@ -223,6 +223,10 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 					);
 				return { loginUser: checked.data };
 			},
+			// declared and not built yet (drive health, `disk-use.ts` in @neo/shared)
+			"disk.counters": async () => {
+				throw new NeoError("UNAVAILABLE", "Disk counters cannot be read yet");
+			},
 			"box.ping": async () => ({ t: deps.now() }),
 			"box.info": () => deps.info(),
 			"helper.call": async (args, ctx: AgentContext) => {
