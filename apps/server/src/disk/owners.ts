@@ -7,7 +7,7 @@ import {
 	type VmDriver,
 } from "@neo/host";
 import type { Stack } from "@neo/shared";
-import { parse as parseYaml } from "yaml";
+import { looseYaml } from "../stacks/compose-yaml.js";
 
 // Who uses a folder (docs/superpowers/specs/2026-11-26-disk-app-design.md, 4): Docker containers (their binds and named volumes,
 // stopped ones too), stacks that were never deployed (the binds of their compose file), machines (disk files, CD images, shared
@@ -163,21 +163,16 @@ const isHostPath = (source: string): boolean =>
 
 /**
  * The bind mounts a compose file asks for, relative sources resolved against the project folder. Named volumes, tmpfs and any
- * source with a `$` (a variable that is not resolved here) are left out. Null when the text is not YAML; an empty list when it
+ * source with a `$` (a variable that is not resolved here) are left out. Null when the text is not YAML neod reads; an empty list when it
  * has no services.
  */
 export function plannedBinds(
 	text: string,
 	projectDir: string,
 ): PlannedBind[] | null {
-	let doc: unknown;
-	try {
-		// no duplicate-key check: it is quadratic, and Compose refuses a duplicate itself
-		doc = parseYaml(text, { uniqueKeys: false, prettyErrors: false });
-	} catch {
-		return null;
-	}
-	const services = (doc as { services?: unknown } | null)?.services;
+	const read = looseYaml(text);
+	if (!read) return null;
+	const services = (read.doc as { services?: unknown } | null)?.services;
 	if (
 		typeof services !== "object" ||
 		services === null ||
