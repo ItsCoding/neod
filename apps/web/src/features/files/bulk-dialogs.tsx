@@ -227,6 +227,7 @@ export function FolderPickerDialog({
 	verb,
 	names,
 	from,
+	outside = false,
 	api,
 	places,
 	grouped = false,
@@ -249,8 +250,10 @@ export function FolderPickerDialog({
 	warning?: string;
 	verb: "Move" | "Copy";
 	names: readonly string[];
-	/** The folder the items are in. */
+	/** The folder the items are in; with `outside`, only where the picker starts. */
 	from: string;
+	/** The items are not in a folder of this server (a file of a volume): any folder may take them. */
+	outside?: boolean;
 	api: FilesApi;
 	places: readonly FilePlace[];
 	home: string | undefined;
@@ -281,9 +284,9 @@ export function FolderPickerDialog({
 		.filter((e) => isFolder(e) && e.type === "dir")
 		.sort((a, b) => a.name.localeCompare(b.name));
 	// A folder that is being moved cannot be entered as a destination.
-	const moving = new Set(names.map((n) => joinPath(from, n)));
+	const moving = new Set(outside ? [] : names.map((n) => joinPath(from, n)));
 	const side = sideOf(dir, places);
-	const crossing = side !== sideOf(from, places);
+	const crossing = !outside && side !== sideOf(from, places);
 	const same = verb === "Move" && dir === from;
 	const target = baseName(dir) || "/";
 
