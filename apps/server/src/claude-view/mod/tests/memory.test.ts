@@ -58,6 +58,17 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 		value: e.name === "HOME" ? "/home/user" : undefined,
 	}));
 	on("session.id", () => ({ value: SESSION }));
+	on("session.usage", () => ({
+		value: {
+			startedAt: 0,
+			context: {},
+			rateLimits: [{ kind: "five_hour", percentUsed: 40, resetsAt: at(0) }],
+		},
+	}));
+	on("session.identity", () => ({ value: { kind: "user", isVerified: true } }));
+	on("process.run", () => ({
+		value: { exitCode: 1, stdout: "", stderr: "" },
+	}));
 	on("session.root", () => ({ value: ROOT }));
 	on("session.repo", () => ({ value: null }));
 	on("session.version", () => ({ value: { version: "2.1.357" } }));
@@ -137,7 +148,7 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 						}
 					: path === "answer"
 						? answers.get(request.localId)
-						: { stored: request.rows.length, known: 0 };
+						: { stored: (request.rows ?? request.events).length, known: 0 };
 			return {
 				value: {
 					status: 200,
@@ -200,5 +211,55 @@ test(
 		await clock.advance(120_000);
 		expect(asked.length).toBe(0);
 		expect(sent.length).toBe(0);
+	},
+);
+
+test(
+	"notes a model request and a Bash call, passes both through and sends numbers",
+	{ options: OPTIONS },
+	async ($, on) => {
+		const { clock, sent } = setup(on, "Yes");
+		const result = {
+			turnId: "t1",
+			index: 0,
+			answer: "",
+			toolUses: [],
+			stopReason: "end_turn",
+			usage: {
+				model: "claude-opus-5-6",
+				input_tokens: 1,
+				output_tokens: 2,
+				cache_read_input_tokens: 3,
+				cache_creation_input_tokens: 4,
+			},
+		};
+		// biome-ignore lint/correctness/useYield: a stream without pieces
+		on("turn.step", async function* () {
+			return result;
+		} as never);
+		on("tool.call", { tool: "Bash" }, () => ({ result: { stdout: "OK" } }));
+		on("turn.complete", () => ({ text: "" }));
+		await $.session.start(start);
+		await clock.advance(120_000);
+		const stream = $.turn.step({
+			turnId: "t1",
+			index: 0,
+			model: "claude-opus-5-6",
+			messageCount: 1,
+		});
+		let piece = await stream.next();
+		while (!piece.done) piece = await stream.next();
+		expect(piece.value).toEqual(result);
+		const ran = await $.tool.call({ tool: "Bash", command: "ls" });
+		expect(ran).toEqual({ result: { stdout: "OK" } });
+		await $.turn.complete({ turnId: "t1", reason: "answer", answer: "" });
+		await clock.advance(10_000);
+		const activity = sent
+			.filter((s) => s.path === "activity")
+			.map((s) => s.body)
+			.join("");
+		expect(activity).toContain("five_hour");
+		expect(activity).toContain("claude-opus-5-6");
+		expect(activity).not.toContain("/home/user");
 	},
 );

@@ -1,10 +1,13 @@
 // Everything that leaves the computer goes through `post` here, and each request is built by one function that names every
 // field it sends. The transcript is the queue: a file's cursor moves only after neod confirmed what was before it.
 
+import { changeQueue, look, type Queued, queued } from "./activity.js";
 import type {
+	ActivityRequest,
 	AnswerRequest,
 	HelloProject,
 	HelloRequest,
+	MemoryActivityEvent,
 	MemoryAnswer,
 	MemoryRow,
 	RowsRequest,
@@ -49,6 +52,8 @@ export interface Runtime {
 	running: boolean;
 	again: boolean;
 	failures: number;
+	/** This neod has no timeline yet: nothing more of it is sent by this process. */
+	activityMissing?: boolean;
 	/** neod refused the token: nothing more in this process. */
 	refused: boolean;
 	/** neod said "later": nothing is asked of it before this time. */
@@ -183,7 +188,10 @@ const rowsRequest = (
 
 type Reply =
 	| { why: "ok"; data: Record<string, unknown> }
-	| { why: "refused" | "away" | "wait" | "rejected" | "blocked" };
+	| {
+			why: "refused" | "away" | "wait" | "rejected" | "blocked";
+			status?: number;
+	  };
 
 function retryAfter(body: string): number {
 	let seconds: unknown;
@@ -205,8 +213,8 @@ export const REFUSED =
 async function post(
 	$: Api,
 	rt: Runtime,
-	path: "hello" | "answer" | "rows",
-	body: HelloRequest | AnswerRequest | RowsRequest,
+	path: "hello" | "answer" | "rows" | "activity",
+	body: HelloRequest | AnswerRequest | RowsRequest | ActivityRequest,
 ): Promise<Reply> {
 	if (rt.refused || !(await mayLeave($))) return { why: "blocked" };
 	if ((await $.clock.now()) < rt.holdUntil) return { why: "wait" };
@@ -235,7 +243,8 @@ async function post(
 		return { why: "wait" };
 	}
 	if ([400, 413, 415, 422].includes(reply.status)) return { why: "rejected" };
-	if (reply.status < 200 || reply.status >= 300) return { why: "away" };
+	if (reply.status < 200 || reply.status >= 300)
+		return { why: "away", status: reply.status };
 	try {
 		const data: unknown = JSON.parse(reply.text);
 		if (data !== null && typeof data === "object")
@@ -319,11 +328,18 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 			b.used - a.used,
 	);
 	const approved = (p: Project) => p.answer === "yes" && !isHeld(p, now);
+	// folders with something noted about their work: asked about before any of it goes
+	const noted = new Set(
+		rt.activityMissing ? [] : (await queued($)).map((item) => item.localId),
+	);
 	const list: Project[] = [];
 	for (const project of all)
 		if (
 			project.localId === rt.open ||
 			(project.pending && project.answer === "no") ||
+			(noted.has(project.localId) &&
+				tells(project.answer) &&
+				!isHeld(project, now)) ||
 			(approved(project) && (await hasWaiting($, project)))
 		)
 			list.push(project);
@@ -650,15 +666,167 @@ async function pending(
 	return work;
 }
 
+// -------------------------------------------------------------------------------------------------------------- activity
+
+const ACTIVITY_MAX = 500;
+
+/** Only these fields of a report are sent; `full` false ("Only facts"): numbers only. */
+function eventOf(
+	event: MemoryActivityEvent,
+	full: boolean,
+): MemoryActivityEvent {
+	const { at } = event;
+	if (event.type === "usage") {
+		const { key, model, agent, input, output, cacheRead, cacheWrite } = event;
+		return {
+			type: "usage",
+			key,
+			at,
+			model,
+			agent,
+			input,
+			output,
+			cacheRead,
+			cacheWrite,
+			...(event.costTotal === undefined ? {} : { costTotal: event.costTotal }),
+		};
+	}
+	if (event.type === "limit")
+		return {
+			type: "limit",
+			at,
+			window: event.window,
+			percent: event.percent,
+			...(event.resetsAt === undefined ? {} : { resetsAt: event.resetsAt }),
+			account: event.account,
+		};
+	if (event.type === "commit") {
+		const { sha, branch, added, removed, files, subject, byClaude } = event;
+		return {
+			type: "commit",
+			at,
+			sha,
+			...(full && branch !== undefined ? { branch } : {}),
+			added,
+			removed,
+			files,
+			...(full && subject !== undefined ? { subject } : {}),
+			byClaude,
+		};
+	}
+	return {
+		type: "pr",
+		at,
+		number: event.number,
+		action: event.action,
+		...(full && event.url !== undefined ? { url: event.url } : {}),
+	};
+}
+
+const activityRequest = (
+	localId: string,
+	session: string,
+	items: Queued[],
+	full: boolean,
+): ActivityRequest => ({
+	v: 1,
+	localId,
+	session,
+	events: items.map((item) => eventOf(item.event, full)),
+});
+
+/**
+ * Sends what was noted about the work. A folder has to be a Yes or "Only facts" here and in neod's last answer; where either
+ * side says anything else, what waits for it is dropped.
+ */
+async function sendActivity($: Api, rt: Runtime): Promise<Reply["why"]> {
+	if (rt.activityMissing) return "ok";
+	const list = await queued($);
+	if (list.length === 0) return "ok";
+	const projects = await loadProjects($);
+	const now = await $.clock.now();
+	const gone = new Set<string>();
+	const groups = new Map<string, Queued[]>();
+	for (const item of list) {
+		const project = projects[item.localId];
+		const server = rt.server.get(item.localId);
+		if (!project || !tells(project.answer)) {
+			gone.add(item.id);
+			continue;
+		}
+		// just chosen: neod is not told yet, so it has no word on it
+		if (project.pending || isHeld(project, now) || !server) continue;
+		if (!tells(server.answer)) {
+			gone.add(item.id);
+			continue;
+		}
+		const key = JSON.stringify([item.localId, item.session]);
+		const group = groups.get(key);
+		if (group) group.push(item);
+		else groups.set(key, [item]);
+	}
+	let why: Reply["why"] = "ok";
+	sending: for (const group of groups.values()) {
+		const { localId, session } = group[0] as Queued;
+		for (let from = 0; from < group.length; from += ACTIVITY_MAX) {
+			const items = group.slice(from, from + ACTIVITY_MAX);
+			if (!(await claim($, rt.owner))) {
+				why = "blocked";
+				break sending;
+			}
+			const full =
+				projects[localId]?.answer === "yes" &&
+				rt.server.get(localId)?.answer === "yes";
+			const reply = await post(
+				$,
+				rt,
+				"activity",
+				activityRequest(localId, session, items, full),
+			);
+			if (reply.why !== "ok") {
+				if (reply.why === "away" && reply.status === 404)
+					rt.activityMissing = true;
+				// what neod cannot read it never will
+				else if (reply.why === "rejected") {
+					for (const item of items) gone.add(item.id);
+					continue;
+				} else why = reply.why;
+				break sending;
+			}
+			if (reply.data.stop === true) {
+				for (const item of group) gone.add(item.id);
+				break;
+			}
+			if (typeof reply.data.stored !== "number") {
+				why = "away";
+				break sending;
+			}
+			for (const item of items) gone.add(item.id);
+		}
+	}
+	if (gone.size > 0)
+		await changeQueue($, (all) => all.filter((item) => !gone.has(item.id)));
+	return why;
+}
+
 async function once($: Api, rt: Runtime): Promise<void> {
 	if (rt.refused || !(await mayLeave($))) return;
 	if (!(await claim($, rt.owner))) return later($, rt, BACKOFF_MS[0] as number);
 	let away = false;
 	try {
 		const synced = await sync($, rt);
+		// noted on this computer also while neod is away
+		await look($, rt.open).catch(() => {});
 		if (synced === "away") away = true;
 		if (synced === "wait") return later($, rt, 0);
 		if (synced !== "ok") return;
+		const noted = await sendActivity($, rt);
+		if (noted === "away") {
+			away = true;
+			return;
+		}
+		if (noted === "wait") return later($, rt, 0);
+		if (noted === "refused" || noted === "blocked") return;
 		const work = await pending($, rt);
 		for (const [index, { localId, file }] of work.entries()) {
 			try {

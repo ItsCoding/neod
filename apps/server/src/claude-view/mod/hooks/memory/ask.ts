@@ -1,6 +1,7 @@
 // The memory part of the mod: its hooks, and the question whether neod remembers a project. Without an address and a token it
 // registers nothing. No hook here waits for neod or for the owner: Claude Code's work goes on behind all of it.
 
+import { ran, stepped } from "./activity.js";
 import type { MemoryAnswer } from "./memory.js";
 import { logFiles } from "./rows.js";
 import {
@@ -38,12 +39,12 @@ const ANSWERS = [
 	{
 		answer: "yes",
 		label: "Yes",
-		hint: "Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything.",
+		hint: "Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything. Also token counts, limits, commits and pull requests.",
 	},
 	{
 		answer: "facts",
 		label: "Only facts, no full conversation",
-		hint: "Starts with a later version and needs the Assistant’s key. Until then nothing is sent.",
+		hint: "Facts start with a later version and need the Assistant’s key. Sent now: numbers only (tokens, limits, commits, pull request numbers).",
 	},
 	{
 		answer: "no",
@@ -313,7 +314,7 @@ async function askProject(
 	if (answer === "facts") {
 		$.ui.log("✓ Saved: only facts.");
 		$.ui.log(
-			"Nothing is sent yet. Only facts starts with a later version of neod and needs the Assistant’s key.",
+			"No conversation is sent. Facts start with a later version of neod and need the Assistant’s key; numbers about the work are sent now.",
 		);
 		$.ui.log(CHANGE);
 	} else if (answer === "no") {
@@ -538,6 +539,27 @@ export function registerMemory(on: On, options: unknown): void {
 		if (rt.booted && rt.failures === 0)
 			await later($, rt, SEND_AFTER_TURN_MS).catch(() => {});
 		return next(e);
+	});
+
+	// what the work cost and did: noted here, sent with the conversation's next delivery. A model request streams: only an
+	// async generator hooks it, and it passes every piece on as it comes
+	on("turn.step", { turnId: /(?:)/ }, async function* ($, e, next) {
+		const result = yield* next(e) as AsyncGenerator<unknown, unknown>;
+		try {
+			await stepped($, rt.open, e, result);
+		} catch {
+			// never anything Claude Code would notice
+		}
+		return result;
+	});
+	on("tool.call", { tool: "Bash" }, async ($, e, next) => {
+		const result = await next(e);
+		try {
+			await ran($, rt.open, result);
+		} catch {
+			// never anything Claude Code would notice
+		}
+		return result;
 	});
 
 	on("command.run", { command: "neo-memory" }, async ($) => ({

@@ -33,6 +33,7 @@ export const SHARED_COPIES = [
 ] as const;
 /** The memory part of the mod, beside `register.ts` as in the source. */
 const MEMORY_FILES = [
+	"activity.ts",
 	"ask.ts",
 	"memory.ts",
 	...SHARED_COPIES,

@@ -1031,8 +1031,8 @@ describe("how it asks", () => {
 			"neod is your own server. It would keep this project’s conversations so that you can search them later.",
 			"Until you answer, neod only knows the folder’s name.",
 			"Work projects may have rules against storing them privately.",
-			"Yes: Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything.",
-			"Only facts, no full conversation: Starts with a later version and needs the Assistant’s key. Until then nothing is sent.",
+			"Yes: Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything. Also token counts, limits, commits and pull requests.",
+			"Only facts, no full conversation: Facts start with a later version and need the Assistant’s key. Sent now: numbers only (tokens, limits, commits, pull request numbers).",
 			"No: No conversation from this project is sent.",
 			"Ask later: Asked again next time.",
 		])

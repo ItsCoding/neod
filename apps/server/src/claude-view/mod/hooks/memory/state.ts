@@ -69,6 +69,21 @@ export interface Api {
 		repo: () => Promise<{ root: string; remote: string | null } | null>;
 		version: () => Promise<{ version: string }>;
 		redact: (text: string) => Promise<string>;
+		usage: () => Promise<{
+			rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[];
+			cost?: { usd: number; hasUnknownPrice?: true };
+		}>;
+		identity: () => Promise<{ accountId?: string }>;
+	};
+	process: {
+		run(
+			argv: string[],
+			init: {
+				cwd: string;
+				timeoutMs: number;
+				env: Record<string, string>;
+			},
+		): Promise<{ exitCode: number; stdout: string }>;
 	};
 	ui: {
 		ask: (

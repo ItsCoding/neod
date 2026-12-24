@@ -46,3 +46,60 @@ export interface RowsRequest {
 	rows: MemoryRow[];
 	waiting?: number;
 }
+
+export type MemoryPrAction =
+	| "created"
+	| "edited"
+	| "merged"
+	| "commented"
+	| "closed"
+	| "reopened"
+	| "ready"
+	| "draft";
+
+export type MemoryActivityEvent =
+	| {
+			type: "usage";
+			key: string;
+			at: number;
+			model: string;
+			agent: boolean;
+			input: number;
+			output: number;
+			cacheRead: number;
+			cacheWrite: number;
+			costTotal?: number;
+	  }
+	| {
+			type: "limit";
+			at: number;
+			window: "five_hour" | "seven_day" | "spend_limit";
+			percent: number;
+			resetsAt?: number;
+			account: string;
+	  }
+	| {
+			type: "commit";
+			at: number;
+			sha: string;
+			branch?: string;
+			added: number;
+			removed: number;
+			files: number;
+			subject?: string;
+			byClaude: boolean;
+	  }
+	| {
+			type: "pr";
+			at: number;
+			number: number;
+			action: MemoryPrAction;
+			url?: string;
+	  };
+
+export interface ActivityRequest {
+	v: 1;
+	localId: string;
+	session: string;
+	events: MemoryActivityEvent[];
+}

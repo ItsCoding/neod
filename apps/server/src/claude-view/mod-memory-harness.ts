@@ -4,7 +4,10 @@
 import {
 	AnswerRequest,
 	HelloRequest,
+	type MemoryActivityEvent,
+	MemoryActivityRequest,
 	type MemoryAnswer,
+	MemoryCountsRequest,
 	type MemoryRow,
 	RowsRequest,
 } from "@neo/shared";
@@ -52,6 +55,10 @@ export class Neod {
 	busy: { status: 429 | 503; retryAfter: number } | null = null;
 	/** A row this neod does not know: it refuses the whole delivery. */
 	poison: ((row: MemoryRow) => boolean) | undefined;
+	/** What arrived about the work, by session. */
+	activity = new Map<string, MemoryActivityEvent[]>();
+	/** A neod from before the timeline: it has no activity or counts route. */
+	older = false;
 
 	project(localId: string) {
 		let project = this.answers.get(localId);
@@ -95,6 +102,8 @@ export class Neod {
 			body,
 		});
 		const reply = async () => {
+			if (this.older && /\/(activity|counts)$/.test(url))
+				return { status: 404, ok: false, text: "" };
 			if (this.status !== undefined)
 				return { status: this.status, ok: false, text: "" };
 			const path = url.split("/api/memory/device/")[1];
@@ -103,7 +112,11 @@ export class Neod {
 					? HelloRequest
 					: path === "answer"
 						? AnswerRequest
-						: RowsRequest;
+						: path === "activity"
+							? MemoryActivityRequest
+							: path === "counts"
+								? MemoryCountsRequest
+								: RowsRequest;
 			if (this.busy) {
 				const { status, retryAfter } = this.busy;
 				return {
@@ -156,6 +169,14 @@ export class Neod {
 			}
 			return { localId: request.localId, ...project };
 		}
+		if (path === "activity") {
+			const sent = data as MemoryActivityRequest;
+			const { answer } = this.project(sent.localId);
+			if (answer !== "yes" && answer !== "facts") return { stop: true, answer };
+			const have = this.activity.get(sent.session) ?? [];
+			this.activity.set(sent.session, [...have, ...sent.events]);
+			return { stored: sent.events.length, known: 0 };
+		}
 		const request = data as RowsRequest;
 		await this.onRows?.();
 		const project = this.project(request.localId);
@@ -207,6 +228,14 @@ export interface Computer {
 	commands: string[];
 	env: Record<string, string>;
 	redactions: number;
+	rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[];
+	cost: { usd: number; hasUnknownPrice?: true } | undefined;
+	accountId: string | undefined;
+	/** Programs the mod ran; `git` answers them. */
+	ran: string[][];
+	git:
+		| ((argv: string[], cwd: string) => { exitCode: number; stdout: string })
+		| undefined;
 }
 
 export function computer(): Computer {
@@ -231,6 +260,11 @@ export function computer(): Computer {
 		commands: [],
 		env: { HOME },
 		redactions: 0,
+		rateLimits: [],
+		cost: undefined,
+		accountId: undefined,
+		ran: [],
+		git: undefined,
 	};
 }
 
@@ -341,6 +375,14 @@ export function claudeCode(
 			},
 			keys: async () => [...pc.store.keys()],
 		},
+		process: {
+			run: async (argv: string[], init?: { cwd?: string }) => {
+				pc.ran.push(argv);
+				return (
+					pc.git?.(argv, init?.cwd ?? pc.root) ?? { exitCode: 1, stdout: "" }
+				);
+			},
+		},
 		http: {
 			fetch: (url: string, init: Record<string, unknown>) =>
 				neod.fetch(url, init),
@@ -364,6 +406,8 @@ export function claudeCode(
 			}),
 			id: async () => session,
 			root: async () => pc.root,
+			usage: async () => ({ rateLimits: pc.rateLimits, cost: pc.cost }),
+			identity: async () => ({ accountId: pc.accountId }),
 			repo: async () => pc.repo,
 			version: async () => ({ version: pc.version }),
 			redact: async (text: string) => {
@@ -409,11 +453,15 @@ export function claudeCode(
 	registerMemory(on as never, options);
 
 	/** Runs an event through the hooks that hear it, as Claude Code does. */
-	const emit = async (event: string, e: Record<string, unknown>) => {
+	const emit = async (
+		event: string,
+		e: Record<string, unknown>,
+		last: unknown = {},
+	) => {
 		const chain = hooks.filter((hook) => hook.event === event);
 		const run = async (index: number, value: unknown): Promise<unknown> => {
 			const hook = chain[index];
-			if (!hook) return {};
+			if (!hook) return last;
 			return hook.handler($, value, (next) => run(index + 1, next));
 		};
 		return run(0, e);
@@ -421,6 +469,36 @@ export function claudeCode(
 
 	return {
 		hooks,
+		/** One model request, streamed through the hooks that hear it. */
+		step: async (e: Record<string, unknown>, result: unknown) => {
+			const chain = hooks.filter((hook) => hook.event === "turn.step");
+			const run = (index: number, value: unknown): AsyncGenerator => {
+				const hook = chain[index];
+				if (!hook)
+					// biome-ignore lint/correctness/useYield: a stream without pieces
+					return (async function* () {
+						return result;
+					})();
+				return hook.handler($, value, (next) =>
+					run(index + 1, next),
+				) as AsyncGenerator;
+			};
+			const stream = run(0, e);
+			let piece = await stream.next();
+			while (!piece.done) piece = await stream.next();
+			await settle();
+			return piece.value;
+		},
+		/** How many reports still wait on the computer. */
+		queued: async () =>
+			(JSON.parse(pc.store.get("activity.queue")?.value ?? "[]") as unknown[])
+				.length,
+		/** A tool call; `result` is what the tool gave. */
+		tool: async (e: Record<string, unknown>, result: unknown) => {
+			const answered = await emit("tool.call", e, result);
+			await settle();
+			return answered;
+		},
 		emit,
 		start: async () => {
 			await emit("session.start", {
