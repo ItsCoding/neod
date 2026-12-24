@@ -197,6 +197,36 @@ describe("the included tab of a container", () => {
 		).toBeTruthy();
 	});
 
+	it("takes a switched-off volume that is gone off the list, and offers that for no other", async () => {
+		const user = userEvent.setup();
+		api.backups.items.config.query.mockResolvedValue({
+			...config,
+			volumes: [
+				{ name: "old_db", enabled: false, gone: true },
+				{ name: "notes_pg", enabled: true, gone: true },
+				{ name: "notes_cache", enabled: false },
+			],
+		});
+		await open();
+		const buttons = await screen.findAllByRole("button", {
+			name: /from the list$/,
+		});
+		expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
+			"Remove old_db from the list",
+		]);
+		await user.click(buttons[0] as HTMLElement);
+		await waitFor(() =>
+			expect(api.backups.items.setConfig.mutate).toHaveBeenCalled(),
+		);
+		const sent = api.backups.items.setConfig.mutate.mock.calls[0]?.[0] as {
+			config: { volumes: { name: string }[] };
+		};
+		expect(sent.config.volumes.map((v) => v.name)).toEqual([
+			"notes_pg",
+			"notes_cache",
+		]);
+	});
+
 	it("a container without a database says so", async () => {
 		api.backups.items.config.query.mockResolvedValue({ ...config, dumps: [] });
 		await open();

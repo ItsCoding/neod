@@ -32,6 +32,30 @@ const seenWords = (
 ) =>
 	part.gone ? ` · ${gone}` : part.isNew ? " · New: found on the server" : "";
 
+/** Takes an entry off the list: one that is switched off and no longer on the server. */
+function Unlist({
+	name,
+	pending,
+	onClick,
+}: {
+	name: string;
+	pending: boolean;
+	onClick: () => void;
+}) {
+	return (
+		<Button
+			size="sm"
+			variant="ghost"
+			icon="trash"
+			aria-label={`Remove ${name} from the list`}
+			disabled={pending}
+			onClick={onClick}
+		>
+			Remove
+		</Button>
+	);
+}
+
 /** The folders of a server's "Folders" item: the list, Add folders… (browsed over SSH), and the patterns left out. */
 export function ServerFoldersIncluded({ item }: { item: BackupItemView }) {
 	const config = useItemConfig(item.id);
@@ -239,6 +263,19 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 										</>
 									)}
 								</span>
+								{volume.gone && !volume.enabled ? (
+									<Unlist
+										name={volumeTitle(volume)}
+										pending={change.isPending}
+										onClick={() =>
+											set({
+												volumes: c.volumes.filter(
+													(v) => v.name !== volume.name,
+												),
+											})
+										}
+									/>
+								) : null}
 								<Switch
 									aria-label={`Back up volume ${volumeTitle(volume)}`}
 									checked={volume.enabled}
@@ -277,6 +314,19 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 										{seenWords(mount, "Not on the server any more")}
 									</i>
 								</span>
+								{mount.gone && !mount.enabled ? (
+									<Unlist
+										name={mount.source}
+										pending={change.isPending}
+										onClick={() =>
+											set({
+												bindMounts: c.bindMounts.filter(
+													(m) => m.source !== mount.source,
+												),
+											})
+										}
+									/>
+								) : null}
 								<Switch
 									aria-label={`Back up the folder ${mount.source}`}
 									checked={mount.enabled}
