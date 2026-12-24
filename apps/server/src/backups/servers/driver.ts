@@ -33,6 +33,7 @@ import {
 	missingUnit,
 	readMemory,
 	removeMemory,
+	seedCopied,
 	shownUnit,
 	stableName,
 	storedUnit,
@@ -149,11 +150,29 @@ export function createServerItemDriver(
 		return dir;
 	};
 
-	/** The owner saved the item: what was new has been looked at. */
-	const seen = (id: string) => {
-		const memory = readMemory(d.db, id);
+	/**
+	 * The owner saved the item: what was new has been looked at. `before` is what it was: what an item of the release before is
+	 * taken to hold, so that what was just switched on is not.
+	 */
+	const seen = (
+		id: string,
+		before: ServerProjectConfig | ServerContainerConfig,
+	) => {
+		const memory = seedCopied(readMemory(d.db, id), before);
 		writeMemory(d.db, id, { ...memory, new: [], changes: null }, d.clock());
 	};
+
+	/** The dumps of a save, under the names they are stored by: Coolify may have renamed them since the page was opened. */
+	const underStoredNames = (
+		dumps: ServerProjectConfig["dumps"],
+		stored: ServerProjectConfig["dumps"],
+	): ServerProjectConfig["dumps"] =>
+		dumps?.map((x) => ({
+			...x,
+			service:
+				stored?.find((s) => stableName(s.service) === stableName(x.service))
+					?.service ?? x.service,
+		}));
 
 	const retentionOf = (id: string) =>
 		(ownScheduleOf(rowOf(id)) ?? d.groupDefaults()).retention;
@@ -183,7 +202,7 @@ export function createServerItemDriver(
 				.map((row): DriverItem => {
 					const missing =
 						row.kind === "server-folders"
-							? []
+							? null
 							: missingUnit(
 									row.config as Record<string, unknown>,
 									readMemory(d.db, row.id),
@@ -196,7 +215,12 @@ export function createServerItemDriver(
 						own: ownScheduleOf(row),
 						savedAt: row.updatedAt,
 						links: {},
-						...(missing.length > 0 ? { missing } : {}),
+						...(missing && missing.all.length > 0
+							? { missing: missing.all }
+							: {}),
+						...(missing && missing.gone.length > 0
+							? { missingGone: missing.gone }
+							: {}),
 					};
 				});
 		},
@@ -488,14 +512,18 @@ export function createServerItemDriver(
 						}),
 					])
 				: null;
+			// a database Coolify deployed again is the same one under its new name
+			const same = (a: string, b: string) => stableName(a) === stableName(b);
 			const dumps = [...(project.dumps ?? [])].map((x) => ({
 				...x,
 				running: found
-					? found.some((f) => f.service === x.service && f.container !== null)
+					? found.some(
+							(f) => same(f.service, x.service) && f.container !== null,
+						)
 					: false,
 			}));
 			for (const db of found ?? [])
-				if (!dumps.some((x) => x.service === db.service))
+				if (!dumps.some((x) => same(x.service, db.service)))
 					dumps.push({
 						service: db.service,
 						engine: db.engine,
@@ -539,13 +567,21 @@ export function createServerItemDriver(
 				return;
 			}
 			if (kind === "server-container") {
-				const next = ServerContainerConfig.parse(rest);
+				const sent = ServerContainerConfig.parse(rest);
 				const before = configOf(id) as ServerContainerConfig;
-				if (next.container !== before.container)
+				// a page opened before the container was deployed again still has its old name: the stored one stays
+				if (stableName(sent.container) !== stableName(before.container))
 					throw new NeoError(
 						"INVALID",
 						"The name of a container cannot change",
 					);
+				const next = {
+					...sent,
+					container: before.container,
+					...(sent.dumps
+						? { dumps: underStoredNames(sent.dumps, before.dumps) }
+						: {}),
+				};
 				for (const bind of next.bindMounts) RemoteBackupPath.parse(bind.source);
 				const dumps = await d.servers.normaliseDumps(
 					{ id: row.ref ?? "" },
@@ -557,11 +593,17 @@ export function createServerItemDriver(
 					{ config: storedUnit({ ...next, dumps }) },
 					d.clock(),
 				);
-				seen(id);
+				seen(id, before);
 				return;
 			}
-			const next = ServerProjectConfig.parse(rest);
+			const sent = ServerProjectConfig.parse(rest);
 			const before = configOf(id) as ServerProjectConfig;
+			const next = {
+				...sent,
+				...(sent.dumps
+					? { dumps: underStoredNames(sent.dumps, before.dumps) }
+					: {}),
+			};
 			if (next.project !== before.project)
 				throw new NeoError("INVALID", "The name of a project cannot change");
 			for (const bind of next.bindMounts) RemoteBackupPath.parse(bind.source);
@@ -571,7 +613,7 @@ export function createServerItemDriver(
 				before.dumps,
 			);
 			d.store.update(id, { config: storedUnit({ ...next, dumps }) }, d.clock());
-			seen(id);
+			seen(id, before);
 		},
 
 		/**

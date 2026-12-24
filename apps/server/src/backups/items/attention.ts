@@ -98,13 +98,29 @@ export function itemsAttention(input: ItemsAttentionInput): AttentionItem[] {
 			item.state === "incomplete" &&
 			(item.kind === "server-project" || item.kind === "server-container")
 		) {
-			// a part of another server that is not there: no next backup will take it
+			// of another server: what cannot be copied, and what only waits for the next backup, are two different things to do
+			const gone = item.missingGone ?? [];
+			const waiting = (item.missing ?? []).filter((p) => !gone.includes(p));
 			out.push({
 				id: `backup-incomplete:${item.id}`,
 				level: "warn",
-				title: `Part of the backup of ${item.name} is missing`,
+				title:
+					gone.length > 0
+						? `Part of ${item.name} is not being backed up`
+						: `Part of ${item.name} is waiting for its next backup`,
 				detail: clip(
-					`Not on the server any more, so not in the newest backup: ${(item.missing ?? []).join("; ")}. Switch it off under What is included if it is meant to be gone.`,
+					[
+						...(gone.length > 0
+							? [
+									`Cannot be copied: ${gone.join("; ")}. Switch it off under What is included if it is meant to be gone.`,
+								]
+							: []),
+						...(waiting.length > 0
+							? [
+									`The next backup takes what is new, switched on or replaced since the last one: ${waiting.join("; ")}. Back it up now to be sure.`,
+								]
+							: []),
+					].join(" "),
 					500,
 				),
 				href: itemHref(item.id),

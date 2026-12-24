@@ -543,7 +543,7 @@ describe("backing up a compose project", () => {
 		await t.backup(item);
 		expect(lastRun(item)).toMatchObject({ result: "succeeded" });
 		expect(lastRun(item)?.error).toContain(
-			"Not on the server any more, so not copied: volume gone_volume",
+			"Not copied: volume gone_volume (no container of the app has it now)",
 		);
 		expect(t.items.get(item)).toMatchObject({
 			state: "incomplete",

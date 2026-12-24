@@ -1,6 +1,7 @@
 import type { RemoteProject, RemoteStandalone, RemoteVolume } from "@neo/host";
 import {
 	ANONYMOUS_VOLUME,
+	COOLIFY_DEPLOY_DIR,
 	RemoteBackupPath,
 	ServerContainerConfig,
 	ServerProjectConfig,
@@ -44,8 +45,15 @@ const Memory = z.object({
 	volumes: z.record(z.string(), Remembered),
 	/** Volume names and bind sources found since the settings were last saved. */
 	new: z.array(z.string()),
-	/** Volume names and bind sources that were not on the server at the last backup or scan. */
+	/** Volume names and bind sources that could not be copied at the last backup or scan. */
 	gone: z.array(z.string()),
+	/**
+	 * What the newest backup holds of what was switched on: volume names, bind sources, the project folder's path. Only a backup
+	 * adds to it, a scan only takes out what it no longer sees. Absent: not known, nothing is claimed.
+	 */
+	copied: z.array(z.string()).optional(),
+	/** How many volumes and bind mounts did not fit into the item. */
+	over: z.number().int().nonnegative().optional(),
 	/** Paths in the mirror of replaced volumes: removed once a backup of the new state is in the repository. */
 	retired: z.array(z.string()),
 	changes: ServerUnitChanges.nullable(),
@@ -104,10 +112,10 @@ export interface LiveUnit {
 }
 
 export function liveUnit(found: RemoteProject | RemoteStandalone): LiveUnit {
-	const coolify = found.coolify !== null;
+	// the digits go also when Coolify's labels could not be read, as they do for the dumps: else every redeploy is a new place
 	return {
 		volumes: found.volumes.map((v) =>
-			v.mounts && coolify
+			v.mounts
 				? {
 						...v,
 						mounts: v.mounts.map((m) => ({
@@ -158,9 +166,11 @@ export function remember(memory: UnitMemory, live: LiveUnit): UnitMemory {
 	for (const v of live.volumes) {
 		const before = volumes[v.name];
 		delete volumes[v.name];
+		// what a restore or a clean-up may one day use is held to what a backup may copy: never `/`
+		const mountpoint = RemoteBackupPath.safeParse(v.mountpoint).data;
 		volumes[v.name] = {
 			mounts: v.mounts ?? before?.mounts ?? [],
-			mountpoint: v.mountpoint ?? before?.mountpoint ?? null,
+			mountpoint: mountpoint ?? before?.mountpoint ?? null,
 		};
 	}
 	const names = Object.keys(volumes);
@@ -180,17 +190,17 @@ const listed = (words: readonly string[]) => words.join("; ").slice(0, 600);
  * - A volume that is there keeps its entry.
  * - An unnamed volume that is gone is replaced by what is at its place (service and path) now; the new one takes its switch (off only
  *   when every entry of that place was off). With nothing at its place it stays, and counts as missing.
- * - An unnamed entry saved before places were learned is replaced one for one by unnamed volumes the item does not know; with none
- *   to replace it, it stays and counts as missing.
+ * - Unnamed entries saved before places were learned are replaced by the unnamed volumes the item does not know only at the first
+ *   look, and only when there are as many of the one as of the other. Otherwise they stay and count as missing: nothing is guessed.
  * - A named volume that is gone stays and counts as missing.
  * - A volume or bind mount the item does not list is added, switched on.
  */
 export function reconcile(input: {
 	volumes: readonly Volume[];
 	bindMounts: readonly Bind[];
+	projectDir?: { path: string } | null | undefined;
 	memory: UnitMemory;
 	live: LiveUnit;
-	now: number;
 }): {
 	volumes: Volume[];
 	bindMounts: Bind[];
@@ -251,15 +261,12 @@ export function reconcile(input: {
 	const unknown = fresh.filter(
 		(v) => ANONYMOUS_VOLUME.test(v.name) && !before.has(v.name),
 	);
-	const dropped: Volume[] = [];
-	const unplacedOn = unplaced.filter((v) => v.enabled);
-	if (unknown.length > 0) {
-		dropped.push(
-			...unplaced.filter((v) => !v.enabled),
-			...unplacedOn.slice(0, unknown.length),
-		);
-		gone.push(...unplacedOn.slice(unknown.length));
-	} else gone.push(...unplaced);
+	// entries without a place are told apart by their number only, and only while they can be the ones of the redeploy before
+	const firstLook =
+		Object.keys(memory.volumes).length === 0 && memory.gone.length === 0;
+	const paired = firstLook && unplaced.length === unknown.length;
+	const dropped = paired ? unplaced : [];
+	if (!paired) gone.push(...unplaced);
 
 	const out = new Set([...removed, ...dropped].map((v) => v.name));
 	const volumes: Volume[] = input.volumes.filter((v) => !out.has(v.name));
@@ -310,10 +317,15 @@ export function reconcile(input: {
 		);
 	if (dropped.length > 0) {
 		const off = dropped.filter((v) => !v.enabled).length;
+		const one = dropped.length === 1;
 		lines.push(
-			`${dropped.length} unnamed ${dropped.length === 1 ? "volume is" : "volumes are"} not on the server any more (the app was deployed again) and ${dropped.length === 1 ? "was" : "were"} taken off the list${off === 0 ? "" : `. ${off} of them was switched off, and neod cannot tell which new one took its place, so the new ones are included: switch off what you do not want`}`,
+			`${dropped.length} unnamed ${one ? "volume" : "volumes"} that no container has now ${one ? "was" : "were"} taken off the list; the app has as many new ones, which are included${off === 0 ? "" : `. ${off} of the old ones ${off === 1 ? "was" : "were"} switched off, and neod cannot tell which new one took ${off === 1 ? "its" : "their"} place: switch off what you do not want`}`,
 		);
 	}
+	if (firstLook && !paired && unplaced.length > 0 && unknown.length > 0)
+		lines.push(
+			`neod cannot tell which new unnamed volume took whose place (on the list without a container: ${unplaced.length}, new: ${unknown.length}), so the old ones stay on the list and the new ones are included. Check what is switched on under What is included`,
+		);
 	if (added.length > 0) lines.push(`New and included: ${listed(added)}`);
 	if (addedOff.length > 0)
 		lines.push(
@@ -336,6 +348,18 @@ export function reconcile(input: {
 		retired.add(volumePath(v.name, memory, live));
 	// a path that is a volume's again is not to be thrown away
 	for (const v of live.volumes) if (v.mountpoint) retired.delete(v.mountpoint);
+	const absent = [
+		...gone.map((v) => v.name),
+		// docker does not say where it is, so it cannot be copied
+		...volumes
+			.filter((v) => there.get(v.name)?.mountpoint === null)
+			.map((v) => v.name),
+		// a folder that is gone is seen by the copy only: what it said stays until the next one
+		...memory.gone.filter(
+			(n) =>
+				n === input.projectDir?.path || bindMounts.some((b) => b.source === n),
+		),
+	];
 	return {
 		volumes,
 		bindMounts,
@@ -343,16 +367,13 @@ export function reconcile(input: {
 		memory: {
 			...next,
 			new: [...marks].filter((n) => names.has(n)),
-			gone: [
-				...gone.map((v) => v.name),
-				// a bind mount that is gone is seen by the copy only: what it said stays until the next one
-				...memory.gone.filter((n) => bindMounts.some((b) => b.source === n)),
-			],
+			gone: absent,
+			// what was not there is held again only when a backup has taken it
+			...(memory.copied
+				? { copied: memory.copied.filter((n) => !absent.includes(n)) }
+				: {}),
+			over: tooMany,
 			retired: [...retired],
-			changes:
-				lines.length > 0
-					? { at: input.now, lines: lines.map((l) => l.slice(0, 1000)) }
-					: memory.changes,
 		},
 	};
 }
@@ -397,33 +418,83 @@ export function shownUnit<
 	};
 }
 
-/** The parts that are switched on and were not on the server at the last backup or scan, in the owner's words. */
-export function missingUnit(
-	config: { volumes?: unknown; bindMounts?: unknown },
+interface Unit {
+	volumes?: unknown;
+	bindMounts?: unknown;
+	projectDir?: unknown;
+}
+
+/** What is switched on, by the keys of the memory, each with the owner's words for it. */
+function switchedOn(
+	config: Unit,
 	memory: UnitMemory,
-): string[] {
-	const gone = new Set(memory.gone);
+): { key: string; words: string }[] {
 	const volumes = Array.isArray(config.volumes)
 		? (config.volumes as Volume[])
 		: [];
 	const binds = Array.isArray(config.bindMounts)
 		? (config.bindMounts as Bind[])
 		: [];
+	const dir = config.projectDir as
+		| { path: string; enabled: boolean }
+		| null
+		| undefined;
 	return [
 		...volumes
-			.filter((v) => v.enabled && gone.has(v.name))
-			.map((v) =>
-				volumeWords({
+			.filter((v) => v.enabled)
+			.map((v) => ({
+				key: v.name,
+				words: volumeWords({
 					name: v.name,
 					mounts: memory.volumes[v.name]?.mounts,
 				}),
-			),
+			})),
 		...binds
-			.filter((b) => b.enabled && gone.has(b.source))
-			.map((b) => `folder ${b.source}`),
-	]
-		.slice(0, 50)
-		.map((word) => word.slice(0, 300));
+			.filter((b) => b.enabled)
+			.map((b) => ({ key: b.source, words: `folder ${b.source}` })),
+		// Coolify's folder of a deployment is gone by design: it is not a part the owner can miss
+		...(dir?.enabled && !COOLIFY_DEPLOY_DIR.test(dir.path)
+			? [{ key: dir.path, words: "the project folder" }]
+			: []),
+	];
+}
+
+/**
+ * An item of the release before has no list of what its backups hold. A backup of that release failed when a volume was missing,
+ * so at the first look it is taken to hold what is switched on; what is found or switched on from here on is not in it.
+ */
+export function seedCopied(memory: UnitMemory, config: Unit): UnitMemory {
+	if (
+		memory.copied ||
+		memory.gone.length > 0 ||
+		Object.keys(memory.volumes).length > 0
+	)
+		return memory;
+	return { ...memory, copied: switchedOn(config, memory).map((p) => p.key) };
+}
+
+/**
+ * The parts that are switched on and that the newest backup does not hold, or that can no longer be copied, in the owner's words.
+ * `all` is every one of them; `gone` those the next backup will not take either.
+ */
+export function missingUnit(
+	config: Unit,
+	memory: UnitMemory,
+): { all: string[]; gone: string[] } {
+	const absent = new Set(memory.gone);
+	const held = memory.copied ? new Set(memory.copied) : null;
+	const gone: string[] = [];
+	const waiting: string[] = [];
+	for (const part of switchedOn(config, memory))
+		if (absent.has(part.key)) gone.push(part.words);
+		else if (held && !held.has(part.key)) waiting.push(part.words);
+	if (memory.over)
+		gone.push(
+			`${memory.over} more volumes or folders than the ${MAX_UNIT} of each an item holds`,
+		);
+	const clipped = (words: string[]) =>
+		words.slice(0, 50).map((word) => word.slice(0, 300));
+	return { all: clipped([...gone, ...waiting]), gone: clipped(gone) };
 }
 
 /**
@@ -453,6 +524,9 @@ export function followContainer(
 		? { found: undefined, ambiguous: others.length }
 		: { found: others[0], ambiguous: 0 };
 }
+
+const withLines = (before: readonly string[], lines: readonly string[]) =>
+	[...before.filter((l) => !lines.includes(l)), ...lines].slice(-20);
 
 /**
  * Brings an item up to what the server shows: its volumes and bind mounts, and the name of its container. `found` must have been
@@ -486,20 +560,26 @@ export function refreshUnit(
 		);
 		container = found.name;
 	}
+	const before = seedCopied(readMemory(db, itemId), config);
 	const done = reconcile({
 		volumes: config.volumes,
 		bindMounts: config.bindMounts,
-		memory: readMemory(db, itemId),
+		projectDir: config.projectDir,
+		memory: before,
 		live: liveUnit(found),
-		now,
 	});
 	lines.push(...done.lines);
+	const said = lines.map((l) => l.slice(0, 1000));
 	const memory =
-		lines.length > 0
+		said.length > 0
 			? {
 					...done.memory,
-					changes: { at: now, lines: lines.map((l) => l.slice(0, 1000)) },
-					untold: [...done.memory.untold, ...lines].slice(-20),
+					// the owner's save clears them: until then a later change does not replace an earlier one
+					changes: {
+						at: now,
+						lines: withLines(before.changes?.lines ?? [], said),
+					},
+					untold: withLines(done.memory.untold, said),
 				}
 			: done.memory;
 	writeMemory(db, itemId, memory, now);

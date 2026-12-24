@@ -68,7 +68,12 @@ import {
 } from "../dumps/scripts.js";
 import { withoutNested } from "../folders/paths.js";
 import { ItemStore } from "../items/store.js";
-import { freeBudget, roomProblem, spaceDepsOf } from "../space.js";
+import {
+	freeBudget,
+	roomProblem,
+	snapshotBytes,
+	spaceDepsOf,
+} from "../space.js";
 import { BackupKeys } from "./keys.js";
 import {
 	MANIFEST_FILE,
@@ -427,11 +432,12 @@ const labelsOf = (p: ServerBackupParams): string[] => {
 	];
 };
 
-/** A volume that is switched on and not on the server: not copied, its last copy stays. */
+/** A volume that is switched on and cannot be copied: its last copy stays. */
 interface GoneVolume {
 	name: string;
 	path: string;
 	words: string;
+	why: string;
 }
 
 /**
@@ -463,11 +469,14 @@ export function projectRoots(
 		if (bind.enabled) add(bind.source, "bind", null);
 	for (const volume of config.volumes) {
 		if (!volume.enabled) continue;
-		const mount = found.volumes.find((v) => v.name === volume.name)?.mountpoint;
-		if (mount) add(mount, "volume", volume.name);
+		const there = found.volumes.find((v) => v.name === volume.name);
+		if (there?.mountpoint) add(there.mountpoint, "volume", volume.name);
 		else
 			gone.push({
 				name: volume.name,
+				why: there
+					? "Docker on the server does not say where it is"
+					: "no container of the app has it now",
 				path: volumePath(volume.name, memory, liveUnit(found)),
 				words: volumeWords({
 					name: volume.name,
@@ -489,13 +498,47 @@ export function projectRoots(
 const goneSentence = (gone: readonly GoneVolume[]): string | null =>
 	gone.length === 0
 		? null
-		: `Not on the server any more, so not copied: ${gone
-				.map((v) => v.words)
+		: `Not copied: ${gone
+				.map((v) => `${v.words} (${v.why})`)
 				.join("; ")
 				.slice(
 					0,
 					400,
 				)}. Switch it off under What is included if it is meant to be gone`;
+
+const within = (path: string, root: string): boolean =>
+	path === root || path.startsWith(`${root}/`);
+
+/**
+ * What a backup took of what is switched on: everything that lies in a folder it copied and that the copy did not find gone. The
+ * item reads "Incomplete" for anything switched on that is not in this list.
+ */
+function copiedParts(
+	config: ServerProjectConfig | ServerContainerConfig,
+	found: RemoteProject | RemoteStandalone,
+	roots: ServerManifest["roots"],
+	gone: readonly string[],
+): string[] {
+	const taken = (path: string) =>
+		roots.some((r) => within(path, r.path)) &&
+		!gone.some((g) => within(path, g));
+	return [
+		...config.volumes
+			.filter((v) => {
+				const at = found.volumes.find((x) => x.name === v.name)?.mountpoint;
+				return v.enabled && at && taken(at);
+			})
+			.map((v) => v.name),
+		...config.bindMounts
+			.filter((b) => b.enabled && taken(b.source))
+			.map((b) => b.source),
+		...("projectDir" in config &&
+		config.projectDir?.enabled &&
+		taken(config.projectDir.path)
+			? [config.projectDir.path]
+			: []),
+	];
+}
 
 /**
  * Stops or starts what an item covers: its compose project, or its one container (`docker stop` / `docker start` of that
@@ -716,8 +759,12 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 			for (const volume of planned.gone)
 				if (await stat(join(mirror, volume.path)).catch(() => null))
 					kept.push(volume);
-			// replaced volumes: their copy stays until a backup of the new state is in the repository
-			const retired = learned?.retired ?? [];
+			// replaced volumes: their copy stays until a backup of the new state is in the repository. A path that is in, or holds,
+			// something this run copies is not such a copy: it is neither left out nor removed
+			const current = [...roots, ...kept].map((r) => r.path);
+			const retired = (learned?.retired ?? []).filter(
+				(path) => !current.some((c) => within(path, c) || within(c, path)),
+			);
 			const beside = [...kept.map((v) => v.path), ...retired];
 			log(
 				`copying ${roots.length === 1 ? "1 path" : `${roots.length} paths`}: ${roots
@@ -1079,21 +1126,29 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 						);
 					const memory = readMemory(deps.stack.db, p.itemId);
 					const volumeNames = new Set(project.volumes.map((v) => v.name));
+					const folders = project.bindMounts.map((b) => b.source);
+					if ("projectDir" in project && project.projectDir)
+						folders.push(project.projectDir.path);
 					writeMemory(
 						deps.stack.db,
 						p.itemId,
 						{
 							...memory,
-							retired: memory.retired.filter((x) => !retired.includes(x)),
-							untold: memory.untold.filter((x) => !changes.includes(x)),
+							copied: copiedParts(
+								project,
+								unit as RemoteProject | RemoteStandalone,
+								roots,
+								gone,
+							),
+							retired: memory.retired.filter(
+								(x) => !(learned?.retired ?? []).includes(x),
+							),
 							gone: [
 								...new Set([
 									...memory.gone.filter((n) => volumeNames.has(n)),
 									...planned.gone.map((v) => v.name),
-									// what the copy found gone among the bind mounts
-									...project.bindMounts
-										.map((b) => b.source)
-										.filter((source) => gone.includes(source)),
+									// what the copy found gone among the folders
+									...folders.filter((path) => gone.includes(path)),
 								]),
 							],
 						},
@@ -1150,6 +1205,19 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 					...(afterFailed ? [afterFailed] : []),
 				];
 				if (problems.length > 0) throw new Error(problems.join("; "));
+				// only now is it said: a run that fails keeps the changes for the next one's note
+				if (project) {
+					const memory = readMemory(deps.stack.db, p.itemId);
+					writeMemory(
+						deps.stack.db,
+						p.itemId,
+						{
+							...memory,
+							untold: memory.untold.filter((x) => !changes.includes(x)),
+						},
+						clock(),
+					);
+				}
 				return {
 					itemId: p.itemId,
 					runId: p.runId,
@@ -1259,7 +1327,7 @@ export function createServerRestoreJob(getDeps: () => BackupJobDeps) {
 				if (!snap.tags.includes(dumpTag(p.what.service)))
 					throw new Error(`the backup holds no dump of ${p.what.service}`);
 				return p.what.mode === "file"
-					? restoreDumpFile(ctx, setup, p, p.what)
+					? restoreDumpFile(ctx, deps, setup, p, p.what)
 					: loadDumpOnServer(ctx, deps, setup, p, p.what, manifest);
 			}
 			return restoreFiles(ctx, deps, setup, p, manifest);
@@ -1291,7 +1359,21 @@ export function restoreTargets(
 				throw new Error(
 					"the backup holds more than one volume of that place, so neod cannot tell which one is meant; restore everything as a copy, or pick the files in Browse",
 				);
-			if (!there[0]) throw new Error(`the backup holds no volume ${what.name}`);
+			if (!there[0]) {
+				// an older backup holds it under a name nothing connects with this one
+				if (
+					ANONYMOUS_VOLUME.test(what.name) &&
+					volumes.some(
+						(r) =>
+							ANONYMOUS_VOLUME.test(r.name ?? "") &&
+							!places(r.name ?? "")?.length,
+					)
+				)
+					throw new Error(
+						"that backup was made before neod noted where each unnamed volume was, so neod cannot tell which one this is; restore everything as a copy, or pick the files in Browse",
+					);
+				throw new Error(`the backup holds no volume ${what.name}`);
+			}
 			return [there[0].path];
 		}
 		case "project-dir": {
@@ -1380,6 +1462,59 @@ export function restorePlaces(
 	);
 }
 
+/**
+ * Moves what was unpacked into the restore area. On one file system that is a rename, which needs no room; across two it is a
+ * second copy, which is checked first and removed when it does not end.
+ */
+async function intoRestoreArea(
+	deps: BackupJobDeps,
+	from: string,
+	to: string,
+): Promise<void> {
+	try {
+		await rename(from, to);
+		return;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+	}
+	const bytes = await folderBytes(from);
+	if (bytes === null)
+		throw new Error(
+			"the size of the copy could not be worked out, so the room for it cannot be checked",
+		);
+	const problem = await roomProblem(spaceDepsOf(deps), dirname(to), bytes);
+	if (problem)
+		throw new Error(
+			`${problem}. The copy cannot be kept in the restore area of this host`,
+		);
+	try {
+		await cp(from, to, { recursive: true, verbatimSymlinks: true });
+	} catch (error) {
+		await rm(to, { recursive: true, force: true }).catch(() => {});
+		throw error;
+	}
+}
+
+/** A dump is unpacked on this host: it must fit beside the reserve where it goes. */
+async function assertRoomForDump(
+	ctx: RestoreCtx,
+	deps: BackupJobDeps,
+	setup: ResticSetup,
+	p: ServerRestoreParams,
+	service: string,
+	dir: string,
+): Promise<void> {
+	const bytes = await snapshotBytes(
+		setup,
+		p.snapshotId,
+		[dumpPath(service)],
+		ctx.signal,
+	);
+	const problem = await roomProblem(spaceDepsOf(deps), dir, bytes);
+	if (problem)
+		throw new Error(`${problem}. There is no room for the dump on this host`);
+}
+
 /** The steps of restoring files: the project or container is stopped around an in-place restore. */
 function restoreLabels(p: ServerRestoreParams): string[] {
 	const inPlace = p.target === "in-place";
@@ -1389,7 +1524,7 @@ function restoreLabels(p: ServerRestoreParams): string[] {
 		...(inPlace
 			? [`Stop the ${p.subject}`, "Move the current content aside"]
 			: []),
-		"Copy to the server",
+		"Copy the restored files",
 		...(inPlace ? [`Start the ${p.subject}`] : []),
 	];
 }
@@ -1551,6 +1686,10 @@ async function restoreFiles(
 	let failure: unknown = null;
 	let result: Record<string, unknown> | undefined;
 	const movedAside: string[] = [];
+	/** What went into the restore area of this host instead of the server. */
+	const here: string[] = [];
+	/** The folder for that was made by this run. */
+	let madeHere = false;
 	try {
 		ctx.step(at("Fetch from the backup"), "running");
 		ctx.progress(null, "Fetch from the backup");
@@ -1630,8 +1769,8 @@ async function restoreFiles(
 			ctx.step(at("Move the current content aside"), "done");
 		}
 
-		ctx.step(at("Copy to the server"), "running");
-		ctx.progress(null, "Copy to the server");
+		ctx.step(at("Copy the restored files"), "running");
+		ctx.progress(null, "Copy the restored files");
 		const restoredTo: string[] = [];
 		for (const { path, to, root } of placed) {
 			const local = join(staging, snapshotPathOf(path));
@@ -1645,11 +1784,12 @@ async function restoreFiles(
 					path.slice(root?.path.length ?? 0),
 				);
 				await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
-				await cp(local, dest, { recursive: true, verbatimSymlinks: true });
+				madeHere = true;
+				await intoRestoreArea(deps, local, dest);
 				ctx.log(
 					`${wordsOf(root?.name)}: neod cannot tell which volume of the app this belongs to now, so it is copied to ${dest} on this host`,
 				);
-				restoredTo.push(dest);
+				here.push(dest);
 				continue;
 			}
 			const target = inPlace ? to : copied(to, p.stamp);
@@ -1670,13 +1810,17 @@ async function restoreFiles(
 			if (failed) throw new Error(`${path}: ${failed}`);
 			restoredTo.push(target);
 		}
-		ctx.step(at("Copy to the server"), "done");
+		ctx.step(at("Copy the restored files"), "done");
 		result = {
 			itemId: p.itemId,
 			runId: p.runId,
 			snapshotId: p.snapshotId,
-			restoredTo: restoredTo[0] ?? null,
+			restoredTo: restoredTo[0] ?? here[0] ?? null,
+			/** On the server. */
 			restoredToAll: restoredTo,
+			/** On this host, with the folder that holds them. */
+			restoredHere: here,
+			restoredHereDir: here.length > 0 ? (p.restoreDir ?? null) : null,
 			keptAside: inPlace ? targets.map((x) => aside(x, p.stamp)) : [],
 		};
 	} catch (error) {
@@ -1685,6 +1829,13 @@ async function restoreFiles(
 		if (movedAside.length > 0 && error instanceof Error)
 			failure = new Error(
 				`${error.message}; the previous content is kept in ${movedAside.map((x) => aside(x, p.stamp)).join(", ")}`,
+			);
+		// a folder with nothing in it goes; one with a part in it is named
+		if (madeHere && here.length === 0 && p.restoreDir)
+			await rm(p.restoreDir, { recursive: true, force: true }).catch(() => {});
+		else if (here.length > 0 && failure instanceof Error)
+			failure = new Error(
+				`${failure.message}; what was already restored on this host is in ${p.restoreDir}`,
 			);
 	}
 	// the project runs again, whatever happened; a failed start is added to the first failure
@@ -1716,6 +1867,7 @@ async function restoreFiles(
 
 async function restoreDumpFile(
 	ctx: RestoreCtx,
+	deps: BackupJobDeps,
 	setup: ResticSetup,
 	p: ServerRestoreParams,
 	what: Extract<ServerRestoreParams["what"], { kind: "dump" }>,
@@ -1725,6 +1877,17 @@ async function restoreDumpFile(
 	ctx.step(1, "running");
 	ctx.progress(null, "Restore the dump");
 	await mkdir(what.destDir, { recursive: true, mode: 0o700 });
+	await assertRoomForDump(
+		ctx,
+		deps,
+		setup,
+		p,
+		what.service,
+		what.destDir,
+	).catch(async (error) => {
+		await rm(what.destDir as string, { recursive: true, force: true });
+		throw error;
+	});
 	const wanted = dumpPath(what.service);
 	const out = await resticRun(
 		setup,
@@ -1830,6 +1993,7 @@ async function loadDumpOnServer(
 	try {
 		ctx.step(1, "running");
 		ctx.progress(null, "Fetch the dump");
+		await assertRoomForDump(ctx, deps, setup, p, what.service, staging);
 		const out = await resticRun(
 			setup,
 			["restore", p.snapshotId, "--target", "/out", "--include", wanted],

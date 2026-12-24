@@ -1,14 +1,16 @@
 import {
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import type * as FsPromises from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseProjects, parseStandalone } from "@neo/host";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { backupItem } from "../../db/schema.js";
 import { stampOf } from "../docker/service.js";
 import {
@@ -21,9 +23,26 @@ import {
 	standaloneLine,
 } from "./redeploy-fixtures.test-support.js";
 import { type ServersRig, serversRig } from "./test-support.js";
+import { readMemory } from "./volumes.js";
 
 // The owner's fault: an app deployed again has new unnamed volumes (and, for a container Compose did not start, a new name), and
 // the item still names the old ones. The server here answers with recorded inspect lines, read by the real parser.
+
+// The restore area on another file system than the folder a backup is unpacked in: a rename there fails with EXDEV.
+const otherDisk = vi.hoisted(() => ({ prefix: null as string | null }));
+vi.mock("node:fs/promises", async (original) => {
+	const real = await original<typeof FsPromises>();
+	return {
+		...real,
+		rename: async (from: string, to: string) => {
+			if (otherDisk.prefix && String(to).startsWith(otherDisk.prefix))
+				throw Object.assign(new Error("cross-device link not permitted"), {
+					code: "EXDEV",
+				});
+			return real.rename(from, to);
+		},
+	};
+});
 
 let t: ServersRig;
 /** What the server runs now: the compose app's inspect lines and the other containers'. */
@@ -45,6 +64,7 @@ beforeEach(async () => {
 	};
 });
 afterEach(async () => {
+	otherDisk.prefix = null;
 	await t.close();
 });
 
@@ -246,7 +266,7 @@ describe("an app that was deployed again", () => {
 		expect(lastRun(item)?.error).toContain("unnamed volume of app, /cache");
 	});
 
-	test("a gone entry that nothing replaces stays, and the backup is not called complete", async () => {
+	test("when the old and the new ones do not add up, nothing is taken off and the backup is not called complete", async () => {
 		const { item } = await app();
 		await t.backup(item);
 		asBefore(item, {});
@@ -261,9 +281,45 @@ describe("an app that was deployed again", () => {
 		);
 		await t.backup(item);
 		expect(lastRun(item)).toMatchObject({ result: "succeeded" });
-		expect(lastRun(item)?.error).toContain("not on the server any more");
-		expect(Object.keys(switches(item))).toHaveLength(4);
-		expect(t.items.get(item)).toMatchObject({ state: "incomplete" });
+		expect(lastRun(item)?.error).toContain(
+			"no container of the app has it now",
+		);
+		expect(lastRun(item)?.error).toContain(
+			"cannot tell which new unnamed volume took whose place",
+		);
+		// the three of before and the two of now, and the named one
+		expect(Object.keys(switches(item))).toHaveLength(6);
+		expect(switches(item)).toMatchObject({
+			[UPLOADS]: true,
+			[CACHE]: true,
+			[WORK]: true,
+			[UPLOADS2]: true,
+			[WORK2]: true,
+		});
+		expect(t.items.get(item).state).toBe("incomplete");
+		expect(t.items.get(item).missingGone).toHaveLength(3);
+		// the old ones' last copies stay in the newest backup
+		expect(volumesIn(lastSnapshot())).toEqual(
+			[UPLOADS, CACHE, WORK, UPLOADS2, WORK2, DB].sort(),
+		);
+	});
+
+	test("entries without a place are paired at the first look only: later nothing is guessed", async () => {
+		const { item } = await app();
+		await t.backup(item);
+		asBefore(item, {});
+		// the app's services are gone at the first look
+		composeLines = inspectLines(
+			boxes(UPLOADS, CACHE, WORK).filter((b) => b.service === "db"),
+			"1",
+		);
+		await t.backup(item);
+		// as many unnamed volumes as before turn up later: they may be anything
+		composeLines = AFTER();
+		await t.backup(item);
+		expect(Object.keys(switches(item))).toHaveLength(7);
+		expect(lastRun(item)?.error).not.toContain("taken off the list");
+		expect(t.items.get(item).missingGone).toHaveLength(3);
 	});
 
 	test("during a rolling update both containers are there: both volumes are copied, later only the new one", async () => {
@@ -390,7 +446,7 @@ describe("volumes and bind mounts an app gets later, and ones that go", () => {
 		await t.backup(item);
 		expect(lastRun(item)).toMatchObject({ result: "succeeded" });
 		expect(lastRun(item)?.error).toContain(
-			`Not on the server any more, so not copied: volume ${DB}`,
+			`Not copied: volume ${DB} (no container of the app has it now)`,
 		);
 		expect(t.items.get(item)).toMatchObject({
 			state: "incomplete",
@@ -571,11 +627,29 @@ describe("restoring a backup made before a redeploy", () => {
 		const s = stamp();
 		const copy = await restore(item, { kind: "whole" }, "copy", point);
 		expect(copy?.state).toBe("succeeded");
-		const all = (copy?.result as { restoredToAll: string[] } | undefined)
-			?.restoredToAll as string[];
+		const result = copy?.result as {
+			restoredToAll: string[];
+			restoredHere: string[];
+			restoredHereDir: string;
+		};
 		// nothing says which volume of now the old ones were: they land in a folder here, not beside a volume nothing uses
-		expect(all.filter((p) => p.startsWith(t.restoredRoot))).toHaveLength(3);
-		expect(all).toContain(`${mountpointOf(DB)}.neo-restored-${s}`);
+		expect(result.restoredHere).toHaveLength(3);
+		for (const here of result.restoredHere)
+			expect(here.startsWith(`${result.restoredHereDir}/`)).toBe(true);
+		expect(result.restoredHereDir.startsWith(t.restoredRoot)).toBe(true);
+		expect(result.restoredToAll).toEqual([
+			`${mountpointOf(DB)}.neo-restored-${s}`,
+		]);
+		// one of them by name: the backup holds it, but nothing says under which of the old names
+		const one = await restore(
+			item,
+			{ kind: "volume", name: UPLOADS2 },
+			"copy",
+			point,
+		);
+		expect(one?.state).toBe("failed");
+		expect(one?.message).toContain("cannot tell which one this is");
+		expect(one?.message).toContain("as a copy");
 		expect(
 			existsSync(onServer(`${mountpointOf(UPLOADS)}.neo-restored-${s}`)),
 		).toBe(false);
@@ -694,6 +768,31 @@ describe("a container that Coolify recreates under a new name", () => {
 	});
 });
 
+/** The item with one of its volumes switched. */
+const turn = (item: string, volume: string, enabled: boolean) =>
+	t.items.setConfig(item, {
+		kind: "server-project",
+		...stored(item),
+		volumes: stored(item).volumes.map((v) =>
+			v.name === volume ? { ...v, enabled } : v,
+		),
+	} as never);
+
+const withLogs = () => {
+	fill(`${APP}_logs`, "logs");
+	return inspectLines(
+		boxes(UPLOADS, CACHE, WORK).map((b) =>
+			b.service === "app"
+				? {
+						...b,
+						mounts: [...b.mounts, { volume: `${APP}_logs`, at: "/logs" }],
+					}
+				: b,
+		),
+		"1",
+	);
+};
+
 describe("back up all found", () => {
 	test("leaves the settings of a container that has an item, under its Coolify name too", async () => {
 		const name = `${APP}-101010000001`;
@@ -722,5 +821,400 @@ describe("back up all found", () => {
 		expect(done.made).toHaveLength(1);
 		expect(done.made).not.toContain(item);
 		expect(stored(item)).toEqual(before);
+	});
+});
+
+describe("protected only when the newest backup holds everything that is switched on", () => {
+	const incomplete = (item: string, missing: string[]) =>
+		expect(t.items.get(item)).toMatchObject({ state: "incomplete", missing });
+	const attentionOf = (item: string) =>
+		t.items.attention().find((a) => a.id === `backup-incomplete:${item}`);
+
+	test("a part that came back is not held until a backup took it", async () => {
+		const { server, item } = await app();
+		await t.backup(item);
+		composeLines = inspectLines(
+			boxes(UPLOADS, CACHE, WORK).filter((b) => b.service !== "db"),
+			"1",
+		);
+		await t.backup(item);
+		incomplete(item, [`volume ${DB}`]);
+		composeLines = BEFORE();
+		await t.servers.rescan(server);
+		incomplete(item, [`volume ${DB}`]);
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("a volume the scan found is not held until a backup took it", async () => {
+		const { server, item } = await app();
+		await t.backup(item);
+		composeLines = withLogs();
+		await t.servers.rescan(server);
+		incomplete(item, [`volume ${APP}_logs`]);
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("a volume the scan followed to its new name is not held until a backup took it", async () => {
+		const { server, item } = await app();
+		await t.backup(item);
+		composeLines = AFTER();
+		await t.servers.rescan(server);
+		expect(t.items.get(item)).toMatchObject({ state: "incomplete" });
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("a volume switched on is not held until a backup took it", async () => {
+		const { item } = await app();
+		await turn(item, CACHE, false);
+		await t.backup(item);
+		await turn(item, CACHE, true);
+		incomplete(item, ["unnamed volume of app, /cache"]);
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("an item of the release before is taken to hold what was switched on, and nothing found since", async () => {
+		const { server, item } = await app();
+		await t.backup(item);
+		asBefore(item, {});
+		composeLines = withLogs();
+		await t.servers.rescan(server);
+		incomplete(item, [`volume ${APP}_logs`]);
+	});
+
+	test("Home says what cannot be copied and what only waits for the next backup, apart", async () => {
+		const { server, item } = await app();
+		await t.backup(item);
+		composeLines = inspectLines(
+			boxes(UPLOADS, CACHE, WORK).filter((b) => b.service !== "db"),
+			"1",
+		);
+		await t.servers.rescan(server);
+		expect(attentionOf(item)?.detail).toContain("Cannot be copied");
+		expect(attentionOf(item)?.detail).toContain("Switch it off");
+		expect(attentionOf(item)?.detail).not.toContain("next backup");
+		composeLines = BEFORE();
+		await t.servers.rescan(server);
+		expect(attentionOf(item)?.detail).not.toContain("Cannot be copied");
+		expect(attentionOf(item)?.detail).toContain("next backup");
+	});
+});
+
+describe("a copy into the restore area of this host", () => {
+	/** A backup made before the change, whose unnamed volumes neod cannot place. */
+	async function unplaced() {
+		const { item } = await app();
+		await t.backup(item);
+		const point = (await t.items.points(item)).at(-1)?.pointId as string;
+		lastSnapshot()?.files?.delete("/dumps/.neo-volumes.json");
+		asBefore(item, {});
+		composeLines = AFTER();
+		await t.backup(item);
+		return { item, point };
+	}
+
+	async function copyAll(item: string, point: string) {
+		const { jobId } = await t.items.restore({
+			itemId: item,
+			pointId: point,
+			what: { kind: "whole" },
+			where: "copy",
+		});
+		await t.rig.done(jobId);
+		return t.rig.h.jobs.get(jobId);
+	}
+
+	/** Room for the unpacking folder, none where the restore area is. */
+	const fullRestoreArea = () => {
+		t.rig.jobDeps.statfs = (dir: string) => ({
+			capacityBytes: 2 ** 40,
+			availableBytes: dir.startsWith(t.restoredRoot) ? 0 : 2 ** 40,
+		});
+	};
+
+	test("is moved there, so that it needs no room twice", async () => {
+		const { item, point } = await unplaced();
+		fullRestoreArea();
+		const job = await copyAll(item, point);
+		expect(job?.state).toBe("succeeded");
+		expect(readdirSync(t.restoredRoot)).toHaveLength(1);
+	});
+
+	test("on another disk it is copied only when there is room for it", async () => {
+		const { item, point } = await unplaced();
+		otherDisk.prefix = t.restoredRoot;
+		fullRestoreArea();
+		const job = await copyAll(item, point);
+		expect(job?.state).toBe("failed");
+		expect(job?.message).toContain("restore area");
+		expect(readdirSync(t.restoredRoot)).toEqual([]);
+	});
+
+	test("on another disk with room it is copied", async () => {
+		const { item, point } = await unplaced();
+		otherDisk.prefix = t.restoredRoot;
+		const job = await copyAll(item, point);
+		expect(job?.state).toBe("succeeded");
+		const { restoredHere: here } = (job?.result ?? {}) as {
+			restoredHere: string[];
+		};
+		expect(here).toHaveLength(3);
+		expect(here.map((p) => readFileSync(join(p, "f.txt"), "utf8"))).toContain(
+			"uploads 1",
+		);
+	});
+});
+
+describe("smaller faults of following a redeploy", () => {
+	test("a replaced volume below a folder that is backed up is neither left out nor removed", async () => {
+		const { item } = await app();
+		await t.backup(item);
+		put(`/var/lib/docker/volumes/${UPLOADS}/_data/f.txt`, "uploads 1");
+		composeLines = inspectLines(
+			boxes(UPLOADS2, CACHE2, WORK2).map((b) =>
+				b.service === "app"
+					? {
+							...b,
+							mounts: [
+								...b.mounts,
+								{ bind: "/var/lib/docker/volumes", at: "/all" },
+							],
+						}
+					: b,
+			),
+			"2",
+		);
+		await t.backup(item);
+		expect(lastRun(item)).toMatchObject({ result: "succeeded" });
+		const call = t.rig.restic.calledWith("backup").at(-1);
+		expect(call?.args.filter((a) => a.startsWith("--exclude="))).toEqual([]);
+		expect(inMirror(item, UPLOADS)).toBe(true);
+	});
+
+	test("a mount point that no backup may copy is not remembered", async () => {
+		const { item } = await app();
+		composeLines = BEFORE().replaceAll(mountpointOf(UPLOADS), "/");
+		await t.servers.rescan(t.items.get(item).group.replace("server:", ""));
+		expect(readMemory(t.rig.h.db, item).volumes[UPLOADS]?.mountpoint).not.toBe(
+			"/",
+		);
+	});
+
+	test("without Coolify's labels a service is still followed by its place", async () => {
+		const unlabelled = (lines: string) =>
+			lines
+				.replaceAll('"service":"app"', `"service":"${APP}-101010000001"`)
+				.replaceAll('"coolifyProject":"home"', '"coolifyProject":null');
+		seed();
+		composeLines = unlabelled(BEFORE());
+		const { item } = await added();
+		await t.backup(item);
+		composeLines = unlabelled(AFTER()).replaceAll(
+			"101010000001",
+			"121212000002",
+		);
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+		expect(Object.keys(switches(item))).toHaveLength(4);
+	});
+
+	test("a scan that looked before a redeploy does not put the old names back", async () => {
+		const { server, item } = await app();
+		await t.backup(item);
+		let looked = false;
+		t.remote.projects = async () => {
+			if (looked) return parseProjects(composeLines);
+			looked = true;
+			const old = parseProjects(composeLines);
+			// while the server is being asked, the app is deployed again and backed up
+			composeLines = AFTER();
+			await t.backup(item);
+			return old;
+		};
+		await t.servers.rescan(server);
+		expect(Object.keys(switches(item)).sort()).toEqual(
+			[UPLOADS2, CACHE2, WORK2, DB].sort(),
+		);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("what does not fit into an item is counted as missing", async () => {
+		const { item } = await app();
+		composeLines = inspectLines(
+			boxes(UPLOADS, CACHE, WORK).map((b) =>
+				b.service === "app"
+					? {
+							...b,
+							mounts: [
+								...b.mounts,
+								...Array.from({ length: 98 }, (_, i) => ({
+									volume: `${APP}_v${i}`,
+									at: `/v${i}`,
+								})),
+							],
+						}
+					: b,
+			),
+			"1",
+		);
+		for (let i = 0; i < 98; i += 1) fill(`${APP}_v${i}`, "x");
+		await t.backup(item);
+		expect(t.items.get(item).state).toBe("incomplete");
+		expect(t.items.get(item).missingGone?.join()).toContain(
+			"2 more volumes or folders",
+		);
+	});
+
+	test("a run that fails for a dump keeps what changed for the next one", async () => {
+		const image = { image: "postgres:16", envKeys: ["POSTGRES_PASSWORD"] };
+		const name = `${APP}-101010000001`;
+		const next = `${APP}-121212000002`;
+		fill(anon("12"), "data 1");
+		fill(anon("34"), "data 2");
+		otherLines = standaloneLine(
+			name,
+			[{ volume: anon("12"), at: "/data" }],
+			image,
+		);
+		t.remote.standaloneContainers = () =>
+			parseStandalone(otherLines).map((c) => ({
+				id: c.id,
+				name: c.name,
+				image: c.image ?? "",
+				running: c.running,
+			}));
+		const { item } = await added("container", name);
+		await t.backup(item);
+		otherLines = standaloneLine(
+			next,
+			[{ volume: anon("34"), at: "/data" }],
+			image,
+		);
+		const execStream = t.remote.execStream;
+		t.remote.execStream = async () => ({ code: 1 }) as never;
+		await t.backup(item);
+		expect(lastRun(item)).toMatchObject({ result: "failed" });
+		t.remote.execStream = execStream;
+		await t.backup(item);
+		expect(lastRun(item)).toMatchObject({ result: "succeeded" });
+		expect(lastRun(item)?.error).toContain("followed to the new volume");
+	});
+
+	test("a page opened before a container was followed can still be saved", async () => {
+		const name = `${APP}-101010000001`;
+		const next = `${APP}-121212000002`;
+		fill(anon("12"), "data 1");
+		fill(anon("34"), "data 2");
+		otherLines = standaloneLine(name, [{ volume: anon("12"), at: "/data" }]);
+		const { item } = await added("container", name);
+		const page = stored(item);
+		otherLines = standaloneLine(next, [{ volume: anon("34"), at: "/data" }]);
+		await t.backup(item);
+		await t.items.setConfig(item, {
+			kind: "server-container",
+			...page,
+			stopDuringBackup: true,
+		} as never);
+		expect(stored(item).container).toBe(next);
+	});
+
+	test("a database Coolify renamed is shown once", async () => {
+		const service = (n: string) => `${APP}-${n}`;
+		const lines = (deploy: string) =>
+			inspectLines(
+				[
+					{
+						service: service(deploy),
+						image: "postgres:16",
+						mounts: [{ volume: DB, at: "/var/lib/db" }],
+					},
+				],
+				"1",
+			).replace('["PATH"]', '["PATH","POSTGRES_PASSWORD"]');
+		seed();
+		composeLines = lines("101010000001");
+		const { item } = await added();
+		composeLines = lines("121212000002");
+		const config = (await t.items.getConfig(item)) as unknown as {
+			dumps: { service: string; running: boolean }[];
+		};
+		expect(config.dumps).toEqual([
+			expect.objectContaining({
+				service: service("101010000001"),
+				running: true,
+			}),
+		]);
+		// and saved under the name of now, it keeps the stored one
+		await t.items.setConfig(item, {
+			kind: "server-project",
+			...stored(item),
+			dumps: [
+				{ service: service("121212000002"), engine: "postgres", enabled: true },
+			],
+		} as never);
+		expect(stored(item).dumps?.map((d) => d.service)).toEqual([
+			service("101010000001"),
+		]);
+	});
+
+	test("what neod changed adds up until the owner saves", async () => {
+		const { server, item } = await app();
+		composeLines = withLogs();
+		await t.servers.rescan(server);
+		put("/srv/extra/e.txt", "extra");
+		composeLines = inspectLines(
+			boxes(UPLOADS, CACHE, WORK).map((b) =>
+				b.service === "app"
+					? {
+							...b,
+							mounts: [...b.mounts, { bind: "/srv/extra", at: "/extra" }],
+						}
+					: b,
+			),
+			"1",
+		);
+		await t.servers.rescan(server);
+		const config = (await t.items.getConfig(item)) as unknown as {
+			changes: { lines: string[] };
+		};
+		expect(config.changes.lines.join(" ")).toContain(`volume ${APP}_logs`);
+		expect(config.changes.lines.join(" ")).toContain("/srv/extra");
+	});
+});
+
+describe("a dump restored as a file", () => {
+	test("is checked for room first", async () => {
+		const name = `${APP}-101010000001`;
+		fill(anon("12"), "data 1");
+		otherLines = standaloneLine(name, [{ volume: anon("12"), at: "/data" }], {
+			image: "postgres:16",
+			envKeys: ["POSTGRES_PASSWORD"],
+		});
+		t.remote.standaloneContainers = () =>
+			parseStandalone(otherLines).map((c) => ({
+				id: c.id,
+				name: c.name,
+				image: c.image ?? "",
+				running: c.running,
+			}));
+		const { item } = await added("container", name);
+		await t.backup(item);
+		t.rig.jobDeps.statfs = () => ({
+			capacityBytes: 2 ** 40,
+			availableBytes: 0,
+		});
+		const { jobId } = await t.items.restore({
+			itemId: item,
+			pointId: (await t.items.points(item)).at(-1)?.pointId as string,
+			what: { kind: "dump", service: name, engine: "postgres" } as never,
+			where: "copy",
+		});
+		await t.rig.done(jobId);
+		expect(t.rig.h.jobs.get(jobId)?.state).toBe("failed");
+		expect(t.rig.h.jobs.get(jobId)?.message).toContain("no room for the dump");
+		expect(readdirSync(t.restoredRoot)).toEqual([]);
 	});
 });

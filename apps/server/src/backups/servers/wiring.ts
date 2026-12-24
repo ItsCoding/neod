@@ -75,6 +75,14 @@ export function wireBackupServers(
 		runItem: (id) => items.runNow(id),
 		busy: (itemId) =>
 			items.ledger.list({ itemId, results: ["running"], limit: 1 }).length > 0,
+		ranSince: (itemId, at) => {
+			// runs of one item do not overlap, so the newest one says it
+			const [run] = items.ledger.list({ itemId, limit: 1 });
+			return (
+				run !== undefined &&
+				(run.startedAt >= at || (run.finishedAt ?? 0) >= at)
+			);
+		},
 	});
 	service.scans = new ScanScheduler({
 		servers: () => servers.list(),

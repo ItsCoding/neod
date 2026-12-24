@@ -112,6 +112,8 @@ export interface ServersDeps {
 	runItem: (id: string) => Promise<unknown>;
 	/** Whether an item has a backup or restore running. */
 	busy: (itemId: string) => boolean;
+	/** Whether a run of an item started or ended at or after `at`: a look at the server from before it is out of date. */
+	ranSince: (itemId: string, at: number) => boolean;
 }
 
 const FOLDERS_SUFFIX = "-folders";
@@ -1344,6 +1346,7 @@ export class ServersService {
 		const server = this.mustGet(id);
 		let seen: ServerLook | null = null;
 		let error: string | null = null;
+		const lookedAt = this.d.clock();
 		try {
 			seen = await this.lookAll(server);
 		} catch (cause) {
@@ -1351,7 +1354,7 @@ export class ServersService {
 		}
 		if (seen) {
 			this.repointDeployFolders(server, seen.projects);
-			this.refreshItems(server, seen);
+			this.refreshItems(server, seen, lookedAt);
 		}
 		this.keepScan(server, seen, error);
 		// the server answered: its disks are read with the scan (never more than once a minute, and never a reason to fail)
@@ -1420,12 +1423,21 @@ export class ServersService {
 	/**
 	 * Brings the items of a server up to what a scan saw: volumes and containers that have new names since a redeploy, and volumes
 	 * and bind mounts an app got since. An app docker could not read in full, or that is not there, keeps what it has; so does an
-	 * item with a backup or restore running (the backup does this itself).
+	 * item with a backup or restore running (the backup does this itself), or one that ran since the look, which is older then.
 	 */
-	private refreshItems(server: ServerRecord, seen: ServerLook): void {
+	private refreshItems(
+		server: ServerRecord,
+		seen: ServerLook,
+		lookedAt: number,
+	): void {
 		for (const itemId of this.itemsOf(server.id)) {
 			const row = this.d.items.get(itemId);
-			if (!row || row.kind === "server-folders" || this.d.busy(itemId))
+			if (
+				!row ||
+				row.kind === "server-folders" ||
+				this.d.busy(itemId) ||
+				this.d.ranSince(itemId, lookedAt)
+			)
 				continue;
 			const config = row.config as { project?: string; container?: string };
 			const found =
