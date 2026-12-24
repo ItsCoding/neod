@@ -36,6 +36,10 @@ body=$(while IFS= read -r line; do
 	[ -z "$line" ] && break
 	printf '%s\\n' "$line"
 done)
+# an answer that stops before its length
+case "$request" in
+	*' /broken'*) printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\nContent-Length: 4096\\r\\n\\r\\nhalf'; exit 0 ;;
+esac
 printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\nContent-Length: %s\\r\\n\\r\\n%s' "\${#body}" "$body"
 `;
 
@@ -356,6 +360,24 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 			expect(got.status, host).toBe(200);
 			expect(passIn(got.body), `${host} ${test}`).toEqual(passes);
 		}
+	});
+
+	it("the log of an answer that stops early holds neither the names nor the pass", () => {
+		const since = sh("date +%s").trim();
+		const journal = `journalctl -u neo-login-caddy --no-pager --since=@${since}`;
+		for (const version of ["--http1.1", "--http2"])
+			curl(APP, "/broken", [version, "-H", "Cookie: test=full"]);
+		sh(
+			`for i in $(seq 1 20); do ${journal} | grep -q 'aborting with incomplete response' && break; sleep 0.5; done`,
+		);
+		const written = sh(journal);
+		// the line is there, or this proves nothing
+		expect(written).toContain("aborting with incomplete response");
+		for (const value of [PASS, "owner@example.test", "Ren%C3%A9"])
+			expect(written).not.toContain(value);
+		expect(written.toLowerCase()).not.toMatch(
+			/"(remote[-_](user|email|name|groups)|x[-_]neo[-_]jwt[-_]assertion)"/,
+		);
 	});
 
 	// What neod's hosts refuse they refuse with a page of their own, so Caddy must hand all of it to them.
