@@ -388,3 +388,92 @@ describe("Escape on the offer while the window has a dialog open", () => {
 		expect(screen.queryByRole("textbox", { name: "Session name" })).toBeNull();
 	});
 });
+
+describe("a drag of a miniature, or of a Dock icon", () => {
+	it("holds the desktop keys while a miniature is carried in all desktops", () => {
+		const d = setup();
+		d.key("ArrowUp", { altKey: true });
+		const mini = screen.getByRole("button", { name: /^Long list, Desktop 1/ });
+		fireEvent.pointerDown(mini, {
+			button: 0,
+			pointerId: 1,
+			clientX: 10,
+			clientY: 10,
+		});
+		act(() => {
+			fireEvent.pointerMove(mini, {
+				pointerId: 1,
+				clientX: 300,
+				clientY: 200,
+			});
+		});
+		d.key("ArrowRight", { altKey: true });
+		expect(d.state().desk).toBe(1);
+		expect(
+			screen.queryByRole("dialog", { name: "All desktops" }),
+		).not.toBeNull();
+		// Escape takes the miniature back; the next one closes the overview.
+		d.key("Escape");
+		expect(d.controller.drag.get().dragging).toBe(false);
+		d.key("Escape");
+		expect(screen.queryByRole("dialog", { name: "All desktops" })).toBeNull();
+	});
+
+	it("ends the drag of a miniature whose window closes under the pointer", () => {
+		const d = setup();
+		d.key("ArrowUp", { altKey: true });
+		const mini = screen.getByRole("button", { name: /^Long list, Desktop 1/ });
+		fireEvent.pointerDown(mini, {
+			button: 0,
+			pointerId: 1,
+			clientX: 10,
+			clientY: 10,
+		});
+		act(() => {
+			fireEvent.pointerMove(mini, {
+				pointerId: 1,
+				clientX: 300,
+				clientY: 200,
+			});
+		});
+		act(() =>
+			d.controller.store.dispatch({ type: "close", id: d.win("list").id }),
+		);
+		act(() => {
+			fireEvent.pointerUp(document.body, { pointerId: 1 });
+		});
+		expect(d.controller.drag.get().dragging).toBe(false);
+	});
+
+	it("ends the drag of a Dock icon that goes away under the pointer", () => {
+		const d = setup();
+		const icon = d.dock().getByRole("button", { name: "Long list" });
+		// Not pinned, so its last window takes the icon with it.
+		act(() => d.controller.pins.set(["counter"]));
+		const running = d.dock().getByRole("button", { name: "Long list" });
+		expect(icon).toBeDefined();
+		fireEvent.pointerDown(running, {
+			button: 0,
+			pointerId: 1,
+			clientX: 500,
+			clientY: 680,
+		});
+		document.elementFromPoint = () => document.body;
+		act(() => {
+			fireEvent.pointerMove(running, {
+				pointerId: 1,
+				clientX: 560,
+				clientY: 600,
+			});
+		});
+		expect(d.controller.drag.get().dragging).toBe(true);
+		act(() =>
+			d.controller.store.dispatch({ type: "close", id: d.win("list").id }),
+		);
+		expect(running.isConnected).toBe(false);
+		act(() => {
+			fireEvent.pointerUp(document.body, { pointerId: 1 });
+		});
+		expect(d.controller.drag.get().dragging).toBe(false);
+	});
+});

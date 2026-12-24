@@ -194,6 +194,10 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 				Math.hypot(e.clientX - from.x, e.clientY - from.y) < DRAG_THRESHOLD
 			)
 				return;
+			if (!started) {
+				// Carried, as a window: the desktop keys wait.
+				controller.drag.set({ dragging: true, snap: null });
+			}
 			started = true;
 			carrying.current = true;
 			setCarried({
@@ -205,19 +209,24 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 		};
 		const end = (drop: PointerEvent | null) => {
 			mini.removeEventListener("pointermove", move_);
-			mini.removeEventListener("pointerup", up);
-			mini.removeEventListener("pointercancel", cancel);
+			window.removeEventListener("pointerup", up, true);
+			window.removeEventListener("pointercancel", cancel, true);
 			document.removeEventListener("keydown", onKey, true);
 			carrying.current = false;
 			setCarried(null);
 			if (!started) return;
+			controller.drag.set({ dragging: false, snap: null });
 			dragged.current = true;
 			const target = drop ? cardAt(drop.clientX, drop.clientY) : null;
 			// The miniature is made anew in its card: it keeps the keyboard.
 			if (target !== null) move(id, target, id);
 		};
-		const up = (e: PointerEvent) => end(e);
-		const cancel = () => end(null);
+		const up = (e: PointerEvent) => {
+			if (e.pointerId === pointerId) end(e);
+		};
+		const cancel = (e: PointerEvent) => {
+			if (e.pointerId === pointerId) end(null);
+		};
 		const onKey = (e: globalThis.KeyboardEvent) => {
 			if (e.key !== "Escape") return;
 			e.preventDefault();
@@ -225,8 +234,9 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 			end(null);
 		};
 		mini.addEventListener("pointermove", move_);
-		mini.addEventListener("pointerup", up);
-		mini.addEventListener("pointercancel", cancel);
+		// On the window: the drag still ends when the miniature goes away (its window closed).
+		window.addEventListener("pointerup", up, true);
+		window.addEventListener("pointercancel", cancel, true);
 		document.addEventListener("keydown", onKey, true);
 	}
 
