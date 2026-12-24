@@ -890,7 +890,8 @@ export class StackService {
 		const out = new Map<string, ContainerRecord[]>();
 		let all: ContainerRecord[] = [];
 		try {
-			all = await this.opts.docker.containers({ all: true });
+			// only shown (and asked for the names): one container Docker cannot inspect must not empty every stack
+			all = await this.opts.docker.containers({ all: true, partial: true });
 		} catch (error) {
 			this.opts.onError?.(error);
 		}

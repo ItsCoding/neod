@@ -262,6 +262,60 @@ describe("arguments", () => {
 	});
 });
 
+describe("one container that cannot be inspected", () => {
+	const silence = () =>
+		Object.assign(new Error("docker did not finish in time"), {
+			code: "UNAVAILABLE",
+		});
+	const good = "a".repeat(64);
+	const hung = "b".repeat(64);
+	const inspected = (id: string) => ({
+		Id: id,
+		Name: "/web",
+		State: { Status: "running", Running: true },
+		Config: { Image: "nginx:1.29", Labels: {} },
+	});
+	/** `docker inspect` of anything with `hung` in it does not end in time. */
+	const daemon = () =>
+		driver((args) => {
+			if (args[0] === "inspect") {
+				if (args.includes(hung)) throw silence();
+				return { stdout: JSON.stringify(args.slice(4).map(inspected)) };
+			}
+			if (args.includes("--quiet")) return { stdout: `${good}\n${hung}\n` };
+			return {
+				stdout: `${hung}\tshop-db-1\trunning\tpostgres:17\tshop\tdb\tshop\n`,
+			};
+		});
+
+	test("fails the list, for a caller that has to know every container", async () => {
+		const { docker } = daemon();
+		await expect(docker.containers({ all: true })).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+	});
+
+	test("is filled in from `docker ps` for a caller that only shows the list", async () => {
+		const { docker, calls } = daemon();
+		const list = await docker.containers({ all: true, partial: true });
+		expect(list.map((c) => c.name)).toEqual(["web", "shop-db-1"]);
+		expect(list[1]).toMatchObject({
+			id: hung,
+			state: "running",
+			image: "postgres:17",
+			project: "shop",
+			service: "db",
+			labels: { "dev.neo.stack": "shop" },
+			health: null,
+			ports: [],
+		});
+		// what is not known stays unsaid: without mounts and privileges it is judged as risky
+		expect(list[1]?.mounts).toBeUndefined();
+		expect(list[1]?.security).toBeUndefined();
+		expect(calls.at(-1)?.args).toContain(`id=${hung}`);
+	});
+});
+
 describe("info", () => {
 	test("reads the versions and the firewall backend", async () => {
 		const info = readFileSync(
