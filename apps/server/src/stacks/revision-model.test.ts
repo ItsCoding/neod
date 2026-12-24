@@ -58,3 +58,20 @@ test("an env_file of the stack's folder written in full still makes a model", as
 test("one of another folder makes none", async () => {
 	expect(await remade((folder) => join(folder, "../other/app.env"))).toBeNull();
 });
+
+test("the call for an old revision works in the private folder and may read the stack's folder", async () => {
+	const compose = h.host.docker.compose;
+	const real = compose.config.bind(compose);
+	const asked: Parameters<typeof real>[0][] = [];
+	compose.config = (project, o) => {
+		asked.push(project);
+		return real(project, o);
+	};
+	await remade((folder) => join(folder, "app.env"));
+	const folder = h.service.layoutOf(
+		h.service.store.byName("mine") as StackRow,
+	).projectDir;
+	const last = asked.at(-1);
+	expect(last?.directory).toBe(join(folder, "../work"));
+	expect(last?.reads).toEqual([folder]);
+});

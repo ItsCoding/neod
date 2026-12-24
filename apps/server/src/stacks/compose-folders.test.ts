@@ -125,6 +125,39 @@ describe("every Compose project names its folders", () => {
 		}
 	});
 
+	test("the editor's check of a git stack: the checkout, not only the folder of the compose file", async () => {
+		await h.service.create(inlineInput("news", { compose: SIMPLE_COMPOSE }));
+		const made = h.service.store.byName("news") as StackRow;
+		h.service.store.update(
+			made.id,
+			{
+				source: {
+					kind: "git",
+					url: "https://example.test/repo.git",
+					branch: "main",
+					composePath: "deploy/compose.yaml",
+					auth: "none",
+					allowLan: false,
+				},
+			},
+			h.now.value,
+		);
+		const row = h.service.store.byName("news") as StackRow;
+		const l = h.service.layoutOf(row);
+		mkdirSync(l.composeDir, { recursive: true });
+		writeFileSync(l.composeFile, SIMPLE_COMPOSE);
+		const from = calls.length;
+		await h.service.validate({ name: "news", text: SIMPLE_COMPOSE });
+		const made2 = calls.slice(from);
+		expect(made2.length).toBeGreaterThan(0);
+		for (const { project } of made2) {
+			expect(project.directory).toBe(l.composeDir);
+			expect(project.directory).not.toBe(l.projectDir);
+			expect(project.root).toBe(l.projectDir);
+			expect(project.reads).toEqual([l.neoDir]);
+		}
+	});
+
 	test("an inline stack: check, deploy, actions, a second check and removal", async () => {
 		await h.service.create(inlineInput("blog", { compose: SIMPLE_COMPOSE }));
 		const row = h.service.store.byName("blog") as StackRow;

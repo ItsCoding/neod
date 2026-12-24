@@ -39,7 +39,7 @@ import { mockGatewayNet, mockIconGet, mockQueryA } from "./mock-net.js";
 import { NetflowsTestEnv } from "./netflows/test-env.js";
 import { hasPowerButton } from "./power/button.js";
 import { loadKeyFile } from "./secrets/keyfile.js";
-import { wallOptions } from "./stacks/wall-options.js";
+import { wallJobEnv, wallOptions } from "./stacks/wall-options.js";
 import { folderFailureText } from "./startup-error.js";
 import {
 	isStateLockedOrBroken,
@@ -498,9 +498,7 @@ const app = await createApp({
 						NEO_STACKS_ROOT: env.NEO_STACKS_ROOT,
 						NEO_STACKS_STATE: env.NEO_STACKS_STATE,
 						// the owner's switch for the limit on what Compose may open
-						...(process.env.NEO_COMPOSE_WALL
-							? { NEO_COMPOSE_WALL: process.env.NEO_COMPOSE_WALL }
-							: {}),
+						...wallJobEnv(process.env),
 						NEO_RESTIC_CACHE: env.NEO_RESTIC_CACHE,
 						// G1-8 m-29: neo's folders, so the deploy-time gate refuses them as bind sources where neo.env puts them
 						NEO_JOBS_DIR: env.NEO_JOBS_DIR,

@@ -15,3 +15,10 @@ export function wallOptions(
 		...(never.length > 0 ? { wallNever: never } : {}),
 	};
 }
+
+/** The owner's switch as the server hands it to its jobs, which do not read neo.env: the variable as written, or nothing. */
+export function wallJobEnv(
+	env: Record<string, string | undefined>,
+): Record<string, string> {
+	return env.NEO_COMPOSE_WALL ? { NEO_COMPOSE_WALL: env.NEO_COMPOSE_WALL } : {};
+}
