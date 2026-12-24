@@ -7,7 +7,7 @@ import {
 	RouteSlot,
 } from "./gateway.js";
 import { ExistingMachineName } from "./machines.js";
-import { ServiceName, StackName } from "./stack-names.js";
+import { ServiceName, ShownStackId, StackName } from "./stack-names.js";
 import { EpochMs } from "./terminal.js";
 
 export const DnsLabel = z
@@ -198,6 +198,7 @@ export type InternalRemoveInput = z.infer<typeof InternalRemoveInput>;
 
 export const SetDirectInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	enabled: z.boolean(),
 	service: ServiceName,
 	containerPort: Port,
@@ -207,6 +208,7 @@ export type SetDirectInput = z.infer<typeof SetDirectInput>;
 
 export const SetLanAccessInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	enabled: z.boolean(),
 });
 export type SetLanAccessInput = z.infer<typeof SetLanAccessInput>;

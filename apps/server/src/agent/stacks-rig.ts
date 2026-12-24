@@ -62,9 +62,13 @@ export function testStacks(
 		docker?: DockerDriver;
 		/** The box's `/srv/stacks`: the same path as on the server that plans for it, as on real boxes. */
 		projects?: string;
+		/** Where the box's own folders are made (default: the OS temp directory, which `stop` cleans). */
+		base?: string;
 	} = {},
 ): TestStacks {
-	const base = realpathSync(mkdtempSync(join(tmpdir(), "neo-box-stacks-")));
+	const base = realpathSync(
+		mkdtempSync(join(o.base ?? tmpdir(), "neo-box-stacks-")),
+	);
 	const real = o.docker ?? createMockDocker({ seed: "box-2" });
 	const roots = {
 		projects: o.projects ?? join(base, "projects"),

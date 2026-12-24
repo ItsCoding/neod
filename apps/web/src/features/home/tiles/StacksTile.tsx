@@ -1,12 +1,15 @@
 import type { Stack, StackState } from "@neo/shared";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/empty";
 import { StatusDot } from "@/components/ui/status-dot";
-import { stackHref, stateBadge } from "@/features/docker/format";
+import { isAway, stackHref } from "@/features/docker/format";
+import { stackBox, stackStatus } from "@/features/docker/stack-box";
 import { useStacks } from "@/features/docker/useStacks";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { More, RowLink, rowsFor, TileHead } from "./parts";
 import type { TileDef } from "./registry";
 
@@ -29,6 +32,7 @@ export const worstStacksFirst = (stacks: Stack[]): Stack[] =>
 
 function StacksBody({ size }: { size: string }) {
 	const { stacks, status } = useStacks();
+	const boxes = useMachineBoxes(stacks.some((s) => s.box !== undefined));
 	if (status === "loading")
 		return (
 			<div className="hm-body" aria-busy="true">
@@ -46,8 +50,11 @@ function StacksBody({ size }: { size: string }) {
 				</Button>
 			</div>
 		);
-	const up = stacks.filter((s) => s.state === "running").length;
-	const looping = stacks.filter((s) => s.state === "crashloop").length;
+	// nothing is known of a stack whose box is away: it is neither up nor looping
+	const up = stacks.filter((s) => s.state === "running" && !isAway(s)).length;
+	const looping = stacks.filter(
+		(s) => s.state === "crashloop" && !isAway(s),
+	).length;
 	const sorted = worstStacksFirst(stacks);
 	const shown = sorted.slice(0, rowsFor(size, 2, size === "2x2" ? 9 : 6));
 	return (
@@ -67,12 +74,20 @@ function StacksBody({ size }: { size: string }) {
 			</div>
 			<ul className="hm-list">
 				{shown.map((s) => {
-					const badge = stateBadge(s.state, s.sleep);
+					const badge = stackStatus(s, boxes);
+					const far = stackBox(s, boxes);
 					return (
-						<li key={s.id}>
+						<li
+							key={s.id}
+							{...colourMark(
+								boxes.multi
+									? boxes.byId.get(s.box ?? "local")?.color
+									: undefined,
+							)}
+						>
 							<RowLink
 								href={
-									s.state === "crashloop"
+									s.state === "crashloop" && !far?.away
 										? stackHref(s.name, "logs")
 										: stackHref(s.name)
 								}
@@ -83,6 +98,7 @@ function StacksBody({ size }: { size: string }) {
 									<StatusDot kind={badge.kind} />
 								)}
 								<span className="hm-rn">{s.name}</span>
+								{far ? <span className="hm-rbox">{far.name}</span> : null}
 								<span className={`hm-rs is-${badge.kind}`}>{badge.label}</span>
 							</RowLink>
 						</li>

@@ -10,6 +10,16 @@ const state = vi.hoisted(() => ({
 	machines: { machines: [] as unknown[], status: "live" },
 	stacks: { stacks: [] as unknown[], status: "live" },
 	features: ["machines", "docker"] as string[],
+	boxes: {
+		multi: false,
+		boxes: [] as unknown[],
+		byId: new Map<string, unknown>(),
+		local: undefined as unknown,
+	},
+}));
+
+vi.mock("@/features/machines/useMachineBoxes", () => ({
+	useMachineBoxes: () => state.boxes,
 }));
 
 vi.mock("@/features/machines/useMachines", () => ({
@@ -42,6 +52,7 @@ beforeEach(() => {
 	state.machines = { machines: [], status: "live" };
 	state.stacks = { stacks: [], status: "live" };
 	state.features = ["machines", "docker"];
+	state.boxes = { multi: false, boxes: [], byId: new Map(), local: undefined };
 });
 
 describe("an empty host: Start with", () => {
@@ -127,5 +138,39 @@ describe("Machines and Stacks with something to say", () => {
 		);
 		expect(container.querySelector("[aria-busy='true']")).not.toBeNull();
 		expect(screen.queryByText("No machines yet.")).toBeNull();
+	});
+});
+
+describe("Stacks with a second box", () => {
+	it("names the box of a stack on it, and counts none of an away one as up", () => {
+		const local = { id: "local", name: "neo-host", link: "online" };
+		const far = { id: "box-00000b02", name: "box-2", link: "offline" };
+		state.boxes = {
+			multi: true,
+			boxes: [local, far],
+			byId: new Map([
+				[local.id, local],
+				[far.id, far],
+			]),
+			local,
+		};
+		state.stacks = {
+			status: "live",
+			stacks: [
+				stack("media", "running"),
+				{ ...stack("notes", "stopped"), box: far.id, offlineSince: 1 },
+			],
+		};
+		const Tile = stacksTile.component;
+		const { container } = show(
+			<Tile size="2x2" config={undefined} editing={false} />,
+		);
+		expect(container.querySelector(".hm-big")?.textContent).toBe("1of 2 up");
+		const row = screen.getByRole("link", { name: /notes/ });
+		expect(within(row).getByText("box-2")).toBeTruthy();
+		expect(within(row).getByText("Offline")).toBeTruthy();
+		expect(screen.getByRole("link", { name: /media/ }).textContent).toBe(
+			"mediaRunning",
+		);
 	});
 });

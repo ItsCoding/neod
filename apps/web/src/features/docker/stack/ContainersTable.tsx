@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { Status } from "@/components/ui/status-dot";
 import { MiniBar, Table, Tile } from "@/components/ui/table";
+import { awayReason, keyOf } from "@/features/docker/boxes";
 import {
 	CONTAINER_PENDING_TEXT,
 	useContainerActions,
@@ -16,6 +17,7 @@ import {
 	formatUp,
 } from "@/features/docker/format";
 import { canOpenShell, useOpenShell } from "@/features/docker/open-shell";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useWideLayout } from "@/features/native/app-host";
 
 export function HealthCell({ c }: { c: Container }) {
@@ -47,16 +49,22 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 	const wide = useWideLayout();
 	const openShell = useOpenShell();
 	const { run, pending } = useContainerActions();
+	const boxes = useMachineBoxes(stack.box !== undefined);
+	/** Why a container of another box takes nothing now. */
+	const awayOf = (c: Container) => awayReason(c, boxes);
+	const busy = (c: Container) => pending.has(keyOf(c)) || Boolean(awayOf(c));
 	const act = (c: Container, action: "start" | "stop" | "restart") =>
 		run([c], action, { stack: stack.name });
 	/** The state cell: the pending word while a call runs for the row, else the container's state. */
 	const stateOf = (c: Container) => {
-		const op = pending.get(c.id);
+		const op = pending.get(keyOf(c));
 		if (op) return <Status kind="info">{CONTAINER_PENDING_TEXT[op]}</Status>;
+		if (awayOf(c)) return <Status kind="stopped">Offline</Status>;
 		const b = containerBadge(c);
 		return <Status kind={b.kind}>{b.label}</Status>;
 	};
 	const menu = (c: Container): MenuItem[] => [
+		...(awayOf(c) ? [{ heading: awayOf(c) as string }] : []),
 		{
 			label: "View logs",
 			icon: "file-text",
@@ -65,26 +73,26 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 		{
 			label: "Open shell",
 			icon: "terminal",
-			disabled: !canOpenShell(c),
+			disabled: !canOpenShell(c) || Boolean(awayOf(c)),
 			onSelect: () => void openShell(c),
 		},
 		{
 			label: "Restart",
 			icon: "restart",
-			disabled: pending.has(c.id),
+			disabled: busy(c),
 			onSelect: () => void act(c, "restart"),
 		},
 		isUp(c)
 			? {
 					label: "Stop",
 					icon: "stop",
-					disabled: pending.has(c.id),
+					disabled: busy(c),
 					onSelect: () => void act(c, "stop"),
 				}
 			: {
 					label: "Start",
 					icon: "play",
-					disabled: pending.has(c.id),
+					disabled: busy(c),
 					onSelect: () => void act(c, "start"),
 				},
 	];
@@ -237,6 +245,7 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 								icon="terminal"
 								aria-label={`Shell in ${c.name}`}
 								disabled={!canOpenShell(c)}
+								disabledReason={awayOf(c)}
 								onClick={() => void openShell(c)}
 							/>
 							<Button
@@ -245,8 +254,9 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 								iconOnly
 								icon="restart"
 								aria-label={`Restart ${c.name}`}
-								loading={pending.get(c.id) === "restart"}
-								disabled={pending.has(c.id)}
+								loading={pending.get(keyOf(c)) === "restart"}
+								disabled={busy(c)}
+								disabledReason={awayOf(c)}
 								onClick={() => void act(c, "restart")}
 							/>
 							<Button
@@ -256,9 +266,11 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 								icon={isUp(c) ? "stop" : "play"}
 								aria-label={`${isUp(c) ? "Stop" : "Start"} ${c.name}`}
 								loading={
-									pending.get(c.id) === "stop" || pending.get(c.id) === "start"
+									pending.get(keyOf(c)) === "stop" ||
+									pending.get(keyOf(c)) === "start"
 								}
-								disabled={pending.has(c.id)}
+								disabled={busy(c)}
+								disabledReason={awayOf(c)}
 								onClick={() => void act(c, isUp(c) ? "stop" : "start")}
 							/>
 						</div>

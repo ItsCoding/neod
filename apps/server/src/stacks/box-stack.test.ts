@@ -10,14 +10,17 @@ import {
 import { join } from "node:path";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { stackPendingChange } from "../db/schema.js";
+import { Publishing } from "../publishing/service.js";
 import {
 	BOX_ADDRESS,
 	type BoxHarness,
 	boxHarness,
 	boxInput,
 } from "./box-test-support.js";
+import { ProxyIpam } from "./ipam.js";
 import { leaks, PLANTED } from "./secrets-test-support.js";
-import { opId, shownBy, waitFor } from "./test-support.js";
+import { inlineInput, opId, shownBy, waitFor } from "./test-support.js";
 
 // A stack on another box, from `create` to a settled deploy, and what is refused for it.
 
@@ -607,5 +610,149 @@ describe("a stack on another box", () => {
 			expect((await deploy()).revision?.result).toBe("succeeded");
 			expect(existsSync(note)).toBe(false);
 		});
+	});
+});
+
+describe("the direct port of an app on another box", () => {
+	let publishing: Publishing;
+	beforeEach(() => {
+		publishing = new Publishing({
+			db: t.h.db,
+			stacks: service(),
+			gateway: undefined,
+			ipam: new ProxyIpam(t.h.db, "172.30.0.0/16"),
+			docker: t.h.host.docker,
+			clock: () => t.h.now.value,
+			proxySubnet: "172.30.0.0/16",
+			lanSubnet: "172.29.0.0/16",
+			lanIp: () => "192.168.1.50",
+			onError: () => {},
+		});
+		publishing.start();
+	});
+	afterEach(() => publishing.stop());
+
+	const wanted = (hostPort: number) => ({
+		service: "web",
+		containerPort: 80,
+		hostPort,
+	});
+	const set = (name: string, hostPort: number) =>
+		publishing.setDirect({ name, enabled: true, ...wanted(hostPort) });
+	const listed = async (name: string) =>
+		(await service().list()).find((s) => s.name === name);
+
+	test("may be a port neod listens on here, once per box", async () => {
+		await service().create(boxInput("web"));
+		await service().create(boxInput("two"));
+		await expect(set("web", 8080)).resolves.toMatchObject({
+			direct: { hostPort: 8080, url: `http://${BOX_ADDRESS}:8080` },
+		});
+		await expect(set("two", 8080)).rejects.toMatchObject({ code: "CONFLICT" });
+		// this server's own apps are still refused neod's ports
+		await service().create(inlineInput("here"));
+		await expect(set("here", 8080)).rejects.toThrow(/used by neod itself/);
+	});
+
+	test("is made with the stack and opened by its first deploy", async () => {
+		await service().create(boxInput("web", { direct: wanted(8080) }));
+		expect(rowOf().direct).toEqual(wanted(8080));
+		expect(await listed("web")).toMatchObject({ directPort: "8080" });
+		// nothing was deployed yet, so nothing listens there
+		expect((await listed("web"))?.directPending).toBe(true);
+		t.stacks.listening.add(8080);
+		const busy = await deploy();
+		expect(busy.revision?.note).toContain("8080");
+		// a first deploy that failed opened nothing either: the port may be another app's
+		expect((await listed("web"))?.directPending).toBe(true);
+		t.stacks.listening.delete(8080);
+		await deploy();
+		await waitFor(
+			async () => (await listed("web"))?.directPending === undefined,
+			"the port is said to be open",
+		);
+	});
+
+	test("is refused with the stack where it cannot be had, and nothing stays", async () => {
+		await service().create(boxInput("web", { direct: wanted(8080) }));
+		await expect(
+			service().create(boxInput("two", { direct: wanted(8080) })),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		await expect(
+			service().create(inlineInput("here", { direct: wanted(9000) })),
+		).rejects.toMatchObject({ code: "INVALID" });
+		await expect(
+			service().create(
+				boxInput("three", {
+					direct: { service: "nope", containerPort: 80, hostPort: 9001 },
+				}),
+			),
+		).rejects.toThrow(/no service named nope/);
+		for (const name of ["two", "here", "three"])
+			expect(service().store.byName(name)).toBeFalsy();
+	});
+
+	test("is said to be waiting until a deploy has opened it", async () => {
+		await service().create(boxInput("web"));
+		await deploy();
+		await set("web", 18081);
+		expect(await listed("web")).toMatchObject({ directPending: true });
+		await deploy();
+		await waitFor(
+			() => t.h.db.select().from(stackPendingChange).all().length === 0,
+			"the pending change is gone",
+		);
+		expect((await listed("web"))?.directPending).toBeUndefined();
+	});
+
+	test("nothing is done to a stack made again under the name of the one looked at", async () => {
+		await service().create(boxInput("web"));
+		const old = "0".repeat(12) as never;
+		const again = /deleted and made again/;
+		await expect(
+			service().action({
+				name: "web" as never,
+				id: old,
+				action: "down",
+				opId: opId(),
+			}),
+		).rejects.toThrow(again);
+		await expect(
+			service().deploy({
+				name: "web" as never,
+				id: old,
+				opId: opId(),
+				acknowledge: [],
+			}),
+		).rejects.toThrow(again);
+		await expect(
+			service().rollback({
+				name: "web" as never,
+				id: old,
+				rev: 1,
+				opId: opId(),
+			}),
+		).rejects.toThrow(again);
+		await expect(
+			service().delete({
+				name: "web" as never,
+				id: old,
+				confirm: "web",
+				removeVolumes: false,
+				removeProjectDir: false,
+				opId: opId(),
+			}),
+		).rejects.toThrow(again);
+		expect(t.stacks.ups).toEqual([]);
+		expect(service().store.byName("web")).toBeTruthy();
+		await expect(
+			service().deploy({
+				name: "web" as never,
+				id: rowOf().id as never,
+				opId: opId(),
+				acknowledge: [],
+				shown: await shownBy(service(), "web"),
+			}),
+		).resolves.toMatchObject({ rev: 1 });
 	});
 });

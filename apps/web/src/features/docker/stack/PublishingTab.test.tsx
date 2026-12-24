@@ -476,6 +476,7 @@ describe("PublishingTab", () => {
 		);
 		await waitFor(() => expect(mocks.setDirect).toHaveBeenCalledTimes(1));
 		expect(mocks.setDirect.mock.calls[0]?.[0]).toMatchObject({
+			id: jellyfin.id,
 			enabled: true,
 			containerPort: 8096,
 			hostPort: 8096,
@@ -495,6 +496,7 @@ describe("PublishingTab", () => {
 		await waitFor(() =>
 			expect(mocks.setLan).toHaveBeenCalledWith({
 				name: "webapp",
+				id: WEB_DETAIL.id,
 				enabled: true,
 			}),
 		);
