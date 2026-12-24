@@ -1,0 +1,206 @@
+import { NOTE_COPY } from "@neo/shared";
+import { describe, expect, it } from "vitest";
+import { buildCopy, hasOwnPicture, type PictureBytes } from "./copy-pictures";
+
+const url = (n: number) => `/api/notes/files/${String(n).padStart(12, "0")}`;
+const img = (n: number, more: object = {}) => ({
+	type: "img",
+	url: url(n),
+	children: [{ text: "" }],
+	...more,
+});
+const p = (text: string, more: object = {}) => ({
+	type: "p",
+	children: [{ text }],
+	...more,
+});
+const bytes = (size = 3, name?: string): PictureBytes => ({
+	src: "data:image/png;base64,AAAA",
+	bytes: size,
+	name,
+});
+const parse = (html: string) =>
+	new DOMParser().parseFromString(html, "text/html");
+
+describe("hasOwnPicture", () => {
+	it("only for pictures the page shows, at any depth", () => {
+		expect(hasOwnPicture([p("a")])).toBe(false);
+		expect(
+			hasOwnPicture([
+				{
+					type: "img",
+					url: "https://example.com/x.png",
+					children: [{ text: "" }],
+				},
+			]),
+		).toBe(false);
+		expect(hasOwnPicture([{ type: "column_group", children: [img(1)] }])).toBe(
+			true,
+		);
+	});
+});
+
+describe("buildCopy", () => {
+	it("text with two pictures: data pictures that name their line, one line per picture", () => {
+		const made = buildCopy(
+			[
+				p("Before"),
+				img(1, { name: "boat.jpg" }),
+				p("Between"),
+				img(2, { caption: [{ text: "The [big]\nharbour" }] }),
+				p("After"),
+			],
+			"ENC",
+			() => bytes(),
+		);
+		expect(made.text).toBe(
+			"Before\n[Image: boat.jpg]\nBetween\n[Image: The (big) harbour]\nAfter",
+		);
+		const doc = parse(made.html);
+		const images = [...doc.querySelectorAll("img")];
+		expect(images.map((i) => i.getAttribute("data-neo-image-line"))).toEqual([
+			"1",
+			"3",
+		]);
+		expect(images.map((i) => i.getAttribute("src"))).toEqual([
+			"data:image/png;base64,AAAA",
+			"data:image/png;base64,AAAA",
+		]);
+		expect(doc.querySelector("figcaption")?.textContent).toBe(
+			"The [big]\nharbour",
+		);
+		expect(made.html).not.toContain("/api/notes/files/");
+		// Slate's own fragment travels with it, so a paste into a note works as before.
+		expect(
+			doc
+				.querySelector("[data-slate-fragment]")
+				?.getAttribute("data-slate-fragment"),
+		).toBe("ENC");
+		expect(made.tooMany + made.notLoaded).toBe(0);
+	});
+
+	it("names a picture without caption or file name, and takes the name the server sent", () => {
+		const made = buildCopy([img(1), img(2, { name: "" })], "E", (node) =>
+			bytes(3, node.url === url(2) ? "sent.png" : undefined),
+		);
+		expect(made.text).toBe("[Image: picture]\n[Image: sent.png]");
+	});
+
+	it("keeps the formatting, and what a page holds is text, never markup", () => {
+		const made = buildCopy(
+			[
+				{ type: "h2", children: [{ text: "Head" }] },
+				{
+					type: "p",
+					children: [
+						{ text: "bold", bold: true },
+						{ text: " <img src=x onerror=alert(1)> " },
+						{
+							type: "a",
+							url: "https://example.com/",
+							children: [{ text: "link" }],
+						},
+						{
+							type: "a",
+							url: "javascript:alert(1)",
+							children: [{ text: "bad" }],
+						},
+					],
+				},
+				p("one", { indent: 1, listStyleType: "disc" }),
+				p("two", { indent: 2, listStyleType: "disc" }),
+				p("done", { indent: 1, listStyleType: "todo", checked: true }),
+				{
+					type: "code_block",
+					children: [
+						{ type: "code_line", children: [{ text: "a = 1" }] },
+						{ type: "code_line", children: [{ text: "b = 2" }] },
+					],
+				},
+				{
+					type: "table",
+					children: [
+						{
+							type: "tr",
+							children: [
+								{ type: "td", children: [p("x")] },
+								{ type: "td", children: [p("y")] },
+							],
+						},
+					],
+				},
+				img(1),
+			],
+			"E",
+			() => bytes(),
+		);
+		const doc = parse(made.html);
+		expect(doc.querySelector("h2")?.textContent).toBe("Head");
+		expect(doc.querySelector("strong")?.textContent).toBe("bold");
+		expect(doc.querySelectorAll("img")).toHaveLength(1);
+		expect(
+			[...doc.querySelectorAll("a")].map((a) => a.getAttribute("href")),
+		).toEqual(["https://example.com/"]);
+		expect(doc.querySelectorAll("ul ul li")).toHaveLength(1);
+		expect(doc.querySelector("pre")?.textContent).toBe("a = 1\nb = 2");
+		expect(doc.querySelectorAll("td")).toHaveLength(2);
+		expect(made.text).toBe(
+			"Head\nbold <img src=x onerror=alert(1)> linkbad\none\ntwo\ndone\na = 1\nb = 2\nx\ty\n[Image: picture]",
+		);
+		expect(doc.querySelector("img")?.getAttribute("data-neo-image-line")).toBe(
+			"8",
+		);
+	});
+
+	it("counts lines through a soft break and a table with a picture", () => {
+		const made = buildCopy(
+			[
+				p("a\nb"),
+				{
+					type: "table",
+					children: [
+						{
+							type: "tr",
+							children: [
+								{ type: "td", children: [p("x")] },
+								{ type: "td", children: [img(1)] },
+							],
+						},
+					],
+				},
+			],
+			"E",
+			() => bytes(),
+		);
+		expect(made.text.split("\n")).toEqual(["a", "b", "x", "[Image: picture]"]);
+		expect(
+			parse(made.html)
+				.querySelector("img")
+				?.getAttribute("data-neo-image-line"),
+		).toBe("3");
+	});
+
+	it("leaves out what is over 10 pictures or 20 MB, keeping its line", () => {
+		const eleven = Array.from({ length: 11 }, (_, i) => img(i));
+		const many = buildCopy(eleven, "E", () => bytes());
+		expect(parse(many.html).querySelectorAll("img")).toHaveLength(
+			NOTE_COPY.MAX_IMAGES,
+		);
+		expect(many.text.split("\n")).toHaveLength(11);
+		expect(many.tooMany).toBe(1);
+
+		const big = buildCopy([img(1), img(2), img(3)], "E", (node) =>
+			bytes(node.url === url(2) ? NOTE_COPY.MAX_BYTES : 10),
+		);
+		expect(parse(big.html).querySelectorAll("img")).toHaveLength(2);
+		expect(big.tooMany).toBe(1);
+		expect(big.text.split("\n")).toHaveLength(3);
+	});
+
+	it("a picture that is not loaded is left out and counted", () => {
+		const made = buildCopy([p("a"), img(1)], "E", () => null);
+		expect(parse(made.html).querySelector("img")).toBeNull();
+		expect(made.notLoaded).toBe(1);
+		expect(made.text).toBe("a\n[Image: picture]");
+	});
+});

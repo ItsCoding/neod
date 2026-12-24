@@ -12,6 +12,7 @@ import { NotesEditorKit } from "./plugins";
 import { Editor, EditorContainer } from "./ui/editor";
 import { RemoteCursors } from "./ui/remote-cursors";
 import { TooltipProvider } from "./ui/tooltip";
+import { useCopyPictures } from "./use-copy-pictures";
 import { type NoteDoc, type NoteDocOptions, useNoteDoc } from "./useNoteDoc";
 import "./editor.css";
 
@@ -55,6 +56,16 @@ export function CollabBanner({ state }: { state: CollabState }) {
 	}
 }
 
+/** The editable area. Copying from it takes the pictures along. */
+function EditorSurface() {
+	const copy = useCopyPictures();
+	return (
+		<EditorContainer className="notes-editor" {...copy}>
+			<Editor aria-label="Note text" />
+		</EditorContainer>
+	);
+}
+
 const FINAL: readonly CollabState[] = ["gone", "signed-out", "too-big"];
 
 /** The editor of one note over a local document: no network. Used for previews and tests. */
@@ -85,9 +96,7 @@ export function LocalNoteEditor({
 					onChange={({ value: next }) => onChange?.(next)}
 					readOnly={readOnly}
 				>
-					<EditorContainer className="notes-editor">
-						<Editor aria-label="Note text" />
-					</EditorContainer>
+					<EditorSurface />
 				</Plate>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
@@ -175,9 +184,7 @@ function CollabPlate({
 		<NoteEditorContext.Provider value={env}>
 			<TooltipProvider delayDuration={300}>
 				<Plate editor={editor} readOnly={readOnly}>
-					<EditorContainer className="notes-editor">
-						<Editor aria-label="Note text" />
-					</EditorContainer>
+					<EditorSurface />
 				</Plate>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
