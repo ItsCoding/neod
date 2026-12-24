@@ -298,7 +298,8 @@ export class DbStore {
 				!full &&
 				this.status === "ready" &&
 				want > (this.options.lightFrom ?? LIGHT_FROM) &&
-				this.sameQuestion(info.schema, viewId);
+				this.sameQuestion(info.schema, viewId) &&
+				!this.needsPageTitles(info.schema, viewId);
 			let part = await this.api.entries(this.entriesInput(viewId));
 			let entries = [...part.entries];
 			while (!light && entries.length < want && part.next) {
@@ -366,6 +367,22 @@ export class DbStore {
 			if (!lost(error)) this.purged.add(id);
 			return undefined;
 		}
+	}
+
+	/**
+	 * Whether what is shown depends on the titles of referenced pages (their order, or a search that looks in them): only
+	 * neod has all of those, so nothing of it is worked out here.
+	 */
+	private needsPageTitles(schema: DbSchema, viewId: string | null): boolean {
+		const pages = new Set(
+			schema.columns.filter((c) => c.type === "page").map((c) => c.id),
+		);
+		if (pages.size === 0) return false;
+		if (this.query.search.trim()) return true;
+		const view = schema.views.find((v) => v.id === viewId);
+		return (this.query.sorts ?? view?.sorts ?? []).some((s) =>
+			pages.has(s.column),
+		);
 	}
 
 	/** Whether the entries read so far were read for the same columns, filter and order. */
@@ -930,7 +947,12 @@ export class DbStore {
 			if (entry) extras.set(id, entry);
 		}
 		const rows = now?.list ?? [];
-		const here = this.complete && schema ? this.counted(schema, rows) : null;
+		const here =
+			this.complete &&
+			schema &&
+			!this.needsPageTitles(schema, this.viewId(schema))
+				? this.counted(schema, rows)
+				: null;
 		return {
 			status: this.status,
 			error: this.error,

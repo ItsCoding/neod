@@ -110,6 +110,41 @@ describe("changes from elsewhere", () => {
 		);
 	});
 
+	it("reads a long list anew when its order goes by the titles of pages, which only neod knows", async () => {
+		const entries = Array.from({ length: 250 }, (_, i) =>
+			fakeEntry(`E ${i}`, { [COST]: 1 }, String(i).padStart(4, "0")),
+		);
+		const { api, store } = await setup(entries, { lightFrom: 200 });
+		api.state = {
+			...api.state,
+			schema: {
+				...api.state.schema,
+				columns: [
+					...api.state.schema.columns,
+					{ id: "refaaaaaaaaa", name: "See", type: "page" },
+				],
+			},
+		};
+		store.setQuery({ sorts: [{ column: "refaaaaaaaaa", dir: "asc" }] });
+		await vi.waitFor(() => expect(store.getSnapshot().settled).toBe(true));
+		await vi.waitFor(() => expect(store.getSnapshot().hasMore).toBe(true));
+		await store.loadMore();
+		await store.loadMore();
+		expect(store.getSnapshot().rows).toHaveLength(250);
+		const before = api.called("entries").length;
+		api.remote([
+			{
+				op: "entry.set",
+				entry: (entries[249] as DbEntry).id,
+				column: COST,
+				value: 100,
+			},
+		]);
+		await vi.waitFor(() =>
+			expect(api.called("entries").length).toBe(before + 3),
+		);
+	});
+
 	it("does not read a long list page by page again for one change", async () => {
 		const entries = Array.from({ length: 250 }, (_, i) =>
 			fakeEntry(`E ${i}`, { [COST]: 1 }, String(i).padStart(4, "0")),
