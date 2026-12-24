@@ -15,7 +15,8 @@ type Json = Record<string, any>;
 const SIGN_IN = "/run/neo/app-login.sock";
 const CHECK = "/run/neo/svc-auth.sock";
 const names = GatewayNames.parse({ base: "example.net", sub: "lab" });
-const HSTS = "max-age=31536000";
+/** One day: how long a browser keeps to https, also after the feature is switched off (docs/app-login.md). */
+const HSTS = "max-age=86400";
 
 const route = (id: string, label: string, auth: RouteAuth): GatewayRoute => ({
 	id,
@@ -245,6 +246,14 @@ describe("Strict-Transport-Security", () => {
 		expect(hsts(routeFor("neo.lab.example.net"))).toEqual([HSTS]);
 		expect(hsts(routeFor("login.lab.example.net"))).toEqual([HSTS]);
 		expect(hsts(routeFor("neo.example.net", "tunnel"))).toEqual([HSTS]);
+	});
+
+	// an owner without the feature keeps what the released version answers: no name is held to https
+	test("on no answer without the feature", () => {
+		const { appLogin: _, ...without } = input;
+		expect(JSON.stringify(buildCaddyConfig(without))).not.toContain(
+			"Strict-Transport-Security",
+		);
 	});
 
 	test("not on an app", () => {

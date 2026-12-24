@@ -305,7 +305,7 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 	});
 
 	it("the sign-in host is neod's, and both it and the panel send HSTS for their own name only", () => {
-		const hsts = "strict-transport-security: max-age=31536000";
+		const hsts = "strict-transport-security: max-age=86400";
 		const signIn = ask("login.lab.example.test", "/start", FORGED);
 		expect(signIn.body.join("")).toBe("sign-in");
 		expect(signIn.head.split("\n")).toContain(hsts);

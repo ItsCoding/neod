@@ -313,12 +313,16 @@ function reverseProxy(
 	return handler;
 }
 
-/** Browsers keep to https for this host from then on. This host only. */
+/**
+ * Browsers keep to https for this host from then on. This host only, and only with sign-in to apps: without the feature
+ * no name is held to https. One day for a start: a browser that saw it keeps to https that long, also after the feature is
+ * switched off, and nothing neod sends then takes it back (docs/app-login.md).
+ */
 const HSTS = {
 	handler: "headers",
 	response: {
 		deferred: true,
-		set: { "Strict-Transport-Security": ["max-age=31536000"] },
+		set: { "Strict-Transport-Security": ["max-age=86400"] },
 	},
 };
 
@@ -353,6 +357,8 @@ function route(
 	host: string,
 	upstream: RouteUpstream,
 	ranges: string[] | null,
+	/** Sign-in to apps is on: the name is held to https. */
+	signIn: boolean,
 	id?: string,
 ): Record<string, unknown> {
 	return {
@@ -363,7 +369,11 @@ function route(
 				...(ranges ? { remote_ip: { ranges } } : {}),
 			},
 		],
-		handle: [stripIdentity({ toNeod: true }), HSTS, reverseProxy(upstream)],
+		handle: [
+			stripIdentity({ toNeod: true }),
+			...(signIn ? [HSTS] : []),
+			reverseProxy(upstream),
+		],
 		terminal: true,
 	};
 }
@@ -630,6 +640,8 @@ const TUNNEL_HOST =
 function tunnelServer(
 	tunnel: CaddyTunnelInput,
 	names: GatewayNames,
+	/** Sign-in to apps is on: the panel's public name is held to https. */
+	signIn: boolean,
 	sleep?: SleepInput,
 ): Record<string, unknown> {
 	mustBe(
@@ -723,7 +735,9 @@ function tunnelServer(
 					toNeod: r.to.kind === "ingress" && r.pathPrefix === null,
 				}),
 				// the panel's public name
-				...(r.to.kind === "ingress" && r.pathPrefix === null ? [HSTS] : []),
+				...(signIn && r.to.kind === "ingress" && r.pathPrefix === null
+					? [HSTS]
+					: []),
 				...(r.to.kind === "upstream"
 					? sleepHandlers(sleep, `public:${r.host}`)
 					: []),
@@ -851,6 +865,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 				tlsInsecure: false,
 			},
 			null,
+			input.appLogin !== undefined,
 			PANEL_ROUTE_ID,
 		),
 		...(input.appLogin
@@ -946,7 +961,12 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 		};
 	}
 	if (input.tunnel)
-		servers.tunnel = tunnelServer(input.tunnel, input.names, sleep);
+		servers.tunnel = tunnelServer(
+			input.tunnel,
+			input.names,
+			input.appLogin !== undefined,
+			sleep,
+		);
 	if (sleep)
 		servers.sleep_heartbeat = sleepHeartbeatServer(sleep.heartbeatSocket);
 	if (Object.keys(servers).length > 0) apps.http = { servers };

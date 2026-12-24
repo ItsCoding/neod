@@ -217,15 +217,6 @@
 									}
 								},
 								{
-									"handler": "headers",
-									"response": {
-										"deferred": true,
-										"set": {
-											"Strict-Transport-Security": ["max-age=31536000"]
-										}
-									}
-								},
-								{
 									"handler": "reverse_proxy",
 									"upstreams": [
 										{
