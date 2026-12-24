@@ -12,9 +12,15 @@ import { mockViewport } from "@/test/media";
 import PhoneShell from "./PhoneShell";
 
 const mocks = vi.hoisted(() => ({ features: vi.fn() }));
+const idle = vi.hoisted(() => () => ({
+	subscribe: () => ({ unsubscribe: () => {} }),
+}));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
+		// the frame of the Machines app follows the machines and the second computers
+		machines: { watch: idle() },
+		boxes: { watch: idle() },
 		desktop: { services: { list: { query: vi.fn().mockResolvedValue([]) } } },
 	},
 }));
@@ -34,6 +40,22 @@ vi.mock("@/features/home/HomePage", () => ({
 	},
 }));
 
+// A screen below the root of its app: what a compose tab is.
+vi.mock("@/features/machines/detail/MachineDetailPage", () => ({
+	resolveTab: () => "overview",
+	MachineDetailPage: () => {
+		const [text, setText] = useState("");
+		useWindowCloseGuard(text ? "Unsaved." : null);
+		return (
+			<input
+				aria-label="compose"
+				value={text}
+				onChange={(event) => setText(event.target.value)}
+			/>
+		);
+	},
+}));
+
 const FEATURES: FeatureId[] = [
 	"home",
 	"machines",
@@ -42,9 +64,18 @@ const FEATURES: FeatureId[] = [
 	"notes",
 	"settings",
 	"desktop",
+	"desktop.services",
 ];
-/** Six apps besides the Overview: opening them all makes the Overview the oldest of seven. */
-const OTHERS = ["Machines", "Docker", "Terminal", "Notes", "Files", "Settings"];
+/** Seven apps besides the Overview: opening them all makes the Overview the oldest of eight. */
+const OTHERS = [
+	"Machines",
+	"Docker",
+	"Terminal",
+	"Notes",
+	"Files",
+	"Settings",
+	"Browser",
+];
 
 beforeEach(() => {
 	localStorage.clear();
@@ -52,7 +83,7 @@ beforeEach(() => {
 	mockViewport(false);
 });
 
-function renderShell() {
+function renderShell(initialOpen = "/home") {
 	render(
 		<QueryClientProvider
 			client={
@@ -61,7 +92,7 @@ function renderShell() {
 		>
 			<ThemeProvider>
 				<ToastProvider>
-					<PhoneShell apps={appsFor(FEATURES)} initialOpen="/home" />
+					<PhoneShell apps={appsFor(FEATURES)} initialOpen={initialOpen} />
 				</ToastProvider>
 			</ThemeProvider>
 		</QueryClientProvider>,
@@ -86,15 +117,16 @@ async function openFromLibrary(
 }
 
 describe("PhoneShell: an app with unsaved work", () => {
-	it("is not dropped by the 7th app: the next oldest one is", async () => {
+	it("is not dropped, and does not take one of the six places of the others", async () => {
 		const user = userEvent.setup();
 		renderShell();
 		await user.type(await screen.findByLabelText("note"), "draft");
 		for (const title of OTHERS) await openFromLibrary(user, title);
-		await waitFor(() => expect(mounted()).toContain("settings"));
+		await waitFor(() => expect(mounted()).toContain("browser"));
 		expect(mounted()).toContain("home");
+		// seven others: the oldest of them goes
 		expect(mounted()).not.toContain("machines");
-		expect(mounted()).toHaveLength(6);
+		expect(mounted()).toHaveLength(7);
 		expect((screen.getByLabelText("note") as HTMLInputElement).value).toBe(
 			"draft",
 		);
@@ -107,7 +139,23 @@ describe("PhoneShell: an app with unsaved work", () => {
 		await user.type(note, "x");
 		await user.clear(note);
 		for (const title of OTHERS) await openFromLibrary(user, title);
-		await waitFor(() => expect(mounted()).toContain("settings"));
+		await waitFor(() => expect(mounted()).toContain("browser"));
 		expect(mounted()).not.toContain("home");
+	});
+});
+
+describe("PhoneShell: the dock icon of the app in front", () => {
+	it("leaves a screen with unsaved work where it is, and says why", async () => {
+		const user = userEvent.setup();
+		renderShell("/machines/web01");
+		await user.type(await screen.findByLabelText("compose"), "services:");
+		const dock = screen.getByRole("navigation", { name: "Dock" });
+		await user.click(within(dock).getByRole("button", { name: "Machines" }));
+		expect((screen.getByLabelText("compose") as HTMLInputElement).value).toBe(
+			"services:",
+		);
+		expect(
+			await screen.findByText("This screen has unsaved work"),
+		).toBeTruthy();
 	});
 });

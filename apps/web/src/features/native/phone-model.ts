@@ -7,8 +7,8 @@ import type { AppId } from "./app-host";
 import { appKeyOf } from "./nav-model";
 
 /**
- * At most this many apps stay mounted (hidden, with their stacks); the least recently fronted one is dropped. An app with
- * unsaved work (`kept`) is never dropped: the next oldest one goes instead, and if all have some, all stay.
+ * At most this many apps without unsaved work stay mounted (hidden, with their stacks); the least recently fronted one is
+ * dropped. An app with unsaved work (`kept`) is never dropped and takes none of these places.
  */
 export const MAX_MOUNTED = 6;
 
@@ -43,7 +43,7 @@ export const initialPhoneState: PhoneState = {
 };
 
 export type PhoneAction =
-	/** Brings `app` forward at `href`; without an href an app that is already in front pops to its root. */
+	/** Brings `app` forward at `href`; without an href an app in front pops to its root, unless it holds unsaved work. */
 	| { type: "open"; app: AppId; href?: string; from?: AppId }
 	/** Brings a mounted (or new) app forward and leaves its stack as it is. */
 	| { type: "front"; app: AppId }
@@ -57,12 +57,13 @@ export type PhoneAction =
 	/** The back of a web app: to the app it was opened from, else the most recent other app, else the library. */
 	| { type: "back"; app: AppId };
 
-/** `app` as the most recent mounted app; the oldest ones beyond `MAX_MOUNTED` without unsaved work are dropped with their stacks. */
+/** `app` as the most recent mounted app; of those without unsaved work the oldest beyond `MAX_MOUNTED` are dropped with their stacks. */
 function mount(state: PhoneState, app: AppId): PhoneState {
 	const all = [...state.mounted.filter((other) => other !== app), app];
-	const dropped = all
-		.filter((other) => other !== app && !state.kept.includes(other))
-		.slice(0, Math.max(0, all.length - MAX_MOUNTED));
+	const free = all.filter((other) => !state.kept.includes(other));
+	const dropped = free
+		.filter((other) => other !== app)
+		.slice(0, Math.max(0, free.length - MAX_MOUNTED));
 	const mounted = all.filter((other) => !dropped.includes(other));
 	const order = [
 		...state.order.filter((other) => !dropped.includes(other)),
@@ -101,7 +102,9 @@ export function phoneReducer(
 			next = { ...next, front: app };
 			if (href !== undefined)
 				next = { ...next, hrefs: { ...next.hrefs, [app]: href } };
-			else if (wasFront) next = withoutHref(next, app);
+			// not while it holds unsaved work: the root would unmount the screen that holds it
+			else if (wasFront && !state.kept.includes(app))
+				next = withoutHref(next, app);
 			if (from !== undefined && from !== app)
 				next = { ...next, openedFrom: { ...next.openedFrom, [app]: from } };
 			return next;
