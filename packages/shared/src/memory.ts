@@ -188,8 +188,11 @@ const rowShape = {
 	cut: z.literal(true).optional(),
 	/** Which of several agents of the session wrote it; absent for the main one. */
 	lane: z.string().min(1).max(100).optional(),
-	/** A message no person typed: a program sent it (`claude -p`, the SDK). */
-	typed: z.literal(false).optional(),
+	/**
+	 * A message the computer knows a person typed, from how the transcript records it. Absent: nobody can tell (`claude -p`, an
+	 * SDK program, an older plugin), and nothing of it counts as the owner's word.
+	 */
+	typed: z.literal(true).optional(),
 };
 
 const checkRow = (

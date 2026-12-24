@@ -262,6 +262,8 @@ export interface Project extends Identity {
 	described: boolean;
 	/** Rows written before this are not sent; 0: all. */
 	since: number;
+	/** "Only facts": neod has taken it once, and `since` is that moment. */
+	taking?: true;
 	used: number;
 	/** A Yes or "Only facts" (or older sessions) just chosen: not in effect before `until`, and what stood before it. */
 	held?: {

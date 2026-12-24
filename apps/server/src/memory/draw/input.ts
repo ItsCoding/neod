@@ -59,7 +59,7 @@ function itemOf(row: MemoryViewRow, interactive: boolean): Item | null {
 				interactive &&
 				!row.lane &&
 				row.cut !== true &&
-				row.typed !== false;
+				row.typed === true;
 			return {
 				row: {
 					number,

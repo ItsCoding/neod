@@ -235,10 +235,10 @@ describe("what waits for its facts", () => {
 		expect(await filesBelow(dir)).toEqual([]);
 	});
 
-	test("a row no person typed and a cut one come back as they were", async () => {
+	test("a typed row and a cut one come back as they were", async () => {
 		const pending = make();
 		const list: MemoryRow[] = [
-			{ ...row("u1"), typed: false },
+			{ ...row("u1"), typed: true },
 			{ ...row("u2"), cut: true, lane: "a1" },
 		];
 		await pending.append(key(), list);

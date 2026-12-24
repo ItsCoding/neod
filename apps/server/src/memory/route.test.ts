@@ -569,13 +569,13 @@ describe("receiving", () => {
 		expect(res.statusCode).toBe(400);
 	});
 
-	test("a row no person typed keeps that mark", async () => {
+	test("the mark of a typed row is kept, and a computer cannot say anything else about it", async () => {
 		const c = await computer();
 		const localId = await folder(c);
-		const list = [{ ...message("u1"), typed: false as const }, message("u2")];
+		const list = [{ ...message("u1"), typed: true as const }, message("u2")];
 		await rows(c, localId, list);
 		expect(await stored()).toEqual(list);
-		const res = await rows(c, localId, [{ ...message("u3"), typed: true }]);
+		const res = await rows(c, localId, [{ ...message("u3"), typed: false }]);
 		expect(res.statusCode).toBe(400);
 	});
 

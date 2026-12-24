@@ -1031,8 +1031,8 @@ describe("how it asks", () => {
 			"neod is your own server. It would keep this project’s conversations so that you can search them later.",
 			"Until you answer, neod only knows the folder’s name.",
 			"Work projects may have rules against storing them privately.",
-			"Yes: Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything.",
-			"Only facts, no full conversation: Starts with a later version and needs the Assistant’s key. Until then nothing is sent.",
+			"Yes: Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything. With “Draw facts” on in neod, they also go to Anthropic.",
+			"Only facts, no full conversation: neod draws short facts from each session with your Assistant key, then deletes the conversation. Nothing is sent before “Draw facts” is on in neod.",
 			"No: No conversation from this project is sent.",
 			"Ask later: Asked again next time.",
 		])
@@ -1704,6 +1704,134 @@ describe("which folders are named to neod", () => {
 		await open("no-told", [], false);
 		expect(named(from)[0]).toContain("no-told");
 		expect(named(from)[0]).not.toContain("no-untold");
+	});
+});
+
+describe("an Only facts folder", () => {
+	const ONLY = "Only facts, no full conversation";
+	const written = (
+		pc: ReturnType<typeof computer>,
+		text: string,
+		extra = {},
+	) => {
+		pc.now += 1_000;
+		append(
+			pc,
+			CURRENT,
+			lines([
+				typed(text, { timestamp: new Date(pc.now).toISOString(), ...extra }),
+			]),
+		);
+	};
+	const texts = (neod: Neod) => neod.all().map((r) => r.text);
+
+	/** A folder answered Only facts, its minute over, with rows written before. */
+	async function onlyFacts(take: boolean) {
+		const pc = setup([ONLY]);
+		const neod = new Neod();
+		neod.drawing = take;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await pass(pc, HOLD);
+		return { pc, neod, claude };
+	}
+
+	it("sends nothing while neod does not take, and keeps its place", async () => {
+		const { pc, neod, claude } = await onlyFacts(false);
+		written(pc, "WHILE-NOT-TAKING");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(neod.paths()).not.toContain("rows");
+		expect(
+			[...pc.store.keys()].filter((key) => String(key).startsWith("c:")),
+		).toEqual([]);
+	});
+
+	it("sends nothing from before the first take, and asks about no older session", async () => {
+		const { pc, neod, claude } = await onlyFacts(false);
+		written(pc, "BEFORE-THE-TAKE");
+		pc.now += 1_000;
+		neod.drawing = true;
+		await claude.turn();
+		written(pc, "AFTER-THE-TAKE");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(texts(neod)).toEqual(["AFTER-THE-TAKE"]);
+		expect(neod.all()[0]).toMatchObject({ typed: true });
+		expect(found(neod, ["OLD-ONE", "OLD-TWO", "BEFORE-THE-TAKE"])).toEqual([]);
+		expect(pc.asked).toHaveLength(1);
+		expect(told(neod).every((a) => a.older === undefined)).toBe(true);
+	});
+
+	it("keeps what it has to send while neod cannot draw, and sends it afterwards", async () => {
+		const { pc, neod, claude } = await onlyFacts(true);
+		written(pc, "FIRST");
+		await claude.turn();
+		neod.drawing = false;
+		written(pc, "WHILE-IT-COULD-NOT");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(texts(neod)).toEqual(["FIRST"]);
+		neod.drawing = true;
+		await claude.turn();
+		expect(texts(neod)).toEqual(["FIRST", "WHILE-IT-COULD-NOT"]);
+	});
+
+	it("stays Only facts when neod stops a delivery", async () => {
+		const { pc, neod, claude } = await onlyFacts(true);
+		neod.onRows = () => {
+			neod.drawing = false;
+			neod.onRows = undefined;
+		};
+		written(pc, "STOPPED");
+		await claude.turn();
+		expect(texts(neod)).toEqual([]);
+		neod.drawing = true;
+		await claude.turn();
+		expect(texts(neod)).toEqual(["STOPPED"]);
+		expect(told(neod).map((a) => a.answer)).toEqual(["facts"]);
+	});
+
+	it("goes on from the next take after a No in between, without what was written then", async () => {
+		const { pc, neod, claude } = await onlyFacts(true);
+		neod.decide("no");
+		await claude.turn();
+		written(pc, "UNDER-THE-NO");
+		neod.decide("facts");
+		pc.now += 1_000;
+		await claude.turn();
+		written(pc, "AFTER-IT");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(texts(neod)).toEqual(["AFTER-IT"]);
+	});
+
+	it("is not sent along with a project answered Yes that holds it", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		neod.drawing = true;
+		const inner = `${ROOT}/vendor/inner`;
+		write(pc, `${inner}/.git/HEAD`, "ref: x");
+		write(pc, CURRENT, "");
+		pc.replies = [...YES_NEW];
+		await claudeCode(pc, neod).start();
+		await pass(pc, HOLD);
+		pc.root = inner;
+		pc.dir = `${DIR}-vendor-inner`;
+		pc.repo = { root: inner, remote: "https://example.com/owner/inner" };
+		pc.replies = [ONLY];
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, HOLD);
+		pc.root = ROOT;
+		pc.dir = DIR;
+		pc.repo = null;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		written(pc, "NO-FROM-THE-INNER-ONE", { cwd: inner });
+		written(pc, "OK-OUTER");
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(texts(neod)).toEqual(["OK-OUTER"]);
 	});
 });
 

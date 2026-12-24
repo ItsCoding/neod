@@ -150,6 +150,7 @@ function setup() {
 
 const said = (uuid: string, text: string, at = NOW): MemoryRow => ({
 	...row(uuid, text),
+	typed: true,
 	at,
 });
 

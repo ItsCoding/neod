@@ -38,12 +38,12 @@ const ANSWERS = [
 	{
 		answer: "yes",
 		label: "Yes",
-		hint: "Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything.",
+		hint: "Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything. With “Draw facts” on in neod, they also go to Anthropic.",
 	},
 	{
 		answer: "facts",
 		label: "Only facts, no full conversation",
-		hint: "Starts with a later version and needs the Assistant’s key. Until then nothing is sent.",
+		hint: "neod draws short facts from each session with your Assistant key, then deletes the conversation. Nothing is sent before “Draw facts” is on in neod.",
 	},
 	{
 		answer: "no",
@@ -296,6 +296,8 @@ async function askProject(
 		if (rank(answer) > rank(before)) hold(mine);
 		// what lets no more leave works at once
 		else delete mine.held;
+		// "Only facts" starts anew: from when neod next takes it
+		if (answer !== before) delete mine.taking;
 		if (answer === "yes" && before !== "yes") {
 			// what was written under another answer stays here
 			mine.since = before === null || before === "later" ? rt.started : now;
@@ -313,7 +315,7 @@ async function askProject(
 	if (answer === "facts") {
 		$.ui.log("✓ Saved: only facts.");
 		$.ui.log(
-			"Nothing is sent yet. Only facts starts with a later version of neod and needs the Assistant’s key.",
+			"Sessions are sent from when “Draw facts” is on in neod. It draws short facts with your Assistant key and deletes the conversation.",
 		);
 		$.ui.log(CHANGE);
 	} else if (answer === "no") {

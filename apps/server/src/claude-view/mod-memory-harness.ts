@@ -46,6 +46,8 @@ export class Neod {
 	status: number | undefined;
 	/** Runs before a delivery of rows is taken: what the owner does at that moment. */
 	onRows: (() => void | Promise<void>) | undefined;
+	/** neod can draw facts now: only then is an Only facts folder taken. */
+	drawing = false;
 	/** The next reply is lost after the request was taken. */
 	lose = false;
 	/** neod is asked too often, or cannot write just now. */
@@ -60,6 +62,17 @@ export class Neod {
 			this.answers.set(localId, project);
 		}
 		return project;
+	}
+
+	/** What a reply says of a folder. */
+	told(localId: string) {
+		const project = this.project(localId);
+		return {
+			...project,
+			...(this.drawing && project.answer === "facts"
+				? { take: true as const }
+				: {}),
+		};
 	}
 
 	/** The owner answers in the app. */
@@ -142,7 +155,7 @@ export class Neod {
 			return {
 				projects: (data as HelloRequest).folders.map(({ localId }) => ({
 					localId,
-					...this.project(localId),
+					...this.told(localId),
 				})),
 			};
 		if (path === "answer") {
@@ -154,12 +167,13 @@ export class Neod {
 				project.older = older;
 				project.revision++;
 			}
-			return { localId: request.localId, ...project };
+			return { localId: request.localId, ...this.told(request.localId) };
 		}
 		const request = data as RowsRequest;
 		await this.onRows?.();
 		const project = this.project(request.localId);
-		if (project.answer !== "yes") return { stop: true, answer: project.answer };
+		if (project.answer !== "yes" && !this.told(request.localId).take)
+			return { stop: true, answer: project.answer };
 		const key = request.session;
 		const rows = this.rows.get(key) ?? [];
 		let stored = 0;
