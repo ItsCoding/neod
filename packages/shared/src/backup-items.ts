@@ -232,6 +232,16 @@ export const RestorePointView = z.strictObject({
 	filesStopped: z.boolean().optional(),
 	/** A stack's backup: the bind mounts that are in it, by key (B8; `bindKey` of the folder). */
 	binds: z.array(BindKey).max(50).optional(),
+	/** A stack's backup: the volumes in it that have no name of their own, and what each is called. */
+	unnamed: z
+		.array(
+			z.strictObject({
+				name: z.string().min(1).max(64),
+				label: z.string().max(4400),
+			}),
+		)
+		.max(400)
+		.optional(),
 	/** A server project's backup: false when the backup holds no project folder (set by the backup, absent in older ones). */
 	projectDir: z.boolean().optional(),
 	/** The owner's note on this backup. */

@@ -197,6 +197,25 @@ export function placesOfTags(tags: readonly string[]): HeldPlaces {
 	return out;
 }
 
+/** The unnamed volumes a snapshot holds, each called by its place; two at one place by their containers' numbers too. */
+export function heldUnnamed(
+	tags: readonly string[],
+): { name: string; label: string }[] {
+	const held = [...placesOfTags(tags)].flatMap(([name, at]) =>
+		VolumeName.safeParse(name).success && at[0] ? [{ name, at: at[0] }] : [],
+	);
+	const times = new Map<string, number>();
+	for (const v of held)
+		times.set(placeKey(v.at), (times.get(placeKey(v.at)) ?? 0) + 1);
+	return held.map(({ name, at }) => ({
+		name,
+		label:
+			(times.get(placeKey(at)) ?? 0) > 1
+				? `${placeWords(at)} (container ${at.number})`
+				: placeWords(at),
+	}));
+}
+
 // ---- restoring ----
 
 export interface VolumeRestorePlan {

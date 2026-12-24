@@ -245,6 +245,9 @@ const sameTarget = (a: BackupTarget | null, b: BackupTarget | null): boolean =>
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
+/** A part's words as an item carries them (`BackupItemView.missing` holds 300 characters a part). */
+const shown = (label: string): string => label.slice(0, 300);
+
 /** Each container's hold of the unnamed volumes among `volumes`: what a backup records about where they were. */
 function unnamedOf(
 	volumes: readonly StackBackupVolume[],
@@ -1463,6 +1466,17 @@ export class DockerBackupService {
 	 * it exists nothing is claimed.
 	 */
 	missingParts(stackId: string): string[] {
+		return this.lacking(stackId).map((part) => shown(part.label));
+	}
+
+	/** Those of `missingParts` that the next backup cannot take either: an unnamed volume the app does not have now. */
+	missingGoneParts(stackId: string): string[] {
+		return this.lacking(stackId)
+			.filter((part) => part.kind === "gone")
+			.map((part) => shown(part.label));
+	}
+
+	private lacking(stackId: string): ExpectedPart[] {
 		const row = this.d.stacks.byId(stackId);
 		if (!row) return [];
 		const cached = this.partsCache.get(stackId);
@@ -1475,18 +1489,16 @@ export class DockerBackupService {
 			void this.refreshParts(row.name);
 		if (!cached) return [];
 		const last = this.lastParts(stackId);
-		return cached.parts
-			.filter((part) => {
-				// a backup that does not say what it took (made before the parts were recorded) is judged for the bind mounts and the
-				// unnamed volumes only: none of those days held one
-				if (!last) return part.kind === "bind" || part.unnamed === true;
-				if (part.kind === "gone")
-					return !last.places.some((p) => placeKey(p) === part.id);
-				if (part.kind === "project") return !last.project;
-				if (part.kind === "volume") return !last.volumes.includes(part.id);
-				return !last.binds.includes(part.id);
-			})
-			.map((part) => part.label);
+		return cached.parts.filter((part) => {
+			// a backup that does not say what it took (made before the parts were recorded) is judged for the bind mounts and the
+			// unnamed volumes only: none of those days held one
+			if (!last) return part.kind === "bind" || part.unnamed === true;
+			if (part.kind === "gone")
+				return !last.places.some((p) => placeKey(p) === part.id);
+			if (part.kind === "project") return !last.project;
+			if (part.kind === "volume") return !last.volumes.includes(part.id);
+			return !last.binds.includes(part.id);
+		});
 	}
 
 	/**

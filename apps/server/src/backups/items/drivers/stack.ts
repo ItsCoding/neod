@@ -24,6 +24,7 @@ import type { StackRow } from "../../../stacks/store.js";
 import { pointRun } from "../../cleanup.js";
 import { stackTag } from "../../docker/restic.js";
 import type { DockerBackupService } from "../../docker/service.js";
+import { heldUnnamed } from "../../docker/unnamed.js";
 import { DumpsService } from "../../dumps/service.js";
 import type { DriverItem, ItemKindDriver, RunQuery } from "../kinds.js";
 import { ItemStore } from "../store.js";
@@ -92,6 +93,7 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 		list() {
 			return d.docker.backedUpStacks().map((row): DriverItem => {
 				const eff = d.docker.effective(row);
+				const gone = d.docker.missingGoneParts(row.id);
 				return {
 					id: stackItemId(row.id),
 					name: row.name,
@@ -103,7 +105,9 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 					savedAt: eff.savedAt,
 					links: { app: `/docker/${encodeURIComponent(row.name)}` },
 					// a bind mount (or a volume) that is switched on but not in the newest backup: the item is incomplete
-					missing: d.docker.missingParts(row.id),
+					missing: d.docker.missingParts(row.id).slice(0, 50),
+					// an unnamed volume the app does not have now: no next backup takes that one
+					...(gone.length > 0 ? { missingGone: gone.slice(0, 50) } : {}),
 				};
 			});
 		},
@@ -163,6 +167,9 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				...DumpsService.pointInfo(s.tags),
 				...(bindKeysOfTags(s.tags).length > 0
 					? { binds: bindKeysOfTags(s.tags) }
+					: {}),
+				...(heldUnnamed(s.tags).length > 0
+					? { unnamed: heldUnnamed(s.tags).slice(0, 400) }
 					: {}),
 			}));
 		},

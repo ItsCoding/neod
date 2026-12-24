@@ -341,6 +341,13 @@ describe("what a backup takes and what is missing", () => {
 		);
 		expect(String(run?.result?.note)).not.toMatch(RANDOM);
 		expect(await missing()).toEqual([PLACE]);
+		// the item says it is one that no next backup takes either
+		await t.items.setEnabled(itemId, true);
+		expect(t.items.get(itemId)).toMatchObject({
+			state: "incomplete",
+			missing: [PLACE],
+			missingGone: [PLACE],
+		});
 		// switched off, it is not asked for again
 		await switchData(false);
 		expect(await missing()).toEqual([]);
@@ -364,6 +371,15 @@ describe("what a backup takes and what is missing", () => {
 });
 
 describe("restoring", () => {
+	test("a backup says which unnamed volumes it holds, by their places", async () => {
+		const name = await mountedAt("/data");
+		const snap = await backup();
+		expect((await t.items.points(itemId))[0]).toMatchObject({
+			pointId: snap.id,
+			unnamed: [{ name, label: "web · /data" }],
+		});
+	});
+
 	test("in place after a redeploy the data goes into the volume the service has now", async () => {
 		const held = await mountedAt("/data");
 		const snap = await backup();
