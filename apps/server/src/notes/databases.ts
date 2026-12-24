@@ -49,6 +49,7 @@ import {
 	noteEntry,
 } from "../db/schema.js";
 import { createDbChanges } from "./db-changes.js";
+import { forgetSeen, sweepValues } from "./db-orphans.js";
 import {
 	createDbVersions,
 	type StoredDbVersion,
@@ -119,7 +120,8 @@ export interface NoteDatabases {
 	idsWithText(term: string): Set<string>;
 	history: NotesDbHistory;
 	/**
-	 * Forgets the remembered requests that are too old (at once), then thins the kept versions. Runs once at a time.
+	 * Forgets the remembered requests that are too old (at once), then the old lines of the change lists, thins the kept
+	 * versions and removes values nothing knows any more (`db-orphans.ts`). To run once an hour; one pass at a time.
 	 */
 	housekeeping(): Promise<void>;
 	/** Stops following the notes. */
@@ -803,7 +805,12 @@ export function createNoteDatabases(deps: {
 						rev,
 						updatedAt: now,
 						...(touched.schema
-							? { schema: state.schema, schemaAt: now, schemaDevice: device }
+							? {
+									schema: state.schema,
+									schemaAt: now,
+									schemaDevice: device,
+									orphans: forgetSeen(row(id).orphans, state.schema),
+								}
 							: {}),
 					})
 					.where(eq(noteDatabase.noteId, id))
@@ -875,6 +882,23 @@ export function createNoteDatabases(deps: {
 	const tidy = async () => {
 		changeLists.prune();
 		await kept.thin(() => stopped);
+		for (const { id } of db
+			.select({ id: noteDatabase.noteId })
+			.from(noteDatabase)
+			.all()) {
+			await new Promise((resolve) => setImmediate(resolve));
+			if (stopped) return;
+			// One in the trash is left as it is.
+			const node = store.get(id);
+			if (!node || node.trashedAt !== null) continue;
+			try {
+				if (!sweepValues({ db, clock, versions: kept }, id)) continue;
+				cache.delete(id);
+				publish(id, { reset: true });
+			} catch (error) {
+				deps.onError?.("leftover values of a database stayed", error);
+			}
+		}
 	};
 
 	const history: NotesDbHistory = {
