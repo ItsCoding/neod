@@ -3,7 +3,7 @@ import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { Field, Input } from "@/components/ui/fields";
+import { Input } from "@/components/ui/fields";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { memorySize, plural } from "./model";
@@ -103,16 +103,17 @@ export function DeleteDialog({
 			{note ? <p className="mm-p">{note}</p> : null}
 			<p className="mm-p">{BACKUP_NOTE}</p>
 			{typed ? (
-				<div className="mm-type">
-					<Field label="Type delete to confirm" htmlFor="mm-confirm-delete">
-						<Input
-							id="mm-confirm-delete"
-							className="mono"
-							autoComplete="off"
-							value={word}
-							onChange={(event) => setWord(event.target.value)}
-						/>
-					</Field>
+				<div className="field mm-type">
+					<label className="label" htmlFor="mm-confirm-delete">
+						Type <i className="m">delete</i> to confirm
+					</label>
+					<Input
+						id="mm-confirm-delete"
+						className="mono"
+						autoComplete="off"
+						value={word}
+						onChange={(event) => setWord(event.target.value)}
+					/>
 				</div>
 			) : null}
 			<Failure error={error} />
