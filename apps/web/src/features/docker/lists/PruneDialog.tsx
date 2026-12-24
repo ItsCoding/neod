@@ -30,6 +30,11 @@ const rowKey = (i: ImageInfo) => `${keyOf(i)} ${i.repo}:${i.tag}`;
 
 const isUnused = (i: ImageInfo) => i.usedBy.length === 0 && i.containers === 0;
 
+/** One row for each image: its names are rows of their own, and they are one image in a count and in a size. */
+export const imagesOf = <T extends { id: string; box?: string }>(rows: T[]) => [
+	...new Map(rows.map((i) => [keyOf(i), i])).values(),
+];
+
 /**
  * The rows a prune can take. An image that one of its names shows in use stays whole (Docker removes none of its names),
  * so the dialog never offers it: what it offers is all unused, and any use it sees later is a change.
@@ -92,9 +97,12 @@ export function PruneDialog({
 		named,
 		changed,
 	);
+	// an entry of another box stays in the list when it changed: it is not among what the figures count
+	const still = imagesOf(list.filter((i) => !changed(i)));
 	// never "0 images" while the dialog shows some: then it keeps its number and is off
-	const count = list.length || scoped.length;
-	const size = list.reduce((n, i) => n + i.sizeBytes, 0);
+	const count = still.length || imagesOf(scoped).length;
+	const size = still.reduce((n, i) => n + i.sizeBytes, 0);
+	const offered = imagesOf(unused.filter((i) => !changed(i))).length;
 
 	const run = async () => {
 		if (why) return;
@@ -124,7 +132,7 @@ export function PruneDialog({
 				total.reclaimedBytes += pruned.reclaimedBytes;
 				total.removed.push(...pruned.removed);
 				const gone = new Set(pruned.removed);
-				const stayed = rows
+				const stayed = imagesOf(rows)
 					.filter((i) => !gone.has(i.id))
 					.map((i) => `${named(i)} (still there)`);
 				total.left.push(...stayed);
@@ -161,7 +169,7 @@ export function PruneDialog({
 			open
 			onOpenChange={(open) => !open && onClose()}
 			title="Prune unused images"
-			subtitle={`${unused.length} image${unused.length === 1 ? " is" : "s are"} not used by any container`}
+			subtitle={`${offered} image${offered === 1 ? " is" : "s are"} not used by any container`}
 			icon="trash"
 			size="md"
 			footer={

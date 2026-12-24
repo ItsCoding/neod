@@ -622,6 +622,7 @@ export function VolumesPage() {
 					onOpenChange={(open) => !open && setPruning(null)}
 					why={toPrune.why}
 					title="Delete unused volumes?"
+					still
 					// never "0 volumes": when none is left, the dialog keeps its number and is off
 					confirmLabel={`Delete ${plural(toPrune.list.length || pruning.length)}`}
 					confirmText="prune"

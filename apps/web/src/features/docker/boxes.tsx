@@ -1,6 +1,6 @@
 import type { BoxView, DockerLeftOut } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
-import { type ComponentProps, createContext, useState } from "react";
+import { type ComponentProps, createContext, useRef, useState } from "react";
 import "@/components/box-chip.css";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -99,19 +99,30 @@ export function held<T extends OnBox>(
 	return { list, left: left.map(label), label, why };
 }
 
-/** A confirmation about entries a box may take away: with `why` it says so and does nothing. */
+/**
+ * A confirmation about entries a box may take away: with `why` it says so and does nothing. `still` keeps the words as they
+ * were at the click while the call runs, for one whose message and button name the entries it is deleting.
+ */
 export function BoxConfirmDialog({
 	why,
+	still = false,
 	message,
 	onConfirm,
 	...props
-}: ComponentProps<typeof ConfirmDialog> & { why?: string | undefined }) {
+}: ComponentProps<typeof ConfirmDialog> & {
+	why?: string | undefined;
+	still?: boolean;
+}) {
 	// the call itself changes the lists under the dialog: that is no reason to show
 	const [running, setRunning] = useState(false);
 	const reason = running ? undefined : why;
+	const now = { message, confirmLabel: props.confirmLabel };
+	const asked = useRef(now);
+	if (!(running && still)) asked.current = now;
 	return (
 		<ConfirmDialog
 			{...props}
+			confirmLabel={asked.current.confirmLabel}
 			confirmDisabled={Boolean(reason)}
 			message={
 				// a volume with no name is called by 64 characters: they break, or the dialog is wider than a phone
@@ -122,7 +133,7 @@ export function BoxConfirmDialog({
 							{reason} Nothing is done.
 						</strong>
 					) : null}
-					{message}
+					{asked.current.message}
 				</span>
 			}
 			onConfirm={async () => {
