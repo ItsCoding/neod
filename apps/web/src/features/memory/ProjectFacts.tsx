@@ -207,18 +207,21 @@ export function ProjectFacts({
 }) {
 	const go = useGo();
 	const [adding, setAdding] = useState(false);
-	// every state, so that the count below is all of them; the card shows the current ones
-	const query = useFacts({ project: project.id }, main !== "waiting");
-	const page = query.data?.pages[0];
-	const current = page?.facts.filter((fact) => fact.state === "current");
-	const total = page?.total ?? page?.facts.length ?? 0;
+	const shown = main !== "waiting";
+	const page = useFacts({ project: project.id, state: "current" }, shown).data
+		?.pages[0];
+	// every state: the count of the link to the list
+	const every = useFacts({ project: project.id }, shown).data?.pages[0];
+	const current = page?.facts;
+	const count = page?.total ?? current?.length;
+	const total = every?.total ?? every?.facts.length ?? 0;
 	return (
 		<>
-			{main !== "waiting" && current ? (
+			{shown && current ? (
 				<section className="card" aria-label="Facts">
 					<div className="card-h">
 						<h2 className="card-title">
-							Facts <span className="dim">{current.length}</span>
+							Facts <span className="dim">{count}</span>
 						</h2>
 						<Button size="sm" icon="plus" onClick={() => setAdding(true)}>
 							Add a fact
