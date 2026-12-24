@@ -97,9 +97,7 @@ test("a machine's files: from the group, edit and save, the question in /etc, an
 
 	// on the phone Back from the home folder is the machine's places, with its "/"
 	if (isMobile) {
-		await page
-			.getByRole("button", { name: /^Back to (?!your files)/ })
-			.click();
+		await page.getByRole("button", { name: /^Back to (?!your files)/ }).click();
 		const places = files.getByRole("list", { name: "Places" });
 		await expect(
 			places.getByRole("link", { name: new RegExp(`^${MACHINE} \\(/\\)`) }),
