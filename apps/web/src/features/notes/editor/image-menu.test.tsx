@@ -111,6 +111,22 @@ describe("the menu of a picture", () => {
 		}
 	});
 
+	it("Tab on a selected picture goes into its toolbar, Escape goes back", async () => {
+		const { editor } = await mount();
+		const box = screen.getByRole("textbox", { name: "Note text" });
+		act(() => {
+			editor.tf.focus();
+			editor.tf.select({ path: [1, 0], offset: 0 });
+		});
+		const first = await screen.findByRole("button", { name: "Copy image" });
+		// prevented: the editor does not indent the picture
+		expect(fireEvent.keyDown(box, { key: "Tab" })).toBe(false);
+		expect(document.activeElement).toBe(first);
+		expect((editor.children[1] as { indent?: number }).indent).toBeUndefined();
+		fireEvent.keyDown(first, { key: "Escape" });
+		await waitFor(() => expect(document.activeElement).not.toBe(first));
+	});
+
 	it("a long press with a finger opens a sheet with the three entries", async () => {
 		const { img } = await mount();
 		fireEvent.pointerDown(img(), {
