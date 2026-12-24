@@ -392,8 +392,10 @@ export function FilesBrowser({
 	}>();
 	const [dragging, setDragging] = useState(false);
 	const dirty = useRef(false);
+	// In a machine each folder of the tree is an ssh sign-in: its tree stays folded until the person unfolds it.
+	const foldedTree = target?.kind === "machine";
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(
-		() => new Set(ancestorsOf(start ?? "/")),
+		() => new Set(foldedTree ? [] : ancestorsOf(start ?? "/")),
 	);
 
 	const blocked = current === undefined ? undefined : blockedAt(current);
@@ -483,11 +485,16 @@ export function FilesBrowser({
 	const reported = useRef<string | undefined>(initialPath);
 	useEffect(() => {
 		if (current) {
-			setExpanded((open) => new Set([...open, ...ancestorsOf(current)]));
+			// the way to the folder on screen is unfolded in a tree that is unfolded
+			setExpanded((open) =>
+				foldedTree && !open.has("/")
+					? open
+					: new Set([...open, ...ancestorsOf(current)]),
+			);
 			reported.current = current;
 			onPathChange?.(current);
 		}
-	}, [current, onPathChange]);
+	}, [current, onPathChange, foldedTree]);
 
 	const setDirty = useCallback(
 		(value: boolean) => {
@@ -694,13 +701,22 @@ export function FilesBrowser({
 		});
 	};
 
-	const onToggle = (path: string) =>
-		setExpanded((open) => {
-			const next = new Set(open);
-			if (next.has(path)) next.delete(path);
-			else next.add(path);
-			return next;
-		});
+	/** Unfolds the tree from its top to the folder on screen. */
+	const unfoldTree = () =>
+		setExpanded(
+			(open) => new Set([...open, "/", ...ancestorsOf(current ?? "/")]),
+		);
+
+	const onToggle = (path: string) => {
+		if (foldedTree && path === "/" && !expanded.has("/")) unfoldTree();
+		else
+			setExpanded((open) => {
+				const next = new Set(open);
+				if (next.has(path)) next.delete(path);
+				else next.add(path);
+				return next;
+			});
+	};
 
 	const createItem = async (type: "file" | "dir", name: string) => {
 		if (!current) return;
@@ -1402,7 +1418,11 @@ export function FilesBrowser({
 				}
 				badge={badge}
 				onCopyPath={() => current !== undefined && copyPathOf(current)}
-				onShowTree={() => setTreeOpen(true)}
+				onShowTree={() => {
+					// asking for the tree is unfolding it
+					unfoldTree();
+					setTreeOpen(true);
+				}}
 				folderActions={folderActions}
 				showHidden={showHidden}
 				onShowHidden={toggleHidden}

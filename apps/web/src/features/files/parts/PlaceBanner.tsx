@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import "../files.css";
 
 /**
@@ -31,6 +31,8 @@ export function PlaceBanner({
 	children?: ReactNode;
 }) {
 	const section = useRef<HTMLElement>(null);
+	// a banner that was given the focus stays able to hold it, also once it is not asked to take it any more
+	const [given] = useState(focus);
 	useEffect(() => {
 		if (focus) section.current?.focus();
 	}, [focus]);
@@ -39,7 +41,7 @@ export function PlaceBanner({
 			ref={section}
 			className="fb-remote"
 			aria-label={label}
-			tabIndex={focus ? -1 : undefined}
+			tabIndex={focus || given ? -1 : undefined}
 		>
 			{mark}
 			<span className="fb-remote-text">

@@ -4,7 +4,7 @@ import {
 	type SshServerView,
 } from "@neo/shared";
 import { type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAccess } from "@/features/access/useAccess";
 import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { usePower } from "@/features/machines/useMachines";
@@ -19,10 +19,12 @@ import {
 import { serverState } from "@/features/terminal/servers/server-state";
 import { neoCode } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
+import { useWindowVisible } from "@/lib/window";
 import { boxNameOf } from "./machines/MachinesNav";
 import {
 	type MachineRow,
 	troubleOf,
+	useMachineAccess,
 	useMachineRows,
 	useMachineState,
 	useMachinesOn,
@@ -86,6 +88,8 @@ export type MachinePlace =
 			machines: boolean;
 			checking: boolean;
 			starting: boolean;
+			/** Why neod refused the latest question, when it did after `view` was answered. */
+			refusal?: string;
 			retry: () => void;
 			start: () => void;
 	  }
@@ -102,13 +106,16 @@ export type MachinePlace =
 			session?: string;
 			/** The files were opened by a button that is gone now: the focus goes to the banner. */
 			focus: boolean;
+			/** The banner has it: a banner drawn later does not take it again. */
+			tookFocus: () => void;
 	  };
 
 /**
  * The machine whose files are shown. The window's address has its name; `files.machine` answers the UUID once and every
  * call after that carries the UUID alone, so a machine made again under the same name is another one. That question is an
- * ssh sign-in: it is asked when the files are opened, and again only while the page of its state is on screen (another
- * state or address in neod's list, "Try again", the tries after "Start machine").
+ * ssh sign-in: it is asked when the files are opened (a window nobody has looked at yet waits with it), and again only
+ * while the page of its state is on screen (another state or address in neod's list, another terminal access, "Try
+ * again", "Look again", the tries after "Start machine").
  *
  * Once the files are open they stay open whatever the list or the sessions say next: the browser holds unsaved text and
  * running uploads, which taking it away would drop. The server decides about every call anyway. Files opened from a
@@ -130,10 +137,18 @@ export function useMachinePlace(
 		opened.current ? r.id === opened.current.id : r.name === name,
 	);
 	const listed = on === false || rows !== undefined || failed;
+	// A window that is restored minimized or on another desktop signs in to nothing until it is looked at.
+	const visible = useWindowVisible();
+	const looked = useRef(visible);
+	looked.current ||= visible;
 	const query = useMachineState(
 		name,
 		row,
-		opened.current === undefined && on !== undefined && listed && from.asked,
+		opened.current === undefined &&
+			looked.current &&
+			on !== undefined &&
+			listed &&
+			from.asked,
 	);
 	if (
 		opened.current === undefined &&
@@ -164,6 +179,28 @@ export function useMachinePlace(
 		return () => clearTimeout(timer);
 	}, [started, silent, answeredAt, refetch]);
 
+	// The page of a state that terminal access ends: neod's record of the access is watched (nothing is asked of the
+	// machine for it), and the machine is asked again when the record changes, so the page goes on by itself.
+	const answered = query.isPlaceholderData ? undefined : query.data?.state;
+	const awaitsAccess =
+		opened.current === undefined &&
+		(answered === "setup" ||
+			answered === "hostkey" ||
+			answered === "keyrefused");
+	const record = useMachineAccess(row?.name ?? name, awaitsAccess);
+	const access = record && `${record.enrolled} ${record.user}`;
+	// a record that has the access while the machine said "no access" is news at the first look too
+	const overtaken = answered === "setup" && record?.enrolled === true;
+	const accessSeen = useRef<string>(undefined);
+	useEffect(() => {
+		if (!awaitsAccess || access === undefined) return;
+		const before = accessSeen.current;
+		accessSeen.current = access;
+		if (before === access || (before === undefined && !overtaken)) return;
+		void refetch({ cancelRefetch: false });
+	}, [awaitsAccess, access, overtaken, refetch]);
+
+	const tookFocus = useCallback(() => setActed(false), []);
 	const view = opened.current;
 	const current = row?.name ?? view?.name ?? name;
 	const account = view?.user ?? "";
@@ -203,6 +240,7 @@ export function useMachinePlace(
 			view,
 			row,
 			focus: acted,
+			tookFocus,
 			...(problem ? { problem } : {}),
 			...(viewOnly ? { viewOnly } : {}),
 			...(from.through !== undefined && from.controls
@@ -231,6 +269,10 @@ export function useMachinePlace(
 		machines: on === true,
 		checking: query.isFetching,
 		starting: powering,
+		// a failed question keeps the answer before it: without this the button would seem to do nothing
+		...(query.isError && query.errorUpdatedAt > query.dataUpdatedAt
+			? { refusal: errorText(query.error) }
+			: {}),
 		retry: () => {
 			setActed(true);
 			void refetch();
@@ -342,6 +384,9 @@ export function useServerPlace(
  * Each call to a machine or a saved server that neod cannot reach, or that refused its key, is one ssh sign-in. While the
  * last thing heard of one is that (`server-heard`), nothing of it is asked again by itself when the tab gets the focus or
  * the network is back: "Try again" does that, and once something of it was answered again, asking goes on as before.
+ *
+ * A machine is never asked by itself, whatever was heard of it: coming back to the tab is not a reason to sign in, and
+ * "Refresh" reads the folder again.
  */
 function useNoAskingOnFocus() {
 	const queryClient = useQueryClient();
@@ -349,10 +394,13 @@ function useNoAskingOnFocus() {
 		// ["files", "server" | "machine", id, …]
 		const ask = (query: { queryKey: QueryKey }) =>
 			!heardOf(queryClient, String(query.queryKey[2])).down;
-		for (const kind of ["server", "machine"])
-			queryClient.setQueryDefaults(["files", kind], {
-				refetchOnWindowFocus: ask,
-				refetchOnReconnect: ask,
-			});
+		queryClient.setQueryDefaults(["files", "server"], {
+			refetchOnWindowFocus: ask,
+			refetchOnReconnect: ask,
+		});
+		queryClient.setQueryDefaults(["files", "machine"], {
+			refetchOnWindowFocus: false,
+			refetchOnReconnect: false,
+		});
 	});
 }

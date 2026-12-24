@@ -33,7 +33,7 @@ import { type FilesView, filesAddress, filesTitle } from "./href";
 import { MachinesPlaceContext } from "./machines/context";
 import { MachineDiskPlace } from "./machines/MachineDiskPlace";
 import { MachineState } from "./machines/MachineState";
-import { focusRowNext } from "./machines/queries";
+import { focusRowNext, useMachineAccess } from "./machines/queries";
 import { FolderState } from "./parts/FolderState";
 import { baseName, parentOf } from "./paths";
 import { PlaceSidebar, PlacesScreen } from "./places";
@@ -97,11 +97,18 @@ function MachineBanner({
 		retry: false,
 	});
 	const deleted = place.problem?.line.endsWith("was deleted") === true;
+	// who reads the files now: the access can be set up anew, with another account, while they are open
+	const access = useMachineAccess(place.files.machine, !deleted);
+	// after the banner's own effect took the focus: a banner drawn later (the phone's places) leaves it where it is
+	const { focus, tookFocus } = place;
+	useEffect(() => {
+		if (focus) tookFocus();
+	}, [focus, tookFocus]);
 	return (
 		<RemoteBanner
 			target={place.files.machine}
 			address={place.row?.ip ?? place.view.address ?? undefined}
-			user={home.data?.user ?? place.view.user ?? undefined}
+			user={access?.user ?? home.data?.user ?? place.view.user ?? undefined}
 			colour={colour}
 			viewOnly={place.files.readOnly === true}
 			problem={
@@ -229,6 +236,7 @@ function MachineFilesView({
 					machines={place.machines}
 					checking={place.checking}
 					starting={place.starting}
+					refusal={place.refusal}
 					onRetry={place.retry}
 					onStart={place.start}
 					onDisk={(disk) => where?.open(view.name, disk)}
@@ -261,6 +269,25 @@ export function FilesPage(view: FilesView) {
 		filesAddress({ instance: shown.instance, volumes });
 	const machineHref = (target: string, disk?: string) =>
 		filesAddress({ instance: shown.instance, target, disk });
+	// Starting over at the machine the address names, when the files on screen are of another one with that name: the
+	// count goes up once the address is the bare one, so the new browser starts at its home and not at the old folder.
+	const round = useRef(0);
+	const startingOver = useRef(false);
+	const [, redraw] = useState(0);
+	if (
+		startingOver.current &&
+		shown.path === undefined &&
+		shown.file === undefined
+	) {
+		startingOver.current = false;
+		round.current += 1;
+	}
+	const again = (name: string) => {
+		startingOver.current = true;
+		router.history.replace(machineHref(name));
+		// the address may have been the bare one already
+		redraw((count) => count + 1);
+	};
 	return (
 		<VolumesPlaceContext.Provider
 			value={{
@@ -275,6 +302,7 @@ export function FilesPage(view: FilesView) {
 					disk: shown.disk,
 					hrefOf: machineHref,
 					open: (name, disk) => router.history.replace(machineHref(name, disk)),
+					again,
 				}}
 			>
 				{isVolumePage(shown) ? (
@@ -283,7 +311,7 @@ export function FilesPage(view: FilesView) {
 					<MachineDiskPlace key={browserOf(shown)} view={shown} />
 				) : (
 					<FilesScreens
-						key={browserOf(shown)}
+						key={`${browserOf(shown)}|${round.current}`}
 						{...shown}
 						busy={busy}
 						wanted={held ? view : undefined}
@@ -452,9 +480,9 @@ function FilesScreens({
 	const [firstKey, setFirstKey] = useState(0);
 	// The foot of the window where the upload trays of a split's panes meet (null until it is on screen).
 	const [traySlot, setTraySlot] = useState<HTMLDivElement | null>(null);
-	// Switching to another place starts a fresh browser, which would drop unsaved text: the address to go to, while the
-	// question is open.
-	const [leaving, setLeaving] = useState<string | null>(null);
+	// Switching to another place starts a fresh browser, which would drop unsaved text: the way there, while the question
+	// is open.
+	const [leaving, setLeaving] = useState<(() => void) | null>(null);
 	// "Share link": the file or folder a link is being made for.
 	const [sharing, setSharing] = useState<{
 		path: string;
@@ -608,8 +636,18 @@ function FilesScreens({
 
 	// A frame that has not measured itself yet follows the viewport; do not flash the wrong screen meanwhile.
 	const settled = host === null || host.measured !== false;
+	// A machine is opened into its home folder, also where the places are a screen of their own (as drawn): they are
+	// shown where the person comes back to the bare address from a folder.
+	const [arrived, setArrived] = useState(
+		path !== undefined || file !== undefined,
+	);
+	if (!arrived && (path !== undefined || file !== undefined)) setArrived(true);
 	const places =
-		host !== null && !wide && path === undefined && file === undefined;
+		host !== null &&
+		!wide &&
+		path === undefined &&
+		file === undefined &&
+		(target === undefined || arrived);
 	// The browser keeps its state (an upload in flight, a folder, the tree) while the places list is shown again.
 	const [started, setStarted] = useState(!places);
 	if (!places && !started) setStarted(true);
@@ -630,20 +668,23 @@ function FilesScreens({
 				? { title: filesTitle({ path: here, target: placeName }) }
 				: null,
 	);
-	const leave = (href: string) => {
+	const leave = (go: () => void) => {
 		busy.current = false;
-		router.history.replace(href);
+		go();
 	};
 	// Another place starts the browser afresh, which would end an upload, so it waits for that; then it asks about unsaved
 	// text.
-	const switchTo = (href: string) => {
+	const ask = (go: () => void) => {
 		if (uploading)
 			toast("An upload is still running. Wait until it is done.", {
 				kind: "info",
 			});
-		else if (dirty) setLeaving(href);
-		else leave(href);
+		else if (dirty) setLeaving(() => go);
+		else leave(go);
 	};
+	const switchTo = (href: string) => ask(() => router.history.replace(href));
+	const where = useContext(MachinesPlaceContext);
+	const startOver = (name: string) => ask(() => where?.again(name));
 	// Held back above: the address goes back to what is on screen, then the same question as for any other way.
 	const wantedHref = wanted && filesAddress(wanted);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once for each address asked for, with what is on screen then
@@ -729,7 +770,8 @@ function FilesScreens({
 		});
 	/** "Back to your files" from a machine: its row gets the focus where the list of places is next drawn. */
 	const backFromMachine = (id?: string) => {
-		if (id !== undefined && !dirty && !uploading) focusRowNext(id);
+		if (id !== undefined && !dirty && !uploading)
+			focusRowNext(win?.id ?? "", id);
 		back();
 	};
 	const screens = (
@@ -761,7 +803,7 @@ function FilesScreens({
 			/>
 		) : null;
 		const viewOnly = (saved?.viewOnly ?? machine?.viewOnly) !== undefined;
-		return (
+		const drawn = (
 			<>
 				{places ? (
 					<>
@@ -880,6 +922,14 @@ function FilesScreens({
 					/>
 				) : null}
 			</>
+		);
+		// in a machine, starting over asks first, like every other way out of this browser
+		return machine && where ? (
+			<MachinesPlaceContext.Provider value={{ ...where, again: startOver }}>
+				{drawn}
+			</MachinesPlaceContext.Provider>
+		) : (
+			drawn
 		);
 	};
 	if (server !== undefined)

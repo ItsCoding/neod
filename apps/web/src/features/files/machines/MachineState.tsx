@@ -99,6 +99,7 @@ export function MachineState({
 	machines,
 	checking,
 	starting,
+	refusal,
 	onRetry,
 	onStart,
 	onDisk,
@@ -114,6 +115,8 @@ export function MachineState({
 	checking: boolean;
 	/** "Start machine" is on its way. */
 	starting: boolean;
+	/** Why neod refused the latest question; it stands in place of what the answer before it said. */
+	refusal?: string | undefined;
 	onRetry: () => void;
 	onStart: () => void;
 	onDisk: (disk: string) => void;
@@ -129,7 +132,13 @@ export function MachineState({
 		page.current?.focus();
 		action();
 	};
-	const said = stateText(view, box);
+	const said: Said = refusal
+		? {
+				icon: "alert-circle",
+				title: `Cannot open the files of ${view.name}`,
+				text: refusal,
+			}
+		: stateText(view, box);
 	const viewOnly =
 		access?.levels?.machines === "view" && access.network
 			? refusalMessage("machines", access.network, "view")
@@ -207,6 +216,7 @@ export function MachineState({
 		actions = (
 			<>
 				{machine}
+				{again("Look again")}
 				{disks}
 			</>
 		);
@@ -235,7 +245,12 @@ export function MachineState({
 			</>
 		);
 	else if (view.state === "hostkey" || view.state === "keyrefused")
-		actions = machine;
+		actions = (
+			<>
+				{machine}
+				{again("Look again")}
+			</>
+		);
 	else if (view.state === "unreachable")
 		actions = (
 			<>

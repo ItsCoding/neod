@@ -19,12 +19,14 @@ import {
 } from "@/features/machines/useMachineBoxes";
 import { moveFocusOnArrows } from "@/features/native/AppSidebar";
 import { errorText } from "@/features/settings/format";
+import { useWindow } from "@/lib/window";
 import { GroupHead } from "../GroupHead";
 import { useOpenGroups } from "../groups";
 import { useHeardChanges } from "../server-heard";
 import { useFilesTarget } from "../target";
 import { MachinesPlaceContext } from "./context";
 import {
+	dropRowFocus,
 	isSilent,
 	type MachineRow,
 	offWord,
@@ -88,6 +90,9 @@ function Group({
 	const disks = useUnfoldedDisks();
 	useHeardChanges();
 	const nav = useRef<HTMLElement>(null);
+	const windowId = useWindow()?.id ?? "";
+	// after the rows had their turn (their effects run first)
+	useEffect(() => dropRowFocus(windowId));
 	if (!where) return null;
 	const colourOf = machineColours(boxes, rows);
 	const marks = (row: MachineRow): Marks => {
@@ -107,6 +112,14 @@ function Group({
 				: rows.find((row) => row.name === where.name)?.id;
 	const open = (row: MachineRow) => {
 		if (row.id === current && onCurrent) onCurrent();
+		// The address already says this name, and the files on screen are another machine's: opening it by its name alone
+		// would change nothing.
+		else if (
+			target?.kind === "machine" &&
+			row.id !== current &&
+			row.name === where.name
+		)
+			where.again(row.name);
 		else where.open(row.name);
 	};
 	const head = (
@@ -140,6 +153,8 @@ function Group({
 	// Up and Down go from row to row (the arrow before one is a Tab stop, not one of these); Right unfolds the disks, Left
 	// folds them, and Left on a disk goes to its machine.
 	const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+		// with a modifier the key is the browser's (Back, Forward) or the desktop's
+		if (event.altKey || event.ctrlKey || event.metaKey) return;
 		const at = event.target as HTMLElement;
 		const { machine, disk } = at.dataset;
 		if (event.key === "ArrowRight" && machine !== undefined && !disk) {
@@ -235,11 +250,11 @@ function SidebarRow({
 	on: boolean;
 	onOpen: () => void;
 }) {
-	const client = useQueryClient();
 	const button = useRef<HTMLButtonElement>(null);
+	const windowId = useWindow()?.id ?? "";
 	// after "Back to your files" from this machine the focus comes back to its row, once the row is there
 	useEffect(() => {
-		if (takeRowFocus(row.id)) button.current?.focus();
+		if (takeRowFocus(windowId, row.id)) button.current?.focus();
 	});
 	return (
 		<button
@@ -363,11 +378,11 @@ function PhoneRows({
 }) {
 	const where = useContext(MachinesPlaceContext);
 	const users = useMachineUsers(rows.map((row) => row.name));
-	const client = useQueryClient();
 	const list = useRef<HTMLUListElement>(null);
+	const windowId = useWindow()?.id ?? "";
 	useEffect(() => {
 		for (const row of rows)
-			if (takeRowFocus(row.id))
+			if (takeRowFocus(windowId, row.id))
 				list.current
 					?.querySelector<HTMLElement>(`[data-machine="${row.id}"]`)
 					?.focus();

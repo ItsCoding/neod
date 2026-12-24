@@ -121,7 +121,7 @@ export function MachineDiskPlace({ view }: { view: FilesView }) {
 	const show = (to: Omit<FilesView, "instance">) =>
 		router.history.replace(filesAddress({ instance: view.instance, ...to }));
 	const back = () => {
-		if (row) focusRowNext(row.id);
+		if (row) focusRowNext(win?.id ?? "", row.id);
 		show({});
 	};
 	const openFiles = () => show({ target: name });

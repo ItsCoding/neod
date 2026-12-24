@@ -171,9 +171,23 @@ export function useMachineDisks(name: string, enabled: boolean) {
 	});
 }
 
+/** neod's own record of the terminal access of a machine: a read of its database, nothing is asked of the machine. */
+const accessQuery = (name: string, enabled: boolean) => ({
+	queryKey: terminalAccessKey(name),
+	queryFn: () => trpcClient.machines.terminal.status.query({ name }),
+	enabled,
+	retry: false,
+});
+
+/** That record, where this network has terminals and `wanted`. */
+export function useMachineAccess(name: string, wanted: boolean) {
+	const hidden = useAccess()?.levels?.shells === "hidden";
+	return useQuery(accessQuery(name, wanted && !hidden)).data;
+}
+
 /**
- * The account neod signs in with, by machine name, for the second line of the phone's list: read from neod's own record,
- * not from the machine. None where this network has no terminals.
+ * The account neod signs in with, by machine name, for the second line of the phone's list. None where this network has
+ * no terminals.
  */
 export function useMachineUsers(
 	names: readonly string[],
@@ -181,11 +195,8 @@ export function useMachineUsers(
 	const hidden = useAccess()?.levels?.shells === "hidden";
 	const answers = useQueries({
 		queries: names.map((name) => ({
-			queryKey: terminalAccessKey(name),
-			queryFn: () => trpcClient.machines.terminal.status.query({ name }),
-			enabled: !hidden,
+			...accessQuery(name, !hidden),
 			staleTime: 60_000,
-			retry: false,
 		})),
 	});
 	const users = new Map<string, string>();
@@ -228,12 +239,15 @@ export function useUnfoldedDisks() {
 }
 
 // The row that gets the focus when it is next drawn: after "Back to your files" from a machine, where it was opened from.
-let wanted: string | undefined;
-export const focusRowNext = (id: string) => {
-	wanted = id;
+// One for each window ("" where there are none), and only for the next drawing of its list: a list that does not show the
+// row then (the group is folded) does not take the focus later, out of whatever the person does by then.
+const wanted = new Map<string, string>();
+export const focusRowNext = (windowId: string, id: string) => {
+	wanted.set(windowId, id);
 };
-export const takeRowFocus = (id: string) => {
-	if (wanted !== id) return false;
-	wanted = undefined;
-	return true;
+export const takeRowFocus = (windowId: string, id: string) =>
+	wanted.get(windowId) === id && wanted.delete(windowId);
+/** The list was drawn: what no row of it took is given up. */
+export const dropRowFocus = (windowId: string) => {
+	wanted.delete(windowId);
 };

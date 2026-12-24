@@ -12,12 +12,14 @@ import {
 } from "@tanstack/react-query";
 import {
 	act,
+	fireEvent,
 	renderHook,
 	screen,
 	waitFor,
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { TRPCClientError } from "@trpc/client";
 import type { ReactNode } from "react";
 import {
 	afterEach,
@@ -34,14 +36,19 @@ import { machinesKey } from "@/features/machines/queries";
 import { detailOf, machine } from "@/features/machines/test-fixtures";
 import { deviceId } from "@/features/terminal/device";
 import { sessionsKey } from "@/features/terminal/queries";
+import { matchPage } from "@/pages";
 import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
 import { useFilesApi } from "./client";
+import { exportRefusal } from "./machines/MachineDiskPlace";
+import { focusRowNext, takeRowFocus } from "./machines/queries";
 import { machineQuestion } from "./outside";
 import { downloadUrl, previewUrl } from "./paths";
+import { isRefusal } from "./server-heard";
 import { FilesTargetProvider } from "./target";
 import { registerTerminalCd } from "./terminal-bridge";
 import { createFakeFs } from "./test-fixtures";
+import { UploadError } from "./upload";
 
 /**
  * Machines and disks in Files: the group in the sidebar, a machine's files opened by its UUID, what stands there while they
@@ -289,7 +296,7 @@ beforeEach(() => {
 	api.power.mockResolvedValue({ ok: true });
 	api.snapshots.mockResolvedValue([]);
 	api.exports.mockResolvedValue([]);
-	api.access.mockResolvedValue({ user: "dev" });
+	api.access.mockResolvedValue({ enrolled: true, user: "dev", tmux: true });
 	api.sessions.mockResolvedValue([session()]);
 	api.boxes.mockResolvedValue([{ id: "local", name: "neo-host" }]);
 	api.send.mockReturnValue(new Promise(() => {}));
@@ -561,31 +568,70 @@ describe("the group Machines", () => {
 		expect(machineCalls()).toEqual([]);
 	});
 
-	it("one click opens: the machine is asked once, and not again on focus", async () => {
-		const user = userEvent.setup();
+	it("one click is three sign-ins: the state, the home folder and its listing; coming back to the tab is none", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 		const { frame } = await open("/files");
 		await user.click(
 			within(await group(frame)).getByRole("button", { name: "vm-web" }),
 		);
 		await within(frame).findByRole("row", { name: "deploy.sh" });
-		expect(api.machine).toHaveBeenCalledTimes(1);
-		const listed = api.list.mock.calls.length;
-		act(() => {
+		const signIns = () => [api.machine.mock.calls.length, ...listedPaths()];
+		const listedPaths = () =>
+			machineCalls().map(([input]) => (input as { path?: string }).path ?? "~");
+		expect(signIns()).toEqual([1, "~", DEV]);
+		// long enough for every listing to be stale by the clock
+		await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+		await act(async () => {
 			focusManager.setFocused(false);
 			focusManager.setFocused(true);
+			onlineManager.setOnline(false);
+			onlineManager.setOnline(true);
+			await vi.advanceTimersByTimeAsync(1_000);
 		});
-		await waitFor(() =>
-			expect(api.list.mock.calls.length).toBeGreaterThanOrEqual(listed),
-		);
-		expect(api.machine).toHaveBeenCalledTimes(1);
+		expect(signIns()).toEqual([1, "~", DEV]);
 		expect(
 			within(await group(frame))
 				.getByRole("button", { name: "vm-web" })
 				.getAttribute("aria-current"),
 		).toBe("true");
-		// the click goes to the machine's home, not to a fresh sign-in
 		for (const [input] of machineCalls())
 			expect(input).toMatchObject({ machine: WEB });
+	});
+
+	it("lists a folder of the tree only once the tree is unfolded", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openMachine();
+		const tree = within(frame).getByRole("tree", { name: "Folders" });
+		const paths = () =>
+			api.list.mock.calls
+				.filter(([input]) => (input as Where).machine)
+				.map(([input]) => (input as { path: string }).path);
+		expect(paths()).toEqual([DEV]);
+		await user.click(within(tree).getByRole("button", { name: "Expand /" }));
+		await within(tree).findByRole("treeitem", { name: /etc/ });
+		// the way to the folder on screen unfolds with it
+		await waitFor(() =>
+			expect([...new Set(paths())].sort()).toEqual(["/", "/home", DEV]),
+		);
+		await user.click(within(tree).getByRole("button", { name: "Collapse /" }));
+		expect(within(tree).queryByRole("treeitem", { name: /etc/ })).toBeNull();
+	});
+
+	it("a restored window signs in only once it is looked at", async () => {
+		const hidden = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockReturnValue("hidden");
+		onTestFinished(() => hidden.mockRestore());
+		const { frame } = await open();
+		await within(frame).findByRole("navigation", { name: "Machines" });
+		expect(api.machine).not.toHaveBeenCalled();
+		hidden.mockReturnValue("visible");
+		act(() => {
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		expect(api.machine).toHaveBeenCalledTimes(1);
 	});
 
 	it("marks a machine that neod tried and got no answer from", async () => {
@@ -654,12 +700,19 @@ describe("the group Machines", () => {
 		).toContain("Off");
 		expect(api.machine).not.toHaveBeenCalled();
 		await user.click(within(list).getByRole("link", { name: /^vm-web/ }));
-		// the machine's places, as a saved server's, and from there its home folder
-		const places = await within(frame).findByRole("list", { name: "Places" });
+		// straight into its home folder, as drawn
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		expect(within(frame).queryByRole("list", { name: "Places" })).toBeNull();
 		expect((await banner(frame)).textContent).toContain("vm-web");
+		// Back from there is the machine's places, with "/"
 		await user.click(
-			await within(places).findByRole("link", { name: /^Home/ }),
+			screen.getByRole("button", { name: /^Back to (?!your files)/ }),
 		);
+		const places = await within(frame).findByRole("list", { name: "Places" });
+		expect(
+			within(places).getByRole("link", { name: /^vm-web \(\/\)/ }),
+		).toBeTruthy();
+		await user.click(within(places).getByRole("link", { name: /^Home/ }));
 		await within(frame).findByRole("row", { name: "deploy.sh" });
 		expect(api.machine).toHaveBeenCalledTimes(1);
 	});
@@ -691,7 +744,7 @@ describe("a machine that cannot show its files", () => {
 			undefined,
 			"Set up access once",
 			"neod cannot sign in to vm-web yet.",
-			["Open the machine", "Its disks"],
+			["Open the machine", "Look again", "Its disks"],
 		],
 		[
 			{ state: "starting", text: null },
@@ -726,7 +779,14 @@ describe("a machine that cannot show its files", () => {
 			undefined,
 			"vm-web is not the machine neod knows",
 			"Its host key changed.",
-			["Open the machine"],
+			["Open the machine", "Look again"],
+		],
+		[
+			{ state: "keyrefused" },
+			undefined,
+			"vm-web refuses neod's key",
+			"does not let dev in with neod's key",
+			["Open the machine", "Look again"],
 		],
 		[
 			{ state: "unreachable" },
@@ -1299,5 +1359,457 @@ describe("the disks of a machine", () => {
 		);
 		await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
 		expect(box.isConnected).toBe(true);
+	});
+
+	it.each([
+		[
+			"'Virtual machines' is view only",
+			() =>
+				api.levels.mockReturnValue({
+					levels: { machines: "view", shells: "full", files: "full" },
+					network: "tailscale",
+				}),
+			FEATURES,
+			refusalMessage("machines", "tailscale", "view"),
+		],
+		[
+			"exporting is switched off",
+			() => {},
+			FEATURES.filter((f) => f !== "machines.export"),
+			"Exporting disks is not switched on here.",
+		],
+	])("offer no export where %s", async (_what, arrange, features, why) => {
+		arrange();
+		renderNative("/files?target=vm-web&disk=vdb", {
+			device: "desktop",
+			features,
+		});
+		const frame = await frameOf();
+		await within(frame).findByRole("heading", { name: "vm-web · disk vdb" });
+		await waitFor(() => expect(frame.textContent).toContain(why));
+		expect(
+			within(frame).queryByRole("button", { name: "Export disk…" }),
+		).toBeNull();
+	});
+
+	it.each([
+		["qcow2", undefined],
+		["raw", undefined],
+		["vmdk", "A disk in the vmdk format cannot be exported."],
+	])("export a %s disk or say why not", (format, why) => {
+		expect(
+			exportRefusal({
+				exporting: true,
+				viewOnly: undefined,
+				disk: disk("vdb", { format }) as never,
+				external: false,
+			}),
+		).toBe(why);
+	});
+});
+
+const NEW = "3b2e1d4c-6f5a-4a7b-8c9d-0e1f2a3b4c5e";
+const headNamed = (machines: HTMLElement) =>
+	within(machines).getByRole("button", { name: /^Machines/ });
+const listedOn = (id: string) =>
+	api.list.mock.calls.filter(([input]) => (input as Where).machine === id)
+		.length;
+
+describe("a name that another machine has now", () => {
+	const clickWeb = async (
+		user: ReturnType<typeof userEvent.setup>,
+		frame: HTMLElement,
+	) =>
+		user.click(
+			within(await group(frame)).getByRole("button", { name: "vm-web" }),
+		);
+	const made = () => view({ id: NEW });
+
+	it("deleted and made again: a click on the new one asks it, and nothing of the old one stays", async () => {
+		const user = userEvent.setup();
+		const { frame, queryClient } = await openMachine();
+		setMachines(queryClient, []);
+		await waitFor(async () =>
+			expect((await banner(frame)).textContent).toContain("was deleted"),
+		);
+		setMachines(queryClient, [webRow({ id: NEW })]);
+		api.machine.mockResolvedValue(made());
+		await clickWeb(user, frame);
+		await waitFor(() => expect(listedOn(NEW)).toBeGreaterThan(0));
+		expect(api.machine).toHaveBeenCalledTimes(2);
+		expect((await banner(frame)).textContent).not.toContain("was deleted");
+	});
+
+	it("renamed, and another machine takes the name: the mark stays with the renamed one, a click asks the new one", async () => {
+		const user = userEvent.setup();
+		const { frame, queryClient } = await openMachine();
+		setMachines(queryClient, [
+			webRow({ name: "vm-front" }),
+			webRow({ id: NEW }),
+		]);
+		await waitFor(async () =>
+			expect((await banner(frame)).textContent).toContain("vm-front"),
+		);
+		const rows = within(await group(frame));
+		expect(
+			rows
+				.getByRole("button", { name: "vm-front" })
+				.getAttribute("aria-current"),
+		).toBe("true");
+		expect(
+			rows.getByRole("button", { name: "vm-web" }).getAttribute("aria-current"),
+		).toBeNull();
+		api.machine.mockResolvedValue(made());
+		await clickWeb(user, frame);
+		await waitFor(() => expect(listedOn(NEW)).toBeGreaterThan(0));
+		expect(api.machine).toHaveBeenCalledTimes(2);
+		expect((await banner(frame)).textContent).not.toContain("vm-front");
+	});
+
+	it("asks about unsaved text first, and 'Keep editing' keeps the old machine", async () => {
+		const user = userEvent.setup();
+		const { frame, queryClient } = await openMachine();
+		await user.dblClick(within(frame).getByRole("row", { name: "deploy.sh" }));
+		const box = await within(frame).findByLabelText("Contents of deploy.sh");
+		await user.type(box, "mine");
+		setMachines(queryClient, [webRow({ id: NEW })]);
+		api.machine.mockResolvedValue(made());
+		await clickWeb(user, frame);
+		await user.click(
+			within(
+				await screen.findByRole("dialog", { name: "Discard unsaved changes?" }),
+			).getByRole("button", { name: "Keep editing" }),
+		);
+		expect(box.isConnected).toBe(true);
+		expect(api.machine).toHaveBeenCalledTimes(1);
+		await clickWeb(user, frame);
+		await user.click(
+			within(
+				await screen.findByRole("dialog", { name: "Discard unsaved changes?" }),
+			).getByRole("button", { name: "Discard changes" }),
+		);
+		await waitFor(() => expect(listedOn(NEW)).toBeGreaterThan(0));
+		expect(api.machine).toHaveBeenCalledTimes(2);
+		expect(box.isConnected).toBe(false);
+	});
+});
+
+describe("the page of a state goes on once access is set up", () => {
+	const KEY = ["machines", "terminal", "vm-web"];
+	const has = { enrolled: true, user: "dev", tmux: true };
+	const none = { enrolled: false, user: null, tmux: null };
+	const stateOf = async (state: FilesMachineView["state"]) => {
+		api.machine.mockResolvedValue(view({ state }));
+		const opened = await open();
+		await within(opened.frame).findByRole("heading", { level: 3 });
+		return opened;
+	};
+
+	it.each([
+		[
+			"in this page (the Machines app)",
+			(client: QueryClient) =>
+				act(() => {
+					client.setQueryData(KEY, has);
+				}),
+		],
+		[
+			"on another device, seen when the tab is looked at again",
+			() =>
+				act(() => {
+					focusManager.setFocused(false);
+					focusManager.setFocused(true);
+				}),
+		],
+	])("set up %s: the files open without a click", async (_what, look) => {
+		api.access.mockResolvedValue(none);
+		const { frame, queryClient } = await stateOf("setup");
+		await waitFor(() => expect(api.access).toHaveBeenCalled());
+		expect(api.machine).toHaveBeenCalledTimes(1);
+		api.access.mockResolvedValue(has);
+		api.machine.mockResolvedValue(view());
+		look(queryClient);
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		expect(api.machine).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(["hostkey", "keyrefused"] as const)(
+		"%s: removed and set up again, the files open",
+		async (state) => {
+			const { frame, queryClient } = await stateOf(state);
+			await waitFor(() => expect(api.access).toHaveBeenCalled());
+			expect(api.machine).toHaveBeenCalledTimes(1);
+			api.machine.mockResolvedValue(view({ state: "setup", user: null }));
+			api.access.mockResolvedValue(none);
+			act(() => {
+				queryClient.setQueryData(KEY, none);
+			});
+			await within(frame).findByRole("heading", { name: "Set up access once" });
+			api.machine.mockResolvedValue(view());
+			api.access.mockResolvedValue(has);
+			act(() => {
+				queryClient.setQueryData(KEY, has);
+			});
+			await within(frame).findByRole("row", { name: "deploy.sh" });
+			expect(api.machine).toHaveBeenCalledTimes(3);
+		},
+	);
+
+	it("a machine that goes on saying 'no access' is asked once more, not in a loop", async () => {
+		await stateOf("setup");
+		await waitFor(() => expect(api.machine).toHaveBeenCalledTimes(2));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(api.machine).toHaveBeenCalledTimes(2);
+	});
+
+	it("'Look again' asks once", async () => {
+		api.access.mockResolvedValue(none);
+		const user = userEvent.setup();
+		const { frame } = await stateOf("setup");
+		await user.click(within(frame).getByRole("button", { name: "Look again" }));
+		await waitFor(() => expect(api.machine).toHaveBeenCalledTimes(2));
+	});
+
+	it("'Try again' that neod refuses says so, and the focus stays", async () => {
+		const user = userEvent.setup();
+		const { frame } = await stateOf("unreachable");
+		api.machine.mockRejectedValue(
+			trpcError("Machines are not available here.", "FORBIDDEN"),
+		);
+		await user.click(within(frame).getByRole("button", { name: "Try again" }));
+		await within(frame).findByText("Machines are not available here.");
+		expect(
+			within(frame).getByRole("heading", {
+				name: "Cannot open the files of vm-web",
+			}),
+		).toBeTruthy();
+		expect(document.activeElement?.classList.contains("fg-state")).toBe(true);
+	});
+});
+
+describe("what the review of the screens asked for", () => {
+	const unavailable = (neodOwn: boolean) =>
+		new TRPCClientError("vm-web cannot be listed now", {
+			result: {
+				error: {
+					message: "vm-web cannot be listed now",
+					code: -32603,
+					data: { neoCode: "UNAVAILABLE", neodOwn },
+				},
+			},
+		} as never);
+
+	it.each([
+		["neod refuses by itself", true, false],
+		["does not answer", false, true],
+	])("a call that %s: marked silent is %s", async (_what, own, marked) => {
+		const user = userEvent.setup();
+		const { frame } = await openMachine();
+		api.list.mockRejectedValue(unavailable(own));
+		await user.dblClick(within(frame).getByRole("row", { name: "logs" }));
+		await within(frame).findAllByText(/cannot be listed now/);
+		const web = within(await group(frame)).getByRole("button", {
+			name: /^vm-web/,
+		});
+		expect(web.textContent?.includes("Not responding")).toBe(marked);
+	});
+
+	it("an upload refused by neod itself is no silence either", () => {
+		expect(isRefusal(new UploadError("vault off", 503, "NEOD"))).toBe(false);
+		expect(isRefusal(new UploadError("no answer", 503))).toBe(true);
+	});
+
+	it("the focus kept for a row is for one window, and dropped where the list is folded", async () => {
+		focusRowNext("a", WEB);
+		expect(takeRowFocus("b", WEB)).toBe(false);
+		expect(takeRowFocus("a", WEB)).toBe(true);
+		const user = userEvent.setup();
+		api.machine.mockResolvedValue(view({ state: "setup" }));
+		const { frame } = await open();
+		await within(frame).findByRole("heading", { level: 3 });
+		await user.click(headNamed(await group(frame)));
+		await user.click(
+			within(frame).getByRole("button", { name: "Back to your files" }),
+		);
+		await within(frame).findByRole("row", { name: "notes.txt" });
+		const head = headNamed(await group(frame));
+		await user.click(head);
+		await within(await group(frame)).findByRole("button", { name: "vm-web" });
+		expect(document.activeElement).toBe(head);
+	});
+
+	it.each([{ altKey: true }, { metaKey: true }, { ctrlKey: true }])(
+		"a row leaves the arrows with %o to the browser",
+		async (modifier) => {
+			const { frame } = await open("/files");
+			const web = within(await group(frame)).getByRole("button", {
+				name: "vm-web",
+			});
+			for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown"])
+				expect(fireEvent.keyDown(web, { key, ...modifier })).toBe(true);
+			expect(
+				within(await group(frame))
+					.getByRole("button", { name: "Disks of vm-web" })
+					.getAttribute("aria-expanded"),
+			).toBe("false");
+		},
+	);
+
+	it("'Open terminal' of a machine named like a number keeps the name", () => {
+		expect(matchPage("/terminal/new?target=2026")?.search).toMatchObject({
+			target: "2026",
+		});
+	});
+
+	it("the banner names the account neod signs in with now", async () => {
+		const { frame, queryClient } = await openMachine();
+		expect((await banner(frame)).textContent).toContain("dev@192.168.1.21");
+		act(() => {
+			queryClient.setQueryData(["machines", "terminal", "vm-web"], {
+				enrolled: true,
+				user: "root",
+				tmux: true,
+			});
+		});
+		await waitFor(async () =>
+			expect((await banner(frame)).textContent).toContain("root@192.168.1.21"),
+		);
+	});
+
+	it("the banner takes the focus once, not again where the places draw another one", async () => {
+		const user = userEvent.setup();
+		api.machine.mockResolvedValueOnce(view({ state: "node" }));
+		const { frame } = await open("/files?target=vm-web", "phone");
+		await user.click(
+			await within(frame).findByRole("button", { name: "Look again" }),
+		);
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		await waitFor(async () =>
+			expect(document.activeElement).toBe(await banner(frame)),
+		);
+		await user.click(
+			screen.getByRole("button", { name: /^Back to (?!your files)/ }),
+		);
+		await within(frame).findByRole("list", { name: "Places" });
+		expect(document.activeElement?.classList.contains("fb-remote")).toBe(false);
+	});
+
+	it.each([
+		["dragged", true],
+		["moved with 'Move to…'", false],
+	])(
+		"an entry %s out of a system folder is asked about first",
+		async (_what, byDrag) => {
+			const user = userEvent.setup();
+			const { frame } = await open(
+				`/files?target=vm-web&path=%2Fetc&split=${encodeURIComponent(DEV)}`,
+			);
+			const panes = await waitFor(() => {
+				const found = [
+					...frame.querySelectorAll<HTMLElement>(".fb-split-pane"),
+				];
+				expect(found).toHaveLength(2);
+				return found as [HTMLElement, HTMLElement];
+			});
+			const source = await within(panes[0]).findByRole("row", {
+				name: "hosts",
+			});
+			if (!byDrag) {
+				await user.click(
+					within(panes[0]).getByRole("button", { name: "Actions for hosts" }),
+				);
+				await user.click(screen.getByRole("menuitem", { name: /^Move/ }));
+				const picker = await screen.findByRole("dialog");
+				await within(picker).findByRole("button", {
+					name: /^Move to .* anyway$/,
+				});
+				expect(picker.textContent).toContain("system folder of vm-web");
+				expect(api.rename).not.toHaveBeenCalled();
+				return;
+			}
+			const held = new Map<string, string>();
+			const dataTransfer = {
+				get types() {
+					return [...held.keys()];
+				},
+				setData: (type: string, value: string) => held.set(type, value),
+				getData: (type: string) => held.get(type) ?? "",
+				dropEffect: "none",
+				effectAllowed: "all",
+				items: [],
+				files: [],
+			};
+			const onto = await within(panes[1]).findByRole("row", { name: "logs" });
+			fireEvent.dragStart(source, { dataTransfer });
+			fireEvent.dragOver(onto, { dataTransfer });
+			fireEvent.drop(onto, { dataTransfer });
+			const dialog = await screen.findByRole("dialog", {
+				name: "Move “hosts”?",
+			});
+			expect(dialog.textContent).toContain("system folder of vm-web");
+			expect(api.rename).not.toHaveBeenCalled();
+			await user.click(
+				within(dialog).getByRole("button", { name: "Move anyway" }),
+			);
+			await waitFor(() =>
+				expect(api.rename.mock.calls).toEqual([
+					[{ from: "/etc/hosts", to: `${DEV}/logs/hosts`, machine: WEB }],
+				]),
+			);
+		},
+	);
+
+	it("'Terminals and consoles' view only: the files can be looked at, not changed", async () => {
+		api.levels.mockReturnValue({
+			levels: { machines: "full", shells: "view", files: "full" },
+			network: "tailscale",
+		});
+		const { frame } = await openMachine();
+		for (const name of ["New", "Upload"])
+			expect(within(frame).queryByRole("button", { name })).toBeNull();
+		expect((await banner(frame)).textContent).toContain(
+			refusalMessage("shells", "tailscale", "view"),
+		);
+	});
+
+	it("offers no 'Open terminal' where terminals are hidden", async () => {
+		api.levels.mockReturnValue({
+			levels: { machines: "full", shells: "hidden", files: "full" },
+			network: "tailscale",
+		});
+		const { frame } = await openMachine();
+		expect(
+			within(await banner(frame)).queryByRole("button", {
+				name: "Open terminal",
+			}),
+		).toBeNull();
+	});
+
+	it.each([
+		["the machine was deleted", "NOT_FOUND", "There is no such machine"],
+		["its access was taken back", "CONFLICT", "vm-web has no terminal access"],
+	])("the open folder stays when %s", async (_what, code, said) => {
+		const user = userEvent.setup();
+		const { frame } = await open("/files?target=vm-web&path=%2Fetc");
+		await within(frame).findByRole("row", { name: "hosts" });
+		api.list.mockRejectedValue(trpcError(said, code));
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await waitFor(() => expect(api.list.mock.calls.length).toBeGreaterThan(1));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(frame.textContent).not.toContain("Showing your home folder");
+		expect(
+			machineCalls().map(([i]) => (i as { path?: string }).path),
+		).not.toContain(DEV);
+	});
+
+	it("a click on the machine whose files are open goes to its home folder, without asking it", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open("/files?target=vm-web&path=%2Fetc");
+		await within(frame).findByRole("row", { name: "hosts" });
+		await user.click(
+			within(await group(frame)).getByRole("button", { name: "vm-web" }),
+		);
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		expect(api.machine).toHaveBeenCalledTimes(1);
 	});
 });

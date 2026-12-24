@@ -27,7 +27,11 @@ const validateTerminalSession = (search: Record<string, unknown>) => ({
 /** `?target=<name>` preselects a target; `cwd` and `command` are the start directory and command of "Open in Terminal" (Docker). */
 const validateTerminalNew = (search: Record<string, unknown>) => ({
 	...validateInstance(search),
-	target: typeof search.target === "string" ? search.target : undefined,
+	// a machine named like a number (`?target=2026`) arrives as one
+	target:
+		typeof search.target === "string" || typeof search.target === "number"
+			? String(search.target)
+			: undefined,
 	cwd: typeof search.cwd === "string" ? search.cwd : undefined,
 	command: typeof search.command === "string" ? search.command : undefined,
 });
