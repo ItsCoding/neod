@@ -211,6 +211,14 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 				enabled: true,
 			});
 		},
+		/** The app's sign-in switched off or on, its rules as at the start. */
+		setEnabled(label: "immich" | "grafana", enabled: boolean) {
+			saveClient(db, clock.now, ownerOf(label), {
+				name: label === "immich" ? "Immich" : "Grafana",
+				policy: POLICY,
+				enabled,
+			});
+		},
 		/** A browser of the owner; `signedIn`: with a session of the panel on its network. */
 		browser(options: { signedIn?: boolean; ip?: string } = {}) {
 			const browser = new Browser(() => doors, options.ip ?? HOME_IP);

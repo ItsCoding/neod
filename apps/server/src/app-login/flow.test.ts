@@ -282,6 +282,17 @@ describe("a code", () => {
 		expect(w.db.select().from(appGrant).all()).toHaveLength(1);
 	});
 
+	test("ten arrivals at the same moment make one grant", async () => {
+		const w = await world();
+		const browser = w.browser();
+		const link = await upTo(browser, "callback");
+		const all = await Promise.all(
+			Array.from({ length: 10 }, () => browser.request(link)),
+		);
+		expect(all.filter((r) => r.status === 303)).toHaveLength(1);
+		expect(w.db.select().from(appGrant).all()).toHaveLength(1);
+	});
+
 	for (const stop of ["/back", "callback"])
 		test(`is dead after 60 seconds (${stop})`, async () => {
 			const w = await world();
@@ -507,6 +518,17 @@ describe("every request is checked anew", () => {
 		const done = await browser.go(browser.link(panelAsks, "Continue"));
 		expect(done.url).toBe(appUrl("/x"));
 		expect(done.app).toEqual(WHO);
+	});
+
+	test("switched off and on again, the app's sign-in starts anew", async () => {
+		const w = await world();
+		const browser = w.browser();
+		await signInTo(browser);
+		w.setEnabled("immich", false);
+		expect((await browser.request(appUrl())).app).toBeUndefined();
+		w.setEnabled("immich", true);
+		expect((await browser.request(appUrl())).app).toBeUndefined();
+		expect(w.db.select().from(appGrant).all()).toEqual([]);
 	});
 
 	test("an address switched to desktop-only ends the tabs", async () => {

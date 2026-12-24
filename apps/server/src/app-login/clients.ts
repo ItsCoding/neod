@@ -7,7 +7,7 @@ import {
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { appClient } from "../db/schema.js";
+import { appClient, appGrant } from "../db/schema.js";
 
 // The addresses that ask for sign-in (`app_client`), by the owner of the route: routes are deleted and made again. Read for
 // every request, never kept in memory.
@@ -55,6 +55,9 @@ export function saveClient(
 		.get();
 	if (found) {
 		db.update(appClient).set(values).where(eq(appClient.id, found.id)).run();
+		// Switched off ends the sign-ins: switching it on again must not bring them back.
+		if (!input.enabled)
+			db.delete(appGrant).where(eq(appGrant.clientId, found.id)).run();
 		return found.id;
 	}
 	const id = randomUUID();
