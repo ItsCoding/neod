@@ -10,6 +10,8 @@ export interface FakeRow {
 	text: string;
 	output?: string;
 	file?: string;
+	/** The computer knows a person typed it: only then may a fact from it count as said by the owner. */
+	typed?: true;
 }
 
 export async function connectComputer(

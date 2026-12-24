@@ -1,3 +1,8 @@
+import { randomUUID } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 import { connectComputer, type FakeRow } from "../fixtures/memory.ts";
 import {
@@ -20,6 +25,9 @@ test.use({
 	},
 });
 
+const CLOCK_PRELOAD = fileURLToPath(
+	new URL("../support/memory-clock-preload.mjs", import.meta.url),
+);
 const FILLER: FakeRow[] = Array.from({ length: 40 }, (_, i) => ({
 	kind: i % 2 ? "answer" : "message",
 	text: `Step ${i + 1} of the layout work.`,
@@ -162,4 +170,159 @@ test("add a computer, search, open at the place, Yes to No with delete", async (
 	await expect(rebuild).toBeEnabled();
 	await rebuild.click();
 	await expect(rebuild).toBeVisible();
+});
+
+// Facts, with neod's own stand-in for the model (every typed message becomes a decision that quotes it). Drawing waits for a
+// session to be quiet for 20 minutes, so the server's clock is moved on.
+const CLOCK = join(tmpdir(), `neo-e2e-clock-${randomUUID()}`);
+
+test.describe("facts", () => {
+	test.use({
+		serverEnv: {
+			NEO_FEATURES:
+				"home,settings,settings.network,gateway,gateway.lan-dns,desktop,memory",
+			E2E_NODE_ARGS: `--import ${CLOCK_PRELOAD}`,
+			E2E_CLOCK_FILE: CLOCK,
+		},
+	});
+	test.afterEach(() => rmSync(CLOCK, { force: true }));
+
+	test("draw, correct, mark wrong, allow a shared project and take it back, delete by age", async ({
+		page,
+		server,
+	}) => {
+		test.setTimeout(240_000);
+		await firstRunSetupWithNames(page, server, FAKE_CLOUDFLARE_TOKEN);
+		await gotoApp(page, "/memory");
+		const app = appFrame(page, "memory");
+		const connect = async (name: string) => {
+			await gotoApp(page, "/memory/computers");
+			await app.getByRole("button", { name: "Add a computer" }).first().click();
+			const add = page.getByRole("dialog", { name: "Add a computer" });
+			const command = add.locator(".mm-cmdbox code");
+			await expect(command).toContainText("curl -fsS");
+			const computer = await connectComputer(
+				server,
+				(await command.textContent()) ?? "",
+				name,
+			);
+			await page
+				.getByRole("dialog", { name: `${name} is connected` })
+				.getByRole("button", { name: "Done" })
+				.click();
+			await computer.ask("invoice-tool");
+			await computer.answer(
+				"invoice-tool",
+				"yes",
+				"https://git.example.com/user/invoice-tool",
+			);
+			return computer;
+		};
+		const laptop = await connect("laptop");
+		await laptop.rows("invoice-tool", "session-1", "Release steps", [
+			{ kind: "message", text: "We deploy with make release.", typed: true },
+			{ kind: "answer", text: "Noted. <b>Releases</b> go through make." },
+			{ kind: "message", text: "The staging port is 8443.", typed: true },
+			{ kind: "message", text: "Invoices are rounded once.", typed: true },
+		]);
+
+		// off until the owner switches it on, and the switch says where conversations go
+		await gotoApp(page, "/memory/storage");
+		await app
+			.getByRole("switch", { name: "Draw facts from conversations" })
+			.click({ force: true });
+		const on = page.getByRole("dialog", { name: "Switch on Draw facts?" });
+		await expect(on).toContainText("Anthropic");
+		await on.getByRole("button", { name: "Switch on" }).click();
+		await confirmWithPassword(page);
+		await app.getByRole("button", { name: "Draw…" }).click();
+		await page
+			.getByRole("dialog", { name: /older sessions of invoice-tool/ })
+			.getByRole("button", { name: "Draw 1 session" })
+			.click();
+		writeFileSync(CLOCK, String(21 * 60_000));
+
+		const drawn = async () => {
+			const url = new URL("/trpc/memory.facts.list", page.url());
+			url.searchParams.set("input", "{}");
+			const answer = await (await page.request.get(url.href)).json();
+			return answer.result.data.total as number;
+		};
+		// a round of drawing comes once a minute
+		await expect.poll(drawn, { timeout: 100_000 }).toBe(3);
+
+		await gotoApp(page, "/memory/facts");
+		await app.getByRole("link", { name: /staging port is 8443/ }).click();
+		await expect(app.getByText("You said").first()).toBeVisible();
+		await app.getByRole("button", { name: "Correct…" }).click();
+		const correct = page.getByRole("dialog", { name: "Correct the fact" });
+		await correct
+			.getByLabel("The right wording")
+			.fill("The staging port is 9443.");
+		await correct.getByRole("button", { name: "Save" }).click();
+		await expect(correct).toHaveCount(0);
+		await expect(
+			app.getByText("The staging port is 9443.").first(),
+		).toBeVisible();
+		// the old wording stays in the history
+		await expect(app.getByText("The staging port is 8443.")).toBeVisible();
+
+		await gotoApp(page, "/memory/facts");
+		await app.getByRole("link", { name: /make release/ }).click();
+		await app.getByRole("button", { name: "Mark wrong" }).click();
+		await expect(
+			app.getByRole("button", { name: "It is not wrong" }),
+		).toBeVisible();
+
+		// a second computer with the same repository sees only what it sent, until the owner allows more
+		await connect("work-laptop");
+		await gotoApp(page, "/memory/computers");
+		const work = app.getByRole("region", { name: "work-laptop" });
+		await expect(
+			work.getByText("invoice-tool, only what it sent"),
+		).toBeVisible();
+		await work.getByRole("button", { name: "Allow more projects…" }).click();
+		const allow = page.getByRole("dialog", {
+			name: "What may work-laptop see?",
+		});
+		await allow.getByRole("checkbox", { name: /invoice-tool/ }).check();
+		await allow.getByRole("button", { name: "Save" }).click();
+		await confirmWithPassword(page);
+		await expect(
+			work.getByText("invoice-tool, also from other computers"),
+		).toBeVisible();
+		await work
+			.getByRole("button", {
+				name: "Stop work-laptop seeing what other computers sent to invoice-tool",
+			})
+			.click();
+		await expect(
+			work.getByText("invoice-tool, only what it sent"),
+		).toBeVisible();
+
+		// deleting by age takes the drawn facts and leaves what the owner wrote
+		await gotoApp(page, "/memory/storage");
+		await app.getByRole("button", { name: "By age" }).click();
+		await app
+			.getByRole("combobox", { name: "What to delete" })
+			.selectOption({ label: "Everything" });
+		await app.getByRole("button", { name: "Delete…" }).click();
+		const sure = page.getByRole("dialog", {
+			name: "Delete all conversations?",
+		});
+		await expect(sure).toContainText("Facts drawn from them:");
+		await expect(sure).toContainText(
+			"What you wrote in neod or asked it to remember stays.",
+		);
+		await sure.getByRole("textbox").fill("delete");
+		await sure.getByRole("button", { name: "Delete 1 session" }).click();
+		await confirmWithPassword(page);
+		await expect(sure).toHaveCount(0);
+		await gotoApp(page, "/memory/facts");
+		await expect(
+			app.getByRole("link", { name: /staging port is 9443/ }),
+		).toBeVisible();
+		await expect(app.getByText("Invoices are rounded once.")).toHaveCount(0);
+		await expect.poll(drawn).toBe(1);
+	});
 });
