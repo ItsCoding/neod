@@ -13,6 +13,7 @@ import { createApp } from "./app.js";
 import { saveClient, storedClient } from "./app-login/clients.js";
 import { addStack } from "./app-login/test-harness.js";
 import { createAuth } from "./auth/sessions.js";
+import { CloudflareService } from "./cloudflare/service.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import {
@@ -466,6 +467,41 @@ describe("without the feature app-login", () => {
 			"x-forwarded-host": "music.example.com",
 		});
 		expect(elsewhere.status).toBe(404);
+	}, 30_000);
+
+	test("rules made by hand in Cloudflare are not named without the feature", async () => {
+		const outside = vi
+			.spyOn(CloudflareService.prototype, "outsideRules")
+			.mockReturnValue([
+				{
+					id: "cloudflare-outside:x",
+					level: "warn",
+					title: "A rule",
+					detail: "A rule.",
+					href: null,
+				},
+			]);
+		try {
+			// the app's stack as the stack store reads it
+			await start(["home", "gateway", "docker", "docker.tunnel"], () =>
+				db
+					.update(stack)
+					.set({
+						autoDeploy: { mode: "manual", pollMinutes: 5 },
+						hooks: { pre: "", post: "" },
+					} as unknown as Partial<typeof stack.$inferInsert>)
+					.run(),
+			);
+			const session = sessionOn(db, "lan", T0);
+			const answer = await (app as FastifyInstance).inject({
+				url: "/trpc/attention.list",
+				headers: { host: "127.0.0.1:8080", cookie: session.cookie },
+			});
+			expect(answer.statusCode).toBe(200);
+			expect(answer.body).not.toContain("cloudflare-outside");
+		} finally {
+			outside.mockRestore();
+		}
 	}, 30_000);
 
 	test("without the feature there are no keys and none are made", async () => {

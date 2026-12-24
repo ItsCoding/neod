@@ -2333,11 +2333,11 @@ export class CloudflareService {
 	// ---- health report ----
 
 	/**
-	 * For the overview: the public names behind Access where the last report found a rule neod did not make, with what it
-	 * covers. `signInToApps`: neod then checks Cloudflare's pass of its own application itself, and refuses what such a
+	 * For the overview, with sign-in to apps on: the public names behind Access where the last report found a rule neod did
+	 * not make, with what it covers. neod checks Cloudflare's pass of its own application itself and refuses what such a
 	 * rule lets through.
 	 */
-	outsideRules(signInToApps: boolean): AttentionItem[] {
+	outsideRules(): AttentionItem[] {
 		const report = this.settings().healthReport;
 		if (!report) return [];
 		const rows = new Map(this.rows().map((r) => [r.id, r]));
@@ -2347,12 +2347,8 @@ export class CloudflareService {
 			const access = AccessPolicy.safeParse(row?.access);
 			if (!f.outside || !row?.enabled || access.data?.mode !== "access")
 				return [];
-			const { what, signIn } = f.outside;
-			const says = signInToApps
-				? `neod does not let visitors into ${what} without the sign-in of ${row.hostname}'s own application, although a Cloudflare rule of yours covers it.`
-				: signIn
-					? `${what} has an Access application of its own, which neod did not make.`
-					: `Visitors reach ${what} without signing in.`;
+			const { what } = f.outside;
+			const says = `neod does not let visitors into ${what} without the sign-in of ${row.hostname}'s own application, although a Cloudflare rule of yours covers it.`;
 			return [
 				{
 					id: `cloudflare-outside:${f.id}`.slice(0, 200),
