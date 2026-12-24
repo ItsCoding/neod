@@ -357,6 +357,71 @@ describe("when the storage is looked at", () => {
 	});
 });
 
+describe("a storage that keeps failing", () => {
+	/** A list that cannot be read: every pass fails. */
+	const damaged = (t: ReturnType<typeof setup>) => {
+		mkdirSync(join(t.root, ".versions"), { recursive: true });
+		writeFileSync(join(t.root, ".versions", ".neo-versions.json"), "{ half");
+	};
+	const hourly = async (t: ReturnType<typeof setup>, hours: number) => {
+		for (let i = 0; i < hours; i += 1) {
+			t.clock.now += HOUR;
+			await t.copies.tick();
+		}
+	};
+
+	test("is tried after longer and longer, at most once a day apart", async () => {
+		const t = setup();
+		t.keep(t.page(), "a");
+		damaged(t);
+		await t.copies.runNow();
+		const first = t.errors.length;
+		// after 1, then 2, 4, 8 and 16 hours more
+		await hourly(t, 31);
+		expect(t.errors.length - first).toBe(5);
+		await hourly(t, 72);
+		expect(t.errors.length - first).toBe(8);
+	});
+
+	test("starts again at an hour once a pass worked", async () => {
+		const t = setup();
+		t.keep(t.page(), "a");
+		damaged(t);
+		await t.copies.runNow();
+		await hourly(t, 7);
+		rmSync(join(t.root, ".versions", ".neo-versions.json"));
+		await t.copies.runNow();
+		damaged(t);
+		t.keep(t.page(), "b");
+		await t.copies.runNow();
+		const failures = t.errors.length;
+		await hourly(t, 1);
+		expect(t.errors.length).toBe(failures + 1);
+	});
+
+	test("says nothing old while the storage is away", async () => {
+		const t = setup();
+		t.keep(t.page(), "a");
+		damaged(t);
+		await t.copies.runNow();
+		expect(t.copies.lastError()).not.toBeNull();
+		t.storage.resolved = { kind: "down", warning: "not mounted" };
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+	});
+
+	test("stopping waits for the pass that runs", async () => {
+		const t = setup();
+		t.keep(t.page(), "a");
+		const order: string[] = [];
+		const running = t.copies.runNow().then(() => order.push("pass"));
+		await t.copies.stop();
+		order.push("stopped");
+		await running;
+		expect(order).toEqual(["pass", "stopped"]);
+	});
+});
+
 describe("in the Notes files service", () => {
 	test("the copies are part of it, and a failure shows in the backup's status", async () => {
 		const t = setup();
