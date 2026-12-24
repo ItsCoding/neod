@@ -89,7 +89,7 @@ function Disks({ view }: { view: ChangesView }) {
 }
 
 /** Step: what differs between the chosen backup, the newest one and the data now, before anything is restored. */
-export function ChangesStep({ item, draft }: StepProps) {
+export function ChangesStep({ item, draft, ctx }: StepProps) {
 	const paths = draft.what.kind === "paths" ? draft.what.paths : undefined;
 	const changes = useChanges(
 		{
@@ -123,7 +123,7 @@ export function ChangesStep({ item, draft }: StepProps) {
 							title="This backup and the newest one"
 							help="What was added, changed or removed between the two."
 							set={changes.data.betweenPoints}
-							label={(path) => changePathLabel(item, path)}
+							label={(path) => changePathLabel(item, path, ctx.points)}
 						/>
 					) : null}
 					{changes.data.sinceNewest ? (
@@ -132,7 +132,7 @@ export function ChangesStep({ item, draft }: StepProps) {
 							title="The data now and the newest backup"
 							help="What was added or changed since the newest backup was made."
 							set={changes.data.sinceNewest}
-							label={(path) => changePathLabel(item, path)}
+							label={(path) => changePathLabel(item, path, ctx.points)}
 						/>
 					) : null}
 					{changes.data.notes.map((note) => (

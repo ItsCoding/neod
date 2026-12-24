@@ -1,4 +1,8 @@
-import type { BackupItemView, StackItemConfig } from "@neo/shared";
+import {
+	type BackupItemView,
+	type StackItemConfig,
+	unnamedVolumeLabel,
+} from "@neo/shared";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/empty";
 import { Switch } from "@/components/ui/fields";
@@ -21,6 +25,37 @@ export function bindNote(mount: {
 	return mount.file ? "Host file" : "Host folder";
 }
 
+/** One row of the volumes card: a named volume, or the unnamed volume a service has at one path (one row for all its containers). */
+function volumeRows(volumes: StackItemConfig["volumes"]) {
+	const rows = new Map<string, StackItemConfig["volumes"]>();
+	for (const v of volumes) {
+		const key = v.mount ? `${v.mount.service}\0${v.mount.path}` : v.name;
+		rows.set(key, [...(rows.get(key) ?? []), v]);
+	}
+	return [...rows].map(([key, group]) => {
+		const mount = group.find((v) => v.mount)?.mount;
+		const nfs = group.some((v) => v.nfs);
+		const gone = group.every((v) => v.gone);
+		return {
+			key,
+			title: mount ? unnamedVolumeLabel(mount.service, mount.path) : key,
+			names: new Set(group.map((v) => v.name)),
+			enabled: group.some((v) => v.enabled),
+			nfs,
+			gone,
+			note: nfs
+				? "On the NAS already"
+				: !mount
+					? "Docker volume"
+					: gone
+						? "Unnamed volume. The app has none at this path now, so it is not backed up. Switch it off, or deploy the app so that it has one there again."
+						: group.length > 1
+							? `Unnamed volumes, one for each of ${group.length} containers`
+							: "Unnamed volume",
+		};
+	});
+}
+
 /** What a stack's backup holds: its volumes, the bind mounts outside its folder, the project folder and "stop during backup". */
 export function StackIncluded({ item }: { item: BackupItemView }) {
 	const config = useItemConfig(item.id);
@@ -37,8 +72,9 @@ export function StackIncluded({ item }: { item: BackupItemView }) {
 	const c: StackItemConfig & { kind: "stack" } = config.data;
 	const set = (next: Partial<StackItemConfig>) =>
 		change.mutate({ ...c, ...next });
-	const on = c.volumes.filter((v) => v.enabled && !v.nfs).length;
-	const eligible = c.volumes.filter((v) => !v.nfs).length;
+	const rows = volumeRows(c.volumes);
+	const on = rows.filter((r) => r.enabled && !r.nfs && !r.gone).length;
+	const eligible = rows.filter((r) => !r.nfs).length;
 	return (
 		<div className="bk-inc">
 			<Card
@@ -57,20 +93,20 @@ export function StackIncluded({ item }: { item: BackupItemView }) {
 					</p>
 				) : (
 					<div className="lst bk-sws">
-						{c.volumes.map((volume) => (
-							<div className="bk-ir" key={volume.name}>
+						{rows.map((row) => (
+							<div className="bk-ir" key={row.key}>
 								<span className="r-main">
-									<b className="mono">{volume.name}</b>
-									<i>{volume.nfs ? "On the NAS already" : "Docker volume"}</i>
+									<b className="mono">{row.title}</b>
+									<i>{row.note}</i>
 								</span>
 								<Switch
-									aria-label={`Back up volume ${volume.name}`}
-									checked={volume.enabled && !volume.nfs}
-									disabled={volume.nfs || change.isPending}
+									aria-label={`Back up volume ${row.title}`}
+									checked={row.enabled && !row.nfs}
+									disabled={row.nfs || change.isPending}
 									onChange={(event) =>
 										set({
 											volumes: c.volumes.map((v) =>
-												v.name === volume.name
+												row.names.has(v.name)
 													? { ...v, enabled: event.target.checked }
 													: v,
 											),
