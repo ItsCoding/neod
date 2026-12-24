@@ -15,6 +15,7 @@ import { FilterChip } from "./filter-chip";
 import { MemoryFrame } from "./MemoryFrame";
 import { matchCount, nameOf, numberOf, plural, type TimeFilter } from "./model";
 import { memoryKeys, useNames, useOverview, useProjects } from "./queries";
+import { SearchExtras } from "./SearchExtras";
 import { SafeText, visible } from "./safe-text";
 import { type Filters, NO_FILTERS, setSearch, useSearch } from "./search-store";
 import { isNotReady, isNotRunning, useSearchResults } from "./use-search";
@@ -48,6 +49,9 @@ const EXAMPLES = [
 
 function FilterChips() {
 	const { filters } = useSearch();
+	const results = useSearchResults();
+	// offered once neod has answered with them
+	const extras = results.facts !== undefined || results.chats !== undefined;
 	const projects = useProjects().data ?? [];
 	const names = useNames();
 	const set = (patch: Partial<Filters>) =>
@@ -84,12 +88,21 @@ function FilterChips() {
 				value={filters.kind}
 				options={[
 					["", "All kinds"],
+					...(extras ? [["fact", "Facts"] as [string, string]] : []),
 					...Object.entries(KINDS).map(([v, k]): [string, string] => [
 						v,
 						k.label,
 					]),
+					...(extras ? [["chat", "Assistant chats"] as [string, string]] : []),
 				]}
-				onPick={(kind) => set({ kind: kind ? MemoryKind.parse(kind) : "" })}
+				onPick={(kind) =>
+					set({
+						kind:
+							kind === "fact" || kind === "chat" || kind === ""
+								? kind
+								: MemoryKind.parse(kind),
+					})
+				}
 			/>
 			{Object.values(filters).some(Boolean) ? (
 				<button
@@ -207,6 +220,23 @@ function Results() {
 		</>
 	);
 
+	const facts = results.facts ?? [];
+	const chats = results.chats ?? [];
+	const extras = (
+		<SearchExtras
+			facts={facts}
+			chats={chats}
+			projects={projects}
+			words={asked.split(/\s+/).filter(Boolean)}
+		/>
+	);
+	if (conversations.length === 0 && facts.length + chats.length > 0)
+		return (
+			<>
+				{note}
+				{extras}
+			</>
+		);
 	if (conversations.length === 0)
 		return (
 			<>
@@ -233,6 +263,7 @@ function Results() {
 	return (
 		<>
 			{note}
+			{extras}
 			<p className="mm-count">
 				{plural(matchCount(conversations), "match", "matches")} in{" "}
 				{plural(conversations.length, "conversation")}

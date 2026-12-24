@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
+import { drawStatus } from "./facts-fixtures";
 import {
 	computer,
 	conversation,
@@ -587,8 +588,13 @@ describe("projects", () => {
 				sameRepositoryAs: "p-other",
 			}),
 		);
+		api.memory.draw.status.query.mockResolvedValue(
+			drawStatus({ state: "off" }),
+		);
 		renderMemory("/memory/projects/p-invoice");
-		expect(await text("Nothing is sent yet from laptop")).toBeDefined();
+		expect(
+			await text("Nothing is taken from this project right now"),
+		).toBeDefined();
 		expect(await text("Another project has the same repository")).toBeDefined();
 		expect(
 			screen.getByRole("link", { name: "Open it" }).getAttribute("href"),

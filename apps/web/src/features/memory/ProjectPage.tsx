@@ -16,6 +16,7 @@ import { MemoryFrame } from "./MemoryFrame";
 import {
 	ANSWERS,
 	computerIcon,
+	deletedWords,
 	folderOf,
 	isNameOnly,
 	memorySize,
@@ -24,12 +25,11 @@ import {
 	shownAnswer,
 	summarize,
 } from "./model";
+import { OnlyFactsBanner, ProjectFacts } from "./ProjectFacts";
 import { memoryKeys, useComputers, useNames, useProject } from "./queries";
 import { visible } from "./safe-text";
 import { NO_FILTERS, setSearch } from "./search-store";
-
-const FACTS_NOTE =
-	"Only facts starts with a later version of neod and needs the Assistant’s key. Until then that computer sends no conversation from this folder.";
+import { useDeleteSize } from "./use-facts-going";
 
 type Choice = "yes" | "facts" | "no";
 
@@ -54,6 +54,14 @@ export function ProjectPage({ id }: { id: string }) {
 	const go = useGo();
 	const [open, setOpen] = useState<Open>();
 	const [busy, setBusy] = useState(false);
+	// what a deletion takes of the facts, asked from neod
+	const wholeSize = useDeleteSize({ by: "project", project: id }).data;
+	const pendingSize = useDeleteSize(
+		open?.type === "delete-pending"
+			? { by: "project", project: id, devices: open.devices }
+			: null,
+	).data;
+	const factsGoing = wholeSize?.facts;
 	const project = query.data;
 	const back = { label: "Projects", href: "/memory/projects" };
 
@@ -203,9 +211,9 @@ export function ProjectPage({ id }: { id: string }) {
 		});
 		void refresh();
 	};
-	const deleted = (sessions: number) => () => {
+	const deleted = (size: { sessions: number; facts?: number }) => () => {
 		setOpen(undefined);
-		toast(`Deleted ${plural(sessions, "session")}`, { kind: "success" });
+		toast(deletedWords(size), { kind: "success" });
 	};
 
 	// A project that waits for its answer has nothing stored, so there is nothing to list, size up or delete.
@@ -278,13 +286,7 @@ export function ProjectPage({ id }: { id: string }) {
 						</span>
 					</Banner>
 				) : null}
-				{facts.length > 0 ? (
-					<Banner
-						title={`Nothing is sent yet from ${facts.map((c) => nameOf(names, c.device)).join(" and ")}`}
-					>
-						{FACTS_NOTE}
-					</Banner>
-				) : null}
+				{facts.length > 0 ? <OnlyFactsBanner project={project} /> : null}
 				{same ? (
 					<Banner
 						title="Another project has the same repository"
@@ -375,6 +377,8 @@ export function ProjectPage({ id }: { id: string }) {
 					</div>
 				</section>
 
+				<ProjectFacts project={project} main={summary.main} />
+
 				{hasStored ? (
 					<>
 						<section className="card">
@@ -390,7 +394,9 @@ export function ProjectPage({ id }: { id: string }) {
 								{project.sessions === 0 ? (
 									<p className="empty-line">
 										<Icon name="message-square" size="sm" />
-										No sessions stored from this project.
+										{summary.main === "facts"
+											? "No conversations are kept for this project."
+											: "No sessions stored from this project."}
 									</p>
 								) : (
 									<>
@@ -454,13 +460,13 @@ export function ProjectPage({ id }: { id: string }) {
 							<div className="card-b">
 								<div className="row g12 wrap-f">
 									<p className="grow muted mm-flex-text">
-										Deletes what neod stores from this project. The answers
-										above stay.
+										Deletes the conversations and facts of this project. The
+										answers above stay.
 									</p>
 									<Button
 										variant="danger"
 										icon="trash"
-										disabled={project.sessions === 0}
+										disabled={project.sessions === 0 && !factsGoing}
 										onClick={() => setOpen({ type: "delete-project" })}
 									>
 										Delete project data…
@@ -512,9 +518,15 @@ export function ProjectPage({ id }: { id: string }) {
 							<DeleteDialog
 								title={`Delete ${visible(project.name)} data from ${targets.map((c) => nameOf(names, c.device)).join(", ")}?`}
 								{...size}
+								{...(pendingSize?.facts === undefined
+									? {}
+									: { facts: pendingSize.facts })}
 								run={remove(open.devices)}
 								onClose={() => setOpen(undefined)}
-								onDone={deleted(size.sessions)}
+								onDone={deleted({
+									sessions: size.sessions,
+									facts: pendingSize?.facts,
+								})}
 							/>
 						);
 					})()
@@ -523,14 +535,21 @@ export function ProjectPage({ id }: { id: string }) {
 				<DeleteDialog
 					title={`Delete the data of ${visible(project.name)}?`}
 					{...askDelete(project.computers)}
+					{...(wholeSize?.facts === undefined
+						? {}
+						: { facts: wholeSize.facts, whole: true })}
 					run={remove()}
 					onClose={() => setOpen(undefined)}
-					onDone={deleted(project.sessions)}
+					onDone={deleted({
+						sessions: project.sessions,
+						facts: wholeSize?.facts,
+					})}
 				/>
 			) : null}
 			{open?.type === "forget" ? (
 				<ForgetDialog
 					name={visible(project.name)}
+					facts={factsGoing}
 					run={() => trpcClient.memory.projects.forget.mutate({ project: id })}
 					onClose={() => setOpen(undefined)}
 					onDone={() => {

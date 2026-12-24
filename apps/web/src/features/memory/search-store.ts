@@ -9,7 +9,8 @@ export type Filters = {
 	project: string;
 	device: string;
 	days: TimeFilter;
-	kind: MemoryKind | "";
+	/** "fact" and "chat": only those, once neod searches them. */
+	kind: MemoryKind | "fact" | "chat" | "";
 };
 
 export type SearchState = {
@@ -60,7 +61,8 @@ export function requestOf(
 		q: text,
 		...(filters.project ? { project: filters.project } : {}),
 		...(filters.device ? { device: filters.device } : {}),
-		...(filters.kind ? { kind: filters.kind } : {}),
+		// neod's request type learns "fact" and "chat" with the search index that holds them
+		...(filters.kind ? { kind: filters.kind as MemoryKind } : {}),
 		...(since === undefined ? {} : { since }),
 	};
 }

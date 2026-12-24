@@ -8,6 +8,7 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { errorText, neoCode } from "@/lib/errors";
 import { formatDate, formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
+import { ConversationFacts } from "./ConversationFacts";
 import { MemoryFrame } from "./MemoryFrame";
 import {
 	type ConversationItem,
@@ -20,7 +21,7 @@ import {
 	parseChange,
 	readNames,
 } from "./model";
-import { memoryKeys, useNames, useProjects } from "./queries";
+import { memoryKeys, useFacts, useNames, useProjects } from "./queries";
 import { SafeText, visible, wordMarks } from "./safe-text";
 import { useSearch } from "./search-store";
 import { useSearchResults } from "./use-search";
@@ -293,9 +294,12 @@ export function ConversationPage({
 	// where the first row stood before earlier ones were put above it
 	const kept = useRef<{ number: string; top: number } | null>(null);
 	const first = rows[0]?.number;
+	// the facts stand above the conversation: they are there before it is scrolled to its found row
+	const factsDue = useFacts({ session }).isLoading;
 
 	useEffect(() => {
-		if (scrolled.current || first === undefined || !list.current) return;
+		if (factsDue || scrolled.current || first === undefined || !list.current)
+			return;
 		scrolled.current = true;
 		const found = list.current.querySelector<HTMLElement>(".is-found");
 		const box = found && scroller(found);
@@ -304,7 +308,7 @@ export function ConversationPage({
 				found.getBoundingClientRect().top -
 				box.getBoundingClientRect().top -
 				ABOVE;
-	}, [first]);
+	}, [first, factsDue]);
 
 	useLayoutEffect(() => {
 		const before = kept.current;
@@ -414,6 +418,7 @@ export function ConversationPage({
 					)}
 				</div>
 			) : null}
+			<ConversationFacts session={session} />
 			<div className="mm-conv" ref={list}>
 				{query.hasPreviousPage ? (
 					<div className="mm-next">
