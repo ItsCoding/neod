@@ -20,6 +20,7 @@ export function ChoicesPanel({
 	blocked,
 	change,
 	leave,
+	typedRef,
 	onDone,
 }: {
 	column: DbColumn;
@@ -30,6 +31,8 @@ export function ChoicesPanel({
 	change(commands: DbCommand[]): boolean;
 	/** Set here: saves what was typed when the popup is left. */
 	leave: MutableRefObject<(() => unknown) | null>;
+	/** Set here: whether a typed name is not saved yet. */
+	typedRef?: MutableRefObject<boolean>;
 	onDone(): void;
 }) {
 	const options = column.options ?? [];
@@ -96,6 +99,7 @@ export function ChoicesPanel({
 			? draft.trim() !== ""
 			: mode === "rename" && draft.trim() !== selected?.name;
 	leave.current = () => !typed || commit();
+	if (typedRef) typedRef.current = typed;
 	const submit = () => {
 		if (commit()) go("list");
 	};

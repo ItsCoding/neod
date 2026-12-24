@@ -11,3 +11,18 @@ export const forgetTyped = (key: string): void => {
 	kept.delete(key);
 };
 export const forgetAllTyped = (): void => kept.clear();
+
+/** The open editors, each saying whether it holds something that is not saved. */
+const open = new Set<() => boolean>();
+export function watchUnsaved(unsaved: () => boolean): () => void {
+	open.add(unsaved);
+	return () => {
+		open.delete(unsaved);
+	};
+}
+
+// A reload or a closed tab ends this window: the browser asks first.
+window.addEventListener("beforeunload", (event) => {
+	if (kept.size > 0 || [...open].some((unsaved) => unsaved()))
+		event.preventDefault();
+});

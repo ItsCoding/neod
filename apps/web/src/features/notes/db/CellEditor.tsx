@@ -11,12 +11,14 @@ import {
 	DbThingValue,
 	type NoteNode,
 	noteFileUrl,
+	sameJson,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import clsx from "clsx";
 import {
 	type KeyboardEvent,
 	type MutableRefObject,
+	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
@@ -32,7 +34,7 @@ import { Choice, filesOf, rawCell } from "./CellValue";
 import { ChoicesPanel } from "./ChoicesPanel";
 import { newOption } from "./columns";
 import { newDbId } from "./ids";
-import { forgetTyped, keepTyped, readTyped } from "./kept";
+import { forgetTyped, keepTyped, readTyped, watchUnsaved } from "./kept";
 import { MiniMonth } from "./MiniMonth";
 import { dayOfInstant, timeOfInstant } from "./model";
 import { ThingPicker } from "./ThingPicker";
@@ -87,6 +89,13 @@ function useOnGone(gone: () => void) {
 	useLayoutEffect(() => () => latest.current(), []);
 }
 
+/** Has the browser ask before this window goes, while `unsaved` says so. */
+function useUnsaved(unsaved: () => boolean) {
+	const latest = useRef(unsaved);
+	latest.current = unsaved;
+	useEffect(() => watchUnsaved(() => latest.current()), []);
+}
+
 function TextEditor({
 	entry,
 	column,
@@ -97,6 +106,7 @@ function TextEditor({
 	keptKey,
 	lost,
 	onKept,
+	current,
 }: EditorProps) {
 	const value = rawCell(entry, column);
 	const [initial] = useState(() => (value === undefined ? "" : String(value)));
@@ -141,6 +151,16 @@ function TextEditor({
 		discard,
 		focus: () => field.current?.focus(),
 	};
+	useUnsaved(() => {
+		if (draft === base.current) return false;
+		const checked = checkTyped(column, draft);
+		if (!checked.ok) return true;
+		const now = column.type === "number" ? current() : (current() ?? "");
+		return !sameJson(
+			checked.value ?? (column.type === "number" ? null : ""),
+			now ?? null,
+		);
+	});
 	useOnGone(() => {
 		if (!touched.current || draft === base.current || commit()) return;
 		if (lost) return;
@@ -287,6 +307,9 @@ function ChoiceEditor(props: EditorProps) {
 	const submit = () => {
 		if (draft.trim() && add() && !several) close();
 	};
+	/** A name typed in the panel of the choices and not saved. */
+	const panelTyped = useRef(false);
+	useUnsaved(() => (editing ? panelTyped.current : draft.trim() !== ""));
 	useOnGone(() => {
 		if (touched.current && draft.trim()) add();
 	});
@@ -306,6 +329,7 @@ function ChoiceEditor(props: EditorProps) {
 				change={change}
 				column={column}
 				leave={inPanel}
+				typedRef={panelTyped}
 				onDone={() => {
 					inPanel.current = null;
 					setEditing(false);

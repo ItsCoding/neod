@@ -301,3 +301,59 @@ describe("a value that is not accepted", () => {
 		await waitFor(() => expect(noField()).toBeNull());
 	});
 });
+
+/** Whether the browser would ask before a reload or before the tab is closed. */
+const asks = () => {
+	const event = new Event("beforeunload", { cancelable: true });
+	window.dispatchEvent(event);
+	return event.defaultPrevented;
+};
+
+describe("a reload or a closed tab", () => {
+	it("asks while a cell editor holds other text than what is saved", async () => {
+		await mount();
+		expect(asks()).toBe(false);
+		await userEvent.click(cell(COST));
+		expect(asks()).toBe(false);
+		await userEvent.type(field(), "1");
+		expect(asks()).toBe(true);
+		// Back to what is saved: nothing to lose.
+		await userEvent.clear(field());
+		await userEvent.type(field(), "420,0");
+		expect(asks()).toBe(false);
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(noField()).toBeNull());
+		expect(asks()).toBe(false);
+	});
+
+	it("asks for a new choice that is being typed", async () => {
+		api = new FakeNotesDbApi(
+			{
+				...schema,
+				columns: [{ id: TEXT, name: "Room", type: "choice", options: [] }],
+			},
+			entries,
+		);
+		notes.db = api;
+		await mount();
+		await userEvent.click(cell(TEXT));
+		const input = await screen.findByRole("textbox", { name: "New choice" });
+		expect(asks()).toBe(false);
+		await userEvent.type(input, "Hall");
+		expect(asks()).toBe(true);
+	});
+
+	it("asks while typed text is only kept in this window", async () => {
+		const view = render(<Host shown />);
+		await screen.findByRole("grid");
+		await typeInto(COST, "Cost", "twelve");
+		view.rerender(<Host shown={false} />);
+		expect(asks()).toBe(true);
+		view.rerender(<Host shown />);
+		await screen.findByRole("grid");
+		await userEvent.click(cell(COST));
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(noField()).toBeNull());
+		expect(asks()).toBe(false);
+	});
+});
