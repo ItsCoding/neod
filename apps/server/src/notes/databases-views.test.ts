@@ -4,6 +4,7 @@ import type { DbSchema, NotesDbPage } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { cid, entry, nid, setup } from "../../test/notes-databases.js";
 import { appOfProcedure, kindOfProcedure } from "../access/map.js";
+import { createNoteContentSource } from "./readers.js";
 
 /** NOW of the app is 2027-01-15T08:00:00Z, a Friday. */
 const TODAY = "2027-01-15";
@@ -690,5 +691,184 @@ describe("quickAdd", () => {
 			}),
 		).toBe("notes");
 		expect(kindOfProcedure("notes.db.quickAdd", "mutation")).toBe("change");
+	});
+});
+
+describe("fromList", () => {
+	type T = Awaited<ReturnType<typeof setup>>;
+	const blocks = [
+		{
+			type: "p",
+			children: [
+				{ text: "Call " },
+				{
+					type: "a",
+					url: "https://example.com",
+					children: [{ text: "the office", bold: true }],
+				},
+			],
+		},
+		{
+			type: "p",
+			indent: 1,
+			listStyleType: "disc",
+			children: [{ text: "secret detail" }],
+		},
+	];
+	const request = (more: Record<string, unknown> = {}) => ({
+		parentId: null,
+		title: "Errands",
+		items: [
+			{ title: "Water plants", done: false },
+			{ title: "Call the office", done: true, content: blocks },
+			{ title: "Post", done: false, content: [blocks[1]] },
+		],
+		commandId: cid(),
+		...more,
+	});
+	const contentOf = (t: T, pageId: string) =>
+		createNoteContentSource(t.app.store).slateJson(pageId);
+	const counts = (t: T) =>
+		[
+			"note",
+			"note_database",
+			"note_entry",
+			"note_update",
+			"note_snapshot",
+			"note_database_request",
+		].map((table) => t.count(table));
+
+	test("makes a to-do list in the order of the items, with pages for those that hold more", async () => {
+		const t = await setup();
+		const folder = await t.notes.create({
+			parentId: null,
+			kind: "folder",
+			title: "Home",
+		});
+		const made = await t.dbs.fromList(request({ parentId: folder.id }));
+		const info = await t.dbs.get({ id: made.id });
+		const schema = info.schema as DbSchema;
+		expect(made).toEqual({
+			id: made.id,
+			viewId: schema.views[0]?.id,
+			rev: info.rev,
+		});
+		expect(await t.node(made.id)).toMatchObject({
+			parentId: folder.id,
+			title: "Errands",
+			database: true,
+		});
+		const { entries } = await t.list(made.id);
+		const done = schema.roles.done?.column as string;
+		expect(entries.map((e) => [e.title, e.values[done] ?? false])).toEqual([
+			["Water plants", false],
+			["Call the office", true],
+			["Post", false],
+		]);
+		expect(entries[0]?.pageId).toBeNull();
+		const page = entries[1]?.pageId as string;
+		expect(await contentOf(t, page)).toEqual(blocks);
+		expect(await t.node(page)).toMatchObject({
+			parentId: made.id,
+			entryOf: made.id,
+			title: "Call the office",
+		});
+		expect(await t.found("secret detail")).toContain(page);
+		expect(t.audits()).toEqual(["notes.db.create", "notes.db.entry.create"]);
+		expect(
+			JSON.stringify(t.db.$client.prepare("select * from audit").all()),
+		).not.toMatch(/office|secret|Errands/);
+	});
+
+	test("sent again makes no second one, also after a restart or a delete for good in it", async () => {
+		const t = await setup();
+		const sent = request();
+		const made = await t.dbs.fromList(sent);
+		expect(await t.dbs.fromList(sent)).toEqual(made);
+		expect(await t.start().dbs.fromList(sent)).toEqual(made);
+		const [first] = (await t.list(made.id)).entries;
+		const entryId = first?.id as string;
+		await t.apply(made.id, { op: "entry.delete", entry: entryId, at: 0 });
+		await t.apply(made.id, { op: "entry.purge", entry: entryId });
+		expect(await t.dbs.fromList(sent)).toEqual(made);
+		expect(t.count("note_database")).toBe(1);
+	});
+
+	test("takes 1,000 items and no more, titles of 200 characters and no longer", async () => {
+		const t = await setup();
+		const items = (n: number) =>
+			Array.from({ length: n }, (_, i) => ({ title: `${i}`, done: false }));
+		for (const bad of [
+			items(1001),
+			[],
+			[{ title: "x".repeat(201), done: false }],
+			[{ title: " ", done: false }],
+		])
+			await expect(t.dbs.fromList(request({ items: bad }))).rejects.toThrow();
+		expect(t.count("note")).toBe(0);
+		const made = await t.dbs.fromList(request({ items: items(1000) }));
+		expect((await t.dbs.get({ id: made.id })).stats.live).toBe(1000);
+		expect((await t.list(made.id)).entries[0]?.title).toBe("0");
+	});
+
+	test("refuses content that is no page content, and a parent that is no folder, saying nothing of the text", async () => {
+		const t = await setup();
+		let deep: unknown = { text: "secret" };
+		for (let i = 0; i < 80; i++) deep = { type: "p", children: [deep] };
+		for (const content of [
+			[{ text: "secret" }],
+			[{ type: "p" }],
+			[{ type: "p", children: [] }],
+			[{ type: "p", children: ["secret"] }],
+			[{ children: [{ text: "secret" }] }],
+			[deep],
+		]) {
+			const failed = t.dbs.fromList(
+				request({ items: [{ title: "x", done: false, content }] }),
+			);
+			await expect(failed).rejects.toThrow(/cannot be a page/);
+			await expect(failed).rejects.not.toThrow(/secret/);
+		}
+		const page = await t.notes.create({
+			parentId: null,
+			kind: "page",
+			title: "p",
+		});
+		await expect(
+			t.dbs.fromList(request({ parentId: page.id })),
+		).rejects.toThrow(/folder/);
+		expect(t.count("note")).toBe(1);
+		expect(t.count("note_database")).toBe(0);
+	});
+
+	test("a failure in the middle leaves no database and no pages; the same request then works", async () => {
+		const t = await setup();
+		const before = counts(t);
+		// The second page cannot be saved.
+		t.db.$client.exec(
+			`create trigger full before insert on note_update
+				when (select count(*) from note_snapshot) >= 1
+				begin select raise(abort, 'the disk is full'); end`,
+		);
+		const sent = request();
+		await expect(t.dbs.fromList(sent)).rejects.toThrow(/nothing was made/);
+		expect(counts(t)).toEqual(before);
+		expect(t.audits()).toEqual([]);
+		t.db.$client.exec("drop trigger full");
+		const made = await t.dbs.fromList(sent);
+		const { entries } = await t.list(made.id);
+		expect(entries).toHaveLength(3);
+		expect(await contentOf(t, entries[2]?.pageId as string)).toEqual([
+			blocks[1],
+		]);
+	});
+
+	test("changes something", () => {
+		expect(
+			appOfProcedure("notes.db.fromList", undefined, {
+				targetOf: () => undefined,
+			}),
+		).toBe("notes");
+		expect(kindOfProcedure("notes.db.fromList", "mutation")).toBe("change");
 	});
 });

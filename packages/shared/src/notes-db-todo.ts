@@ -149,3 +149,42 @@ export function entriesInRange(
 	);
 	return { entries: found.map((f) => f.entry), undated };
 }
+
+/** How deep blocks may be nested, and how many nodes and values they may hold together. */
+const CONTENT_DEPTH = 64;
+const CONTENT_VALUES = 200_000;
+
+/**
+ * Whether this can be written into a page: a list of elements (a type and at least one child) down to texts. What an element
+ * carries beside is kept as it is, and never run.
+ */
+export function isPageContent(blocks: unknown[]): boolean {
+	let values = 0;
+	const plain = (value: unknown, depth: number): boolean => {
+		if (++values > CONTENT_VALUES || depth > CONTENT_DEPTH) return false;
+		if (value === null || typeof value !== "object") return true;
+		return Object.keys(value).every(
+			(key) =>
+				key !== "__proto__" &&
+				plain((value as Record<string, unknown>)[key], depth + 1),
+		);
+	};
+	const node = (value: unknown, depth: number, top: boolean): boolean => {
+		if (depth > CONTENT_DEPTH) return false;
+		if (typeof value !== "object" || value === null || Array.isArray(value))
+			return false;
+		const { text, type, children } = value as Record<string, unknown>;
+		if (children === undefined) return !top && typeof text === "string";
+		return (
+			typeof type === "string" &&
+			Array.isArray(children) &&
+			children.length > 0 &&
+			children.every((child) => node(child, depth + 1, false))
+		);
+	};
+	return (
+		blocks.length > 0 &&
+		plain(blocks, 0) &&
+		blocks.every((block) => node(block, 0, true))
+	);
+}

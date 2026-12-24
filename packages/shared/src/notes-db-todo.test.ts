@@ -6,6 +6,7 @@ import {
 	dbDueColumn,
 	entriesInRange,
 	groupDue,
+	isPageContent,
 } from "./notes-db-todo.js";
 import type { DbDateValue, DbEntry, DbSchema } from "./notes-db-types.js";
 
@@ -328,5 +329,32 @@ describe("calendar range", () => {
 			timeZone: "UTC",
 		});
 		expect(found.entries.map((e) => e.title)).toEqual(["x"]);
+	});
+});
+
+describe("blocks for a page", () => {
+	const p = (...children: unknown[]) => ({ type: "p", children });
+
+	test("elements with children down to texts", () => {
+		expect(isPageContent([p({ text: "a", bold: true })])).toBe(true);
+		expect(
+			isPageContent([p({ type: "a", url: "x", children: [{ text: "" }] })]),
+		).toBe(true);
+	});
+
+	test("nothing else", () => {
+		let deep: unknown = { text: "" };
+		for (let i = 0; i < 80; i++) deep = p(deep);
+		for (const bad of [
+			[],
+			[{ text: "a" }],
+			[p()],
+			[p("a")],
+			[p({ text: 1 })],
+			[{ type: "p" }],
+			[deep],
+			[JSON.parse('{"type":"p","__proto__":{},"children":[{"text":""}]}')],
+		])
+			expect(isPageContent(bad)).toBe(false);
 	});
 });

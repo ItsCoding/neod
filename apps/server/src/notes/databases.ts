@@ -20,6 +20,7 @@ import {
 	groupDue,
 	groupEntries,
 	isDone,
+	isPageContent,
 	type JsonValue,
 	NeoError,
 	NOTES_DB_WEEK_DAYS,
@@ -32,6 +33,8 @@ import {
 	type NotesDbEntriesInput,
 	type NotesDbEntryChange,
 	type NotesDbEvent,
+	type NotesDbFromListInput,
+	type NotesDbFromListResult,
 	type NotesDbInfo,
 	type NotesDbKeepVersionInput,
 	type NotesDbPage,
@@ -60,6 +63,7 @@ import {
 	sumColumn,
 	valueText,
 } from "@neo/shared";
+import { slateNodesToInsertDelta } from "@slate-yjs/core";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
@@ -78,7 +82,7 @@ import {
 	schemaHash,
 } from "./db-versions.js";
 import { deletingOf } from "./delete-note.js";
-import type { NotesChange, NotesEvents } from "./events.js";
+import type { NotesChange, NotesEvents, NotesLive } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
 import { createNoteVersions, type NoteVersions } from "./versions.js";
@@ -114,6 +118,7 @@ const NEW_LIST_TITLE = "To-dos";
  * In front of the command ids of requests whose database the device does not name: no device can send a colon.
  */
 const QUICK = "q:";
+const FROM_LIST = "f:";
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 const newId = (): string =>
@@ -131,6 +136,12 @@ export interface NoteDatabases {
 		input: NotesDbQuickAddInput,
 		device: string,
 	): { answer: NotesDbQuickAdded; audit: string[]; made: string | null };
+	/** A new to-do list out of a check list; `made`: the database and the pages, to tell the tree about. */
+	fromList(
+		input: NotesDbFromListInput,
+		device: string,
+		live: NotesLive | undefined,
+	): { answer: NotesDbFromListResult; audit: string[]; made: string[] };
 	/** What is due over all to-do lists. */
 	todos(input: NotesDbTodosInput): Promise<NotesDbTodos>;
 	/** The entries of a calendar. */
@@ -1026,6 +1037,8 @@ export function createNoteDatabases(deps: {
 			.where(eq(noteDatabaseRequest.databaseId, id))
 			.all();
 		for (const { commandId } of rows) {
+			// Only ids.
+			if (commandId.startsWith(FROM_LIST)) continue;
 			const quick = commandId.startsWith(QUICK)
 				? requested<NotesDbQuickAdded>(commandId)
 				: undefined;
@@ -1145,6 +1158,91 @@ export function createNoteDatabases(deps: {
 			// What is in memory may be ahead of the tables.
 			if (id !== undefined) cache.delete(id);
 			throw error;
+		}
+	};
+
+	// All or nothing: one transaction around the database, its entries and the text of their pages, without waiting anywhere.
+	const fromList: NoteDatabases["fromList"] = (input, device, live) => {
+		const commandId = `${FROM_LIST}${input.commandId}`;
+		const before = requested<NotesDbFromListResult>(commandId);
+		if (before) return { answer: before, audit: [], made: [] };
+		for (const { content } of input.items)
+			if (content && !isPageContent(content))
+				fail("INVALID", "The content of an item cannot be a page.");
+		if (input.items.some((i) => i.content) && !live)
+			fail("UNAVAILABLE", "Pages cannot be written here, so nothing was made.");
+		let id: string | undefined;
+		try {
+			return client.transaction(() => {
+				const { node, schema } = insertDatabase(
+					input.parentId,
+					input.title,
+					"todo",
+					device,
+				);
+				id = node.id;
+				const done = dbDone(schema);
+				if (!done.ok) throw new Error("the to-do template has no done");
+				const pages: { id: string; content: unknown[] }[] = [];
+				let sort: string | null = null;
+				const commands = input.items.map((item): DbCommand => {
+					sort = orderBetween(sort, null);
+					let pageId: string | null = null;
+					if (item.content) {
+						pageId = store.createEntryPage(node.id, item.title).id;
+						pages.push({ id: pageId, content: item.content });
+					}
+					return {
+						op: "entry.add",
+						entry: {
+							id: newId(),
+							title: item.title,
+							values: item.done
+								? { [done.column.id]: done.option ?? true }
+								: {},
+							sort,
+							createdAt: clock(),
+							deletedAt: null,
+							pageId,
+						},
+					};
+				});
+				const added = commit(node.id, commandId, commands, device, {});
+				for (const page of pages)
+					live?.edit(
+						page.id,
+						null,
+						(content) =>
+							content.applyDelta(
+								slateNodesToInsertDelta(page.content as never) as never,
+							),
+						// Written by this device, not by the Assistant; there is nothing before to keep.
+						{ device, before: () => {} },
+					);
+				const answer: NotesDbFromListResult = {
+					id: node.id,
+					viewId: schema.views[0]?.id as string,
+					rev: added.answer.rev,
+				};
+				remember(node.id, commandId, answer);
+				return {
+					answer,
+					audit: ["create", ...added.audit],
+					made: [node.id, ...pages.map((p) => p.id)],
+				};
+			})();
+		} catch (error) {
+			if (id !== undefined) cache.delete(id);
+			if (error instanceof NeoError) throw error;
+			// Its words may hold some of the text: only the kind of error is said.
+			deps.onError?.(
+				"a list was not turned into a database",
+				new Error((error as Error).name),
+			);
+			return fail(
+				"UNAVAILABLE",
+				"The list could not be turned into a database, so nothing was made.",
+			);
 		}
 	};
 
@@ -1460,6 +1558,7 @@ export function createNoteDatabases(deps: {
 		apply,
 		tick,
 		quickAdd,
+		fromList,
 		todos: (input) => dueLists.todos(input.days ?? NOTES_DB_WEEK_DAYS),
 		openPage,
 		exists,

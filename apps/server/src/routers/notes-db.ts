@@ -7,6 +7,7 @@ import {
 	NotesDbEntriesInput,
 	NotesDbEntryInput,
 	type NotesDbEvent,
+	NotesDbFromListInput,
 	NotesDbIdInput,
 	NotesDbKeepVersionInput,
 	NotesDbPlanTypeInput,
@@ -174,6 +175,16 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				for (const action of done.audit)
 					audit(ctx, action, done.answer.databaseId);
 				if (done.made) events.emit({ kind: "tree", ids: [done.made] });
+				return done.answer;
+			}),
+
+		fromList: authedProcedure
+			.input(NotesDbFromListInput)
+			.mutation(({ ctx, input }) => {
+				const { databases, events, live } = of(ctx);
+				const done = databases.fromList(input, device(ctx), live);
+				for (const action of done.audit) audit(ctx, action, done.answer.id);
+				if (done.made.length > 0) events.emit({ kind: "tree", ids: done.made });
 				return done.answer;
 			}),
 
