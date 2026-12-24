@@ -1,11 +1,11 @@
 import { describe, expect, test } from "vitest";
 import {
-	ActivityEvent,
-	ActivityReply,
-	ActivityRequest,
-	CountsReply,
-	CountsRequest,
 	MEMORY_ACTIVITY_MAX,
+	MemoryActivityEvent,
+	MemoryActivityReply,
+	MemoryActivityRequest,
+	MemoryCountsReply,
+	MemoryCountsRequest,
 } from "./memory-activity.js";
 
 const localId = "0f4f2a0c-8d4e-4c58-9a57-2f6b2f0b0a11";
@@ -49,7 +49,7 @@ const pr = {
 	url: "https://github.com/example-user/garden-planner/pull/12",
 } as const;
 
-const ok = (event: unknown) => ActivityEvent.safeParse(event).success;
+const ok = (event: unknown) => MemoryActivityEvent.safeParse(event).success;
 
 describe("activity events", () => {
 	test("one of each kind is taken", () => {
@@ -83,12 +83,12 @@ describe("activity events", () => {
 
 	test("a delivery holds 1 to MEMORY_ACTIVITY_MAX events", () => {
 		const request = { v: 1, localId, session: "s-1", events: [usage] };
-		expect(ActivityRequest.safeParse(request).success).toBe(true);
-		expect(ActivityRequest.safeParse({ ...request, events: [] }).success).toBe(
-			false,
-		);
+		expect(MemoryActivityRequest.safeParse(request).success).toBe(true);
 		expect(
-			ActivityRequest.safeParse({
+			MemoryActivityRequest.safeParse({ ...request, events: [] }).success,
+		).toBe(false);
+		expect(
+			MemoryActivityRequest.safeParse({
 				...request,
 				events: Array(MEMORY_ACTIVITY_MAX + 1).fill(usage),
 			}).success,
@@ -96,10 +96,12 @@ describe("activity events", () => {
 	});
 
 	test("the reply says what was stored or to stop", () => {
-		expect(ActivityReply.safeParse({ stored: 1, known: 0 }).success).toBe(true);
-		expect(ActivityReply.safeParse({ stop: true, answer: "no" }).success).toBe(
+		expect(MemoryActivityReply.safeParse({ stored: 1, known: 0 }).success).toBe(
 			true,
 		);
+		expect(
+			MemoryActivityReply.safeParse({ stop: true, answer: "no" }).success,
+		).toBe(true);
 	});
 });
 
@@ -116,9 +118,9 @@ describe("counts of folders answered No", () => {
 	const request = { v: 1, batch, hours: [row] };
 
 	test("hour, model and four counts are taken", () => {
-		expect(CountsRequest.safeParse(request).success).toBe(true);
-		expect(CountsReply.safeParse({ stored: true }).success).toBe(true);
-		expect(CountsReply.safeParse({ stop: true }).success).toBe(true);
+		expect(MemoryCountsRequest.safeParse(request).success).toBe(true);
+		expect(MemoryCountsReply.safeParse({ stored: true }).success).toBe(true);
+		expect(MemoryCountsReply.safeParse({ stop: true }).success).toBe(true);
 	});
 
 	test("a delivery with a session, folder or any other field is refused", () => {
@@ -128,20 +130,24 @@ describe("counts of folders answered No", () => {
 			{ folder: "~/work" },
 			{ costUsd: 1 },
 		]) {
-			expect(CountsRequest.safeParse({ ...request, ...extra }).success).toBe(
-				false,
-			);
 			expect(
-				CountsRequest.safeParse({ ...request, hours: [{ ...row, ...extra }] })
-					.success,
+				MemoryCountsRequest.safeParse({ ...request, ...extra }).success,
+			).toBe(false);
+			expect(
+				MemoryCountsRequest.safeParse({
+					...request,
+					hours: [{ ...row, ...extra }],
+				}).success,
 			).toBe(false);
 		}
 	});
 
 	test("only a full hour, and only the name of a Claude model or other", () => {
 		const one = (change: object) =>
-			CountsRequest.safeParse({ ...request, hours: [{ ...row, ...change }] })
-				.success;
+			MemoryCountsRequest.safeParse({
+				...request,
+				hours: [{ ...row, ...change }],
+			}).success;
 		expect(one({ hour: hour + 1 })).toBe(false);
 		expect(one({ model: "other" })).toBe(true);
 		expect(one({ model: "claude-opus-5-6[1m]" })).toBe(true);

@@ -48,7 +48,7 @@ export const MemoryPrAction = z.enum([
 ]);
 export type MemoryPrAction = z.infer<typeof MemoryPrAction>;
 
-export const ActivityUsage = z.strictObject({
+export const MemoryActivityUsage = z.strictObject({
 	type: z.literal("usage"),
 	/** `turn:agent|main:index`: one request, so that a second delivery is known. */
 	key: z.string().min(1).max(200),
@@ -63,7 +63,7 @@ export const ActivityUsage = z.strictObject({
 	/** The estimated cost of the whole session so far, as Claude Code gives it. */
 	costTotal: z.number().min(0).max(1e6).optional(),
 });
-export const ActivityLimit = z.strictObject({
+export const MemoryActivityLimit = z.strictObject({
 	type: z.literal("limit"),
 	at: At,
 	window: MemoryLimitWindow,
@@ -72,7 +72,7 @@ export const ActivityLimit = z.strictObject({
 	/** The first 16 hex digits of the SHA-256 of the account's id; "" where it is not known. */
 	account: z.string().regex(/^([0-9a-f]{16})?$/),
 });
-export const ActivityCommit = z.strictObject({
+export const MemoryActivityCommit = z.strictObject({
 	type: z.literal("commit"),
 	at: At,
 	sha: z.string().regex(/^[0-9a-f]{40}$/),
@@ -83,7 +83,7 @@ export const ActivityCommit = z.strictObject({
 	subject: MemoryTitle.optional(),
 	byClaude: z.boolean(),
 });
-export const ActivityPr = z.strictObject({
+export const MemoryActivityPr = z.strictObject({
 	type: z.literal("pr"),
 	at: At,
 	number: z.number().int().positive(),
@@ -93,29 +93,29 @@ export const ActivityPr = z.strictObject({
 		.max(500)
 		.optional(),
 });
-export const ActivityEvent = z.discriminatedUnion("type", [
-	ActivityUsage,
-	ActivityLimit,
-	ActivityCommit,
-	ActivityPr,
+export const MemoryActivityEvent = z.discriminatedUnion("type", [
+	MemoryActivityUsage,
+	MemoryActivityLimit,
+	MemoryActivityCommit,
+	MemoryActivityPr,
 ]);
-export type ActivityEvent = z.infer<typeof ActivityEvent>;
+export type MemoryActivityEvent = z.infer<typeof MemoryActivityEvent>;
 
-export const ActivityRequest = z.strictObject({
+export const MemoryActivityRequest = z.strictObject({
 	v: z.literal(1),
 	localId: MemoryLocalId,
 	session: MemoryId,
-	events: z.array(ActivityEvent).min(1).max(MEMORY_ACTIVITY_MAX),
+	events: z.array(MemoryActivityEvent).min(1).max(MEMORY_ACTIVITY_MAX),
 });
-export type ActivityRequest = z.infer<typeof ActivityRequest>;
+export type MemoryActivityRequest = z.infer<typeof MemoryActivityRequest>;
 
-export const ActivityReply = z.union([
+export const MemoryActivityReply = z.union([
 	z.strictObject({ stored: Count, known: Count }),
 	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
 ]);
-export type ActivityReply = z.infer<typeof ActivityReply>;
+export type MemoryActivityReply = z.infer<typeof MemoryActivityReply>;
 
-export const CountRow = z.strictObject({
+export const MemoryCountRow = z.strictObject({
 	/** The start of the hour the requests were made in. */
 	hour: At.multipleOf(MEMORY_HOUR_MS),
 	model: MemoryCountModel,
@@ -124,21 +124,27 @@ export const CountRow = z.strictObject({
 	cacheRead: Count,
 	cacheWrite: Count,
 });
-export type CountRow = z.infer<typeof CountRow>;
+export type MemoryCountRow = z.infer<typeof MemoryCountRow>;
 
-export const CountsRequest = z.strictObject({
+export const MemoryCountsRequest = z.strictObject({
 	v: z.literal(1),
 	/** A fresh random id of this delivery, only against counting it twice. */
 	batch: z.uuid(),
-	hours: z.array(CountRow).min(1).max(MEMORY_COUNT_ROWS_MAX),
+	hours: z.array(MemoryCountRow).min(1).max(MEMORY_COUNT_ROWS_MAX),
 });
-export type CountsRequest = z.infer<typeof CountsRequest>;
+export type MemoryCountsRequest = z.infer<typeof MemoryCountsRequest>;
 
-export const CountsReply = z.union([
+export const MemoryCountsReply = z.union([
 	z.strictObject({ stored: z.literal(true) }),
 	z.strictObject({ stop: z.literal(true) }),
 ]);
-export type CountsReply = z.infer<typeof CountsReply>;
+export type MemoryCountsReply = z.infer<typeof MemoryCountsReply>;
 
-export const TimelineKind = z.enum(["session", "commit", "pr", "fact", "note"]);
-export type TimelineKind = z.infer<typeof TimelineKind>;
+export const MemoryTimelineKind = z.enum([
+	"session",
+	"commit",
+	"pr",
+	"fact",
+	"note",
+]);
+export type MemoryTimelineKind = z.infer<typeof MemoryTimelineKind>;
