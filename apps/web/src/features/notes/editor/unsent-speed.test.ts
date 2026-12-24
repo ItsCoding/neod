@@ -67,9 +67,6 @@ describe("the time of the kept copy", () => {
 				for (let i = 0; i < 2000; i++) text.insert(0, "abcde ".repeat(17));
 			});
 		});
-		console.log(
-			`200,000 letters: write ${write.toFixed(0)} ms, open ${load.toFixed(0)} ms`,
-		);
 		// The goal is 1 s; five times that, so that a busy computer does not fail.
 		expect(write).toBeLessThan(5000);
 		expect(load).toBeLessThan(5000);
@@ -85,9 +82,6 @@ describe("the time of the kept copy", () => {
 				?.insert as Y.XmlText;
 			text.insert(3, "Z");
 		});
-		console.log(
-			`1 MB page: write ${write.toFixed(1)} ms, open ${load.toFixed(1)} ms`,
-		);
 		// The goal is 50 ms.
 		expect(write).toBeLessThan(250);
 		expect(load).toBeLessThan(250);

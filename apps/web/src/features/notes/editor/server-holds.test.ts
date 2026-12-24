@@ -110,7 +110,6 @@ describe("whether the server holds the page", () => {
 		const from = performance.now();
 		expect(serverHolds(doc, answer)).toBe(true);
 		const took = performance.now() - from;
-		console.log(`serverHolds, 50,000 old changes: ${took.toFixed(1)} ms`);
 		// The goal is 20 ms; five times that, so that a busy computer does not fail.
 		expect(took).toBeLessThan(100);
 	}, 120_000);
