@@ -1,0 +1,214 @@
+/* Settings, Guests, as the approved screens draw it. */
+
+.gs-rows {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.gs-rows > * + * {
+	border-top: 1px solid var(--line);
+}
+.gs-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+	min-width: 0;
+	padding: 12px 16px;
+}
+.gs-main {
+	flex: 1 1 220px;
+	min-width: 0;
+}
+.gs-main b {
+	display: block;
+	font-size: 13.5px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.gs-main > span {
+	display: block;
+	color: var(--fg-3);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+.gs-main > span.gs-warn {
+	color: var(--warn);
+}
+.gs-acts {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-left: auto;
+}
+
+.gs-av {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 34px;
+	height: 34px;
+	border-radius: 50%;
+	background: linear-gradient(135deg, var(--av1), var(--av2));
+	color: #fff;
+	font-size: 12.5px;
+	font-weight: 600;
+}
+
+/* One guest: the picture stands before the name, the state after it; the phone's bar has the name, so both get a line. */
+.ph-title > .gs-av {
+	order: -1;
+}
+.gs-who-line {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 12px;
+}
+
+.gs-table {
+	container-type: inline-size;
+}
+.gs-line {
+	display: grid;
+	grid-template-columns: minmax(0, 2.2fr) minmax(0, 0.9fr) 90px 56px minmax(
+			0,
+			1.1fr
+		) 20px;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+	padding: 10px 16px;
+	color: inherit;
+	text-decoration: none;
+}
+.gs-line.is-head {
+	padding-top: 9px;
+	padding-bottom: 9px;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+a.gs-line:hover {
+	background: var(--hover);
+}
+a.gs-line:focus-visible {
+	outline-offset: -2px;
+}
+.gs-who {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+}
+.gs-who > span:last-child {
+	min-width: 0;
+}
+.gs-who b {
+	display: block;
+	font-size: 13.5px;
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+.gs-who small {
+	display: block;
+	color: var(--fg-3);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+.gs-compact {
+	display: none;
+}
+@container (max-width: 640px) {
+	.gs-line.is-head {
+		display: none;
+	}
+	.gs-line {
+		grid-template-columns: minmax(0, 1fr) auto;
+		row-gap: 4px;
+		padding: 12px 14px;
+	}
+	.gs-line > .gs-wide {
+		display: none;
+	}
+	.gs-compact {
+		display: block;
+		grid-column: 1 / -1;
+		padding-left: 46px;
+		color: var(--fg-3);
+		font-size: 12px;
+	}
+}
+
+.gs-note {
+	margin-top: 12px;
+	color: var(--fg-3);
+	font-size: 12px;
+	line-height: 1.5;
+}
+.gs-removed {
+	margin-top: 16px;
+}
+.gs-removed summary {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 12px 16px;
+	color: var(--fg-2);
+	font-size: 13px;
+	cursor: pointer;
+	list-style: none;
+}
+.gs-removed summary::-webkit-details-marker {
+	display: none;
+}
+.gs-card {
+	margin-top: 16px;
+}
+.gs-text {
+	margin: 0 0 12px;
+	color: var(--fg-2);
+	font-size: 13px;
+	line-height: 1.5;
+}
+.gs-text:last-child {
+	margin-bottom: 0;
+}
+.gs-removed[open] summary {
+	border-bottom: 1px solid var(--line);
+}
+.gs-removed[open] summary .gs-chev {
+	transform: rotate(90deg);
+}
+
+.gs-apps {
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.gs-apps > * {
+	display: block;
+	padding: 10px 12px;
+}
+.gs-apps > * + * {
+	border-top: 1px solid var(--line);
+}
+
+.gs-link {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 8px;
+	padding: 6px 4px 6px 10px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r);
+	background: var(--code-bg);
+}
+.gs-link code {
+	flex: 1;
+	min-width: 0;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+	user-select: all;
+}

@@ -5,6 +5,7 @@ export type SectionId =
 	| "security"
 	| "api-tokens"
 	| "device"
+	| "guests"
 	| "network"
 	| "access"
 	| "cloudflare"
@@ -76,6 +77,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "account",
 		icon: "smartphone",
 		sub: "Install on iPhone, shortcuts, log out",
+	},
+	{
+		id: "guests",
+		label: "Guests",
+		href: "/settings/guests",
+		group: "account",
+		icon: "users",
+		sub: "People who can open your apps",
+		feature: "app-login",
 	},
 	{
 		id: "network",

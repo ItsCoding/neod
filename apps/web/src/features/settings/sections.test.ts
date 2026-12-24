@@ -14,6 +14,7 @@ const ALL: FeatureId[] = [
 	"docker",
 	"docker.tunnel",
 	"updates",
+	"app-login",
 ];
 
 describe("settings sections", () => {
@@ -40,6 +41,7 @@ describe("settings sections", () => {
 			"security",
 			"api-tokens",
 			"device",
+			"guests",
 			"network",
 			"access",
 			"cloudflare",
@@ -77,6 +79,13 @@ describe("settings sections", () => {
 		).toBe(false);
 		const module = await import("./sections");
 		expect("PHONE_ORDER" in module).toBe(false);
+	});
+
+	it("has no Guests without app-login", () => {
+		expect(visibleSections(["settings"]).map((s) => s.id)).not.toContain(
+			"guests",
+		);
+		expect(visibleSections(undefined).map((s) => s.id)).not.toContain("guests");
 	});
 
 	it("leaves out a group whose sections are all off", () => {

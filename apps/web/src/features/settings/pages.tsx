@@ -14,6 +14,7 @@ import { CloudflarePage } from "./cloudflare/CloudflarePage";
 import { DesktopSettingsPage } from "./desktop/DesktopSettingsPage";
 import { DevicePage } from "./device/DevicePage";
 import { DockerSettingsPage } from "./docker/DockerSettingsPage";
+import { GuestsPage } from "./guests/GuestsPage";
 import { NetworkPage } from "./network/NetworkPage";
 import { NotificationsPage } from "./notifications/NotificationsPage";
 import { SecurityKeysPage } from "./SecurityKeysPage";
@@ -100,5 +101,6 @@ export const settingsPages: AnyPageDef[] = [
 	settingsPage("/settings/updates", () => <UpdatesPage />),
 	connectivityRedirect,
 	settingsPage("/settings/device", () => <DevicePage />),
+	settingsPage("/settings/guests", () => <GuestsPage />),
 	settingsPage("/settings/notifications", () => <NotificationsPage />),
 ];
