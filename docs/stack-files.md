@@ -94,7 +94,7 @@ What the compose file names:
 - neod follows them 16 files deep, 64 files in all (a file that many services extend counts once). A file that others extend is
   one document, without `---` lines. An include inside an included file has no `env_file` and no `project_directory`;
 - the compose files of a stack may name 1,000 things in all: each service, each entry of `env_file` and `label_file`, each included
-  file, and each folder on the way to them count (the largest app template of the public stores has 20 services). A path is at most
+  file, each YAML document, and each folder on the way to a file count (the largest app template of the public stores has 20 services). A path is at most
   512 characters long;
 - an `env_file` or `label_file` path may hold a variable (`${ENV_FILE:-app.env}`). Compose fills it in first, from a file of
   neod's own that holds nothing but these texts, and the answer is judged by the same rules before Compose opens it. Not in a file
