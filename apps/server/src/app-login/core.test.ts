@@ -148,7 +148,12 @@ describe("the sign-in rules of an address", () => {
 		const db = memoryDb();
 		const id = saveClient(db, 1, owner, input);
 		expect(saveClient(db, 2, owner, { ...input, name: "Photos" })).toBe(id);
-		expect(clientOf(db, owner)).toEqual({ id, name: "Photos", policy });
+		expect(clientOf(db, owner)).toEqual({
+			id,
+			name: "Photos",
+			policy,
+			portsConfirmed: false,
+		});
 		expect(clientOf(db, { ...owner, slot: "b" })).toBeNull();
 		expect(clientOf(db, { kind: "app", id: "immich" })).toBeNull();
 	});
