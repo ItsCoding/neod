@@ -3,6 +3,7 @@ import { FIRMWARE_MAX_BYTES, FirmwareFileName } from "./backups.js";
 import type { AgentOpTable } from "./boxes.js";
 import { NeoErrorCode } from "./errors.js";
 import { BoxId } from "./ids.js";
+import { JobId } from "./jobs.js";
 import {
 	BootDevice,
 	DiskBus,
@@ -266,7 +267,147 @@ export const VmProgressWire = z.union([
 ]);
 export type VmProgressWire = z.infer<typeof VmProgressWire>;
 
+// ---- The layer of a backup that reads a machine's disks in place ----
+//
+// A unit of the box (`vm-layer`, apps/server/src/agent/layer-ops.ts) makes the layer, watches it and merges it back, so that it does
+// not depend on the connection to box 1. No operation takes or returns a path, and each one that names a machine checks on the box that
+// name and uuid belong together. Every sentence for the owner is a result field (the text of an error is cut short on box 1), cut to
+// its length on the box.
+
+/** The lengths the words of a box about a layer are cut to, on the box. */
+export const LAYER_TEXT = { REASON: 500, MESSAGE: 1000 } as const;
+
+export const LayerPhase = z.enum(["held", "merging", "ended"]);
+export type LayerPhase = z.infer<typeof LayerPhase>;
+/** Why a layer ends: box 1 asked, box 1 did not renew in time (or the longest hold), no room, or the unit was stopped. */
+export const LayerCause = z.enum(["asked", "lease", "room", "stopped"]);
+export type LayerCause = z.infer<typeof LayerCause>;
+export const LayerResult = z.enum(["merged", "part", "nothing", "failed"]);
+export type LayerResult = z.infer<typeof LayerResult>;
+
+export const LayerEndWire = z.strictObject({
+	result: LayerResult,
+	cause: LayerCause,
+	message: z.string().max(LAYER_TEXT.MESSAGE),
+	/** Commands the owner has to run on the box before the layer can be merged; empty when there are none. */
+	ownerStep: z.string().max(LAYER_TEXT.MESSAGE),
+});
+export type LayerEndWire = z.infer<typeof LayerEndWire>;
+
+const LayerTargets = z.array(DiskTarget).min(1).max(32);
+const Reason = z.string().max(LAYER_TEXT.REASON);
+/** A name as the box's libvirt has it (a machine neod did not make may have one `DomainName` refuses). */
+const AnyName = z.string().max(300);
+
+/** The merge may take hours (the driver gives each disk 6 h); the operation waits a little longer. */
+const MERGE_WAIT_MS = LONG_MS + 10 * 60_000;
+
+export const LAYER_OPS = {
+	"vm.layer.support": {
+		args: z.strictObject({
+			name: DomainName,
+			uuid: MachineUuid,
+			targets: LayerTargets,
+		}),
+		result: z.union([
+			z.strictObject({ ok: z.literal(true) }),
+			z.strictObject({
+				ok: z.literal(false),
+				reason: Reason,
+				leftoverId: z.string().max(100).optional(),
+			}),
+		]),
+		mode: "call",
+		timeoutMs: 60_000,
+	},
+	// `id` is the backup job's: the unit of that id makes the layer and holds it. Asked again with the same id it answers the same.
+	"vm.layer.begin": {
+		args: z.strictObject({
+			id: JobId,
+			name: DomainName,
+			uuid: MachineUuid,
+			targets: LayerTargets,
+			/** Free room the machine storage must have before the snapshot (on top of what layers take already). */
+			floorBytes: Bytes,
+		}),
+		result: z.union([
+			z.strictObject({
+				ok: z.literal(true),
+				disks: z
+					.array(
+						z.strictObject({
+							target: DiskTarget,
+							base: z.string().max(300),
+							overlay: z.string().max(300),
+						}),
+					)
+					.max(32),
+			}),
+			z.strictObject({ ok: z.literal(false), reason: Reason }),
+		]),
+		mode: "call",
+		timeoutMs: 15 * 60_000,
+	},
+	// renews the lease
+	"vm.layer.keep": {
+		args: z.strictObject({ id: JobId }),
+		result: z.strictObject({
+			phase: LayerPhase,
+			cause: LayerCause.nullable(),
+			overlayBytes: Bytes,
+			freeBytes: Bytes,
+		}),
+	},
+	// may be asked again at any time and gives the same answer; cutting it never stops the merge
+	"vm.layer.end": {
+		args: z.strictObject({ id: JobId }),
+		result: LayerEndWire,
+		mode: "call",
+		timeoutMs: MERGE_WAIT_MS,
+	},
+	"vm.layer.list": {
+		args: z.strictObject({}),
+		result: z.strictObject({
+			layers: z
+				.array(
+					z.strictObject({
+						id: z.string().max(100),
+						volume: z.string().max(300).nullable(),
+						machine: AnyName.nullable(),
+						/** A unit of the box works on it right now. */
+						held: z.boolean(),
+					}),
+				)
+				.max(2000),
+			/** Machines whose disk files cannot all be followed: a layer may lie under one of them. */
+			unread: z.array(AnyName).max(2000),
+		}),
+		timeoutMs: 120_000,
+	},
+	// merges a layer that was left behind (`id` is the run that made it), in a unit of its own
+	"vm.layer.merge": {
+		args: z.strictObject({ id: JobId, name: DomainName, uuid: MachineUuid }),
+		result: LayerEndWire,
+		mode: "call",
+		timeoutMs: MERGE_WAIT_MS,
+	},
+	// removes (or only looks at) a layer no machine uses
+	"vm.layer.remove": {
+		args: z.strictObject({ volume: Volume, remove: z.boolean() }),
+		result: z.strictObject({
+			outcome: z.enum(["data", "used", "busy", "empty", "removed", "unread"]),
+			/** With "unread": the machines that keep it from being called unused. */
+			machines: z.array(AnyName).max(2000),
+		}),
+		mode: "call",
+		timeoutMs: 60_000,
+	},
+} as const satisfies AgentOpTable;
+
+export type LayerOp = keyof typeof LAYER_OPS;
+
 export const VM_OPS = {
+	...LAYER_OPS,
 	"vm.capabilities": { args: z.strictObject({}), result: VmCapabilitiesWire },
 	"vm.list": { args: z.strictObject({}), result: z.array(Machine).max(2000) },
 	"vm.get": { args: Name, result: MachineDetail.nullable() },

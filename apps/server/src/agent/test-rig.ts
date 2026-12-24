@@ -20,9 +20,11 @@ import {
 } from "@neo/host";
 import { type AGENT_OPS, AgentHello, type BoxId } from "@neo/shared";
 import { inProcessTransport } from "./in-process.js";
+import type { LayerOpsDeps } from "./layer-ops.js";
 import { type AgentHelper, createAgentOps, hashMachineId } from "./ops.js";
 import type { AgentOps } from "./session.js";
 import type { StackOpsDeps } from "./stack-ops.js";
+import { memoryLocks, type VolumeLocks } from "./volume-locks.js";
 
 // A box for tests: the real agent (session, schemas, `vm.*` operations) in the same process behind a pipe, a mock host's VM driver
 // behind it, and box 1's `BoxConnection` and `RemoteVmDriver` in front. Nothing leaves the process and no ssh is used.
@@ -65,6 +67,10 @@ export async function startTestBox(
 		/** The box's Docker (default: a second box's mock). */
 		docker?: DockerDriver;
 		stacks?: StackOpsDeps;
+		/** The units that hold backup layers on the box (`layers-rig.ts`); without them the box offers no direct backups. */
+		layers?: LayerOpsDeps;
+		/** The box's volume locks (default: its own, in this process). */
+		volumeLocks?: VolumeLocks;
 		/** Box 1's redactor of the box's log lines. */
 		redact?: (text: string) => string;
 		/** How long box 1 waits for the box to answer a log stream. */
@@ -78,6 +84,8 @@ export async function startTestBox(
 	const vm = o.vm ?? createMockVm();
 	const release = o.release ?? TEST_RELEASE;
 	const id = o.id ?? "box-00000b02";
+	// one for every session, as the lock files of a box are
+	const volumeLocks = o.volumeLocks ?? memoryLocks();
 	let away = false;
 	const open = new Set<BoxSession>();
 	const inner = inProcessTransport({
@@ -101,6 +109,8 @@ export async function startTestBox(
 					helper: o.helper,
 					docker,
 					stacks: o.stacks,
+					layers: o.layers,
+					volumeLocks,
 					containerShell: localShellSpawner(),
 				}),
 			),

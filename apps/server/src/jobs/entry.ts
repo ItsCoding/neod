@@ -20,6 +20,7 @@ import {
 	writeStatus,
 } from "./files.js";
 import { enabledJobKinds } from "./kinds/index.js";
+import { vmLayerJob } from "./kinds/vm-layer.js";
 import { LineRedactor, redact } from "./redact.js";
 import type { JobContext, JobImpl } from "./service.js";
 
@@ -166,7 +167,8 @@ async function main(): Promise<void> {
 			id,
 			root,
 			host,
-			impls: enabledJobKinds(),
+			// `vm-layer` is no job of a panel: only the agent of a second box starts it, as a unit
+			impls: [...enabledJobKinds(), vmLayerJob as JobImpl<unknown>],
 			signal: controller.signal,
 			log: (line) => void process.stdout.write(`${line}\n`),
 		});
