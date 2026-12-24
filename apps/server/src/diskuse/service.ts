@@ -143,7 +143,7 @@ export class DiskUseService implements DriveCounts {
 	private readonly pruneClock = new PruneClock();
 	private readonly zone: string;
 	private readonly monotonic: () => number;
-	private timers: ReturnType<typeof setTimeout>[] = [];
+	private stopTimers: () => void = () => {};
 	private flushedAt: number;
 	private stopped = false;
 
@@ -163,14 +163,16 @@ export class DiskUseService implements DriveCounts {
 		const every = setInterval(() => this.tick(), LOOK_EVERY_MS);
 		first.unref();
 		every.unref();
-		this.timers = [first, every];
+		this.stopTimers = () => {
+			clearTimeout(first);
+			clearInterval(every);
+		};
 	}
 
 	/** Writes what is not written yet. A look that is still running is thrown away: the next start reads it again. */
 	stop(): void {
 		this.stopped = true;
-		for (const timer of this.timers) clearTimeout(timer);
-		this.timers = [];
+		this.stopTimers();
 		const changes = this.changes();
 		if (!changes) return;
 		try {
