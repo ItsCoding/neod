@@ -1013,9 +1013,63 @@ describe("remembered answers and the audit", () => {
 			.prepare("select result from note_database_request")
 			.pluck()
 			.all() as Buffer[];
-		expect(rows).toHaveLength(1);
-		expect(gunzipSync(rows[0] as Buffer).toString()).not.toContain("private");
+		// the answers before are empty now; the purge's own holds none of it
+		expect(rows.map((r) => r.length > 0)).toEqual([false, false, true]);
+		expect(gunzipSync(rows[2] as Buffer).toString()).not.toContain("private");
 		expect(await t.dbs.change(request)).toEqual({ ...first, inverses: [] });
+	});
+
+	test("a request sent again after an entry was deleted for good is still not done twice", async () => {
+		const t = await setup();
+		const id = await t.make();
+		await t.column(id, "text", "a");
+		const one = await t.add(id, "One");
+		const gone = await t.add(id, "Very private words");
+		await t.apply(id, {
+			op: "column.add",
+			column: { id: nid(), name: "b", type: "text" },
+		});
+		const add = {
+			id,
+			commandId: cid(),
+			commands: [{ op: "entry.add", entry: entry("Once") } as DbCommand],
+		};
+		await t.dbs.change(add);
+		const move = {
+			id,
+			commandId: cid(),
+			commands: [{ op: "entry.move", entry: one, sort: "z" } as DbCommand],
+		};
+		await t.dbs.change(move);
+		const [version] = await t.dbs.history.versions({ id });
+		const restore = {
+			id,
+			versionId: version?.id as string,
+			commandId: cid(),
+		};
+		const restored = await t.dbs.history.restoreVersion(restore);
+		await t.apply(id, { op: "entry.delete", entry: gone, at: 0 });
+		await t.apply(id, { op: "entry.purge", entry: gone });
+		const { rev, stats } = await t.dbs.get({ id });
+		const answer = {
+			rev,
+			inverses: [],
+			skipped: [],
+			entries: [],
+			gone: [],
+			reload: true,
+		};
+		expect(await t.dbs.change(add)).toEqual(answer);
+		expect(await t.dbs.change(move)).toEqual(answer);
+		// a restore holds no value of an entry, so its answer stays
+		expect(await t.dbs.history.restoreVersion(restore)).toEqual(restored);
+		expect(await t.dbs.get({ id })).toMatchObject({ rev, stats });
+		for (const result of t.db.$client
+			.prepare("select result from note_database_request")
+			.pluck()
+			.all() as Buffer[])
+			if (result.length > 0)
+				expect(gunzipSync(result).toString()).not.toContain("private");
 	});
 
 	test("values and moving write no line, entries and columns one each", async () => {

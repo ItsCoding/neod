@@ -44,6 +44,8 @@ describe("migration 0142_notes_databases", () => {
 		// for the housekeeping of values and for "stop keeping" of a version
 		expect(columns("note_database")).toContain("orphans");
 		expect(columns("note_database_version")).toContain("unnamed_at");
+		// for dropping the answers that may hold values of a deleted entry
+		expect(columns("note_database_request")).toContain("holds_values");
 	});
 
 	test("deleting the database's page takes everything along; an entry's page only lets go", () => {

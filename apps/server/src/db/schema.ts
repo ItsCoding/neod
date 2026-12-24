@@ -1103,7 +1103,11 @@ export const noteDatabaseRequest = sqliteTable(
 			.references(() => noteDatabase.noteId, { onDelete: "cascade" }),
 		commandId: text("command_id").notNull(),
 		at: integer("at").notNull(),
+		/** Empty: the answer was dropped, the request is still done. */
 		result: blob("result", { mode: "buffer" }).notNull(),
+		holdsValues: integer("holds_values", { mode: "boolean" })
+			.notNull()
+			.default(true),
 	},
 	(table) => [primaryKey({ columns: [table.databaseId, table.commandId] })],
 );

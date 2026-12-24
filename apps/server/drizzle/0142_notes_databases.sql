@@ -77,6 +77,9 @@ CREATE TABLE IF NOT EXISTS `note_database_request` (
 	`database_id` text NOT NULL REFERENCES `note_database`(`note_id`) ON DELETE cascade,
 	`command_id` text NOT NULL,
 	`at` integer NOT NULL,
+	-- the answer; empty once it was dropped
 	`result` blob NOT NULL,
+	-- 0 for an answer without values of entries, which stays when an entry is deleted for good
+	`holds_values` integer NOT NULL DEFAULT 1,
 	PRIMARY KEY (`database_id`, `command_id`)
 );

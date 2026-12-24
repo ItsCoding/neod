@@ -449,9 +449,20 @@ export function createNoteDatabases(deps: {
 				),
 			)
 			.get();
-		return done && done.at >= clock() - REQUEST_KEPT_MS
-			? (JSON.parse(gunzipSync(done.result).toString("utf8")) as NotesDbApplied)
-			: undefined;
+		if (!done || done.at < clock() - REQUEST_KEPT_MS) return undefined;
+		// Emptied when an entry was deleted for good: done all the same, and the device reads anew.
+		if (done.result.length === 0)
+			return {
+				rev: row(id).rev,
+				inverses: [],
+				skipped: [],
+				entries: [],
+				gone: [],
+				reload: true,
+			};
+		return JSON.parse(
+			gunzipSync(done.result).toString("utf8"),
+		) as NotesDbApplied;
 	};
 
 	const listeners = new Map<string, Set<(event: NotesDbEvent) => void>>();
@@ -926,15 +937,24 @@ export function createNoteDatabases(deps: {
 					.where(eq(noteDatabase.noteId, id))
 					.run();
 			forgetRequests();
+			// The answers remembered so far may hold values of it. Their ids stay, so that nothing is done twice.
 			if (forGood.size > 0)
-				db.delete(noteDatabaseRequest)
-					.where(eq(noteDatabaseRequest.databaseId, id))
+				db.update(noteDatabaseRequest)
+					.set({ result: Buffer.alloc(0) })
+					.where(
+						and(
+							eq(noteDatabaseRequest.databaseId, id),
+							eq(noteDatabaseRequest.holdsValues, true),
+						),
+					)
 					.run();
 			db.insert(noteDatabaseRequest)
 				.values({
 					databaseId: id,
 					commandId,
 					at: now,
+					// A restore names no entry.
+					holdsValues: !restore,
 					// An inverse of "delete for good" holds the whole entry: not stored.
 					result: gzipSync(
 						JSON.stringify(
