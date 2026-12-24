@@ -432,8 +432,7 @@ describe("neod stopped in the middle of a copy pass", () => {
 			tree: createNoteTreeReader(t.store),
 			files: { lookup: () => null },
 			deleted: { has: (id) => t.store.wasDeleted(id) },
-			root: async () =>
-				when() ? { kind: "down", warning: "gone" } : real,
+			root: async () => (when() ? { kind: "down", warning: "gone" } : real),
 			backup: { status: () => t.backup },
 			clock: () => t.clock.now,
 		});

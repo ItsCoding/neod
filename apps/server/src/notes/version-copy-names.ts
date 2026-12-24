@@ -13,7 +13,11 @@ export interface Named {
 }
 
 function all(db: Db): Record<string, Named> {
-	const value = db.select().from(setting).where(eq(setting.key, KEY)).get()?.value;
+	const value = db
+		.select()
+		.from(setting)
+		.where(eq(setting.key, KEY))
+		.get()?.value;
 	return value && typeof value === "object"
 		? (value as Record<string, Named>)
 		: {};
