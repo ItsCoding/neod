@@ -80,11 +80,25 @@ const OTHERS = [
 	"X-Remote-Email-Address",
 	"X-Auth-Request-User",
 	"X-Auth-Request-Preferred-Username",
+	// authentik's proxy, as its documentation lists them
 	"X-Authentik-Username",
+	"X-Authentik-Groups",
+	"X-Authentik-Entitlements",
+	"X-Authentik-Email",
+	"X-Authentik-Name",
+	"X-Authentik-Uid",
+	"X-Authentik-Jwt",
+	"X-Authentik-Meta-Jwks",
+	"X-Authentik-Meta-Outpost",
+	"X-Authentik-Meta-Provider",
+	"X-Authentik-Meta-App",
+	"X-Authentik-Meta-Version",
 	"X-Webauth-Email",
 	"Tailscale-User-Login",
 	"X-Authenticated-User",
 ];
+/** Names a proxy or an app's own page uses for something else than saying who somebody is. */
+const TECHNICAL = ["X-authentik-CSRF", "X-Authentik-Remote-Ip"];
 const identitySent = anyCase([...IDENTITY, ...OTHERS].flatMap(allSpellings));
 /** Names an app may take the address from: gone before an app, left towards neod, which reads none. */
 const addressSent = anyCase(
@@ -115,6 +129,7 @@ const benign = [
 	"Cookie",
 	"Remote-Addr",
 	"User-Agent",
+	...TECHNICAL,
 	"X-Drop-Sha256",
 	"X-Forwarded-For",
 	"X-Forwarded-Proto",
@@ -525,6 +540,19 @@ describe("stripIdentity", () => {
 		expect(left(stripIdentity({ toNeod: true }))).toEqual(
 			sorted(survivors["home-panel"]),
 		);
+	});
+
+	// authentik published behind the gateway: without its own page's CSRF header nothing can be saved there
+	test.each([
+		{},
+		{ toNeod: true },
+		{ cloudflareAccess: true },
+		{ cloudflareAccess: true, toNeod: true },
+	])("leaves a proxy's own technical headers: %o", (options) => {
+		const handler = stripIdentity(options) as Json;
+		expect(
+			sorted(caddyDelete(anyCase(TECHNICAL), handler.request.delete)),
+		).toEqual(sorted(TECHNICAL));
 	});
 
 	test("behind Cloudflare Access keeps what Cloudflare sets, and only in Cloudflare's spelling", () => {

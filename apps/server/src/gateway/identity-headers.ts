@@ -19,15 +19,28 @@ export const IDENTITY_HEADERS: readonly string[] = [
 	"X-Neo-Jwt-Assertion",
 ];
 
+// Only names that say who somebody is go: an app behind the gateway may be a sign-in proxy itself, and its own page talks
+// to its own server. A family is taken whole only where no product is known to use a name in it for that.
+
 /** Families of such names that sign-in proxies write, and apps configured for one of them read. */
 const IDENTITY_FAMILIES = [
 	"X-Remote",
 	"X-Auth-Request",
-	"X-Authentik",
+	"X-Authentik-Meta",
 	"X-Webauth",
 	"Tailscale-User",
 ];
-const OTHER_IDENTITY = ["X-Authenticated-User"];
+/** authentik's identity names one by one: its own web page sends `X-authentik-CSRF`, which has to arrive. */
+const AUTHENTIK_IDENTITY = [
+	"X-Authentik-Username",
+	"X-Authentik-Groups",
+	"X-Authentik-Entitlements",
+	"X-Authentik-Email",
+	"X-Authentik-Name",
+	"X-Authentik-Uid",
+	"X-Authentik-Jwt",
+];
+const OTHER_IDENTITY = ["X-Authenticated-User", ...AUTHENTIK_IDENTITY];
 
 /**
  * Names some apps take the address of a request from, in place of the request line: a visitor could name another path
