@@ -201,7 +201,8 @@ syscall_filter_is_system_service() {
 	[[ "$list" == *" epoll_wait "* && "$list" != *" reboot "* && "$list" != *" mount "* ]]
 }
 
-# The filter also leaves out @privileged (setuid, chown, ...) and @resources (setrlimit, nice, ...).
+# The filter also leaves out @privileged (setuid, chown, ...; capset alone comes back, see the unit) and @resources
+# (setrlimit, nice, ...).
 syscall_filter_drops_privileged() {
 	local list
 	list=" $(systemctl show neo.service --property SystemCallFilter --value) "
@@ -311,6 +312,57 @@ docker_engine_verify() {
 	check "neo-docker-firewall.service starts at boot" "systemctl is-enabled neo-docker-firewall.service" unit_enabled neo-docker-firewall.service
 	check "$NEO_STACKS_DIR is 2775 root:$NEO_STACKS_GROUP" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_DIR" 2775 "root:$NEO_STACKS_GROUP"
 }
+# The limit on what Compose may open (docs/stack-files.md, "What Compose can open"). neod runs in a unit of its own, which can
+# refuse what a shell is allowed: where the running server has said what it found, that is the answer; otherwise it is tried from
+# this shell, and the line says so. Never a failure: where Compose cannot be limited, it runs without this protection.
+NEO_WALL_REPORT_FILE=/run/neo/compose-wall.json
+
+# As neo: with only /usr given, a file in /usr opens and one outside it does not.
+compose_wall_try() {
+	local usr=path-beneath:read-file,execute,read-dir:/usr
+	setsid --wait runuser -u "$NEO_USER" -- timeout 10 setpriv --landlock-access fs --landlock-rule "$usr" -- cat /usr/lib/os-release >/dev/null 2>&1 &&
+		! setsid --wait runuser -u "$NEO_USER" -- timeout 10 setpriv --landlock-access fs --landlock-rule "$usr" -- cat /etc/passwd >/dev/null 2>&1
+}
+
+compose_wall_verify() {
+	local report why
+	local without="Compose runs without its second protection" see='see "What Compose can open" in docs/stack-files.md'
+	case "$(env_get "$NEO_ENV_FILE" NEO_COMPOSE_WALL)" in
+	off | '"off"' | "'off'")
+		warn_check "$without: it is switched off (NEO_COMPOSE_WALL=off in $NEO_ENV_FILE)"
+		return 0
+		;;
+	esac
+	# a box has no neo.service: its Compose runs in job units, which restrict nothing this shell does not
+	if neo_is_worker; then
+		if compose_wall_try; then
+			pass "Compose can be limited to a stack's own folder (tried as neo from this shell, as a job unit of this box runs it)"
+		else
+			warn_check "$without: this server cannot limit it (tried as neo from this shell), $see"
+		fi
+		return 0
+	fi
+	report="$(cat "$NEO_WALL_REPORT_FILE" 2>/dev/null || true)"
+	case "$report" in
+	*'"on":true'*)
+		pass "neod limits what Compose may open (its own answer)"
+		;;
+	*'"on":false'*)
+		why="$(printf '%s' "$report" | sed -n 's/.*"why":"\([a-z-]*\)".*/\1/p')"
+		warn_check "$without (neod's own answer: ${why:-no reason given}), $see"
+		;;
+	*)
+		if ! compose_wall_try; then
+			warn_check "$without: this server cannot limit it (tried as neo from this shell), $see"
+		elif [[ " $(systemctl show neo.service --property SystemCallFilter --value) " != *" capset "* ]]; then
+			warn_check "neo.service does not let neod limit what Compose may open (its SystemCallFilter has no capset): run install.sh again, $see"
+		else
+			pass "Compose can be limited to a stack's own folder (tried from this shell and neo.service allows it; neod itself has not said yet: neo docker wall-check)"
+		fi
+		;;
+	esac
+}
+
 # neo's own folders, the LAN address and whether neo really reaches the daemon.
 docker_state_verify() {
 	check "$NEO_STACKS_STATE is 0700 neo:neo" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_STATE" 700 "$NEO_USER:$NEO_USER"
@@ -322,6 +374,7 @@ docker_state_verify() {
 		warn_check "NEO_LAN_IP in neo.env is $docker_lan_env but this host answers on $docker_lan_now now (DHCP?): run install.sh again so direct ports and LAN publishing follow it, and give the NIC a DHCP reservation"
 	fi
 	check "neo can run docker ps" "docker ps as neo failed" neo_can_run_docker
+	compose_wall_verify
 }
 # The iCloud and Google Photos workers belong to the panel: stage 72 builds neither on a worker.
 worker_images_verify() {

@@ -76,6 +76,12 @@ export {
 } from "./container-shell.js";
 export { composeArgv, withProjectEnv } from "./docker/compose.js";
 export { dockerEnv } from "./docker/env.js";
+export {
+	isWallError,
+	WallError,
+	wallDeniedError,
+	wallSetupError,
+} from "./docker/errors.js";
 export { parseInspectContainers, parseVolumes } from "./docker/parse.js";
 export {
 	MEDIA_LABEL,
@@ -96,6 +102,28 @@ export {
 	volumePathProblem,
 	volumeReadArgs,
 } from "./docker/volume-read.js";
+export {
+	BUILD_ANSWER_MS,
+	type ComposeWall,
+	counted,
+	limitedPaths,
+	nodeWallPaths,
+	PATH_ANSWER_MS,
+	pendingLooks,
+	projectGrant,
+	runsUnlimited,
+	upGrant,
+	type WallDenial,
+	type WallGrant,
+	type WallMode,
+	type WallOffReason,
+	type WallPaths,
+	type WallState,
+	wallDenies,
+	wallJudge,
+	wallMode,
+	wallPlaces,
+} from "./docker/wall.js";
 export { execFileResult, spawnStream } from "./exec.js";
 export { createRealHelper } from "./helper-client.js";
 export {
@@ -232,6 +260,7 @@ export type {
 	BackupSnapshot,
 	BoxLayerKeeper,
 	CaddyAdmin,
+	ComposeBuilds,
 	ComposeModel,
 	ComposeProject,
 	ComposeRunner,

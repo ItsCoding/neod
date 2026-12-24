@@ -162,4 +162,36 @@ describe("firstErrorLine", () => {
 	test("empty text still says something", () => {
 		expect(firstErrorLine("")).toBe("docker failed");
 	});
+	test("the builder's last word, not the progress before it", () => {
+		expect(
+			firstErrorLine(
+				[
+					" Image web:1 Building",
+					"#1 [internal] load build definition from Dockerfile",
+					'#5 ERROR: process "/bin/sh -c false" did not complete successfully: exit code: 1',
+					"------",
+					" > [2/2] RUN false:",
+					"------",
+					"Dockerfile:2",
+					"--------------------",
+					"   2 | >>> RUN false",
+					"--------------------",
+					'failed to solve: process "/bin/sh -c false" did not complete successfully: exit code: 1',
+				].join("\n"),
+			),
+		).toBe(
+			'failed to solve: process "/bin/sh -c false" did not complete successfully: exit code: 1',
+		);
+	});
+	test("progress lines of Compose are not the error", () => {
+		expect(
+			firstErrorLine(
+				" Network app_default  Creating\n Network app_default  Created\n Container app-db-1  Waiting\n 4f4fb700ef54 Pull complete\ndependency failed to start: container app-db-1 is unhealthy",
+			),
+		).toBe("dependency failed to start: container app-db-1 is unhealthy");
+		// nothing but progress: the first of it is still said
+		expect(firstErrorLine(" Container web  Error\n")).toBe(
+			"Container web  Error",
+		);
+	});
 });

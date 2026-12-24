@@ -1,13 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { envFileLine } from "../../apps/server/src/stacks/envfile.js";
 import { HOSTILE_VALUES } from "../../apps/server/src/stacks/hostile-values.js";
-import { createRealDocker } from "../../packages/host/src/real/docker.js";
 import { realDockerFixture } from "./docker-fixture.js";
 import {
 	cleanupInnerDocker,
-	dockerExec,
-	dockerSpawn,
 	ensureDockerHost,
+	expectWallOn,
+	targetDocker,
 } from "./docker-host.js";
 import { skipRealHost } from "./helpers.js";
 
@@ -18,9 +17,10 @@ import { skipRealHost } from "./helpers.js";
 const MINUTES = 60_000;
 
 describe.skipIf(skipRealHost)("env file escaping against Compose", () => {
-	beforeAll(() => {
+	beforeAll(async () => {
 		ensureDockerHost();
 		cleanupInnerDocker();
+		await expectWallOn();
 	}, 45 * MINUTES);
 	afterAll(() => cleanupInnerDocker(), 5 * MINUTES);
 
@@ -46,10 +46,7 @@ describe.skipIf(skipRealHost)("env file escaping against Compose", () => {
 					"compose.yaml": compose,
 					"stack.env": envText,
 				});
-				const driver = createRealDocker({
-					exec: dockerExec,
-					spawn: dockerSpawn,
-				});
+				const driver = targetDocker();
 				const { model, warnings } = await driver.compose.config(
 					{
 						name: "neo-t-envfile",
@@ -85,10 +82,7 @@ describe.skipIf(skipRealHost)("env file escaping against Compose", () => {
 					".env": "V=from-dotenv\nW=only-dotenv\n",
 					"stack.env": `${envFileLine("V", "from-neo")}\n`,
 				});
-				const driver = createRealDocker({
-					exec: dockerExec,
-					spawn: dockerSpawn,
-				});
+				const driver = targetDocker();
 				const { model } = await driver.compose.config(
 					{
 						name: "neo-t-envorder",
