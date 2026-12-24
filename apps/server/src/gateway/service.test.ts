@@ -1396,6 +1396,36 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		).toContain("handle_response");
 	});
 
+	test("knows what the loaded configuration says for a route, and nothing before one was taken", async () => {
+		probe = served();
+		const { gateway } = await configured({
+			appLoginSocket: "/run/login.sock",
+		});
+		const load = caddy.load.bind(caddy);
+		const refuse = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		caddy.load = refuse;
+		// an open name that is not loaded is nothing to report, so the put stands
+		const { id } = await gateway.putRoute({
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+		});
+		expect(gateway.appliedAuth(id)).toBeNull();
+		caddy.load = load;
+		await gateway.apply();
+		expect(gateway.appliedAuth(id)).toBe("none");
+		caddy.load = refuse;
+		await expect(gateway.setRouteAuth(id, "login")).rejects.toBeDefined();
+		expect(gateway.appliedAuth(id)).toBe("none");
+		caddy.load = load;
+		await gateway.apply();
+		expect(gateway.appliedAuth(id)).toBe("login");
+		await gateway.disable();
+		expect(gateway.appliedAuth(id)).toBeNull();
+	});
+
 	test("the panel origins that may frame: the panel's own, plus published names of the same site, nothing else", async () => {
 		let extra: string[] = [];
 		const { gateway } = setup({ extraPanelOrigins: () => extra });

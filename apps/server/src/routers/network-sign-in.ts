@@ -1,12 +1,17 @@
 import {
 	type GatewayRoute,
+	internalHost,
+	LOGIN_LABEL,
 	NeoError,
 	ownerSlotOf,
+	SignInAddress,
+	SignInList,
 	SignInSet,
 	SignInSettings,
 	VisitorCheck,
 } from "@neo/shared";
 import { z } from "zod";
+import { storedClient } from "../app-login/clients.js";
 import {
 	planSignIn,
 	signInSettings,
@@ -26,16 +31,24 @@ import {
 
 const RouteRef = z.strictObject({ id: z.string().regex(/^[a-z0-9]{12}$/) });
 
+function gatewayOf(ctx: Context): GatewayService {
+	const gateway = ctx.services.gateway;
+	if (!ctx.deps.config.features.includes("gateway") || !gateway)
+		throw new NeoError("UNAVAILABLE", "The gateway is not enabled");
+	return gateway;
+}
+
+// the VS Code server is a shell and stays desktop-only; the panel signs in by itself
+const hasSignIn = (route: GatewayRoute) =>
+	route.owner.kind !== "panel" && route.owner.kind !== "vscode";
+
 function routeOf(
 	ctx: Context,
 	id: string,
 ): { gateway: GatewayService; route: GatewayRoute } {
-	const gateway = ctx.services.gateway;
-	if (!ctx.deps.config.features.includes("gateway") || !gateway)
-		throw new NeoError("UNAVAILABLE", "The gateway is not enabled");
+	const gateway = gatewayOf(ctx);
 	const route = gateway.routes().find((r) => r.id === id);
-	// the VS Code server is a shell and stays desktop-only; the panel signs in by itself
-	if (!route || route.owner.kind === "panel" || route.owner.kind === "vscode")
+	if (!route || !hasSignIn(route))
 		throw new NeoError("NOT_FOUND", "No such address");
 	return { gateway, route };
 }
@@ -117,13 +130,52 @@ async function change(ctx: Context, input: SignInSet) {
 	return signInSettings(ctx.deps.db, routeOf(ctx, input.id).route);
 }
 
+/** An address as the screens show it: its sign-in settings, and whether the gateway runs them. */
+function signInAddress(
+	ctx: Context,
+	gateway: GatewayService,
+	route: GatewayRoute,
+): SignInAddress {
+	const names = gateway.names();
+	const runs = gateway.appliedAuth(route.id);
+	return {
+		...signInSettings(ctx.deps.db, route),
+		host: names ? internalHost(route.label, names) : "",
+		owner: route.owner,
+		live: runs === route.auth,
+		runs,
+		clientId: storedClient(ctx.deps.db, route.owner)?.id ?? null,
+	};
+}
+
 export const signInRouter = router({
 	get: authedProcedure
 		.input(RouteRef)
-		.output(SignInSettings)
-		.query(({ ctx, input }) =>
-			signInSettings(ctx.deps.db, routeOf(ctx, input.id).route),
-		),
+		.output(SignInAddress)
+		.query(({ ctx, input }) => {
+			const { gateway, route } = routeOf(ctx, input.id);
+			return signInAddress(ctx, gateway, route);
+		}),
+
+	/** Every address that can have a sign-in, for the lists and badges of the panel. */
+	list: authedProcedure.output(SignInList).query(({ ctx }) => {
+		const gateway = gatewayOf(ctx);
+		if (!ctx.deps.config.features.includes("app-login"))
+			throw new NeoError(
+				"UNAVAILABLE",
+				"Sign-in with neod is not switched on (the feature app-login)",
+			);
+		const names = gateway.names();
+		return {
+			keysUrl: names
+				? `https://${internalHost(LOGIN_LABEL, names)}/.well-known/jwks.json`
+				: null,
+			addresses: gateway
+				.routes()
+				.filter(hasSignIn)
+				.map((route) => signInAddress(ctx, gateway, route)),
+		};
+	}),
 
 	/**
 	 * Who may open an address. What lets more in than before needs `widen` and the password; everything else only the
@@ -167,6 +219,7 @@ export const signInRouter = router({
 		.output(VisitorCheck)
 		.mutation(({ ctx, input }) => {
 			const { gateway, route } = routeOf(ctx, input.id);
-			return gateway.checkVisitor(route.id);
+			const { policy } = signInSettings(ctx.deps.db, route);
+			return gateway.checkVisitor(route.id, policy?.openPaths ?? []);
 		}),
 });

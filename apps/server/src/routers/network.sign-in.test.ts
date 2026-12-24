@@ -43,6 +43,10 @@ let features: string[];
 let confirmed: boolean;
 let seen: { status: number; location: string | null } | null;
 let asked: string[];
+/** `<server address> <path>` of every question put to the gateway. */
+let probed: string[];
+/** What a path answers where it is not `seen`. */
+let byPath: Record<string, { status: number; location: string | null }>;
 let stackCalls: unknown[][];
 
 beforeEach(async () => {
@@ -55,6 +59,8 @@ beforeEach(async () => {
 	runMigrations(db);
 	seen = null;
 	asked = [];
+	probed = [];
+	byPath = {};
 	caddy = createMockCaddy();
 	gateway = new Gateway({
 		db,
@@ -73,11 +79,13 @@ beforeEach(async () => {
 			notAfter: T0 + 90 * 86_400_000,
 			sans: ["*.lab.example.test"],
 		}),
-		visitorRequest: async (_address, host) => {
+		visitorRequest: async (address, host, path = "/") => {
 			asked.push(host);
-			return seen;
+			probed.push(`${address} ${path}`);
+			return byPath[path] ?? seen;
 		},
 		appLoginSocket: "/run/neo/app-login.sock",
+		vscodeSocketDir: "/var/lib/neo-gateway/vscode",
 	});
 	await gateway.configure({ names: NAMES, token: TOKEN });
 	features = ["gateway", "app-login"];
@@ -208,6 +216,11 @@ describe("to sign-in with neod", () => {
 			ports: { seen: true, direct: [] },
 			portsConfirmed: false,
 			identity: "off",
+			host: "paperless.lab.example.test",
+			owner: { kind: "stack", id: "paperless" },
+			live: true,
+			runs: "none",
+			clientId: null,
 		});
 		await expect(api().set({ id, auth: "login" })).resolves.toMatchObject({
 			auth: "login",
@@ -651,6 +664,112 @@ describe("what a visitor who is not signed in gets", () => {
 		const got = await api().check({ id });
 		expect(got).toMatchObject({ outcome, to, status: answer?.status ?? null });
 		expect(JSON.stringify(got)).not.toContain("secret");
-		expect(asked).toEqual(["nas.lab.example.test"]);
+		expect(new Set(asked)).toEqual(new Set(["nas.lab.example.test"]));
+	});
+
+	test("a check asks each open path, from the home address and the Tailscale one", async () => {
+		const id = await addressOf("app", "nas");
+		await api().set({
+			id,
+			auth: "login",
+			policy: policy({ openPaths: ["/api/*", "/status.php", "/"] }),
+		});
+		seen = {
+			status: 302,
+			location: "https://login.lab.example.test/start?app=secret",
+		};
+		byPath = { "/api/": { status: 200, location: null } };
+		const got = await api().check({ id });
+		const lan = "192.168.1.20";
+		const tailnet = probed.map((p) => p.split(" ")[0]).find((a) => a !== lan);
+		expect(tailnet).toBeDefined();
+		// `/` once, though it is also an open path, and `/api/*` as what is below it
+		expect([...probed].sort()).toEqual(
+			[lan, tailnet]
+				.flatMap((a) => [`${a} /`, `${a} /api/`, `${a} /status.php`])
+				.sort(),
+		);
+		expect(got.probes).toEqual(
+			(["lan", "tailscale"] as const).flatMap((from) => [
+				{ from, path: "/", status: 302, outcome: "sign-in" },
+				{ from, path: "/api/", status: 200, outcome: "app" },
+				{ from, path: "/status.php", status: 302, outcome: "sign-in" },
+			]),
+		);
+		// the answer as a whole stays that of the first question
+		expect(got).toMatchObject({ outcome: "sign-in", status: 302 });
+		expect(JSON.stringify(got)).not.toContain("secret");
+	});
+
+	test("an address without the sign-in is asked for `/` alone", async () => {
+		const id = await addressOf("app", "nas");
+		seen = { status: 200, location: null };
+		const got = await api().check({ id });
+		expect(got.probes.map((p) => `${p.from} ${p.path}`)).toEqual([
+			"lan /",
+			"tailscale /",
+		]);
+	});
+});
+
+describe("the addresses as the screens list them", () => {
+	test("lists every address with host and sign-in, and no panel or VS Code", async () => {
+		const stackId = await addressOf("stack");
+		const appId = await addressOf("app", "nas");
+		const machineId = await addressOf("machine", "vm");
+		await gateway.putRoute({
+			owner: { kind: "vscode", id: "host" },
+			label: "code",
+			upstream: {
+				kind: "unix",
+				path: "/var/lib/neo-gateway/vscode/host.sock",
+				scheme: "http",
+			},
+		});
+		await api().set({ id: appId, auth: "login" });
+
+		const list = await api().list();
+		expect(list.keysUrl).toBe(
+			"https://login.lab.example.test/.well-known/jwks.json",
+		);
+		const kinds = list.addresses.map((a) => a.owner.kind);
+		expect(kinds).not.toContain("panel");
+		expect(kinds).not.toContain("vscode");
+		expect(list.addresses.map((a) => a.id).sort()).toEqual(
+			[stackId, appId, machineId].sort(),
+		);
+		const nas = list.addresses.find((a) => a.id === appId);
+		expect(nas).toEqual(await api().get({ id: appId }));
+		expect(nas).toMatchObject({
+			host: "nas.lab.example.test",
+			auth: "login",
+			policy: DEFAULT_LOGIN_POLICY,
+			live: true,
+			runs: "login",
+		});
+		expect(nas?.clientId).toEqual(expect.any(String));
+	});
+
+	test("says when the gateway still runs the old choice", async () => {
+		const id = await addressOf("app", "nas");
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(api().set({ id, auth: "login" })).rejects.toThrow(
+			/still open/,
+		);
+		await expect(api().get({ id })).resolves.toMatchObject({
+			auth: "login",
+			live: false,
+			runs: "none",
+		});
+	});
+
+	test("without app-login the list is unavailable", async () => {
+		await addressOf("app", "nas");
+		features = ["gateway"];
+		await expect(api().list()).rejects.toSatisfy(
+			(e) => code(e) === "UNAVAILABLE",
+		);
 	});
 });

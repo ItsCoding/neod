@@ -180,8 +180,10 @@ export interface GatewayService {
 	removeRoute(owner: RouteOwner): Promise<void>;
 	/** Removes every route of one stack or machine, whatever its slot; returns how many (0 when none, then nothing is applied). */
 	removeOwnerRoutes(kind: "stack" | "machine", ref: string): Promise<number>;
-	/** What a visitor who is not signed in gets for the route's name, asked through the gateway. */
-	checkVisitor(id: string): Promise<VisitorCheck>;
+	/** What the last configuration Caddy took asks for the route; null: it does not serve it, or none was taken yet. */
+	appliedAuth(id: string): RouteAuth | null;
+	/** What a visitor who is not signed in gets for the route's name at `/` and at `paths`, asked through the gateway. */
+	checkVisitor(id: string, paths?: readonly string[]): Promise<VisitorCheck>;
 	/** Throws NeoError INVALID when the route's stored upstream would be refused by the policy now (the frame probe dials it). */
 	assertRouteUpstream(route: GatewayRoute): void;
 	/**
@@ -272,6 +274,7 @@ export interface GatewayDeps {
 	visitorRequest?: (
 		address: string,
 		host: string,
+		path?: string,
 	) => Promise<{ status: number; location: string | null } | null>;
 	/** The request of `appRequest` (a test's own gateway). */
 	/** The handshake with this server's own gateway before the Assistant's request; a test plays it. */
@@ -381,6 +384,8 @@ export class Gateway implements GatewayService {
 	private readonly rechecks = new Set<() => Promise<void>>();
 	/** Routes left out of the configuration: id to reason (see `disabledRoutes`). */
 	private disabled = new Map<string, string>();
+	/** What the last configuration Caddy took asks for, per route it serves. */
+	private loadedAuths: ReadonlyMap<string, RouteAuth> = new Map();
 	/** Routes narrowed since the last apply that worked: route id to what the loaded configuration asks for. */
 	private readonly unapplied = new Map<string, RouteAuth | "new">();
 	private retry: ReturnType<typeof setTimeout> | undefined;
@@ -876,19 +881,39 @@ export class Gateway implements GatewayService {
 		return { at, upstream, gateway, certificate, message };
 	}
 
-	async checkVisitor(id: string): Promise<VisitorCheck> {
+	appliedAuth(id: string): RouteAuth | null {
+		return this.loadedAuths.get(id) ?? null;
+	}
+
+	async checkVisitor(
+		id: string,
+		paths: readonly string[] = [],
+	): Promise<VisitorCheck> {
 		const route = this.store.byId(id);
 		const names = this.names();
 		if (!route || !names) throw new NeoError("NOT_FOUND", "No such route");
 		const at = this.clock();
-		const address = this.applied?.lan ?? this.applied?.tailscale ?? null;
-		const answer = address
-			? await (this.deps.visitorRequest ?? visitorRequest)(
-					address,
-					internalHost(route.label, names),
-				)
-			: null;
-		return visitorAnswer(at, answer, internalHost(LOGIN_LABEL, names));
+		const host = internalHost(route.label, names);
+		const ask = this.deps.visitorRequest ?? visitorRequest;
+		// `/x/*` is asked as what lies below it
+		const wanted = new Set([
+			"/",
+			...paths.map((p) => (p.endsWith("/*") ? p.slice(0, -1) : p)),
+		]);
+		const addresses = (["lan", "tailscale"] as const).flatMap((from) => {
+			const address = this.applied?.[from];
+			return address ? [{ from, address }] : [];
+		});
+		const asked = await Promise.all(
+			addresses.flatMap(({ from, address }) =>
+				[...wanted].map(async (path) => ({
+					from,
+					path,
+					reply: await ask(address, host, path),
+				})),
+			),
+		);
+		return visitorAnswer(at, asked, internalHost(LOGIN_LABEL, names));
 	}
 
 	async setTunnel(input: CaddyTunnelInput | null): Promise<void> {
@@ -999,12 +1024,16 @@ export class Gateway implements GatewayService {
 			this.disabled = this.evaluateApps(all);
 			const publicIdOf = this.deps.publicIdOf;
 			const otherNeods = otherNeodsOf(this.db, all);
+			const served = all.filter((r) => !this.disabled.has(r.id));
+			const loaded = () => {
+				this.loadedAuths = new Map(served.map((r) => [r.id, r.auth]));
+			};
 			const config = buildCaddyConfig({
 				names: settings.names,
 				listen: { lan: listen.lan, tailscale: listen.tailscale },
 				lanCidr: listen.lanCidr,
 				panelPort: this.deps.panelPort,
-				routes: all.filter((r) => !this.disabled.has(r.id)),
+				routes: served,
 				...(this.deps.audienceOf ? { audienceOf: this.deps.audienceOf } : {}),
 				...(publicIdOf
 					? { publicIdOf: (host: string) => publicIdOf(host, all) }
@@ -1037,6 +1066,7 @@ export class Gateway implements GatewayService {
 				.digest("hex");
 			if (!force && hash === this.lastHash) {
 				this.applied = listen;
+				loaded();
 				// what an attempt since then could not do is done: Caddy has this configuration
 				if (this.lastApply && !this.lastApply.ok) {
 					record(true, null);
@@ -1061,6 +1091,7 @@ export class Gateway implements GatewayService {
 			this.lastHash = hash;
 			this.applied = listen;
 			this.appliedMarks = JSON.stringify([...otherNeods]);
+			loaded();
 			if (this.pendingSince === null) this.pendingSince = at;
 			record(true, null);
 			try {
@@ -1271,6 +1302,7 @@ export class Gateway implements GatewayService {
 		this.lastHash = null;
 		this.lastProbe = null;
 		this.pendingSince = null;
+		this.loadedAuths = new Map();
 		// Back to the bootstrap: the admin socket and nothing that listens.
 		await this.load(
 			{
