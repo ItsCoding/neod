@@ -328,6 +328,11 @@ describe("the ports that reach an app past the gateway", () => {
 		expect(appLoginAttention(d, [route("login")], true, true)).toEqual([
 			expect.objectContaining({ id: "app-login-gateway", level: "warn" }),
 		]);
+		// a narrowed network range is not in force either, and shuts nobody out
+		const [item] = appLoginAttention(d, [route("login")], true, true);
+		expect(item?.detail).toContain("where it leads has changed");
+		expect(item?.detail).not.toContain("something changed");
+		expect(item?.detail).toContain("where you have narrowed who may reach it");
 	});
 
 	test("the overview says so when neod cannot sign", () => {
