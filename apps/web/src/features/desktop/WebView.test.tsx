@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
 	probe: vi.fn(),
 	action: vi.fn(),
 	wait: vi.fn(),
-	list: vi.fn(),
 }));
 vi.mock("@/features/docker/wait-for-job", () => ({
 	waitForJob: mocks.wait,
@@ -22,10 +21,7 @@ vi.mock("@/features/docker/wait-for-job", () => ({
 }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
-		stacks: {
-			action: { mutate: mocks.action },
-			list: { query: mocks.list },
-		},
+		stacks: { action: { mutate: mocks.action } },
 		desktop: {
 			services: {
 				open: { mutate: mocks.open },
@@ -104,7 +100,6 @@ beforeEach(() => {
 	});
 	mocks.probe.mockReset().mockResolvedValue({});
 	mocks.action.mockReset().mockResolvedValue({ jobId: "j1" });
-	mocks.list.mockReset().mockResolvedValue([]);
 	mocks.wait.mockReset().mockResolvedValue({ state: "succeeded" });
 	vi.useFakeTimers({
 		toFake: ["setTimeout", "clearTimeout"],
@@ -649,23 +644,21 @@ describe("WebView: the app's stack is not running", () => {
 		expect(mocks.open).toHaveBeenCalledTimes(1);
 	});
 
-	it("Start stack names the stack the note was about, not one made again under its name", async () => {
-		mocks.list.mockResolvedValue([{ name: "gluetun", id: "gluetun00001" }]);
+	it("Start stack goes by name, whatever a list read before says of it", async () => {
 		const { queryClient } = view({ service: STOPPED });
+		queryClient.setQueryData(
+			["stacks", "list"],
+			[{ name: "gluetun", id: "gluetun00001" }],
+		);
 		await flush();
-		// the list's answer reaches the screen a timer later
-		await act(() => vi.advanceTimersByTimeAsync(10));
-		act(() => {
-			queryClient.setQueryData(
-				["stacks", "list"],
-				[{ name: "gluetun", id: "gluetun00002" }],
-			);
-		});
 		click(/Start stack/);
 		await flush();
-		expect(mocks.action).toHaveBeenCalledWith(
-			expect.objectContaining({ id: "gluetun00001" }),
-		);
+		expect(mocks.action).toHaveBeenCalledTimes(1);
+		expect(mocks.action.mock.calls[0]?.[0]).toMatchObject({
+			name: "gluetun",
+			action: "up",
+		});
+		expect(mocks.action.mock.calls[0]?.[0]).not.toHaveProperty("id");
 	});
 
 	it("shows Starting while the job runs", async () => {

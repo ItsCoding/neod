@@ -242,31 +242,6 @@ export function useShownStackId(name: string, open: boolean) {
 	return () => (shown.current ? { id: shown.current } : {});
 }
 
-/**
- * The ids of the stacks as first read while `open`, for a screen that names stacks without showing their page. `of` says
- * what the screen is about: another one reads them anew. `reading` until the list has answered.
- */
-export function useStackIdsAtOpen(of: string, open = true) {
-	const list = useQuery({
-		queryKey: stacksKey,
-		queryFn: () => trpcClient.stacks.list.query(),
-		enabled: open,
-	});
-	const held = useRef<{ of: string; ids: ReadonlyMap<string, string> }>(
-		undefined,
-	);
-	if (open && list.isFetchedAfterMount && list.data && held.current?.of !== of)
-		held.current = { of, ids: new Map(list.data.map((s) => [s.name, s.id])) };
-	const ids = held.current?.of === of ? held.current.ids : undefined;
-	return {
-		idOf: (name: string): { id?: string } => {
-			const id = ids?.get(name);
-			return id ? { id } : {};
-		},
-		reading: open && !list.isFetchedAfterMount,
-	};
-}
-
 /** A stack's name as a toast says it: with its box, from the lists already read, when it is not on this server. */
 export function stackLabel(queryClient: QueryClient, name: string): string {
 	const box = (

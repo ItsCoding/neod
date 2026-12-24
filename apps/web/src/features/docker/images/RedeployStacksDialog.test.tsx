@@ -18,21 +18,19 @@ const mocks = vi.hoisted(() => ({
 	jobGet: vi.fn(),
 	get: vi.fn(),
 	approve: vi.fn(),
-	list: vi.fn(),
 }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		stacks: {
 			deploy: { mutate: mocks.deploy },
 			get: { query: mocks.get },
-			list: { query: mocks.list },
 			approve: { mutate: mocks.approve },
 		},
 		jobs: { get: { query: mocks.jobGet } },
 	},
 }));
 
-function renderDialog(stacks: string[]) {
+function renderDialog(stacks: string[], queryClient = new QueryClient()) {
 	const root = createRootRoute({
 		component: () => (
 			<ToastProvider>
@@ -47,23 +45,13 @@ function renderDialog(stacks: string[]) {
 		history: createMemoryHistory({ initialEntries: ["/"] }),
 	});
 	return render(
-		<QueryClientProvider client={new QueryClient()}>
+		<QueryClientProvider client={queryClient}>
 			<RouterProvider router={router} />
 		</QueryClientProvider>,
 	);
 }
 
-/** The Redeploy button, once the stacks have been read. */
-async function redeploy() {
-	const button = await screen.findByRole("button", { name: "Redeploy" });
-	await waitFor(() =>
-		expect((button as HTMLButtonElement).disabled).toBe(false),
-	);
-	return button;
-}
-
 beforeEach(() => {
-	mocks.list.mockReset().mockResolvedValue([]);
 	mocks.deploy.mockReset();
 	mocks.jobGet.mockReset();
 	mocks.jobGet.mockImplementation(async ({ id }: { id: string }) => ({
@@ -82,7 +70,7 @@ describe("Redeploy stacks", () => {
 		});
 		const user = userEvent.setup();
 		renderDialog(["shop", "blog"]);
-		await user.click(await redeploy());
+		await user.click(await screen.findByRole("button", { name: "Redeploy" }));
 		await waitFor(() => expect(order).toEqual(["shop", "blog"]));
 		expect(mocks.deploy.mock.calls.map((c) => c[0].acknowledge)).toEqual([
 			[],
@@ -91,17 +79,24 @@ describe("Redeploy stacks", () => {
 		expect(await screen.findAllByText("Redeployed")).toHaveLength(2);
 	});
 
-	it("says which stack each name meant when the dialog opened", async () => {
-		mocks.list.mockResolvedValue([{ name: "shop", id: "shop00000001" }]);
-		mocks.deploy.mockResolvedValue({ jobId: "job-shop", rev: 4 });
-		const user = userEvent.setup();
-		renderDialog(["shop"]);
-		await user.click(await redeploy());
-		await waitFor(() => expect(mocks.deploy).toHaveBeenCalled());
-		expect(mocks.deploy.mock.calls[0]?.[0]).toMatchObject({
-			name: "shop",
-			id: "shop00000001",
+	it("is never held back by a list that was read before, and goes by name", async () => {
+		// as in the app: a list on screen a moment ago is not read again, and this one is behind
+		const queryClient = new QueryClient({
+			defaultOptions: { queries: { staleTime: 30_000 } },
 		});
+		queryClient.setQueryData(
+			["stacks", "list"],
+			[{ name: "shop", id: "shop00000001" }],
+		);
+		mocks.deploy.mockResolvedValue({ jobId: "job-shop", rev: 4 });
+		renderDialog(["shop"], queryClient);
+		const button = await screen.findByRole("button", { name: "Redeploy" });
+		expect((button as HTMLButtonElement).disabled).toBe(false);
+		await userEvent.setup().click(button);
+		await waitFor(() => expect(mocks.deploy).toHaveBeenCalled());
+		expect(mocks.deploy.mock.calls[0]?.[0]).toMatchObject({ name: "shop" });
+		expect(mocks.deploy.mock.calls[0]?.[0]).not.toHaveProperty("id");
+		expect(await screen.findByText("Redeployed")).toBeTruthy();
 	});
 
 	it("stops at a stack that needs approval and links it", async () => {
@@ -112,7 +107,7 @@ describe("Redeploy stacks", () => {
 		});
 		const user = userEvent.setup();
 		renderDialog(["shop", "blog", "wiki"]);
-		await user.click(await redeploy());
+		await user.click(await screen.findByRole("button", { name: "Redeploy" }));
 		expect(await screen.findByText(/needs an acknowledgement/)).toBeTruthy();
 		expect(
 			screen.getByRole("link", { name: "Open blog" }).getAttribute("href"),
@@ -136,7 +131,7 @@ describe("Redeploy stacks", () => {
 		});
 		const user = userEvent.setup();
 		renderDialog(["shop", "blog"]);
-		await user.click(await redeploy());
+		await user.click(await screen.findByRole("button", { name: "Redeploy" }));
 		expect(await screen.findByText(/compose up failed/)).toBeTruthy();
 		expect(mocks.deploy).toHaveBeenCalledTimes(1);
 	});
@@ -167,7 +162,7 @@ describe("Redeploy stacks", () => {
 		mocks.approve.mockResolvedValue({ jobId: "job-approved", rev: 3 });
 		const user = userEvent.setup();
 		renderDialog(["shop", "blog"]);
-		await user.click(await redeploy());
+		await user.click(await screen.findByRole("button", { name: "Redeploy" }));
 		expect(await screen.findByText("Needs your approval")).toBeTruthy();
 		expect(screen.getByText("Waiting for approval")).toBeTruthy();
 		expect(screen.queryByText("Redeployed")).toBeNull();
@@ -212,7 +207,7 @@ describe("Redeploy stacks", () => {
 		mocks.approve.mockResolvedValue({ jobId: "job-approved", rev: 3 });
 		const user = userEvent.setup();
 		renderDialog(["shop"]);
-		await user.click(await redeploy());
+		await user.click(await screen.findByRole("button", { name: "Redeploy" }));
 		await user.click(
 			await screen.findByRole("button", { name: "Review and deploy" }),
 		);
