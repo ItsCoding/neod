@@ -157,6 +157,19 @@ The index and the model stay when `memory` is switched off, until `uninstall.sh 
 - **The search index holds readable text on neod's own disk, open only to neod and root, never on the NAS and never in the
   backup.** It can always be built again from the stored conversations.
 
+### What is encrypted, and what is not
+
+| What | Where | Readable there? |
+| --- | --- | --- |
+| The conversations: messages, answers, commands, output, file changes, the paths in them | `/var/lib/neo/memory/` or the NAS | **No**, sealed with the project's key |
+| Each session's title (the first line of its first message), its times and size; each project's name, repository address and folder; the computers' names | neod's database, `neo.db` | **Yes**, on neod |
+| The names of the files on disk or NAS (random ids), their sizes and dates | `/var/lib/neo/memory/` or the NAS | **Yes**, also on the NAS |
+| The search index | `/var/lib/neo/memory-index/` | **Yes**, on neod |
+
+So a title can hold the words of your first message: it is not sealed like the conversation. On the NAS nobody can read a
+title, a name or a word of a conversation; how many there are, how large and when they changed can be seen. neod's backup is
+encrypted as a whole with the repository password.
+
 **Export everything** makes one file while it is downloaded and asks for your password. **The file is not encrypted.**
 
 ## How long, and deleting
