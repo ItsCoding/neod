@@ -346,6 +346,8 @@ export interface MockVm extends VmDriver, VmKeptDefinitions, VmLayerFacts {
 	setAgent(name: string, present: boolean): void;
 	/** The guest writes `bytes` while a backup snapshot is in place: the overlays grow (and the pool fills). */
 	writeToBackupOverlay(name: string, bytes: number): void;
+	/** Somebody else merges the backup layer of one disk (a `blockcommit` by hand) while the machine is on the layers. */
+	mergeBackupTarget(name: string, target: string): void;
 	/**
 	 * Gives a machine a definition neod would not write: UEFI variables under another name (raw ones, the file of an older name), a
 	 * TPM with a folder or a version of its own. Every definition the mock gives out says so, and one that is defined keeps it.
@@ -865,6 +867,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				const v = volumes.get(volKey("neo-vms", layer.overlay));
 				if (v) v.allocationBytes += Math.floor(bytes / layers.length);
 			}
+		},
+		mergeBackupTarget(name, target) {
+			const r = recOf(name);
+			const layer = r.backup?.disks.find((d) => d.target === target);
+			const disk = r.detail.disks.find((d) => d.target === target);
+			if (!r.backup || !layer || !disk) return;
+			disk.volume = layer.base;
+			disk.path = `${POOL_DIRS["neo-vms"]}/${layer.base}`;
+			volumes.delete(volKey("neo-vms", layer.overlay));
+			r.backup.disks = r.backup.disks.filter((d) => d !== layer);
 		},
 		onExec(pattern, result) {
 			execScripts.push({
@@ -1903,6 +1915,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async backupLayers() {
 			return { layers: await api.backupOverlays(), unread: [] };
+		},
+
+		async backupLayerVolumes() {
+			return [...volumes.values()]
+				.filter(
+					(v) =>
+						v.pool === "neo-vms" &&
+						/\.neo-bk-[a-z0-9]{12}\.qcow2$/.test(v.name),
+				)
+				.map((v) => ({ volume: v.name, allocationBytes: v.allocationBytes }));
 		},
 
 		async backupOverlays() {

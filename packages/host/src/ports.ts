@@ -750,6 +750,13 @@ export interface VmLayerFacts {
 		layers: { id: string; volume: string | null; machine: string | null }[];
 		unread: string[];
 	}>;
+	/**
+	 * The backup layer files of the machine pool with what each takes on the disk, null where libvirt cannot say. Unlike `volumes`
+	 * it goes on when libvirt refuses to refresh the pool (a clone or a transfer runs in it), from the list it has.
+	 */
+	backupLayerVolumes(): Promise<
+		{ volume: string; allocationBytes: number | null }[]
+	>;
 }
 
 /**

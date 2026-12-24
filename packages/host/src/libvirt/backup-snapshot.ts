@@ -21,7 +21,7 @@ import {
 	parseDomainXml,
 	parseDomstate,
 } from "./parse.js";
-import { parseVolumeNames } from "./storage.js";
+import { parseVolumeNames, parseVolumeXml } from "./storage.js";
 import { assertDomainName, isAmbiguousDomainRef, type Virsh } from "./virsh.js";
 
 // The point-in-time view of a running machine's disks for a backup: a disk-only external snapshot of exactly the
@@ -837,6 +837,31 @@ export function createBackupSnapshot(
 		},
 
 		backupLayers: layersNow,
+
+		async backupLayerVolumes() {
+			// `raw` throughout: a refused refresh leaves the list libvirt has, and `vol-dumpxml` looks at the file itself
+			const sizes = await Promise.all(
+				(await overlaysOfAll()).map(async ({ volume }) => {
+					const unread = { volume, allocationBytes: null };
+					try {
+						const raw = await virsh.raw([
+							"vol-dumpxml",
+							"--pool",
+							"neo-vms",
+							"--vol",
+							volume,
+						]);
+						if (raw.code !== 0)
+							return NO_VOLUME.test(raw.stderr) ? null : unread;
+						const { allocationBytes } = parseVolumeXml(raw.stdout);
+						return { volume, allocationBytes };
+					} catch {
+						return unread;
+					}
+				}),
+			);
+			return sizes.filter((s) => s !== null);
+		},
 
 		async removeBackupLayer(volume, opts) {
 			const found = overlayIdOf(volume);

@@ -70,6 +70,9 @@ function libvirtd() {
 		/** Runs on every wait of neod: a test lets libvirtd finish late here. */
 		onWait: (n: number) => void;
 		unreadable: string | null;
+		/** A clone or a transfer runs in the pool: libvirt refuses to refresh it. */
+		busyPool?: boolean;
+		unreadableVolume?: string;
 	} = { snapshot: "ok", start: "ok", onWait: () => {}, unreadable: null };
 	let waits = 0;
 
@@ -146,6 +149,10 @@ function libvirtd() {
 			);
 		}
 		if (command === "pool-refresh") {
+			if (behaviour.busyPool)
+				return fail(
+					"error: internal error: pool 'neo-vms' has asynchronous jobs running\n",
+				);
 			hidden.clear();
 			return reply();
 		}
@@ -158,11 +165,13 @@ function libvirtd() {
 			const key = flag("--vol").replace(`${DIR}/`, "");
 			const volume = hidden.has(key) ? undefined : volumes.get(key);
 			if (!volume) return fail("error: Storage volume not found\n");
+			if (behaviour.unreadableVolume === key)
+				return fail("error: internal error: cannot read the volume\n");
 			const under = volume.backing?.startsWith(".")
 				? volume.backing
 				: volume.backing && at(volume.backing);
 			return reply(
-				`<volume>${under ? `<backingStore><path>${under}</path></backingStore>` : ""}</volume>`,
+				`<volume><name>${key}</name><allocation unit='bytes'>4096</allocation>${under ? `<backingStore><path>${under}</path></backingStore>` : ""}</volume>`,
 			);
 		}
 		if (command === "vol-delete")
@@ -747,6 +756,39 @@ test("a merge stands when libvirt cannot say what another machine uses", async (
 	expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
 	expect(l.ran("vol-delete")).toEqual([]);
 	expect(l.volumes.has(LAYER)).toBe(true);
+});
+
+// libvirt refuses a refresh of the pool while a clone or a transfer runs in it
+describe("while libvirt refuses to refresh the pool", () => {
+	test("the layer is still made, listed with its size, and merged", async () => {
+		const l = libvirtd();
+		const web = l.add("web");
+		l.behaviour.busyPool = true;
+		await l.backup.beginBackupSnapshot("web", ID, ["vda"]);
+		expect(await l.backup.backupLayerVolumes()).toEqual([
+			{ volume: LAYER, allocationBytes: 4096 },
+		]);
+		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("merged");
+		expect(web.live.active).toBe(BASE);
+		expect(l.ran("pool-refresh").length).toBeGreaterThan(0);
+	});
+
+	test("a layer whose size libvirt cannot say is listed without one", async () => {
+		const l = libvirtd();
+		l.onLayer();
+		l.behaviour.unreadableVolume = LAYER;
+		expect(await l.backup.backupLayerVolumes()).toEqual([
+			{ volume: LAYER, allocationBytes: null },
+		]);
+	});
+
+	test("a layer that is gone by the time it is looked at is left out", async () => {
+		const l = libvirtd();
+		l.onLayer();
+		l.hidden.add(LAYER);
+		l.behaviour.busyPool = true;
+		expect(await l.backup.backupLayerVolumes()).toEqual([]);
+	});
 });
 
 describe("a running machine on a base image", () => {
