@@ -91,7 +91,7 @@ export default function ServiceWindow({
 					title="This app is gone"
 					text={
 						services.isError
-							? "neod could not read the list of apps. Check Settings, Network."
+							? "neod could not read the list of apps. Check Settings, Names & DNS."
 							: "Its address was removed, or it is not published any more."
 					}
 					actions={

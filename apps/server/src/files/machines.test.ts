@@ -669,7 +669,7 @@ describe("whether a machine's files can be opened", () => {
 		const refused = await state();
 		expect(refused).toMatchObject({
 			state: "notstarted",
-			text: expect.stringContaining("Security & keys"),
+			text: expect.stringContaining("Keys & tokens"),
 		});
 		expect(refused.text).not.toMatch(/EACCES|neo-ssh|\/run/);
 		// ssh itself that could not be started: there is no exit code

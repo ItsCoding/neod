@@ -18,7 +18,7 @@ import {
 import type { TileDef } from "./registry";
 
 const ROWS = { "2x1": 3, "1x2": 8, "2x2": 10 } as const;
-const HREF = "/settings/security";
+const HREF = "/settings/sign-in";
 /** A device seen this recently counts as signed in now (sessions are not listed by the server; a device holds them). */
 export const ACTIVE_WITHIN_MS = 15 * 60_000;
 

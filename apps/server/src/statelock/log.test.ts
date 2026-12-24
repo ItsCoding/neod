@@ -126,7 +126,7 @@ describe("status and the Home item", () => {
 				level: "warn",
 				title: "2 failed unlock tries before the last unlock",
 				detail: expect.stringContaining("unlock log"),
-				href: "/settings/security",
+				href: "/settings/sign-in",
 			},
 		]);
 	});

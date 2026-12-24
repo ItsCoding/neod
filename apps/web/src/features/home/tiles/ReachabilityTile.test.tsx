@@ -65,9 +65,9 @@ describe("ReachabilityBody", () => {
 		renderNet(<ReachabilityBody conn="live" address="192.168.1.20:8080" />);
 		expect(await screen.findByText("Not connected")).toBeTruthy();
 		const link = await screen.findByRole("link", {
-			name: "Set up in Settings › Network",
+			name: "Set up in Settings › Names & DNS",
 		});
-		expect(link.getAttribute("href")).toBe("/settings/network");
+		expect(link.getAttribute("href")).toBe("/settings/names");
 	});
 
 	it("adds the NAS row with the storage feature, and says when a share does not answer", async () => {
