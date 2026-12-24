@@ -86,6 +86,7 @@ describe("0141 note versions", () => {
 			"note_version",
 			"note_version_note_idx",
 			"note_last_edit",
+			"note_version_removed",
 		])
 			expect(has(name), name).toBe(true);
 

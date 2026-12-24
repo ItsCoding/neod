@@ -981,6 +981,12 @@ export const noteVersion = sqliteTable(
 	(table) => [index("note_version_note_idx").on(table.noteId, table.at)],
 );
 
+/** A version that was thinned (0141): only for these does the copy in the Notes storage go. */
+export const noteVersionRemoved = sqliteTable("note_version_removed", {
+	id: text("id").primaryKey(),
+	removedAt: integer("removed_at").notNull(),
+});
+
 /** The device that changed a page last (0141), written only when it changes. */
 export const noteLastEdit = sqliteTable("note_last_edit", {
 	noteId: text("note_id")

@@ -9,9 +9,14 @@ import {
 	thinningClock,
 	thinVersions,
 } from "@neo/shared";
-import { asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { asc, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { noteLastEdit, noteVersion, setting } from "../db/schema.js";
+import {
+	noteLastEdit,
+	noteVersion,
+	noteVersionRemoved,
+	setting,
+} from "../db/schema.js";
 import { attachmentIdsOf } from "./backup-format.js";
 
 // The kept versions of pages in the database: each is a full copy of its own (compaction deletes old Yjs updates). Nothing
@@ -21,6 +26,8 @@ const SETTING_KEY = "notes.versions";
 /** The "now" the last thinning went by (see `thinningClock`). */
 const THINNED_KEY = "notes.versions.thinnedAt";
 const MAX_DEPTH = 128;
+/** How long it is remembered that a version was thinned, for the copy of it in the storage. */
+const REMEMBER_REMOVED_MS = 90 * 24 * 3_600_000;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 const newId = (): string =>
@@ -137,6 +144,9 @@ export function createNoteVersions(deps: {
 			oldest,
 		);
 		writeSetting(THINNED_KEY, now);
+		db.delete(noteVersionRemoved)
+			.where(lt(noteVersionRemoved.removedAt, now - REMEMBER_REMOVED_MS))
+			.run();
 		const pages = db
 			.selectDistinct({ noteId: noteVersion.noteId })
 			.from(noteVersion)
@@ -157,11 +167,20 @@ export function createNoteVersions(deps: {
 				now,
 				timeZone,
 			});
-			for (let i = 0; i < gone.length; i += 400)
-				removed += db
-					.delete(noteVersion)
-					.where(inArray(noteVersion.id, gone.slice(i, i + 400)))
-					.run().changes;
+			for (let i = 0; i < gone.length; i += 400) {
+				const part = gone.slice(i, i + 400);
+				removed += db.transaction((tx) => {
+					// Recorded together with the delete: the storage copy goes only for an id in there.
+					tx.insert(noteVersionRemoved)
+						.values(part.map((id) => ({ id, removedAt: clock() })))
+						.onConflictDoNothing()
+						.run();
+					return tx
+						.delete(noteVersion)
+						.where(inArray(noteVersion.id, part))
+						.run().changes;
+				});
+			}
 			await new Promise((resolve) => setImmediate(resolve));
 		}
 		return removed;

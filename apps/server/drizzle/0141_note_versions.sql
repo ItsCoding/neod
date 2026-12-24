@@ -21,3 +21,9 @@ CREATE TABLE IF NOT EXISTS `note_last_edit` (
 	`note_id` text PRIMARY KEY NOT NULL REFERENCES `note`(`id`) ON DELETE cascade,
 	`device` text NOT NULL
 );
+--> statement-breakpoint
+-- Versions that were removed on purpose (thinned): only for these is the copy in the Notes storage removed.
+CREATE TABLE IF NOT EXISTS `note_version_removed` (
+	`id` text PRIMARY KEY NOT NULL,
+	`removed_at` integer NOT NULL
+);
