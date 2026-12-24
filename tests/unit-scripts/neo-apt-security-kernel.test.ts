@@ -708,8 +708,10 @@ describe("neo-apt-security-kernel.sh", () => {
 			const r = run("install");
 			expect(r.code).toBe(1);
 			expect(r.lines).toEqual([
-				"neo-refused: the new kernel has no initramfs, do not reboot into it. Run sudo update-initramfs -c -k 6.12.48+deb13-amd64",
+				"neo-refused: the new kernel has no initramfs, do not reboot into it. Run sudo dpkg-reconfigure linux-image-6.12.48+deb13-amd64",
 			]);
+			// short enough for a run's summary, with the command whole
+			expect(r.lines[0]?.length).toBeLessThanOrEqual(140);
 			expect(existsSync(flag())).toBe(false);
 		},
 	);

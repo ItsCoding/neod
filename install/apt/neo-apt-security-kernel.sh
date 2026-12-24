@@ -359,7 +359,8 @@ while read -r meta _want _flag state version arch; do
 	release=${image#linux-image-}
 	if [ -s "$ROOT/boot/initrd.img-$RUNNING" ] &&
 		{ [ ! -s "$ROOT/boot/vmlinuz-$release" ] || [ ! -s "$ROOT/boot/initrd.img-$release" ]; }; then
-		echo "neo-refused: the new kernel has no initramfs, do not reboot into it. Run sudo update-initramfs -c -k $release"
+		# dpkg-reconfigure runs the kernel's hooks again, which build the initramfs with initramfs-tools or dracut alike
+		echo "neo-refused: the new kernel has no initramfs, do not reboot into it. Run sudo dpkg-reconfigure $image"
 		failed=1
 		break
 	fi
