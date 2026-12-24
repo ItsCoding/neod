@@ -12,8 +12,8 @@ import {
 /** The helper could not be reached or gave no answer (the socket is not there, the process died): not a file system error. */
 export class HelperUnavailable extends Error {
 	/**
-	 * Set when the call never started for a reason of neod's own: a sentence for the owner, without paths or keys.
-	 * Without it, what did not answer is at the other end.
+	 * Set when this is not the other end's silence: the call never started for a reason of neod's own, or the other end
+	 * answered and neod was turned away. A sentence for the owner, without paths or keys.
 	 */
 	readonly own: string | undefined;
 
