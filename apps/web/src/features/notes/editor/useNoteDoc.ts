@@ -13,9 +13,12 @@ import {
 import {
 	createAsker,
 	createKeeper,
+	currentPlace,
 	type KeptFor,
 	sendKept,
 	stopSender,
+	type Vector,
+	watchUnsent,
 } from "./unsent";
 
 export type NoteDocOptions = {
@@ -43,6 +46,15 @@ export type NoteDoc = {
 	label: string;
 	color: string;
 	provider: { type: "notes"; options: Record<string, unknown> };
+	/** Takes over text that was just typed into the document for its owner. */
+	keep(): Kept;
+};
+
+export type Kept = {
+	/** It is stored in this browser until the server holds it. */
+	stored: boolean;
+	/** Calls `then` once the server holds it. */
+	onHeld(then: () => void): void;
 };
 
 /**
@@ -63,6 +75,7 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 		noteId: string;
 		update: Uint8Array;
 		pending: boolean;
+		held: Vector;
 	} | null>(null);
 	/** Something was changed here since the last sync. */
 	const [edited, setEdited] = useState(false);
@@ -85,9 +98,9 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 		setOnlyHere(false);
 		const keeper = createKeeper(ydoc, noteId, {
 			belongsTo: belongsTo.current,
+			held: before?.held,
 			onStored: (stored) => setOnlyHere(!stored),
 		});
-		if (!readOnly && keeper.load()) setEdited(true);
 		// what the document before held and the server does not
 		if (!readOnly && before?.pending) keeper.typed();
 		let synced = false;
@@ -97,6 +110,18 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 			() => synced && keeper.pending,
 		);
 		// an edit of this page, not what came from the server or from the document before
+		// What the server sends before the page is in sync may take away what was typed here and is not there yet.
+		let after: (() => void) | undefined;
+		ydoc.on("beforeTransaction", (transaction: Y.Transaction) => {
+			after =
+				!synced && !transaction.local && !readOnly
+					? keeper.watchLoss()
+					: undefined;
+		});
+		ydoc.on("afterTransaction", () => {
+			after?.();
+			after = undefined;
+		});
 		ydoc.on("update", (_update, _origin, _doc, transaction) => {
 			if (!transaction.local || readOnly) return;
 			setEdited(true);
@@ -104,6 +129,16 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 			if (synced) asker.soon();
 		});
 		window.addEventListener("pagehide", keeper.flush);
+		// Which Notes this is may be read after the page is in: what waits for it goes in then.
+		let place = currentPlace();
+		const unwatch = watchUnsent(() => {
+			if (place === currentPlace()) return;
+			place = currentPlace();
+			if (synced && !readOnly && keeper.load()) {
+				setEdited(true);
+				asker.soon();
+			}
+		});
 		const awareness = new Awareness(ydoc);
 		setState("connecting");
 		setDoc({
@@ -112,6 +147,7 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 			awareness,
 			label,
 			color: deviceColor(label),
+			keep: () => ({ stored: keeper.store(), onHeld: keeper.onHeld }),
 			provider: {
 				type: "notes",
 				options: {
@@ -126,10 +162,12 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 							return;
 						}
 						setEdited(false);
-						// What another tab left meanwhile goes along.
-						if (!readOnly) keeper.load();
+						// What was left from before, by this tab or another, goes in now that the page and the server's state are
+						// here.
+						if (!readOnly && keeper.load()) setEdited(true);
 						if (keeper.pending) asker.soon();
 					},
+					serverHas: keeper.serverHas,
 					connected: (question: () => void) => {
 						ask = question;
 					},
@@ -148,8 +186,10 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 				noteId,
 				update: Y.encodeStateAsUpdate(ydoc),
 				pending: keeper.pending,
+				held: keeper.held,
 			};
 			asker.stop();
+			unwatch();
 			window.removeEventListener("pagehide", keeper.flush);
 			keeper.flush();
 			// Closed before the server said it has it: sent without the editor.

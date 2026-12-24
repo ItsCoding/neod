@@ -22,7 +22,10 @@ export type LazyNoteEditorProps = {
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
 	/** Told once, when the page is in sync and can be typed into. */
-	onEditorReady?: (editor: import("platejs/react").PlateEditor) => void;
+	onEditorReady?: (
+		editor: import("platejs/react").PlateEditor,
+		keep: () => import("./editor/useNoteDoc").Kept,
+	) => void;
 	/** Nothing can be typed: who may only look. */
 	readOnly?: boolean;
 	/** Whether there is text that the server does not have yet. */

@@ -26,6 +26,7 @@ import { getDeviceLabel } from "./device";
 import { MoveDialog, TitleDialog } from "./dialogs";
 import type { CollabState, SocketLike } from "./editor/collab";
 import type { Peer } from "./editor/peers";
+import { setPlace } from "./editor/unsent";
 import { LazyNoteEditor } from "./NoteEditorLazy";
 import { PresenceChips } from "./PresenceChips";
 import {
@@ -123,6 +124,11 @@ function NotesShell({
 	const clock = now ?? Date.now;
 	const tree = useNotesTree();
 	const status = useNotesStatus();
+	// Which Notes this is: text kept on this device is only sent, and shown, to the one it was typed into.
+	const place = status.data?.place;
+	useEffect(() => {
+		if (place) setPlace(place);
+	}, [place]);
 	const mutations = useNotesMutations();
 	const nodes = useMemo(() => tree.data ?? [], [tree.data]);
 

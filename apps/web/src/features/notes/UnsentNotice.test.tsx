@@ -1,4 +1,5 @@
 import type { NoteNode } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,7 +34,13 @@ const page = (over: Partial<NoteNode> = {}) =>
 	makeNote(NOTE, { title: "Shopping", ...over });
 
 const show = (nodes: NoteNode[], readOnly = false, treeAt = Date.now() + 1) =>
-	render(<UnsentNotice nodes={nodes} readOnly={readOnly} treeAt={treeAt} />);
+	render(<UnsentNotice nodes={nodes} readOnly={readOnly} treeAt={treeAt} />, {
+		wrapper: ({ children }) => (
+			<QueryClientProvider client={new QueryClient()}>
+				{children}
+			</QueryClientProvider>
+		),
+	});
 
 beforeEach(() => {
 	localStorage.clear();

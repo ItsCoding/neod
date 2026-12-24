@@ -1,6 +1,7 @@
 // A stand-in for neo's `/ws/notes/:id` server and the browser WebSocket, for tests. The server speaks the same
 // y-websocket messages as apps/server/src/notes/sync.ts: it answers a client's sync step 1, relays updates and awareness
 // to the other clients, and keeps its own Y.Doc.
+import { NOTES_CLOSE } from "@neo/shared";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
@@ -64,6 +65,8 @@ export class FakeNotesServer {
 	readonly sockets: FakeSocket[] = [];
 	/** False: new sockets stay in CONNECTING (the network is down). */
 	reachable = true;
+	/** As notes/sync.ts treats a client that may only view: its changes are dropped, the socket stays. */
+	viewOnly = false;
 	/** Close code for new connections instead of opening them (4401, 4404, ...). */
 	refuseWith: number | null = null;
 
@@ -148,9 +151,22 @@ export class FakeNotesServer {
 		const decoder = decoding.createDecoder(data);
 		const type = decoding.readVarUint(decoder);
 		if (type === MESSAGE_SYNC) {
+			if (
+				this.viewOnly &&
+				decoding.peekVarUint(decoder) !== syncProtocol.messageYjsSyncStep1
+			)
+				return;
 			const encoder = encoding.createEncoder();
 			encoding.writeVarUint(encoder, MESSAGE_SYNC);
 			syncProtocol.readSyncMessage(decoder, encoder, this.doc, socket);
+			// As notes/sync.ts: what depends on data the server does not have is dropped, and the socket ends.
+			const { store } = this.doc;
+			if (store.pendingStructs || store.pendingDs) {
+				store.pendingStructs = null;
+				store.pendingDs = null;
+				socket.serverClose(NOTES_CLOSE.BAD_FRAME);
+				return;
+			}
 			if (encoding.length(encoder) > 1) {
 				socket.deliver(encoding.toUint8Array(encoder));
 			}

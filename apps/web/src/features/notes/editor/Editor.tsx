@@ -14,7 +14,12 @@ import { RemoteCursors } from "./ui/remote-cursors";
 import { TooltipProvider } from "./ui/tooltip";
 import { useUndoStaysOutside } from "./undo-stays-outside";
 import { useCopyPictures } from "./use-copy-pictures";
-import { type NoteDoc, type NoteDocOptions, useNoteDoc } from "./useNoteDoc";
+import {
+	type Kept,
+	type NoteDoc,
+	type NoteDocOptions,
+	useNoteDoc,
+} from "./useNoteDoc";
 import "./editor.css";
 import type { PageNow } from "../versions/model";
 
@@ -147,7 +152,7 @@ function CollabPlate({
 	fullWidth,
 }: {
 	onPage?: (page: PageNow | null) => void;
-	onEditorReady?: (editor: PlateEditor) => void;
+	onEditorReady?: (editor: PlateEditor, keep: () => Kept) => void;
 	doc: NoteDoc;
 	fullWidth?: boolean;
 	readOnly: boolean;
@@ -237,8 +242,12 @@ function CollabPlate({
 		told.current = editor;
 		if (focusWhenReady.current && nowhereElse(editable))
 			editor.tf.focus({ edge: "startEditor" });
-		tellEditor.current?.(editor);
-	}, [ready, editable, editor]);
+		tellEditor.current?.(editor, () => {
+			// What was just typed goes into the document now, not on the editor's next turn.
+			(editor as unknown as { flushLocalChanges(): void }).flushLocalChanges();
+			return doc.keep();
+		});
+	}, [ready, editable, editor, doc]);
 
 	return (
 		<NoteEditorContext.Provider value={env}>
@@ -276,7 +285,7 @@ export function NoteEditor({
 	/** Whether there is text that the server does not have yet. */
 	onUnsent?: (unsent: boolean) => void;
 	/** Told once, when the page is in sync and can be typed into. */
-	onEditorReady?: (editor: PlateEditor) => void;
+	onEditorReady?: (editor: PlateEditor, keep: () => Kept) => void;
 	/** Told how to read the page as it is now (its version history compares with it). */
 	onPage?: (page: PageNow | null) => void;
 	noteId: string;

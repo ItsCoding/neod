@@ -32,9 +32,9 @@ vi.mock("../NoteEditorLazy", async (original) => {
 		LazyNoteEditor: (props: Lazy.LazyNoteEditorProps) => (
 			<real.LazyNoteEditor
 				{...props}
-				onEditorReady={(editor) => {
+				onEditorReady={(editor, keep) => {
 					made.editors.push(editor);
-					props.onEditorReady?.(editor);
+					props.onEditorReady?.(editor, keep);
 				}}
 			/>
 		),

@@ -59,6 +59,8 @@ export type NotesProviderOptions = {
 	connected?: (ask: () => void) => void;
 	/** The server holds everything that is in the document. */
 	onHeld?: () => void;
+	/** What the server says it has: its whole state vector (`all`), or how far the changes it sent go. */
+	serverHas?: (vector: Map<number, number>, all: boolean) => void;
 };
 
 type Handlers = {
@@ -387,6 +389,7 @@ export class NotesProvider implements UnifiedProvider {
 			case MESSAGE_SYNC: {
 				const encoder = encoding.createEncoder();
 				encoding.writeVarUint(encoder, MESSAGE_SYNC);
+				this.#note(message);
 				// A copy of the answer, before it is read away.
 				const answer =
 					this.#asked &&
@@ -430,6 +433,37 @@ export class NotesProvider implements UnifiedProvider {
 			default:
 			// An unknown type is ignored (the server never sends one).
 		}
+	}
+
+	/** Tells what a sync message of the server says about what it has, before the message takes effect. */
+	#note(message: Uint8Array) {
+		if (!this.#options.serverHas) return;
+		const decoder = decoding.createDecoder(message);
+		decoding.readVarUint(decoder);
+		const type = decoding.readVarUint(decoder);
+		const payload = decoding.readVarUint8Array(decoder);
+		if (type === syncProtocol.messageYjsSyncStep1) {
+			const states = decoding.createDecoder(payload);
+			const vector = new Map<number, number>();
+			for (let n = decoding.readVarUint(states); n > 0; n--) {
+				const client = decoding.readVarUint(states);
+				vector.set(client, decoding.readVarUint(states));
+			}
+			this.#options.serverHas(vector, true);
+			return;
+		}
+		const ends = new Map<number, number>();
+		const end = (client: number, clock: number) =>
+			ends.set(client, Math.max(ends.get(client) ?? 0, clock));
+		const { structs, ds } = Y.decodeUpdate(payload);
+		for (const struct of structs) {
+			if (struct instanceof Y.Skip) continue;
+			end(struct.id.client, struct.id.clock + struct.length);
+		}
+		// What it says is deleted, it has had: it never keeps a deletion of something it does not know.
+		for (const [client, items] of ds.clients)
+			for (const item of items) end(client, item.clock + item.len);
+		this.#options.serverHas(ends, false);
 	}
 
 	/**
