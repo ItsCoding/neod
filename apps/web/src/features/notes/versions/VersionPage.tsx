@@ -4,7 +4,14 @@ import { diffPages } from "@neo/shared";
 import { TogglePlugin } from "@platejs/toggle/react";
 import type { Value } from "platejs";
 import { Plate, useEditorRef, usePlateEditor } from "platejs/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+	type RefObject,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/empty";
 import { useToast } from "@/components/ui/toast";
@@ -24,14 +31,29 @@ export type VersionPageProps = {
 	pageNow: unknown[] | null;
 };
 
+/**
+ * The content as one object for as long as it reads the same, and a number that goes up when it does not. Every new number
+ * is a new editor: filling one a second time (`setValue`) takes minutes on a long page.
+ */
+function useSteady(content: unknown[]) {
+	const last = useRef({ content, text: "", number: 0 });
+	return useMemo(() => {
+		const text = JSON.stringify(content);
+		if (text !== last.current.text)
+			last.current = { content, text, number: last.current.number + 1 };
+		return last.current;
+	}, [content]);
+}
+
 export function VersionPage({ content, changes, pageNow }: VersionPageProps) {
+	const blocks = useMemo(() => pageBlocks(content), [content]);
 	const diff = useMemo(
-		() =>
-			changes && pageNow
-				? diffPages(pageBlocks(content), pageBlocks(pageNow))
-				: null,
-		[changes, content, pageNow],
+		() => (changes && pageNow ? diffPages(blocks, pageBlocks(pageNow)) : null),
+		[changes, blocks, pageNow],
 	);
+	const shown = useSteady(diff ? diff.content : blocks);
+	// Kept here, for the editor that takes over when the page changed: the reader stays where they were.
+	const scroll = useRef(0);
 	if (changes && !diff)
 		return (
 			<div className="nt-version-state">
@@ -61,9 +83,10 @@ export function VersionPage({ content, changes, pageNow }: VersionPageProps) {
 				</p>
 			) : null}
 			<Viewer
-				content={diff ? diff.content : pageBlocks(content)}
-				key={changes ? "changes" : "then"}
+				content={shown.content}
+				key={`${changes}-${shown.number}`}
 				marked={diff !== null}
+				scroll={scroll}
 			/>
 		</div>
 	);
@@ -72,42 +95,51 @@ export function VersionPage({ content, changes, pageNow }: VersionPageProps) {
 function Viewer({
 	content,
 	marked,
+	scroll,
 }: {
 	content: readonly unknown[];
 	marked: boolean;
+	scroll: RefObject<number>;
 }) {
-	const prepared = useMemo(() => withFreshIds(content), [content]);
+	const [prepared] = useState(() => withFreshIds(content));
 	const editor = usePlateEditor({
 		plugins: marked ? [...NotesViewKit, ...DiffKit] : NotesViewKit,
 		value: prepared.value as Value,
 		// A comparison puts inline elements side by side: the editor adds the empty texts it needs, in this copy only.
 		shouldNormalizeEditor: marked,
 	});
-
-	const shown = useRef(prepared);
-	useEffect(() => {
-		if (shown.current === prepared) return;
-		shown.current = prepared;
-		editor.tf.setValue(prepared.value as Value);
-	}, [editor, prepared]);
 	// A change inside a folded part has to be seen.
 	useEffect(() => {
 		if (marked)
 			editor.setOption(TogglePlugin, "openIds", new Set(prepared.toggles));
 	}, [editor, marked, prepared]);
 
+	const box = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		const scroller = box.current?.firstElementChild;
+		if (scroller) scroller.scrollTop = scroll.current;
+	}, [scroll]);
+
 	return (
 		<TooltipProvider delayDuration={300}>
-			<Plate editor={editor} readOnly>
-				<EditorContainer className="notes-editor">
-					<Editor
-						aria-label={marked ? "Changes" : "The page then"}
-						// Read only, the editor has no role of its own, and a name needs one.
-						role="region"
-					/>
-					{marked ? null : <CopyPart />}
-				</EditorContainer>
-			</Plate>
+			<div
+				className="nt-version-scroll"
+				onScrollCapture={(event) => {
+					scroll.current = (event.target as HTMLElement).scrollTop;
+				}}
+				ref={box}
+			>
+				<Plate editor={editor} readOnly>
+					<EditorContainer className="notes-editor">
+						<Editor
+							aria-label={marked ? "Changes" : "The page then"}
+							// Read only, the editor has no role of its own, and a name needs one.
+							role="region"
+						/>
+						{marked ? null : <CopyPart />}
+					</EditorContainer>
+				</Plate>
+			</div>
 		</TooltipProvider>
 	);
 }

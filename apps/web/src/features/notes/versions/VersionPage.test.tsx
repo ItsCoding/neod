@@ -1,4 +1,5 @@
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -101,6 +102,34 @@ describe("a version of an empty page", () => {
 		expect(
 			await screen.findByText("Nothing has changed since then."),
 		).toBeTruthy();
+	});
+});
+
+describe("a viewer that is drawn again", () => {
+	// Filling a long page a second time takes minutes: it must not happen for nothing.
+	const content = [p("one"), p("two")];
+	const block = () => editable().querySelector('[data-slate-node="element"]');
+
+	it("leaves the blocks alone when nothing is different", async () => {
+		const view = mount(content);
+		await waitFor(() => expect(block()).toBeTruthy());
+		const first = block();
+		view.rerender(
+			<VersionPage changes={false} content={content} pageNow={null} />,
+		);
+		await act(() => new Promise((done) => setTimeout(done, 50)));
+		expect(block()).toBe(first);
+	});
+
+	it("leaves a comparison alone when the page reads the same", async () => {
+		const view = mount(content, [p("one")], true);
+		await waitFor(() => expect(block()).toBeTruthy());
+		const first = block();
+		view.rerender(
+			<VersionPage changes content={content} pageNow={[p("one")]} />,
+		);
+		await act(() => new Promise((done) => setTimeout(done, 50)));
+		expect(block()).toBe(first);
 	});
 });
 

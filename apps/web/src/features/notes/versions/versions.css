@@ -147,7 +147,13 @@
 	flex: 1 1 0;
 	min-height: 0;
 }
-.nt-version-page > :last-child {
+.nt-version-scroll {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 0;
+	min-height: 0;
+}
+.nt-version-scroll > * {
 	flex: 1 1 0;
 	height: auto;
 	min-height: 0;

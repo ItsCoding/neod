@@ -119,6 +119,20 @@ function mount(
 	);
 }
 
+/** As in the app: `/notes` and `/notes/<id>` are two routes, and the address changes a moment after it is asked for. */
+function Routed() {
+	const [route, setRoute] = useState<string | null>(null);
+	return (
+		<NotesApp
+			api={api}
+			key={route ?? "list"}
+			noteId={route ?? undefined}
+			now={() => NOW}
+			onOpenNote={(next) => setTimeout(() => setRoute(next), 20)}
+		/>
+	);
+}
+
 const user = () => userEvent.setup();
 
 async function openHistory() {
@@ -421,20 +435,6 @@ describe("a page in the trash", () => {
 		client = new QueryClient({
 			defaultOptions: { queries: { retry: false, gcTime: 0 } },
 		});
-		// As in the app: `/notes` and `/notes/<id>` are two routes, and another page was open before.
-		const Routed = () => {
-			const [route, setRoute] = useState<string | null>(null);
-			return (
-				<NotesApp
-					api={api}
-					key={route ?? "list"}
-					noteId={route ?? undefined}
-					now={() => NOW}
-					// The address changes a moment after the app asked for it.
-					onOpenNote={(next) => setTimeout(() => setRoute(next), 20)}
-				/>
-			);
-		};
 		render(
 			<QueryClientProvider client={client}>
 				<ToastProvider>
