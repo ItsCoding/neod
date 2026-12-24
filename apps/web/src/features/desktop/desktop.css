@@ -867,6 +867,10 @@ button.mb-b:focus-visible {
 		width 0.08s ease-out,
 		height 0.08s ease-out;
 }
+/* A minimised window's icon is not dragged: a finger scrolls the row (.dk-mins). */
+.dk.min {
+	touch-action: auto;
+}
 /* In a side Dock the height is set, and the width follows. */
 .wm-dock-left .dk,
 .wm-dock-right .dk {
