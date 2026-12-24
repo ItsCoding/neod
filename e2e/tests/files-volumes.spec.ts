@@ -145,6 +145,29 @@ test("volumes: text, pictures and sound open; a script in a picture does not run
 		)
 		.toBe(true);
 	await close();
+
+	// The link of a picture, opened as a page of its own: refused, so a script in it never runs in the panel's origin.
+	// The request of the picture itself is stopped in the browser, which leaves the link its one use.
+	let link = "";
+	await page.route("**/api/docker/volume-file*", (route) => {
+		link = route.request().url();
+		return route.abort();
+	});
+	await file("drawing.svg").click();
+	await expect(dialog("drawing.svg")).toContainText(
+		"This file could not be shown.",
+	);
+	await close();
+	await page.unroute("**/api/docker/volume-file*");
+	const visited = page
+		.context()
+		.waitForEvent("response", (response) => response.url() === link);
+	await page.evaluate((url) => {
+		window.open(url);
+	}, link);
+	const visit = await visited;
+	expect(visit.status()).toBe(403);
+	expect(await visit.request().headerValue("sec-fetch-dest")).toBe("document");
 });
 
 test("volumes: a PDF opens in a tab, HTML and other files download, a file is copied out", async ({
@@ -184,11 +207,15 @@ test("volumes: a PDF opens in a tab, HTML and other files download, a file is co
 	await expect(page.getByText(/^Copied “notes\.txt” to \//)).toBeVisible();
 	await expect(picker).toHaveCount(0);
 
-	// once more: the name is taken now, and nothing is replaced
+	// once more: the name is taken now, which is said at its field, and the copy gets another one
 	await files.getByRole("button", { name: "Actions for notes.txt" }).click();
 	await copyTo.click();
-	await picker.getByRole("button", { name: /^Copy to / }).click();
 	await expect(picker).toContainText("Already exists");
+	const go = picker.getByRole("button", { name: /^Copy to / });
+	await expect(go).toBeDisabled();
+	await picker.getByRole("textbox", { name: "Name" }).fill("notes-2.txt");
+	await go.click();
+	await expect(page.getByText(/^Copied “notes-2\.txt” to \//)).toBeVisible();
 });
 
 test("volumes: where a database writes, the question stands over the preview", async ({
