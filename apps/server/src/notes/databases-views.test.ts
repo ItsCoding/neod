@@ -94,6 +94,23 @@ describe("entries grouped by when they are due", () => {
 		expect(titlesByGroup(page).overdue).toEqual(["fifteenth"]);
 	});
 
+	test("a closed group is counted and not read; the answer says the server's time", async () => {
+		const t = await setup();
+		const { id, task } = await todoList(t);
+		await task("open", TODAY);
+		await task("over", TODAY, true);
+		const page = await t.list(id, {
+			group: "due",
+			perGroup: 50,
+			closed: ["done"],
+		});
+		expect(page.now).toBe(t.app.clock.now);
+		expect(titlesByGroup(page)).toMatchObject({ today: ["open"], done: [] });
+		expect(page.entries.map((e) => e.title)).toEqual(["open"]);
+		expect(page.groups?.at(-1)).toMatchObject({ count: 1, shown: 0 });
+		expect(page.total).toBe(2);
+	});
+
 	test("a view of kind todo groups so by itself", async () => {
 		const t = await setup();
 		const { id, task } = await todoList(t);

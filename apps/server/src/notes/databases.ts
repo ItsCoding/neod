@@ -1750,7 +1750,7 @@ export function createNoteDatabases(deps: {
 				rev: loaded.rev,
 				total: matching.length,
 				sums,
-				...(groupBy === "due" ? { day: today, timeZone: zone } : {}),
+				...(groupBy === "due" ? { day: today, timeZone: zone, now } : {}),
 			};
 			if (
 				groups &&
@@ -1765,6 +1765,7 @@ export function createNoteDatabases(deps: {
 						...(input.perGroup === undefined
 							? {}
 							: { perGroup: input.perGroup }),
+						...(input.closed ? { closed: input.closed } : {}),
 						...(input.groupKey === undefined
 							? {}
 							: { groupKey: input.groupKey }),

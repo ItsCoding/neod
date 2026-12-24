@@ -193,6 +193,8 @@ export const NotesDbEntriesInput = z.object({
 	 * With a grouping: this many entries of every group, and a cursor per group, instead of one list cut into pages.
 	 */
 	perGroup: z.number().int().min(1).max(100).optional(),
+	/** With `perGroup`: these groups are counted, and none of their entries are sent (a folded "Done"). */
+	closed: z.array(z.string().max(20)).max(10).optional(),
 	/** With a grouping: only this group (`NotesDbGroupInfo.key`), from `cursor`, `limit` at a time. */
 	groupKey: z.string().max(NOTES_DB_LIMITS.textChars).nullable().optional(),
 	/** `next` of the page before, or of the group. */
@@ -393,6 +395,8 @@ export interface NotesDbPage {
 	/** Only with `group: "due"`: the day that counts as today, and the server's time zone that says so. */
 	day?: string;
 	timeZone?: string;
+	/** Only with `group: "due"`: the server's present moment (epoch milliseconds), by which the groups were made. */
+	now?: number;
 }
 
 /** `notes.db.range` */
