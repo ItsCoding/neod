@@ -2,10 +2,13 @@
 import {
 	type DbColumn,
 	type DbCommand,
+	type DbEntry,
 	type DbFilter,
 	type DbSchema,
 	type DbSort,
 	type DbView,
+	dbDueColumn,
+	type JsonValue,
 	NOTES_DB_LIMITS,
 	type NoteNode,
 	orderBetween,
@@ -74,6 +77,7 @@ import { TypeChangeDialog } from "./TypeChangeDialog";
 import type { Leave } from "./typed-name";
 import { useDbStore } from "./useDbStore";
 import { ViewPanel } from "./ViewPanel";
+import { TodoView } from "./views/TodoView";
 import "./db.css";
 
 const NEW_TITLE = "New entry";
@@ -265,7 +269,7 @@ export function DatabasePage({
 				)
 					treeChanged.current?.();
 				if (added) message = "Entry added";
-				else if (set) {
+				else if (set && !message) {
 					const title =
 						store.getSnapshot().entry(set.entry)?.title ?? "the entry";
 					// A very long title would cover half a phone.
@@ -683,8 +687,11 @@ export function DatabasePage({
 		setEditing((now) => (now?.panel && now.entry !== panelEntry ? null : now));
 	}, [panelEntry]);
 
-	const addEntry = () => {
-		if (!settle()) return;
+	/** A new entry with the values that keep it in what is shown, and these over them. */
+	const newEntry = (
+		title: string,
+		values: Record<string, JsonValue> = {},
+	): string | null => {
 		const last = db.rows.reduce<string | null>(
 			(max, e) => (max === null || e.sort > max ? e.sort : max),
 			null,
@@ -695,12 +702,13 @@ export function DatabasePage({
 				op: "entry.add",
 				entry: {
 					id: entryId,
-					title: NEW_TITLE,
+					title,
 					values: db.schema
 						? {
-								...prefill(db.schema, filter, today),
+								...prefill(db.schema, filter, db.due?.day ?? today),
 								// What the place shows is what the new entry has to be.
-								...prefill(db.schema, place?.extra, today),
+								...prefill(db.schema, place?.extra, db.due?.day ?? today),
+								...values,
 							}
 						: {},
 					// With entries not read yet, or filtered out, the last key is not known: one by the clock comes after all.
@@ -717,12 +725,49 @@ export function DatabasePage({
 				},
 			},
 		]);
-		if (!added) return;
+		if (!added) return null;
 		store.hold(entryId);
-		open({ entry: entryId, column: TITLE_COLUMN });
+		return entryId;
+	};
+
+	const addEntry = () => {
+		// A to-do list has its own line for this.
+		if (view?.kind === "todo") {
+			const at = root.current?.querySelector<HTMLElement>(
+				"[data-todo-new], [data-todo-open]",
+			);
+			if (at?.matches("[data-todo-open]")) at.click();
+			else at?.focus();
+			return;
+		}
+		if (!settle()) return;
+		const entryId = newEntry(NEW_TITLE);
+		if (entryId) open({ entry: entryId, column: TITLE_COLUMN });
+	};
+
+	const tick = (entry: DbEntry, done: boolean) => {
+		const commands = store.tick(entry.id, done);
+		if (!commands) return;
+		const title =
+			entry.title.length > 60 ? `${entry.title.slice(0, 60)}…` : entry.title;
+		words.current.set(commands, `${done ? "Done" : "Not done"}: ${title}`);
 	};
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		// N: the line of a to-do list.
+		if (
+			event.key.toLowerCase() === "n" &&
+			view?.kind === "todo" &&
+			!(event.ctrlKey || event.metaKey || event.altKey) &&
+			!(event.target as HTMLElement).matches(
+				"textarea, select, input:not([type=checkbox]), [contenteditable=true] *, [contenteditable=true]",
+			) &&
+			event.currentTarget.contains(event.target as Node)
+		) {
+			event.preventDefault();
+			addEntry();
+			return;
+		}
 		if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
 		// A text field has its own undo.
 		const target = event.target as HTMLElement;
@@ -829,6 +874,7 @@ export function DatabasePage({
 	const filtered = onlyHere || (filter?.conditions.length ?? 0) > 0;
 	const nothing = none && !empty && (filtered || db.query.search !== "");
 	const full = (db.stats?.live ?? 0) >= NOTES_DB_LIMITS.entries;
+	const todo = view?.kind === "todo";
 
 	const popupContent = () => {
 		if (!popup) return null;
@@ -1050,23 +1096,26 @@ export function DatabasePage({
 						>
 							Filter
 						</Button>
-						<Button
-							aria-haspopup="dialog"
-							className={sorts?.length ? "db-on" : undefined}
-							disabled={!view}
-							icon="arrows-up-down"
-							onClick={(event) =>
-								view &&
-								openPopup({
-									kind: "sort",
-									anchor: event.currentTarget,
-									view: view.id,
-								})
-							}
-							size="sm"
-						>
-							Sort
-						</Button>
+						{/* A to-do list is ordered by its dates. */}
+						{todo ? null : (
+							<Button
+								aria-haspopup="dialog"
+								className={sorts?.length ? "db-on" : undefined}
+								disabled={!view}
+								icon="arrows-up-down"
+								onClick={(event) =>
+									view &&
+									openPopup({
+										kind: "sort",
+										anchor: event.currentTarget,
+										view: view.id,
+									})
+								}
+								size="sm"
+							>
+								Sort
+							</Button>
+						)}
 						{locked || !view ? null : (
 							<Menu
 								align="end"
@@ -1108,7 +1157,7 @@ export function DatabasePage({
 							size="sm"
 							variant="primary"
 						>
-							{desktop ? "New entry" : "New"}
+							{desktop && !todo ? "New entry" : "New"}
 						</Button>
 					</div>
 				</div>
@@ -1152,7 +1201,7 @@ export function DatabasePage({
 					onFilter={db.online ? setFilter : undefined}
 					onSorts={db.online ? setSorts : undefined}
 					schema={schema}
-					sorts={sorts ?? []}
+					sorts={todo ? [] : (sorts ?? [])}
 				/>
 			)}
 			{full && !locked ? (
@@ -1165,99 +1214,155 @@ export function DatabasePage({
 					</Banner>
 				</div>
 			) : null}
-			{view && view.kind !== "table" ? (
+			{view && view.kind !== "table" && !todo ? (
 				<p className="db-kind">This view is shown here as a table.</p>
 			) : null}
 			<div className="db-scroll scroll-thin">
-				<DbTable
-					addColumn={
-						locked ? null : (
-							<Menu
-								items={[
-									{ heading: "New column (50 at most)" },
-									...OFFERED_TYPES.map((type) => ({
-										label: typeInfo(type).label,
-										icon: typeInfo(type).icon,
-										// After the menu has closed, so that it does not take the focus from the name.
-										onSelect: () => {
-											adding.current = true;
-											setTimeout(() => newColumn(type), 0);
+				{todo && !db.unread ? (
+					<TodoView
+						block={place !== undefined}
+						columns={columns}
+						context={context}
+						due={db.due}
+						full={full}
+						loadingMore={db.loadingMore}
+						locked={locked}
+						name={name}
+						narrowed={filtered || db.query.search !== ""}
+						onAdd={(title, date) => {
+							const due = dbDueColumn(schema)?.id;
+							return (
+								newEntry(
+									title,
+									date && due ? { [due]: { time: false, start: date } } : {},
+								) !== null
+							);
+						}}
+						onClearFilter={
+							filtered && db.online
+								? () =>
+										onlyHere && place
+											? place.onExtra?.(undefined)
+											: setFilter(undefined)
+								: undefined
+						}
+						onClearSearch={db.query.search ? closeSearch : undefined}
+						onClock={() => store.clockTick()}
+						onDate={(entry, column) => open({ entry, column })}
+						onDelete={(entry) =>
+							change(
+								[{ op: "entry.delete", entry: entry.id, at: now() }],
+								"Entry deleted",
+							)
+						}
+						onDoneOpen={(isOpen) => store.setDoneOpen(isOpen)}
+						onGroup={(key) => void store.loadGroup(key)}
+						onLeave={place?.onLeave}
+						onMove={(entry, sort) =>
+							change([{ op: "entry.move", entry, sort }])
+						}
+						onOpen={(entry) =>
+							showEntry(entry, { opener: { entry, column: TITLE_COLUMN } })
+						}
+						onRoles={(commands) => change(commands, "To-do list set up")}
+						onTick={tick}
+						readOnly={readOnly}
+						say={(message) => toast(message, { kind: "info" })}
+						schema={schema}
+					/>
+				) : (
+					<DbTable
+						addColumn={
+							locked ? null : (
+								<Menu
+									items={[
+										{ heading: "New column (50 at most)" },
+										...OFFERED_TYPES.map((type) => ({
+											label: typeInfo(type).label,
+											icon: typeInfo(type).icon,
+											// After the menu has closed, so that it does not take the focus from the name.
+											onSelect: () => {
+												adding.current = true;
+												setTimeout(() => newColumn(type), 0);
+											},
+										})),
+										{
+											node: (
+												<p className="dim t11 db-note db-things-note">
+													A neod thing is a machine, stack, container, share,
+													backup or saved server.
+												</p>
+											),
 										},
-									})),
-									{
-										node: (
-											<p className="dim t11 db-note db-things-note">
-												A neod thing is a machine, stack, container, share,
-												backup or saved server.
-											</p>
-										),
-									},
-								]}
-								label="New column"
-								onCloseAutoFocus={(event) => {
-									if (adding.current) event.preventDefault();
-									adding.current = false;
-								}}
-								trigger={
-									<button
-										aria-label="Add a column"
-										className="db-addcol"
-										disabled={schema.columns.length >= 50}
-										type="button"
-									>
-										<Icon name="plus" size="sm" />
-									</button>
-								}
-							/>
-						)
-					}
-					onColumn={(id) => openColumn(id)}
-					onLeave={place?.onLeave}
-					onWidth={(id, width) => changeView(widthPatch(view, id, width))}
-					openColumn={menu?.column}
-					addRow={
-						locked || full || empty ? null : (
-							<button className="db-addbtn" onClick={addEntry} type="button">
-								+ New entry
-							</button>
-						)
-					}
-					columns={columns}
-					context={context}
-					foot={foot}
-					keep={[editing?.entry, panel?.entry].filter((e): e is string => !!e)}
-					onFoot={
-						locked
-							? undefined
-							: (column, anchor) =>
-									openPopup({ kind: "sum", anchor, column, before: schema })
-					}
-					onMove={locked ? undefined : moveEntry}
-					onRow={
-						locked
-							? undefined
-							: (id, anchor) =>
-									openPopup({
-										kind: "row",
-										anchor,
-										entry: id,
-										title: db.entry(id)?.title ?? "",
-									})
-					}
-					name={name}
-					onOpen={(ref) => showEntry(ref.entry, { opener: ref })}
-					titleOpens={!desktop}
-					onClear={(ref) => set(ref, undefined)}
-					onEdit={open}
-					onToggle={(ref) => {
-						const at = db.entry(ref.entry)?.values[ref.column];
-						set(ref, at === true ? undefined : true);
-					}}
-					readOnly={locked}
-					rows={db.rows}
-					total={db.total}
-				/>
-				{empty ? (
+									]}
+									label="New column"
+									onCloseAutoFocus={(event) => {
+										if (adding.current) event.preventDefault();
+										adding.current = false;
+									}}
+									trigger={
+										<button
+											aria-label="Add a column"
+											className="db-addcol"
+											disabled={schema.columns.length >= 50}
+											type="button"
+										>
+											<Icon name="plus" size="sm" />
+										</button>
+									}
+								/>
+							)
+						}
+						onColumn={(id) => openColumn(id)}
+						onLeave={place?.onLeave}
+						onWidth={(id, width) => changeView(widthPatch(view, id, width))}
+						openColumn={menu?.column}
+						addRow={
+							locked || full || empty ? null : (
+								<button className="db-addbtn" onClick={addEntry} type="button">
+									+ New entry
+								</button>
+							)
+						}
+						columns={columns}
+						context={context}
+						foot={foot}
+						keep={[editing?.entry, panel?.entry].filter(
+							(e): e is string => !!e,
+						)}
+						onFoot={
+							locked
+								? undefined
+								: (column, anchor) =>
+										openPopup({ kind: "sum", anchor, column, before: schema })
+						}
+						onMove={locked ? undefined : moveEntry}
+						onRow={
+							locked
+								? undefined
+								: (id, anchor) =>
+										openPopup({
+											kind: "row",
+											anchor,
+											entry: id,
+											title: db.entry(id)?.title ?? "",
+										})
+						}
+						name={name}
+						onOpen={(ref) => showEntry(ref.entry, { opener: ref })}
+						titleOpens={!desktop}
+						onClear={(ref) => set(ref, undefined)}
+						onEdit={open}
+						onToggle={(ref) => {
+							const at = db.entry(ref.entry)?.values[ref.column];
+							set(ref, at === true ? undefined : true);
+						}}
+						readOnly={locked}
+						rows={db.rows}
+						total={db.total}
+					/>
+				)}
+				{empty && !todo ? (
 					<Empty
 						actions={
 							locked ? undefined : (
@@ -1278,7 +1383,7 @@ export function DatabasePage({
 						title="The entries of this view cannot be read without a connection"
 					/>
 				) : null}
-				{nothing ? (
+				{nothing && !todo ? (
 					<Empty
 						actions={
 							<>
