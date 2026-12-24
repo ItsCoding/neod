@@ -44,6 +44,7 @@ import { buildModel } from "./compose-model.js";
 import {
 	BOX2_SEED,
 	fakeId,
+	MOCK_BUSYBOX,
 	mockRemoteDigest,
 	PROXY_SUBNET,
 	SEED_CONTAINERS,
@@ -407,6 +408,8 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		const now = clock();
 
 		const second = options.seed === "box-2" ? BOX2_SEED : null;
+		// the image of the new-stack starter file: the second box has no copy of it and pulls it
+		if (second) registry.add(MOCK_BUSYBOX);
 		for (const [repo, tag, mb] of second?.images ?? SEED_IMAGES)
 			addImage(`${repo}:${tag}`, mb);
 
