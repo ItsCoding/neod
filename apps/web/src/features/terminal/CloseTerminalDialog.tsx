@@ -17,6 +17,7 @@ export function CloseTerminalDialog({
 	error,
 	controlledBy,
 	kept = false,
+	unsent = false,
 	onChoice,
 }: {
 	name: string;
@@ -25,6 +26,8 @@ export function CloseTerminalDialog({
 	busy?: boolean;
 	error?: string;
 	controlledBy?: string;
+	/** A message to Claude is typed or attached and not sent: it goes with a killed session. */
+	unsent?: boolean;
 	onChoice: (choice: CloseChoice) => void;
 }) {
 	return (
@@ -71,6 +74,9 @@ export function CloseTerminalDialog({
 				<p>
 					Killing ends the {kept ? "shell neod keeps" : "tmux session"} and
 					everything running in it; it cannot be undone.
+					{unsent
+						? " What you typed or attached for Claude and did not send is lost if you kill it."
+						: null}
 				</p>
 			) : (
 				<p>

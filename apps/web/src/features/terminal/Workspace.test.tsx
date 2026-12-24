@@ -775,6 +775,40 @@ describe("in a desktop window", () => {
 		},
 	);
 
+	it("the question about killing the session says that an unsent message goes with it", async () => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		const message = await screen.findByRole("textbox", {
+			name: "Message Claude Code",
+		});
+		const dialog = () =>
+			screen.findByRole("dialog", { name: "Close terminal" });
+		const closeTab = () =>
+			user.click(screen.getByRole("button", { name: "Close build" }));
+		const lost = /did not send is lost if you kill/;
+
+		await closeTab();
+		expect(within(await dialog()).queryByText(lost)).toBeNull();
+		await user.click(
+			within(await dialog()).getByRole("button", { name: "Cancel" }),
+		);
+		fireEvent.change(message, { target: { value: "run the tests" } });
+		await closeTab();
+		expect(within(await dialog()).getByText(lost)).toBeTruthy();
+		vi.unstubAllGlobals();
+	});
+
 	it("asks about a file on its way to Claude as well", async () => {
 		vi.stubGlobal(
 			"ResizeObserver",

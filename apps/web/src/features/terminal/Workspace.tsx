@@ -1218,6 +1218,7 @@ export function Workspace({
 					busy={closeAsk.busy}
 					error={closeAsk.error}
 					controlledBy={askedBy}
+					unsent={closeAsk.id === sessionId && unsentMessage.current}
 					onChoice={(choice) => void answerClose(choice)}
 				/>
 			) : null}
