@@ -1332,3 +1332,10 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	flex: 1;
 	min-width: 0;
 }
+
+/* At its button the popup takes the room there is below or above, also in a low window; more than that scrolls. */
+@media (min-width: 761px) {
+	.db-pop.menu.rx {
+		max-height: min(420px, var(--radix-popover-content-available-height, 420px));
+	}
+}
