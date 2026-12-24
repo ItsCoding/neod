@@ -43,6 +43,13 @@ export interface Projects {
 	/** The answers for these folders of this computer; an unknown one becomes a waiting project. */
 	hello(deviceId: string, folders: HelloRequest["folders"]): AnswerReply[];
 	answer(deviceId: string, request: AnswerRequest): AnswerReply;
+	/** Whether what was noted about the work in this folder may be stored: Yes in full, "Only facts" its numbers. */
+	activityGate(
+		deviceId: string,
+		localId: string,
+	):
+		| { allowed: true; projectId: string; full: boolean }
+		| { allowed: false; answer: MemoryAnswer | null };
 	/** Whether rows of this folder may be stored now. */
 	gate(deviceId: string, localId: string): Gate;
 	/**
@@ -357,6 +364,20 @@ export function createProjects(deps: {
 					tryJoin(own.id, deviceId, request.older, "device");
 				return view(deviceId, localId);
 			}),
+
+		activityGate(deviceId, localId) {
+			const entry = entryOf(deviceId, localId);
+			if (!entry) return { allowed: false, answer: null };
+			if (projectOf(entry.projectId)?.blocked !== false)
+				return { allowed: false, answer: "no" };
+			return entry.answer === "yes" || entry.answer === "facts"
+				? {
+						allowed: true,
+						projectId: entry.projectId,
+						full: entry.answer === "yes",
+					}
+				: { allowed: false, answer: entry.answer };
+		},
 
 		gate(deviceId, localId) {
 			const entry = entryOf(deviceId, localId);

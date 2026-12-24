@@ -549,6 +549,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			tokens,
 			devices,
 			projects,
+			activity,
 			raw,
 			open,
 			limits: deps.limits,

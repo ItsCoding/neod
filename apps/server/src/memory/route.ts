@@ -18,19 +18,21 @@ import type { Db } from "../db/open.js";
 import { memorySession } from "../db/schema.js";
 import { ingressOf } from "../ingress/mark.js";
 import { isLoopback, unmapAddress } from "../terminal/transport.js";
+import { receiveActivity } from "./activity/receive.js";
+import type { Activity } from "./activity/store.js";
 import { cleanFolder, cleanName, cleanRows, cleanTitle } from "./clean.js";
 import type { DeviceRow, Devices } from "./devices.js";
 import { MemoryLater, MemoryStopped } from "./errors.js";
 import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
 
-// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows}`. Like `/mcp` it is served on the panel's own
+// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,activity}`. Like `/mcp` it is served on the panel's own
 // app only, never on the tunnel ingress app, and only when Caddy on loopback says the request came in on the internal
 // listener. A reply is the protocol's own shape or `{ error: <short code> }` (with `retryAfter` seconds for `later`): never
 // a word of a conversation, a path of this server or a name of a project. Nothing of a body is ever logged.
 
 export const MEMORY_DEVICE_PATH = "/api/memory/device";
-const NAMES = ["connect", "hello", "answer", "rows"] as const;
+const NAMES = ["connect", "hello", "answer", "rows", "activity"] as const;
 type Name = (typeof NAMES)[number];
 
 export const isMemoryDevicePath = (url: string): boolean => {
@@ -99,6 +101,7 @@ export interface MemoryRouteDeps {
 	tokens: TokenService;
 	devices: Devices;
 	projects: Projects;
+	activity: Pick<Activity, "add">;
 	raw: RawStore;
 	limits?: Partial<MemoryLimits>;
 	/** False while neod may not take anything: its list of decisions is not to be trusted. */
@@ -422,6 +425,8 @@ export function registerMemoryRoute(
 						if (!who.computer) return refuse(reply, 404, "not-found");
 						const { device, token } = who.computer;
 						if (name === "rows") return await rows(body, device, token, reply);
+						if (name === "activity")
+							return receiveActivity(deps, body, device, token, reply);
 						devices.seen(device.id);
 						return name === "hello"
 							? hello(body, device, reply)
