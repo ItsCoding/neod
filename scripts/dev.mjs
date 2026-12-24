@@ -75,6 +75,8 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		// Settings > Updates works against a pretend GitHub (signed builds per channel, a pretend install); NEO_MOCK_UPDATE_FAIL
 		// (install, health, signature) makes one step fail.
 		NEO_MOCK_RELEASE_FEED: process.env.NEO_MOCK_RELEASE_FEED ?? "1",
+		// more Docker volumes to look at in Files
+		NEO_MOCK_VOLUMES: process.env.NEO_MOCK_VOLUMES ?? "1",
 		NEO_DB: join(dir, "neo.db"),
 		NEO_SECRET_KEY: secretKey,
 		// Jobs write here; the default /var/lib/neo/jobs does not exist on a development machine.

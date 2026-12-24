@@ -70,6 +70,11 @@ export interface MockDockerOptions {
 	unhealthyImages?: string[];
 	/** The dummy of a second box: a small set of containers of its own, instead of the click dummy's. */
 	seed?: "box-2";
+	/**
+	 * More to look at in Files > Volumes (the dev server and its spec): a single container with a named and an unnamed
+	 * volume, a NAS volume of the share `media`, mounts and files for a database. Not part of the seed, which tests count.
+	 */
+	demoVolumes?: boolean;
 }
 
 export type MockDocker = DockerDriver & {
@@ -510,6 +515,96 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				loop: "still running",
 			});
 		}
+
+		if (options.demoVolumes) demoVolumes(now);
+	}
+
+	function demoVolumes(now: number) {
+		const unnamed = fakeId("volume:syncthing-data");
+		const add = (
+			name: string,
+			labels: Record<string, string>,
+			bytes: number,
+			driverOpts: Record<string, string> = {},
+		) =>
+			volumes.set(name, {
+				name,
+				driver: "local",
+				labels,
+				options: driverOpts,
+				createdAt: now - 20 * 86_400_000,
+				sizeBytes: bytes,
+			});
+		add("syncthing-config", {}, 48_000_000);
+		add(unnamed, { "com.docker.volume.anonymous": "" }, 2_100_000_000);
+		add(
+			"jellyfin_media",
+			{ "com.docker.compose.project": "jellyfin", "dev.neo.nas": "media" },
+			0,
+			{
+				type: "nfs",
+				o: "addr=192.168.1.10",
+				device: ":/volume1/media/Films",
+			},
+		);
+		const volumeMount = (volume: string, target: string): ContainerMount => ({
+			type: "volume",
+			source: `/var/lib/docker/volumes/${volume}/_data`,
+			target,
+			rw: true,
+			volume,
+		});
+		const mounted: Record<string, ContainerMount> = {
+			jellyfin: volumeMount("jellyfin_media", "/media"),
+			immich_postgres: volumeMount("immich_pgdata", "/var/lib/postgresql/data"),
+			immich_machine_learning: volumeMount("immich_model-cache", "/cache"),
+		};
+		for (const c of containers.values()) {
+			const more = mounted[c.name];
+			if (more) c.mounts.push(more);
+		}
+		const id = fakeId("container:syncthing");
+		containers.set(id, {
+			id,
+			name: "syncthing",
+			project: null,
+			service: null,
+			image: "syncthing/syncthing:1.29",
+			imageId: `sha256:${fakeId("image:syncthing/syncthing:1.29")}`,
+			state: "running",
+			health: null,
+			exitCode: null,
+			startedAt: now - 3 * 86_400_000,
+			restartCount: 0,
+			ports: [],
+			networks: new Map([["bridge", null]]),
+			labels: {},
+			volumes: new Set(),
+			mounts: [
+				volumeMount("syncthing-config", "/config"),
+				volumeMount(unnamed, "/var/syncthing/data"),
+			],
+			security: plainSecurity("bridge"),
+			cpuPercent: 0.2,
+			memoryBytes: 61_000_000,
+			configHash: "seed",
+			lines: [],
+			loop: "still running",
+		});
+		volumeFiles.set("immich_pgdata", {
+			"/base": { type: "dir" },
+			"/global": { type: "dir" },
+			"/pg_wal": { type: "dir" },
+			"/PG_VERSION": "16\n",
+			"/pg_hba.conf": "local all all trust\n",
+			"/postgresql.conf": "max_connections = 100\n",
+		});
+		volumeFiles.set("syncthing-config", {
+			"/index-v0.14.0.db/CURRENT": "MANIFEST-000000\n",
+			"/config.xml": "<configuration/>\n",
+			"/secrets.env": "API_KEY=demo\n",
+			"/latest": { type: "link" },
+		});
 	}
 	seed();
 

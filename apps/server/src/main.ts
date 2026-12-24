@@ -220,6 +220,8 @@ const Env = z.object({
 	// host ignores all of them. NEO_MOCK_UPDATE_FIXTURES names a folder that gets the three files of a signed `local` build (for the e2e
 	// specs of the build file upload).
 	NEO_MOCK_RELEASE_FEED: z.enum(["1"]).optional().catch(undefined),
+	// Mock host only: more Docker volumes to look at in Files (scripts/dev.mjs and the volumes spec).
+	NEO_MOCK_VOLUMES: z.enum(["1"]).optional().catch(undefined),
 	NEO_MOCK_UPDATE_FAIL: z
 		.enum(["install", "health", "signature"])
 		.optional()
@@ -300,6 +302,7 @@ const host = createHost(
 		helper: { socket: env.NEO_HELPER_SOCKET },
 		caddy: { socket: env.NEO_CADDY_SOCKET, bin: env.NEO_CADDY_BIN },
 		mockNetflows: env.NEO_MOCK_FLOWS === "e2e" ? E2E_FLOWS : undefined,
+		mockDocker: env.NEO_MOCK_VOLUMES ? { demoVolumes: true } : undefined,
 		mockVm: env.NEO_MOCK_POOL_BYTES
 			? { poolBytes: env.NEO_MOCK_POOL_BYTES }
 			: undefined,
