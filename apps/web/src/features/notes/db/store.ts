@@ -1,0 +1,483 @@
+// What one open database page knows. The server's answers are the base; the changes of this device that are not answered yet
+// lie on top, so that a change shows at once, a refused one goes back, and what another device does never takes one away.
+// One request at a time, in the order the changes were made. Undo and redo are the server's inverses of the own changes.
+import {
+	applyCommand,
+	compareOwnOrder,
+	type DbCommand,
+	type DbEntry,
+	type DbFilter,
+	type DbSchema,
+	type DbSort,
+	type DbState,
+	type DbStats,
+	dbState,
+	type NotesDbEvent,
+	type NotesDbGroupInfo,
+	type NotesDbInfo,
+	type NotesDbPage,
+} from "@neo/shared";
+import type { NotesDbApi } from "./api";
+
+export const PART = 100;
+const UNDO_STEPS = 50;
+
+export type DbQueryState = {
+	viewId: string | null;
+	search: string;
+	/** Instead of the view's: for a filter or order that is not saved (view only). */
+	filter?: DbFilter;
+	sorts?: DbSort[];
+};
+
+export type DbSnapshot = {
+	status: "loading" | "ready" | "error";
+	error: string | null;
+	schema: DbSchema | null;
+	stats: DbStats | null;
+	hasText: boolean;
+	viewId: string | null;
+	query: DbQueryState;
+	/** The entries shown, in order. */
+	rows: DbEntry[];
+	total: number;
+	hasMore: boolean;
+	loadingMore: boolean;
+	sums: Record<string, number>;
+	groups: NotesDbGroupInfo[] | undefined;
+	/** Entries asked for one by one (the entry panel). */
+	entry(id: string): DbEntry | undefined;
+	online: boolean;
+	saving: boolean;
+	canUndo: boolean;
+	canRedo: boolean;
+};
+
+type Job =
+	| { kind: "change"; commandId: string; commands: DbCommand[] }
+	/** The commands are taken from the stack when its turn comes. */
+	| { kind: "undo" | "redo"; commandId: string; commands: DbCommand[] };
+
+export type DbStoreOptions = {
+	onMessage?: (message: string) => void;
+	timeZone?: string;
+	newCommandId?: () => string;
+};
+
+const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+const errorMessage = (error: unknown) =>
+	error instanceof Error ? error.message : "That did not work.";
+
+export class DbStore {
+	private info: NotesDbInfo | null = null;
+	private list: DbEntry[] = [];
+	private page: Omit<NotesDbPage, "entries" | "rev"> = {
+		total: 0,
+		next: null,
+		sums: {},
+	};
+	private extras = new Map<string, DbEntry>();
+	private query: DbQueryState = { viewId: null, search: "" };
+	private queue: Job[] = [];
+	private undoStack: DbCommand[][] = [];
+	private redoStack: DbCommand[][] = [];
+	private mine = new Set<string>();
+	private pinned: string | null = null;
+	private readOnly = false;
+	private online = true;
+	private loadingMore = false;
+	private status: DbSnapshot["status"] = "loading";
+	private error: string | null = null;
+	private listeners = new Set<() => void>();
+	private snapshot: DbSnapshot | null = null;
+	/** Counts reads, so that an older answer does not replace a newer one. */
+	private reads = 0;
+	private timer: ReturnType<typeof setTimeout> | undefined;
+	private unwatch: (() => void) | null = null;
+	private stopped = false;
+
+	constructor(
+		private readonly api: NotesDbApi,
+		readonly id: string,
+		private readonly options: DbStoreOptions,
+	) {}
+
+	start(): void {
+		this.stopped = false;
+		void this.reload();
+	}
+
+	stop(): void {
+		this.stopped = true;
+		clearTimeout(this.timer);
+		this.unwatch?.();
+		this.unwatch = null;
+	}
+
+	subscribe = (listener: () => void): (() => void) => {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	};
+
+	getSnapshot = (): DbSnapshot => {
+		this.snapshot ??= this.build();
+		return this.snapshot;
+	};
+
+	setMessageHandler(onMessage: (message: string) => void) {
+		this.options.onMessage = onMessage;
+	}
+
+	private say(message: string) {
+		this.options.onMessage?.(message);
+	}
+
+	private changed() {
+		this.snapshot = null;
+		for (const listener of this.listeners) listener();
+	}
+
+	// --- reading --------------------------------------------------------------------------------------------------------
+
+	private viewId(schema: DbSchema): string | null {
+		const wanted = schema.views.find((v) => v.id === this.query.viewId);
+		return (wanted ?? schema.views[0])?.id ?? null;
+	}
+
+	private entriesInput(viewId: string | null, cursor?: string) {
+		const { search, filter, sorts } = this.query;
+		return {
+			id: this.id,
+			view: viewId ?? undefined,
+			filter,
+			sorts,
+			search: search.trim() || undefined,
+			cursor,
+			limit: PART,
+			timeZone: this.options.timeZone ?? deviceZone(),
+		};
+	}
+
+	/** Reads the columns and as many entries as are shown now. */
+	reload = async (): Promise<void> => {
+		clearTimeout(this.timer);
+		const read = ++this.reads;
+		if (this.status === "error") {
+			this.status = "loading";
+			this.changed();
+		}
+		try {
+			const info = await this.api.get({ id: this.id });
+			const viewId = this.viewId(info.schema);
+			const want = this.list.length;
+			let part = await this.api.entries(this.entriesInput(viewId));
+			const entries = [...part.entries];
+			while (entries.length < want && part.next) {
+				part = await this.api.entries(this.entriesInput(viewId, part.next));
+				entries.push(...part.entries);
+			}
+			for (const id of this.extras.keys()) {
+				const found = entries.find((e) => e.id === id);
+				this.extras.set(
+					id,
+					found ?? (await this.api.entry({ id: this.id, entryId: id })),
+				);
+			}
+			if (read !== this.reads || this.stopped) return;
+			this.info = info;
+			this.query = { ...this.query, viewId };
+			this.setList(entries);
+			this.page = {
+				total: part.total,
+				next: part.next,
+				sums: part.sums,
+				groups: part.groups,
+			};
+			this.status = "ready";
+			this.error = null;
+			this.watch(info.rev);
+		} catch (error) {
+			if (read !== this.reads || this.stopped) return;
+			// What is on the screen stays; only a page with nothing on it shows the error.
+			if (this.status !== "ready") {
+				this.status = "error";
+				this.error = errorMessage(error);
+			}
+		}
+		this.changed();
+	};
+
+	/** The entry somebody is typing in keeps its place, whether it still belongs in the list or not. */
+	private setList(entries: DbEntry[]) {
+		const id = this.pinned;
+		if (id && !entries.some((e) => e.id === id)) {
+			const at = this.list.findIndex((e) => e.id === id);
+			const old = this.list[at];
+			if (old) entries.splice(Math.min(at, entries.length), 0, old);
+		}
+		this.list = entries;
+	}
+
+	private refreshSoon() {
+		clearTimeout(this.timer);
+		this.timer = setTimeout(() => void this.reload(), 150);
+	}
+
+	loadMore = async (): Promise<void> => {
+		const cursor = this.page.next;
+		if (!cursor || this.loadingMore) return;
+		this.loadingMore = true;
+		this.changed();
+		const read = this.reads;
+		try {
+			const part = await this.api.entries(
+				this.entriesInput(this.query.viewId, cursor),
+			);
+			if (read === this.reads) {
+				const have = new Set(this.list.map((e) => e.id));
+				this.list = [
+					...this.list,
+					...part.entries.filter((e) => !have.has(e.id)),
+				];
+				this.page = { ...this.page, next: part.next, total: part.total };
+			}
+		} catch (error) {
+			this.say(errorMessage(error));
+		}
+		this.loadingMore = false;
+		this.changed();
+	};
+
+	setQuery(query: Partial<DbQueryState>) {
+		this.query = { ...this.query, ...query };
+		this.list = [];
+		this.pinned = null;
+		this.changed();
+		this.refreshSoon();
+	}
+
+	pin(id: string | null) {
+		if (this.pinned === id) return;
+		this.pinned = id;
+		if (id === null) this.refreshSoon();
+	}
+
+	async loadEntry(id: string): Promise<void> {
+		try {
+			const entry = await this.api.entry({ id: this.id, entryId: id });
+			this.extras.set(id, entry);
+		} catch (error) {
+			this.say(errorMessage(error));
+		}
+		this.changed();
+	}
+
+	// --- live -----------------------------------------------------------------------------------------------------------
+
+	private watch(rev: number) {
+		if (this.unwatch) return;
+		this.unwatch = this.api.watch(
+			{ id: this.id, rev },
+			{
+				onEvent: (event) => this.onEvent(event),
+				onOnline: (online) => this.setOnline(online),
+			},
+		);
+	}
+
+	setOnline(online: boolean) {
+		if (this.online === online) return;
+		this.online = online;
+		this.changed();
+		if (online) this.refreshSoon();
+	}
+
+	private onEvent(event: NotesDbEvent) {
+		if ("reset" in event) {
+			this.refreshSoon();
+			return;
+		}
+		// The own requests are taken in from their answers.
+		if (event.commandId && this.mine.has(event.commandId)) return;
+		this.take(event);
+		this.changed();
+		this.refreshSoon();
+	}
+
+	/** Takes entries and columns as the server has them now. */
+	private take(news: {
+		rev: number;
+		schema?: DbSchema;
+		entries: DbEntry[];
+		gone: string[];
+	}) {
+		if (!this.info) return;
+		this.info = {
+			...this.info,
+			rev: Math.max(this.info.rev, news.rev),
+			schema: news.schema ?? this.info.schema,
+		};
+		const byId = new Map(news.entries.map((e) => [e.id, e]));
+		const gone = new Set(news.gone);
+		const update = (e: DbEntry) => byId.get(e.id) ?? e;
+		this.list = this.list
+			.filter((e) => !gone.has(e.id) || e.id === this.pinned)
+			.map(update);
+		for (const [id, entry] of this.extras) this.extras.set(id, update(entry));
+		// Entries that come back (undo) or are new are shown at the end until the list is read again.
+		const have = new Set(this.list.map((e) => e.id));
+		for (const entry of news.entries)
+			if (!have.has(entry.id) && entry.deletedAt === null)
+				this.list.push(entry);
+		this.list = this.list.filter(
+			(e) => e.deletedAt === null || e.id === this.pinned,
+		);
+	}
+
+	// --- changing -------------------------------------------------------------------------------------------------------
+
+	setReadOnly(readOnly: boolean) {
+		this.readOnly = readOnly;
+	}
+
+	/** The base with everything not answered yet on top. */
+	private overlay(): { state: DbState; list: DbEntry[] } | null {
+		if (!this.info) return null;
+		const known = new Map<string, DbEntry>(this.extras);
+		for (const entry of this.list) known.set(entry.id, entry);
+		let state = dbState(this.info.schema, [...known.values()], this.info.stats);
+		const added: string[] = [];
+		let moved = false;
+		for (const job of this.queue) {
+			for (const command of job.commands) {
+				const result = applyCommand(state, command);
+				// Refused here means the answer is in already, or the server will say why.
+				if (!result.ok) continue;
+				state = result.state;
+				if (command.op === "entry.add") added.push(command.entry.id);
+				if (command.op === "entry.restore") added.push(command.entry);
+				if (command.op === "entry.move") moved = true;
+			}
+		}
+		const have = new Set(this.list.map((e) => e.id));
+		let list = [
+			...this.list.map((e) => e.id),
+			...added.filter((id) => !have.has(id)),
+		]
+			.map((id) => state.entries.get(id))
+			.filter((e): e is DbEntry => e !== undefined)
+			.filter((e) => e.deletedAt === null || e.id === this.pinned);
+		if (moved) list = list.sort(compareOwnOrder);
+		return { state, list };
+	}
+
+	/**
+	 * Makes a change: shown at once, then sent. False when it is not made (read only, or against a rule, which is said).
+	 */
+	send(commands: DbCommand[]): boolean {
+		if (this.readOnly || !this.online) return false;
+		const now = this.overlay();
+		if (!now) return false;
+		let state = now.state;
+		for (const command of commands) {
+			const result = applyCommand(state, command);
+			if (!result.ok) {
+				this.say(result.message);
+				return false;
+			}
+			state = result.state;
+		}
+		this.redoStack = [];
+		this.enqueue({ kind: "change", commandId: this.commandId(), commands });
+		return true;
+	}
+
+	private commandId(): string {
+		return this.options.newCommandId?.() ?? crypto.randomUUID();
+	}
+
+	undo() {
+		if (this.readOnly || !this.online) return;
+		this.enqueue({ kind: "undo", commandId: this.commandId(), commands: [] });
+	}
+
+	redo() {
+		if (this.readOnly || !this.online) return;
+		this.enqueue({ kind: "redo", commandId: this.commandId(), commands: [] });
+	}
+
+	private enqueue(job: Job) {
+		this.queue.push(job);
+		if (this.queue.length === 1) void this.run();
+		this.changed();
+	}
+
+	private async run() {
+		for (let job = this.queue[0]; job; job = this.queue[0]) {
+			if (job.kind !== "change") {
+				const stack = job.kind === "undo" ? this.undoStack : this.redoStack;
+				const commands = stack.pop();
+				if (!commands) {
+					this.queue.shift();
+					this.changed();
+					continue;
+				}
+				job.commands = commands;
+				this.changed();
+			}
+			this.mine.add(job.commandId);
+			try {
+				const applied = await this.api.apply({
+					id: this.id,
+					commandId: job.commandId,
+					commands: job.commands,
+					undo: job.kind === "change" ? undefined : true,
+				});
+				this.queue.shift();
+				if (applied.reload) this.refreshSoon();
+				this.take(applied);
+				const stack = job.kind === "undo" ? this.redoStack : this.undoStack;
+				if (applied.inverses.length) stack.push(applied.inverses);
+				if (stack.length > UNDO_STEPS) stack.shift();
+				const skipped = applied.skipped[0];
+				if (skipped) this.say(skipped.message);
+			} catch (error) {
+				this.queue.shift();
+				this.say(errorMessage(error));
+			}
+			this.changed();
+			this.refreshSoon();
+		}
+	}
+
+	private build(): DbSnapshot {
+		const now = this.overlay();
+		const schema = now?.state.schema ?? null;
+		const extras = new Map<string, DbEntry>();
+		for (const id of this.extras.keys()) {
+			const entry = now?.state.entries.get(id);
+			if (entry) extras.set(id, entry);
+		}
+		const rows = now?.list ?? [];
+		return {
+			status: this.status,
+			error: this.error,
+			schema,
+			stats: now?.state.stats ?? null,
+			hasText: this.info?.hasText ?? false,
+			viewId: schema ? this.viewId(schema) : null,
+			query: this.query,
+			rows,
+			total: this.page.total,
+			hasMore: this.page.next !== null,
+			loadingMore: this.loadingMore,
+			sums: this.page.sums,
+			groups: this.page.groups,
+			entry: (id) => rows.find((e) => e.id === id) ?? extras.get(id),
+			online: this.online,
+			saving: this.queue.length > 0,
+			canUndo: this.undoStack.length > 0,
+			canRedo: this.redoStack.length > 0,
+		};
+	}
+}
