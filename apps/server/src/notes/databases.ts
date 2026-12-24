@@ -521,6 +521,8 @@ export function createNoteDatabases(deps: {
 	/** The latest events of each database, without a gap; lost with a restart, and then a device reads anew. */
 	const recent = new Map<string, Extract<NotesDbEvent, { rev: number }>[]>();
 	const busy = deletingOf(store);
+	/** Whether a watched database's own page had text, as of its last change. */
+	const texted = new Map<string, boolean>();
 
 	const publish = (id: string, event: NotesDbEvent) => {
 		if ("reset" in event) recent.delete(id);
@@ -661,8 +663,22 @@ export function createNoteDatabases(deps: {
 		}
 	};
 
+	/** A database's own page got text, or lost it: whoever has it open reads anew (`hasText`). */
+	const ownText = async (id: string) => {
+		const blocks = await createNoteContentSource(store).slateJson(id);
+		const has = blocks !== null && holdsText(blocks);
+		if (texted.get(id) === has) return;
+		texted.set(id, has);
+		publish(id, { reset: true });
+	};
+
 	const follow = (change: NotesChange) => {
-		if (change.kind === "tree") takeTitles(change.ids);
+		if (change.kind === "content")
+			for (const id of change.ids) {
+				// A failed read says nothing: the next change of the page tries again.
+				if (listeners.has(id)) void ownText(id).catch(() => {});
+			}
+		else if (change.kind === "tree") takeTitles(change.ids);
 		else if (change.kind === "deleted") pagesGone(new Set(change.ids));
 		else if (change.kind === "trashed" || change.kind === "restored")
 			// What can be done with a database changed: watchers read anew.
@@ -1381,7 +1397,9 @@ export function createNoteDatabases(deps: {
 				missed: whole ? kept : [{ reset: true }],
 				stop() {
 					set.delete(listener);
-					if (set.size === 0 && listeners.get(id) === set) listeners.delete(id);
+					if (set.size > 0 || listeners.get(id) !== set) return;
+					listeners.delete(id);
+					texted.delete(id);
 				},
 			};
 		},

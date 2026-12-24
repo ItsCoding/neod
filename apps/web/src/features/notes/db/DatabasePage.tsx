@@ -63,6 +63,7 @@ import {
 	typeInfo,
 	viewColumns,
 } from "./model";
+import { OwnText } from "./OwnText";
 import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
 import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
 import { PART } from "./store";
@@ -755,7 +756,7 @@ export function DatabasePage({
 	const shownIds = columns.map((c) => c.id);
 	const views = schema.views;
 	const foot: Record<string, Foot> = {};
-	for (const c of columns) {
+	for (const c of db.unread ? [] : columns) {
 		const fn = sumOf(c.id);
 		if (fn === "none") continue;
 		foot[c.id] = {
@@ -1219,6 +1220,13 @@ export function DatabasePage({
 						title="No entries yet"
 					/>
 				) : null}
+				{db.unread ? (
+					<Empty
+						icon="table"
+						text="They are shown when the connection is back."
+						title="The entries of this view cannot be read without a connection"
+					/>
+				) : null}
 				{nothing ? (
 					<Empty
 						actions={
@@ -1264,6 +1272,15 @@ export function DatabasePage({
 					</div>
 				) : null}
 			</div>
+			{place ? null : (
+				<OwnText
+					createSocket={createSocket}
+					hasText={db.hasText}
+					id={id}
+					notify={(message, kind) => toast(message, { kind })}
+					readOnly={readOnly}
+				/>
+			)}
 			{editing && anchor && entry && column ? (
 				<CellPopup
 					anchor={anchor.isConnected ? anchor : (root.current ?? anchor)}

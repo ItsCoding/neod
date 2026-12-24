@@ -945,6 +945,21 @@ describe("live", () => {
 		return got;
 	};
 
+	test("says to read anew when the database's own page gets text or loses it, once each", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const got = listen(t.databases, id, 0);
+		t.type(id, "written by an older neod");
+		await vi.waitFor(() => expect(got).toEqual([{ reset: true }]));
+		t.type(id, "and more");
+		t.live.edit(id, { name: "A", color: "#000000" }, (content) => {
+			content.delete(0, content.length);
+		});
+		await vi.waitFor(() =>
+			expect(got).toEqual([{ reset: true }, { reset: true }]),
+		);
+	});
+
 	test("tells every change, also the ones missed while away", async () => {
 		const t = await setup();
 		const id = await t.make();

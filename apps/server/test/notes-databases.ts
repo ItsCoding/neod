@@ -163,6 +163,7 @@ export async function setup() {
 			.all() as string[];
 	return {
 		db,
+		live,
 		app,
 		versions,
 		start,

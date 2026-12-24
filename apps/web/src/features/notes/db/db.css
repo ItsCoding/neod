@@ -1291,18 +1291,32 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 
 /* A finger needs 40 px in the panel of an entry and in the history too. */
 @media (max-width: 719.98px) {
-	.db-entry .btn-icon,
+	.db-entry .btn-icon:not(:where(.notes-editor-wrap *, [data-slate-editor] *)),
 	.db-history .btn-icon {
 		min-width: 40px;
 		min-height: 40px;
 	}
-	.db-entry button,
+	/* The panel's own buttons: those of the editor and of a page's blocks have their own sizes. */
+	.db-entry button:not(:where(.notes-editor-wrap *, [data-slate-editor] *)),
 	.db-history button:not(.db-log-more, .db-field-v) {
 		min-height: 40px;
 	}
 	.db-log-more {
 		min-height: 40px;
 		text-align: left;
+	}
+	/* Beside the time and two buttons, a kept version's name would have no width: they get lines of their own. */
+	.db-history .db-log > * {
+		flex-wrap: wrap;
+	}
+	.db-history .db-log time {
+		width: 100%;
+	}
+	.db-history .db-log-what {
+		flex-basis: 100%;
+	}
+	.db-history .db-log-acts {
+		margin-left: auto;
 	}
 }
 

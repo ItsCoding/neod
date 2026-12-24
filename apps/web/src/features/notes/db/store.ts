@@ -26,6 +26,7 @@ import {
 import { TRPCClientError } from "@trpc/client";
 import { deviceTimeZone } from "@/lib/format";
 import type { NotesDbApi } from "./api";
+import { type DbQuestion, questionKey, ReadAnswers } from "./offline-view";
 
 export const PART = 100;
 const UNDO_STEPS = 50;
@@ -68,6 +69,8 @@ export type DbSnapshot = {
 	loadingMore: boolean;
 	sums: Record<string, number>;
 	groups: NotesDbGroupInfo[] | undefined;
+	/** The entries asked for cannot be read without a connection. */
+	unread: boolean;
 	/** False while another view's entries are on their way. */
 	settled: boolean;
 	/** Grows with every change of the database. */
@@ -145,6 +148,10 @@ export class DbStore {
 	/** What the sums at hand were worked out as, by column. */
 	private sumsFor: Record<string, string> = {};
 	private settled = false;
+	private answers = new ReadAnswers();
+	/** The question that the rows shown answer. */
+	private asked = "";
+	private unread = false;
 	/** Every matching entry has been read: count and sums can be worked out here. */
 	private complete = false;
 	private readOnly = false;
@@ -291,6 +298,34 @@ export class DbStore {
 		};
 	}
 
+	private question(viewId: string | null): DbQuestion {
+		const { search, filter, sorts } = this.query;
+		return { viewId, search, filter, sorts, extra: this.extra };
+	}
+
+	/** Without a connection a new question is answered from what was read, or said to be unreadable. */
+	private answerHere() {
+		if (!this.info) return;
+		const question = this.question(this.viewId(this.info.schema));
+		if (questionKey(question) === this.asked) return;
+		const answer = this.answers.answer(
+			question,
+			this.info.rev,
+			this.info.schema,
+			{
+				timeZone: this.options.timeZone ?? deviceTimeZone(),
+				now: this.now(),
+			},
+		);
+		this.asked = answer ? questionKey(question) : "";
+		this.unread = !answer;
+		this.settled = answer !== null;
+		this.list = answer?.list ?? [];
+		this.page = answer?.page ?? { total: 0, next: null, sums: {} };
+		this.sumsFor = answer?.sumsFor ?? {};
+		this.complete = answer !== null && answer.page.next === null;
+	}
+
 	/** Reads the columns and as many entries as are shown now. */
 	reload = async (): Promise<void> => {
 		clearTimeout(this.timer);
@@ -355,6 +390,14 @@ export class DbStore {
 				groups: part.groups,
 			};
 			this.complete = part.next === null;
+			this.asked = questionKey(this.question(viewId));
+			this.unread = false;
+			this.answers.remember(
+				this.question(viewId),
+				info.rev,
+				{ list: entries, page: this.page, sumsFor: this.sumsFor },
+				info.stats.live,
+			);
 			this.status = "ready";
 			this.settled = true;
 			this.error = null;
@@ -366,7 +409,7 @@ export class DbStore {
 			if (this.status !== "ready") {
 				this.status = "error";
 				this.error = errorMessage(error);
-			}
+			} else if (lost(error) || !this.online) this.answerHere();
 		}
 		this.changed();
 	};
@@ -532,6 +575,7 @@ export class DbStore {
 			this.pinned = null;
 		}
 		this.newQuery();
+		if (!this.online) this.answerHere();
 		this.changed();
 		this.refreshSoon();
 	}
@@ -549,6 +593,7 @@ export class DbStore {
 		// Nothing was read yet: the first read asks with it.
 		if (this.reads === 0) return;
 		this.newQuery();
+		if (!this.online) this.answerHere();
 		this.changed();
 		this.refreshSoon();
 	}
@@ -1007,6 +1052,7 @@ export class DbStore {
 			rev: this.info?.rev ?? 0,
 			gone: (id) => this.purged.has(id),
 			settled: this.settled,
+			unread: this.unread,
 			viewId: schema ? this.viewId(schema) : null,
 			query: this.query,
 			rows,
