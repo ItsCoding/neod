@@ -1,5 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { memoryFactKeyName, memoryKeyName } from "@neo/shared";
+import {
+	memoryActivityKeyName,
+	memoryFactKeyName,
+	memoryKeyName,
+} from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 
 /** One key of 32 random bytes per project, sealed in the secret store as `memory/project/<id>`. */
@@ -39,6 +43,10 @@ function keysAt<Id>(secrets: Secrets, name: (id: Id) => string) {
 		remove: (id: Id) => secrets.delete(name(id)),
 	};
 }
+
+/** The keys commit subjects, titles and notes are sealed with: `memory/activity/<project>`, or `…/everywhere` (null). */
+export const createActivityKeys = (secrets: Secrets): FactKeys =>
+	keysAt<string | null>(secrets, memoryActivityKeyName);
 
 export const createProjectKeys = (secrets: Secrets): ProjectKeys =>
 	keysAt<string>(secrets, memoryKeyName);

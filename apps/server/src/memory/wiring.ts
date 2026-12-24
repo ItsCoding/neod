@@ -6,12 +6,15 @@ import {
 	type MemoryReceiving,
 	NeoError,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
 import type { Db } from "../db/open.js";
+import { memoryProject } from "../db/schema.js";
 import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
+import { type Activity, createActivity } from "./activity/store.js";
 import {
 	type AfterRestore,
 	createAfterRestore,
@@ -31,7 +34,11 @@ import { createIndexer, type Indexer } from "./index/indexer.js";
 import { createModel, type ModelState } from "./index/model.js";
 import type { Transport } from "./index/transport.js";
 import { createKeep, type Keep } from "./keep.js";
-import { createFactKeys, createProjectKeys } from "./keys.js";
+import {
+	createActivityKeys,
+	createFactKeys,
+	createProjectKeys,
+} from "./keys.js";
 import {
 	createLocations,
 	type LocationDeps,
@@ -131,6 +138,7 @@ export interface Memory {
 	raw: RawStore;
 	/** The short facts neod keeps, with their history. */
 	facts: Facts;
+	activity: Activity;
 	places: MemoryLocations;
 	/** The raw folder on neod's disk and the ones beside it (deletions, index, model). */
 	dirs: ReturnType<typeof memoryDirs>;
@@ -247,6 +255,17 @@ export function createMemory(deps: MemoryDeps): Memory {
 		record: (decision) => decisions.record(decision),
 		log,
 	});
+	const activity = createActivity({
+		db,
+		keys: createActivityKeys(deps.secrets),
+		clock,
+	});
+	const projectExists = (id: string) =>
+		db
+			.select({ id: memoryProject.id })
+			.from(memoryProject)
+			.where(eq(memoryProject.id, id))
+			.get() !== undefined;
 	const listeners = new Set<(session: RawSession) => void>();
 	const failed = (what: string) => (error: unknown) =>
 		log?.(what, { code: (error as Error).name });
@@ -258,9 +277,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 			decisions: decisions.read().decisions,
 			projects,
 			devices,
+			activity,
 		});
-	const removal = createRemoval({ db, raw, decisions, clock });
+	const removal = createRemoval({ db, raw, decisions, clock, activity });
 	restore.follow(removal);
+	// a forgotten project's activity key goes with it
+	removal.onRemove(({ projects }) => {
+		for (const id of projects) if (!projectExists(id)) activity.forget(id);
+	});
 	const model = deps.fetch
 		? createModel({
 				dir: dirs.model,
@@ -315,6 +339,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		places,
 		clock,
 		keepMonths: keep.months,
+		activity,
 	});
 	const views = createViews({
 		db,
@@ -458,6 +483,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		projects,
 		raw,
 		facts,
+		activity,
 		places,
 		dirs,
 		decisions,

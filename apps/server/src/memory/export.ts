@@ -15,6 +15,7 @@ import {
 } from "../db/schema.js";
 import { type FilesGateDeps, gate } from "../files/gate.js";
 import { Tickets } from "../files/tickets.js";
+import type { Activity } from "./activity/store.js";
 import { MemoryLater } from "./errors.js";
 import type { MemoryLocations } from "./location.js";
 import type { RawStore } from "./raw-store.js";
@@ -50,6 +51,8 @@ export function createExport(deps: {
 	places: Pick<MemoryLocations, "state" | "root">;
 	clock: () => number;
 	keepMonths: () => MemoryKeepMonths;
+	/** What computers reported, and the owner's notes: one JSON value a line. */
+	activity?: Pick<Activity, "exportLines">;
 }): MemoryExport {
 	const { db, raw, places, clock } = deps;
 	const tickets = new Tickets<true>({ clock });
@@ -158,6 +161,18 @@ export function createExport(deps: {
 			const now = clock();
 			async function* items(): AsyncGenerator<ZipItem> {
 				yield { name: "memory/index.json", mtime: now, body: json(index) };
+				const { activity } = deps;
+				if (activity)
+					yield {
+						name: "memory/activity.jsonl",
+						mtime: now,
+						body: (async function* () {
+							for (const line of activity.exportLines()) {
+								yield Buffer.from(`${line}\n`, "utf8");
+								await breathe();
+							}
+						})(),
+					};
 				for (const session of sessions)
 					yield {
 						name: `memory/${file(session)}`,

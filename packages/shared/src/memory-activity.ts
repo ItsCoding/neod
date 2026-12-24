@@ -15,6 +15,10 @@ export const MEMORY_ACTIVITY_MAX = 500;
 export const MEMORY_COUNT_ROWS_MAX = 200;
 export const MEMORY_HOUR_MS = 3_600_000;
 
+/** The secret-store name of the key a project's subjects, titles and notes are sealed with; null: notes of no project. */
+export const memoryActivityKeyName = (projectId: string | null) =>
+	`memory/activity/${projectId ?? "everywhere"}`;
+
 const At = z.number().int().nonnegative();
 const Count = z.number().int().nonnegative();
 

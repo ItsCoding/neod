@@ -7,6 +7,7 @@ import {
 import { and, eq, gt, inArray, lt, type SQL } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { memoryAnswer, memoryProject, memorySession } from "../db/schema.js";
+import type { Activity } from "./activity/store.js";
 import type { Decision, DecisionLog } from "./decisions.js";
 import { MemoryLater } from "./errors.js";
 import { monthsBefore } from "./keep.js";
@@ -58,6 +59,8 @@ export function createRemoval(deps: {
 	raw: Pick<RawStore, "erase" | "purge">;
 	decisions: Pick<DecisionLog, "record" | "read">;
 	clock: () => number;
+	/** What computers reported about their work: it goes with the same words as the conversations, but for an age. */
+	activity?: Pick<Activity, "remove">;
 }): Removal {
 	const { db, raw, decisions, clock } = deps;
 	const listeners = new Set<RemovalListener>();
@@ -283,7 +286,14 @@ export function createRemoval(deps: {
 	return {
 		size: (what) => sizeOf(matching(what)),
 		delete: (what) =>
-			alone(() => deleteFound(matching(what), wholeFolders(what))),
+			alone(() => {
+				if (deps.activity && what.by !== "age") {
+					const at = clock();
+					note([{ kind: "activity", what, at }]);
+					deps.activity.remove(what, at);
+				}
+				return deleteFound(matching(what), wholeFolders(what));
+			}),
 		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
 		deleteBefore: (before) =>
 			alone(() => deleteFound(found(endedBefore(before)), undefined, "kept")),
