@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { visible } from "@/features/memory/safe-text";
 import { ApprovalDetails, parseFileCall } from "./ApprovalDetails";
 import { parseRollbackCall, RollbackApproval } from "./RollbackApproval";
 import type { ApprovalAccess } from "./slot";
@@ -117,7 +118,16 @@ export function ApprovalCard({
 				</span>
 			</div>
 			<div className="asst-ap-t">{view.title}</div>
-			{shell ? (
+			{view.lines ? (
+				<dl className="asst-ap-rows">
+					{view.lines.map((line) => (
+						<div key={line.label}>
+							<dt>{line.label}</dt>
+							<dd dir="auto">{visible(line.text)}</dd>
+						</div>
+					))}
+				</dl>
+			) : shell ? (
 				<div className="asst-sh">
 					<div className="asst-sh-h">
 						<Icon name="terminal" />

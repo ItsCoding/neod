@@ -226,6 +226,7 @@ const view = (patch: Partial<ApprovalView> = {}): ApprovalView => ({
 	canGrant: false,
 	web: null,
 	canGrantWeb: false,
+	lines: null,
 	output: null,
 	failure: null,
 	...patch,
