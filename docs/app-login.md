@@ -202,8 +202,9 @@ made with it for as long as its list holds it.
 
 **If somebody else may know the key,** use `--now` and give every app with a copied list the new one at once. The new key
 signs at once and the old ones leave neod's list, but **an app accepts what an old key signed until it has the new list**: an
-app with a copied list until you copy it, an app that fetches the list for up to ten minutes. Until an app has the new list
-it may also refuse the new passes.
+app with a copied list until you copy it, an app that fetches the list until it fetches again: the example within ten
+minutes, another app may keep its list for up to an hour, so restart it. Until an app has the new list it may also refuse
+the new passes.
 
 If neod can no longer open its key, apps still open, with the headers and without the pass, and the overview says so. If `secret.key` is missing, bring it back with
 `sudo neo secrets recover` and restart neod (`sudo systemctl restart neo`), which reads it only when it starts. Make a new

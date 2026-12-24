@@ -22,7 +22,11 @@ import Database from "better-sqlite3";
 import { and, eq, isNull } from "drizzle-orm";
 import { PRESET, writePolicy } from "../access/policy.js";
 import { storedClient } from "../app-login/clients.js";
-import { createPassKeys, KEYS_PATH } from "../app-login/keys.js";
+import {
+	createPassKeys,
+	KEYS_PATH,
+	PASS_KEY_TAIL_MS,
+} from "../app-login/keys.js";
 import { PASS_HEADER } from "../app-login/pass.js";
 import { identityHeld } from "../app-login/settings.js";
 import { writeAudit } from "../auth/audit.js";
@@ -519,10 +523,12 @@ async function appLogin(
 				? `A new key is listed now and signs from ${new Date(made.signsFrom).toISOString()}.`
 				: "A new key signs from now.",
 		);
-		const leaves = keys.retiring();
+		// the one that signed until now is the last to leave, whatever else is still on its way out
+		const leaves =
+			keys.retiring() === null ? null : made.signsFrom + PASS_KEY_TAIL_MS;
 		if (command.now)
 			io.out(
-				"The old keys are gone from the list. An app goes on accepting what they signed until it has the new list: give a copied list to every app now (sudo neo app-login show --keys). An app that fetches the list has it within ten minutes.",
+				"The old keys are gone from the list. An app goes on accepting what they signed until it has the new list: give a copied list to every app now (sudo neo app-login show --keys). An app that fetches the list has it when it next fetches: the example within ten minutes, another app may keep its list for up to an hour. Restart an app to make it fetch now.",
 			);
 		else if (leaves === null)
 			io.out(

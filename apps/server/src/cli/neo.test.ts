@@ -120,8 +120,9 @@ async function fixture(env: NodeJS.ProcessEnv = {}) {
 		readPassword: async () => password,
 		readRecoveryCode: async () => "",
 	};
+	let clock = T + 1000;
 	const run = (...argv: string[]) =>
-		runNeo(argv, { NEO_DB: path, ...env }, io, () => T + 1000);
+		runNeo(argv, { NEO_DB: path, ...env }, io, () => clock);
 	cleanup.push(() => db.$client.close());
 	return {
 		db,
@@ -130,6 +131,10 @@ async function fixture(env: NodeJS.ProcessEnv = {}) {
 		out,
 		err,
 		setPassword: (p: string) => (password = p),
+		/** The time the next command runs at. */
+		setClock: (t: number) => {
+			clock = t;
+		},
 	};
 }
 
@@ -1311,7 +1316,21 @@ describe("neod app-login", () => {
 
 		const sudden = await f.printed("app-login", "rotate-key", "--now");
 		expect(sudden).toContain("goes on accepting what they signed");
-		expect(sudden).toContain("ten minutes");
+		// ten minutes is the example's own time; the docs let an app keep a list for up to an hour
+		expect(sudden).toContain("up to an hour");
+	});
+
+	test("after a second change soon after the first, names the time the last old key leaves", async () => {
+		const f = await apps();
+		await f.printed("app-login", "rotate-key");
+		await f.printed("app-login", "rotate-key");
+		const second = Math.max(...f.keys().map((k) => k.signsFrom));
+		// the second key has just taken over, the first one has not left the list yet
+		f.setClock(second + 2 * 60_000);
+		const said = await f.printed("app-login", "rotate-key");
+		const third = Math.max(...f.keys().map((k) => k.signsFrom));
+		const lastLeaves = new Date(third + 6 * 60_000).toISOString();
+		expect(said).toContain(`once more after ${lastLeaves}`);
 	});
 
 	test("a change whose audit line cannot be written is not made", async () => {
