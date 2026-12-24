@@ -12,6 +12,10 @@ import { CalloutKit } from "@/features/notes/editor/plugins/callout-kit";
 import { CodeBlockKit } from "@/features/notes/editor/plugins/code-block-kit";
 import { ColumnKit } from "@/features/notes/editor/plugins/column-kit";
 import { CursorOverlayKit } from "@/features/notes/editor/plugins/cursor-overlay-kit";
+import {
+	DatabaseKit,
+	DatabasePlugin,
+} from "@/features/notes/editor/plugins/database-kit";
 import { DndKit } from "@/features/notes/editor/plugins/dnd-kit";
 import { ExitBreakKit } from "@/features/notes/editor/plugins/exit-break-kit";
 import { FixedToolbarKit } from "@/features/notes/editor/plugins/fixed-toolbar-kit";
@@ -27,6 +31,7 @@ import { MediaKit } from "@/features/notes/editor/plugins/media-kit";
 import { SlashKit } from "@/features/notes/editor/plugins/slash-kit";
 import { TableKit } from "@/features/notes/editor/plugins/table-kit";
 import { ToggleKit } from "@/features/notes/editor/plugins/toggle-kit";
+import { DatabaseCard } from "@/features/notes/editor/ui/database-card";
 
 export const NotesEditorKit = [
 	// Elements of a later version. `LaterFirstKit` stays first and `LaterLastKit` last: see there.
@@ -42,6 +47,7 @@ export const NotesEditorKit = [
 	...CalloutKit,
 	...ColumnKit,
 	...LinkKit,
+	...DatabaseKit,
 
 	// Marks
 	...BasicMarksKit,
@@ -76,4 +82,9 @@ const WRITING = new Set<string>([
 /** The kit of a page that is only looked at (a kept version). */
 export const NotesViewKit = NotesEditorKit.filter(
 	(plugin) => !WRITING.has(plugin.key),
+).map((plugin) =>
+	// A version shows a database block by its name alone: no live data.
+	plugin.key === DatabasePlugin.key
+		? DatabasePlugin.withComponent(DatabaseCard)
+		: plugin,
 );

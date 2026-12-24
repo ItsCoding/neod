@@ -128,7 +128,11 @@ describe("pages written before the upgrade, in the editor", () => {
 			.filter((type) => !NEVER_STORED.includes(type));
 		expect(kit.length).toBeGreaterThan(20);
 		const used = kindsOf(fixture.pages.blocks?.content ?? []);
-		expect(kit.filter((type) => !used.has(type))).toEqual([]);
+		// Elements of the upgrade itself cannot be on a page written before it.
+		const newer = ["database"];
+		expect(
+			kit.filter((type) => !used.has(type) && !newer.includes(type)),
+		).toEqual([]);
 		// what the kit does with attributes on a block, not with a type of its own
 		const all = JSON.stringify(fixture.pages.blocks?.content);
 		for (const attribute of [
