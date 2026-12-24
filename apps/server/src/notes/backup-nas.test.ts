@@ -575,6 +575,20 @@ describe("the list of backed-up pages", () => {
 		expect(w.status().lastError).toContain("damaged or half-written");
 	});
 
+	test("a list of a later version is left as it is, not read as this one", async () => {
+		await backedUp();
+		const later = `{"version":2,"notes":{"${id(1)}":{"file":"Page 1.json"}},"history":[]}\n`;
+		writeFileSync(join(root, MANIFEST), later);
+		const w = make();
+		ask(w, 1);
+		await run(w);
+		expect(manifest()).toBe(later);
+		expect(w.status().lastError).toContain(
+			"written by another version of neod",
+		);
+		expect(w.status().pending).toBe(1);
+	});
+
 	test("another share on the same path has its own list", async () => {
 		const w = await backedUp();
 		// the owner chooses another share: the same folder now shows other files and another list

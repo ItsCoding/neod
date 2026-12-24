@@ -243,9 +243,17 @@ export function manifestPathOk(path: string): boolean {
 /** A manifest entry of an older build: the Markdown copy of a page. */
 const isLegacy = (path: string): boolean => path.endsWith(".md");
 
-/** Throws a SyntaxError for a file that is not a list: a damaged or half-written one must not count as an empty list. */
+/** A list of another version than this one writes. */
+class OtherVersion extends Error {}
+
+/**
+ * Throws a SyntaxError for a file that is not a list (a damaged or half-written one must not count as an empty list), and
+ * `OtherVersion` for a list in another form: read as this one, lines would be dropped and the file written over.
+ */
 function parseManifest(text: string): Manifest {
-	const raw = JSON.parse(text) as { notes?: unknown } | null;
+	const raw = JSON.parse(text) as { version?: unknown; notes?: unknown } | null;
+	if (raw !== null && raw.version !== undefined && raw.version !== 1)
+		throw new OtherVersion();
 	if (
 		typeof raw?.notes !== "object" ||
 		raw.notes === null ||
@@ -421,7 +429,9 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 				const why =
 					error instanceof SyntaxError
 						? "damaged or half-written"
-						: (code ?? messageOf(error));
+						: error instanceof OtherVersion
+							? "written by another version of neod"
+							: (code ?? messageOf(error));
 				// the owner's way out: Files opens the share, but not neod's own folder
 				const move =
 					kind === "nas"
