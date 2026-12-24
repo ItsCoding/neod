@@ -11,7 +11,7 @@ with one confirmation that counts them, copy or move to a folder picked in a dia
 dropping folders): each entry name is checked (no `..`, no absolute or hostile names), the per-transfer limits for count, bytes,
 depth and name length hold, existing names ask replace or skip once for the batch, and a cut-off removes what it created.
 Dragging rows onto a folder or a breadcrumb moves them; a move between the host side and a share is still refused (two accounts).
-The files of a Docker volume can be browsed and downloaded read only (stack Storage tab and Volumes).
+The files of a Docker volume can be browsed and downloaded read only (stack Storage tab, Volumes, and in Files itself: see "Docker volumes").
 
 ## As built
 
@@ -68,10 +68,11 @@ Files: `ops.ts` (the operations), `helper.ts` (the loop), `executor.ts` (socket,
 - **The question before a change:** `files.placeInfo({ paths })` is the one answer for every way of changing (rename, delete, bulk delete, Move to…, drag, the stack's Files tab): who uses each path, a folder it lies in or a folder below it. It is a read that travels as a mutation, because thousands of paths do not fit into a URL; the access policy judges it as a view. The browser asks in pieces of at most 5000 paths and 512 KB. Paths are judged as written and with the links of the folders on the way resolved, the folders in use too. It only warns: the server does not refuse the change.
 - **What the question reads**, beyond the marks:
   - every stack (inline, git, directory): the compose file and `.env` (of a stack on the second computer the compose text it was saved with here; its `.env` is over there and not read), with variables filled in from the `.env` and neod's plain variables (never a secret), relative binds, binds of `/mnt/neo`, `/srv`, `/home` and `/media` folders, and those folders themselves;
+  - named volumes of this server that are a share or a bound folder (a NAS volume, one made with `o: bind`): a container that mounts one uses that folder, and a volume of a stack on this server counts for the stack also while it has no container. A container of neod's own that reads a volume is not a user;
   - every container of both computers, running or stopped, its binds below `/mnt`, `/srv`, `/home` and `/media`, so also containers neod did not start, and what a compose file adds by `include`, `extends` or an unusual variable once it is deployed. Of the second computer only what is bound of a share counts, from the last list that computer gave;
   - the machines of this server, from their definitions (no disk is read): disks and the files behind them, CD images, shared folders;
   - the folders of the folder backups, for the question alone: one that is chosen, or lies in a chosen folder, is named with its backup ("This folder is backed up as …"), because that backup fails when the folder is gone. A change inside such a folder, also of a folder the same backup lists as well, does not make it fail and is not asked about.
-- **What it does not read:** stacks that were never deployed or were taken down, where the binds come from `include`, `extends`, an override file of your own or a secret variable; named volumes with a folder behind them that were made by hand or in Docker › Volumes (a NAS volume); machines of the second computer; processes of the server outside Docker and libvirt.
+- **What it does not read:** stacks that were never deployed or were taken down, where the binds come from `include`, `extends`, an override file of your own or a secret variable; a volume that nothing mounts and that belongs to no stack here; volumes of the second computer; machines of the second computer; processes of the server outside Docker and libvirt.
 - **Could not check:** what could not be looked at and may concern a chosen path makes the answer `unchecked`, which the browser says.
   - Known where it lies, so only for what is chosen there, below it or above it: a share that does not answer (as a whole), a folder in use that the login user may not look into.
   - May name any folder, so for every question: machines or Docker that do not answer in 6 s (a second computer that is slow or off costs nothing: its last list counts after 5 s), a stack file that is not read (a link is followed only inside the stack's folder; none is read above 1 MiB; also when the stack's own folder lies on a share that does not answer) or is not YAML neod reads; a `.env` that is not read (a link into the home folder, where neod itself cannot look) counts only when the compose file holds a variable that is then not known; a compose file that is missing where the stack's own folder lies on a share or a USB drive (it may be disconnected), or whose variables add more than 1 MiB, a stored target that cannot be read.
@@ -85,6 +86,19 @@ On screen (`features/files/places.tsx`, only this server's own places are groupe
 - **Favorites** are changed with "Add to Favorites" in a folder's menu, by dragging folders onto the group, by dragging or Alt+Up/Down within it, and with the × of a row (on the phone: "Edit").
 - **Go to folder** (Ctrl/Cmd+Shift+G) takes an absolute path, one from `~` or one from the folder shown, completes folders, and says when there is none. Ctrl/Cmd+Shift+. shows or hides hidden files. Both keys work with the focus in the Files app (in a split window, the active pane) and are left alone in a text field and a terminal.
 - **Outside your own folders** the path bar says "App" or "System", a folder neod fills or an app uses wears a mark, and rename, delete, move (dialog, drag, bulk) first name what uses it; a folder that contains such a folder asks too. While neod is being asked the button waits ("Checking what uses this…"), in your own folders as well. Your own folders that nothing uses ask nothing more. **Not asked:** the Assistant and MCP tools, API tokens, a terminal, uploads and zip extraction over existing files (they ask "Replace" without naming an app), new files and saving in the editor, copying, and moving something *into* an app's folder.
+
+### Docker volumes
+
+A folded group "Volumes" between Apps and System (on the phone a section of the places list) lists this server's Docker volumes, one row per app: every stack and compose project, every single container, and "Not used" for what nothing mounts. Files asks Docker for the list once a minute at most and only while a Files window shows the places (`docker.volumes.places`, `docker/volume-places.ts`; no driver option of a volume leaves the server). The sizes are asked for only when a group or a volume is opened, because Docker walks every volume for them.
+
+- **A volume** is looked into and downloaded from, nothing else: no upload, no new folder, no rename, no delete, and files dropped onto it are refused. Links are shown and not followed. A volume without a name of its own is called by the container and the path it is mounted at; the random name is on no screen (it is in the window's address and in the audit log).
+- **A volume that is a folder** (a NAS volume of a configured share, or one bound to a folder of this server) opens as that folder in the normal file browser. A volume of another driver, or of a network share neod does not manage, is listed with the reason and not opened.
+- **A database.** A volume that a running database may be writing to is marked, and a download asks first: a file copied then may be broken or out of date. The way to save a database is the stack's backup.
+- **Who may.** The level of the **Docker** app of the network decides, not the level of Files, plus the transport rule of the terminal. Hidden: no group. View only (by default: from Tailscale): the names, no download. A volume holds app data that is read as root.
+- **How it is read.** One throwaway container per folder opened or file read, in the backup tool's image (`NEO_RESTIC_IMAGE`; without it the page says to run a backup once): the volume read-only, no network, a read-only root, only `DAC_READ_SEARCH`, `--pull never`, no Docker log. It ends by itself, is removed when the page is closed while it loads, and leftovers are removed when neod starts. So a folder takes a second or more to open.
+- **Limits:** 2 000 entries in a folder, 60 s for a listing, 4 listings and 2 downloads at once, 8 GiB for one file.
+- **Audit:** `volume.files.list` once per session and volume, `volume.files.download` per file.
+- **Not there:** the volumes of the second computer (its driver does not look into volumes), and no tool of the Assistant or of an API token reads them.
 
 ### The gate
 
@@ -243,7 +257,7 @@ From the opus review of this branch (all Important findings and the cheap minors
 
 ### Known gaps
 
-- Multi-select, folder upload and download (zip), copy, drag to move and the read-only Docker volume browser are built; their limits are listed above.
+- Multi-select, folder upload and download (zip), copy, drag to move and the read-only Docker volume browser are built; their limits are listed above. A volume has no preview of text or pictures, no copy out into a folder, and cannot be changed.
 - Download has no ranges (only the preview has), so an interrupted download starts over.
 - A save that has to be written in place (folder not writable, other owner, hard links) is not atomic.
 - A machine's files need Node.js 18.19, 20.6 or newer in the machine, on the PATH of ssh commands or in the login user's own nvm, fnm, volta, asdf, mise or n folder (see "Files in a machine"); there is no fallback for a machine without it, only the message saying what to install. One ssh connection per call: a folder with many entries or a long chain of small edits is slower than on the host.
