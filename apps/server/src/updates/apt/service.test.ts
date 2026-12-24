@@ -839,10 +839,48 @@ describe("busy and bootedAt", () => {
 });
 
 describe("security kernels", () => {
-	const newer = (installedAt: number) => ({
+	const newer = (installedAt: number, complete = true) => ({
 		running: "6.12.38+deb13-amd64",
 		newest: "6.12.48+deb13-amd64",
 		installedAt,
+		complete,
+	});
+
+	// the host booted an hour before T0
+	test("kernelHold: a kernel the last start did not use, or without its initramfs; not one that waits for its first start", () => {
+		const hold = (kernel: ReturnType<typeof newer> | null) =>
+			mk({ files: { newerKernel: () => kernel } }).apt.kernelHold();
+		const both = {
+			running: "6.12.38+deb13-amd64",
+			newest: "6.12.48+deb13-amd64",
+		};
+		expect(hold(null)).toBeNull();
+		expect(hold(newer(T0 - 60_000))).toBeNull();
+		expect(hold(newer(T0 - 2 * 3_600_000))).toEqual({
+			...both,
+			incomplete: false,
+		});
+		expect(hold(newer(T0 - 60_000, false))).toEqual({
+			...both,
+			incomplete: true,
+		});
+	});
+
+	test("the old kernel is said beside the reboot flag too; a kernel without its initramfs is not said to wait", () => {
+		const beside = mk({
+			files: {
+				rebootRequired: () => ({ required: true, packages: [] }),
+				newerKernel: () => newer(T0 - 2 * 3_600_000),
+			},
+		});
+		expect(beside.apt.attention().map((a) => a.id)).toEqual([
+			"apt-reboot-required",
+			"apt-old-kernel",
+		]);
+		const cut = mk({
+			files: { newerKernel: () => newer(T0 - 60_000, false) },
+		});
+		expect(cut.apt.attention()).toEqual([]);
 	});
 
 	test("a newer kernel installed since the start is a waiting reboot; one the last start did not use is said so", () => {

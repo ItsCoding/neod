@@ -281,6 +281,7 @@ export function registerHost(
 			reboot: () => apt.reboot(),
 			bootId: () => apt.bootId(),
 			kernelRelease: () => apt.kernelRelease(),
+			kernelHold: () => apt.kernelHold(),
 			rebootRequired: () => apt.rebootRequired(),
 			...(o.stateLocked ? { stateLocked: o.stateLocked } : {}),
 			audit: (action, target) =>

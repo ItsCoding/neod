@@ -495,6 +495,23 @@ export class AptService {
 	}
 
 	/**
+	 * Why the host must not reboot by itself because of a kernel in `/boot` newer than the running one, or null. It was there
+	 * before this start and does not run (the last start did not use it: a reboot could start it again, and it may be the one
+	 * that does not come up), or it has no initramfs. A kernel installed since the start has not had its chance yet.
+	 */
+	kernelHold(): {
+		running: string;
+		newest: string;
+		incomplete: boolean;
+	} | null {
+		const kernel = this.files.newerKernel?.() ?? null;
+		if (!kernel) return null;
+		if (kernel.complete && kernel.installedAt >= this.bootedAt()) return null;
+		const { running, newest, complete } = kernel;
+		return { running, newest, incomplete: !complete };
+	}
+
+	/**
 	 * Waits until the run is no longer running and answers it. It gives up after `timeoutMs` (the unit goes on) or when the
 	 * signal is aborted.
 	 */
@@ -689,28 +706,26 @@ export class AptService {
 				detail: `Updates were installed that take effect after a reboot${reboot.packages.length > 0 ? ` (${reboot.packages.slice(0, 3).join(", ")})` : ""}. Running machines and containers stop during it.`,
 				href: "/settings/updates",
 			});
-		// A newer kernel than the running one: it waits for a reboot, or the last one did not start with it.
-		const kernel = reboot.required
-			? null
-			: (this.files.newerKernel?.() ?? null);
-		if (kernel)
-			items.push(
-				this.bootedAt() > kernel.installedAt
-					? {
-							id: "apt-old-kernel",
-							level: "warn",
-							title: "The old kernel is still running",
-							detail: `This computer runs kernel ${kernel.running}. The newer ${kernel.newest} is installed, but the last start did not use it.`,
-							href: "/settings/updates",
-						}
-					: {
-							id: "apt-reboot-required",
-							level: "warn",
-							title: "A reboot is waiting",
-							detail: `Kernel ${kernel.newest} is installed; this computer still runs ${kernel.running}. The new one starts after a reboot.`,
-							href: "/settings/updates",
-						},
-			);
+		// A newer kernel than the running one: the last start did not use it (said also beside the reboot flag: the owner should
+		// know before pressing Reboot), or it waits for its first reboot. One without its initramfs is neither.
+		const kernel = this.files.newerKernel?.() ?? null;
+		const hold = this.kernelHold();
+		if (hold && !hold.incomplete)
+			items.push({
+				id: "apt-old-kernel",
+				level: "warn",
+				title: "The old kernel is still running",
+				detail: `This computer runs kernel ${hold.running}. The newer ${hold.newest} is installed, but the last start did not use it.`,
+				href: "/settings/updates",
+			});
+		else if (kernel?.complete && !reboot.required)
+			items.push({
+				id: "apt-reboot-required",
+				level: "warn",
+				title: "A reboot is waiting",
+				detail: `Kernel ${kernel.newest} is installed; this computer still runs ${kernel.running}. The new one starts after a reboot.`,
+				href: "/settings/updates",
+			});
 		const check = this.lastCheck();
 		const security =
 			check?.result.packages.filter((p) => p.security).length ?? 0;

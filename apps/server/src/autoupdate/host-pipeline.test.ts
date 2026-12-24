@@ -42,6 +42,8 @@ interface Opts {
 	kernels?: AptKernelUpdate[];
 	/** `uname -r` of the host. */
 	kernelRelease?: string;
+	/** A newer kernel that an automatic reboot would start although the last start did not use it. */
+	kernelHold?: ReturnType<HostPipelineDeps["kernelHold"]>;
 	overrides?: Parameters<typeof resolveSettings>[2];
 	installState?: "succeeded" | "failed";
 	installSummary?: string;
@@ -274,6 +276,7 @@ function rig(o: Opts = {}) {
 		}),
 		bootId: () => o.bootId ?? null,
 		kernelRelease: () => o.kernelRelease ?? "6.12.38+deb13-amd64",
+		kernelHold: () => o.kernelHold ?? null,
 		audit: (action, target) => calls.push(`audit ${action} ${target}`),
 	};
 	const pipeline = createHostPipeline(deps);
@@ -1731,6 +1734,114 @@ describe("security kernels", () => {
 		await t.go();
 		expect(t.calls).toContain("install  +kernel");
 		expect(t.held).toEqual([]);
+	});
+
+	// The owner chose the older kernel in the boot menu; grub's default is still the newer one. Whatever asks for a reboot now
+	// would start the newer one again, at night, so no automatic reboot follows until a still newer kernel is installed.
+	test.each<[string, Opts]>([
+		[
+			"needrestart sees the newer kernel",
+			{ needrestart: "NEEDRESTART-VER: 3.8\nNEEDRESTART-KSTA: 3\n" },
+		],
+		["a library wants a reboot", { packages: [pkg("libc6")] }],
+		["the flag of a waiting restart is there", { rebootRequired: true }],
+	])(
+		"a kernel the last start did not use, and %s: the updates are installed, nothing reboots",
+		async (_label, o) => {
+			const opts: Opts = {
+				overrides: { allowReboot: true },
+				running: ["haos"],
+				...o,
+			};
+			// without the hold this run reboots
+			const free = rebooting(opts);
+			await free.go();
+			expect(free.calls).toContain("reboot");
+
+			const t = rebooting({
+				...opts,
+				kernelHold: { running: OLD, newest: NEW, incomplete: false },
+			});
+			const out = await t.go();
+			expect(t.calls.some((c) => c.startsWith("install "))).toBe(true);
+			expect(t.calls).not.toContain("reboot");
+			expect(t.calls.some((c) => c.startsWith("power"))).toBe(false);
+			expect(out).toMatchObject({
+				outcome: "updated",
+				level: "warn",
+				rebootWaiting: true,
+			});
+			expect(out.summary).toContain(
+				`no reboot: kernel ${NEW} did not start last time`,
+			);
+			expect(out.summary.length).toBeLessThanOrEqual(300);
+			expect(t.held).toEqual([
+				{
+					what: "Reboot",
+					reason: "other",
+					detail: `This computer runs kernel ${OLD} although ${NEW} was installed before the last start, so auto-update does not reboot; try it with Reboot while you can reach the boot menu, or stay on this one until a newer kernel arrives.`,
+				},
+			]);
+		},
+	);
+
+	test("a newer kernel without its initramfs holds the reboot and names the commands", async () => {
+		const t = rebooting({
+			packages: [pkg("libc6")],
+			overrides: { allowReboot: true },
+			kernelHold: { running: OLD, newest: NEW, incomplete: true },
+		});
+		const out = await t.go();
+		expect(t.calls).not.toContain("reboot");
+		expect(out.summary).toContain(`kernel ${NEW} is not complete`);
+		expect(t.held[0]?.detail).toContain(
+			`no initramfs, so it would not start and auto-update does not reboot; run sudo dpkg --configure -a or sudo update-initramfs -c -k ${NEW} first.`,
+		);
+	});
+
+	test("a failed kernel install says that the other updates are in", async () => {
+		const failed = (installLog: string, packages = [pkg("curl")]) =>
+			rig({
+				packages,
+				kernels: [kernel()],
+				overrides: { allowReboot: true },
+				installState: "failed",
+				installSummary: "neo-refused: the new kernel was not installed",
+				installLog,
+			}).go();
+		expect(
+			(await failed("1 upgraded, 0 newly installed\nneo-kernel-begin\n"))
+				.summary,
+		).toMatch(
+			/^The other updates were installed\. neo-refused: the new kernel was not installed/,
+		);
+		// the list failed, nothing of it was installed, or there was none
+		for (const out of [
+			await failed("E: Failed to fetch\n"),
+			await failed("neo-nothing-installed\nneo-kernel-begin\n"),
+			await failed("neo-kernel-begin\n", []),
+		])
+			expect(out.summary).not.toContain("other updates");
+	});
+
+	test("a kernel alone: the Install step names it, and without the log nothing is counted", async () => {
+		const t = rig({
+			packages: [],
+			kernels: [kernel()],
+			overrides: { allowReboot: true },
+			logThrows: new Error("log is gone"),
+		});
+		let whileInstalling: string | null | undefined;
+		const wait = t.deps.apt.waitRun;
+		t.deps.apt.waitRun = async (...args) => {
+			whileInstalling ??= t.steps.find((s) => s.name === "Install")?.detail;
+			return wait(...args);
+		};
+		const out = await t.go();
+		expect(whileInstalling).toBe("The security kernel");
+		expect(out.summary).toBe(
+			"Whether the security kernel was installed was not read",
+		);
 	});
 
 	test("after the reboot the run says which kernel runs, and warns when it is still the old one", async () => {

@@ -292,10 +292,13 @@ export function kernelFlavour(release: string): string | null {
 	return KERNEL_RELEASE.exec(release)?.[2] ?? null;
 }
 
-/** Whether Debian kernel release `a` is newer than `b` of the same flavour (false when either is of another shape). */
+/**
+ * Whether Debian kernel release `a` has a newer version than `b` (false when either is of another shape). The flavour does not
+ * count: the boot menu starts the highest version, whatever it is called.
+ */
 export function isNewerKernel(a: string, b: string): boolean {
 	const [ma, mb] = [KERNEL_RELEASE.exec(a), KERNEL_RELEASE.exec(b)];
-	if (!ma || !mb || ma[2] !== mb[2]) return false;
+	if (!ma || !mb) return false;
 	const numbers = (v: string) => (v.match(/\d+/g) ?? []).map(Number);
 	const [x, y] = [numbers(ma[1] ?? ""), numbers(mb[1] ?? "")];
 	for (let i = 0; i < Math.max(x.length, y.length); i++) {

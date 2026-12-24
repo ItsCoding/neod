@@ -81,13 +81,23 @@ the run says so.
 
 Only the kernel that your installed `linux-image-<architecture>` package (also `cloud` and `rt`) asks for is installed, and only when
 it comes from Debian's security archive. Other kernels stay yours to install, with `sudo apt upgrade`. The kernel is also left
-alone, with a sentence that says why, when a package is on hold, an earlier installation did not finish, the computer builds its own
-kernel modules (dkms), `/boot` or the system disk is too full, or installing it would remove or add anything else.
+alone, with a sentence that says why, when a package is on hold, an earlier installation did not finish (or another one is
+running), the computer builds its own kernel modules (dkms), `/boot`, the EFI partition (systemd-boot) or the system disk is too
+full, or installing it would remove or add anything else.
 
-The older kernels stay installed. If the new one does not start the computer, pick the older one in the boot menu. neod never
-removes a kernel; `sudo apt autoremove` keeps the running kernel and the newest other one.
+The older kernels stay installed. If the new one does not start the computer, pick the older one in the boot menu. That choice holds
+for one start: the next one takes the new kernel again unless you change the boot menu's default (`GRUB_DEFAULT` in
+`/etc/default/grub`, then `sudo update-grub`). Removing the new kernel with apt takes the `linux-image-<architecture>` package with
+it, and no further kernels would arrive. neod never removes a kernel; `sudo apt autoremove` keeps the running kernel and the newest
+other one.
 
-With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod.
+While this computer runs an older kernel than one that was already installed at the last start, auto-update does not reboot it, for
+whatever reason a reboot is wanted: updates are still installed, the run says which kernel runs, and the Reboot button stays yours.
+This ends by itself when a still newer kernel is installed, or when you reboot into the newer one. The same holds while a newer
+kernel has no initramfs.
+
+With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod,
+and neod never reboots it by itself.
 
 The switch "automatic security updates" in Settings > Updates is Debian's `unattended-upgrades`: it installs security kernels by
 itself, whatever the auto-update item may do, and never reboots.

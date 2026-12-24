@@ -34,7 +34,7 @@ export interface AptFiles {
 	bootId?(): string | null;
 	/** `uname -r` of the running kernel (default: `os.release`; the mock host has its own). */
 	kernelRelease?(): string;
-	/** A kernel in `/boot` that is newer than the running one (same flavour), or null. */
+	/** The newest kernel in `/boot` when its version is newer than the running one's, or null. */
 	newerKernel?(): NewerKernel | null;
 }
 
@@ -44,18 +44,34 @@ export interface NewerKernel {
 	newest: string;
 	/** When its image arrived in `/boot` (ms): the change time, which dpkg sets when it puts the file in place. */
 	installedAt: number;
+	/** Its initramfs is there (or the running kernel has none either): without one it would not start. */
+	complete: boolean;
 }
 
-/** The newest kernel of the running flavour among `/boot` entries, when it is newer than the running one. */
+export interface BootFile {
+	name: string;
+	changedAt: number;
+	size: number;
+}
+
+/** The newest kernel among the `/boot` entries, when its version is newer than the running one's. */
 export function newerKernelOf(
 	running: string,
-	boot: { name: string; changedAt: number }[],
+	boot: BootFile[],
 ): NewerKernel | null {
+	const size = (name: string) => boot.find((f) => f.name === name)?.size ?? 0;
+	const usesInitrd = size(`initrd.img-${running}`) > 0;
 	let best: NewerKernel | null = null;
 	for (const file of boot) {
 		const release = /^vmlinuz-([0-9a-z.+~-]{1,80})$/.exec(file.name)?.[1];
 		if (release && isNewerKernel(release, best?.newest ?? running))
-			best = { running, newest: release, installedAt: file.changedAt };
+			best = {
+				running,
+				newest: release,
+				installedAt: file.changedAt,
+				complete:
+					!usesInitrd || (file.size > 0 && size(`initrd.img-${release}`) > 0),
+			};
 	}
 	return best;
 }
@@ -189,11 +205,15 @@ export const realAptFiles = (): AptFiles => ({
 			return newerKernelOf(
 				release(),
 				readdirSync(BOOT_DIR)
-					.filter((name) => name.startsWith("vmlinuz-"))
-					.map((name) => ({
-						name,
-						changedAt: Math.floor(statSync(`${BOOT_DIR}/${name}`).ctimeMs),
-					})),
+					.filter((name) => /^(vmlinuz|initrd\.img)-/.test(name))
+					.map((name) => {
+						const info = statSync(`${BOOT_DIR}/${name}`);
+						return {
+							name,
+							changedAt: Math.floor(info.ctimeMs),
+							size: info.size,
+						};
+					}),
 			);
 		} catch {
 			return null;

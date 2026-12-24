@@ -29,6 +29,7 @@ function setup(
 		activeJobs?: string[];
 		/** A machine takes this long to shut down (the default: it is off at once). */
 		slowStopMs?: number;
+		kernelNotStarted?: boolean;
 	} = {},
 ) {
 	const db = openDb(":memory:");
@@ -61,6 +62,16 @@ function setup(
 			unattendedInstalled: () => false,
 			unattendedLog: () => null,
 			kernelRelease: () => helper.apt.kernelRelease(),
+			// a newer kernel that was there before this start and does not run
+			newerKernel: () =>
+				o.kernelNotStarted
+					? {
+							running: "6.12.38+deb13-amd64",
+							newest: "6.12.43+deb13-amd64",
+							installedAt: 1,
+							complete: true,
+						}
+					: null,
 		},
 		onError: () => {},
 		waitPollMs: 5,
@@ -289,6 +300,21 @@ describe("a host run on the mock host", () => {
 			state: "done",
 			detail: "The host restarted and runs kernel 6.12.43+deb13-amd64",
 		});
+	});
+
+	test("a newer kernel the last start did not use: no machine is stopped and nothing reboots, although a reboot is wanted and allowed", async () => {
+		const t = setup({
+			rebootRequired: true,
+			machines: ["haos"],
+			kernelNotStarted: true,
+		});
+		t.store.setOverrides(t.item.id, { mode: "auto", allowReboot: true });
+		const { result, row } = await runOnce(t);
+		expect(result).toMatchObject({ outcome: "updated", rebootWaiting: true });
+		expect(t.power).toEqual([]);
+		expect(t.helper.apt.rebootCalls()).toBe(0);
+		expect(row?.held.map((h) => h.what)).toContain("Reboot");
+		expect(t.helper.apt.installedLists()).toHaveLength(1);
 	});
 
 	test("I-H2/M-H3: a running backup or restore blocks the reboot before any machine is stopped", async () => {

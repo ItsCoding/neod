@@ -80,6 +80,15 @@ export interface HostPipelineDeps {
 	bootId(): string | null;
 	/** `uname -r` of the running kernel. */
 	kernelRelease?(): string;
+	/**
+	 * A kernel in `/boot` newer than the running one that the last start did not use, or that has no initramfs
+	 * (`AptService.kernelHold`): the run then never reboots by itself, whatever asked for the reboot.
+	 */
+	kernelHold(): {
+		running: string;
+		newest: string;
+		incomplete: boolean;
+	} | null;
 	audit(action: string, target: string): void;
 }
 
@@ -231,10 +240,16 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		let kernelsInstalled: KernelLines["installed"] = [];
 		// false when the log of the install could not be read: which packages the script held back is then not known
 		let logRead = true;
+		// the run failed in the kernel, after the packages of the list were in
+		let listIn = false;
 		try {
 			await rec.step("Install", async (s) => {
 				s.detail(
-					`${plural(names.length, "package")}${kernelsNow.length > 0 ? " and the security kernel" : ""}`,
+					kernelsNow.length === 0
+						? plural(names.length, "package")
+						: names.length === 0
+							? "The security kernel"
+							: `${plural(names.length, "package")} and the security kernel`,
 				);
 				const started = await d.apt.upgradeList(
 					null,
@@ -243,8 +258,21 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 				);
 				s.job(started.id);
 				const done = await d.apt.waitRun(started.id, INSTALL_MS, signal);
-				if (done.state !== "succeeded")
+				if (done.state !== "succeeded") {
+					// The script starts on the kernel only when the list is installed (or all of it was held back).
+					if (names.length > 0)
+						try {
+							const { log } = await d.apt.run(started.id);
+							listIn =
+								/^neo-kernel-begin$/m.test(log) &&
+								!/^neo-nothing-installed$/m.test(log);
+						} catch (error) {
+							rec.log(
+								`The log of the install was not read: ${messageOf(error)}`,
+							);
+						}
 					throw new Error(done.summary || "Installing the updates failed");
+				}
 				try {
 					const { log } = await d.apt.run(started.id);
 					const back = parseHeldBack(log);
@@ -279,7 +307,7 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			return {
 				outcome: "failed",
 				summary: cut(
-					`${messageOf(error).slice(0, 140)}. The saved copy is in ${bundleDir}. A downgrade is manual.`,
+					`${listIn ? "The other updates were installed. " : ""}${messageOf(error).slice(0, 140)}. The saved copy is in ${bundleDir}. A downgrade is manual.`,
 				),
 				level: "warn",
 			};
@@ -339,8 +367,12 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			: ", which packages were held back was not read";
 		// What the run can truthfully say about the services; it grows in step 3 and goes into every summary after it.
 		let serviceNote = "";
+		// A kernel alone and no log: there is no count to give.
+		const unreadKernel = !logRead && names.length === 0;
 		const installed = (extra = ""): string =>
-			`${what} installed${scopeNote}${backNote}${logNote}${serviceNote}${extra}`;
+			unreadKernel
+				? `Whether the security kernel was installed was not read${serviceNote}${extra}`
+				: `${what} installed${scopeNote}${backNote}${logNote}${serviceNote}${extra}`;
 		const installedButFailed = (
 			what: string,
 			error: unknown,
@@ -511,6 +543,33 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 				summary: cut(
 					installed(", a reboot is waiting for you (unlock needed)"),
 				),
+				rebootWaiting: true,
+			};
+		}
+
+		// Whatever asked for the reboot (a library, needrestart, the flag, a kernel of this run), it would start the newest kernel
+		// in `/boot`. One that the last start did not use may be why the owner had to choose the older one: not by itself again.
+		const hold = d.kernelHold();
+		if (hold) {
+			const { running, newest, incomplete } = hold;
+			rec.held({
+				what: "Reboot",
+				reason: "other",
+				detail: cut(
+					incomplete
+						? `This computer runs kernel ${running} and the installed ${newest} has no initramfs, so it would not start and auto-update does not reboot; run sudo dpkg --configure -a or sudo update-initramfs -c -k ${newest} first.`
+						: `This computer runs kernel ${running} although ${newest} was installed before the last start, so auto-update does not reboot; try it with Reboot while you can reach the boot menu, or stay on this one until a newer kernel arrives.`,
+					500,
+				),
+			});
+			return {
+				outcome: "updated",
+				summary: cut(
+					installed(
+						`, no reboot: kernel ${newest} ${incomplete ? "is not complete" : "did not start last time"}`,
+					),
+				),
+				level: "warn",
 				rebootWaiting: true,
 			};
 		}
