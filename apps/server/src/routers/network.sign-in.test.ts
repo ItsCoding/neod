@@ -32,6 +32,7 @@ let dir: string;
 let fake: FakeCloudflare;
 let db: ReturnType<typeof openDb>;
 let gateway: Gateway;
+let caddy: ReturnType<typeof createMockCaddy>;
 let features: string[];
 let confirmed: boolean;
 let seen: { status: number; location: string | null } | null;
@@ -48,10 +49,11 @@ beforeEach(async () => {
 	runMigrations(db);
 	seen = null;
 	asked = [];
+	caddy = createMockCaddy();
 	gateway = new Gateway({
 		db,
 		clock: () => T0,
-		caddy: createMockCaddy(),
+		caddy,
 		units: createMockUnits(["neo-caddy.service"]),
 		addresses: createMockAddresses({ tailscale: createMockTailscale() }),
 		panelPort: 8080,
@@ -210,6 +212,23 @@ describe("to sign-in with neod", () => {
 		const id = await addressOf("stack");
 		await api().set({ id, auth: "login" });
 		expect(stackCalls).toEqual([["paperless", "", "login", { widen: false }]]);
+	});
+
+	test("asked again while Caddy does not take it, the answer is again that the app is open", async () => {
+		const id = await addressOf("app", "nas");
+		const load = caddy.load.bind(caddy);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		for (const attempt of [1, 2])
+			await expect(
+				api().set({ id, auth: "login" }),
+				`attempt ${attempt}`,
+			).rejects.toThrow(/still open/);
+		caddy.load = load;
+		await expect(api().set({ id, auth: "login" })).resolves.toMatchObject({
+			auth: "login",
+		});
 	});
 
 	test("without the feature nothing is set to it", async () => {

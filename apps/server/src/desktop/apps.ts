@@ -29,7 +29,7 @@ import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { desktopApp, publicHostname, stackExposure } from "../db/schema.js";
 import { assertStaysProtected } from "../gateway/routes.js";
-import type { GatewayService } from "../gateway/service.js";
+import { type GatewayService, NotLiveError } from "../gateway/service.js";
 import type { StackRow } from "../stacks/store.js";
 import type { AppTargets, ResolvedAppTarget } from "./app-target.js";
 
@@ -490,6 +490,21 @@ export class DesktopApps {
 		});
 	}
 
+	/**
+	 * A route that was stored but is not live yet counts as put: the app keeps it, and the caller hands the error on once
+	 * the rest is stored.
+	 */
+	private async kept(
+		put: Promise<GatewayRoute>,
+	): Promise<{ route: GatewayRoute; notLive: NotLiveError | null }> {
+		try {
+			return { route: await put, notLive: null };
+		} catch (error) {
+			if (!(error instanceof NotLiveError)) throw error;
+			return { route: error.route, notLive: error };
+		}
+	}
+
 	// ---- changes ----
 
 	async create(
@@ -503,9 +518,12 @@ export class DesktopApps {
 		let route: GatewayRoute | undefined;
 		// Until the row exists the route has no app: the orphan sweep must not take it away meanwhile.
 		this.creating.add(id);
+		let notLive: NotLiveError | null = null;
 		try {
 			if (input.route)
-				route = await this.putRoute(id, input.url, input.route, request, false);
+				({ route, notLive } = await this.kept(
+					this.putRoute(id, input.url, input.route, request, false),
+				));
 			const now = this.d.clock();
 			try {
 				this.d.db
@@ -528,6 +546,7 @@ export class DesktopApps {
 		} finally {
 			this.creating.delete(id);
 		}
+		if (notLive) throw notLive;
 		return this.get(id);
 	}
 
@@ -548,6 +567,7 @@ export class DesktopApps {
 		let routeId = row.routeId;
 		const gateway = this.d.gateway;
 		let narrowTo: GatewayRoute["auth"] | null = null;
+		let notLive: NotLiveError | null = null;
 		if (input.route) {
 			// A new route, or a change of name, access, certificate handling or address.
 			// Narrowing goes in with the put: a new upstream or name is never served openly for even a moment. Widening is
@@ -557,31 +577,31 @@ export class DesktopApps {
 				(input.route.auth === "login" ||
 					(existing.route.auth === "none" && input.route.auth === "neo"));
 			const keepAuth = existing.route !== null && !narrowing;
-			const put = await this.putRoute(
-				existing.id,
-				url,
-				input.route,
-				request,
-				keepAuth,
+			const put = await this.kept(
+				this.putRoute(existing.id, url, input.route, request, keepAuth),
 			);
-			routeId = put.id;
+			notLive = put.notLive;
+			routeId = put.route.id;
 			if (existing.route && existing.route.auth !== input.route.auth)
 				narrowTo = input.route.auth;
 		} else if (input.route === undefined && existing.route && urlChanged) {
 			// The address moved: the route is pinned to the new one under its own name and choices.
-			const put = await this.putRoute(
-				existing.id,
-				url,
-				{
-					label: existing.route.label,
-					auth: existing.route.auth,
-					access: existing.route.access,
-					tlsInsecure: existing.route.tlsInsecure,
-				},
-				request,
-				true,
+			const put = await this.kept(
+				this.putRoute(
+					existing.id,
+					url,
+					{
+						label: existing.route.label,
+						auth: existing.route.auth,
+						access: existing.route.access,
+						tlsInsecure: existing.route.tlsInsecure,
+					},
+					request,
+					true,
+				),
 			);
-			routeId = put.id;
+			notLive = put.notLive;
+			routeId = put.route.id;
 		}
 		// The route goes first: if it cannot be removed the row keeps pointing at it and nothing is left behind.
 		if (input.route === null && row.routeId)
@@ -599,6 +619,7 @@ export class DesktopApps {
 			.run();
 		// Last: a switch to desktop-only that Caddy did not take throws "still open", after everything else is stored.
 		if (narrowTo && routeId) await gateway?.setRouteAuth(routeId, narrowTo);
+		if (notLive) throw notLive;
 		return this.get(existing.id);
 	}
 

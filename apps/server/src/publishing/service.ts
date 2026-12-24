@@ -32,7 +32,7 @@ import {
 	labelHolders,
 	sameOwner,
 } from "../gateway/routes.js";
-import type { GatewayService } from "../gateway/service.js";
+import { type GatewayService, NotLiveError } from "../gateway/service.js";
 import { stackHref } from "../stacks/attention.js";
 import type { ProxyIpam } from "../stacks/ipam.js";
 import type { StackService } from "../stacks/service.js";
@@ -522,7 +522,8 @@ export class Publishing {
 			.run();
 		// Only the refusal of this name's own route undoes it; another name's trouble is reported, not ours.
 		const refused = await this.syncSlot(row.id, id);
-		if (refused) {
+		// stored but not live keeps the name as it was asked for: taking it back would leave the old configuration served
+		if (refused && !(refused.error instanceof NotLiveError)) {
 			// a refused route (label taken at the gateway, address refused) leaves the stack as it was
 			this.d.db.delete(stackExposure).where(eq(stackExposure.id, id)).run();
 			await this.resync(row.id);
@@ -532,6 +533,7 @@ export class Publishing {
 		if (row.deployedRev !== null && !this.onProxy(row, before, input.service))
 			this.pending(row, `the internal address ${input.label} needs a deploy`);
 		this.d.stacks.touch(row.name);
+		if (refused) throw refused.error;
 		return this.get(input.name);
 	}
 
@@ -566,7 +568,7 @@ export class Publishing {
 			.where(eq(stackExposure.id, previous.id))
 			.run();
 		const refused = await this.syncSlot(row.id, previous.id);
-		if (refused) {
+		if (refused && !(refused.error instanceof NotLiveError)) {
 			// a refused route leaves the name as it was: every column the update changed. Auth is compare-and-set: it goes back
 			// only when the call set it and the stored value is still the one this call wrote, so a narrowing that happened
 			// meanwhile through setAuth is not undone.
@@ -605,6 +607,7 @@ export class Publishing {
 		)
 			this.pending(row, `the internal address ${next.label} needs a deploy`);
 		this.d.stacks.touch(row.name);
+		if (refused) throw refused.error;
 		return this.get(input.name);
 	}
 

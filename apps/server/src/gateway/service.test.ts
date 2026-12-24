@@ -18,7 +18,7 @@ import {
 	type HostAddresses,
 	type MockCaddy,
 } from "@neo/host";
-import { NeoError, type TcpUpstream } from "@neo/shared";
+import { type Machine, NeoError, type TcpUpstream } from "@neo/shared";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -28,6 +28,10 @@ import {
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit, setting, stackExposure } from "../db/schema.js";
+import {
+	machineUpstreamCheck,
+	WebAddressService,
+} from "../machines/web-address.js";
 import type { CertProbe } from "./certs.js";
 import { RouteStore, reserveLabel } from "./routes.js";
 import { Gateway, type GatewayDeps, setGatewayLocked } from "./service.js";
@@ -41,6 +45,33 @@ const UPSTREAM = {
 	tlsInsecure: false,
 };
 const STACK = (id: string) => ({ kind: "stack" as const, id });
+const MACHINE: Machine = {
+	id: "5b1b1b8e-0000-4000-8000-000000000001",
+	name: "dev-vm",
+	title: null,
+	managed: true,
+	preset: null,
+	os: { family: "linux", label: "Debian" },
+	state: "running",
+	pausedReason: null,
+	busy: null,
+	vcpus: 2,
+	memoryMiB: 2048,
+	maxMemoryMiB: 2048,
+	diskCapacityBytes: 1,
+	diskAllocationBytes: 1,
+	ip: "192.168.122.50",
+	ipSource: "lease",
+	autostart: false,
+	firmware: "bios",
+	tpm: false,
+	startedAt: 1,
+	stoppedAt: null,
+	cpuPercent: null,
+	memoryUsedMiB: null,
+	box: "local",
+	offline: false,
+};
 
 let dir: string;
 let fake: FakeCloudflare;
@@ -820,6 +851,71 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		expect(
 			JSON.stringify(await loadedRoute("notes.lab.example.test")),
 		).not.toContain("handle_response");
+	});
+
+	test("a put that narrows while Caddy cannot load it says so, also when it is asked again", async () => {
+		const { gateway } = await configured();
+		const put = (auth?: "none" | "neo", label = "notes", id = "a") =>
+			gateway.putRoute({
+				owner: STACK(id),
+				label,
+				upstream: UPSTREAM,
+				...(auth ? { auth } : {}),
+			});
+		await put();
+		const load = caddy.load.bind(caddy);
+		const refuse = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		caddy.load = refuse;
+		const stillOpen = {
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("still open"),
+		};
+		await expect(put("neo")).rejects.toMatchObject(stillOpen);
+		await expect(put("neo")).rejects.toMatchObject(stillOpen);
+		// a name that is new and protected: what answers there now is not known to be protected either
+		await expect(put("neo", "fresh", "b")).rejects.toMatchObject(stillOpen);
+		expect(gateway.routes().map((r) => [r.label, r.auth])).toEqual([
+			["fresh", "neo"],
+			["notes", "neo"],
+		]);
+		caddy.load = load;
+		await expect(put("neo")).resolves.toMatchObject({ auth: "neo" });
+		// live now: a later refusal of the same value is not about an open app, and opening is none either
+		caddy.load = refuse;
+		await expect(put("neo")).resolves.toMatchObject({ auth: "neo" });
+		await expect(put("none")).resolves.toMatchObject({ auth: "none" });
+	});
+
+	test("a machine's address set to desktop-only while Caddy cannot load it says the app is still open", async () => {
+		const { gateway, db } = await configured();
+		gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
+		const web = new WebAddressService({
+			db,
+			gateway,
+			machines: () => [MACHINE],
+			clock: () => now,
+		});
+		const input = {
+			name: MACHINE.name,
+			label: "dev",
+			port: 3000,
+			scheme: "http" as const,
+			tlsInsecure: false,
+			opId: "11111111-1111-4111-8111-111111111111",
+		};
+		const who = { actor: "owner", ip: "192.168.1.9" };
+		const { slot } = await web.set(input, who);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		for (const attempt of [1, 2])
+			await expect(
+				web.set({ ...input, slot, auth: "neo" }, who),
+				`attempt ${attempt}`,
+			).rejects.toThrow(/still open/);
+		expect(gateway.routes()).toMatchObject([{ label: "dev", auth: "neo" }]);
 	});
 
 	test("narrowing to neod while Caddy cannot load it fails visibly (the app is still open); the choice stays stored, widening does not fail", async () => {

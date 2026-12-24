@@ -114,6 +114,9 @@ export const signInRouter = router({
 						audit();
 					throw error;
 				}
+			} else if (input.auth !== "none") {
+				// asked again: the value is stored, the loaded configuration may not have it yet (and is not retried by itself)
+				await gateway.setRouteAuth(route.id, input.auth);
 			}
 			audit();
 			return signInSettings(ctx.deps.db, routeOf(ctx, input.id).route);

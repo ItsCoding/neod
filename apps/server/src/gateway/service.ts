@@ -17,8 +17,6 @@ import {
 	isUnixUpstream,
 	LOGIN_LABEL,
 	NeoError,
-	ownerRefOf,
-	ownerSlotOf,
 	panelHost,
 	panelOrigin,
 	plainLine,
@@ -82,6 +80,28 @@ export const GATEWAY_DEFAULTS = {
  * The gateway as phase 3 and the routers use it ("Gateway contract for phase 3"). Callers never touch Caddy, its
  * socket or its JSON: every route change goes through `putRoute`/`removeRoute` and is applied here.
  */
+/**
+ * The change is stored, but the gateway did not load it, so what was to be protected is not yet. Not a refusal: a caller
+ * keeps what it stored (the next apply that works puts it in place) and hands the error on.
+ */
+export class NotLiveError extends NeoError {
+	constructor(
+		readonly route: GatewayRoute,
+		/** What the configuration that is still loaded asks for. */
+		running: RouteAuth,
+		applied: ApplyResult,
+	) {
+		const still =
+			running === "neo" && route.auth === "login"
+				? "it still asks for the neod desktop only"
+				: "the app is still open";
+		super(
+			"UNAVAILABLE",
+			`Saved, but the gateway could not apply it yet, so ${still}: ${applied.message ?? "Caddy did not load the configuration"}`,
+		);
+	}
+}
+
 export interface GatewayService {
 	status(): Promise<GatewayStatus>;
 	routes(): GatewayRoute[];
@@ -285,6 +305,8 @@ export class Gateway implements GatewayService {
 	private readonly rechecks = new Set<() => Promise<void>>();
 	/** Routes left out of the configuration: id to reason (see `disabledRoutes`). */
 	private disabled = new Map<string, string>();
+	/** Routes narrowed since the last apply that worked: route id to what the loaded configuration asks for. */
+	private readonly unapplied = new Map<string, RouteAuth>();
 	private retry: ReturnType<typeof setTimeout> | undefined;
 	/** Set by `stop()`: a probe that was in flight must not touch the database or schedule another one. */
 	private stopped = false;
@@ -409,15 +431,8 @@ export class Gateway implements GatewayService {
 				"CONFLICT",
 				`The name ${label.data} is already in use`,
 			);
-		if (input.auth === "login") {
-			const sameOwner = (o: RouteOwner) =>
-				o.kind === owner.data.kind &&
-				ownerRefOf(o) === ownerRefOf(owner.data) &&
-				ownerSlotOf(o) === ownerSlotOf(owner.data);
-			this.#assertLoginOffered(
-				this.store.list().find((r) => sameOwner(r.owner))?.auth,
-			);
-		}
+		const previous = this.store.byOwner(owner.data)?.auth;
+		if (input.auth === "login") this.#assertLoginOffered(previous);
 		const route = this.store.put({
 			owner: owner.data,
 			label: label.data,
@@ -429,8 +444,33 @@ export class Gateway implements GatewayService {
 					? { auth: auth.data }
 					: {}),
 		});
-		await this.apply();
+		const applied = await this.apply();
+		const running = this.#running(route, previous, applied);
+		if (running !== null) throw new NotLiveError(route, running, applied);
 		return route;
+	}
+
+	/**
+	 * After the apply that followed a change of a route: what the loaded configuration still asks for, when that is less
+	 * than the route's new value; null when there is nothing to say.
+	 */
+	#running(
+		route: GatewayRoute,
+		previous: RouteAuth | undefined,
+		applied: ApplyResult,
+	): RouteAuth | null {
+		if (applied.ok) return null;
+		// opened or widened: the stricter configuration that is still loaded is no failure
+		if (
+			route.auth === "none" ||
+			(previous === "login" && route.auth === "neo")
+		) {
+			this.unapplied.delete(route.id);
+			return null;
+		}
+		if (previous !== route.auth && !this.unapplied.has(route.id))
+			this.unapplied.set(route.id, previous ?? "none");
+		return this.unapplied.get(route.id) ?? null;
 	}
 
 	/** `login` leads to the sign-in host, which is there only with the feature: nothing is newly set to it without. */
@@ -462,12 +502,10 @@ export class Gateway implements GatewayService {
 		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays (the safe
 		// direction: the next successful apply puts it in place); the caller is told it is not live yet.
 		// Off `login` is opening too: the stricter configuration Caddy still runs is no failure to report here.
+		const running = this.#running(route, previous, applied);
 		const opened = previous === "login" && parsed.data !== "login";
 		if (parsed.data !== "none" && !opened && !applied.ok)
-			throw new NeoError(
-				"UNAVAILABLE",
-				`Saved, but the gateway could not apply it yet, so the app is still open: ${applied.message ?? "Caddy did not load the configuration"}`,
-			);
+			throw new NotLiveError(route, running ?? "none", applied);
 		return route;
 	}
 
@@ -666,6 +704,7 @@ export class Gateway implements GatewayService {
 						: "The gateway could not be configured",
 			}),
 		);
+		if (result.ok) this.unapplied.clear();
 		for (const resolve of waiters) resolve(result);
 	}
 

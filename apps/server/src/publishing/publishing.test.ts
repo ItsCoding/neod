@@ -463,6 +463,32 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 		);
 	});
 
+	test("a name narrowed by an edit while Caddy does not load it keeps the choice and says the app is still open, each time", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog");
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const { caddy } = (
+			gateway as unknown as {
+				deps: { caddy: { load(config: unknown): Promise<void> } };
+			}
+		).deps;
+		const load = caddy.load.bind(caddy);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		for (const attempt of [1, 2])
+			await expect(
+				editName("blog", { auth: "neo" }),
+				`attempt ${attempt}`,
+			).rejects.toThrow(/still open/);
+		caddy.load = load;
+		expect(publishing.routes.exposure(id, await nameId("blog"))?.auth).toBe(
+			"neo",
+		);
+		expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
+	});
+
 	test("a name that asks for sign-in with neod is not opened by an edit, switched on or off", async () => {
 		await make("blog");
 		await addName("blog");
