@@ -4,6 +4,10 @@ import { createContext, type ReactNode, useContext } from "react";
  * Whose files the browser shows when they are not the host's: a machine's (a VM) or a saved ssh server's. A machine is named
  * by its UUID, which `files.machine` answered for the name in the window's address, and by nothing else: no session, no
  * address, no account. A server is named by its id, or by the session when the files were opened from one of its terminals.
+ *
+ * The two differ there on purpose. Files opened from a server's session go through it while a device controls it, so the
+ * server enforces the controller. A machine's files opened from a session do not: only the page switches changes off
+ * while another device controls the session (`readOnly`).
  */
 export type FilesTarget =
 	| {
