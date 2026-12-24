@@ -169,6 +169,8 @@ describe("the search words of the command palette", () => {
 		["network", "cloudflare"],
 		["security", "signin"],
 		["security", "keys"],
+		["security & keys", "signin"],
+		["security & keys", "keys"],
 		["desktop", "appearance"],
 	])("finds, typing %s, the page %s", (query, id) => {
 		expect(searchItems(items, query).map((hit) => hit.id)).toContain(id);

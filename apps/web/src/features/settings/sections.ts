@@ -80,7 +80,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "account",
 		icon: "shield",
 		sub: "Two-factor, passkeys, known devices",
-		words: "security",
+		words: "security & keys",
 	},
 	{
 		id: "keys",
@@ -89,7 +89,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "account",
 		icon: "key",
 		sub: "SSH keys, known hosts, API tokens",
-		words: "security",
+		words: "security & keys",
 	},
 	{
 		id: "names",
