@@ -168,7 +168,7 @@ function Row({
 							) : (
 								<span className="dim">
 									{row.outputLeftOut
-										? "Output left out: the command may reach a secret file or a place outside the project"
+										? "Output left out: the command may reach a secret file or a place outside the project, or neod cannot follow it"
 										: "No output"}
 								</span>
 							)}

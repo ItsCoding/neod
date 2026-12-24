@@ -845,7 +845,7 @@ const REFUSED_SETTINGS =
 const literal = (args: readonly Arg[]) => args.map((a) => a.text);
 /** Long options that lead somewhere else. Most programs take the beginning of a long option for the whole. */
 const LONG =
-	"recursive dereference-recursive directories files0-from files-from compress-program from-file to-file file reference recurse-submodules submodule no-index output global location prefix config netrc input-file execute check target-directory"
+	"recursive dereference-recursive directories files0-from files-from compress-program from-file to-file file reference recurse-submodules submodule untracked no-index output global location prefix config netrc input-file execute check target-directory"
 		.split(" ")
 		.map((name) => `--${name}`);
 const matches = (args: readonly Arg[], pattern: RegExp) =>
@@ -1370,7 +1370,13 @@ const git: Rule = ({ ev, args, state }) => {
 	}
 	if (/^(?:ls-remote|fetch|pull|push|remote)$/.test(sub))
 		if (matches(judged, GIT_ADDRESS)) fail();
-	ev.words(judged, own, { reads: true });
+	// files git does not have either: like any other search through the folder
+	const how: Judging = {
+		reads: true,
+		walks: sub === "grep" && matches(rest, /^--(?:untracked|no-exclude)/),
+	};
+	ev.words(judged, own, how);
+	if (how.walks) ev.here([], own, how);
 	if (sub !== "clone" && sub !== "init") ev.lookup(own, [".git"]);
 };
 

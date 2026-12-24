@@ -39,7 +39,7 @@ const ANSWERS = [
 	{
 		answer: "yes",
 		label: "Yes",
-		hint: "Messages, answers, commands and file changes. Files only read: the name. Known secrets and what .env and key files hold are cut here first; this finds much, not everything.",
+		hint: "Messages, answers, commands and file changes. Files only read: the name. Commands that reach another folder: the program’s name. Known secrets and what .env and key files hold are cut here first; this finds much, not everything.",
 	},
 	{
 		answer: "facts",

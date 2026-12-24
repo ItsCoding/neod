@@ -50,7 +50,7 @@ app, per computer.
 Only from projects with a Yes:
 
 - your messages and Claude's answers,
-- commands and what they printed,
+- commands and what they printed, where they stay in the project ([below](#what-a-command-printed)),
 - file changes (the old and new text),
 - the **names** of files that were only read.
 
@@ -60,56 +60,78 @@ Only from projects with a Yes:
 - Anything written while there was no Yes (see above), and anything from a folder without one.
 - Rows of a kind the plugin does not know.
 
+### One row, one project
+
+What a conversation says belongs to the project it was written in, and to no other:
+
+- **A command or a tool that reaches any other folder sends its name only**, also when that folder has a Yes itself: its own
+  sessions keep its content.
+- **A session that goes on in another project** belongs to that project from then on, with that project's answer. Without a
+  Yes there, nothing of that part is sent.
+- What other projects on the computer keep in their secret files is cut out of this one's rows too (the 20 used last), and so
+  is what stands in such files of a folder the conversation reached.
+
 ### Secret files
 
-A file is secret by its name or its folder: `.env` files, key and certificate files, `.ssh`, `.aws`, `.kube`, `.gnupg`, what
+A file is secret by its name or its folder: `.env` files, key files, `.ssh`, `.aws`, `.kube`, `.gnupg`, what
 stands in a folder named `secrets` (not source code or documents there), WireGuard and Terraform variable files, cloud account
 files, Ansible vaults, password databases, `/etc/shadow` and the like. A link counts as what it leads to.
 
 - A change to such a file is not sent. A file that was only read is kept as its name; of a search in it, not what was
   searched for.
-- A command that names such a file and does more than read it sends **its program's name only**: no command line, no output.
+- A command that names such a file and does more than read it, or that would show what is in one on its way through a folder,
+  sends **its program's name only**: no command line, no output.
 - **neod's plugin reads the project's secret files on the computer** (also those of the repository's other working trees)
-  and cuts what they hold from everything that is about to be sent: every line of them that appears whole, and every value
-  of 6 characters or more wherever it stands, also written as base64 or URL encoded. A value that is an ordinary word or
-  address (`true`, `localhost`, `3000`, the project's own name and the like) is cut only where its whole line appears. The
-  values are never stored, logged or sent, not even as a hash. They are read anew for every sending.
-- When such a file cannot be read, is larger than 256 KiB, or there are more than 200 files or 4 MiB of them, the output of
-  commands is held back and the conversation says so.
+  and cuts what they hold from everything that is about to be sent:
+  - every line of 6 characters or more that appears whole;
+  - every value of 6 characters or more that is not an ordinary word, a short number or an address, wherever it stands;
+  - every value of 4 characters or more under a name that says it is secret (`password`, `token`, `key` and the like);
+  - the password in a connection string, private keys line by line, and of a long key also its beginning (12 characters or
+    more).
+
+  They are also found written as base64, URL encoded, and as JSON, HTML or a shell writes them. A word such as `true`,
+  `database` or `localhost`, and the project's own name, are cut only as part of their whole line. Public certificates are no
+  secret. The values are never stored, logged or sent, not even as a hash. They are read anew for every sending, and again
+  during a long one.
+- Settings files (`appsettings.json`, `compose.yaml`, `application.yml`, `settings.json` and the like) are ordinary files, but
+  a value in them that is surely a secret is cut the same way.
+- **When a `.env` file is there and cannot be read**, nothing of the project is sent until it can. Claude Code says so in the
+  terminal, and what waits is sent afterwards. Any other secret file that cannot be read, or that is too large (256 KiB, a
+  `.env` file 2 MiB) or one too many (200 files or 4 MiB, `.env` files and accounts first), holds back only the commands that
+  touch it.
 - For values that are in no file any more (an old version in git, say): in what a command printed, a line `NAME=value` or
   `NAME: value` with the name in capitals keeps the name and loses the value, on the computer and again on neod.
 - What stands under a secret file's name is cut too: the parts of a diff that belong to it (`git diff`, `git show`,
   `diff -r`, ...), the lines a search found in it, and what stands under its name as a heading. Where it is not clear where
   such a part ends, more is cut.
 - A command that prints the environment or a filled-in configuration (`env`, `printenv`, `set`, `export -p`,
-  `docker compose config`, `docker inspect`, `systemctl show`, `kubectl get secret`, `helm template`, `terraform output`, a
-  one-line program that reads the environment, and more of the kind) is kept without what it printed.
+  `docker compose config`, and more of the kind) is kept without what it printed.
 
 ### What a command printed
 
-A command is judged by the places it reaches: the folders and files it names (`~` and `$HOME` are your home folder), the
-folders of `cd`, `pushd`, `git -C`, `make -C`, `npm --prefix` and the like, the folders a search walks through, and where
-links lead. The strictest place counts, and **what neod cannot say for certain counts as outside**.
+The plugin reads a command the way the shell does, word by word, and knows some 300 programs: which of their words are files
+or folders, which go through folders, and which run something else. **What it does not understand is sent as the program's
+name only**, and so is every program it does not know. That name comes from a fixed list; anything else is written as
+"a command". No piece of the command itself is ever used for it.
 
-| It reaches | What is sent |
+| The command | What is sent |
 | --- | --- |
-| Only the project, other folders with a Yes, or `/usr`, `/bin`, `/sbin`, `/lib`, `/proc`, `/sys`, `/dev` | The command and what it printed |
-| A temporary folder (`/tmp` and the like, not one inside your home folder), outside any git repository there | The command and what it printed |
-| `/etc`, or a folder that has a folder answered No below it | The command, without what it printed |
-| A folder without a Yes, another git repository inside the project without its own Yes, `/opt`, `/srv`, `/var`, `/mnt`, `/Volumes`, the rest of your home folder, a folder added with `/add-dir` | **The program's name only** |
-| Anything neod cannot say for certain (see below) | **The program's name only** |
+| Reaches only the project, `/usr`, `/bin`, `/sbin`, `/lib`, `/sys` (`/usr/local` only its programs), or a temporary file it wrote itself | The command and what it printed |
+| Prints the environment, or a variable the command did not set itself | The command, without what it printed |
+| Reaches any other folder: another project, another git repository or project inside this one, a temporary folder, `/etc`, `/opt`, `/srv`, `/var`, `/mnt`, the rest of your home folder, a folder added with `/add-dir`, or a link that leads there | **The program's name only** |
+| Shows what the whole computer or an account has: `ps`, `docker ps`, `gh api`, `kubectl`, `systemctl`, `git config`, database clients | **The program's name only** |
+| Is not understood: `eval`, `xargs`, functions, `` `…` ``, `<(…)`, a variable whose value is not known, `ssh`, `docker exec` | **The program's name only** |
 
-neod cannot say for certain what a command reaches when it has a variable other than your home folder, `$(...)` or
-backticks, an unquoted `*`, `?`, `[` or `{`, another user's `~name`, `eval` or `xargs`, `find -exec` with a program that
-reads, a program given on the line (`node -e`, `python -c`), or runs on another machine or in a container (`ssh`,
-`docker exec`, `kubectl exec`), or takes what it reads from elsewhere (`history`, the journal, the clipboard).
+`~`, `$HOME` and `$PWD`, variables the command sets, loops, `$(…)`, `cd`, `git -C`, `make -C`, `npm --prefix` and links are
+followed. A pattern such as `src/**/*.ts` is followed when its fixed beginning lies in the project and no other repository
+or project lies below it. Of a program on the line (`python -c`, `node -e`), only short ones that open files by their name
+are understood.
 
 A word in quotes that starts with `/` counts as a place only when its first folder exists on the computer, so `'/api/users'`
-or a search pattern is not one. A file that Claude changed or read outside the project is kept as its name only, also in
-`/etc` and in the temporary folder; of a search there, the tool's name.
+or a search pattern is not one. Of a file that Claude read, searched or changed outside the project, only the tool's name is
+kept, not the file's.
 
-Where the conversation says "Output left out: the command may reach a secret file or a place outside the project", one of
-these rules held the output back.
+Where the conversation says "Output left out", one of these rules held the output back.
 
 ### What these rules do not see
 
@@ -117,16 +139,18 @@ Cutting by value and by name **finds much, not everything**. What still goes to 
 
 - A value that a program changed or split before showing it (cut into pieces, reversed, encrypted, compressed, written one
   letter a line), or that stands in a picture.
-- A value that is only in a file with an ordinary name (`config.yaml`, a source file) and has no known shape and no name in
+- A value that is only in a file with an ordinary name (`notes.txt`, a source file) and has no known shape and no name in
   capitals next to it.
-- A value shorter than 6 characters, or an ordinary word or address, shown anywhere but as its whole line.
-- Secret files in folders the plugin does not look into (`node_modules`, `build`, `dist`, `target`, `.git`, `coverage`,
-  virtual environments and caches), outside the project, or deleted before the sending: what they held is caught only by
-  the other rules.
+- A value that reads like an ordinary word, a short number or an address under a name that says nothing, shown anywhere but
+  as its whole line.
+- Secret files in folders the plugin does not look into (`node_modules`, `.git`, virtual environments and caches; of `build`,
+  `dist`, `target` and `coverage` only the files that lie directly in them), in places outside the project that no command of
+  the conversation reached, or deleted before the sending: what they held is caught only by the other rules.
 - **An answer or a message that quotes something read elsewhere is sent as it was written**, also from a file outside the
-  project.
-- What a command prints that reads other places by itself (a script, a test run, `gh api`, `docker compose logs`) is judged
-  by the words of the command only.
+  project. Only what secret files hold is cut out of it.
+- What a command prints that reads other places by itself (a script, a test run, `make`, `docker compose logs`) is judged by
+  the words of the command only. The same holds for a file that was copied into the project: it is the project's then.
+- The rules look at the files and links as they are when the row is sent, moments after the command ran.
 
 Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a
 second time on neod. **This finds much, not everything.** A secret with no known shape, no name next to it and in no secret

@@ -479,6 +479,10 @@ export const SECRET: readonly Row[] = [
 	["python3 -c \"print(open('.env').read())\"", "only python3"],
 	["base64 certs/server.key", "only base64"],
 	["awk 1 .dev.vars", "only awk"],
+	["git grep --untracked KEY", "only git"],
+	["git grep --untr KEY; true", "only git"],
+	["cksum .e*", "only cksum"],
+	["md5sum linked.env", "only md5sum"],
 ];
 
 /** In a project with a repository of its own below it (`vendor/clientx`), and one answered on its own (`packages/other`). */

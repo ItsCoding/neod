@@ -305,12 +305,13 @@ export function claudeCode(
 		});
 	};
 	// a link leads on for what is below it too, the longest one first
-	const real = (path: string): string => {
+	const real = (path: string, hops = 0): string => {
+		// the link that stands first in the path is followed first, and what it leads to may be one again
 		for (const [from, to] of [...pc.links].sort(
-			([a], [b]) => b.length - a.length,
+			([a], [b]) => a.length - b.length,
 		))
-			if (path === from || path.startsWith(`${from}/`))
-				return `${to}${path.slice(from.length)}`;
+			if (hops < 20 && (path === from || path.startsWith(`${from}/`)))
+				return real(`${to}${path.slice(from.length)}`, hops + 1);
 		return path;
 	};
 	const isDir = (path: string) =>

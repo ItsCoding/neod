@@ -603,10 +603,11 @@ function Cards({
 			<Banner title="Secrets">
 				Known forms of keys, tokens, passwords and private keys, and what the
 				project’s .env files and key files hold, are removed on the computer
-				before anything is sent. This finds much, not everything: a value that a
-				program changed or split, that stands in a picture, or that is only in a
-				file with an ordinary name can still go. An answer that quotes any other
-				file Claude read is sent as it was written.
+				before anything is sent. Of a command that reaches another folder, only
+				the program’s name is sent. This finds much, not everything: a value
+				that a program changed or split, that stands in a picture, or that is
+				only in a file with an ordinary name can still go. An answer that quotes
+				any other file Claude read is sent as it was written.
 			</Banner>
 
 			{open?.type === "move" ? (
