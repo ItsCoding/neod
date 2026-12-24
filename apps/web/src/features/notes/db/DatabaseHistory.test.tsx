@@ -260,6 +260,27 @@ describe("the deleted entries", () => {
 		await screen.findByText("Entry restored");
 	});
 
+	it("are deleted for good only after a question, and that has no Undo", async () => {
+		await mount({ history: "deleted" }, gone);
+		const dialog = await deletedDialog();
+		await within(dialog).findByText("Order tiles");
+		await press("Delete Order tiles for good", dialog);
+		const question = await screen.findByRole("dialog", {
+			name: "Delete for good?",
+		});
+		expect(within(question).getByText(/cannot be undone/)).toBeTruthy();
+		expect(api.state.entries.get(first().id)).toBeDefined();
+		await press("Delete for good", question);
+		await waitFor(() =>
+			expect(api.state.entries.get(first().id)).toBeUndefined(),
+		);
+		await within(dialog).findByText("No entry was deleted.");
+		await screen.findByText("Entry deleted for good");
+		expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+		await userEvent.keyboard("{Control>}z{/Control}");
+		expect(api.state.entries.get(first().id)).toBeUndefined();
+	});
+
 	it("come 100 at a time", async () => {
 		await mount({ history: "deleted" }, (fake) => {
 			fake.deletedPageSize = 1;
@@ -278,7 +299,7 @@ describe("the deleted entries", () => {
 		const dialog = await deletedDialog();
 		await within(dialog).findByText("Order tiles");
 		expect(
-			within(dialog).queryByRole("button", { name: /Bring back/ }),
+			within(dialog).queryByRole("button", { name: /Bring back|for good/ }),
 		).toBeNull();
 	});
 });

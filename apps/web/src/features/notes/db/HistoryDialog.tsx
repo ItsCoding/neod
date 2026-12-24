@@ -65,6 +65,7 @@ export function HistoryDialog({
 	restored,
 	stillDeleted,
 	onBringBack,
+	onPurge,
 	onView,
 	onClose,
 }: {
@@ -85,6 +86,7 @@ export function HistoryDialog({
 	/** False for an entry that this device just brought back. */
 	stillDeleted(entryId: string): boolean;
 	onBringBack(entryId: string): void;
+	onPurge(entryId: string): void;
 	onView(view: HistoryView): void;
 	onClose(): void;
 }) {
@@ -145,6 +147,7 @@ export function HistoryDialog({
 							locked={locked}
 							now={now}
 							onBringBack={onBringBack}
+							onPurge={onPurge}
 							online={online}
 							rev={rev}
 							stillDeleted={stillDeleted}
@@ -457,6 +460,7 @@ function DeletedList({
 	now,
 	stillDeleted,
 	onBringBack,
+	onPurge,
 }: {
 	id: string;
 	rev: number;
@@ -465,7 +469,12 @@ function DeletedList({
 	now: number;
 	stillDeleted(entryId: string): boolean;
 	onBringBack(entryId: string): void;
+	/** Deletes the entry for good. */
+	onPurge(entryId: string): void;
 }) {
+	const [asked, setAsked] = useState<{ id: string; title: string } | null>(
+		null,
+	);
 	const api = useNotesApi().db;
 	const list = useInfiniteQuery({
 		queryKey: dbHistoryKeys.deleted(id),
@@ -510,13 +519,25 @@ function DeletedList({
 								<span className="db-log-title">{entry.title}</span>
 							</div>
 							{locked ? null : (
-								<Button
-									aria-label={`Bring back ${entry.title}`}
-									onClick={() => onBringBack(entry.id)}
-									size="sm"
-								>
-									Bring it back
-								</Button>
+								<div className="db-log-acts">
+									<Button
+										aria-label={`Delete ${entry.title} for good`}
+										disabled={!online}
+										icon="trash"
+										iconOnly
+										onClick={() => setAsked(entry)}
+										size="sm"
+										title="Delete for good"
+										variant="ghost"
+									/>
+									<Button
+										aria-label={`Bring back ${entry.title}`}
+										onClick={() => onBringBack(entry.id)}
+										size="sm"
+									>
+										Bring it back
+									</Button>
+								</div>
 							)}
 						</li>
 					))}
@@ -532,6 +553,17 @@ function DeletedList({
 					Load 100 more
 				</Button>
 			) : null}
+			<ConfirmDialog
+				confirmLabel="Delete for good"
+				danger
+				message={`“${asked?.title ?? ""}” and its page are removed. This cannot be undone.`}
+				onConfirm={async () => {
+					if (asked) onPurge(asked.id);
+				}}
+				onOpenChange={(open) => !open && setAsked(null)}
+				open={asked !== null}
+				title="Delete for good?"
+			/>
 		</>
 	);
 }

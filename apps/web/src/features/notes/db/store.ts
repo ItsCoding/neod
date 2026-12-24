@@ -881,7 +881,11 @@ export class DbStore {
 			this.queue.shift();
 			this.take(applied);
 			const stack = job.kind === "undo" ? this.redoStack : this.undoStack;
-			if (applied.inverses.length) stack.push(applied.inverses);
+			// Nothing brings back what was deleted for good.
+			const final = job.commands.some(
+				(c) => c.op === "entry.purge" && c.expect === undefined,
+			);
+			if (applied.inverses.length && !final) stack.push(applied.inverses);
 			if (stack.length > UNDO_STEPS) stack.shift();
 			const skipped = applied.skipped[0];
 			if (skipped) this.say(skipped.message);

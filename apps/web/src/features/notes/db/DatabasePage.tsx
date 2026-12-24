@@ -246,9 +246,13 @@ export function DatabasePage({
 				}
 				if (!message) return;
 				saved.current?.dismiss();
+				// What is deleted for good does not come back.
+				const final = commands.some((c) => c.op === "entry.purge");
 				saved.current = toast(message, {
 					kind: "success",
-					action: { label: "Undo", onClick: () => store.undo() },
+					action: final
+						? undefined
+						: { label: "Undo", onClick: () => store.undo() },
 				});
 			},
 		});
@@ -1397,6 +1401,13 @@ export function DatabasePage({
 							);
 					}}
 					onClose={() => onHistory?.(null)}
+					onPurge={async (entryId) => {
+						if (await store.show(entryId))
+							change(
+								[{ op: "entry.purge", entry: entryId }],
+								"Entry deleted for good",
+							);
+					}}
 					online={db.online}
 					onView={(view) => onHistory?.(view)}
 					readOnly={readOnly}
@@ -1404,7 +1415,9 @@ export function DatabasePage({
 					rev={db.rev}
 					saving={db.saving}
 					schema={schema}
-					stillDeleted={(entryId) => db.entry(entryId)?.deletedAt !== null}
+					stillDeleted={(entryId) =>
+						!db.gone(entryId) && db.entry(entryId)?.deletedAt !== null
+					}
 					store={store}
 					view={history}
 				/>
