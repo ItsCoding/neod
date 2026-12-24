@@ -1219,7 +1219,21 @@ describe("the signed pass", () => {
 				.from(audit)
 				.all()
 				.map((r) => r.action),
-		).toContain("app-login.refused pass-missing");
+		).toContain("app-login.pass-missing");
+	});
+
+	test("a line about it that cannot be written does not close the app", async () => {
+		const w = await createWorld(cleanup, { vaultKey: false });
+		const browser = w.browser();
+		await signInTo(browser);
+		// the next request is due a line again, and the database refuses it
+		w.clock.now += 61_000;
+		w.db.$client.exec(
+			"create trigger audit_full before insert on audit begin select raise(abort, 'full'); end",
+		);
+		const got = await browser.request(appUrl());
+		expect(got.status).toBe(200);
+		expect(got.app).toEqual(WHO);
 	});
 
 	test("neod takes its pass nowhere", async () => {

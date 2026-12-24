@@ -173,7 +173,7 @@ export function createGate(state: AppLoginState): LoginGate {
 		} catch {
 			// the same as no key
 		}
-		state.refuse("pass-missing", ip, client.id);
+		state.passMissing(client.id, ip);
 		return headers;
 	};
 

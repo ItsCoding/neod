@@ -74,6 +74,15 @@ export function createState(deps: AppLoginDeps) {
 	const { db, clock } = deps;
 	const refused = createRefusalAudit(db, clock, "app-login");
 	const written = new Map<string, number>();
+	/** Whether a line under `key` is due: at most one a minute. */
+	const due = (key: string): boolean => {
+		const now = clock();
+		const last = written.get(key);
+		if (last !== undefined && now - last < 60_000) return false;
+		if (written.size >= 1000) written.clear();
+		written.set(key, now);
+		return true;
+	};
 
 	const zoneHost = (label: string): string | null => {
 		const names = deps.names();
@@ -141,17 +150,28 @@ export function createState(deps: AppLoginDeps) {
 			refused(reason, ip, clientId);
 		},
 		signedIn(clientId: string, ip: string): void {
-			const now = clock();
-			const key = `${clientId}|${ip}`;
-			const last = written.get(key);
-			if (last !== undefined && now - last < 60_000) return;
-			if (written.size >= 1000) written.clear();
-			written.set(key, now);
-			writeAudit(db, now, {
+			if (!due(`${clientId}|${ip}`)) return;
+			writeAudit(db, clock(), {
 				action: "app-login.signed-in",
 				target: clientId,
 				ip,
 			});
+		},
+		/**
+		 * The app was opened without the pass. The request is let through, so this is no refusal, and it never throws: whether
+		 * the line can be written changes nothing for the visitor.
+		 */
+		passMissing(clientId: string, ip: string): void {
+			if (!due(`pass|${clientId}`)) return;
+			try {
+				writeAudit(db, clock(), {
+					action: "app-login.pass-missing",
+					target: clientId,
+					ip,
+				});
+			} catch {
+				// a full disk or a locked database: the app opens all the same
+			}
 		},
 	};
 }
