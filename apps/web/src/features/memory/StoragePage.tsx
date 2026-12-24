@@ -170,7 +170,7 @@ function IndexStatus({ storage }: { storage: MemoryStorage }) {
 	return (
 		<div className="mm-gap">
 			<p className="t12 dim">
-				The search index takes {formatBytes(indexBytes)} on neod’s disk.
+				The search index takes {memorySize(indexBytes)} on neod’s disk.
 			</p>
 			{lines.map((line) => (
 				<p className="muted mt8" key={line} role="status">
