@@ -15,6 +15,7 @@ import { type Db, openDb } from "../db/open.js";
 import { appPerson, loginDevice, owner, session, stack } from "../db/schema.js";
 import { ServiceGrants } from "../desktop/grants.js";
 import { createServiceAuthApp } from "../desktop/listener.js";
+import { CHECK_PATH } from "../gateway/caddy-config.js";
 import { saveClient } from "./clients.js";
 import { createAppLogin } from "./wiring.js";
 
@@ -394,12 +395,12 @@ export class Browser {
 			);
 		const check = await listener.inject({
 			method: "GET",
-			url: "/check",
+			url: CHECK_PATH,
 			headers: {
 				...listenerHeaders,
 				"x-forwarded-method": method,
 				"x-forwarded-upgrade": headers.upgrade ?? "",
-				"x-forwarded-uri": path,
+				"x-neo-uri": path,
 			},
 		});
 		// Caddy goes on to the app for a 2xx only; anything else is the answer, as it came

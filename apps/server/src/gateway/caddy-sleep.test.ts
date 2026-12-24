@@ -176,7 +176,7 @@ describe("stack sleep in the gateway configuration", () => {
 			"subroute",
 			"reverse_proxy",
 		]);
-		expect(app.handle[0].rewrite.uri).toBe("/check");
+		expect(app.handle[0].rewrite.uri).toBe("/check/address");
 		expect(kinds(tunnel.routes[0].handle)).toEqual([
 			"headers",
 			"subroute",

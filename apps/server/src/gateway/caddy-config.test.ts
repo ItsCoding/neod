@@ -518,6 +518,9 @@ describe("buildCaddyConfig", () => {
 			for (const proxy of [authProxy, wellKnown])
 				proxy.upstreams = [{ dial: "unix//run/neo/svc-auth.sock" }];
 			delete authProxy.headers.request.set["X-Forwarded-Uri"];
+			// the address travels under a name no visitor can send, and only this path reads it
+			authProxy.headers.request.set["X-Neo-Uri"] = ["{http.request.uri}"];
+			authProxy.rewrite.uri = "/check/address";
 			const appHandlers = expected.handle[0].routes[1].handle;
 			const draftApp = appHandlers[1];
 			// and the policy neo adds also names the app itself (`'self'`), which the draft did not
@@ -644,11 +647,11 @@ describe("buildCaddyConfig", () => {
 			expect(sub[1]?.terminal).toBe(true);
 		});
 
-		test("the auth subrequest sets every forwarded header (set, never add) and rewrites to GET /check", () => {
+		test("the auth subrequest sets every forwarded header (set, never add) and rewrites to GET /check/address", () => {
 			const { auth } = parts(
 				buildCaddyConfig({ ...base, routes: [neoRoute("x")] }),
 			);
-			expect(auth.rewrite).toEqual({ method: "GET", uri: "/check" });
+			expect(auth.rewrite).toEqual({ method: "GET", uri: "/check/address" });
 			expect(Object.keys(auth.headers.request)).toEqual(["set"]);
 			expect(auth.headers.request.set).toEqual({
 				"X-Neo-Listener": ["svc-auth"],
@@ -656,6 +659,7 @@ describe("buildCaddyConfig", () => {
 				"X-Forwarded-Host": ["{http.request.host}"],
 				"X-Forwarded-Method": ["{http.request.method}"],
 				"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"],
+				"X-Neo-Uri": ["{http.request.uri}"],
 			});
 		});
 

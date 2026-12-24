@@ -67,9 +67,9 @@ export const FORWARD_AUTH_PLACEHOLDERS: readonly AllowedPlaceholder[] = [
 		path: set("1.handle.0", "X-Forwarded-Upgrade"),
 		value: "{http.request.header.Upgrade}",
 	},
-	// a `login` address: what was asked for, and who signed in, copied from the check's answer
+	// the address that was asked for; and on a `login` address who signed in, copied from the check's answer
 	{
-		path: set("1.handle.0", "X-Forwarded-Uri"),
+		path: set("1.handle.0", "X-Neo-Uri"),
 		value: "{http.request.uri}",
 	},
 	...COPIED_HEADERS.flatMap((name): AllowedPlaceholder[] => {

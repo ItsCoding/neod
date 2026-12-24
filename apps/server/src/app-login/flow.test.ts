@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { appGrant, audit, session } from "../db/schema.js";
+import { CHECK_PATH } from "../gateway/caddy-config.js";
 import { CODE_TTL_MS } from "./codes.js";
 import {
 	APP,
@@ -443,14 +444,14 @@ describe("addresses and state", () => {
 		const w = await world();
 		for (const host of [`${APP}.`, "nothing.lab.example.net"]) {
 			const answer = await w.doors.listener.inject({
-				url: "/check",
+				url: CHECK_PATH,
 				headers: {
 					"x-neo-listener": "svc-auth",
 					"x-forwarded-host": host,
 					"x-forwarded-method": "GET",
 					"x-forwarded-upgrade": "",
 					"x-forwarded-for": HOME_IP,
-					"x-forwarded-uri": "/",
+					"x-neo-uri": "/",
 					"sec-fetch-mode": "navigate",
 					"sec-fetch-dest": "document",
 				},
@@ -638,14 +639,14 @@ describe("who passes, and what the app is told", () => {
 		const send = async (uri: string) =>
 			(
 				await w.doors.listener.inject({
-					url: "/check",
+					url: CHECK_PATH,
 					headers: {
 						"x-neo-listener": "svc-auth",
 						"x-forwarded-host": APP,
 						"x-forwarded-method": "GET",
 						"x-forwarded-upgrade": "",
 						"x-forwarded-for": HOME_IP,
-						"x-forwarded-uri": uri,
+						"x-neo-uri": uri,
 					},
 				})
 			).statusCode;
@@ -668,6 +669,31 @@ describe("who passes, and what the app is told", () => {
 		])
 			expect(await send(uri), uri).toBe(401);
 		expect(stranger).toBeDefined();
+	});
+
+	test("only the address that neod's configuration wrote opens a path", async () => {
+		const w = await world();
+		w.setPolicy("immich", { openPaths: ["/", "/api/*"] });
+		const ask = async (url: string, extra: Record<string, string>) =>
+			(
+				await w.doors.listener.inject({
+					url,
+					headers: {
+						"x-neo-listener": "svc-auth",
+						"x-forwarded-host": APP,
+						"x-forwarded-method": "GET",
+						"x-forwarded-upgrade": "",
+						"x-forwarded-for": HOME_IP,
+						...extra,
+					},
+				})
+			).statusCode;
+		expect(await ask(CHECK_PATH, { "x-neo-uri": "/api/x" })).toBe(204);
+		// no address, and one under a name a request of its own could carry
+		expect(await ask(CHECK_PATH, {})).toBe(401);
+		expect(await ask(CHECK_PATH, { "x-forwarded-uri": "/api/x" })).toBe(401);
+		expect(await ask("/check", { "x-neo-uri": "/api/x" })).toBe(401);
+		expect(await ask("/check", { "x-forwarded-uri": "/" })).toBe(401);
 	});
 });
 

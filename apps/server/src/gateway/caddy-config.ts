@@ -80,6 +80,13 @@ export const TUNNEL_DEFAULT_PORT = 8444;
 export const SVC_AUTH_DEFAULT_SOCKET = "/run/neo/svc-auth.sock";
 /** The `X-Neo-Listener` value Caddy writes on a request to the service-auth listener. */
 export const SVC_AUTH_LISTENER = "svc-auth";
+
+/**
+ * Where Caddy asks about a request. Only here does neod read `X-Neo-Uri`: each route with this path removes what a
+ * visitor sent under `X-Neo-*` and writes it itself. A check on plain `/check` comes with no address.
+ */
+export const CHECK_PATH = "/check/address";
+
 /** The grant cookie of a desktop-only app (a `__Host-` cookie: Secure, host-only, Path=/). */
 export const SVC_COOKIE = "__Host-neo_svc";
 /** The path prefix on a desktop-only host that belongs to neo's listener and never reaches the app. */
@@ -461,7 +468,7 @@ function svcAuthProxy(
 /**
  * The route of a desktop-only app (`auth: "neo"`): one `subroute` handler (M0, `desktop-forward-auth-spike.md` section 3).
  * 1. `/.well-known/neo-desktop/*` goes to neo's listener and never to the app (the ticket exchange).
- * 2. Everything else asks the listener first (`GET /check` with the original method, host, URI and upgrade). Only a 2xx
+ * 2. Everything else asks the listener first (`GET /check/address` with the original method, host, URI and upgrade). Only a 2xx
  *    continues; every other answer (and a dead, hung or garbling listener) is written to the client as it came and the
  *    app is never asked. The `handle_response` must match the 2xx class and nothing else: a matcher for 4xx or none at
  *    all is an authentication bypass (the denial matrix of the real-host spike sees both).
@@ -494,10 +501,11 @@ function desktopOnlyRoute(
 		...svcAuthProxy(svcAuthSocket, {
 			"X-Forwarded-Method": ["{http.request.method}"],
 			"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"],
-			// neod decides about open paths and where a sign-in ends by the address as it was asked for
-			...(login ? { "X-Forwarded-Uri": ["{http.request.uri}"] } : {}),
+			// The address as it was asked for: open paths and where a sign-in ends go by it. Every protected route
+			// writes it, so an address whose sign-in changed is served rightly by the route that is still loaded.
+			"X-Neo-Uri": ["{http.request.uri}"],
 		}),
-		rewrite: { method: "GET", uri: "/check" },
+		rewrite: { method: "GET", uri: CHECK_PATH },
 		handle_response: [
 			{
 				match: { status_code: [2] },

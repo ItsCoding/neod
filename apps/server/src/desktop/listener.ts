@@ -3,9 +3,14 @@ import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import type { IncomingHttpHeaders } from "node:http";
 import { dirname } from "node:path";
 import { isSafeNextPath, type Network } from "@neo/shared";
-import fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import fastify, {
+	type FastifyInstance,
+	type FastifyReply,
+	type FastifyRequest,
+} from "fastify";
 import type { GateAnswer, LoginGate } from "../app-login/gate.js";
 import {
+	CHECK_PATH,
 	LOGIN_WELL_KNOWN,
 	SVC_AUTH_LISTENER,
 	SVC_COOKIE,
@@ -71,7 +76,7 @@ const header = (value: string | string[] | undefined): string | undefined =>
  * sets `X-Neo-Listener: svc-auth` itself and replaces a client's value; a request without it (a direct hit on the port) is
  * refused. Host, method and upgrade come from the `X-Forwarded-*` headers Caddy writes, never from the request line.
  *
- * - `GET /check` is Caddy's auth subrequest for every request of a desktop-only host, websocket upgrades included: 204
+ * - `GET /check/address` is Caddy's auth subrequest for every request of a protected host, websocket upgrades included: 204
  *   allows, anything else is written to the client as sent. It does one in-memory lookup and one indexed session lookup,
  *   and logs nothing (the original query string travels with it).
  * - `GET /.well-known/neo-desktop/enter?t=<ticket>&next=<path>` exchanges a ticket for the grant cookie.
@@ -158,7 +163,11 @@ export async function createServiceAuthApp(
 	const passOn = (reply: FastifyReply, answer: GateAnswer) =>
 		reply.code(answer.status).headers(answer.headers).send(answer.body);
 
-	app.get("/check", async (request, reply) => {
+	const check = async (
+		request: FastifyRequest,
+		reply: FastifyReply,
+		uri: string,
+	) => {
 		const host = header(request.headers["x-forwarded-host"])?.toLowerCase();
 		const method = header(request.headers["x-forwarded-method"]);
 		const upgrade = header(request.headers["x-forwarded-upgrade"]);
@@ -170,7 +179,7 @@ export async function createServiceAuthApp(
 			host,
 			ip,
 			method,
-			uri: header(request.headers["x-forwarded-uri"]) ?? "/",
+			uri,
 			upgrade: upgrade.trim() !== "",
 		});
 		if (login)
@@ -189,7 +198,12 @@ export async function createServiceAuthApp(
 		});
 		if (result.ok) return reply.code(204).send();
 		return send(reply, result.status, result.reason, result.clearCookie);
-	});
+	};
+	// An address nobody vouches for is no address: nothing is open by it, and a sign-in ends at "/".
+	app.get("/check", (request, reply) => check(request, reply, ""));
+	app.get(CHECK_PATH, (request, reply) =>
+		check(request, reply, header(request.headers["x-neo-uri"]) ?? ""),
+	);
 
 	app.get(`${SVC_WELL_KNOWN}enter`, async (request, reply) => {
 		const refuse = (reason: string) => {

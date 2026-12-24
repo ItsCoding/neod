@@ -144,14 +144,14 @@ const NAVIGATE = {
 	"sec-fetch-dest": "document",
 	"x-forwarded-for": "192.168.1.50",
 };
-const atCheck = (cookie?: string, path = "/check") =>
+const atCheck = (cookie?: string, path = "/check/address") =>
 	via(check, path, {
 		...NAVIGATE,
 		"x-neo-listener": "svc-auth",
 		"x-forwarded-host": APP,
 		"x-forwarded-method": "GET",
 		"x-forwarded-upgrade": "",
-		"x-forwarded-uri": "/albums?x=1",
+		"x-neo-uri": "/albums?x=1",
 		...(cookie ? { cookie } : {}),
 	});
 const atSignIn = (path: string, cookie?: string) =>
@@ -245,7 +245,7 @@ describe("with the feature app-login and no desktop", () => {
 		const byHost = (name: string) =>
 			routes.find((r) => r.match?.[0]?.host?.[0] === name);
 		expect(JSON.stringify(byHost(LOGIN))).toContain(`unix/${signIn}`);
-		expect(JSON.stringify(byHost(APP))).toContain("X-Forwarded-Uri");
+		expect(JSON.stringify(byHost(APP))).toContain("X-Neo-Uri");
 	}, 30_000);
 
 	test("/oidc is a 404", async () => {

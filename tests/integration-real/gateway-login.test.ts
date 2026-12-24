@@ -267,7 +267,7 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 		sh(`rm -f ${DIR}/auth.log`);
 		visit("full", FORGED);
 		const asked = sh(`cat ${DIR}/auth.log`).split("\n");
-		expect(asked.some((l) => l.startsWith("X-Forwarded-Uri: /photos"))).toBe(
+		expect(asked.some((l) => l.startsWith("X-Neo-Uri: /photos"))).toBe(
 			true,
 		);
 		expect(identityIn(asked)).toEqual([]);

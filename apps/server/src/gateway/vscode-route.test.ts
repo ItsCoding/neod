@@ -351,7 +351,7 @@ describe("the gateway", () => {
 		const config = JSON.stringify(await caddy.config());
 		expect(config).toContain("code-neo.lab.example.test");
 		// the auth subrequest to neo's service-auth socket is in front of the upstream
-		expect(config).toContain('"uri":"/check"');
+		expect(config).toContain('"uri":"/check/address"');
 		expect(config).toContain(
 			'"dial":"unix//var/lib/neo-gateway/vscode/host.sock"',
 		);
@@ -513,14 +513,14 @@ describe("the Caddy configuration", () => {
 	test("a VS Code route is desktop-only even if its stored auth says none (fail closed)", () => {
 		const open = routeFor(buildCaddyConfig(input("none", OWNER)));
 		const closed = routeFor(buildCaddyConfig(input("neo", OWNER)));
-		expect(open).toContain('"uri":"/check"');
+		expect(open).toContain('"uri":"/check/address"');
 		expect(open).toContain("/.well-known/neo-desktop/");
 		expect(open).toBe(closed);
 		// the same stored value on an ordinary route is served openly: the difference is the kind
 		const ordinary = routeFor(
 			buildCaddyConfig(input("none", { kind: "stack", id: "notes" })),
 		);
-		expect(ordinary).not.toContain('"uri":"/check"');
+		expect(ordinary).not.toContain('"uri":"/check/address"');
 	});
 
 	test("it carries neod's frame-ancestors and a dial of the socket, and is never on the tunnel server", () => {

@@ -99,13 +99,16 @@ describe("a login address", () => {
 		]);
 	});
 
-	test("hands the check the address that was asked for, written by Caddy", () => {
-		expect(check(host).headers.request.set["X-Forwarded-Uri"]).toEqual([
-			"{http.request.uri}",
-		]);
-		expect(
-			check("grafana.lab.example.net").headers.request.set["X-Forwarded-Uri"],
-		).toBeUndefined();
+	test("hands every check the address that was asked for, written by Caddy", () => {
+		for (const name of [host, "grafana.lab.example.net"]) {
+			expect(check(name).rewrite, name).toEqual({
+				method: "GET",
+				uri: "/check/address",
+			});
+			expect(check(name).headers.request.set["X-Neo-Uri"], name).toEqual([
+				"{http.request.uri}",
+			]);
+		}
 	});
 
 	test("copies who signed in from a 2xx answer only, each header only when the answer has it", () => {
@@ -181,7 +184,7 @@ describe("a login address", () => {
 		expect(() => assertNoPlaceholders(elsewhere, allowed)).toThrow();
 		const uri = structuredClone(config) as Json;
 		servers(uri).internal.routes[0].handle.at(-1).headers.request.set[
-			"X-Forwarded-Uri"
+			"X-Neo-Uri"
 		] = ["{http.request.uri}"];
 		expect(() => assertNoPlaceholders(uri, allowed)).toThrow();
 	});
