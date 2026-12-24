@@ -37,6 +37,9 @@ export interface BackupLayer {
 const reason = (error: unknown): string =>
 	error instanceof Error ? error.message : "unknown error";
 
+const NOT_KEPT =
+	"This backup was not kept. The next one starts from the beginning";
+
 /** The watchdog's refusal; how it ends is added once the merge is over. */
 export class PoolFull extends NeoError {
 	constructor(free: number, overlay: number) {
@@ -86,7 +89,7 @@ export function localLayer(
 			if (failure instanceof PoolFull)
 				throw new NeoError(
 					"CONFLICT",
-					`${failure.message}; neod stopped the backup and ${mergeFailure ? "could not merge the machine's disks yet (it tries again within the hour)" : "merged the machine's disks again"}. Free up space, or back it up while it is shut down`,
+					`${failure.message}; neod stopped the backup and ${mergeFailure ? "could not merge the machine's disks yet (it tries again within the hour)" : "merged the machine's disks again"}. ${NOT_KEPT}. Free up space, or back it up while it is shut down`,
 				);
 			if (failure) throw failure;
 			// a layer was there when the disks were read and is gone now: somebody else wrote it into the file that was read
@@ -100,8 +103,8 @@ export function localLayer(
 					"UNAVAILABLE",
 					// commands for the owner would be cut in a job's message: Home has room for them, and shows the refusal
 					mergeFailure instanceof OwnerStep
-						? "The backup was read, but the machine's disks could not be merged. Home says why and what to do"
-						: `The backup was read, but merging the machine's disks failed: ${reason(mergeFailure)}. neod tries again within the hour`,
+						? `The backup was read, but the machine's disks could not be merged. Home says why and what to do. ${NOT_KEPT}`
+						: `The backup was read, but merging the machine's disks failed: ${reason(mergeFailure)}. neod tries again within the hour. ${NOT_KEPT}`,
 				);
 		},
 	};
@@ -119,9 +122,6 @@ export class LayerGone extends NeoError {
 
 /** What a box wrote goes into words the owner reads: printable characters only. */
 const plain = (text: string): string => text.replace(/[^\x20-\x7e]/g, "?");
-
-const NOT_KEPT =
-	"This backup was not kept. The next one starts from the beginning";
 
 /** Why a finished layer of a box does not give a backup, or null when it does (merged, and because this job asked). */
 function refusalOf(

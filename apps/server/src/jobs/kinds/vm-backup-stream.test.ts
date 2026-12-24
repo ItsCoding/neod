@@ -327,7 +327,7 @@ describe("a running machine", () => {
 		const { view } = await run(WIN);
 		expect(view.state).toBe("failed");
 		expect(view.message).toBe(
-			"The backup was read, but merging the machine's disks failed: block job failed. neod tries again within the hour",
+			"The backup was read, but merging the machine's disks failed: block job failed. neod tries again within the hour. This backup was not kept. The next one starts from the beginning",
 		);
 		expect(partsOfRepo()).toHaveLength(2);
 		expect(heads()).toEqual([]);
@@ -342,7 +342,7 @@ describe("a running machine", () => {
 		const { view } = await run(WIN);
 		expect(view.state).toBe("failed");
 		expect(view.message).toBe(
-			"The backup was read, but the machine's disks could not be merged. Home says why and what to do",
+			"The backup was read, but the machine's disks could not be merged. Home says why and what to do. This backup was not kept. The next one starts from the beginning",
 		);
 		expect(heads()).toEqual([]);
 	});
@@ -355,7 +355,7 @@ describe("a running machine", () => {
 		);
 		const { view } = await run(WIN);
 		expect(view.message).toBe(
-			"The backup was read, but merging the machine's disks failed: cannot acquire state change lock. neod tries again within the hour",
+			"The backup was read, but merging the machine's disks failed: cannot acquire state change lock. neod tries again within the hour. This backup was not kept. The next one starts from the beginning",
 		);
 	});
 
@@ -382,7 +382,7 @@ describe("the watchdog", () => {
 		const { view } = await run(WIN);
 		expect(view.state).toBe("failed");
 		expect(view.message).toMatch(
-			/^The machine wrote 0\.0 GiB while it was being backed up and the disk that holds the VM pool got too full \(0\.0 GiB free\); neod stopped the backup and merged the machine's disks again\./,
+			/^The machine wrote 0\.0 GiB while it was being backed up and the disk that holds the VM pool got too full \(0\.0 GiB free\); neod stopped the backup and merged the machine's disks again\. This backup was not kept\. The next one starts from the beginning\. Free up space, or back it up while it is shut down$/,
 		);
 		expect(await onLayer(WIN)).toEqual([]);
 		expect(snapshots()).toEqual([]);
