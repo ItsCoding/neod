@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { calculateJwkThumbprint } from "jose";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { appPassKey, sealedSecret } from "../db/schema.js";
@@ -48,6 +48,15 @@ describe("the keys that sign the pass", () => {
 		expect(w.rows()).toHaveLength(1);
 		expect(w.secrets.has(`${PASS_KEY_PREFIX}${first?.kid}`)).toBe(true);
 		expect(w.keys.usable()).toBe(true);
+	});
+
+	test("a key that is there is found with one read of the database", async () => {
+		const w = world();
+		await w.keys.signing();
+		const reads = vi.spyOn(w.db, "select");
+		expect(await w.keys.signing()).not.toBeNull();
+		expect(reads).toHaveBeenCalledTimes(1);
+		reads.mockRestore();
 	});
 
 	test("two first uses at the same moment make one key", async () => {

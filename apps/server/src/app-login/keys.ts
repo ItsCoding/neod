@@ -131,8 +131,12 @@ export function createPassKeys(
 		async signing() {
 			if (!secrets.available) return null;
 			try {
-				if (!signer(rows(), clock())) await first();
-				const row = signer(rows(), clock());
+				// this runs for every file of every app: the table is read once, and again only after the first key
+				let row = signer(rows(), clock());
+				if (!row) {
+					await first();
+					row = signer(rows(), clock());
+				}
 				if (!row) return null;
 				let key = opened.get(row.id);
 				if (!key) {
