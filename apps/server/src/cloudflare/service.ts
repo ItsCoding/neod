@@ -710,6 +710,11 @@ export class CloudflareService {
 		return aud ? { aud, verifier } : null;
 	}
 
+	/** The public names whose Access application neod could not read, by row id: it refuses their visitors. */
+	unreadableNames(): string[] {
+		return this.audiences.failing();
+	}
+
 	private verifier(): JwtVerifier | null {
 		const team = this.settings().teamDomain;
 		if (!team) return null;

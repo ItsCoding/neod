@@ -2340,6 +2340,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					gateway.routes(),
 					passKeys?.usable(),
 					gateway.applyFailed(),
+					cloudflareRef?.unreadableNames(),
 				),
 			);
 			appLogin.panel(app, (request) => networkOfRequest(request));

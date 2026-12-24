@@ -1061,9 +1061,9 @@ describe("permissions and the token", () => {
 		expect(codes(list)).toEqual(["token.invalid"]);
 		expect(list[0]?.severity).toBe("error");
 		// Home already has an item for it: it is not repeated
-		expect(
-			svc.attention().filter((a) => a.id.includes("token")),
-		).toHaveLength(1);
+		expect(svc.attention().filter((a) => a.id.includes("token"))).toHaveLength(
+			1,
+		);
 	});
 
 	test("no finding, audit line, error or setting holds a token or a tunnel token", async () => {

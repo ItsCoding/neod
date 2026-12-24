@@ -1,23 +1,66 @@
 import type { AttentionItem, GatewayRoute } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { stack } from "../db/schema.js";
+import { publicHostname, stack } from "../db/schema.js";
 import { stackHref } from "../stacks/attention.js";
 import { clientOf } from "./clients.js";
+import { heldOf, stateOfRow } from "./public-tell.js";
 import { identityHeld } from "./settings.js";
+
+/** The stacks' and machines' names behind Cloudflare Access that neod is asked about: held, or not checkable. */
+function publicItems(db: Db, unreadable: readonly string[]): AttentionItem[] {
+	return db
+		.select()
+		.from(publicHostname)
+		.where(eq(publicHostname.enabled, true))
+		.all()
+		.flatMap((row): AttentionItem[] => {
+			if (row.kind !== "stack" && row.kind !== "machine") return [];
+			const state = stateOfRow(db, row);
+			if (state.mode !== "access") return [];
+			const name = row.stackId
+				? db.select().from(stack).where(eq(stack.id, row.stackId)).get()?.name
+				: undefined;
+			const items: AttentionItem[] = [];
+			const held = state.tellApp ? heldOf(db, state) : null;
+			if (held)
+				items.push({
+					id: `app-login-public-held:${row.id}`,
+					level: "warn",
+					title: `${row.hostname}: the app is not opened at this public address`,
+					detail:
+						held.reason === "direct-port"
+							? `It is to be told who signed in, but it has a direct port (${held.ports.join(", ")}). Remove the port, or stop telling the app: sudo neo app-login public ${row.hostname} tell off.`
+							: `It is to be told who signed in, but nobody has confirmed that only neod reaches it. Confirm it (sudo neo app-login public ${row.hostname} tell on --nothing-else-reaches-it), or stop telling the app (tell off).`,
+					href: name ? stackHref(name, "publishing") : null,
+				});
+			if (unreadable.includes(row.id))
+				items.push({
+					id: `app-login-public-unread:${row.id}`,
+					level: "warn",
+					title: `${row.hostname}: neod cannot check Cloudflare's sign-in`,
+					detail:
+						"neod could not read the Access application of this address from Cloudflare, so it refuses every visitor there. Check the Cloudflare token in Settings > Cloudflare; neod tries again by itself.",
+					href: "/settings/cloudflare",
+				});
+			return items;
+		});
+}
 
 /**
  * The overview: the apps that are to be told who signed in and are held back, that the pass cannot be signed
- * (`passUsable`, `PassKeys.usable`), and that the gateway did not load its configuration (`gatewayFailed`), which keeps
- * addresses with sign-in closed where something about them changed.
+ * (`passUsable`, `PassKeys.usable`), that the gateway did not load its configuration (`gatewayFailed`), which keeps
+ * addresses with sign-in closed where something about them changed, and the public addresses neod cannot check
+ * (`unreadable`, their row ids).
  */
 export function appLoginAttention(
 	db: Db,
 	routes: readonly GatewayRoute[],
 	passUsable = true,
 	gatewayFailed = false,
+	unreadable: readonly string[] = [],
 ): AttentionItem[] {
-	const items: AttentionItem[] = [];
+	const items: AttentionItem[] = publicItems(db, unreadable);
 	const told = (route: GatewayRoute) =>
 		route.auth === "login" &&
 		clientOf(db, route.owner)?.policy.tellApp === true;

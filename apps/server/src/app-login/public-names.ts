@@ -139,7 +139,10 @@ export function createAccessAudiences(o: AccessAudiencesOptions) {
 		}
 	}
 
-	return (hostnameId: string, appId: string): Promise<string | null> => {
+	const audienceOf = (
+		hostnameId: string,
+		appId: string,
+	): Promise<string | null> => {
 		const known = kept(hostnameId, appId);
 		if (known) return Promise.resolve(known);
 		const last = failed.get(hostnameId);
@@ -153,4 +156,6 @@ export function createAccessAudiences(o: AccessAudiencesOptions) {
 		}
 		return running;
 	};
+	/** The names whose last read failed, by row id. */
+	return Object.assign(audienceOf, { failing: () => [...failed.keys()] });
 }

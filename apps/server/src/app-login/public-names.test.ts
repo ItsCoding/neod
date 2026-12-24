@@ -184,6 +184,7 @@ describe("the audience of a public name's Access application", () => {
 			fake.failNext.push({ method: "GET", path: "/access/apps/" });
 		expect(await svc.accessFor(name.id)).toBeNull();
 		fake.failNext.length = 0;
+		expect(svc.unreadableNames()).toEqual([name.id]);
 		const after = reads();
 		now += AUD_RETRY_MS - 1;
 		expect(await svc.accessFor(name.id)).toBeNull();
@@ -191,6 +192,7 @@ describe("the audience of a public name's Access application", () => {
 		now += 2;
 		expect((await svc.accessFor(name.id))?.aud).toBeTruthy();
 		expect(reads()).toBe(after + 1);
+		expect(svc.unreadableNames()).toEqual([]);
 	});
 
 	test("goes with the name", async () => {
