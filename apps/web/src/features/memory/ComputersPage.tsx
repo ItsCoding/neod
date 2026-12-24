@@ -104,8 +104,8 @@ export function ComputersPage() {
 		body = (
 			<>
 				<p className="muted mm-gap">
-					A computer can search only the projects it sends itself, unless you
-					allow more.
+					Searching from a computer comes later. It will then find only the
+					projects it sends itself, unless you allow more.
 				</p>
 				<div className="stack-16">
 					{list.map((computer) => {
@@ -333,7 +333,8 @@ function AllowDialog({
 						))}
 					</div>
 					<p className="mm-p t12 dim mt16">
-						Claude Code on {name} can then search and read these conversations.
+						Searching from a computer comes later. Claude Code on {name} can
+						then also search and read these conversations.
 					</p>
 				</>
 			)}

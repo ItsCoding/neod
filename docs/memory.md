@@ -18,7 +18,8 @@ needs, what the command changes, and how to update and remove it.
 
 Each computer has its own access. **Remove access** ends it at once; what it already sent stays.
 
-A computer may search and read only the projects it sends itself, unless you allow it more under Computers.
+A computer only sends: it cannot search or read what neod keeps yet. Under Computers you can already choose which other
+projects a computer may read once it can (this asks for your password); until then the choice does nothing.
 
 ## The answer per folder
 
