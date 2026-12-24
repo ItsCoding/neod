@@ -97,12 +97,7 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 	let host: NeoHost;
 
 	beforeAll(async () => {
-		host = await installNeo(remote, [
-			"home",
-			"terminal",
-			"settings",
-			"memory",
-		]);
+		host = await installNeo(remote, ["home", "terminal", "settings", "memory"]);
 		execFileSync("docker", [
 			"cp",
 			join(root, "tests/integration-real/memory-index-client.mjs"),
@@ -198,7 +193,9 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 			"-e",
 			'import("/opt/neo/current/app/dist/memory/index/transport.js").then((m) => m.killIndexProcesses())',
 		]);
-		sh(`for i in $(seq 50); do [ -d /proc/${main} ] || exit 0; sleep 0.1; done; exit 1`);
+		sh(
+			`for i in $(seq 50); do [ -d /proc/${main} ] || exit 0; sleep 0.1; done; exit 1`,
+		);
 		expect(active("neo.service")).toBe(true);
 	});
 

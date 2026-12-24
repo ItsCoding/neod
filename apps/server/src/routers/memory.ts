@@ -197,8 +197,7 @@ const storage = router({
 	/** "Rebuild index": search goes on with the old one until the new one is complete. */
 	rebuild: panelOnly.mutation(async ({ ctx }) => {
 		const { rebuild } = memoryOf(ctx);
-		if (!rebuild)
-			throw new NeoError("UNAVAILABLE", "Search is not ready yet");
+		if (!rebuild) throw new NeoError("UNAVAILABLE", "Search is not ready yet");
 		await rebuild();
 		audit(ctx, "memory.index.rebuild");
 	}),

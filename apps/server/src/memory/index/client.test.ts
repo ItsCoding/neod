@@ -310,7 +310,8 @@ describe("the index client", () => {
 	it("finds the index process by its command, and no other", async () => {
 		const proc = join(dir, "proc");
 		const commands: Record<string, string> = {
-			"100": "/opt/neo/node/bin/node\0/opt/neo/current/app/dist/memory/index/main.js\0",
+			"100":
+				"/opt/neo/node/bin/node\0/opt/neo/current/app/dist/memory/index/main.js\0",
 			"101": "/opt/neo/node/bin/node\0/opt/neo/current/app/dist/main.js\0",
 			"102": "grep\0-r\0/dist/memory/index/main.js\0",
 		};

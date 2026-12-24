@@ -391,8 +391,7 @@ export function createIndexer(deps: {
 		}
 		paused = null;
 		// a process that did not answer is asked again, also when nothing waits for it
-		if (client.down())
-			note(await call({ op: "progress", to: "live" }), "live");
+		if (client.down()) note(await call({ op: "progress", to: "live" }), "live");
 		if (deps.restoring?.()) return false;
 		const all = sessions();
 		const open = all.filter((s) => usable(s) && due(s));
