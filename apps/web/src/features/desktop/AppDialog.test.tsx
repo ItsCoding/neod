@@ -5,6 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
+import {
+	address as signInAddress,
+	list as signInList,
+} from "@/features/app-access/fixtures";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { AppDialog } from "./AppDialog";
@@ -21,12 +25,22 @@ const mocks = vi.hoisted(() => ({
 	addInternal: vi.fn(),
 	confirm: vi.fn(),
 	totp: vi.fn(),
+	signInList: vi.fn(),
+	signInGet: vi.fn(),
 }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
 		totp: { status: { query: mocks.totp } },
 		auth: { confirm: { mutate: mocks.confirm } },
+		network: {
+			gateway: {
+				route: {
+					list: { query: mocks.signInList },
+					get: { query: mocks.signInGet },
+				},
+			},
+		},
 		desktop: {
 			apps: {
 				check: { mutate: mocks.check },
@@ -690,6 +704,120 @@ describe("Edit app", () => {
 		await user.click(primary("Save"));
 		await vi.waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
 		expect(mocks.update.mock.calls[0]?.[0]).not.toHaveProperty("route");
+	});
+});
+
+describe("Edit app: sign-in for apps (app-login)", () => {
+	const routed: DesktopApp = {
+		...SAVED,
+		route: {
+			routeId: "cccccccccccc",
+			label: "nas",
+			origin: "https://nas.lab.example.test",
+			auth: "neo",
+			access: { kind: "any" },
+			tlsInsecure: false,
+			ip: "192.168.1.50",
+			port: 8123,
+			scheme: "http",
+			disabled: null,
+		},
+	};
+	const stored = () =>
+		signInAddress({
+			id: "cccccccccccc",
+			label: "nas",
+			owner: { kind: "app", id: SAVED.id },
+			auth: "login",
+			ports: { seen: false, direct: [] },
+		});
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue([
+			"desktop",
+			"desktop.services",
+			"gateway",
+			"app-login",
+		]);
+		mocks.signInList.mockImplementation(async () => signInList(stored()));
+		mocks.signInGet.mockImplementation(async () => stored());
+	});
+
+	it("shows the badges and the sign-in settings instead of the choice", async () => {
+		renderDialog({ app: routed });
+		expect(
+			await screen.findByRole("button", { name: "Sign-in settings" }),
+		).toBeTruthy();
+		expect(
+			await screen.findByRole("button", { name: "Sign in with neod" }),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("combobox", { name: "Who may open it" }),
+		).toBeNull();
+		await userEvent
+			.setup()
+			.click(screen.getByRole("button", { name: "Sign-in settings" }));
+		expect(
+			await screen.findByRole("dialog", { name: "Edit nas" }),
+		).toBeTruthy();
+	});
+
+	it("saving after the sign-in dialog keeps what it saved", async () => {
+		const user = userEvent.setup();
+		// the list of apps still says "neo": the sign-in was saved after this dialog opened
+		renderDialog({ app: routed });
+		await screen.findByRole("button", { name: "Sign-in settings" });
+		await user.clear(name());
+		await user.type(name(), "Renamed");
+		await user.click(primary("Save"));
+		await vi.waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
+		expect(mocks.update.mock.calls[0]?.[0].route.auth).toBe("login");
+	});
+
+	it("saves nothing when what the address asks cannot be read", async () => {
+		const user = userEvent.setup();
+		mocks.signInGet.mockRejectedValue(
+			trpcError("No such address", "NOT_FOUND"),
+		);
+		renderDialog({ app: routed });
+		await screen.findByRole("button", { name: "Sign-in settings" });
+		await user.click(primary("Save"));
+		expect(await screen.findByText("No such address")).toBeTruthy();
+		expect(mocks.update).not.toHaveBeenCalled();
+	});
+
+	it("says how to get on when the server will not open the address from here", async () => {
+		const user = userEvent.setup();
+		mocks.update.mockRejectedValue(
+			trpcError(
+				"nas asks for sign-in with neod, and an address made after this change would be open.",
+				"BAD_REQUEST",
+			),
+		);
+		renderDialog({ app: routed });
+		await user.click(
+			await screen.findByRole("radio", { name: /Open in a browser tab/ }),
+		);
+		await user.click(primary("Save"));
+		expect(
+			await screen.findByText(
+				"To do that, first choose “No sign-in at neod” under Sign-in settings.",
+			),
+		).toBeTruthy();
+	});
+
+	it("keeps the choice for a new app and for an app without the feature", async () => {
+		mocks.features.mockResolvedValue([
+			"desktop",
+			"desktop.services",
+			"gateway",
+		]);
+		renderDialog({ app: routed });
+		expect(await screen.findByLabelText("Who may open it")).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: "Sign-in settings" }),
+		).toBeNull();
+		expect(mocks.signInList).not.toHaveBeenCalled();
 	});
 });
 

@@ -17,6 +17,7 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Field, Input, Select, Switch } from "@/components/ui/fields";
+import { useSignInList } from "@/features/app-access/queries";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { hostOf } from "@/features/docker/format";
 import { refreshPublishing } from "@/features/docker/tunnel";
@@ -74,6 +75,15 @@ function Block({ m }: { m: MachineDetail }) {
 		queryFn: () => trpcClient.network.gateway.status.query(),
 	});
 	const services = useServices();
+	// with sign-in for apps, its list names the routes too, also where the desktop services are off
+	const signIn = useSignInList();
+	const signInRouteOf = (label: string) =>
+		signIn?.addresses.find(
+			(a) =>
+				a.owner.kind === "machine" &&
+				a.owner.uuid === m.id &&
+				a.label === label,
+		)?.id;
 	const list = addresses.data ?? [];
 	const names = gateway.data?.names ?? null;
 	const zone = names ? zoneOf(names) : null;
@@ -142,7 +152,9 @@ function Block({ m }: { m: MachineDetail }) {
 				</p>
 			) : null}
 			{list.map((address) => {
-				const routeId = routeIdOf(services.data, m.name, address.label);
+				const routeId =
+					routeIdOf(services.data, m.name, address.label) ??
+					signInRouteOf(address.label);
 				const check = checks[address.slot] ?? null;
 				return (
 					<div key={address.slot} className="mch-webrow">

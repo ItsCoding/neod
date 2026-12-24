@@ -3,6 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	address as signInAddress,
+	list as signInList,
+} from "@/features/app-access/fixtures";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { OpenServiceProvider } from "@/lib/open-service";
 import { confirmRequiredError, trpcError } from "@/test/errors";
@@ -14,12 +18,14 @@ const mocks = vi.hoisted(() => ({
 	setAuth: vi.fn(),
 	confirm: vi.fn(),
 	totp: vi.fn(),
+	signIn: vi.fn(),
 }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
 		totp: { status: { query: mocks.totp } },
 		auth: { confirm: { mutate: mocks.confirm } },
+		network: { gateway: { route: { list: { query: mocks.signIn } } } },
 		desktop: {
 			services: {
 				list: { query: mocks.list },
@@ -89,6 +95,20 @@ describe("DesktopAccess", () => {
 		).toBeNull();
 		// as in a browser: a disabled switch takes no click
 		await userEvent.setup().click(control);
+		expect(mocks.setAuth).not.toHaveBeenCalled();
+	});
+
+	it("with app-login: badges instead of the switch, also without the desktop services", async () => {
+		mocks.features.mockResolvedValue(["app-login", "gateway", "docker"]);
+		mocks.signIn.mockResolvedValue(
+			signInList(signInAddress({ auth: "neo", policy: null })),
+		);
+		renderAccess();
+		expect(
+			await screen.findByRole("button", { name: "Only in the neod desktop" }),
+		).toBeTruthy();
+		expect(screen.queryByRole("switch")).toBeNull();
+		expect(mocks.list).not.toHaveBeenCalled();
 		expect(mocks.setAuth).not.toHaveBeenCalled();
 	});
 

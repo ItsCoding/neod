@@ -5,6 +5,7 @@ import { Card } from "@/components/ui/card";
 import { Field, Input } from "@/components/ui/fields";
 import { FormFooter } from "@/components/ui/form-footer";
 import { useToast } from "@/components/ui/toast";
+import { useAppLogin } from "@/features/app-access/queries";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import {
 	useVsCodeFeature,
@@ -26,6 +27,7 @@ function VsCodeSettingsCard() {
 	const toast = useToast();
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const settings = useVsCodeSettings(true);
+	const appLogin = useAppLogin();
 	const [draft, setDraft] = useState<string>();
 	const [saving, setSaving] = useState(false);
 
@@ -88,6 +90,12 @@ function VsCodeSettingsCard() {
 					Extensions come from Open VSX only. neod does not use the Microsoft
 					marketplace, whose terms do not allow it for code-server.
 				</p>
+				{appLogin ? (
+					<p className="t12 muted">
+						VS Code opens only in the neod desktop. Guests are not possible: it
+						can run any command on this server.
+					</p>
+				) : null}
 				<FormFooter
 					dirtyCount={dirty ? 1 : 0}
 					saving={saving}

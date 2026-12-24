@@ -3,11 +3,13 @@ import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/fields";
+import { AddressBadges } from "@/features/app-access/AddressBadges";
 import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
+import { useFeatures } from "@/lib/features";
 import { useOpenService } from "@/lib/open-service";
 import { trpcClient } from "@/lib/trpc";
 import { servicesKey, useServiceByRoute } from "./queries";
@@ -16,20 +18,31 @@ const messageOf = (error: unknown) =>
 	errorText(error, "The change did not apply. Try again.");
 
 /**
+ * Who may open one address. With sign-in for apps (`app-login`): badges that say so and open its settings. Without it: the
+ * switch below.
+ */
+export function DesktopAccess(props: {
+	/** The one route (one name) this changes; the other names of the owner are not touched. */
+	routeId: string;
+	/** What the name is called on this page: "internal address", "web address". */
+	scope: string;
+}) {
+	const features = useFeatures();
+	if (!features) return null;
+	return features.includes("app-login") ? (
+		<AddressBadges routeId={props.routeId} />
+	) : (
+		<DesktopSwitch {...props} />
+	);
+}
+
+/**
  * "Only through the neo desktop" (spec 5.1, 5.4): the gateway also needs a signed-in neo desktop session for every
  * request to this name, WebSockets included. Switching it off (`neo` to `none`) exposes an app that may have no login of
  * its own, so the server wants a signed-in session: the confirm dialog opens and the change runs once more.
  * A switch to `neo` that Caddy did not take stays stored, says so, and "Apply again" retries it (R2 N1).
  */
-export function DesktopAccess({
-	routeId,
-	scope,
-}: {
-	/** The one route (one name) this switch changes; the other names of the owner are not touched. */
-	routeId: string;
-	/** What the name is called on this page: "internal address", "web address". */
-	scope: string;
-}) {
+function DesktopSwitch({ routeId, scope }: { routeId: string; scope: string }) {
 	const service = useServiceByRoute(routeId);
 	const queryClient = useQueryClient();
 	const retry = useRetryAfterConfirm();

@@ -66,6 +66,24 @@ describe("VsCodeCard", () => {
 		expect((await axe(container)).violations).toEqual([]);
 	});
 
+	const NO_GUESTS =
+		"VS Code opens only in the neod desktop. Guests are not possible: it can run any command on this server.";
+
+	it("says why guests never get it, only with app-login", async () => {
+		mount();
+		await field();
+		expect(screen.queryByText(NO_GUESTS)).toBeNull();
+		cleanup();
+
+		api.features.list.query.mockResolvedValue([
+			"vscode",
+			"app-login",
+			"gateway",
+		]);
+		mount();
+		expect(await screen.findByText(NO_GUESTS)).toBeTruthy();
+	});
+
 	it("saves a new idle time", async () => {
 		mount();
 		const input = await field();
