@@ -1,4 +1,4 @@
-/* Settings: the parts of the click dummy's settings.css that the Security & keys page and the section list use. */
+/* Settings: the parts of the click dummy's settings.css that the Settings pages and the section list use. */
 
 /* Settings pages are forms and long text: a readable column (about 960 px), centred under the full-width header. */
 .set {
@@ -223,7 +223,7 @@
 	height: 16px;
 }
 
-/* Settings > System: the features that are on, as wrapping chips. */
+/* Settings > About: the features that are on, as wrapping chips. */
 .set-feature-list {
 	display: flex;
 	flex-wrap: wrap;
