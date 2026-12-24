@@ -2138,9 +2138,7 @@ describe("the duplicates", () => {
 		await openDuplicates();
 		expect(await screen.findByText("Damaged record")).toBeTruthy();
 		expect(screen.getByText(/taken apart by hand/)).toBeTruthy();
-		expect(
-			screen.getByText(/1 left alone because Immich did not say/),
-		).toBeTruthy();
+		expect(screen.getByText(/1 with no clear answer from Immich/)).toBeTruthy();
 		expect(
 			screen.queryByRole("button", { name: "Take them apart" }),
 		).toBeNull();
