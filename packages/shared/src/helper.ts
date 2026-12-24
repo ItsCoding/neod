@@ -602,7 +602,8 @@ export const HELPER_OPS = {
 	"preboot.refresh": {
 		args: PrebootRefreshArgs,
 		result: PrebootRefreshResult,
-		timeoutMs: 15 * 60_000,
+		// longer than the unit's own limit (helper/preboot.ts)
+		timeoutMs: 50 * 60_000,
 	},
 	// The RAPL energy counters (root only): no arguments, fixed files of /sys/class/powercap, at most one call a second.
 	"power.read": {

@@ -529,7 +529,9 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 						deps.neoPreboot,
 						["refresh", "--now"],
 						{
-							timeoutMs: 12 * 60_000,
+							// The wait for a refresh that runs already (the path unit fires for the same change) counts too, and there is one build per kernel: on a slow
+							// server that is far more than one build. A run that is killed leaves the old image and the reboot held back.
+							timeoutMs: 45 * 60_000,
 							maxOutputBytes: 256 * 1024,
 							network: true,
 							merge: true,
