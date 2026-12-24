@@ -897,7 +897,7 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 				`services:\n  web:\n    image: ${REGISTRY}/neo-test/pcache:1\n    command: ["sleep", "3600"]\n    build:\n      context: ./app\n      cache_to:\n        - type=local,dest=./cache\n`,
 			);
 			sh(
-				`mkdir -p ${dir}/app && printf 'FROM ${BUSYBOX}\\n' > ${dir}/app/Dockerfile && chown -R neo:neo ${dir}`,
+				`mkdir -p ${dir}/app && printf 'FROM ${BUSYBOX}\\nRUN echo cached > /made\\n' > ${dir}/app/Dockerfile && chown -R neo:neo ${dir}`,
 			);
 			const { jobId, job } = await deploy("cache");
 			expect(job.state, why(jobId, job)).toBe("succeeded");
