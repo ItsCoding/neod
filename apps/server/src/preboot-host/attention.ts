@@ -6,6 +6,7 @@ import {
 	UNREADABLE_FILE_REMEDY,
 	unlockBuildFailure,
 } from "@neo/shared";
+import { pinnedImageOnlyOutdated } from "./guard.js";
 
 // Home's items for preboot disk encryption. They come from the last `preboot.status` answer of the helper (the PrebootHost service reads
 // it every minute), so this is a plain function of that answer. The levels are warn and error only (the Home schema has no "info"):
@@ -119,7 +120,14 @@ export function prebootAttention(
 		});
 		return items;
 	}
-	if (!pinnedImageOk(status.pinnedKernel, status.initramfs)) {
+	// an image that is only outdated is not "incomplete": the failed build (its cause) is said, or else that it is outdated
+	const outdated = pinnedImageOnlyOutdated(
+		status.pinnedKernel,
+		status.initramfs,
+	);
+	const incomplete =
+		!outdated && !pinnedImageOk(status.pinnedKernel, status.initramfs);
+	if (incomplete) {
 		items.push({
 			id: "preboot-incomplete",
 			level: "error",
@@ -136,7 +144,20 @@ export function prebootAttention(
 		});
 	}
 	const failed = unlockBuildFailure(status.initramfs);
-	if (failed !== null && pinnedImageOk(status.pinnedKernel, status.initramfs)) {
+	if (outdated && failed === null) {
+		items.push({
+			id: "preboot-incomplete",
+			level: "error",
+			title: "The unlock environment is outdated: do not reboot",
+			detail:
+				`The kernel that boots next (${status.pinnedKernel}) has an unlock environment that was not rebuilt after its inputs changed: it may still hold what was taken away, such as a removed ssh key. A reboot is held back. Press Rebuild now on the Encryption card, or run sudo neo-preboot refresh --now.`.slice(
+					0,
+					500,
+				),
+			href: HREF,
+		});
+	}
+	if (failed !== null && !incomplete) {
 		items.push({
 			id: "preboot-build-failed",
 			level: "error",

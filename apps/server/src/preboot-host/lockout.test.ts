@@ -117,3 +117,38 @@ describe("a failed build of the unlock environment in the lockout check (E9)", (
 		expect(problems[0]).toContain("sudo neo-preboot refresh --now");
 	});
 });
+
+describe("an image that is only outdated in the lockout check (E9)", () => {
+	const stale = {
+		...ok,
+		ok: false,
+		missing: ["not rebuilt since its inputs changed: it may still hold it"],
+	};
+
+	test("with the failed build known, one problem: the build that failed", async () => {
+		const { problems } = await prebootLockoutCheck(
+			host({
+				initramfs: [
+					stale,
+					{
+						kernel: "unlock-build",
+						ok: false,
+						missing: ["an authorized ssh key"],
+						builtAt: 1,
+					},
+				],
+			}),
+		)();
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("not rebuilt (an authorized ssh key)");
+	});
+
+	test("without one, it says outdated, not incomplete", async () => {
+		const { problems } = await prebootLockoutCheck(
+			host({ initramfs: [stale] }),
+		)();
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("is outdated");
+		expect(problems[0]).not.toContain("keyboard");
+	});
+});

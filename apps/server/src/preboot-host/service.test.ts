@@ -553,3 +553,32 @@ describe("a failed build of the unlock environment on Home (E9)", () => {
 		).toEqual(["preboot-incomplete"]);
 	});
 });
+
+describe("an image that is only outdated on Home (E9)", () => {
+	const stale = bad("6.12.1", [
+		"not rebuilt since its inputs changed: it may still hold what was taken away ?a removed ssh key?",
+	]);
+
+	test("with the failed build known, one item: the build that failed", () => {
+		const items = prebootAttention(
+			status({
+				initramfs: [stale, bad("unlock-build", ["an authorized ssh key"])],
+			}),
+		);
+		expect(items.map((i) => i.id)).toEqual(["preboot-build-failed"]);
+		expect(items[0]?.detail).toContain("an authorized ssh key");
+	});
+
+	test("without one, it says outdated, not incomplete", () => {
+		const items = prebootAttention(status({ initramfs: [stale] }));
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({
+			id: "preboot-incomplete",
+			level: "error",
+			title: "The unlock environment is outdated: do not reboot",
+		});
+		expect(items[0]?.detail).toContain("removed ssh key");
+		expect(items[0]?.detail).toContain("sudo neo-preboot refresh --now");
+		expect(items[0]?.detail).not.toContain("keyboard");
+	});
+});

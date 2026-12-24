@@ -3,6 +3,7 @@ import {
 	pinnedImageOk,
 	unlockBuildFailure,
 } from "@neo/shared";
+import { pinnedImageOnlyOutdated } from "./guard.js";
 import type { PrebootHost } from "./service.js";
 
 // The lockout check of a preboot host (statelock/lockout.ts shows the same Home item). The bind lock's questions are about sshd and the
@@ -21,7 +22,8 @@ export function prebootLockoutCheck(
 				"the encryption settings (/etc/neo/preboot.conf) cannot be read, so the unlock environment cannot be checked: do not reboot",
 			);
 		else {
-			if (!pinnedImageOk(s.pinnedKernel, s.initramfs))
+			const outdated = pinnedImageOnlyOutdated(s.pinnedKernel, s.initramfs);
+			if (!outdated && !pinnedImageOk(s.pinnedKernel, s.initramfs))
 				problems.push(
 					"the unlock environment of the kernel that boots next is not complete, so after a reboot the host would wait for a keyboard: run sudo neo-preboot refresh --now",
 				);
@@ -29,6 +31,10 @@ export function prebootLockoutCheck(
 			if (failed !== null)
 				problems.push(
 					`the unlock environment is not rebuilt (${failed}), so the image in use may not match this system: run sudo neo-preboot refresh --now`,
+				);
+			else if (outdated)
+				problems.push(
+					"the unlock environment of the kernel that boots next is outdated: it was not rebuilt after its inputs changed and may still hold what was taken away (such as a removed ssh key): run sudo neo-preboot refresh --now",
 				);
 			if (s.sshLogins < 1)
 				problems.push(
