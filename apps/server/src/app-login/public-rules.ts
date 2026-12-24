@@ -211,7 +211,10 @@ export function assertPublicNameAllowed(
  * The public name for anyone that reaches what the address `route` leads to; null: none does. For the other order: the
  * sign-in is switched on while such a name stands.
  */
-export function publicForAnyone(db: Db, route: GatewayRoute): string | null {
+export function publicForAnyone(
+	db: Db,
+	route: Pick<GatewayRoute, "owner">,
+): string | null {
 	const owner = route.owner;
 	let rows: (typeof publicHostname.$inferSelect)[] = [];
 	if (owner.kind === "machine")

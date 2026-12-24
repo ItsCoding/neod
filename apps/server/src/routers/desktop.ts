@@ -383,7 +383,10 @@ export const desktopRouter = router({
 				}
 				if (route.auth !== input.auth) {
 					try {
-						await desktop.setAuth(input.routeId, input.auth);
+						// switched on beside a public name for anyone, the gateway asks for the owner's step
+						await desktop.setAuth(input.routeId, input.auth, {
+							allow: allowOpening(ctx, input.widen),
+						});
 					} catch (error) {
 						// Stored but not live ("Saved, but the gateway could not apply it yet"): that is a change too.
 						if (

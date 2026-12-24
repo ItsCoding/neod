@@ -18,7 +18,7 @@ import { readPolicy, writePolicy } from "../access/policy.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit } from "../db/schema.js";
+import { audit, publicHostname, stack, stackExposure } from "../db/schema.js";
 import { ServiceGrants } from "../desktop/grants.js";
 import { png } from "../desktop/icon-fixtures.js";
 import { DesktopServices } from "../desktop/service.js";
@@ -114,7 +114,7 @@ beforeEach(async () => {
 		stackName: (id) => (id === "notes" ? "Notes" : undefined),
 		machineName: (uuid) => (uuid === UUID ? "dev-box" : undefined),
 		appName: (id) => (id === "mnopqrstuvwx" ? "Home Assistant" : undefined),
-		setStackAuth: async (id, slot, auth) => {
+		setStackAuth: async (id, slot, auth, options) => {
 			setStackAuthCalls.push([id, slot, auth]);
 			const route = gateway
 				.routes()
@@ -124,7 +124,7 @@ beforeEach(async () => {
 						r.owner.id === id &&
 						ownerSlotOf(r.owner) === slot,
 				);
-			if (route) await gateway.setRouteAuth(route.id, auth);
+			if (route) await gateway.setRouteAuth(route.id, auth, options);
 		},
 		stackIconLabel: async (id, slot) => {
 			iconLabelCalls.push([id, slot]);
@@ -509,6 +509,67 @@ describe("desktop.services.setAuth", () => {
 			["notes", "aaa111"],
 			["notes", "bbb222"],
 		]);
+	});
+
+	test("a sign-in switched on beside a public name for anyone takes `widen` and the password", async () => {
+		features = ["gateway", "desktop", "desktop.services", "app-login"];
+		db.insert(stack)
+			.values({
+				id: "notes",
+				name: "notes",
+				sourceKind: "inline",
+				source: { kind: "inline" },
+				tags: [],
+				autoDeploy: {},
+				restartPolicy: "unless-stopped",
+				hooks: {},
+				limits: {},
+				createdAt: 1,
+				updatedAt: 1,
+			} as unknown as typeof stack.$inferInsert)
+			.run();
+		db.insert(stackExposure)
+			.values({
+				id: "aaa111",
+				stackId: "notes",
+				label: "notes",
+				service: "web",
+				port: 3000,
+				access: { kind: "any" },
+				auth: "neo",
+				updatedAt: 1,
+			})
+			.run();
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "stack",
+				stackId: "notes",
+				hostname: "notes.example.test",
+				zone: "example.test",
+				service: "web",
+				port: 3000,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		const r = await stackRoute("notes", "notes", "neo", "aaa111");
+		const set = (widen?: boolean, over: Partial<Context> = {}) =>
+			caller(true, over).desktop.services.setAuth({
+				routeId: r.id,
+				auth: "login",
+				...(widen ? { widen } : {}),
+			});
+		await expect(set()).rejects.toThrow(/widen: true/);
+		await expect(set(true)).rejects.toThrow(/Confirm with your password/);
+		confirmed = true;
+		for (const over of [{ apiToken: {} }, { assistant: {} }])
+			await expect(set(true, over as Partial<Context>)).rejects.toBeDefined();
+		expect(gateway.routes()[0]?.auth).toBe("neo");
+		expect(confirmed).toBe(true);
+		await set(true);
+		expect(gateway.routes()[0]?.auth).toBe("login");
+		expect(confirmed).toBe(false);
 	});
 
 	test("none to neod narrows the exposure: the session is enough", async () => {

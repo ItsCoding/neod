@@ -42,7 +42,7 @@ switching on a direct port of its service. A public name without Cloudflare Acce
 machine is such a way too, in both orders: adding it or changing a public name into it beside a sign-in, and switching
 sign-in on while it stands. These calls take `widen: true` and your password too, and an API token or the Assistant cannot
 make them. A virtual machine's web addresses have no password step, so there neod refuses and says what to
-open first.
+do first.
 
 Deleting a custom app that has sign-in takes you, signed in to the panel: an API token and the Assistant are refused. No
 password is asked, and the same app added again in the panel starts without a sign-in. Deleting a whole stack or machine

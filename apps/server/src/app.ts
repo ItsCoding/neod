@@ -2370,7 +2370,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				appName: (id) => desktopApps?.titleOf(id),
 				vscodeName: (id) => vscode?.nameOf(id),
 				setStackAuth: publishing
-					? (id, slot, auth) => publishing.setAuth(id, slot, auth)
+					? (id, slot, auth, options) =>
+							publishing.setAuth(id, slot, auth, options)
 					: undefined,
 				probeGet: deps.desktop?.probeGet,
 				iconsDir: deps.desktop?.iconsDir,

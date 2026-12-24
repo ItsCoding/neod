@@ -80,6 +80,11 @@ export const signInRouter = router({
 					);
 				consumeConfirmation(ctx);
 			}
+			// the one password above covers a public name for anyone beside the address, which the openings name
+			const step =
+				widen && input.auth === "login"
+					? { widen, allow: () => {} }
+					: { widen };
 			// the rules first: a route that becomes `login` finds them in place
 			if (plan.policy)
 				storeSignIn(
@@ -105,9 +110,9 @@ export const signInRouter = router({
 							route.owner.id,
 							ownerSlotOf(route.owner),
 							input.auth,
-							{ widen },
+							step,
 						);
-					else await gateway.setRouteAuth(route.id, input.auth, { widen });
+					else await gateway.setRouteAuth(route.id, input.auth, step);
 				} catch (error) {
 					// stored but not live yet is a change all the same
 					if (

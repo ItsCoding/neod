@@ -910,8 +910,11 @@ export class Publishing {
 		stackId: string,
 		slot: string,
 		auth: RouteAuth,
-		/** `widen`: the caller may take the name off `login` (it has had the owner's password step). */
-		options: { widen?: boolean } = {},
+		/**
+		 * `widen`: the caller may take the name off `login` (it has had the owner's password step). `allow`: that step, for a
+		 * sign-in switched on beside a public name for anyone.
+		 */
+		options: { widen?: boolean; allow?: AllowOpening } = {},
 	): Promise<void> {
 		const gateway = this.d.gateway;
 		const row = this.d.stacks.store.byId(stackId);

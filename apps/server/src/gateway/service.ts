@@ -27,9 +27,10 @@ import {
 	RouteUpstream,
 	type VisitorCheck,
 } from "@neo/shared";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import { publicForAnyone } from "../app-login/public-rules.js";
 import type { Db } from "../db/open.js";
-import { setting } from "../db/schema.js";
+import { setting, stackExposure } from "../db/schema.js";
 import {
 	buildCaddyConfig,
 	type CaddyConfig,
@@ -50,6 +51,7 @@ import {
 	DEFAULT_TOKEN_FILE,
 } from "./placeholders.js";
 import {
+	type AllowOpening,
 	assertOpeningAllowed,
 	labelHolders,
 	protectedBy,
@@ -153,8 +155,11 @@ export interface GatewayService {
 	setRouteAuth(
 		id: string,
 		auth: RouteAuth,
-		/** `widen`: the caller may take the address off `login` (it has had the owner's password step). */
-		options?: { widen?: boolean },
+		/**
+		 * `widen`: the caller may take the address off `login` (it has had the owner's password step). `allow`: that step,
+		 * for a sign-in switched on beside a public name for anyone.
+		 */
+		options?: { widen?: boolean; allow?: AllowOpening },
 	): Promise<GatewayRoute>;
 	/**
 	 * Throws INVALID when an address holding `stored` may not be set to `login`: the feature is off, or the gateway has no
@@ -489,7 +494,12 @@ export class Gateway implements GatewayService {
 		const previous = existing?.auth ?? input.stored;
 		// before the put, which may give the address a new id for its passes
 		const builtBefore = existing ? this.#built(existing) : null;
-		if (input.auth === "login") await this.assertLoginOffered(previous);
+		if (input.auth === "login") {
+			await this.assertLoginOffered(previous);
+			// a stack's name keeps its choice in its own row, which the calls that write it ask about themselves
+			if (previous !== "login" && this.#rowAuth(owner.data) !== "login")
+				this.#assertNotOpenBeside({ owner: owner.data, label: label.data });
+		}
 		if (owner.data.kind === "machine")
 			this.#assertMachineNotOpened(owner.data, upstream.data, input.auth);
 		const route = this.store.put({
@@ -557,6 +567,44 @@ export class Gateway implements GatewayService {
 		return this.unapplied.get(route.id) ?? null;
 	}
 
+	#rowAuth(owner: RouteOwner): RouteAuth | undefined {
+		if (owner.kind !== "stack") return undefined;
+		return this.db
+			.select({ auth: stackExposure.auth })
+			.from(stackExposure)
+			.where(
+				and(
+					eq(stackExposure.id, owner.slot ?? ""),
+					eq(stackExposure.stackId, owner.id),
+				),
+			)
+			.get()?.auth;
+	}
+
+	/**
+	 * A sign-in is not switched on beside a public name that lets anyone reach the same app without it, unless the owner
+	 * says so (`app-login/public-rules.ts`). Every call that makes an address ask for sign-in comes through here.
+	 */
+	#assertNotOpenBeside(
+		route: Pick<GatewayRoute, "owner" | "label">,
+		allow?: AllowOpening,
+	): void {
+		const host = publicForAnyone(this.db, route);
+		if (host === null) return;
+		const what = `The public address ${host} lets anyone in without this sign-in`;
+		if (!allow)
+			throw new NeoError(
+				"INVALID",
+				`${what}. Remove it or put it behind Cloudflare Access first.`,
+			);
+		allow({
+			what,
+			label: route.label,
+			instead:
+				"remove that public address or put it behind Cloudflare Access first",
+		});
+	}
+
 	/**
 	 * A machine's addresses are saved by calls that carry no password step, so it is here that an address without sign-in
 	 * is not added beside one that asks for it. (Names of stacks and custom apps are checked where their calls are.)
@@ -608,7 +656,7 @@ export class Gateway implements GatewayService {
 	async setRouteAuth(
 		id: string,
 		auth: RouteAuth,
-		options: { widen?: boolean } = {},
+		options: { widen?: boolean; allow?: AllowOpening } = {},
 	): Promise<GatewayRoute> {
 		if (!this.names())
 			throw new NeoError(
@@ -618,8 +666,13 @@ export class Gateway implements GatewayService {
 		const parsed = RouteAuth.safeParse(auth);
 		if (!parsed.success)
 			throw new NeoError("INVALID", "That route access is not valid");
-		const previous = this.store.byId(id)?.auth;
-		if (parsed.data === "login") await this.assertLoginOffered(previous);
+		const found = this.store.byId(id);
+		const previous = found?.auth;
+		if (parsed.data === "login") {
+			await this.assertLoginOffered(previous);
+			if (found && previous !== "login")
+				this.#assertNotOpenBeside(found, options.allow);
+		}
 		const route = this.store.setAuth(id, parsed.data, options);
 		const applied = await this.apply();
 		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays (the safe

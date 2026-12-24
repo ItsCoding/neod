@@ -17,7 +17,7 @@ import { clientOf } from "../app-login/clients.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, stack } from "../db/schema.js";
+import { audit, publicHostname, stack } from "../db/schema.js";
 import { Gateway } from "../gateway/service.js";
 import { appRouter } from "./index.js";
 
@@ -321,6 +321,39 @@ describe("opening to more", () => {
 			expect(actions()).toContain(`gateway.route.sign-in ${auth} widened nas`);
 		},
 	);
+
+	test("beside a public name for anyone, one password covers the switch and the public name", async () => {
+		const id = await addressOf("machine", "vm");
+		const owner = gateway.routes().find((r) => r.id === id)?.owner;
+		if (owner?.kind !== "machine") throw new Error("not a machine's address");
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: owner.uuid,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		const change = {
+			id,
+			auth: "login" as const,
+			policy: {
+				require: "session" as const,
+				tellApp: false,
+				skipLan: false,
+				openPaths: [],
+			},
+		};
+		await expect(api().set(change)).rejects.toThrow(/vm\.example\.test/);
+		confirmed = true;
+		await api().set({ ...change, widen: true });
+		expect(authOf(id)).toBe("login");
+		expect(confirmed).toBe(false);
+	});
 
 	test("never by an API token or the Assistant, whatever they say", async () => {
 		const id = await addressOf("app", "nas");

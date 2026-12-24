@@ -33,7 +33,7 @@ import {
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, setting, stackExposure } from "../db/schema.js";
+import { audit, publicHostname, setting, stackExposure } from "../db/schema.js";
 import {
 	machineUpstreamCheck,
 	WebAddressService,
@@ -1039,6 +1039,104 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		await gateway.putRoute(address);
 		expect(JSON.stringify(await caddy.config())).not.toContain(
 			`:${UPSTREAM.port + 1}`,
+		);
+	});
+
+	test("a sign-in is not switched on beside a public name for anyone without the owner's step, by any call", async () => {
+		probe = served();
+		const { gateway, db } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+		});
+		gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: MACHINE.id,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		const at = (auth: "neo" | "login") =>
+			gateway.putRoute({
+				owner: { kind: "machine", uuid: MACHINE.id, slot: "a1a1a1a1a1a1" },
+				label: "dev",
+				upstream: {
+					host: "192.168.122.50",
+					port: 3000,
+					scheme: "http",
+					tlsInsecure: false,
+				},
+				auth,
+			});
+		const refused =
+			/vm\.example\.test lets anyone in without this sign-in.*Remove it/;
+		await expect(at("login")).rejects.toThrow(refused);
+		expect(gateway.routes()).toEqual([]);
+		const { id } = await at("neo");
+		await expect(gateway.setRouteAuth(id, "login")).rejects.toThrow(refused);
+		await expect(at("login")).rejects.toThrow(refused);
+		expect(gateway.routes()[0]?.auth).toBe("neo");
+		const asked: string[] = [];
+		await gateway.setRouteAuth(id, "login", {
+			allow: ({ what }) => {
+				asked.push(what);
+			},
+		});
+		expect(asked).toHaveLength(1);
+		// what it is already asks nothing
+		await at("login");
+		await gateway.setRouteAuth(id, "login");
+		expect(gateway.routes()[0]?.auth).toBe("login");
+	});
+
+	test("a stack's name whose own row asks for sign-in is put again without a question", async () => {
+		probe = served();
+		const { gateway, db } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+		});
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "stack",
+				stackId: "a",
+				hostname: "music.example.test",
+				zone: "example.test",
+				service: "web",
+				port: 3000,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		const row = (id: string, auth: "neo" | "login") =>
+			db
+				.insert(stackExposure)
+				.values({
+					id,
+					stackId: "a",
+					label: id,
+					service: "web",
+					port: 3000,
+					access: { kind: "any" },
+					auth,
+					updatedAt: 1,
+				})
+				.run();
+		const put = (slot: string) =>
+			gateway.putRoute({
+				owner: { kind: "stack", id: "a", slot },
+				label: slot,
+				upstream: UPSTREAM,
+				auth: "login",
+			});
+		row("kept", "login");
+		row("fresh", "neo");
+		await expect(put("kept")).resolves.toMatchObject({ auth: "login" });
+		await expect(put("fresh")).rejects.toThrow(
+			/music\.example\.test lets anyone/,
 		);
 	});
 
