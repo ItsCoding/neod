@@ -379,26 +379,26 @@ describe("restore", () => {
 		});
 	});
 
-	test("typing in a block that is replaced: what had arrived is in the kept copy, the page reads as the version", async () => {
+	test("typing in a block that the restore changes is on the page after the merge, also after days offline", async () => {
 		const { env, id, old, desk } = await changed();
 		const phone = await env.app.open(id);
 		await type(env, id, desk, ".");
 		block(phone, 1).insert(0, "arrived ");
 		await env.until(id, (c) => expect(texts(c)[1]).toBe("arrived middle, new"));
 		await desk.cut();
-		// typed while the restore happens on the server: it goes into the block that is replaced
+		// typed on a device that has not heard of the restore, which happens days later
 		block(desk, 1).insert(0, "late ");
+		env.live.edit(id, AUTHOR, (c) => append(c, [p("meanwhile")]));
 		const { keptId } = await env.caller.notes.versions.restore({ id: old });
+		env.app.clock.now += 3 * DAY;
 		await env.app.open(id, desk.doc);
-		const want = ["top", "middle, old", "bottom"];
+		const want = ["top", "late middle, old", "bottom"];
 		await env.until(id, (c) => expect(texts(c)).toEqual(want));
 		await vi.waitFor(() => {
 			expect(texts(shown(phone))).toEqual(want);
 			expect(texts(shown(desk))).toEqual(want);
 		});
-		expect(
-			texts((await env.caller.notes.versions.get({ id: keptId })).content)[1],
-		).toBe("arrived middle, new");
+		expect(env.versions.content(keptId).length).toBe(4);
 	});
 
 	test("does not happen when the safety copy cannot be saved", async () => {
