@@ -35,9 +35,11 @@ import { openDb } from "../db/open.js";
 import {
 	appPassKey,
 	appPerson,
+	appPublic,
 	audit,
 	owner,
 	passkey,
+	publicHostname,
 	session,
 	signinFailure,
 	sshKey,
@@ -1369,5 +1371,96 @@ describe("neod app-login", () => {
 		for (const command of ["show", "owner", "rotate-key"])
 			expect(f.err[0]).toContain(`app-login ${command}`);
 		expect(f.person()?.email).toBeNull();
+	});
+
+	/** Public names of the stack, as Cloudflare's service stores them. */
+	const publicName = (
+		made: Awaited<ReturnType<typeof apps>>,
+		over: Partial<typeof publicHostname.$inferInsert> = {},
+	) =>
+		made.db
+			.insert(publicHostname)
+			.values({
+				id: "h1",
+				kind: "stack",
+				stackId: "immich",
+				hostname: "photos.example.com",
+				zone: "example.com",
+				service: "web",
+				port: 80,
+				enabled: true,
+				access: { mode: "access", emails: ["sam@example.com"] },
+				createdAt: T,
+				...over,
+			})
+			.run();
+
+	test("public lists the names behind Access and switches Tell the app", async () => {
+		const f = await apps();
+		publicName(f);
+		publicName(f, {
+			id: "h2",
+			hostname: "open.example.com",
+			port: 90,
+			access: { mode: "public" },
+		});
+		expect(await f.printed("app-login", "public")).toBe(
+			"photos.example.com\tnot told",
+		);
+		await f.printed("app-login", "public", "photos.example.com", "tell", "on");
+		const kept = f.db.select().from(appPublic).get();
+		expect(kept).toMatchObject({ hostnameId: "h1", tellApp: true });
+		expect(await f.printed("app-login", "public")).toBe(
+			`photos.example.com\taudience ${kept?.passAudience}\ttold`,
+		);
+		expect(await f.printed("app-login", "show")).toContain(
+			`photos.example.com\taudience ${kept?.passAudience}\ttold`,
+		);
+		await f.printed("app-login", "public", "photos.example.com", "tell", "off");
+		expect(f.db.select().from(appPublic).get()?.tellApp).toBe(false);
+		const lines = f.audited("app-login.public.changed on");
+		expect(lines).toHaveLength(1);
+		expect(lines[0]?.target).toBe("h1");
+		expect(f.audited("app-login.public.changed off")).toHaveLength(1);
+	});
+
+	test("public refuses what may not be told, and says how a machine is confirmed", async () => {
+		const f = await apps();
+		publicName(f, {
+			kind: "machine",
+			stackId: null,
+			machineId: "11111111-2222-4333-8444-555555555555",
+			service: null,
+			hostname: "nas.example.com",
+		});
+		const tell = ["app-login", "public", "nas.example.com", "tell", "on"];
+		f.err.length = 0;
+		expect(await f.run(...tell)).toBe(EXIT.failed);
+		expect(f.err.join("\n")).toContain("--nothing-else-reaches-it");
+		expect(f.db.select().from(appPublic).all()).toEqual([]);
+		await f.printed(...tell, "--nothing-else-reaches-it");
+		expect(await f.printed("app-login", "public")).toContain("\ttold");
+		for (const argv of [
+			["app-login", "public", "none.example.com", "tell", "on"],
+			["app-login", "public", "nas.example.com", "tell", "maybe"],
+			[
+				"app-login",
+				"public",
+				"nas.example.com",
+				"tell",
+				"off",
+				"--nothing-else-reaches-it",
+			],
+			["app-login", "public", "nas.example.com"],
+		])
+			expect(await f.run(...argv), argv.join(" ")).not.toBe(EXIT.done);
+	});
+
+	test("public says that the feature is off", async () => {
+		const f = await apps({ features: "home,gateway" });
+		publicName(f);
+		f.err.length = 0;
+		await f.printed("app-login", "public");
+		expect(f.err.join("\n")).toContain("switched off");
 	});
 });

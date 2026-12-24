@@ -28,6 +28,14 @@ import {
 	PASS_KEY_TAIL_MS,
 } from "../app-login/keys.js";
 import { PASS_HEADER } from "../app-login/pass.js";
+import { publicAudience } from "../app-login/public-names.js";
+import { assertPublicNameAllowed } from "../app-login/public-rules.js";
+import {
+	heldOf,
+	planTellApp,
+	stateOfRow,
+	toldFields,
+} from "../app-login/public-tell.js";
 import { identityHeld } from "../app-login/settings.js";
 import { writeAudit } from "../auth/audit.js";
 import { createDevices } from "../auth/devices.js";
@@ -41,7 +49,9 @@ import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import {
 	appPerson,
+	appPublic,
 	owner,
+	publicHostname,
 	session,
 	sshKey,
 	stackExposure,
@@ -59,7 +69,7 @@ import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
 const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -352,9 +362,17 @@ function openAddress(db: Db, now: number, label: string, io: CliIo): number {
 type AppLoginCommand =
 	| { sub: "show"; keys: boolean }
 	| { sub: "owner"; email: string; name: string | undefined }
-	| { sub: "rotate-key"; now: boolean };
+	| { sub: "rotate-key"; now: boolean }
+	| { sub: "public"; tell: PublicTell | null };
 
-/** Null: not one of the three forms. */
+interface PublicTell {
+	hostname: string;
+	on: boolean;
+	/** `--nothing-else-reaches-it`: the owner's word where neod cannot see what else reaches the app. */
+	confirmed: boolean;
+}
+
+/** Null: not one of the forms. */
 function parseAppLogin(
 	sub: string | undefined,
 	rest: string[],
@@ -368,6 +386,17 @@ function parseAppLogin(
 	if (sub === "rotate-key") {
 		const now = flag("--now");
 		return now || rest.length === 0 ? { sub, now } : null;
+	}
+	if (sub === "public") {
+		if (rest.length === 0) return { sub, tell: null };
+		const [hostname = "", word, state, ...more] = rest;
+		if (word !== "tell" || (state !== "on" && state !== "off")) return null;
+		const confirmed =
+			state === "on" &&
+			more.length === 1 &&
+			more[0] === "--nothing-else-reaches-it";
+		if (more.length > 0 && !confirmed) return null;
+		return { sub, tell: { hostname, on: state === "on", confirmed } };
 	}
 	if (sub !== "owner" || rest.length % 2 !== 0) return null;
 	const given = new Map<string, string>();
@@ -428,6 +457,91 @@ function setOwnerDetails(
 	})();
 }
 
+/** The public names of stacks and machines behind Cloudflare Access. */
+function namesBehindAccess(db: Db) {
+	return db
+		.select()
+		.from(publicHostname)
+		.all()
+		.filter(
+			(row) =>
+				(row.kind === "stack" || row.kind === "machine") &&
+				stateOfRow(db, row).mode === "access",
+		)
+		.sort((a, b) => a.hostname.localeCompare(b.hostname));
+}
+
+/** One line about a public name: its audience and whether its app is told. */
+function publicLine(
+	db: Db,
+	now: () => number,
+	row: typeof publicHostname.$inferSelect,
+): string {
+	const { tellApp, held } = toldFields(db, row);
+	if (!tellApp) return `${printable(row.hostname)}\tnot told`;
+	const audience = publicAudience(db, new RouteStore(db, now).list(), row);
+	const state = !held
+		? "told"
+		: held === "direct-port"
+			? "held (direct port)"
+			: "held (not confirmed that only neod reaches it)";
+	return `${printable(row.hostname)}\taudience ${audience}\t${state}`;
+}
+
+/** `app-login public …`: which public names tell their app who signed in. */
+function publicNames(
+	db: Db,
+	now: () => number,
+	tell: PublicTell | null,
+	io: CliIo,
+): number {
+	if (!tell) {
+		const rows = namesBehindAccess(db);
+		if (rows.length === 0)
+			io.out(
+				"No public name of a stack or machine is behind Cloudflare Access.",
+			);
+		for (const row of rows) io.out(publicLine(db, now, row));
+		return EXIT.done;
+	}
+	return db.$client.transaction(() => {
+		const row = db
+			.select()
+			.from(publicHostname)
+			.where(eq(publicHostname.hostname, tell.hostname.toLowerCase()))
+			.get();
+		if (!row || (row.kind !== "stack" && row.kind !== "machine")) {
+			io.err("No such public name of a stack or machine.");
+			return EXIT.failed;
+		}
+		const before = stateOfRow(db, row);
+		const after = { ...before, tellApp: tell.on };
+		let values: ReturnType<typeof planTellApp>;
+		try {
+			// (switching it on or off opens nothing, so no home address is asked about)
+			assertPublicNameAllowed(db, [], after, before);
+			values = planTellApp(db, after, tell.on, tell.confirmed);
+		} catch (error) {
+			if (!(error instanceof NeoError)) throw error;
+			io.err(error.message);
+			if (tell.on && heldOf(db, before)?.reason === "unconfirmed")
+				io.err("To say that only neod reaches it: --nothing-else-reaches-it");
+			return EXIT.failed;
+		}
+		db.insert(appPublic)
+			.values({ hostnameId: row.id, ...values })
+			.onConflictDoUpdate({ target: appPublic.hostnameId, set: values })
+			.run();
+		writeAudit(db, now(), {
+			actor: ACTOR,
+			action: `app-login.public.changed ${tell.on ? "on" : "off"}`,
+			target: row.id,
+		});
+		io.out(publicLine(db, now, row));
+		return EXIT.done;
+	})();
+}
+
 /** `app-login show`: what somebody who sets up an app needs to know. */
 function showAppLogin(db: Db, now: () => number, io: CliIo): number {
 	const names = readGatewaySettings(db).names;
@@ -468,6 +582,8 @@ function showAppLogin(db: Db, now: () => number, io: CliIo): number {
 					: "held (ports not confirmed)";
 		io.out(`${printable(route.label)}\taudience ${client.id}\t${told}`);
 	}
+	for (const row of namesBehindAccess(db))
+		if (toldFields(db, row).tellApp) io.out(publicLine(db, now, row));
 	return EXIT.done;
 }
 
@@ -494,6 +610,7 @@ async function appLogin(
 				"Sign-in to apps is switched off, so no app is told anything: add app-login to NEO_FEATURES and restart neod.",
 			);
 		if (command.sub === "owner") return setOwnerDetails(db, now(), command, io);
+		if (command.sub === "public") return publicNames(db, now, command.tell, io);
 		const keys = createPassKeys(db, new SecretStore(db, dataKey, now), now);
 		if (command.sub === "show") {
 			if (!command.keys) return showAppLogin(db, now, io);
