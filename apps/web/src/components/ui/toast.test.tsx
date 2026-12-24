@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AppActionSheet } from "@/features/native/AppActionSheet";
 import { trpcError } from "@/test/errors";
+import { mockViewport } from "@/test/media";
 import { Dialog } from "./dialog";
+import { Menu } from "./menu";
 import { ToastProvider, useToast } from "./toast";
 
 let toast: ReturnType<typeof useToast>;
@@ -175,6 +178,58 @@ function Harness({ onClose }: { onClose: () => void }) {
 		</Dialog>
 	);
 }
+
+// The same for the other layers that close on a tap outside: the phone menu and the sheet of a long press on the dock.
+describe("a toast over an open sheet", () => {
+	beforeEach(() => {
+		vi.useRealTimers();
+		mockViewport(false);
+	});
+
+	async function tapTheToast() {
+		const user = userEvent.setup({ pointerEventsCheck: 0 });
+		show(() => toast("Not saved", { kind: "error" }));
+		await user.click(await screen.findByText("Not saved"));
+		await user.click(
+			screen.getByRole("button", { name: "Dismiss", hidden: true }),
+		);
+	}
+
+	it("leaves the phone menu open", async () => {
+		render(
+			<ToastProvider>
+				<Grab />
+				<Menu
+					trigger={<button type="button">More</button>}
+					items={[{ label: "Restart" }]}
+				/>
+			</ToastProvider>,
+		);
+		await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+		await screen.findByRole("button", { name: "Restart" });
+		await tapTheToast();
+		expect(screen.getByRole("button", { name: "Restart" })).toBeTruthy();
+	});
+
+	it("leaves the sheet of an app on the dock open", async () => {
+		const onClose = vi.fn();
+		render(
+			<ToastProvider>
+				<Grab />
+				<AppActionSheet
+					target={{ title: "Docker", pinned: false }}
+					onClose={onClose}
+					onOpen={() => {}}
+					onTogglePin={() => {}}
+					onEditDock={() => {}}
+				/>
+			</ToastProvider>,
+		);
+		await screen.findByText("Docker");
+		await tapTheToast();
+		expect(onClose).not.toHaveBeenCalled();
+	});
+});
 
 describe("a toast over an open dialog", () => {
 	beforeEach(() => vi.useRealTimers());

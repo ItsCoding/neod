@@ -112,13 +112,9 @@ export function DialogShell({
 							if (persistent || event.target !== scrimRef.current)
 								event.preventDefault();
 						}
-					: (event) => {
-							// A toast lies over the dialog but is outside it: tapping it is no tap on the scrim.
-							const toast =
-								event.target instanceof Element &&
-								event.target.closest(".toasts") !== null;
-							if (persistent || toast) event.preventDefault();
-						}
+					: persistent
+						? (event) => event.preventDefault()
+						: undefined
 			}
 			onEscapeKeyDown={
 				windowed
