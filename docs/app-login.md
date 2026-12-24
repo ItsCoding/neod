@@ -69,7 +69,8 @@ The gateway removes whatever a visitor sends under these names, and under those 
 ## Limits
 
 - **Open connections are not cut.** A websocket or a long download that is already running keeps running after you sign out,
-  after the network changes and after you change the rules of the address, until the app or the browser closes it.
+  after you restore neod, after the network changes and after you change the rules of the address, until the app or the
+  browser closes it.
 - **Direct ports.** An app that is told who signed in believes the headers, so it must be reached through neod's gateway only.
   neod refuses "Tell the app" while the app's stack has a direct port, and when a port is added later it stops opening the app
   to you and says why. For a virtual machine, a device on your network and a stack with a network of its own or on the

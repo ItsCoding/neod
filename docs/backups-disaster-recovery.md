@@ -138,8 +138,15 @@ stops and nothing changes.
   `sudo neo device approve` on the server (over SSH works too).
 - On a network that takes no new devices (Settings > Access) no browser can be approved. Before you restore from afar, make
   sure you have one where it can: your home network, or one whose new devices you approve over SSH.
-- Password, second factor, recovery codes, passkeys, share links and API tokens are those of the backup. What you changed or
-  removed since then, change or remove once more.
+- Password, second factor, recovery codes, passkeys, share links, API tokens and the browsers that get notifications are those
+  of the backup. What you changed or removed since then, change or remove once more.
+- If the backup asks for a passkey only (or is passwordless) and you have no passkey it knows, `sudo neo passkey only-off` turns
+  password and code on. If you have changed your authenticator since the backup, `sudo neo disable-2fa` removes the second
+  factor and you set it up anew.
+- Wrong passwords from browsers neod does not know are counted together for each network: after ten, each further try there
+  waits, up to five minutes. While somebody keeps trying on a network, a password from a new browser there mostly has to wait:
+  use a passkey, a browser you approved, or another network. `sudo neo signin unlock` clears these waits, which helps once the
+  tries have stopped. It approves no browser and does not end the 15-minute stop of one address.
 
 ## Restoring without neod
 
@@ -176,6 +183,10 @@ The restored tree is `/var/tmp/restore/neo-self/`:
 | `notes-files` | `/var/lib/neo/notes` |
 
 Give everything to the neo user (`sudo chown -R neo:neo <path>`), then `sudo systemctl start neo`.
+
+A database copied by hand keeps its sessions, approved browsers and API tokens. After the start, end them:
+`sudo neo sessions revoke` (the sign-ins to apps end with it), `sudo neo device list` and `sudo neo device revoke <id>` for each
+browser, and revoke the API tokens in Settings > API tokens.
 
 ### A single stack or volume
 
