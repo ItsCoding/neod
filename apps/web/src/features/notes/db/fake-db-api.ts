@@ -60,6 +60,8 @@ export class FakeNotesDbApi implements NotesDbApi {
 	watchers = new Set<NotesDbWatcher>();
 	pageSize = 100;
 	hasText = false;
+	/** Told of an entry's page, so that the fake tree can show it. */
+	onPage?: (pageId: string, entry: DbEntry) => void;
 	private seen = new Map<string, NotesDbApplied>();
 
 	constructor(
@@ -248,11 +250,13 @@ export class FakeNotesDbApi implements NotesDbApi {
 	async openPage(input: NotesDbEntryInput) {
 		this.record("openPage", input);
 		const entry = await this.entry(input);
+		if (entry.deletedAt !== null) throw new Error("This entry was deleted.");
 		const pageId = entry.pageId ?? fakeId();
 		this.state = {
 			...this.state,
 			entries: this.state.entries.set({ ...entry, pageId }),
 		};
+		this.onPage?.(pageId, entry);
 		return { pageId };
 	}
 

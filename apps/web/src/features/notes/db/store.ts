@@ -212,10 +212,12 @@ export class DbStore {
 			}
 			for (const id of this.extras.keys()) {
 				const found = entries.find((e) => e.id === id);
-				this.extras.set(
-					id,
-					found ?? (await this.api.entry({ id: this.id, entryId: id })),
-				);
+				const fresh =
+					found ??
+					(await this.api
+						.entry({ id: this.id, entryId: id })
+						.catch(() => undefined));
+				if (fresh) this.extras.set(id, fresh);
 			}
 			if (read !== this.reads || this.stopped) return;
 			this.info = info;
@@ -333,14 +335,68 @@ export class DbStore {
 		if (id === null) this.refreshSoon();
 	}
 
-	async loadEntry(id: string): Promise<void> {
+	/**
+	 * Keeps one entry at hand (the entry panel), whether the view shows it or not. False when there is no such entry.
+	 * A deleted one is there, with its `deletedAt`.
+	 */
+	async show(id: string): Promise<boolean> {
 		try {
 			const entry = await this.api.entry({ id: this.id, entryId: id });
 			this.extras.set(id, entry);
-		} catch (error) {
-			this.say(errorMessage(error));
+			this.list = this.list.map((e) => (e.id === id ? entry : e));
+		} catch {
+			return this.getSnapshot().entry(id) !== undefined;
 		}
 		this.changed();
+		return true;
+	}
+
+	/**
+	 * The entry whose page this is; null when no entry that is not deleted has it. The router cannot look an entry up
+	 * by its page: the entries are searched by the page's title first, which is the entry's, and then all of them.
+	 */
+	async findByPage(pageId: string, title: string): Promise<string | null> {
+		const search = title.trim().slice(0, 200) || undefined;
+		for (const words of search ? [search, undefined] : [undefined]) {
+			let cursor: string | undefined;
+			do {
+				const part = await this.api.entries({
+					id: this.id,
+					search: words,
+					cursor,
+					limit: PART,
+					timeZone: this.options.timeZone ?? deviceTimeZone(),
+				});
+				const found = part.entries.find((e) => e.pageId === pageId);
+				if (found) {
+					this.extras.set(found.id, found);
+					this.changed();
+					return found.id;
+				}
+				cursor = part.next ?? undefined;
+			} while (cursor);
+		}
+		return null;
+	}
+
+	/** Resolves when nothing is waiting to be saved. */
+	private idle(): Promise<void> {
+		if (this.queue.length === 0) return Promise.resolve();
+		return new Promise((resolve) => {
+			const stop = this.subscribe(() => {
+				if (this.queue.length) return;
+				stop();
+				resolve();
+			});
+		});
+	}
+
+	/** The entry's page, made if it has none. A new entry is saved first: the server has to know it. */
+	async openPage(entryId: string): Promise<string> {
+		await this.idle();
+		const { pageId } = await this.api.openPage({ id: this.id, entryId });
+		await this.show(entryId);
+		return pageId;
 	}
 
 	/** What a change of type would do, asked from the server, which has all entries. */

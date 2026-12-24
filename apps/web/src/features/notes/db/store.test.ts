@@ -1,4 +1,4 @@
-import type { DbSchema } from "@neo/shared";
+import type { DbEntry, DbSchema } from "@neo/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DB_ID, FakeNotesDbApi, fakeEntry } from "./fake-db-api";
 import { DbStore } from "./store";
@@ -177,5 +177,51 @@ describe("the store of a database", () => {
 		await vi.waitFor(() =>
 			expect(api.called("get").length).toBeGreaterThan(before),
 		);
+	});
+
+	it("reads one entry for the panel, also one the view does not show", async () => {
+		const { api, store } = await setup([
+			fakeEntry("Roof", {}, "1"),
+			fakeEntry("Tap", {}, "2"),
+		]);
+		const tap = api.entryList()[1] as DbEntry;
+		store.setQuery({ search: "roof" });
+		await vi.waitFor(() => expect(store.getSnapshot().rows).toHaveLength(1));
+		expect(await store.show(tap.id)).toBe(true);
+		expect(store.getSnapshot().entry(tap.id)?.title).toBe("Tap");
+		expect(await store.show("nothinghere0")).toBe(false);
+	});
+
+	it("finds the entry of a page by its title, and without it", async () => {
+		const other = fakeEntry("Roof", {}, "1");
+		const wanted = {
+			...fakeEntry("Roof", {}, "2"),
+			pageId: "pageaaaaaaa1",
+		};
+		const renamed = { ...fakeEntry("Tap", {}, "3"), pageId: "pageaaaaaaa2" };
+		const { api, store } = await setup([other, wanted, renamed]);
+		api.pageSize = 1;
+		expect(await store.findByPage("pageaaaaaaa1", "Roof")).toBe(wanted.id);
+		expect(store.getSnapshot().entry(wanted.id)?.title).toBe("Roof");
+		expect(await store.findByPage("pageaaaaaaa2", "Old name")).toBe(renamed.id);
+		expect(await store.findByPage("pageaaaaaaa3", "Roof")).toBeNull();
+	});
+
+	it("asks for a page only after what is queued is saved", async () => {
+		const { api, store, set, id } = await setup();
+		let release = () => {};
+		api.holding = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		set(9);
+		const made = store.openPage(id);
+		await Promise.resolve();
+		expect(api.called("openPage")).toHaveLength(0);
+		release();
+		const pageId = await made;
+		expect(api.calls.map((c) => c.name).indexOf("change")).toBeLessThan(
+			api.calls.map((c) => c.name).indexOf("openPage"),
+		);
+		expect(store.getSnapshot().entry(id)?.pageId).toBe(pageId);
 	});
 });
