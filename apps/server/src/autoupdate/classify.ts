@@ -31,7 +31,7 @@ const cut = (text: string, max: number): string =>
 	text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 const KERNEL_HELD_DETAIL =
-	"Kernel updates stay manual: install it from the host's Maintenance row.";
+	"Kernel updates stay manual, except Debian's security kernels: install this one on the computer with sudo apt upgrade.";
 
 const SCOPE_REASON = "Not a security update; the scope is security only";
 
@@ -46,7 +46,8 @@ export function classifyHost(
 			outOfScope.push(p.name);
 			continue;
 		}
-		// Kernels stay a manual update, whatever the settings (owner decision 2026-11-24).
+		// Kernels stay a manual update, whatever the settings (owner decision 2026-11-24). A Debian security kernel never
+		// reaches this: the host run takes it out first (`kernels` of the check) and the root script decides about it.
 		if (isKernelPackage(p.name)) {
 			out.held.push({
 				what: cut(p.name, 300),

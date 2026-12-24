@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { lastUnattendedRun, securityStateOf } from "./files.js";
+import { lastUnattendedRun, newerKernelOf, securityStateOf } from "./files.js";
 
 describe("lastUnattendedRun", () => {
 	test("no log, or a log without a run, is null", () => {
@@ -107,5 +107,43 @@ describe("securityStateOf: what apt will really do, not whether neod's file exis
 				{ ...debian20, name: "20auto-upgrades~" },
 			]),
 		).toEqual({ enabled: false, byNeo: false });
+	});
+});
+
+describe("newerKernelOf: a kernel in /boot that does not run", () => {
+	const at = (names: string[]) =>
+		names.map((name, i) => ({ name, changedAt: i + 1 }));
+
+	test("the newest of the running flavour, by numbers and not by letters", () => {
+		expect(
+			newerKernelOf(
+				"6.1.0-9-amd64",
+				at([
+					"vmlinuz-6.1.0-9-amd64",
+					"vmlinuz-6.1.0-23-amd64",
+					"vmlinuz-6.1.0-10-amd64",
+				]),
+			),
+		).toEqual({
+			running: "6.1.0-9-amd64",
+			newest: "6.1.0-23-amd64",
+			installedAt: 2,
+		});
+		expect(
+			newerKernelOf(
+				"6.12.9+deb13-amd64",
+				at(["vmlinuz-6.12.48+deb13-amd64", "initrd.img-6.13.0-amd64"]),
+			)?.newest,
+		).toBe("6.12.48+deb13-amd64");
+	});
+
+	test("nothing for an older one, another flavour, or a running kernel of another shape", () => {
+		const boot = at([
+			"vmlinuz-6.12.38+deb13-amd64",
+			"vmlinuz-6.12.48+deb13-cloud-amd64",
+		]);
+		expect(newerKernelOf("6.12.48+deb13-amd64", boot)).toBeNull();
+		expect(newerKernelOf("6.12.38+deb13-amd64", boot)).toBeNull();
+		expect(newerKernelOf("25.6.0", boot)).toBeNull();
 	});
 });

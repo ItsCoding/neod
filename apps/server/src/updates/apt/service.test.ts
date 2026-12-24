@@ -99,7 +99,7 @@ describe("check", () => {
 		const [row] = r.apt.runs();
 		expect(row).toMatchObject({
 			state: "succeeded",
-			summary: "3 updates found (2 security)",
+			summary: "4 updates found (3 security)",
 			exitStatus: 0,
 		});
 		expect((await r.apt.run(run.id)).log).toContain("== simulate ==");
@@ -835,5 +835,77 @@ describe("busy and bootedAt", () => {
 	test("bootedAt is now minus the uptime", () => {
 		const r = mk();
 		expect(r.apt.bootedAt()).toBe(T0 - 3_600_000);
+	});
+});
+
+describe("security kernels", () => {
+	const newer = (installedAt: number) => ({
+		running: "6.12.38+deb13-amd64",
+		newest: "6.12.48+deb13-amd64",
+		installedAt,
+	});
+
+	test("a newer kernel installed since the start is a waiting reboot; one the last start did not use is said so", () => {
+		// the host booted an hour before T0
+		const after = mk({ files: { newerKernel: () => newer(T0 - 60_000) } });
+		expect(after.apt.attention()).toEqual([
+			expect.objectContaining({
+				id: "apt-reboot-required",
+				detail: expect.stringContaining(
+					"Kernel 6.12.48+deb13-amd64 is installed; this computer still runs 6.12.38+deb13-amd64",
+				),
+			}),
+		]);
+		const before = mk({
+			files: { newerKernel: () => newer(T0 - 2 * 3_600_000) },
+		});
+		expect(before.apt.attention()).toEqual([
+			expect.objectContaining({
+				id: "apt-old-kernel",
+				title: "The old kernel is still running",
+			}),
+		]);
+	});
+
+	test("the reboot flag says it already: no second line about the kernel", () => {
+		const r = mk({
+			files: {
+				rebootRequired: () => ({ required: true, packages: [] }),
+				newerKernel: () => newer(T0),
+			},
+		});
+		expect(r.apt.attention().map((a) => a.id)).toEqual(["apt-reboot-required"]);
+	});
+
+	test("the summary of a list run that brought a kernel counts the list and names the kernel", async () => {
+		const installed =
+			"neo-kernel-begin\n1 upgraded, 1 newly installed, 0 to remove and 0 not upgraded.\nneo-kernel-installed: linux-image-amd64 6.12.43-1 linux-image-6.12.43+deb13-amd64\n";
+		for (const [list, summary] of [
+			[
+				"3 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.\n",
+				"3 packages upgraded, the security kernel 6.12.43+deb13-amd64 installed",
+			],
+			["", "The security kernel 6.12.43+deb13-amd64 installed"],
+		] as const) {
+			const r = mk();
+			await r.apt.check("owner");
+			r.helper.apt.finish("check", true);
+			await r.apt.sync();
+			const run = await r.apt.upgradeList(null, [], { securityKernel: true });
+			r.helper.apt.finish("upgrade-list", true, `${list}${installed}`);
+			await r.apt.sync();
+			expect((await r.apt.run(run.id)).summary).toBe(summary);
+		}
+	});
+
+	test("an empty list is refused unless a security kernel may come", async () => {
+		const r = mk();
+		await r.apt.check("owner");
+		r.helper.apt.finish("check", true);
+		await r.apt.sync();
+		await expect(r.apt.upgradeList(null, [])).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		expect(r.helper.apt.starts()).toEqual(["check"]);
 	});
 });

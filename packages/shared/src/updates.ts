@@ -188,7 +188,8 @@ function matchRule<T extends { pattern: string }>(
 
 /**
  * The kernel image, headers and module packages. Kernels stay a manual update (owner decision 2026-11-24): auto-update
- * holds them whatever the settings. `linux-libc-dev` (userspace headers) is not one.
+ * holds them whatever the settings. The one exception is a Debian security kernel (owner decision 2026-12-18, `kernels` of
+ * the check), when auto-update may reboot. `linux-libc-dev` (userspace headers) is not one.
  */
 export function isKernelPackage(name: string): boolean {
 	return /^linux-(image|headers|modules)(-|$)/.test(bareName(name));
@@ -210,6 +211,99 @@ export const APT_PACKAGE_NAME =
 
 /** A check older than this is not a basis for an upgrade (host and helper agree on it). */
 export const APT_CHECK_MAX_AGE_MS = 3_600_000;
+
+// ---- Debian security kernels ----
+
+/** A kernel from Debian-Security that waits: the installed meta package, its new version and the image package it brings. */
+export const AptKernelUpdate = z.object({
+	meta: z.string().max(120),
+	from: z.string().max(120),
+	to: z.string().max(120),
+	image: z.string().max(120),
+	/** Why it cannot be installed now, in one sentence from the root script, or null. */
+	held: z.string().max(400).nullable(),
+});
+export type AptKernelUpdate = z.infer<typeof AptKernelUpdate>;
+
+const KERNEL_PKG = "([a-z0-9][a-z0-9+.-]{0,119})";
+const KERNEL_VERSION = "([A-Za-z0-9][A-Za-z0-9.+~:-]{0,99})";
+const KERNEL_WAITING = new RegExp(
+	`^neo-kernel-waiting: ${KERNEL_PKG} ${KERNEL_VERSION} ${KERNEL_VERSION} ${KERNEL_PKG}$`,
+);
+const KERNEL_INSTALLED = new RegExp(
+	`^neo-kernel-installed: ${KERNEL_PKG} ${KERNEL_VERSION} ${KERNEL_PKG}$`,
+);
+const KERNEL_HELD = new RegExp(
+	`^neo-kernel-held: ${KERNEL_PKG} ([A-Za-z0-9 ,.;:()/+~_'-]{1,400})$`,
+);
+
+export interface KernelLines {
+	waiting: AptKernelUpdate[];
+	installed: { meta: string; to: string; image: string }[];
+	held: { meta: string; reason: string }[];
+}
+
+/**
+ * Reads what `neo-apt-security-kernel.sh` printed. The text is a root script's log: only lines of exactly these shapes
+ * count, the first one per meta package.
+ */
+export function parseKernelLines(text: string): KernelLines {
+	const out: KernelLines = { waiting: [], installed: [], held: [] };
+	for (const raw of text.split("\n", 20_000)) {
+		const line = raw.trimEnd();
+		const waiting = KERNEL_WAITING.exec(line);
+		if (waiting) {
+			const [, meta = "", from = "", to = "", image = ""] = waiting;
+			if (out.waiting.length < 8 && !out.waiting.some((k) => k.meta === meta))
+				out.waiting.push({ meta, from, to, image, held: null });
+			continue;
+		}
+		const installed = KERNEL_INSTALLED.exec(line);
+		if (installed) {
+			const [, meta = "", to = "", image = ""] = installed;
+			if (
+				out.installed.length < 8 &&
+				!out.installed.some((k) => k.meta === meta)
+			)
+				out.installed.push({ meta, to, image });
+			continue;
+		}
+		const held = KERNEL_HELD.exec(line);
+		if (held) {
+			const [, meta = "", reason = ""] = held;
+			if (out.held.length < 8 && !out.held.some((k) => k.meta === meta))
+				out.held.push({ meta, reason });
+		}
+	}
+	for (const kernel of out.waiting)
+		kernel.held = out.held.find((h) => h.meta === kernel.meta)?.reason ?? null;
+	return out;
+}
+
+/** `linux-image-6.12.48+deb13-amd64` runs as `6.12.48+deb13-amd64` (`uname -r`). */
+export const kernelReleaseOf = (image: string): string =>
+	image.replace(/^linux-image-/, "");
+
+const KERNEL_RELEASE =
+	/^(\d[0-9a-z.+~-]*?)-((?:cloud-|rt-)?(?:amd64|arm64)(?:-16k)?)$/;
+
+/** The flavour of a Debian kernel release (`amd64`, `cloud-amd64`, ...), or null for one of another shape. */
+export function kernelFlavour(release: string): string | null {
+	return KERNEL_RELEASE.exec(release)?.[2] ?? null;
+}
+
+/** Whether Debian kernel release `a` is newer than `b` of the same flavour (false when either is of another shape). */
+export function isNewerKernel(a: string, b: string): boolean {
+	const [ma, mb] = [KERNEL_RELEASE.exec(a), KERNEL_RELEASE.exec(b)];
+	if (!ma || !mb || ma[2] !== mb[2]) return false;
+	const numbers = (v: string) => (v.match(/\d+/g) ?? []).map(Number);
+	const [x, y] = [numbers(ma[1] ?? ""), numbers(mb[1] ?? "")];
+	for (let i = 0; i < Math.max(x.length, y.length); i++) {
+		const diff = (x[i] ?? -1) - (y[i] ?? -1);
+		if (diff !== 0) return diff > 0;
+	}
+	return false;
+}
 
 // ---- the check ----
 
@@ -235,6 +329,8 @@ export const AptCheckResult = z.object({
 	/** Packages `upgrade` would not touch because they need new dependencies or removals. */
 	keptBack: z.array(z.string().max(120)).max(500),
 	downloadBytes: z.number().int().nonnegative().nullable(),
+	/** Debian security kernels that wait (they need a new package, so `upgrade` only keeps them back). */
+	kernels: z.array(AptKernelUpdate).max(8).optional(),
 });
 export type AptCheckResult = z.infer<typeof AptCheckResult>;
 

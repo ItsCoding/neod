@@ -7,6 +7,8 @@ import {
 	readSync,
 	statSync,
 } from "node:fs";
+import { release } from "node:os";
+import { isNewerKernel } from "@neo/shared";
 
 // What neo reads about apt without asking the helper: world-readable files. Each read is bounded and never throws.
 
@@ -30,6 +32,32 @@ export interface AptFiles {
 	listsChangedAt(): number | null;
 	/** `/proc/sys/kernel/random/boot_id`: a new uuid at every boot. Auto-update tells a reboot from none by it. */
 	bootId?(): string | null;
+	/** `uname -r` of the running kernel (default: `os.release`; the mock host has its own). */
+	kernelRelease?(): string;
+	/** A kernel in `/boot` that is newer than the running one (same flavour), or null. */
+	newerKernel?(): NewerKernel | null;
+}
+
+export interface NewerKernel {
+	/** `uname -r`. */
+	running: string;
+	newest: string;
+	/** When its image arrived in `/boot` (ms): the change time, which dpkg sets when it puts the file in place. */
+	installedAt: number;
+}
+
+/** The newest kernel of the running flavour among `/boot` entries, when it is newer than the running one. */
+export function newerKernelOf(
+	running: string,
+	boot: { name: string; changedAt: number }[],
+): NewerKernel | null {
+	let best: NewerKernel | null = null;
+	for (const file of boot) {
+		const release = /^vmlinuz-([0-9a-z.+~-]{1,80})$/.exec(file.name)?.[1];
+		if (release && isNewerKernel(release, best?.newest ?? running))
+			best = { running, newest: release, installedAt: file.changedAt };
+	}
+	return best;
 }
 
 export const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
@@ -39,6 +67,7 @@ export const REBOOT_PKGS = "/run/reboot-required.pkgs";
 export const APT_CONF_DIR = "/etc/apt/apt.conf.d";
 export const SECURITY_FILE_NAME = "52neo-security-updates";
 export const PKGCACHE = "/var/cache/apt/pkgcache.bin";
+const BOOT_DIR = "/boot";
 
 export interface SecurityState {
 	/** apt runs unattended upgrades every day (whoever configured that). */
@@ -154,6 +183,21 @@ export const realAptFiles = (): AptFiles => ({
 	bootId() {
 		const id = (tailOfFile(BOOT_ID_FILE, 128) ?? "").trim();
 		return /^[0-9a-f-]{36}$/.test(id) ? id : null;
+	},
+	newerKernel() {
+		try {
+			return newerKernelOf(
+				release(),
+				readdirSync(BOOT_DIR)
+					.filter((name) => name.startsWith("vmlinuz-"))
+					.map((name) => ({
+						name,
+						changedAt: Math.floor(statSync(`${BOOT_DIR}/${name}`).ctimeMs),
+					})),
+			);
+		} catch {
+			return null;
+		}
 	},
 });
 
