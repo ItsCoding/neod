@@ -42,30 +42,35 @@ const META = "linux-image-amd64";
 const CLOUD = "linux-image-cloud-amd64";
 const CLOUD_IMAGE = "linux-image-6.12.48+deb13-cloud-amd64";
 
+/** A Debian source under the security codename that is not labelled as the security archive. */
+const UNLABELLED = "http://mirror.example.com/debian trixie-security-copy/main";
+
 const release = (source: string): string => {
 	const [o, l, n, a] =
-		source === SECURITY
-			? ["Debian", "Debian-Security", "trixie-security", "stable-security"]
-			: source === OLD_SECURITY
-				? [
-						"Debian",
-						"Debian-Security",
-						"bookworm-security",
-						"oldstable-security",
-					]
-				: source === MAIN
-					? ["Debian", "Debian", "trixie", "stable"]
-					: source === BACKPORTS
-						? ["Debian", "Debian Backports", "trixie-backports", "stable"]
-						: // a repository that calls itself what it likes, except the origin
-							["Example", "Debian-Security", "trixie-security", "stable"];
+		source === UNLABELLED
+			? ["Debian", "Debian", "trixie-security", "stable-security"]
+			: source === SECURITY
+				? ["Debian", "Debian-Security", "trixie-security", "stable-security"]
+				: source === OLD_SECURITY
+					? [
+							"Debian",
+							"Debian-Security",
+							"bookworm-security",
+							"oldstable-security",
+						]
+					: source === MAIN
+						? ["Debian", "Debian", "trixie", "stable"]
+						: source === BACKPORTS
+							? ["Debian", "Debian Backports", "trixie-backports", "stable"]
+							: // a repository that calls itself what it likes, except the origin
+								["Example", "Debian-Security", "trixie-security", "stable"];
 	return ` 500 ${source} amd64 Packages\n     release v=13,o=${o},a=${a},n=${n},l=${l},c=main,b=amd64\n     origin x\n`;
 };
 
 const GLOBAL_POLICY = `Package files:
  100 /var/lib/dpkg/status
      release a=now
-${[SECURITY, MAIN, BACKPORTS, THIRD, OLD_SECURITY].map(release).join("")}Pinned packages:
+${[SECURITY, MAIN, BACKPORTS, THIRD, OLD_SECURITY, UNLABELLED].map(release).join("")}Pinned packages:
 `;
 
 interface Version {
@@ -331,6 +336,7 @@ describe("neo-apt-security-kernel.sh", () => {
 		["Debian's main archive (a point release)", [MAIN]],
 		["backports", [BACKPORTS]],
 		["the security archive of another release", [OLD_SECURITY]],
+		["a Debian source that is not labelled Debian-Security", [UNLABELLED]],
 		["Debian-Security and a foreign repository at once", [SECURITY, THIRD]],
 	])("a kernel from %s stays manual", (_label, sources) => {
 		kernel(META, IMAGE, { sources });
