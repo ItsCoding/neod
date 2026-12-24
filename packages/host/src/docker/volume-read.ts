@@ -13,8 +13,12 @@ export const VOLUME_MOUNT = "/v";
 export const VOLUME_PROTOCOL = "NEOVOL1";
 
 /**
- * `sh -c` script; `$1` is the operation (`list` or `read`), `$2` the path inside the container (under /v), `$3` the most
- * entries a listing may hold. busybox applets only (the backup tool's image is alpine): `realpath`, `stat -c`, `od`, `tr`, `head`.
+ * `sh -c` script; `$1` is the operation (`list`, `read` or `range`), `$2` the path inside the container (under /v), `$3`
+ * the most entries a listing may hold, and for `range` `$4` the first byte and `$5` how many. busybox applets only (the backup
+ * tool's image is alpine): `realpath`, `stat`, `od`, `tr`, `head`, `dd`.
+ * A file's header says its size and what tells one version of it from another (modification time, change time, inode).
+ * `range` takes them from the file it has open (`/proc/self/fd/3`), so they are of the bytes it sends; `dd` with `count=0`
+ * copies nothing and only moves to the first byte (busybox seeks there, it does not read up to it).
  * No `--` is given to any of them: older busybox applets do not parse options, and every path here starts with `/v` or `./`,
  * so none can be read as an option.
  * A path whose real path differs from the path given (a link anywhere in it) is refused, so a link inside the volume
@@ -44,9 +48,17 @@ list)
   ;;
 read)
   [ -f "$p" ] && [ ! -L "$p" ] || fail NOT_FILE
-  s=$(stat -c %s "$p") || fail NOT_FOUND
+  s=$(stat -c '%s %Y %Z %i' "$p") || fail NOT_FOUND
   echo "${VOLUME_PROTOCOL} FILE $s"
-  exec head -c "$s" < "$p"
+  exec head -c "\${s%% *}" < "$p"
+  ;;
+range)
+  [ -f "$p" ] && [ ! -L "$p" ] || fail NOT_FILE
+  exec 3< "$p"
+  s=$(stat -L -c '%s %Y %Z %i' /proc/self/fd/3) || fail NOT_FOUND
+  echo "${VOLUME_PROTOCOL} FILE $s"
+  dd bs=1 skip="$4" count=0 <&3 2>/dev/null || exit 1
+  exec head -c "$5" <&3
   ;;
 *) fail BAD_OP ;;
 esac
@@ -56,7 +68,10 @@ export interface VolumeReadSpec {
 	/** `repo@sha256:<digest>` (the backup tool's image: it has the applets the script needs). */
 	image: string;
 	volume: string;
-	op: "list" | "read";
+	op: "list" | "read" | "range";
+	/** Only for `range`: the first byte and how many. */
+	offset?: number;
+	length?: number;
 	/** Inside the volume: "/" is its top. Absolute, normalised, no NUL or control character. */
 	path: string;
 	/** Most entries a listing may hold (the script says `TRUNCATED` after that many). */
@@ -96,6 +111,9 @@ export function volumeReadArgs(
 		spec.maxEntries > 100_000
 	)
 		throw new NeoError("INVALID", "not a valid entry limit");
+	const part = spec.op === "range" ? [spec.offset, spec.length] : [];
+	if (part.some((n) => !Number.isSafeInteger(n) || (n as number) < 0))
+		throw new NeoError("INVALID", "not a valid range");
 	return [
 		"run",
 		"--rm",
@@ -136,12 +154,14 @@ export function volumeReadArgs(
 		spec.op,
 		`${VOLUME_MOUNT}${spec.path === "/" ? "" : spec.path}`,
 		String(spec.maxEntries),
+		...part.map(String),
 	];
 }
 
 export type VolumeHeader =
 	| { kind: "list" }
-	| { kind: "file"; size: number }
+	/** `version`: modification time, change time and inode as one text; it differs when the file was changed or replaced. */
+	| { kind: "file"; size: number; version: string }
 	| {
 			kind: "error";
 			code: "NOT_FOUND" | "LINK" | "NOT_DIR" | "NOT_FILE" | "BAD_OP";
@@ -152,12 +172,15 @@ export function parseVolumeHeader(line: string): VolumeHeader | null {
 	const parts = line.split(" ");
 	if (parts[0] !== VOLUME_PROTOCOL) return null;
 	if (parts.length === 2 && parts[1] === "LIST") return { kind: "list" };
-	if (
-		parts.length === 3 &&
-		parts[1] === "FILE" &&
-		/^\d{1,16}$/.test(parts[2] ?? "")
-	)
-		return { kind: "file", size: Number(parts[2]) };
+	const file = /^FILE (\d{1,16}) (-?\d{1,12}) (-?\d{1,12}) (\d{1,20})$/.exec(
+		parts.slice(1).join(" "),
+	);
+	if (file)
+		return {
+			kind: "file",
+			size: Number(file[1]),
+			version: `${file[2]}.${file[3]}.${file[4]}`,
+		};
 	if (
 		parts.length === 3 &&
 		parts[1] === "ERR" &&
