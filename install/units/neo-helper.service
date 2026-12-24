@@ -119,6 +119,13 @@ After=media-neo.mount
 #     /home, /root and the ReadWritePaths onto themselves; the walk recognises such a mount (same device, same folder inside it)
 #     and goes into it, while a mount of another device or of another folder is skipped. The answer lists the mount points it
 #     skipped and the Space view says how much the scan did not count (docs/disk.md).
+#   - drive.health (Disk > Drives, drive health; read only) takes one drive id of disk.drives and nothing else: no path, device
+#     type or option. The helper reads the drives again, finds that id, and starts /usr/sbin/smartctl (package smartmontools,
+#     stage 63) with a fixed argv per bus in one transient unit per run, outside this sandbox, which has no device nodes:
+#     DevicePolicy=closed with DeviceAllow= for that one drive, CAP_SYS_RAWIO and CAP_SYS_ADMIN only, no network, no home, a
+#     private /tmp, ProtectSystem=strict, at most 25 s. smartctl reads (never -s, -t, -X, -o or -S) and does not wake a hard disk
+#     in standby. Only numbers of a fixed list of fields leave the helper: no text of the tool or the drive, no serial number. The
+#     journal gets a hash of the drive id (the id can hold the serial number). One run per drive at a time.
 #   - disk.drives (Disk > Drives, read only) takes no argument and changes nothing. It runs /usr/bin/lsblk with one fixed argv
 #     (JSON, bytes, fixed columns: it reads /sys and the udev database, not the devices) and /usr/sbin/pvs with one fixed argv
 #     when LVM is installed (in this sandbox it may see no devices and say nothing: the lsblk tree shows LVM too), and reads

@@ -195,6 +195,18 @@ stacks (started by hand) links to Docker's container list, since there is no sta
 
 If Docker or libvirt cannot be asked, those owners are left out and the rest still show.
 
+## Drive health
+
+neod asks every drive of this server and of an added box how it is, with `smartctl` (package `smartmontools`, installed by the
+installer; `install/README.md`, "Drive health"). The root helper only reads: it never starts a self-test and never wakes a hard disk
+that is asleep. It asks 3 minutes after neod starts, every 6 hours, when a drive appears, when a box connects, and on "Check now"
+(once a minute per drive at most). A USB drive whose adapter does not answer twice is left alone until it is plugged in again. A
+virtual disk, an SD card and a loop device have no health data. neod keeps the last good answer of each drive, so a sleeping drive
+and a box that is switched off show their last values. No serial number is in what the page gets.
+
+A drive that warns or is failing, or that at the rate it is written to lasts less than a year, is told on Home (one item per drive)
+and on its card. Nothing is sent by e-mail or push.
+
 ## Warnings on Home
 
 - A local file system above 85 % is a warning, above 95 % an error (`disk-full:<mount>`).
