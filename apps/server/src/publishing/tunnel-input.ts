@@ -1,4 +1,4 @@
-import type { RouteOwner, RouteUpstream } from "@neo/shared";
+import { AccessPolicy, type RouteOwner, type RouteUpstream } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { publicHostname } from "../db/schema.js";
@@ -84,6 +84,15 @@ export function machineUpstream(
 	return upstream;
 }
 
+/**
+ * Whether neod knows that Cloudflare Access protects this name: a policy was asked for and Cloudflare has an application
+ * for it. Anything else, also a stored value that cannot be read, counts as not protected.
+ */
+function behindAccess(row: typeof publicHostname.$inferSelect): boolean {
+	const policy = AccessPolicy.safeParse(row.access);
+	return policy.success && policy.data.mode === "access" && !!row.accessAppId;
+}
+
 export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 	const rows = d.db
 		.select()
@@ -97,6 +106,7 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 	let panelHostname: string | null = null;
 	let dropHostname: string | null = null;
 	for (const row of rows) {
+		const access = behindAccess(row) ? { cloudflareAccess: true } : {};
 		if (row.kind === "drop") {
 			// Public, no Access: the guests of a link have no login. The route goes to neo-drop-public, never to the panel's listener.
 			if (d.dropSocket === undefined) continue;
@@ -112,6 +122,7 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 				host: row.hostname,
 				to: { kind: "ingress" },
 				pathPrefix: "/hooks/",
+				...access,
 			});
 		} else if (row.kind === "panel") {
 			panelHostname = row.hostname;
@@ -119,6 +130,7 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 				host: row.hostname,
 				to: { kind: "ingress" },
 				pathPrefix: null,
+				...access,
 			});
 		} else if (row.kind === "stack" && row.stackId && row.service && row.port) {
 			const held = d.ipam
@@ -138,6 +150,7 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 					},
 				},
 				pathPrefix: null,
+				...access,
 			});
 		} else if (row.kind === "machine" && row.machineId) {
 			// The name stores its own target (pinned when it was saved): a web address of the machine plays no part.
@@ -147,6 +160,7 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 				host: row.hostname,
 				to: { kind: "upstream", upstream },
 				pathPrefix: null,
+				...access,
 			});
 		}
 	}

@@ -86,7 +86,9 @@ export function NewestCell({ item }: { item: BackupItemView }) {
 				</span>
 			</>
 		);
-	if (item.state === "incomplete")
+	if (item.state === "incomplete") {
+		// beside a part that cannot be copied, one that only waits is not named as such
+		const parts = item.missingGone?.length ? item.missingGone : item.missing;
 		return (
 			<>
 				<b className="warn-t">{when}</b>
@@ -94,11 +96,12 @@ export function NewestCell({ item }: { item: BackupItemView }) {
 					{item.missingGone?.length
 						? "Part cannot be copied"
 						: "Part not backed up yet"}
-					{item.missing?.length ? `: ${item.missing.join(", ")}` : ""} ·{" "}
+					{parts?.length ? `: ${parts.join(", ")}` : ""} ·{" "}
 					{formatBytes(newest.bytes)}
 				</span>
 			</>
 		);
+	}
 	if (item.state === "off")
 		return (
 			<>

@@ -575,6 +575,27 @@
 			"when": 1793500095000,
 			"tag": "0095_vm_backup_parts",
 			"breakpoints": true
+		},
+		{
+			"idx": 82,
+			"version": "6",
+			"when": 1793500096000,
+			"tag": "0096_app_login",
+			"breakpoints": true
+		},
+		{
+			"idx": 83,
+			"version": "6",
+			"when": 1793500097000,
+			"tag": "0097_session_passkey_at",
+			"breakpoints": true
+		},
+		{
+			"idx": 84,
+			"version": "6",
+			"when": 1793500098000,
+			"tag": "0098_app_client_ports",
+			"breakpoints": true
 		}
 	]
 }

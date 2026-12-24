@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { IconRef, PLAIN_TEXT } from "./desktop-prefs.js";
-import { GatewayLabel, RouteAccess, RouteAuth } from "./gateway.js";
+import {
+	GatewayLabel,
+	RouteAccess,
+	RouteAuth,
+	RouteAuthChoice,
+} from "./gateway.js";
 import { StackName } from "./stack-names.js";
 import { EpochMs } from "./terminal.js";
 
@@ -48,7 +53,7 @@ export const DesktopAppUrl = z
 /** The route a LAN app gets (9.11): its name under the zone, who may open it, and how to talk to the device. */
 export const DesktopAppRouteInput = z.strictObject({
 	label: GatewayLabel,
-	auth: RouteAuth,
+	auth: RouteAuthChoice,
 	access: RouteAccess,
 	/** Accept a self-signed certificate of an https device. */
 	tlsInsecure: z.boolean(),
@@ -96,6 +101,8 @@ export const DesktopAppCreateInput = z.strictObject({
 	icon: IconRef.optional(),
 	/** Route the address through neo (a LAN device): needs a signed-in session. */
 	route: DesktopAppRouteInput.optional(),
+	/** The call may open what another address asks sign-in for (the password is asked). */
+	widen: z.boolean().optional(),
 });
 export type DesktopAppCreateInput = z.infer<typeof DesktopAppCreateInput>;
 
@@ -106,6 +113,8 @@ export const DesktopAppUpdateInput = z.strictObject({
 	icon: IconRef.optional(),
 	/** An object sets or changes the route; `null` removes it (the app becomes a link that opens in a tab). */
 	route: DesktopAppRouteInput.nullable().optional(),
+	/** As for a new app. */
+	widen: z.boolean().optional(),
 });
 export type DesktopAppUpdateInput = z.infer<typeof DesktopAppUpdateInput>;
 

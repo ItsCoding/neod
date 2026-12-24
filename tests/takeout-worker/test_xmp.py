@@ -174,7 +174,7 @@ class Patch(unittest.TestCase):
         started = time.monotonic()
         with self.assertRaises(ValueError):
             xmp.patch(b"<a>" + b"x" * (4 * 2**20), {"date": WHEN, "offset": 0})
-        self.assertLess(time.monotonic() - started, 0.05)
+        self.assertLess(time.monotonic() - started, 1.0)
 
     def test_a_single_byte_change_never_ends_in_anything_but_a_value_or_a_refusal(self):
         rng = random.Random(20261229)

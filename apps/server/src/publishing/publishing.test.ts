@@ -7,14 +7,21 @@ import {
 	createMockUnits,
 	type DockerDriver,
 } from "@neo/host";
-import { NeoError, ownerSlotOf, type TcpUpstream } from "@neo/shared";
+import {
+	DEFAULT_LOGIN_POLICY,
+	NeoError,
+	ownerSlotOf,
+	type TcpUpstream,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
+import { saveClient, storedClient } from "../app-login/clients.js";
 import type { Context } from "../context.js";
 import { publicHostname, stackExposure } from "../db/schema.js";
+import { reserveLabel } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
 import { machineUpstreamCheck } from "../machines/web-address.js";
 import { appRouter } from "../routers/index.js";
@@ -66,12 +73,18 @@ beforeEach(async () => {
 		units: createMockUnits(["neo-caddy.service"]),
 		addresses: createMockAddresses({ tailscale: createMockTailscale() }),
 		panelPort: 8080,
+		// the sign-in host is there: an internal name may ask for sign-in with neod
+		appLoginSocket: "/run/neo/app-login.sock",
 		issuer: "internal",
 		acmeCa: "production",
 		tokenFile: join(h.dirs.base, "caddy", "cf-dns-token"),
 		cloudflare: { api: fake.api },
 		debounceMs: 1,
-		probe: async () => null,
+		probe: async () => ({
+			issuer: "Test CA",
+			notAfter: h.now.value + 90 * 86_400_000,
+			sans: ["*.lab.example.test"],
+		}),
 	});
 	gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
 	await gateway.configure({
@@ -424,6 +437,121 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 		expect(publishing.routes.exposure(id, slot)?.auth).toBe("neo");
 		await publishing.routes.syncAll();
 		expect(stackRoutes()[0]?.auth).toBe("neo");
+	});
+
+	test("renaming a name behind the sign-in, and a deploy of its stack, keep it there", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog", { auth: "login" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes()[0]?.auth === "login", "the route");
+		await editName("blog", { label: "journal" });
+		await editName("blog", { port: 8081 });
+		await deployed("blog");
+		await publishing.routes.sync(id);
+		await waitFor(() => stackRoutes()[0]?.label === "journal", "the route");
+		expect(stackRoutes()).toMatchObject([{ auth: "login" }]);
+		expect(publishing.routes.exposure(id, await nameId("blog"))?.auth).toBe(
+			"login",
+		);
+	});
+
+	test("a switch to sign-in that the gateway refuses with the edit stays on the name", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog", { auth: "none" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes()[0]?.auth === "none", "the route");
+		const put = gateway.putRoute.bind(gateway);
+		gateway.putRoute = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(editName("blog", { auth: "login" })).rejects.toThrow(
+			/refused/,
+		);
+		gateway.putRoute = put;
+		expect(publishing.routes.exposure(id, await nameId("blog"))?.auth).toBe(
+			"login",
+		);
+	});
+
+	test("a name narrowed by an edit while Caddy does not load it keeps the choice and says the app is still open, each time", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog");
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const { caddy } = (
+			gateway as unknown as {
+				deps: { caddy: { load(config: unknown): Promise<void> } };
+			}
+		).deps;
+		const load = caddy.load.bind(caddy);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		for (const attempt of [1, 2])
+			await expect(
+				editName("blog", { auth: "neo" }),
+				`attempt ${attempt}`,
+			).rejects.toThrow(/still open/);
+		caddy.load = load;
+		expect(publishing.routes.exposure(id, await nameId("blog"))?.auth).toBe(
+			"neo",
+		);
+		expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
+	});
+
+	test("without the feature no name is newly set to sign-in, switched on or off, and nothing is stored", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog");
+		await addName("blog", { label: "docs", service: "api" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 2, "the routes");
+		await editName("blog", { enabled: false }, 1);
+		// the sign-in host is there only with the feature
+		delete (gateway as unknown as { deps: { appLoginSocket?: string } }).deps
+			.appLoginSocket;
+		const stored = () =>
+			h.db
+				.select()
+				.from(stackExposure)
+				.all()
+				.filter((r) => r.stackId === id);
+		const before = stored();
+		for (const call of [
+			() => editName("blog", { auth: "login" }),
+			() => editName("blog", { auth: "login", label: "journal" }, 1),
+			() => addName("blog", { label: "side", service: "api", auth: "login" }),
+		])
+			await expect(call()).rejects.toThrow(/not switched on/);
+		expect(stored()).toEqual(before);
+	});
+
+	test("a name that asks for sign-in with neod is not opened by an edit, switched on or off", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const id = h.service.store.byName("blog")?.id ?? "";
+		const slot = await nameId("blog");
+		const stored = () => publishing.routes.exposure(id, slot)?.auth;
+		await publishing.setAuth(id, slot, "login");
+
+		// what the name dialog sends for an address it does not know
+		await expect(editName("blog", { auth: "none" })).rejects.toThrow(
+			/sign-in with neod/,
+		);
+		await expect(publishing.setAuth(id, slot, "none")).rejects.toThrow(
+			/sign-in with neod/,
+		);
+		expect(stored()).toBe("login");
+		expect(stackRoutes()[0]?.auth).toBe("login");
+
+		await editName("blog", { enabled: false });
+		await expect(
+			editName("blog", { enabled: true, auth: "none" }),
+		).rejects.toThrow(/sign-in with neod/);
+		await editName("blog", { enabled: true });
+		expect(stored()).toBe("login");
+		await waitFor(() => stackRoutes()[0]?.auth === "login", "the route");
 	});
 
 	test("a stack created with an internal address (the wizard) has it as its first name, with the defaults, and it is put at the first deploy", async () => {
@@ -1187,7 +1315,146 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 	});
 });
 
+describe("publishing: nothing opens beside a name that asks for sign-in", {
+	timeout: 30_000,
+}, () => {
+	const BESIDE = /asks for sign-in with neod/;
+
+	/** A deployed stack: `blog` asks for sign-in on `web`, `docs` is open on `api`. */
+	async function guarded() {
+		await make("blog");
+		await addName("blog", { auth: "login" });
+		await addName("blog", { label: "docs", service: "api" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 2, "the routes");
+		return { login: await nameId("blog", 0), open: await nameId("blog", 1) };
+	}
+	const names = async () =>
+		(await publishing.get("blog")).internal.map((n) => [n.label, n.id]);
+	const direct = {
+		name: "blog",
+		enabled: true,
+		service: "web",
+		containerPort: 8080,
+		hostPort: 18_080,
+	};
+
+	test("each way beside it is refused, and nothing is stored", async () => {
+		const { login, open } = await guarded();
+		const before = await names();
+		for (const call of [
+			() => publishing.removeInternal({ name: "blog", id: login }),
+			() => addName("blog", { label: "side" }),
+			() =>
+				publishing.updateInternal({ name: "blog", id: open, service: "web" }),
+			() =>
+				publishing.updateInternal({ name: "blog", id: login, service: "api" }),
+			() => publishing.setDirect(direct),
+		])
+			await expect(call()).rejects.toThrow(BESIDE);
+		expect(await names()).toEqual(before);
+		expect(h.service.store.byName("blog")?.direct).toBeNull();
+	});
+
+	test("with the owner's step each goes through, and it is asked only when something opens", async () => {
+		const { login, open } = await guarded();
+		const asked: string[] = [];
+		const allow = ({ label }: { label: string }) => {
+			asked.push(label);
+		};
+		// another port of the other service, and a name for the desktop only: nothing beside `blog`
+		await publishing.updateInternal(
+			{ name: "blog", id: open, port: 8081 },
+			{ allow },
+		);
+		await addName("blog", { label: "mine", auth: "neo" });
+		expect(asked).toEqual([]);
+		await publishing.addInternal(
+			{ name: "blog", label: "side", service: "web", port: 8080 },
+			{ allow },
+		);
+		await publishing.setDirect(direct, { allow });
+		await publishing.removeInternal({ name: "blog", id: login }, { allow });
+		expect(asked).toEqual(["blog", "blog", "blog"]);
+	});
+
+	test("over the API the Assistant and a token are refused; the panel needs widen and the password", async () => {
+		const { login } = await guarded();
+		let confirmed = true;
+		const caller = (over: object = {}) =>
+			appRouter.createCaller({
+				session: {
+					id: "s1",
+					ownerId: "owner",
+					expiresAt: h.now.value + 3_600_000,
+				},
+				ip: "192.168.1.9",
+				network: "lan",
+				peer: "127.0.0.1",
+				forwardedProto: "https",
+				listener: "internal",
+				origin: "https://neo.lab.example.test",
+				policy: { transportMode: () => "gateway" },
+				services: { gateway, publishing, stacks: h.service },
+				deps: {
+					db: h.db,
+					clock: () => h.now.value,
+					config: { features: ["gateway", "docker", "app-login"] },
+					auth: {
+						isActive: () => true,
+						consumeCritical: () => {
+							if (!confirmed)
+								throw new NeoError("FORBIDDEN", "Confirm with your password");
+							confirmed = false;
+						},
+					},
+				},
+				csrf: { valid: () => true },
+				csrfHeader: "csrf",
+				...over,
+			} as unknown as Context).stacks.publishing;
+		const remove = { name: "blog", id: login, widen: true };
+
+		await expect(
+			caller({ assistant: { chatId: "c1" } }).removeInternal(remove),
+		).rejects.toThrow();
+		await expect(
+			caller({ apiToken: { id: "t1" } }).removeInternal(remove),
+		).rejects.toThrow();
+		// neither of them spent the owner's confirmation
+		expect(confirmed).toBe(true);
+		await expect(
+			caller().removeInternal({ name: "blog", id: login }),
+		).rejects.toThrow(/widen: true/);
+		confirmed = false;
+		await expect(caller().removeInternal(remove)).rejects.toThrow(/Confirm/);
+		expect(await nameId("blog", 0)).toBe(login);
+		confirmed = true;
+		await caller().removeInternal(remove);
+		expect((await names()).map(([label]) => label)).toEqual(["docs"]);
+	});
+});
+
 describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
+	test("switching a direct port on forgets the owner's word about ports neod could not see", async () => {
+		const id = (await make("blog"))?.id as string;
+		const owner = { kind: "stack", id } as const;
+		saveClient(h.db, h.now.value, owner, {
+			name: "blog",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+			portsConfirmed: true,
+		});
+		await publishing.setDirect({
+			name: "blog",
+			enabled: true,
+			service: "web",
+			containerPort: 8080,
+			hostPort: 18_080,
+		});
+		expect(storedClient(h.db, owner)?.portsConfirmed).toBe(false);
+	});
+
 	test("a direct port is stored, needs a deploy, conflicts with another stack and cannot be neod's own", async () => {
 		await make("one");
 		await make("two");
@@ -1251,6 +1518,25 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 	});
 });
 
+describe("the name of the sign-in host", { timeout: 30_000 }, () => {
+	test("is refused for a new internal name, for a rename and for a new install while it is reserved", async () => {
+		await make("blog");
+		await addName("blog");
+		reserveLabel(h.db, "login");
+		await expect(addName("blog", { label: "login" })).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		await expect(
+			editName("blog", { label: "login" } as never),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(() => publishing.assertNewLabel("login")).toThrow(/already in use/);
+		expect(h.service.store.labelTaken("login")).toBe(true);
+		expect((await publishing.get("blog")).internal.map((n) => n.label)).toEqual(
+			["blog"],
+		);
+	});
+});
+
 describe("tunnelInput", { timeout: 30_000 }, () => {
 	test("is null without any public hostname (Cloudflare not set up)", () => {
 		expect(
@@ -1263,6 +1549,60 @@ describe("tunnelInput", { timeout: 30_000 }, () => {
 				machineRoute: () => null,
 			}),
 		).toBeNull();
+	});
+
+	test("marks a name as behind Cloudflare Access only where neod's data says a policy protects it", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		const row = h.service.store.byName("blog");
+		const insert = (hostname: string, access: unknown, appId: string | null) =>
+			h.db
+				.insert(publicHostname)
+				.values({
+					id: hostname,
+					kind: "stack",
+					zone: "example.test",
+					stackId: row?.id,
+					service: "web",
+					port: 8080,
+					hostname,
+					access,
+					accessAppId: appId,
+					createdAt: h.now.value,
+				})
+				.run();
+		const policy = { mode: "access", emails: ["user@example.com"] };
+		insert("protected.example.test", policy, "app-1");
+		insert("open.example.test", { mode: "public" }, null);
+		// asked for, but Cloudflare has no application for it
+		insert("pending.example.test", policy, null);
+		// switched to open, the application not yet removed
+		insert("leftover.example.test", { mode: "public" }, "app-2");
+		// a stored value neod cannot read
+		insert("odd.example.test", { mode: "access" }, "app-3");
+		const input = tunnelInput({
+			db: h.db,
+			store: h.service.store,
+			ipam,
+			port: 8444,
+			ingressPort: 8091,
+			machineRoute: () => null,
+		});
+		expect(
+			Object.fromEntries(
+				(input?.routes ?? []).map((r) => [
+					r.host.split(".")[0],
+					r.cloudflareAccess === true,
+				]),
+			),
+		).toEqual({
+			protected: true,
+			open: false,
+			pending: false,
+			leftover: false,
+			odd: false,
+		});
 	});
 
 	test("is built from the enabled rows: a stack name to its address, the hooks and the panel to the ingress", async () => {
@@ -1461,9 +1801,9 @@ describe("tunnelInput for machine names", { timeout: 30_000 }, () => {
 				};
 			};
 		};
-		return loaded.apps?.http?.servers?.tunnel?.routes?.find((r) =>
-			r.match?.some((m) => m.host?.includes(host)),
-		)?.handle?.[0]?.upstreams?.[0]?.dial;
+		return loaded.apps?.http?.servers?.tunnel?.routes
+			?.find((r) => r.match?.some((m) => m.host?.includes(host)))
+			?.handle?.find((h) => h.upstreams)?.upstreams?.[0]?.dial;
 	};
 
 	/** What `Publishing.machineRoute` does: the pure function of the row, the machine and the gateway's policy. */
@@ -1779,6 +2119,44 @@ describe("the router", { timeout: 30_000 }, () => {
 			csrf: { valid: () => csrf },
 			csrfHeader: "csrf",
 		} as unknown as Context);
+
+	test("a change that is stored while Caddy does not load it is in the log too", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const { caddy } = (
+			gateway as unknown as {
+				deps: { caddy: { load(config: unknown): Promise<void> } };
+			}
+		).deps;
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		const api = caller(true).stacks.publishing;
+		await expect(
+			api.addInternal({
+				name: "blog",
+				label: "docs",
+				service: "web",
+				port: 80,
+				auth: "neo",
+			}),
+		).rejects.toThrow(/not live yet/);
+		await expect(
+			api.updateInternal({
+				name: "blog",
+				id: await nameId("blog"),
+				auth: "neo",
+			}),
+		).rejects.toThrow(/still open/);
+		expect(
+			h.db.$client.prepare("select action, target from audit").all(),
+		).toEqual([
+			{ action: "stack.publishing.internal", target: "blog docs" },
+			{ action: "stack.publishing.internal-update", target: "blog blog" },
+		]);
+	});
 
 	test("needs a session and the CSRF token, audits the change, and refuses hostile input before any service runs", async () => {
 		await make("blog");

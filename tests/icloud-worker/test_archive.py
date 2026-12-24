@@ -1,5 +1,6 @@
 import errno
 import json
+import time
 from unittest.mock import patch
 
 import drive
@@ -170,6 +171,7 @@ class Drive(ArchiveCase):
 
     def test_progress_is_checkpointed_by_time_too(self):
         archive = self.open()
-        with patch("archive.time.monotonic", return_value=10_000):
+        # later than the open by the clock of this machine, however long it has been up
+        with patch("archive.time.monotonic", return_value=time.monotonic() + 10_000):
             drive.export(archive, drive_service(node("a")), [])
         self.assertIn("Drive/a", json.loads((self.root / ".neo/files.json").read_text()))

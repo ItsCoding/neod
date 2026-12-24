@@ -168,13 +168,15 @@ export class VolumeFiles {
 					};
 				}
 				if (buffered.length > HEADER_MAX) throw this.#startError(stderr);
-				// a kill destroys the stream, which throws here: said as what it was, not as "aborted"
+				// A kill destroys the stream, and the driver closes it under the read when the client outlives the kill: both throw
+				// here, and are said as what they were, not as "aborted".
 				const next = await iterator.next().catch((error: unknown) => {
 					if (killed) return { done: true as const, value: undefined };
 					throw error;
 				});
 				if (next.done) {
-					await done;
+					// after a kill nothing depends on the exit, which a stuck client may never give
+					if (!killed) await done;
 					if (signal?.aborted) throw stopped();
 					throw killed
 						? new NeoError("UNAVAILABLE", "Reading the volume took too long")

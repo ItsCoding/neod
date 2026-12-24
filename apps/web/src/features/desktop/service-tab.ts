@@ -18,7 +18,7 @@ export async function serviceUrl(
 	path: string,
 ): Promise<string> {
 	if (!isSafeNextPath(path)) throw new Error("That path cannot be opened.");
-	if (service.auth !== "neo") return `${service.origin}${path}`;
+	if (service.auth === "none") return `${service.origin}${path}`;
 	const result = await trpcClient.desktop.services.open.mutate({
 		routeId: service.routeId,
 		next: path,

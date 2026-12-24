@@ -1140,6 +1140,7 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 								roots,
 								gone,
 							),
+							copiedAt: clock(),
 							retired: memory.retired.filter(
 								(x) => !(learned?.retired ?? []).includes(x),
 							),
@@ -1151,6 +1152,18 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 									...folders.filter((path) => gone.includes(path)),
 								]),
 							],
+						},
+						clock(),
+					);
+				} else if (p.config.kind === "server-folders") {
+					// picked folders: this backup holds all of them (a run that does not find one of them fails)
+					writeMemory(
+						deps.stack.db,
+						p.itemId,
+						{
+							...readMemory(deps.stack.db, p.itemId),
+							copied: p.config.paths,
+							copiedAt: clock(),
 						},
 						clock(),
 					);

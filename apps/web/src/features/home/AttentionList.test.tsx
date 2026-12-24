@@ -345,6 +345,10 @@ describe("AttentionList with a text that does not fit", () => {
 		]);
 		await user.click(screen.getByRole("button", { name: `Copy ${forget}` }));
 		expect(await navigator.clipboard.readText()).toBe(forget);
+		// the button's name stays, so the copy is said aloud beside it
+		expect(screen.getAllByRole("status").map((s) => s.textContent)).toContain(
+			"Copied",
+		);
 		const results = await axe(container);
 		expect(results.violations.map((v) => v.id)).toEqual([]);
 	});

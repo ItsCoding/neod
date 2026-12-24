@@ -1,6 +1,7 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import fastify, { type FastifyInstance } from "fastify";
+import { headerLimit, PANEL_COOKIES } from "../header-limit.js";
 import { clientIpOf } from "../terminal/transport.js";
 import {
 	HOOK_BODY_LIMIT,
@@ -33,6 +34,8 @@ export interface IngressDeps {
 	clientIp?: HooksRouteDeps["clientIp"];
 	/** The Access-gated panel (3.12). Without it this listener serves the hooks and nothing else. */
 	panel?: IngressPanel;
+	/** With sign-in to apps: the panel's larger limit of request headers, and its page past it (`header-limit.ts`). */
+	largeHeaders?: boolean;
 }
 
 /**
@@ -68,6 +71,7 @@ export async function createIngressApp(
 		logger: false,
 		bodyLimit: HOOK_BODY_LIMIT,
 		routerOptions: { maxParamLength: 200 },
+		...(deps.largeHeaders ? headerLimit(PANEL_COOKIES) : {}),
 	});
 	const ipOf = deps.clientIp ?? defaultClientIp;
 	const audit = (reason: string, req: IncomingMessage) =>

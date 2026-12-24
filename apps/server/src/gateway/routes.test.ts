@@ -1,7 +1,9 @@
-import type { TcpUpstream } from "@neo/shared";
+import { DEFAULT_LOGIN_POLICY, type TcpUpstream } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
+import { clientOf, saveClient } from "../app-login/clients.js";
 import { runMigrations } from "../db/migrate.js";
-import { openDb } from "../db/open.js";
+import { type Db, openDb } from "../db/open.js";
+import { appGrant, appPerson } from "../db/schema.js";
 import { RouteStore } from "./routes.js";
 
 const UPSTREAM: TcpUpstream = {
@@ -194,5 +196,150 @@ describe("RouteStore slots", () => {
 			"zeta",
 		]);
 		expect(routes.allOf("stack", "none")).toEqual([]);
+	});
+});
+
+describe("RouteStore and an address that asks for sign-in with neod", () => {
+	let db: Db;
+	const store = () => {
+		db = openDb(":memory:");
+		runMigrations(db);
+		cleanup.push(() => db.$client.close());
+		return new RouteStore(db, () => 1);
+	};
+	const grantRow = (routeId: string) =>
+		db
+			.insert(appGrant)
+			.values({
+				id: "g1",
+				tokenHash: "h",
+				kind: "login",
+				personId: db.select().from(appPerson).get()?.id as string,
+				sessionId: null,
+				routeId,
+				clientId: null,
+				host: "wiki.lab.example.test",
+				subject: "s",
+				network: "lan",
+				createdAt: 1,
+				expiresAt: 2,
+				lastSeenAt: 1,
+			})
+			.run();
+	const put = (
+		routes: RouteStore,
+		over: Partial<Parameters<RouteStore["put"]>[0]> = {},
+	) =>
+		routes.put({
+			owner: stack("wiki"),
+			label: "wiki",
+			upstream: UPSTREAM,
+			access: ACCESS,
+			...over,
+		});
+
+	test("nothing replaces `login` unasked, so an edit that only knows open or desktop-only cannot open it", () => {
+		const routes = store();
+		const { id } = put(routes, { auth: "login" });
+		for (const auth of ["none", "neo"] as const) {
+			expect(() => routes.setAuth(id, auth)).toThrow(/sign-in with neod/);
+			expect(() => put(routes, { auth, label: "wiki2" })).toThrow(
+				/sign-in with neod/,
+			);
+		}
+		expect(routes.list()).toMatchObject([{ label: "wiki", auth: "login" }]);
+	});
+
+	test("moved without a choice it keeps `login`; only a call that may open it takes it off", () => {
+		const routes = store();
+		const { id } = put(routes, { auth: "login" });
+		expect(put(routes, { label: "wiki2" }).auth).toBe("login");
+		expect(routes.setAuth(id, "neo", { widen: true }).auth).toBe("neo");
+		expect(routes.setAuth(id, "none").auth).toBe("none");
+	});
+
+	test("an address made `login` gets its rules of sign-in, the strict ones", () => {
+		const routes = store();
+		put(routes, { auth: "login" });
+		expect(clientOf(db, stack("wiki"))).toMatchObject({
+			name: "wiki",
+			policy: DEFAULT_LOGIN_POLICY,
+		});
+	});
+
+	test("its rules are called by the name the address has now", () => {
+		const routes = store();
+		put(routes, { auth: "login" });
+		const name = () => clientOf(db, stack("wiki"))?.name;
+		put(routes, { label: "handbook" });
+		expect(name()).toBe("handbook");
+		routes.remove(stack("wiki"));
+		put(routes, { auth: "login", label: "notes" });
+		expect(name()).toBe("notes");
+	});
+
+	test("rules that were set stay, also switched off", () => {
+		const routes = store();
+		saveClient(db, 1, stack("wiki"), {
+			name: "Wiki",
+			policy: { ...DEFAULT_LOGIN_POLICY, require: "passkey" },
+			enabled: false,
+		});
+		put(routes, { auth: "login" });
+		expect(clientOf(db, stack("wiki"))).toBeNull();
+	});
+
+	test("opened, an address keeps no grant at all; narrowed to the desktop it keeps those of the desktop", () => {
+		const routes = store();
+		const { id } = put(routes, { auth: "neo" });
+		const kinds = () =>
+			db
+				.select()
+				.from(appGrant)
+				.all()
+				.map((g) => g.kind);
+		const desktop = () => {
+			db.delete(appGrant).run();
+			grantRow(id);
+			db.update(appGrant).set({ kind: "desktop" }).run();
+		};
+		desktop();
+		routes.setAuth(id, "login");
+		routes.setAuth(id, "neo", { widen: true });
+		expect(kinds()).toEqual(["desktop"]);
+		for (const open of [
+			() => routes.setAuth(id, "none"),
+			() => put(routes, { auth: "none" }),
+		]) {
+			routes.setAuth(id, "neo");
+			desktop();
+			open();
+			expect(kinds()).toEqual([]);
+		}
+	});
+
+	test("taken off `login`, its open paths and the home network's pass are gone, and so are its sign-ins", () => {
+		const routes = store();
+		const { id } = put(routes, { auth: "login" });
+		saveClient(db, 1, stack("wiki"), {
+			name: "Wiki",
+			policy: {
+				require: "passkey",
+				tellApp: false,
+				skipLan: true,
+				openPaths: ["/api/*"],
+			},
+			enabled: true,
+		});
+		grantRow(id);
+		routes.setAuth(id, "neo", { widen: true });
+		expect(db.select().from(appGrant).all()).toEqual([]);
+		routes.setAuth(id, "login");
+		expect(clientOf(db, stack("wiki"))?.policy).toEqual({
+			require: "passkey",
+			tellApp: false,
+			skipLan: false,
+			openPaths: [],
+		});
 	});
 });

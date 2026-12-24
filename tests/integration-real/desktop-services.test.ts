@@ -1054,9 +1054,10 @@ describe.skipIf(skipRealHost)(
 				expect(asApp("lanecho", grant).code).toBe(200);
 			});
 
-			it("a neo restart forgets every grant: the app is a 401 until the panel asks for a new ticket", async () => {
+			it("a neo restart keeps an open app open, still refuses a made-up grant, and gives new tickets", async () => {
 				await restartNeo();
-				const r = asApp("lanecho", grant);
+				expect(asApp("lanecho", grant).code).toBe(200);
+				const r = asApp("lanecho", `__Host-neo_svc=${"A".repeat(43)}`);
 				expect(r.code).toBe(401);
 				expect(r.headers["x-neo-deny-reason"]).toBe("unknown-grant");
 				const t = api().do<{ url: string }>("desktop.services.open", {

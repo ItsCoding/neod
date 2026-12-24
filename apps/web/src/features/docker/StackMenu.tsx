@@ -1,6 +1,6 @@
 import type { Stack } from "@neo/shared";
 import { type ReactNode, useCallback, useState } from "react";
-import { useGo } from "@/components/shell/nav";
+import { DONE, useGo } from "@/components/shell/nav";
 import type { MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
 import { stackHref } from "@/features/docker/format";
@@ -172,7 +172,7 @@ export function useStackMenu(): {
 					onDeleted={() => {
 						setRemoving(null);
 						if (location.pathname.startsWith(`/docker/${removing.name}`))
-							go("/docker");
+							go("/docker", DONE);
 					}}
 				/>
 			) : null}

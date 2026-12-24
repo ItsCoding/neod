@@ -28,7 +28,13 @@ import {
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { desktopApp, publicHostname, stackExposure } from "../db/schema.js";
-import type { GatewayService } from "../gateway/service.js";
+import {
+	type AllowOpening,
+	assertOpeningAllowed,
+	assertStaysProtected,
+	protectedBy,
+} from "../gateway/routes.js";
+import { type GatewayService, NotLiveError } from "../gateway/service.js";
 import type { StackRow } from "../stacks/store.js";
 import type { AppTargets, ResolvedAppTarget } from "./app-target.js";
 
@@ -465,6 +471,7 @@ export class DesktopApps {
 		route: DesktopAppRouteInput,
 		request: RequestContext,
 		keepAuth: boolean,
+		allow?: AllowOpening,
 	): Promise<GatewayRoute> {
 		const { gateway, targets } = this.requireGateway();
 		const cls = this.classify(url, request);
@@ -472,6 +479,8 @@ export class DesktopApps {
 			throw new NeoError("INVALID", "That address is already an app of neod");
 		const target = await targets.resolve(url);
 		const serverName = upstreamServerName(target);
+		if (route.auth === "none")
+			this.assertNotBeside(id, { host: target.ip, port: target.port }, allow);
 		return gateway.putRoute({
 			owner: { kind: "app", id },
 			label: route.label,
@@ -489,11 +498,62 @@ export class DesktopApps {
 		});
 	}
 
+	/**
+	 * A route that was stored but is not live yet counts as put: the app keeps it, and the caller hands the error on once
+	 * the rest is stored.
+	 */
+	private async kept(
+		put: Promise<GatewayRoute>,
+	): Promise<{ route: GatewayRoute; notLive: NotLiveError | null }> {
+		try {
+			return { route: await put, notLive: null };
+		} catch (error) {
+			if (!(error instanceof NotLiveError)) throw error;
+			return { route: error.route, notLive: error };
+		}
+	}
+
+	/** A second way without sign-in to what a `login` address leads to takes the owner's password step. */
+	private assertNotBeside(
+		id: string,
+		to: { host: string; port: number },
+		allow: AllowOpening | undefined,
+	): void {
+		const routes = this.requireGateway().gateway.routes();
+		const owner = { kind: "app" as const, id };
+		const existing = routes.find(
+			(r) => r.owner.kind === "app" && r.owner.id === id,
+		);
+		// an app that already is open to the same address opens nothing new
+		if (
+			existing?.auth === "none" &&
+			"host" in existing.upstream &&
+			existing.upstream.host === to.host &&
+			existing.upstream.port === to.port
+		)
+			return;
+		const beside = protectedBy(routes, owner, {
+			...to,
+			scheme: "http",
+			tlsInsecure: false,
+		});
+		assertOpeningAllowed(
+			beside
+				? {
+						what: `${beside.label} asks for sign-in with neod, and this address would reach it without that`,
+						label: beside.label,
+					}
+				: null,
+			allow,
+		);
+	}
+
 	// ---- changes ----
 
 	async create(
 		input: DesktopAppCreateInput,
 		request: RequestContext,
+		{ allow }: { allow?: AllowOpening } = {},
 	): Promise<DesktopApp> {
 		const cls = this.classify(input.url, request);
 		if (input.route && cls.kind === "service")
@@ -502,9 +562,12 @@ export class DesktopApps {
 		let route: GatewayRoute | undefined;
 		// Until the row exists the route has no app: the orphan sweep must not take it away meanwhile.
 		this.creating.add(id);
+		let notLive: NotLiveError | null = null;
 		try {
 			if (input.route)
-				route = await this.putRoute(id, input.url, input.route, request, false);
+				({ route, notLive } = await this.kept(
+					this.putRoute(id, input.url, input.route, request, false, allow),
+				));
 			const now = this.d.clock();
 			try {
 				this.d.db
@@ -527,57 +590,77 @@ export class DesktopApps {
 		} finally {
 			this.creating.delete(id);
 		}
+		if (notLive) throw notLive;
 		return this.get(id);
 	}
 
 	async update(
 		input: DesktopAppUpdateInput,
 		request: RequestContext,
+		{ allow }: { allow?: AllowOpening } = {},
 	): Promise<DesktopApp> {
 		const existing = this.get(input.id);
 		const row = this.rowOf(input.id);
 		const url = input.url ?? existing.url;
 		const urlChanged = url !== existing.url;
 		if (urlChanged) this.classify(url, request);
+		// Before anything is stored: the route's access is applied last, and its refusal must not leave half a save.
+		if (input.route && existing.route)
+			assertStaysProtected(existing.route.auth, input.route.auth);
+		// Taking the address away, or to another place, leaves what it protected to whoever adds an address next.
+		if (
+			existing.route?.auth === "login" &&
+			(input.route === null ||
+				(urlChanged && new URL(url).origin !== new URL(existing.url).origin))
+		)
+			assertOpeningAllowed(
+				{
+					what: `${existing.route.label} asks for sign-in with neod, and an address made after this change would be open`,
+					label: existing.route.label,
+				},
+				allow,
+			);
 		// Without the gateway a routed app can neither be unrouted nor re-pointed: its route would stay behind.
 		if (input.route === null || urlChanged) this.requireGatewayForRoute(row);
 		let routeId = row.routeId;
 		const gateway = this.d.gateway;
 		let narrowTo: GatewayRoute["auth"] | null = null;
+		let notLive: NotLiveError | null = null;
 		if (input.route) {
 			// A new route, or a change of name, access, certificate handling or address.
 			// Narrowing goes in with the put: a new upstream or name is never served openly for even a moment. Widening is
 			// applied last (`narrowTo`), so a put that fails never leaves the route wider than it was.
 			const narrowing =
 				existing.route !== null &&
-				existing.route.auth === "none" &&
-				input.route.auth === "neo";
+				(input.route.auth === "login" ||
+					(existing.route.auth === "none" && input.route.auth === "neo"));
 			const keepAuth = existing.route !== null && !narrowing;
-			const put = await this.putRoute(
-				existing.id,
-				url,
-				input.route,
-				request,
-				keepAuth,
+			const put = await this.kept(
+				this.putRoute(existing.id, url, input.route, request, keepAuth, allow),
 			);
-			routeId = put.id;
+			notLive = put.notLive;
+			routeId = put.route.id;
 			if (existing.route && existing.route.auth !== input.route.auth)
 				narrowTo = input.route.auth;
 		} else if (input.route === undefined && existing.route && urlChanged) {
 			// The address moved: the route is pinned to the new one under its own name and choices.
-			const put = await this.putRoute(
-				existing.id,
-				url,
-				{
-					label: existing.route.label,
-					auth: existing.route.auth,
-					access: existing.route.access,
-					tlsInsecure: existing.route.tlsInsecure,
-				},
-				request,
-				true,
+			const put = await this.kept(
+				this.putRoute(
+					existing.id,
+					url,
+					{
+						label: existing.route.label,
+						auth: existing.route.auth,
+						access: existing.route.access,
+						tlsInsecure: existing.route.tlsInsecure,
+					},
+					request,
+					true,
+					allow,
+				),
 			);
-			routeId = put.id;
+			notLive = put.notLive;
+			routeId = put.route.id;
 		}
 		// The route goes first: if it cannot be removed the row keeps pointing at it and nothing is left behind.
 		if (input.route === null && row.routeId)
@@ -595,6 +678,7 @@ export class DesktopApps {
 			.run();
 		// Last: a switch to desktop-only that Caddy did not take throws "still open", after everything else is stored.
 		if (narrowTo && routeId) await gateway?.setRouteAuth(routeId, narrowTo);
+		if (notLive) throw notLive;
 		return this.get(existing.id);
 	}
 

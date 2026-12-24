@@ -164,6 +164,19 @@ describe("web address of a machine", () => {
 		expect(web.list()).toEqual([{ name: "dev-vm", ...entry }]);
 	});
 
+	test("an address that is stored while Caddy does not load it is in the log too", async () => {
+		const { web, db } = await setup([machine()]);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(web.set(input({ auth: "neo" }), WHO)).rejects.toThrow(
+			/not live yet/,
+		);
+		expect(db.$client.prepare("select action from audit").all()).toEqual([
+			{ action: expect.stringContaining("machine.webaddress.set dev ") },
+		]);
+	});
+
 	describe("several web addresses per machine", () => {
 		test("two addresses with two labels and two ports are two routes; changing one by its slot keeps the other", async () => {
 			const m = machine();

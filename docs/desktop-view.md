@@ -93,6 +93,26 @@ never navigate the desktop) and the real address in a strip above it.
   that opened the app from the signed-in desktop. Anyone else gets "Open this app from the neod desktop". This covers the
   internal name only: a Cloudflare public hostname of the same stack is a different door.
 - Every app behind an internal name opens in a window. neod replaces the app's own anti-framing headers (`X-Frame-Options`, `frame-ancestors`) on those names with its own rule, so only the neod panel can frame the app. An app that breaks out of frames with a script, or that signs in at another site, can still fail inside a window; "Open in new tab" is always there. See `superpowers/specs/frame-all-as-built.md`.
+- **Headers that say who signed in.** The gateway removes them from every request before an app sees it, on internal names and
+  through the tunnel, in any case and also written with `_`. So a visitor cannot pretend to be somebody by sending one.
+  - `Remote-User`, `Remote-Email`, `Remote-Name`, `Remote-Groups`
+  - `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Groups`,
+    `X-Forwarded-Access-Token`
+  - `X-Authentik-Username`, `-Groups`, `-Entitlements`, `-Email`, `-Name`, `-Uid`, `-Jwt`, and all `X-Authentik-Meta-*`
+  - all `X-Remote-*`, `X-Auth-Request-*`, `X-Webauth-*` and `Tailscale-User-*`
+  - `Tailscale-App-Capabilities`, `X-Authenticated-User`, `X-Neo-Jwt-Assertion`
+
+  Other headers pass, such as `X-authentik-CSRF`, which authentik's own page sends to authentik. A sign-in proxy that
+  stands in front of neod is not heard: its identity headers are removed like a visitor's. Before an app (not before the panel)
+  `X-Original-URL` and `X-Rewrite-URL` go too: they could name another address than the one asked for. So do all `X-Neo-*`
+  headers, which are neod's own. An nginx elsewhere (also SWAG or Nginx Proxy Manager) that asks Authelia or authentik
+  through its neod name therefore gets no access: point that check at the app's own address and port instead.
+- **A second neod behind this gateway cannot be signed in to.** Publish another neod as an app here and its sign-in cookies
+  and `X-Neo-*` headers are removed, as for any app. Open it at its own address.
+- **What Cloudflare Access sets.** `Cf-Access-*` headers and the `CF_Authorization` cookie are passed on only on a public
+  name that neod knows to be protected: neod made the Access application for it (Publishing, Web address, "Only these e-mail
+  addresses"). Everywhere else they are removed: on internal names, on public names open to everyone and on public names whose
+  Access application neod does not know. So an app behind a policy you made by hand in the Cloudflare dashboard gets neither.
 - **Remote use.** Over the Cloudflare-published panel the desktop itself works, but the app windows load only where
   `*.lab.<base>` resolves and routes: at home (LAN mode) or on the tailnet. Elsewhere a window shows "This app did not answer
   from this network" after 15 seconds, with "Open in new tab" and "Try again". Desktop-only apps are never published through

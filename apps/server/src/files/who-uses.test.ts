@@ -173,7 +173,8 @@ describe("backups", () => {
 	});
 
 	test("a folder backup, but not for a folder that another of its folders covers", async () => {
-		const docs = join(home, "Documents");
+		// not below the home of the test: on Linux that is in /tmp, which a backup refuses
+		const docs = "/srv/documents";
 		await addFolderBackup(h.db, "My files", [docs, join(docs, "Letters")]);
 		expect(await users(docs)).toEqual(["backup My files (copies it)"]);
 		expect(await users(join(docs, "Letters"))).toEqual([]);

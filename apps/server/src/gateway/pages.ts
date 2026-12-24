@@ -70,6 +70,8 @@ export interface PageDef {
 	plain: string;
 	/** The small label beside the badge (default: "neo gateway"); empty for pages the public sees from a sleeping app. */
 	brand?: string;
+	/** More of the HTML page, as it is: fixed text of neod's own. */
+	extra?: string;
 }
 
 // neo's own colours (the web app's tokens): dark by default, the light set where the browser prefers it.
@@ -92,7 +94,11 @@ const MONO = "font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace";
  * does, under a hash in its policy; a page of Caddy's `static_response` has none and no braces). It passes
  * `default-src 'none'; style-src-attr 'unsafe-inline'`. An empty `host` leaves the host chip out.
  */
-export function pageHtml(def: PageDef, script?: string, extra = ""): string {
+export function pageHtml(
+	def: PageDef,
+	script?: string,
+	extra = def.extra ?? "",
+): string {
 	const host = safe(def.host);
 	const title = safe(def.title);
 	return [
@@ -234,6 +240,19 @@ export const AUTH_DOWN: PageDef = {
 	plain: "neod's sign-in is unavailable",
 };
 
+/** The sign-in host when neod does not answer behind it; it tries again by itself. */
+export const SIGN_IN_DOWN: PageDef = {
+	status: 502,
+	code: "502",
+	title: "The sign-in can’t be reached",
+	host: "",
+	line: "neod may be restarting.",
+	next: "This page tries again by itself.",
+	plain: "The sign-in cannot be reached",
+	brand: "neod",
+	extra: '<meta http-equiv="refresh" content="10">',
+};
+
 /**
  * The matcher of the errors that come from the sign-in check: the upstream that failed is neo's listener socket. Caddy
  * keeps `{http.reverse_proxy.upstream.hostport}` (the dialled path of a Unix upstream) for the errors routes.
@@ -319,7 +338,10 @@ export function desktopRefusal(status: 401 | 403 | 404, host: string): PageDef {
 }
 
 /** The pages that carry a placeholder, as the guard's allowlist (the body of each is a fixed string). */
-export function pagePlaceholders(svcAuthSocket: string): AllowedPlaceholder[] {
+export function pagePlaceholders(
+	svcAuthSocket: string,
+	signInSocket?: string,
+): AllowedPlaceholder[] {
 	const server = "apps.http.servers.*";
 	const handler = "handle.*[handler=static_response]";
 	const entries: AllowedPlaceholder[] = [];
@@ -346,6 +368,7 @@ export function pagePlaceholders(svcAuthSocket: string): AllowedPlaceholder[] {
 			UPSTREAM_DOWN_HTML_EXPRESSION,
 			authDownExpression(svcAuthSocket),
 			HTML_HOST_ONLY(authDownExpression(svcAuthSocket)),
+			...(signInSocket === undefined ? [] : [authDownExpression(signInSocket)]),
 		].map((value) => ({
 			path: `${server}.errors.routes.*.match.*.expression`,
 			value,

@@ -15,6 +15,7 @@ import {
 	type GatewayStatus,
 	internalHost,
 	isUnixUpstream,
+	LOGIN_LABEL,
 	NeoError,
 	panelHost,
 	panelOrigin,
@@ -24,6 +25,7 @@ import {
 	type RouteCheck,
 	RouteOwner,
 	RouteUpstream,
+	type VisitorCheck,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
@@ -46,7 +48,13 @@ import {
 	caddyPlaceholders,
 	DEFAULT_TOKEN_FILE,
 } from "./placeholders.js";
-import { labelHolders, RouteStore, sameOwner } from "./routes.js";
+import {
+	assertOpeningAllowed,
+	labelHolders,
+	protectedBy,
+	RouteStore,
+	sameOwner,
+} from "./routes.js";
 import {
 	last4,
 	readTokenFile,
@@ -58,6 +66,7 @@ import {
 	type UpstreamCheck,
 	UpstreamPolicies,
 } from "./upstream-policy.js";
+import { visitorAnswer, visitorRequest } from "./visitor.js";
 
 const SETTINGS_KEY = "gateway";
 const TUNNEL_KEY = "gateway.tunnel";
@@ -77,6 +86,48 @@ export const GATEWAY_DEFAULTS = {
  * The gateway as phase 3 and the routers use it ("Gateway contract for phase 3"). Callers never touch Caddy, its
  * socket or its JSON: every route change goes through `putRoute`/`removeRoute` and is applied here.
  */
+/**
+ * What the loaded configuration asks for where a change should have got further: the value an address had before,
+ * `new` for a name that it does not have at all, null when neod cannot tell.
+ */
+type Running = RouteAuth | "new" | null;
+
+/**
+ * The change is stored, but the gateway did not load it, so it is not in force yet. Not a refusal: a caller keeps what it
+ * stored (the next apply that works puts it in place) and hands the error on.
+ */
+export class NotLiveError extends NeoError {
+	constructor(
+		readonly route: GatewayRoute,
+		running: Running,
+		applied: ApplyResult,
+	) {
+		const so =
+			running === "new"
+				? "the name is not live yet"
+				: running === "neo" && route.auth === "login"
+					? "it still asks for the neod desktop only"
+					: running === "none"
+						? "the app is still open"
+						: null;
+		const why = applied.message ?? "Caddy did not load the configuration";
+		super(
+			"UNAVAILABLE",
+			so
+				? `Saved, but the gateway could not apply it yet, so ${so}: ${why}`
+				: `Saved, but the gateway could not load its configuration: ${why}`,
+		);
+	}
+}
+
+/** For `.catch`: a change that is stored but not live is a change all the same, so it is logged before the error goes on. */
+export function onNotLive(log: (route: GatewayRoute) => void) {
+	return (error: unknown): never => {
+		if (error instanceof NotLiveError) log(error.route);
+		throw error;
+	};
+}
+
 export interface GatewayService {
 	status(): Promise<GatewayStatus>;
 	routes(): GatewayRoute[];
@@ -92,11 +143,23 @@ export interface GatewayService {
 		auth?: RouteAuth;
 	}): Promise<GatewayRoute>;
 	/** Changes only who may open a route (`none` or `neo`). NOT_FOUND: no such route. UNAVAILABLE: not configured. */
-	setRouteAuth(id: string, auth: RouteAuth): Promise<GatewayRoute>;
+	setRouteAuth(
+		id: string,
+		auth: RouteAuth,
+		/** `widen`: the caller may take the address off `login` (it has had the owner's password step). */
+		options?: { widen?: boolean },
+	): Promise<GatewayRoute>;
+	/**
+	 * Throws INVALID when an address holding `stored` may not be set to `login`: the feature is off, or the gateway has no
+	 * valid certificate.
+	 */
+	assertLoginOffered(stored: RouteAuth | undefined): Promise<void>;
 	/** No-op when absent. */
 	removeRoute(owner: RouteOwner): Promise<void>;
 	/** Removes every route of one stack or machine, whatever its slot; returns how many (0 when none, then nothing is applied). */
 	removeOwnerRoutes(kind: "stack" | "machine", ref: string): Promise<number>;
+	/** What a visitor who is not signed in gets for the route's name, asked through the gateway. */
+	checkVisitor(id: string): Promise<VisitorCheck>;
 	/** Throws NeoError INVALID when the route's stored upstream would be refused by the policy now (the frame probe dials it). */
 	assertRouteUpstream(route: GatewayRoute): void;
 	/** The same check for an upstream that is not stored (yet): the policies of the owner's kind. Throws NeoError INVALID. */
@@ -170,6 +233,11 @@ export interface GatewayDeps {
 	cloudflare?: { api?: string; fetch?: typeof fetch };
 	/** Default `probeCertificate` (node:tls). */
 	probe?: (address: string, servername: string) => Promise<CertProbe | null>;
+	/** Default: a page view through the gateway itself, without a cookie (`visitorCheck`). */
+	visitorRequest?: (
+		address: string,
+		host: string,
+	) => Promise<{ status: number; location: string | null } | null>;
 	/** Default: a request through the gateway itself. */
 	gatewayRequest?: (
 		address: string,
@@ -183,6 +251,8 @@ export interface GatewayDeps {
 	pendingProbeMs?: number;
 	/** The Unix socket of neo's service-auth listener, which desktop-only routes ask. Default `SVC_AUTH_DEFAULT_SOCKET`. */
 	svcAuthSocket?: string;
+	/** The socket of the sign-in host `login.<zone>` (feature `app-login`); without it the zone has no sign-in host. */
+	appLoginSocket?: string;
 	/** Stacks with Sleep when idle, read on every apply (`sleep/service.ts`). */
 	sleep?: () => SleepInput | undefined;
 	/** Published panel origins that may frame a desktop-only app (same site only; the caller filters). Read on every apply. */
@@ -266,6 +336,8 @@ export class Gateway implements GatewayService {
 	private readonly rechecks = new Set<() => Promise<void>>();
 	/** Routes left out of the configuration: id to reason (see `disabledRoutes`). */
 	private disabled = new Map<string, string>();
+	/** Routes narrowed since the last apply that worked: route id to what the loaded configuration asks for. */
+	private readonly unapplied = new Map<string, RouteAuth | "new">();
 	private retry: ReturnType<typeof setTimeout> | undefined;
 	/** Set by `stop()`: a probe that was in flight must not touch the database or schedule another one. */
 	private stopped = false;
@@ -380,16 +452,20 @@ export class Gateway implements GatewayService {
 				"The VS Code server is only reachable through the neod desktop",
 			);
 		this.policies.check(owner.data.kind, upstream.data, owner.data);
-		// A label that only an internal name of a stack holds (no route yet, or switched off) is not free either; the store
-		// checks the routes themselves.
+		// A label that only an internal name of a stack holds (no route yet, or switched off) is not free either, nor one neod
+		// keeps for itself; the store checks the routes themselves.
 		const taken = labelHolders(this.db, label.data).find(
-			(h) => h.source === "name" && !sameOwner(h.owner, owner.data),
+			(h) => h.source !== "route" && !sameOwner(h.owner, owner.data),
 		);
 		if (taken)
 			throw new NeoError(
 				"CONFLICT",
 				`The name ${label.data} is already in use`,
 			);
+		const previous = this.store.byOwner(owner.data)?.auth;
+		if (input.auth === "login") await this.assertLoginOffered(previous);
+		if (owner.data.kind === "machine")
+			this.#assertMachineNotOpened(owner.data, upstream.data, input.auth);
 		const route = this.store.put({
 			owner: owner.data,
 			label: label.data,
@@ -401,11 +477,103 @@ export class Gateway implements GatewayService {
 					? { auth: auth.data }
 					: {}),
 		});
-		await this.apply();
+		const applied = await this.apply();
+		const running = this.#running(route, previous, applied);
+		// VS Code's name is desktop-only from the start and nothing else: while it is not loaded it is only unreachable,
+		// which does not stop the server from starting
+		if (running !== null && owner.data.kind !== "vscode")
+			throw new NotLiveError(route, running, applied);
 		return route;
 	}
 
-	async setRouteAuth(id: string, auth: RouteAuth): Promise<GatewayRoute> {
+	/**
+	 * Whether a change only lets more in than the loaded configuration asks, so that a failed apply is nothing to report:
+	 * the stricter configuration stays.
+	 */
+	#opens(route: GatewayRoute, previous: RouteAuth | undefined): boolean {
+		if (route.auth === "none") return true;
+		// off `login`, unless the loaded configuration never got as far as asking for it
+		const loaded = this.unapplied.get(route.id);
+		return (
+			previous === "login" &&
+			route.auth === "neo" &&
+			loaded !== "none" &&
+			loaded !== "new"
+		);
+	}
+
+	/**
+	 * After the apply that followed a change of a route: what the loaded configuration still asks for, when that is less
+	 * than the route's new value; null when there is nothing to say.
+	 */
+	#running(
+		route: GatewayRoute,
+		previous: RouteAuth | undefined,
+		applied: ApplyResult,
+	): RouteAuth | "new" | null {
+		if (applied.ok) return null;
+		if (this.#opens(route, previous)) {
+			this.unapplied.delete(route.id);
+			return null;
+		}
+		if (previous !== route.auth && !this.unapplied.has(route.id))
+			this.unapplied.set(route.id, previous ?? "new");
+		return this.unapplied.get(route.id) ?? null;
+	}
+
+	/**
+	 * A machine's addresses are saved by calls that carry no password step, so it is here that an address without sign-in
+	 * is not added beside one that asks for it. (Names of stacks and custom apps are checked where their calls are.)
+	 */
+	#assertMachineNotOpened(
+		owner: RouteOwner,
+		upstream: RouteUpstream,
+		wanted: RouteAuth | undefined,
+	): void {
+		const existing = this.store.byOwner(owner);
+		if ((wanted ?? existing?.auth ?? "none") !== "none") return;
+		// the machine's address may have changed: an open address that follows it, same port and scheme, opens nothing new
+		const stays =
+			existing?.auth === "none" &&
+			"host" in existing.upstream &&
+			"host" in upstream &&
+			existing.upstream.port === upstream.port &&
+			existing.upstream.scheme === upstream.scheme;
+		if (stays) return;
+		const beside = protectedBy(this.store.list(), owner, upstream);
+		if (beside)
+			assertOpeningAllowed({
+				what: `${beside.label} asks for sign-in with neod, and this address would reach the same machine without it (for the neod desktop only it can be added)`,
+				label: beside.label,
+			});
+	}
+
+	/**
+	 * `login` leads to the sign-in host, over TLS: nothing is newly set to it without the feature, nor while there is no
+	 * valid certificate, which would only shut visitors out.
+	 */
+	async assertLoginOffered(stored: RouteAuth | undefined): Promise<void> {
+		if (stored === "login") return;
+		if (!this.deps.appLoginSocket)
+			throw new NeoError(
+				"INVALID",
+				"Sign-in with neod is not switched on (the feature app-login)",
+			);
+		// not looked at yet, or there was none when it was
+		if (!this.lastProbe?.probe) await this.probeNow();
+		const { state } = this.certificate(this.settings());
+		if (state !== "valid" && state !== "expiring")
+			throw new NeoError(
+				"INVALID",
+				"Sign-in with neod needs the gateway's certificate, and there is no valid one yet (Settings > Network)",
+			);
+	}
+
+	async setRouteAuth(
+		id: string,
+		auth: RouteAuth,
+		options: { widen?: boolean } = {},
+	): Promise<GatewayRoute> {
 		if (!this.names())
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -414,15 +582,15 @@ export class Gateway implements GatewayService {
 		const parsed = RouteAuth.safeParse(auth);
 		if (!parsed.success)
 			throw new NeoError("INVALID", "That route access is not valid");
-		const route = this.store.setAuth(id, parsed.data);
+		const previous = this.store.byId(id)?.auth;
+		if (parsed.data === "login") await this.assertLoginOffered(previous);
+		const route = this.store.setAuth(id, parsed.data, options);
 		const applied = await this.apply();
-		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays `neo` (the safe
+		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays (the safe
 		// direction: the next successful apply puts it in place); the caller is told it is not live yet.
-		if (parsed.data === "neo" && !applied.ok)
-			throw new NeoError(
-				"UNAVAILABLE",
-				`Saved, but the gateway could not apply it yet, so the app is still open: ${applied.message ?? "Caddy did not load the configuration"}`,
-			);
+		const opens = this.#opens(route, previous);
+		const running = this.#running(route, previous, applied);
+		if (!applied.ok && !opens) throw new NotLiveError(route, running, applied);
 		return route;
 	}
 
@@ -470,6 +638,14 @@ export class Gateway implements GatewayService {
 	}
 
 	async removeRoute(owner: RouteOwner): Promise<void> {
+		// as above: a machine's address has no password step of its own (deleting the machine goes another way)
+		const found =
+			owner.kind === "machine" ? this.store.byOwner(owner) : undefined;
+		if (found?.auth === "login")
+			assertOpeningAllowed({
+				what: `${found.label} asks for sign-in with neod, and an address made after it would be open`,
+				label: found.label,
+			});
 		if (!this.store.remove(owner)) return;
 		await this.apply();
 	}
@@ -524,6 +700,21 @@ export class Gateway implements GatewayService {
 						? `The app answered ${gateway.status}`
 						: "The name works";
 		return { at, upstream, gateway, certificate, message };
+	}
+
+	async checkVisitor(id: string): Promise<VisitorCheck> {
+		const route = this.store.byId(id);
+		const names = this.names();
+		if (!route || !names) throw new NeoError("NOT_FOUND", "No such route");
+		const at = this.clock();
+		const address = this.applied?.lan ?? this.applied?.tailscale ?? null;
+		const answer = address
+			? await (this.deps.visitorRequest ?? visitorRequest)(
+					address,
+					internalHost(route.label, names),
+				)
+			: null;
+		return visitorAnswer(at, answer, internalHost(LOGIN_LABEL, names));
 	}
 
 	async setTunnel(input: CaddyTunnelInput | null): Promise<void> {
@@ -606,6 +797,7 @@ export class Gateway implements GatewayService {
 						: "The gateway could not be configured",
 			}),
 		);
+		if (result.ok) this.unapplied.clear();
 		for (const resolve of waiters) resolve(result);
 	}
 
@@ -638,6 +830,9 @@ export class Gateway implements GatewayService {
 				panelPort: this.deps.panelPort,
 				routes: all.filter((r) => !this.disabled.has(r.id)),
 				svcAuthSocket: this.deps.svcAuthSocket,
+				...(this.deps.appLoginSocket
+					? { appLogin: { socket: this.deps.appLoginSocket } }
+					: {}),
 				sleep: this.deps.sleep?.(),
 				panelOrigins: this.panelOrigins(settings.names),
 				issuer: this.deps.issuer,
@@ -650,7 +845,11 @@ export class Gateway implements GatewayService {
 			});
 			assertNoPlaceholders(
 				config,
-				caddyPlaceholders(this.tokenFile, this.deps.svcAuthSocket),
+				caddyPlaceholders(
+					this.tokenFile,
+					this.deps.svcAuthSocket,
+					this.deps.appLoginSocket,
+				),
 			);
 			const hash = createHash("sha256")
 				.update(canonicalJson(config))

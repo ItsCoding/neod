@@ -111,6 +111,22 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+describe("WebView: an app behind neod's sign-in", () => {
+	it("is framed with a ticket, and a dead grant fetches a new one", async () => {
+		const { frame } = view({ service: { ...SERVICE, auth: "login" } });
+		const el = await framed();
+		expect(el.getAttribute("src")).toBe(ticketUrl("t1"));
+		fireEvent.load(el);
+		mocks.open.mockResolvedValueOnce({ url: ticketUrl("t2"), expiresAt: 1 });
+		authSignal(frame());
+		act(() => {
+			vi.advanceTimersByTime(0);
+		});
+		await flush();
+		expect((await framed()).getAttribute("src")).toBe(ticketUrl("t2"));
+	});
+});
+
 describe("WebView: the frame and the ticket", () => {
 	it("asks for a ticket and frames the app with the exact attributes", async () => {
 		const { frame } = view({ path: "/docs?x=1" });

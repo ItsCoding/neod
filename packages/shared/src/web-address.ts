@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { GatewayLabel, RouteAuth, RouteSlot } from "./gateway.js";
+import {
+	GatewayLabel,
+	RouteAuth,
+	RouteAuthChoice,
+	RouteSlot,
+} from "./gateway.js";
 import { DomainName } from "./machines.js";
 
 // The web address of a machine (2b.5): a name under the zone that the gateway proxies to a port of the machine. It lives
@@ -57,7 +62,7 @@ export const WebAddressSetInput = z
 		 */
 		acknowledgeInfrastructure: z.boolean().optional(),
 		/** Omitted: the machine keeps its choice (`none` for a new web address). */
-		auth: RouteAuth.optional(),
+		auth: RouteAuthChoice.optional(),
 		opId: z.uuid(),
 	})
 	.refine((i) => i.scheme === "https" || !i.tlsInsecure, {

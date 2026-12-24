@@ -971,6 +971,59 @@ describe("readVolume and writeVolume", () => {
 		expect((await collect(read.stream)).length).toBe(0);
 	});
 
+	test("a cancel while virsh sends nothing leaves no process behind", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-read-volume-"));
+		const stand = join(dir, "virsh");
+		const pidFile = join(dir, "pid");
+		// a virsh that hangs on its storage: nothing is written, so no broken pipe ends it
+		writeFileSync(
+			stand,
+			`#!/bin/sh\necho "$$" > '${pidFile}'\nexec sleep 60\n`,
+			{
+				mode: 0o755,
+			},
+		);
+		const storage = make(
+			{ "vol-dumpxml --pool neo-vms --vol a.img": { stdout: dump("1024") } },
+			(file, args, opts) =>
+				spawnStream(
+					file,
+					args.map((a) => (a === "virsh" ? stand : a)),
+					opts,
+				),
+		);
+		let virsh = 0;
+		const running = () => {
+			try {
+				process.kill(virsh, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		const stop = new AbortController();
+		try {
+			const read = await storage.readVolume("neo-vms", "a.img", {
+				signal: stop.signal,
+			});
+			read.stream.on("error", () => {});
+			virsh = await vi.waitFor(() => {
+				const pid = Number(readFileSync(pidFile, "utf8"));
+				expect(pid).toBeGreaterThan(0);
+				return pid;
+			});
+			stop.abort();
+			await vi.waitFor(() => expect(running()).toBe(false), {
+				timeout: 5000,
+				interval: 50,
+			});
+		} finally {
+			// where the test fails, the stand-in does not stay behind
+			if (virsh > 0 && running()) process.kill(virsh, "SIGKILL");
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	// the real shell and pipe, with a stand-in for virsh that has more to say than the pipes in between can take
 	test("a reader that stops early leaves no process behind", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "neo-read-volume-"));
