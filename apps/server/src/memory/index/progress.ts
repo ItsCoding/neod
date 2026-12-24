@@ -21,6 +21,8 @@ export interface Progress {
 	 * process ended while embedding it, and counts as one crash of that piece.
 	 */
 	trying(key: PieceKey | null): void;
+	/** Counts a failure against the piece, as a crash. */
+	crashed(key: PieceKey): void;
 	crashes(key: PieceKey): number;
 	/** A clean close: what is noted as being tried did not end the process. */
 	close(): void;
@@ -46,6 +48,15 @@ export function openProgress(dir: string): Progress {
 	// made before SQLite opens it, so that it and its journal are the owner's alone
 	closeSync(openSync(file, "a", 0o600));
 	const db = new Database(file);
+	try {
+		return progressIn(db);
+	} catch (error) {
+		db.close();
+		throw error;
+	}
+}
+
+function progressIn(db: Database.Database): Progress {
 	db.exec(SCHEMA);
 
 	const note = db.prepare(
@@ -76,6 +87,9 @@ export function openProgress(dir: string): Progress {
 		.pluck();
 	const skip = db.prepare(
 		"INSERT INTO piece (session, number, part, skipped) VALUES (@session, @number, @part, 1) ON CONFLICT (session, number, part) DO UPDATE SET skipped = 1",
+	);
+	const count = db.prepare(
+		"INSERT INTO piece (session, number, part, crashes) VALUES (@session, @number, @part, 1) ON CONFLICT (session, number, part) DO UPDATE SET crashes = crashes + 1",
 	);
 	const noted = db.prepare(
 		"SELECT crashes, skipped FROM piece WHERE session = @session AND number = @number AND part = @part",
@@ -115,6 +129,9 @@ export function openProgress(dir: string): Progress {
 		trying(key) {
 			if (key) note.run(only(key));
 			else clear.run();
+		},
+		crashed(key) {
+			count.run(only(key));
 		},
 		crashes: (key) => read(key)?.crashes ?? 0,
 		close() {

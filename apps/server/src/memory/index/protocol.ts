@@ -1,0 +1,53 @@
+import type { MemoryViewRow } from "@neo/shared";
+import type { Hit, PieceFilter } from "./store.js";
+
+// What neod and the index process say to each other: each frame is 4 bytes of length and that much JSON, a request with a
+// number and the reply with the same number.
+
+/** `next` is the index a rebuild makes beside the one in use. */
+export type Generation = "live" | "next";
+
+export interface SessionRef {
+	session: string;
+	project: string;
+	device: string;
+}
+
+export type WorkerRequest =
+	| { op: "wake" }
+	| {
+			op: "add";
+			to: Generation;
+			session: SessionRef;
+			rows: MemoryViewRow[];
+			/** The number of the last row the index has once these are in. */
+			upto: number;
+	  }
+	| { op: "embed"; to: Generation; max: number }
+	| { op: "search"; q: string; also?: string; filter: PieceFilter }
+	| {
+			op: "remove";
+			projects: string[];
+			sessions: { session: string; project: string }[];
+	  }
+	| { op: "progress"; to: Generation }
+	| { op: "rebuild" }
+	| { op: "swap" }
+	| { op: "quit" };
+
+export type WorkerReply =
+	| {
+			ok: true;
+			model: "missing" | "loading" | "ready" | "failed";
+			pid: number;
+			/** Of the generation the request names, else of the live one. */
+			counts: { pieces: number; meaning: number; unembedded: number };
+			embedded?: number;
+			hits?: Hit[];
+			meaning?: "on" | "loading" | "off";
+			/** Absent for `next` when no rebuild is under way. */
+			sessions?: { session: string; project: string; last: number }[];
+	  }
+	| { ok: false; code: "no-space" | "damaged" | "failed" };
+
+export const FRAME_MAX = 16 * 1024 * 1024;

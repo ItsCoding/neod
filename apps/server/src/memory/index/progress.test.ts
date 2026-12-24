@@ -76,6 +76,13 @@ describe("progress", () => {
 		expect(progress.crashes(key)).toBe(0);
 	});
 
+	it("counts a failure that was noticed", () => {
+		progress.crashed(key);
+		progress.crashed(key);
+		reopen();
+		expect(progress.crashes(key)).toBe(2);
+	});
+
 	it("remembers what is left out", () => {
 		expect(progress.skipped(key)).toBe(false);
 		progress.skip(key);
