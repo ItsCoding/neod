@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { JSONWebKeySet, JWTPayload } from "jose";
+import { type JSONWebKeySet, type JWTPayload, SignJWT } from "jose";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
@@ -103,6 +103,48 @@ describe("the example check", () => {
 		// and it cannot be set up so that it would not ask
 		expect(() => createPassCheck({ issuer: ISSUER, audience: "" })).toThrow();
 		expect(() => createPassCheck({ issuer: "", audience: APP })).toThrow();
+	});
+
+	/** A token with every claim of a good pass, signed as `alg` and `typ` say. */
+	const forged = async (
+		n: ReturnType<typeof neod>,
+		header: { alg: string; typ: string },
+	) => {
+		const signing = await n.keys.signing();
+		if (!signing) throw new Error("no signing key");
+		// what anybody can read off the list, taken as a shared secret
+		const published = new TextEncoder().encode(
+			JSON.stringify(n.keys.published().keys[0]),
+		);
+		return new SignJWT({ preferred_username: "sam" })
+			.setProtectedHeader({ ...header, kid: signing.kid })
+			.setIssuer(ISSUER)
+			.setAudience([APP])
+			.setSubject("00112233445566778899aabbccddeeff")
+			.setIssuedAt()
+			.setExpirationTime("5m")
+			.sign(header.alg === "HS256" ? published : signing.key);
+	};
+
+	test("the example refuses a token that is no pass, also one signed with neod's key", async () => {
+		const n = neod();
+		// the first key, before the list is taken
+		await n.keys.signing();
+		const check = createPassCheck({
+			issuer: ISSUER,
+			audience: APP,
+			keys: n.keys.published(),
+		});
+		await expect(
+			check(await forged(n, { alg: "ES256", typ: "JWT" })),
+		).rejects.toMatchObject({ claim: "typ" });
+		await expect(
+			check(await forged(n, { alg: "HS256", typ: "neod-app+jwt" })),
+		).rejects.toMatchObject({ code: "ERR_JOSE_ALG_NOT_ALLOWED" });
+		// the same token made as neod makes it is taken, so the two above were refused for what they are
+		await expect(
+			check(await forged(n, { alg: "ES256", typ: "neod-app+jwt" })),
+		).resolves.toMatchObject({ preferred_username: "sam" });
 	});
 
 	test("the example fetches the list from the sign-in address", async () => {

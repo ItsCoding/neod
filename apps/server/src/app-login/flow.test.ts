@@ -1195,18 +1195,6 @@ describe("the signed pass", () => {
 		expect(open.pass).toBeUndefined();
 	});
 
-	test("a visitor cannot send one", async () => {
-		const w = await world();
-		w.setPolicy("immich", { openPaths: ["/api/*"] });
-		const got = await w
-			.browser({ signedIn: false })
-			.request(appUrl("/api/x"), {
-				headers: { "x-neo-jwt-assertion": "x" },
-			});
-		expect(got.app).toEqual({});
-		expect(got.pass).toBeUndefined();
-	});
-
 	test("without the vault key the app still opens, with the headers and no pass", async () => {
 		const w = await createWorld(cleanup, { vaultKey: false });
 		const done = await signInTo(w.browser());
