@@ -11,6 +11,16 @@ import { canonicalContent, type NoteVersions } from "./versions.js";
 // into a table, a code block, another block that holds blocks, or a block or link the version does not have. The page as it
 // was is kept first; without that copy nothing happens.
 
+/**
+ * A block with more text than this is not changed in place: taking it apart character by character costs hundreds of
+ * times its size in memory.
+ */
+const MAX_IN_PLACE = 500_000;
+
+const textLength = (node: Node): number =>
+	node.text?.length ??
+	(node.children ?? []).reduce((sum, child) => sum + textLength(child), 0);
+
 /** Finding what two lists share is a table of one times the other. */
 const MAX_PAIRS = 4_000_000;
 
@@ -255,7 +265,17 @@ function applyBlocks(content: Y.XmlText, blocks: Node[]): number[] {
 	);
 	// Read from a type with nothing in it, there is one bare text that is not there.
 	const current = types.length > 0 ? (blocksOf(content) as Node[]) : [];
-	const { pairs, same } = matchBlocks(current, blocks);
+	const matched = matchBlocks(current, blocks);
+	const { same } = matched;
+	// Unpaired, it is deleted and put in like a block the other side lacks.
+	const pairs = matched.pairs.filter(
+		(pair) =>
+			same(pair) ||
+			Math.max(
+				textLength(current[pair[0]] as Node),
+				textLength(blocks[pair[1]] as Node),
+			) <= MAX_IN_PLACE,
+	);
 	const ops: unknown[] = [];
 	const changed: number[] = [];
 	let i = 0;

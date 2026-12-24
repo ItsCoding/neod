@@ -76,18 +76,25 @@ function blockOf(node: Node): Block {
 	};
 }
 
-/** How many characters two texts share at their start and end. */
-function sharedEnds(a: string, b: string): number {
-	const most = Math.min(a.length, b.length);
+/** No more of a text's start and end is compared than this: long blocks often start the same. */
+const COMPARED = 300;
+
+/**
+ * How many characters two texts share at their start and end, and whether as many as are looked at do so at both.
+ */
+function sharedEnds(a: string, b: string): { shared: number; full: boolean } {
+	const length = Math.min(a.length, b.length);
+	const most = Math.min(length, COMPARED);
 	let head = 0;
 	while (head < most && a[head] === b[head]) head += 1;
+	const rest = Math.min(length - head, COMPARED);
 	let tail = 0;
-	while (
-		tail < most - head &&
-		a[a.length - 1 - tail] === b[b.length - 1 - tail]
-	)
+	while (tail < rest && a[a.length - 1 - tail] === b[b.length - 1 - tail])
 		tail += 1;
-	return head + tail;
+	return {
+		shared: head + tail,
+		full: head === COMPARED && tail === COMPARED,
+	};
 }
 
 /** Less alike than this, two blocks are not taken to be the same one for their words. */
@@ -102,7 +109,9 @@ function likeness(a: Block, b: Block): number {
 	for (const [word, count] of few.words)
 		both += Math.min(count, many.words.get(word) ?? 0);
 	const words = a.total + b.total > 0 ? (2 * both) / (a.total + b.total) : 0;
-	const found = Math.max(words, sharedEnds(a.text, b.text) / longer);
+	const ends = sharedEnds(a.text, b.text);
+	// A long text without spaces that starts and ends the same is taken for half the same, whatever its words say.
+	const found = Math.max(words, ends.shared / longer, ends.full ? 0.5 : 0);
 	return found < ALIKE ? 0 : found;
 }
 

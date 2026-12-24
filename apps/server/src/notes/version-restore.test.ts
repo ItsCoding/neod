@@ -9,6 +9,7 @@ import { startApp } from "../../test/notes-today.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import type { NotesLive } from "./events.js";
+import { matchBlocks } from "./version-match.js";
 import { replaceBlocks, restoreVersion } from "./version-restore.js";
 import { canonicalContent, createNoteVersions } from "./versions.js";
 
@@ -400,6 +401,32 @@ describe("text typed during a restore stays", () => {
 			version.map((block, i) => `typed${i} ${textOf(block)}`),
 		);
 	});
+});
+
+describe("a very long block", () => {
+	test("is put in anew, not compared character by character", () => {
+		const long = (end: string) => p(`${"some words ".repeat(50_000)}${end}`);
+		const page = pageWith([long("new"), p("short, new")]);
+		const [first, second] = [at(page.server, 0), at(page.server, 1)];
+		page.restore([long("old"), p("short, old")]);
+		page.merge();
+		expect(at(page.server, 0)).not.toBe(first);
+		expect(at(page.server, 1)).toBe(second);
+		expect(texts(page.server)).toEqual([
+			textOf(long("old")),
+			"short, old",
+		]);
+	});
+
+	test("500 long paragraphs that start the same are matched soon", () => {
+		const start = "the same words at the start of every paragraph ".repeat(85);
+		const list = (end: string) =>
+			Array.from({ length: 500 }, (_, i) => p(`${start}${end}${i}`));
+		const [now, then] = [list("new"), list("old")];
+		const began = performance.now();
+		matchBlocks(now, then);
+		expect(performance.now() - began).toBeLessThan(3000);
+	}, 60_000);
 });
 
 describe("a restore on the app", () => {
