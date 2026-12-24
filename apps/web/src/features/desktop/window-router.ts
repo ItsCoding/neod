@@ -84,6 +84,10 @@ export function createWindowRouter(
 		keyOf?: (href: string) => string | null;
 		/** Wraps every page: the app frame of a window (`WindowAppFrame`). Inside the router, so it can read the location. */
 		frame?: ComponentType<{ children: ReactNode }>;
+		/**
+		 * Asked about a navigation that stays in this window: true keeps the screen (unsaved work, `useLeaveQuestion`).
+		 */
+		stay?: (current: string, next: string) => boolean | Promise<boolean>;
 	} = {},
 ): WindowRouter {
 	const keyOf = options.keyOf ?? desktopKeyOf;
@@ -121,7 +125,10 @@ export function createWindowRouter(
 					action as HistoryAction,
 					keyOf,
 				);
-				if (decision.allow) return false;
+				if (decision.allow)
+					return (
+						options.stay?.(currentLocation.href, nextLocation.href) ?? false
+					);
 				if (decision.open) port.open(decision.open);
 				return true;
 			},

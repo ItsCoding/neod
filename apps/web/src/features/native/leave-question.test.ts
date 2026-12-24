@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+import { sameScreen } from "./leave-question";
+
+describe("sameScreen: addresses that unmount nothing", () => {
+	it.each([
+		["/docker/web/compose", "/docker/web/compose?line=3"],
+		["/maintenance/auto-update", "/maintenance/auto-update/stack%3Aweb"],
+		["/maintenance/auto-update/stack%3Aweb", "/maintenance/auto-update"],
+		// the chat a new chat's first file makes
+		["/assistant", "/assistant/c9"],
+		["/assistant/new", "/assistant/c9?plain=true"],
+	])("%s and %s", (from, to) => {
+		expect(sameScreen(from, to)).toBe(true);
+	});
+
+	it.each([
+		["/docker/web/compose", "/docker/web/settings"],
+		["/docker/web/compose", "/docker"],
+		["/notes/n1", "/notes/n2"],
+		["/maintenance/auto-update", "/maintenance/changelogs"],
+		["/assistant/memory", "/assistant"],
+		["/assistant", "/assistant/rules"],
+		["/assistant/c1", "/assistant/c2"],
+	])("not %s and %s", (from, to) => {
+		expect(sameScreen(from, to)).toBe(false);
+	});
+});
