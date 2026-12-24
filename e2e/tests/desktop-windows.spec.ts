@@ -534,3 +534,194 @@ test("the keyboard stays with the window that looks focused: title bar, shown de
 		.poll(() => settings.evaluate((el) => el.contains(document.activeElement)))
 		.toBe(true);
 });
+
+/** A terminal session as the window in front, with Settings on the left half behind it. */
+async function terminalInFront(
+	page: Page,
+	server: Parameters<typeof firstRunSetup>[1],
+) {
+	const { settings } = await openTwo(page, server);
+	await settings.getByRole("button", { name: "Window menu" }).click();
+	await page.getByRole("menuitem", { name: "Left half" }).click();
+	await dockIcon(page, "Terminal").click();
+	const terminal = appWin(page, "terminal");
+	await terminal
+		.getByRole("link", { name: /New session/ })
+		.first()
+		.click();
+	await page.getByLabel("Session name").fill("work");
+	await page.getByRole("button", { name: "Create session" }).click();
+	await expect(terminal.locator(".trm-status")).toContainText("Controller");
+	await terminal.getByRole("button", { name: "Window menu" }).click();
+	await page.getByRole("menuitem", { name: "Right half" }).click();
+	await expect(terminal).toHaveClass(/is-focus/);
+	return { settings, terminal };
+}
+
+const selected = (page: Page) =>
+	page.evaluate(() => String(getSelection()).trim());
+
+/** The box of the text itself, not of the element around it. */
+const textBox = (locator: Locator) =>
+	locator.evaluate((el) => {
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		const { x, y, width, height } = range.getClientRects()[0] as DOMRect;
+		return { x, y, width, height };
+	});
+
+async function dragOver(page: Page, text: Locator) {
+	const at = await textBox(text);
+	const y = at.y + at.height / 2;
+	await page.mouse.move(at.x + 1, y);
+	await page.mouse.down();
+	await page.mouse.move(at.x + at.width / 2, y, { steps: 5 });
+	await page.mouse.move(at.x + at.width - 1, y, { steps: 5 });
+	await page.mouse.up();
+}
+
+test("the text of a message can be selected and copied while a terminal looks focused, and typing goes on in the terminal", async ({
+	page,
+	server,
+}) => {
+	const { settings, terminal } = await terminalInFront(page, server);
+	// A failure stays until it is closed.
+	await page.route(/\/trpc\/auth\.logout/, (route) => route.abort());
+	await page.getByRole("button", { name: "Account menu" }).click();
+	await page.getByRole("menuitem", { name: /Log out/ }).click();
+	await page
+		.getByRole("dialog", { name: "Log out of neod?" })
+		.getByRole("button", { name: "Log out", exact: true })
+		.click();
+	const message = page
+		.getByRole("alert")
+		.filter({ hasText: "Could not log out" });
+	const reason = message.locator("small");
+	await expect(reason).toContainText("The session is still open");
+	const at = await textBox(reason);
+	const middle = [at.x + at.width / 2, at.y + at.height / 2] as const;
+
+	const copied = () =>
+		page.evaluate(
+			() =>
+				new Promise<string>((done) =>
+					document.addEventListener("copy", () => done(`${getSelection()}`), {
+						once: true,
+					}),
+				),
+		);
+	const ways: [string, () => Promise<unknown>, RegExp][] = [
+		["drag", () => dragOver(page, reason), /session is still ope/],
+		["double click", () => page.mouse.dblclick(...middle), /^\S+$/],
+		[
+			"triple click",
+			() => page.mouse.click(...middle, { clickCount: 3 }),
+			/The session is still open/,
+		],
+	];
+	for (const [way, select, text] of ways) {
+		await select();
+		// Longer than anything that could still take it away.
+		await page.waitForTimeout(150);
+		expect(await selected(page), way).toMatch(text);
+		const copy = copied();
+		await page.keyboard.press("ControlOrMeta+c");
+		expect(await copy, way).toMatch(text);
+		expect(await selected(page), way).toMatch(text);
+		const word = `after-${way.replace(" ", "-")}`;
+		await page.keyboard.type(`echo ${word}`);
+		await page.keyboard.press("Enter");
+		await expect(
+			terminal
+				.locator(".xterm-rows > div")
+				.filter({ hasText: new RegExp(`^${word}\\s*$`) }),
+		).toHaveCount(1);
+	}
+
+	// The text of a window behind: that window comes forward, and the keyboard with it.
+	const heading = settings.locator(".wm-body h1, .wm-body h2").first();
+	await dragOver(page, heading);
+	await page.waitForTimeout(150);
+	expect(await selected(page)).not.toBe("");
+	await expect(settings).toHaveClass(/is-focus/);
+	expect(
+		await settings.evaluate((el) => el.contains(document.activeElement)),
+	).toBe(true);
+});
+
+test("the layouts opened by right click give the terminal the keyboard back on Escape", async ({
+	page,
+	server,
+}) => {
+	const { terminal } = await terminalInFront(page, server);
+	await terminal
+		.getByRole("button", { name: "Maximize" })
+		.click({ button: "right" });
+	const layouts = page.getByRole("dialog", { name: /^Layouts for/ });
+	await expect(layouts.locator(":focus")).toHaveCount(1);
+	await page.keyboard.press("Escape");
+	await expect(layouts).toHaveCount(0);
+	await page.keyboard.type("echo back");
+	await page.keyboard.press("Enter");
+	await expect(
+		terminal.locator(".xterm-rows > div").filter({ hasText: /^back\s*$/ }),
+	).toHaveCount(1);
+});
+
+test.describe("with a finger", () => {
+	test.use({ hasTouch: true });
+
+	test("a swipe scrolls to the minimised windows, and an app's icon is still dragged onto a desktop", async ({
+		page,
+		server,
+	}) => {
+		await openTwo(page, server);
+		const cdp = await page.context().newCDPSession(page);
+		const swipe = async (
+			from: { x: number; y: number },
+			to: { x: number; y: number },
+			hold = 0,
+		) => {
+			const send = (type: string, touchPoints: { x: number; y: number }[]) =>
+				cdp.send("Input.dispatchTouchEvent", {
+					type: type as "touchStart",
+					touchPoints,
+				});
+			await send("touchStart", [from]);
+			await page.waitForTimeout(hold);
+			for (let i = 1; i <= 10; i++)
+				await send("touchMove", [
+					{
+						x: from.x + ((to.x - from.x) * i) / 10,
+						y: from.y + ((to.y - from.y) * i) / 10,
+					},
+				]);
+			await send("touchEnd", []);
+		};
+		const middle = async (locator: Locator) => {
+			const at = await box(locator);
+			return { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+		};
+
+		await dock(page).getByRole("button", { name: "All desktops" }).click();
+		const overview = page.getByRole("dialog", { name: "All desktops" });
+		await overview.getByRole("button", { name: "New desktop" }).click();
+		await overview.getByRole("button", { name: "Done" }).click();
+		await swipe(
+			await middle(dockIcon(page, "Machines")),
+			await middle(desk(page, 2)),
+			300,
+		);
+		await expect(desk(page, 2)).toHaveAccessibleName(/Machines/);
+
+		await page.setViewportSize({ width: 1280, height: 720 });
+		await crowd(page);
+		const mins = dock(page).locator(".dk-mins");
+		const from = await middle(dock(page).locator(".dk.min").nth(2));
+		await swipe(from, { x: from.x - 60, y: from.y });
+		await expect
+			.poll(() => mins.evaluate((el) => el.scrollLeft))
+			.toBeGreaterThan(20);
+		await expect(dock(page).locator(".dk.min")).toHaveCount(24);
+	});
+});
