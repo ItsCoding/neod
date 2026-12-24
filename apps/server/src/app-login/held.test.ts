@@ -1,5 +1,7 @@
+import { ownerRefOf, ownerSlotOf } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { buildCaddyConfig } from "../gateway/caddy-config.js";
+import { forgetOtherNeod, markOtherNeod } from "../gateway/other-neod.js";
 import { APP, APP2, createWorld } from "./test-harness.js";
 
 // An address is open only through a route that was built for what is at that host now. Caddy may hold an older
@@ -74,6 +76,28 @@ describe("an address Caddy holds an older route for", () => {
 		expect(await reach(browser, APP2)).toEqual(ALL_IN);
 		world.loadCaddy();
 		expect((await visit(browser, page(APP))).status).toBe(200);
+		expect(await reach(browser, APP)).toEqual(ALL_IN);
+	});
+
+	test("marked as another neod, or no longer: held until Caddy has the new route", async () => {
+		const browser = await inside();
+		const owner = world.routes().find((r) => r.label === "immich")?.owner;
+		if (!owner) throw new Error("no address");
+		world.holdCaddy();
+		markOtherNeod(world.db, 1, owner, "neo.lab2.example.test");
+		expect(await reach(browser, APP)).toEqual(NOBODY);
+		expect(await reach(browser, APP2)).toEqual(ALL_IN);
+		world.loadCaddy();
+		expect(await reach(browser, APP)).toEqual(ALL_IN);
+		world.holdCaddy();
+		forgetOtherNeod(
+			world.db,
+			owner.kind,
+			ownerRefOf(owner),
+			ownerSlotOf(owner),
+		);
+		expect(await reach(browser, APP)).toEqual(NOBODY);
+		world.loadCaddy();
 		expect(await reach(browser, APP)).toEqual(ALL_IN);
 	});
 

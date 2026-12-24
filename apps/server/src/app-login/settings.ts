@@ -9,6 +9,7 @@ import {
 	type SignInSettings,
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
+import { otherNeodsOf } from "../gateway/other-neod.js";
 import { saveClient, storedClient } from "./clients.js";
 import { GUESTS_GET_IN, guestsWithAccess } from "./guest-access.js";
 import { directPorts } from "./ports.js";
@@ -120,6 +121,16 @@ export function planSignIn(
 			policy: null,
 		};
 	const policy = input.policy ?? stored?.policy ?? DEFAULT_LOGIN_POLICY;
+	// Another neod is told no name (`gateway/other-neod.ts`): switching this on would say it is.
+	if (
+		policy.tellApp &&
+		!stored?.policy.tellApp &&
+		otherNeodsOf(db, [route]).size > 0
+	)
+		throw new NeoError(
+			"INVALID",
+			`${route.label} is marked as another neod, which is told no name. Leave "Tell the app" off, or unmark it on the server: sudo neo gateway other-neod ${route.label} off`,
+		);
 	if (policy.tellApp) {
 		const found = directPorts(db, route.owner);
 		if (found.seen && found.ports.length > 0)

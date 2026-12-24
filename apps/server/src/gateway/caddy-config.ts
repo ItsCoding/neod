@@ -284,12 +284,22 @@ function upstreamTransport(
 
 // neod's cookies on an app's host, and those of the panel should a browser ever send them there. Each pair is taken out
 // wherever it stands in the line, also a second one of the same name.
-const NEOD_COOKIES =
-	"__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device";
-// The same without the panel's session and device cookie: what a marked address still loses. Those two, under this
-// address, are the other neod's own.
-const NEOD_APP_COOKIES =
-	"__Host-neo_(svc|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device";
+const HOST_COOKIE_NAMES = [
+	"svc",
+	"session",
+	"device",
+	"round",
+	"way",
+	"(login|hop)_[A-Za-z0-9_-]*",
+];
+const cookiesNamed = (names: string[]) =>
+	`__Host-neo_(${names.join("|")})|neo_session|neo_device`;
+const NEOD_COOKIES = cookiesNamed(HOST_COOKIE_NAMES);
+// What a marked address still loses: everything but the panel's session and device cookie, which under this address are
+// the other neod's own. A name added above is in both.
+const NEOD_APP_COOKIES = cookiesNamed(
+	HOST_COOKIE_NAMES.filter((name) => name !== "session" && name !== "device"),
+);
 const cookieStrip = (names: string): HeaderReplacement[] => [
 	{
 		search_regexp: `(^|;)\\s*(${names})\\s*=[^;]*`,
@@ -594,11 +604,7 @@ function desktopOnlyRoute(
 		],
 		// A marked address keeps a visitor's `X-Neo-*` for the other neod: the one this listener reads goes here.
 		handle: [
-			svcAuthProxy(
-				svcAuthSocket,
-				{},
-				neod === undefined ? [] : ["X-Neo-Uri"],
-			),
+			svcAuthProxy(svcAuthSocket, {}, neod === undefined ? [] : ["X-Neo-Uri"]),
 		],
 		terminal: true,
 	};
@@ -954,9 +960,10 @@ function tunnelServer(
 function leadsHeader(
 	audienceOf: NonNullable<CaddyInput["audienceOf"]>,
 	route: GatewayRoute,
+	neod: string | undefined,
 ): string | null {
 	const audience = audienceOf(route);
-	return audience ? leadsTo(audience, route) : null;
+	return audience ? leadsTo(audience, route, neod) : null;
 }
 
 export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
@@ -1104,7 +1111,8 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 								r.auth === "login" ? COPIED_HEADERS : [],
 							),
 							r.auth === "login",
-							input.audienceOf && leadsHeader(input.audienceOf, r),
+							input.audienceOf &&
+								leadsHeader(input.audienceOf, r, input.otherNeods?.get(r.id)),
 							neodOf(r),
 						),
 			),

@@ -3,6 +3,7 @@ import type { Network } from "@neo/shared";
 import type { CheckResult } from "../desktop/grants.js";
 import { SVC_COOKIE } from "../gateway/caddy-config.js";
 import { LEADS_TO_HEADER, leadsTo } from "../gateway/leads-to.js";
+import { otherNeodsOf } from "../gateway/other-neod.js";
 import type { LoginClient } from "./clients.js";
 import { mayOpen } from "./guest-access.js";
 import { headersOf, type PassPerson, personOf } from "./identity.js";
@@ -221,7 +222,7 @@ export function createGate(state: AppLoginState): LoginGate {
 			// nobody in, on whatever path and from whatever network.
 			if (
 				header(headers, LEADS_TO_HEADER.toLowerCase()) !==
-				leadsTo(client.id, route)
+				leadsTo(client.id, route, otherNeodsOf(state.db, [route]).get(route.id))
 			) {
 				state.refuse("not-loaded", request.ip, client.id);
 				return page(notLoadedPage(client.name, request.host));

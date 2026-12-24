@@ -1,5 +1,6 @@
-import type { GatewayRoute } from "@neo/shared";
+import { DEFAULT_LOGIN_POLICY, type GatewayRoute } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
+import { saveClient } from "../app-login/clients.js";
 import { COPIED_HEADERS } from "../app-login/identity.js";
 import {
 	BINDING_COOKIE,
@@ -7,6 +8,7 @@ import {
 	ROUND_COOKIE,
 	WAY_COOKIE,
 } from "../app-login/request.js";
+import { planSignIn } from "../app-login/settings.js";
 import { DEVICE_COOKIE, INSECURE_DEVICE_COOKIE } from "../auth/devices.js";
 import { INSECURE_SESSION_COOKIE, SESSION_COOKIE } from "../auth/sessions.js";
 import { runMigrations } from "../db/migrate.js";
@@ -16,6 +18,7 @@ import {
 	type CaddyInput,
 	SVC_COOKIE,
 } from "./caddy-config.js";
+import { leadsTo } from "./leads-to.js";
 import {
 	forgetOtherNeod,
 	markOtherNeod,
@@ -324,6 +327,82 @@ describe("the gateway configuration of a marked address", () => {
 				ZONE,
 			),
 		).toBeNull();
+	});
+});
+
+describe("what a marked address says of itself", () => {
+	const routes = [route({ auth: "login" })];
+	/** The header operations of the question it asks this neod before it lets a request through. */
+	const asked = (audienceOf?: CaddyInput["audienceOf"]) =>
+		handlersOf(
+			buildCaddyConfig(input({ routes, otherNeods: marked, audienceOf })),
+			"second.lab.example.com",
+		).find((h) => h.handler === "reverse_proxy" && h.rewrite).headers.request;
+
+	test("with sign-in it writes its own X-Neo-Leads-To over a visitor's", () => {
+		const said = asked(() => "audience");
+		expect(said.set["X-Neo-Leads-To"]).toEqual([
+			leadsTo("audience", routes[0] as GatewayRoute, HOST),
+		]);
+		expect(said.delete ?? []).not.toContain("X-Neo-Leads-To");
+	});
+
+	test("with nothing to say it takes a visitor's away", () => {
+		for (const none of [() => null, undefined]) {
+			const said = asked(none);
+			expect(said.set["X-Neo-Leads-To"]).toBeUndefined();
+			expect(said.delete).toContain("X-Neo-Leads-To");
+		}
+	});
+
+	test("what it was built for changes with the mark and with the name", () => {
+		const of = (name?: string) =>
+			leadsTo("audience", routes[0] as GatewayRoute, name);
+		expect(new Set([of(), of(HOST), of("neo.lab3.example.com")]).size).toBe(3);
+	});
+
+	test("it loses the cookies any app loses, but the panel's session and device", () => {
+		const strip = (otherNeods?: Map<string, string>) =>
+			arrives(buildCaddyConfig(input({ otherNeods })), "second.lab.example.com")
+				.proxy.headers.request.replace.Cookie[0].search_regexp as string;
+		expect(strip()).toContain("session|device|");
+		expect(strip(marked)).toBe(strip().replace("session|device|", ""));
+	});
+});
+
+describe("telling the app at a marked address who signed in", () => {
+	const cleanup: Array<() => void> = [];
+	afterEach(() => {
+		for (const fn of cleanup.splice(0)) fn();
+	});
+
+	test("cannot be switched on; where it was on already, the rules can still be saved", () => {
+		const db = openDb(":memory:");
+		cleanup.push(() => db.$client.close());
+		runMigrations(db);
+		const owner = { kind: "app" as const, id: "secondsecond" };
+		const made = new RouteStore(db, () => 1000).put({
+			owner,
+			label: "second",
+			upstream,
+			access: { kind: "any" },
+		});
+		markOtherNeod(db, 1000, owner, HOST);
+		const save = (tellApp: boolean) =>
+			planSignIn(db, made, {
+				id: made.id,
+				auth: "login",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp },
+				confirmUnknown: true,
+			});
+		expect(() => save(true)).toThrow(/another neod/);
+		expect(() => save(false)).not.toThrow();
+		saveClient(db, 1000, owner, {
+			name: "Second",
+			policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+			enabled: true,
+		});
+		expect(() => save(true)).not.toThrow();
 	});
 });
 

@@ -34,6 +34,7 @@ import {
 	SVC_COOKIE,
 } from "../gateway/caddy-config.js";
 import { LEADS_TO_HEADER } from "../gateway/leads-to.js";
+import { otherNeodsOf } from "../gateway/other-neod.js";
 import { SecretStore } from "../secrets/store.js";
 import { renewClient, saveClient, storedClient } from "./clients.js";
 import { giveAccess, takeAccess } from "./guest-access.js";
@@ -222,6 +223,7 @@ export async function createWorld(
 			adminSocket: "unix//run/neo-caddy/admin.sock|0660",
 			storageRoot: "/var/lib/neo-caddy/data",
 			audienceOf: (r) => storedClient(db, r.owner)?.id ?? null,
+			otherNeods: otherNeodsOf(db, routes),
 		}) as {
 			apps: {
 				http: {

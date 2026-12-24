@@ -441,7 +441,11 @@ export class Gateway implements GatewayService {
 
 	/** What a route of this address would say of itself in a configuration built now. */
 	#built(route: GatewayRoute): string {
-		return leadsTo(this.deps.audienceOf?.(route) ?? "", route);
+		return leadsTo(
+			this.deps.audienceOf?.(route) ?? "",
+			route,
+			otherNeodsOf(this.db, [route]).get(route.id),
+		);
 	}
 
 	applyFailed(): boolean {
