@@ -7,7 +7,7 @@ import {
 	type RouteAccess,
 	type RouteAuth,
 	type RouteOwner,
-	type RouteUpstream,
+	RouteUpstream,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import {
@@ -285,7 +285,8 @@ export class RouteStore {
 		if (existing) {
 			assertStaysProtected(existing.auth, wanted);
 			const auth = wanted ?? existing.auth;
-			if (placeOf(existing.upstream) !== placeOf(input.upstream))
+			const was = RouteUpstream.safeParse(existing.upstream);
+			if (!was.success || placeOf(was.data) !== placeOf(input.upstream))
 				forgetPortsWord(this.db, input.owner.kind, ref, slot);
 			if (existing.label !== input.label)
 				nameClient(this.db, input.owner, input.label);
@@ -382,12 +383,7 @@ export class RouteStore {
 
 	/** Removes exactly the route of this owner and slot (no slot is the slot `""`). */
 	remove(owner: RouteOwner): boolean {
-		forgetPortsWord(
-			this.db,
-			owner.kind,
-			ownerRefOf(owner),
-			ownerSlotOf(owner),
-		);
+		forgetPortsWord(this.db, owner.kind, ownerRefOf(owner), ownerSlotOf(owner));
 		const result = this.db
 			.delete(gatewayRoute)
 			.where(
