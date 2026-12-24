@@ -249,6 +249,51 @@ describe("migrateLegacy", () => {
 		expect(t.itemOf("stack", "s1")?.overrides).toEqual({ mode: "off" });
 	});
 
+	test("what the owner chooses while the stacks are still being listed stays", async () => {
+		const t = setup();
+		t.policy("auto", "02:00");
+		let list = (_stacks: Stack[]) => {};
+		t.deps.stacks = () =>
+			new Promise<Stack[]>((resolve) => {
+				list = resolve;
+			});
+		t.deps.securityEnabled = async () => true;
+		const running = t.run();
+		// the panel answers meanwhile: one stack off, another with a schedule of its own, the host weekly, the defaults
+		const off = t.store.upsertItem("stack", "s1", "web");
+		t.store.setOverrides(off.id, { mode: "off" });
+		const timed = t.store.upsertItem("stack", "s2", "db");
+		t.store.setOverrides(timed.id, {
+			schedule: { everyDays: 3, at: "01:00" },
+		});
+		const host = t.store.upsertItem("host", "host", "Host");
+		t.store.setOverrides(host.id, {
+			schedule: { everyDays: 7, at: "05:00" },
+		});
+		const defaults = {
+			...DEFAULT_AUTO_UPDATE,
+			schedule: { everyDays: 14, at: "22:00" },
+		};
+		t.store.setDefaults(defaults);
+		list([stack("s1", "web"), stack("s2", "db"), stack("s3", "new")]);
+		await running;
+
+		expect(t.itemOf("stack", "s1")?.overrides).toEqual({ mode: "off" });
+		expect(t.itemOf("stack", "s2")?.overrides).toEqual({
+			mode: "auto",
+			schedule: { everyDays: 3, at: "01:00" },
+		});
+		expect(t.itemOf("stack", "s3")?.overrides).toEqual({ mode: "auto" });
+		expect(t.itemOf("host", "host")?.overrides).toEqual({
+			mode: "auto",
+			hostScope: "security",
+			schedule: { everyDays: 7, at: "05:00" },
+		});
+		expect(t.store.defaults()).toEqual(defaults);
+		expect(t.audits).not.toContain("autoupdate.legacy stack-mode auto web");
+		expect(t.audits).not.toContain("autoupdate.legacy window defaults");
+	});
+
 	test("a second run after success does nothing", async () => {
 		const t = setup({ security: true, stacks: [stack("s1", "web")] });
 		t.policy("auto");
