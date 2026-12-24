@@ -2487,7 +2487,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				sweeper.unref();
 				app.addHook("onReady", async () => {
 					// the group of the folder (setgid) is who may open it
-					await listenOnSocket(door, signInSocket, 0o660);
+					try {
+						await listenOnSocket(door, signInSocket, 0o660);
+					} catch (error) {
+						// without its folder the public sign-in is not reached; everything else of neod runs
+						app.log.error(
+							{ code: (error as NodeJS.ErrnoException).code },
+							"the socket for the public sign-in could not be opened",
+						);
+					}
 				});
 				app.addHook("onClose", async () => {
 					clearInterval(sweeper);

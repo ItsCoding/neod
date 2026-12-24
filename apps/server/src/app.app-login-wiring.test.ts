@@ -72,6 +72,7 @@ async function start(
 	beforeApp?: () => void,
 	probe: () => Promise<CertProbe | null> = async () => null,
 	hostname?: () => string | null,
+	apiSocket = join(dir, "signin.sock"),
 ) {
 	db.insert(setting)
 		.values({
@@ -137,7 +138,7 @@ async function start(
 		},
 		desktop: { svcAuth: { socket: check } },
 		appLogin: { socket: signIn },
-		signIn: { apiSocket: join(dir, "signin.sock"), hostname },
+		signIn: { apiSocket, hostname },
 	});
 	await app.ready();
 }
@@ -686,6 +687,20 @@ describe("the socket for the public sign-in", () => {
 		await start(["home", "gateway", "app-login", "app-login.provider"]);
 		expect(statSync(api()).mode & 0o777).toBe(0o660);
 		expect((await config()).status).toBe(404);
+	});
+
+	test("a socket that cannot be made does not keep neod from starting", async () => {
+		// nothing can be made below a file, as neod can make nothing below /run
+		writeFileSync(join(dir, "blocked"), "");
+		await start(
+			["home", "gateway", "app-login", "app-login.provider"],
+			undefined,
+			undefined,
+			undefined,
+			join(dir, "blocked", "neo-signin", "api.sock"),
+		);
+		expect((await app?.inject("/api/health"))?.statusCode).toBeDefined();
+		expect((await atSignIn("/")).status).toBeLessThan(500);
 	});
 
 	test("with a name it gives the configuration, the gateway's base domain as the passkey domain", async () => {
