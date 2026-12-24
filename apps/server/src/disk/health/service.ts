@@ -214,7 +214,7 @@ export class DriveHealthService {
 	private readonly attempts = new Map<string, Attempt>();
 	private readonly timeouts = new Map<string, number>();
 	private readonly checkedNow = new Map<string, number>();
-	private readonly running = new Map<string, Promise<boolean>>();
+	private readonly running = new Map<string, Promise<Error | null>>();
 	/** One call to the helper of a box at a time, and one round of a box at a time. */
 	private readonly turns = new Map<string, Promise<unknown>>();
 	private readonly rounds = new Map<string, Promise<void>>();
@@ -326,9 +326,11 @@ export class DriveHealthService {
 			const id = `${box}/${key}`;
 			const last = this.attempts.get(id);
 			if (which === "new" && last) continue;
+			// without the tool nothing was asked of the drive: the box may have got it meanwhile
 			if (
 				which === "due" &&
 				last &&
+				last.state !== "no-tool" &&
 				Math.abs(this.d.clock() - last.at) < RECONNECT_QUIET_MS
 			)
 				continue;
@@ -370,14 +372,15 @@ export class DriveHealthService {
 	}
 
 	/**
-	 * Asks one drive; a second ask of a drive that is being asked waits for the same answer. False: the box did not answer.
+	 * Asks one drive; a second ask of a drive that is being asked waits for the same answer. Answers what the call to a box
+	 * failed with, else null.
 	 */
 	private ask(
 		box: BoxId,
 		key: DriveKey,
 		driveId: string,
 		bus: DriveBus,
-	): Promise<boolean> {
+	): Promise<Error | null> {
 		const id = `${box}/${key}`;
 		const running = this.running.get(id);
 		if (running) return running;
@@ -385,7 +388,7 @@ export class DriveHealthService {
 			.then(() => this.askNow(box, key, driveId, bus))
 			.catch((error) => {
 				this.report(error);
-				return true;
+				return null;
 			})
 			.finally(() => this.running.delete(id));
 		this.turns.set(box, next);
@@ -398,8 +401,8 @@ export class DriveHealthService {
 		key: DriveKey,
 		driveId: string,
 		bus: DriveBus,
-	): Promise<boolean> {
-		if (this.stopped) return true;
+	): Promise<Error | null> {
+		if (this.stopped) return null;
 		const id = `${box}/${key}`;
 		let reading: DriveReading;
 		try {
@@ -409,19 +412,20 @@ export class DriveHealthService {
 					: await this.boxCall(box, "drive.health", { driveId });
 		} catch (error) {
 			// somebody else is reading it right now: nothing is known from this
-			if (error instanceof NeoError && error.code === "CONFLICT") return true;
+			if (error instanceof NeoError && error.code === "CONFLICT") return null;
 			this.report(error);
 			// a box that did not answer says nothing about its drive
-			if (box !== "local") return false;
+			if (box !== "local")
+				return error instanceof Error ? error : new Error(String(error));
 			this.attempts.set(id, {
 				state: "failed",
 				reason: "error",
 				at: this.d.clock(),
 			});
-			return true;
+			return null;
 		}
 		// neod is closing: the database may be gone
-		if (this.stopped) return true;
+		if (this.stopped) return null;
 		const now = this.d.clock();
 		this.answeredAt.set(box, now);
 		let attempt: Attempt = {
@@ -437,7 +441,7 @@ export class DriveHealthService {
 		} else this.timeouts.delete(id);
 		this.attempts.set(id, attempt);
 		if (reading.state === "ok") this.saveReading(box, key, reading, now);
-		return true;
+		return null;
 	}
 
 	// ---- the database ----
@@ -864,12 +868,15 @@ export class DriveHealthService {
 		if (last !== undefined && now - last < CHECK_AGAIN_MS)
 			throw new NeoError("CONFLICT", CHECKED_JUST_NOW);
 		this.checkedNow.set(id, now);
-		if (!(await this.ask(box, key, row.driveId, row.bus as DriveBus)))
-			throw new NeoError(
-				"UNAVAILABLE",
-				`${place.name} did not answer. Try again in a minute`,
-			);
-		return this.viewOf(box, key);
+		const failed = await this.ask(box, key, row.driveId, row.bus as DriveBus);
+		if (failed === null) return this.viewOf(box, key);
+		// what the box said is passed on; a call that got no answer (a lost link, a timeout) says so
+		if (failed instanceof NeoError && failed.code !== "UNAVAILABLE")
+			throw failed;
+		throw new NeoError(
+			"UNAVAILABLE",
+			`${place.name} did not answer. Try again in a minute`,
+		);
 	}
 
 	/** The maker's rating the owner typed in; null takes it away. */

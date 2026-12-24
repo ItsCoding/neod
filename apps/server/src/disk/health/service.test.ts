@@ -832,6 +832,39 @@ describe("box-2", () => {
 		expect(t.view("nvme0n1")).toMatchObject({ health: "healthy", state: "ok" });
 	});
 
+	test("Check now passes on what the box said when it did answer", async () => {
+		const t = make({ boxes: true });
+		await t.service.refresh("box-0123abcd", "all");
+		t.second.answers.set(
+			"nvme0n1",
+			new NeoError("NOT_FOUND", "That drive is not there any more."),
+		);
+		await expect(
+			t.service.check("box-0123abcd", t.key("nvme0n1", "box-0123abcd")),
+		).rejects.toMatchObject({
+			code: "NOT_FOUND",
+			message: "That drive is not there any more.",
+		});
+	});
+
+	test("a box that got the tool is asked again when it reconnects", async () => {
+		const t = make({ boxes: true });
+		t.second.answers.set("nvme0n1", emptyReading(1, "no-tool"));
+		t.service.start();
+		await t.service.refresh("box-0123abcd", "new");
+		t.second.answers.set("nvme0n1", good());
+		t.clock.now += 60_000;
+		t.link.value = "offline";
+		for (const listener of t.listeners) listener();
+		t.link.value = "online";
+		for (const listener of t.listeners) listener();
+		await t.service.refresh("box-0123abcd", "new");
+		expect(t.view("nvme0n1")).toMatchObject({
+			state: "ok",
+			health: "healthy",
+		});
+	});
+
 	test("a link that goes up and down does not ask a drive again within the hour", async () => {
 		const t = make({ boxes: true });
 		t.service.start();
