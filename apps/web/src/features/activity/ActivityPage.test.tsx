@@ -677,7 +677,7 @@ describe("Machines", () => {
 });
 
 describe("System", () => {
-	it("shows load, memory, pressure, disks with their forecast, sensors, failed units and the SMART card left out until it works", async () => {
+	it("shows load, memory, pressure, disks with their forecast, sensors and failed units, and no card for the health of drives", async () => {
 		mount("system");
 		await waitFor(() => expect(mocks.subscribe).toHaveBeenCalled());
 		emit({ kind: "snapshot", latest: snapshot() });
