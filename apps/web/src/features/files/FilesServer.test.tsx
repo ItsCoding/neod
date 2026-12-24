@@ -274,7 +274,9 @@ describe("the Servers group", () => {
 	it("is a group of its own between the places and the folders, each server with its colour", async () => {
 		const { frame } = await open("/files");
 		const servers = await nav(frame, "Servers");
-		const buttons = within(servers).getAllByRole("button");
+		// the group's head, which folds it, comes first
+		const [head, ...buttons] = within(servers).getAllByRole("button");
+		expect(head?.getAttribute("aria-expanded")).toBe("true");
 		expect(buttons.map((b) => b.textContent?.split(" ")[0])).toEqual([
 			"web-02",
 			"nas-01",
@@ -1001,9 +1003,7 @@ describe("small truths", () => {
 		const user = userEvent.setup();
 		const { frame } = await openServer();
 		api.read.mockRejectedValue(refusedKey());
-		await user.dblClick(
-			within(frame).getByRole("row", { name: "deploy.sh" }),
-		);
+		await user.dblClick(within(frame).getByRole("row", { name: "deploy.sh" }));
 		await within(frame).findByText("Cannot open this file");
 		await user.click(
 			within(frame).getByRole("button", { name: "Close the editor" }),
@@ -1041,8 +1041,7 @@ describe("a refused key stops what is queued", () => {
 			{ length: 8 },
 			(_, i) => new File(["x"], `up-${i}.txt`, { type: "text/plain" }),
 		);
-	const refused = () =>
-		trpcError("web-02 refused neod's key", "UNAVAILABLE");
+	const refused = () => trpcError("web-02 refused neod's key", "UNAVAILABLE");
 	const notThere = () => trpcError("Not found", "NOT_FOUND");
 	const uploads = (frame: HTMLElement) =>
 		within(frame).findByRole("region", { name: "Uploads" });
@@ -1122,8 +1121,9 @@ describe("a refused key stops what is queued", () => {
 			within(dialog).getAllByText(/web-02 refused neod's key/),
 		).toHaveLength(1);
 
-		api.remove.mockImplementation((input: { path: string; recursive: boolean }) =>
-			remote.calls.remove(input),
+		api.remove.mockImplementation(
+			(input: { path: string; recursive: boolean }) =>
+				remote.calls.remove(input),
 		);
 		await user.click(within(dialog).getByRole("button", { name: "Try again" }));
 		await waitFor(() =>

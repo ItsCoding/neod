@@ -1,4 +1,4 @@
-import type { FilePlace } from "@neo/shared";
+import { type FilePlace, MOUNT_ROOT } from "@neo/shared";
 import { errorText } from "@/features/settings/format";
 
 export interface BatchResult {
@@ -94,6 +94,8 @@ export function sideOf(
 	path: string,
 	places: readonly FilePlace[],
 ): FilePlace["as"] {
+	// the folder of the shares is no place of its own when each share is one
+	if (path === MOUNT_ROOT) return "neo";
 	let best: FilePlace | undefined;
 	for (const place of places) {
 		const inside =
