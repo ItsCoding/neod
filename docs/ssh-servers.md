@@ -5,7 +5,8 @@ name (`web-02`), an address (`192.168.1.50`), a port, a user, at most one jump h
 in. A terminal session on it is opened like any other.
 
 The screens are part of the default features (`terminal.servers` in `NEO_FEATURES`); without it the Terminal offers no saved
-server.
+server. An update switches it on once, also in a list you edited; take it out afterwards and it stays out
+([Features](../install/README.md)).
 
 ## In the Terminal
 
