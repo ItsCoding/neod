@@ -587,3 +587,15 @@
 	color: var(--fg-3);
 	line-height: 1.45;
 }
+
+/* A finger needs 40 px: the header of a page, its tag field and the button that hides a hint. */
+@media (max-width: 719.98px) {
+	.nt-head .btn-icon,
+	.nt-status .btn-icon {
+		min-width: 40px;
+		min-height: 40px;
+	}
+	.nt-tag-input {
+		min-height: 40px;
+	}
+}

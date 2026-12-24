@@ -508,7 +508,7 @@ button.db-th:focus-visible {
 	}
 	button.db-th,
 	.db-addcol {
-		height: 39px;
+		height: 40px;
 	}
 	.db-addcol {
 		width: 44px;
@@ -896,6 +896,18 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	}
 }
 
+/* The full-screen history of a database begins with its first row and ends with its own buttons: a message lies above
+   those, not on the header. A question over it has its buttons at the foot, so then the message keeps the shell's place. */
+@media (max-width: 719.98px) {
+	body:has(.dlg .db-history):not(:has(.menu-scrim)):not(
+			:has(.dlg:not(.is-drawer))
+		)
+		.toasts {
+		top: auto;
+		bottom: calc(132px + var(--safe-b));
+	}
+}
+
 /* ---- long tables and long texts ----------------------------------------------------------------------------------- */
 /* The room of the rows that are not drawn. */
 .db-table td.db-gap,
@@ -1042,4 +1054,9 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	.db-page-past {
 		min-height: calc(100dvh - 90px);
 	}
+}
+
+/* The row of views scrolls, which would cut a ring drawn outside a tab. */
+.db-views :focus-visible {
+	outline-offset: -2px;
 }
