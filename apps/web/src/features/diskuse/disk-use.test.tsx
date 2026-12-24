@@ -217,12 +217,13 @@ describe("Activity > Disk use", () => {
 				range: "7",
 			}),
 		);
-		expect(names(await table(frame))[0]).toBe("build-vm");
 		await waitFor(() =>
 			expect(frame.querySelector(".use-say p")?.textContent).toContain(
 				"in the last 7 days",
 			),
 		);
+		// still by name: the default order would put "Not from one app" last
+		expect(names(await table(frame)).at(-1)).toBe("systemd-journald");
 	});
 
 	it("opens a stack to its containers and neod to its units, by the keyboard", async () => {
