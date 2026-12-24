@@ -1,0 +1,605 @@
+// Page versions on the real app: two devices over the sync socket, the router, the Assistant's way in, and the housekeeping.
+
+import { NOTES_VERSIONS_DEFAULTS, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
+import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import * as Y from "yjs";
+import {
+	type Device,
+	NOW,
+	type RunningApp,
+	readFixture,
+	startApp,
+} from "../../test/notes-today.js";
+import { appOfProcedure, kindOfProcedure } from "../access/map.js";
+import type { Context } from "../context.js";
+import { createCsrf } from "../csrf.js";
+import { runMigrations } from "../db/migrate.js";
+import { type Db, openDb } from "../db/open.js";
+import { appRouter } from "../routers/index.js";
+import { serializeBackup } from "./backup-format.js";
+import type { NotesLive } from "./events.js";
+import { createNoteContentSource } from "./readers.js";
+import { canonicalContent, createNoteVersions } from "./versions.js";
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const AUTHOR = { name: "Assistant", color: "#0ea5e9" };
+
+const cleanup: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+	for (const fn of cleanup.splice(0).reverse()) await fn();
+});
+
+const p = (text: string) => ({ type: "p", children: [{ text }] });
+const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const texts = (content: unknown[]) =>
+	(content as { children: { text?: string }[] }[]).map((b) =>
+		b.children.map((c) => c.text ?? "").join(""),
+	);
+
+async function setup() {
+	const db = openDb(":memory:");
+	runMigrations(db);
+	const app = await startApp(db);
+	cleanup.push(async () => {
+		await app.close();
+		db.$client.close();
+	});
+	const versions = createNoteVersions({ db, clock: () => app.clock.now });
+	const live = (app.app as unknown as { notesLive: NotesLive }).notesLive;
+	const csrf = createCsrf(db, NOW);
+	const session = app.session as NonNullable<RunningApp["session"]>;
+	const make = (patch: Record<string, unknown> = {}) =>
+		appRouter.createCaller({
+			deps: {
+				db,
+				auth: app.auth,
+				clock: () => app.clock.now,
+				config: { origins: [], features: ["home", "notes"], version: "1" },
+			},
+			csrf,
+			services: { notes: { ...app.service, versions, live } },
+			session,
+			ip: "127.0.0.1",
+			network: "lan",
+			csrfHeader: csrf.token(session.id),
+			...patch,
+		} as unknown as Context);
+	const caller = make();
+
+	/** A page as neod had it before: written straight into the store, with no version. */
+	const seed = (blocks: unknown[], parentId: string | null = null) => {
+		const page = app.store.create({ parentId, kind: "page", title: "P" });
+		if (blocks.length > 0) {
+			const doc = new Y.Doc();
+			doc
+				.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)
+				.applyDelta(slateNodesToInsertDelta(blocks as never) as never);
+			app.store.appendUpdate(page.id, Y.encodeStateAsUpdate(doc));
+			doc.destroy();
+		}
+		return page.id;
+	};
+	const stored = async (id: string) =>
+		json((await createNoteContentSource(app.store).slateJson(id)) ?? []);
+	const list = (noteId: string) => caller.notes.versions.list({ noteId });
+	const contentsOf = async (noteId: string) =>
+		Promise.all(
+			(await list(noteId)).map(
+				async (v) => (await caller.notes.versions.get({ id: v.id })).content,
+			),
+		);
+	/** Waits until the server holds what `check` wants of the page. */
+	const until = (id: string, check: (content: unknown[]) => void) =>
+		vi.waitFor(async () => check(await stored(id)));
+	const later = (minutes: number) => {
+		app.clock.now += minutes * MINUTE;
+	};
+	return {
+		db,
+		app,
+		live,
+		versions,
+		caller,
+		make,
+		session,
+		seed,
+		stored,
+		list,
+		contentsOf,
+		until,
+		later,
+	};
+}
+type Env = Awaited<ReturnType<typeof setup>>;
+
+const shown = (device: Device) =>
+	json(yTextToSlateElement(device.content).children) as unknown[];
+const block = (device: Device, index: number) =>
+	(device.content.toDelta() as { insert: Y.XmlText }[])[index]
+		?.insert as Y.XmlText;
+const append = (content: Y.XmlText, blocks: unknown[]) =>
+	content.applyDelta([
+		...(content.length > 0 ? [{ retain: content.length }] : []),
+		...slateNodesToInsertDelta(blocks as never),
+	] as never);
+const assistantReplaces = (env: Env, id: string, blocks: unknown[]) =>
+	env.live.edit(id, AUTHOR, (content) => {
+		content.applyDelta([
+			...(content.length > 0 ? [{ delete: content.length }] : []),
+			...slateNodesToInsertDelta(blocks as never),
+		] as never);
+	});
+
+/** Types into the first block and waits for the server to have it. */
+async function type(env: Env, id: string, device: Device, text: string) {
+	const target = block(device, 0);
+	target.insert(target.length, text);
+	await env.until(id, (c) => expect(texts(c)[0]).toContain(text));
+}
+
+/** Makes every write of a version fail, as a full or broken database would. */
+const breakVersions = (db: Db) => {
+	for (const verb of ["insert", "update"])
+		db.$client.exec(
+			`create trigger broken_${verb} before ${verb} on note_version begin select raise(abort, 'no'); end`,
+		);
+};
+
+describe("what is kept", () => {
+	test("the state before the first edit, with the time and device of its last change", async () => {
+		const env = await setup();
+		const id = env.seed([p("as it was")]);
+		const before = env.app.store.get(id)?.updatedAt;
+		const device = await env.app.open(id);
+		expect(await env.list(id)).toEqual([]);
+
+		env.later(100);
+		await type(env, id, device, " and more");
+
+		const [version, ...rest] = await env.list(id);
+		expect(rest).toEqual([]);
+		expect(version).toMatchObject({ reason: "edit", name: null, at: before });
+		expect(await env.contentsOf(id)).toEqual([[p("as it was")]]);
+	});
+
+	test("opening a page keeps nothing", async () => {
+		const env = await setup();
+		const id = env.seed([p("untouched")]);
+		const device = await env.app.open(id);
+		await env.app.open(id);
+		await device.cut();
+		await env.app.open(id, device.doc);
+		await new Promise((r) => setTimeout(r, 100));
+		expect(await env.list(id)).toEqual([]);
+	});
+
+	test("one version per interval while somebody types", async () => {
+		const env = await setup();
+		const id = env.seed([p("a")]);
+		const device = await env.app.open(id);
+		await type(env, id, device, "b");
+		env.later(1);
+		await type(env, id, device, "c");
+		env.later(5);
+		await type(env, id, device, "d");
+		expect(await env.list(id)).toHaveLength(1);
+		env.later(5);
+		const lastChange = env.app.store.get(id)?.updatedAt;
+		await type(env, id, device, "e");
+		const list = await env.list(id);
+		expect(list).toHaveLength(2);
+		expect(list[0]).toMatchObject({ at: lastChange, reason: "edit" });
+		expect(list[0]?.device).not.toBeNull();
+		expect((await env.contentsOf(id)).map(texts)).toEqual([["abcd"], ["a"]]);
+	});
+
+	test("the version has the same form as the page in the JSON backup", async () => {
+		const env = await setup();
+		const fixture = readFixture().pages.blocks as { content: unknown[] };
+		const id = env.seed(fixture.content);
+		await env.caller.notes.versions.keepNow({ noteId: id, name: "all of it" });
+		const [content] = await env.contentsOf(id);
+		expect(content).toEqual(fixture.content);
+		const backup = serializeBackup({
+			id,
+			title: "",
+			parentId: null,
+			ancestors: [],
+			tags: [],
+			createdAt: null,
+			updatedAt: null,
+			trashedAt: null,
+			content: (await createNoteContentSource(env.app.store).slateJson(
+				id,
+			)) as unknown[],
+			files: [],
+		});
+		expect(backup).toContain(`"content":${canonicalContent(content as [])},`);
+	});
+
+	test("a large deletion keeps the state before, also between two intervals; a small one does not", async () => {
+		const env = await setup();
+		const long = "word ".repeat(100);
+		const id = env.seed([p("title"), p(long), p("end")]);
+		const device = await env.app.open(id);
+		await type(env, id, device, "!");
+		expect(await env.list(id)).toHaveLength(1);
+
+		env.later(1);
+		block(device, 1).delete(0, 100);
+		await env.until(id, (c) => expect(texts(c)[1]).toHaveLength(400));
+		expect(await env.list(id)).toHaveLength(1);
+
+		block(device, 1).delete(0, 300);
+		await env.until(id, (c) => expect(texts(c)[1]).toHaveLength(100));
+		const list = await env.list(id);
+		expect(list.map((v) => v.reason)).toEqual(["deletion", "edit"]);
+		expect(texts((await env.contentsOf(id))[0] as [])[1]).toHaveLength(400);
+	});
+
+	test("ten blocks that go are a large deletion, however short", async () => {
+		const env = await setup();
+		const id = env.seed(Array.from({ length: 15 }, (_, i) => p(`${i}`)));
+		const device = await env.app.open(id);
+		await type(env, id, device, "!");
+		env.later(1);
+		device.content.delete(1, 12);
+		await env.until(id, (c) => expect(c).toHaveLength(3));
+		const list = await env.list(id);
+		expect(list.map((v) => v.reason)).toEqual(["deletion", "edit"]);
+		expect((await env.contentsOf(id))[0]).toHaveLength(15);
+	});
+
+	test("a device that comes back with its whole delete history is not a large deletion; what it really deleted offline is", async () => {
+		const env = await setup();
+		const id = env.seed([p("x".repeat(3000)), p("y".repeat(3000)), p("z")]);
+		const desk = await env.app.open(id);
+		const phone = await env.app.open(id);
+		block(desk, 0).delete(0, 2900);
+		await env.until(id, (c) => expect(texts(c)[0]).toHaveLength(100));
+		await vi.waitFor(() => expect(texts(shown(phone))[0]).toHaveLength(100));
+		const kept = await env.list(id);
+
+		await phone.cut();
+		block(phone, 2).insert(0, "offline ");
+		env.later(1);
+		const back = await env.app.open(id, phone.doc);
+		await env.until(id, (c) => expect(texts(c)[2]).toBe("offline z"));
+		expect(await env.list(id)).toEqual(kept);
+
+		await back.cut();
+		block(phone, 1).delete(0, 2900);
+		await env.app.open(id, phone.doc);
+		await env.until(id, (c) => expect(texts(c)[1]).toHaveLength(100));
+		const list = await env.list(id);
+		expect(list).toHaveLength(kept.length + 1);
+		expect(list[0]?.reason).toBe("deletion");
+		expect(texts((await env.contentsOf(id))[0] as [])[1]).toHaveLength(3000);
+	});
+
+	test("the Assistant: what it removes is kept first, what it only adds goes by the interval", async () => {
+		const env = await setup();
+		const id = env.seed([p("mine")]);
+		env.live.edit(id, AUTHOR, (c) => append(c, [p("added")]));
+		expect((await env.list(id)).map((v) => v.reason)).toEqual(["edit"]);
+		env.later(1);
+		env.live.edit(id, AUTHOR, (c) => append(c, [p("added again")]));
+		expect(await env.list(id)).toHaveLength(1);
+
+		assistantReplaces(env, id, [p("its own")]);
+		const list = await env.list(id);
+		expect(list.map((v) => v.reason)).toEqual(["ai", "edit"]);
+		expect(list[0]?.device).toBe("Assistant");
+		expect(texts((await env.contentsOf(id))[0] as [])).toEqual([
+			"mine",
+			"added",
+			"added again",
+		]);
+	});
+
+	test("a version store that fails stops no edit", async () => {
+		const env = await setup();
+		const id = env.seed([p("x".repeat(500))]);
+		const desk = await env.app.open(id);
+		const phone = await env.app.open(id);
+		breakVersions(env.db);
+		await type(env, id, desk, " typed");
+		block(desk, 0).delete(0, 400);
+		await env.until(id, (c) => expect(texts(c)[0]).toHaveLength(106));
+		assistantReplaces(env, id, [p("the Assistant")]);
+		await env.until(id, (c) => expect(texts(c)).toEqual(["the Assistant"]));
+		await vi.waitFor(() =>
+			expect(texts(shown(phone))).toEqual(["the Assistant"]),
+		);
+		expect(await env.list(id)).toEqual([]);
+	});
+
+	test("nor does a database without the tables", async () => {
+		const env = await setup();
+		const id = env.seed([p("a")]);
+		const device = await env.app.open(id);
+		env.db.$client.exec("drop table note_version; drop table note_last_edit");
+		await type(env, id, device, "b");
+	});
+});
+
+describe("restore", () => {
+	/** A page whose version "three blocks" differs from it in the middle block. */
+	async function changed() {
+		const env = await setup();
+		const id = env.seed([p("top"), p("middle, old"), p("bottom")]);
+		const { id: old } = await env.caller.notes.versions.keepNow({
+			noteId: id,
+			name: "before",
+		});
+		const desk = await env.app.open(id);
+		block(desk, 1).delete(0, block(desk, 1).length);
+		block(desk, 1).insert(0, "middle, new");
+		await env.until(id, (c) => expect(texts(c)[1]).toBe("middle, new"));
+		return { env, id, old, desk };
+	}
+
+	test("brings the version back as one edit, and the kept copy undoes it", async () => {
+		const { env, id, old, desk } = await changed();
+		const before = await env.stored(id);
+		const { keptId } = await env.caller.notes.versions.restore({ id: old });
+		const want = [p("top"), p("middle, old"), p("bottom")];
+		expect(await env.stored(id)).toEqual(want);
+		await vi.waitFor(() => expect(shown(desk)).toEqual(want));
+		expect(
+			(await env.caller.notes.versions.get({ id: keptId })).content,
+		).toEqual(before);
+
+		await env.caller.notes.versions.restore({ id: keptId });
+		expect(await env.stored(id)).toEqual(before);
+		await vi.waitFor(() => expect(shown(desk)).toEqual(before));
+	});
+
+	test("a device that types in an untouched block keeps its text", async () => {
+		const { env, id, old, desk } = await changed();
+		const phone = await env.app.open(id);
+		await desk.cut();
+		block(desk, 0).insert(0, "offline ");
+		block(phone, 2).insert(0, "typing ");
+		await env.caller.notes.versions.restore({ id: old });
+		block(phone, 2).insert(0, "still ");
+		await env.app.open(id, desk.doc);
+		const want = ["offline top", "middle, old", "still typing bottom"];
+		await env.until(id, (c) => expect(texts(c)).toEqual(want));
+		await vi.waitFor(() => {
+			expect(texts(shown(phone))).toEqual(want);
+			expect(texts(shown(desk))).toEqual(want);
+		});
+	});
+
+	test("typing in a block that is replaced: what had arrived is in the kept copy, the page reads as the version", async () => {
+		const { env, id, old, desk } = await changed();
+		const phone = await env.app.open(id);
+		await type(env, id, desk, ".");
+		block(phone, 1).insert(0, "arrived ");
+		await env.until(id, (c) => expect(texts(c)[1]).toBe("arrived middle, new"));
+		await desk.cut();
+		// typed while the restore happens on the server: it goes into the block that is replaced
+		block(desk, 1).insert(0, "late ");
+		const { keptId } = await env.caller.notes.versions.restore({ id: old });
+		await env.app.open(id, desk.doc);
+		const want = ["top", "middle, old", "bottom"];
+		await env.until(id, (c) => expect(texts(c)).toEqual(want));
+		await vi.waitFor(() => {
+			expect(texts(shown(phone))).toEqual(want);
+			expect(texts(shown(desk))).toEqual(want);
+		});
+		expect(
+			texts((await env.caller.notes.versions.get({ id: keptId })).content)[1],
+		).toBe("arrived middle, new");
+	});
+
+	test("does not happen when the safety copy cannot be saved", async () => {
+		const { env, id, old, desk } = await changed();
+		const before = await env.stored(id);
+		breakVersions(env.db);
+		await expect(
+			env.caller.notes.versions.restore({ id: old }),
+		).rejects.toThrow();
+		expect(await env.stored(id)).toEqual(before);
+		expect(shown(desk)).toEqual(before);
+	});
+
+	test("brings back a page with every block and mark exactly, after it was emptied", async () => {
+		const env = await setup();
+		const fixture = readFixture().pages.blocks as { content: unknown[] };
+		const id = env.seed(fixture.content);
+		assistantReplaces(env, id, [p("gone")]);
+		const [kept] = await env.list(id);
+		await env.caller.notes.versions.restore({ id: kept?.id as string });
+		expect(await env.stored(id)).toEqual(fixture.content);
+	});
+
+	test("an old state of a page nobody touched for two years is not thinned away at once", async () => {
+		const env = await setup();
+		const id = env.seed([p("old and dear")]);
+		env.app.clock.now += 800 * DAY;
+		assistantReplaces(env, id, [p("new")]);
+		await env.versions.thin();
+		await env.versions.thin();
+		// read directly: the session of the router ended with the two years
+		expect(
+			env.versions.list(id).map((v) => texts(env.versions.content(v.id))),
+		).toEqual([["old and dear"]]);
+	});
+});
+
+describe("the router", () => {
+	test("name, unname, keep now, count and settings", async () => {
+		const env = await setup();
+		const folder = env.app.store.create({
+			parentId: null,
+			kind: "folder",
+			title: "F",
+		}).id;
+		const id = env.seed([p("one")], folder);
+		const other = env.seed([p("two")]);
+		const kept = await env.caller.notes.versions.keepNow({
+			noteId: id,
+			name: "first",
+		});
+		expect(kept).toMatchObject({ name: "first", noteId: id });
+		// the same content again keeps both names
+		await env.caller.notes.versions.keepNow({ noteId: id, name: "again" });
+		await env.caller.notes.versions.keepNow({ noteId: other, name: "x" });
+		expect((await env.list(id)).map((v) => v.name).sort()).toEqual([
+			"again",
+			"first",
+		]);
+		expect(await env.caller.notes.versions.count({ noteId: folder })).toEqual({
+			count: 2,
+		});
+
+		await env.caller.notes.versions.unname({ id: kept.id });
+		await env.caller.notes.versions.keep({ id: kept.id, name: "renamed" });
+		expect((await env.list(id)).map((v) => v.name).sort()).toEqual([
+			"again",
+			"renamed",
+		]);
+
+		const state = await env.caller.notes.versions.settings.get();
+		expect(state).toMatchObject({
+			settings: NOTES_VERSIONS_DEFAULTS,
+			versions: 3,
+			pages: 2,
+			named: 3,
+		});
+		expect(state.bytes).toBeGreaterThan(0);
+		const next = { ...NOTES_VERSIONS_DEFAULTS, everyMinutes: 1 };
+		await env.caller.notes.versions.settings.set(next);
+		expect((await env.caller.notes.versions.settings.get()).settings).toEqual(
+			next,
+		);
+		const device = await env.app.open(id);
+		await type(env, id, device, "a");
+		env.later(2);
+		await type(env, id, device, "b");
+		expect(await env.list(id)).toHaveLength(3);
+
+		const audit = JSON.stringify(
+			env.db.$client
+				.prepare("select * from audit where action like 'notes.versions.%'")
+				.all(),
+		);
+		expect(audit).toContain("notes.versions.keep");
+		expect(audit).toContain("notes.versions.settings");
+		expect(audit).not.toMatch(/first|again|renamed/);
+	});
+
+	test("a page in the trash shows its versions and takes no change", async () => {
+		const env = await setup();
+		const id = env.seed([p("one")]);
+		const v = await env.caller.notes.versions.keepNow({
+			noteId: id,
+			name: "n",
+		});
+		await env.caller.notes.trash({ id });
+		const api = env.caller.notes.versions;
+		expect(await api.list({ noteId: id })).toHaveLength(1);
+		expect((await api.get({ id: v.id })).content).toEqual([p("one")]);
+		for (const call of [
+			() => api.keep({ id: v.id, name: "m" }),
+			() => api.unname({ id: v.id }),
+			() => api.keepNow({ noteId: id, name: "m" }),
+			() => api.restore({ id: v.id }),
+		])
+			await expect(call()).rejects.toMatchObject({ code: "NOT_FOUND" });
+		expect((await api.list({ noteId: id }))[0]?.name).toBe("n");
+	});
+
+	test("who may call: a session for all of it, the CSRF token for changes, view or change by the access map", async () => {
+		const env = await setup();
+		const id = env.seed([p("one")]);
+		const v = await env.caller.notes.versions.keepNow({
+			noteId: id,
+			name: "n",
+		});
+		const calls = (c: Env["caller"]) => {
+			const api = c.notes.versions;
+			return {
+				view: {
+					list: () => api.list({ noteId: id }),
+					get: () => api.get({ id: v.id }),
+					count: () => api.count({ noteId: id }),
+					"settings.get": () => api.settings.get(),
+				},
+				change: {
+					keep: () => api.keep({ id: v.id, name: "x" }),
+					unname: () => api.unname({ id: v.id }),
+					keepNow: () => api.keepNow({ noteId: id, name: "x" }),
+					restore: () => api.restore({ id: v.id }),
+					"settings.set": () => api.settings.set(NOTES_VERSIONS_DEFAULTS),
+				},
+			};
+		};
+		const anonymous = calls(env.make({ session: null }));
+		for (const call of Object.values({
+			...anonymous.view,
+			...anonymous.change,
+		}))
+			await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+		const noCsrf = calls(env.make({ csrfHeader: undefined }));
+		for (const call of Object.values(noCsrf.change))
+			await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+		for (const call of Object.values(noCsrf.view)) await call();
+
+		const paths = Object.keys(
+			(appRouter as unknown as { _def: { procedures: object } })._def
+				.procedures,
+		).filter((path) => path.startsWith("notes.versions."));
+		const names = calls(env.caller);
+		expect(paths.sort()).toEqual(
+			[...Object.keys(names.view), ...Object.keys(names.change)]
+				.map((n) => `notes.versions.${n}`)
+				.sort(),
+		);
+		for (const [kind, group] of Object.entries(names))
+			for (const name of Object.keys(group)) {
+				const path = `notes.versions.${name}`;
+				expect(appOfProcedure(path)).toBe("notes");
+				expect(
+					kindOfProcedure(path, kind === "view" ? "query" : "mutation"),
+				).toBe(kind);
+			}
+	});
+
+	test("deleting a page for good takes its versions", async () => {
+		const env = await setup();
+		const id = env.seed([p("one")]);
+		await env.caller.notes.versions.keepNow({ noteId: id, name: "n" });
+		await env.caller.notes.trash({ id });
+		await env.caller.notes.deleteForever({ id });
+		expect(
+			env.db.$client.prepare("select count(*) from note_version").pluck().get(),
+		).toBe(0);
+	});
+});
+
+describe("thinning", () => {
+	test("a clock that jumped costs at most a day per run", async () => {
+		const env = await setup();
+		const id = env.seed([p("0")]);
+		const device = await env.app.open(id);
+		// two versions a day for ten days
+		for (let i = 1; i <= 20; i += 1) {
+			env.later(12 * 60);
+			await type(env, id, device, `.${i}`);
+		}
+		await env.versions.thin();
+		const before = env.versions.list(id).length;
+		expect(before).toBeGreaterThan(10);
+
+		env.app.clock.now += 5000 * DAY;
+		await env.versions.thin();
+		const after = env.versions.list(id).length;
+		expect(before - after).toBeLessThanOrEqual(2);
+		expect(after).toBeGreaterThan(8);
+	});
+});

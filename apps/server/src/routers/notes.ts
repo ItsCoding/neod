@@ -23,6 +23,7 @@ import {
 	storeNotesShare,
 } from "../notes/storage.js";
 import { authedProcedure, router } from "../trpc.js";
+import { notesVersionsRouter } from "./notes-versions.js";
 import { Ok } from "./stub.js";
 
 /** The Notes service of this request; with the feature off the whole router does not exist as far as the caller can tell. */
@@ -87,6 +88,8 @@ function done(
  * not here: it travels over `/ws/notes/:id`. Ordinary edits do not need a signed-in session.
  */
 export const notesRouter = router({
+	versions: notesVersionsRouter(notesOf),
+
 	tree: authedProcedure
 		.output(z.array(NoteNode))
 		.query(({ ctx }) => notesOf(ctx).store.tree()),
