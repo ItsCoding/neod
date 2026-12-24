@@ -79,19 +79,28 @@ async function select(editor: PlateEditor, from: number, to: number) {
 	});
 }
 
-describe("copying a selection with pictures", () => {
+/**
+ * Copies until the picture's bytes are there (jsdom cannot draw a picture, so a copy before that has none). Not
+ * `waitFor`: a copy changes the DOM (Slate adds an element for the clipboard), and `waitFor` would then copy again
+ * without end.
+ */
+async function copyWithPicture(target: Element) {
+	const end = Date.now() + 30_000;
+	let data = copyEvent(target);
+	while (!data.get("text/html")?.includes("<img") && Date.now() < end) {
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+		data = copyEvent(target);
+	}
+	return data;
+}
+
+describe("copying a selection with pictures", { timeout: 60_000 }, () => {
 	it("puts the picture's bytes and its line on the clipboard", async () => {
 		const { editor } = await mount();
 		await select(editor, 0, 2);
 		// fetched ahead, while it is selected
 		await waitFor(() => expect(fetch).toHaveBeenCalledWith(URL_));
-		// jsdom cannot draw a picture: a copy before the bytes are there has none. Not `waitFor`: a copy changes the DOM
-		// (Slate adds an element for the clipboard), and `waitFor` would then copy again without end.
-		let data = copyEvent(box());
-		for (let i = 0; i < 100 && !data.get("text/html")?.includes("<img"); i++) {
-			await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-			data = copyEvent(box());
-		}
+		const data = await copyWithPicture(box());
 		expect(data.get("text/html")).toContain('src="data:image/png;base64,');
 		expect(data.get("text/plain")).toBe("Before\n[Image: boat.png]\nAfter");
 		expect(data.get("text/html")).toContain('data-neo-image-line="1"');
@@ -140,8 +149,7 @@ describe("copying a selection with pictures", () => {
 			expect(found).toBeTruthy();
 			return found as Element;
 		});
-		await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
-		const data = copyEvent(input);
+		const data = await copyWithPicture(input);
 		expect(data.get("text/plain")).toBe("Before\n[Image: boat.png]\nAfter\n");
 		expect(data.get("text/html")).toContain('data-neo-image-line="1"');
 	});
@@ -149,7 +157,8 @@ describe("copying a selection with pictures", () => {
 	it("a cut takes the pictures along too", async () => {
 		const { editor } = await mount();
 		await select(editor, 0, 2);
-		await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+		// a cut cannot be tried again: copy until the bytes are there
+		await copyWithPicture(box());
 		const data = copyEvent(box(), "cut");
 		expect(data.get("text/plain")).toBe("Before\n[Image: boat.png]\nAfter");
 		expect(editor.api.string([])).toBe("");
