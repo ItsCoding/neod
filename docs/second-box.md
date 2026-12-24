@@ -309,6 +309,9 @@ the connection, so nothing is written to the second box's own disks except a tem
   again; if it does not, the panel removes it when the box is back, by its name (it carries the number of the backup job), even if
   another machine of that box cannot be read just then. The working folder a killed backup leaves on the first box is removed
   after an hour.
+- **A full disk on the second box.** A backup that reads a running machine's disks in place puts a working layer in front of them,
+  and the box merges it back while there is still room. A layer that was left behind (after a crash or a power cut) is merged by a
+  new unit on that box, which needs a little free room to start: on a completely full disk, free some first.
 - **Mostly empty disks.** A disk is stored on the first box as a sparse file: its empty parts take no room there. Restoring writes
   the whole disk on the box (libvirt's upload does not keep holes), and the room check counts the whole disk, so it is exact.
 - **Restore asks which box.** A new machine is made on the box you choose; it starts as the box of the machine in the backup. The

@@ -208,6 +208,8 @@ describe("vm.layer.begin", () => {
 			offline: true,
 			signalMainOnly: true,
 			stopTimeoutSec: 900,
+			// stopped before libvirt at a shutdown, so that the merge of the stop still has it
+			after: ["libvirtd.service"],
 		});
 	});
 
@@ -257,6 +259,15 @@ describe("vm.layer.begin", () => {
 		});
 		expect(rig.started).toHaveLength(1);
 	});
+
+	test("on a machine with a left-over layer it says so at once, and the left-over can be merged", async () => {
+		await leftover(OTHER_RUN);
+		expect(await begin()).toEqual({
+			ok: false,
+			reason: expect.stringContaining("earlier run"),
+		});
+		expect(await merge(OTHER_RUN)).toMatchObject({ result: "merged" });
+	}, 3_000);
 
 	test("with two disks, one merged by someone else while box 1 read, ends as part", async () => {
 		await vm.addDisk("web", 64 * 2 ** 20, "virtio");

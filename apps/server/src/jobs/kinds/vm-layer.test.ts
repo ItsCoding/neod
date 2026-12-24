@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type MockVm, OwnerStep } from "@neo/host";
+import { MergeRefused, type MockVm, OwnerStep } from "@neo/host";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -98,9 +98,9 @@ const params = (more: Partial<VmLayerParams> = {}): VmLayerParams => ({
 const deps = (more: Partial<VmLayerDeps> = {}): VmLayerDeps => ({
 	vm: {
 		...vm,
-		endBackupSnapshot: async (name, id, targets) => {
+		endBackupSnapshot: async (...args) => {
 			merges.push({ at: clock.elapsed(), state: readLayerState(dir) });
-			return await vm.endBackupSnapshot(name, id, targets);
+			return await vm.endBackupSnapshot(...args);
 		},
 	},
 	locks,
@@ -311,13 +311,15 @@ describe("how a held layer ends", () => {
 
 	// libvirt refuses a refresh of the pool while a clone or a transfer runs in it
 	describe("while libvirt refuses to refresh the pool", () => {
-		const busy = (): VmLayerDeps => {
+		/** The strict listing fails once `from` is true: a clone runs in the pool from then on. */
+		const busy = (from: () => boolean): VmLayerDeps => {
 			const d = deps();
 			return {
 				...d,
 				vm: {
 					...d.vm,
-					volumes: async () => {
+					volumes: async (pool, opts) => {
+						if (!from()) return await vm.volumes(pool, opts);
 						throw new NeoError(
 							"INTERNAL",
 							"pool 'neo-vms' has asynchronous jobs running",
@@ -326,10 +328,19 @@ describe("how a held layer ends", () => {
 				},
 			};
 		};
+		const afterwards = () => readLayerState(dir)?.phase !== "starting";
 
-		test("the layer is made, held and merged on request", async () => {
+		test("no layer is made: the pool would not learn of its file", async () => {
+			const state = await keep(busy(() => true));
+			expect(state).toMatchObject({ result: "failed", disks: null });
+			expect(state.message).toMatch(/another copy/i);
+			expect(await volumes()).toEqual([BASE]);
+			expect(merges).toEqual([]);
+		});
+
+		test("a layer that is held is still merged on request", async () => {
 			clock.at(40_000, () => askEnd());
-			const state = await keep(busy());
+			const state = await keep(busy(afterwards));
 			expect(state).toMatchObject({ cause: "asked", result: "merged" });
 			expect(await volumes()).toEqual([BASE]);
 		});
@@ -339,8 +350,134 @@ describe("how a held layer ends", () => {
 				free = 0;
 			});
 			clock.at(1_000_000, () => askEnd());
-			const state = await keep(busy());
+			const state = await keep(busy(afterwards));
 			expect(state).toMatchObject({ cause: "room", result: "merged" });
+		});
+
+		test("a copy that started while the layer was made: the pool does not know it, and it is merged at once", async () => {
+			const d = deps();
+			const state = await keep({
+				...d,
+				vm: { ...d.vm, backupLayerVolumes: async () => [] },
+			});
+			expect(state).toMatchObject({ result: "failed", disks: null });
+			expect(state.message).toMatch(/another copy/i);
+			expect(merges.map((m) => m.at)).toEqual([0]);
+			expect(await onDisk()).toBe(BASE);
+			expect(await volumes()).toEqual([BASE]);
+		});
+	});
+
+	describe("only a try that can work is repeated", () => {
+		/** The driver's merge failing with `error` every time. */
+		const failingWith = (error: () => Error) => {
+			const tries: number[] = [];
+			const d = deps();
+			return {
+				tries,
+				deps: {
+					...d,
+					vm: {
+						...d.vm,
+						endBackupSnapshot: async () => {
+							tries.push(clock.elapsed());
+							throw error();
+						},
+					},
+				},
+			};
+		};
+
+		test.each([
+			["a merge the driver refuses", () => new MergeRefused("not this layer")],
+			["a step for the owner", () => new OwnerStep("do this")],
+			["a machine that is not there", () => new NeoError("NOT_FOUND", "gone")],
+			["a disk that is not one", () => new NeoError("INVALID", "unsafe")],
+		])("not %s", async (_what, error) => {
+			clock.at(1_000, () => askEnd());
+			const f = failingWith(error);
+			const state = await keep(f.deps);
+			expect(state).toMatchObject({ result: "failed" });
+			expect(f.tries).toHaveLength(1);
+		});
+
+		test("not a left-over that is another run's", async () => {
+			await vm.beginBackupSnapshot("web", OTHER_RUN, ["vda"]);
+			const state = await keep(deps(), params({ mode: "merge", targets: [] }));
+			expect(state).toMatchObject({ result: "failed" });
+			expect(merges).toHaveLength(1);
+		});
+
+		test("not a machine that is another one now", async () => {
+			await vm.beginBackupSnapshot("web", RUN, ["vda"]);
+			const state = await keep(
+				deps(),
+				params({
+					mode: "merge",
+					targets: [],
+					uuid: "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61",
+				}),
+			);
+			expect(state).toMatchObject({ result: "failed" });
+			expect(clock.elapsed()).toBe(0);
+		});
+
+		// the driver refuses it before it makes anything: there is nothing to merge back
+		test("a machine that cannot take a layer is refused at once, with no merge", async () => {
+			await vm.beginBackupSnapshot("web", OTHER_RUN, ["vda"]);
+			const state = await keep();
+			expect(state).toMatchObject({ result: "failed", disks: null });
+			expect(state.message).toContain("earlier run");
+			expect(merges).toEqual([]);
+			expect(clock.elapsed()).toBe(0);
+		});
+	});
+
+	describe("a stop while libvirt does not answer", () => {
+		const gone = () => new NeoError("UNAVAILABLE", "Failed to connect socket");
+
+		test.each(["the merge", "the look at the machine"])(
+			"ends within a minute when %s fails",
+			async (what) => {
+				let stopped = false;
+				clock.at(2_000, () => {
+					stopped = true;
+					stop.abort();
+				});
+				const d = deps();
+				const state = await keep({
+					...d,
+					vm: {
+						...d.vm,
+						definitions: async (name) => {
+							if (stopped && what === "the look at the machine") throw gone();
+							return await vm.definitions(name);
+						},
+						endBackupSnapshot: async () => {
+							throw gone();
+						},
+					},
+				});
+				expect(state).toMatchObject({ cause: "stopped", result: "failed" });
+				expect(clock.elapsed() - 2_000).toBeLessThanOrEqual(60_000);
+			},
+			30_000,
+		);
+
+		test("waits for a merge that runs", async () => {
+			clock.at(2_000, () => stop.abort());
+			const d = deps();
+			const state = await keep({
+				...d,
+				vm: {
+					...d.vm,
+					endBackupSnapshot: async (...args) => {
+						await clock.sleep(5 * 60_000);
+						return await vm.endBackupSnapshot(...args);
+					},
+				},
+			});
+			expect(state).toMatchObject({ cause: "stopped", result: "merged" });
 		});
 	});
 
@@ -422,14 +559,16 @@ describe("how a held layer ends", () => {
 					...d,
 					vm: {
 						...d.vm,
-						endBackupSnapshot: async (name: string, id: string) => {
+						endBackupSnapshot: async (
+							...args: Parameters<MockVm["endBackupSnapshot"]>
+						) => {
 							tries.push(clock.elapsed());
 							if (tries.length <= times)
 								throw new NeoError(
 									"CONFLICT",
 									"cannot acquire state change lock",
 								);
-							return await vm.endBackupSnapshot(name, id);
+							return await vm.endBackupSnapshot(...args);
 						},
 					},
 				},
@@ -484,6 +623,66 @@ describe("how a held layer ends", () => {
 			expect((await volumes()).filter((v) => v.includes(".neo-bk-"))).toEqual(
 				[],
 			);
+		});
+
+		/** A first try that does `first` and then loses libvirt; the next one is the driver's. */
+		const cut = (
+			first: (
+				...args: Parameters<MockVm["endBackupSnapshot"]>
+			) => Promise<unknown>,
+		): VmLayerDeps => {
+			let tries = 0;
+			const d = deps();
+			return {
+				...d,
+				vm: {
+					...d.vm,
+					endBackupSnapshot: async (...args) => {
+						tries += 1;
+						if (tries > 1) return await vm.endBackupSnapshot(...args);
+						await first(...args);
+						throw new NeoError("UNAVAILABLE", "libvirt went away");
+					},
+				},
+			};
+		};
+
+		test.each([
+			[
+				"every disk",
+				async (...args: Parameters<MockVm["endBackupSnapshot"]>) => {
+					await vm.endBackupSnapshot(...args);
+				},
+			],
+			[
+				"one disk",
+				async (...args: Parameters<MockVm["endBackupSnapshot"]>) => {
+					args[3]?.judged?.(true);
+					vm.mergeBackupTarget("web", "vda");
+				},
+			],
+		])(
+			"merged, when a try that was cut had merged %s",
+			async (_what, first) => {
+				clock.at(3_000, () => askEnd());
+				const state = await keep(cut(first), two());
+				expect(state).toMatchObject({
+					cause: "asked",
+					result: "merged",
+					message: "",
+				});
+			},
+		);
+
+		// a disk that was off its layer (or had somebody's block job) when the read ended was written into while it was read
+		test("never merged, when the first try found a disk that was not wholly its own", async () => {
+			clock.at(3_000, () => askEnd());
+			const state = await keep(
+				cut(async (...args) => args[3]?.judged?.(false)),
+				two(),
+			);
+			expect(state.result).toBe("part");
+			expect(state.message).toContain("libvirt went away");
 		});
 	});
 

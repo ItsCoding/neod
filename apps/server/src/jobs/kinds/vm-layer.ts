@@ -3,6 +3,7 @@ import { statfs } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	createRealVm,
+	MergeRefused,
 	OwnerStep,
 	overlayName,
 	POOL_DIRS,
@@ -41,11 +42,16 @@ import { defineJob } from "../service.js";
 // the unit (`stopped`). The cause is written before the merge starts: box 1 keeps a backup only for a merge it asked for, because
 // the frozen disk was written to in every other case. It only ever measures with a clock that the wall clock cannot move.
 //
-// A full disk ends in a merge too: nothing that is decided or merged waits for a file of this unit to be written, and a size that
-// cannot be read is assumed the worst. Nothing here asks for the pool's strict listing (`volumes`): libvirt refuses that while a
-// clone or a transfer runs in the pool, which is when the disk fills.
+// A held layer is merged on a full disk too: nothing that is decided or merged waits for a file of this unit to be written, and a
+// size that cannot be read is assumed the worst. Only the making of a layer asks for the pool's strict listing (`volumes`), which
+// libvirt refuses while a clone or a transfer runs in the pool: a layer made then would be a file the pool does not know. While a
+// layer is held, when such a copy fills the disk, nothing depends on it.
 //
-// In the mode "merge" it only merges a layer an earlier unit (or an earlier release) left behind.
+// A merge that failed is tried again, unless no later try can do it. After a stop (the box may be shutting down, and libvirt with
+// it) nothing new is started after a minute; a merge that runs is waited for.
+//
+// In the mode "merge" it only merges a layer an earlier unit (or an earlier release) left behind. Such a unit needs a little room
+// to start (its parameters and progress are files): on a disk that takes no write at all the left-over waits for room.
 
 export const LEASE_MS = 5 * 60_000;
 export const MAX_HELD_MS = 48 * 3_600_000;
@@ -61,7 +67,11 @@ const MERGE_BUSY_MS = 30 * 60_000;
 const BUSY_STEP_MS = 2_000;
 /** The pause before a merge that failed is tried again. */
 const MERGE_AGAIN_MS = 30_000;
+/** How long after a stop a try or a wait for a busy disk may still start. */
+const STOP_GRACE_MS = 60_000;
 const MARKER = ".neo-bk-";
+const POOL_BUSY =
+	"Another copy runs in the machine storage of this computer, so no layer was made. Try again when it is done";
 
 const UNSIZED =
 	"The room in the machine storage could not be looked at on this computer; no layer was made";
@@ -157,6 +167,14 @@ export async function keepLayer(
 		return !unwritten;
 	};
 
+	let stoppedAt = signal.aborted ? clock.now() : null;
+	signal.addEventListener("abort", () => {
+		stoppedAt ??= clock.now();
+	});
+	/** Whether `at` is too long after a stop to start something that may only wait for a libvirt that is gone. */
+	const tooLate = (at: number): boolean =>
+		stoppedAt !== null && at > stoppedAt + STOP_GRACE_MS;
+
 	/**
 	 * Runs `work` under the locks of the machine's disks. A disk another operation has is waited for, up to `waitMs`, as long as
 	 * `work` has not said with `acts` that it now changes the machine: that is never tried twice.
@@ -177,7 +195,12 @@ export async function keepLayer(
 			} catch (error) {
 				const busy =
 					!acted && error instanceof NeoError && error.code === "UNAVAILABLE";
-				if (!busy || clock.now() >= until) throw error;
+				if (
+					!busy ||
+					clock.now() >= until ||
+					tooLate(clock.now() + BUSY_STEP_MS)
+				)
+					throw error;
 				await clock.sleep(BUSY_STEP_MS);
 			}
 		}
@@ -186,7 +209,7 @@ export async function keepLayer(
 	const sameMachine = async () => {
 		const machine = await vm.get(name);
 		if (!machine || machine.id !== uuid)
-			throw new NeoError("CONFLICT", `${name} is a different machine now`);
+			throw new MergeRefused(`${name} is a different machine now`);
 		return machine;
 	};
 
@@ -226,9 +249,15 @@ export async function keepLayer(
 		return { bytes: Math.max(bytes, known.layers + lost), whole };
 	}
 
+	/**
+	 * The driver's verdict of the first try that looked at the disks: whether all of them were wholly on this run's layers. A later
+	 * try finds what an earlier one merged itself, or a block job it left behind.
+	 */
+	let wholly: boolean | null = null;
+
 	/** Merges this run's layers, with the layers locked too: nothing removes or writes one meanwhile. */
-	const merge = () =>
-		withMachine(MERGE_BUSY_MS, async (claim, acts) => {
+	const merge = (waitMs: number) =>
+		withMachine(waitMs, async (claim, acts) => {
 			await sameMachine();
 			const listed = await vm.backupLayerVolumes().catch(() => []);
 			await claim([
@@ -242,25 +271,40 @@ export async function keepLayer(
 				name,
 				run,
 				targets.length > 0 ? targets : undefined,
+				{
+					judged: (whole) => {
+						wholly ??= whole;
+					},
+				},
 			);
 		});
 
+	/** Whether no later try can do this merge: somebody has to change the machine first. */
+	const hopeless = (error: unknown): boolean =>
+		error instanceof MergeRefused ||
+		error instanceof OwnerStep ||
+		(error instanceof NeoError &&
+			(error.code === "NOT_FOUND" || error.code === "INVALID"));
+
 	/**
-	 * The merge, again after a pause when it failed (libvirtd restarting, a machine that is busy), for as long as the unit has to
-	 * stop (`STOP_SECONDS`). Each try is written down.
+	 * The merge, again after a pause when it failed for a reason that may pass (libvirtd restarting, a machine that is busy), for
+	 * as long as the unit has to stop (`STOP_SECONDS`). Each try is written down. `failed`: the words of the last try that failed.
 	 */
-	async function mergeAgain(why: string): Promise<LayerResult> {
+	async function mergeAgain(
+		why: string,
+	): Promise<{ result: LayerResult; failed: string }> {
 		let until: number | null = null;
+		let failed = "";
 		for (let attempt = 1; ; attempt++) {
 			try {
-				return await merge();
+				const busyMs = until === null ? MERGE_BUSY_MS : until - clock.now();
+				return { result: await merge(busyMs), failed };
 			} catch (error) {
-				const failed = wordsOf(error).message;
+				failed = wordsOf(error).message;
 				say(`try ${attempt} to merge the machine's disks failed: ${failed}`);
 				until ??= clock.now() + STOP_SECONDS * 1000;
-				// a step for the owner is not done by waiting
-				if (error instanceof OwnerStep || clock.now() + MERGE_AGAIN_MS > until)
-					throw error;
+				const next = clock.now() + MERGE_AGAIN_MS;
+				if (hopeless(error) || next > until || tooLate(next)) throw error;
 				save({
 					message: sentences(why, `Try ${attempt} failed: ${failed}`),
 				});
@@ -274,8 +318,20 @@ export async function keepLayer(
 		// a disk too full to take the cause does not hold the merge back: a cause that was never written is not read as "asked"
 		save({ phase: "merging", cause, message });
 		try {
-			const result = await mergeAgain(message);
-			save({ phase: "ended", result, message });
+			const done = await mergeAgain(message);
+			// Never better than the first look: a disk that was not wholly on its layer then was written into while it was read.
+			// And not worse: what a later try no longer finds, this unit merged itself
+			let { result } = done;
+			if (wholly === true) result = "merged";
+			else if (wholly === false && result === "merged") result = "part";
+			save({
+				phase: "ended",
+				result,
+				message:
+					result === "merged" || !done.failed
+						? message
+						: sentences(message, `A first try failed: ${done.failed}`),
+			});
 		} catch (error) {
 			const words = wordsOf(error);
 			save({
@@ -304,6 +360,10 @@ export async function keepLayer(
 						return overlayName(volume, run, MARKER);
 					}),
 				);
+				// a layer made while the pool cannot be refreshed would be a file it does not know
+				await vm.volumes("neo-vms").catch(() => {
+					throw new NeoError("CONFLICT", POOL_BUSY);
+				});
 				const free = await deps.freeBytes();
 				const layers = await layersTake(null, free);
 				if (!layers.whole) throw new NeoError("CONFLICT", UNSIZED);
@@ -312,11 +372,23 @@ export async function keepLayer(
 						"CONFLICT",
 						`The disk that holds the VM pool is too full for a backup of ${name} while it runs (${gib(free)} GiB free)`,
 					);
+				// the driver's own look, before anything is made: what it refuses is said at once, and there is nothing to merge back
+				const can = await vm.backupSnapshotSupport(name, targets);
+				if (!can.ok) throw new NeoError("CONFLICT", can.reason);
 				if (signal.aborted)
 					throw new NeoError("CONFLICT", "The layer's unit was stopped");
 				asked = true;
 				acts();
 				const made = await vm.beginBackupSnapshot(name, run, targets);
+				const listed = await vm.backupLayerVolumes().catch(() => []);
+				// a copy started just now, so the pool does not know the file: nobody would hold its base. Merged here, under the locks
+				if (
+					made.disks.some((d) => !listed.some((v) => v.volume === d.overlay))
+				) {
+					await vm.endBackupSnapshot(name, run, targets);
+					asked = false;
+					throw new NeoError("CONFLICT", POOL_BUSY);
+				}
 				await deps.point?.("snapshot");
 				return save({
 					phase: "held",
@@ -435,13 +507,7 @@ export function createVmLayerJob(getDeps: () => VmLayerDeps) {
 		target: (p) => p.name,
 		async run(ctx) {
 			if (!ctx.dir) throw new Error("This job has no folder");
-			// a full disk must not keep a left-over from being merged
-			const step = (to: "running" | "done") => {
-				try {
-					ctx.step(0, to);
-				} catch {}
-			};
-			step("running");
+			ctx.step(0, "running");
 			const state = await keepLayer(
 				ctx.params,
 				ctx.dir,
@@ -449,7 +515,7 @@ export function createVmLayerJob(getDeps: () => VmLayerDeps) {
 				ctx.signal,
 				ctx.log,
 			);
-			step("done");
+			ctx.step(0, "done");
 			return { result: state.result, cause: state.cause };
 		},
 	});

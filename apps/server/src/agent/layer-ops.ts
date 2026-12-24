@@ -218,6 +218,8 @@ export function createLayers(
 			// a virsh that switches or merges a disk is never cut off: the unit gets the stop and ends what it started
 			signalMainOnly: true,
 			stopTimeoutSec: STOP_SECONDS,
+			// stopped before libvirt at a shutdown, so that the merge of the stop still has it
+			after: ["libvirtd.service"],
 		};
 		try {
 			await d.units.start(spec);
