@@ -441,8 +441,7 @@ export function ComposeTab({ stack }: { stack: StackDetail }) {
 			),
 		onError: (error) => {
 			if (neoCode(error) === "CONFLICT") setConflict(true);
-			else
-				toast.error(`Could not save the compose file of ${label}`, error);
+			else toast.error(`Could not save the compose file of ${label}`, error);
 		},
 	});
 
