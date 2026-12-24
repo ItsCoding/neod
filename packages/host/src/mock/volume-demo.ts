@@ -23,9 +23,9 @@ trailer << /Root 1 0 R >>
 %%EOF
 `;
 
-/** Half a second of silence: 8 kHz, one channel, 8 bits. */
-function wav(): Buffer {
-	const samples = 4000;
+/** Silence: 8 kHz, one channel, 8 bits. */
+function wav(seconds: number): Buffer {
+	const samples = seconds * 8000;
 	const file = Buffer.alloc(44 + samples, 128);
 	file.write("RIFF", 0, "ascii");
 	file.writeUInt32LE(36 + samples, 4);
@@ -48,7 +48,10 @@ export function demoMedia(folder: string): MockVolumeFiles {
 		[`${folder}/picture.png`]: { type: "file", content: PNG },
 		[`${folder}/drawing.svg`]: SVG,
 		[`${folder}/manual.pdf`]: PDF,
-		[`${folder}/tone.wav`]: { type: "file", content: wav() },
+		[`${folder}/tone.wav`]: { type: "file", content: wav(0.5) },
+		// half an hour, in more pieces than one: something to seek in
+		[`${folder}/long.wav`]: { type: "file", content: wav(1800) },
+		[`${folder}/data.bin`]: { type: "file", content: Buffer.alloc(16) },
 		[`${folder}/page.html`]: "<!doctype html><title>Not shown</title>\n",
 	};
 }
