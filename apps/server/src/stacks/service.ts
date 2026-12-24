@@ -1670,7 +1670,7 @@ export class StackService {
 			const judged = {
 				base: directory,
 				projectDir: reads.projectDir,
-				read: stackReader(reads),
+				...stackReader(reads),
 			};
 			const unsafe = [
 				...rawRefIssues(raw, refs.variables, judged),

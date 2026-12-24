@@ -340,7 +340,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	const judged = {
 		base: layout.composeDir,
 		projectDir: layout.projectDir,
-		read: stackReader(reads),
+		...stackReader(reads),
 	};
 	refuseUnread(rawRefIssues(asWritten, refs.variables, judged));
 	refuseUnread(

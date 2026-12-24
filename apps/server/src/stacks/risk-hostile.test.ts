@@ -39,6 +39,7 @@ const refsOf = (read: (path: string) => string | null) =>
 		base: DIR,
 		projectDir: DIR,
 		read,
+		refusal: () => null,
 	}).issues;
 
 describe("top-level volumes are bind mounts by another name (C-1)", () => {
@@ -1034,9 +1035,16 @@ describe("smaller holes of the second review (G1-2 minors)", () => {
 			expect(
 				run({
 					[`${DIR}/compose.yaml`]:
-						"services:\n  a:\n    extends:\n      file: /var/lib/neo/stacks/abc/override.yaml\n      service: a\n",
+						"services:\n  a:\n    extends:\n      file: ../../../var/lib/neo/stacks/abc/override.yaml\n      service: a\n",
 				}),
 			).toEqual(["refused-path"]);
+			// (in full: not one of the forms neod takes)
+			expect(
+				run({
+					[`${DIR}/compose.yaml`]:
+						"services:\n  a:\n    extends:\n      file: /var/lib/neo/stacks/abc/override.yaml\n      service: a\n",
+				}),
+			).toEqual(["env-file"]);
 			expect(
 				run({
 					[`${DIR}/compose.yaml`]: "include:\n  - sub/inc.yaml\n",

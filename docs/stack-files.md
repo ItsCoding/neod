@@ -80,12 +80,22 @@ What the compose file names:
 - `include`, `extends`, `env_file` and `label_file` stay inside the stack folder, written from the folder or in full, on one
   line. Refused: a part of the path that starts with `~`, a full path with `..` in it, and a line break, a tab or another control
   character in the path (also once a variable is filled in, and also bytes that are not UTF-8);
-- `include` and `extends` name a file of the folder: not one from the network (a Git or OCI address), and without a variable.
-  A colon, a folder named `github.com` or a name ending in `.git` in such a path is refused, as Compose may take it for an address;
+- `include` and `extends` are taken in these forms, and in no other:
+  - `include` is a list, written at the top level of the file. An item is a path, or a mapping with `path` (one or a list) and, if
+    wanted, `env_file` (one or a list) and `project_directory`;
+  - `extends` is the name of a service, or a mapping with `service` and, if wanted, `file`. The same goes for every key `extends`
+    in the file, also in a part that a merge key brings into a service. The service has to be in the file that is named;
+  - each path is below the stack's folder and relative (`common.yaml`, `./sub/compose.yaml`, `../common.yaml` from a subfolder), up
+    to 512 characters: letters without accents, digits, spaces and `. _ - +`, and an `@` where a folder's or file's name begins. No
+    variable, no address on the network, no folder `github.com`, no name ending in `.git`. The name of a service: letters, digits
+    and `. _ -`, up to 128;
+  - each path and service name is a plain word or stands in quotes, on one line, without escapes, a tag or an alias. One that could
+    be a number, a date or a word like `yes` or `null` (`10`, `2024-01`) needs quotes, a path may begin with `./` instead;
 - neod follows them 16 files deep, 64 files in all (a file that many services extend counts once). A file that others extend is
-  one document, without `---` lines. An `include` entry has only `path`, `env_file` and `project_directory`, written exactly
-  like this. An include inside an included file cannot give its own `env_file` or
-  `project_directory` from the folder;
+  one document, without `---` lines. An include inside an included file has no `env_file` and no `project_directory`;
+- the compose files of a stack may name 1,000 things in all: each service, each entry of `env_file` and `label_file`, each included
+  file, and each folder on the way to them count (the largest app template of the public stores has 20 services). A path is at most
+  512 characters long;
 - an `env_file` or `label_file` path may hold a variable (`${ENV_FILE:-app.env}`). Compose fills it in first, from a file of
   neod's own that holds nothing but these texts, and the answer is judged by the same rules before Compose opens it. Not in a file
   that is included with an env file, by the entry's `env_file` or by a `.env` in its folder (also the stack's own, for an include

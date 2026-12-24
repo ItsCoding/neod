@@ -441,6 +441,7 @@ export function analyzeCompose(
 						return null;
 					}
 				},
+				refusal: () => null,
 			}).issues,
 		);
 	}

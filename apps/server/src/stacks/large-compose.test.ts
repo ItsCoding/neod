@@ -23,6 +23,7 @@ describe("a compose file with a very large map", () => {
 					base: "/srv/stacks/a",
 					projectDir: "/srv/stacks/a",
 					read: () => text,
+					refusal: () => null,
 				}),
 		],
 	])("is read in linear time: %s", { timeout: 60_000 }, (_, read) => {

@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { variableRefIssues } from "./compose-refs.js";
+import { rawRefIssues, variableRefIssues } from "./compose-refs.js";
 import { composeReads, stackReader } from "./stack-file.js";
 import type { StackRow } from "./store.js";
 import {
@@ -76,6 +76,9 @@ async function judged(compose: string, files: Record<string, string> = {}) {
 const web = "services:\n  web:\n    image: busybox:1.36\n";
 const EXT = "extends: {file: ../other/compose.yaml, service: db}";
 const A = { "a.yaml": "services: {}\n" };
+const UNCHANGED = "does not reach Compose unchanged";
+const INCLUDE = "an include is not written in a form neod takes";
+const EXTENDS = "an extends is not written in a form neod takes";
 
 describe("a variable in a file that is included with an env file is not guessed", () => {
 	const inner = (value: string) =>
@@ -153,15 +156,21 @@ describe("a path that does not reach Compose unchanged is refused", () => {
 	});
 
 	test.each([
-		["env_file", `${web}    env_file: "x\\Ny"\n`],
-		["label_file", `${web}    label_file: "x\\Ly"\n`],
-		["include", `include: ["x\\Py"]\n${web}`],
-		["extends file", `${web}    extends: {file: "x\\Ny", service: db}\n`],
-		["include env_file", `include: [{path: a.yaml, env_file: "x\\Ny"}]\n`],
-	])("as a literal %s", async (_what, compose) => {
-		expect(await judged(compose, A)).toContain(
-			"does not reach Compose unchanged",
-		);
+		["env_file", `${web}    env_file: "x\\Ny"\n`, UNCHANGED],
+		["label_file", `${web}    label_file: "x\\Ly"\n`, UNCHANGED],
+		["include", `include: ["x\\Py"]\n${web}`, INCLUDE],
+		[
+			"extends file",
+			`${web}    extends: {file: "x\\Ny", service: db}\n`,
+			EXTENDS,
+		],
+		[
+			"include env_file",
+			`include: [{path: a.yaml, env_file: "x\\Ny"}]\n`,
+			INCLUDE,
+		],
+	])("as a literal %s", async (_what, compose, sentence) => {
+		expect(await judged(compose, A)).toContain(sentence);
 	});
 
 	test.each([
@@ -192,7 +201,7 @@ describe("a path that does not reach Compose unchanged is refused", () => {
 				},
 				work: join(dir, "work"),
 				projectDir: dir,
-				read: stackReader(reads),
+				...stackReader(reads),
 			});
 			expect(issues.map((i) => i.message).join("\n")).toContain(
 				"does not reach Compose unchanged",
@@ -208,28 +217,20 @@ describe("a path that does not reach Compose unchanged is refused", () => {
 		[
 			"a colon in an include",
 			`include: ["./git@example.com:x.yaml"]\n${web}`,
-			"holds a colon",
+			INCLUDE,
 		],
 		[
 			"github.com in a relative path",
 			`${web}    extends: {file: ./github.com/x/y.yaml, service: db}\n`,
-			"network",
+			EXTENDS,
 		],
-		[
-			"a name ending in .git",
-			`include: [example.com/x.git]\n${web}`,
-			"network",
-		],
+		["a name ending in .git", `include: [example.com/x.git]\n${web}`, INCLUDE],
 		[
 			"a path written over two lines",
 			`${web}    env_file: a\n      b\n`,
 			"written over more than one line",
 		],
-		[
-			"a path as a block",
-			`include:\n  - >-\n    a.yaml\n${web}`,
-			"written over more than one line",
-		],
+		["a path as a block", `include:\n  - >-\n    a.yaml\n${web}`, INCLUDE],
 	])("%s", async (_what, compose, sentence) => {
 		expect(
 			await judged(compose, {
@@ -296,7 +297,7 @@ describe("YAML that the two parsers may take differently is refused", () => {
 		],
 		[
 			"a ? at the start of a word in braces",
-			`${web}    extends: {service: web, ?file: ../other/compose.yaml}\n`,
+			`${web}x-a: {service: web, ?file: a}\n`,
 			"starts a word with ? or :",
 		],
 		[
@@ -321,20 +322,6 @@ describe("YAML that the two parsers may take differently is refused", () => {
 		expect(message).not.toContain(SECRET);
 	});
 
-	test.each([
-		["Env_File", `{path: a.yaml, Env_File: ../other/.env}`],
-		["Project_Directory", `{path: a.yaml, Project_Directory: ../other}`],
-		["ENV_FILE", `{path: a.yaml, ENV_FILE: ../other/.env}`],
-		["extra", `{path: a.yaml, extra: 1}`],
-	])(
-		"an include key that is not written as one of the three: %s",
-		async (key, entry) => {
-			expect(await judged(`include:\n  - ${entry}\n${web}`, A)).toContain(
-				`an include has the key ${key}`,
-			);
-		},
-	);
-
 	test("an extended file of more than one document", async () => {
 		const files = {
 			"base.yaml":
@@ -356,6 +343,281 @@ describe("YAML that the two parsers may take differently is refused", () => {
 		expect(
 			await judged(`include: [two.yaml]\n${web}`, { "two.yaml": two }),
 		).toBe("");
+	});
+});
+
+describe("include and extends are taken in a few plain forms, and in no other", () => {
+	const FILES = {
+		...A,
+		"b.yaml": "services: {}\n",
+		"01-db/compose.yaml": "services: {}\n",
+		"packages/@example/api/compose.yaml": "services: {}\n",
+		"my app/compose.yml": "services: {}\n",
+		"sub/a.yaml": "services: {}\n",
+		"sub/base.yaml": "services: {base: {image: x}, 10: {image: x}}\n",
+		"1_0/x.env": "A=1\n",
+		"2024-01/a.yaml": "services: {}\n",
+		"x.env": "A=1\n",
+		"y.env": "A=1\n",
+	};
+
+	test.each([
+		["nothing", ""],
+		["an empty list", " []"],
+		["paths", "\n  - a.yaml\n  - ./sub/a.yaml\n  - sub/../b.yaml"],
+		["in quotes", `\n  - "a.yaml"\n  - './b.yaml'`],
+		[
+			"folders that begin with a digit or an @, or hold a space",
+			"\n  - 01-db/compose.yaml\n  - packages/@example/api/compose.yaml\n  - my app/compose.yml",
+		],
+		[
+			"an entry with each key",
+			"\n  - path: sub/a.yaml\n    project_directory: .\n    env_file: x.env",
+		],
+		[
+			"an entry with lists",
+			"\n  - path: [a.yaml, sub/a.yaml]\n    env_file:\n      - x.env\n      - ./y.env",
+		],
+		[
+			"a folder that looks like a number, with ./ or in quotes",
+			`\n  - path: a.yaml\n    project_directory: ./1_0\n  - path: b.yaml\n    project_directory: "1_0"`,
+		],
+		["a comment beside", " # more\n  - a.yaml # one"],
+	])("include, taken: %s", async (_what, value) => {
+		expect(await judged(`include:${value}\n${web}`, FILES)).toBe("");
+	});
+
+	test.each([
+		["service", "base2"],
+		["a map with a service", "{service: base2}"],
+		["a file", "{file: sub/base.yaml, service: base}"],
+		["quotes", `{file: "./sub/base.yaml", service: 'base'}`],
+	])("extends, taken: %s", async (_what, value) => {
+		expect(
+			await judged(`${web}    extends: ${value}\n  base2: {image: x}\n`, FILES),
+		).toBe("");
+	});
+
+	const numbers = [
+		"1_0",
+		"-1_0",
+		"-_1_0",
+		"+1",
+		".5",
+		"0b11",
+		"0B11",
+		"0X1A",
+		"0o7",
+		"0x_f",
+		"1e3",
+		"1:20",
+		"2024-01-02",
+		"on",
+		"No",
+		"~",
+		"null",
+	];
+
+	test.each([
+		...numbers.map((n) => `{path: a.yaml, project_directory: ${n}}`),
+		...numbers,
+		'{path: a.yaml, project_directory: !!int "1_1"}',
+		"{path: a.yaml, project_directory: !!str 10}",
+		"{path: a.yaml, project_directory: 10}",
+		"{path: a.yaml, project_directory: }",
+		'{path: a.yaml, project_directory: ""}',
+		"{path: a.yaml, project_directory: [sub]}",
+		'{path: a.yaml, project_directory: "s\\x75b"}',
+		"{path: a.yaml, project_directory: /srv}",
+		"{path: a.yaml, Env_File: x.env}",
+		"{path: a.yaml, Project_Directory: sub}",
+		"{path: a.yaml, ENV_FILE: x.env}",
+		"{path: a.yaml, extra: 1}",
+		"{path: a.yaml, env_file: [{path: x.env}]}",
+		"{path: a.yaml, env_file: 1_0}",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: what the file holds
+		'{path: a.yaml, env_file: "${E}"}',
+		"{path: []}",
+		"{env_file: x.env}",
+		"{<<: *entry}",
+		"*path",
+		"[a.yaml]",
+		"~/a.yaml",
+		"é.yaml",
+		"git@example.com/a.yaml",
+		`"${"a".repeat(600)}.yaml"`,
+	])("include, refused: %s", async (item) => {
+		expect(
+			await judged(
+				`x-e: &entry {path: a.yaml}\nx-p: &path a.yaml\ninclude:\n  - ${item}\n${web}`,
+				FILES,
+			),
+		).toContain(INCLUDE);
+	});
+
+	test.each([
+		["a word", "include: a.yaml\n"],
+		["a mapping", "include: {path: a.yaml}\n"],
+		["an alias", "x-i: &i [a.yaml]\ninclude: *i\n"],
+		["a merge key", "x-i: &i {include: [a.yaml]}\n<<: *i\n"],
+	])("an include that is no list of its own: %s", async (_what, include) => {
+		expect(await judged(`${include}${web}`, FILES)).toContain(INCLUDE);
+	});
+
+	test.each([
+		...numbers,
+		"",
+		"[base]",
+		"*name",
+		"{<<: *entry}",
+		"{file: sub/base.yaml}",
+		"{file: , service: base}",
+		"{file: 1_0, service: base}",
+		"{file: sub/base.yaml, service: 10}",
+		"{file: sub/base.yaml, service: 0xA}",
+		"{file: sub/base.yaml, service: base, extra: 1}",
+		"{File: sub/base.yaml, service: base}",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: what the file holds
+		'{file: sub/base.yaml, service: "${S}"}',
+		"{file: sub/base.yaml, service: >-\n        base\n      }",
+		"{file: sub/base.yaml, service: ba\n        se}",
+	])("extends, refused: %s", async (value) => {
+		const start =
+			"x-e: &entry {service: base}\nx-n: &name base\nx-s: &s\n  extends: ";
+		const message = await judged(`${start}${value}\n${web}    <<: *s\n`, FILES);
+		expect(message).toContain("neod does not read compose.yaml: ");
+		// (a block text inside braces is no YAML at all)
+		if (!value.includes(">-")) expect(message).toContain(EXTENDS);
+	});
+
+	test("a service that is not in the file others extend is refused", async () => {
+		expect(
+			await judged(
+				`${web}    extends: {file: sub/base.yaml, service: nope}\n`,
+				FILES,
+			),
+		).toBe(
+			"an extends names the service nope, which is not in sub/base.yaml: write the name of one that is",
+		);
+	});
+});
+
+describe("what neod judges for one stack has an end", () => {
+	const MANY =
+		"name more services, files and folders than neod judges (1000 in all)";
+	/** The time of the walk alone: the files are there before. */
+	async function timed(compose: string, files: Record<string, string> = {}) {
+		const { reads } = await folder(compose, files);
+		const start = performance.now();
+		const message = said(reads);
+		return { message, took: performance.now() - start };
+	}
+	test.each<[string, string, string]>([
+		[
+			"a list of files that 199 services share",
+			`x-e: &e [${Array(1000).fill("a.env").join(", ")}]\nservices:\n${Array.from(
+				{ length: 199 },
+				(_, i) => `  s${i}: {image: x, env_file: *e}\n`,
+			).join("")}`,
+			MANY,
+		],
+		[
+			"60000 files of one service",
+			`services:\n  web:\n    env_file:\n${"    - b\n".repeat(60_000)}`,
+			MANY,
+		],
+		[
+			"one path of 200000 folders",
+			`${web}    env_file: ${"a/".repeat(200_000)}x\n`,
+			"is longer than 512 characters",
+		],
+		[
+			"one such path that 1500 services share",
+			`x-e: &e ${"a/".repeat(200_000)}x\nservices:\n${Array.from(
+				{ length: 1500 },
+				(_, i) => `  s${i}: {env_file: *e}\n`,
+			).join("")}`,
+			"is longer than 512 characters",
+		],
+		[
+			"20000 includes of one file",
+			`include:\n${"  - a.yaml\n".repeat(20_000)}${web}`,
+			MANY,
+		],
+		["60000 documents", `${web}${"---\n{}\n".repeat(60_000)}`, MANY],
+	])("%s", async (_what, compose, sentence) => {
+		const { message, took } = await timed(compose, { ...A, "a.env": "A=1\n" });
+		expect(message).toContain(sentence);
+		// (reading a text of this size as YAML is most of it)
+		expect(took).toBeLessThan(5000);
+	});
+
+	test.each<[string, string[]]>([
+		["files", Array.from({ length: 990 }, (_, i) => `${i}.env`)],
+		[
+			"folders on the way",
+			Array.from({ length: 3 }, (_, i) => `d${i}/${"a/".repeat(246)}x.env`),
+		],
+	])(
+		"as many %s as are judged take well below a second",
+		async (_what, names) => {
+			const { message, took } = await timed(
+				`services:\n  web:\n    image: x\n    env_file:\n${names
+					.map((name) => `      - {path: ${name}, required: false}\n`)
+					.join("")}`,
+				names.length > 3
+					? Object.fromEntries(names.map((name) => [name, "A=1\n"]))
+					: {},
+			);
+			expect(message).toBe("");
+			expect(took).toBeLessThan(900);
+		},
+	);
+
+	test("more folders on the way than are judged", async () => {
+		const paths = Array.from(
+			{ length: 1500 },
+			(_, i) => `d${i}/${"a/".repeat(100)}x`,
+		);
+		const { message, took } = await timed(
+			`services:\n  web:\n    build: {context: ${paths[0]}}\n    env_file: [${paths.join(", ")}]\n`,
+		);
+		expect(message).toContain(MANY);
+		expect(took).toBeLessThan(5000);
+	});
+
+	test("the later checks have the same end", async () => {
+		const { dir, reads } = await folder(web);
+		const paths = Array.from({ length: 5000 }, (_, i) => `d${i}/a/b.env`);
+		const o = {
+			...stackReader(reads),
+			base: dir,
+			projectDir: dir,
+		};
+		const start = performance.now();
+		const raw = rawRefIssues(
+			{ services: { web: { env_file: paths } } } as never,
+			[],
+			o,
+		);
+		const filled = await variableRefIssues({
+			...o,
+			variables: paths.map((_, i) => ({
+				key: "env_file",
+				value: `\${P${i}}`,
+				base: dir,
+				optional: true,
+				service: "web",
+			})),
+			compose: {
+				config: async () => ({ model: { "x-neod-paths": paths } }) as never,
+			},
+			project: { name: "mine", directory: dir, files: [], envFiles: [] },
+			work: join(dir, "work"),
+		});
+		expect(performance.now() - start).toBeLessThan(1800);
+		expect(raw.at(-1)?.message).toContain(MANY);
+		expect(filled.at(-1)?.message).toContain(MANY);
 	});
 });
 

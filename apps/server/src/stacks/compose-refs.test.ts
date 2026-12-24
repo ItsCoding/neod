@@ -216,7 +216,7 @@ describe("every file Compose would open is judged, as Compose reads the compose 
 			const files = { [url.replaceAll("//", "/")]: "services: {}\n" };
 			await refused(
 				await make(`include:\n  - "${url}"\n${web}`, files),
-				`the include ${url} is fetched from the network`,
+				"an include is not written in a form neod takes (line 2)",
 			);
 			await refused(
 				await make(
@@ -224,7 +224,7 @@ describe("every file Compose would open is judged, as Compose reads the compose 
 					files,
 					"second",
 				),
-				`the extends file ${url} is fetched from the network`,
+				"an extends is not written in a form neod takes (line 4)",
 			);
 		},
 	);
@@ -378,7 +378,7 @@ describe("the other places a newer Compose takes a file from", () => {
 			{
 				base: "/srv/stacks/mine",
 				projectDir: "/srv/stacks/mine",
-				read: () => null,
+				refusal: () => null,
 			},
 		);
 		expect(issues.map((i) => i.message)).toEqual([

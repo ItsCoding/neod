@@ -291,15 +291,10 @@ describe("a deploy refuses", () => {
 		["extends file", extended, "sub/base.yaml"],
 	])(
 		"a file of %s that is a link to elsewhere",
-		async (what, compose, file) => {
+		async (_what, compose, file) => {
 			const row = await make("merged", compose);
 			link(join(dirOf(row), file), outside(OTHER, "linked"));
-			await refused(
-				row,
-				file,
-				/must be inside the project folder/,
-				`the ${what} ${file}`,
-			);
+			await refused(row, file, LINK);
 		},
 	);
 

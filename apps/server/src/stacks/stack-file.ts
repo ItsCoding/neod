@@ -20,6 +20,7 @@ import {
 	composeRefs,
 	folderOf,
 	MAX_YAML,
+	type RefsInput,
 	variableRefIssues,
 } from "./compose-refs.js";
 import { isInside } from "./layout.js";
@@ -156,17 +157,22 @@ export interface ReadsInput {
 	ownEnv?: boolean;
 }
 
-/** How a file of a stack's folder is read for what Compose opens. */
-export const stackReader =
-	(o: ReadsInput) =>
-	(path: string, max: number): string | null =>
-		o.own && path === o.composeFile
-			? readTextOrNull(path)
-			: readStackFile(
-					path,
-					{ root: folderOf(path, o), home: o.home ?? null },
-					max,
-				);
+/** How the files of a stack's folder are looked at for what Compose opens. */
+export function stackReader(
+	o: ReadsInput,
+): Pick<RefsInput, "read" | "refusal"> {
+	const dirs = (path: string) => ({
+		root: folderOf(path, o),
+		home: o.home ?? null,
+	});
+	return {
+		read: (path, max) =>
+			o.own && path === o.composeFile
+				? readTextOrNull(path)
+				: readStackFile(path, dirs(path), max),
+		refusal: (path) => stackFileProblem(path, dirs(path)),
+	};
+}
 
 /**
  * What `compose config` would read of a stack's folder, judged before it does (its own messages quote what it reads): the
@@ -183,7 +189,7 @@ export function composeReads(o: ReadsInput): ComposeRefs {
 		base: o.composeDir,
 		projectDir: o.projectDir,
 		...(o.also ? { also: o.also } : {}),
-		read: stackReader(o),
+		...stackReader(o),
 		strict: true,
 	});
 	if (refused)
@@ -220,7 +226,7 @@ export async function readsProblem(
 				work,
 				projectDir: o.projectDir,
 				...(o.also ? { also: o.also } : {}),
-				read: stackReader(o),
+				...stackReader(o),
 			});
 	return first?.message ?? null;
 }

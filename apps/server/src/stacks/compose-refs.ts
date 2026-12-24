@@ -1,7 +1,8 @@
 // What Compose opens while it loads a stack's compose file, judged before it does: the files `include` and `extends` name,
 // the `.env` of an included file, `env_file`, `label_file` and what a build reads. Only as much of the YAML is read here as
-// it takes to know which files those are (`compose-yaml.ts`), and what neod cannot tell is refused, never passed on. A path
-// with a variable is filled in by Compose itself (`variableRefIssues`).
+// it takes to know which files those are (`compose-yaml.ts`, which also takes `include` and `extends` in a few plain forms
+// only), and what neod cannot tell is refused, never passed on. A path with a variable is filled in by Compose itself
+// (`variableRefIssues`).
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import {
 	basename,
@@ -17,7 +18,7 @@ import { writeFileAtomic } from "./compose-file.js";
 import { composeYaml, MAX_GROWN, MAX_YAML } from "./compose-yaml.js";
 import { isInside } from "./layout.js";
 import { envFilesOf, isLocalContext, realPath, refusedEither } from "./risk.js";
-import { MAX_STACK_FILE, StackFileRefused } from "./stack-file.js";
+import { StackFileRefused } from "./stack-file.js";
 
 export { MAX_YAML };
 
@@ -25,6 +26,12 @@ export { MAX_YAML };
 const MAX_YAML_ALL = 2 * MAX_YAML;
 const MAX_DEPTH = 16;
 const MAX_FILES = 64;
+/**
+ * Services, named files and the folders on their way that are judged for one stack: each costs some looks at the disk. The
+ * largest app template of the public stores has 20 services.
+ */
+const MAX_JUDGED = 1000;
+const MAX_PATH = 512;
 
 type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
@@ -62,18 +69,24 @@ const error = (
 
 // ---- one path ----
 
-/** `include` and `extends.file` forms Compose fetches: a URL, `github.com/...`, `user@host:path`. */
-const REMOTE = /^(?:[a-z][a-z0-9+.-]*:\/\/|github\.com\/|[\w.-]+@[\w.-]+:)/i;
-
 /** Characters that do not reach Compose, or do not come back from it, as neod read them. */
 const UNSAFE = /[\p{Cc}\p{Cs}\u2028\u2029\uFFFD]/u;
 const NOT_UNCHANGED =
 	"holds a character that does not reach Compose unchanged (a line break, a tab or another control character)";
-const OVER_LINES = "is written over more than one line: write it on one";
+
+/** What is wrong with `raw` as a text, whatever it names or stands for. */
+const wrongText = (raw: string): string | null =>
+	raw === ""
+		? "names nothing"
+		: raw.length > MAX_PATH
+			? `is longer than ${MAX_PATH} characters: use a shorter one`
+			: UNSAFE.test(raw)
+				? `${NOT_UNCHANGED}: rename the file`
+				: null;
 
 /** A name of the stack's own files as a sentence shows it: nothing in it can break the line. */
 const shown = (text: string): string =>
-	JSON.stringify(text)
+	JSON.stringify(text.slice(0, 200))
 		.slice(1, -1)
 		.replace(
 			/[\u007f-\u009f\u2028\u2029]/g,
@@ -92,45 +105,91 @@ interface Folders {
 export const folderOf = (path: string, o: Folders): string =>
 	o.also && isInside(resolve(o.also), resolve(path)) ? o.also : o.projectDir;
 
-/** What is wrong with the way `raw` is written or with where it leads; null when nothing is. Nothing is read. */
-function placeProblem(
-	raw: string,
-	from: string,
-	o: Folders,
-): { why: string; code: ComposeIssue["code"] } | null {
-	const env = (why: string) => ({ why, code: "env-file" as const });
-	if (raw === "") return env("names nothing");
-	if (UNSAFE.test(raw)) return env(`${NOT_UNCHANGED}: rename the file`);
-	if (raw.startsWith("~"))
-		return env(
-			"starts with ~, which Compose takes as its own home folder: write the path",
-		);
-	// (not only at the start: Compose tidies a relative path before it uses it)
-	if (raw.split("/").some((part) => part.startsWith("~")))
-		return env(
-			"has a part that starts with ~, which Compose may take as its own home folder: rename it",
-		);
-	// (an absolute path is opened as written: behind a link, `..` is not the folder it looks like)
-	if (isAbsolute(raw) && raw.split("/").includes(".."))
-		return env('holds "..": write the path without it');
-	const hit = refusedEither(raw, from);
-	if (hit)
-		return {
-			why: `is not allowed (${hit} belongs to neod or to the host's system)`,
-			code: "refused-path",
-		};
-	const path = resolve(from, raw);
-	const folder = folderOf(path, o);
-	if (
-		!isInside(resolve(folder), path) &&
-		!isInside(realPath(folder), realPath(path))
-	)
-		return env("must be inside the project folder");
-	return null;
+/** Each answer once, however often it is asked for. */
+function remembered<T>(answer: (path: string) => T): (path: string) => T {
+	const known = new Map<string, T>();
+	return (path) => {
+		if (!known.has(path)) known.set(path, answer(path));
+		return known.get(path) as T;
+	};
 }
 
-const leadsOut = (path: string, o: Folders): boolean =>
-	!isInside(realPath(folderOf(path, o)), realPath(path));
+const TOO_MANY = new Error("more than neod judges");
+
+/** Runs `judge`, whose work has an end whatever the files say: it stops at the `count` that is one too many. */
+function bounded(out: ComposeIssue[], judge: () => void): void {
+	try {
+		judge();
+	} catch (caught) {
+		if (caught !== TOO_MANY) throw caught;
+		out.push(
+			error(
+				`the compose files of this stack name more services, files and folders than neod judges (${MAX_JUDGED} in all): split the stack`,
+			),
+		);
+	}
+}
+
+/** The questions about one path, each answer looked up on the disk once. */
+function placesOf(o: Folders & Pick<RefsInput, "refusal">) {
+	let judged = 0;
+	const count = (n = 1): void => {
+		judged += n;
+		if (judged > MAX_JUDGED) throw TOO_MANY;
+	};
+	const real = remembered((path) => realPath(path));
+	const leadsOut = (path: string): boolean =>
+		!isInside(real(folderOf(path, o)), real(path));
+
+	/** (nothing in a folder is refused when the folder is not, and holds nothing that is) */
+	const hitOf = remembered((folder) => refusedEither(folder, "/"));
+	const look = (
+		raw: string,
+		from: string,
+	): { why: string; code: ComposeIssue["code"] } | null => {
+		const env = (why: string) => ({ why, code: "env-file" as const });
+		const wrong = wrongText(raw);
+		if (wrong) return env(wrong);
+		if (raw.startsWith("~"))
+			return env(
+				"starts with ~, which Compose takes as its own home folder: write the path",
+			);
+		// (not only at the start: Compose tidies a relative path before it uses it)
+		if (raw.split("/").some((part) => part.startsWith("~")))
+			return env(
+				"has a part that starts with ~, which Compose may take as its own home folder: rename it",
+			);
+		// (an absolute path is opened as written: behind a link, `..` is not the folder it looks like)
+		if (isAbsolute(raw) && raw.split("/").includes(".."))
+			return env('holds "..": write the path without it');
+		const path = resolve(from, raw);
+		const folder = resolve(folderOf(path, o));
+		count(relative(folder, path).split("/").length - 1);
+		const within = isInside(folder, path);
+		if (within && !leadsOut(path) && !hitOf(folder)) return null;
+		const hit = refusedEither(raw, from);
+		if (hit)
+			return {
+				why: `is not allowed (${hit} belongs to neod or to the host's system)`,
+				code: "refused-path",
+			};
+		return !within && leadsOut(path)
+			? env("must be inside the project folder")
+			: null;
+	};
+	const looked = new Map<string, ReturnType<typeof look>>();
+	/** What is wrong with the way `raw` is written or with where it leads; null when nothing is. Nothing is read. */
+	const problem = (raw: string, from: string): ReturnType<typeof look> => {
+		if (raw.length > MAX_PATH) return look(raw, from);
+		const key = `${from}\0${raw}`;
+		const known = looked.get(key);
+		if (known !== undefined) return known;
+		const found = look(raw, from);
+		looked.set(key, found);
+		return found;
+	};
+	return { count, problem, leadsOut, refusal: remembered(o.refusal) };
+}
 
 const kindOf = (path: string): "file" | "folder" | null => {
 	try {
@@ -147,8 +206,10 @@ export interface RefsInput extends Folders {
 	composeFile: string;
 	/** Where Compose takes the relative paths of the compose file from: its project directory. */
 	base: string;
-	/** Reads a file of the stack's folder; throws `StackFileRefused` for one neod may not read. */
+	/** Reads a compose file of the stack's folder; throws `StackFileRefused` for one neod may not read. */
 	read: (path: string, max: number) => string | null;
+	/** Why neod may not read what is at `path`, without reading it; null when it may, also when nothing is there. */
+	refusal: (path: string) => string | null;
 	/** Also refuse what is not there: before Compose, on the server that holds the files. */
 	strict?: boolean;
 }
@@ -157,8 +218,17 @@ export interface RefsInput extends Folders {
 type Section = "services" | "jobs";
 const SECTIONS: Section[] = ["services", "jobs"];
 
-/** The keys an `include` may have, written exactly so. */
-const INCLUDE_KEYS = new Set(["path", "env_file", "project_directory"]);
+/** An `include` as `composeYaml` lets it through. */
+type Include =
+	| string
+	| {
+			path: string | string[];
+			env_file?: string | string[];
+			project_directory?: string;
+	  };
+
+/** An `extends`, likewise. */
+type Extends = string | { service: string; file?: string };
 
 interface At {
 	base: string;
@@ -167,10 +237,10 @@ interface At {
 	depth: number;
 	profiled: boolean;
 	/**
-	 * A file that is extended: the section Compose takes from it, and the entry named (all of them when neod cannot
-	 * tell which). Compose follows the `include` of the compose file and of included files, not of these.
+	 * A file that is extended: the entry Compose takes from it. Compose follows the `include` of the compose file and of
+	 * included files, not of these.
 	 */
-	extended?: { section: Section; name?: string };
+	extended?: { section: Section; name: string };
 }
 
 /** A compose file as read once. */
@@ -182,6 +252,7 @@ interface Read {
 export function composeRefs(o: RefsInput): ComposeRefs {
 	const issues: ComposeIssue[] = [];
 	const variables: VariableRef[] = [];
+	const { count, problem, leadsOut, refusal } = placesOf(o);
 
 	const named = (path: string) =>
 		shown(
@@ -199,107 +270,48 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 		return true;
 	};
 
-	/** The text, or null; `refused` when neod may not read what is there (and says so). */
-	const judged = (path: string, max: number) => {
-		try {
-			return { text: o.read(path, max), refused: false };
-		} catch (caught) {
-			if (!(caught instanceof StackFileRefused)) throw caught;
-			issues.push(error(caught.message));
-			return { text: null, refused: true };
-		}
-	};
-	const answers = new Map<string, boolean>();
-	/** The same without the text: each file is opened once, however often it is named. */
-	const refusedFile = (path: string, max: number): boolean => {
-		const key = JSON.stringify([path, max]);
-		let refused = answers.get(key);
-		if (refused === undefined) {
-			refused = judged(path, max).refused;
-			answers.set(key, refused);
-		}
-		return refused;
+	/** Whether neod may not read what is at `path` (and says so). */
+	const refused = (path: string): boolean => {
+		const why = refusal(path);
+		if (why) issues.push(error(why));
+		return why !== null;
 	};
 
-	/** A path of `include` or `extends`: where Compose will find it, null when it may not. */
-	const followed = (
-		raw: unknown,
-		from: string,
-		folded: Set<string>,
-		what: string,
-		kind: "file" | "folder",
-	): string | null => {
-		const refuse = (why: string, code: ComposeIssue["code"] = "env-file") => {
-			issues.push(error(`${what} ${why}`, code));
-			return null;
-		};
-		if (typeof raw !== "string") return refuse("is not a path");
-		const as = shown(raw);
-		if (REMOTE.test(raw))
-			return refuse(
-				`${as} is fetched from the network, which neod does not do: put the file in the stack's folder`,
-			);
-		// (what Compose takes for an address differs by its version)
-		if (raw.includes(":"))
-			return refuse(
-				`${as} holds a colon, which Compose may take for an address on the network: rename the file`,
-			);
-		if (
-			raw
-				.split("/")
-				.some((p) => p.toLowerCase() === "github.com" || p.endsWith(".git"))
-		)
-			return refuse(
-				`${as} may be taken for an address on the network, which neod does not fetch: rename the folder or file`,
-			);
-		// a value Compose fills in from the project's own `.env` (which a container can write) cannot be judged here
-		if (raw.includes("$"))
-			return refuse(
-				`${as} holds a variable and cannot be checked: write the path`,
-			);
-		if (folded.has(raw)) return refuse(`${as} ${OVER_LINES}`);
-		const problem = placeProblem(raw, from, o);
-		if (problem) return refuse(`${as} ${problem.why}`, problem.code);
-		const path = resolve(from, raw);
-		if (leadsOut(path, o))
-			return refuse(`${as} must be inside the project folder`);
-		if (o.strict && kindOf(path) !== kind) {
-			// (a pipe says that it is one; reading says it)
-			if (kind === "file" && refusedFile(path, MAX_YAML)) return null;
-			return refuse(`${as} is not there`);
-		}
-		return path;
-	};
-
-	/** A literal `env_file`, `label_file` or include `env_file`, which Compose opens as it is. */
+	/** A path without a variable, which Compose opens as it is written: where that is, null when it may not. */
 	const opened = (
 		raw: string,
 		from: string,
-		folded: Set<string>,
 		what: string,
-		optional: boolean,
-		service: string | null = null,
+		{
+			kind = "file",
+			optional = false,
+			service = null,
+		}: {
+			kind?: "file" | "folder";
+			optional?: boolean;
+			service?: string | null;
+		} = {},
 	): string | null => {
 		const refuse = (why: string, code: ComposeIssue["code"] = "env-file") => {
 			issues.push(error(`${what} ${shown(raw)} ${why}`, code, null, service));
 			return null;
 		};
-		if (folded.has(raw)) return refuse(OVER_LINES);
-		const problem = placeProblem(raw, from, o);
-		if (problem) return refuse(problem.why, problem.code);
+		const wrong = problem(raw, from);
+		if (wrong) return refuse(wrong.why, wrong.code);
 		const path = resolve(from, raw);
-		if (refusedFile(path, MAX_STACK_FILE)) return null;
-		if (leadsOut(path, o)) return refuse("must be inside the project folder");
-		if (o.strict && !optional && kindOf(path) !== "file")
+		if (refused(path)) return null;
+		if (leadsOut(path)) return refuse("must be inside the project folder");
+		if (o.strict && !optional && kindOf(path) !== kind)
 			return refuse("is not there");
 		return path;
 	};
 
 	/** Read as it is when it lies in the folder (it may lead away); one written outside is judged with the model. */
 	const inFolder = (raw: string, from: string) => {
+		if (raw.includes("$") || raw.length > MAX_PATH) return;
+		count(raw.split("/").length - 1);
 		const path = resolve(from, raw);
-		if (!raw.includes("$") && isInside(resolve(o.projectDir), path))
-			refusedFile(path, MAX_STACK_FILE);
+		if (isInside(resolve(o.projectDir), path)) refused(path);
 	};
 
 	const tooFar = () =>
@@ -327,7 +339,14 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 			return null;
 		}
 		files.set(file, null);
-		const { text } = judged(file, MAX_YAML);
+		let text: string | null;
+		try {
+			text = o.read(file, MAX_YAML);
+		} catch (caught) {
+			if (!(caught instanceof StackFileRefused)) throw caught;
+			issues.push(error(caught.message));
+			return null;
+		}
 		if (text === null) return null;
 		total += Buffer.byteLength(text);
 		if (total > MAX_YAML_ALL) {
@@ -343,7 +362,7 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 			issues.push(
 				error(
 					`neod does not read ${named(file)}: ${yaml.why}`,
-					"syntax",
+					yaml.code ?? "syntax",
 					yaml.line,
 				),
 			);
@@ -360,82 +379,47 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 		return read;
 	};
 
-	const include = (item: unknown, at: At, folded: Set<string>) => {
+	const include = (item: Include, at: At) => {
 		const given = typeof item === "string" ? { path: item } : item;
-		if (!isObj(given) || each(given.path).length === 0) {
-			issues.push(error("neod cannot read an include: write it as a path"));
-			return;
-		}
-		const other = Object.keys(given).find((key) => !INCLUDE_KEYS.has(key));
-		if (other !== undefined) {
-			issues.push(
-				error(
-					`an include has the key ${shown(other)}, which neod does not judge: write only path, env_file and project_directory`,
-				),
-			);
-			return;
-		}
-		const paths = each(given.path);
 		const own = given.project_directory;
-		const envs = each(given.env_file);
+		const envs = each(given.env_file) as string[];
 		// Compose takes these from neod's own folder when the file that names them was itself included
-		const relativeNested = [own, ...envs].find(
-			(v) => at.depth > 0 && typeof v === "string" && !isAbsolute(v),
-		);
-		if (relativeNested !== undefined) {
+		if (at.depth > 0 && (own !== undefined || envs.length > 0)) {
 			issues.push(
 				error(
-					`an include inside an included file names ${shown(String(relativeNested))} as its env_file or project_directory, which neod cannot judge: move that include to the compose file`,
+					"an include inside an included file has an env_file or project_directory, which neod cannot judge: move that include to the compose file",
 				),
 			);
 			return;
 		}
-		const found = paths.map((p) =>
-			followed(p, at.base, folded, "the include", "file"),
-		);
+		const found = (each(given.path) as string[]).map((path) => {
+			count();
+			return opened(path, at.base, "the include");
+		});
 		// the folder of the included files: the one named, else the folder of the first of them
 		const folder =
-			own !== undefined && own !== null
-				? followed(
-						own,
-						at.base,
-						folded,
-						"the include project_directory",
-						"folder",
-					)
+			own !== undefined
+				? opened(own, at.base, "the include project_directory", {
+						kind: "folder",
+					})
 				: found[0]
 					? dirname(found[0])
 					: null;
 		if (folder === null) return;
-		const list: string[] = [];
-		if (envs.length === 0) {
-			const dotenv = resolve(folder, ".env");
-			refusedFile(dotenv, MAX_STACK_FILE);
-			if (kindOf(dotenv) === "file") list.push(dotenv);
-		} else
-			for (const env of envs) {
-				if (typeof env !== "string" || env.includes("$")) {
-					issues.push(
-						error(
-							`the include env_file ${shown(String(env))} holds a variable and cannot be checked: write the path`,
-						),
-					);
-					continue;
-				}
-				const path = opened(
-					env,
-					at.base,
-					folded,
-					"the include env_file",
-					false,
-				);
-				if (path) list.push(path);
-			}
+		for (const env of envs) {
+			count();
+			opened(env, at.base, "the include env_file");
+		}
+		const dotenv = resolve(folder, ".env");
+		const beside = envs.length === 0 && !refused(dotenv);
 		for (const file of found)
 			if (file)
 				walk(file, {
 					base: folder,
-					hasEnv: at.hasEnv || list.length > 0,
+					hasEnv:
+						at.hasEnv ||
+						envs.length > 0 ||
+						(beside && kindOf(dotenv) === "file"),
 					depth: at.depth + 1,
 					profiled: at.profiled,
 				});
@@ -458,36 +442,24 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 					`neod cannot read the ${key} of service ${service}: write it out`,
 				),
 			);
-		const ext = svc.extends;
-		if (ext !== undefined && ext !== null && typeof ext !== "string") {
-			if (!isObj(ext)) cannot("extends");
-			else if (ext.file !== undefined && ext.file !== null) {
-				const file = followed(
-					ext.file,
-					at.base,
-					folded,
-					"the extends file",
-					"file",
-				);
-				const taken = ext.service;
-				if (file)
-					walk(file, {
-						base: dirname(file),
-						hasEnv: at.hasEnv,
-						depth: at.depth + 1,
-						profiled,
-						extended:
-							typeof taken === "string" && !taken.includes("$")
-								? { section, name: taken }
-								: { section },
-					});
-			}
+		const ext = svc.extends as Extends | undefined;
+		if (typeof ext === "object" && ext.file !== undefined) {
+			const file = opened(ext.file, at.base, "the extends file");
+			if (file)
+				walk(file, {
+					base: dirname(file),
+					hasEnv: at.hasEnv,
+					depth: at.depth + 1,
+					profiled,
+					extended: { section, name: ext.service },
+				});
 		}
 		const hooks = each(svc.pre_start);
 		if (!hooks.every(isObj)) cannot("pre_start");
 		for (const spec of [svc, ...hooks.filter(isObj)])
 			for (const key of ["env_file", "label_file"] as const)
 				for (const item of each(spec[key])) {
+					count();
 					const long = key === "env_file" && isObj(item) ? item : null;
 					const value = long ? long.path : item;
 					if (typeof value !== "string") {
@@ -496,17 +468,13 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 					}
 					const optional =
 						profiled || long?.required === false || long?.required === "false";
-					if (!value.includes("$")) {
-						opened(value, at.base, folded, `the ${key}`, optional, name);
-						continue;
-					}
+					const variable = value.includes("$");
 					const why = folded.has(value)
-						? OVER_LINES
-						: UNSAFE.test(value)
-							? `${NOT_UNCHANGED}: rename the file`
-							: at.hasEnv
+						? "is written over more than one line: write it on one"
+						: (wrongText(value) ??
+							(variable && at.hasEnv
 								? "holds a variable in a file that is included with an env file: Compose fills it in with other values than neod can check. Write the path"
-								: null;
+								: null));
 					if (why)
 						issues.push(
 							error(
@@ -516,7 +484,7 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 								name,
 							),
 						);
-					else
+					else if (variable)
 						variables.push({
 							key,
 							value,
@@ -524,12 +492,14 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 							optional,
 							service: name,
 						});
+					else
+						opened(value, at.base, `the ${key}`, { optional, service: name });
 				}
 		const build =
 			typeof svc.build === "string" ? { context: svc.build } : svc.build;
 		if (!isObj(build)) return;
 		const context = typeof build.context === "string" ? build.context : ".";
-		if (!isLocalContext(context)) return;
+		if (context.length > MAX_PATH || !isLocalContext(context)) return;
 		inFolder(context, at.base);
 		if (build.dockerfile_inline === undefined)
 			inFolder(
@@ -538,13 +508,12 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 			);
 	};
 
-	/** The entries of one part of a file; null when it has none or is not written as one. */
-	const entriesOf = (file: string, doc: Obj, section: Section): Obj | null => {
-		const entries = doc[section];
-		if (entries === undefined || entries === null) return null;
+	/** The entries of one part of a file; none when it is not written as one. */
+	const entriesOf = (file: string, doc: Obj, section: Section): Obj => {
+		const entries = doc[section] ?? {};
 		if (isObj(entries)) return entries;
 		shape(file);
-		return null;
+		return {};
 	};
 
 	const judge = (
@@ -555,48 +524,10 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 		at: At,
 		folded: Set<string>,
 	) => {
+		count();
 		if (value === null || value === undefined) return;
 		if (!isObj(value)) shape(file);
 		else entry(section, name, value, at, folded);
-	};
-
-	/** An extended file: the entry that is named and what it extends in the same file, or all of them. */
-	const takeFrom = (
-		file: string,
-		doc: Obj,
-		{ section, name: wanted }: NonNullable<At["extended"]>,
-		at: At,
-		folded: Set<string>,
-	) => {
-		const where = [file, at.base, at.hasEnv, section, at.profiled];
-		const entries = entriesOf(file, doc, section);
-		if (!entries) return;
-		const names: string[] = [];
-		// (once per file, however many entries lead here)
-		const takeAll = () => {
-			if (!once("all of", ...where)) return;
-			for (const name of Object.keys(entries)) names.push(name);
-		};
-		if (wanted !== undefined && Object.hasOwn(entries, wanted))
-			names.push(wanted);
-		else takeAll();
-		// (the list grows while it is walked)
-		for (let i = 0; i < names.length; i++) {
-			const name = names[i] as string;
-			if (!once("entry", name, ...where)) continue;
-			const value = entries[name];
-			judge(file, section, name, value, at, folded);
-			const ext = isObj(value) ? value.extends : undefined;
-			const next =
-				typeof ext === "string"
-					? ext
-					: isObj(ext) && (ext.file === undefined || ext.file === null)
-						? ext.service
-						: undefined;
-			if (typeof next !== "string") continue;
-			if (!next.includes("$") && Object.hasOwn(entries, next)) names.push(next);
-			else takeAll();
-		}
 	};
 
 	const walk = (file: string, at: At) => {
@@ -609,35 +540,64 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 		const { docs, folded } = read;
 		if (at.extended) {
 			// Compose puts the documents of an extended file together before it follows `extends` in them
-			if (docs.length > 1)
+			if (docs.length > 1) {
 				issues.push(
 					error(
 						`neod does not read ${named(file)}: a file that others extend has to be one document. Take the --- lines away and write it as one`,
 					),
 				);
-			else if (docs[0]) takeFrom(file, docs[0], at.extended, at, folded);
+				return;
+			}
+			const { section } = at.extended;
+			const entries = entriesOf(file, docs[0] ?? {}, section);
+			// the entry that is named, and what it extends in the same file
+			let name: string | undefined = at.extended.name;
+			while (
+				name !== undefined &&
+				once("entry", name, file, at.base, at.hasEnv, section, at.profiled)
+			) {
+				if (!Object.hasOwn(entries, name)) {
+					issues.push(
+						error(
+							`an extends names the service ${shown(name)}, which is not in ${named(file)}: write the name of one that is`,
+						),
+					);
+					return;
+				}
+				const value = entries[name];
+				judge(file, section, name, value, at, folded);
+				const ext = (isObj(value) ? value.extends : undefined) as
+					| Extends
+					| undefined;
+				name =
+					typeof ext === "object"
+						? ext.file === undefined
+							? ext.service
+							: undefined
+						: ext;
+			}
 			return;
 		}
 		if (!once("file", file, at.base, at.hasEnv)) return;
 		for (const doc of docs) {
-			if (doc.include !== undefined && doc.include !== null) {
-				if (!Array.isArray(doc.include)) shape(file);
-				else for (const item of doc.include) include(item, at, folded);
-			}
+			count();
+			for (const item of each(doc.include)) include(item as Include, at);
 			for (const section of SECTIONS)
 				for (const [name, value] of Object.entries(
-					entriesOf(file, doc, section) ?? {},
+					entriesOf(file, doc, section),
 				))
 					judge(file, section, name, value, at, folded);
 		}
 	};
 
-	walk(o.composeFile, {
-		base: o.base,
-		hasEnv: false,
-		depth: 0,
-		profiled: false,
-	});
+	bounded(issues, () =>
+		walk(o.composeFile, {
+			base: o.base,
+			hasEnv: false,
+			depth: 0,
+			profiled: false,
+		}),
+	);
 	return {
 		issues: [...new Map(issues.map((i) => [i.message, i])).values()],
 		variables,
@@ -697,45 +657,43 @@ function namedFiles(model: ComposeModel): Named[] {
 export function rawRefIssues(
 	rawModel: ComposeModel,
 	variables: VariableRef[],
-	o: Pick<RefsInput, "base" | "projectDir" | "also" | "read">,
+	o: Pick<RefsInput, "base" | "projectDir" | "also" | "refusal">,
 ): ComposeIssue[] {
+	const { problem, leadsOut, refusal } = placesOf(o);
 	const asCompose = (value: string, from: string) =>
 		isAbsolute(value) ? value : resolve(from, value);
 	const expected = new Set(variables.map((v) => asCompose(v.value, v.base)));
 	const out: ComposeIssue[] = [];
-	for (const { section, name, key, file } of namedFiles(rawModel)) {
-		const refuse = (why: string) =>
-			out.push(
-				unjudged(
-					key,
-					section === "services" ? `service ${name}` : name,
-					why,
-					name,
-				),
-			);
-		const path = asCompose(file, o.base);
-		if (file.includes("$")) {
-			if (!expected.has(path))
-				refuse(
-					"neod cannot tell which file Compose would read. Write the path",
+	bounded(out, () => {
+		for (const { section, name, key, file } of namedFiles(rawModel)) {
+			const refuse = (why: string) =>
+				out.push(
+					unjudged(
+						key,
+						section === "services" ? `service ${name}` : name,
+						why,
+						name,
+					),
 				);
-			continue;
+			const path = asCompose(file, o.base);
+			if (file.includes("$")) {
+				if (!expected.has(path))
+					refuse(
+						"neod cannot tell which file Compose would read. Write the path",
+					);
+				continue;
+			}
+			const wrong = problem(path, o.base);
+			if (wrong) {
+				refuse(`${shown(file)} ${wrong.why}`);
+				continue;
+			}
+			const unread = refusal(path);
+			if (unread) out.push(error(unread));
+			else if (leadsOut(path))
+				refuse(`${shown(file)} must be inside the project folder`);
 		}
-		const problem = placeProblem(path, o.base, o);
-		if (problem) {
-			refuse(`${shown(file)} ${problem.why}`);
-			continue;
-		}
-		try {
-			o.read(path, MAX_STACK_FILE);
-		} catch (caught) {
-			if (!(caught instanceof StackFileRefused)) throw caught;
-			out.push(error(caught.message));
-			continue;
-		}
-		if (leadsOut(path, o))
-			refuse(`${shown(file)} must be inside the project folder`);
-	}
+	});
 	return out;
 }
 
@@ -762,10 +720,11 @@ export async function variableRefIssues(
 		project: ComposeProject;
 		/** A private folder of neod's. */
 		work: string;
-		read: RefsInput["read"];
+		refusal: RefsInput["refusal"];
 	} & Folders,
 ): Promise<ComposeIssue[]> {
 	if (o.variables.length === 0) return [];
+	const { problem, leadsOut, refusal } = placesOf(o);
 	mkdirSync(o.work, { recursive: true, mode: 0o700 });
 	const dir = mkdtempSync(join(o.work, "paths-"));
 	const out: ComposeIssue[] = [];
@@ -789,57 +748,54 @@ export async function variableRefIssues(
 		} catch {
 			values = undefined;
 		}
-		for (const [i, ref] of o.variables.entries()) {
-			const answer = Array.isArray(values) ? values[i] : undefined;
-			const refuse = (why: string) =>
-				out.push(
-					unjudged(
-						ref.key,
-						`service ${ref.service}`,
-						`${shown(ref.value)} ${why}`,
-						ref.service,
-					),
-				);
-			if (typeof answer !== "string") {
-				refuse(
-					"holds a variable Compose could not fill in: give it a value or write the path",
-				);
-				continue;
+		bounded(out, () => {
+			for (const [i, ref] of o.variables.entries()) {
+				const answer = Array.isArray(values) ? values[i] : undefined;
+				const refuse = (why: string) =>
+					out.push(
+						unjudged(
+							ref.key,
+							`service ${ref.service}`,
+							`${shown(ref.value)} ${why}`,
+							ref.service,
+						),
+					);
+				if (typeof answer !== "string") {
+					refuse(
+						"holds a variable Compose could not fill in: give it a value or write the path",
+					);
+					continue;
+				}
+				// (Compose prints a `$` of its answer doubled)
+				const value = answer.replaceAll("$$", "$");
+				if (value === "" && ref.optional) continue;
+				if (value.includes("$")) {
+					refuse("still holds a $ once filled in: write the path");
+					continue;
+				}
+				// (bytes that are not UTF-8 come back as another character than the one Compose opens with)
+				if (UNSAFE.test(value)) {
+					refuse(
+						`${NOT_UNCHANGED} once filled in: name a plain file in the stack's folder`,
+					);
+					continue;
+				}
+				const away =
+					"does not stay inside the project folder once filled in: name a file in the stack's folder";
+				if (problem(value, ref.base)) {
+					refuse(away);
+					continue;
+				}
+				const path = resolve(ref.base, value);
+				if (refusal(path))
+					refuse(
+						"is not a plain file neod may read once filled in: put a plain file in the stack's folder",
+					);
+				else if (leadsOut(path)) refuse(away);
+				else if (!ref.optional && kindOf(path) !== "file")
+					refuse("names no file once filled in");
 			}
-			// (Compose prints a `$` of its answer doubled)
-			const value = answer.replaceAll("$$", "$");
-			if (value === "" && ref.optional) continue;
-			if (value.includes("$")) {
-				refuse("still holds a $ once filled in: write the path");
-				continue;
-			}
-			// (bytes that are not UTF-8 come back as another character than the one Compose opens with)
-			if (UNSAFE.test(value)) {
-				refuse(
-					`${NOT_UNCHANGED} once filled in: name a plain file in the stack's folder`,
-				);
-				continue;
-			}
-			const away =
-				"does not stay inside the project folder once filled in: name a file in the stack's folder";
-			if (placeProblem(value, ref.base, o)) {
-				refuse(away);
-				continue;
-			}
-			const path = resolve(ref.base, value);
-			try {
-				o.read(path, MAX_STACK_FILE);
-			} catch (caught) {
-				if (!(caught instanceof StackFileRefused)) throw caught;
-				refuse(
-					"is not a plain file neod may read once filled in: put a plain file in the stack's folder",
-				);
-				continue;
-			}
-			if (leadsOut(path, o)) refuse(away);
-			else if (!ref.optional && kindOf(path) !== "file")
-				refuse("names no file once filled in");
-		}
+		});
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

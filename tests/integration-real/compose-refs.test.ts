@@ -34,6 +34,8 @@ const MINUTES = 60_000;
 const MARK = "of-another-stack";
 const web =
 	"services:\n  web:\n    image: busybox:1.37\n    command: ['sleep', '600']\n";
+const serviceOf = (name: string) =>
+	`services:\n  ${name}:\n    image: busybox:1.37\n    command: ['sleep', '600']\n`;
 /** A second service of another folder's compose file: what a stack must not be able to take in. */
 const OTHER = `services:\n  db:\n    image: busybox:1.37\n    command: ['true']\n    environment:\n      MARK: ${MARK}\n`;
 
@@ -114,7 +116,7 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 		const judged = {
 			base: s.dir,
 			projectDir: s.dir,
-			read: stackReader(s.reads),
+			...stackReader(s.reads),
 		};
 		const asked: typeof compose.config = (project, o) => {
 			// (neod writes its own file beside the stack: the dev target needs it too)
@@ -137,6 +139,9 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 		JSON.stringify(
 			(await driver().compose.config(s.project, { interpolate: true })).model,
 		);
+
+	/** What the files of `ordinary-forms` set, each from another folder. */
+	const FROM = ["FROM_FAR", "FROM_THREE", "FROM_FOUR", "FROM_FIVE"];
 
 	const EXT = "extends: {file: ../other/compose.yaml, service: db}";
 
@@ -249,6 +254,17 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 					"services:\n  more:\n    image: busybox:1.37\n    environment:\n      MARK: ${MARK}\n",
 			},
 		],
+		[
+			"folder-like-a-number",
+			{
+				"compose.yaml": `include:\n  - path: app/compose.yaml\n    project_directory: 1_0\n${web}`,
+				"app/compose.yaml":
+					"services:\n  more:\n    extends: {file: base.yaml, service: base}\n",
+				"1_0/base.yaml": "services:\n  base:\n    image: busybox:1.37\n",
+				"10/base.yaml":
+					"services:\n  base:\n    extends: {file: ../../other/compose.yaml, service: db}\n",
+			},
+		],
 	])(
 		"%s: Compose takes in the other folder's file, and neod refuses it first",
 		async (name, files) => {
@@ -328,11 +344,63 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 				"sub/inner.env": "FROM_INNER=1\n",
 			},
 		],
+		[
+			"ordinary-forms",
+			{
+				"compose.yaml": `include:
+  - ./one.yaml
+  - "two.yaml"
+  - 01-db/compose.yaml
+  - packages/@example/api/compose.yaml
+  - path: [three/a.yaml, three/b.yaml]
+    env_file: [./three.env]
+  - path: four/a.yaml
+    project_directory: "1_0"
+    env_file: three.env
+  - path: five/a.yaml
+    project_directory: ./2_0
+services:
+  web:
+    image: busybox:1.37
+    command: ['sleep', '600']
+    extends: base
+  base:
+    image: busybox:1.37
+    command: ['sleep', '600']
+    extends:
+      service: common
+  common:
+    image: busybox:1.37
+    command: ['sleep', '600']
+  far:
+    extends:
+      file: ./01-db/common.yml
+      service: "10"
+`,
+				"one.yaml": "services: {}\n",
+				"two.yaml": "services: {}\n",
+				"01-db/compose.yaml": serviceOf("db"),
+				"01-db/common.yml": `services:\n  "10":\n    image: busybox:1.37\n    command: ['sleep', '600']\n    env_file: far.env\n`,
+				"01-db/far.env": "FROM_FAR=1\n",
+				"packages/@example/api/compose.yaml": serviceOf("api"),
+				"three/a.yaml": serviceOf("three"),
+				"three/b.yaml":
+					'services:\n  three:\n    environment:\n      FROM_THREE: "${THREE}"\n',
+				"three.env": "THREE=3\n",
+				"four/a.yaml": `${serviceOf("four")}    env_file: four.env\n`,
+				"1_0/four.env": "FROM_FOUR=4\n",
+				"five/a.yaml": `${serviceOf("five")}    env_file: five.env\n`,
+				"2_0/five.env": "FROM_FIVE=5\n",
+			},
+		],
 	])(
 		"%s: nothing is refused and it starts",
 		async (name, files) => {
 			const s = stack(name, files);
 			expect(await gate(s)).toEqual([]);
+			// (what Compose took from the folders neod judged)
+			for (const file of name === "ordinary-forms" ? FROM : [])
+				expect(await seen(s)).toContain(file);
 			const lines: string[] = [];
 			await driver().compose.up(s.project, {
 				pull: "never",
