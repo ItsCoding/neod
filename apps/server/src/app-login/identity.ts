@@ -45,6 +45,8 @@ export interface PassPerson {
 	/** The display name as written, else the short name. */
 	name: string;
 	groups: string[];
+	/** Set when only Cloudflare Access checked who this is (a public address). */
+	via?: "cloudflare";
 }
 
 /** Null: there is nobody to name (not active, or a short name that is none). */

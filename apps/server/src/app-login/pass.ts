@@ -27,6 +27,7 @@ export function signPass(
 		preferred_username: person.shortName,
 		name: person.name,
 		groups: person.groups,
+		...(person.via ? { via: person.via } : {}),
 	})
 		.setProtectedHeader({ alg: "ES256", typ: PASS_TYPE, kid: key.kid })
 		.setIssuer(input.issuer)

@@ -60,6 +60,13 @@ function world() {
 }
 
 describe("the signed pass", () => {
+	test("says when Cloudflare named the person, and says nothing of it otherwise", async () => {
+		const w = world();
+		const elsewhere = await w.sign({ ...SAM, via: "cloudflare" });
+		expect((await w.check(elsewhere)).payload.via).toBe("cloudflare");
+		expect((await w.check(await w.sign())).payload).not.toHaveProperty("via");
+	});
+
 	test("carries exactly these claims", async () => {
 		const w = world();
 		const pass = await w.sign();
