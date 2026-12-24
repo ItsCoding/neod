@@ -431,7 +431,7 @@ move_efi_finish() { # record
 	grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian || conv_die "grub-install (with the firmware entry) failed."
 	grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian --removable --no-nvram || conv_die "grub-install --removable failed."
 	deb="$(move_efi_id_on debian "$esp")"
-	[ -n "$deb" ] || conv_die "there is no 'debian' boot entry that points at the new ESP after grub-install. The entry '$MOVE_EFI_NEW' stays; fix it and run finish again."
+	[ -n "$deb" ] || conv_die "there is no 'debian' boot entry that points at the new ESP after grub-install. The entry '$MOVE_EFI_NEW' stays and the move is not finished. Look with  efibootmgr -v : there must be an entry named debian whose path holds HD(...,GPT,$esp,...), the ESP of the new disk. If it is missing, the firmware did not keep what grub-install wrote (its memory is full or write-protected): put that right, then run finish again."
 	# only now: the permanent entry is proven, the trial one can go
 	move_efi_delete_all "$MOVE_EFI_NEW" || conv_die "the entry '$MOVE_EFI_NEW' could not be deleted."
 	old="$(move_efi_old_id "$1")"
