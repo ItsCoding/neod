@@ -11,15 +11,20 @@ import {
 	type NotesStorageDeps,
 	resolveNotesRoot,
 } from "./storage.js";
+import { createVersionCopies, type VersionCopies } from "./version-copies.js";
+import { createNoteVersions } from "./versions.js";
 
 export interface NotesStatusDeps extends NotesStorageDeps {
 	attachments: Pick<Attachments, "filesBytes">;
 	backup: Pick<BackupWriter, "status">;
+	/** The copies of page versions: their failure shows as one of the backup's. */
+	copies?: Pick<VersionCopies, "lastError">;
 }
 
 /** What the `status` procedure of the notes router returns (spec N2.4). Never throws. */
 export async function notesStatus(deps: NotesStatusDeps): Promise<NotesStatus> {
 	const resolved = await resolveNotesRoot(deps);
+	const backup = deps.backup.status();
 	return {
 		storage: {
 			kind: resolved.kind,
@@ -27,7 +32,10 @@ export async function notesStatus(deps: NotesStatusDeps): Promise<NotesStatus> {
 			warning: resolved.warning ?? null,
 			freeBytes: resolved.root ? await freeBytes(resolved.root) : null,
 		},
-		backup: deps.backup.status(),
+		backup: {
+			...backup,
+			lastError: backup.lastError ?? deps.copies?.lastError() ?? null,
+		},
 		filesBytes: deps.attachments.filesBytes(),
 	};
 }
@@ -45,11 +53,13 @@ export interface NotesFilesService {
 	resolveRoot(): Promise<NotesRoot>;
 	attachments: Attachments;
 	backup: BackupWriter;
+	/** The kept versions of pages, copied into the same storage (`start` and `stop` are the app's). */
+	copies: VersionCopies;
 	status(): Promise<NotesStatus>;
 }
 
 /**
- * The attachment store, the JSON backup writer and the status function over one storage root. The controller
+ * The attachment store, the JSON backup writer, the copies of page versions and the status function over one storage root. The controller
  * wires the route (`registerNotesFiles`), the router's `status`, the note changes (`backup.schedule(id)`) and the
  * shutdown (`backup.flushAll()`).
  */
@@ -71,10 +81,22 @@ export function createNotesFilesService(
 		clock: deps.clock,
 		...deps.backup,
 	});
+	const copies = createVersionCopies({
+		db: deps.db,
+		versions: createNoteVersions({ db: deps.db, clock: deps.clock }),
+		tree: deps.tree,
+		files: attachments,
+		deleted: deps.backup?.deleted ?? { has: () => false },
+		root: resolveRoot,
+		backup,
+		clock: deps.clock,
+		onError: deps.backup?.onError,
+	});
 	return {
 		resolveRoot,
 		attachments,
 		backup,
-		status: () => notesStatus({ ...deps, attachments, backup }),
+		copies,
+		status: () => notesStatus({ ...deps, attachments, backup, copies }),
 	};
 }

@@ -2478,6 +2478,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		// Everything is looked at once after a start: unchanged notes are skipped by their hash, files that went missing come back.
 		app.addHook("onReady", async () => notesFiles.backup.scheduleAll());
 		// The last changes are written before the storage service stops (hooks run in reverse order, this one is added later).
+		// Page versions follow the page backup into the storage.
+		app.addHook("onReady", async () => notesFiles.copies?.start());
+		app.addHook("onClose", async () => notesFiles.copies?.stop());
 		const sweeper = startSweeper(notesFiles.attachments, {
 			onError: (what, error) => failed(what)(error),
 			// the records of deleted notes are kept 30 days
