@@ -10,7 +10,7 @@ import {
 	type DriveHealth,
 	type DriveHealthList,
 	type DriveHealthState,
-	type DriveHealthView,
+	DriveHealthView,
 	type DriveKey,
 	type DriveList,
 	DriveReading,
@@ -57,12 +57,17 @@ const EVERY_MS = 6 * 3_600_000;
 const CHECK_AGAIN_MS = 60_000;
 /** A USB drive that did not answer this often is left alone until the drives of its box change. */
 const USB_TIMEOUTS = 2;
+/** A box that reconnects is not asked again about a drive it answered for within this long. */
+const RECONNECT_QUIET_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 
 const ASLEEP_TEXT = "The drive is asleep. neod does not wake it.";
 const NOT_READ_TEXT = "neod has not read the health of this drive yet.";
+const UNSHOWABLE_TEXT = "neod cannot show the health of this drive.";
 export const SHORT_LIFE_TEXT =
 	"At this rate this drive lasts less than a year. Keep your backups current and plan a new drive.";
+const PAST_FIGURE_TEXT =
+	"This drive is past the maker's figure. Keep your backups current and plan a new drive.";
 const CHECKED_JUST_NOW = "This drive was just checked. Try again in a minute";
 const USB_GIVEN_UP =
 	"The USB adapter did not answer twice. Unplug the drive and plug it in again";
@@ -110,6 +115,8 @@ interface Stored {
 	reading: DriveReading;
 	/** The reading before this one was too warm, too. */
 	previousHot: boolean;
+	/** neod's own count when the drive was read: what its total of that moment is compared with. */
+	own: number;
 }
 
 type Row = typeof diskDrive.$inferSelect;
@@ -132,10 +139,15 @@ const storedOf = (column: unknown): Stored | null => {
 	const json = column as {
 		reading?: unknown;
 		previousHot?: unknown;
+		own?: unknown;
 	} | null;
 	const reading = DriveReading.safeParse(json?.reading);
 	return reading.success
-		? { reading: reading.data, previousHot: json?.previousHot === true }
+		? {
+				reading: reading.data,
+				previousHot: json?.previousHot === true,
+				own: typeof json?.own === "number" ? json.own : 0,
+			}
 		: null;
 };
 
@@ -189,6 +201,7 @@ export function summaryOf(drive: Drive, rotational: boolean | null) {
 
 /** The warning "lasts less than a year" after this estimate (`was`: whether it is up now). */
 export function shortLifeAfter(was: boolean, estimate: LifeEstimate): boolean {
+	if (estimate.kind === "past") return true;
 	if (estimate.days !== null)
 		return was
 			? estimate.days <= LIFE_SHORT_CLEAR_DAYS
@@ -201,11 +214,13 @@ export class DriveHealthService {
 	private readonly attempts = new Map<string, Attempt>();
 	private readonly timeouts = new Map<string, number>();
 	private readonly checkedNow = new Map<string, number>();
-	private readonly running = new Map<string, Promise<void>>();
+	private readonly running = new Map<string, Promise<Error | null>>();
 	/** One call to the helper of a box at a time, and one round of a box at a time. */
 	private readonly turns = new Map<string, Promise<unknown>>();
 	private readonly rounds = new Map<string, Promise<void>>();
 	private readonly answeredAt = new Map<string, number>();
+	/** The drives already logged as not showable: the page asks every minute. */
+	private readonly unshown = new Set<string>();
 	private readonly online = new Set<string>();
 	private off: Array<() => void> = [];
 	private first: ReturnType<typeof setTimeout> | null = null;
@@ -269,7 +284,8 @@ export class DriveHealthService {
 			seen.add(box.id);
 			if (this.online.has(box.id)) continue;
 			this.online.add(box.id);
-			void this.refresh(box.id, "all");
+			// a link that goes up and down must not ask every drive each time
+			void this.refresh(box.id, "due");
 		}
 		for (const id of this.online) if (!seen.has(id)) this.online.delete(id);
 	}
@@ -278,8 +294,11 @@ export class DriveHealthService {
 		this.d.onError("the drive health", withoutValues(error));
 	}
 
-	/** Lists the drives of a box again and asks them (`new`: only the ones not asked since neod started). */
-	refresh(box: BoxId, which: "all" | "new"): Promise<void> {
+	/**
+	 * Lists the drives of a box again and asks them (`new`: only the ones not asked since neod started; `due`: the ones not
+	 * asked within the last hour).
+	 */
+	refresh(box: BoxId, which: "all" | "new" | "due"): Promise<void> {
 		const next = (this.rounds.get(box) ?? Promise.resolve())
 			.then(() => this.round(box, which))
 			.catch((error) => this.report(error));
@@ -291,7 +310,7 @@ export class DriveHealthService {
 		return this.places().some((p) => p.id === box && p.why === null);
 	}
 
-	private async round(box: BoxId, which: "all" | "new"): Promise<void> {
+	private async round(box: BoxId, which: "all" | "new" | "due"): Promise<void> {
 		if (this.stopped || !this.answers(box)) return;
 		const list = await this.drivesOf(box);
 		// the box may have been removed while it was asked
@@ -305,7 +324,16 @@ export class DriveHealthService {
 		for (const [key, drive] of present) {
 			if (this.stopped) return;
 			const id = `${box}/${key}`;
-			if (which === "new" && this.attempts.has(id)) continue;
+			const last = this.attempts.get(id);
+			if (which === "new" && last) continue;
+			// without the tool nothing was asked of the drive: the box may have got it meanwhile
+			if (
+				which === "due" &&
+				last &&
+				last.state !== "no-tool" &&
+				Math.abs(this.d.clock() - last.at) < RECONNECT_QUIET_MS
+			)
+				continue;
 			if ((this.timeouts.get(id) ?? 0) >= USB_TIMEOUTS) continue;
 			await this.ask(box, key, drive.id, drive.bus);
 		}
@@ -343,19 +371,25 @@ export class DriveHealthService {
 		return parsed.data as HelperResult<O>;
 	}
 
-	/** Asks one drive; a second ask of a drive that is being asked waits for the same answer. */
+	/**
+	 * Asks one drive; a second ask of a drive that is being asked waits for the same answer. Answers what the call to a box
+	 * failed with, else null.
+	 */
 	private ask(
 		box: BoxId,
 		key: DriveKey,
 		driveId: string,
 		bus: DriveBus,
-	): Promise<void> {
+	): Promise<Error | null> {
 		const id = `${box}/${key}`;
 		const running = this.running.get(id);
 		if (running) return running;
 		const next = (this.turns.get(box) ?? Promise.resolve())
 			.then(() => this.askNow(box, key, driveId, bus))
-			.catch((error) => this.report(error))
+			.catch((error) => {
+				this.report(error);
+				return null;
+			})
 			.finally(() => this.running.delete(id));
 		this.turns.set(box, next);
 		this.running.set(id, next);
@@ -367,8 +401,8 @@ export class DriveHealthService {
 		key: DriveKey,
 		driveId: string,
 		bus: DriveBus,
-	): Promise<void> {
-		if (this.stopped) return;
+	): Promise<Error | null> {
+		if (this.stopped) return null;
 		const id = `${box}/${key}`;
 		let reading: DriveReading;
 		try {
@@ -378,19 +412,20 @@ export class DriveHealthService {
 					: await this.boxCall(box, "drive.health", { driveId });
 		} catch (error) {
 			// somebody else is reading it right now: nothing is known from this
-			if (error instanceof NeoError && error.code === "CONFLICT") return;
+			if (error instanceof NeoError && error.code === "CONFLICT") return null;
 			this.report(error);
 			// a box that did not answer says nothing about its drive
-			if (box !== "local") return;
+			if (box !== "local")
+				return error instanceof Error ? error : new Error(String(error));
 			this.attempts.set(id, {
 				state: "failed",
 				reason: "error",
 				at: this.d.clock(),
 			});
-			return;
+			return null;
 		}
 		// neod is closing: the database may be gone
-		if (this.stopped) return;
+		if (this.stopped) return null;
 		const now = this.d.clock();
 		this.answeredAt.set(box, now);
 		let attempt: Attempt = {
@@ -406,6 +441,7 @@ export class DriveHealthService {
 		} else this.timeouts.delete(id);
 		this.attempts.set(id, attempt);
 		if (reading.state === "ok") this.saveReading(box, key, reading, now);
+		return null;
 	}
 
 	// ---- the database ----
@@ -478,6 +514,7 @@ export class DriveHealthService {
 		const stored: Stored = {
 			reading,
 			previousHot: before !== null && isHot(before.reading),
+			own: this.d.counts.ownCount(box, key).bytes,
 		};
 		this.d.db
 			.update(diskDrive)
@@ -529,10 +566,17 @@ export class DriveHealthService {
 		};
 	}
 
-	/** The bad sectors and cable errors of a week ago (the oldest known while there is less than a week). */
-	private weekAgo(box: string, key: string): Omit<DriveBefore, "hot"> {
+	/**
+	 * The bad sectors and cable errors of a week before the last reading (the oldest known while there is less than a week). From
+	 * the reading and not from now: a warning must not end because a drive sleeps or its box is away.
+	 */
+	private weekAgo(
+		box: string,
+		key: string,
+		readAt: number,
+	): Omit<DriveBefore, "hot"> {
 		const zone = (this.d.zone ?? hostZone)();
-		const cutoff = bucketKeys(this.d.clock() - 7 * DAY_MS, zone).day;
+		const cutoff = bucketKeys(readAt - 7 * DAY_MS, zone).day;
 		const rows = this.d.db
 			.select({
 				day: diskDriveDay.day,
@@ -589,7 +633,10 @@ export class DriveHealthService {
 			this.answeredAt.get(box),
 			counted,
 			...this.rows(box).map((r) => r.readAt),
-		].filter((n) => typeof n === "number");
+		].filter(
+			(n): n is number =>
+				typeof n === "number" && Number.isSafeInteger(n) && n >= 0,
+		);
 		return known.length === 0 ? null : Math.max(...known);
 	}
 
@@ -605,11 +652,12 @@ export class DriveHealthService {
 		const bytesPerDay =
 			rate.bytesPerDay === null ? null : Math.round(rate.bytesPerDay);
 		const total = reading ? driveTotal(reading.written, row.unitBytes) : null;
-		// a total below what neod counted itself is not the drive's total
-		const totalBytes = total !== null && total < own.bytes ? null : total;
+		// a total below what neod had counted itself when the drive was read is not the drive's total
+		const totalBytes =
+			total !== null && stored && total < stored.own ? null : total;
 		const judgement = stored
 			? judgeDrive(stored.reading, {
-					...this.weekAgo(box, key),
+					...this.weekAgo(box, key, row.readAt ?? this.d.clock()),
 					hot: stored.previousHot,
 				})
 			: null;
@@ -659,7 +707,7 @@ export class DriveHealthService {
 		}
 		if (shortLife && health !== "warning" && health !== "failing") {
 			health = "warning";
-			text = SHORT_LIFE_TEXT;
+			text = estimate.kind === "past" ? PAST_FIGURE_TEXT : SHORT_LIFE_TEXT;
 		}
 
 		let facts: DriveHealthView["facts"] = null;
@@ -693,9 +741,64 @@ export class DriveHealthService {
 		return { view, judgement };
 	}
 
+	/**
+	 * A drive as it can be shown. What one box sent, or one stored row holds, must not take the whole list off the page: a drive
+	 * that does not fit the page's shape has no health data.
+	 */
+	private shown(place: Place, row: Row): Judged | null {
+		try {
+			const judged = this.judged(place, row);
+			if (!judged) return null;
+			DriveHealthView.parse(judged.view);
+			return judged;
+		} catch (error) {
+			const id = `${place.id}/${row.drive}`;
+			if (!this.unshown.has(id)) {
+				this.unshown.add(id);
+				this.report(error);
+			}
+			return this.unshowable(place, row);
+		}
+	}
+
+	private unshowable(place: Place, row: Row): Judged | null {
+		const summary = DriveSummary.safeParse(row.summary);
+		const view = DriveHealthView.safeParse({
+			...summary.data,
+			box: place.id,
+			key: row.drive,
+			health: "nodata",
+			text: UNSHOWABLE_TEXT,
+			shortLife: false,
+			state: null,
+			reason: null,
+			checkedAt: null,
+			readAt: null,
+			facts: null,
+			totalBytes: null,
+			ownBytes: 0,
+			countedSince: null,
+			days: [],
+			bytesPerDay: null,
+			fullDays: 0,
+			ratingTb: null,
+			estimate: estimateLife({
+				failing: false,
+				hasHealth: false,
+				rotational: null,
+				fullDays: 0,
+				bytesPerDay: null,
+				wearPercent: null,
+				totalBytes: null,
+				ratingTb: null,
+			}),
+		});
+		return view.success ? { view: view.data, judgement: null } : null;
+	}
+
 	private judgedOf(place: Place): Judged[] {
 		return this.rows(place.id)
-			.map((row) => this.judged(place, row))
+			.map((row) => this.shown(place, row))
 			.filter((j) => j !== null)
 			.sort((a, b) => a.view.device.localeCompare(b.view.device));
 	}
@@ -732,7 +835,7 @@ export class DriveHealthService {
 
 	private viewOf(box: BoxId, key: DriveKey): DriveHealthView {
 		const { place, row } = this.find(box, key);
-		const judged = this.judged(place, row);
+		const judged = this.shown(place, row);
 		if (!judged)
 			throw new NeoError("NOT_FOUND", "That drive is not there any more");
 		return judged.view;
@@ -765,8 +868,15 @@ export class DriveHealthService {
 		if (last !== undefined && now - last < CHECK_AGAIN_MS)
 			throw new NeoError("CONFLICT", CHECKED_JUST_NOW);
 		this.checkedNow.set(id, now);
-		await this.ask(box, key, row.driveId, row.bus as DriveBus);
-		return this.viewOf(box, key);
+		const failed = await this.ask(box, key, row.driveId, row.bus as DriveBus);
+		if (failed === null) return this.viewOf(box, key);
+		// what the box said is passed on; a call that got no answer (a lost link, a timeout) says so
+		if (failed instanceof NeoError && failed.code !== "UNAVAILABLE")
+			throw failed;
+		throw new NeoError(
+			"UNAVAILABLE",
+			`${place.name} did not answer. Try again in a minute`,
+		);
 	}
 
 	/** The maker's rating the owner typed in; null takes it away. */

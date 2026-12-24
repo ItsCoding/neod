@@ -42,6 +42,12 @@ export function driveAttention(d: {
 	if (judgement?.health === "warning")
 		return item("warning", "has a warning", judgement.text);
 	if (view.shortLife) {
+		if (view.estimate.kind === "past")
+			return item(
+				"short-life",
+				"is past the maker's figure",
+				view.estimate.basis,
+			);
 		const { days } = view.estimate;
 		const left = days === null ? null : lifeText(days);
 		return item(

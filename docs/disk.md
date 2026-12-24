@@ -199,13 +199,24 @@ If Docker or libvirt cannot be asked, those owners are left out and the rest sti
 
 neod asks every drive of this server and of an added box how it is, with `smartctl` (package `smartmontools`, installed by the
 installer; `install/README.md`, "Drive health"). The root helper only reads: it never starts a self-test and never wakes a hard disk
-that is asleep. It asks 3 minutes after neod starts, every 6 hours, when a drive appears, when a box connects, and on "Check now"
-(once a minute per drive at most). A USB drive whose adapter does not answer twice is left alone until it is plugged in again. A
+that is asleep. It asks 3 minutes after neod starts, every 6 hours, when a drive appears, when a box connects (not a drive it asked
+within the last hour), and on "Check now" (once a minute per drive at most). A USB drive whose adapter does not answer twice is left alone until it is plugged in again. A
 virtual disk, an SD card and a loop device have no health data. neod keeps the last good answer of each drive, so a sleeping drive
 and a box that is switched off show their last values. No serial number is in what the page gets.
 
-A drive that warns or is failing, or that at the rate it is written to lasts less than a year, is told on Home (one item per drive)
-and on its card. Nothing is sent by e-mail or push.
+A drive that warns or is failing, that at the rate it is written to lasts less than a year, or that is past the maker's figure, is
+told on Home (one item per drive) and on its card. Nothing is sent by e-mail or push.
+
+### When a drive is failing, and when it warns
+
+| Chip | What makes it |
+|---|---|
+| **Failing** | the drive's own overall verdict; an NVMe drive's critical warning (other than the temperature); 100 or more sectors that could not be read or were replaced (attributes 5, 197, 198); a value the drive itself marks as pre-failure that is below the maker's limit now |
+| **Warning** | any such sector; reads that failed for good (attribute 187, which alone never makes a drive failing); 90 % or more of the expected life used; NVMe spare space running low; too warm in two readings in a row; a failed self-test; new errors of the cable or connection in the week before the last reading; less than a year left or past the maker's figure |
+
+Any other value below the maker's limit (a warm hard disk's airflow temperature, say), and one that was below it in the past only,
+changes neither the chip nor Home; its number is among "All values from the drive". A warning does not end while a drive is asleep
+or its box is off.
 
 ### On the page
 
@@ -220,16 +231,17 @@ the other fails.
 
 | Number | What it is | When there is none |
 |---|---|---|
-| Wear | the drive's own figure of its expected life used | **Not reported**: many drives say nothing |
+| Wear | the drive's own figure of its expected life used: NVMe "percentage used", the standard's device statistics, or a life value that smartctl's drive database knows by that meaning | **Not reported**: many drives say nothing, and neod does not guess. Also for a hard disk, for a value that may mean something else, and where two figures of the drive contradict each other |
 | Total written | the drive's own count since it was made | **Written since** a date, neod's own count, when the drive has no usable figure |
-| Written per day | neod's count, the average of the full days counted (30 at most) | **Not yet** before the first full day; **Nothing** below 50 MB a day |
-| Time left | from the wear figure and the rate, else from the maker's rating you typed in | the card says why: fewer than 7 days counted, a hard disk, almost nothing written, too little wear to work from, no health data, a failing drive |
-| Temperature | the last reading | **Not reported**; **Unknown** while the box does not answer |
+| Written per day | neod's count, the average of the full days counted (30 at most), today left out | **Not yet** before the first full day; **Nothing** below 50 MB a day |
+| Time left | from the wear figure and the rate, else (also where the wear figure is still too coarse) from the maker's rating you typed in | the card says why: fewer than 7 days counted, a hard disk, almost nothing written, too little wear to work from, no total (yet), no health data, a failing drive, past the maker's figure (100 % used, or more written than the rating) |
+| Temperature | the last reading | **Not reported**; **Unknown** while the box does not answer (the banner says from when), and, with when it was last read, while the drive sleeps, could not be read or was not asked since neod started |
 
 Where the wear figure says too little and the drive has a total, the card offers **Type in the maker's rating** (the TBW figure of
 the data sheet). neod keeps it with the drive. While a typed rating is what "Time left" is worked out from, the sheet has a
 **Change** next to it: the same dialog, filled with the value; saved empty, the rating is gone. A day that was not counted is a
-dash in the chart, not a zero.
+dash in the chart, not a zero. A reading of the counters that says more than 20 GB a second were moved cannot be true: it is not
+counted, and neod's log says so once a day.
 
 **See which apps write** in the sheet opens Activity › Disk use for that computer over 30 days ([processes.md](processes.md#disk-use)).
 It is there while the Activity app is on.

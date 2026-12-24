@@ -50,13 +50,13 @@ export function emptyReading(
 		reallocated: null,
 		pending: null,
 		uncorrectable: null,
+		reportedUncorrectable: null,
 		crcErrors: null,
 		mediaErrors: null,
 		criticalWarning: null,
 		sparePercent: null,
 		spareLimit: null,
 		failedNow: false,
-		failedPast: false,
 		selfTest: null,
 		values: [],
 	};
@@ -98,13 +98,46 @@ function rawOf(entry: Json | undefined): number | null {
 const attributeRaw = (json: Json, id: number): number | null =>
 	rawOf(attribute(json, id));
 
-/** The attributes whose normalised value counts the life of an SSD down from 100, the most telling first. */
-const LIFE_ATTRIBUTES = [231, 233, 202, 177] as const;
+/**
+ * The attributes that count the life of an SSD down from 100, the most telling first, each with the name smartctl's drive database
+ * gives it when it means that. Under any other name the same number counts something else (233: GB written, 202: address mark
+ * errors of a hard disk, 231: a temperature).
+ */
+const LIFE_ATTRIBUTES = [
+	[231, "SSD_Life_Left"],
+	[233, "Media_Wearout_Indicator"],
+	[202, "Percent_Lifetime_Remain"],
+	[177, "Wear_Leveling_Count"],
+] as const;
+/** The device statistics and a life attribute of one drive further apart than this contradict each other. */
+const WEAR_AGREE = 20;
+
+function attributeWear(json: Json): number | null {
+	// for a drive the database does not know, the names are smartctl's defaults: a guess
+	if (json.in_smartctl_database === false) return null;
+	// a drive with 231 counts its life there; its other figures are something else
+	const only231 = attribute(json, 231) !== undefined;
+	for (const [id, name] of LIFE_ATTRIBUTES) {
+		if (only231 && id !== 231) break;
+		const entry = attribute(json, id);
+		if (entry?.name !== name) continue;
+		const value = count(entry.value);
+		if (value === null || value > 100) continue;
+		const raw = count(obj(entry.raw).value);
+		// at 100: a drive that does not report it (raw 0); 233 is then as likely a count of what was written
+		if (value === 100 && (id === 233 || raw === 0)) continue;
+		// at 0: no life left, unless not reported. 233 and 177 are also smartctl's default names, and no drive that means wear
+		// by them goes below 1
+		if (value === 0 && (id === 233 || id === 177 || raw === 0)) continue;
+		return 100 - value;
+	}
+	return null;
+}
 
 /**
- * Percent used of what the maker expects, the first that answers: NVMe `percentage_used`, the device statistics' "Percentage Used
- * Endurance Indicator", a life attribute as `100 - value`. A value of 100 with a raw value of 0 is a drive that does not report it,
- * not a drive that is 0 % worn. The hardware check uses this too.
+ * Percent used of what the maker expects: NVMe `percentage_used`, else the device statistics' "Percentage Used Endurance
+ * Indicator", else a life attribute as `100 - value`. Null wherever that is not certain: no wear is better than a wrong one. The
+ * hardware check uses this too.
  */
 export function wearOf(reading: unknown): number | null {
 	const json = obj(reading);
@@ -112,16 +145,15 @@ export function wearOf(reading: unknown): number | null {
 		obj(json.nvme_smart_health_information_log).percentage_used,
 	);
 	if (nvme !== null) return nvme;
+	if ((count(json.rotation_rate) ?? 0) > 0) return null;
 	const statistic = byte(deviceStatistic(json, 7, 8));
-	if (statistic !== null) return statistic;
-	for (const id of LIFE_ATTRIBUTES) {
-		const entry = attribute(json, id);
-		const value = count(entry?.value);
-		if (value === null || value > 100) continue;
-		if (value === 100 && count(obj(entry?.raw).value) === 0) continue;
-		return 100 - value;
-	}
-	return null;
+	const counted = attributeWear(json);
+	if (statistic === null) return counted;
+	// the statistics count past 100 and a life value cannot: past its life both say the same
+	return counted !== null &&
+		Math.abs(Math.min(statistic, 100) - counted) > WEAR_AGREE
+		? null
+		: statistic;
 }
 
 // ---- "All values from the drive" ----
@@ -303,10 +335,6 @@ export function readSmart(
 			: attributeTemperature === null
 				? null
 				: attributeTemperature & 0xff;
-	const uncorrectable = [attributeRaw(json, 198), attributeRaw(json, 187)]
-		.filter((n) => n !== null)
-		.sort((a, b) => b - a)[0];
-
 	return {
 		...emptyReading(at, "ok"),
 		rotational: isNvme ? false : rotation === null ? null : rotation > 0,
@@ -330,14 +358,17 @@ export function readSmart(
 			attributeRaw(json, 12),
 		reallocated: attributeRaw(json, 5),
 		pending: attributeRaw(json, 197),
-		uncorrectable: uncorrectable ?? null,
+		uncorrectable: attributeRaw(json, 198),
+		reportedUncorrectable: attributeRaw(json, 187),
 		crcErrors: attributeRaw(json, 199),
 		mediaErrors: count(nvme.media_errors),
 		criticalWarning: byte(nvme.critical_warning),
 		sparePercent: byte(nvme.available_spare),
 		spareLimit: byte(nvme.available_spare_threshold),
-		failedNow: table.some((a) => a.when_failed === "now"),
-		failedPast: table.some((a) => a.when_failed === "past"),
+		// old-age attributes below their limit are no sign of failure, and "past" would never end
+		failedNow: table.some(
+			(a) => a.when_failed === "now" && obj(a.flags).prefailure === true,
+		),
 		selfTest: isNvme ? nvmeSelfTest(json) : ataSelfTest(json),
 		values: valuesOf(json),
 	};

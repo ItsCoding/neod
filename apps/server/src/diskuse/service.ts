@@ -30,7 +30,13 @@ import {
 	shiftDay,
 	splitByDay,
 } from "./days.js";
-import { advance, type MeterInterval, MeterState } from "./meter.js";
+import {
+	addBytes,
+	advance,
+	keepRecent,
+	type MeterInterval,
+	MeterState,
+} from "./meter.js";
 import {
 	type AppSum,
 	type Changes,
@@ -49,8 +55,8 @@ export const FLUSH_EVERY_MS = 10 * 60_000;
 const FIRST_LOOK_MS = 5000;
 /** Docker is asked for names at most this often, and only when a container it has not named shows up. */
 const NAMES_EVERY_MS = 30_000;
-/** Nothing is consumed this long while the drives of a box cannot be listed. */
-const DRIVES_WAIT_MS = 10 * 60_000;
+/** Nothing is consumed this long while the drives of a box cannot be listed, or its containers cannot be named. */
+const WAIT_MS = 10 * 60_000;
 /** A drive that the list did not have is asked for again after this long. */
 const DRIVES_AGAIN_MS = 3_600_000;
 const DRIVE_UNSEEN_MS = 90 * 86_400_000;
@@ -108,6 +114,8 @@ interface Box {
 	drives: Stored["drives"];
 	names: Map<string, ContainerName>;
 	namesAt: number;
+	/** Since when Docker could not say the names. */
+	namesFailedAt: number | null;
 	drivesAt: number;
 	drivesFailedAt: number | null;
 	/** The drives of the last look, to tell when they are others. */
@@ -115,6 +123,7 @@ interface Box {
 	busy: boolean;
 	failing: boolean;
 	debtDay: string | null;
+	refusedDay: string | null;
 	// not written yet
 	dirty: boolean;
 	apps: Map<string, AppSum>;
@@ -143,8 +152,11 @@ export class DiskUseService implements DriveCounts {
 	private readonly pruneClock = new PruneClock();
 	private readonly zone: string;
 	private readonly monotonic: () => number;
+	private readonly startedAt: number;
 	private stopTimers: () => void = () => {};
 	private flushedAt: number;
+	/** Whether the clock was read before by this process: the first reading has nothing to agree with. */
+	private clockRead = false;
 	private stopped = false;
 
 	constructor(private readonly deps: DiskUseDeps) {
@@ -152,6 +164,7 @@ export class DiskUseService implements DriveCounts {
 		this.zone = deps.zone ?? hostZone();
 		this.monotonic = deps.monotonic ?? (() => performance.now());
 		this.flushedAt = this.monotonic();
+		this.startedAt = this.flushedAt;
 	}
 
 	// ---- life ----
@@ -243,32 +256,49 @@ export class DiskUseService implements DriveCounts {
 		const now = DiskCounters.parse(await source.counters());
 		const wall = this.deps.clock();
 		if (this.gone(id, box)) return;
-		await this.names(box, source, now);
+		const named = await this.names(box, source, now);
 		const ready = await this.driveIds(box, source, now);
-		if (!ready || this.gone(id, box)) return;
+		// the first look only starts, so it needs no names
+		if ((!named && box.meter) || !ready || this.gone(id, box)) return;
 		this.step(id, box, now, wall);
 	}
 
+	/**
+	 * Whether the look may be counted: every container has a name or none to get, or waiting for Docker (not ready after a boot,
+	 * a box whose Docker is not attached yet) has gone on long enough. Without this a whole pause would be nobody's.
+	 */
 	private async names(
 		box: Box,
 		source: BoxSource,
 		now: DiskCounters,
-	): Promise<void> {
+	): Promise<boolean> {
 		const unnamed = now.groups.some(
 			(g) =>
 				dockerScopeId(g.path) !== null &&
 				appOfGroup(g.path, box.names) === null,
 		);
-		if (!unnamed || this.monotonic() - box.namesAt < NAMES_EVERY_MS) return;
+		if (!unnamed) {
+			box.namesFailedAt = null;
+			return true;
+		}
+		const waited = () =>
+			box.namesFailedAt === null ||
+			this.monotonic() - box.namesFailedAt >= WAIT_MS;
+		if (this.monotonic() - box.namesAt < NAMES_EVERY_MS) return waited();
 		box.namesAt = this.monotonic();
 		const found = await source.containers().catch(() => null);
-		if (!found) return;
+		if (!found) {
+			box.namesFailedAt ??= this.monotonic();
+			return waited();
+		}
+		box.namesFailedAt = null;
 		const alive = new Set(now.groups.map((g) => dockerScopeId(g.path)));
 		box.names = new Map([
 			// one that Docker forgot and whose cgroup is still there keeps its name
 			...[...box.names].filter(([full]) => alive.has(full)),
 			...found.map((c) => [c.id, containerName(c)] as const),
 		]);
+		return true;
 	}
 
 	/** Whether the look may be counted: the drives have their ids, or waiting for them has gone on long enough. */
@@ -290,6 +320,10 @@ export class DiskUseService implements DriveCounts {
 			const id = box.drives.ids[`${d.name}:${d.seq}`];
 			return id === undefined || (id === "" && again);
 		});
+		box.drives.ids = keepRecent(
+			box.drives.ids,
+			new Set(now.disks.map((d) => `${d.name}:${d.seq}`)),
+		);
 		if (missing.length === 0) return true;
 		try {
 			const list = DriveList.parse(await source.drives());
@@ -304,14 +338,14 @@ export class DiskUseService implements DriveCounts {
 				box.drivesFailedAt = this.monotonic();
 				this.deps.onError("the drives of a box were not listed", error);
 			}
-			return this.monotonic() - box.drivesFailedAt >= DRIVES_WAIT_MS;
+			return this.monotonic() - box.drivesFailedAt >= WAIT_MS;
 		}
 	}
 
 	/** Counts a reading. Synchronous, so that a flush never sees the counters without their sums. */
 	private step(id: string, box: Box, now: DiskCounters, wall: number): void {
 		const prev = box.meter;
-		const { state, intervals, held } = advance(
+		const { state, intervals, held, refused } = advance(
 			prev,
 			now,
 			wall,
@@ -319,6 +353,7 @@ export class DiskUseService implements DriveCounts {
 		);
 		box.meter = state;
 		if (held) return;
+		if (refused) this.noteRefused(id, box, wall);
 		box.since ??= wall;
 		box.dirty = true;
 		for (const interval of intervals) this.add(id, box, now, interval);
@@ -354,8 +389,8 @@ export class DiskUseService implements DriveCounts {
 					write: 0,
 					coveredMs: 0,
 				};
-				sum.read += reads[i]?.bytes ?? 0;
-				sum.write += share.bytes;
+				sum.read = addBytes(sum.read, reads[i]?.bytes ?? 0);
+				sum.write = addBytes(sum.write, share.bytes);
 				sum.coveredMs += share.ms;
 				box.days.set(at, sum);
 			});
@@ -367,7 +402,7 @@ export class DiskUseService implements DriveCounts {
 				since: from,
 				seenAt: to,
 			};
-			own.bytes += drive.write;
+			own.bytes = addBytes(own.bytes, drive.write);
 			own.seenAt = to;
 			box.own.set(key, own);
 		}
@@ -431,9 +466,18 @@ export class DiskUseService implements DriveCounts {
 			read: 0,
 			write: 0,
 		};
-		sum.read += read;
-		sum.write += write;
+		sum.read = addBytes(sum.read, read);
+		sum.write = addBytes(sum.write, write);
 		box.apps.set(at, sum);
+	}
+
+	private noteRefused(id: string, box: Box, wall: number): void {
+		const today = dayKey(wall, this.zone);
+		if (box.refusedDay === today) return;
+		box.refusedDay = today;
+		this.deps.log(
+			`disk use of ${id}: a reading says more was written than can be true; it was not counted`,
+		);
 	}
 
 	private noteDebt(id: string, box: Box, wall: number): void {
@@ -489,7 +533,12 @@ export class DiskUseService implements DriveCounts {
 				hooks,
 			);
 		const clock = this.pruneClock.check(this.deps.clock(), this.monotonic());
-		if (!clock) return;
+		const first = !this.clockRead;
+		this.clockRead = true;
+		// a clock that is far ahead after a boot would take everything: no prune by the first reading of it, and none before
+		// there was time to set it
+		if (!clock || first) return;
+		if (this.monotonic() - this.startedAt < FLUSH_EVERY_MS) return;
 		const today = dayKey(clock.now, this.zone);
 		writeWithoutWaiting(
 			this.deps.db,
@@ -556,12 +605,14 @@ export class DiskUseService implements DriveCounts {
 			drives: data?.drives ?? { bootId: "", ids: {}, earlier: [] },
 			names: new Map(),
 			namesAt: Number.NEGATIVE_INFINITY,
+			namesFailedAt: null,
 			drivesAt: this.monotonic(),
 			drivesFailedAt: null,
 			seen: null,
 			busy: false,
 			failing: false,
 			debtDay: null,
+			refusedDay: null,
 			dirty: false,
 			apps: new Map(),
 			days: new Map(),
@@ -587,8 +638,8 @@ export class DiskUseService implements DriveCounts {
 			const sum = out.get(row.day);
 			if (!sum) out.set(row.day, { ...row });
 			else {
-				sum.read += row.read;
-				sum.write += row.write;
+				sum.read = addBytes(sum.read, row.read);
+				sum.write = addBytes(sum.write, row.write);
 				sum.coveredMs += row.coveredMs;
 			}
 		}
@@ -613,7 +664,7 @@ export class DiskUseService implements DriveCounts {
 		const stored = this.store.drive(box, key);
 		const open = this.state.get(box)?.own.get(key);
 		return {
-			bytes: (stored?.ownBytes ?? 0) + (open?.bytes ?? 0),
+			bytes: addBytes(stored?.ownBytes ?? 0, open?.bytes ?? 0),
 			countedSince: stored?.countedSince ?? open?.since ?? null,
 		};
 	}
@@ -629,7 +680,7 @@ export class DiskUseService implements DriveCounts {
 			[...rows.values()].filter((row) => row.day < today),
 			this.zone,
 		);
-		const written = full.reduce((sum, row) => sum + row.write, 0);
+		const written = full.reduce((sum, row) => addBytes(sum, row.write), 0);
 		return {
 			fullDays: full.length,
 			bytesPerDay: full.length ? Math.round(written / full.length) : null,
@@ -656,8 +707,8 @@ export class DiskUseService implements DriveCounts {
 				readBytes: 0,
 				writtenBytes: 0,
 			};
-			sum.readBytes += row.read;
-			sum.writtenBytes += row.write;
+			sum.readBytes = addBytes(sum.readBytes, row.read);
+			sum.writtenBytes = addBytes(sum.writtenBytes, row.write);
 			out.set(rowKey(row), sum);
 		}
 		return [...out.values()];

@@ -197,19 +197,24 @@ export interface IoDevices {
 	write: ReadonlySet<string>;
 }
 
+/** What `ioDevices` found last, by root. */
+const lastDevices = new Map<string, IoDevices>();
+
 /**
  * Reads are counted on the drives only, writes on the drives and on dm-crypt devices: an encrypted write reaches the drive by a
  * kernel thread, so the cgroup has it on the dm-crypt device and nowhere else (a read keeps its cgroup down to the drive). Lines
- * of LVM and other layers are never counted. Undefined when no drive is found (then every line counts).
+ * of LVM and other layers are never counted. A round in which no drive is found goes by the last set: counting every line for
+ * one round would show the difference as traffic. Undefined while no drive was ever found (then every line counts).
  */
 export async function ioDevices(root: string): Promise<IoDevices | undefined> {
 	const devices = await readBlockDevices(root).catch(() => null);
-	if (!devices || devices.disks.length === 0) return undefined;
+	if (!devices || devices.disks.length === 0) return lastDevices.get(root);
 	const read = new Set<string>();
 	const write = new Set<string>();
 	for (const [dev, { layer }] of devices.counted) {
 		if (layer === "disk") read.add(dev);
 		write.add(dev);
 	}
+	lastDevices.set(root, { read, write });
 	return { read, write };
 }

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { formatWritten } from "./bytes.js";
 import { BoxColor } from "./colors.js";
 import { BoxAway, DiskDayKey, DriveKey } from "./disk-use.js";
-import { DriveBus, DriveId } from "./drives.js";
+import { DRIVES_MAX, Drive, DriveBus, DriveId, DriveList } from "./drives.js";
 import { BoxId } from "./ids.js";
 
 // The health of a drive (Disk > Drives). The root helper's `drive.health` asks the drive with smartctl and answers a `DriveReading`:
@@ -81,8 +81,9 @@ export const DriveReading = z.strictObject({
 	/** ATA attributes 5, 197, 198 (raw). */
 	reallocated: Count.nullable(),
 	pending: Count.nullable(),
-	/** Reads and writes that failed for good (ATA 198 or 187). */
 	uncorrectable: Count.nullable(),
+	/** ATA attribute 187: reads that failed for good, counted as errors and not as sectors. It never goes down. */
+	reportedUncorrectable: Count.nullable(),
 	/** ATA attribute 199: errors of the cable or connection. */
 	crcErrors: Count.nullable(),
 	/** NVMe `media_errors`. */
@@ -92,9 +93,11 @@ export const DriveReading = z.strictObject({
 	/** NVMe available spare and its threshold, in percent. */
 	sparePercent: Byte.nullable(),
 	spareLimit: Byte.nullable(),
-	/** An ATA attribute is below its threshold now, or was once (`when_failed`). False when none or not known. */
+	/**
+	 * An ATA attribute the drive itself marks as pre-failure is below its threshold now. Other attributes, and ones that were below
+	 * it once, are no sign of a failing drive (a warm drive's airflow value is one). False when none or not known.
+	 */
 	failedNow: z.boolean(),
-	failedPast: z.boolean(),
 	/** The last self-test in the drive's log. `never`: the log is empty. Null: there is no log, or it could not be read. */
 	selfTest: z
 		.union([
@@ -131,6 +134,8 @@ export const LifeEstimateKind = z.enum([
 	"failing",
 	"no-health",
 	"hard-disk",
+	// more wear or more written than the maker's figure: there is no time to give
+	"past",
 	"not-yet",
 	"idle",
 	"wear",
@@ -199,6 +204,22 @@ export function estimateLife(input: LifeInput): LifeEstimate {
 		);
 	if (input.rotational === true)
 		return none("hard-disk", "A hard disk does not wear out from writing.");
+	if (wearPercent !== null && wearPercent >= 100)
+		return none(
+			"past",
+			`This drive says ${wearPercent} % of its expected life is used. It is past the maker's figure.`,
+		);
+	// a wear figure below `LIFE_COARSE_WEAR` is too coarse to say that a passed rating is wrong
+	if (
+		ratingTb !== null &&
+		totalBytes !== null &&
+		totalBytes >= ratingTb * 1e12 &&
+		!(wearPercent !== null && wearPercent >= LIFE_COARSE_WEAR)
+	)
+		return none(
+			"past",
+			`More was written to this drive than the maker's rating you typed in (${ratingTb} TB). It is past the maker's figure.`,
+		);
 	if (fullDays < LIFE_MIN_FULL_DAYS)
 		return none(
 			"not-yet",
@@ -209,33 +230,42 @@ export function estimateLife(input: LifeInput): LifeEstimate {
 			"idle",
 			`Almost nothing was written to this drive in the last ${days(fullDays)}.`,
 		);
+	let coarse = false;
 	if (wearPercent !== null && wearPercent >= 2 && totalBytes !== null) {
-		const left =
-			(totalBytes * Math.max(0, 100 - wearPercent)) / wearPercent / rate;
-		if (wearPercent < LIFE_COARSE_WEAR && left < LIFE_COARSE_DAYS)
-			return none(
-				"coarse",
-				"The wear figure is still too coarse for a number.",
-			);
-		return {
-			kind: "wear",
-			days: left,
-			basis: `Based on the drive's own wear figure (${wearPercent} % used after ${formatWritten(totalBytes)}) and ${rateWords(fullDays, rate)}.`,
-			ask: false,
-		};
+		const left = (totalBytes * (100 - wearPercent)) / wearPercent / rate;
+		coarse = wearPercent < LIFE_COARSE_WEAR && left < LIFE_COARSE_DAYS;
+		if (!coarse)
+			return {
+				kind: "wear",
+				days: left,
+				basis: `Based on the drive's own wear figure (${wearPercent} % used after ${formatWritten(totalBytes)}) and ${rateWords(fullDays, rate)}.`,
+				ask: false,
+			};
 	}
 	if (ratingTb !== null && totalBytes !== null)
 		return {
 			kind: "rating",
-			days: Math.max(0, ratingTb * 1e12 - totalBytes) / rate,
+			days: (ratingTb * 1e12 - totalBytes) / rate,
 			basis: `Based on the maker's rating you typed in (${ratingTb} TB) and ${rateWords(fullDays, rate)}.`,
 			ask: false,
 		};
+	if (coarse)
+		return none(
+			"coarse",
+			"The wear figure is still too coarse for a number.",
+			true,
+		);
 	if (wearPercent !== null && wearPercent < 2)
 		return none(
 			"low-wear",
 			`The drive still says ${wearPercent} % worn, too little to work from.`,
 			totalBytes !== null,
+		);
+	// the tile beside this sentence shows the wear: only the total is missing
+	if (wearPercent !== null && totalBytes === null)
+		return none(
+			"nothing",
+			`This drive says ${wearPercent} % worn, but not (yet) how much was written to it.`,
 		);
 	if (totalBytes !== null)
 		return none(
@@ -368,6 +398,15 @@ export const DriveHealthView = z.strictObject({
 	estimate: LifeEstimate,
 });
 export type DriveHealthView = z.infer<typeof DriveHealthView>;
+
+/** A drive of `disk.drives` as the page gets it: with its key, by which the page joins a drive to its health. */
+export const ListedDrive = Drive.extend({ key: DriveKey });
+export type ListedDrive = z.infer<typeof ListedDrive>;
+
+export const ListedDriveList = DriveList.extend({
+	drives: z.array(ListedDrive).max(DRIVES_MAX),
+});
+export type ListedDriveList = z.infer<typeof ListedDriveList>;
 
 // The router is `disk.health`: `list` answers `DriveHealthList`, `values` (`DriveKeyInput`) `DriveValues`, `check`
 // (`DriveKeyInput`) and `setRating` (`DriveRatingInput`) the drive's `DriveHealthView` as it is afterwards.

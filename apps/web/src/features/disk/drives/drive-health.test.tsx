@@ -1,8 +1,8 @@
 import {
-	type Drive,
 	type DriveHealthList,
 	type DriveHealthView,
 	estimateLife,
+	type ListedDrive,
 	NeoError,
 } from "@neo/shared";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { createJobWatch } from "@/test/job-watch";
 import { renderNative } from "@/test/render-native";
+import { driveFacts } from "./health-format";
 
 // Disk > Drives with the drive health, in every situation of the approved page: healthy, worn, failing, not in use, no wear
 // figure, two days counted, a second box that is away, and one without the tool.
@@ -66,8 +67,14 @@ function at(back: number, hour: number, minute: number): number {
 	return d.getTime();
 }
 
-const drive = (over: Partial<Drive> & Pick<Drive, "path">): Drive => ({
+/** The key the health of a drive of this box is under, as `view` makes it for the drive of that name. */
+const keyOf = (path: string) => "a".repeat(15) + path.slice(-1);
+
+const drive = (
+	over: Partial<ListedDrive> & Pick<ListedDrive, "path">,
+): ListedDrive => ({
 	id: `id-SERIALLOCAL-${over.path}`,
+	key: keyOf(over.path),
 	model: "Example Model X",
 	vendor: null,
 	serial: "SERIALLOCAL",
@@ -173,13 +180,13 @@ function view({
 						reallocated: null,
 						pending: null,
 						uncorrectable: null,
+						reportedUncorrectable: null,
 						crcErrors: null,
 						mediaErrors: health === "failing" ? 152 : 0,
 						criticalWarning: 0,
 						sparePercent: 100,
 						spareLimit: 10,
 						failedNow: false,
-						failedPast: false,
 						selfTest: { passed: true, atHours: 8766 - 96 },
 					},
 		totalBytes: total,
@@ -228,7 +235,7 @@ const boxes = (
 function answer(
 	drives: DriveHealthView[],
 	list: DriveHealthList["boxes"] = boxes(),
-	local: Drive[] = [drive({ path: "/dev/nvme0n1" })],
+	local: ListedDrive[] = [drive({ path: "/dev/nvme0n1" })],
 ) {
 	api.disk.drives.query.mockResolvedValue({ drives: local, at: 1 });
 	api.disk.health.list.query.mockResolvedValue({
@@ -460,6 +467,99 @@ describe("Disk > Drives, health", () => {
 		).toBeTruthy();
 	});
 
+	it("keeps the health with its drive when two drives swap names", async () => {
+		// the health was stored while A was sda and B was sdb; now they are the other way round
+		answer(
+			[
+				view({
+					device: "sda",
+					wear: 38,
+					health: "failing",
+					text: "This drive is failing: the drive itself says so.",
+				}),
+				view({ device: "sdb" }),
+			],
+			boxes(false),
+			[
+				drive({ path: "/dev/sda", model: "Model B", key: keyOf("/dev/sdb") }),
+				drive({ path: "/dev/sdb", model: "Model A", key: keyOf("/dev/sda") }),
+			],
+		);
+		const { frame } = await open();
+		const here = await cardOf(frame, "Drives");
+		const [first, second] = within(here).getAllByRole("listitem");
+		expect(first?.textContent).toContain("Model B");
+		expect(first?.textContent).toContain("Healthy");
+		expect(second?.textContent).toContain("Model A");
+		expect(second?.textContent).toContain("This drive is failing");
+		// its sheet names the device the drive has now
+		await userEvent.click(
+			within(second as HTMLElement).getByRole("button", {
+				name: "Health details",
+			}),
+		);
+		const sheet = await screen.findByRole("dialog", { name: "NVMe SSD 1 TB" });
+		expect(sheet.textContent).toContain("sdb · NVMe · neo-host");
+	});
+
+	it("a drive the health does not know has none, whatever its name", async () => {
+		answer([view({ device: "sda" })], boxes(false), [
+			drive({ path: "/dev/sda", key: "c".repeat(16) }),
+		]);
+		const { frame } = await open();
+		const here = await within(frame).findByRole("region", { name: "Drives" });
+		await within(here).findByText(/sda ·/);
+		await waitFor(() => expect(api.disk.health.list.query).toHaveBeenCalled());
+		await act(async () => {});
+		expect(within(here).queryByText("Healthy")).toBeNull();
+		expect(within(here).queryByText("Wear")).toBeNull();
+	});
+
+	it("shows no old temperature as current when the last reading failed", async () => {
+		answer(
+			[view({ over: { state: "failed", readAt: at(1, 21, 40) } })],
+			boxes(false),
+		);
+		const { frame } = await open();
+		const here = await cardOf(frame, "Drives");
+		expect(within(here).queryByText("38 °C")).toBeNull();
+		expect(within(here).getByText("Unknown")).toBeTruthy();
+		expect(within(here).getByText("last read yesterday at 21:40")).toBeTruthy();
+	});
+
+	it("shows no stored temperature as current before the drive was asked again", async () => {
+		answer(
+			[view({ over: { state: null, readAt: at(1, 21, 40) } })],
+			boxes(false),
+		);
+		const { frame } = await open();
+		const here = await cardOf(frame, "Drives");
+		expect(within(here).queryByText("38 °C")).toBeNull();
+		expect(within(here).getByText("last read yesterday at 21:40")).toBeTruthy();
+	});
+
+	it("takes absurd hours of a drive without breaking, and the larger count of failed reads", () => {
+		const base = view();
+		const facts = base.facts as NonNullable<typeof base.facts>;
+		const odd = {
+			...base,
+			facts: {
+				...facts,
+				mediaErrors: null,
+				uncorrectable: 0,
+				reportedUncorrectable: 150,
+				powerOnHours: Number.MAX_SAFE_INTEGER,
+				selfTest: { passed: true, atHours: 0 },
+			},
+		};
+		expect(driveFacts(odd, "UTC")).toEqual(
+			expect.arrayContaining([
+				{ k: "Failed reads and writes", value: "150" },
+				{ k: "Last self-test", value: "Passed" },
+			]),
+		);
+	});
+
 	it("a box that is away keeps its values, marked as old", async () => {
 		const read = at(1, 21, 40);
 		answer(
@@ -482,13 +582,28 @@ describe("Disk > Drives, health", () => {
 	it("a sleeping drive says so; a box being updated says that", async () => {
 		const asleep = "The drive is asleep. neod does not wake it.";
 		answer(
-			[view({ health: "asleep", text: asleep }), view({ box: BOX })],
+			[
+				view({
+					health: "asleep",
+					text: asleep,
+					over: { state: "asleep", readAt: at(1, 14, 5) },
+				}),
+				view({ box: BOX }),
+			],
 			boxes(true, { away: { why: "updating", lastAt: null } }),
 		);
 		const { frame } = await open();
 		const here = await cardOf(frame, "Drives on neo-host");
 		expect(within(here).getByText("Asleep")).toBeTruthy();
-		expect(within(here).getByText(asleep)).toBeTruthy();
+		expect(
+			within(here).getByText(
+				"Asleep, last read yesterday at 14:05. neod does not wake it.",
+			),
+		).toBeTruthy();
+		// what was measured then is not the temperature of now
+		expect(within(here).queryByText("38 °C")).toBeNull();
+		expect(within(here).getByText("Unknown")).toBeTruthy();
+		expect(within(here).getByText("last read yesterday at 14:05")).toBeTruthy();
 		const second = await cardOf(frame, "Drives on box-2");
 		expect(within(second).getByText("box-2 is being updated")).toBeTruthy();
 		expect(

@@ -60,6 +60,7 @@ function run(
 	let state: MeterState | null = null;
 	const intervals: MeterInterval[] = [];
 	let held = 0;
+	let refused = 0;
 	for (const look of looks) {
 		const step: ReturnType<typeof advance> = advance(
 			state,
@@ -71,8 +72,9 @@ function run(
 		state = MeterState.parse(JSON.parse(JSON.stringify(step.state)));
 		intervals.push(...step.intervals);
 		if (step.held) held += 1;
+		if (step.refused) refused += 1;
 	}
-	return { intervals, held, state: state as MeterState };
+	return { intervals, held, refused, state: state as MeterState };
 }
 
 const sum = (
@@ -239,6 +241,48 @@ describe("advance", () => {
 		);
 		expect(intervals[0]?.groups).toEqual([]);
 		expect(system(intervals).write).toBe(100);
+	});
+
+	test("more than 20 GB a second cannot be true: the interval counts as 0, and counting goes on from it", () => {
+		const huge = 8e15;
+		const at = (drive: number, app: number) => ({
+			disks: { sda: [0, drive] as [number, number] },
+			groups: {
+				"system.slice": { io: { sda: [0, app] as [number, number] } },
+				[SERVICE]: { io: { sda: [0, app] as [number, number] } },
+			},
+		});
+		const { intervals, refused, state } = run([
+			{ up: HOUR, ...at(100, 100) },
+			{ up: HOUR + MIN, ...at(huge, huge) },
+			{ up: HOUR + 2 * MIN, ...at(huge + 500, huge + 400) },
+		]);
+		expect(refused).toBe(1);
+		expect(drive(intervals).write).toBe(500);
+		expect(app(intervals, SERVICE).write).toBe(400);
+		expect(rows(intervals).write).toBe(500);
+		expect(state.debt.system).toEqual({ read: 0, write: 0 });
+	});
+
+	test("a fast drive is counted: 7 GB a second for a minute", () => {
+		const { intervals, refused } = run([
+			{ up: HOUR, disks: { sda: [0, 0] } },
+			{ up: HOUR + MIN, disks: { sda: [420e9, 420e9] } },
+		]);
+		expect(refused).toBe(0);
+		expect(drive(intervals).write).toBe(420e9);
+	});
+
+	test("drives that are gone do not pile up in the state", () => {
+		const { state } = run(
+			Array.from({ length: 100 }, (_, i) => ({
+				up: HOUR + i * MIN,
+				disks: { [`sd${i}`]: [0, 1] as [number, number] },
+			})),
+		);
+		expect(Object.keys(state.disks)).toHaveLength(33);
+		expect(state.disks.sd99).toBeDefined();
+		expect(state.disks.sd98).toBeDefined();
 	});
 
 	test("a drive pulled and plugged in again counts from 0, also in the cgroups, whatever its numbers", () => {

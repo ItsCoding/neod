@@ -101,6 +101,8 @@ export function selfTestText(
 		return word;
 	const ran =
 		view.readAt - Math.max(0, facts.powerOnHours - test.atHours) * 3_600_000;
+	// hours no drive has been on (a wrong answer of a drive or a box) give no date
+	if (ran < 0) return word;
 	return `${word}, about ${dateText(ran, timeZone)}`;
 }
 
@@ -111,7 +113,12 @@ export function driveFacts(
 ): { k: string; value: string }[] {
 	const facts = view.facts;
 	if (facts === null || view.health === "nodata") return [];
-	const errors = facts.mediaErrors ?? facts.uncorrectable;
+	// 198 and 187 count some of the same, so the larger one and not the sum
+	const ata = [facts.uncorrectable, facts.reportedUncorrectable].filter(
+		(n) => n !== null,
+	);
+	const errors =
+		facts.mediaErrors ?? (ata.length > 0 ? Math.max(...ata) : null);
 	const rows: [string, string | null][] = [
 		[
 			"Powered on",

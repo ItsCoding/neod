@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DiskCounters, DriveList } from "@neo/shared";
 import Database from "better-sqlite3";
+import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -14,7 +15,8 @@ import {
 	diskProgramDay,
 } from "../db/schema.js";
 import { driveKey } from "./contract.js";
-import { type BoxSource, DiskUseService } from "./service.js";
+import { type BoxSource, DiskUseService, FLUSH_EVERY_MS } from "./service.js";
+import { DiskUseStore } from "./store.js";
 
 // The counting over time: neod restarting, a box restarting or away, a busy database, a new day, what is pruned and removed, and
 // what it writes.
@@ -45,6 +47,7 @@ class Pretend {
 	names: { id: string; name: string; project: string | null }[] = [];
 	drivesFail = false;
 	countersFail = false;
+	containersFail = false;
 	asked = { drives: 0, containers: 0 };
 
 	/** `bytes` written by a cgroup (and its slice) to the drive. */
@@ -133,6 +136,7 @@ class Pretend {
 			},
 			containers: async () => {
 				this.asked.containers += 1;
+				if (this.containersFail) throw new Error("Docker is not ready");
 				return this.names;
 			},
 		};
@@ -529,7 +533,7 @@ describe("DiskUseService", () => {
 				})
 				.run();
 		}
-		pass(MIN);
+		pass(FLUSH_EVERY_MS);
 		service.flush();
 		expect(
 			db
@@ -559,6 +563,202 @@ describe("DiskUseService", () => {
 				.all()
 				.map((r) => r.day),
 		).toEqual(["2026-11-20"]);
+	});
+
+	test("a clock far ahead after a boot deletes nothing: the first prune waits for a second flush", async () => {
+		const { db, time, make, pass } = rig();
+		db.insert(diskDriveDay)
+			.values({ box: "local", drive: "a", day: "2026-12-01" })
+			.run();
+		db.insert(diskDrive)
+			.values({
+				box: "local",
+				drive: "a",
+				driveId: "a",
+				seenAt: START,
+				ratingTb: 300,
+			})
+			.run();
+		const kept = () => [
+			db.select().from(diskDriveDay).all().length,
+			db.select().from(diskDrive).where(eq(diskDrive.drive, "a")).all().length,
+		];
+		time.wall += 5 * 365 * DAY;
+		const service = make();
+		await service.look("local");
+		expect(kept()).toEqual([1, 1]);
+		// the time is set, and two flushes later the pruning goes by it
+		time.wall -= 5 * 365 * DAY;
+		for (let i = 0; i < 3; i += 1) {
+			pass(FLUSH_EVERY_MS);
+			service.flush();
+		}
+		expect(kept()).toEqual([1, 1]);
+	});
+
+	test("nor after a restart of neod, where its first flush is already ten minutes in", async () => {
+		const { db, time, local, make, pass } = rig();
+		const before = make();
+		await before.look("local");
+		local.write(SERVICE, 1);
+		pass(MIN);
+		await before.look("local");
+		before.stop();
+		db.insert(diskDriveDay)
+			.values({ box: "local", drive: "a", day: "2026-12-01" })
+			.run();
+		const kept = () =>
+			db.select().from(diskDriveDay).where(eq(diskDriveDay.drive, "a")).all()
+				.length;
+		time.wall += 5 * 365 * DAY;
+		const after = make();
+		pass(FLUSH_EVERY_MS);
+		after.flush();
+		expect(kept()).toBe(1);
+		time.wall -= 5 * 365 * DAY;
+		for (let i = 0; i < 3; i += 1) {
+			pass(FLUSH_EVERY_MS);
+			after.flush();
+		}
+		expect(kept()).toBe(1);
+	});
+
+	test("today is left out of the rate, also when it is nearly over", async () => {
+		const { local, make, pass } = rig();
+		const service = make();
+		await service.look("local");
+		// 59 hours at 100 an hour, to 23:00 two days later
+		local.write(SERVICE, 5900);
+		pass(59 * HOUR);
+		await service.look("local");
+		expect(service.rate("local", driveKey("local", "ata-sda"), 30)).toEqual({
+			fullDays: 1,
+			bytesPerDay: 2400,
+		});
+	});
+
+	test("the time a day was covered is never stored as more than the day has", () => {
+		const { db } = rig();
+		const store = new DiskUseStore(db);
+		const sum = {
+			box: "local",
+			drive: "a",
+			day: "2026-12-20",
+			read: 0,
+			write: 1,
+			coveredMs: 2 * DAY,
+		};
+		const add = () =>
+			store.flush({ states: [], apps: [], days: [sum], drives: [] }, () => DAY);
+		const covered = () => db.select().from(diskDriveDay).get()?.coveredMs;
+		add();
+		expect(covered()).toBe(DAY);
+		add();
+		expect(covered()).toBe(DAY);
+	});
+
+	test("sums stop at the largest exact number", async () => {
+		const { db, local, make, pass } = rig();
+		const max = Number.MAX_SAFE_INTEGER;
+		const key = driveKey("local", "ata-sda");
+		db.insert(diskDrive)
+			.values({
+				box: "local",
+				drive: key,
+				driveId: "ata-sda",
+				seenAt: START,
+				ownBytes: max - 10,
+			})
+			.run();
+		for (const day of ["2026-12-19", "2026-12-20"])
+			db.insert(diskAppDay)
+				.values({
+					box: "local",
+					day,
+					appKind: "program",
+					app: "nginx",
+					part: "",
+					readBytes: 0,
+					writeBytes: max - 10,
+				})
+				.run();
+		const service = make();
+		await service.look("local");
+		local.write(SERVICE, 100);
+		pass(MIN);
+		await service.look("local");
+		const safe = () => {
+			expect(service.ownCount("local", key).bytes).toBe(max);
+			expect(service.appRows("local", 7).map((r) => r.writtenBytes)).toEqual([
+				max,
+			]);
+		};
+		safe();
+		service.flush();
+		safe();
+		expect(db.select().from(diskDrive).get()?.ownBytes).toBe(max);
+	});
+
+	test("a box with impossible counters is logged once and adds nothing", async () => {
+		const { boxes, online, logs, make, pass } = rig();
+		const box = new Pretend();
+		boxes.set(BOX, box);
+		online.add(BOX);
+		const service = make();
+		await service.look(BOX);
+		for (let i = 0; i < 3; i += 1) {
+			box.write(SERVICE, 8e15);
+			pass(MIN);
+			await service.look(BOX);
+		}
+		expect(written(service, BOX)).toEqual({});
+		expect(service.ownCount(BOX, driveKey(BOX, "ata-sda")).bytes).toBe(0);
+		expect(logs).toEqual([
+			`disk use of ${BOX}: a reading says more was written than can be true; it was not counted`,
+		]);
+	});
+
+	test("the ids of drives that are gone do not pile up", async () => {
+		const { db, local, make, pass } = rig();
+		const service = make();
+		await service.look("local");
+		for (let i = 0; i < 100; i += 1) {
+			local.disks.set("sda", { seq: i + 2, read: 0, write: 0 });
+			pass(MIN);
+			await service.look("local");
+		}
+		service.flush();
+		const state = db.select().from(diskCountState).get()?.state as {
+			drives: { ids: Record<string, string> };
+		};
+		expect(Object.keys(state.drives.ids)).toHaveLength(33);
+		expect(state.drives.ids["sda:101"]).toBe("ata-sda");
+	});
+
+	test("containers that cannot be named yet are waited for, ten minutes at most", async () => {
+		const { local, make, pass } = rig();
+		const service = make();
+		await service.look("local");
+		local.containersFail = true;
+		local.write(`system.slice/docker-${id("a")}.scope`, 100);
+		pass(MIN);
+		await service.look("local");
+		expect(written(service)).toEqual({});
+		local.containersFail = false;
+		local.names = [{ id: id("a"), name: "web-1", project: "web" }];
+		pass(MIN);
+		await service.look("local");
+		expect(written(service)).toEqual({ "stack:web/web-1": 100 });
+		local.containersFail = true;
+		local.write(`system.slice/docker-${id("b")}.scope`, 5);
+		for (let minute = 0; minute <= 10; minute += 1) {
+			pass(MIN);
+			await service.look("local");
+		}
+		expect(written(service)).toEqual({
+			"stack:web/web-1": 100,
+			"ended:": 5,
+		});
 	});
 
 	test("the rows of a removed box go; this server's stay", async () => {

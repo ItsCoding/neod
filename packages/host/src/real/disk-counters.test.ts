@@ -162,6 +162,13 @@ describe("the devices that count for Activity's rates", () => {
 		).toMatchObject({ ioReadBytes: 5, ioWriteBytes: 6 });
 	});
 
+	test("one round without the block devices goes by the last known ones: the rates do not jump", async () => {
+		const root = tree(encrypted());
+		const known = await ioDevices(root);
+		rmSync(join(root, "proc/diskstats"));
+		expect(await ioDevices(root)).toEqual(known);
+	});
+
 	test("where no drive is found, every line counts", async () => {
 		const files = standardTree();
 		delete files["proc/diskstats"];
