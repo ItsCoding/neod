@@ -576,12 +576,15 @@ export class ItemsService {
 		);
 	}
 
-	async points(id: string): Promise<RestorePointView[]> {
+	async points(
+		id: string,
+		opts?: { forSheet?: boolean },
+	): Promise<RestorePointView[]> {
 		const { driver } = this.driverOfItem(id);
 		// when the read begins: a backup that ends after this is not in the list and must not be called pruned for it
 		const readAt = this.deps.clock();
 		// a list that cannot be read throws here and changes nothing
-		const points = await driver.points(id);
+		const points = await driver.points(id, opts);
 		const ids = new Set(
 			points.flatMap((p) => (p.snapshotId ? [p.snapshotId] : [])),
 		);

@@ -11,6 +11,7 @@ import {
 	FilePath,
 	type MountName,
 	mountPointOf,
+	unnamedVolumeLabel,
 	type VolumeOwner,
 	type VolumePlace,
 	VolumeRef,
@@ -214,7 +215,7 @@ export function volumePlaces(input: {
 			label: !unnamed
 				? v.name
 				: first
-					? `${first.c.service ?? first.c.name} · ${first.target}`
+					? unnamedVolumeLabel(first.c.service ?? first.c.name, first.target)
 					: "Unnamed volume",
 			unnamed,
 			owner,
@@ -237,7 +238,10 @@ export function volumePlaces(input: {
 	return found
 		.map((one) =>
 			one.place.unnamed && one.container && (times.get(key(one)) ?? 0) > 1
-				? { ...one.place, label: `${one.container} · ${one.target}` }
+				? {
+						...one.place,
+						label: unnamedVolumeLabel(one.container, one.target as string),
+					}
 				: one.place,
 		)
 		.sort((a, b) => a.name.localeCompare(b.name));

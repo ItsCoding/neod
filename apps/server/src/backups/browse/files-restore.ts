@@ -30,6 +30,7 @@ import {
 	resticRun,
 	resticSnapshot,
 } from "../docker/restic.js";
+import { stillMounted, VolumeAt } from "../docker/unnamed.js";
 import { ASIDE_EXCLUDE } from "../folders/aside.js";
 import { GIVE_TO_NEO_SCRIPT } from "../folders/jobs.js";
 import { checkHostFolder } from "../folders/paths.js";
@@ -62,6 +63,10 @@ const Root = z.strictObject({
 	rels: z.array(z.string().min(1).max(4000)).min(1).max(100),
 	/** A bind mount of a stack (B8): the folder it is today; the job checks it again. */
 	bindSource: NormalisedAbsolutePath.optional(),
+	/** An unnamed volume: the one the service has at that path now, which is not the one the snapshot names; and what it is called. */
+	volume: VolumeName.optional(),
+	label: z.string().max(4400).optional(),
+	at: z.array(VolumeAt).max(20).optional(),
 });
 
 export const FilesRestoreParams = z.strictObject({
@@ -96,6 +101,8 @@ interface Mounted {
 	/** The folder or volume name restic's container gets. */
 	source: string;
 	type: "volume" | "bind";
+	/** An unnamed volume: the containers that had it at its path when the restore was planned. */
+	at?: VolumeAt[] | undefined;
 	/** What a person calls it in a message. */
 	label: string;
 }
@@ -243,12 +250,24 @@ export function createFilesRestoreJob(getDeps: () => BackupJobDeps) {
 								!VolumeName.safeParse(name).success
 							)
 								throw new Error("not a volume of the stack");
+							// Docker would make a volume that is gone anew: an unnamed one must be there before files are moved in it
+							const volume = root.volume;
+							if (
+								volume &&
+								!(await ctx.host.docker.volumes()).some(
+									(v) => v.name === volume,
+								)
+							)
+								throw new Error(
+									`${root.label ?? "the unnamed volume"} changed while the restore was starting; nothing was touched, start it again`,
+								);
 							mounted.push({
 								snapshotRoot: root.snapshotRoot,
 								rels: root.rels,
-								source: name,
+								source: volume ?? name,
 								type: "volume",
-								label: `the volume ${name}`,
+								label: root.label ?? `the volume ${name}`,
+								at: root.at,
 							});
 						}
 					} else throw new Error("neod is restored whole to replace it");
@@ -397,6 +416,25 @@ export function createFilesRestoreJob(getDeps: () => BackupJobDeps) {
 						});
 					ctx.step(at.stop, "done");
 				}
+
+				// a redeploy since the restore was planned leaves a volume behind, unused: asked right before anything is moved
+				for (const root of mounted)
+					if (
+						p.stack &&
+						root.at &&
+						!stillMounted(
+							p.stack.name,
+							await ctx.host.docker.containers({
+								project: p.stack.name,
+								all: true,
+							}),
+							root.source,
+							root.at,
+						)
+					)
+						throw new Error(
+							`${root.label} changed while the restore was starting; nothing was touched, start it again`,
+						);
 
 				ctx.step(at.aside, "running");
 				ctx.progress(null, "Move the replaced files aside");

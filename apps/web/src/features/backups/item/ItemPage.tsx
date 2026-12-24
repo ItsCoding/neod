@@ -57,7 +57,8 @@ function incompleteWords(item: BackupItemView): string {
 	if (
 		item.kind !== "server-project" &&
 		item.kind !== "server-container" &&
-		item.kind !== "server-folders"
+		item.kind !== "server-folders" &&
+		!item.missingGone?.length
 	)
 		return `Some parts are missing from the last backup: ${parts}`;
 	const gone = item.missingGone ?? [];

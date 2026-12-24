@@ -739,6 +739,15 @@ describe("the backup records (review 10, m-B, m-C)", () => {
 	test.each([
 		["a volume that is switched on", nothingToBackUp(true, false)],
 		["the project folder that is switched on", nothingToBackUp(false, true)],
+		[
+			"a volume without a name that is switched on (kept by its place, beside the others)",
+			JSON.stringify({
+				...JSON.parse(nothingToBackUp(false, false)),
+				unnamed: [
+					{ service: "web", path: "/data", enabled: true, name: "web_anon" },
+				],
+			}),
+		],
 	])(
 		"%s: the stack is not exempt and has no backup, so the check fails (even with neo's list from phase 1)",
 		(_name, config) => {

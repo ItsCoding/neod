@@ -183,6 +183,17 @@ eval $RUN -v $REPO:/repo:ro -v /var/tmp/restore:/restore "$IMAGE" -r /repo --no-
 unset RESTIC_PASSWORD
 ```
 
+A volume without a name of its own is listed as 64 characters under `/data`. The tags of the snapshot (the `Tags` column) say
+which service had it where: `at:<volume>:<container number>:<code>`, the code being the service and the path, base64url encoded.
+To read one:
+
+```sh
+echo '<code>' | tr -- '-_' '+/' | base64 -d; echo    # prints ["web","/data"]; a complaint about "invalid input" after it is harmless
+```
+
+Copy it back into the volume the service has at that path **now** (`docker inspect <container>`, under `Mounts`), which may have
+another name than the one in the backup.
+
 The files land under `/var/tmp/restore/data/...`. Check them there, copy what you need back into the volume or the project folder
 (with the stack stopped), and remove `/var/tmp/restore`. The container runs as the neo user, not as root: on most NAS shares root
 is squashed to `nobody` and could not read the repository. A count of `0 files/dirs` in the last line of restic's output means that

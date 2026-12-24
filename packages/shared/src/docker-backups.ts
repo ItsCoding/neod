@@ -68,13 +68,32 @@ export type DockerBackupSettingsPatch = z.infer<
 	typeof DockerBackupSettingsPatch
 >;
 
+/**
+ * Where a service of a stack has a volume: the compose service and the path inside its container. A volume Docker named itself is
+ * told by this, never by its name, which is another one whenever the container is made anew.
+ */
+export const StackVolumePlace = z.object({
+	service: z.string().min(1).max(100),
+	path: z.string().min(1).max(4096),
+});
+export type StackVolumePlace = z.infer<typeof StackVolumePlace>;
+
+export const StackBackupVolume = z.object({
+	name: VolumeName,
+	enabled: z.boolean(),
+	nfs: z.boolean(),
+	/** A volume without a name of its own: where it is. Its switch is kept for this place. */
+	mount: StackVolumePlace.optional(),
+	/** Read only: what such a volume is called on screen. */
+	label: z.string().max(4400).optional(),
+	/** Read only: no container of the service has a volume at that path now. */
+	gone: z.boolean().optional(),
+});
+export type StackBackupVolume = z.infer<typeof StackBackupVolume>;
+
 export const StackBackupConfig = z.object({
 	stack: StackName,
-	volumes: z
-		.array(
-			z.object({ name: VolumeName, enabled: z.boolean(), nfs: z.boolean() }),
-		)
-		.max(200),
+	volumes: z.array(StackBackupVolume).max(200),
 	projectDir: z.boolean(),
 	stopDuringBackup: z.boolean(),
 });

@@ -117,7 +117,10 @@ export const backupItemsRouter = router({
 	points: authedProcedure
 		.input(ItemIdInput)
 		.output(z.array(RestorePointView))
-		.query(({ ctx, input }) => itemsOf(ctx).points(input.id)),
+		// the list the screens show, with what only the server knows about restoring each one
+		.query(({ ctx, input }) =>
+			itemsOf(ctx).points(input.id, { forSheet: true }),
+		),
 
 	config: authedProcedure
 		.input(ItemIdInput)

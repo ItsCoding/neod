@@ -162,8 +162,10 @@ function Browser({
 		const out: Record<string, string> = {};
 		if (config.data?.kind === "stack")
 			for (const b of config.data.bindMounts) out[bindKey(b.source)] = b.source;
+		// unnamed volumes as the chosen backup says them, not as the app has them now
+		for (const v of point?.unnamed ?? []) out[v.name] = v.label;
 		return out;
-	}, [config.data]);
+	}, [config.data, point]);
 
 	if (points.isError)
 		return (

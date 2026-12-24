@@ -5,6 +5,7 @@ import {
 	type MountId,
 	type SafetyRef,
 } from "@neo/shared";
+import { VolumePlaceError } from "../backups/docker/unnamed.js";
 import type { WaitResult } from "../jobs/wait.js";
 import type { LocalPin, PinResult } from "./local-pin.js";
 import type { Pipeline, PipelineContext, PipelineResult } from "./service.js";
@@ -60,6 +61,8 @@ export interface StackPipelineDeps {
 				label: string;
 				backupable: boolean;
 				inSelection: boolean;
+				/** The unnamed volumes of one place: the names they have now. */
+				volumes?: string[];
 			}[]
 		>;
 		backupBeforeUpdate(
@@ -126,14 +129,22 @@ class PinFailed extends Error {}
 const messageOf = (e: unknown): string =>
 	e instanceof Error ? e.message : String(e);
 
+/** The id of the unnamed volumes of one place (`backups/docker/unnamed.ts`). */
+const UNNAMED_ID = /^volume:unnamed-[0-9a-f]{16}$/;
+
 function itemsOf(
 	chosen: string[],
+	mounts: readonly { id: string; volumes?: string[] }[],
 ): Extract<SafetyRef, { kind: "restic" }>["items"] {
-	return chosen.map((id) =>
-		id === "project"
-			? { kind: "projectDir" as const }
-			: { kind: "volume" as const, name: id.slice("volume:".length) },
-	);
+	type Item = Extract<SafetyRef, { kind: "restic" }>["items"][number];
+	return chosen.flatMap((id): Item[] => {
+		if (id === "project") return [{ kind: "projectDir" }];
+		// an unnamed volume is put back by the name it had in this copy; the restore finds where it belongs then
+		const names = mounts.find((m) => m.id === id)?.volumes ?? [
+			id.slice("volume:".length),
+		];
+		return names.map((name) => ({ kind: "volume" as const, name }));
+	});
 }
 
 /**
@@ -265,6 +276,8 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 		let backupJob: string | null = null;
 		let backupOver = false;
 		let copy: Extract<SafetyRef, { kind: "restic" }> | null = null;
+		/** What the unnamed volumes of the copy are called, by name: the run never shows the name. */
+		const volumeWords = new Map<string, string>();
 
 		const stopIfCancelled = (): void => {
 			if (signal.aborted) throw new Cancelled();
@@ -439,6 +452,18 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 					};
 				}
 				const mounts = await d.backups.mountsOf(name);
+				for (const m of mounts)
+					for (const volume of m.volumes ?? [])
+						volumeWords.set(volume, m.label);
+				/** A part as the owner reads it, never its id; an unnamed volume by its place. */
+				const said = (id: string): string => {
+					if (id === "project") return "project folder";
+					if (!UNNAMED_ID.test(id)) return id.replace(/^volume:/, "volume ");
+					return (
+						mounts.find((m) => m.id === id)?.label ??
+						"an unnamed volume the app no longer has"
+					);
+				};
 				const choice = settings.backup.mounts;
 				const chosen: string[] = [];
 				const notBackedUp: string[] = [];
@@ -448,14 +473,19 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 						if (m.backupable) chosen.push(m.id);
 						// a volume the stack selected that cannot be backed up (NFS) is said, not left out silently; a bind is
 						// named by its label below
-						else if (!m.id.startsWith("bind:")) notBackedUp.push(m.id);
+						else if (!m.id.startsWith("bind:")) notBackedUp.push(said(m.id));
 					}
-				} else
+				} else {
 					for (const id of choice) {
 						const m = mounts.find((x) => x.id === id);
 						if (m?.backupable) chosen.push(id);
-						else notBackedUp.push(id);
+						else notBackedUp.push(said(id));
 					}
+					// the list was made earlier: what the stack's backups take and it does not name (a volume added since) is said
+					for (const m of mounts)
+						if (m.inSelection && m.backupable && !choice.includes(m.id))
+							notBackedUp.push(said(m.id));
+				}
 				for (const m of mounts)
 					if (m.id.startsWith("bind:") && !notBackedUp.includes(m.label))
 						notBackedUp.push(m.label);
@@ -497,7 +527,7 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 					copy = {
 						kind: "restic",
 						snapshotId,
-						items: itemsOf(chosen),
+						items: itemsOf(chosen, mounts),
 						notBackedUp,
 					};
 					rec.safety(copy);
@@ -599,24 +629,50 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 					await waitOk(jobId, ACTION_MS, "The stop");
 				});
 				stopped = false;
-				if (copy) {
-					for (const part of copy.items) {
-						const label =
-							part.kind === "volume" ? `volume ${part.name}` : "project folder";
-						await rec.step(`Rollback: restore the ${label}`, async (s) => {
-							const { jobId } = await d.backups.restore({
-								snapshotId: (copy as { snapshotId: string }).snapshotId,
-								stack: name as DockerRestoreInput["stack"],
-								item: part,
-								target: "in-place",
-								confirm: name,
-								opId: crypto.randomUUID(),
-							});
-							s.job(jobId);
-							await waitOk(jobId, RESTORE_MS, `The restore of the ${label}`);
-						});
-					}
-				}
+				type Part = NonNullable<typeof copy>["items"][number];
+				const labelOf = (part: Part) =>
+					part.kind === "volume"
+						? `volume ${volumeWords.get(part.name) ?? part.name}`
+						: "project folder";
+				const restorePart = async (
+					part: Part,
+					s: { job(jobId: string): void },
+				) => {
+					const label = labelOf(part);
+					const { jobId } = await d.backups.restore({
+						snapshotId: (copy as { snapshotId: string }).snapshotId,
+						stack: name as DockerRestoreInput["stack"],
+						item: part,
+						target: "in-place",
+						confirm: name,
+						opId: crypto.randomUUID(),
+					});
+					s.job(jobId);
+					await waitOk(jobId, RESTORE_MS, `The restore of the ${label}`);
+				};
+				/** Unnamed volumes the new version has no place for: they wait for the previous one. */
+				const later: Part[] = [];
+				for (const part of copy?.items ?? [])
+					await rec.step(
+						`Rollback: restore the ${labelOf(part)}`,
+						async (s) => {
+							try {
+								await restorePart(part, s);
+							} catch (error) {
+								if (
+									!(
+										part.kind === "volume" &&
+										volumeWords.has(part.name) &&
+										// a refusal about the volume itself: nothing was touched, and the previous revision may give it its place back
+										error instanceof VolumePlaceError
+									)
+								)
+									throw error;
+								later.push(part);
+								s.detail("Restored after the previous revision is deployed");
+							}
+						},
+					);
 				// The tag of a local image points to the new build: move it back to the one that ran before, or the previous
 				// revision would deploy the new build again.
 				if (pinState.pins.length > 0) {
@@ -645,6 +701,10 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 							"it waits for your approval on the stack's page: it asks for what was not allowed yet",
 						);
 				});
+				for (const part of later)
+					await rec.step(`Rollback: restore the ${labelOf(part)}`, (s) =>
+						restorePart(part, s),
+					);
 				await rec.step("Rollback: watch", async (s) => {
 					const health = await d.watch(name, signal, oneShot);
 					s.detail(health.healthy ? "Healthy" : (health.reason ?? "Unhealthy"));
