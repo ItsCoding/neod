@@ -22,8 +22,8 @@ const row = (files: Locator, name: string) =>
 const banner = (files: Locator) =>
 	files.getByRole("region", { name: "Remote files" });
 
-/** A click on the machine in the sidebar, or on the phone in the list of places. */
-const clickMachine = (files: Locator, name: string, phone: boolean) =>
+/** A click on the machine in the sidebar, or on the phone in the list of places: into its home folder. */
+const openMachine = (files: Locator, name: string, phone: boolean) =>
 	phone
 		? files
 				.getByRole("list", { name: "Machines" })
@@ -33,17 +33,6 @@ const clickMachine = (files: Locator, name: string, phone: boolean) =>
 				.getByRole("navigation", { name: "Machines" })
 				.getByRole("button", { name: new RegExp(`^${name}`) })
 				.click();
-
-/** Into the machine's home folder, from where Files lists the places. */
-async function openMachine(files: Locator, name: string, phone: boolean) {
-	await clickMachine(files, name, phone);
-	// the phone shows the machine's places first, as a saved server's
-	if (phone)
-		await files
-			.getByRole("list", { name: "Places" })
-			.getByRole("link", { name: /^Home/ })
-			.click();
-}
 
 /** Markdown opens as a preview; "Edit" there brings the editor. */
 async function openReadme(page: Page, files: Locator) {
@@ -104,6 +93,19 @@ test("a machine's files: from the group, edit and save, the question in /etc, an
 	await openMachine(files, MACHINE, isMobile);
 	await expect(banner(files)).toContainText(MACHINE);
 	await expect(banner(files)).toContainText("user@");
+	await expect(row(files, "README.md")).toBeVisible();
+
+	// on the phone Back from the home folder is the machine's places, with its "/"
+	if (isMobile) {
+		await page
+			.getByRole("button", { name: /^Back to (?!your files)/ })
+			.click();
+		const places = files.getByRole("list", { name: "Places" });
+		await expect(
+			places.getByRole("link", { name: new RegExp(`^${MACHINE} \\(/\\)`) }),
+		).toBeVisible();
+		await places.getByRole("link", { name: /^Home/ }).click();
+	}
 
 	const text = await openReadme(page, files);
 	await text.fill("changed in the machine\n");
@@ -183,18 +185,13 @@ test("a machine that is off says so, and 'Start machine' opens its files", async
 	await power(page, "stop", isMobile);
 	await gotoApp(page, "/files");
 	const files = appFrame(page, "files");
-	await clickMachine(files, MACHINE, isMobile);
+	await openMachine(files, MACHINE, isMobile);
 	await expect(
 		files.getByRole("heading", { name: `${MACHINE} is off` }),
 	).toBeVisible();
 	await expect(files.getByRole("navigation", { name: "Path" })).toHaveCount(0);
 	await files.getByRole("button", { name: "Start machine" }).click();
-	// the phone then shows the machine's places
-	await expect(
-		isMobile
-			? files.getByRole("list", { name: "Places" })
-			: row(files, "README.md"),
-	).toBeVisible({ timeout: 30_000 });
+	await expect(row(files, "README.md")).toBeVisible({ timeout: 30_000 });
 });
 
 test("a disk: its page, and 'Export disk…' with that disk", async ({
@@ -239,7 +236,7 @@ test.describe("with a second server", () => {
 		await firstRunSetup(page, server);
 		await gotoApp(page, "/files");
 		const files = appFrame(page, "files");
-		await clickMachine(files, "media-server", isMobile);
+		await openMachine(files, "media-server", isMobile);
 		await expect(
 			files.getByRole("heading", {
 				name: "Node.js is not installed in media-server",
