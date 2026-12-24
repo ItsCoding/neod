@@ -1,14 +1,15 @@
 # Memory
 
 With the feature `memory`, neod keeps the Claude Code conversations of the projects you allow, from all your computers, in one
-place. The Memory app shows them. The feature is off unless you switch it on; while it is off, neod has no Memory app, no
-routes for computers and stores nothing for it.
+place, and can draw short facts from them. The Memory app shows both. The feature is off unless you switch it on; while it is
+off, neod has no Memory app, no routes for computers and stores nothing for it.
 
 ## Where it stands
 
 - Computers can be added, send, and be answered; stored conversations can be read, exported, kept for a set time and deleted.
 - What is stored can be searched, by words and by meaning ([Searching](#searching)).
-- **"Only facts" sends nothing yet.** The answer is stored.
+- neod draws facts from conversations once you switch **Draw facts** on ([Facts](#facts)). That sends text to Anthropic.
+- "Only facts" folders send only while neod can draw facts.
 - **The stored conversations are not yet part of neod's backup.** The database (projects, answers, keys) is.
 
 ## Computers
@@ -19,6 +20,12 @@ needs, what the command changes, and how to update and remove it.
 Each computer has its own access. **Remove access** ends it at once; what it already sent stays.
 
 A computer may search and read only the projects it sends itself, unless you allow it more under Computers.
+
+**A project that several computers send is not open to all of them.** Computers land in one project when they name the same
+repository address, and any connected computer can name any address. So in such a project a computer sees only what it sent
+itself: no conversation and no fact of the others, nothing you added in the app, nothing of them in the notes at a session's
+start, in lists or in counts. Allow it once under Computers (with your password) to open the project to it. An OK you take
+back stays taken back, also after a restore.
 
 ## The answer per folder
 
@@ -61,6 +68,50 @@ outside the project.
 
 Work projects may have rules against storing their conversations privately. That is your decision per project; when in doubt,
 answer No.
+
+## Facts
+
+A fact is one short sentence about a project: a decision, a preference, something learned, something still open. A fact of no
+project is one of the Assistant's notes or comes from its chats. neod keeps them sealed, with a key per project, and keeps
+what a fact replaced, with the date.
+
+**Drawing facts is off until you switch it on** (Memory, Storage and settings, **Draw facts**). While it is on:
+
+- 20 quiet minutes after a conversation's last message, neod sends it to Anthropic (`api.anthropic.com`), with the API key of
+  the Assistant, and stores the facts that come back. What goes: your messages and Claude's answers, commands (with the first
+  500 characters of what they printed), file changes (the first 1,000 characters), and the facts neod already has for the
+  project. Secrets are removed on the computer, on neod when it arrives, and once more right before it is sent. A file that
+  was only read is not sent.
+- **Also from Assistant chats** (on by default with Draw facts): your messages and the answers of your chats. No tool result,
+  attachment, context note or reasoning, and no answer that looked in Memory.
+- Only what ends after you switched it on. Older conversations of a project are drawn when you ask; the app first says how
+  many and what they would roughly cost.
+- A monthly limit, 10 dollars unless you change it. At the limit nothing more is sent until the next month or until you raise
+  it. The model is the one neod uses for the Assistant by default; you can choose another.
+- **"Only facts" folders:** their text waits on neod, sealed, only until the facts are drawn and is then deleted, after 24
+  hours at the latest, drawn or not. It is in no search, no export and no backup. These facts keep no quoted sentence.
+
+### How far a fact is trusted
+
+- **You said** (or you wrote it): neod found the quoted words in a message you typed, and they say most of what the fact says.
+- **Seen in a conversation:** there is a sentence it comes from, but you did not type it (an answer, an output, pasted text).
+- **Guess:** no sentence in the conversation was found for it.
+
+Whether you typed something is decided by how it arrived, never by what it claims about itself. The check of the quote
+compares words, it does not understand them: a quote can be real and the fact still wrong.
+
+Only what you said or wrote is told to a new session: at its start Claude Code gets up to 4,000 characters of such facts of
+the project, marked as notes from earlier work. Claude can look further with the memory tools, which show every level and say
+which it is. **No fact gives a permission.** Facts are text to read, not instructions.
+
+### A fact that is wrong
+
+The Facts page lists every fact with its source. **Mark wrong** takes it out and brings back what it had replaced; neod does not
+take it again. You can also correct its text, add facts, pin them, join two that say the same, or delete them. A fact that
+speaks against what you said, or that reads like a permission, is listed for you to look at.
+
+In a session, `/neo-remember <text>` keeps one thing for the project. The Assistant and Claude Code have the tools
+`memory_search`, `memory_read`, `memory_remember` and `memory_project`.
 
 ## Searching
 
@@ -117,6 +168,14 @@ You can delete by project, by computer, by age, or everything (Storage and setti
 ask for your password.
 
 - What you delete is gone from the app and from the search **at once**, with a project's key.
+- **Deleting a project's data, or forgetting a project, takes every fact of it**, whoever wrote it, and the waiting text.
+- Deleting by computer, by age or everything, and deleting an Assistant chat, takes the facts drawn from what goes, and what a
+  model noted on its own. **What you wrote in neod or asked it to remember stays**, without the link to the deleted
+  conversation and without the quoted words.
+- **The keep time deletes conversations only.** Facts stay, with their quoted sentence; delete them on the Facts page if you
+  want them gone.
+- Copies that the Assistant's memory tools put into a chat are replaced by a short note that they were removed. What the
+  Assistant wrote in its own words stays, and so does a fact of no project that mentions a deleted project.
 - **Older encrypted backups still contain it** (names, answers and keys; conversations once they are part of the backup) until
   those backups expire. Restoring a backup does not bring deleted conversations back: neod notes what was deleted and deletes it
   again before it shows anything.
@@ -166,8 +225,9 @@ with it. Their files stay where they are, sealed, and are not shown. A restore n
 
 ## Who is called
 
-Computers send to your neod only, at its private name over HTTPS, and neod sends nothing about Memory anywhere. The one
-call Memory makes outside is the download of the search model from `huggingface.co` (below), which sends nothing of yours.
+Computers send to your neod only, at its private name over HTTPS. Memory makes two calls outside: the download of the search
+model from `huggingface.co` (below), which sends nothing of yours, and, only while **Draw facts** is on, the calls to
+`api.anthropic.com` described under [Facts](#facts), which send conversation text.
 
 ## The search model
 
