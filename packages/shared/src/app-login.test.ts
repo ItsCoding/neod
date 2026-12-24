@@ -9,8 +9,11 @@ import {
 	GuestPasskeyRef,
 	GuestShortName,
 	GuestView,
+	KeyRotate,
+	KeyRotated,
 	LOGIN_LABEL,
 	LoginPolicy,
+	OwnerDetails,
 	openings,
 	PersonEmail,
 	PersonShortName,
@@ -369,5 +372,40 @@ describe("an address as the screens show it", () => {
 				probes: [probe],
 			}).success,
 		).toBe(true);
+	});
+});
+
+describe("the owner's details and the pass key", () => {
+	test("the details are a short name, an e-mail or none, and a name", () => {
+		const details = {
+			shortName: "sam",
+			email: "sam@example.com",
+			displayName: "Sam",
+		};
+		expect(OwnerDetails.parse(details)).toEqual(details);
+		expect(OwnerDetails.safeParse({ ...details, email: null }).success).toBe(
+			true,
+		);
+		for (const bad of [
+			{ ...details, email: "" },
+			{ ...details, email: "not an address" },
+			{ ...details, shortName: "Sam" },
+			{ ...details, displayName: "x".repeat(101) },
+			{ ...details, password: "x" },
+		])
+			expect(OwnerDetails.safeParse(bad).success, JSON.stringify(bad)).toBe(
+				false,
+			);
+	});
+
+	test("a new key is asked for at once or not, and answers from when it signs", () => {
+		expect(KeyRotate.parse({ immediately: true })).toEqual({
+			immediately: true,
+		});
+		expect(KeyRotate.safeParse({}).success).toBe(false);
+		expect(KeyRotated.parse({ signsFrom: 5 })).toEqual({ signsFrom: 5 });
+		expect(KeyRotated.safeParse({ signsFrom: 5, kid: "k" }).success).toBe(
+			false,
+		);
 	});
 });

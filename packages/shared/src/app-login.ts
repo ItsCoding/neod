@@ -132,6 +132,24 @@ export type PersonView = z.infer<typeof PersonView>;
 
 const RouteId = z.string().regex(/^[a-z0-9]{12}$/);
 
+/** What apps are told about the owner (`appLogin.owner.get` and `.set`). */
+export const OwnerDetails = z.strictObject({
+	/** Apps keep their accounts by it. */
+	shortName: PersonShortName,
+	/** Null: none, and apps are told none. */
+	email: PersonEmail.nullable(),
+	/** One line without control characters; the server checks that and drops the space around it. */
+	displayName: z.string().max(100),
+});
+export type OwnerDetails = z.infer<typeof OwnerDetails>;
+
+/** A new key for the signed pass (`appLogin.key.rotate`). `immediately`: the old ones are gone at once. */
+export const KeyRotate = z.strictObject({ immediately: z.boolean() });
+export type KeyRotate = z.infer<typeof KeyRotate>;
+
+export const KeyRotated = z.strictObject({ signsFrom: z.number().int() });
+export type KeyRotated = z.infer<typeof KeyRotated>;
+
 /**
  * Who may open one address and, with `login`, what its sign-in asks (`network.gateway.route.set`). `policy` omitted: what is
  * stored stays. `widen`: the caller knows this opens the address to more, and the owner's password is asked. `confirmUnknown`:
