@@ -455,6 +455,8 @@ describe("search in the app", () => {
 			"Zebra",
 		);
 		// waking it up is no error either
-		expect((await app.session.mutate("memory.warm")).status).toBe(200);
+		expect((await app.session.mutate("memory.warm", undefined)).status).toBe(
+			200,
+		);
 	});
 });
