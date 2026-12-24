@@ -69,25 +69,40 @@ files, Ansible vaults, password databases, `/etc/shadow` and the like. A link co
 - A change to such a file is not sent. A file that was only read is kept as its name; of a search in it, not what was
   searched for.
 - A command that names such a file and does more than read it sends **its program's name only**: no command line, no output.
-- What such a file holds is also cut out where something else shows it, in what a command printed, in a message or in an
-  answer: the parts of a diff that belong to it (`git diff`, `git show`, `diff -r`, ...), the lines a search found in it, and
-  what stands under its name as a heading. Where it is not clear where such a part ends, more is cut.
+- **neod's plugin reads the project's secret files on the computer** (also those of the repository's other working trees)
+  and cuts what they hold from everything that is about to be sent: every line of them that appears whole, and every value
+  of 6 characters or more wherever it stands, also written as base64 or URL encoded. A value that is an ordinary word or
+  address (`true`, `localhost`, `3000`, the project's own name and the like) is cut only where its whole line appears. The
+  values are never stored, logged or sent, not even as a hash. They are read anew for every sending.
+- When such a file cannot be read, is larger than 256 KiB, or there are more than 200 files or 4 MiB of them, the output of
+  commands is held back and the conversation says so.
+- For values that are in no file any more (an old version in git, say): in what a command printed, a line `NAME=value` or
+  `NAME: value` with the name in capitals keeps the name and loses the value, on the computer and again on neod.
+- What stands under a secret file's name is cut too: the parts of a diff that belong to it (`git diff`, `git show`,
+  `diff -r`, ...), the lines a search found in it, and what stands under its name as a heading. Where it is not clear where
+  such a part ends, more is cut.
 - A command that prints the environment or a filled-in configuration (`env`, `printenv`, `set`, `export -p`,
   `docker compose config`, `docker inspect`, `systemctl show`, `kubectl get secret`, `helm template`, `terraform output`, a
   one-line program that reads the environment, and more of the kind) is kept without what it printed.
 
 ### What a command printed
 
-A command is judged by the places it names, also the folders of `cd`, `pushd`, `git -C`, `make -C`, `npm --prefix` and the
-like, and where their links lead. The strictest place counts.
+A command is judged by the places it reaches: the folders and files it names (`~` and `$HOME` are your home folder), the
+folders of `cd`, `pushd`, `git -C`, `make -C`, `npm --prefix` and the like, the folders a search walks through, and where
+links lead. The strictest place counts, and **what neod cannot say for certain counts as outside**.
 
-| It names | What is sent |
+| It reaches | What is sent |
 | --- | --- |
 | Only the project, other folders with a Yes, or `/usr`, `/bin`, `/sbin`, `/lib`, `/proc`, `/sys`, `/dev` | The command and what it printed |
-| The system's temporary folder (`/tmp` and the like), outside any git repository there | The command and what it printed |
-| `/etc` | The command, without what it printed |
-| Something neod cannot follow (a variable, `$(...)`, a folder answered No below a named one) | The command, without what it printed |
-| Anything else: a folder without a Yes, another git repository inside the project, `/opt`, `/srv`, `/var`, `/mnt`, `/Volumes`, the rest of your home folder, a folder added with `/add-dir` | **The program's name only** |
+| A temporary folder (`/tmp` and the like, not one inside your home folder), outside any git repository there | The command and what it printed |
+| `/etc`, or a folder that has a folder answered No below it | The command, without what it printed |
+| A folder without a Yes, another git repository inside the project without its own Yes, `/opt`, `/srv`, `/var`, `/mnt`, `/Volumes`, the rest of your home folder, a folder added with `/add-dir` | **The program's name only** |
+| Anything neod cannot say for certain (see below) | **The program's name only** |
+
+neod cannot say for certain what a command reaches when it has a variable other than your home folder, `$(...)` or
+backticks, an unquoted `*`, `?`, `[` or `{`, another user's `~name`, `eval` or `xargs`, `find -exec` with a program that
+reads, a program given on the line (`node -e`, `python -c`), or runs on another machine or in a container (`ssh`,
+`docker exec`, `kubectl exec`), or takes what it reads from elsewhere (`history`, the journal, the clipboard).
 
 A word in quotes that starts with `/` counts as a place only when its first folder exists on the computer, so `'/api/users'`
 or a search pattern is not one. A file that Claude changed or read outside the project is kept as its name only, also in
@@ -98,14 +113,24 @@ these rules held the output back.
 
 ### What these rules do not see
 
-- A command that shows a file without naming it (`cat .*`, `find . -exec cat {} +`, unpacking an archive) sends what it
-  printed; known forms of secrets are still removed.
-- What a command prints from a container or another machine is judged by the words of the command only.
-- **An answer that quotes a file Claude read elsewhere is sent as it was written**, with the quote, even if the file itself is
-  outside the project.
+Cutting by value and by name **finds much, not everything**. What still goes to neod:
+
+- A value that a program changed or split before showing it (cut into pieces, reversed, encrypted, compressed, written one
+  letter a line), or that stands in a picture.
+- A value that is only in a file with an ordinary name (`config.yaml`, a source file) and has no known shape and no name in
+  capitals next to it.
+- A value shorter than 6 characters, or an ordinary word or address, shown anywhere but as its whole line.
+- Secret files in folders the plugin does not look into (`node_modules`, `build`, `dist`, `target`, `.git`, `coverage`,
+  virtual environments and caches), outside the project, or deleted before the sending: what they held is caught only by
+  the other rules.
+- **An answer or a message that quotes something read elsewhere is sent as it was written**, also from a file outside the
+  project.
+- What a command prints that reads other places by itself (a script, a test run, `gh api`, `docker compose logs`) is judged
+  by the words of the command only.
 
 Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a
-second time on neod. **This finds much, not everything.** A secret with no known shape and no name next to it stays in.
+second time on neod. **This finds much, not everything.** A secret with no known shape, no name next to it and in no secret
+file stays in.
 
 Work projects may have rules against storing their conversations privately. That is your decision per project; when in doubt,
 answer No.
@@ -157,8 +182,11 @@ The index and the model stay when `memory` is switched off, until `uninstall.sh 
 - **A move takes what neod knows.** On the old place it removes only the files it has copied and checked (and what you have
   deleted), and folders only when they are empty. Anything else stays; the Storage page says how many files and how much
   space. A file with other content under a name neod is about to use is set aside as `…mem.kept`, not written over.
-- **The conversations are in neod's backup**, sealed as they are stored, from wherever they are. When they are on the NAS
-  and it does not answer, or a move is under way, the backup says that it lacks them and does not count as complete.
+- **The conversations are in neod's backup**, sealed as they are stored, from wherever they are. From the NAS, neod first
+  copies them to its own disk for the run and removes the copy after it, so a NAS that refuses root can be backed up. When
+  they cannot be read (all or some), there is no room for the copy, or a move or a restore is under way, the backup of
+  everything else goes through, says in its result and on Home that conversations are missing, and does not count as
+  complete: nothing older is removed.
 - Beside them, never backed up: the list of what was deleted and decided (`/var/lib/neo/memory-deletions/`), the search
   index (`/var/lib/neo/memory-index/`) and its model (`/var/lib/neo/memory-model/`).
 - **The search index holds readable text on neod's own disk, open only to neod and root, never on the NAS and never in the

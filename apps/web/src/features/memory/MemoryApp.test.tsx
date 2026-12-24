@@ -791,7 +791,7 @@ describe("storage and settings", () => {
 		expect(await text("240 MB")).toBeDefined();
 		expect(screen.getByText("3 sessions, compressed")).toBeDefined();
 		expect(screen.getByText("212 GB free")).toBeDefined();
-		expect(screen.getByText(/This finds much, not everything\./)).toBeDefined();
+		expect(screen.getByText(/This finds much, not everything:/)).toBeDefined();
 		expect(screen.getByText("Nothing chosen")).toBeDefined();
 		expect(
 			(

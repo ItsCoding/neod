@@ -601,10 +601,12 @@ function Cards({
 			</Section>
 
 			<Banner title="Secrets">
-				Known forms of keys, tokens, passwords and private keys are removed on
-				the computer, before anything is sent. This finds much, not everything.
-				The content of .env files and key files is never sent. An answer that
-				quotes a file Claude read is sent as it was written.
+				Known forms of keys, tokens, passwords and private keys, and what the
+				project’s .env files and key files hold, are removed on the computer
+				before anything is sent. This finds much, not everything: a value that a
+				program changed or split, that stands in a picture, or that is only in a
+				file with an ordinary name can still go. An answer that quotes any other
+				file Claude read is sent as it was written.
 			</Banner>
 
 			{open?.type === "move" ? (
