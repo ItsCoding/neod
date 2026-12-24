@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { NoteEditor } from "./Editor";
 import { installEditorDom } from "./test-dom";
+import { withoutOwnIds } from "./test-ids";
 import { FakeNotesServer } from "./test-socket";
 import { insertBlock, setBlockType } from "./transforms";
 
@@ -269,7 +270,9 @@ afterEach(() => {
 describe("elements of a later version", () => {
 	it("opens them in every place without changing or sending anything", async () => {
 		const seen = await open(PAGE);
-		expect(seen.content()).toEqual(asStored(PAGE));
+		expect(withoutOwnIds(seen.content(), asStored(PAGE))).toEqual(
+			asStored(PAGE),
+		);
 		expect(seen.sent).toHaveLength(0);
 	});
 
@@ -370,8 +373,8 @@ describe("elements of a later version", () => {
 				node.neoVoid ? node : { ...node, children: undefined },
 			);
 		expect(kept(content)).toEqual(kept(asStored(PAGE)));
-		expect(first.content()).toEqual(content);
-		expect(second.content()).toEqual(content);
+		expect(withoutOwnIds(first.content(), content)).toEqual(content);
+		expect(withoutOwnIds(second.content(), content)).toEqual(content);
 		const all = JSON.stringify(content);
 		expect(all.match(/typed /g)).toHaveLength(refs.length);
 		expect(all.match(/also /g)).toHaveLength(refs.length);
@@ -470,7 +473,9 @@ describe("elements of a later version", () => {
 		const original = later(
 			asStored([line("one"), box("top", { data: { deep: ["x"] } })]),
 		);
-		expect(found).toEqual([...original, ...original]);
+		// a pasted block gets an id of its own
+		const twice = [...original, ...original];
+		expect(withoutOwnIds(found, twice)).toEqual(twice);
 	});
 
 	it("stays when a block is inserted or merged beside it", async () => {

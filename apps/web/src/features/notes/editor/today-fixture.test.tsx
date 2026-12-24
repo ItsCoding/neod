@@ -14,6 +14,7 @@ import * as Y from "yjs";
 import { NoteEditor } from "./Editor";
 import { NotesEditorKit } from "./plugins";
 import { installEditorDom } from "./test-dom";
+import { withoutOwnIds } from "./test-ids";
 import { FakeNotesServer } from "./test-socket";
 
 const captured: { editor?: PlateEditor } = {};
@@ -158,7 +159,7 @@ describe("pages written before the upgrade, in the editor", () => {
 			const seen = await open((doc) => load(doc, page.id));
 			expect(seen.updates).toBe(0);
 			expect(seen.sameState).toBe(true);
-			expect(seen.children).toEqual(page.content);
+			expect(withoutOwnIds(seen.children, page.content)).toEqual(page.content);
 		},
 	);
 
@@ -188,10 +189,11 @@ describe("pages written before the upgrade, in the editor", () => {
 			});
 			expect(seen.updates).toBe(0);
 			expect(seen.sameState).toBe(true);
-			expect(seen.children).toEqual([
+			const expected = [
 				...page.content.slice(first, index + 1),
-				page.content.at(-1),
-			]);
+				page.content.at(-1) as Node,
+			];
+			expect(withoutOwnIds(seen.children, expected)).toEqual(expected);
 		},
 	);
 
@@ -206,10 +208,11 @@ describe("pages written before the upgrade, in the editor", () => {
 			const content = doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText);
 			content.delete(1, content.length - 1);
 		});
-		expect(seen.children).toEqual([
-			page.content[0],
+		const expected = [
+			page.content[0] as Node,
 			{ type: "p", children: [{ text: "" }] },
-		]);
+		];
+		expect(withoutOwnIds(seen.children, expected)).toEqual(expected);
 		expect(seen.updates).toBeGreaterThan(0);
 	});
 });

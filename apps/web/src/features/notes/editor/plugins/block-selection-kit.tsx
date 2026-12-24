@@ -39,6 +39,8 @@ export const BlockSelectionKit = [
 	BlockSelectionPlugin.configure(({ editor }) => ({
 		options: {
 			enableContextMenu: true,
+			// No selection area by finger (it would read the ids before they are repaired): a swipe scrolls.
+			areaOptions: { features: { touch: false, singleTap: { allow: false } } },
 			isSelectable: (element) =>
 				!getPluginTypes(editor, [KEYS.column, KEYS.codeLine, KEYS.td]).includes(
 					element.type,
