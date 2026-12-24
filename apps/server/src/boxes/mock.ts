@@ -1,5 +1,6 @@
 import { dirname } from "node:path";
 import {
+	createMockActivity,
 	createMockHelper,
 	type DockerDriver,
 	localShellSpawner,
@@ -82,9 +83,14 @@ export function mockTransportFor(o: {
 						base: dirname(o.stackProjects),
 					}).deps
 				: undefined;
+		// the box's own counters of disk use: its mock containers and machines
+		const activity = o.docker
+			? createMockActivity({ docker: o.docker, vm })
+			: undefined;
 		const transport = inProcessTransport({
 			ops: () =>
 				createAgentOps({
+					...(activity ? { diskCounters: () => activity.diskCounters() } : {}),
 					info: () =>
 						readBoxInfo({
 							...realInfoSources,

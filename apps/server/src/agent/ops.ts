@@ -12,6 +12,7 @@ import {
 	AGENT_OPS,
 	type BoxInfo,
 	BoxLoginUser,
+	type DiskCounters,
 	NeoError,
 } from "@neo/shared";
 import {
@@ -157,6 +158,8 @@ export interface AgentDeps {
 	/** `docker exec -it` under a pseudo-terminal, for `docker.shell`. */
 	containerShell?: DockerOpsDeps["shell"];
 	sweepLogins?: DockerOpsDeps["sweepLogins"];
+	/** The counters of this box's drives and cgroups (`disk.counters`). */
+	diskCounters?: () => Promise<DiskCounters>;
 }
 
 /** The events of several sources on one control session. */
@@ -223,9 +226,14 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 					);
 				return { loginUser: checked.data };
 			},
-			// declared and not built yet (drive health, `disk-use.ts` in @neo/shared)
+			// the counting of disk use on box 1: the same reader as for its own drives, without root
 			"disk.counters": async () => {
-				throw new NeoError("UNAVAILABLE", "Disk counters cannot be read yet");
+				if (!deps.diskCounters)
+					throw new NeoError(
+						"UNAVAILABLE",
+						"Disk counters cannot be read here",
+					);
+				return await deps.diskCounters();
 			},
 			"box.ping": async () => ({ t: deps.now() }),
 			"box.info": () => deps.info(),
