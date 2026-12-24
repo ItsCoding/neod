@@ -187,6 +187,34 @@ describe("when the container misbehaves", () => {
 		expect(held.kills.count).toBe(1);
 	});
 
+	test("a client that outlives its kill still reads as too slow, not as aborted", async () => {
+		const held = stub({ stdout: "NEOVOL1", hold: true });
+		// the driver closes the output under the read when the client does not end
+		const driver = {
+			...held.driver,
+			readVolume: (spec: never) => {
+				const child = held.driver.readVolume(spec) as ReturnType<
+					DockerDriver["readVolume"]
+				>;
+				return {
+					...child,
+					onExit: () => {},
+					kill: () =>
+						void held.out.destroy(new Error("The operation was aborted")),
+				};
+			},
+		} as typeof held.driver;
+		const slow = new VolumeFiles({
+			docker: driver,
+			image: () => IMAGE,
+			listMs: 50,
+		});
+		await expect(slow.list("v", "/")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringMatching(/too long/),
+		});
+	});
+
 	test("a listing that is far too large is refused", async () => {
 		const huge = stub({
 			stdout: `NEOVOL1 LIST\n${"E 81a4 1 1 61\n".repeat(400_000)}`,
