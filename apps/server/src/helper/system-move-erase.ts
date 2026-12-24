@@ -44,16 +44,22 @@ import {
 //     target. The disk must be the record's source by serial AND table id (never the `/dev` name), is not the system, holds nothing
 //     neod needs and has nothing mounted; the rule of `eligibility` is applied with only the lock of the old disk itself taken off.
 //  3. Methods, strongest first, each only where the drive says it supports it (every program runs in a transient unit with a fixed argv):
-//       NVMe: `nvme format --ses=1` (user data erase), `--ses=2` (cryptographic erase), then `nvme sanitize`;
+//       NVMe: `nvme format --ses=1` (user data erase), `--ses=2` (cryptographic erase), then `nvme sanitize`; a method that would
+//       reach other namespaces of the drive than the old disk is not used;
 //       SATA: ATA security erase (enhanced if offered) with the temporary password `neod`, unless the drive is frozen;
 //       any: `blkdiscard --secure`, `blkdiscard -z`, and last a zero fill with `dd`, in chunks, with the byte count.
-//     A method that fails goes to the next one; the one that worked is named in the answer and in the record.
+//     A method that fails goes to the next one; the one that worked is named in the answer and in the record. No program is told
+//     to ignore that the disk is in use, and before each one the helper asks the rule of `eligibility` again.
 //  4. `wipefs -a`, the firmware entries named `neod old disk` are deleted, and the record (`erased`, the method) is written LAST: a cut
 //     before it leaves a record that still says `kept`, and the operation can run again (the table is gone, so the disk is then known
 //     by its serial alone, only for this state).
 //
 // The temporary ATA password is put into the record BEFORE it is set on the drive (`ataPasswordSet`), so a run that was cut in between
 // can take it off again (`hdparm --security-disable neod`) or use it to finish the erase.
+
+/** `/dev/nvme0n1` -> `nvme0n1`, as nvme-cli names a device in its JSON. */
+const deviceName = (path: string): string =>
+	path.slice(path.lastIndexOf("/") + 1);
 
 const GIB = 2 ** 30;
 const ATA_PASSWORD = "neod";
@@ -168,6 +174,10 @@ export interface NvmeCaps {
 	sanCrypto: boolean;
 	sanBlock: boolean;
 	sanOverwrite: boolean;
+	/** The drive has room for one namespace only (NN = 1), so nothing but the disk that was chosen is on it. */
+	oneNamespace: boolean;
+	/** A Format, or a secure erase by Format, reaches every namespace of the drive (FNA bits 0 and 1). */
+	formatsAll: boolean;
 }
 
 export function parseNvmeIdCtrl(text: string): NvmeCaps | null {
@@ -191,16 +201,21 @@ export function parseNvmeIdCtrl(text: string): NvmeCaps | null {
 		sanCrypto: (san & 0x1) !== 0,
 		sanBlock: (san & 0x2) !== 0,
 		sanOverwrite: (san & 0x4) !== 0,
+		// An answer without NN says nothing: the drive is then taken to hold more.
+		oneNamespace: num("nn") === 1,
+		formatsAll: (fna & 0x3) !== 0,
 	};
 }
 
 /**
  * `sstat` of `nvme sanitize-log -o json`: its low three bits say how the sanitize ended (1 completed, 2 running, 3 failed, 4 completed
  * with deallocation of the media: also a success, many SSDs end this way). A sanitize that succeeded must never read as a failure, or
- * the next methods would write over an erased SSD for hours.
+ * the next methods would write over an erased SSD for hours. nvme-cli 2.13 puts the log under the name of the device it was asked for
+ * and writes the status as text, `{"nvme0n1":{"sstat":{"status":"(2) Sanitize in Progress."}}}`; a plain number is read as well.
  */
 export function sanitizeState(
 	text: string,
+	device = "",
 ): "done" | "running" | "failed" | null {
 	let json: unknown;
 	try {
@@ -209,12 +224,21 @@ export function sanitizeState(
 		return null;
 	}
 	if (typeof json !== "object" || json === null) return null;
-	const raw = (json as Record<string, unknown>).sstat;
+	const top = json as Record<string, unknown>;
+	const entry = top[device];
+	const raw =
+		typeof entry === "object" && entry !== null
+			? (entry as Record<string, unknown>).sstat
+			: top.sstat;
+	const field =
+		typeof raw === "object" && raw !== null
+			? (raw as Record<string, unknown>).status
+			: raw;
 	const sstat =
-		typeof raw === "number"
-			? raw
-			: typeof raw === "object" && raw !== null
-				? Number((raw as Record<string, unknown>).status)
+		typeof field === "number"
+			? field
+			: typeof field === "string"
+				? Number(/^\((\d+)\)/.exec(field)?.[1] ?? Number.NaN)
 				: Number.NaN;
 	if (!Number.isInteger(sstat)) return null;
 	const status = sstat & 7;
@@ -382,17 +406,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 				"This host runs from that disk. It cannot be erased.",
 			);
 
-		// The rule of the page, with only the lock of the old disk itself taken off: nothing mounted, no swap, no LVM/RAID/LUKS,
-		// not neod's data, not the machines' pool.
-		const released: Drive = {
-			...drive,
-			use: drive.use.filter((u) => u !== "old-system"),
-		};
-		const verdict = eligibility(released, {
-			...facts,
-			keptDisks: [],
-			keptReason: "",
-		});
+		const verdict = freeToErase(drive, facts);
 		if (!verdict.changeable)
 			throw new NeoError(
 				"CONFLICT",
@@ -400,6 +414,16 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			);
 		return { record, drive, list, facts, wiping: !tableOk && tableGone };
 	}
+
+	/**
+	 * The rule of the page, with only the lock of the old disk itself taken off: nothing mounted, no swap, no LVM/RAID/LUKS, not
+	 * neod's data, not the machines' pool.
+	 */
+	const freeToErase = (drive: Drive, facts: DriveFacts) =>
+		eligibility(
+			{ ...drive, use: drive.use.filter((u) => u !== "old-system") },
+			{ ...facts, keptDisks: [], keptReason: "" },
+		);
 
 	/** Why the first program of the method that is being tried failed (exit code and the last line it printed); empty while none did. */
 	let firstFailure = "";
@@ -421,8 +445,9 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 	}
 
 	/**
-	 * The disk behind `found.drive.path` is still the one that was checked: same serial, model, bus and size, not the system, nothing
-	 * mounted. Asked from lsblk again, as root, right before EVERY program that touches the disk and before every chunk of the zero
+	 * The disk behind `found.drive.path` is still the one that was checked: same serial, model, bus and size, and still free by the
+	 * whole rule of the page (not the system, nothing mounted, no swap, LVM, RAID or open volume: `dd`, `hdparm` and `nvme sanitize`
+	 * do not refuse a disk in use themselves). Asked from lsblk again, as root, right before EVERY program that touches the disk and before every chunk of the zero
 	 * fill, because the run lasts hours and the kernel may hand the name `/dev/sdb` to another drive meanwhile (a USB enclosure that
 	 * resets, a backup disk plugged in). Anything else stops the whole run: the next method is not tried on a name that might be
 	 * another disk. A drive that cannot be read fails closed.
@@ -463,9 +488,8 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		)
 			throw gone("its partition table is another one");
 		if (
-			now.facts.systemDisks.includes(d.path) ||
-			d.use.includes("system") ||
-			d.partitions.some((p) => p.mountpoints.length > 0)
+			d.partitions.some((p) => p.mountpoints.length > 0) ||
+			!freeToErase(d, now.facts).changeable
 		)
 			throw gone("it is in use now");
 	}
@@ -509,17 +533,29 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 				);
 			const caps = out.code === 0 ? parseNvmeIdCtrl(out.stdout) : null;
 			if (caps) {
-				if (caps.format)
-					candidates.push({ method: "nvme-format-user", ses: 1 });
-				if (caps.format && caps.crypto)
+				// A Format reaches one namespace unless the drive says all; a sanitize always reaches the whole drive. What lies in
+				// another namespace is another disk to this host, and nothing checked it.
+				const formatOk = caps.format && (caps.oneNamespace || !caps.formatsAll);
+				const sanact = caps.sanBlock
+					? 2
+					: caps.sanCrypto
+						? 4
+						: caps.sanOverwrite
+							? 3
+							: null;
+				if (formatOk) candidates.push({ method: "nvme-format-user", ses: 1 });
+				if (formatOk && caps.crypto)
 					candidates.push({ method: "nvme-format-crypto", ses: 2 });
-				if (caps.sanBlock)
-					candidates.push({ method: "nvme-sanitize", sanact: 2 });
-				else if (caps.sanCrypto)
-					candidates.push({ method: "nvme-sanitize", sanact: 4 });
-				else if (caps.sanOverwrite)
-					candidates.push({ method: "nvme-sanitize", sanact: 3 });
-				if (candidates.length === 0)
+				if (sanact !== null && caps.oneNamespace)
+					candidates.push({ method: "nvme-sanitize", sanact });
+				if (
+					(caps.format && !formatOk) ||
+					(sanact !== null && !caps.oneNamespace)
+				)
+					notes.push(
+						"the drive can hold more than one namespace, so a firmware erase that would reach all of them is not used",
+					);
+				else if (candidates.length === 0)
 					notes.push("the drive offers no firmware erase");
 			} else if (installed) {
 				notes.push("the drive did not tell what erase it supports");
@@ -578,7 +614,9 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			found,
 			{
 				file: deps.bins.nvme,
-				args: ["format", path, `--ses=${ses}`, "--force"],
+				// No --force: nvme-cli 2.13 then opens the disk for itself alone (a disk in use is refused) and waits 10 seconds,
+				// with no question to answer. With it, both the refusal and the wait are gone.
+				args: ["format", path, `--ses=${ses}`],
 				timeoutMs: 2 * HOUR,
 				label: "nvme format",
 			},
@@ -598,7 +636,9 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			found,
 			{
 				file: deps.bins.nvme,
-				args: ["sanitize", path, `--sanact=${sanact}`, "--force"],
+				// nvme-cli 2.13 has no --force here (an unknown option ends it before it starts), asks nothing, and does not open the
+				// disk for itself alone: the check right before it (`pin`) is what keeps a disk in use out.
+				args: ["sanitize", path, `--sanact=${sanact}`],
 				timeoutMs: 10 * 60_000,
 				label: "nvme sanitize",
 			},
@@ -626,7 +666,8 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 				},
 				true,
 			);
-			const state = log.code === 0 ? sanitizeState(log.stdout) : null;
+			const state =
+				log.code === 0 ? sanitizeState(log.stdout, deviceName(path)) : null;
 			if (state === "done") return true;
 			if (state === "failed") return false;
 			if (state === null) {

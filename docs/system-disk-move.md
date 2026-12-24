@@ -543,11 +543,16 @@ Then, in the panel: **Disk > Drives**, the card with the badge `Old system disk`
 (model, size, serial), tells you the way back ends, and lists the methods in the order it tries them. It stops at the first that works:
 
 1. NVMe: format with user-data erase, then format with cryptographic erase, then NVMe sanitize (each only where the drive says it supports it).
+   A sanitize reaches the whole drive, so it is used only on a drive that has room for one namespace; so is a format on a drive that says a
+   format reaches all of its namespaces.
 2. SATA: the drive's own secure erase (the enhanced one when offered), unless the drive is "frozen". For a moment the drive has the temporary password `neod`, which is recorded first so that
    a stop in between can be put right.
 3. A secure discard of every block (`blkdiscard --secure`).
 4. A discard with zeroes (`blkdiscard -z`).
 5. A zero fill with `dd`. **This is the weakest:** an SSD keeps some blocks aside, and zeros do not reach them.
+
+**The firmware erase (1 and 2) has not been tried on a real drive yet.** The commands were checked against the source of the programs, not
+against hardware. A method that fails goes to the next one, and the result names the one that worked.
 
 Type the device name (for example `sda`), confirm with your sign-in, and wait. A firmware erase takes minutes. A zero fill of a big disk
 takes hours. At the end the dialog names the method that worked.

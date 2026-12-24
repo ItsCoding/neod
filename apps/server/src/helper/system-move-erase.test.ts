@@ -151,8 +151,8 @@ const hdparm = (over: {
 			over.enhanced === false ? "" : "\t\tsupported: enhanced erase\n",
 		);
 
-const NVME_IDCTRL = (oacs: number, fna: number, sanicap: number) =>
-	JSON.stringify({ oacs, fna, sanicap });
+const NVME_IDCTRL = (oacs: number, fna: number, sanicap: number, nn = 1) =>
+	JSON.stringify({ oacs, fna, sanicap, nn });
 
 interface Rig {
 	deps: EraseDeps;
@@ -417,7 +417,7 @@ describe("NVMe", () => {
 		expect(out).toMatchObject({ ok: true, method: "nvme-format-user" });
 		expect(destructive(r)).toEqual([
 			"record kept started",
-			"nvme format /dev/sda --ses=1 --force",
+			"nvme format /dev/sda --ses=1",
 			"wipefs -a /dev/sda",
 			"record erased nvme-format-user",
 		]);
@@ -437,7 +437,7 @@ describe("NVMe", () => {
 		expect(out.note).toMatch(
 			/tried before without success: NVMe format with user-data erase/i,
 		);
-		expect(r.events).toContain("nvme format /dev/sda --ses=2 --force");
+		expect(r.events).toContain("nvme format /dev/sda --ses=2");
 	});
 
 	it("sanitize when there is no format, polled until done", async () => {
@@ -460,7 +460,7 @@ describe("NVMe", () => {
 		const out = await erase(r);
 		expect(out.method).toBe("nvme-sanitize");
 		expect(polls).toBe(3);
-		expect(r.events).toContain("nvme sanitize /dev/sda --sanact=2 --force");
+		expect(r.events).toContain("nvme sanitize /dev/sda --sanact=2");
 		expect(r.state.now).toBe(T0 + 2000);
 	});
 
@@ -477,7 +477,7 @@ describe("NVMe", () => {
 		});
 		const out = await erase(r);
 		expect(out.method).toBe("blkdiscard-secure");
-		expect(r.events).toContain("nvme sanitize /dev/sda --sanact=4 --force");
+		expect(r.events).toContain("nvme sanitize /dev/sda --sanact=4");
 	});
 
 	it("no nvme-cli: the note says so and the discard runs", async () => {
@@ -1196,6 +1196,8 @@ describe("the pieces", () => {
 			sanCrypto: true,
 			sanBlock: true,
 			sanOverwrite: true,
+			oneNamespace: true,
+			formatsAll: false,
 		});
 		expect(parseNvmeIdCtrl("not json")).toBeNull();
 		expect(parseNvmeIdCtrl(NVME_IDCTRL(0, 0, 0))?.format).toBe(false);
@@ -1634,4 +1636,148 @@ describe("fix round 2: sanitize, the pinned identity, the program's own words", 
 		expect(parsed.success).toBe(true);
 		expect(parsed.success && parsed.data.eraseDriveId).toBe("old-id");
 	});
+});
+
+describe("the NVMe programs as nvme-cli 2.13 (Debian 13) takes them", () => {
+	const nvmeDrive = () => drive({ bus: "nvme", path: "/dev/sda" });
+	const nvme = (
+		idctrl: string,
+		exec: (
+			call: ExecCall,
+		) => { code: number; stdout?: string } | undefined = () => undefined,
+	) =>
+		rig({
+			drives: [nvmeDrive(), newDisk()],
+			exec: (call) =>
+				call.args[0] === "id-ctrl" ? { code: 0, stdout: idctrl } : exec(call),
+		});
+	/** `nvme sanitize-log <dev> --output-format=json` of 2.13: under the device's name, the status as text. */
+	const log213 = (status: string) =>
+		JSON.stringify({
+			sda: {
+				sprog: 65535,
+				sstat: { global_erased: 1, no_cmplted_passes: 0, status },
+				cdw10_info: 2,
+			},
+		});
+
+	it("no program is told to go on with a disk that is in use, and `sanitize` gets no option it does not have", async () => {
+		const r = nvme(NVME_IDCTRL(0x6, 0x4, 0x2), (c) =>
+			c.args[0] === "sanitize-log"
+				? {
+						code: 0,
+						stdout: log213("(3) Most Recent Sanitize Command Failed."),
+					}
+				: c.args[0] === "format"
+					? { code: 1 }
+					: undefined,
+		);
+		await erase(r);
+		const sent = r.events.filter((e) => /^nvme (format|sanitize) /.test(e));
+		expect(sent).toEqual([
+			"nvme format /dev/sda --ses=1",
+			"nvme format /dev/sda --ses=2",
+			"nvme sanitize /dev/sda --sanact=2",
+		]);
+	});
+
+	it("a sanitize is followed by the log as 2.13 writes it", async () => {
+		let polls = 0;
+		const r = nvme(NVME_IDCTRL(0, 0, 0x2), (c) => {
+			if (c.args[0] !== "sanitize-log") return undefined;
+			polls += 1;
+			return {
+				code: 0,
+				stdout: log213(
+					polls < 5
+						? "(2) Sanitize in Progress."
+						: "(1) Most Recent Sanitize Command Completed Successfully.",
+				),
+			};
+		});
+		const out = await erase(r);
+		expect(out.method).toBe("nvme-sanitize");
+		expect(polls).toBe(5);
+		expect(r.events.some((e) => /^(blkdiscard|dd )/.test(e))).toBe(false);
+	});
+
+	it("sanitizeState reads the entry of the device it asked for, and no other", () => {
+		expect(sanitizeState(log213("(2) Sanitize in Progress."), "sda")).toBe(
+			"running",
+		);
+		expect(sanitizeState(log213("(4) Done, not deallocated."), "sda")).toBe(
+			"done",
+		);
+		expect(
+			sanitizeState(log213("(3) Most Recent Sanitize Command Failed."), "sda"),
+		).toBe("failed");
+		expect(
+			sanitizeState(log213("(0) Never been sanitized."), "sda"),
+		).toBeNull();
+		expect(sanitizeState(log213("(1) Completed."), "nvme1n1")).toBeNull();
+	});
+
+	it.each([
+		["a drive with room for more namespaces", NVME_IDCTRL(0x6, 0x5, 0x2, 32)],
+		[
+			"a drive that does not say how many",
+			JSON.stringify({ oacs: 0x6, fna: 0x6, sanicap: 0x2 }),
+		],
+	])(
+		"%s is not formatted or sanitized as a whole: the old disk alone is discarded",
+		async (_name, idctrl) => {
+			const r = nvme(idctrl);
+			const out = await erase(r);
+			expect(out.method).toBe("blkdiscard-secure");
+			expect(r.events.some((e) => /^nvme (format|sanitize)/.test(e))).toBe(
+				false,
+			);
+			expect(out.note).toMatch(/more than one namespace/);
+		},
+	);
+
+	it("a Format that reaches one namespace only is still used on such a drive, a sanitize is not", async () => {
+		const r = nvme(NVME_IDCTRL(0x6, 0x4, 0x2, 32));
+		const plan = await r.module.ops["system-move.erase-plan"](ARGS);
+		expect(plan.methods.filter((m) => m.startsWith("nvme-"))).toEqual([
+			"nvme-format-user",
+			"nvme-format-crypto",
+		]);
+		expect(plan.note).toMatch(/more than one namespace/);
+	});
+
+	// `dd`, `hdparm` and `nvme sanitize` open a disk that is in use without a word: the check before each of them has to see it
+	it.each([
+		["used as swap", "swap"],
+		["a physical volume of LVM", "lvm"],
+		["a member of a RAID array", "raid"],
+		["holding an open encrypted volume", "luks"],
+	] as const)(
+		"a disk that is %s by the time of the program is not written to",
+		async (_name, use) => {
+			const r = nvme(NVME_IDCTRL(0, 0, 0x2));
+			let reads = 0;
+			r.deps.readDrives = async () => {
+				reads += 1;
+				return {
+					list: {
+						drives: [
+							drive({
+								bus: "nvme",
+								path: "/dev/sda",
+								...(reads > 2 ? { use: ["old-system", use] } : {}),
+							}),
+							newDisk(),
+						],
+						at: T0,
+					},
+					facts: FACTS,
+				};
+			};
+			await expect(erase(r)).rejects.toThrow(/it is in use now/);
+			expect(
+				r.events.some((e) => /^(nvme sanitize|blkdiscard|dd |wipefs)/.test(e)),
+			).toBe(false);
+		},
+	);
 });
