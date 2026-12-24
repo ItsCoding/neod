@@ -696,18 +696,25 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 				grace: number;
 				isKept: (n: string) => boolean;
 			}[] = [];
+			// read once for the whole listing: a query for each of thousands of names would hold neod up
+			const stored = new Set(
+				deps.db
+					.select({ name: noteFile.storedName })
+					.from(noteFile)
+					.all()
+					.map((row) => row.name),
+			);
 			const collect = async (
 				dir: string,
 				pattern: RegExp,
 				grace: number,
 				isKept: (n: string) => boolean,
 			) => {
-				const names = (await io(() => readdir(joinInside(root, dir)))).slice(
-					0,
-					SWEEP_MAX_ENTRIES,
-				);
+				// every name is looked at; the limit is on what one look handles, so that nothing hides behind the known files
+				const names = (await io(() => readdir(joinInside(root, dir))))
+					.filter((name) => pattern.test(name) && !stored.has(name))
+					.slice(0, SWEEP_MAX_ENTRIES);
 				for (const name of names) {
-					if (!pattern.test(name) || isKept(name)) continue;
 					const info = await io(() => lstat(joinInside(root, dir, name))).catch(
 						() => null,
 					);

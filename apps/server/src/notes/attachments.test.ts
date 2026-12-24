@@ -677,6 +677,30 @@ describe("the sweep", () => {
 		expect(aside()[`files/${name}`]).toEqual(Buffer.from("earlier"));
 	});
 
+	test("a leftover behind thousands of known files is still found", async () => {
+		await put(PNG);
+		const filesDir = join(root, "files");
+		const row = db
+			.select()
+			.from(noteFile)
+			.get() as typeof noteFile.$inferSelect;
+		db.transaction((tx) => {
+			for (let i = 0; i < 2100; i++) {
+				const storedName = `${String(i).padStart(32, "0")}.png`;
+				tx.insert(noteFile)
+					.values({ ...row, id: `k${String(i).padStart(11, "0")}`, storedName })
+					.run();
+				writeFileSync(join(filesDir, storedName), "x");
+			}
+		});
+		const leftover = `${"f".repeat(32)}.png`;
+		writeFileSync(join(filesDir, leftover), PNG);
+		old(join(filesDir, leftover));
+		now = 10_000_000;
+		expect(await att.sweep()).toEqual({ rows: 0, files: 1 });
+		expect(aside()).toEqual({ [`files/${leftover}`]: PNG });
+	});
+
 	test("files that no row names are set aside when they are old; young ones, odd names and rows' files stay", async () => {
 		await put(PNG);
 		const kept = filesOnDisk()[0] as string;
