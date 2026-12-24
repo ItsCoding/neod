@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import { blankAssignments, valueCutter } from "./memory-values.js";
 
 // Made-up files and values only. No value has a shape or a name that gives it away: only the file it stands in does.
@@ -369,5 +369,83 @@ describe("the net for names in capitals, behind what programs put before a line"
 		expect(out).not.toContain("VALUE");
 		expect(out).toContain("UPSTREAM_DSN");
 		expect(blankAssignments(out)).toBe(out);
+	});
+});
+
+describe("less usual shapes", () => {
+	it.each([
+		[
+			"Kubernetes, in base64",
+			"/p/secrets.yaml",
+			"data:\n  DB_PASS: UXY3dHVsaXA5eA==\n",
+			"Qv7tulip9x",
+		],
+		[
+			"Docker's settings, user and password in base64",
+			"/h/.docker/config.json",
+			'{"auths":{"r.example.com":{"auth":"bWU6UXY3dHVsaXA5eA=="}}}',
+			"Qv7tulip9x",
+		],
+		["fish", "/p/.env", "set -gx DB_PASS Qv7tulip9x", "Qv7tulip9x"],
+		[
+			"fish, with signs",
+			"/p/.env",
+			"set -gx DB_PASS Qv7:tulip=9x==",
+			"Qv7:tulip=9x==",
+		],
+		["PHP", "/p/secrets.txt", "'api_key' => 'Qv7tulip9x',", "Qv7tulip9x"],
+		[
+			"XML",
+			"/p/secrets.xml",
+			"<a><password>Qv7&amp;&lt;tulip&gt;</password></a>",
+			"Qv7&<tulip>",
+		],
+		[
+			"XML, as an attribute",
+			"/p/secrets.xml",
+			'<add key="DB_PASS" value="Qv7&quot;tulip" />',
+			'Qv7"tulip',
+		],
+		[
+			"YAML with a quote in it",
+			"/p/secrets.yaml",
+			"a:\n  pass: 'Qv7''tulip'\n",
+			"Qv7'tulip",
+		],
+		[
+			"an address with signs that belong escaped",
+			"/p/.env",
+			"X=postgres://me:Qv7'tu/li@p9@db.example.com/x",
+			"Qv7'tu/li@p9",
+		],
+		[
+			"a connection string with signs",
+			"/p/.env",
+			'X="Server=db;Password=Qv7&<tulip>;Encrypt=true"',
+			"Qv7&<tulip>",
+		],
+		["a number", "/p/token.txt", "870216092131\n", "870216092131"],
+		[
+			"a number under a name that says nothing",
+			"/p/.env",
+			"ACCOUNT=870216092131",
+			"870216092131",
+		],
+		[
+			"a list of passwords",
+			"/p/.htpasswd",
+			"me:870216092131\n",
+			"870216092131",
+		],
+		["a token with a colon", "/p/token.txt", "43Aqx:erLb5V\n", "43Aqx:erLb5V"],
+		[
+			"PostgreSQL's list, with a quote",
+			"/h/.pgpass",
+			"db.example.com:5432:app:me:Qv7'tulip\n",
+			"Qv7'tulip",
+		],
+	])("%s", (_name, path, text, value) => {
+		const cut = valueCutter([{ text, path }], []);
+		expect(cut(`it is ${value}.`)).toBe("it is [secret removed: secret file].");
 	});
 });

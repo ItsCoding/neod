@@ -89,7 +89,8 @@ function isPlace(value: string): boolean {
 
 /** A value that says nothing: a number, a place, or up to three ordinary words. */
 function isOrdinary(value: string): boolean {
-	if (/^[+-]?[\d._:,/-]+$/.test(value)) return true;
+	// (a long number may be a token; a time and an amount are shorter, or have signs in them)
+	if (/^[+-]?[\d._:,/-]+$/.test(value)) return !/\d{9}/.test(value);
 	if (isPlace(value)) return true;
 	const pieces = piecesOf(value);
 	return pieces.length <= 3 && pieces.every(isWord);
@@ -142,9 +143,15 @@ function settled(written: string): string[] {
 	const quote = value[0];
 	if (quote === '"' || quote === "'" || quote === "`") {
 		let end = 1;
-		while (end < value.length && value[end] !== quote)
-			end += value[end] === "\\" && quote === '"' ? 2 : 1;
+		// `''` is one quote in YAML
+		while (
+			end < value.length &&
+			(value[end] !== quote || (quote === "'" && value[end + 1] === quote))
+		)
+			end +=
+				value[end] === quote || (value[end] === "\\" && quote === '"') ? 2 : 1;
 		const inner = value.slice(1, Math.min(end, value.length));
+		if (inner.includes("''")) return [inner, inner.replaceAll("''", "'")];
 		return quote === '"' && inner.includes("\\")
 			? [inner, inner.replace(/\\(["\\/$`])/g, "$1")]
 			: [inner];
@@ -182,7 +189,10 @@ function* valuesIn(
 		if (header)
 			yield* valuesIn(header[1] as string, header[2] as string, false, false);
 		// `Server=db;User Id=sa;Password=…`, `?token=…&x=…`
-		for (const part of value.split(/[;&,?]|\s(?=[\w.-]+=)/)) {
+		for (const part of [
+			...value.split(/[;&,?]|\s(?=[\w.-]+=)/),
+			...(/[&,?]/.test(value) ? value.split(";") : []),
+		]) {
 			const at = part.indexOf("=");
 			if (at > 0 && at < part.length - 1)
 				yield* valuesIn(part.slice(0, at), part.slice(at + 1), false, false);
@@ -199,9 +209,12 @@ function* valuesIn(
 
 /** The password of `scheme://user:password@host`, and a token that stands there alone. */
 function* passwordsIn(text: string): Generator<Value> {
-	for (const [, user, password] of text.matchAll(
-		/:\/\/([^/\s:@"']{0,200})(?::([^/\s"']{0,400}))?@/g,
-	)) {
+	if (!text.includes("://")) return;
+	for (const [, user, password] of [
+		...text.matchAll(/:\/\/([^/\s:@"']{0,200})(?::([^/\s"']{0,400}))?@/g),
+		// a password with signs in it that belong written in another way, up to the last `@`
+		...text.matchAll(/:\/\/([^/\s:@"']{0,200}):([^\s"]{1,400})@(?=[\w[.-])/g),
+	]) {
 		const value = password ?? "";
 		if (value === "") {
 			if (isToken(user as string))
@@ -222,7 +235,7 @@ function* passwordsIn(text: string): Generator<Value> {
 function* quotedIn(text: string, around: boolean): Generator<Value> {
 	if (!/["']/.test(text)) return;
 	for (const found of text.matchAll(
-		/(?:["']?([\w.$@/:-]{1,120})["']?[ \t]{0,20}[:=][ \t]{0,20})?(?:"((?:\\.|[^"\\])*)"|'([^']*)')([ \t]*:)?/g,
+		/(?:["']?([\w.$@/:-]{1,120})["']?[ \t]{0,20}(?:=>|[:=])[ \t]{0,20})?(?:"((?:\\.|[^"\\])*)"|'([^']*)')([ \t]*:)?/g,
 	)) {
 		const [, name = "", double, single, key] = found;
 		// a key of JSON is a name
@@ -236,8 +249,19 @@ function* quotedIn(text: string, around: boolean): Generator<Value> {
 	}
 }
 
-/** The values of one line. `around`: a name above it says that it holds secrets. */
-function* valuesOf(line: string, around: boolean): Generator<Value> {
+/** Files with one secret and little else, or with a user and a password on each line: a value without a name is the secret. */
+const BARE_SECRETS =
+	/(?:token|passw|secret|htpasswd|pgpass|apikey|api_key)[^/]*$/i;
+
+/**
+ * The values of one line. `around`: a name above it says that it holds secrets; `alone`: so does the file's name, for what
+ * stands in it without one.
+ */
+function* valuesOf(
+	line: string,
+	around: boolean,
+	alone: boolean,
+): Generator<Value> {
 	let text = line;
 	// (`//registry.example.com/:_authToken=…` of an `.npmrc` is none)
 	if (/^(?:[#;]|\/\/\s|--\s)/.test(text)) {
@@ -247,7 +271,10 @@ function* valuesOf(line: string, around: boolean): Generator<Value> {
 	}
 	const bare = text
 		.replace(/^(?:-\s+)+/, "")
-		.replace(/^(?:(?:export|set|setx|ENV|ARG)\s+|\$env:)/i, "");
+		.replace(
+			/^(?:(?:export|set(?:\s+-{1,2}[\w-]+)*|setx|ENV|ARG)\s+|\$env:)/i,
+			"",
+		);
 	const equals = bare.indexOf("=");
 	if (equals > 0 && equals < 400)
 		yield* valuesIn(
@@ -267,10 +294,15 @@ function* valuesOf(line: string, around: boolean): Generator<Value> {
 		);
 	// a list's item, a token in a file of its own, a line of a key
 	else if (equals < 0 || !/\s/.test(bare))
-		yield* valuesIn("", bare, around || (line !== bare && around));
+		yield* valuesIn("", bare, around || (alone && equals < 0));
+	// `user:hash`, and a token with a colon in it
+	if (alone && !/\s/.test(bare)) {
+		yield { value: bare, secret: true };
+		if (colon) yield { value: colon[3] ?? "", secret: true };
+	}
 	// `spring.datasource.password value`, `ENV NAME value`
-	const pair = /^([\w.-]{2,120})\s+(\S.*)$/.exec(bare);
-	if (pair && equals < 0 && !colon)
+	const pair = /^([\w.-]{1,120})\s+(\S.*)$/.exec(bare);
+	if (pair && !/^[=:]/.test(pair[2] as string))
 		yield* valuesIn(pair[1] as string, pair[2] as string, around, false);
 	// `.netrc`
 	for (const [, word, value] of text.matchAll(
@@ -279,12 +311,26 @@ function* valuesOf(line: string, around: boolean): Generator<Value> {
 		yield { value: value as string, secret: /^pass/.test(word as string) };
 	// `host:port:database:user:password`
 	const fields = bare.split(":");
-	if (fields.length >= 5 && !/[\s"'{]/.test(bare))
+	if (fields.length >= 5 && !/[\s{]/.test(bare))
 		yield { value: fields.at(-1) as string, secret: true };
 	for (const [, name, value] of text.matchAll(
 		/<([\w:.-]{1,80})[^<>]{0,400}>([^<>]+)<\//g,
-	))
+	)) {
+		yield {
+			value: value as string,
+			secret: around || saysSecret(name as string),
+		};
 		yield* valuesIn(name as string, value as string, around, false);
+	}
+	// `<add key="…" value="…" />`
+	const pairOf = /\b(?:key|name)="([^"]{1,200})"[^<>]*?\bvalue="([^"]+)"/i.exec(
+		text,
+	);
+	if (pairOf)
+		yield {
+			value: pairOf[2] as string,
+			secret: around || saysSecret(pairOf[1] as string),
+		};
 	yield* quotedIn(text, around);
 	yield* passwordsIn(text);
 }
@@ -293,7 +339,12 @@ function* valuesOf(line: string, around: boolean): Generator<Value> {
 const SHOWN_BLOCK = /CERTIFICATE|PUBLIC KEY|PARAMETERS|X509 CRL/;
 
 /** The lines of a file and the values in them. */
-function* read({ text }: SecretText): Generator<{ line?: string } | Value> {
+function* read({
+	text,
+	path = "",
+	settings = false,
+}: SecretText): Generator<{ line?: string } | Value> {
+	const alone = !settings && BARE_SECRETS.test(path);
 	const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
 	/** The names around a line, by how far they stand in. */
 	let above: { indent: number; secret: boolean }[] = [];
@@ -362,7 +413,7 @@ function* read({ text }: SecretText): Generator<{ line?: string } | Value> {
 				continue;
 			}
 		}
-		yield* valuesOf(line, around);
+		yield* valuesOf(line, around, alone);
 	}
 }
 
@@ -373,6 +424,39 @@ function ends(text: string, quote: string): boolean {
 		else if (text.startsWith(quote, i)) return true;
 	}
 	return false;
+}
+
+const ENTITIES: Record<string, string> = {
+	amp: "&",
+	lt: "<",
+	gt: ">",
+	quot: '"',
+	apos: "'",
+};
+
+/** What a value says that is written for a certain kind of file: with entities, for an address, in base64. */
+function* meant({ value, secret }: Value): Generator<Value> {
+	if (/&(?:\w{2,4}|#\d{1,6});/.test(value))
+		yield {
+			value: value.replace(
+				/&(?:(\w{2,4})|#(\d{1,6}));/g,
+				(whole, name, code) =>
+					code ? String.fromCodePoint(Number(code)) : (ENTITIES[name] ?? whole),
+			),
+			secret,
+		};
+	if (/%[0-9a-f]{2}/i.test(value))
+		try {
+			yield { value: decodeURIComponent(value), secret };
+		} catch {
+			// not written as an address has it
+		}
+	// Kubernetes' secrets, and `user:password` in Docker's settings
+	const text = plainOf(value);
+	if (text === null) return;
+	yield { value: text, secret };
+	const at = text.indexOf(":");
+	if (at > 0) yield { value: text.slice(at + 1), secret: true };
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the needles
@@ -393,6 +477,31 @@ function base64(bytes: Uint8Array): string {
 		out += c === undefined ? "=" : ALPHABET[three & 63];
 	}
 	return out;
+}
+
+/** The text that a value in base64 stands for, if it is one. */
+function plainOf(value: string): string | null {
+	if (!/^[A-Za-z0-9+/]{6,4000}={0,2}$/.test(value) || value.length % 4 !== 0)
+		return null;
+	const bytes: number[] = [];
+	for (let i = 0; i < value.length; i += 4) {
+		const part = [0, 1, 2, 3].map((n) =>
+			ALPHABET.indexOf(value[i + n] as string),
+		);
+		const [a = 0, b = 0, c = -1, d = -1] = part;
+		bytes.push((a << 2) | (b >> 4));
+		if (c >= 0) bytes.push(((b & 15) << 4) | (c >> 2));
+		if (d >= 0) bytes.push(((c & 3) << 6) | d);
+	}
+	try {
+		const text = new TextDecoder("utf-8", { fatal: true }).decode(
+			new Uint8Array(bytes),
+		);
+		// (any other value gives signs nobody types)
+		return /[^\P{C}\n\r\t]/u.test(text) ? null : text.trim();
+	} catch {
+		return null;
+	}
 }
 
 const urlSafe = (text: string) =>
@@ -568,8 +677,10 @@ export function valueCutter(
 		const settings = given.settings === true;
 		for (const found of read(given))
 			if ("value" in found) {
-				const value = found.value.trim();
-				if (counts({ ...found, value }, own, settings)) add(value);
+				for (const one of [found, ...meant(found)]) {
+					const value = one.value.trim();
+					if (counts({ ...one, value }, own, settings)) add(value);
+				}
 			} else {
 				const { line = "" } = found;
 				if (settings || line.length < LONG || !/[A-Za-z0-9]/.test(line))

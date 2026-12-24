@@ -379,6 +379,7 @@ describe("values of the project's files of secrets", () => {
 				);
 		});
 		expect(got.length).toBeGreaterThan(200);
+		expect(performance.now() - before).toBeLessThan(60_000);
 		console.log(
 			`20 MB with 50 files of secrets: ${Math.round(performance.now() - before)} ms in all`,
 		);
