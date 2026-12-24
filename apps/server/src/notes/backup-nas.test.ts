@@ -157,7 +157,7 @@ describe("calls that do not come back are counted across runs", () => {
 		}
 		expect(started).toBe(3);
 		expect(w.status().lastError).toBe(
-			"3 file calls on the NAS share have not come back; neod waits for them",
+			"3 file calls on the NAS share nas1 have not come back; neod waits for them",
 		);
 		expect(w.status().pending).toBe(30);
 		share.fault = null;
@@ -202,6 +202,44 @@ describe("calls that do not come back are counted across runs", () => {
 			await new Promise((resolve) => setImmediate(resolve));
 		await vi.advanceTimersByTimeAsync(DEADLINE_MS + 1);
 	};
+
+	test("calls out on a share hold nothing on the storage chosen after it", async () => {
+		const w = await backedUp();
+		nodes = [page(1), page(2)];
+		// the write of the list never comes back on this share
+		share.fault = (call) =>
+			call.op === "rename" && call.to?.endsWith(MANIFEST) ? never() : undefined;
+		ask(w, 2);
+		await run(w);
+		share.fault = null;
+		// no share any more: the folder on this machine
+		kind = "local";
+		root = join(dir, "local");
+		mkdirSync(root);
+		ask(w, 1, 2);
+		await run(w);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+		expect(live()).toEqual(["Page 1.json", "Page 2.json"]);
+	});
+
+	test("three calls out name the storage they are on, not the one chosen now", async () => {
+		nodes = [page(1), page(2), page(3)];
+		const w = await backedUp();
+		for (const n of nodes) bodies.set(n.id, "edited");
+		share.fault = (call) =>
+			call.op === "lstat" && isPageFile(call) ? never() : undefined;
+		ask(w, 1, 2, 3);
+		await run(w);
+		share.fault = null;
+		kind = "local";
+		root = join(dir, "local");
+		mkdirSync(root);
+		ask(w, 1);
+		await run(w);
+		expect(w.status().lastError).toContain(
+			"3 file calls on the NAS share nas1 have not come back",
+		);
+	});
 
 	test.each(["handle.sync", "open"])(
 		"the clean-up behind a late %s is counted, and holds the page it was made for",

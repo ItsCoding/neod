@@ -8,8 +8,12 @@ import { DeadlineError, within, withinOrLate } from "../storage/browse.js";
 /** At this many calls out, a run ends and no new one starts until one of them is back. */
 export const MAX_UNANSWERED = 3;
 
-/** What a call is working on. */
+/** What a call is working on, and where: another storage chosen later has files of the same names. */
 export interface Work {
+	/** Which storage (`on`). */
+	storage: string;
+	/** The words for it in a message. */
+	place: string;
 	keys: string[];
 }
 
@@ -27,7 +31,7 @@ export class Unanswered extends Error {
 export function createUnanswered(deadlineMs: number) {
 	const out = new Set<Work>();
 	/** What the calls made from now on are working on (runs are one at a time, and so are their pages). */
-	let current: Work = { keys: [] };
+	let current: Work = { storage: "", place: "", keys: [] };
 
 	const giveUp = (call: Promise<unknown>, work: Work): Unanswered => {
 		// a copy: two calls of the same work are two entries, each removed by its own call
@@ -48,16 +52,27 @@ export function createUnanswered(deadlineMs: number) {
 		});
 
 	return {
+		/** The calls out on any storage: they all hold threads of the one pool. */
 		count: () => out.size,
-		/** Whether a call that is still out was working on one of these. */
+		/** Where the longest-standing of them is, if any. */
+		where: (): string | undefined => out.values().next().value?.place,
+		/** The storage the calls from now on are made on. */
+		on(storage: string, place: string) {
+			current = { storage, place, keys: [] };
+		},
+		/** Whether a call that is still out on this storage was working on one of these. */
 		holds: (keys: string[]) =>
-			[...out].some((entry) => entry.keys.some((k) => keys.includes(k))),
+			[...out].some(
+				(entry) =>
+					entry.storage === current.storage &&
+					entry.keys.some((k) => keys.includes(k)),
+			),
 		workOn(keys: string[]) {
-			current = { keys };
+			current = { ...current, keys };
 		},
 		/** One more thing the calls from now on are working on. */
 		also(key: string) {
-			current = { keys: [...current.keys, key] };
+			current = { ...current, keys: [...current.keys, key] };
 		},
 		/** A file call under the deadline. `work`: for a call made later, what it was made for. */
 		io: <T>(call: Promise<T>, work: Work = current): Promise<T> =>

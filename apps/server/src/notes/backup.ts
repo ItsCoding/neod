@@ -704,13 +704,17 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		const root = resolved.root;
 		// the words for where the notes are: a share only when they are on one
 		const place =
-			resolved.kind === "nas" ? "the NAS share" : "the disk with the notes";
+			resolved.kind === "nas"
+				? `the NAS share ${resolved.share ?? ""}`.trim()
+				: "the disk with the notes";
 		const silent =
 			resolved.kind === "nas"
 				? "The NAS share is not answering"
 				: "The disk with the notes is not answering";
+		// calls out on another storage, chosen before, neither hold anything here nor lose their name in a message
+		calls.on(`${resolved.kind}:${resolved.share ?? ""}:${root}`, place);
 		const stillOut = () =>
-			`${calls.count()} file calls on ${place} have not come back; neod waits for them`;
+			`${calls.count()} file calls on ${calls.where() ?? place} have not come back; neod waits for them`;
 		if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
 		if (calls.count() > 0 && !(await answers(root))) throw new Error(silent);
 		await ensureDirs(resolved);
