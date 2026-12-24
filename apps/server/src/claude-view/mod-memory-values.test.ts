@@ -20,7 +20,6 @@ import {
 
 const CURRENT = `${DIR}/${SESSION}.jsonl`;
 const VALUE = "VALUEq7-lantern-9";
-const UNCHECKED = "[neod: output left out";
 
 let serial = 0;
 const row = (type: string, extra: object, at = START + 30_000) => ({
@@ -98,7 +97,7 @@ describe("values of the project's files of secrets", () => {
 			...ran("git diff | tail -n 3", `+SOMETHING=${VALUE}\n KEEP_ONE`),
 			...ran("pnpm test", `KEEP_TWO\nconnecting with ${VALUE}`),
 			...ran(
-				"gh api repos/o/r/pulls/1/files",
+				"gh pr view 1 --json files",
 				`[{"patch":"@@\\n+X ${VALUE}","k":"KEEP_THREE"}]`,
 			),
 			...ran("./src/search.sh KEY", `KEEP_FOUR\n${VALUE}`),
@@ -187,35 +186,180 @@ describe("values of the project's files of secrets", () => {
 		expect(neod.bytes()).not.toContain("VALUE");
 	});
 
-	for (const [why, change] of [
+	for (const [why, change, repair] of [
 		[
-			"cannot be read",
+			"is refused",
 			(pc: Computer) => {
-				write(pc, `${ROOT}/prod.env`, "K=unread");
-				pc.unreadable.add(`${ROOT}/prod.env`);
+				write(pc, `${ROOT}/.env.local`, `K=${VALUE}-refused`);
+				pc.unreadable.add(`${ROOT}/.env.local`);
 			},
+			(pc: Computer) => pc.unreadable.clear(),
 		],
 		[
-			"is too large",
+			"is larger than is read",
 			(pc: Computer) =>
-				write(pc, `${ROOT}/big.tfstate`, "x".repeat(300 * 1024)),
+				write(pc, `${ROOT}/.env.local`, `#${"x".repeat(3_000_000)}\n`),
+			(pc: Computer) => write(pc, `${ROOT}/.env.local`, "A=1\n"),
 		],
 	] as const)
-		it(`hold back what commands printed when one of them ${why}`, async () => {
-			const { neod, got } = await sent(
+		it(`hold back everything of the project while a .env ${why}, and say so once`, async () => {
+			const { pc, neod, got, claude } = await sent(
 				[
-					typed("KEEP_ASK"),
-					...ran("pnpm test", "PRINTED-BY-THE-TEST"),
-					...ran("cd src && ls", "KEEP_LIST"),
-					...ran("git status", "KEEP_STATUS"),
+					typed(`KEEP_ASK ${VALUE}-refused`),
+					say({ type: "text", text: "KEEP_SAY" }),
+					...ran("pnpm test", `KEEP_OUT ${VALUE}-refused`),
 				],
 				change,
 			);
-			expect(neod.bytes()).not.toContain("PRINTED-BY-THE-TEST");
-			expect(outputs(got)[0]).toContain(UNCHECKED);
-			expect(outputs(got).slice(1)).toEqual(["KEEP_LIST", "KEEP_STATUS"]);
+			expect(got).toEqual([]);
+			expect(neod.paths()).not.toContain("rows");
+			await claude.turn();
+			const said = pc.logs.filter((l) => l.includes("cannot be read"));
+			expect(said).toHaveLength(1);
+			expect(said[0]).toContain(".env.local");
+			// it goes on by itself, and nothing was lost
+			repair(pc);
+			await claude.turn();
+			await pass(pc, 120_000);
+			for (const kept of ["KEEP_ASK", "KEEP_SAY", "KEEP_OUT"])
+				expect(neod.bytes()).toContain(kept);
+			expect(neod.bytes()).not.toContain("VALUE");
+		});
+
+	it("of one project held back do not hold up another", async () => {
+		const other = `${HOME}/work/other`;
+		const pc = computer();
+		const neod = new Neod();
+		pc.root = other;
+		pc.dir = `${HOME}/.claude/projects/other`;
+		pc.replies = ["Yes"];
+		write(pc, `${pc.dir}/${SESSION}.jsonl`, "");
+		const first = claudeCode(pc, neod);
+		await first.start();
+		await pass(pc, 120_000);
+		write(pc, `${other}/.env`, "K=unread");
+		pc.unreadable.add(`${other}/.env`);
+		append(
+			pc,
+			`${pc.dir}/${SESSION}.jsonl`,
+			lines([{ ...typed("HELD", pc.now), cwd: other }]),
+		);
+		pc.root = ROOT;
+		pc.dir = DIR;
+		pc.replies = ["Yes"];
+		write(pc, CURRENT, lines([typed("KEEP_THIS", pc.now + 60_000)]), pc.now);
+		const second = claudeCode(pc, neod);
+		await second.start();
+		await second.turn();
+		await pass(pc, 120_000);
+		expect(neod.bytes()).toContain("KEEP_THIS");
+		expect(neod.bytes()).not.toContain("HELD");
+	});
+
+	const many = (pc: Computer) => {
+		for (let i = 0; i < 300; i++) write(pc, `${ROOT}/testdata/c${i}.pem`, "x");
+	};
+	for (const [what, change] of [
+		[
+			"a talk named .key",
+			(pc: Computer) =>
+				write(pc, `${ROOT}/docs/talk.key`, "x".repeat(1_000_000)),
+		],
+		[
+			"a large state file",
+			(pc: Computer) =>
+				write(pc, `${ROOT}/big.tfstate`, "x".repeat(300 * 1024)),
+		],
+		["many certificates", many],
+		[
+			"a virtual environment named env",
+			(pc: Computer) => {
+				write(pc, `${ROOT}/env/pyvenv.cfg`, "x");
+				write(pc, `${ROOT}/env/lib/certifi/cacert.pem`, "x\n".repeat(150_000));
+			},
+		],
+		[
+			"a virtual environment named .env",
+			(pc: Computer) => {
+				pc.files.delete(`${ROOT}/.env`);
+				write(pc, `${ROOT}/.env/pyvenv.cfg`, "x");
+				write(pc, `${ROOT}/.env/lib/a.py`, "x");
+			},
+		],
+		[
+			"a link named .env that leads nowhere",
+			(pc: Computer) => {
+				pc.files.delete(`${ROOT}/.env`);
+				pc.links.set(`${ROOT}/.env`, `${HOME}/gone/.env`);
+			},
+		],
+		[
+			"a key that cannot be read",
+			(pc: Computer) => {
+				write(pc, `${ROOT}/certs/server.key`, "x");
+				pc.unreadable.add(`${ROOT}/certs/server.key`);
+			},
+		],
+	] as const)
+		it(`one odd file does not end the memory: ${what}`, async () => {
+			const { neod, got } = await sent(
+				[
+					typed("KEEP_ASK"),
+					...ran("pnpm test", "KEEP_PRINTED"),
+					...ran("git status", "KEEP_STATUS"),
+					...ran("base64 big.tfstate", "x"),
+					...ran("base64 certs/server.key", "x"),
+				],
+				change,
+			);
+			expect(outputs(got).slice(0, 2)).toEqual(["KEEP_PRINTED", "KEEP_STATUS"]);
+			expect(outputs(got).slice(2)).toEqual([undefined, undefined]);
 			expect(neod.bytes()).toContain("KEEP_ASK");
 		});
+
+	it(".env files are read first when there are too many", async () => {
+		const { neod } = await sent([typed(`KEEP ${VALUE}-last`)], (pc) => {
+			many(pc);
+			write(pc, `${ROOT}/zz/deep/.env`, `K=${VALUE}-last\n`);
+		});
+		expect(neod.bytes()).toContain("KEEP");
+		expect(neod.bytes()).not.toContain("VALUE");
+	});
+
+	it("are found in what PowerShell writes, in Cloudflare's file, in settings files and behind a linked folder", async () => {
+		const wide = (text: string) => {
+			const bytes = new Uint8Array(2 + text.length * 2);
+			bytes.set([0xff, 0xfe]);
+			for (let i = 0; i < text.length; i++)
+				bytes[2 + i * 2] = text.charCodeAt(i);
+			return bytes;
+		};
+		const { neod } = await sent(
+			[1, 2, 3, 4, 5, 6].map((n) => typed(`KEEP_${n} ${VALUE}-${n}n`)),
+			(pc) => {
+				pc.files.set(`${ROOT}/.env`, {
+					bytes: wide(`K=${VALUE}-1n\r\n`),
+					mtimeMs: START,
+				});
+				write(pc, `${ROOT}/.dev.vars`, `k=${VALUE}-2n\n`);
+				write(
+					pc,
+					`${ROOT}/docker-compose.yml`,
+					`services:\n  a:\n    environment:\n      DB_PASSWORD: ${VALUE}-3n\n`,
+				);
+				write(pc, `${HOME}/shared-config/app.env`, `k=${VALUE}-4n\n`);
+				pc.links.set(`${ROOT}/config`, `${HOME}/shared-config`);
+				write(pc, `${ROOT}/build/.env`, `k=${VALUE}-5n\n`);
+				write(
+					pc,
+					`${ROOT}/appsettings.Development.json`,
+					`{"ApiKey":"${VALUE}-6n"}`,
+				);
+			},
+		);
+		for (let n = 1; n <= 6; n++) expect(neod.bytes()).toContain(`KEEP_${n}`);
+		expect(neod.bytes()).not.toContain("VALUE");
+	});
 
 	it("cost little for a long conversation", async () => {
 		const chunk = "const answer = await compute(first, second);\n".repeat(

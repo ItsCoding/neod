@@ -313,9 +313,14 @@ describe("prepareRow: answers and tools", () => {
 			tool("AskUserQuestion", { questions: [] }),
 			tool("ExitPlanMode", { plan: "x" }),
 			tool("Skill", { skill: "x" }),
-			tool("SomethingNew", { command: "x" }),
+			tool("not a name", { command: "x" }),
 		])
 			expect(prepareRow(raw)).toBeNull();
+		// a tool that is new gives its name and nothing it was given
+		expect(read("SomethingNew", { command: "x" })).toMatchObject({
+			kind: "read",
+			text: "SomethingNew",
+		});
 	});
 
 	it("names the lane of a subagent", () => {

@@ -14,7 +14,7 @@ const pluginDir = dirname(fileURLToPath(import.meta.url));
 const genPath = join(pluginDir, "bundle.gen.ts");
 
 describe("the embedded bundle", () => {
-	// The mod cannot import a package: the two shared modules it needs are copied beside it, byte for byte.
+	// The mod cannot import a package: the shared modules it needs are copied beside it, byte for byte.
 	it("the mod's copies of the shared modules are the modules", () => {
 		for (const name of SHARED_COPIES) {
 			const source = readFileSync(
@@ -61,7 +61,7 @@ describe("the embedded bundle", () => {
 			"1.3.5":
 				"8685988f691f65e3006186062a458a6f180f6ea00e7693f064f8c63eaa9173cf",
 			"1.4.0":
-				"31362a3b5d9b398fd4247edf34015633807714b48ec56209dfe082417e0a8c2d",
+				"94dcc9b338e608e94c24380aae12284070c256308dac61067dcafc0a0e26d30d",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -79,11 +79,14 @@ describe("the embedded bundle", () => {
 			["neo/hooks/neo-approve.sh", 0o755],
 			["neo/hooks/register.ts", 0o644],
 			["neo/hooks/memory/ask.ts", 0o644],
+			["neo/hooks/memory/gate.ts", 0o644],
 			["neo/hooks/memory/memory.ts", 0o644],
+			["neo/hooks/memory/memory-code.ts", 0o644],
 			["neo/hooks/memory/memory-outputs.ts", 0o644],
-			["neo/hooks/memory/memory-paths.ts", 0o644],
+			["neo/hooks/memory/memory-reach.ts", 0o644],
 			["neo/hooks/memory/memory-rows.ts", 0o644],
 			["neo/hooks/memory/memory-secrets.ts", 0o644],
+			["neo/hooks/memory/memory-shell.ts", 0o644],
 			["neo/hooks/memory/memory-values.ts", 0o644],
 			["neo/hooks/memory/rows.ts", 0o644],
 			["neo/hooks/memory/scan.ts", 0o644],

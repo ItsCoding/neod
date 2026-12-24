@@ -53,7 +53,12 @@ export * from "./machines.js";
 export * from "./maintenance.js";
 export * from "./memory.js";
 export { withoutSecretOutputs } from "./memory-outputs.js";
-export { programName } from "./memory-paths.js";
+export {
+	FOLLOWED as FOLLOWED_PROGRAMS,
+	programName,
+	touchesSecretFile,
+} from "./memory-reach.js";
+export { KINDS as MEMORY_KINDS } from "./memory-rows.js";
 export {
 	isSecretFile,
 	namesSecretFile,

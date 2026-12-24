@@ -258,6 +258,8 @@ export interface Project extends Identity {
 	localId: string;
 	/** Folders of Claude Code's transcripts that belong to it. */
 	dirs: string[];
+	/** Transcripts of other projects' sessions that went on in this one. */
+	guests?: string[];
 	answer: MemoryAnswer | null;
 	older: boolean | null;
 	/** Noted where nobody could be asked: neod is not told of the folder until someone is there. */
@@ -335,6 +337,8 @@ export interface Cursor {
 	/** The bytes just before `at`, to notice a file that was written anew. */
 	tail: string;
 	title?: string;
+	/** Folders outside the project this conversation reached: what their files of secrets hold is cut too. Paths only. */
+	near?: string[];
 }
 
 export const cursorKey = (localId: string, path: string) =>

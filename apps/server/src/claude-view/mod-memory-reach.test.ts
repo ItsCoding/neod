@@ -104,11 +104,11 @@ const nameOnly = async (
 	expect(row.output).toBeUndefined();
 	expect(neod.bytes()).not.toContain("VALUE");
 };
-const lineOnly = async (command: string) => {
+const noOutput = async (command: string) => {
 	const { neod, row } = await one(command, "OUTPUT-VALUE");
-	// the line is kept, with what its labels name taken out
+	// the line at most, with what its labels name taken out
 	expect(row).toMatchObject({ kind: "command", outputLeftOut: true });
-	expect(row.text.split(" ")[0]).toBe(command.split(" ")[0]);
+	expect(row.output).toBeUndefined();
 	expect(neod.bytes()).not.toContain("VALUE");
 };
 const whole = async (command: string, change?: (pc: Computer) => void) => {
@@ -305,16 +305,12 @@ describe("commands that print the environment or a filled-in configuration send 
 		`php -r 'print_r($_ENV);'`,
 		`ruby -e 'puts ENV.to_h'`,
 	])
-		it(command, () => lineOnly(command));
+		it(command, () => noOutput(command));
 
 	for (const command of [
 		"git status",
 		"docker compose up -d",
-		"kubectl get pods -o wide",
-		"systemctl status app",
-		"git config user.name",
 		"node scripts/check.js",
-		"ps aux",
 		"npm run env-check",
 	])
 		it(`not: ${command}`, () => whole(command));
@@ -343,7 +339,7 @@ describe("outside is everything that is not under a folder with a Yes", () => {
 	] as const)
 		it(command, () => nameOnly(command, name));
 
-	it("a folder added to the session: its files by name, its commands by the program", async () => {
+	it("a folder added to the session: its files by the tool, its commands by the program", async () => {
 		const { neod, got } = await sent([
 			tool("Edit", {
 				file_path: "/srv/added/VALUE-folder/a.ts",
@@ -353,7 +349,7 @@ describe("outside is everything that is not under a folder with a Yes", () => {
 			...ran("cat /srv/added/notes.txt | sort", "VALUE"),
 		]);
 		expect(got.map((r) => [r.kind, r.text, r.output])).toEqual([
-			["change", "a.ts", undefined],
+			["command", "Edit", undefined],
 			["command", "cat", undefined],
 		]);
 		expect(neod.bytes()).not.toContain("VALUE");
@@ -366,10 +362,8 @@ describe("outside is everything that is not under a folder with a Yes", () => {
 		"cat /proc/meminfo | awk 1",
 		"ls /sys/class/net",
 		"make build > /dev/null && ls",
-		"ls /tmp/build",
 		"mktemp -p /var/tmp",
-		"ls /private/tmp/x",
-		"ls /usr/local/share",
+		"ls /usr/local/lib",
 		// places that are no places of this computer: patterns and addresses in quotes
 		`awk '/error/ {print}' log.txt`,
 		`sed -n '/start/,/end/p' log.txt | uniq -c | awk 1`,
@@ -379,21 +373,15 @@ describe("outside is everything that is not under a folder with a Yes", () => {
 	])
 		it(`line and output: ${command}`, () => whole(command));
 
-	it("line and output: the system's temporary folder", () =>
-		whole("ls /var/folders/ab/T/build", (pc) => {
-			pc.env.TMPDIR = "/var/folders/ab/T/";
-		}));
-
+	// what others left in a temporary folder is outside; what the command itself wrote there is not
+	const temporary = (pc: Computer) => {
+		pc.env.TMPDIR = "/scratch/T/";
+		write(pc, "/scratch/T/x", "");
+	};
+	it("what lies in a temporary folder", () =>
+		nameOnly("ls /scratch/T/build", "ls", temporary));
+	it("line and output: what the command itself wrote there", () =>
+		whole("make > /scratch/T/log; tail /scratch/T/log | sort", temporary));
 	for (const command of ["wc -l /etc/hosts", "ls /etc/nginx/sites-enabled"])
-		it(`the line without output: ${command}`, () => lineOnly(command));
-
-	it("a repository in the temporary folder is outside", () =>
-		nameOnly("cat /tmp/checkout/src/a.ts | sort", "cat", (pc) => {
-			write(pc, "/tmp/checkout/.git/HEAD", "ref: x");
-		}));
-
-	it("a link in the temporary folder is judged where it leads", () =>
-		nameOnly("cat /tmp/x/data | sort", "cat", (pc) => {
-			pc.links.set("/tmp/x/data", "/srv/clientx/data");
-		}));
+		it(command, () => nameOnly(command, command.split(" ")[0] as string));
 });

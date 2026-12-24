@@ -1,6 +1,7 @@
 // Everything that leaves the computer goes through `post` here, and each request is built by one function that names every
 // field it sends. The transcript is the queue: a file's cursor moves only after neod confirmed what was before it.
 
+import { createGate } from "./gate.js";
 import type {
 	AnswerRequest,
 	HelloProject,
@@ -11,14 +12,14 @@ import type {
 } from "./memory.js";
 import { titleOf } from "./memory-rows.js";
 import { valueCutter } from "./memory-values.js";
+import { type LogFile, logFiles, readRange, readSegments } from "./rows.js";
 import {
-	type LogFile,
-	logFiles,
-	readRange,
-	readSegments,
-	type Secrets,
-} from "./rows.js";
-import { secretsOf } from "./scan.js";
+	type Look,
+	lookAround,
+	secretsNear,
+	type Tree,
+	treeNear,
+} from "./scan.js";
 import {
 	type Api,
 	type Config,
@@ -30,7 +31,10 @@ import {
 	isHeld,
 	loadProjects,
 	mayLeave,
+	normalPath,
 	type Project,
+	type Projects,
+	parentOf,
 	realPathOf,
 	release,
 	updateProjects,
@@ -67,6 +71,10 @@ export interface Runtime {
 	open?: string;
 	/** The answers as neod last gave them. */
 	server: Map<string, HelloProject>;
+	/** Where the files of secrets of other places are (their paths, never what they hold), and when that was looked up. */
+	near: Map<string, { at: number; tree: Promise<Tree> }>;
+	/** Projects whose owner was told that a `.env` cannot be read. */
+	warned: Set<string>;
 	timer?: { cancel: () => void };
 }
 
@@ -82,6 +90,8 @@ export const newRuntime = (config: Config): Runtime => ({
 	asking: false,
 	booted: false,
 	server: new Map(),
+	near: new Map(),
+	warned: new Set(),
 });
 
 // ------------------------------------------------------------------------------------------------------------- requests
@@ -330,21 +340,41 @@ const unsent = (
 		? cursor.at !== file.size
 		: file.size > 0 && (file.current || file.mtimeMs >= since);
 
-async function hasWaiting($: Api, project: Project): Promise<boolean> {
-	const current = await $.session.id();
+/** The transcripts of a project: those in its own folders, and those of sessions that came to it from another project. */
+async function filesOf(
+	$: Api,
+	project: Project,
+	current: string,
+): Promise<LogFile[]> {
+	const files: LogFile[] = [];
 	for (const dir of project.dirs)
-		for (const file of await logFiles($, dir, current)) {
-			const key = cursorKey(project.localId, file.path);
-			const cursor = (await $.store.get(key)) as Cursor | undefined;
-			if (unsent(cursor, file, project.since)) return true;
-		}
+		files.push(...(await logFiles($, dir, current)));
+	const guests = new Set(project.guests ?? []);
+	for (const dir of new Set([...guests].map(folderOfSession)))
+		if (!project.dirs.includes(dir))
+			for (const file of await logFiles($, dir, current))
+				if (guests.has(file.path)) files.push(file);
+	return files;
+}
+
+/** The folder of transcripts a file belongs to; a helper's file lies two folders below it. */
+const folderOfSession = (path: string): string =>
+	parentOf(path).endsWith("/subagents")
+		? parentOf(parentOf(parentOf(path)))
+		: parentOf(path);
+
+async function hasWaiting($: Api, project: Project): Promise<boolean> {
+	for (const file of await filesOf($, project, await $.session.id())) {
+		const key = cursorKey(project.localId, file.path);
+		const cursor = (await $.store.get(key)) as Cursor | undefined;
+		if (unsent(cursor, file, project.since)) return true;
+	}
 	return false;
 }
 
 /**
  * The folders neod is told of: the one that is open (not one only a script was started in), those with a Yes and something
- * left to send (and those with a Yes inside them, whose rows may be among it), and those with a No neod has not confirmed.
- * No other name leaves the computer.
+ * left to send, and those with a No neod has not confirmed. No other name leaves the computer.
  */
 async function named($: Api, rt: Runtime): Promise<Project[]> {
 	const now = await $.clock.now();
@@ -360,15 +390,6 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 			(project.localId === rt.open && !project.quiet) ||
 			(project.pending && project.answer === "no") ||
 			(approved(project) && (await hasWaiting($, project)))
-		)
-			list.push(project);
-	// neod's word on a folder inside an approved one is needed before its rows go with the outer one's
-	const around = list.filter(approved).flatMap((p) => p.roots);
-	for (const project of all)
-		if (
-			!list.includes(project) &&
-			approved(project) &&
-			project.roots.some((root) => around.some((o) => inside(root, o)))
 		)
 			list.push(project);
 	return list.slice(0, FOLDERS_MAX);
@@ -495,7 +516,15 @@ async function tailOf($: Api, path: string, at: number): Promise<string> {
 }
 
 type Outcome =
-	"ok" | "stop" | "away" | "wait" | "rejected" | "blocked" | "refused";
+	| "ok"
+	| "stop"
+	| "away"
+	| "wait"
+	| "rejected"
+	| "blocked"
+	| "refused"
+	/** A `.env` of the project cannot be read: its rows wait until it can. */
+	| "held";
 
 async function deliver(
 	$: Api,
@@ -594,16 +623,139 @@ async function tempsOf($: Api, homes: readonly string[]): Promise<string[]> {
 	return [...out];
 }
 
-/** What the project's files of secrets hold, ready to be cut. */
-async function secretsFor($: Api, project: Project): Promise<Secrets> {
-	const { texts, whole } = await secretsOf($, project.roots);
-	// the project's own names are no secrets
-	const names = [
-		project.name,
-		...project.roots.map((root) => root.split("/").at(-1) ?? ""),
-		...(project.repository?.split("/") ?? []),
-	];
-	return { cut: valueCutter(texts, names), whole };
+/** For how long what is known of the files of secrets counts: they are read anew for every sending, and within a long one. */
+const LOOK_MS = 15_000;
+/** The same for where such files are in other places. */
+const NEAR_MS = 600_000;
+/** How many other projects are looked at, those used last first. */
+const NEAR_MAX = 20;
+
+/** What is known of one project for a sending: it is in memory only, for as long as that takes. */
+interface Known {
+	at: number;
+	look: Look;
+	/** One for the project's own files of secrets, one for each other place. */
+	cutters: ((text: string) => string)[];
+	places: Set<string>;
+}
+
+const lastName = (path: string) => path.split("/").at(-1) ?? "";
+
+/** Cuts what the files of secrets of another place hold too. */
+async function cutNear(
+	$: Api,
+	rt: Runtime,
+	known: Known,
+	folder: string,
+	names: readonly string[],
+): Promise<void> {
+	if (known.places.has(folder)) return;
+	known.places.add(folder);
+	const now = await $.clock.now();
+	let near = rt.near.get(folder);
+	if (!near || now - near.at > NEAR_MS) {
+		near = { at: now, tree: treeNear($, folder) };
+		rt.near.set(folder, near);
+	}
+	const texts = await secretsNear($, await near.tree);
+	if (texts.length > 0)
+		known.cutters.push(valueCutter(texts, [...names, lastName(folder)]));
+}
+
+async function knownOf(
+	$: Api,
+	rt: Runtime,
+	project: Project,
+	projects: Projects,
+): Promise<Known> {
+	const look = await lookAround($, project.roots);
+	const names = namesOf(project);
+	const known: Known = {
+		at: await $.clock.now(),
+		look,
+		cutters: [valueCutter(look.texts, names)],
+		places: new Set(project.roots),
+	};
+	// a conversation may quote what another project of this computer keeps secret
+	const others = Object.values(projects)
+		.filter((p) => p.localId !== project.localId && p.roots.length > 0)
+		.sort((a, b) => b.used - a.used)
+		.slice(0, NEAR_MAX);
+	for (const other of others)
+		await cutNear($, rt, known, other.roots[0] as string, names);
+	return known;
+}
+
+/** The project's own names are no secrets. */
+const namesOf = (project: Project): string[] => [
+	project.name,
+	...project.roots.map(lastName),
+	...(project.repository?.split("/") ?? []),
+];
+
+/** Folders of the system: nobody's project. */
+const OF_THE_SYSTEM =
+	/^\/(?:$|(?:private\/)?etc|usr|proc|sys|dev|s?bin|lib\w*|run|boot|System|Library)(?:\/|$)/;
+
+/** The project around a path that a conversation reached outside its own: its repository, else the folder itself. */
+async function placeAround(
+	$: Api,
+	path: string,
+	homes: readonly string[],
+): Promise<string | null> {
+	if (OF_THE_SYSTEM.test(path)) return null;
+	const wide = (folder: string) =>
+		parentOf(folder) === "/" ||
+		folder === "/" ||
+		homes.some((home) => inside(home, folder));
+	const found = await $.fs.stat(path, { resolve: true }).catch(() => null);
+	const folder = found?.kind === "dir" ? path : parentOf(path);
+	for (let at = normalPath(folder); !wide(at); at = parentOf(at))
+		if (await $.fs.exists(`${at}/.git`)) return at;
+	return wide(normalPath(folder)) ? null : normalPath(folder);
+}
+
+/** Says once where a `.env` that cannot be read holds a project back. */
+function warn($: Api, rt: Runtime, project: Project, files: string[]): void {
+	if (rt.warned.has(project.localId)) return;
+	rt.warned.add(project.localId);
+	$.ui.log(
+		`neod memory: ${files[0]} cannot be read, so nothing of ${project.name} is sent for now. What it holds could not be cut out. It goes on by itself once the file can be read.`,
+	);
+}
+
+/** How many sessions that came from elsewhere a project keeps in mind. */
+const GUESTS_MAX = 200;
+
+/**
+ * A session that went on in another project: its rows there are that project's, with its answer and its files of secrets. The
+ * project is told of the transcript and reads it for itself.
+ */
+async function lend(
+	$: Api,
+	rt: Runtime,
+	others: readonly Project[],
+	folders: readonly string[],
+	path: string,
+): Promise<void> {
+	const hosts = new Set<string>();
+	for (const folder of folders) {
+		const nearest = others
+			.flatMap((p) => p.roots.map((root) => ({ id: p.localId, root, p })))
+			.filter(({ root }) => inside(folder, root))
+			.sort((a, b) => b.root.length - a.root.length)[0];
+		if (nearest && !(nearest.p.guests ?? []).includes(path))
+			hosts.add(nearest.id);
+	}
+	if (hosts.size === 0) return;
+	await updateProjects($, (all) => {
+		for (const id of hosts) {
+			const host = all[id];
+			if (host && !(host.guests ?? []).includes(path))
+				host.guests = [...(host.guests ?? []), path].slice(-GUESTS_MAX);
+		}
+	});
+	rt.again = true;
 }
 
 /** Sends what is new in one file, piece by piece. */
@@ -613,12 +765,14 @@ async function sendFile(
 	localId: string,
 	file: LogFile,
 	isLast: boolean,
-	read: Map<string, Promise<Secrets>>,
+	looks: Map<string, Known>,
 ): Promise<Outcome> {
 	const key = cursorKey(localId, file.path);
 	const cursor = (await $.store.get(key)) as Cursor | undefined;
 	let title = cursor?.title;
 	let at = cursor?.at ?? 0;
+	/** Places outside the project this conversation reached. */
+	const near = new Set(cursor?.near ?? []);
 	// shorter or written anew: from the front, neod drops what it has
 	if (
 		at > file.size ||
@@ -631,6 +785,7 @@ async function sendFile(
 			at,
 			tail: await tailOf($, file.path, at),
 			...(title ? { title } : {}),
+			...(near.size > 0 ? { near: [...near].slice(-NEAR_MAX) } : {}),
 		} satisfies Cursor);
 	};
 	for (;;) {
@@ -641,15 +796,24 @@ async function sendFile(
 			return "stop";
 		if (!(await mayLeave($))) return "blocked";
 		const homes = await homesOf($);
-		// a folder neod was not asked about just now counts as one without a Yes
-		const rootsWhere = (yes: boolean) =>
-			Object.values(projects)
-				.filter((p) => !!grantOf(p, rt.server.get(p.localId), now) === yes)
-				.flatMap((p) => p.roots);
-		const { segments, more } = await readSegments($, file, at, {
+		let known = looks.get(localId);
+		if (!known || now - known.at > LOOK_MS) {
+			known = await knownOf($, rt, project, projects);
+			looks.set(localId, known);
+		}
+		const { look, cutters } = known;
+		if (look.unread.length > 0) {
+			warn($, rt, project, look.unread);
+			return "held";
+		}
+		rt.warned.delete(localId);
+		const here = known;
+		for (const folder of near)
+			await cutNear($, rt, here, folder, namesOf(project));
+		const others = Object.values(projects).filter((p) => p !== project);
+		const gate = createGate($, {
 			roots: project.roots,
-			blocked: rootsWhere(false),
-			open: rootsWhere(true),
+			others: others.flatMap((p) => p.roots),
 			homes,
 			home: (
 				(await $.env.get("HOME")) ??
@@ -657,16 +821,22 @@ async function sendFile(
 				""
 			).replace(/[\\/]+$/, ""),
 			temps: await tempsOf($, homes),
-			secrets: () => {
-				let found = read.get(localId);
-				if (!found) {
-					found = secretsFor($, project);
-					read.set(localId, found);
-				}
-				return found;
-			},
 			since: project.since,
+			look,
+			cut: (text) => cutters.reduce((left, cut) => cut(left), text),
+			reached: async (path) => {
+				const place = await placeAround($, path, homes);
+				if (place === null) return;
+				near.add(place);
+				await cutNear($, rt, here, place, namesOf(project));
+			},
 		});
+		/** Folders this session went on in. */
+		const went = new Set<string>();
+		const { segments, more } = await readSegments($, file, at, gate, (cwd) =>
+			went.add(cwd),
+		);
+		if (went.size > 0) await lend($, rt, others, [...went], file.path);
 		if (segments.length === 0) return "ok";
 		let rows: MemoryRow[] = [];
 		let bytes = 0;
@@ -731,28 +901,26 @@ async function pending(
 		const { localId } = project;
 		if (!grantOf(project, rt.server.get(localId), await $.clock.now()))
 			continue;
-		for (const dir of project.dirs) {
-			const files = await logFiles($, dir, current);
-			const paths = new Set(files.map((f) => cursorKey(localId, f.path)));
-			// Claude Code deletes old transcripts: their cursors go with them
-			if (files.length > 0)
-				for (const key of keys)
-					if (key.startsWith(cursorKey(localId, `${dir}/`)) && !paths.has(key))
-						await $.store.delete(key);
-			for (const file of files) {
-				const key = cursorKey(localId, file.path);
-				const cursor = (await $.store.get(key)) as Cursor | undefined;
-				if (cursor?.at === file.size) continue;
-				// nothing in it is new enough: noted as dealt with, without reading it
-				if (!cursor && file.size > 0 && !unsent(cursor, file, project.since)) {
-					await $.store.set(key, {
-						at: file.size,
-						tail: await tailOf($, file.path, file.size),
-					} satisfies Cursor);
-					continue;
-				}
-				work.push({ localId, file });
+		const files = await filesOf($, project, current);
+		const paths = new Set(files.map((f) => cursorKey(localId, f.path)));
+		// Claude Code deletes old transcripts: their cursors go with them
+		for (const dir of new Set(files.map((f) => folderOfSession(f.path))))
+			for (const key of keys)
+				if (key.startsWith(cursorKey(localId, `${dir}/`)) && !paths.has(key))
+					await $.store.delete(key);
+		for (const file of files) {
+			const key = cursorKey(localId, file.path);
+			const cursor = (await $.store.get(key)) as Cursor | undefined;
+			if (cursor?.at === file.size) continue;
+			// nothing in it is new enough: noted as dealt with, without reading it
+			if (!cursor && file.size > 0 && !unsent(cursor, file, project.since)) {
+				await $.store.set(key, {
+					at: file.size,
+					tail: await tailOf($, file.path, file.size),
+				} satisfies Cursor);
+				continue;
 			}
+			work.push({ localId, file });
 		}
 	}
 	return work;
@@ -768,8 +936,8 @@ async function once($: Api, rt: Runtime): Promise<void> {
 		if (synced === "wait") return later($, rt, 0);
 		if (synced !== "ok") return;
 		const work = await pending($, rt);
-		/** The files of secrets of each project, read once for this sending. */
-		const read = new Map<string, Promise<Secrets>>();
+		/** What is known of each project, for this sending. */
+		const looks = new Map<string, Known>();
 		for (const [index, { localId, file }] of work.entries()) {
 			try {
 				const outcome = await sendFile(
@@ -778,7 +946,7 @@ async function once($: Api, rt: Runtime): Promise<void> {
 					localId,
 					file,
 					index === work.length - 1,
-					read,
+					looks,
 				);
 				if (outcome === "away") {
 					away = true;

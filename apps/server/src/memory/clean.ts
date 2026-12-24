@@ -8,10 +8,10 @@ import {
 	MEMORY_TEXT_MAX,
 	MEMORY_TITLE_MAX,
 	type MemoryRow,
-	namesSecretFile,
-	namesSecretPath,
+	printsEnvironment,
 	programName,
 	removeSecrets,
+	touchesSecretFile,
 	withoutSecretOutputs,
 } from "@neo/shared";
 
@@ -49,7 +49,7 @@ function cleanRow(row: MemoryRow, now: number): MemoryRow {
 	// a read is a name and a target, never a content; of a search in a secret file the names only
 	if (kind === "read")
 		text =
-			secretFile || (/\s/.test(text) && namesSecretPath(text))
+			secretFile || (/\s/.test(text) && touchesSecretFile(text))
 				? ""
 				: clip(text, MEMORY_FILE_MAX);
 	if (kind === "change" && secretFile) {
@@ -57,10 +57,13 @@ function cleanRow(row: MemoryRow, now: number): MemoryRow {
 		output = undefined;
 	}
 	// decided here, not by the computer: it may not have dropped the output, or not said that it did
-	const named = kind === "command" && namesSecretPath(text);
+	const named = kind === "command" && touchesSecretFile(text);
 	const leftOut =
 		kind === "command" &&
-		(row.outputLeftOut === true || secretFile || namesSecretFile(text));
+		(row.outputLeftOut === true ||
+			secretFile ||
+			named ||
+			printsEnvironment(text));
 	if (leftOut) output = undefined;
 	// a command that does more with a secret file than read it (a pure read comes as a read): its program's name only
 	if (named) text = programName(text);

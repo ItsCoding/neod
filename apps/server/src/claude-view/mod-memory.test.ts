@@ -510,7 +510,7 @@ describe("a folder that was answered No", () => {
 				use(
 					"d",
 					"Write",
-					{ file_path: "/etc/OK-OUTSIDE", content: "x" },
+					{ file_path: "/etc/NO-OUTSIDE", content: "x" },
 					"m1",
 					later,
 				),
@@ -518,10 +518,11 @@ describe("a folder that was answered No", () => {
 		);
 		await claude.turn();
 		await pass(pc, HOLD);
-		expect(found(neod, ["OK-HERE", "OK-OUTSIDE"])).toHaveLength(2);
+		expect(found(neod, ["OK-HERE", '"text":"Write"'])).toHaveLength(2);
 		expect(
 			found(neod, [
 				"NO-THERE",
+				"NO-OUTSIDE",
 				"NO-WRITE",
 				"NO-LINK",
 				"NO-NAME",
@@ -1485,12 +1486,12 @@ describe("sending", () => {
 			pc,
 			CURRENT,
 			lines([
-				use("t51", "Bash", { command: "interrupted one" }, "msg_9"),
+				use("t51", "Bash", { command: "make interrupted" }, "msg_9"),
 				typed("never mind"),
 			]),
 		);
 		await claude.turn();
-		expect(neod.bytes()).toContain("interrupted one");
+		expect(neod.bytes()).toContain("make interrupted");
 	});
 
 	it("closes a delivery before 500 rows and before 2 MiB", async () => {
@@ -1979,7 +1980,7 @@ describe("what a command or a change reaches outside the project", () => {
 		expect(neod.all().every((r) => r.outputLeftOut === true)).toBe(true);
 	});
 
-	it("keeps back what a search over a folder with a No inside it prints", async () => {
+	it("tells of a search over a folder with a No inside it by name only", async () => {
 		const pc = computer();
 		const neod = new Neod();
 		pc.root = `${ROOT}/client`;
@@ -2003,11 +2004,10 @@ describe("what a command or a change reaches outside the project", () => {
 	it("leaves commands of the project and of the system as they are", async () => {
 		const commands = [
 			"cd src && make -C ../sub OK-ONE",
-			"systemctl status --file=/usr/lib/OK-TWO",
-			"ls /tmp /usr/share /proc/OK-THREE",
+			"ls /usr/share/OK-TWO /usr/lib/OK-THREE",
 			`make -C ${ROOT}/sub OK-FOUR`,
 			"git log main..OK-FIVE",
-			"sed -i 's/a/b/c/' src/OK-SIX",
+			"sed -i 's/a/b/' src/OK-SIX",
 			"curl https://example.com/../OK-SEVEN",
 		];
 		const { neod, rows } = await sent((at) =>
@@ -2024,29 +2024,29 @@ describe("what a command or a change reaches outside the project", () => {
 		expect(neod.all().filter((r) => "outputLeftOut" in r)).toEqual([]);
 	});
 
-	it("gives a file outside the project by its name only", async () => {
+	it("tells of a tool used outside the project by the tool's name only", async () => {
 		const { neod, rows } = await sent((at) => [
 			tool(
 				"Write",
-				{ file_path: `${CUSTOMER}/NO-DIR/OK-NAME`, content: "NO-CONTENT" },
+				{ file_path: `${CUSTOMER}/NO-DIR/NO-NAME`, content: "NO-CONTENT" },
 				at,
 			),
 			tool(
 				"Edit",
 				{
-					file_path: "/etc/OK-CONF",
+					file_path: "/etc/NO-CONF",
 					old_string: "NO-OLD",
 					new_string: "NO-NEW",
 				},
 				at,
 			),
-			tool("Write", { file_path: "../customer/OK-REL", content: "NO-REL" }, at),
+			tool("Write", { file_path: "../customer/NO-REL", content: "NO-REL" }, at),
 			tool(
 				"NotebookEdit",
-				{ notebook_path: "~/work/customer/OK-BOOK", new_source: "NO-CELL" },
+				{ notebook_path: "~/work/customer/NO-BOOK", new_source: "NO-CELL" },
 				at,
 			),
-			tool("Read", { file_path: `${CUSTOMER}/NO-DIR/OK-READ` }, at),
+			tool("Read", { file_path: `${CUSTOMER}/NO-DIR/NO-READ` }, at),
 			tool("Grep", { pattern: "NO-PATTERN", path: CUSTOMER }, at),
 			tool("Glob", { pattern: `${CUSTOMER}/**/*.NO-EXT` }, at),
 			tool("LS", { path: CUSTOMER }, at),
@@ -2054,13 +2054,16 @@ describe("what a command or a change reaches outside the project", () => {
 			typed("NO-ELSEWHERE", { ...at, cwd: CUSTOMER }),
 		]);
 		expect(rows).toEqual([
-			{ kind: "change", text: "OK-NAME", file: "OK-NAME" },
-			{ kind: "change", text: "OK-CONF", file: "OK-CONF" },
-			{ kind: "change", text: "OK-REL", file: "OK-REL" },
-			{ kind: "change", text: "OK-BOOK", file: "OK-BOOK" },
-			{ kind: "read", text: "", file: "OK-READ" },
-			{ kind: "read", text: "Grep" },
-			{ kind: "read", text: "Glob" },
+			...[
+				"Write",
+				"Edit",
+				"Write",
+				"NotebookEdit",
+				"Read",
+				"Grep",
+				"Glob",
+				"LS",
+			].map((text) => ({ kind: "command", text })),
 			{
 				kind: "change",
 				text: "OK-WHOLE",

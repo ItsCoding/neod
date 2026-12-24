@@ -326,6 +326,46 @@ const replaced = (input: Record_): string => {
 		: "";
 };
 
+/**
+ * The kinds of rows, parts, attachments and tools this file knows: `told` ones are taken apart here, of the others nothing is
+ * sent. A kind that is on no list gives nothing, a tool that is on none its name. mod-memory-kinds.test.ts fails when Claude
+ * Code's transcripts hold one that is not here.
+ */
+export const KINDS = {
+	rows: {
+		told: ["user", "assistant", "attachment"],
+		nothing:
+			"system summary progress queue-operation file-history-snapshot custom-title ai-title last-prompt mode permission-mode api-request api-request-shape api-request-route api-request-blob atis-latch tools-used".split(
+				" ",
+			),
+	},
+	parts: {
+		told: ["text", "tool_use", "tool_result"],
+		nothing: ["thinking", "redacted_thinking", "image", "document"],
+	},
+	attachments: {
+		// a message typed while Claude was working
+		told: ["queued_command"],
+		nothing:
+			"date file edited_text_file hook_success hook_additional_context compact_file_reference plan_mode todo_reminder".split(
+				" ",
+			),
+	},
+	tools: {
+		told: "Bash PowerShell Edit MultiEdit Write NotebookEdit Read NotebookRead LS Grep Glob WebFetch WebSearch".split(
+			" ",
+		),
+		nothing:
+			"Task Agent TaskCreate TaskUpdate TaskGet TaskList TaskOutput TaskStop TodoWrite BashOutput KillShell KillBash Monitor SendMessage Skill SlashCommand ToolSearch AskUserQuestion EnterPlanMode ExitPlanMode".split(
+				" ",
+			),
+	},
+} as const satisfies Record<
+	string,
+	{ told: readonly string[]; nothing: readonly string[] }
+>;
+const NOTHING_OF = new Set<string>(KINDS.tools.nothing);
+
 function toolUse(part: Record_, output: string): Shape | null {
 	const name = string(part.name);
 	const input = object(part.input);
@@ -369,7 +409,10 @@ function toolUse(part: Record_, output: string): Shape | null {
 		case "WebSearch":
 			return read(labelled(name, input.query));
 		default:
-			return /^mcp__[A-Za-z0-9_.-]{1,200}$/.test(name) ? read(name) : null;
+			// a server's tool, and one that is new: the name only
+			return NOTHING_OF.has(name) || !/^[A-Za-z][\w.-]{0,199}$/.test(name)
+				? null
+				: read(name);
 	}
 }
 
