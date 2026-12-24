@@ -96,36 +96,34 @@ export function sweepValues(
 			.run();
 	};
 
-	const known = new Set<string>();
-	try {
-		const schemas = [
-			row.schema,
-			...versions
-				.list(databaseId)
-				.map((v) => versions.schema(databaseId, v.id)),
-		];
-		for (const schema of schemas) {
-			const columns = knownColumns(schema);
-			if (!columns) {
-				keep(null);
-				return false;
+	const stored = client
+		.prepare(
+			"select distinct j.key from note_entry e, json_each(e.data) j where e.database_id = ?",
+		)
+		.pluck()
+		.all(databaseId) as string[];
+	const current = knownColumns(row.schema);
+	const known = new Set(current);
+	let unknown = stored.filter(
+		(key) => !known.has(key) && NotesDbId.safeParse(key).success,
+	);
+	// The kept versions are only read when the columns of today leave something over.
+	if (current && unknown.length > 0) {
+		try {
+			for (const { id } of versions.list(databaseId)) {
+				const columns = knownColumns(versions.schema(databaseId, id));
+				if (!columns) {
+					unknown = [];
+					break;
+				}
+				for (const column of columns) known.add(column);
 			}
-			for (const id of columns) known.add(id);
+		} catch {
+			unknown = [];
 		}
-	} catch {
-		keep(null);
-		return false;
+		unknown = unknown.filter((key) => !known.has(key));
 	}
-
-	const unknown = (
-		client
-			.prepare(
-				"select distinct j.key from note_entry e, json_each(e.data) j where e.database_id = ?",
-			)
-			.pluck()
-			.all(databaseId) as string[]
-	).filter((key) => !known.has(key) && NotesDbId.safeParse(key).success);
-	if (unknown.length === 0) {
+	if (!current || unknown.length === 0) {
 		keep(null);
 		return false;
 	}
