@@ -81,6 +81,8 @@ export interface AssistantDeps {
 	settings(): AssistantSettings;
 	log: Logger;
 	clock(): number;
+	/** Told before a chat goes, so that what was drawn from it goes with it. Throws to keep the chat. */
+	chatRemoved?: (chatId: string) => void;
 	/** Writes an audit row (`writeAudit` of the app's database). */
 	audit(entry: AuditEntry): void;
 	/**
@@ -865,6 +867,8 @@ export function createService(deps: AssistantDeps) {
 			need(chatId);
 			if (slot.holds(chatId))
 				throw new NeoError("CONFLICT", "This chat is running. Stop it first.");
+			// first: what cannot be noted down as deleted keeps its chat
+			deps.chatRemoved?.(chatId);
 			await shots.removeChat(chatId);
 			await attachments.removeFilesOf(chatId);
 			store.deleteChat(chatId);

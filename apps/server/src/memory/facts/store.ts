@@ -162,6 +162,14 @@ export const factAskedFor = () =>
 		inArray(memoryFact.origin, ["app", "command", "note"]),
 		and(eq(memoryFact.origin, "assistant"), ne(memoryFact.level, "guess")),
 	) as SQL;
+/** Facts that neod drew itself, from a session or a chat. */
+const DRAWN = new Set<MemoryFactOrigin>(["session", "chat"]);
+/**
+ * A fact of no project that somebody wrote (the owner, or the Assistant on request) is in the Assistant's list: a drawing
+ * neither changes nor replaces it.
+ */
+const written = (project: string | null, origin: MemoryFactOrigin) =>
+	project === null && !DRAWN.has(origin);
 /** Who writes a fact that also belongs in the old list: a person or the Assistant, never a drawing. */
 const MIRRORED = new Set<MemoryFactOrigin>([
 	"note",
@@ -428,6 +436,7 @@ export function createFacts(deps: FactsDeps): Facts {
 				: undefined;
 		const may =
 			!!target &&
+			!(DRAWN.has(input.origin) && written(input.project, target.origin)) &&
 			RANK[input.level] >= RANK[target.level] &&
 			input.happenedAt >= target.happenedAt;
 
@@ -435,7 +444,9 @@ export function createFacts(deps: FactsDeps): Facts {
 		if (known) {
 			// trusted more now, or asked for now what was only noticed before
 			const asked = askedFor(input) && !askedFor(known);
-			if (RANK[input.level] > RANK[known.level] || asked) {
+			const keeps =
+				DRAWN.has(input.origin) && written(input.project, known.origin);
+			if (!keeps && (RANK[input.level] > RANK[known.level] || asked)) {
 				set(id, {
 					level:
 						RANK[input.level] > RANK[known.level] ? input.level : known.level,

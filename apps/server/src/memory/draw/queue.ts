@@ -7,7 +7,9 @@ import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { costMicros } from "../../assistant/usage.js";
 import type { Db } from "../../db/open.js";
 import {
+	assistantChat,
 	memoryAnswer,
+	memoryChatDraw,
 	memoryDraw,
 	memoryGrant,
 	memoryPending,
@@ -18,6 +20,7 @@ import { MemoryLater } from "../errors.js";
 import type { Facts } from "../facts/store.js";
 import type { RawStore } from "../raw-store.js";
 import { type Accepted, acceptDrawn } from "./accept.js";
+import { chatRows } from "./chats.js";
 import { drawCalls } from "./input.js";
 import { charsOf, type DrawModel, worstCaseMicros } from "./model.js";
 import type { Pending, PendingSession } from "./pending.js";
@@ -129,6 +132,15 @@ export interface DrawQueueDeps {
 	quietMs?: number;
 }
 
+/** Where a chat stands: the time up to which its messages were drawn, and what failed. */
+const chatColumns = {
+	id: assistantChat.id,
+	updatedAt: assistantChat.updatedAt,
+	upto: sql<number>`coalesce(${memoryChatDraw.uptoAt}, 0)`,
+	attempts: sql<number>`coalesce(${memoryChatDraw.attempts}, 0)`,
+	nextAt: memoryChatDraw.nextAt,
+};
+
 const columns = {
 	id: memorySession.id,
 	projectId: memorySession.projectId,
@@ -172,9 +184,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	// A computer writes what is read here, so the call names it only what that computer may see: otherwise its own
 	// session could have the model repeat what others sent.
-	const knownOf = (project: string, device?: string): Known => {
+	const knownOf = (project: string | null, device?: string): Known => {
 		const given =
 			device === undefined ||
+			project === null ||
 			db
 				.select({ id: memoryGrant.projectId })
 				.from(memoryGrant)
@@ -187,8 +200,8 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				.get() !== undefined;
 		return facts
 			.list({
-				projects: [project],
-				everywhere: false,
+				projects: project === null ? [] : [project],
+				everywhere: project === null,
 				state: "current",
 				device: given ? undefined : device,
 				limit: KNOWN_MAX,
@@ -473,6 +486,89 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		return true;
 	}
 
+	// ------------------------------------------------------------------------------------------------ Assistant chats
+
+	/** The chats with something new, while they are read at all; newest first. */
+	function chats(id?: string) {
+		const { on, since, chats: also } = readDrawSettings(db);
+		if (!on || !also || since === null) return [];
+		return db
+			.select(chatColumns)
+			.from(assistantChat)
+			.leftJoin(memoryChatDraw, eq(memoryChatDraw.chatId, assistantChat.id))
+			.where(
+				and(
+					sql`${assistantChat.updatedAt} > max(${since}, coalesce(${memoryChatDraw.uptoAt}, 0))`,
+					id === undefined ? undefined : eq(assistantChat.id, id),
+				),
+			)
+			.orderBy(desc(assistantChat.updatedAt), desc(assistantChat.id))
+			.all()
+			.map((c) => ({ ...c, since: Math.max(since, c.upto) }));
+	}
+	type Chat = ReturnType<typeof chats>[number];
+
+	function markChat(
+		chat: string,
+		values: Partial<typeof memoryChatDraw.$inferInsert>,
+	) {
+		db.insert(memoryChatDraw)
+			.values({ chatId: chat, ...values })
+			.onConflictDoUpdate({ target: memoryChatDraw.chatId, set: values })
+			.run();
+	}
+
+	const failedChat = (c: Chat, code: string) =>
+		markChat(c.id, failure(c.id, c.attempts, code));
+
+	/** One chat. False: nothing can be drawn now. */
+	async function drawChat(c: Chat): Promise<boolean> {
+		const rows = chatRows(db, c.id, c.since);
+		const last = rows.at(-1);
+		// quiet from its last message: a chat that was only renamed is not new
+		if (last && last.at > clock() - quietMs) return true;
+		const known = knownOf(null);
+		const asked = await ask(callsOf(rows, known, true));
+		if ("stop" in asked) return false;
+		if ("failed" in asked) {
+			failedChat(c, asked.failed);
+			return true;
+		}
+		try {
+			db.transaction(() => {
+				// deleted or switched off meanwhile
+				if (chats(c.id).length === 0) return;
+				for (const fact of asked.found) {
+					const row = rows.find((r) => r.number === fact.row);
+					if (!row) continue;
+					facts.add({
+						project: null,
+						kind: fact.kind,
+						text: fact.text,
+						quote: fact.quote,
+						level: fact.level,
+						origin: "chat",
+						source: { type: "chat", chat: c.id, message: row.uuid },
+						happenedAt: row.at,
+						replaces:
+							fact.replaces === null ? null : known[fact.replaces - 1]?.id,
+					});
+				}
+				markChat(c.id, { uptoAt: c.updatedAt, attempts: 0, nextAt: null });
+			});
+		} catch (error) {
+			failedChat(c, (error as Error).name);
+			return true;
+		}
+		if (rows.length > 0) succeeded();
+		return true;
+	}
+
+	const dueChat = (c: Chat, now: number) =>
+		c.attempts < SET_ASIDE &&
+		(c.nextAt ?? 0) <= now &&
+		c.updatedAt <= now - quietMs;
+
 	// ------------------------------------------------------------------------------------------------ rounds
 
 	const ready = () =>
@@ -500,9 +596,15 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 					(s.nextAt ?? 0) <= now &&
 					s.lastAt <= now - quietMs,
 			);
-			if (!next) return;
-			seen.add(next.id);
-			if (!(await draw(next))) return;
+			if (next) {
+				seen.add(next.id);
+				if (!(await draw(next))) return;
+				continue;
+			}
+			const chat = chats().find((c) => !seen.has(c.id) && dueChat(c, now));
+			if (!chat) return;
+			seen.add(chat.id);
+			if (!(await drawChat(chat))) return;
 		}
 	}
 
@@ -524,7 +626,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	const usd = (micros: number) => Math.ceil(micros / 10_000) / 100;
 
-	const unfinished = () => [...waiting(), ...(pending?.list() ?? [])];
+	const unfinished = () => [
+		...waiting(),
+		...(pending?.list() ?? []),
+		...chats(),
+	];
 
 	return {
 		delivered(session, interactive) {
@@ -623,6 +729,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			db.update(memoryPending)
 				.set({ attempts: 0, nextAt: null })
 				.where(gte(memoryPending.attempts, SET_ASIDE))
+				.run();
+			db.update(memoryChatDraw)
+				.set({ attempts: 0, nextAt: null })
+				.where(gte(memoryChatDraw.attempts, SET_ASIDE))
 				.run();
 			fresh();
 		},

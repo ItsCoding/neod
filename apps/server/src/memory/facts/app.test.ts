@@ -37,7 +37,10 @@ let dataKey: Buffer;
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "neo-memory-facts-app-"));
 	dataKey = randomBytes(32);
-	app = await startMemoryApp(join(dir, "memory"), { appDeps: { dataKey } });
+	app = await startMemoryApp(join(dir, "memory"), {
+		features: ["home", "memory", "gateway", "assistant"],
+		appDeps: { dataKey },
+	});
 });
 afterEach(async () => {
 	await app.h.close();
@@ -479,5 +482,28 @@ describe("drawing", () => {
 		);
 		await app.run("memory.draw.understood", { project });
 		await app.run("memory.draw.retry", {});
+	});
+});
+
+describe("Assistant chats", () => {
+	test("deleting a chat takes what was drawn from it", async () => {
+		await switchOn();
+		const chat = await app.session.createChat();
+		write({
+			text: "Drawn from the chat",
+			origin: "chat",
+			source: { type: "chat", chat, message: "m1" },
+		});
+		write({
+			text: "Asked in the chat",
+			quote: "remember it",
+			level: "said",
+			origin: "assistant",
+			source: { type: "chat", chat, message: "m1" },
+		});
+		await app.run("assistant.chats.remove", { id: chat });
+		expect((await list()).facts).toMatchObject([
+			{ text: "Asked in the chat", quote: null, source: { type: "none" } },
+		]);
 	});
 });
