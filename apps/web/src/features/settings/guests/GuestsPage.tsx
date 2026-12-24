@@ -1,3 +1,4 @@
+import type { GuestView } from "@neo/shared";
 import { Navigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -11,9 +12,9 @@ import { useToast } from "@/components/ui/toast";
 import { useAppHost } from "@/features/native/app-host";
 import { errorText } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
+import { trpcClient } from "@/lib/trpc";
 import { SettingsHead } from "../SettingsHead";
 import { AddGuestDialog } from "./AddGuestDialog";
-import { type GuestView, guestsApi } from "./api";
 import { KeyCard } from "./KeyCard";
 import { LinkDialog } from "./LinkDialog";
 import {
@@ -193,7 +194,7 @@ function Removed({ guests }: { guests: GuestView[] }) {
 	const undo = async (guest: GuestView) => {
 		setBusy(guest.id);
 		try {
-			await guestsApi().undo.mutate({ id: guest.id });
+			await trpcClient.guests.undo.mutate({ id: guest.id });
 			toast(`${guest.displayName} is back, switched off`, {
 				kind: "success",
 				sub: "Switch on, then make a new link.",

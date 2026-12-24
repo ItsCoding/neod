@@ -1,7 +1,6 @@
-import type { PersonState } from "@neo/shared";
+import type { GuestView, PersonState } from "@neo/shared";
 import type { BadgeKind } from "@/components/ui/badge";
 import { formatDate, formatShortDate, formatTime } from "@/lib/format";
-import type { GuestView } from "./api";
 
 export const STATE_BADGE: Record<PersonState, [string, BadgeKind]> = {
 	active: ["Active", "success"],

@@ -1,3 +1,4 @@
+import type { GuestView } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { Navigate } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
@@ -22,8 +23,8 @@ import { guessDeviceName } from "@/features/settings/notifications/queries";
 import { errorText } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
 import { formatShortDate, formatShortDateTime } from "@/lib/format";
+import { trpcClient } from "@/lib/trpc";
 import { SettingsHead } from "../SettingsHead";
-import { type GuestView, guestsApi } from "./api";
 import { Avatar } from "./GuestsPage";
 import { LinkDialog } from "./LinkDialog";
 import { firstName, HONEST, NETWORK_NAMES, STATE_BADGE, when } from "./model";
@@ -135,7 +136,7 @@ function Guest({ guest }: { guest: GuestView }) {
 		try {
 			// not a mutation of the query client: its cache would keep the link
 			const made = await retry(
-				() => guestsApi().link.mutate({ id: guest.id }),
+				() => trpcClient.guests.link.mutate({ id: guest.id }),
 				{
 					summary: [
 						`A new link lets ${guest.displayName} set up a passkey on a new device.`,
@@ -154,7 +155,7 @@ function Guest({ guest }: { guest: GuestView }) {
 	const switchOn = () =>
 		act(
 			() =>
-				retry(() => guestsApi().switchOn.mutate({ id: guest.id }), {
+				retry(() => trpcClient.guests.switchOn.mutate({ id: guest.id }), {
 					summary: [`${guest.displayName} can sign in again.`],
 				}),
 			`${guest.displayName} is switched on`,
@@ -163,9 +164,12 @@ function Guest({ guest }: { guest: GuestView }) {
 		if (!adding) return;
 		void act(
 			() =>
-				retry(() => guestsApi().give.mutate({ id: guest.id, app: adding.id }), {
-					summary: [`${guest.displayName} can open ${adding.label}.`],
-				}),
+				retry(
+					() => trpcClient.guests.give.mutate({ id: guest.id, app: adding.id }),
+					{
+						summary: [`${guest.displayName} can open ${adding.label}.`],
+					},
+				),
 			`${adding.label} added`,
 			"Works at the next request.",
 		);
@@ -256,7 +260,10 @@ function Guest({ guest }: { guest: GuestView }) {
 										onClick={() =>
 											void act(
 												() =>
-													guestsApi().take.mutate({ id: guest.id, app: route }),
+													trpcClient.guests.take.mutate({
+														id: guest.id,
+														app: route,
+													}),
 												`${app.label} taken away`,
 												"Works at the next request.",
 											)
@@ -344,7 +351,7 @@ function Guest({ guest }: { guest: GuestView }) {
 										onClick={() =>
 											void act(
 												() =>
-													guestsApi().signOutApp.mutate({
+													trpcClient.guests.signOutApp.mutate({
 														id: guest.id,
 														grant: s.grant,
 													}),
@@ -436,7 +443,7 @@ function Guest({ guest }: { guest: GuestView }) {
 				danger
 				onConfirm={() =>
 					run(
-						() => guestsApi().switchOff.mutate({ id: guest.id }),
+						() => trpcClient.guests.switchOff.mutate({ id: guest.id }),
 						`${guest.displayName} is switched off`,
 					)
 				}
@@ -450,7 +457,7 @@ function Guest({ guest }: { guest: GuestView }) {
 				danger
 				onConfirm={() =>
 					run(
-						() => guestsApi().signOutEverywhere.mutate({ id: guest.id }),
+						() => trpcClient.guests.signOutEverywhere.mutate({ id: guest.id }),
 						`${first} is signed out everywhere`,
 					)
 				}
@@ -463,7 +470,7 @@ function Guest({ guest }: { guest: GuestView }) {
 				confirmLabel="Remove guest"
 				danger
 				onConfirm={async () => {
-					await guestsApi().remove.mutate({ id: guest.id });
+					await trpcClient.guests.remove.mutate({ id: guest.id });
 					toast(`${guest.displayName} removed`, {
 						kind: "success",
 						sub: "You can undo this under Removed.",
@@ -483,7 +490,7 @@ function Guest({ guest }: { guest: GuestView }) {
 					asking?.what === "key"
 						? run(
 								() =>
-									guestsApi().removePasskey.mutate({
+									trpcClient.guests.removePasskey.mutate({
 										id: guest.id,
 										passkey: asking.passkey,
 									}),

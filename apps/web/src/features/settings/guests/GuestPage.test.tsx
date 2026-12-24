@@ -1,8 +1,8 @@
+import type { GuestView } from "@neo/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { confirmRequiredError, trpcError } from "@/test/errors";
-import type { GuestView } from "./api";
 import {
 	APPS,
 	guest,

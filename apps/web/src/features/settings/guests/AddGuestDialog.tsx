@@ -1,4 +1,9 @@
-import { PersonEmail, PersonShortName } from "@neo/shared";
+import {
+	type GuestAppChoice,
+	type GuestLink,
+	PersonEmail,
+	PersonShortName,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { Banner } from "@/components/ui/banner";
@@ -11,7 +16,7 @@ import {
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
 import { errorText, neoCode } from "@/lib/errors";
-import { type GuestAppChoice, type GuestLink, guestsApi } from "./api";
+import { trpcClient } from "@/lib/trpc";
 import { shortFrom } from "./model";
 import { guestsKey, useGuestApps } from "./queries";
 import "./guests.css";
@@ -76,7 +81,7 @@ export function AddGuestDialog({
 		setBusy(true);
 		try {
 			// not a mutation of the query client: its cache would keep the link
-			const link = await retry(() => guestsApi().add.mutate(input), {
+			const link = await retry(() => trpcClient.guests.add.mutate(input), {
 				summary: [
 					`A new guest, ${input.name}, gets a link to set up a passkey.`,
 					...(opened.length > 0

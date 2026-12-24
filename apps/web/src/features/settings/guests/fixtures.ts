@@ -1,4 +1,4 @@
-import type { GuestAppChoice, GuestView } from "./api";
+import type { GuestAppChoice, GuestView } from "@neo/shared";
 
 /** Made-up guests for the tests. */
 export const ROBIN_ID = "a".repeat(32);

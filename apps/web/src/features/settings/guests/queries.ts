@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAppLogin } from "@/features/app-access/queries";
 import { trpcClient } from "@/lib/trpc";
-import { guestsApi } from "./api";
 
 /** Never persisted (no `meta`): names and e-mails live only in memory. An invitation link is in no query at all. */
 export const guestsKey = ["guests"] as const;
@@ -12,7 +11,7 @@ export function useGuests(enabled = true) {
 	const appLogin = useAppLogin();
 	return useQuery({
 		queryKey: guestListKey,
-		queryFn: () => guestsApi().list.query(),
+		queryFn: () => trpcClient.guests.list.query(),
 		enabled: appLogin && enabled,
 	});
 }
@@ -33,7 +32,7 @@ export function useGuestApps(enabled = true) {
 	const appLogin = useAppLogin();
 	return useQuery({
 		queryKey: guestAppsKey,
-		queryFn: () => guestsApi().apps.query(),
+		queryFn: () => trpcClient.guests.apps.query(),
 		enabled: appLogin && enabled,
 	});
 }
