@@ -1,7 +1,7 @@
 import type { BackupItemView } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useGo } from "@/components/shell/nav";
+import { DONE, useGo } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -123,7 +123,7 @@ function RemoveFolderItem({
 				);
 				await refreshBackups(queryClient);
 				toast(`${item.name} was removed`, { kind: "success" });
-				replace("/backups");
+				replace("/backups", DONE);
 			}}
 		/>
 	);

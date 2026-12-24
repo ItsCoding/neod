@@ -125,10 +125,17 @@ export function createWindowRouter(
 					action as HistoryAction,
 					keyOf,
 				);
-				if (decision.allow)
+				if (decision.allow) {
+					// what follows a save or a delete loses nothing (`DONE`); a history step back to such an entry is a step of its own
+					const state = nextLocation.state as
+						| { neodDone?: boolean }
+						| undefined;
+					if (state?.neodDone && (action === "PUSH" || action === "REPLACE"))
+						return false;
 					return (
 						options.stay?.(currentLocation.href, nextLocation.href) ?? false
 					);
+				}
 				if (decision.open) port.open(decision.open);
 				return true;
 			},

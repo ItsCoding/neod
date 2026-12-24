@@ -10,7 +10,7 @@ import clsx from "clsx";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
-import { NavLink, useGo } from "@/components/shell/nav";
+import { DONE, NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { accessMineKey } from "@/features/access/keys";
@@ -931,7 +931,9 @@ export function Workspace({
 			tabs.filter((t) => t !== id),
 			tabs.indexOf(id),
 		);
-		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"));
+		// closing the tab was the owner's step, already asked about where it ends something: the tab is gone, so there is
+		// nothing to keep the screen for
+		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"), DONE);
 	};
 	const closeTab = (id: string) => {
 		const listedTab = sessions.data?.find((s) => s.id === id);

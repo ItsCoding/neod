@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useGo } from "@/components/shell/nav";
+import { type GoState, useGo } from "@/components/shell/nav";
 import { Empty } from "@/components/ui/empty";
 import { useFeatures } from "@/lib/features";
 import { NotesApp } from "./NotesApp";
@@ -15,7 +15,10 @@ export const noteHref = (id: string | null) => (id ? `/notes/${id}` : "/notes");
 export function NotesPage({ id }: { id?: string }) {
 	const go = useGo();
 	const features = useFeatures();
-	const open = useCallback((next: string | null) => go(noteHref(next)), [go]);
+	const open = useCallback(
+		(next: string | null, state?: GoState) => go(noteHref(next), state),
+		[go],
+	);
 
 	// The server refuses the whole router with the feature off; say so instead of showing an app that cannot load.
 	if (features && !features.includes("notes")) {

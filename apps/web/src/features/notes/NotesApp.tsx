@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
+import { DONE, type GoState } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
@@ -69,7 +70,7 @@ export type NotesAppProps = {
 	/** The open page when the host owns that (a deep link `/notes/<id>`); leave out to let the app remember it. */
 	noteId?: string | null;
 	/** Told when the person opens or closes a page. */
-	onOpenNote?: (id: string | null) => void;
+	onOpenNote?: (id: string | null, state?: GoState) => void;
 	/** Replaces the tRPC-backed API (tests). */
 	api?: NotesApi;
 	/** Replaces the browser WebSocket for the editor (tests). */
@@ -135,11 +136,12 @@ function NotesShell({
 	const searching = query.trim() !== "" || tag !== undefined;
 
 	const open = useCallback(
-		(id: string | null) => {
+		(id: string | null, state?: GoState) => {
 			setOwn(id);
 			writeLast(id);
 			if (id) setPane("note");
-			onOpenNote?.(id);
+			if (state) onOpenNote?.(id, state);
+			else onOpenNote?.(id);
 		},
 		[onOpenNote],
 	);
@@ -231,7 +233,7 @@ function NotesShell({
 				// The tree is back as it was and the toast of the mutation said why.
 				return;
 			}
-			if (selectedId && isWithin(nodes, selectedId, node.id)) open(null);
+			if (selectedId && isWithin(nodes, selectedId, node.id)) open(null, DONE);
 			toast(`"${node.title}" moved to the trash`, {
 				kind: "success",
 				action: {

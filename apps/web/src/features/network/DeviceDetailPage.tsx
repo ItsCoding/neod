@@ -1,6 +1,6 @@
 import { type LanDevice, LanDeviceKind, normalizeMac } from "@neo/shared";
 import { useState } from "react";
-import { NavLink, useGo } from "@/components/shell/nav";
+import { DONE, NavLink, useGo } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -276,7 +276,7 @@ function Actions({ device }: { device: LanDevice }) {
 						onConfirm={async () => {
 							await remove.mutateAsync(device.mac);
 							toast(`${device.displayName} removed`, { kind: "success" });
-							go("/network/devices");
+							go("/network/devices", DONE);
 						}}
 					/>
 				</>
