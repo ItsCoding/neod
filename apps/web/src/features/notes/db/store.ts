@@ -47,6 +47,8 @@ export type DbSnapshot = {
 	loadingMore: boolean;
 	sums: Record<string, number>;
 	groups: NotesDbGroupInfo[] | undefined;
+	/** False while another view's entries are on their way. */
+	settled: boolean;
 	/** Grows with every change of the database. */
 	rev: number;
 	/** Entries asked for one by one (the entry panel). */
@@ -73,6 +75,11 @@ export type DbStoreOptions = {
 const errorMessage = (error: unknown) =>
 	error instanceof Error ? error.message : "That did not work.";
 
+/** A new filter or order for a view. */
+const changesWhatIsShown = (command: DbCommand) =>
+	command.op === "view.change" &&
+	("filter" in command.patch || "sorts" in command.patch);
+
 export class DbStore {
 	private info: NotesDbInfo | null = null;
 	private list: DbEntry[] = [];
@@ -88,6 +95,11 @@ export class DbStore {
 	private redoStack: DbCommand[][] = [];
 	private mine = new Set<string>();
 	private pinned: string | null = null;
+	/** New entries stay shown, whether the filter wants them or not, until another view or filter is asked for. */
+	private held = new Set<string>();
+	/** What the sums at hand were worked out as, by column. */
+	private sumsFor: Record<string, string> = {};
+	private settled = false;
 	private readOnly = false;
 	private online = true;
 	private loadingMore = false;
@@ -166,6 +178,8 @@ export class DbStore {
 	/** Reads the columns and as many entries as are shown now. */
 	reload = async (): Promise<void> => {
 		clearTimeout(this.timer);
+		// What is on its way first: the server does not know it yet, and it is read anew after it.
+		if (this.status === "ready" && this.queue.length) return;
 		const read = ++this.reads;
 		if (this.status === "error") {
 			this.status = "loading";
@@ -174,12 +188,27 @@ export class DbStore {
 		try {
 			const info = await this.api.get({ id: this.id });
 			const viewId = this.viewId(info.schema);
+			const sumsFor = info.schema.views.find((v) => v.id === viewId)?.sums;
 			const want = this.list.length;
 			let part = await this.api.entries(this.entriesInput(viewId));
 			const entries = [...part.entries];
 			while (entries.length < want && part.next) {
 				part = await this.api.entries(this.entriesInput(viewId, part.next));
 				entries.push(...part.entries);
+			}
+			// What stays shown without matching is read by itself, so that it is as the server has it.
+			const kept: DbEntry[] = [];
+			for (const id of this.keptIds()) {
+				if (entries.some((e) => e.id === id)) continue;
+				const entry = await this.api
+					.entry({ id: this.id, entryId: id })
+					.catch(() => undefined);
+				if (entry && entry.deletedAt === null) kept.push(entry);
+				// What is typed in stays, also when it is gone elsewhere; a new entry that is gone leaves.
+				else if (id === this.pinned) {
+					const old = this.list.find((e) => e.id === id);
+					if (old) kept.push(old);
+				} else this.held.delete(id);
 			}
 			for (const id of this.extras.keys()) {
 				const found = entries.find((e) => e.id === id);
@@ -191,7 +220,8 @@ export class DbStore {
 			if (read !== this.reads || this.stopped) return;
 			this.info = info;
 			this.query = { ...this.query, viewId };
-			this.setList(entries);
+			this.setList(entries, kept);
+			this.sumsFor = sumsFor ?? {};
 			this.page = {
 				total: part.total,
 				next: part.next,
@@ -199,6 +229,7 @@ export class DbStore {
 				groups: part.groups,
 			};
 			this.status = "ready";
+			this.settled = true;
 			this.error = null;
 			this.watch(info.rev);
 		} catch (error) {
@@ -212,15 +243,35 @@ export class DbStore {
 		this.changed();
 	};
 
-	/** The entry somebody is typing in keeps its place, whether it still belongs in the list or not. */
-	private setList(entries: DbEntry[]) {
-		const id = this.pinned;
-		if (id && !entries.some((e) => e.id === id)) {
-			const at = this.list.findIndex((e) => e.id === id);
-			const old = this.list[at];
-			if (old) entries.splice(Math.min(at, entries.length), 0, old);
+	private keptIds(): string[] {
+		return [...new Set([...(this.pinned ? [this.pinned] : []), ...this.held])];
+	}
+
+	/**
+	 * The entry somebody is typing in keeps its place, whether it still belongs there or not, and so do the new ones. An
+	 * entry in several groups is shown once.
+	 */
+	private setList(entries: DbEntry[], others: readonly DbEntry[]) {
+		const seen = new Set<string>();
+		const list = entries.filter((e) => !seen.has(e.id) && seen.add(e.id));
+		const keep = this.keptIds()
+			.map((id) => ({ id, at: this.list.findIndex((e) => e.id === id) }))
+			.filter((k) => k.at >= 0)
+			.sort((a, b) => a.at - b.at);
+		for (const { id, at } of keep) {
+			const now = list.findIndex((e) => e.id === id);
+			const entry = now >= 0 ? list[now] : others.find((e) => e.id === id);
+			// Only what is typed in stays put; a new entry that does match goes where it belongs.
+			if (!entry || (now >= 0 && id !== this.pinned)) continue;
+			if (now >= 0) list.splice(now, 1);
+			list.splice(Math.min(at, list.length), 0, entry);
 		}
-		this.list = entries;
+		this.list = list;
+	}
+
+	/** A new entry: shown until another view, filter, order or search is asked for. */
+	hold(id: string) {
+		this.held.add(id);
 	}
 
 	private refreshSoon() {
@@ -253,12 +304,27 @@ export class DbStore {
 		this.changed();
 	};
 
+	/** Another view begins with nothing of one's own; a filter, order or search keeps what is shown until the answer. */
 	setQuery(query: Partial<DbQueryState>) {
-		this.query = { ...this.query, ...query };
-		this.list = [];
-		this.pinned = null;
+		const other = "viewId" in query && query.viewId !== this.query.viewId;
+		this.query = other
+			? { viewId: query.viewId ?? null, search: "" }
+			: { ...this.query, ...query };
+		if (other) {
+			this.settled = false;
+			this.list = [];
+			this.pinned = null;
+		}
+		this.newQuery();
 		this.changed();
 		this.refreshSoon();
+	}
+
+	/** What was read for the old filter or order counts no longer. */
+	private newQuery() {
+		this.held.clear();
+		this.reads++;
+		this.page = { ...this.page, next: null };
 	}
 
 	pin(id: string | null) {
@@ -332,6 +398,9 @@ export class DbStore {
 			schema: news.schema ?? this.info.schema,
 		};
 		const byId = new Map(news.entries.map((e) => [e.id, e]));
+		const moved = this.list.some(
+			(e) => (byId.get(e.id)?.sort ?? e.sort) !== e.sort,
+		);
 		const gone = new Set(news.gone);
 		const update = (e: DbEntry) => byId.get(e.id) ?? e;
 		this.list = this.list
@@ -346,6 +415,15 @@ export class DbStore {
 		this.list = this.list.filter(
 			(e) => e.deletedAt === null || e.id === this.pinned,
 		);
+		if (moved && this.ownOrder()) this.list.sort(compareOwnOrder);
+	}
+
+	/** Whether what is shown is in the entries' own order. */
+	private ownOrder(): boolean {
+		const schema = this.info?.schema;
+		if (!schema) return false;
+		const view = schema.views.find((v) => v.id === this.viewId(schema));
+		return !(this.query.sorts ?? view?.sorts)?.length && !view?.groupBy;
 	}
 
 	// --- changing -------------------------------------------------------------------------------------------------------
@@ -404,6 +482,7 @@ export class DbStore {
 			state = result.state;
 		}
 		this.redoStack = [];
+		if (commands.some(changesWhatIsShown)) this.newQuery();
 		this.enqueue({ kind: "change", commandId: this.commandId(), commands });
 		return true;
 	}
@@ -467,6 +546,17 @@ export class DbStore {
 		}
 	}
 
+	/** Without the ones that were worked out as something else than the view asks for now. */
+	private sums(schema: DbSchema | null): Record<string, number> {
+		const view =
+			schema?.views.find((v) => v.id === this.viewId(schema))?.sums ?? {};
+		return Object.fromEntries(
+			Object.entries(this.page.sums).filter(
+				([column]) => view[column] === this.sumsFor[column],
+			),
+		);
+	}
+
 	private build(): DbSnapshot {
 		const now = this.overlay();
 		const schema = now?.state.schema ?? null;
@@ -483,13 +573,14 @@ export class DbStore {
 			stats: now?.state.stats ?? null,
 			hasText: this.info?.hasText ?? false,
 			rev: this.info?.rev ?? 0,
+			settled: this.settled,
 			viewId: schema ? this.viewId(schema) : null,
 			query: this.query,
 			rows,
 			total: this.page.total,
 			hasMore: this.page.next !== null,
 			loadingMore: this.loadingMore,
-			sums: this.page.sums,
+			sums: this.sums(schema),
 			groups: this.page.groups,
 			entry: (id) => rows.find((e) => e.id === id) ?? extras.get(id),
 			online: this.online,
