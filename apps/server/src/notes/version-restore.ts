@@ -1,4 +1,9 @@
-import { isBlankPage } from "@neo/shared";
+import {
+	isBlankPage,
+	isTooDeepForVersion,
+	NeoError,
+	NOTES_TOO_DEEP,
+} from "@neo/shared";
 import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
 import * as Y from "yjs";
 import type { NotesLive } from "./events.js";
@@ -354,7 +359,12 @@ export function restoreVersion(
 		noteId,
 		// The owner's own doing: nobody else came into the page.
 		null,
-		(content) => replaceBlocks(content, blocks),
+		(content) => {
+			// Said here, before anything reads the page as a version: it could not be kept first.
+			if (isTooDeepForVersion(blocksOf(content)))
+				throw new NeoError("INVALID", NOTES_TOO_DEEP);
+			replaceBlocks(content, blocks);
+		},
 		{
 			device,
 			before(content, last) {

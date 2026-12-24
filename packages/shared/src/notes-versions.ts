@@ -152,6 +152,10 @@ export function thinVersions(
 /** A page nested deeper than this cannot be kept as a version; the same limit as the page backup's. */
 export const NOTES_VERSION_MAX_DEPTH = 128;
 
+/** What a person is told about such a page. */
+export const NOTES_TOO_DEEP =
+	"This page is nested too deeply, so no version of it can be kept.";
+
 /** Whether the content of a page is nested too deeply to be kept. */
 export function isTooDeepForVersion(content: unknown): boolean {
 	const stack: [unknown, number][] = [[content, 0]];

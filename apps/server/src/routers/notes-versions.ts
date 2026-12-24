@@ -1,6 +1,8 @@
 import {
 	isBlankPage,
+	isTooDeepForVersion,
 	NeoError,
+	NOTES_TOO_DEEP,
 	NotesVersionsSettings,
 	NotesVersionsState,
 	NoteVersionContent,
@@ -138,6 +140,8 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 						"INVALID",
 						"There is nothing on this page to keep",
 					);
+				if (isTooDeepForVersion(content))
+					throw new NeoError("INVALID", NOTES_TOO_DEEP);
 				const last = versions.lastEdit(node.id);
 				const id = versions.save({
 					noteId: node.id,

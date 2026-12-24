@@ -412,10 +412,7 @@ describe("a very long block", () => {
 		page.merge();
 		expect(at(page.server, 0)).not.toBe(first);
 		expect(at(page.server, 1)).toBe(second);
-		expect(texts(page.server)).toEqual([
-			textOf(long("old")),
-			"short, old",
-		]);
+		expect(texts(page.server)).toEqual([textOf(long("old")), "short, old"]);
 	});
 
 	test("500 long paragraphs that start the same are matched soon", () => {
@@ -510,6 +507,28 @@ describe("a restore on the app", () => {
 		restoreVersion(env.versions, env.live, two, env.noteId, "");
 		expect(texts(env.stored())).toEqual(["two, longer"]);
 		expect(env.clients()).toBe(1);
+	});
+
+	test("onto a page nested too deeply says so and changes nothing", async () => {
+		const env = await app();
+		const id = env.keep([p("back again")]);
+		let node: Node = t("deep");
+		for (let i = 0; i < 140; i += 1) node = el("p", [node]);
+		env.live.edit(env.noteId, null, (content) =>
+			content.applyDelta(slateNodesToInsertDelta([node] as never) as never),
+		);
+		const state = () => Y.encodeStateVector(env.stored());
+		const before = state();
+		expect(() =>
+			restoreVersion(env.versions, env.live, id, env.noteId, ""),
+		).toThrow(
+			expect.objectContaining({
+				code: "INVALID",
+				message:
+					"This page is nested too deeply, so no version of it can be kept.",
+			}),
+		);
+		expect(state()).toEqual(before);
 	});
 
 	test("onto an empty page keeps no blank version and offers no undo", async () => {

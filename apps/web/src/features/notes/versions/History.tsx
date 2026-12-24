@@ -2,6 +2,7 @@
 import {
 	isBlankPage,
 	isTooDeepForVersion,
+	NOTES_TOO_DEEP,
 	type NoteVersionContent,
 	type NoteVersionInfo,
 } from "@neo/shared";
@@ -208,7 +209,7 @@ function VersionList({
 			>
 				{tooDeep ? (
 					<p className="nt-history-none" role="status">
-						This page is nested too deeply, so no version of it can be kept.
+						{NOTES_TOO_DEEP}
 					</p>
 				) : null}
 				{error ? (
