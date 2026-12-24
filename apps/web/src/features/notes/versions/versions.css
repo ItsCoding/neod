@@ -1,0 +1,252 @@
+/* "Version history" of a page: the version beside the list, one of the two on a narrow screen. */
+.nt-body {
+	display: flex;
+	flex: 1 1 0;
+	min-height: 0;
+	min-width: 0;
+}
+.nt-body > .nt-editor {
+	flex: 1 1 0;
+	min-width: 0;
+}
+.nt-body > .nt-editor[hidden] {
+	display: none;
+}
+
+/* ---- the list --------------------------------------------------------------------------------------------------- */
+.nt-history {
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 266px;
+	min-height: 0;
+	margin-left: auto;
+	border-left: 1px solid var(--line);
+	background: var(--surface-2);
+}
+.nt-body[data-narrow] > .nt-history {
+	flex: 1 1 0;
+	border-left: 0;
+}
+.nt-history-h {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 46px;
+	padding: 0 8px 0 12px;
+	border-bottom: 1px solid var(--line);
+}
+.nt-history-h h2 {
+	flex: 1;
+	margin: 0;
+	font-size: 13px;
+}
+.nt-history-b {
+	flex: 1 1 0;
+	min-height: 0;
+	overflow-y: auto;
+	padding-bottom: 12px;
+}
+.nt-history-b h3 {
+	margin: 0;
+	padding: 12px 12px 4px;
+	color: var(--fg-3);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+.nt-history-b ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.nt-history-b .banner {
+	margin: 8px;
+}
+.nt-history-none {
+	margin: 0;
+	padding: 16px 12px;
+	color: var(--fg-3);
+}
+.nt-version-row {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	width: 100%;
+	padding: 8px 12px 8px 10px;
+	border: 0;
+	border-left: 2px solid transparent;
+	background: transparent;
+	color: var(--fg);
+	text-align: left;
+	cursor: pointer;
+}
+.nt-version-row:hover {
+	background: var(--hover);
+}
+.nt-version-row.on {
+	border-left-color: var(--accent);
+	background: var(--accent-soft);
+}
+.nt-version-row:focus-visible {
+	outline-offset: -2px;
+}
+.nt-version-title {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 500;
+}
+.nt-version-title > .i {
+	flex: none;
+	color: var(--warn);
+}
+.nt-version-sub {
+	color: var(--fg-3);
+	font-size: 11.5px;
+}
+
+/* ---- one version ------------------------------------------------------------------------------------------------ */
+.nt-version {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 0;
+	min-height: 0;
+	min-width: 0;
+}
+.nt-version-back {
+	padding: 8px 10px 0;
+}
+.nt-version-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 10px;
+	min-height: 46px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+}
+.nt-version-bar strong {
+	overflow-wrap: anywhere;
+}
+.nt-version-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-left: auto;
+}
+.nt-body[data-narrow] .nt-version-acts {
+	margin-left: 0;
+}
+.nt-version-state {
+	padding: 16px;
+}
+.nt-version-page {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 0;
+	min-height: 0;
+}
+.nt-version-page > :last-child {
+	flex: 1 1 0;
+	height: auto;
+	min-height: 0;
+}
+.nt-diff-legend {
+	margin: 0;
+	padding: 12px 16px 0;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.nt-copy-part {
+	position: absolute;
+	z-index: 20;
+	border-radius: var(--r);
+	background: var(--surface);
+	box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+}
+
+/* ---- the marks of a comparison: never colour alone -------------------------------------------------------------- */
+.nt-diff {
+	position: relative;
+	border-radius: var(--r-sm);
+}
+.nt-diff.is-added {
+	background: var(--ok-soft);
+}
+.nt-diff.is-removed {
+	background: var(--bad-soft);
+	color: var(--fg-3);
+	text-decoration: line-through;
+}
+.nt-diff.is-removed * {
+	text-decoration: line-through;
+}
+.nt-diff.is-changed {
+	outline: 1px dashed var(--warn);
+}
+.nt-diff.is-inline.is-added {
+	text-decoration: underline;
+}
+.nt-diff-sign {
+	position: absolute;
+	top: 0;
+	left: -14px;
+	display: inline-block;
+	width: 12px;
+	text-align: center;
+	text-decoration: none;
+	user-select: none;
+	font-weight: 600;
+	color: var(--fg-3);
+}
+.nt-diff.is-removed > .nt-diff-sign {
+	text-decoration: none;
+}
+.nt-diff-text {
+	border-radius: 3px;
+}
+.nt-diff-text.is-added {
+	background: var(--ok-soft);
+	color: var(--ok);
+	text-decoration: underline;
+}
+.nt-diff-text.is-removed {
+	background: var(--bad-soft);
+	color: var(--bad);
+	text-decoration: line-through;
+}
+.nt-diff-text.is-changed {
+	background: transparent;
+	color: inherit;
+	text-decoration: underline dashed var(--warn);
+}
+
+/* ---- the settings ----------------------------------------------------------------------------------------------- */
+.nt-vset {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.nt-vset legend {
+	margin-bottom: 8px;
+	padding: 0;
+}
+.nt-vset-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 76px 56px;
+	align-items: center;
+	gap: 8px;
+}
+.nt-vset-use {
+	margin: 0;
+	padding: 8px 10px;
+	border-radius: var(--r);
+	background: var(--surface-2);
+	color: var(--fg-2);
+	font-size: 12px;
+}
