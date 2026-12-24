@@ -130,7 +130,9 @@ installer and every update put both there, and the socket listens whether `memor
 asks, and switching `memory` on needs nothing on the host.
 
 The process has no network and no core dump. Of neod's folders it sees the index (`/var/lib/neo/memory-index`) and the model
-(`/var/lib/neo/memory-model`) only, it sees no other process and none of the sockets under `/run`. neod runs without it: when
+(`/var/lib/neo/memory-model`) only: not the database, the key, the conversations (also not where they are bound from a NAS),
+the Notes folder of a NAS, the shares under `/mnt/neo`, or anything under `/srv` (your stacks and their `.env` files among
+them). It sees no other process and none of the sockets under `/run`. neod runs without it: when
 it is missing or cannot start, only search is affected. The app then says that search is not running; `systemctl status
 neo-memory.socket` and `journalctl -u neo-memory` on the server say why. neod tries again, after longer and longer pauses.
 

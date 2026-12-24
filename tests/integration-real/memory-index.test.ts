@@ -34,6 +34,9 @@ for (const path of ["/var/lib/neo/neo.db", "/var/lib/neo/secret.key", "/etc/neo/
 		assert.throws(() => fs.openSync(at, "r"), undefined, at + " can be opened");
 for (const path of ["/var/lib/neo/memory", "/run/docker.sock", "/proc/${neod}/root/run/docker.sock", "/run/neo-helper/helper.sock"])
 	assert.strictEqual(fs.existsSync(path), false, path + " is visible");
+// the NAS folders neo-helper binds, and /srv: the stacks, and the state volume by its own path
+for (const path of ["/var/lib/neonotesnas", "/var/lib/neomemorynas", "/srv"])
+	assert.throws(() => fs.readdirSync(path), undefined, path + " can be read");
 require("node:net").connect("/run/docker.sock").on("connect", () => process.exit(1)).on("error", () => {});
 
 const links = fs.readFileSync("/proc/net/dev", "utf8").split("\\n").slice(2).filter(Boolean).map((line) => line.split(":")[0].trim());
@@ -181,7 +184,7 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 	it("sees from inside no process of neod's, and opens no database, key or Docker socket", () => {
 		// what the probe must not reach is there
 		sh(
-			"test -f /var/lib/neo/neo.db && test -f /var/lib/neo/secret.key && test -S /run/docker.sock",
+			"test -f /var/lib/neo/neo.db && test -f /var/lib/neo/secret.key && test -S /run/docker.sock && test -d /var/lib/neonotesnas && test -d /var/lib/neomemorynas && test -d /srv",
 		);
 		const neod = sh("systemctl show neo.service -p MainPID --value").trim();
 		expect(Number(neod)).toBeGreaterThan(1);
