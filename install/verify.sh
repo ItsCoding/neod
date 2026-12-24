@@ -1303,7 +1303,7 @@ media_root_is_tmpfs() {
 check "$NEO_MEDIA_ROOT is a tmpfs with nosuid, nodev and noexec (removable drives are mounted below it; the folder names never reach the root disk)" "$NEO_MEDIA_ROOT is not mounted as a tmpfs: run install.sh again (stage 63 installs and starts media-neo.mount; systemctl status media-neo.mount says why not)" media_root_is_tmpfs
 check "$NEO_MEDIA_ROOT is 0755 root:root (removable drives are mounted below it)" "$NEO_MEDIA_ROOT is missing, or has the wrong mode or owner: run install.sh again (stage 63 makes it)" mode_is "$NEO_MEDIA_ROOT" 755 root:root
 drives_tools=("mkfs.ext4 e2fsprogs making ext4" "sfdisk fdisk making partitions" "mkfs.exfat exfatprogs making exFAT" "mkfs.vfat dosfstools making FAT32"
-	"hdparm hdparm the firmware erase of a SATA system disk" "nvme nvme-cli the firmware erase of an NVMe system disk")
+	"nvme nvme-cli the firmware erase of an NVMe system disk")
 # efibootmgr deletes the firmware entry of the old system disk after a system move: only a UEFI host has such entries
 if [ -d /sys/firmware/efi ]; then
 	drives_tools+=("efibootmgr efibootmgr removing the old disk's firmware entry")

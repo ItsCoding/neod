@@ -188,7 +188,7 @@ describe("stage 63", () => {
 
 	// The part that installs the optional programs, cut out of the stage and run with a fake apt-get, a fake /usr/sbin and a fake
 	// /sys/firmware/efi: which packages it asks for, on a UEFI host and on a BIOS host, and that a failure only logs.
-	describe("the optional programs (the firmware erase of the old system disk needs hdparm, nvme-cli and, on UEFI, efibootmgr)", () => {
+	describe("the optional programs (the firmware erase of the old system disk needs nvme-cli and, on UEFI, efibootmgr)", () => {
 		const from = stage.indexOf('# "<program> <package>"');
 		const to = stage.indexOf('if [ "$drives_changed" -eq 0 ]');
 		const block = from >= 0 && to > from ? stage.slice(from, to) : undefined;
@@ -233,7 +233,7 @@ describe("stage 63", () => {
 			}
 		}
 
-		test("a UEFI host with nothing installed asks for all seven packages", () => {
+		test("a UEFI host with nothing installed asks for all six packages", () => {
 			const r = run({ efi: true });
 			expect(r.status).toBe(0);
 			expect(r.asked).toEqual([
@@ -241,7 +241,6 @@ describe("stage 63", () => {
 				"fdisk",
 				"exfatprogs",
 				"dosfstools",
-				"hdparm",
 				"nvme-cli",
 				"efibootmgr",
 			]);
@@ -250,7 +249,7 @@ describe("stage 63", () => {
 		test("a BIOS host never asks for efibootmgr (it has no firmware entries)", () => {
 			const r = run({ efi: false });
 			expect(r.status).toBe(0);
-			expect(r.asked).toContain("hdparm");
+			expect(r.asked).toContain("fdisk");
 			expect(r.asked).toContain("nvme-cli");
 			expect(r.asked).not.toContain("efibootmgr");
 		});
@@ -258,7 +257,7 @@ describe("stage 63", () => {
 		test("what is there is not installed again", () => {
 			const r = run({
 				efi: true,
-				present: ["mkfs.ext4", "sfdisk", "hdparm", "nvme", "efibootmgr"],
+				present: ["mkfs.ext4", "sfdisk", "nvme", "efibootmgr"],
 			});
 			expect(r.asked).toEqual(["exfatprogs", "dosfstools"]);
 			const all = run({
@@ -268,7 +267,6 @@ describe("stage 63", () => {
 					"sfdisk",
 					"mkfs.exfat",
 					"mkfs.vfat",
-					"hdparm",
 					"nvme",
 					"efibootmgr",
 				],
@@ -277,13 +275,13 @@ describe("stage 63", () => {
 		});
 
 		test("a package that cannot be installed is logged with its name and the stage goes on with the next", () => {
-			const r = run({ efi: true, failing: ["hdparm"] });
+			const r = run({ efi: true, failing: ["dosfstools"] });
 			expect(r.status).toBe(0);
 			expect(r.asked).toContain("nvme-cli");
 			expect(r.asked).toContain("efibootmgr");
-			expect(r.logs.some((l) => /hdparm could not be installed/.test(l))).toBe(
-				true,
-			);
+			expect(
+				r.logs.some((l) => /dosfstools could not be installed/.test(l)),
+			).toBe(true);
 		});
 	});
 

@@ -159,9 +159,8 @@ After=media-neo.mount
 #   - the old system disk after a move (system-move.erase-plan, system-move.erase-old; install/tools/system-move/). They read
 #     /etc/neo/system-move.json (root-owned, no link, at most 4 KiB, strict schema) and the drives again as root, and refuse everything
 #     but the one disk the record names (serial AND partition table id) after its keep period, while the system runs from the new disk.
-#     The plan only reads (nvme id-ctrl, hdparm -I). The erase runs, in transient units outside this sandbox (it has no device nodes),
-#     one program at a time with a fixed argv: nvme format/sanitize (nvme-cli), hdparm security erase with the temporary password
-#     `neod` (put into the record before it is set), blkdiscard, dd (zeros, in chunks), wipefs and efibootmgr (only the entries
+#     The plan only reads (nvme id-ctrl). The erase runs, in transient units outside this sandbox (it has no device nodes),
+#     one program at a time with a fixed argv: nvme format (nvme-cli), blkdiscard, dd (zeros, in chunks), wipefs and efibootmgr (only the entries
 #     labelled `neod old disk` are deleted). The record is rewritten (`erased`, last) by `tee`, `sync` and `mv` in transient units too:
 #     no new path in this sandbox and no capability. One erase at a time; every call is journaled with its arguments.
 #   - the hardware check (hwcheck.start, hwcheck.status, hwcheck.cancel, smart.read; install stage 78): the helper cannot read a

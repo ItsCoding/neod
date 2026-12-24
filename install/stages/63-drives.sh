@@ -6,8 +6,8 @@
 #   mkfs.ext4 (e2fsprogs) and sfdisk (fdisk)  to make an ext4 file system and a partition table (a Debian 13 has both, a minimal
 #                                              image or a container may not)
 #   mkfs.exfat (exfatprogs), mkfs.vfat (dosfstools)  to format a drive for other computers
-#   hdparm and nvme (nvme-cli)                 the firmware erase of the old system disk after a system move (ATA security erase,
-#                                              NVMe format and sanitize); without them the erase falls back to zeros only
+#   nvme (nvme-cli)                            the format of an old NVMe system disk after a system move; without it the erase uses
+#                                              discards and zeros only
 #   efibootmgr                                 deletes the "neod old disk" firmware entry after that erase; only on a host that boots
 #                                              by UEFI (there is no /sys/firmware/efi on a BIOS host, where there is no entry to delete)
 # All of them are OPTIONAL parts: when one cannot be installed (no network, a mirror that is down) this stage logs it and goes on, and
@@ -63,7 +63,7 @@ else
 fi
 
 # "<program> <package>": the program is looked for in the places the helper runs them from (/usr/sbin first).
-drives_tools=("mkfs.ext4 e2fsprogs" "sfdisk fdisk" "mkfs.exfat exfatprogs" "mkfs.vfat dosfstools" "hdparm hdparm" "nvme nvme-cli")
+drives_tools=("mkfs.ext4 e2fsprogs" "sfdisk fdisk" "mkfs.exfat exfatprogs" "mkfs.vfat dosfstools" "nvme nvme-cli")
 if [ -d /sys/firmware/efi ]; then
 	drives_tools+=("efibootmgr efibootmgr")
 fi
