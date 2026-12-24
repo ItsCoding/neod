@@ -133,7 +133,7 @@ export function assertStaysProtected(
 	if (stored === "login" && wanted !== undefined && wanted !== "login")
 		throw new NeoError(
 			"INVALID",
-			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Change it with network.gateway.route.set (widen: true, your password), or on the server `sudo neo gateway route-auth <label> none` opens it.",
+			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Reload neod and change it under Sign-in, or on the server `sudo neo gateway route-auth <label> none` opens it.",
 		);
 }
 

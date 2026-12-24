@@ -271,6 +271,31 @@ describe("the ports that reach an app past the gateway", () => {
 		expect(item?.detail).toContain("where you have narrowed who may reach it");
 	});
 
+	test("the overview says where in the panel a held app is put right", () => {
+		const d = db();
+		addStack(d, { direct: PORT });
+		const machine = {
+			kind: "machine",
+			uuid: "00000000-0000-4000-8000-000000000001",
+		} as const;
+		for (const who of [owner, machine])
+			saveClient(d, 1, who, {
+				name: "Paperless",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+			});
+		const details = appLoginAttention(d, [
+			{ id: "aaaaaaaaaaaa", label: "paperless", owner, auth: "login" },
+			{ id: "bbbbbbbbbbbb", label: "vm", owner: machine, auth: "login" },
+		] as never).map((item) => item.detail);
+		expect(details).toEqual([
+			expect.stringMatching(/stop telling the app under Sign-in\.$/),
+			expect.stringMatching(
+				/Confirm them, or stop telling the app under Sign-in\.$/,
+			),
+		]);
+	});
+
 	test("the overview says so when neod cannot sign", () => {
 		const d = db();
 		addStack(d);

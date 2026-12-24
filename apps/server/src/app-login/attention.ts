@@ -121,8 +121,8 @@ export function appLoginAttention(
 			title: `${route.label}: the app is not opened after the sign-in`,
 			detail:
 				held.reason === "direct-port"
-					? `It is to be told who signed in, but it has a direct port (${held.ports.join(", ")}). Remove the port, or stop telling the app (network.gateway.route.set).`
-					: "It is to be told who signed in, but neod cannot see its ports and nobody has confirmed them. Confirm them, or stop telling the app (network.gateway.route.set).",
+					? `It is to be told who signed in, but it has a direct port (${held.ports.join(", ")}). Remove the port, or stop telling the app under Sign-in.`
+					: "It is to be told who signed in, but neod cannot see its ports and nobody has confirmed them. Confirm them, or stop telling the app under Sign-in.",
 			href: name ? stackHref(name, "publishing") : null,
 		});
 	}
