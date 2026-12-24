@@ -47,6 +47,8 @@ interface Opened {
 	rest: Buffer;
 	iterator: AsyncIterator<Buffer | string>;
 	kill(): void;
+	/** A kill was asked for: the exit may never come. */
+	killed(): boolean;
 	done: Promise<number | null>;
 }
 
@@ -163,6 +165,7 @@ export class VolumeFiles {
 							rest: buffered.subarray(at + 1),
 							iterator,
 							kill,
+							killed: () => killed,
 							done,
 						},
 					};
@@ -243,7 +246,7 @@ export class VolumeFiles {
 						throw new NeoError("INTERNAL", "The listing was too large");
 					text += chunk.toString("utf8");
 				}
-				await opened.done;
+				if (!opened.killed()) await opened.done;
 				if (signal?.aborted) throw stopped();
 				const lines = text.split("\n");
 				if (lines.at(-1) === "") lines.pop();

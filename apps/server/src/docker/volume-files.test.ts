@@ -405,3 +405,44 @@ describe("when the caller goes away, or the reader takes too long", () => {
 		expect(silent.kills.count).toBe(1);
 	});
 });
+
+describe("a client that outlives its kill, in the middle of a listing", () => {
+	// the driver closes the output under the read, and the exit never comes
+	const stuck = () => {
+		const held = stub({ stdout: "NEOVOL1 LIST\n", hold: true });
+		return {
+			...held.driver,
+			readVolume: (spec: never) => ({
+				...(held.driver.readVolume(spec) as ReturnType<
+					DockerDriver["readVolume"]
+				>),
+				onExit: () => {},
+				kill: () =>
+					void held.out.destroy(new Error("The operation was aborted")),
+			}),
+		} as typeof held.driver;
+	};
+
+	test("the time limit still ends it and frees its place", async () => {
+		const reader = new VolumeFiles({
+			docker: stuck(),
+			image: () => IMAGE,
+			listMs: 50,
+		});
+		await expect(reader.list("v", "/")).rejects.toMatchObject({
+			message: "Reading the folder took too long",
+		});
+	});
+
+	test("a caller that left still ends it", async () => {
+		const gone = new AbortController();
+		const listing = new VolumeFiles({
+			docker: stuck(),
+			image: () => IMAGE,
+		}).list("v", "/", gone.signal);
+		setTimeout(() => gone.abort(), 10);
+		await expect(listing).rejects.toMatchObject({
+			message: "The read was stopped",
+		});
+	});
+});
