@@ -112,7 +112,7 @@ describe("real-host.yml (the full run)", () => {
 		const verdict = job(full, "all-green");
 		expect(verdict).toContain(`name: "${VERDICT}"`);
 		expect(verdict).toContain("if: always()");
-		const needs = /needs: \[([^\]]*)\]/.exec(verdict)?.[1];
+		const needs = /needs:\s*\[([^\]]*)\]/.exec(verdict)?.[1];
 		expect(needs?.split(",").map((s) => s.trim())).toEqual([
 			"gate",
 			...TEST_JOBS,

@@ -412,7 +412,8 @@ jobs:
   # cancelled run too, not be skipped with it. The needs results are constants of GitHub, passed through env, never in the shell.
   all-green:
     name: "Real host and e2e: all green"
-    needs: [gate, unit, web, state-lock, takeout-worker, release, real-host, e2e]
+    needs:
+      [gate, unit, web, state-lock, takeout-worker, release, real-host, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
