@@ -3,7 +3,7 @@
 
 import { z } from "zod";
 import { ASSISTANT_DEFAULT_MODEL, AssistantModel } from "./assistant.js";
-import { MemoryId } from "./memory.js";
+import { MemoryAnswer, MemoryId, MemoryLocalId } from "./memory.js";
 
 /** What the owner writes, and the Assistant's notes. Characters are code points, as for a note. */
 export const MEMORY_FACT_TEXT_MAX = 2000;
@@ -144,3 +144,38 @@ export function memoryProjectsOf(output: string): string[] {
 	if (!header || second !== NOTICE) return [];
 	return (header[1] as string).split(" ").filter(Boolean);
 }
+
+// ------------------------------------------------------------------------------------------------- what a computer asks
+
+/** What a session of this folder is told at its start. */
+export const SummaryRequest = z.strictObject({
+	v: z.literal(1),
+	localId: MemoryLocalId,
+});
+export type SummaryRequest = z.infer<typeof SummaryRequest>;
+
+/** `text` empty: nothing to tell. `project`: given when the folder is answered Yes or Only facts. */
+export const SummaryReply = z.strictObject({
+	text: z.string().max(MEMORY_SUMMARY_MAX),
+	project: MemoryId.optional(),
+});
+export type SummaryReply = z.infer<typeof SummaryReply>;
+
+/** What the owner asked neod to remember with a command in a session of this folder. */
+export const RememberRequest = z.strictObject({
+	v: z.literal(1),
+	localId: MemoryLocalId,
+	session: MemoryId.optional(),
+	text: z.string().min(1).max(MEMORY_FACT_DRAWN_MAX),
+	kind: MemoryFactKind.optional(),
+});
+export type RememberRequest = z.infer<typeof RememberRequest>;
+
+export const RememberReply = z.union([
+	z.strictObject({
+		id: MemoryId.nullable(),
+		outcome: z.enum(["added", "known", "contradiction", "secret"]),
+	}),
+	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+]);
+export type RememberReply = z.infer<typeof RememberReply>;

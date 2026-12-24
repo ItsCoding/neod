@@ -651,6 +651,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			devices,
 			projects,
 			raw,
+			facts,
 			pending,
 			open,
 			limits: deps.limits,

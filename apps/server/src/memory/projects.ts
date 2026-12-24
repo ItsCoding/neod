@@ -44,6 +44,14 @@ export interface Projects {
 	/** The answers for these folders of this computer; an unknown one becomes a waiting project. */
 	hello(deviceId: string, folders: HelloRequest["folders"]): AnswerReply[];
 	answer(deviceId: string, request: AnswerRequest): AnswerReply;
+	/**
+	 * The folder's project when it is answered Yes or Only facts and open to computers: what a session of it may be told and
+	 * may be asked to keep, whether or not anything can be drawn now.
+	 */
+	approved(
+		deviceId: string,
+		localId: string,
+	): { id: string; name: string } | undefined;
 	/** Whether rows of this folder may be stored now. */
 	gate(deviceId: string, localId: string): Gate;
 	/**
@@ -362,6 +370,14 @@ export function createProjects(deps: {
 					tryJoin(own.id, deviceId, request.older, "device");
 				return view(deviceId, localId);
 			}),
+
+		approved(deviceId, localId) {
+			const entry = entryOf(deviceId, localId);
+			if (entry?.answer !== "yes" && entry?.answer !== "facts") return;
+			const project = projectOf(entry.projectId);
+			if (project?.blocked !== false) return;
+			return { id: project.id, name: project.name };
+		},
 
 		gate(deviceId, localId) {
 			const entry = entryOf(deviceId, localId);
