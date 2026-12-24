@@ -46,9 +46,8 @@ const show = (chains: Chain[]): string =>
 										return `for ${command.name} in ${command.words.map((w) => `[${word(w)}]`).join("")} (${show(command.body)})${to}`;
 									case "either":
 										return `either ${command.parts.map((p) => `(${show(p)})`).join("")}${to}`;
-									case "test":
-										return `test ${command.words.map((w) => `[${word(w)}]`).join("")}${to}`;
 								}
+								return `test ${command.words.map((w) => `[${word(w)}]`).join("")}${to}`;
 							})
 							.join(" | ") + (then === ";" ? "" : ` ${then} `),
 				)

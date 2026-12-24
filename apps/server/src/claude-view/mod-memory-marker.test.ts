@@ -281,7 +281,9 @@ describe.each([
 				};
 				const text = pick(AROUND)
 					.replace(/\bC\b/g, () => pick(PROGRAMS))
-					.replace(/\bD\b/g, () => place([".", "$PWD", "%H/work/app"], AWAY_FOLDERS))
+					.replace(/\bD\b/g, () =>
+						place([".", "$PWD", "%H/work/app"], AWAY_FOLDERS),
+					)
 					.replace(/\bP\b/g, () => place(OWN, AWAY))
 					.replace(/\bQ\b/g, () => place(PLAIN_OWN, PLAIN_AWAY))
 					.replaceAll("%H", home);
