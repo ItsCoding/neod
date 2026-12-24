@@ -187,6 +187,8 @@ tailscale)
 	echo "tailscale $*" >>"$S/calls"
 	# the control server of the host's own node (tests: fx/ts-prefs holds the JSON of `tailscale debug prefs`), and the node that just joined
 	# (fx/ts-status holds the JSON of `tailscale status --json`; the default is a node tagged for the unlock environment, as the real tool prints it)
+	# fx/ts-up-fails: a key that was used already or expired, or no network
+	case "$*" in *" up "*) [ ! -f "$S/fx/ts-up-fails" ] || { echo "backend error: invalid key" >&2; exit 1; } ;; esac
 	case "$*" in
 	*"debug prefs"*) [ -f "$S/fx/ts-prefs" ] && cat "$S/fx/ts-prefs" ;;
 	*"status --json"*)

@@ -408,8 +408,9 @@ describe("prepare: the unlock node of Tailscale", () => {
 		expect(r.status, r.stderr).toBe(0);
 		const calls = h.calls();
 		const daemon = calls.find((c) => c.startsWith("tailscaled "));
+		// written under a temporary name: the real one only after the tag was seen
 		expect(daemon).toContain(
-			"--state=" + h.path("etc/neo/preboot/ts-unlock/tailscaled.state"),
+			"--state=" + h.path("etc/neo/preboot/ts-unlock/tailscaled.state.new"),
 		);
 		expect(daemon).toContain("TS_NO_LOGS_NO_SUPPORT=true");
 		expect(daemon).toContain("--tun=userspace-networking");
@@ -454,6 +455,30 @@ describe("prepare: the unlock node of Tailscale", () => {
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("did not write its state");
 		expect(r.stdout + r.stderr).not.toContain(AUTHKEY);
+	});
+
+	// review I3: tailscaled writes its state when it starts, so a failed `up` left a file that looked like a node that joined
+	test("a `tailscale up` that fails leaves nothing behind, and the next run without a key does not call it ready", () => {
+		h = new Host();
+		h.fx("ts-up-fails", "");
+		const keyfile = join(h.dir, "authkey");
+		writeFileSync(keyfile, `${AUTHKEY}\n`, { mode: 0o600 });
+		const base = ["prepare", "--tailscale", "host", "--wait-minutes", "0"];
+		const r = h.run([...base, "--ts-authkey-file", keyfile]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("did not join the tailnet");
+		expect(r.stdout + r.stderr).not.toContain(AUTHKEY);
+		for (const f of [
+			"tailscaled.state",
+			"tailscaled.state.new",
+			"tailscaled.log",
+			"tailscaled.pid",
+		])
+			expect(h.exists(`etc/neo/preboot/ts-unlock/${f}`), f).toBe(false);
+		const again = h.run(base);
+		expect(again.status).toBe(1);
+		expect(again.stderr).toContain("--ts-authkey-file");
+		expect(h.run(["prepare", "--check"]).stderr).toContain("no Tailscale state");
 	});
 
 	// A key without the tag makes the node an ordinary device of the owner: the rule of the tag (443 and 2222 only) would not hold for it, and its key

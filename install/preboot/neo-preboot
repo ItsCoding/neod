@@ -291,10 +291,28 @@ prepare_certificate() { # wait-minutes
 
 # The SEPARATE locked-mode node: a second tailscaled with its own state joins the tailnet with an auth key tagged for it (the owner makes the key
 # once: runbook), is told not to touch netfilter, and is stopped again. Only its state file goes into the images; the host's own node is untouched.
+# Stops the second tailscaled of a run and removes everything that a node which is not proven left. tailscaled writes its state when it starts, before
+# any login, so the state is written under a temporary name and gets its real one only after the tag was seen: "the file exists" means "the node
+# joined" (prepare, prepare --check, move.sh check and the image hook look no further).
+ts_node_discard() { # dir [pid]
+	local dir="$1" pid="${2:-}"
+	if [ -z "$pid" ]; then
+		# a run that was killed: its pid may be another program's by now, so only a process whose command is tailscaled with a state in this folder is stopped
+		pid="$(cat "$dir/tailscaled.pid" 2>/dev/null || true)"
+		[[ "$pid" =~ ^[0-9]+$ ]] && tr '\0' '\n' 2>/dev/null <"$(p /proc)/$pid/cmdline" | grep -F -- "--state=$dir/" >/dev/null || pid=""
+	fi
+	if [ -n "$pid" ]; then
+		kill -TERM "$pid" 2>/dev/null || true
+		sleep 2
+	fi
+	rm -f "$dir/tailscaled.pid" "$dir/tailscaled.log" "$dir/tailscaled.state.new"
+}
+
 prepare_ts_node() { # authkey-file
-	local keyfile="$1" state dir sock pid_file hostname_
+	local keyfile="$1" state new dir sock pid hostname_
 	dir="$(p "$PB_DIR/ts-unlock")"
 	state="$dir/tailscaled.state"
+	new="$state.new"
 	if [ -s "$state" ] && [ -z "$keyfile" ]; then
 		conv_note "the unlock node's Tailscale state exists and stays as it is (pass --ts-authkey-file to make a new one)"
 		return 0
@@ -303,12 +321,13 @@ prepare_ts_node() { # authkey-file
 	[ -f "$keyfile" ] && [ -s "$keyfile" ] || conv_die "the auth key file $keyfile is missing or empty"
 	mkdir -p "$dir"
 	chmod 0700 "$dir"
+	ts_node_discard "$dir"
 	rm -f "$state"
 	sock="$(p /run)/neo-preboot-ts.sock"
 	hostname_="$(hostname -s 2>/dev/null || echo neo-host)-unlock"
-	pid_file="$dir/tailscaled.pid"
-	TS_NO_LOGS_NO_SUPPORT=true tailscaled --state="$state" --socket="$sock" --tun=userspace-networking --port=0 >"$dir/tailscaled.log" 2>&1 &
-	echo $! >"$pid_file"
+	TS_NO_LOGS_NO_SUPPORT=true tailscaled --state="$new" --socket="$sock" --tun=userspace-networking --port=0 >"$dir/tailscaled.log" 2>&1 &
+	pid=$!
+	echo "$pid" >"$dir/tailscaled.pid"
 	sleep 4
 	# The node joins the control server the host's own node uses (a self-hosted one included), never a default that the owner did not choose. A host
 	# without a configured one (or without a running tailscaled) gets the default, which is Tailscale's own.
@@ -316,23 +335,28 @@ prepare_ts_node() { # authkey-file
 	ctl="$(tailscale debug prefs 2>/dev/null | sed -n 's/^[[:space:]]*"ControlURL": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
 	if [ -n "$ctl" ]; then login_args=(--login-server="$ctl"); fi
 	# the key is read from the file by tailscale itself: it is never on a command line
-	tailscale --socket="$sock" up --auth-key="file:$keyfile" --hostname="$hostname_" --accept-dns=false --accept-routes=false ${login_args[@]+"${login_args[@]}"}
-	tailscale --socket="$sock" set --netfilter-mode=off
+	if ! tailscale --socket="$sock" up --auth-key="file:$keyfile" --hostname="$hostname_" --accept-dns=false --accept-routes=false ${login_args[@]+"${login_args[@]}"}; then
+		ts_node_discard "$dir" "$pid"
+		conv_die "the unlock node did not join the tailnet (above): the auth key may be used already, expired or mistyped, or there is no network. Nothing of it was kept; make a new auth key and run this again."
+	fi
+	if ! tailscale --socket="$sock" set --netfilter-mode=off; then
+		ts_node_discard "$dir" "$pid"
+		conv_die "the unlock node could not be told to leave netfilter alone (above). Nothing of it was kept. Remove the node $hostname_ in the Tailscale admin console, make a new auth key and run this again."
+	fi
 	# An auth key without the tag makes an ordinary device of the owner out of this node: the rule of the tag (443 and 2222 only, nothing from it) would
 	# not hold, and its key would lie unencrypted on /boot. The node's own tags are read from `Self` (other nodes of the tailnet may carry the tag).
 	local self_tags
 	self_tags="$(tailscale --socket="$sock" status --json 2>/dev/null | awk '/^  "Self": \{/ { on = 1; next } on && /^  \}/ { exit } on { print }' || true)"
 	if ! grep -q '"tag:neod-unlock"' <<<"$self_tags"; then
-		kill -TERM "$(cat "$pid_file")" 2>/dev/null || true
-		sleep 2
-		rm -f "$pid_file" "$dir/tailscaled.log" "$state"
+		ts_node_discard "$dir" "$pid"
 		conv_die "the auth key does not carry the tag tag:neod-unlock: the node $hostname_ joined as an untagged device of yours. Nothing of it was kept. Remove the node $hostname_ in the Tailscale admin console, make an auth key tagged tag:neod-unlock (docs/system-disk-move.md, Your part) and run this again."
 	fi
-	kill -TERM "$(cat "$pid_file")" 2>/dev/null || true
+	kill -TERM "$pid" 2>/dev/null || true
 	sleep 2
-	rm -f "$pid_file" "$dir/tailscaled.log"
-	[ -s "$state" ] || conv_die "the unlock node did not write its state: it did not join the tailnet"
-	chmod 0600 "$state"
+	rm -f "$dir/tailscaled.pid" "$dir/tailscaled.log"
+	[ -s "$new" ] || conv_die "the unlock node did not write its state: it did not join the tailnet"
+	chmod 0600 "$new"
+	mv -f "$new" "$state"
 	conv_say "the unlock environment's Tailscale node $hostname_ joined the tailnet (its state is in $PB_DIR/ts-unlock)"
 }
 
