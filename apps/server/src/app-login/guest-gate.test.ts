@@ -36,6 +36,34 @@ const asked = async (browser: Browser, url = URL_APP) => {
 	return { status: answer.status, app: answer.app, answer };
 };
 
+describe("an address Caddy holds an older route for", () => {
+	test("lets a guest nowhere: signed in, on an open path or from home, until the new route is loaded", async () => {
+		const { world, browser, robin } = await setUp();
+		world.grantTo(browser, robin, "immich");
+		world.setPolicy("immich", {
+			openPaths: ["/api/*"],
+			skipLan: true,
+			// without a sign-in there is nobody to name, so an app that skips it is told nobody
+			tellApp: false,
+		});
+		const stranger = world.browser({ signedIn: false });
+		const reach = async () => [
+			(await browser.request(URL_APP)).status,
+			(await browser.request(`${URL_APP}api/ping`)).status,
+			(await stranger.request(URL_APP)).status,
+		];
+		expect(await reach()).toEqual([200, 200, 200]);
+
+		world.holdCaddy();
+		// the same app at another network address: its id, and with it the guest's grant and right, stay
+		world.move("immich", { host: "192.168.1.51" }, { newId: false });
+		expect(await reach()).toEqual([503, 503, 503]);
+
+		world.loadCaddy();
+		expect(await reach()).toEqual([200, 200, 200]);
+	});
+});
+
 describe("a guest at an app", () => {
 	test("a guest with the app gets in under their own name", async () => {
 		const { world, browser, robin } = await setUp();
