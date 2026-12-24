@@ -278,6 +278,17 @@ describe("an answer that comes too late is not sent", () => {
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(webauthn.cancelCeremony).toHaveBeenCalledTimes(1);
 	});
+
+	it("nor the prompt that adds a passkey", async () => {
+		api.auth.confirmPasskeyOptions.mutate.mockResolvedValue(OPTIONS);
+		webauthn.startAuthentication.mockReturnValue(new Promise(() => {}));
+		webauthn.startRegistration.mockReturnValue(new Promise(() => {}));
+		void confirmWithPasskey();
+		await vi.advanceTimersByTimeAsync(60_000);
+		void addPasskey("laptop", async () => OPTIONS as never);
+		await vi.advanceTimersByTimeAsync(PASSKEY_ANSWER_MS);
+		expect(webauthn.cancelCeremony).not.toHaveBeenCalled();
+	});
 });
 
 describe("an automatic try", () => {

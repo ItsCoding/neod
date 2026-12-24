@@ -194,6 +194,8 @@ export async function addPasskey(
 	> = () => trpcClient.passkeys.registerOptions.mutate(),
 ): Promise<PasskeyView> {
 	const optionsJSON = await getOptions();
+	// this prompt is the newest now: the timer of an unsettled one must not close it (closing is global)
+	latest += 1;
 	const response = await startRegistration({
 		optionsJSON: asCreation(optionsJSON),
 	});
