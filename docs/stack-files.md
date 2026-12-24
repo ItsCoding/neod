@@ -161,10 +161,16 @@ The deploy log says where it leads, and that place is what the stack builds from
 Dockerfile written plainly as such a link is refused by the check above already; write the place itself.) A link that leads
 into neod's own folders or another stack's folder is not followed: put a file or folder of your own there.
 
+**Before a build** neod asks about everything the build reads or writes, because the builder would send a closed folder as
+empty. If one would be closed, a deploy stops before anything is built or taken down and names it; a start (`up`) builds no
+missing image then and says why, and images that are there start as before.
+
 A local build cache written as a relative path is kept in the stack's folder; neod makes the folder before the build.
 
-A folder that does not answer (a share whose server is gone) is left out: a stack can still be stopped and removed, and a build
-that needs it does not start.
+A folder that does not answer (a share whose server is gone) is left out, and a deployed stack can still be stopped. neod
+asks a stack's folder before it reads the compose file there, so the panel goes on answering and shows no file text until the
+folder does. A deploy or build waits up to 30 seconds for what it needs (a sleeping NAS wakes in that time) and does not start
+without it.
 
 **What it does not do.**
 

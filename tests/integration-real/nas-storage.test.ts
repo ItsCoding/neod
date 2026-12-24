@@ -372,22 +372,32 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				expect(
 					run(["docker", "exec", id, "printenv", "GREETING"]).out.trim(),
 				).toBe("from-the-env-file");
-				// the share's server is gone: the folder gets no rule, and a stop still runs
+				// the share's server is gone: the panel goes on answering, the folder gets no rule, and a stop still runs
+				type Mounts = { spec: { name: string }; status: { state: string } }[];
 				freezeNfsServer();
 				try {
 					await waitFor(
-						"the share to stall",
-						() =>
-							host.api
-								.query<{ spec: { name: string }; status: { state: string } }[]>(
-									"storage.mounts.list",
-								)
-								.some(
-									(m) => m.spec.name === "nas" && m.status.state === "stalled",
-								),
+						"the panel to answer and to say that the share stalls",
+						() => {
+							try {
+								return host.api
+									.query<Mounts>("storage.mounts.list")
+									.some(
+										(m) =>
+											m.spec.name === "nas" && m.status.state === "stalled",
+									);
+							} catch {
+								// no answer at all: asked again until the deadline
+								return false;
+							}
+						},
 						90_000,
 						2000,
-					);
+					).catch((error: Error) => {
+						throw new Error(
+							`${error.message}\nwhat neod.service logged:\n${sh("journalctl -u neo.service -n 200 --no-pager")}`,
+						);
+					});
 					const stop = host.api.do<{ jobId: string }>("stacks.action", {
 						name: "neo-t-nasdir",
 						action: "stop",
@@ -407,9 +417,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 					"the share to answer again",
 					() =>
 						host.api
-							.query<{ spec: { name: string }; status: { state: string } }[]>(
-								"storage.mounts.list",
-							)
+							.query<Mounts>("storage.mounts.list")
 							.every((m) => m.status.state !== "stalled"),
 					180_000,
 					2000,
@@ -417,6 +425,12 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				run(["docker", "rm", "-f", "-v", id]);
 			},
 			20 * MINUTES,
+		);
+
+		// Not covered above: looks into a share that neod still makes in its own process. They are older than the limit on
+		// what Compose may open: a panel mount or a bind on the stack's page, and a backup of the stack's folder.
+		it.todo(
+			"the panel answers on the pages that look at a bind mount or a backup folder of a share that is gone",
 		);
 
 		it("an NFS volume of a share has exactly the fixed options and labels, and two containers share what one writes", () => {

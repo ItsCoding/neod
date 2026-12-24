@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
 	type ComposeModel,
 	type ComposeProject,
@@ -75,6 +75,7 @@ import {
 	externalInventory,
 	variablesOf,
 } from "./analyze.js";
+import { firstSilent, silentForBuild } from "./answers.js";
 import { recoverApplyState } from "./apply-journal.js";
 import {
 	type BoxRefusal,
@@ -373,10 +374,11 @@ export class StackService {
 			layoutOf: (row) => this.layoutOf(row),
 			putBackRollback: (row) => this.putBackRollback(row),
 			// (a git stack's file comes with the checkout, which also puts back what stood in its place)
+			// (a deploy really needs the file: a sleeping disk gets its time)
 			composeText: (row) =>
 				row.source.kind === "git"
-					? this.composeTextOrNull(row)
-					: this.composeText(row),
+					? this.composeTextOrNull(row, true)
+					: this.composeText(row, true),
 			busy: (name) => this.busyByName().get(name),
 			nasMounts: async () =>
 				((await opts.storage?.list().catch(() => [])) ?? []).filter(
@@ -1184,11 +1186,23 @@ export class StackService {
 
 	/**
 	 * The compose text as it is now: the draft of an inline stack, the file of a directory or git stack. Throws
-	 * `StackFileRefused` for a file neod does not read.
+	 * `StackFileRefused` for a file neod does not read. The folder is asked first whether it answers: `patient` is for a
+	 * deploy, which waits as long as a sleeping disk may need.
 	 */
-	async composeText(row: StackRow): Promise<string | null> {
+	async composeText(row: StackRow, patient = false): Promise<string | null> {
 		if (row.source.kind === "inline") return row.composeDraft;
 		const layout = this.layoutOf(row);
+		// a share whose server is gone never answers, and the read below would hold up all of neod with it
+		const file = [layout.composeFile];
+		const silent = patient
+			? await silentForBuild(file, (line) =>
+					this.opts.onError?.(new Error(line)),
+				)
+			: await firstSilent(file);
+		if (silent !== null)
+			throw new StackFileRefused(
+				`neod does not read ${basename(silent)}: its folder did not answer within ${patient ? 30 : 5} seconds (is the server of that share reachable?). Try again.`,
+			);
 		const dirs = { root: layout.projectDir };
 		try {
 			return readStackFile(layout.composeFile, dirs, MAX_YAML);
@@ -1202,9 +1216,12 @@ export class StackService {
 	}
 
 	/** `composeText` for what must work with a file neod does not read: what runs is shown and stopped all the same. */
-	private async composeTextOrNull(row: StackRow): Promise<string | null> {
+	private async composeTextOrNull(
+		row: StackRow,
+		patient = false,
+	): Promise<string | null> {
 		try {
-			return await this.composeText(row);
+			return await this.composeText(row, patient);
 		} catch (error) {
 			if (error instanceof StackFileRefused) return null;
 			throw error;
