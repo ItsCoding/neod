@@ -16,4 +16,7 @@ printf 'x %s-reserve y' "$token" | dd of="$disk" bs=1 seek="$off" conv=notrunc,f
 sync
 back="$(dd if="$disk" bs=1 skip="$off" count=$((${#token} + 12)) status=none | tr -d '\0')"
 case "$back" in *"$token"*) ;; *) fail reserve "the token is not at byte $off of $disk after the write"; exit 0 ;; esac
-pass reserve "token planted at byte $off of $disk ($(((total_s - end_s) / 2048)) MiB reserve behind the last partition)"
+# and from the disk itself, past the page cache the write and the read above went through
+direct="$(dd if="$disk" bs=4096 skip="$((off / 4096))" count=2 iflag=direct status=none | grep -a -c -F -- "$token")"
+[ "${direct:-0}" -ge 1 ] || { fail reserve "the token is in the page cache but not on $disk itself (direct read at byte $off)"; exit 0; }
+pass reserve "token planted at byte $off of $disk, read back from the disk itself, cksum $(printf '%s' "$token" | cksum | cut -d' ' -f1) ($(((total_s - end_s) / 2048)) MiB reserve behind the last partition)"

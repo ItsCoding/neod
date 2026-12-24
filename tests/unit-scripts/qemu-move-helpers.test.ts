@@ -123,7 +123,7 @@ esac`,
 
 describe("plant-reserve.sh plants what the leak check looks for (G5: it planted a token of its own, and then nothing at all)", () => {
 	// like GNU dd on a disk: O_DIRECT with a block of one byte is refused; `refuse` makes every write fail
-	function plant(refuse = false) {
+	function plant(refuse = false, onlyCached = false) {
 		const dir = folder("reserve");
 		const bin = join(dir, "bin");
 		const canary = join(dir, "canary");
@@ -142,6 +142,7 @@ describe("plant-reserve.sh plants what the leak check looks for (G5: it planted 
 *" of="*)
 	case " $* " in *direct*) echo "dd: error writing: Invalid argument" >&2; exit 1 ;; esac
 	${refuse ? "exit 1" : `cat >"${written}"`} ;;
+*iflag=direct*) ${onlyCached ? "exit 0" : `cat "${written}" 2>/dev/null`} ;;
 *) cat "${written}" 2>/dev/null ;;
 esac`,
 		);
@@ -157,6 +158,13 @@ esac`,
 	test("a write that fails is a FAIL, never a planted token", () => {
 		const { r } = plant(true);
 		expect(r.stdout).toContain("CHECK FAIL reserve");
+		expect(r.stdout).not.toContain("CHECK PASS");
+	});
+
+	test("a token that is only in the page cache is a FAIL: the leak check's read would be proven against nothing", () => {
+		const { r } = plant(false, true);
+		expect(r.stdout).toContain("CHECK FAIL reserve");
+		expect(r.stdout).toContain("not on /dev/nvme0n1 itself");
 		expect(r.stdout).not.toContain("CHECK PASS");
 	});
 

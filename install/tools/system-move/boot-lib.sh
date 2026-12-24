@@ -513,6 +513,8 @@ move_leak_check() { # newroot
 	# said before the scan: a log shows what was looked at, not only what was found
 	conv_note "leak check: reading the ESP $L_ESP_PART, /boot $L_BOOT_PART and the reserve of $disk from MiB $end_mib"
 	n="$(move_raw_hits "$disk" "$token" "$end_mib")"
+	# the checksum names the token that was looked for without printing it: a proof run compares it with the one it planted
+	conv_note "leak check: $n record(s) with the canary (cksum $(printf '%s' "$token" | cksum | cut -d' ' -f1)) in the reserve of $disk"
 	[ "$n" = 0 ] || conv_die "LEAK: the canary is in the reserve at the end of $disk. The old disk is unchanged; the new disk must not be used."
 	rm -f -- "$root/var/lib/neo-move/canary"
 	conv_note "leak check: the canary is in the new root (through the mapping) and not on the ESP, /boot or the reserve"

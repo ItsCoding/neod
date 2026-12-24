@@ -24,14 +24,15 @@ cmd_e7() {
 		c_pass G5 "the leak check found the token in the reserve and the cut-over stopped: $found"
 	else
 		c_fail G5 "the cut-over did not stop on a token in the reserve (exit $rc): $(log_since "$mark" | grep '^ *leak check' | tr '\n' '|')$(log_since "$mark" | tail -n 4 | tr '\n' '|')"
-		# whether the token is still there, so that the check missed it, or something removed it on the way
-		gcheck "$GUEST/leak-probe.sh" G5 "$(move_path)" || true
 	fi
+	c_info G5 "what the cut-over's leak check said: $(log_since "$mark" | grep 'leak check' | tr '\n' '|')"
+	# after either outcome: whether the token is still on the disk (the check missed it) or left it on the way, and whether a second look agrees
+	gcheck "$GUEST/leak-probe.sh" G5 "$(move_path)" || true
 	gcheck "$GUEST/checks-old.sh" G5 normal || true
 	mark="$(log_mark)"
 	mvq status || true
 	c_expect G5 "after the refusal the record says copied: status names cutover as next" '^==> next: move.sh copy .*or move.sh cutover$' "$mark"
-	left="$(g 'findmnt -rn -o TARGET | grep neo-move; ls /dev/mapper | grep neo-root; echo end' || true)"
+	left="$(g 'findmnt -rn -o TARGET | grep neo-move; ls /dev/mapper | grep -e neo-move-root -e neo-root; echo end' || true)"
 	if [ "$left" = end ]; then
 		c_pass G5 "after the refusal no mount of the move is left and the new volume is closed"
 	else

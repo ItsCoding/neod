@@ -231,7 +231,8 @@ cmd_e13() {
 	gcheck "$GUEST/checks-old.sh" E13 normal || true
 	g 'test ! -e /var/lib/neo/m5-after-move.txt' && c_pass E13 "the old disk has the state of the cut-over" || c_fail E13 "the new disk's change is on the old disk"
 	c_info E13 "the new disk after the way back: $(g 'lsblk -no NAME,FSTYPE /dev/nvme0n1 | tr "\n" ";"; ls /dev/mapper | tr "\n" " "')"
-	g 'test ! -e /dev/mapper/neo-root' && c_pass E13 "the encrypted volume of the new disk is closed (locked)" || c_fail E13 "the new disk's volume is open on the old disk"
+	# the old system is plain: whatever name the new disk's volume was opened under, no crypt device may be there
+	g 't="$(lsblk -rno TYPE)" && ! printf "%s\n" "$t" | grep -qx crypt' && c_pass E13 "the encrypted volume of the new disk is closed (locked)" || c_fail E13 "the new disk's volume is open on the old disk"
 	mvq status | out
 }
 

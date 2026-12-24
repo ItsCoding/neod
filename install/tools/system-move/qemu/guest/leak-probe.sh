@@ -20,6 +20,9 @@ from="$(move_reserve_start "$disk" encrypted)"
 # the tool's read in a subshell: a refusal of it ends the subshell, not this script, and its text is the answer
 hits="$( (move_raw_hits "$disk" "$token" "$from") 2>&1)"
 again="$(dd if="$disk" bs=1M iflag=skip_bytes skip="$((${from:-0} * 1048576))" status=none 2>/dev/null | LC_ALL=C grep -a -z -c -F -- "$token")"
+# past the page cache, from the disk itself: what is only cached, and what has left the disk since, differ here
+direct="$(dd if="$disk" bs=1M iflag=direct skip="${from:-0}" status=none 2>/dev/null | LC_ALL=C grep -a -z -c -F -- "$token")"
+info "$item" "canary cksum $(printf '%s' "$token" | cksum | cut -d' ' -f1): the disk itself (direct read) holds ${direct:-nothing} record(s) from MiB $from"
 case "$hits" in
 '' | *[!0-9]* | 0) fail "$item" "the move tool's own raw read does not see the planted token: it says '$hits' for $disk from MiB $from (a second read of that range: ${again:-nothing})" ;;
 *) pass "$item" "the move tool's own raw read sees the planted token: $hits record(s) on $disk from MiB $from (second read: $again)" ;;
