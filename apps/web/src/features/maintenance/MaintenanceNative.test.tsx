@@ -290,6 +290,28 @@ describe("Maintenance in a desktop window", () => {
 		);
 	});
 
+	it("the Overview's host row is read again when the host's own check has ended", async () => {
+		api.updates.apt.status.query.mockResolvedValueOnce(
+			status({
+				running: { id: "run-check", kind: "check", startedAt: 1 },
+			}),
+		);
+		const { queryClient } = renderFresh("/maintenance");
+		const frame = await frameOf();
+		await within(frame).findByTestId("mx-row-host:host");
+		await waitFor(() =>
+			expect(queryClient.getQueryData(aptStatusKey)).toBeDefined(),
+		);
+		const asked = api.maintenance.overview.query.mock.calls.length;
+		// the next look at the apt status (every 2.5 s while a run goes) says it is over
+		await act(() => queryClient.invalidateQueries({ queryKey: aptStatusKey }));
+		await waitFor(() =>
+			expect(api.maintenance.overview.query.mock.calls.length).toBeGreaterThan(
+				asked,
+			),
+		);
+	});
+
 	it("the hero's back link goes up to the Overview", async () => {
 		const user = userEvent.setup();
 		renderNative(`/maintenance/targets/${encodeURIComponent("host:host")}`, {
