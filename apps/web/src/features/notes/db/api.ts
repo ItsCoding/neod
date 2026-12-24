@@ -41,29 +41,6 @@ export type NotesDbApi = {
 	watch(input: NotesDbWatchInput, watcher: NotesDbWatcher): () => void;
 };
 
-/**
- * Not on the server yet (part D2b), named by the shared types. TODO: use `trpcClient.notes.db` for these two as well and
- * drop this.
- */
-type Later = {
-	openPage: { mutate(input: NotesDbEntryInput): Promise<{ pageId: string }> };
-	watch: {
-		subscribe(
-			input: NotesDbWatchInput,
-			handlers: {
-				onData(event: NotesDbEvent): void;
-				onStarted(): void;
-				onError(): void;
-				onConnectionStateChange(change: {
-					state: string;
-					error?: unknown;
-				}): void;
-			},
-		): { unsubscribe(): void };
-	};
-};
-const later = () => (trpcClient.notes as unknown as { db: Later }).db;
-
 export const trpcNotesDbApi: NotesDbApi = {
 	create: (input) => trpcClient.notes.db.create.mutate(input),
 	get: (input) => trpcClient.notes.db.get.query(input),
@@ -73,14 +50,14 @@ export const trpcNotesDbApi: NotesDbApi = {
 	change: (input) =>
 		trpcClient.notes.db.change.mutate(input) as Promise<NotesDbApplied>,
 	planType: (input) => trpcClient.notes.db.planType.query(input),
-	openPage: (input) => later().openPage.mutate(input),
+	openPage: (input) => trpcClient.notes.db.openPage.mutate(input),
 	upload: async (databaseId, file) => {
 		const info = await uploadNoteFile(databaseId, file);
 		return { fileId: info.fileId, name: info.name };
 	},
 	watch: (input, watcher) => {
-		const subscription = later().watch.subscribe(input, {
-			onData: (event) => {
+		const subscription = trpcClient.notes.db.watch.subscribe(input, {
+			onData: (event: NotesDbEvent) => {
 				watcher.onOnline(true);
 				watcher.onEvent(event);
 			},
