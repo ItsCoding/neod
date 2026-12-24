@@ -152,7 +152,7 @@ import {
 	StackFileRefused,
 	stackReader,
 } from "./stack-file.js";
-import type { StorageGates } from "./storage-gate.js";
+import type { StackStorageDep, StorageGates } from "./storage-gate.js";
 import {
 	type RevisionRow,
 	type StackPatch,
@@ -200,8 +200,8 @@ export interface StackServiceOptions {
 /** What the NAS storage of 3.18 gives the stack engine (set with `attachNas`, because the watch needs the engine too). */
 export interface NasHooks {
 	gates: StorageGates;
-	/** The host paths of the stack that may be on a NAS share (compose file, override, panel mounts, NFS volumes). */
-	pathsOf(row: StackRow): Promise<string[]>;
+	/** What the stack waits for on `gates`. */
+	depsOf(row: StackRow): Promise<StackStorageDep[]>;
 	/** A start or deploy was refused: the owner wants the stack running, it waits for the storage. */
 	refused(row: StackRow, message: string): void;
 	/** The owner stopped the stack: forget that it wants it running. */
@@ -452,7 +452,7 @@ export class StackService {
 	private async nasGate(row: StackRow): Promise<void> {
 		const nas = this.nas;
 		if (!nas) return;
-		const deps = nas.gates.depsOf(await nas.pathsOf(row));
+		const deps = await nas.depsOf(row);
 		if (deps.length === 0) return;
 		const bad = await nas.gates.firstNotReady(deps);
 		if (!bad) return;

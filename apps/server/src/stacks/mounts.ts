@@ -22,6 +22,11 @@ import { isInside } from "./layout.js";
 import { isOnNas, type NasStorage, nasPathFor, subdirSegments } from "./nas.js";
 import type { NeoMount } from "./override.js";
 import { isRefusedPath, realPath } from "./risk.js";
+import {
+	depKey,
+	type StackStorageDep,
+	type StorageGates,
+} from "./storage-gate.js";
 import type { StackRow, StackStore } from "./store.js";
 
 // 3.18: the mounts the owner adds to a stack in the panel (`stack_mount`), the NAS shares a stack depends on, and who
@@ -481,6 +486,28 @@ export class StackMounts {
 	 * path that is mentioned counts, which is the safe side (a stack waits for a share it only names in a comment).
 	 */
 	async pathsOf(row: StackRow): Promise<string[]> {
+		const { named, folder } = await this.pathsByKind(row);
+		return folder === null || named.includes(folder)
+			? named
+			: [...named, folder];
+	}
+
+	/** What the stack waits for on `gates`. A share that only the stack's own folder names just has to be mounted. */
+	async depsOf(row: StackRow, gates: StorageGates): Promise<StackStorageDep[]> {
+		const { named, folder } = await this.pathsByKind(row);
+		const deps = gates.depsOf(named);
+		if (folder === null) return deps;
+		const have = new Set(deps.map(depKey));
+		for (const dep of gates.depsOf([folder]))
+			if (!have.has(depKey(dep)))
+				deps.push(dep.kind === "nas" ? { ...dep, folderOnly: true } : dep);
+		return deps;
+	}
+
+	/** `pathsOf`, with the stack's own compose file apart. */
+	private async pathsByKind(
+		row: StackRow,
+	): Promise<{ named: string[]; folder: string | null }> {
 		const found = new Set<string>();
 		const scan = (text: string | null) => {
 			for (const m of text?.match(NAS_TOKEN) ?? []) found.add(m);
@@ -488,9 +515,10 @@ export class StackMounts {
 		scan(await this.d.composeText(row).catch(() => null));
 		scan(this.d.overrideText(row));
 		// the stack's own folder, by name: its share is still one it uses while the compose file there cannot be read
+		let folder: string | null = null;
 		if (row.source.kind === "directory" && !isElsewhere(row)) {
 			const file = join(row.source.path, row.source.composeFile);
-			if (file.startsWith(`${MOUNT_ROOT}/`)) found.add(file);
+			if (file.startsWith(`${MOUNT_ROOT}/`)) folder = file;
 		}
 		const volumes = await this.d.volumes().catch(() => []);
 		for (const m of readNeoMounts(this.d.db, row.id)) {
@@ -504,7 +532,7 @@ export class StackMounts {
 		for (const v of volumes)
 			if (v.stack === row.name && v.nfs)
 				found.add(`${MOUNT_ROOT}/${v.nfs.mount}/`);
-		return [...found];
+		return { named: [...found], folder };
 	}
 
 	/** `stack <name>` for every running stack that uses the share (2c's `inUse`, which blocks unmount and remove). */

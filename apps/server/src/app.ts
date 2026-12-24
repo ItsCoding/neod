@@ -1166,7 +1166,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const gates = new StorageGates();
 		gates.register("nas", createNasGate(nasStorage));
 		stackStorageGate = async (row) => {
-			const wanted = gates.depsOf(await mounts.pathsOf(row));
+			const wanted = await mounts.depsOf(row, gates);
 			return (await gates.firstNotReady(wanted))?.message ?? null;
 		};
 		// 2c's Disk > NAS shares refuses unmount and remove while a running stack uses the share
@@ -1186,7 +1186,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						.map((s) => ({ id: s.id, name: s.name })),
 				depsOf: async (id) => {
 					const row = stacks.store.byId(id);
-					return row ? gates.depsOf(await mounts.pathsOf(row)) : [];
+					return row ? mounts.depsOf(row, gates) : [];
 				},
 				containers: async (name) => {
 					const mine = (
@@ -1210,15 +1210,14 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		stacks.attachNas({
 			gates,
-			pathsOf: (row) => mounts.pathsOf(row),
+			depsOf: (row) => mounts.depsOf(row, gates),
 			refused: (row, message) => watch.refused(row.id, message),
 			stopped: (row) => wanted.clear(row.id),
 			waiting: (row) => watch.isWaiting(row.id),
 		});
 		// a deploy that succeeded is the owner asking for the stack to run
 		stacks.onDeployed(async (row) => {
-			if (gates.depsOf(await mounts.pathsOf(row)).length > 0)
-				wanted.mark(row.id);
+			if ((await mounts.depsOf(row, gates)).length > 0) wanted.mark(row.id);
 		});
 		stacks.onDeleted((row) => {
 			wanted.clear(row.id);

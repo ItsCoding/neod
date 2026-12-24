@@ -24,7 +24,9 @@ import {
 	readNeoMounts,
 	StackMounts,
 } from "./mounts.js";
+import { createNasGate } from "./nas.js";
 import { type FakeNas, fakeNas } from "./nas-test-support.js";
+import { StorageGates } from "./storage-gate.js";
 import type { StackRow } from "./store.js";
 import {
 	inlineInput,
@@ -520,6 +522,43 @@ describe("StackMounts.remove, pathsOf and usersOf", () => {
 		expect(await m.pathsOf(onShare)).toContain(
 			"/mnt/neo/nas/apps/blog/compose.yaml",
 		);
+	});
+
+	test("a share that only the stack's own folder is on has to be mounted, not set up for Docker", async () => {
+		const row = h.service.store.byName("blog");
+		if (!row) throw new Error("no stack");
+		const gates = new StorageGates();
+		gates.register("nas", createNasGate(nas));
+		const onShare: StackRow = {
+			...row,
+			source: {
+				kind: "directory",
+				path: "/mnt/neo/iso/apps/blog",
+				composeFile: "compose.yaml",
+			},
+		};
+		let compose = "services:\n  web:\n    image: busybox\n";
+		const m = new StackMounts({
+			db: h.db,
+			store: { ...h.service.store, list: () => [onShare] } as never,
+			docker: { containers: async () => [{ project: "blog" }] } as never,
+			storage: nas,
+			volumes: async () => [],
+			composeView: async () => null,
+			composeText: async () => compose,
+			overrideText: () => null,
+		});
+		const deps = await m.depsOf(onShare, gates);
+		expect(await gates.firstNotReady(deps)).toBeNull();
+		expect(await m.usersOf("iso")).toEqual(["stack blog"]);
+		nas.set("iso", "unmounted");
+		expect((await gates.firstNotReady(deps))?.message).toMatch(/not mounted/);
+		// what the file itself binds there is judged as before
+		nas.set("iso", "mounted");
+		compose = "    - /mnt/neo/iso/apps/blog/data:/data\n";
+		expect(
+			(await gates.firstNotReady(await m.depsOf(onShare, gates)))?.message,
+		).toMatch(/not set up for Docker/);
 	});
 
 	test("usersOf lists a running stack that uses the share, and not a stopped one or another share", async () => {
