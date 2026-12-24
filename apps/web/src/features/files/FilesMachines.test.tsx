@@ -1776,6 +1776,28 @@ describe("what the review of the screens asked for", () => {
 		expect(api.list).toHaveBeenCalledTimes(1);
 	});
 
+	it("another account that is refused, seen with a folder on screen, is one sign-in", async () => {
+		const { frame, user } = await unfolded();
+		const tree = within(frame).getByRole("tree", { name: "Folders" });
+		await user.click(within(tree).getByRole("treeitem", { name: /etc/ }));
+		await waitFor(() => expect(api.list).toHaveBeenCalled());
+		await pause();
+		api.list.mockClear();
+		api.home.mockClear();
+		api.list.mockRejectedValue(unavailable(true));
+		api.home.mockRejectedValue(unavailable(true));
+		api.access.mockResolvedValue({ enrolled: true, user: "ops", tmux: true });
+		act(() => {
+			focusManager.setFocused(false);
+			focusManager.setFocused(true);
+		});
+		await waitFor(() => expect(api.list).toHaveBeenCalled());
+		await pause();
+		expect([api.list.mock.calls.length, api.home.mock.calls.length]).toEqual([
+			1, 0,
+		]);
+	});
+
 	it("the page of a machine that cannot be reached says what kind of failure it was", async () => {
 		api.machine.mockResolvedValue(
 			view({

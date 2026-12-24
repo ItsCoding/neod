@@ -185,7 +185,7 @@ export function DeployDialog({
 							<Button icon="rocket" asChild>
 								<NavLink
 									href={deploymentsHref(name, started.jobId)}
-									onClick={() => onOpenChange(false)}
+									onFollow={() => onOpenChange(false)}
 								>
 									Open in Deployments
 								</NavLink>
@@ -194,7 +194,7 @@ export function DeployDialog({
 								<Button variant="primary" icon="file-text" asChild>
 									<NavLink
 										href={stackHref(name, "logs")}
-										onClick={() => onOpenChange(false)}
+										onFollow={() => onOpenChange(false)}
 									>
 										View logs
 									</NavLink>

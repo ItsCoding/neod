@@ -42,6 +42,8 @@ export interface ResolvedScope {
 	protectedNames: string[];
 	/** Paths below the folder that a running service has bind-mounted; `.` is the folder itself. */
 	liveData: string[];
+	/** The compose file of the stack cannot be read: which files are in use is not known, so all count as live data. */
+	unread?: true;
 	/**
 	 * The folder every call of the scope asks the file helper to stay in, or null. Stacks and image projects in the Stacks place
 	 * are units of the roots helper, which confines links itself; a directory stack may lie anywhere below /srv, /mnt and
@@ -58,6 +60,9 @@ const STACKS_UNAVAILABLE = "The Stacks folder is not available";
 /** Images live in `<stacks folder>/.images/<name>` (`IMAGE_PROJECTS.FOLDER`). */
 const IMAGES_FOLDER = ".images";
 const MESSAGE_PATH_CHARS = 80;
+/** What is said of a stack whose files cannot be told apart, in place of calling them live data. */
+export const UNREAD_FILES =
+	"neod cannot read the compose file, so it cannot tell which files are in use";
 
 /** The code a refusal of a router carries, whether it comes as the `NeoError` itself or wrapped in a tRPC error. */
 export function neoCode(error: unknown): string | undefined {
@@ -199,6 +204,7 @@ export async function resolveScope(
 		readOnlyReason: detail.source === "git" ? GIT_REASON : null,
 		protectedNames: [composeName, ".env"],
 		// with a compose file that cannot be read, which files a service writes is not known: all of them count
+		...(detail.servicesUnread ? { unread: true as const } : {}),
 		liveData: detail.servicesUnread
 			? ["."]
 			: liveDataOf(detail.projectDir, detail.services),
@@ -271,7 +277,9 @@ export function checkWrite(
 		});
 		if (touchesLive) {
 			throw new ToolFailure(
-				`${shown(path)} is live data of a running service; repeat the call with liveData: true to ask the owner`,
+				scope.unread
+					? `${UNREAD_FILES}; repeat the call with liveData: true to ask the owner to change ${shown(path)}`
+					: `${shown(path)} is live data of a running service; repeat the call with liveData: true to ask the owner`,
 			);
 		}
 	}

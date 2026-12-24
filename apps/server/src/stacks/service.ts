@@ -890,7 +890,8 @@ export class StackService {
 		const out = new Map<string, ContainerRecord[]>();
 		let all: ContainerRecord[] = [];
 		try {
-			all = await this.opts.docker.containers({ all: true });
+			// only shown (and asked for the names): one container Docker cannot inspect must not empty every stack
+			all = await this.opts.docker.containers({ all: true, partial: true });
 		} catch (error) {
 			this.opts.onError?.(error);
 		}
@@ -2437,7 +2438,11 @@ export class StackService {
 				(job?.box && params?.stackId !== row.id)
 			)
 				continue;
-			if (view.state === "succeeded") await this.finalizeDelete(row.name);
+			if (view.state === "succeeded")
+				// the row stays for the next start; what else the start settles goes on
+				await this.finalizeDelete(row.name).catch((error) =>
+					this.opts.onError?.(error),
+				);
 			else if (
 				job?.box &&
 				(view.state === "running" || view.state === "queued")

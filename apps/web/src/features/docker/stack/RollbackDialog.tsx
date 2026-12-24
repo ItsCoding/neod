@@ -122,7 +122,7 @@ export function RollbackDialog({
 						<Button onClick={onClose}>Close</Button>
 						{done ? (
 							<Button variant="primary" icon="file-text" asChild>
-								<NavLink href={stackHref(name, "logs")} onClick={onClose}>
+								<NavLink href={stackHref(name, "logs")} onFollow={onClose}>
 									View logs
 								</NavLink>
 							</Button>

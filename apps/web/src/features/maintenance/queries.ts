@@ -69,11 +69,14 @@ export async function refreshAfterCheckStart(client: QueryClient) {
 
 /**
  * A check that has ended, wherever it was started, has changed the host's apt status and runs, which are otherwise looked at
- * only every 30 s: read them again. (`checking` is the server's word for a Check all.)
+ * only every 30 s: read them again. (`checking` is the server's word for a Check all.) The host's own run is not covered by
+ * that word: when it ends, the overview (the host's row) and the rest it changes are read again.
  */
 export function useRefreshHostAfterCheck() {
 	const checking = useMaintenanceStatus().data?.checking === true;
 	useRefreshWhenDone(checking, [aptStatusKey, aptRunsKey]);
+	const running = useAptStatus().data?.running != null;
+	useRefreshWhenDone(running, maintenanceRefreshKeys);
 }
 
 export function useOverview(busy: boolean, enabled = true) {

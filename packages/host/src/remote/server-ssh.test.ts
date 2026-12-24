@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NeoError } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	checkServerHop,
 	classifyServerFailure,
@@ -21,6 +21,7 @@ import {
 	serverFailureText,
 	serverSshArgs,
 	serverSshConfig,
+	withoutServerWords,
 } from "./server-ssh.js";
 
 const ED25519 =
@@ -637,6 +638,49 @@ describe("failures", () => {
 		expect(serverFailureText(error, words).message).toBe(
 			"ssh to bastion failed for a reason neod has no words for",
 		);
+	});
+
+	const RESET_AT_ONCE = "it closed the connection at once";
+	const RESET_IN_USE = "the connection was reset while in use";
+	test.each([
+		[
+			"Read from remote host 192.168.1.50: Connection reset by peer",
+			RESET_IN_USE,
+		],
+		["client_loop: send disconnect: Connection reset by peer", RESET_IN_USE],
+		["Connection reset by 192.168.1.50 port 22", RESET_AT_ONCE],
+		[
+			"kex_exchange_identification: read: Connection reset by peer",
+			RESET_AT_ONCE,
+		],
+	])(
+		"%j is told as %j, also where a password takes ssh's words",
+		(stderr, said) => {
+			const failure = classifyServerFailure(stderr, { dest });
+			for (const error of [failure, withoutServerWords(failure)])
+				expect(serverFailureText(error, words).message).toContain(
+					`: ${said}. `,
+				);
+		},
+	);
+
+	test("words neod has none for are logged, unless the connection has a password", () => {
+		const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const failure = classifyServerFailure(
+			"ssh: something odd happened\r\nand more\r\n",
+			{ dest },
+		);
+		const { message } = serverFailureText(failure, words);
+		expect(message).toBe(
+			"ssh to web-02 failed for a reason neod has no words for",
+		);
+		expect(warned.mock.calls).toEqual([
+			["ssh to web-02 failed (failed): something odd happened"],
+		]);
+		warned.mockClear();
+		serverFailureText(withoutServerWords(failure), words);
+		expect(warned).not.toHaveBeenCalled();
+		warned.mockRestore();
 	});
 
 	test("what the server printed is cut to printable text", () => {

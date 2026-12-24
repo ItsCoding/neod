@@ -357,8 +357,12 @@ while read -r meta _want _flag state version arch; do
 		continue
 	fi
 
-	stanza=$("$APT_CACHE" show "$meta=$candidate") || continue
+	stanza=$("$APT_CACHE" show "$meta=$candidate") || stanza=""
 	if ! image_of "$stanza" "${meta#linux-image-}" || ! collect_allowed; then
+		# A held reason is shown with a waiting kernel only. The image is not known here: the meta package stands for it.
+		if [ "$MODE" = check ]; then
+			echo "neo-kernel-waiting: $meta $version $candidate $meta"
+		fi
 		echo "neo-kernel-held: $meta apt does not show the new kernel package as one of Debian-Security, so nothing new is installed. Look at it with sudo apt upgrade."
 		continue
 	fi

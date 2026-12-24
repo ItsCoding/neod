@@ -454,4 +454,34 @@ describe("the timed check while Docker does not answer", () => {
 			"NeoError: docker did not finish in time",
 		]);
 	});
+
+	test("one that failed as a whole is made again after some minutes, not only six hours later", async () => {
+		vi.useFakeTimers();
+		let asked = 0;
+		host.docker.containers = async () => {
+			if (++asked === 1)
+				throw new NeoError("UNAVAILABLE", "docker did not finish in time");
+			return [];
+		};
+		const checker = new ImageUpdates({
+			db,
+			docker: host.docker,
+			registries: new Registries(
+				db,
+				new SecretStore(db, randomBytes(32), () => now),
+				() => now,
+			),
+			clock: () => now,
+		});
+		checker.start();
+		await vi.advanceTimersByTimeAsync(61_000);
+		expect(asked).toBe(1);
+
+		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		expect(asked).toBe(2);
+		// it worked: nothing more until the next timed one
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		expect(asked).toBe(2);
+		checker.stop();
+	});
 });

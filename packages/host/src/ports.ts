@@ -1601,6 +1601,12 @@ export interface DockerDriver {
 	containers(filter?: {
 		project?: string;
 		all?: boolean;
+		/**
+		 * For a list that is only shown: one container that cannot be inspected then comes with what `docker ps` knows of it
+		 * (no mounts, privileges, ports or networks) instead of failing the whole list. Never for a decision about volumes,
+		 * folders or privileges.
+		 */
+		partial?: boolean;
 	}): Promise<ContainerRecord[]>;
 	container(id: string): Promise<ContainerRecord | null>;
 	containerAction(

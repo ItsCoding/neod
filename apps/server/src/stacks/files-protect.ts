@@ -27,15 +27,20 @@ const readText = (path: string): string | null => {
 	}
 };
 
-const modelBinds = (path: string): string[] => {
+/** What a resolved model file binds; null for one that is not there or cannot be read, which says nothing about its binds. */
+export const readModelBinds = (path: string): string[] | null => {
 	const text = readText(path);
-	if (text === null) return [];
+	if (text === null) return null;
 	try {
 		return bindSourcesOf(JSON.parse(text));
 	} catch {
-		return [];
+		return null;
 	}
 };
+
+/** What a resolved model file binds; none for one that is not there or cannot be read. */
+export const modelBinds = (path: string): string[] =>
+	readModelBinds(path) ?? [];
 
 export interface ProtectInput {
 	files: StackFiles;

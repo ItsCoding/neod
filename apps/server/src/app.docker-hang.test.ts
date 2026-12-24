@@ -14,6 +14,7 @@ import { createAuth } from "./auth/sessions.js";
 import { runMigrations } from "./db/migrate.js";
 import { type Db, openDb } from "./db/open.js";
 import { job, setting, stack, stackRevision } from "./db/schema.js";
+import { Gateway } from "./gateway/service.js";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -146,6 +147,74 @@ describe("neod while Docker does not answer", () => {
 		expect(moved()).toBe(0);
 		answer();
 		await vi.waitFor(() => expect(moved()).toBeGreaterThan(0), {
+			timeout: 10_000,
+		});
+	}, 60_000);
+
+	test("a removal of left-over containers that failed is made again after a pause", async () => {
+		const server = await usedServer();
+		const docker = server.host.docker;
+		// a restic container that a killed neod left: its job is no more, and it holds the repository's lock
+		const removed: string[] = [];
+		const containers = docker.containers.bind(docker);
+		const action = docker.containerAction.bind(docker);
+		docker.containers = async (filter) => [
+			...(await containers(filter)),
+			...(removed.length === 0
+				? [
+						{
+							id: "leftover",
+							name: "neo-restic-leftover",
+							state: "exited",
+							labels: { "dev.neo.backup": "1", "dev.neo.job": "job-of-before" },
+						} as never,
+					]
+				: []),
+		];
+		docker.containerAction = async (id, what) => {
+			if (id !== "leftover") return action(id, what);
+			removed.push(what);
+		};
+		let down = true;
+		everyCall(server.host, async (real, args) => {
+			if (down)
+				throw new NeoError("UNAVAILABLE", "docker did not finish in time");
+			return real(...args);
+		});
+		vi.useFakeTimers({
+			toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+		});
+		const app = await server.start();
+		const ready = app.ready();
+		await vi.advanceTimersByTimeAsync(5_000);
+		await ready;
+		expect(removed).toEqual([]);
+
+		down = false;
+		await vi.advanceTimersByTimeAsync(61_000);
+
+		expect(removed).toEqual(["remove"]);
+	}, 60_000);
+
+	test("app routes are judged again when the networks are read after the gateway started", async () => {
+		const server = await usedServer();
+		const judged = vi.spyOn(Gateway.prototype, "recheckApps");
+		cleanup.push(() => judged.mockRestore());
+		let answer = () => {};
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		everyCall(server.host, async (real, args) => {
+			await answered;
+			return real(...args);
+		});
+		const app = await server.start();
+		await app.ready();
+		expect(judged).not.toHaveBeenCalled();
+
+		answer();
+
+		await vi.waitFor(() => expect(judged).toHaveBeenCalled(), {
 			timeout: 10_000,
 		});
 	}, 60_000);
