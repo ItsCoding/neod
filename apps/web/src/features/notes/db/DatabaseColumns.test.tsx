@@ -361,7 +361,7 @@ describe("another device while a menu or an editor is open", () => {
 		await press("Rename");
 		await userEvent.type(screen.getByRole("textbox"), "x");
 		api.online(false);
-		await screen.findByText(/offline/i);
+		await screen.findAllByText(/offline/i);
 		expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe(
 			"Costx",
 		);
@@ -377,7 +377,7 @@ describe("on the phone, and where the focus goes", () => {
 		await press("Rename");
 		await userEvent.type(screen.getByRole("textbox"), "x");
 		api.online(false);
-		await screen.findByText(/offline/i);
+		await screen.findAllByText(/offline/i);
 		await press("Close");
 		expect(screen.queryByRole("textbox")).toBeNull();
 	});

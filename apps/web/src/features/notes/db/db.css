@@ -868,3 +868,16 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	/* biome-ignore lint/complexity/noImportantStyles: Radix writes the z-index inline on this wrapper */
 	z-index: 130 !important;
 }
+
+/* ---- offline and view only ---------------------------------------------------------------------------------------- */
+.db-offline {
+	flex: none;
+	padding: 10px 12px;
+}
+/* What can only be read looks as usual, not switched off. */
+.db-entry .db-check:disabled {
+	opacity: 1;
+}
+.db-table {
+	user-select: text;
+}

@@ -253,6 +253,15 @@ export function DbTable({
 
 	return (
 		<table
+			onCopy={(event) => {
+				// Marked text is copied as it is; else the focused cell.
+				if (window.getSelection()?.toString()) return;
+				const cell = (event.target as Element).closest("td[data-cell]");
+				const text = cell?.querySelector(".db-cell")?.textContent;
+				if (!text) return;
+				event.preventDefault();
+				event.clipboardData.setData("text/plain", text);
+			}}
 			onBlur={(event) => {
 				const to = event.relatedTarget as Node | null;
 				if (to && !event.currentTarget.contains(to)) focused.current = null;

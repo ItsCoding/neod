@@ -34,6 +34,8 @@ export function ViewPanel({
 }) {
 	const [mode, setMode] = useState(initial);
 	const [draft, setDraft] = useState(view.name);
+	/** The name the draft began with: one that was only looked at is not saved over another device's. */
+	const [began] = useState(view.name);
 	const [problem, setProblem] = useState<string | null>(null);
 	const input = useRef<HTMLInputElement>(null);
 
@@ -44,7 +46,7 @@ export function ViewPanel({
 	}, [mode]);
 
 	const commit = (): boolean => {
-		if (draft === view.name) return true;
+		if (draft === began || draft === view.name) return true;
 		if (blocked) return false;
 		const name = Schema.shape.name.safeParse(draft.trim());
 		if (!name.success) {

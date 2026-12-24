@@ -115,6 +115,8 @@ export function ColumnPanel({
 }) {
 	const [mode, setMode] = useState<ColumnMode>(initial);
 	const [draft, setDraft] = useState(column.name);
+	/** The name the draft began with: one that was only looked at is not saved over another device's. */
+	const [began] = useState(column.name);
 	const [problem, setProblem] = useState<string | null>(null);
 	const root = useRef<HTMLDivElement>(null);
 	const blocked = gone !== null || offline;
@@ -132,7 +134,7 @@ export function ColumnPanel({
 	}, [mode, initial]);
 
 	const commit = (): boolean => {
-		if (draft === column.name) return true;
+		if (draft === began || draft === column.name) return true;
 		if (blocked) return false;
 		const name = Schema.shape.name.safeParse(draft.trim());
 		if (!name.success) {

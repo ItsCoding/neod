@@ -1,7 +1,7 @@
 // The page of an entry, below its columns. There is none until something is typed: looking at an entry makes nothing.
 // What is typed meanwhile stays in the box (and in this browser) until it is in the page.
 import type { PlateEditor } from "platejs/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
@@ -9,12 +9,20 @@ import { useKeepMounted } from "@/lib/window";
 import type { SocketLike } from "../editor/collab";
 import { LazyNoteEditor } from "../NoteEditorLazy";
 import { typeInto } from "./draft-editor";
-import { clearDraft, readDraft, writeDraft } from "./drafts";
+import {
+	clearDraft,
+	hasUnsent,
+	readDraft,
+	unsentPage,
+	writeDraft,
+} from "./drafts";
 
 export const PAGE_HINT =
 	"Write something, or press / for blocks. The page is made with your first letter.";
 
 export function EntryPage({
+	databaseId,
+	online,
 	entryId,
 	pageId: saved,
 	deleted,
@@ -27,6 +35,9 @@ export function EntryPage({
 	notify,
 	createSocket,
 }: {
+	databaseId: string;
+	/** Whether the database's connection is there: a page that could not be made is tried again with it. */
+	online: boolean;
 	entryId: string;
 	/** As the entry has it; null without a page. */
 	pageId: string | null;
@@ -55,8 +66,14 @@ export function EntryPage({
 	const shown = useRef(visible);
 	shown.current = visible;
 	const trashed = pageId !== null && !deleted && pageTrashed(pageId);
-	const pending = !handed && draft !== "";
-	useKeepMounted(pending);
+	const drafting = !handed && draft !== "";
+	useKeepMounted(drafting);
+	const [unsent, setUnsent] = useState(() => hasUnsent(entryId));
+	const pending = drafting || unsent;
+	const keep = useMemo(
+		() => unsentPage(databaseId, entryId),
+		[databaseId, entryId],
+	);
 
 	const tell = useRef(onPending);
 	tell.current = onPending;
@@ -93,6 +110,14 @@ export function EntryPage({
 		if (draft !== "" && saved === null && !deleted) make();
 	}, []);
 
+	// The connection is back: what could not be made is made now.
+	const was = useRef(online);
+	useEffect(() => {
+		const back = online && !was.current;
+		was.current = online;
+		if (back && failed && draft !== "" && saved === null && !deleted) make();
+	});
+
 	const takeOver = (editor: PlateEditor) => {
 		// A character that is being composed is not there yet.
 		if (composing.current) {
@@ -117,9 +142,11 @@ export function EntryPage({
 			{trashed ? (
 				<Banner
 					action={
-						<Button onClick={make} size="sm">
-							Bring it back
-						</Button>
+						readOnly ? undefined : (
+							<Button onClick={make} size="sm">
+								Bring it back
+							</Button>
+						)
 					}
 					kind="info"
 				>
@@ -178,11 +205,14 @@ export function EntryPage({
 				<div className="db-entry-editor" data-waiting={!handed || undefined}>
 					<LazyNoteEditor
 						createSocket={createSocket}
+						keep={keep}
 						key={pageId}
 						noteId={pageId}
 						notify={notify}
 						onEditorReady={takeOver}
 						onState={ignore}
+						onUnsent={setUnsent}
+						readOnly={readOnly}
 					/>
 				</div>
 			) : null}

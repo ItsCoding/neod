@@ -284,6 +284,49 @@ function ChoiceEditor(props: EditorProps) {
 const instant = (day: string, time: string): number =>
 	new Date(`${day}T${time}:00`).getTime();
 
+/**
+ * A time, saved when it is left or with Enter, and only if it was typed here: one that another device sets shows as soon
+ * as the field is not being used.
+ */
+function TimeInput({
+	label,
+	value,
+	save,
+}: {
+	label: string;
+	value: string;
+	save(value: string): void;
+}) {
+	const [draft, setDraft] = useState<string | null>(null);
+	const [used, setUsed] = useState(false);
+	/** What the field showed when it was taken up. */
+	const [before, setBefore] = useState(value);
+	const commit = () => {
+		if (draft !== null && draft !== before) save(draft);
+		setDraft(null);
+	};
+	return (
+		<input
+			aria-label={label}
+			className="control"
+			onBlur={() => {
+				commit();
+				setUsed(false);
+			}}
+			onChange={(e) => setDraft(e.target.value)}
+			onFocus={() => {
+				setBefore(value);
+				setUsed(true);
+			}}
+			onKeyDown={(e) => {
+				if (e.key === "Enter") commit();
+			}}
+			type="time"
+			value={draft ?? (used ? before : value)}
+		/>
+	);
+}
+
 function DateEditor({ entry, column, today, save, close }: EditorProps) {
 	const date = asDate(rawCell(entry, column));
 	const [target, setTarget] = useState<"start" | "end">("start");
@@ -367,28 +410,16 @@ function DateEditor({ entry, column, today, save, close }: EditorProps) {
 			<div className="menu-sep" />
 			{date?.time ? (
 				<div className="db-times">
-					<input
-						aria-label="Start time"
-						className="control"
-						defaultValue={timeOf("start")}
-						key={`s${timeOf("start")}`}
-						onBlur={(e) => setTime("start", e.target.value)}
-						onKeyDown={(e) => {
-							if (e.key === "Enter") setTime("start", e.currentTarget.value);
-						}}
-						type="time"
+					<TimeInput
+						label="Start time"
+						save={(value) => setTime("start", value)}
+						value={timeOf("start")}
 					/>
 					{end !== undefined ? (
-						<input
-							aria-label="End time"
-							className="control"
-							defaultValue={timeOf("end")}
-							key={`e${timeOf("end")}`}
-							onBlur={(e) => setTime("end", e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key === "Enter") setTime("end", e.currentTarget.value);
-							}}
-							type="time"
+						<TimeInput
+							label="End time"
+							save={(value) => setTime("end", value)}
+							value={timeOf("end")}
 						/>
 					) : null}
 				</div>

@@ -43,6 +43,7 @@ import {
 	widthPatch,
 } from "./columns";
 import { type CellRef, cellKey, DbTable, type Foot } from "./DbTable";
+import { waitingEntries } from "./drafts";
 import { EntryPage } from "./EntryPage";
 import { EntryPanel } from "./EntryPanel";
 import { newDbId } from "./ids";
@@ -152,7 +153,10 @@ export function DatabasePage({
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const [wide, setWide] = useState(false);
 	/** Entries whose typed text is not in their page yet. */
-	const [pending, setPending] = useState<readonly string[]>([]);
+	// Also from before, so that it is sent now.
+	const [pending, setPending] = useState<readonly string[]>(() =>
+		waitingEntries(id),
+	);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const treeChanged = useRef(onTreeChanged);
 	treeChanged.current = onTreeChanged;
@@ -437,7 +441,8 @@ export function DatabasePage({
 	/** Saves what is typed in an editor that is open, and closes it. */
 	const settle = () => {
 		if (!editing) return;
-		leave.current?.();
+		const at = store.getSnapshot().entry(editing.entry);
+		if (at && at.deletedAt === null) leave.current?.();
 		leave.current = null;
 		setEditing(null);
 	};
@@ -537,6 +542,12 @@ export function DatabasePage({
 		});
 	}, []);
 
+	// The entries of text from before are read, whether the view shows them or not.
+	useEffect(() => {
+		if (!ready) return;
+		for (const entry of waitingEntries(id)) void store.show(entry);
+	}, [ready, id, store]);
+
 	const set = (ref: CellRef, value: unknown) =>
 		store.send([
 			{
@@ -630,7 +641,11 @@ export function DatabasePage({
 					editing.column,
 				)
 			: null;
-	const cellNotice = cellGone ?? (db.online ? null : OFFLINE);
+	const entryGone =
+		entry && (db.gone(entry.id) || entry.deletedAt !== null)
+			? "This entry was deleted meanwhile."
+			: null;
+	const cellNotice = cellGone ?? entryGone ?? (db.online ? null : OFFLINE);
 	const menuColumn = menu && lastSeen(schema, menu);
 	const removed = removing && lastSeen(schema, removing);
 	const retyped = retype && lastSeen(schema, retype);
@@ -779,6 +794,14 @@ export function DatabasePage({
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: undo and redo from anywhere inside the database
 		<div className="db" onKeyDown={onKeyDown} ref={root} tabIndex={-1}>
+			{db.online ? null : (
+				<div className="db-offline">
+					<Banner kind="warn" title="Offline">
+						You can read this database. Changing it works again when the
+						connection is back. Pages you have open can still be typed in.
+					</Banner>
+				</div>
+			)}
 			<div className="db-bar">
 				<div className="db-tabs">
 					<div aria-label="Views" className="db-views" role="tablist">
@@ -840,7 +863,7 @@ export function DatabasePage({
 					<Button
 						aria-haspopup="dialog"
 						className={filtered ? "db-on" : undefined}
-						disabled={!db.online || !view}
+						disabled={!view}
 						icon="filter"
 						onClick={() => openFilter()}
 						ref={filterButton}
@@ -851,7 +874,7 @@ export function DatabasePage({
 					<Button
 						aria-haspopup="dialog"
 						className={sorts?.length ? "db-on" : undefined}
-						disabled={!db.online || !view}
+						disabled={!view}
 						icon="arrows-up-down"
 						onClick={(event) =>
 							view &&
@@ -899,17 +922,15 @@ export function DatabasePage({
 							}
 						/>
 					)}
-					{locked ? null : (
-						<Button
-							disabled={full}
-							icon="plus"
-							onClick={addEntry}
-							size="sm"
-							variant="primary"
-						>
-							{desktop ? "New entry" : "New"}
-						</Button>
-					)}
+					<Button
+						disabled={locked || full}
+						icon="plus"
+						onClick={addEntry}
+						size="sm"
+						variant="primary"
+					>
+						{desktop ? "New entry" : "New"}
+					</Button>
 				</div>
 			</div>
 			{searchOpen ? (
@@ -1090,7 +1111,7 @@ export function DatabasePage({
 			</div>
 			{editing && anchor && entry && column ? (
 				<CellPopup
-					anchor={anchor}
+					anchor={anchor.isConnected ? anchor : (root.current ?? anchor)}
 					key={cellKey(editing)}
 					label={`${column.name} of ${entry.title}`}
 					onDismiss={(reason) => {
@@ -1123,7 +1144,7 @@ export function DatabasePage({
 						leave={leave}
 						notify={(message) => toast(message, { kind: "error" })}
 						pages={pages}
-						save={(value) => set(editing, value)}
+						save={(value) => (entryGone ? false : set(editing, value))}
 						today={today}
 						upload={(file) => store.upload(file)}
 					/>
@@ -1168,7 +1189,7 @@ export function DatabasePage({
 					open={panel !== null}
 					panelRef={panelRef}
 					state={
-						panel?.gone
+						panel?.gone || (panel?.entry && db.gone(panel.entry))
 							? "gone"
 							: panel?.entry && db.entry(panel.entry)
 								? "ready"
@@ -1182,6 +1203,8 @@ export function DatabasePage({
 								<div hidden={of.id !== panel?.entry} key={of.id}>
 									<EntryPage
 										createSocket={createSocket}
+										databaseId={id}
+										online={db.online}
 										deleted={of.deletedAt !== null}
 										entryId={of.id}
 										notify={(message, kind) => toast(message, { kind })}

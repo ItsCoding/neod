@@ -328,7 +328,10 @@ describe("the table of a database", () => {
 
 	it("changes nothing when it may only be read", async () => {
 		await mount({ readOnly: true });
-		expect(screen.queryByRole("button", { name: "New entry" })).toBeNull();
+		expect(
+			screen.getByRole<HTMLButtonElement>("button", { name: "New entry" })
+				.disabled,
+		).toBe(true);
 		await userEvent.click(cell("Cost"));
 		cell("Cost").focus();
 		await userEvent.keyboard("{Enter}{Delete} ");
