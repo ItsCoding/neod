@@ -54,12 +54,14 @@ export * from "./maintenance.js";
 export * from "./memory.js";
 export * from "./memory-activity.js";
 export * from "./memory-facts.js";
+export * from "./memory-forecast.js";
 export * from "./memory-quote.js";
 export {
 	isSecretFile,
 	namesSecretFile,
 	removeSecrets,
 } from "./memory-secrets.js";
+export * from "./memory-timeline.js";
 export * from "./metrics.js";
 export * from "./neo-self.js";
 export * from "./neo-update.js";
