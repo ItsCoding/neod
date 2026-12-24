@@ -1293,6 +1293,14 @@ a.fb-place-row:focus-visible {
 .fg-offrow .i {
 	color: var(--fg-3);
 }
+/* why a volume is not opened: where it has no room beside the name it gets a line of its own, to be read whole */
+.fg-offrow .fb-cell {
+	flex-wrap: wrap;
+	row-gap: 2px;
+}
+.fg-offrow .fg-why {
+	white-space: normal;
+}
 /* a name that opens: a button that reads as the row's text */
 .fg-open {
 	border: 0;

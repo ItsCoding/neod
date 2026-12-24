@@ -39,8 +39,9 @@ export function OwnerButton({
 	);
 }
 
+// "Not running" only where nothing on the volume runs: another app may use the volume of a stopped one
 const usedBy = (place: VolumePlace) =>
-	place.idle
+	place.idle && !place.usedBy.some((u) => u.running)
 		? "Not running"
 		: place.usedBy.map((u) => `${u.container} · ${u.target}`).join(", ");
 
@@ -51,8 +52,8 @@ function Badges({ place }: { place: VolumePlace }) {
 		</Badge>
 	);
 	if (place.database) return badge("Database, running", "warn");
-	if (place.folderKind === "nas")
-		return badge(place.closed ? "NAS does not answer" : "On the NAS");
+	// why it is closed stands next to it
+	if (place.folderKind === "nas") return badge("On the NAS");
 	if (place.folderKind === "host") return badge("Folder on this server");
 	return place.owner ? null : badge("Not used");
 }
@@ -169,7 +170,7 @@ export function VolumeGroupView({
 											)}
 											<Badges place={place} />
 											{place.closed ? (
-												<span className="fb-link" title={place.closed}>
+												<span className="fb-link fg-why" title={place.closed}>
 													{place.closed}
 												</span>
 											) : place.unnamed &&
