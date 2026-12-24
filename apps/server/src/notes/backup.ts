@@ -226,26 +226,23 @@ export function manifestPathOk(path: string): boolean {
 /** A manifest entry of an older build: the Markdown copy of a page. */
 const isLegacy = (path: string): boolean => path.endsWith(".md");
 
+/** Throws a SyntaxError for a file that is not a list: a damaged or half-written one must not count as an empty list. */
 function parseManifest(text: string): Manifest {
-	try {
-		const raw = JSON.parse(text) as { notes?: unknown };
-		const notes: Manifest["notes"] = {};
-		if (raw && typeof raw.notes === "object" && raw.notes !== null) {
-			for (const [id, entry] of Object.entries(raw.notes)) {
-				const e = entry as { path?: unknown; hash?: unknown };
-				if (
-					typeof e?.path === "string" &&
-					typeof e.hash === "string" &&
-					/^[0-9a-f]{64}$/.test(e.hash) &&
-					manifestPathOk(e.path)
-				)
-					notes[id] = { path: e.path, hash: e.hash };
-			}
-		}
-		return { version: 1, notes };
-	} catch {
-		return { version: 1, notes: {} };
+	const raw = JSON.parse(text) as { notes?: unknown } | null;
+	if (typeof raw?.notes !== "object" || raw.notes === null)
+		throw new SyntaxError("no list in it");
+	const notes: Manifest["notes"] = {};
+	for (const [id, entry] of Object.entries(raw.notes)) {
+		const e = entry as { path?: unknown; hash?: unknown };
+		if (
+			typeof e?.path === "string" &&
+			typeof e.hash === "string" &&
+			/^[0-9a-f]{64}$/.test(e.hash) &&
+			manifestPathOk(e.path)
+		)
+			notes[id] = { path: e.path, hash: e.hash };
 	}
+	return { version: 1, notes };
 }
 
 const defaultTimers: BackupTimers = {
@@ -359,10 +356,16 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			// Only "there is none yet" starts empty. A list that is there but cannot be read (a share that answers badly) must
 			// not count as empty: the run would write a second copy of every page and then save the empty list over the real one.
 			const code = (error as NodeJS.ErrnoException).code;
-			if (code !== "ENOENT")
+			if (code !== "ENOENT") {
+				// never the parser's own message: it quotes the file
+				const why =
+					error instanceof SyntaxError
+						? "damaged or half-written"
+						: (code ?? messageOf(error));
 				throw new Error(
-					`The backup stopped: its list of files (${MANIFEST}) could not be read (${code ?? messageOf(error)}). neod tries again.`,
+					`The backup stopped: its list of files (${MANIFEST}) could not be read (${why}). neod tries again. To start a new list, move that file away; no copy is deleted.`,
 				);
+			}
 		}
 		manifest = { root, data };
 		return data;

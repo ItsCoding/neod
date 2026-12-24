@@ -5,6 +5,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -533,20 +534,38 @@ describe("renames, moves, trash, delete", () => {
 		expect(listing()).toEqual(["Second.json"]);
 	});
 
-	test("a corrupt manifest is ignored, not fatal", async () => {
-		page("p1", "A");
-		const w = make();
-		w.schedule("p1");
-		await w.flushAll();
-		w.stop();
-		const { writeFileSync } = await import("node:fs");
-		writeFileSync(join(root, ".neo-backup-manifest.json"), "{ not json");
-		const v = make();
-		v.schedule("p1");
-		await v.flushAll();
-		expect(read("A.json")).toContain("body of A");
-		expect(v.status().lastError).toBeNull();
-	});
+	test.each([
+		["half-written", '{"version":1,"no'],
+		["empty", ""],
+		["without a list", "{}"],
+	])(
+		"a manifest that is %s stops the backup until it is moved away, and deletes nothing",
+		async (_what, damaged) => {
+			page("p1", "First");
+			const a = make();
+			a.schedule("p1");
+			await a.flushAll();
+			a.stop();
+			const manifest = join(root, ".neo-backup-manifest.json");
+			writeFileSync(manifest, damaged);
+			nodes.p1 = { ...(nodes.p1 as NoteTreeNode), title: "Second" };
+			const b = make();
+			b.schedule("p1");
+			await b.flushAll();
+			expect(listing()).toEqual(["First.json"]);
+			expect(readFileSync(manifest, "utf8")).toBe(damaged);
+			expect(b.status()).toMatchObject({ pending: 1 });
+			expect(b.status().lastError).toBe(
+				"The backup stopped: its list of files (.neo-backup-manifest.json) could not be read (damaged or half-written). neod tries again. To start a new list, move that file away; no copy is deleted.",
+			);
+			// the way out: the file is moved away, the next run starts a new list and keeps the older copy
+			renameSync(manifest, join(dir, "manifest.aside"));
+			await b.flushAll();
+			expect(listing()).toEqual(["First.json", "Second.json"]);
+			expect(b.status()).toMatchObject({ lastError: null, pending: 0 });
+			b.stop();
+		},
+	);
 
 	test("a manifest that cannot be read stops the backup, and nothing is written until it can", async () => {
 		page("p1", "First");
@@ -566,7 +585,7 @@ describe("renames, moves, trash, delete", () => {
 		expect(listing()).toEqual(["First.json"]);
 		expect(b.status()).toMatchObject({ pending: 1 });
 		expect(b.status().lastError).toBe(
-			"The backup stopped: its list of files (.neo-backup-manifest.json) could not be read (EISDIR). neod tries again.",
+			"The backup stopped: its list of files (.neo-backup-manifest.json) could not be read (EISDIR). neod tries again. To start a new list, move that file away; no copy is deleted.",
 		);
 		rmSync(manifest, { recursive: true });
 		writeFileSync(manifest, kept);
