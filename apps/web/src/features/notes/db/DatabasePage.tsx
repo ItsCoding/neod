@@ -38,6 +38,7 @@ import { CellEditor, type EditorGuard } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
 import { ChangesList } from "./ChangesList";
+import { ChoicesPanel } from "./ChoicesPanel";
 import { type ColumnMode, ColumnPanel } from "./ColumnPanel";
 import {
 	addColumn,
@@ -74,6 +75,9 @@ import { TypeChangeDialog } from "./TypeChangeDialog";
 import type { Leave } from "./typed-name";
 import { useDbStore } from "./useDbStore";
 import { ViewPanel } from "./ViewPanel";
+import { BoardView } from "./views/BoardView";
+import { statusColumn } from "./views/board-model";
+import { GroupChooser } from "./views/GroupChooser";
 import "./db.css";
 
 const NEW_TITLE = "New entry";
@@ -98,6 +102,9 @@ type Popup = { anchor: HTMLElement } & (
 	| { kind: "view"; view: DbView; mode: "menu" | "rename" }
 	| { kind: "row"; entry: string; title: string }
 	| { kind: "sum"; column: string; before: DbSchema }
+	/** The column of a board: of this view, or of a new one. */
+	| { kind: "group"; view: string | null }
+	| { kind: "choices"; column: string; option: string }
 );
 
 /** The entry in the panel. */
@@ -349,6 +356,8 @@ export function DatabasePage({
 	/** A header's focus back, after the popup or dialog has gone; the database's, if the column has. */
 	const toHead = (column: string) =>
 		focusSoon(() => headElement(column) ?? root.current);
+	/** What the "+" of the views opens once its menu has closed. */
+	const afterAdd = useRef<(() => void) | null>(null);
 	/** Set when a type was picked from the "+", whose menu then leaves the focus to the new column's name. */
 	const adding = useRef(false);
 
@@ -449,6 +458,41 @@ export function DatabasePage({
 		store.setQuery({ viewId: id });
 		place?.onView?.(id);
 	};
+	/** Makes this view, or a new one, a board grouped by a column; `added` is made with it. */
+	const groupBy = (at: string | null, column: string, added?: DbColumn) => {
+		if (!db.schema) return;
+		const commands: DbCommand[] = added
+			? [{ op: "column.add", column: added }]
+			: [];
+		if (at !== null) {
+			commands.push({
+				op: "view.change",
+				view: at,
+				patch: { kind: "board", groupBy: column, collapsed: null },
+			});
+			change(commands, "The view is a board");
+			return;
+		}
+		const id = newDbId();
+		const name = newViewName(db.schema.views, "Board");
+		commands.push({
+			op: "view.add",
+			view: { id, name, kind: "board", groupBy: column },
+		});
+		if (change(commands, "View added")) showView(id);
+	};
+	const groupByStatus = (at: string | null) => {
+		if (!db.schema) return;
+		const column = statusColumn(db.schema, newDbId);
+		groupBy(at, column.id, column);
+	};
+	/** After a menu or popup has closed, at the button of the views. */
+	const askGroup = (at: string | null) =>
+		setTimeout(() => {
+			const anchor = viewButton.current ?? root.current;
+			if (anchor) openPopup({ kind: "group", anchor, view: at });
+		}, 0);
+
 	const addView = () => {
 		if (!db.schema) return;
 		const id = newDbId();
@@ -830,6 +874,58 @@ export function DatabasePage({
 	const nothing = none && !empty && (filtered || db.query.search !== "");
 	const full = (db.stats?.live ?? 0) >= NOTES_DB_LIMITS.entries;
 
+	/** What is said when there is nothing to show, below the table or the board. */
+	const states = (
+		<>
+			{empty ? (
+				<Empty
+					actions={
+						locked ? undefined : (
+							<Button icon="plus" onClick={addEntry} variant="primary">
+								New entry
+							</Button>
+						)
+					}
+					icon="table"
+					text={`An entry is one ${view?.kind === "board" ? "card" : "line"} here, with a page of its own behind it.`}
+					title="No entries yet"
+				/>
+			) : null}
+			{db.unread ? (
+				<Empty
+					icon="table"
+					text="They are shown when the connection is back."
+					title="The entries of this view cannot be read without a connection"
+				/>
+			) : null}
+			{nothing ? (
+				<Empty
+					actions={
+						<>
+							{filtered ? (
+								<Button
+									disabled={!db.online}
+									onClick={() =>
+										onlyHere && place
+											? place.onExtra?.(undefined)
+											: setFilter(undefined)
+									}
+								>
+									Clear the filter
+								</Button>
+							) : null}
+							{db.query.search ? (
+								<Button onClick={closeSearch}>Clear the search</Button>
+							) : null}
+						</>
+					}
+					icon="search"
+					title="Nothing matches"
+				/>
+			) : null}
+		</>
+	);
+
 	const popupContent = () => {
 		if (!popup) return null;
 		const offline = db.online ? null : OFFLINE;
@@ -894,6 +990,74 @@ export function DatabasePage({
 						change([{ op: "view.change", view: seenView.id, patch: { name } }])
 					}
 					view={seenView}
+					more={
+						seenView.kind === "board"
+							? [
+									{
+										icon: "layers",
+										label: "Group by…",
+										onClick: () => {
+											setPopup(null);
+											askGroup(seenView.id);
+										},
+									},
+									{
+										icon: seenView.hideEmptyGroups ? "eye" : "eye-off",
+										label: seenView.hideEmptyGroups
+											? "Show empty groups"
+											: "Hide empty groups",
+										onClick: () => {
+											closePopup();
+											change([
+												{
+													op: "view.change",
+													view: seenView.id,
+													patch: {
+														hideEmptyGroups: seenView.hideEmptyGroups
+															? null
+															: true,
+													},
+												},
+											]);
+										},
+									},
+									{
+										icon: "table",
+										label: "Change to table",
+										onClick: () => {
+											closePopup();
+											// Filter, sorts and widths are the view's and stay.
+											change(
+												[
+													{
+														op: "view.change",
+														view: seenView.id,
+														patch: {
+															kind: "table",
+															groupBy: null,
+															collapsed: null,
+															hideEmptyGroups: null,
+														},
+													},
+												],
+												"The view is a table",
+											);
+										},
+									},
+								]
+							: seenView.kind === "table"
+								? [
+										{
+											icon: "kanban",
+											label: "Change to board…",
+											onClick: () => {
+												setPopup(null);
+												askGroup(seenView.id);
+											},
+										},
+									]
+								: []
+					}
 				/>
 			);
 		}
@@ -914,6 +1078,54 @@ export function DatabasePage({
 					of={db.rows.length}
 					title={popup.title}
 				/>
+			);
+		}
+		if (popup.kind === "group") {
+			const to = popup.view;
+			const at = views.find((v) => v.id === to);
+			const choose = (act: () => void) => {
+				closePopup();
+				act();
+			};
+			return (
+				<>
+					<div className="menu-h">Group the board by</div>
+					<GroupChooser
+						blocked={
+							popup.view !== null && !at
+								? "This view was deleted meanwhile."
+								: offline
+						}
+						current={at?.groupBy}
+						onColumn={(column) => choose(() => groupBy(to, column))}
+						onStatus={() => choose(() => groupByStatus(to))}
+						schema={schema}
+					/>
+				</>
+			);
+		}
+		if (popup.kind === "choices") {
+			const column = schema.columns.find((c) => c.id === popup.column);
+			const why = column ? offline : "This column was deleted meanwhile.";
+			return (
+				<>
+					{why ? (
+						<p className="err db-note" role="alert">
+							{why}
+						</p>
+					) : null}
+					{column ? (
+						<ChoicesPanel
+							blocked={why !== null}
+							change={changeColumns}
+							column={column}
+							databaseId={id}
+							leave={popupLeave}
+							onDone={closePopup}
+							start={popup.option}
+						/>
+					) : null}
+				</>
 			);
 		}
 		const column = lastSeen(schema, popup);
@@ -1017,15 +1229,44 @@ export function DatabasePage({
 								>
 									<Icon name="more-horizontal" size="sm" />
 								</button>
-								<button
-									aria-label="Add a view"
-									className="db-viewbtn"
-									disabled={views.length >= 20}
-									onClick={addView}
-									type="button"
-								>
-									<Icon name="plus" size="sm" />
-								</button>
+								<Menu
+									items={[
+										{ heading: "New view (20 at most)" },
+										{
+											label: "Table",
+											icon: "table",
+											onSelect: () => {
+												afterAdd.current = addView;
+											},
+										},
+										{
+											label: "Board",
+											icon: "kanban",
+											onSelect: () => {
+												afterAdd.current = () => askGroup(null);
+											},
+										},
+									]}
+									onCloseAutoFocus={(event) => {
+										const next = afterAdd.current;
+										afterAdd.current = null;
+										if (!next) return;
+										// What opens now keeps the keyboard.
+										event.preventDefault();
+										setTimeout(next, 0);
+									}}
+									label="Add a view"
+									trigger={
+										<button
+											aria-label="Add a view"
+											className="db-viewbtn"
+											disabled={views.length >= 20}
+											type="button"
+										>
+											<Icon name="plus" size="sm" />
+										</button>
+									}
+								/>
 							</>
 						)}
 					</div>
@@ -1165,164 +1406,149 @@ export function DatabasePage({
 					</Banner>
 				</div>
 			) : null}
-			{view && view.kind !== "table" ? (
+			{view && view.kind !== "table" && view.kind !== "board" ? (
 				<p className="db-kind">This view is shown here as a table.</p>
 			) : null}
-			<div className="db-scroll scroll-thin">
-				<DbTable
-					addColumn={
-						locked ? null : (
-							<Menu
-								items={[
-									{ heading: "New column (50 at most)" },
-									...OFFERED_TYPES.map((type) => ({
-										label: typeInfo(type).label,
-										icon: typeInfo(type).icon,
-										// After the menu has closed, so that it does not take the focus from the name.
-										onSelect: () => {
-											adding.current = true;
-											setTimeout(() => newColumn(type), 0);
-										},
-									})),
-									{
-										node: (
-											<p className="dim t11 db-note db-things-note">
-												A neod thing is a machine, stack, container, share,
-												backup or saved server.
-											</p>
-										),
-									},
-								]}
-								label="New column"
-								onCloseAutoFocus={(event) => {
-									if (adding.current) event.preventDefault();
-									adding.current = false;
-								}}
-								trigger={
-									<button
-										aria-label="Add a column"
-										className="db-addcol"
-										disabled={schema.columns.length >= 50}
-										type="button"
-									>
-										<Icon name="plus" size="sm" />
-									</button>
-								}
-							/>
-						)
-					}
-					onColumn={(id) => openColumn(id)}
-					onLeave={place?.onLeave}
-					onWidth={(id, width) => changeView(widthPatch(view, id, width))}
-					openColumn={menu?.column}
-					addRow={
-						locked || full || empty ? null : (
-							<button className="db-addbtn" onClick={addEntry} type="button">
-								+ New entry
-							</button>
-						)
-					}
+			{view?.kind === "board" ? (
+				<BoardView
+					change={change}
 					columns={columns}
 					context={context}
-					foot={foot}
-					keep={[editing?.entry, panel?.entry].filter((e): e is string => !!e)}
-					onFoot={
-						locked
-							? undefined
-							: (column, anchor) =>
-									openPopup({ kind: "sum", anchor, column, before: schema })
+					db={db}
+					editing={editing?.entry}
+					filters={[filter, place?.extra]}
+					full={full}
+					locked={locked}
+					now={now}
+					onChoices={(column, option, anchor) =>
+						openPopup({ kind: "choices", anchor, column, option })
 					}
-					onMove={locked ? undefined : moveEntry}
-					onRow={
-						locked
-							? undefined
-							: (id, anchor) =>
-									openPopup({
-										kind: "row",
-										anchor,
-										entry: id,
-										title: db.entry(id)?.title ?? "",
-									})
+					onColumn={(column) => groupBy(view.id, column)}
+					onOpen={(entry) =>
+						showEntry(entry, { opener: { entry, column: TITLE_COLUMN } })
 					}
-					name={name}
-					onOpen={(ref) => showEntry(ref.entry, { opener: ref })}
-					titleOpens={!desktop}
-					onClear={(ref) => set(ref, undefined)}
-					onEdit={open}
-					onToggle={(ref) => {
-						const at = db.entry(ref.entry)?.values[ref.column];
-						set(ref, at === true ? undefined : true);
-					}}
-					readOnly={locked}
-					rows={db.rows}
-					total={db.total}
-				/>
-				{empty ? (
-					<Empty
-						actions={
-							locked ? undefined : (
-								<Button icon="plus" onClick={addEntry} variant="primary">
-									New entry
-								</Button>
+					onStatus={() => groupByStatus(view.id)}
+					onTitle={(entry) => open({ entry, column: TITLE_COLUMN })}
+					sorts={sorts}
+					store={store}
+					view={view}
+				>
+					{states}
+				</BoardView>
+			) : (
+				<div className="db-scroll scroll-thin">
+					<DbTable
+						addColumn={
+							locked ? null : (
+								<Menu
+									items={[
+										{ heading: "New column (50 at most)" },
+										...OFFERED_TYPES.map((type) => ({
+											label: typeInfo(type).label,
+											icon: typeInfo(type).icon,
+											// After the menu has closed, so that it does not take the focus from the name.
+											onSelect: () => {
+												adding.current = true;
+												setTimeout(() => newColumn(type), 0);
+											},
+										})),
+										{
+											node: (
+												<p className="dim t11 db-note db-things-note">
+													A neod thing is a machine, stack, container, share,
+													backup or saved server.
+												</p>
+											),
+										},
+									]}
+									label="New column"
+									onCloseAutoFocus={(event) => {
+										if (adding.current) event.preventDefault();
+										adding.current = false;
+									}}
+									trigger={
+										<button
+											aria-label="Add a column"
+											className="db-addcol"
+											disabled={schema.columns.length >= 50}
+											type="button"
+										>
+											<Icon name="plus" size="sm" />
+										</button>
+									}
+								/>
 							)
 						}
-						icon="table"
-						text="An entry is one line here, with a page of its own behind it."
-						title="No entries yet"
-					/>
-				) : null}
-				{db.unread ? (
-					<Empty
-						icon="table"
-						text="They are shown when the connection is back."
-						title="The entries of this view cannot be read without a connection"
-					/>
-				) : null}
-				{nothing ? (
-					<Empty
-						actions={
-							<>
-								{filtered ? (
-									<Button
-										disabled={!db.online}
-										onClick={() =>
-											onlyHere && place
-												? place.onExtra?.(undefined)
-												: setFilter(undefined)
-										}
-									>
-										Clear the filter
-									</Button>
-								) : null}
-								{db.query.search ? (
-									<Button onClick={closeSearch}>Clear the search</Button>
-								) : null}
-							</>
+						onColumn={(id) => openColumn(id)}
+						onLeave={place?.onLeave}
+						onWidth={(id, width) => changeView(widthPatch(view, id, width))}
+						openColumn={menu?.column}
+						addRow={
+							locked || full || empty ? null : (
+								<button className="db-addbtn" onClick={addEntry} type="button">
+									+ New entry
+								</button>
+							)
 						}
-						icon="search"
-						title="Nothing matches"
+						columns={columns}
+						context={context}
+						foot={foot}
+						keep={[editing?.entry, panel?.entry].filter(
+							(e): e is string => !!e,
+						)}
+						onFoot={
+							locked
+								? undefined
+								: (column, anchor) =>
+										openPopup({ kind: "sum", anchor, column, before: schema })
+						}
+						onMove={locked ? undefined : moveEntry}
+						onRow={
+							locked
+								? undefined
+								: (id, anchor) =>
+										openPopup({
+											kind: "row",
+											anchor,
+											entry: id,
+											title: db.entry(id)?.title ?? "",
+										})
+						}
+						name={name}
+						onOpen={(ref) => showEntry(ref.entry, { opener: ref })}
+						titleOpens={!desktop}
+						onClear={(ref) => set(ref, undefined)}
+						onEdit={open}
+						onToggle={(ref) => {
+							const at = db.entry(ref.entry)?.values[ref.column];
+							set(ref, at === true ? undefined : true);
+						}}
+						readOnly={locked}
+						rows={db.rows}
+						total={db.total}
 					/>
-				) : null}
-				<p className="sr-only" role="status">
-					{menu ? "" : said}
-				</p>
-				{db.hasMore ? (
-					<div className="db-more">
-						<span>
-							Showing {db.rows.length.toLocaleString("en-GB")} of{" "}
-							{db.total.toLocaleString("en-GB")}
-						</span>
-						<Button
-							loading={db.loadingMore}
-							onClick={() => void store.loadMore()}
-							size="sm"
-						>
-							{`Load ${PART} more`}
-						</Button>
-						<span>Search looks through all of them.</span>
-					</div>
-				) : null}
-			</div>
+					{states}
+					<p className="sr-only" role="status">
+						{menu ? "" : said}
+					</p>
+					{db.hasMore ? (
+						<div className="db-more">
+							<span>
+								Showing {db.rows.length.toLocaleString("en-GB")} of{" "}
+								{db.total.toLocaleString("en-GB")}
+							</span>
+							<Button
+								loading={db.loadingMore}
+								onClick={() => void store.loadMore()}
+								size="sm"
+							>
+								{`Load ${PART} more`}
+							</Button>
+							<span>Search looks through all of them.</span>
+						</div>
+					) : null}
+				</div>
+			)}
 			{place ? null : (
 				<OwnText
 					createSocket={createSocket}
@@ -1609,17 +1835,21 @@ export function DatabasePage({
 							? popup.anchor
 							: (root.current as HTMLElement)
 					}
-					key={`${popup.kind}:${"view" in popup ? (typeof popup.view === "string" ? popup.view : popup.view.id) : ""}`}
+					key={`${popup.kind}:${"view" in popup ? (typeof popup.view === "string" ? popup.view : (popup.view?.id ?? "new")) : ""}`}
 					label={
 						popup.kind === "filter"
 							? "Filter"
 							: popup.kind === "sort"
 								? "Sort"
-								: popup.kind === "view"
-									? `View ${popup.view.name}`
-									: popup.kind === "row"
-										? `Move ${popup.title}`
-										: "Below the column"
+								: popup.kind === "group"
+									? "Group by"
+									: popup.kind === "choices"
+										? `Choices of ${schema.columns.find((c) => c.id === popup.column)?.name ?? "a column"}`
+										: popup.kind === "view"
+											? `View ${popup.view.name}`
+											: popup.kind === "row"
+												? `Move ${popup.title}`
+												: "Below the column"
 					}
 					onDismiss={(reason) => {
 						// A filter has nothing to give up: Escape keeps what was typed, as a click does.

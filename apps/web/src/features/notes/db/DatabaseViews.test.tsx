@@ -333,6 +333,7 @@ describe("saved views", () => {
 	it("are added and named", async () => {
 		await mount();
 		await press("Add a view");
+		await userEvent.click(screen.getByRole("menuitem", { name: "Table" }));
 		const input = await screen.findByRole("textbox", {
 			name: "Name of the view",
 		});

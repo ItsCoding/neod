@@ -16,7 +16,6 @@ import {
 	type NotesDbEvent,
 	type NotesDbGroupInfo,
 	type NotesDbInfo,
-	type NotesDbPage,
 	type NotesDbPlanTypeInput,
 	type NotesDbRestored,
 	queryEntries,
