@@ -12,7 +12,7 @@ import {
 } from "../fixtures/session.ts";
 
 // The Memory app on the mock host: a computer is added with the command and then sends through neod's real receiving routes.
-// The search index does not exist yet, so the search's answer is made up here; everything else is the server's.
+// The search index runs in neod's own process there, with a stand-in for the model that only knows shared words.
 test.use({
 	serverEnv: {
 		NEO_FEATURES:
@@ -36,44 +36,24 @@ const ROWS: FakeRow[] = [
 	...FILLER,
 ];
 
-/** neod's answer to the search, made up: one conversation that matches in row 41. */
-async function fakeSearch(
-	page: Page,
-	found: { session: string; project: string; device: string },
-) {
+/** Waits until everything that arrived is in the search index, by words and by meaning. */
+async function indexed(page: Page) {
+	await expect
+		.poll(async () => {
+			const url = new URL("/trpc/memory.storage.get", page.url()).href;
+			const answer = await (await page.request.get(url)).json();
+			const { index } = answer.result.data;
+			return index.paused ?? index.rowsLeft + index.meaningLeft;
+		})
+		.toBe(0);
+}
+
+/** The requests of the search, to see where the typed text goes. */
+function searches(page: Page) {
 	const asked: { url: string; body: string }[] = [];
-	await page.route("**/trpc/memory.search*", async (route) => {
-		asked.push({
-			url: route.request().url(),
-			body: route.request().postData() ?? "",
-		});
-		await route.fulfill({
-			json: [
-				{
-					result: {
-						data: {
-							rebuilding: false,
-							conversations: [
-								{
-									session: found.session,
-									title: "The invoice total is off by a cent",
-									project: found.project,
-									device: found.device,
-									at: Date.now() - 3_600_000,
-									best: {
-										address: `${found.session}/41`,
-										kind: "message",
-										text: "Why is the rounding of the invoice total wrong?",
-										marks: [[11, 19]],
-									},
-									more: [],
-								},
-							],
-						},
-					},
-				},
-			],
-		});
+	page.on("request", (request) => {
+		if (request.url().includes("/trpc/memory.search"))
+			asked.push({ url: request.url(), body: request.postData() ?? "" });
 	});
 	return asked;
 }
@@ -115,18 +95,14 @@ test("add a computer, search, open at the place, Yes to No with delete", async (
 	await gotoApp(page, "/memory/projects");
 	await app.getByRole("link", { name: /invoice-tool/ }).click();
 	const projectUrl = page.url();
-	const session = app.getByRole("link", { name: /Invoice total/ });
-	const sessionId = (await session.getAttribute("href"))?.split("/").at(-1);
+	await indexed(page);
+	const asked = searches(page);
 	await app.getByRole("button", { name: "Search this project" }).click();
-	const asked = await fakeSearch(page, {
-		session: sessionId ?? "",
-		project: projectUrl.split("/").at(-1) ?? "",
-		device: "unknown",
-	});
 	await app
 		.getByRole("searchbox", { name: "Search everything" })
 		.fill("rounding");
-	await expect(app.getByText("1 match in 1 conversation")).toBeVisible();
+	// by meaning every passage of the conversation is a match, the best one first
+	await expect(app.getByText(/matches in 1 conversation/)).toBeVisible();
 	// what was typed goes in the body of a POST, never in an address
 	expect(page.url()).not.toContain("rounding");
 	expect(asked.length).toBeGreaterThan(0);
@@ -136,7 +112,7 @@ test("add a computer, search, open at the place, Yes to No with delete", async (
 	}
 
 	await app
-		.getByRole("link", { name: /The invoice total is off by a cent/ })
+		.getByRole("link", { name: /Why is the rounding of the invoice total/ })
 		.click();
 	const found = app.locator(".is-found");
 	await expect(found).toContainText(
@@ -144,7 +120,7 @@ test("add a computer, search, open at the place, Yes to No with delete", async (
 	);
 	await expect(found).toBeInViewport();
 	await expect(found.locator("mark").first()).toHaveText("rounding");
-	await expect(app.getByText("1 of 1")).toBeVisible();
+	await expect(app.getByText(/^\d+ of \d+$/)).toBeVisible();
 	await expect(app.getByText(/<script>x\(\)<\/script>/)).toBeAttached();
 
 	await gotoApp(page, new URL(projectUrl).pathname);
@@ -165,4 +141,18 @@ test("add a computer, search, open at the place, Yes to No with delete", async (
 	await expect(
 		app.getByText("No sessions stored from this project."),
 	).toBeVisible();
+
+	// what was deleted is found no more
+	await gotoApp(page, "/memory");
+	await app
+		.getByRole("searchbox", { name: "Search everything" })
+		.fill("rounding");
+	await expect(app.getByText("Nothing found")).toBeVisible();
+
+	await gotoApp(page, "/memory/storage");
+	await expect(app.getByText(/The search index takes/)).toBeVisible();
+	const rebuild = app.getByRole("button", { name: "Rebuild index" });
+	await expect(rebuild).toBeEnabled();
+	await rebuild.click();
+	await expect(rebuild).toBeVisible();
 });
