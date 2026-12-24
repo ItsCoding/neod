@@ -501,10 +501,10 @@ export class Publishing {
 	}
 
 	/** A name is stored before its route: what the gateway would refuse there is refused here, or it stays stored. */
-	private assertLoginOffered(stored: RouteAuth | undefined): void {
+	private async assertLoginOffered(stored: RouteAuth | undefined) {
 		if (!this.d.gateway)
 			throw new NeoError("UNAVAILABLE", "The gateway is not enabled");
-		this.d.gateway.assertLoginOffered(stored);
+		await this.d.gateway.assertLoginOffered(stored);
 	}
 
 	/** The name of this stack that asks for sign-in with neod and leads to `service`; null: none does. */
@@ -534,7 +534,7 @@ export class Publishing {
 		this.validLabel(input.label);
 		await this.assertService(input.name, input.service);
 		this.assertLabelFree(row, input.label);
-		if (input.auth === "login") this.assertLoginOffered(undefined);
+		if (input.auth === "login") await this.assertLoginOffered(undefined);
 		const beside =
 			(input.auth ?? "none") === "none"
 				? this.loginName(row.id, input.service)
@@ -627,7 +627,7 @@ export class Publishing {
 		const previous = this.nameRow(row.id, input.id);
 		// before anything is written: a name that is switched off has no route that would refuse it later
 		assertStaysProtected(previous.auth, input.auth);
-		if (input.auth === "login") this.assertLoginOffered(previous.auth);
+		if (input.auth === "login") await this.assertLoginOffered(previous.auth);
 		const next = {
 			label: input.label ?? previous.label,
 			service: input.service ?? previous.service,

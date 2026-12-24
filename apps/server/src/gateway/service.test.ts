@@ -45,6 +45,12 @@ const UPSTREAM = {
 	tlsInsecure: false,
 };
 const STACK = (id: string) => ({ kind: "stack" as const, id });
+/** A certificate the gateway serves, without which nothing is newly set to sign-in. */
+const served = (): CertProbe => ({
+	issuer: "Test CA",
+	notAfter: 1_900_000_000_000,
+	sans: ["*.lab.example.test"],
+});
 const MACHINE: Machine = {
 	id: "5b1b1b8e-0000-4000-8000-000000000001",
 	name: "dev-vm",
@@ -919,6 +925,7 @@ describe("route auth and custom app routes (Desktop view)", () => {
 	});
 
 	test("a machine's address that asks for sign-in is not removed or opened beside itself", async () => {
+		probe = served();
 		const { gateway } = await configured({
 			appLoginSocket: "/run/neo/app-login.sock",
 		});
@@ -1017,7 +1024,25 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		});
 	});
 
+	test("nothing is newly set to `login` while there is no valid certificate", async () => {
+		const { gateway } = await configured({ appLoginSocket: "/run/login.sock" });
+		const r = await gateway.putRoute({
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+		});
+		await expect(gateway.setRouteAuth(r.id, "login")).rejects.toThrow(
+			/certificate/,
+		);
+		expect(gateway.routes()[0]?.auth).toBe("none");
+		probe = served();
+		await expect(gateway.setRouteAuth(r.id, "login")).resolves.toMatchObject({
+			auth: "login",
+		});
+	});
+
 	test("off `login` only with `widen`", async () => {
+		probe = served();
 		const { gateway } = await configured({ appLoginSocket: "/run/login.sock" });
 		const r = await gateway.putRoute({
 			owner: STACK("a"),
@@ -1035,6 +1060,7 @@ describe("route auth and custom app routes (Desktop view)", () => {
 	});
 
 	test("`login` is served behind the check like desktop-only, and narrowing to it fails visibly too", async () => {
+		probe = served();
 		const { gateway } = await configured({
 			appLoginSocket: "/run/login.sock",
 		});

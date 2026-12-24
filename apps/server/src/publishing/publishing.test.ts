@@ -74,7 +74,11 @@ beforeEach(async () => {
 		tokenFile: join(h.dirs.base, "caddy", "cf-dns-token"),
 		cloudflare: { api: fake.api },
 		debounceMs: 1,
-		probe: async () => null,
+		probe: async () => ({
+			issuer: "Test CA",
+			notAfter: h.now.value + 90 * 86_400_000,
+			sans: ["*.lab.example.test"],
+		}),
 	});
 	gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
 	await gateway.configure({

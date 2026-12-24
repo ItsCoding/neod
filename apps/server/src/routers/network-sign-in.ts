@@ -66,6 +66,8 @@ export const signInRouter = router({
 					"INVALID",
 					"Sign-in with neod is not switched on (the feature app-login)",
 				);
+			// before the rules are stored: a switch that cannot be made leaves nothing behind
+			if (input.auth === "login") await gateway.assertLoginOffered(route.auth);
 			// the owner's own word about what neod cannot see: not a program's
 			if (input.confirmUnknown) requirePanelSession(ctx);
 			const plan = planSignIn(ctx.deps.db, route, input);

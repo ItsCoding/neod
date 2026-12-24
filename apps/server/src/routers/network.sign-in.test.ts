@@ -62,7 +62,11 @@ beforeEach(async () => {
 		tokenFile: join(dir, "caddy", "cf-dns-token"),
 		cloudflare: { api: fake.api },
 		debounceMs: 1,
-		probe: async () => null,
+		probe: async () => ({
+			issuer: "Test CA",
+			notAfter: T0 + 90 * 86_400_000,
+			sans: ["*.lab.example.test"],
+		}),
 		visitorRequest: async (_address, host) => {
 			asked.push(host);
 			return seen;
