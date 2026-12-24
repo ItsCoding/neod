@@ -113,7 +113,7 @@ export class NotLiveError extends NeoError {
 					: running === "none"
 						? "the app is still open"
 						: running === "moved"
-							? "the change is not in force and neod names nobody to the app there until it is"
+							? "the change is not in force and nobody gets in there until it is"
 							: null;
 		const why = applied.message ?? "Caddy did not load the configuration";
 		super(
@@ -950,6 +950,11 @@ export class Gateway implements GatewayService {
 				.digest("hex");
 			if (!force && hash === this.lastHash) {
 				this.applied = listen;
+				// what an attempt since then could not do is done: Caddy has this configuration
+				if (this.lastApply && !this.lastApply.ok) {
+					record(true, null);
+					void this.emit();
+				}
 				return { ok: true, changed: false, message: null };
 			}
 			// until this one is confirmed neod does not know what Caddy has: after a failed or lost answer it loads again

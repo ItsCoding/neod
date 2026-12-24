@@ -58,7 +58,8 @@ An address with sign-in lets somebody through only when the gateway's configurat
 to where it leads (another app, another port, another network address of a machine) or to what stands at its name, it
 answers with a page that says so, to everybody: signed-in visitors, open paths and the home network. That lasts until the
 gateway has loaded the change, usually a moment. If the gateway does not take it, neod tries again every minute and the
-overview says so.
+overview says so. Until it is loaded, the gateway goes on as it was: an address that did not ask for sign-in before, or
+let a wider network in, still does.
 
 ## What the app is told
 

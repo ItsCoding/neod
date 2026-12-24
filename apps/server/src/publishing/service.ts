@@ -841,7 +841,7 @@ export class Publishing {
 			if (!applied.ok)
 				throw new NeoError(
 					"UNAVAILABLE",
-					`Saved, but the gateway could not load it, so ${previous.label} may still lead where it led before. neod lets nobody into a sign-in there until it has: ${applied.message ?? "Caddy did not load the configuration"}`,
+					`Saved, but the gateway could not load it, so ${previous.label} may still lead where it led before. Where it asked for sign-in, nobody gets in there until it has loaded; where it was open, it stays open: ${applied.message ?? "Caddy did not load the configuration"}`,
 				);
 		}
 		if (refused) throw refused.error;

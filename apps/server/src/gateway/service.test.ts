@@ -1018,6 +1018,23 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		);
 	});
 
+	test("an apply that failed before the load is over once the same configuration is confirmed", async () => {
+		let broken = false;
+		const { gateway } = await configured({
+			sleep: () => {
+				if (broken) throw new Error("database is locked");
+				return undefined;
+			},
+		});
+		await gateway.apply();
+		broken = true;
+		expect(await gateway.apply()).toMatchObject({ ok: false });
+		expect(gateway.applyFailed()).toBe(true);
+		broken = false;
+		expect(await gateway.apply()).toMatchObject({ ok: true, changed: false });
+		expect(gateway.applyFailed()).toBe(false);
+	});
+
 	test("after a load neod did not see confirmed, a change back is loaded again", async () => {
 		const ids = new Map<string, string>();
 		const { gateway, address } = await signIn(ids);
