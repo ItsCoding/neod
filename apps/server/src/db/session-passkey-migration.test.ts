@@ -6,7 +6,7 @@ import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 import { owner, session } from "./schema.js";
 
-// Migration 0121: when a session was proven with a passkey. Found by tag, so a renumber changes the file name only.
+// Migration 0097: when a session was proven with a passkey. Found by tag, so a renumber changes the file name only.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = JSON.parse(
 	readFileSync(join(drizzleDir, "meta", "_journal.json"), "utf8"),
@@ -17,7 +17,7 @@ afterEach(() => {
 	for (const fn of cleanup.splice(0)) fn();
 });
 
-describe("0121 session passkey", () => {
+describe("0097 session passkey", () => {
 	test("is in the journal after the app-login tables", () => {
 		const tags = journal.entries.map((e) => e.tag);
 		const at = tags.findIndex((t) => t.endsWith("_session_passkey_at"));

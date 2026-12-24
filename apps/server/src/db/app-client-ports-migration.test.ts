@@ -6,7 +6,7 @@ import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 import { appClient } from "./schema.js";
 
-// Migration 0122: the owner's word about ports neod cannot see. Found by tag, so a renumber changes the file name only.
+// Migration 0098: the owner's word about ports neod cannot see. Found by tag, so a renumber changes the file name only.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = JSON.parse(
 	readFileSync(join(drizzleDir, "meta", "_journal.json"), "utf8"),
@@ -17,7 +17,7 @@ afterEach(() => {
 	for (const fn of cleanup.splice(0)) fn();
 });
 
-describe("0122 app client ports", () => {
+describe("0098 app client ports", () => {
 	test("is in the journal after the app-login tables", () => {
 		const tags = journal.entries.map((e) => e.tag);
 		const at = tags.findIndex((t) => t.endsWith("_app_client_ports"));

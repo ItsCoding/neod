@@ -16,7 +16,7 @@ import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 import { appClient, appGrant, appPerson } from "./schema.js";
 
-// Migration 0120: the people who sign in to apps with neod, the addresses that ask for it and the grants (`app-login`).
+// Migration 0096: the people who sign in to apps with neod, the addresses that ask for it and the grants (`app-login`).
 // Found by tag, so a renumber changes the file name and the journal only.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = JSON.parse(
@@ -104,14 +104,29 @@ const client = (
 		.run();
 
 describe("migration app_login", () => {
-	test("is 0120, in the journal after what was there, and every `when` is greater than the one before", () => {
+	test("is 0096, in the journal after what was there, and every `when` is greater than the one before", () => {
 		expect(entries[at]).toMatchObject({
 			idx: at,
-			tag: "0120_app_login",
-			when: 1793500120000,
+			tag: "0096_app_login",
+			when: 1793500096000,
 		});
+		// the upgrade of every test below starts where the last release of main ends
+		expect(entries[at - 1]?.tag).toBe("0095_vm_backup_parts");
 		for (let i = 1; i < entries.length; i += 1)
 			expect(entries[i]?.when).toBeGreaterThan(entries[i - 1]?.when ?? 0);
+	});
+
+	test("an install that is signed in keeps its session through the upgrade, without a passkey proof", () => {
+		const db = dbBefore();
+		db.$client.exec(
+			`insert into owner (id, password_hash, created_at) values ('owner', 'x', 1);
+			 insert into session (id, token_hash, owner_id, created_at, last_seen_at, expires_at)
+			 values ('s1', 'h1', 'owner', 1, 1, 9);`,
+		);
+		runMigrations(db);
+		expect(
+			db.$client.prepare("select id, passkey_at from session").all(),
+		).toEqual([{ id: "s1", passkey_at: null }]);
 	});
 
 	test("an install gets the owner's row and nobody else; a second run changes nothing", () => {
@@ -137,7 +152,7 @@ describe("migration app_login", () => {
 
 	test("the statements can run again without harm", () => {
 		const db = migrated();
-		const sql = readFileSync(join(drizzleDir, "0120_app_login.sql"), "utf8");
+		const sql = readFileSync(join(drizzleDir, "0096_app_login.sql"), "utf8");
 		for (const statement of sql.split("--> statement-breakpoint"))
 			db.$client.exec(statement);
 		expect(people(db)).toHaveLength(1);

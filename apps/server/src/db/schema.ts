@@ -112,7 +112,7 @@ export const session = sqliteTable("session", {
 	criticalAt: integer("critical_at"),
 	/** Why `revokedAt` was set: `idle`, `expired`, `signin-off`, `replaced` or `revoked` (on purpose); null while live (0060). */
 	endedBy: text("ended_by").$type<SessionEnd>(),
-	/** When a passkey last proved this session: the sign-in or a confirm (0121). */
+	/** When a passkey last proved this session: the sign-in or a confirm (0097). */
 	passkeyAt: integer("passkey_at"),
 });
 
@@ -2514,7 +2514,7 @@ export const sshServer = sqliteTable(
 	],
 );
 
-// Sign in to apps with neod (migration 0120, feature `app-login`). Storage kind of the three tables: neod, part of the
+// Sign in to apps with neod (migration 0096, feature `app-login`). Storage kind of the three tables: neod, part of the
 // encrypted self backup.
 
 /** The owner (exactly one, the database sees to it) and the guests, who sign in to apps and never to neod. */
