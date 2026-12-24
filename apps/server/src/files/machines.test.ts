@@ -702,6 +702,20 @@ describe("whether a machine's files can be opened", () => {
 		expect(answer.text).not.toMatch(/ENOENT|usr/);
 	});
 
+	test("a file call that never started says neod's sentence, not the path its problem names", async () => {
+		expect((await state()).state).toBe("ready");
+		const service = byUuid();
+		vm.options.refuse = new Error(
+			"EACCES: permission denied, open '/run/neo/neo-ssh-x1/id'",
+		);
+		const refused = await service.list(dir).catch((error: Error) => error);
+		expect(refused).toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("ssh key vault"),
+		});
+		expect((refused as Error).message).not.toMatch(/EACCES|neo-ssh|\/run/);
+	});
+
 	test("a click costs three connections: the state, the home folder and its listing", async () => {
 		expect((await state()).state).toBe("ready");
 		const service = byUuid();
