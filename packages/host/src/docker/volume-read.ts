@@ -17,7 +17,8 @@ export const VOLUME_PROTOCOL = "NEOVOL1";
  * the most entries a listing may hold, and for `range` `$4` the first byte and `$5` how many. busybox applets only (the backup
  * tool's image is alpine): `realpath`, `stat`, `od`, `tr`, `head`, `dd`.
  * A file's header says its size and what tells one version of it from another (modification time, change time, inode).
- * `range` takes them from the file it has open (`/proc/self/fd/3`), so they are of the bytes it sends; `dd` with `count=0`
+ * `read` and `range` open the file first and take these from what they have open (`/proc/self/fd/3`), so they are of the
+ * bytes that follow, also when an app renames another file over this one at that moment. In `range`, `dd` with `count=0`
  * copies nothing and only moves to the first byte (busybox seeks there, it does not read up to it).
  * No `--` is given to any of them: older busybox applets do not parse options, and every path here starts with `/v` or `./`,
  * so none can be read as an option.
@@ -48,9 +49,10 @@ list)
   ;;
 read)
   [ -f "$p" ] && [ ! -L "$p" ] || fail NOT_FILE
-  s=$(stat -c '%s %Y %Z %i' "$p") || fail NOT_FOUND
+  exec 3< "$p"
+  s=$(stat -L -c '%s %Y %Z %i' /proc/self/fd/3) || fail NOT_FOUND
   echo "${VOLUME_PROTOCOL} FILE $s"
-  exec head -c "\${s%% *}" < "$p"
+  exec head -c "\${s%% *}" <&3
   ;;
 range)
   [ -f "$p" ] && [ ! -L "$p" ] || fail NOT_FILE
