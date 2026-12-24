@@ -910,8 +910,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onReady", async () =>
 		waitAMoment(async () => {
 			await stacks?.start();
-			await stacks?.settleDeletes();
-			await stacks?.settleDeploys();
+			await stacks?.settleAtStart();
 		}, failed("the stacks could not be settled")),
 	);
 	app.addHook("onClose", async () => stacks?.stop());

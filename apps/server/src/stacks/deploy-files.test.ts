@@ -582,7 +582,7 @@ describe("a rollback restores the files", () => {
 		/** What app.ts does when neod starts. */
 		async function restarted() {
 			await h.service.start();
-			await h.service.settleDeploys();
+			await h.service.settleAtStart();
 		}
 		const noteOf = (row: StackRow, rev: number) =>
 			revision(row, rev)?.note ?? "";

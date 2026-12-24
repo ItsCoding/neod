@@ -2648,9 +2648,15 @@ export class StackService {
 		return row ? this.store.revision(row.id, rev) : null;
 	}
 
-	/** Startup, after `jobs.startup()`: settles the revisions of jobs that ended and watches the ones that still run. */
-	async settleDeploys(): Promise<void> {
-		await this.deployer.settle();
+	/**
+	 * Startup, after `start()` and `jobs.startup()`: the deletes and deploys whose job ended while neod was down, and the
+	 * ones that still run are watched again.
+	 */
+	async settleAtStart(): Promise<void> {
+		// the rows of the deploys first: a delete can wait for Docker (its hooks remove networks)
+		const tellDeployed = this.deployer.settle();
+		await this.settleDeletes();
+		await tellDeployed();
 		// after the revisions are settled (settling writes their note anew), and not waited for
 		void this.putBackRollbacks();
 	}

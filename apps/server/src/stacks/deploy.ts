@@ -388,21 +388,25 @@ export class Deployer {
 	/**
 	 * Startup, after the jobs were read again: revisions whose job ended while neo was down are settled (a unit that
 	 * finished its work is a succeeded revision, never a failed one), and the deploys that still run are watched again.
+	 *
+	 * All of that happens at the call, before anything is waited for: neod answers while a silent Docker is still being
+	 * asked, and a deploy asked for then has its row before its job, which settling would take for a lost one. What is
+	 * returned tells the `onDeployed` hooks, which may wait.
 	 */
-	async settle(): Promise<void> {
+	settle(): () => Promise<void> {
 		const { store, jobs } = this.host;
 		const ended = settleRunningRevisions(store, jobs, this.host.clock());
 		for (const row of store.list()) this.prune(row.name);
-		// All of the above before anything is waited for (the hooks ask Docker, and neod's start does not wait for a silent one):
-		// a deploy asked for in the meantime watches its own job and must not be found here too.
 		for (const active of jobs.activeParams("stack.deploy")) {
 			const p = active.params as { stack?: string; rev?: number };
 			if (typeof p.stack === "string" && typeof p.rev === "number")
 				this.watch(p.stack, active.id, p.rev);
 		}
-		for (const changed of ended) {
-			this.host.touch(changed.stack.name);
-			await this.announce(changed.stack.name, changed.rev);
-		}
+		return async () => {
+			for (const changed of ended) {
+				this.host.touch(changed.stack.name);
+				await this.announce(changed.stack.name, changed.rev);
+			}
+		};
 	}
 }
