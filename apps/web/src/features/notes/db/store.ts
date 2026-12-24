@@ -18,6 +18,7 @@ import {
 	type NotesDbInfo,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	type NotesDbRestored,
 	queryEntries,
 	TITLE_COLUMN,
 } from "@neo/shared";
@@ -558,6 +559,29 @@ export class DbStore {
 	/** What a change of type would do, asked from the server, which has all entries. */
 	planType(columnId: string, type: NotesDbPlanTypeInput["to"]["type"]) {
 		return this.api.planType({ id: this.id, columnId, to: { type } });
+	}
+
+	/**
+	 * Takes the columns and views of a kept state. With `expect` (to undo a restore) only while they are as that restore
+	 * left them. Not part of the own undo: a restore is undone by restoring what it kept.
+	 */
+	async restoreVersion(
+		versionId: string,
+		commandId: string,
+		expect?: string,
+	): Promise<NotesDbRestored> {
+		await this.idle();
+		this.mine.add(commandId);
+		const answer = await this.api.history.restoreVersion({
+			id: this.id,
+			versionId,
+			commandId,
+			expect,
+		});
+		this.take(answer);
+		this.changed();
+		this.refreshSoon(true);
+		return answer;
 	}
 
 	upload(file: File) {

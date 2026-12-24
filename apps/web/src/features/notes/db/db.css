@@ -903,3 +903,72 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	/* A cell reached by keys comes out from under the header and the sums. */
 	scroll-margin: 34px 0;
 }
+
+/* ---- history: of a database, of an entry ------------------------------------------------------------------------ */
+.db-log {
+	list-style: none;
+	margin: 0 0 8px;
+	padding: 0;
+}
+.db-log > * {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 9px 0;
+	border-bottom: 1px solid var(--line);
+	font-size: 13px;
+}
+.db-log time {
+	flex: none;
+	width: 104px;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.db-log-what {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.db-log-what small {
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.db-log-what .db-choice {
+	margin-right: 3px;
+}
+.db-log-name {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+}
+.db-log-text {
+	white-space: pre-wrap;
+}
+.db-log-more {
+	align-self: flex-start;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+.db-log-acts {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+}
+.db-log-none {
+	font-size: 13px;
+}
+@media (max-width: 719px) {
+	.db-log time {
+		width: 72px;
+	}
+}
+.db-entry-tabs {
+	margin-bottom: 12px;
+}

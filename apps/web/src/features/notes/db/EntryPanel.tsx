@@ -9,6 +9,7 @@ import {
 	useEffect,
 	useId,
 	useRef,
+	useState,
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
@@ -16,6 +17,7 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/empty";
 import { useLayer } from "@/components/ui/layer";
+import { Segmented } from "@/components/ui/segmented";
 import { useIsDesktop } from "@/lib/hooks";
 import { useSheetPresence } from "@/lib/sheet-presence";
 import { type CellContext, CellValue, rawCell } from "./CellValue";
@@ -65,6 +67,8 @@ export type EntryPanelProps = {
 	onClose(): void;
 	/** The pages: the shown entry's and those with text still on its way. */
 	children: ReactNode;
+	/** What was changed in the entry, shown in place of its fields and page. */
+	changes(entry: DbEntry): ReactNode;
 };
 
 export function EntryPanel({
@@ -88,12 +92,19 @@ export function EntryPanel({
 	onRestore,
 	onClose,
 	children,
+	changes,
 }: EntryPanelProps) {
 	const layer = useLayer();
 	const desktop = useIsDesktop();
 	const heading = useId();
 	const ids = useId();
 	useSheetPresence(open && !desktop);
+	const [tab, setTab] = useState("entry");
+	// The panel opens with the entry; going to the next one keeps what is looked at.
+	useEffect(() => {
+		if (!open) setTab("entry");
+	}, [open]);
+	const listed = tab === "changes" && state === "ready" && entry !== undefined;
 	const deleted = entry !== undefined && entry.deletedAt !== null;
 	const close = useRef(onClose);
 	close.current = onClose;
@@ -206,8 +217,30 @@ export function EntryPanel({
 		if (state === "gone" || !entry)
 			return <p>This entry was deleted or no longer exists.</p>;
 		const title = titleColumn(context.schema);
+		const tabs = (
+			<div className="db-entry-tabs">
+				<Segmented
+					label="Show"
+					onValueChange={setTab}
+					options={[
+						{ value: "entry", label: "Entry" },
+						{ value: "changes", label: "Changes" },
+					]}
+					value={tab}
+				/>
+			</div>
+		);
+		if (listed)
+			return (
+				<>
+					{tabs}
+					<h3 className="db-etitle">{entry.title}</h3>
+					{changes(entry)}
+				</>
+			);
 		return (
 			<>
+				{tabs}
 				{notice ? (
 					<p className="err" role="alert">
 						{notice}
@@ -333,7 +366,8 @@ export function EntryPanel({
 				</div>
 				<div className="dlg-b scroll-thin">
 					{open ? body() : null}
-					{children}
+					{/* Stays while the changes are shown: typed text is on its way from here. */}
+					<div hidden={listed}>{children}</div>
 				</div>
 			</div>
 		</div>,

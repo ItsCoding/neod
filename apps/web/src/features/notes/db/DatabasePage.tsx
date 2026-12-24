@@ -33,6 +33,7 @@ import type { CollabState, SocketLike } from "../editor/collab";
 import { CellEditor } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
+import { ChangesList } from "./ChangesList";
 import { type ColumnMode, ColumnPanel } from "./ColumnPanel";
 import {
 	addColumn,
@@ -46,6 +47,7 @@ import { type CellRef, cellKey, DbTable, type Foot } from "./DbTable";
 import { waitingEntries } from "./drafts";
 import { EntryPage } from "./EntryPage";
 import { EntryPanel } from "./EntryPanel";
+import { HistoryDialog, type HistoryView } from "./HistoryDialog";
 import { newDbId } from "./ids";
 import {
 	dayOfInstant,
@@ -128,6 +130,8 @@ export function DatabasePage({
 	onTreeChanged,
 	trashedPages = NO_PAGES,
 	createSocket,
+	history = null,
+	onHistory,
 }: {
 	/** The note id of the database. */
 	id: string;
@@ -150,6 +154,9 @@ export function DatabasePage({
 	trashedPages?: ReadonlySet<string>;
 	/** Replaces the browser WebSocket of an entry's page (tests). */
 	createSocket?: (url: string) => SocketLike;
+	/** The history that is asked for (the page's menu). */
+	history?: HistoryView | null;
+	onHistory?: (view: HistoryView | null) => void;
 }) {
 	const [store, db] = useDbStore(id);
 	const toast = useToast();
@@ -1200,6 +1207,30 @@ export function DatabasePage({
 							: undefined
 					}
 					onPrevious={rowOfPanel > 0 ? () => void step(-1) : undefined}
+					changes={(of) => (
+						<ChangesList
+							context={context}
+							databaseId={id}
+							entry={of}
+							locked={locked}
+							now={now()}
+							online={db.online}
+							onPutBack={(column, value) => {
+								change(
+									[
+										{
+											op: "entry.set",
+											entry: of.id,
+											column: column.id,
+											value: value ?? null,
+										},
+									],
+									`Put “${column.name}” back`,
+								);
+							}}
+							rev={db.rev}
+						/>
+					)}
 					onRestore={() => {
 						if (panel?.entry)
 							change(
@@ -1331,6 +1362,31 @@ export function DatabasePage({
 						said={said}
 					/>
 				</CellPopup>
+			) : null}
+			{history ? (
+				<HistoryDialog
+					name={name}
+					now={now()}
+					onBringBack={async (entryId) => {
+						// The change is made to an entry that is at hand.
+						if (await store.show(entryId))
+							change(
+								[{ op: "entry.restore", entry: entryId }],
+								"Entry restored",
+							);
+					}}
+					onClose={() => onHistory?.(null)}
+					online={db.online}
+					onView={(view) => onHistory?.(view)}
+					readOnly={readOnly}
+					restored={() => saved.current?.dismiss()}
+					rev={db.rev}
+					saving={db.saving}
+					schema={schema}
+					stillDeleted={(entryId) => db.entry(entryId)?.deletedAt !== null}
+					store={store}
+					view={history}
+				/>
 			) : null}
 			{popup ? (
 				<CellPopup

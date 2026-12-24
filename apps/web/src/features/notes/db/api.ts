@@ -7,15 +7,24 @@ import type {
 	NotesDbApplyInput,
 	NotesDbByPageInput,
 	NotesDbCreateInput,
+	NotesDbDeletedInput,
+	NotesDbDeletedPage,
 	NotesDbEntriesInput,
+	NotesDbEntryChange,
 	NotesDbEntryInput,
 	NotesDbEntryOfPage,
 	NotesDbEvent,
 	NotesDbIdInput,
 	NotesDbInfo,
+	NotesDbKeepVersionInput,
 	NotesDbPage,
 	NotesDbPlanTypeInput,
+	NotesDbRestored,
+	NotesDbRestoreVersionInput,
 	NotesDbTypePlan,
+	NotesDbVersionContent,
+	NotesDbVersionInfo,
+	NotesDbVersionInput,
 	NotesDbWatchInput,
 } from "@neo/shared";
 import { trpcClient } from "@/lib/trpc";
@@ -27,7 +36,18 @@ export type NotesDbWatcher = {
 	onOnline(online: boolean): void;
 };
 
+/** `notes.db.history.*`: kept columns and views, the changes of an entry and deleted entries. */
+export type NotesDbHistoryApi = {
+	entry(input: NotesDbEntryInput): Promise<NotesDbEntryChange[]>;
+	deleted(input: NotesDbDeletedInput): Promise<NotesDbDeletedPage>;
+	versions(input: NotesDbIdInput): Promise<NotesDbVersionInfo[]>;
+	versionContent(input: NotesDbVersionInput): Promise<NotesDbVersionContent>;
+	keepVersion(input: NotesDbKeepVersionInput): Promise<NotesDbVersionInfo>;
+	restoreVersion(input: NotesDbRestoreVersionInput): Promise<NotesDbRestored>;
+};
+
 export type NotesDbApi = {
+	history: NotesDbHistoryApi;
 	create(input: NotesDbCreateInput): Promise<NoteNode>;
 	get(input: NotesDbIdInput): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): Promise<NotesDbPage>;
@@ -46,6 +66,19 @@ export type NotesDbApi = {
 };
 
 export const trpcNotesDbApi: NotesDbApi = {
+	history: {
+		entry: (input) => trpcClient.notes.db.history.entry.query(input),
+		deleted: (input) => trpcClient.notes.db.history.deleted.query(input),
+		versions: (input) => trpcClient.notes.db.history.versions.query(input),
+		versionContent: (input) =>
+			trpcClient.notes.db.history.versionContent.query(input),
+		keepVersion: (input) =>
+			trpcClient.notes.db.history.keepVersion.mutate(input),
+		restoreVersion: (input) =>
+			trpcClient.notes.db.history.restoreVersion.mutate(
+				input,
+			) as Promise<NotesDbRestored>,
+	},
 	create: (input) => trpcClient.notes.db.create.mutate(input),
 	get: (input) => trpcClient.notes.db.get.query(input),
 	entries: (input) => trpcClient.notes.db.entries.query(input),
