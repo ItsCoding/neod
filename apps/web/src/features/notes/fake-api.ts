@@ -10,6 +10,7 @@ import {
 } from "@neo/shared";
 import { FakeNotesDbApi } from "./db/fake-db-api";
 import type { NotesApi, StatusView } from "./queries";
+import { FakeThingsApi } from "./things/fake-api";
 
 export type FakeCall = { name: string; input: unknown };
 
@@ -32,6 +33,7 @@ export class FakeNotesApi implements NotesApi {
 	/** Kept versions of all pages, newest first. */
 	versionRows: NoteVersionContent[] = [];
 	versionSettings: NotesVersionsSettings = { ...NOTES_VERSIONS_DEFAULTS };
+	things = new FakeThingsApi();
 	db = new FakeNotesDbApi(
 		{ titleName: "Name", columns: [], views: [], roles: {} },
 		[],

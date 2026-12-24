@@ -338,9 +338,11 @@ describe("the database block in a note", () => {
 		cell.focus();
 		await userEvent.keyboard("{Escape}");
 		const { BlockSelectionPlugin } = await import("@platejs/selection/react");
-		expect([
-			...(editor.getOption(BlockSelectionPlugin, "selectedIds") ?? []),
-		]).toEqual([editor.children[1]?.id]);
+		await waitFor(() =>
+			expect([
+				...(editor.getOption(BlockSelectionPlugin, "selectedIds") ?? []),
+			]).toEqual([editor.children[1]?.id]),
+		);
 	});
 
 	it("is passed with arrow up and down, which the browser cannot do itself", async () => {

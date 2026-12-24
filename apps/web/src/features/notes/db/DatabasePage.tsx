@@ -30,6 +30,8 @@ import { type ToastHandle, useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { useIsDesktop } from "@/lib/hooks";
 import type { CollabState, SocketLike } from "../editor/collab";
+import { staleWords, ThingsProvider, useStaleSince } from "../things/react";
+import { chosenFrom, statusChoices } from "../things/source";
 import { BlockBar, type DbPlace } from "./BlockBar";
 import { CellEditor } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
@@ -106,6 +108,12 @@ type Panel = {
 type Editing = CellRef & { panel?: boolean };
 
 const NO_PAGES: ReadonlySet<string> = new Set();
+
+/** Offline, what neod said last stays on the screen: this says how old it is. */
+function StaleStatus() {
+	const since = useStaleSince();
+	return since === null ? null : <> {staleWords(since)}.</>;
+}
 
 /** The column, or what it was before another device took it away. */
 function lastSeen(schema: DbSchema, at: ColumnRefTo): DbColumn | undefined {
@@ -698,7 +706,11 @@ export function DatabasePage({
 		entry && (db.gone(entry.id) || entry.deletedAt !== null)
 			? "This entry was deleted meanwhile."
 			: null;
-	const cellNotice = cellGone ?? entryGone ?? (db.online ? null : OFFLINE);
+	// A status is never changed here, so being offline says nothing about it.
+	const cellNotice =
+		cellGone ??
+		entryGone ??
+		(db.online || column?.type === "status" ? null : OFFLINE);
 	const menuColumn = menu && lastSeen(schema, menu);
 	const removed = removing && lastSeen(schema, removing);
 	const retyped = retype && lastSeen(schema, retype);
@@ -845,7 +857,7 @@ export function DatabasePage({
 		);
 	};
 
-	return (
+	const page = (
 		// biome-ignore lint/a11y/noStaticElementInteractions: undo and redo from anywhere inside the database
 		<div
 			className={place ? "db is-block" : "db"}
@@ -858,6 +870,7 @@ export function DatabasePage({
 					<Banner kind="warn" title="Offline">
 						You can read this database. Changing it works again when the
 						connection is back. Pages you have open can still be typed in.
+						<StaleStatus />
 					</Banner>
 				</div>
 			)}
@@ -1076,6 +1089,14 @@ export function DatabasePage({
 											setTimeout(() => newColumn(type), 0);
 										},
 									})),
+									{
+										node: (
+											<p className="dim t11 db-note db-things-note">
+												A neod thing is a machine, stack, container, share,
+												backup or saved server.
+											</p>
+										),
+									},
 								]}
 								label="New column"
 								onCloseAutoFocus={(event) => {
@@ -1223,7 +1244,8 @@ export function DatabasePage({
 						</div>
 					) : null}
 					<CellEditor
-						blocked={cellNotice !== null}
+						blocked={cellNotice !== null || locked}
+						schema={schema}
 						change={changeColumns}
 						close={() => close(true)}
 						column={column}
@@ -1383,6 +1405,16 @@ export function DatabasePage({
 								setSum(menu.column, fn);
 							},
 						}}
+						follows={
+							menuColumn.type === "status"
+								? statusChoices(schema).map((choice) => ({
+										...choice,
+										current:
+											choice.from.join() ===
+											chosenFrom(schema, menuColumn).join(),
+									}))
+								: undefined
+						}
 						sum={sumOf(menu.column)}
 						canLeft={movePatch(schema, view, menu.column, -1) !== null}
 						canRight={movePatch(schema, view, menu.column, 1) !== null}
@@ -1514,4 +1546,6 @@ export function DatabasePage({
 			) : null}
 		</div>
 	);
+	// One feed of neod's things for the cells, the panel and the popups.
+	return <ThingsProvider online={db.online}>{page}</ThingsProvider>;
 }

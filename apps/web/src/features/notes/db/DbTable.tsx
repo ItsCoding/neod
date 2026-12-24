@@ -181,6 +181,9 @@ export function DbTable({
 	const activate = (ref: CellRef, column: ShownColumn) => {
 		// Nothing to change here: the title still opens its entry.
 		if (readOnly && column.isTitle) return onOpen(ref);
+		// A thing and its status have a card with "Open", for whoever only looks too.
+		if (column.type === "status" || (readOnly && column.type === "thing"))
+			return onEdit(ref);
 		if (readOnly || !isEditableType(column.type)) return;
 		if (column.type === "checkbox") onToggle(ref);
 		else onEdit(ref);
@@ -299,7 +302,10 @@ export function DbTable({
 				// Marked text is copied as it is; else the focused cell.
 				if (window.getSelection()?.toString()) return;
 				const cell = (event.target as Element).closest("td[data-cell]");
-				const text = cell?.querySelector(".db-cell")?.textContent;
+				// A cell with more than its words on it says which of them are meant.
+				const text =
+					cell?.querySelector<HTMLElement>("[data-copy]")?.dataset.copy ??
+					cell?.querySelector(".db-cell")?.textContent;
 				if (!text) return;
 				event.preventDefault();
 				event.clipboardData.setData("text/plain", text);

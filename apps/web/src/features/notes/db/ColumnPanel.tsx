@@ -1,6 +1,12 @@
 // What the popup of a column's header shows: its actions, its new name, the list of types or its choices. When another
 // device takes the column away, or the connection is lost, it says so and keeps what was typed.
-import { type DbColumn, type DbCommand, DbColumn as Schema } from "@neo/shared";
+import {
+	type DbColumn,
+	type DbCommand,
+	DbColumn as Schema,
+	THING_KINDS,
+	type ThingKind,
+} from "@neo/shared";
 import {
 	type KeyboardEvent,
 	type MutableRefObject,
@@ -10,10 +16,12 @@ import {
 } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { THING_INFO } from "../things/words";
 import { ChoicesPanel } from "./ChoicesPanel";
-import { isEditableType, OFFERED_TYPES, sumChoices, typeInfo } from "./model";
+import { isShownType, OFFERED_TYPES, sumChoices, typeInfo } from "./model";
 
-export type ColumnMode = "menu" | "rename" | "types" | "choices" | "sums";
+export type ColumnMode =
+	"menu" | "rename" | "types" | "choices" | "kinds" | "sums";
 
 export type ColumnActions = {
 	change(commands: DbCommand[]): boolean;
@@ -94,8 +102,11 @@ export function ColumnPanel({
 	said,
 	leave,
 	sum,
+	follows,
 	actions,
 }: {
+	/** For a status column: what it can follow, and what it follows now. */
+	follows?: { label: string; from: string[]; current: boolean }[];
 	/** What stands below it now. */
 	sum: string;
 	/** As it was last seen. */
@@ -157,7 +168,27 @@ export function ColumnPanel({
 		if (commit()) actions.close();
 	};
 
-	const editable = !isTitle && isEditableType(column.type);
+	const editable = !isTitle && isShownType(column.type);
+	const status = column.type === "status";
+	const kinds: readonly ThingKind[] = column.kinds?.length
+		? column.kinds
+		: THING_KINDS;
+	/** One kind in or out; at least one stays, and all of them is written as no narrowing. */
+	const toggleKind = (kind: ThingKind) => {
+		const next = THING_KINDS.filter((k) =>
+			k === kind ? !kinds.includes(k) : kinds.includes(k),
+		);
+		if (!next.length) return;
+		const { kinds: _, ...rest } = column;
+		actions.change([
+			{
+				op: "column.change",
+				column: column.id,
+				def:
+					next.length === THING_KINDS.length ? rest : { ...rest, kinds: next },
+			},
+		]);
+	};
 	const choices = column.type === "choice" || column.type === "choices";
 
 	return (
@@ -243,6 +274,31 @@ export function ColumnPanel({
 						),
 					)}
 				</>
+			) : mode === "kinds" ? (
+				<>
+					<div className="menu-h">What “{column.name}” can hold</div>
+					{THING_KINDS.map((kind, i) => (
+						<button
+							aria-pressed={kinds.includes(kind)}
+							className="menu-item"
+							data-autofocus={i === 0 || undefined}
+							key={kind}
+							onClick={() => toggleKind(kind)}
+							type="button"
+						>
+							<Icon name={THING_INFO[kind].icon} />
+							<span>{THING_INFO[kind].plural}</span>
+							{kinds.includes(kind) ? (
+								<span className="menu-check">
+									<Icon name="check" size="sm" />
+								</span>
+							) : null}
+						</button>
+					))}
+					<p className="dim t11 db-note">
+						What is in a cell already stays there.
+					</p>
+				</>
 			) : mode === "types" ? (
 				<>
 					<div className="menu-h">Change the type of “{column.name}”</div>
@@ -283,6 +339,46 @@ export function ColumnPanel({
 							right="›"
 						/>
 					) : null}
+					{column.type === "thing" ? (
+						<Item
+							icon="at"
+							label="What it can hold"
+							onClick={() => setMode("kinds")}
+							right="›"
+						/>
+					) : null}
+					{status && follows ? (
+						<>
+							<div className="menu-h">Read only. It comes from neod.</div>
+							<div className="menu-h">Shows the status of</div>
+							{follows.map((choice) => (
+								<button
+									aria-current={choice.current || undefined}
+									className="menu-item"
+									key={choice.from.join()}
+									onClick={() => {
+										actions.change([
+											{
+												op: "column.change",
+												column: column.id,
+												def: { ...column, from: choice.from },
+											},
+										]);
+										actions.close();
+									}}
+									type="button"
+								>
+									<span>{choice.label}</span>
+									{choice.current ? (
+										<span className="menu-check">
+											<Icon name="check" size="sm" />
+										</span>
+									) : null}
+								</button>
+							))}
+							<div className="menu-sep" />
+						</>
+					) : null}
 					{choices ? (
 						<Item
 							icon="tag"
@@ -290,22 +386,26 @@ export function ColumnPanel({
 							onClick={() => setMode("choices")}
 						/>
 					) : null}
-					<Item
-						icon="arrows-up-down"
-						label="Sort first to last"
-						onClick={actions.sort}
-					/>
-					<Item
-						icon="filter"
-						label="Filter by this column"
-						onClick={actions.filter}
-					/>
-					<Item
-						icon="list"
-						label="Below the column"
-						onClick={() => setMode("sums")}
-						right="›"
-					/>
+					{status ? null : (
+						<>
+							<Item
+								icon="arrows-up-down"
+								label="Sort first to last"
+								onClick={actions.sort}
+							/>
+							<Item
+								icon="filter"
+								label="Filter by this column"
+								onClick={actions.filter}
+							/>
+							<Item
+								icon="list"
+								label="Below the column"
+								onClick={() => setMode("sums")}
+								right="›"
+							/>
+						</>
+					)}
 					{isTitle ? null : (
 						<>
 							<Item

@@ -7,6 +7,8 @@ import {
 	type DbDateValue,
 	type DbEntry,
 	DbOption,
+	type DbSchema,
+	DbThingValue,
 	type NoteNode,
 	NoteTitle,
 	noteFileUrl,
@@ -18,12 +20,15 @@ import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { useKeepMounted } from "@/lib/window";
+import { ThingCard } from "../things/react";
+import { statusThing } from "../things/source";
 import { Choice, filesOf, rawCell } from "./CellValue";
 import { ChoicesPanel } from "./ChoicesPanel";
 import { newOption } from "./columns";
 import { newDbId } from "./ids";
 import { MiniMonth } from "./MiniMonth";
 import { dayOfInstant, parseNumberInput, timeOfInstant } from "./model";
+import { ThingPicker } from "./ThingPicker";
 
 export type EditorProps = {
 	entry: DbEntry;
@@ -43,6 +48,8 @@ export type EditorProps = {
 	notify(message: string): void;
 	/** The value now, for a save that ends later. */
 	current(): unknown;
+	/** For what a column says about others: a status follows thing columns. */
+	schema: DbSchema;
 };
 
 const labelOf = (column: DbColumn, entry: DbEntry) =>
@@ -129,7 +136,7 @@ function TextEditor({ entry, column, save, close, leave }: EditorProps) {
 }
 
 /** Arrow keys move between the options; Tab leaves as usual. */
-function arrows(event: KeyboardEvent<HTMLDivElement>) {
+export function arrows(event: KeyboardEvent<HTMLDivElement>) {
 	const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
 	if (!step) return;
 	event.preventDefault();
@@ -600,8 +607,36 @@ function PageEditor({ entry, column, pages, save, close }: EditorProps) {
 	);
 }
 
+function StatusCard({ entry, column, schema }: EditorProps) {
+	const thing = statusThing(schema, entry, column);
+	return (
+		<>
+			<div className="menu-h">Read only. It comes from neod.</div>
+			{thing ? (
+				<ThingCard autoFocus value={thing} />
+			) : (
+				<p className="dim db-note">
+					Nothing to show a status of. Choose a neod thing in this line first.
+				</p>
+			)}
+		</>
+	);
+}
+
 export function CellEditor(props: EditorProps) {
 	switch (props.column.type) {
+		case "thing": {
+			// Only to look at: the card.
+			if (!props.blocked) return <ThingPicker {...props} />;
+			const thing = DbThingValue.safeParse(rawCell(props.entry, props.column));
+			return thing.success ? (
+				<ThingCard autoFocus value={thing.data} />
+			) : (
+				<p className="dim db-note">Empty</p>
+			);
+		}
+		case "status":
+			return <StatusCard {...props} />;
 		case "choice":
 		case "choices":
 			return <ChoiceEditor {...props} />;
