@@ -516,6 +516,25 @@
 	flex-wrap: wrap;
 	gap: 6px;
 }
+/* a chip that says what may be seen is a short sentence: it wraps where the card is narrow */
+.mm-chips .chip {
+	height: auto;
+	min-height: 28px;
+	padding-block: 4px;
+	flex: 0 1 auto;
+	max-width: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+/* on a phone a chip lays a larger touch area over itself: what is tapped inside it has to lie above that */
+.mm-chips .chip a,
+.mm-chips .chip-x {
+	position: relative;
+	z-index: 1;
+}
+.mm-chips .chip-x {
+	flex: none;
+}
 .mm-chips .chip em {
 	font-family: var(--font-sans);
 }
