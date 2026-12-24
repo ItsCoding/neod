@@ -26,7 +26,7 @@ while you are at home it does not open: use a tab.
 | --- | --- |
 | Ask a passkey | Only a panel sign-in proven with a passkey opens the app |
 | Tell the app | The app is told who signed in (headers below) |
-| Home network without sign-in | Visitors on the home network reach the app, and nobody is named. What a page of another site asks for by itself does not pass this way. Not with "Tell the app" |
+| Home network without sign-in | Visitors on the home network reach the app, and nobody is named. What a page of another site loads or sends by itself does not pass this way; following its link to the address does, and so does a frame it shows the address in. Not with "Tell the app" |
 | Open paths | Exact paths, or everything under a path ending in `/*`, that need no sign-in. A visitor without one is not named there; you are, when you are signed in and the app is told |
 
 Only a path written plainly counts as an open path: with `%` escapes, `.` or `..` parts or doubled slashes it is not one.
@@ -40,7 +40,11 @@ The same holds for what would open such an app beside its address: removing the 
 another custom app's address; adding an open address for the same service, machine or custom app, or pointing one there; and
 switching on a direct port of its service. These calls take `widen: true` and your password too, and an API token or the
 Assistant cannot make them. A virtual machine's web addresses have no password step, so there neod refuses and says what to
-open first. Deleting a whole stack, machine or app works as before.
+open first.
+
+Deleting a custom app that has sign-in takes you, signed in to the panel: an API token and the Assistant are refused. No
+password is asked, and the same app added again in the panel starts without a sign-in. Deleting a whole stack or machine
+works as before.
 
 With the feature switched off again, addresses with sign-in are closed to the neod desktop too; only
 `network.gateway.route.set` or the command line bring them back. Before going back to an earlier release, switch them to
@@ -68,8 +72,9 @@ The gateway removes whatever a visitor sends under these names, and under those 
   after the network changes and after you change the rules of the address, until the app or the browser closes it.
 - **Direct ports.** An app that is told who signed in believes the headers, so it must be reached through neod's gateway only.
   neod refuses "Tell the app" while the app's stack has a direct port, and when a port is added later it stops opening the app
-  to you and says why. For a virtual machine or a device on your network neod cannot see the ports: you confirm once that
-  nothing else reaches them.
+  to you and says why. For a virtual machine, a device on your network and a stack with a network of its own or on the
+  host's, neod cannot see the ports: you confirm once that nothing else reaches them. It cannot see them either after a
+  deploy that failed or was stopped, until you confirm or a deploy succeeds.
 - **What runs on this server.** Every process on the server, every container with `network_mode: host` and every container
   that shares the proxy network with an app reaches it without passing neod, and could send these headers itself. Tell an
   app who signed in only if you trust what runs next to it.

@@ -1608,10 +1608,27 @@ describe("desktop.apps: an app behind neod's sign-in", () => {
 		expect(appRoutes()).toEqual([]);
 	});
 
-	test("deleting the app needs no step", async () => {
+	test("deleting it takes the panel session and no password", async () => {
 		const app = await made();
+		for (const over of [
+			{ assistant: { chatId: "c1" } },
+			{ apiToken: { id: "t1", scope: "control" } },
+		])
+			await expect(
+				caller(true, over as never).desktop.apps.delete({ id: app.id }),
+			).rejects.toThrow(/signed in to the panel.*starts without a sign-in/s);
+		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
+		confirmed = false;
 		await caller().desktop.apps.delete({ id: app.id });
 		expect(appRoutes()).toEqual([]);
+	});
+
+	test("an app without sign-in is removed by the Assistant as before", async () => {
+		const app = await second("neo");
+		await caller(true, {
+			assistant: { chatId: "c1" },
+		} as never).desktop.apps.delete({ id: app.id });
+		expect(rows()).toEqual([]);
 	});
 
 	test("an open app is narrowed to the sign-in with the same save", async () => {
