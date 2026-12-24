@@ -104,7 +104,9 @@ export {
 } from "./docker/volume-read.js";
 export {
 	type ComposeWall,
+	limitedPaths,
 	nodeWallPaths,
+	PATH_ANSWER_MS,
 	projectGrant,
 	runsUnlimited,
 	type WallDenial,
@@ -114,7 +116,9 @@ export {
 	type WallPaths,
 	type WallState,
 	wallDenies,
+	wallJudge,
 	wallMode,
+	wallPlaces,
 } from "./docker/wall.js";
 export { execFileResult, spawnStream } from "./exec.js";
 export { createRealHelper } from "./helper-client.js";

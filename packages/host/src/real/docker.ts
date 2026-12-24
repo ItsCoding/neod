@@ -108,7 +108,11 @@ export function createRealDocker(
 		exec: options.exec ?? execFileResult,
 		mode: options.wall ?? "on",
 		...(options.wallPaths ? { paths: options.wallPaths } : {}),
-		...(options.wallNever ? { never: options.wallNever } : {}),
+		...(options.wallRoots?.stacks
+			? { stacksRoot: options.wallRoots.stacks }
+			: {}),
+		...(options.wallRoots?.state ? { stateRoot: options.wallRoots.state } : {}),
+		...(options.wallAnswerMs ? { answerMs: options.wallAnswerMs } : {}),
 	});
 	const cli = createDockerCli(
 		options.exec ?? execFileResult,
@@ -340,6 +344,7 @@ export function createRealDocker(
 					wall: {
 						read: [spec.context],
 						write: [],
+						...(spec.release ? { own: [spec.context] } : {}),
 						temp: true,
 						build: "folder",
 					},

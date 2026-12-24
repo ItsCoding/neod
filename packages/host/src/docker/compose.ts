@@ -178,6 +178,7 @@ export function createComposeRunner(
 					...opts,
 					timeoutMs: DOCKER_TIMEOUTS.long,
 					wall: {
+						...grant,
 						read: [...grant.read, ...(opts.builds?.read ?? [])],
 						write: [...grant.write, ...(opts.builds?.write ?? [])],
 						make: opts.builds?.make ?? [],

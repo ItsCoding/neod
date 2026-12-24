@@ -135,6 +135,25 @@ const onlySetpriv = (text: string): string | null => {
 		: null;
 };
 
+const cancelled = (): NeoError =>
+	new NeoError("UNAVAILABLE", "docker was cancelled");
+
+/** `work`, given up when the call is cancelled: what is looked at before a program is started heeds the cancel too. */
+function unlessCancelled<T>(
+	work: Promise<T>,
+	signal: AbortSignal | undefined,
+): Promise<T> {
+	if (!signal) return work;
+	return new Promise((done, failed) => {
+		const stop = () => failed(cancelled());
+		if (signal.aborted) stop();
+		else signal.addEventListener("abort", stop, { once: true });
+		work
+			.then(done, failed)
+			.finally(() => signal.removeEventListener("abort", stop));
+	});
+}
+
 /** The words of a call that could not be run or did not end name docker, also when `setpriv` started it. */
 function asDocker(error: unknown): unknown {
 	if (!(error instanceof NeoError) || isWallError(error)) return error;
@@ -176,13 +195,15 @@ export function createDockerCli(
 		args: string[],
 		env: Record<string, string>,
 		grant: WallGrant,
+		signal: AbortSignal | undefined,
 	): Promise<Limited | null> => {
 		let tmp: string | null = null;
+		// (a builder that is still writing after a cancel must not replace the result of the call with its own error)
 		const done = async () => {
-			if (tmp) await rm(tmp, { recursive: true, force: true });
+			if (tmp) await rm(tmp, { recursive: true, force: true }).catch(() => {});
 		};
 		try {
-			const state = await wall.state();
+			const state = await unlessCancelled(wall.state(), signal);
 			if (!state.on) {
 				if (runsUnlimited(state.why)) return null;
 				throw wallSetupError(state.detail ?? state.why);
@@ -192,9 +213,14 @@ export function createDockerCli(
 				tmp = await mkdtemp(join(opts.tmpDir ?? tmpdir(), "neo-docker-"));
 				own.TMPDIR = tmp;
 			}
-			return { ...(await wall.command(args, own, grant)), env: own, done };
+			const command = await unlessCancelled(
+				wall.command(args, own, grant),
+				signal,
+			);
+			return { ...command, env: own, done };
 		} catch (error) {
 			await done();
+			if (signal?.aborted) throw cancelled();
 			throw isWallError(error)
 				? error
 				: wallSetupError(
@@ -235,7 +261,7 @@ export function createDockerCli(
 		};
 		const limited =
 			call.wall && opts.wall
-				? await limit(opts.wall, args, options.env, call.wall)
+				? await limit(opts.wall, args, options.env, call.wall, call.signal)
 				: null;
 		if (!limited || !call.wall) return exec("docker", args, options);
 		try {
@@ -283,21 +309,23 @@ export function createDockerCli(
 			const grant = call.wall;
 			const wall = opts.wall;
 			if (!grant || !wall) return follow("docker", args, env, call);
-			return limit(wall, args, env, grant).then(async (limited) => {
-				if (!limited) return follow("docker", args, env, call);
-				try {
-					const result = await follow(
-						limited.file,
-						limited.args,
-						limited.env,
-						call,
-					);
-					await judge(limited, grant, result.code, result.tail);
-					return result;
-				} finally {
-					await limited.done();
-				}
-			});
+			return limit(wall, args, env, grant, call.signal).then(
+				async (limited) => {
+					if (!limited) return follow("docker", args, env, call);
+					try {
+						const result = await follow(
+							limited.file,
+							limited.args,
+							limited.env,
+							call,
+						);
+						await judge(limited, grant, result.code, result.tail);
+						return result;
+					} finally {
+						await limited.done();
+					}
+				},
+			);
 		},
 	};
 
@@ -364,10 +392,7 @@ export function createDockerCli(
 							return reject(
 								new NeoError("UNAVAILABLE", "docker did not finish in time"),
 							);
-						if (why === "abort")
-							return reject(
-								new NeoError("UNAVAILABLE", "docker was cancelled"),
-							);
+						if (why === "abort") return reject(cancelled());
 						if (code === null)
 							return reject(
 								new NeoError(

@@ -13,7 +13,10 @@ describe("how a driver of this server limits Compose", () => {
 				NEO_STACKS_ROOT: "/data/stacks",
 				NEO_STACKS_STATE: "/data/state",
 			}),
-		).toEqual({ wall: "off", wallNever: ["/data/stacks", "/data/state"] });
+		).toEqual({
+			wall: "off",
+			wallRoots: { stacks: "/data/stacks", state: "/data/state" },
+		});
 	});
 
 	test("switched off, a driver says so and tries nothing", async () => {

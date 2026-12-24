@@ -2,17 +2,25 @@ import { type RealDockerOptions, wallMode } from "@neo/host";
 
 /**
  * How a Docker driver of this server limits Compose, from the settings of the process: the owner's switch
- * (`NEO_COMPOSE_WALL`), and where the stacks and their state are kept, which no call is ever given as a whole.
+ * (`NEO_COMPOSE_WALL`), and where the stacks (`NEO_STACKS_ROOT`) and their state (`NEO_STACKS_STATE`) are kept.
  */
 export function wallOptions(
 	env: Record<string, string | undefined>,
-): Pick<RealDockerOptions, "wall" | "wallNever"> {
-	const never = [env.NEO_STACKS_ROOT, env.NEO_STACKS_STATE].filter(
-		(path): path is string => path !== undefined && path.startsWith("/"),
-	);
+): Pick<RealDockerOptions, "wall" | "wallRoots"> {
+	const absolute = (path: string | undefined) =>
+		path?.startsWith("/") ? path : undefined;
+	const stacks = absolute(env.NEO_STACKS_ROOT);
+	const state = absolute(env.NEO_STACKS_STATE);
 	return {
 		wall: wallMode(env),
-		...(never.length > 0 ? { wallNever: never } : {}),
+		...(stacks || state
+			? {
+					wallRoots: {
+						...(stacks ? { stacks } : {}),
+						...(state ? { state } : {}),
+					},
+				}
+			: {}),
 	};
 }
 

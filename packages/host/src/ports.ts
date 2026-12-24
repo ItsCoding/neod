@@ -1246,8 +1246,13 @@ export interface ComposeProject {
 	directory: string;
 	/** The stack's folder when it is more than `directory` (a git stack's checkout): Compose may read and write it. */
 	root?: string;
-	/** What Compose may read besides the stack's folder and the files it is called with: the stack's state folder. */
+	/**
+	 * neod's own folders Compose may read besides the stack's folder and the files it is called with: the stack's state folder,
+	 * a private folder of a check. They may lie in neod's own places; nothing a stack can write is named here.
+	 */
 	reads?: string[];
+	/** Other folders it may read, judged like any path a stack names: the stack's folder, for a check that runs elsewhere. */
+	also?: string[];
 	/** `-f` files, in order (the user's file first, neo's override last). */
 	files: string[];
 	/** `--env-file` files, in order (later files win). */
@@ -1322,6 +1327,8 @@ export interface ImageBuildSpec {
 	buildArgs: Record<string, string>;
 	/** `--label key=value` of the image. */
 	labels?: Record<string, string>;
+	/** The context is a folder of neod's own release (a worker image), not one the owner can write. */
+	release?: true;
 }
 
 export interface ContainerStats {
@@ -1699,8 +1706,10 @@ export interface RealDockerOptions {
 	wall?: WallMode;
 	/** How paths are looked at for that limit (default: this file system). */
 	wallPaths?: WallPaths;
-	/** Folders never given to a call as a whole besides the fixed ones: where the stacks and their state are kept. */
-	wallNever?: string[];
+	/** Where the stacks and their state are kept (`NEO_STACKS_ROOT`, `NEO_STACKS_STATE`), for what that limit never gives. */
+	wallRoots?: { stacks?: string; state?: string };
+	/** How long one look at a path may take for that limit (default 5 s). */
+	wallAnswerMs?: number;
 	/** How long an aborted `runOnce` waits before it removes a container again that was not there yet (default 2000 ms). */
 	removeRetryMs?: number;
 	/**

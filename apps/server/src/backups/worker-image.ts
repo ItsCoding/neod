@@ -82,6 +82,7 @@ export async function ensureWorkerImage(
 	const { imageId } = await docker.buildImage(
 		{
 			context,
+			release: true,
 			dockerfile: "Dockerfile",
 			tags: [ref],
 			buildArgs: {},

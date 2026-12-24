@@ -1,14 +1,27 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { NeoError } from "@neo/shared/errors";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { HostExec, SpawnStream } from "../ports.js";
 import { createDockerCli } from "./cli.js";
 import { createComposeRunner } from "./compose.js";
 import { isWallError } from "./errors.js";
-import type { ComposeWall, WallDenial, WallGrant, WallState } from "./wall.js";
+import {
+	type ComposeWall,
+	createComposeWall,
+	type WallDenial,
+	type WallGrant,
+	type WallState,
+} from "./wall.js";
 
 const scratch = mkdtempSync(join(tmpdir(), "neo-wall-cli-"));
 afterEach(() => rmSync(join(scratch, "x"), { recursive: true, force: true }));
@@ -270,9 +283,87 @@ describe("a limited call", () => {
 			signal: abort.signal,
 			wall: grant,
 		});
+		// cancelled while it runs
+		await vi.waitFor(() => expect(hung.calls).toHaveLength(2));
 		abort.abort();
 		await expect(running).rejects.toThrow("docker was cancelled");
 		expect(hung.killed()).toBe(2);
+	});
+
+	/** A real wall over a folder that never answers (a share whose server is gone). */
+	function silentShare(answerMs: number) {
+		const probe: HostExec = async (_file, args) =>
+			args.at(-1) === "/etc/passwd"
+				? { code: 1, stdout: "", stderr: "cat: Permission denied\n" }
+				: { code: 0, stdout: "", stderr: "" };
+		return createComposeWall({
+			exec: probe,
+			answerMs,
+			paths: {
+				real: (path) =>
+					path.startsWith("/srv/stacks/blog")
+						? new Promise(() => {})
+						: Promise.resolve(null),
+				readable: async () => true,
+				make: async () => {},
+			},
+		});
+	}
+
+	test("a stack folder that does not answer gets no rule, and the call is still made", async () => {
+		const spawn = fakeSpawn(0);
+		const cli = createDockerCli(fakeExec().exec, spawn.spawn, {
+			wall: silentShare(20),
+		});
+		await cli.stream(["compose", "stop"], { onLine: () => {}, wall: grant });
+		expect(spawn.calls[0]?.file).toBe("setpriv");
+		expect(spawn.calls[0]?.args.join(" ")).not.toContain("/srv/stacks/blog");
+		expect(spawn.calls[0]?.args.slice(-3)).toEqual([
+			"docker",
+			"compose",
+			"stop",
+		]);
+	});
+
+	test("a cancel while a path is looked at ends the call, and nothing is started", async () => {
+		const spawn = fakeSpawn(0);
+		const cli = createDockerCli(fakeExec().exec, spawn.spawn, {
+			wall: silentShare(60_000),
+		});
+		const abort = new AbortController();
+		const running = cli.stream(["compose", "up"], {
+			onLine: () => {},
+			signal: abort.signal,
+			wall: grant,
+		});
+		setTimeout(() => abort.abort(), 10);
+		await expect(running).rejects.toThrow("docker was cancelled");
+		expect(spawn.calls).toEqual([]);
+	});
+
+	test("a temporary folder that cannot be removed does not replace the result of the call", async () => {
+		const { wall } = fakeWall();
+		let locked = "";
+		const spawn = fakeSpawn(0);
+		const cli = createDockerCli(
+			fakeExec().exec,
+			(file, args, opts) => {
+				// a folder in it that nothing may be removed from
+				locked = join(opts?.env?.TMPDIR as string, "left");
+				mkdirSync(locked);
+				writeFileSync(join(locked, "file"), "x");
+				chmodSync(locked, 0o500);
+				return spawn.spawn(file, args, opts);
+			},
+			{ wall, tmpDir: scratch },
+		);
+		await expect(
+			cli.stream(["build", "."], {
+				onLine: () => {},
+				wall: { ...grant, temp: true },
+			}),
+		).resolves.toMatchObject({ code: 0 });
+		chmodSync(locked, 0o700);
 	});
 
 	test.each([
@@ -316,6 +407,11 @@ describe("what each Compose call may open", () => {
 	const base = {
 		write: ["/srv/stacks/blog"],
 		read: [
+			"/var/lib/neo/stacks/s1",
+			"/var/lib/neo/stacks/s1/frozen.json",
+			"/var/lib/neo/stacks/s1/stack.env",
+		],
+		own: [
 			"/var/lib/neo/stacks/s1",
 			"/var/lib/neo/stacks/s1/frozen.json",
 			"/var/lib/neo/stacks/s1/stack.env",
@@ -387,6 +483,7 @@ describe("what each Compose call may open", () => {
 			list: ["/srv/docker"],
 			temp: true,
 			build: "stack",
+			own: base.own,
 		});
 	});
 

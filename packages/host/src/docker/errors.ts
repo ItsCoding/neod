@@ -31,10 +31,15 @@ const named = (path: string): string => {
 
 /** The sentence for a path the call was not allowed to open. */
 export function wallDeniedError(
-	found: { path: string; below?: string; target?: string },
+	found: { path: string; below?: string; target?: string; foreign?: true },
 	build?: "stack" | "folder",
 ): WallError {
 	const path = named(found.path);
+	if (found.foreign)
+		return new WallError(
+			"denied",
+			`${path} leads into neod's own files or another stack's folder, which Compose is not given. Put a file or folder of its own there in place of the link.`,
+		);
 	// a build of a stack that goes through a link: the link, where it leads, and the way out
 	if (
 		build === "stack" &&

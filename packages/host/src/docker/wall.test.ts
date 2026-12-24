@@ -4,6 +4,7 @@ import type { HostExec } from "../ports.js";
 import { isWallError, wallDeniedError } from "./errors.js";
 import {
 	createComposeWall,
+	limitedPaths,
 	projectGrant,
 	runsUnlimited,
 	WALL_FIXED,
@@ -100,7 +101,7 @@ const noExec: HostExec = async () => {
 };
 
 const env = { DOCKER_CONFIG: CONFIG };
-const grant: WallGrant = { write: [STACK], read: [STATE] };
+const grant: WallGrant = { write: [STACK], read: [STATE], own: [STATE] };
 
 /** `access path` of every rule of a command, and the program after `--`. */
 function parsed(args: string[]) {
@@ -188,6 +189,7 @@ describe("the rules of one call", () => {
 		});
 		const { rules } = await commandFor(paths, {
 			write: [STACK],
+			own: [STATE],
 			read: [
 				STATE,
 				"/tmp/neo-job/v-1/compose.yaml",
@@ -321,13 +323,14 @@ describe("projectGrant", () => {
 		expect(projectGrant(project)).toEqual({
 			write: [STACK],
 			read: [STATE, `${STACK}/deploy/compose.yaml`, `${STATE}/stack.env`],
+			own: [STATE, `${STACK}/deploy/compose.yaml`, `${STATE}/stack.env`],
 		});
 	});
 
 	test("without a root the project directory is the folder", () => {
 		expect(
 			projectGrant({ name: "n", directory: STACK, files: [], envFiles: [] }),
-		).toEqual({ write: [STACK], read: [] });
+		).toEqual({ write: [STACK], read: [], own: [] });
 	});
 });
 
@@ -577,5 +580,157 @@ describe("when a call was refused", () => {
 		expect(wallDeniedError({ path: "/a\u001b[31mb" }).message).not.toContain(
 			"\u001b",
 		);
+	});
+});
+
+describe("what a link leads to, when it is neod's or another stack's", () => {
+	const OTHER_STATE = "/var/lib/neo/stacks/s2";
+
+	/** The rules of a call for a stack whose folder is a link to `target`. */
+	const linkedFolder = async (target: string) => {
+		const paths = host({
+			[`${OTHER_STATE}/`]: null,
+			"/var/lib/neo/jobs/": null,
+			"/opt/neo/releases/": null,
+			"/srv/stacks/other/": null,
+			"/mnt/neo/nas/x/": null,
+			"/srv/elsewhere/": null,
+			"/srv/apps/blog": target,
+		});
+		const { rules } = await commandFor(paths, {
+			write: ["/srv/apps/blog"],
+			read: [STATE],
+			own: [STATE],
+		});
+		return rules.join("\n");
+	};
+
+	test.each([
+		OTHER_STATE,
+		"/var/lib/neo/jobs",
+		"/opt/neo/releases",
+		"/srv/stacks/other",
+	])("a stack folder that is a link to %s is not given", async (target) => {
+		const rules = await linkedFolder(target);
+		expect(rules).not.toContain(target);
+		// what is neod's own of this stack still is, and the Docker settings of the call
+		expect(rules).toContain(`${folderRights("ro")} ${STATE}`);
+		expect(rules).toContain(`${folderRights("rw")} ${CONFIG}`);
+	});
+
+	test.each(["/mnt/neo/nas/x", "/srv/elsewhere"])(
+		"a stack folder that is a link to %s is given",
+		async (target) => {
+			expect(await linkedFolder(target)).toContain(
+				`${folderRights("rw")} ${target}`,
+			);
+		},
+	);
+
+	test("a stack's own folder below the stacks folder that is a link to another one is not given", async () => {
+		const paths = host({
+			[`${STACK}`]: "/srv/stacks/other",
+			"/srv/stacks/other/": null,
+		});
+		const { rules } = await commandFor(paths);
+		expect(rules.join("\n")).not.toContain("/srv/stacks/other");
+	});
+
+	test("a path of neod's that is only named, not marked as neod's own, is not given", async () => {
+		const paths = host({ "/var/lib/neo/jobs/": null });
+		const { rules } = await commandFor(paths, {
+			write: [STACK],
+			read: ["/var/lib/neo/jobs"],
+		});
+		expect(rules.join("\n")).not.toContain("/var/lib/neo/jobs");
+	});
+
+	test("a build cache is not made where it would be another stack's or neod's", async () => {
+		const paths = host({
+			"/srv/cache/": null,
+			"/srv/away": "/var/lib/neo/jobs",
+			"/srv/apps/beside": "/srv/stacks/other",
+			"/srv/stacks/other/": null,
+			"/var/lib/neo/jobs/": null,
+		});
+		await commandFor(paths, {
+			...grant,
+			make: ["/srv/cache/out", "/srv/away/out", "/srv/apps/beside/out"],
+		});
+		expect(paths.made).toEqual(["/srv/cache/out"]);
+	});
+
+	test("a folder that was not given is named when a call fails on it", async () => {
+		const paths = host({ "/srv/apps/blog": "/srv/stacks/other" });
+		const wall = createComposeWall({ exec: noExec, paths });
+		const found = await wall.denied(
+			"open /srv/apps/blog/compose.yaml: permission denied",
+			env,
+			{ write: ["/srv/apps/blog"], read: [] },
+		);
+		expect(found).toEqual({ path: "/srv/apps/blog", foreign: true });
+		const { message } = wallDeniedError(found as { path: string });
+		expect(message).toContain("/srv/apps/blog");
+		expect(message).not.toContain("/srv/stacks");
+	});
+});
+
+describe("looks that take too long, and words that are too long", () => {
+	test("nothing below a path that did not answer is asked", async () => {
+		const asked: string[] = [];
+		const paths = limitedPaths(
+			{
+				real: (path) => {
+					asked.push(path);
+					return new Promise(() => {});
+				},
+				readable: async () => true,
+				make: async () => {},
+			},
+			10,
+		);
+		expect(await paths.real("/mnt/neo/nas")).toBeNull();
+		expect(await paths.real("/mnt/neo/nas")).toBeNull();
+		expect(await paths.real("/mnt/neo/nas/stack")).toBeNull();
+		expect(asked).toEqual(["/mnt/neo/nas"]);
+	});
+
+	test("a very long line is read in well under a second, and a refusal beside it is found", async () => {
+		const wall = createComposeWall({ exec: noExec, paths: host() });
+		const long = "open /".repeat(90_000);
+		const started = Date.now();
+		expect(
+			await wall.denied(
+				`open /srv/stacks/other/note.env: permission denied\n${long}`,
+				env,
+				grant,
+			),
+		).toEqual({ path: "/srv/stacks/other/note.env" });
+		expect(
+			await wall.denied(
+				`${long}: open /srv/stacks/other/note.env: permission denied`,
+				env,
+				grant,
+			),
+		).toEqual({ path: "/srv/stacks/other/note.env" });
+		expect(Date.now() - started).toBeLessThan(1000);
+	});
+
+	test("a setpriv that failed once is asked again after a minute", async () => {
+		let now = 0;
+		let code = 1;
+		const wall = createComposeWall({
+			exec: async (_file, args) =>
+				args.at(-1) === "/etc/passwd"
+					? { code: 1, stdout: "", stderr: "Permission denied" }
+					: { code, stdout: "", stderr: code === 0 ? "" : "odd" },
+			now: () => now,
+		});
+		expect(await wall.state()).toMatchObject({ on: false, why: "failed" });
+		code = 0;
+		now = 59_000;
+		expect(await wall.state()).toMatchObject({ on: false });
+		now = 60_000;
+		expect(await wall.state()).toEqual({ on: true });
 	});
 });
