@@ -105,7 +105,11 @@ export function StoragePage() {
 	const query = useStorage(expectUntil);
 	const storage = query.data;
 	return (
-		<MemoryFrame section="storage" title="Storage and settings">
+		<MemoryFrame
+			section="storage"
+			title="Storage and settings"
+			phoneTitle="Storage"
+		>
 			{storage ? (
 				<Cards
 					storage={storage}

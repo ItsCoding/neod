@@ -24,6 +24,7 @@ export type MemorySection = "search" | "projects" | "computers" | "storage";
 export function MemoryFrame({
 	section,
 	title,
+	phoneTitle,
 	subtitle,
 	phoneSubtitle,
 	badges,
@@ -34,8 +35,10 @@ export function MemoryFrame({
 	children,
 }: {
 	section: MemorySection;
-	/** The page's heading, and the phone's title. */
+	/** The page's heading. */
 	title: string;
+	/** The navigation bar's and the large title's words on a phone, where they are shorter. */
+	phoneTitle?: string;
 	subtitle?: ReactNode;
 	phoneSubtitle?: string;
 	badges?: ReactNode;
@@ -55,7 +58,7 @@ export function MemoryFrame({
 			? null
 			: phone
 				? {
-						title,
+						title: phoneTitle ?? title,
 						...(phoneSubtitle ? { subtitle: phoneSubtitle } : {}),
 						...(phoneAction ? { actions: [phoneAction] } : {}),
 					}

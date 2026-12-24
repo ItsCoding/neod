@@ -208,7 +208,13 @@ export function ComputersPage() {
 			primary={addButton}
 			phoneAction={
 				phone
-					? { id: "add", label: "Add", icon: "plus", onSelect: add }
+					? {
+							id: "add",
+							label: "Add a computer",
+							icon: "plus",
+							primary: true,
+							onSelect: add,
+						}
 					: undefined
 			}
 		>

@@ -386,6 +386,7 @@ export function ConversationPage({
 		<MemoryFrame
 			section="search"
 			title={visible(head.title) || "Untitled session"}
+			phoneTitle="Conversation"
 			subtitle={[project, nameOf(names, head.device), when]
 				.filter(Boolean)
 				.join(" · ")}
