@@ -881,6 +881,43 @@ describe("how many readers run, and for how long", () => {
 		one.leave();
 	});
 
+	test("a player whose volume has been deleted starts no container: a run would make an empty one of that name", async () => {
+		const ticket = await show("/film.mp4");
+		await docker.removeVolume("v");
+		const before = reads();
+		const res = await get(ticket, { range: "bytes=0-99" });
+		expect(res.statusCode).toBe(404);
+		expect(res.json().error).toBe("No such volume");
+		expect(reads()).toBe(before);
+	});
+
+	test("a text whose reader stops after the header is given up after the time limit", async () => {
+		volumes = new VolumeFiles({
+			docker: driver(),
+			image: () => IMAGE,
+			listMs: 50,
+		});
+		const { held, start } = holding("NEOVOL1 FILE 10 1 1 1\nabc");
+		readVolume = start;
+		await expect(api().openText(file("/notes.txt"))).rejects.toThrow(
+			"took too long",
+		);
+		expect(held.killed).toBe(1);
+	});
+
+	test("a shown picture that nobody takes any more loses its container", async () => {
+		idleMs = 50;
+		const ticket = await show("/photo.png");
+		const { held, start } = holding(
+			`NEOVOL1 FILE ${PNG.length} 1700000000 1700000000 1\nabc`,
+		);
+		readVolume = start;
+		const one = await open(ticket);
+		expect((await one.res).statusCode).toBe(200);
+		await vi.waitFor(() => expect(held.killed).toBe(1));
+		one.leave();
+	});
+
 	test("a download broken off by its caller stops the container", async () => {
 		const { ticket } = await api().prepareDownload(file("/notes.txt"));
 		const { held, start } = holding("");
