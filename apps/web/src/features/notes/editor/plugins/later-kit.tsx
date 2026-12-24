@@ -62,6 +62,23 @@ export const LaterKit = [
 ];
 
 /**
+ * A later element without its marks (a mistake of that version) reads as a block. Where it sits among text, Slate would
+ * remove it or the text: the element that holds both is left untouched instead.
+ */
+const isMixedByMistake = (editor: SlateEditor, node: unknown) => {
+	if (!ElementApi.isElement(node)) return false;
+	const { children } = node;
+	const isBlock = (child: unknown) =>
+		ElementApi.isElement(child) && !editor.api.isInline(child);
+	return (
+		children.some(isBlock) &&
+		!children.every(isBlock) &&
+		(isLater(editor, node) ||
+			children.some((child) => isBlock(child) && isLater(editor, child)))
+	);
+};
+
+/**
  * The first and the last plugin of the kit. The plugins between them tidy what they do not know: the indent plugin takes
  * the indent (and with it the list) from a type it was not told about. A later element is normalized without them.
  */
@@ -77,11 +94,12 @@ export const LaterLastKit = [
 	createPlatePlugin({ key: "neoLaterLast" }).overrideEditor(
 		({ editor, tf: { normalizeNode } }) => ({
 			transforms: {
-				normalizeNode: (entry, options) =>
-					((isLater(editor, entry[0]) && plain.get(editor)) || normalizeNode)(
-						entry,
-						options,
-					),
+				normalizeNode: (entry, options) => {
+					if (isMixedByMistake(editor, entry[0])) return;
+					const tidy =
+						(isLater(editor, entry[0]) && plain.get(editor)) || normalizeNode;
+					tidy(entry, options);
+				},
 			},
 		}),
 	),

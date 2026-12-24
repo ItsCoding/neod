@@ -247,6 +247,33 @@ describe("elements of a later version", () => {
 		expect(seen.sent).toHaveLength(0);
 	});
 
+	// a later version forgot the marks on an element among text
+	const bare = () => el("later_bare", [t("")], { ref: "bare" });
+	it.each<[string, Node[]]>([
+		["between text", [p(t("aa "), bare(), t(" bb"))]],
+		["before text", [p(bare(), t(" bb"))]],
+		["after text", [p(t("aa "), bare())]],
+		["after a chip", [p(chip("c"), bare())]],
+		["holding text", [p(t("aa "), el("later_bare", [t("word")]), t(" bb"))]],
+		[
+			"a block of blocks and text",
+			[el("later_bare", [p(t("in")), t("loose")])],
+		],
+	])("leaves an element without marks: %s", async (_name, nodes) => {
+		const page = [...nodes, p(t("end"))];
+		const seen = await open(page);
+		expect(seen.sent).toHaveLength(0);
+		expect(stored(seen.server.doc)).toEqual(asStored(page));
+		await act(async () => {
+			const path = textPath(seen.editor, "end");
+			seen.editor.tf.insertText("typed ", { at: { path, offset: 0 } });
+		});
+		await settle();
+		expect(stored(seen.server.doc)).toEqual(
+			asStored([...nodes, p(t("typed end"))]),
+		);
+	});
+
 	it("says which are inline and which cannot be edited by their marks", async () => {
 		const { editor } = await open(PAGE);
 		const at = (ref: string) => editor.api.node(refPath(editor, ref))?.[0];
