@@ -281,6 +281,7 @@ describe("the Dock", () => {
 			"media.example.test",
 			"App Drawer",
 			"Search",
+			"All desktops",
 		]);
 		fireEvent.click(
 			within(screen.getByRole("toolbar", { name: "Dock" })).getByRole(
@@ -327,7 +328,12 @@ describe("the Dock", () => {
 				p.placement.dock = ["app:dddddddddddd"] as AppRef[];
 			}),
 		});
-		expect(dockNames()).toEqual(["Docs", "App Drawer", "Search"]);
+		expect(dockNames()).toEqual([
+			"Docs",
+			"App Drawer",
+			"Search",
+			"All desktops",
+		]);
 		fireEvent.click(screen.getByRole("button", { name: "Docs" }));
 		expect(window.open).toHaveBeenLastCalledWith(
 			"https://example.org/docs",
@@ -366,6 +372,7 @@ describe("the Dock", () => {
 			"Home NAS",
 			"App Drawer",
 			"Search",
+			"All desktops",
 		]);
 		const dock = () => within(screen.getByRole("toolbar", { name: "Dock" }));
 		fireEvent.contextMenu(dock().getByRole("button", { name: "Wiki" }));
@@ -381,6 +388,7 @@ describe("the Dock", () => {
 				"Home NAS",
 				"App Drawer",
 				"Search",
+				"All desktops",
 			]),
 		);
 		fireEvent.contextMenu(dock().getByRole("button", { name: "Home NAS" }));
@@ -420,7 +428,12 @@ describe("the Dock", () => {
 		});
 		const { controller } = renderShell({ serverPrefs: first });
 		expect(controller.pins.get()).toEqual(["builtin:machines"]);
-		expect(dockNames()).toEqual(["Machines", "App Drawer", "Search"]);
+		expect(dockNames()).toEqual([
+			"Machines",
+			"App Drawer",
+			"Search",
+			"All desktops",
+		]);
 	});
 
 	it("'Add app…' is in the Dock menu", async () => {

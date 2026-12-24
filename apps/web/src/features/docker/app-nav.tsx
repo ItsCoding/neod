@@ -1,5 +1,6 @@
+import type { Stack } from "@neo/shared";
 import { useState } from "react";
-import { stateBadge } from "@/features/docker/format";
+import { isAway, stateBadge } from "@/features/docker/format";
 import { PublicUrlsDialog } from "@/features/docker/PublicUrlsDialog";
 import {
 	useContainers,
@@ -10,17 +11,42 @@ import {
 	useVolumes,
 } from "@/features/docker/queries";
 import { StackIcon } from "@/features/docker/StackIcon";
+import { awayWord, stackBox } from "@/features/docker/stack-box";
 import {
 	tunnelKind,
 	tunnelText,
 	useTunnelStatus,
 } from "@/features/docker/tunnel";
 import { useStacks } from "@/features/docker/useStacks";
+import {
+	type MachineBoxes,
+	useMachineBoxes,
+} from "@/features/machines/useMachineBoxes";
 import type { AppNav } from "@/features/native/app-navs";
-import type { SidebarSection } from "@/features/native/sidebar-model";
+import type {
+	SidebarItem,
+	SidebarSection,
+} from "@/features/native/sidebar-model";
 
 const byName = (a: { name: string }, b: { name: string }) =>
 	a.name.localeCompare(b.name);
+
+/** What a stack's row says of its box, once there is a second one. */
+function boxLine(s: Stack, boxes: MachineBoxes): Partial<SidebarItem> {
+	const far = stackBox(s, boxes);
+	const box = far?.box ?? (far ? undefined : boxes.byId.get("local"));
+	const name = far?.name ?? box?.name;
+	if (!name) return {};
+	if (!isAway(s)) return { sub: name, colour: box?.color };
+	const word = awayWord(box);
+	return {
+		sub: `${name} · ${word}`,
+		colour: box?.color,
+		dot: "neutral",
+		dotText: word.charAt(0).toUpperCase() + word.slice(1),
+		off: true,
+	};
+}
 
 /** The live lists of the five roots (a root shows none before its list has arrived). */
 function useCounts(): Readonly<Record<string, number>> {
@@ -44,6 +70,7 @@ function useCounts(): Readonly<Record<string, number>> {
  */
 function useDockerSidebar(): SidebarSection[] {
 	const { stacks, status } = useStacks();
+	const boxes = useMachineBoxes();
 	const projects = useImageProjects().data ?? [];
 	const features = useDockerFeatures();
 	const tunnel = useTunnelStatus(features.tunnel);
@@ -64,6 +91,7 @@ function useDockerSidebar(): SidebarSection[] {
 				// the picture leads the row when the stack has one; it falls back to the same glyph
 				lead: s.icon ? <StackIcon stack={s} size="sm" /> : undefined,
 				dot: stateBadge(s.state, s.sleep).kind,
+				...boxLine(s, boxes),
 			})),
 		},
 	];

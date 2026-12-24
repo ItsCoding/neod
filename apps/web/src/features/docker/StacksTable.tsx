@@ -1,5 +1,6 @@
 import type { DeployTrigger, Stack } from "@neo/shared";
 import { Icon } from "@/components/icons";
+import { NotBackedUp } from "@/components/NotBackedUp";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
@@ -8,15 +9,21 @@ import { Status } from "@/components/ui/status-dot";
 import { type Column, MiniBar, Table } from "@/components/ui/table";
 import { ExposureChips } from "@/features/docker/ExposureChips";
 import {
-	BUSY_TEXT,
 	formatCpu,
 	formatSize,
 	formatWhen,
+	isAway,
 	stackHref,
-	stateBadge,
 } from "@/features/docker/format";
 import { StackIcon } from "@/features/docker/StackIcon";
 import { openUrlOf } from "@/features/docker/StackMenu";
+import {
+	StackBoxChip,
+	stackBox,
+	stackStatus,
+	useCutOff,
+} from "@/features/docker/stack-box";
+import type { MachineBoxes } from "@/features/machines/useMachineBoxes";
 
 export const SOURCE_SHORT: Record<Stack["source"], string> = {
 	inline: "Inline",
@@ -49,9 +56,12 @@ export function TagList({ tags }: { tags: string[] }) {
 	);
 }
 
-/** Containers up/total with the amber or red tint of a partly or fully down stack. */
+/**
+ * Containers up/total with the amber or red tint of a partly or fully down stack; a dash while its box cannot say.
+ */
 export function ContainerCount({ stack }: { stack: Stack }) {
 	const { up, total } = stack.containers;
+	if (isAway(stack)) return <span className="dkr-cc mono dim">—</span>;
 	const tone = up === total ? "" : up === 0 ? " is-bad" : " is-warn";
 	return (
 		<span className={`dkr-cc${tone} mono`}>
@@ -60,22 +70,15 @@ export function ContainerCount({ stack }: { stack: Stack }) {
 	);
 }
 
-function StatusCell({ stack }: { stack: Stack }) {
-	const badge = stateBadge(stack.state, stack.sleep);
-	const pending = stack.busy ? BUSY_TEXT[stack.busy.op] : undefined;
+function StatusCell({ stack, boxes }: { stack: Stack; boxes: MachineBoxes }) {
+	const cut = useCutOff(stack, boxes);
+	const status = stackStatus(stack, boxes, cut?.at);
 	return (
 		<div className="dkr-st">
-			<Status
-				kind={pending ? "info" : badge.kind}
-				icon={!pending && badge.asleep ? "moon" : undefined}
-			>
-				{pending ?? badge.label}
+			<Status kind={status.kind} icon={status.asleep ? "moon" : undefined}>
+				{status.label}
 			</Status>
-			{stack.state === "crashloop" ? (
-				<span className="dkr-st-sub">{stack.restarts10m} restarts</span>
-			) : stack.pendingApproval ? (
-				<span className="dkr-st-sub">needs review</span>
-			) : null}
+			{status.sub ? <span className="dkr-st-sub">{status.sub}</span> : null}
 		</div>
 	);
 }
@@ -113,6 +116,7 @@ function LastDeploy({
 /** Desktop table of the stacks list. */
 export function StacksTable({
 	rows,
+	boxes,
 	now,
 	timeZone,
 	menu,
@@ -120,6 +124,7 @@ export function StacksTable({
 	onClear,
 }: {
 	rows: Stack[];
+	boxes: MachineBoxes;
 	now: number;
 	timeZone?: string;
 	menu: (stack: Stack) => MenuItem[];
@@ -135,9 +140,21 @@ export function StacksTable({
 				<div className="cell-name">
 					<StackIcon stack={s} />
 					<div className="dkr-nm">
-						<b>{s.name}</b>
+						<b className="bx-nl">
+							{s.name}
+							<StackBoxChip stack={s} boxes={boxes} />
+						</b>
 						<span>
-							<TagList tags={s.tags} />
+							{/* "no tags" beside the backup mark would only push it to a line of its own */}
+							{s.tags.length || !s.notBackedUp ? (
+								<TagList tags={s.tags} />
+							) : null}
+							{s.notBackedUp ? (
+								<NotBackedUp
+									box={stackBox(s, boxes)?.name ?? "another computer"}
+									thisName={stackBox(s, boxes)?.thisName ?? "this server"}
+								/>
+							) : null}
 						</span>
 					</div>
 				</div>
@@ -147,7 +164,7 @@ export function StacksTable({
 			key: "state",
 			label: "Status",
 			width: "124px",
-			render: (s) => <StatusCell stack={s} />,
+			render: (s) => <StatusCell stack={s} boxes={boxes} />,
 		},
 		{
 			key: "ctr",
@@ -158,7 +175,9 @@ export function StacksTable({
 		{
 			key: "url",
 			label: "Address",
-			render: (s) => <ExposureChips stack={s} />,
+			render: (s) => (
+				<ExposureChips stack={s} address={stackBox(s, boxes)?.box?.address} />
+			),
 		},
 		{
 			key: "res",
@@ -179,6 +198,7 @@ export function StacksTable({
 			width: "150px",
 			render: (s) => {
 				const url = openUrlOf(s);
+				const away = stackBox(s, boxes)?.away;
 				return (
 					<div className="cell-actions">
 						<span className="dkr-qa">
@@ -189,8 +209,9 @@ export function StacksTable({
 								icon="restart"
 								aria-label={`Restart ${s.name}`}
 								title="Restart"
-								disabled={s.state === "stopped" || s.busy !== null}
-								loading={s.busy?.op === "restart"}
+								disabled={!away && (s.state === "stopped" || s.busy !== null)}
+								disabledReason={away}
+								loading={!away && s.busy?.op === "restart"}
 								onClick={() => onRestart(s)}
 							/>
 							<Button variant="ghost" size="sm" iconOnly asChild>
@@ -209,7 +230,8 @@ export function StacksTable({
 								icon="external-link"
 								aria-label={`Open ${s.name}`}
 								title="Open address"
-								disabled={!url}
+								disabled={!away && !url}
+								disabledReason={away}
 								onClick={() => url && window.open(url, "_blank", "noopener")}
 							/>
 						</span>
@@ -228,6 +250,7 @@ export function StacksTable({
 			onNavigate={go}
 			rowAttrs={(s) => ({
 				"data-bad": s.state === "crashloop",
+				"data-off": isAway(s) || undefined,
 				"data-stack": s.name,
 			})}
 			empty={

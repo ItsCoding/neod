@@ -1,8 +1,6 @@
 import type { BoxView, HostCapacity } from "@neo/shared";
-import { BoxTile } from "@/components/BoxChip";
-import { Icon } from "@/components/icons";
-import { Progress } from "@/components/ui/progress";
 import { formatBytes, formatMemoryMiB } from "@/features/machines/format";
+import { WhereCard } from "@/features/machines/wizard/WhereCard";
 import {
 	figuresOf,
 	type WhereNeed,
@@ -112,70 +110,44 @@ export function StepWhere({
 						? figures.diskFreeBytes * 0.98 >= need.diskGiB * GIB
 						: true;
 					return (
-						<label className="bx-wcard" key={box.id}>
-							<input
-								type="radio"
-								name="where"
-								value={box.id}
-								checked={picked === box.id && !away}
-								disabled={away}
-								onChange={() => onPick(box.id)}
-							/>
-							<div className="bx-wh">
-								<BoxTile color={box.color} local={box.id === "local"} small />
-								<div className="name-2">
-									<b>{box.name}</b>
-									<span className="mono">{box.address || "—"}</span>
-								</div>
-								<span className="rc-r">
-									<Icon name="check" />
-								</span>
-							</div>
-							<div className="bx-wm">
-								<div>
-									<Progress
-										label="Free memory"
-										right={
-											figures
-												? `${formatMemoryMiB(figures.memoryFreeMiB)} of ${formatMemoryMiB(figures.memoryTotalMiB)}`
-												: "—"
-										}
-										value={memoryAfter}
-										kind={memoryOk ? undefined : "bad"}
-										ariaLabel={`Memory of ${box.name} after this machine`}
-									/>
-								</div>
-								<div>
-									<Progress
-										label="Free disk"
-										right={
-											figures
-												? `${formatBytes(figures.diskFreeBytes)} of ${formatBytes(figures.diskTotalBytes)}`
-												: "—"
-										}
-										value={diskAfter}
-										kind={diskOk ? undefined : "bad"}
-										ariaLabel={`Disk of ${box.name} after this machine`}
-									/>
-								</div>
-							</div>
-							<div
-								className={`bx-verdict ${verdict.state === "fits" ? "is-ok" : "is-no"}`}
-							>
-								<Icon
-									name={
-										verdict.state === "fits"
-											? "check-circle"
-											: away
-												? "power"
-												: "x-circle"
-									}
-								/>
-								<span>
-									<b>{verdict.title}</b> {verdict.text}
-								</span>
-							</div>
-						</label>
+						<WhereCard
+							key={box.id}
+							box={box}
+							checked={picked === box.id && !away}
+							disabled={away}
+							onPick={() => onPick(box.id)}
+							bars={[
+								{
+									label: "Free memory",
+									right: figures
+										? `${formatMemoryMiB(figures.memoryFreeMiB)} of ${formatMemoryMiB(figures.memoryTotalMiB)}`
+										: "—",
+									value: memoryAfter,
+									kind: memoryOk ? undefined : "bad",
+									ariaLabel: `Memory of ${box.name} after this machine`,
+								},
+								{
+									label: "Free disk",
+									right: figures
+										? `${formatBytes(figures.diskFreeBytes)} of ${formatBytes(figures.diskTotalBytes)}`
+										: "—",
+									value: diskAfter,
+									kind: diskOk ? undefined : "bad",
+									ariaLabel: `Disk of ${box.name} after this machine`,
+								},
+							]}
+							verdict={{
+								ok: verdict.state === "fits",
+								icon:
+									verdict.state === "fits"
+										? "check-circle"
+										: away
+											? "power"
+											: "x-circle",
+								title: verdict.title,
+								text: verdict.text,
+							}}
+						/>
 					);
 				})}
 			</div>

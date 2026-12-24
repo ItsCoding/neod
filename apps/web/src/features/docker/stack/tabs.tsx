@@ -1,4 +1,4 @@
-import { LogView, stackLogStatus } from "@/features/docker/logs/LogView";
+import { StackLogs } from "@/features/docker/logs/StackLogs";
 import { ComposeTab } from "@/features/docker/stack/ComposeTab";
 import { DeploymentsTab } from "@/features/docker/stack/DeploymentsTab";
 import { EnvTab } from "@/features/docker/stack/EnvTab";
@@ -57,14 +57,7 @@ export const STACK_TABS: StackTab[] = [
 	{
 		id: "logs",
 		label: "Logs",
-		render: (s) => (
-			<LogView
-				source={{ stack: s.name }}
-				containers={s.containerList}
-				title={s.name}
-				status={stackLogStatus(s)}
-			/>
-		),
+		render: (s) => <StackLogs stack={s} />,
 	},
 	{
 		id: "deployments",

@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import {
 	createMockHelper,
 	type DockerDriver,
@@ -16,6 +17,7 @@ import {
 	readBoxInfo,
 	realInfoSources,
 } from "../agent/ops.js";
+import { testStacks } from "../agent/stacks-rig.js";
 import type { SecretStore } from "../secrets/store.js";
 import { makeBoxKeys, saveBoxKeys } from "./keys.js";
 import type { BoxServiceDeps } from "./service.js";
@@ -63,10 +65,21 @@ export function mockTransportFor(o: {
 	release: string;
 	vm?: VmDriver & VmKeptDefinitions;
 	docker?: DockerDriver;
+	/** This server's stacks folder: with it the mock box takes apps, its units run inside this process. */
+	stackProjects?: string | undefined;
 }): NonNullable<BoxServiceDeps["transportFor"]> {
 	if (o.vm) {
 		const vm = o.vm;
 		const helper = lastingMockHelper();
+		const stacks =
+			o.docker && o.stackProjects
+				? testStacks({
+						docker: o.docker,
+						projects: o.stackProjects,
+						// the dev loop removes that folder when it ends
+						base: dirname(o.stackProjects),
+					}).deps
+				: undefined;
 		const transport = inProcessTransport({
 			ops: () =>
 				createAgentOps({
@@ -81,6 +94,7 @@ export function mockTransportFor(o: {
 					helper,
 					vm,
 					docker: o.docker,
+					stacks,
 					containerShell: localShellSpawner(),
 				}),
 			hello: () =>

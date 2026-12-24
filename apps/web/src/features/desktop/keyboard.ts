@@ -14,6 +14,12 @@ export type ShortcutAction =
 	| { type: "minimize" }
 	| { type: "zoom" }
 	| { type: "tile"; zone: "left" | "right" }
+	/** The layouts of the front window. */
+	| { type: "layouts" }
+	/** The desktop to the left or right. */
+	| { type: "desk"; dir: 1 | -1 }
+	/** The overview of all desktops, opened or closed. */
+	| { type: "overview"; open: boolean }
 	| { type: "cycle"; dir: 1 | -1 }
 	| { type: "dock"; index: number }
 	| { type: "fullscreen" }
@@ -32,6 +38,11 @@ export type KeyLike = {
 	typing?: boolean;
 	/** Focus is inside a terminal (see `inTerminal`). */
 	terminal?: boolean;
+	/**
+	 * Option or Alt with the arrows means something where the focus is (a text field, a list that reorders, a menu or a
+	 * dialog): the desktop keys stay away.
+	 */
+	keepArrows?: boolean;
 };
 
 export function detectPlatform(): Platform {
@@ -77,6 +88,8 @@ export function matchShortcut(
 				return { type: "tile", zone: "right" };
 			case "KeyA":
 				return { type: "drawer" };
+			case "KeyS":
+				return { type: "layouts" };
 			case "KeyF":
 				return { type: "fullscreen" };
 			case "Backquote":
@@ -88,6 +101,12 @@ export function matchShortcut(
 	}
 	if (event.altKey && !event.shiftKey && event.code === "Backquote") {
 		return { type: "cycle", dir: 1 };
+	}
+	if (event.altKey && !event.shiftKey && !event.keepArrows && !event.terminal) {
+		if (event.code === "ArrowLeft") return { type: "desk", dir: -1 };
+		if (event.code === "ArrowRight") return { type: "desk", dir: 1 };
+		if (event.code === "ArrowUp") return { type: "overview", open: true };
+		if (event.code === "ArrowDown") return { type: "overview", open: false };
 	}
 	if (event.altKey || event.shiftKey) {
 		// "?" is typed with Shift on most layouts.
@@ -170,6 +189,35 @@ export function createReleaseTracker() {
 
 const TYPING = /^(INPUT|TEXTAREA|SELECT)$/;
 
+/** Where the key really went: the event of an element in a shadow tree is told to the document as the host's. */
+const targetOf = (event: Event) => event.composedPath?.()[0] ?? event.target;
+
+/** Option or Alt with the arrows belongs to what has the focus (see `KeyLike.keepArrows`). */
+export function keepsArrows(target: EventTarget | null): boolean {
+	const el = target as HTMLElement | null;
+	if (isTyping(el)) return true;
+	if (
+		el?.closest?.(
+			// The offer of the other windows lets them through: it has the focus right after a window was placed by keys.
+			"[data-wm-alt-keys], [role='dialog']:not(.wm-ov, .wm-assist), [role='menu']",
+		)
+	)
+		return true;
+	// A menu or a dialog over the whole desktop has the keyboard even while the focus is elsewhere; a window's own dialog
+	// does not, nor does the overview of the desktops.
+	return [...document.querySelectorAll("[role='dialog'], [role='menu']")].some(
+		(found) =>
+			!found.closest(".wm-win") && !found.matches(".wm-ov, .wm-assist"),
+	);
+}
+
+/** The element that has the keyboard, also inside a shadow tree. */
+export function focusedElement(): Element | null {
+	let el = document.activeElement;
+	while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+	return el;
+}
+
 export function isTyping(target: EventTarget | null): boolean {
 	const el = target as HTMLElement | null;
 	if (!el?.tagName) return false;
@@ -199,6 +247,8 @@ export function useDesktopKeyboard(options: {
 	onRelease: () => void;
 	/** A dialog or menu is open somewhere: plain keys (/ and ?) are left alone. */
 	overlayOpen?: () => boolean;
+	/** False: the key is not ours right now, and stays with the browser (Alt and the arrows are its Back and Forward). */
+	accepts?: (action: ShortcutAction) => boolean;
 }) {
 	const latest = useRef(options);
 	latest.current = options;
@@ -213,7 +263,12 @@ export function useDesktopKeyboard(options: {
 				tracker.keyDown(event);
 				return;
 			}
-			const typing = isTyping(event.target) || (o.overlayOpen?.() ?? false);
+			const target = targetOf(event);
+			// On a desktop's number the window behind looks focused: no letter acts from there.
+			const typing =
+				isTyping(target) ||
+				(target as Element | null)?.closest?.("[data-desk-switch]") != null ||
+				(o.overlayOpen?.() ?? false);
 			const like: KeyLike = {
 				key: event.key,
 				code: event.code,
@@ -222,14 +277,15 @@ export function useDesktopKeyboard(options: {
 				ctrlKey: event.ctrlKey,
 				metaKey: event.metaKey,
 				typing,
-				terminal: inTerminal(event.target),
+				terminal: inTerminal(target),
+				keepArrows: event.altKey && keepsArrows(target),
 			};
 			const found = matchShortcut(like, o.platform ?? detectPlatform());
 			// "G" then a letter. A lone G, and a letter without a G before it, are passed on untouched.
 			const app = found ? null : goChord.feed(like, Date.now());
 			const action: ShortcutAction | null =
 				found ?? (app ? { type: "go", app } : null);
-			if (!action) return;
+			if (!action || o.accepts?.(action) === false) return;
 			event.preventDefault();
 			event.stopPropagation();
 			o.onAction(action);

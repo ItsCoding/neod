@@ -52,25 +52,8 @@ export function onlineBox(boxes: StackBoxes | undefined, id: string): StackBox {
 	return box;
 }
 
-export const BOX_TEXT = {
-	later: (what: string, box: string) =>
-		`${what} an app on ${box} comes in a later version of neod.`,
-	web: (box: string, address: string, port: number | null) =>
-		`Web addresses for apps on ${box} come in a later version.${
-			port === null ? "" : ` Reach it on its direct port: ${address}:${port}.`
-		}`,
-	hooks: (thisName: string) => `Hooks run on ${thisName} only for now.`,
-	auto: (box: string) =>
-		`Automatic updates need a backup. Apps on ${box} are backed up from a later version; update it with Update.`,
-	files: (box: string) => `Files of apps on ${box} come in a later version.`,
-	restorePlan: (box: string) =>
-		`Which files change is not shown for apps on ${box} yet. A rollback puts back the files of that revision if ${box} still has its copy.`,
-	backups: (box: string) => `Apps on ${box} are not backed up yet.`,
-	source: (thisName: string, box: string) =>
-		`Stacks from git or a folder run on ${thisName} for now. On ${box}, write the compose file here.`,
-	lan: (box: string) =>
-		`LAN access for apps on ${box} comes in a later version.`,
-};
+// the sentences are in shared: the screens of the app say them too
+export { BOX_TEXT } from "@neo/shared";
 
 /**
  * Every string of `value` that is `from` or lies below it, moved to `to`: a model that was read in a private folder of this

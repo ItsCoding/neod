@@ -85,6 +85,8 @@ export type DockPrefs = z.infer<typeof DockPrefs>;
 
 export const SnappingPrefs = z.strictObject({
 	enabled: z.boolean(),
+	/** Retired: quarters are always there and the edge distance is fixed. Kept so stored preferences still validate (and an
+	 * older neod finds them); nothing in the web app reads them. */
 	quarters: z.boolean(),
 	edgeThreshold: z.number().int().min(4).max(32),
 });

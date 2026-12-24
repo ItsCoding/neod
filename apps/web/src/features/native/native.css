@@ -1103,3 +1103,8 @@ html[data-keyboard] .nx-dock {
 	text-overflow: clip;
 	white-space: normal;
 }
+/* what the row names cannot be reached now (a stack of a computer that is offline) */
+.nv-i.is-off .nv-l,
+.nv-i.is-off .nv-t {
+	opacity: 0.55;
+}
