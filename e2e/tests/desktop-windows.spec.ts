@@ -728,12 +728,33 @@ test("a press on the front window's title bar, edge or border takes the keyboard
 	// On its own window's title bar a press leaves the cursor in the app.
 	const own = await box(settings.getByRole("toolbar").first());
 	const ownBar = [own.x + own.width * 0.62, own.y + 10] as const;
+	// The window is behind, the cursor in its app: the press brings it forward and leaves the cursor where it is.
+	await field.click();
+	await expect(terminal).toHaveClass(/is-focus/);
 	await page.mouse.click(...ownBar);
 	await expect(settings).toHaveClass(/is-focus/);
-	await field.click();
-	await page.mouse.click(...ownBar);
 	await page.keyboard.type("y");
 	await expect(field).toHaveValue(`${typed}y`);
+	await page.mouse.click(...ownBar);
+	await page.keyboard.type("y");
+	await expect(field).toHaveValue(`${typed}yy`);
+
+	// A drag of it can still be given up with Escape: the cursor leaves the app for that.
+	const before = await box(settings);
+	await page.mouse.move(...ownBar);
+	await page.mouse.down();
+	await page.mouse.move(ownBar[0] - 80, ownBar[1] + 120, { steps: 6 });
+	await expect(page.locator(".wm-dragging")).toHaveCount(1);
+	await page.keyboard.press("Escape");
+	await expect(page.locator(".wm-dragging")).toHaveCount(0);
+	// Let go on the bar again: a release over the app is the app's own event.
+	await page.mouse.move(...ownBar);
+	await page.mouse.up();
+	await expect.poll(() => box(settings)).toEqual(before);
+	await expect(page.locator("iframe[title='Embedded app']")).not.toBeFocused();
+	await expect
+		.poll(() => settings.evaluate((el) => el.contains(document.activeElement)))
+		.toBe(true);
 });
 
 test("a right click that is never let go, as on a Mac, leaves a message's text to be copied, then typing goes on", async ({
