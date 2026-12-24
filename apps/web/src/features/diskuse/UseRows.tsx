@@ -109,15 +109,30 @@ function Name({
 const partDetail = (row: Listed, part: string) =>
 	row.kind === "panel" ? PANEL_PARTS[part] : undefined;
 
-function Share({ bytes, total }: { bytes: number; total: number }) {
+function Share({
+	bytes,
+	total,
+	spoken,
+}: {
+	bytes: number;
+	total: number;
+	/** Says what the number is a share of, where no column head does. */
+	spoken?: true;
+}) {
 	const share = total > 0 ? (bytes / total) * 100 : 0;
 	const shown = Math.round(share);
+	const text = `${bytes > 0 && shown === 0 ? "<1" : shown} %`;
 	return (
 		<span className="use-share">
 			<span className="use-track" aria-hidden="true">
 				<i style={{ width: `${bytes > 0 ? Math.max(1.5, share) : 0}%` }} />
 			</span>
-			<span className="num">{bytes > 0 && shown === 0 ? "<1" : shown} %</span>
+			<span className="num" aria-hidden={spoken}>
+				{text}
+			</span>
+			{spoken ? (
+				<span className="sr-only">{`${text} of all writes`}</span>
+			) : null}
 		</span>
 	);
 }
@@ -186,7 +201,7 @@ export function UseTable(props: RowsProps) {
 										data-row={row.id}
 										onClick={() => onToggle(row.id)}
 									>
-										<td>
+										<th scope="row">
 											<button
 												type="button"
 												className="use-open"
@@ -195,7 +210,7 @@ export function UseTable(props: RowsProps) {
 												<Arrow row={row} open={is} />
 												<Name name={row.name} sub={row.label} />
 											</button>
-										</td>
+										</th>
 										<td>
 											<Share bytes={row.writtenBytes} total={writtenBytes} />
 										</td>
@@ -205,13 +220,13 @@ export function UseTable(props: RowsProps) {
 									{!is ? null : row.parts.length > 0 ? (
 										row.parts.map((part) => (
 											<tr className="use-kid" key={part.name}>
-												<td>
+												<th scope="row">
 													<Name
 														name={part.name}
 														sub={partDetail(row, part.name)}
 														mono
 													/>
-												</td>
+												</th>
 												<td />
 												<td className="r num">
 													{formatWritten(part.writtenBytes)}
@@ -291,7 +306,7 @@ export function UseList(props: RowsProps) {
 							>
 								<Name name={row.name} sub={row.label} />
 								<Amounts written={row.writtenBytes} read={row.readBytes} />
-								<Share bytes={row.writtenBytes} total={writtenBytes} />
+								<Share bytes={row.writtenBytes} total={writtenBytes} spoken />
 							</button>
 							{!is ? null : row.parts.length > 0 ? (
 								<ul className="use-kids">

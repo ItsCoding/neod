@@ -61,14 +61,28 @@
 .use-tbl td {
 	height: 46px;
 }
+/* the name of a row is its head, and looks like the cells beside it, not like a column's head */
+.use-tbl tbody th {
+	position: static;
+	height: 46px;
+	font-size: inherit;
+	font-weight: inherit;
+	color: inherit;
+	white-space: normal;
+	background: transparent;
+}
+.use-tbl tbody tr:last-child th {
+	border-bottom: 0;
+}
 .use-tbl tr.use-row {
 	cursor: pointer;
 }
+.use-tbl tr.use-kid th,
 .use-tbl tr.use-kid td {
 	height: 40px;
 	color: var(--fg-2);
 }
-.use-tbl tr.use-kid td:first-child {
+.use-tbl tr.use-kid th:first-child {
 	padding-left: 54px;
 }
 .use-tbl tr.use-note td {

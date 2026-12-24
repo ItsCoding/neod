@@ -188,6 +188,19 @@ describe("Activity > Disk use", () => {
 		expect((await axe(frame)).violations).toEqual([]);
 	});
 
+	it("names each row by its app, for moving through the numbers", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open();
+		const all = await table(frame);
+		expect(
+			within(all).getByRole("rowheader", { name: /^build-vm/ }),
+		).toBeTruthy();
+		await user.click(opener(all, "photos"));
+		expect(
+			within(all).getByRole("rowheader", { name: "photos-db-1" }),
+		).toBeTruthy();
+	});
+
 	it("says it differently when one app wrote more than half", async () => {
 		answer({ rows: [row("machine", "build-vm", 160), ...ROWS.slice(1)] });
 		const { frame } = await open();
@@ -390,20 +403,17 @@ describe("Activity > Disk use", () => {
 	});
 
 	it("keeps the box switch and never shows another box's numbers while a box loads", async () => {
-		api.activity.diskUse.query.mockImplementation(
-			(input: { box: string }) =>
-				input.box === "local"
-					? Promise.resolve(view({ boxes: TWO_BOXES }))
-					: new Promise(() => {}),
+		api.activity.diskUse.query.mockImplementation((input: { box: string }) =>
+			input.box === "local"
+				? Promise.resolve(view({ boxes: TWO_BOXES }))
+				: new Promise(() => {}),
 		);
 		const user = userEvent.setup();
 		const { frame } = await open();
 		await table(frame);
 		const chip = within(frame).getByRole("button", { name: "box-2" });
 		await user.click(chip);
-		await waitFor(() =>
-			expect(chip.getAttribute("aria-pressed")).toBe("true"),
-		);
+		await waitFor(() => expect(chip.getAttribute("aria-pressed")).toBe("true"));
 		expect(chip.isConnected).toBe(true);
 		expect(document.activeElement).toBe(chip);
 		expect(within(frame).queryByRole("table")).toBeNull();
@@ -578,6 +588,10 @@ describe("Activity > Disk use", () => {
 		const all = await list(frame);
 		expect(within(frame).queryByRole("table")).toBeNull();
 		expect(names(all)[0]).toBe("build-vm");
+		// no column head says what the share is of
+		expect(
+			within(all).getByRole("button", { name: /40 % of all writes$/ }),
+		).toBeTruthy();
 		await user.selectOptions(
 			within(frame).getByRole("combobox", { name: "Order by" }),
 			"read",
