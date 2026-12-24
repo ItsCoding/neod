@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keptApp } from "@/test/kept-app";
 import { useNeoUpload } from "./useNeoUpload";
 
 const api = vi.hoisted(() => ({
@@ -47,6 +48,35 @@ afterEach(() => {
 });
 
 describe("useNeoUpload", () => {
+	it("keeps its phone app mounted while the release is being sent", async () => {
+		let answer: (response: Response) => void = () => {};
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				() =>
+					new Promise<Response>((resolve) => {
+						answer = resolve;
+					}),
+			),
+		);
+		const { Kept, held } = keptApp();
+		const { result } = renderHook(() => useNeoUpload({ onFinished: vi.fn() }), {
+			wrapper: Kept,
+		});
+		expect(held()).toBe(false);
+		let running: Promise<void> = Promise.resolve();
+		act(() => {
+			running = result.current.start(file(500), MANIFEST, SIGNATURE);
+		});
+		await waitFor(() => expect(fetch).toHaveBeenCalled());
+		expect(held()).toBe(true);
+		await act(async () => {
+			answer(ok(0, new Blob([new Uint8Array(500)])));
+			await running;
+		});
+		expect(held()).toBe(false);
+	});
+
 	it("a missing manifest or signature fails before anything is sent", async () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);

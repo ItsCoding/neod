@@ -49,6 +49,12 @@ describe("notes.css in a native app frame", () => {
 		);
 	});
 
+	it("lets the tags flow behind the title and wrap below it", () => {
+		expect(rule(".nt-titlerow")).toMatch(/flex-wrap:\s*wrap/);
+		// the chips and the field are items of the title's row themselves, so they wrap one by one
+		expect(rule(".nt-tags")).toMatch(/display:\s*contents/);
+	});
+
 	it("fills the phone screen under the large title and above the dock", () => {
 		expect(rule(".nx-scroll:has(> .nt-box)")).toMatch(
 			/padding:\s*0 0 calc\(var\(--nx-dock-h\)/,

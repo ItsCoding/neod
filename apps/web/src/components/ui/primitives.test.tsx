@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { keptApp } from "@/test/kept-app";
 import { mockViewport } from "@/test/media";
 import { Button } from "./button";
 import { Empty, EmptyLine, Skeleton } from "./empty";
@@ -97,6 +98,21 @@ describe("Button disabledReason (rule 7)", () => {
 		);
 		await userEvent.type(screen.getByLabelText("Name"), "x{Enter}");
 		expect(onSubmit).not.toHaveBeenCalled();
+	});
+
+	it("FormFooter keeps its phone app mounted only while something is unsaved", () => {
+		const { Kept, held } = keptApp();
+		const footer = (dirtyCount: number) => (
+			<FormFooter
+				dirtyCount={dirtyCount}
+				onSave={() => {}}
+				onDiscard={() => {}}
+			/>
+		);
+		const { rerender } = render(footer(1), { wrapper: Kept });
+		expect(held()).toBe(true);
+		rerender(footer(0));
+		expect(held()).toBe(false);
 	});
 
 	it("FormFooter Save does not run twice while it is saving", async () => {

@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/features/settings/format";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { MODE_HELP, MODE_LABEL } from "./labels";
 import { autoUpdateKey } from "./queries";
 
@@ -75,6 +76,8 @@ function DefaultsForm({ defaults }: { defaults: AutoUpdateDefaults }) {
 			: null;
 	const changed =
 		next !== null && JSON.stringify(next) !== JSON.stringify(defaults);
+	// a field that does not read (yet) is typed text all the same
+	useKeepMounted(next === null || changed);
 
 	async function save() {
 		if (!next) return;

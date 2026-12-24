@@ -24,6 +24,7 @@ import ServiceWindow from "@/features/desktop/ServiceWindow";
 import { createWindowRouter } from "@/features/desktop/window-router";
 import { useServices } from "@/features/services/queries";
 import { serviceTitleOf } from "@/features/services/titles";
+import type { Leaving } from "@/lib/window";
 import { AppFrame } from "./AppFrame";
 import { type AppHost, type AppId, useImmersive } from "./app-host";
 import { appKeyOf, parentHref } from "./nav-model";
@@ -51,6 +52,8 @@ export type PhoneAppHostProps = {
 	onBack?(): void;
 	onImmersive?(on: boolean): void;
 	onBadge?(count: number | null): void;
+	/** The app has (or no longer has) work that unmounting it would lose; `blocks`: leaving the screen would lose it too. */
+	onKeep?(on: boolean, blocks: boolean): void;
 };
 
 const noop = () => {};
@@ -224,6 +227,7 @@ export function PhoneAppHost({
 	onBack,
 	onImmersive,
 	onBadge,
+	onKeep,
 }: PhoneAppHostProps) {
 	// The shell hears about it (the dock goes away); this app's own chrome reads it here. The callbacks stay the same
 	// functions for the life of the app, so a screen's `useImmersive` effect does not run again at every render.
@@ -240,9 +244,23 @@ export function PhoneAppHost({
 		(count: number | null) => onBadgeRef.current?.(count),
 		[],
 	);
+	// Several pages of an app may hold it at once: the shell hears of what they add up to.
+	const onKeepRef = useRef(onKeep);
+	onKeepRef.current = onKeep;
+	const holds = useRef(0);
+	const losing = useRef(0);
+	const keepMounted = useCallback((leaving: Leaving) => {
+		const count = (by: 1 | -1) => {
+			holds.current += by;
+			if (leaving === "loses") losing.current += by;
+			onKeepRef.current?.(holds.current > 0, losing.current > 0);
+		};
+		count(1);
+		return () => count(-1);
+	}, []);
 	const value = useMemo<PhoneAppValue>(
-		() => ({ app, visible, immersive, setImmersive, setBadge }),
-		[app, visible, immersive, setImmersive, setBadge],
+		() => ({ app, visible, immersive, setImmersive, setBadge, keepMounted }),
+		[app, visible, immersive, setImmersive, setBadge, keepMounted],
 	);
 	const routeId = app.startsWith("svc:") ? app.slice(4) : null;
 	return (

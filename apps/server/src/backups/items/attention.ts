@@ -94,6 +94,37 @@ export function itemsAttention(input: ItemsAttentionInput): AttentionItem[] {
 				detail: "It was due more than two hours ago and has not started.",
 				href: itemHref(item.id),
 			});
+		} else if (
+			item.state === "incomplete" &&
+			(item.kind === "server-project" || item.kind === "server-container")
+		) {
+			// of another server: what cannot be copied, and what only waits for the next backup, are two different things to do
+			const gone = item.missingGone ?? [];
+			const waiting = (item.missing ?? []).filter((p) => !gone.includes(p));
+			out.push({
+				id: `backup-incomplete:${item.id}`,
+				level: "warn",
+				title:
+					gone.length > 0
+						? `Part of ${item.name} is not being backed up`
+						: `Part of ${item.name} is waiting for its next backup`,
+				detail: clip(
+					[
+						...(gone.length > 0
+							? [
+									`Cannot be copied: ${gone.join("; ")}. Switch it off under What is included if it is meant to be gone.`,
+								]
+							: []),
+						...(waiting.length > 0
+							? [
+									`The next backup takes what is new, switched on or replaced since the last one: ${waiting.join("; ")}. Back it up now to be sure.`,
+								]
+							: []),
+					].join(" "),
+					500,
+				),
+				href: itemHref(item.id),
+			});
 		} else if (item.state === "incomplete") {
 			// not late and not failed: a part that was switched on is not in the newest backup. A calm warning on Home, never a reminder.
 			out.push({

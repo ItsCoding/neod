@@ -439,13 +439,25 @@ function NotesShell({
 										variant="ghost"
 									/>
 								)}
-								<div className="min0 grow">
-									<h1 className="nt-name truncate">{livePage.title}</h1>
-									{livePage.parentId ? (
-										<div className="dim t11 truncate">
-											{pathLabel(nodes, livePage.id)}
-										</div>
-									) : null}
+								<div className="nt-titlerow">
+									<div className="nt-heading">
+										<h1 className="nt-name truncate">{livePage.title}</h1>
+										{livePage.parentId ? (
+											<div className="dim t11 truncate">
+												{pathLabel(nodes, livePage.id)}
+											</div>
+										) : null}
+									</div>
+									<TagEditor
+										onChange={(next) =>
+											mutations.setTags.mutateAsync({
+												id: livePage.id,
+												tags: next,
+											})
+										}
+										suggestions={tags.map((t) => t.tag)}
+										tags={livePage.tags}
+									/>
 								</div>
 								<PresenceChips peers={peers} />
 								<Button
@@ -457,13 +469,6 @@ function NotesShell({
 									variant="ghost"
 								/>
 							</header>
-							<TagEditor
-								onChange={(next) =>
-									mutations.setTags.mutateAsync({ id: livePage.id, tags: next })
-								}
-								suggestions={tags.map((t) => t.tag)}
-								tags={livePage.tags}
-							/>
 							<div className="nt-editor">
 								<LazyNoteEditor
 									autoFocus={

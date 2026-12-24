@@ -107,7 +107,7 @@ function useWidth(ref: RefObject<HTMLElement | null>): number {
 
 /**
  * The phone's shell (native UI spec 6): one app in front, full screen, the dock below. Every app visited keeps its own
- * router (its screen stack) while another is in front; at most six stay mounted.
+ * router (its screen stack) while another is in front; at most six without unsaved work stay mounted.
  */
 export default function PhoneShell({
 	apps,
@@ -188,15 +188,29 @@ export default function PhoneShell({
 		[apps],
 	);
 
-	const openApp = useCallback((app: AppId, href?: string) => {
-		const from = stateRef.current.front;
-		dispatch({
-			type: "open",
-			app,
-			...(href !== undefined ? { href } : {}),
-			...(from && from !== "library" && from !== app ? { from } : {}),
-		});
-	}, []);
+	const openApp = useCallback(
+		(app: AppId, href?: string) => {
+			const { front: from, blocking, hrefs } = stateRef.current;
+			// A tap on the app in front goes to its root; a screen that would lose unsaved work there stays, and says so.
+			if (
+				href === undefined &&
+				from === app &&
+				blocking.includes(app) &&
+				hrefs[app] !== undefined &&
+				hrefs[app] !== findApp(apps, app)?.launchHref
+			)
+				toastRef.current("This screen has unsaved work", {
+					sub: "Save or discard it before you leave this screen.",
+				});
+			dispatch({
+				type: "open",
+				app,
+				...(href !== undefined ? { href } : {}),
+				...(from && from !== "library" && from !== app ? { from } : {}),
+			});
+		},
+		[apps],
+	);
 	// A link or a menu outside every app: the owning app comes forward at that screen.
 	const openHref = useCallback(
 		(href: string) => {
@@ -429,6 +443,9 @@ export default function PhoneShell({
 								openOther={openHref}
 								onBack={() => dispatch({ type: "back", app })}
 								onImmersive={(on) => setImmersiveOf(app, on)}
+								onKeep={(on, blocks) =>
+									dispatch({ type: "keep", app, on, blocks })
+								}
 							/>
 						))}
 						{front === "library" ? (

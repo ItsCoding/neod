@@ -356,6 +356,7 @@ export {
 	type LoginGates,
 	loginGates,
 } from "./remote/login-gate.js";
+export { parseProjects, parseStandalone } from "./remote/parse.js";
 export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
 export { runSsh, type SshRunOptions } from "./remote/run-ssh.js";
 export {
@@ -419,6 +420,8 @@ export {
 	type RemoteServerDriver,
 	type RemoteStandalone,
 	type RemoteTransferIo,
+	type RemoteVolume,
+	type RemoteVolumeMount,
 } from "./remote/types.js";
 export { SOCKET_PATH, SOCKET_PATH_MAX } from "./script.js";
 export {

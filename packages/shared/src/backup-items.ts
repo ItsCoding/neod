@@ -72,8 +72,9 @@ export const itemTag = (id: string): string => `item:${id}`;
 /**
  * protected: planned and nothing missing. overdue: the last planned time is over two hours ago and nothing started since. failed:
  * the newest finished run failed. never: no successful backup yet. off: backups are switched off (and some exist). incomplete: the
- * newest backup succeeded but does not hold a part that is switched on (a bind mount or volume turned on since); nothing is late, so
- * no reminder is sent, and the item says which parts are missing (`BackupItemView.missing`).
+ * newest backup succeeded but does not hold a part that is switched on (a bind mount or volume turned on since), or a part of
+ * another server can no longer be copied; nothing is late, so no reminder is sent, and the item says which parts are missing
+ * (`BackupItemView.missing`).
  */
 export const BackupItemState = z.enum([
 	"protected",
@@ -164,6 +165,8 @@ export const BackupItemView = z.strictObject({
 	target: BackupTarget.nullable().optional(),
 	/** The parts that are switched on but not in the newest backup (names for the owner); only for the state `incomplete`. */
 	missing: z.array(z.string().min(1).max(300)).max(50).optional(),
+	/** Those of `missing` that the next backup cannot take either (parts of another server that are not there). */
+	missingGone: z.array(z.string().min(1).max(300)).max(50).optional(),
 });
 export type BackupItemView = z.infer<typeof BackupItemView>;
 

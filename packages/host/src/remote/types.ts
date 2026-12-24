@@ -75,6 +75,19 @@ export interface RemoteDisk {
 	freeBytes: number;
 }
 
+/** Where a container has a volume: the compose service (null for a container Compose did not start) and the path inside it. */
+export interface RemoteVolumeMount {
+	service: string | null;
+	path: string;
+}
+
+/** A volume on the server: its name, its mount point there and where the containers have it (absent when docker did not say). */
+export interface RemoteVolume {
+	name: string;
+	mountpoint: string | null;
+	mounts?: RemoteVolumeMount[];
+}
+
 export interface RemoteContainer {
 	id: string;
 	/** The container's name (without the leading slash), when it is one Docker would take. */
@@ -94,8 +107,8 @@ export interface RemoteProject {
 	project: string;
 	workingDir: string | null;
 	containers: RemoteContainer[];
-	/** Named volumes with their mount point on the server. */
-	volumes: { name: string; mountpoint: string | null }[];
+	/** Named and unnamed volumes with their mount point on the server. */
+	volumes: RemoteVolume[];
 	/** Bind mounts, with the service whose container has it. */
 	bindMounts: { source: string; service: string | null }[];
 	/** Coolify's names, from the first container whose Coolify labels are all valid; null when Coolify did not deploy it. */
@@ -110,8 +123,8 @@ export interface RemoteStandalone {
 	running: boolean;
 	ports: string[];
 	envKeys: string[];
-	/** Named volumes with their mount point on the server. */
-	volumes: { name: string; mountpoint: string | null }[];
+	/** Named and unnamed volumes with their mount point on the server. */
+	volumes: RemoteVolume[];
 	bindMounts: { source: string }[];
 	coolify: { resource: string; project: string; environment: string } | null;
 	/** True when docker could not inspect the container: only what `docker ps` says is here (no ports, environment or mounts). */

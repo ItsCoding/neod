@@ -218,7 +218,10 @@ const BY_APP: Table = Object.fromEntries([
 /** The tables, for the test that checks them against `STORE_CATEGORIES`. */
 export const CATEGORY_TABLES = { BY_CATEGORY, BY_TAG, BY_APP, ...SPLITS };
 
-/** Web apps that look like a desktop by their image and port (a LinuxServer image on 3000 or 3001), by appId. */
+/**
+ * Web apps that look like a desktop, by appId: a LinuxServer image on 3000 or 3001, or a desktop mark that the converter
+ * sets as a precaution (an image it cannot read). Their template's category decides.
+ */
 export const DESKTOP_EXCEPTIONS: readonly string[] = [
 	"wikijs",
 	"pairdrop",
@@ -228,6 +231,9 @@ export const DESKTOP_EXCEPTIONS: readonly string[] = [
 	"netbootxyz",
 	"openvscodeserver",
 	"raneto",
+	"emulatorjs",
+	"invidious",
+	"openvpnas",
 ];
 
 /** A word (or two) of an app's id or name that says it is, or runs, a game server. */

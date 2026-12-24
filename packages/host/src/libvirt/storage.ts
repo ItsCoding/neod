@@ -732,7 +732,12 @@ export function createStorage(
 				status = code;
 				setImmediate(settle);
 			});
-			out.once("close", () => child.kill());
+			// `kill` reaches only the shell. A reader that stops early (a look at a header) leaves `cat` blocked on a pipe nobody
+			// reads, and virsh behind it: closing the pipe ends both.
+			out.once("close", () => {
+				(child.stdout as Readable).destroy();
+				child.kill();
+			});
 			const stop = (): void => {
 				out.destroy(opts?.signal?.reason);
 			};
