@@ -29,8 +29,12 @@ export type Api = {
 			Record<"setAnswer" | "block" | "keep" | "forget", M>;
 		computers: { list: Q } & Record<"remove" | "setGrants", M>;
 		storage: Record<"get" | "keepSize" | "deleteSize", Q> &
-			Record<"setKeep" | "delete" | "move" | "stopMove" | "export", M>;
+			Record<
+				"setKeep" | "delete" | "move" | "stopMove" | "export" | "rebuild",
+				M
+			>;
 		conversations: { get: Q };
+		warm: M;
 		search: M;
 		invite: M;
 		receiving: { state: Q; confirm: M; putBack: M; confirmKeep: M };
