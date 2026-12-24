@@ -502,15 +502,16 @@ describe("reading", () => {
 		await t.add(id, "c");
 		const page = await t.list(id, { view });
 		expect(page.total).toBe(3);
+		// The template's view is a board: those without a choice stand first.
 		expect(page.groups?.map((g) => [g.label, g.count])).toEqual([
+			["", 1],
 			["Idea", 1],
 			["Planned", 1],
 			["Doing", 0],
 			["Waiting", 0],
 			["Done", 0],
-			["", 1],
 		]);
-		expect(page.entries.map((e) => e.title)).toEqual(["a", "b", "c"]);
+		expect(page.entries.map((e) => e.title)).toEqual(["c", "a", "b"]);
 		await t.apply(id, {
 			op: "view.change",
 			view,
