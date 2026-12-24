@@ -49,7 +49,7 @@ export const PlaceholderElement = withHOC(
 						initialHeight: imageRef.current?.height,
 						initialWidth: imageRef.current?.width,
 						isUpload: true,
-						name: element.mediaType === KEYS.file ? uploaded.name : "",
+						name: uploaded.name,
 						placeholderId: id,
 						type: element.mediaType ?? KEYS.file,
 						url: uploaded.url,

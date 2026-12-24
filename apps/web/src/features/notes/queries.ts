@@ -4,6 +4,7 @@ import type {
 	NoteNode,
 	NoteSearchInput,
 	NoteSetTagsInput,
+	NoteSetWidthInput,
 	NotesShares,
 	NotesStatus,
 } from "@neo/shared";
@@ -32,6 +33,7 @@ export type NotesApi = {
 	restore(input: { id: string }): Promise<unknown>;
 	deleteForever(input: { id: string }): Promise<unknown>;
 	setTags(input: NoteSetTagsInput): Promise<NoteNode>;
+	setWidth(input: NoteSetWidthInput): Promise<NoteNode>;
 	search(input: NoteSearchInput): Promise<NoteNode[]>;
 	status(): Promise<StatusView>;
 	/** The NAS shares the notes may be kept on, and the one chosen now. */
@@ -51,6 +53,7 @@ export const trpcNotesApi: NotesApi = {
 	restore: (input) => trpcClient.notes.restore.mutate(input),
 	deleteForever: (input) => trpcClient.notes.deleteForever.mutate(input),
 	setTags: (input) => trpcClient.notes.setTags.mutate(input),
+	setWidth: (input) => trpcClient.notes.setWidth.mutate(input),
 	search: (input) => trpcClient.notes.search.query(input),
 	status: () => trpcClient.notes.status.query(),
 	shares: () => trpcClient.notes.shares.query(),
@@ -244,6 +247,18 @@ export function useNotesMutations() {
 		deleteForever: useMutation({
 			mutationFn: (id: string) => api.deleteForever({ id }),
 			...options,
+		}),
+		setWidth: useOptimisticMutation<NoteNode, NoteSetWidthInput>({
+			mutationFn: (input) => api.setWidth(input),
+			updates: [
+				{
+					queryKey: treeKey,
+					updater: (nodes: NoteNode[], { id, fullWidth }) =>
+						nodes.map((n) => (n.id === id ? { ...n, fullWidth } : n)),
+				},
+			],
+			invalidate: everything,
+			errorTitle: ({ id }) => `Could not change the width of "${titleOf(id)}"`,
 		}),
 		setTags: useMutation({
 			mutationFn: (input: NoteSetTagsInput) => api.setTags(input),

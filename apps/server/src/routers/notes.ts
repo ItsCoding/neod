@@ -7,6 +7,7 @@ import {
 	NoteRenameInput,
 	NoteSearchInput,
 	NoteSetTagsInput,
+	NoteSetWidthInput,
 	NotesChooseShareInput,
 	NotesShares,
 	NotesStatus,
@@ -114,6 +115,16 @@ export const notesRouter = router({
 				kind: "tree",
 				ids: withDescendants(store.tree(), node.id),
 			});
+			return node;
+		}),
+
+	/** How the page is shown. No event: its text, place and date are the same, so the backup has nothing to do. */
+	setWidth: authedProcedure
+		.input(NoteSetWidthInput)
+		.output(NoteNode)
+		.mutation(({ ctx, input }) => {
+			const node = notesOf(ctx).store.setWidth(input.id, input.fullWidth);
+			audit(ctx, "width", node.id);
 			return node;
 		}),
 

@@ -6,6 +6,7 @@ A notes app inside neod: pages in folders, with tags and search, written in a ri
 ## Using it
 
 - **Pages and folders.** "New page" and "New folder" in the sidebar; a new item goes into the folder of the page you have open. Rename with the pencil or F2, move by dragging or with "Move to..." in the row's menu (the keyboard way), reorder with Alt+Up and Alt+Down. The tree is an ordinary keyboard tree: arrows, Home and End, Enter, Right and Left to open and close folders.
+- **Page width.** The arrows button beside Rename switches the open page between the usual centred column and the full width of the window. Each page keeps its own width, and a new page (also one the Assistant makes) starts with what you chose last. A phone always uses the whole width, so the button is not there. The width is not part of the JSON backup.
 - **Tags.** On the open page: type a tag and press Enter (lowercase letters, digits, spaces, `-` and `_`, up to 32 characters, up to 20 tags per page). The tag chips above the tree filter by tag.
 - **Search.** The field above the tree searches titles, tags and the text of pages. Escape clears it.
 - **Trash.** Deleting a page or folder moves it (and what is in it) to the Trash, with an Undo in the message. The Trash view restores it, or deletes it for good after a question. Deleting for good also removes the attachments of those pages and cannot be undone.
@@ -16,6 +17,9 @@ A notes app inside neod: pages in folders, with tags and search, written in a ri
 Type `/` for the block menu (headings, lists, to-do lists, quote, code block, table, callout, toggle, columns, divider, image, file, embed), or use the toolbar above the text; select text for the floating toolbar (bold, italic, link and so on). `#`, `-`, `1.`, `[]`, three backticks and the other Markdown shortcuts work as you type. Blocks can be dragged by the handle at their left. There is no AI anywhere in it.
 
 - **Images and files.** Paste, drop or use the toolbar button. Pictures (PNG, JPEG, GIF, WebP, ICO) show in the page; PDF, MP4, WebM, ZIP, plain text, SVG and HTML are attached as a file you download (SVG and HTML are never shown or run). Anything else is refused. One file is at most 50 MiB, at most 50 uploads a minute. Files are kept on the NAS or the machine's disk, see below.
+- **A picture's menu.** Copy image, Download (under the file's name) and Open large: right click the picture (or the menu key / Shift+F10 with the picture selected), where they come before Delete, Duplicate and the rest; hold it with a finger on a phone or tablet; or use its toolbar. With the picture selected, Tab moves into that toolbar instead of indenting (Escape goes back to the text); on a picture that is a list item Tab still indents. A page in the Trash has the browser's own menu only. Copy image puts a PNG on the clipboard, which needs https; without it, or when the browser refuses, a message says so: use Download.
+- **Copying text with pictures.** Copy (or cut) a selection that has pictures and the clipboard holds formatted text with the pictures inside it, which mail and documents take, and plain text with a line per picture, `[Image: caption or file name]`. One copy takes at most 10 pictures and 20 MB; what does not fit, and a picture that has not loaded yet, is left out of the formatted text, keeps its line, and a message says so. Pasting into a note works as before and uploads nothing again.
+- **Pasting it into neod's terminal** uploads the pictures like pasted files and puts their paths where their lines are, with no Enter at the end (a program such as Claude Code can then read them); one message says how many went in, or why some did not, with "Copy paths". Cmd+V (Mac), Shift+Insert and the browser's right click > Paste bring the formatted text. Ctrl+Shift+V in Chrome and Edge brings the plain text only: so it takes the pictures only in the tab where they were copied: neod keeps that one copy in memory until the next copy or cut in any neod tab of this browser, or until you are signed out. A copy made in another program is not noticed. Otherwise the `[Image: ...]` lines are pasted and a message says to press Shift+Insert (on a touch device and on a Mac: that the pictures were not pasted). A device that only watches the session types nothing, and a shell in a container takes the text without the pictures. Other terminals only take the plain text: use Copy image there.
 - **Links:** only `http`, `https` and `mailto` addresses are links (anything else, such as a `javascript:` address, stays text). **Embeds** show only pages of neod's own zone (a gateway service) in a frame, because the panel's content security policy allows no other frames; other addresses stay plain links.
 - **Code blocks** are highlighted (the common languages).
 
@@ -64,7 +68,7 @@ Notes settings (the gear) > Versions sets the four numbers (how often while you 
 
 | What | Where |
 |---|---|
-| The text, tree, tags | neod's database on the host (`/var/lib/neo`). This is the live copy. |
+| The text, tree, tags, page widths | neod's database on the host (`/var/lib/neo`). This is the live copy. |
 | Attachments | `<storage>/files/<random>.<ext>` |
 | Versions of pages | neod's database on the host, with copies in `<storage>/.versions/` |
 | A lossless backup of every page | `<storage>/<folders>/<title>.json`, one way (database to files) |

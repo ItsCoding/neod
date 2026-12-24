@@ -600,6 +600,13 @@
 		{
 			"idx": 85,
 			"version": "6",
+			"when": 1793500140000,
+			"tag": "0140_note_view",
+			"breakpoints": true
+		},
+		{
+			"idx": 86,
+			"version": "6",
 			"when": 1793500141000,
 			"tag": "0141_note_versions",
 			"breakpoints": true

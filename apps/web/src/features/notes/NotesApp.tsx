@@ -548,6 +548,24 @@ function NotesShell({
 								{livePage ? (
 									<>
 										<PresenceChips peers={peers} />
+										{host?.kind === "phone" || versionShown ? null : (
+											<Button
+												aria-label="Full width"
+												aria-pressed={livePage.fullWidth}
+												className="nt-width"
+												icon="move-horizontal"
+												iconOnly
+												onClick={() =>
+													mutations.setWidth.mutate({
+														id: livePage.id,
+														fullWidth: !livePage.fullWidth,
+													})
+												}
+												size="sm"
+												title="Full width"
+												variant="ghost"
+											/>
+										)}
 										<Button
 											aria-label="Rename"
 											icon="edit"
@@ -626,6 +644,7 @@ function NotesShell({
 												livePage.id === justMade || livePage.id === madeHere
 											}
 											createSocket={createSocket}
+											fullWidth={livePage.fullWidth}
 											key={livePage.id}
 											label={label}
 											noteId={livePage.id}
