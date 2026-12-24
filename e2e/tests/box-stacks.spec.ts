@@ -74,13 +74,23 @@ test("a stack is made on box-2, runs there and carries its box everywhere", asyn
 	await fitsTheWindow(page);
 
 	await gotoApp(page, "/docker");
+	// a table row on desktop, a card on the phone (the sidebar lists every stack whatever the filter says)
+	const listed = (name: string) =>
+		docker.locator("tbody tr, article").filter({ hasText: name });
+	// with two computers the table still fits a window of the default size
+	await expect(listed("jellyfin")).toContainText("Running");
+	if (test.info().project.name === "desktop")
+		await expect
+			.poll(() =>
+				docker
+					.locator(".tbl-scroll")
+					.evaluate((el) => el.scrollWidth - el.clientWidth),
+			)
+			.toBeLessThanOrEqual(0);
 	await docker
 		.getByRole("group", { name: "Filter by box" })
 		.getByRole("button", { name: /^box-2/ })
 		.click();
-	// a table row on desktop, a card on the phone (the sidebar lists every stack whatever the filter says)
-	const listed = (name: string) =>
-		docker.locator("tbody tr, article").filter({ hasText: name });
 	await expect(listed("shelf")).toContainText("box-2");
 	await expect(listed("shelf")).toContainText("Not backed up");
 	await expect(listed("jellyfin")).toHaveCount(0);

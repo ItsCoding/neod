@@ -300,15 +300,39 @@ a.dkr-url:hover {
 	font-size: 11.5px;
 	color: var(--fg-3);
 }
-/* with a second box the name column carries a chip too: the date stays on one line, and goes where there is no room */
-.bx-tbl .dkr-ld b,
-.bx-tbl .dkr-ld span {
+/*
+ * With a second box the name column carries a chip too and its rows run to three lines: room above and below them. In a
+ * window of the default size the table still fits: CPU and the last deploy are left to the stack's page, a long name of a
+ * box is cut off and an address may take two lines.
+ */
+.bx-stacks .tbl td {
+	padding-block: 8px;
+}
+.bx-stacks .dkr-ld b,
+.bx-stacks .dkr-ld span {
 	white-space: nowrap;
 }
 @container app (min-width: 640px) and (max-width: 1099.98px) {
-	.bx-tbl th[data-col="dep"],
-	.bx-tbl td[data-col="dep"] {
+	.bx-stacks :is(th, td):is([data-col="res"], [data-col="dep"]) {
 		display: none;
+	}
+	.bx-stacks .dkr-url {
+		height: auto;
+		min-height: 22px;
+	}
+	.bx-stacks .dkr-url span {
+		white-space: normal;
+	}
+	.bx-stacks .dkr-nm .bx-chip {
+		display: inline-block;
+		max-width: 150px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		line-height: 18px;
+	}
+	.bx-stacks .dkr-nm .bx-chip::before {
+		display: inline-block;
+		margin-right: 6px;
 	}
 }
 .dkr-st {
