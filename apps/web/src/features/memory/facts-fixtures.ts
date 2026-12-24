@@ -1,3 +1,4 @@
+import type { MemoryStorage } from "@neo/shared";
 import type { DrawStatus, FactRow } from "./facts-api";
 import { DAY, NOW } from "./fixtures";
 
@@ -27,6 +28,28 @@ export const fact = (over: Partial<FactRow> = {}): FactRow => ({
 	},
 	createdAt: NOW - 2 * DAY,
 	...over,
+});
+
+export const storageInfo = (): MemoryStorage => ({
+	sessions: 3,
+	projects: 1,
+	bytes: 240_000_000,
+	indexBytes: 0,
+	freeBytes: 212_000_000_000,
+	nasFolder: null,
+	settings: { keepMonths: 12, location: "disk" },
+	move: null,
+	rebuildPercent: null,
+	index: {
+		model: { state: "ready", doneBytes: 0, totalBytes: 0 },
+		rowsLeft: 0,
+		meaningLeft: 0,
+		meaningTotal: 0,
+		secondsLeft: null,
+		paused: null,
+		setAside: 0,
+	},
+	exportPercent: null,
 });
 
 export const drawStatus = (over: Partial<DrawStatus> = {}): DrawStatus => ({

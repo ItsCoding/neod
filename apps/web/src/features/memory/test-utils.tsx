@@ -19,6 +19,10 @@ type Q = { query: Fn };
 type M = { mutate: Fn };
 const query = (): Q => ({ query: vi.fn() });
 const mutate = (): M => ({ mutate: vi.fn() });
+/** A read of the facts: refused unless a test answers it, so that the screens without facts stay as they are. */
+const refused = (): Q => ({
+	query: vi.fn().mockRejectedValue(new Error("no facts in this test")),
+});
 
 export type Api = {
 	features: { list: Q };
@@ -95,9 +99,9 @@ export const makeApi = (): Api => ({
 			confirmKeep: mutate(),
 		},
 		facts: {
-			list: query(),
-			get: query(),
-			told: query(),
+			list: refused(),
+			get: refused(),
+			told: refused(),
 			add: mutate(),
 			correct: mutate(),
 			wrong: mutate(),
@@ -108,8 +112,8 @@ export const makeApi = (): Api => ({
 			confirm: mutate(),
 		},
 		draw: {
-			status: query(),
-			project: query(),
+			status: refused(),
+			project: refused(),
 			set: mutate(),
 			older: mutate(),
 			retry: mutate(),

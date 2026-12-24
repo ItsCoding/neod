@@ -21,11 +21,13 @@ import { formatBytes } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { useWatchJob } from "@/lib/use-watch-job";
 import { useInFrontInterval } from "@/lib/visible-interval";
+import { DrawCard } from "./DrawCard";
 import { AskDialog, DeleteDialog } from "./dialogs";
 import { MemoryFrame } from "./MemoryFrame";
-import { memorySize, plural } from "./model";
+import { deletedWords, memorySize, plural } from "./model";
 import { memoryKeys, useComputers, useProjects } from "./queries";
 import { visible } from "./safe-text";
+import { type DeleteSize, useDeleteSize } from "./use-facts-going";
 
 const Section = ({
 	title,
@@ -214,7 +216,7 @@ type Open =
 			type: "delete";
 			what: MemoryDelete;
 			title: string;
-			size: MemoryDeleteSize;
+			size: DeleteSize;
 	  };
 
 function Cards({
@@ -330,13 +332,7 @@ function Cards({
 					: [];
 	const chosen = options.some(([v]) => v === value) ? value : "";
 	const what = deletionOf(mode, chosen);
-	const size = useQuery({
-		queryKey: ["memory", "delete-size", what],
-		queryFn: () =>
-			trpcClient.memory.storage.deleteSize.query(what as MemoryDelete),
-		enabled: what !== null,
-		gcTime: 0,
-	}).data;
+	const size = useDeleteSize(what).data;
 	const label = options.find(([v]) => v === chosen)?.[1] ?? "";
 	const askDelete = () => {
 		if (!what || !size) return;
@@ -351,6 +347,7 @@ function Cards({
 
 	return (
 		<div className="stack-16">
+			<DrawCard />
 			<Section title="Size">
 				<div className="mm-stats">
 					<div>
@@ -465,6 +462,7 @@ function Cards({
 				<div className="mm-set">
 					<p className="muted">
 						Older ones are deleted, from storage and from the search index.
+						Facts stay.
 					</p>
 					<span className="select mm-select">
 						<select
@@ -521,8 +519,9 @@ function Cards({
 				{storage.exportPercent === null ? (
 					<div className="mm-set">
 						<p className="muted">
-							All conversations and settings of Memory in one file, without
-							encryption. Keep it somewhere safe.
+							All conversations, facts with their history and settings of Memory
+							in one file, without encryption. Keep it somewhere safe. Text of
+							“Only facts” sessions is never in it.
 						</p>
 						<Button
 							icon="download"
@@ -587,7 +586,7 @@ function Cards({
 					<Button
 						variant="danger"
 						icon="trash"
-						disabled={!what || !size?.sessions}
+						disabled={!what || !(size?.sessions || size?.facts)}
 						onClick={askDelete}
 					>
 						Delete…
@@ -652,7 +651,8 @@ function Cards({
 							? "Keep conversations without limit?"
 							: `Keep conversations for ${open.months} months?`
 					}
-					{...open.size}
+					sessions={open.size.sessions}
+					bytes={open.size.bytes}
 					note="They are older than that and are deleted now."
 					run={() => setKeep(open.months)}
 					onClose={() => setOpen(undefined)}
@@ -669,6 +669,7 @@ function Cards({
 				<DeleteDialog
 					title={open.title}
 					{...open.size}
+					whole={open.what.by === "project"}
 					note={
 						open.what.by === "project" || open.what.by === "device"
 							? "Computers that say Yes keep sending new conversations."
@@ -680,9 +681,7 @@ function Cards({
 					onDone={() => {
 						setOpen(undefined);
 						setValue("");
-						toast(`Deleted ${plural(open.size.sessions, "session")}`, {
-							kind: "success",
-						});
+						toast(deletedWords(open.size), { kind: "success" });
 						void refresh();
 					}}
 				/>

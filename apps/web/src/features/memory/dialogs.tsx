@@ -45,6 +45,8 @@ export function DeleteDialog({
 	title,
 	sessions,
 	bytes,
+	facts,
+	whole,
 	note,
 	typed,
 	run,
@@ -54,6 +56,10 @@ export function DeleteDialog({
 	title: string;
 	sessions: number;
 	bytes: number;
+	/** The facts that go with them; absent where neod does not say, or where facts stay. */
+	facts?: number;
+	/** The deletion takes a whole project, so also what the owner wrote about it. */
+	whole?: boolean;
 	note?: string;
 	typed?: boolean;
 	run: () => Promise<unknown>;
@@ -82,7 +88,9 @@ export function DeleteDialog({
 						disabled={typed && word.trim().toLowerCase() !== "delete"}
 						onClick={() => void go()}
 					>
-						Delete {plural(sessions, "session")}
+						{sessions === 0 && facts
+							? "Delete the facts"
+							: `Delete ${plural(sessions, "session")}`}
 					</Button>
 				</>
 			}
@@ -92,14 +100,31 @@ export function DeleteDialog({
 				<li>
 					<Icon name="message-square" size="sm" />
 					<span>
-						Conversations: {plural(sessions, "session")}, {memorySize(bytes)}
+						{sessions === 0 && facts
+							? "No conversations are kept"
+							: `Conversations: ${plural(sessions, "session")}, ${memorySize(bytes)}`}
 					</span>
 				</li>
+				{facts === undefined ? null : (
+					<li>
+						<Icon name="diamond" size="sm" />
+						<span>
+							{whole
+								? `Facts: ${facts}, also those you wrote or said`
+								: `Facts drawn from them: ${facts}`}
+						</span>
+					</li>
+				)}
 				<li>
 					<Icon name="search" size="sm" />
 					<span>Their part of the search index</span>
 				</li>
 			</ul>
+			{facts !== undefined && !whole ? (
+				<p className="mm-p">
+					What you wrote in neod or asked it to remember stays.
+				</p>
+			) : null}
 			{note ? <p className="mm-p">{note}</p> : null}
 			<p className="mm-p">{BACKUP_NOTE}</p>
 			{typed ? (
@@ -123,11 +148,14 @@ export function DeleteDialog({
 
 export function ForgetDialog({
 	name,
+	facts,
 	run,
 	onClose,
 	onDone,
 }: {
 	name: string;
+	/** How many facts neod holds about it, where it says. */
+	facts?: number;
 	run: () => Promise<unknown>;
 	onClose: () => void;
 	onDone: () => void;
@@ -158,9 +186,10 @@ export function ForgetDialog({
 			}
 		>
 			<p className="mm-p">
-				Everything about this project goes: its conversations, its name, its
-				folder and every answer. The computers ask again the next time it is
-				opened. A “No on all computers” is gone too.
+				Everything about this project goes: its conversations,
+				{facts ? ` its ${plural(facts, "fact")} (also those you wrote),` : ""}{" "}
+				its name, its folder and every answer. The computers ask again the next
+				time it is opened. A “No on all computers” is gone too.
 			</p>
 			<p className="mm-p">
 				Older encrypted backups still contain it until those backups expire.

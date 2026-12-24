@@ -69,6 +69,10 @@ export const isNameOnly = (project: MemoryProjectSummary) =>
 export const plural = (n: number, one: string, many = `${one}s`) =>
 	`${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
 
+/** The toast after a deletion. */
+export const deletedWords = (size: { sessions: number; facts?: number }) =>
+	`Deleted ${plural(size.sessions, "session")}${size.facts === undefined ? "" : ` and ${plural(size.facts, "fact")}`}`;
+
 /** "0 MB", "640 KB", "2.1 MB", "240 MB", "1.2 GB". */
 export function memorySize(bytes: number): string {
 	if (bytes <= 0) return "0 MB";

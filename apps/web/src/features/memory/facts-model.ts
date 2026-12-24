@@ -1,7 +1,7 @@
 import { type MemoryFactKind, removeSecrets } from "@neo/shared";
 import type { IconName } from "@/components/icons";
 import type { BadgeKind } from "@/components/ui/badge";
-import { formatDate } from "@/lib/format";
+import { formatDate, formatTime } from "@/lib/format";
 import type { FactRow, HowSure } from "./facts-api";
 import { plural } from "./model";
 
@@ -111,6 +111,16 @@ export const olderCost = (sessions: number) =>
 	`about $${Math.max(1, Math.round(sessions * 0.06))} to $${Math.max(2, Math.round(sessions * 0.14))}`;
 
 export const factCount = (n: number) => plural(n, "fact");
+
+/** "10 minutes ago", "today, 09:02" or a date. */
+export function ago(at: number, now: number): string {
+	const minutes = Math.floor((now - at) / 60_000);
+	if (minutes < 60)
+		return minutes < 2 ? "a moment ago" : `${minutes} minutes ago`;
+	return new Date(at).toDateString() === new Date(now).toDateString()
+		? `today, ${formatTime(at)}`
+		: formatDate(at);
+}
 
 export const SECRET_REFUSED = "Not stored: it looks like a key or password.";
 export const looksSecret = (text: string) => removeSecrets(text).removed > 0;
