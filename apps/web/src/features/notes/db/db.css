@@ -881,3 +881,12 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 .db-table {
 	user-select: text;
 }
+
+/* On the phone the entry fills the screen, and a message at the top would lie on its first field. Inside Notes only. */
+@media (max-width: 719.98px) {
+	body:has(.db-entry-scrim:not([hidden]) .db-entry):not(:has(.menu-scrim))
+		.toasts {
+		top: auto;
+		bottom: calc(12px + var(--safe-b));
+	}
+}
