@@ -26,7 +26,7 @@ const bool = (v: unknown): boolean | null =>
 const times = (n: number | null, unit: number): number | null =>
 	n === null ? null : count(n * unit);
 
-/** The exit status smartctl is given for a disk in standby (`--nocheck=standby,3`); no other outcome has it. */
+/** The exit status smartctl is given for a disk in standby (`--nocheck=standby,3`). The status alone proves nothing. */
 export const SMART_EXIT_ASLEEP = 3;
 /** Bits of smartctl's exit status that say the drive was not opened (bit 0: command line, bit 1: open or identify failed). */
 export const SMART_EXIT_NOT_OPENED = 0b11;
@@ -272,6 +272,19 @@ const unknownBridge = (json: Json): boolean =>
 	});
 
 /**
+ * Whether smartctl says the drive is in standby: "STANDBY", "STANDBY_Y", "STANDBY (OS)", or a SCSI drive's "LOW POWER" and
+ * "STANDBY BY ...". Its "SLEEP" is not one of them: smartctl 7.4 says it when CHECK POWER MODE itself failed, so of a device
+ * that cannot be asked (a virtual disk, an adapter that does not pass the command on).
+ */
+const saysStandby = (json: Json): boolean =>
+	list(obj(json.smartctl).messages).some((m) => {
+		const text = obj(m).string;
+		return (
+			typeof text === "string" && /^Device is in (STANDBY|LOW POWER)/.test(text)
+		);
+	});
+
+/**
  * The reading of one run of smartctl. Its exit status is a bit field: bits 3 to 7 say the drive has a problem, not that the tool
  * failed, and bit 2 that one of the commands failed (an NVMe drive without a self-test log). The answer is judged by what is in
  * it. `exitCode` null: the status of the run is not known and the one in the JSON counts.
@@ -281,7 +294,6 @@ export function readSmart(
 	exitCode: number | null,
 	at: number,
 ): DriveReading {
-	if (exitCode === SMART_EXIT_ASLEEP) return emptyReading(at, "asleep");
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(text);
@@ -291,7 +303,8 @@ export function readSmart(
 	if (!isObj(parsed)) return emptyReading(at, "failed", "error");
 	const json = parsed;
 	const exit = exitCode ?? count(obj(json.smartctl).exit_status);
-	if (exit === SMART_EXIT_ASLEEP) return emptyReading(at, "asleep");
+	if (exit === SMART_EXIT_ASLEEP && saysStandby(json))
+		return emptyReading(at, "asleep");
 
 	const support = obj(json.smart_support);
 	if (support.available === false)

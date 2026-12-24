@@ -240,6 +240,17 @@ describe("what runs nothing", () => {
 	});
 });
 
+/** smartctl 7.4 when CHECK POWER MODE failed: the word "SLEEP" and the status of `--nocheck`. */
+const couldNotAsk = {
+	code: 3,
+	stdout: JSON.stringify({
+		smartctl: {
+			messages: [{ string: "Device is in SLEEP mode, exit(3)" }],
+			exit_status: 3,
+		},
+	}),
+};
+
 describe("the answer", () => {
 	it("is the reduced reading, without the serial number smartctl prints", async () => {
 		const printed = JSON.stringify({
@@ -255,14 +266,17 @@ describe("the answer", () => {
 		);
 	});
 
-	it("exit 3 is a sleeping disk, with and without output; an NVMe drive is never asleep", async () => {
+	it("a disk in standby is asleep, one that could not be asked is not; an NVMe drive is never asleep", async () => {
 		const { health } = host([
 			{ code: 3, stdout: fixture("handmade-standby") },
-			{ code: 3, stdout: "" },
-			{ code: 3, stdout: "" },
+			couldNotAsk,
+			{ code: 3, stdout: fixture("handmade-standby") },
 		]);
 		expect(await health("sda")).toMatchObject({ state: "asleep" });
-		expect(await health("sda")).toMatchObject({ state: "asleep" });
+		expect(await health("sda")).toMatchObject({
+			state: "failed",
+			reason: "error",
+		});
 		expect(await health("nvme0n1")).toMatchObject({
 			state: "failed",
 			reason: "error",
@@ -353,9 +367,16 @@ describe("a USB drive", () => {
 		expect(calls).toHaveLength(2);
 	});
 
+	it("an adapter that could not be asked for the power mode is asked once more with -d sat", async () => {
+		const { calls, health } = host([couldNotAsk, bridge]);
+		expect(await health("sdb")).toMatchObject({ state: "ok" });
+		expect(calls).toHaveLength(2);
+		expect(smartctl(calls[1])).toContain("--nocheck=standby,3");
+	});
+
 	it("asleep or too slow is not asked again", async () => {
 		const { calls, clock, health } = host([
-			{ code: 3, stdout: "" },
+			{ code: 3, stdout: fixture("handmade-standby") },
 			async () => {
 				clock.now += 25_000;
 				return { code: 1, stdout: "" };

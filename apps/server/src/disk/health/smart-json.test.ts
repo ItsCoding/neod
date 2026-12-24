@@ -117,6 +117,22 @@ describe("the new NVMe drive", () => {
 	});
 });
 
+/** What smartctl prints where `--nocheck` ends the run. */
+const saying = (mode: string): string =>
+	JSON.stringify({
+		smartctl: {
+			version: [7, 4],
+			messages: [
+				{
+					string: `Device is in ${mode} mode, exit(3)`,
+					severity: "information",
+				},
+			],
+			exit_status: 3,
+		},
+		device: { type: "sat", protocol: "ATA" },
+	});
+
 describe("bits of the exit status", () => {
 	test.each([8, 16, 32, 64, 128, 248])(
 		"status %i says the drive has a problem, not that the tool failed",
@@ -125,16 +141,31 @@ describe("bits of the exit status", () => {
 		},
 	);
 
-	test("exit 3 is a sleeping disk, with and without an answer", () => {
+	test("exit 3 with smartctl's word of standby is a sleeping disk", () => {
 		expect(read("handmade-standby", 3)).toMatchObject({
 			state: "asleep",
 			reason: null,
 		});
-		expect(readSmart("", 3, 1).state).toBe("asleep");
 		// the status of the JSON counts when the process's own is not known
 		expect(readSmart(fixture("handmade-standby"), null, 1).state).toBe(
 			"asleep",
 		);
+		for (const mode of ["STANDBY_Y", "STANDBY (OS)", "STANDBY BY TIMER"])
+			expect(readSmart(saying(mode), 3, 1).state, mode).toBe("asleep");
+	});
+
+	// smartctl 7.4 answers so when CHECK POWER MODE itself fails: a virtual disk, or an adapter that does not pass it on
+	test("a drive that could not be asked for its power mode is not asleep", () => {
+		expect(readSmart(saying("SLEEP"), 3, 1)).toMatchObject({
+			state: "failed",
+			reason: "error",
+		});
+		// nor is one that says nothing at all
+		for (const text of ["", '{"smartctl":{"exit_status":3}}'])
+			expect(readSmart(text, 3, 1), text).toMatchObject({
+				state: "failed",
+				reason: "error",
+			});
 	});
 
 	test("a cut answer, no answer and no JSON object are failures that quote nothing", () => {

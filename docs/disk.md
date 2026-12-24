@@ -203,6 +203,8 @@ that is asleep. It asks 3 minutes after neod starts, every 6 hours, when a drive
 within the last hour), and on "Check now" (once a minute per drive at most). A USB drive whose adapter does not answer twice is left alone until it is plugged in again. A
 virtual disk, an SD card and a loop device have no health data. neod keeps the last good answer of each drive, so a sleeping drive
 and a box that is switched off show their last values. No serial number is in what the page gets.
+A drive is shown as asleep only when `smartctl` says it is in standby; one that cannot be asked for its power mode (`smartctl`
+calls that "SLEEP") is shown as not read.
 
 A drive that warns or is failing, that at the rate it is written to lasts less than a year, or that is past the maker's figure, is
 told on Home (one item per drive) and on its card. Nothing is sent by e-mail or push.
