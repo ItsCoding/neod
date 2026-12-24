@@ -4,6 +4,7 @@
  */
 import { type ReactNode, useCallback, useRef, useState } from "react";
 import { DiscardDialog } from "@/features/files/dialogs";
+import { coverUp } from "@/lib/signed-out";
 
 /**
  * Two addresses that show the same screen, so that nothing on it goes away: only the query differs, or a drawer opens
@@ -46,6 +47,12 @@ export function useLeaveQuestion(
 		if (sameScreen(from, to) || !latest.current.losing()) return false;
 		// another navigation while the question is open waits for the next one
 		if (open.current) return true;
+		// The sign-in covers the screen: a question opened now would lie unseen under it and take the pointer from it.
+		// Nothing is left until the owner is back and asks again.
+		if (coverUp()) {
+			latest.current.stayed();
+			return true;
+		}
 		open.current = true;
 		return new Promise<boolean>((resolve) => {
 			setAnswer(() => (leave: boolean) => {
