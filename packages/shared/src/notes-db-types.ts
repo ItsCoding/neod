@@ -118,22 +118,27 @@ export function jsonProblem(input: unknown): string | null {
 	return walk(input, 0);
 }
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: every character of one byte, controls too
+const MORE_BYTES = /[^\x00-\x7f]+/g;
+
 /** The bytes a text takes as UTF-8. */
 export function utf8Length(text: string): number {
-	let bytes = 0;
-	for (let i = 0; i < text.length; i++) {
-		const code = text.charCodeAt(i);
-		if (code < 0x80) bytes += 1;
-		else if (code < 0x800) bytes += 2;
-		else if (
-			code >= 0xd800 &&
-			code < 0xdc00 &&
-			(text.charCodeAt(i + 1) & 0xfc00) === 0xdc00
-		) {
-			bytes += 4;
-			i++;
-		} else bytes += 3;
-	}
+	// Plain characters are a byte each, only the runs of others are looked at: a database has up to 64 MB to count.
+	let bytes = text.length;
+	for (const [run] of text.matchAll(MORE_BYTES))
+		for (let i = 0; i < run.length; i++) {
+			const code = run.charCodeAt(i);
+			if (code < 0x800) bytes += 1;
+			else if (
+				code >= 0xd800 &&
+				code < 0xdc00 &&
+				(run.charCodeAt(i + 1) & 0xfc00) === 0xdc00
+			) {
+				// a pair: two units, four bytes
+				bytes += 2;
+				i++;
+			} else bytes += 2;
+		}
 	return bytes;
 }
 

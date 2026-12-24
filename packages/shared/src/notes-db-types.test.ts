@@ -171,3 +171,16 @@ describe("utf8Length", () => {
 			expect(utf8Length(text)).toBe(Buffer.from(text, "utf8").length);
 	});
 });
+
+describe("utf8Length", () => {
+	it.each([
+		"",
+		"plain\tlines\n",
+		"Äpfel und Öl",
+		"日本語 and 😀 mixed",
+		"\ud800 a lone half \udc00 and \ud800a",
+		"\u0000\u007f\u0080\u07ff\u0800\uffff",
+	])("counts %j as UTF-8 does", (text) => {
+		expect(utf8Length(text)).toBe(new TextEncoder().encode(text).length);
+	});
+});
