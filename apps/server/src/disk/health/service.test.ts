@@ -276,7 +276,71 @@ describe("a drive on the page", () => {
 		await t.refresh();
 		expect(t.view()).toMatchObject({ totalBytes: null, ownBytes: 125e9 });
 		t.counts.own = { bytes: 0, countedSince: null };
+		await t.refresh();
 		expect(t.view().totalBytes).toBe(0);
+	});
+
+	test("a drive that was new when neod came keeps its total while neod counts on", async () => {
+		const t = make();
+		t.counts.rate = { fullDays: 30, bytesPerDay: 200e9 };
+		// 20 GB were written before neod counted
+		t.local.answers.set(
+			"sda",
+			good({ written: { bytes: 5e12, raw: null }, wearPercent: 3 }),
+		);
+		t.counts.own = { bytes: 4.98e12, countedSince: 1 };
+		await t.refresh();
+		// hours later, before the next reading: neod's count of now is past the total of then
+		t.counts.own = { bytes: 5.03e12, countedSince: 1 };
+		expect(t.view()).toMatchObject({
+			totalBytes: 5e12,
+			estimate: { kind: "wear" },
+		});
+		t.service.setRating("local", t.key("sda"), 300);
+		expect(t.view().totalBytes).toBe(5e12);
+		// and also when a reading fails or the drive sleeps
+		t.local.answers.set("sda", emptyReading(1, "asleep"));
+		await t.refresh();
+		expect(t.view().totalBytes).toBe(5e12);
+	});
+
+	test("one stored row that cannot be shown does not take the others off the page", async () => {
+		const t = make({ boxes: true });
+		t.local.drives.push(drive("sdb"));
+		await t.service.refreshAll();
+		t.db
+			.update(diskDrive)
+			.set({ readAt: -1, ratingTb: -5 })
+			.where(eq(diskDrive.drive, t.key("sda")))
+			.run();
+		const list = DriveHealthList.parse(t.service.list());
+		expect(list.drives.map((d) => [d.device, d.health])).toEqual([
+			["sda", "nodata"],
+			["sdb", "healthy"],
+			["nvme0n1", "healthy"],
+		]);
+		expect(list.drives[0]?.text).toBe(
+			"neod cannot show the health of this drive.",
+		);
+		expect(AttentionItem.array().parse(t.service.attention())).toEqual([]);
+		// also a number neod's own count cannot hold, and a box that is away
+		t.counts.own = { bytes: 1e17, countedSince: 1 };
+		t.link.value = "offline";
+		expect(() => DriveHealthList.parse(t.service.list())).not.toThrow();
+	});
+
+	test("a cable warning does not end while the drive is not read", async () => {
+		const t = make();
+		await t.refresh();
+		t.clock.now += DAY;
+		t.local.answers.set("sda", good({ crcErrors: 5 }));
+		await t.refresh();
+		expect(t.view().health).toBe("warning");
+		t.clock.now += 10 * DAY;
+		t.local.answers.set("sda", emptyReading(1, "asleep"));
+		await t.refresh();
+		expect(t.view().health).toBe("warning");
+		expect(t.service.attention()).toHaveLength(1);
 	});
 
 	test("the unit of a raw counter comes from neod's own count, and is kept", async () => {
@@ -753,6 +817,41 @@ describe("box-2", () => {
 			[],
 		);
 		expect(t.service.attention()).toEqual([]);
+	});
+
+	test("Check now says when the box did not answer", async () => {
+		const t = make({ boxes: true });
+		await t.service.refresh("box-0123abcd", "all");
+		t.second.answers.set(
+			"nvme0n1",
+			new NeoError("UNAVAILABLE", "the link dropped"),
+		);
+		await expect(
+			t.service.check("box-0123abcd", t.key("nvme0n1", "box-0123abcd")),
+		).rejects.toThrow("box-2 did not answer. Try again in a minute");
+		expect(t.view("nvme0n1")).toMatchObject({ health: "healthy", state: "ok" });
+	});
+
+	test("a link that goes up and down does not ask a drive again within the hour", async () => {
+		const t = make({ boxes: true });
+		t.service.start();
+		const asked = () =>
+			t.healthCalls().filter((c) => c.box === "box-0123abcd").length;
+		const reconnect = async () => {
+			t.link.value = "offline";
+			for (const listener of t.listeners) listener();
+			t.link.value = "online";
+			for (const listener of t.listeners) listener();
+			await t.service.refresh("box-0123abcd", "new");
+		};
+		await t.service.refresh("box-0123abcd", "new");
+		expect(asked()).toBe(1);
+		t.clock.now += 59 * 60_000;
+		await reconnect();
+		expect(asked()).toBe(1);
+		t.clock.now += 2 * 60_000;
+		await reconnect();
+		expect(asked()).toBe(2);
 	});
 
 	test("a box that does not answer a drive leaves what is known of it", async () => {
