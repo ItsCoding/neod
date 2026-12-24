@@ -208,12 +208,12 @@ describe("the page of a stack on another box", () => {
 		await screen.findByRole("heading", { level: 1 });
 		await chipped();
 		expect(within(hero()).getByText("Offline")).toBeTruthy();
-		for (const name of ["Restart", "Stop", "Redeploy"]) {
-			// a stopped look is not offered as Start either
-			const button = within(hero()).queryByRole("button", { name });
-			if (name === "Stop") continue;
-			expect(offAttr(button as HTMLElement)).toBe("true");
-		}
+		// its containers read as stopped, which says nothing: Stop is shown, not Start
+		for (const name of ["Restart", "Stop", "Redeploy"])
+			expect(offAttr(within(hero()).getByRole("button", { name }))).toBe(
+				"true",
+			);
+		expect(within(hero()).queryByRole("button", { name: "Start" })).toBeNull();
 		expect(hero().textContent).toContain("box-2 is offline.");
 		expect(hero().textContent).not.toContain("of 1 up");
 		expect(page()).toContain("box-2 has been offline since");

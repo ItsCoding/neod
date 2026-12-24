@@ -79,7 +79,8 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 	const cut = useCutOff(stack, boxes);
 	const badge = stackStatus(stack, boxes, cut?.at);
 	const away = isAway(stack);
-	const up = stack.state !== "stopped";
+	// an away stack reads as stopped, which says nothing: Stop is shown (off), not Start
+	const up = stack.state !== "stopped" || isAway(stack);
 	const busy = stack.busy !== null;
 
 	const exportCompose = async () => {

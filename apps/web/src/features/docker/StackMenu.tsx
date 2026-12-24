@@ -69,7 +69,8 @@ export function useStackMenu(): {
 
 	const items = useCallback(
 		(stack: Stack): MenuItem[] => {
-			const up = stack.state !== "stopped";
+			// an away stack reads as stopped, which says nothing: Stop is shown (off), not Start
+			const up = stack.state !== "stopped" || stack.offlineSince !== undefined;
 			const url = openUrlOf(stack);
 			const far = stackBox(stack, boxes);
 			const away = far?.away !== undefined;
