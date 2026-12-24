@@ -41,6 +41,16 @@ export interface FilesView {
 	volume?: string;
 }
 
+/** The router reads a query value as JSON where it can: a name that would be read as something else is written as JSON. */
+const asText = (name: string) => {
+	try {
+		JSON.parse(name);
+		return JSON.stringify(name);
+	} catch {
+		return name;
+	}
+};
+
 /** The address a Files window keeps for what it shows (its `instance` first, so a reload finds the same window). */
 export function filesAddress(shown: FilesView): string {
 	const query = new URLSearchParams();
@@ -48,7 +58,7 @@ export function filesAddress(shown: FilesView): string {
 	if (shown.target !== undefined) query.set("target", shown.target);
 	if (shown.server !== undefined) query.set("server", shown.server);
 	if (shown.volumes !== undefined) query.set("volumes", shown.volumes);
-	if (shown.volume !== undefined) query.set("volume", shown.volume);
+	if (shown.volume !== undefined) query.set("volume", asText(shown.volume));
 	if (shown.path !== undefined) query.set("path", shown.path);
 	if (shown.file !== undefined) query.set("file", shown.file);
 	if (shown.split !== undefined) query.set("split", shown.split);

@@ -13,6 +13,7 @@ import {
 	mountPointOf,
 	type VolumeOwner,
 	type VolumePlace,
+	VolumeRef,
 	volumeGroupId,
 } from "@neo/shared";
 import {
@@ -48,6 +49,8 @@ const CLOSED = {
 	network: `This volume is on a network share neod does not manage.${IN_DOCKER}`,
 	odd: `This volume is not an ordinary folder of Docker.${IN_DOCKER}`,
 	driver: `This volume belongs to another volume driver.${IN_DOCKER}`,
+	// the volume browser takes no longer name, neither in Files nor in Docker › Volumes
+	name: "Its name is too long for Files to open. Docker › Volumes can delete it.",
 } as const;
 
 /** Nothing to open instead, nothing in the way. */
@@ -192,7 +195,14 @@ export function volumePlaces(input: {
 			v.labels["com.docker.volume.anonymous"] !== undefined ||
 			ANONYMOUS_VOLUME.test(v.name);
 		const first = users[0];
-		const { folder, folderKind, closed } = volumeFolder(v, input.shares);
+		const found = volumeFolder(v, input.shares);
+		const { folder, folderKind } = found;
+		// a folder is opened by its path; a volume is opened by its name
+		const closed =
+			found.closed ??
+			(folder === null && !VolumeRef.safeParse(v.name).success
+				? CLOSED.name
+				: null);
 		const usedBy = users.map((u) => ({
 			container: u.c.name,
 			target: u.target,

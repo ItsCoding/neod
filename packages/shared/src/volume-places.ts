@@ -43,12 +43,13 @@ export const VolumePlace = z.object({
 });
 export type VolumePlace = z.infer<typeof VolumePlace>;
 
-/** `stack:x`, `project:x`, `container:x` or `unused`: what a group is in an address. */
+/**
+ * `stack:x`, `project:x`, `container:x` or `unused`: what a group is in an address. The name is any text, as a compose
+ * project label written by hand is: it is only ever compared with the groups there are, and never sent to the server.
+ */
 export const VolumeGroupId = z
 	.string()
-	.regex(
-		/^(unused|(stack|project|container):[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127})$/,
-	);
+	.regex(/^(unused|(stack|project|container):[\s\S]+)$/);
 
 export interface VolumeGroup {
 	id: string;

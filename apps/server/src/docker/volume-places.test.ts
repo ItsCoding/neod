@@ -536,3 +536,24 @@ describe("what opens a volume", () => {
 		expect(record && folderOf(record).folder).toBe("/srv/made");
 	});
 });
+
+describe("a volume Files cannot name", () => {
+	const LONG = "a".repeat(129);
+
+	test("says why it is not opened, where the volume browser would refuse its name", () => {
+		const [found] = places([volume(LONG)]);
+		expect(found?.closed).toBe(
+			"Its name is too long for Files to open. Docker › Volumes can delete it.",
+		);
+		expect(places([volume("a".repeat(128))])[0]?.closed).toBeNull();
+	});
+
+	test("a folder under such a name is still opened as that folder", () => {
+		const [found] = places([
+			volume(LONG, {
+				options: { type: "none", o: "bind", device: "/srv/long" },
+			}),
+		]);
+		expect(found).toMatchObject({ folder: "/srv/long", closed: null });
+	});
+});
