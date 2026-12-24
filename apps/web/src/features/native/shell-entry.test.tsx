@@ -143,7 +143,12 @@ describe("the Dock is the tab row", () => {
 	it("with only home it has no app but the drawer and the search", async () => {
 		signedIn(["home"]);
 		renderApp("/home");
-		expect(await dockNames()).toEqual(["Overview", "App Drawer", "Search"]);
+		expect(await dockNames()).toEqual([
+			"Overview",
+			"App Drawer",
+			"Search",
+			"All desktops",
+		]);
 		expect(screen.queryByRole("button", { name: "Machines" })).toBeNull();
 		const bar = await dock();
 		expect(bar.querySelector("[disabled], [aria-disabled='true']")).toBeNull();
@@ -162,6 +167,7 @@ describe("the Dock is the tab row", () => {
 			"Overview",
 			"App Drawer",
 			"Search",
+			"All desktops",
 		]);
 	});
 
