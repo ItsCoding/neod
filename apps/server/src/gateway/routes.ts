@@ -338,8 +338,7 @@ export class RouteStore {
 			return;
 		}
 		closeOpenings(this.db, this.clock(), owner);
-		// An open address has no use for a grant, and one kept would hold again once the address is closed again. A
-		// desktop-only one keeps those of the desktop.
+		// each value of `auth` keeps the grants it asks for, and no other
 		this.db
 			.delete(appGrant)
 			.where(

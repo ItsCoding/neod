@@ -44,7 +44,7 @@ function send(to: number, head: string): Promise<string> {
 	});
 }
 
-/** `count` cookies of the largest size a browser keeps, as a neighbour app would set them. */
+/** `count` cookies of the largest size a browser keeps. */
 const jar = (count: number) =>
 	Array.from(
 		{ length: count },

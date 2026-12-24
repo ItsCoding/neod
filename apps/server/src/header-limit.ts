@@ -21,7 +21,7 @@ const TOO_LARGE_PAGE = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Too much to read</title>
 <h1>Too much to read</h1>
-<p>Your browser sent more with this request than neod reads, usually because apps on neighbouring addresses have set many cookies.</p>
+<p>Your browser sent more with this request than neod reads, usually because it holds very many cookies for this domain.</p>
 <p>neod's own cookies for this address are removed. If this page comes back, remove the cookies of this domain in your browser, then open the page again.</p>
 </html>
 `;
