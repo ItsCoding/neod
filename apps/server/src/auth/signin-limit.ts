@@ -17,9 +17,7 @@ export const FORGET_MS = 24 * 60 * 60_000;
 export const PASSKEY_CODE_KEY = "passkey-code";
 
 export type SigninKey =
-	| `network:${Network}`
-	| `device:${string}`
-	| typeof PASSKEY_CODE_KEY;
+	`network:${Network}` | `device:${string}` | typeof PASSKEY_CODE_KEY;
 
 /** A known device counts for itself; everybody else together, per network. */
 export function signinKeyOf(

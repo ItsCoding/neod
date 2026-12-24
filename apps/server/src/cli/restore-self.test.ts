@@ -24,8 +24,8 @@ import {
 	parseRestoreSelfArgs,
 	type RestoreSelfDeps,
 	restoreSelf,
-	RESTORE_SELF_EXIT as X,
 	runAs,
+	RESTORE_SELF_EXIT as X,
 } from "./restore-self.js";
 
 const PASSWORD = "p".repeat(43);
@@ -884,7 +884,9 @@ describe("the sign-ins of a restored database", () => {
 
 	test("a database that cannot be prepared changes nothing", async () => {
 		seed(Date.UTC(2026, 11, 14, 2, 30), {
-			"/neo-self/database/neo.db": "not a database, only some text\n".repeat(20),
+			"/neo-self/database/neo.db": "not a database, only some text\n".repeat(
+				20,
+			),
 		});
 		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(
 			X.failed,

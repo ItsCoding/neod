@@ -90,8 +90,7 @@ async function setup(opts: { totp?: boolean } = {}) {
 		value: string,
 		ip: string,
 		network: Network = "lan",
-	) =>
-		auth.loginTotp({ challenge, code: value, ip, network, secure: true });
+	) => auth.loginTotp({ challenge, code: value, ip, network, secure: true });
 	/** `count` wrong passwords, each of which is let through. */
 	const miss = async (
 		count: number,
@@ -414,8 +413,7 @@ describe("the sign-in counts attempts for the account", () => {
 				(await fail(t.auth.confirm(s, WRONG, undefined, t.address()))).code,
 			).toBe("FORBIDDEN");
 		expect(
-			(await fail(t.auth.confirm(s, PASSWORD, undefined, t.address())))
-				.message,
+			(await fail(t.auth.confirm(s, PASSWORD, undefined, t.address()))).message,
 		).toBe(WAIT);
 		expect(t.counts()).toEqual({ [`device:${s.deviceId}`]: 10 });
 		await t.miss(1);
