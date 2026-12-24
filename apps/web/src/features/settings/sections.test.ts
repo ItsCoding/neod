@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { searchItems } from "@/features/desktop/Launcher";
 import type { FeatureId } from "@/lib/trpc";
 import {
 	firstPage,
@@ -146,5 +147,30 @@ describe("settings sections", () => {
 				"system",
 			]);
 		}
+	});
+});
+
+describe("the search words of the command palette", () => {
+	// The same words the two shells hand to the palette.
+	const items = SETTINGS_SECTIONS.map((s) => ({
+		id: s.id,
+		group: "Settings" as const,
+		label: s.label,
+		icon: s.icon,
+		kw: `settings ${s.words ?? ""} ${s.sub}`,
+		run: () => {},
+	}));
+
+	it.each([
+		["system", "about"],
+		["features", "about"],
+		["network", "names"],
+		["network", "tailscale"],
+		["network", "cloudflare"],
+		["security", "signin"],
+		["security", "keys"],
+		["desktop", "appearance"],
+	])("finds, typing %s, the page %s", (query, id) => {
+		expect(searchItems(items, query).map((hit) => hit.id)).toContain(id);
 	});
 });

@@ -33,6 +33,8 @@ export type SettingsSection = {
 	 * (`sections.test.ts` keeps the length).
 	 */
 	sub: string;
+	/** Search words of the command palette beside the name and the line: what the page, or its group, was called before. */
+	words?: string;
 	/** Shown only when this feature is on; a row without one is always there. */
 	feature?: FeatureId;
 	/** The entry opens another app instead of a page of Settings; the app's name. */
@@ -61,6 +63,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "general",
 		icon: "sliders",
 		sub: "Theme, Dock, wallpaper, windows",
+		words: "desktop",
 	},
 	{
 		id: "device",
@@ -77,6 +80,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "account",
 		icon: "shield",
 		sub: "Two-factor, passkeys, known devices",
+		words: "security",
 	},
 	{
 		id: "keys",
@@ -85,6 +89,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "account",
 		icon: "key",
 		sub: "SSH keys, known hosts, API tokens",
+		words: "security",
 	},
 	{
 		id: "names",
@@ -93,6 +98,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "network",
 		icon: "globe",
 		sub: "Names, certificate, private DNS",
+		words: "network gateway",
 		feature: "settings.network",
 	},
 	{
@@ -102,6 +108,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "network",
 		icon: "network",
 		sub: "Connection and advertised routes",
+		words: "network",
 		feature: "settings.network",
 	},
 	{
@@ -111,6 +118,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "network",
 		icon: "tunnel",
 		sub: "Tunnel, API token, public addresses",
+		words: "network",
 		feature: "docker.tunnel",
 	},
 	{
@@ -190,6 +198,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "system",
 		icon: "server",
 		sub: "Version, licence, host, jobs",
+		words: "system features",
 	},
 ];
 

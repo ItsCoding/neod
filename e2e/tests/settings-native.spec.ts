@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/mock-server.ts";
-import { appFrame, gotoApp } from "../fixtures/native.ts";
+import { appFrame, gotoApp, openFromDock } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
 // Settings in the native shell (native UI A2): the sidebar of the window (the grouped list on the phone), Appearance & Dock,
@@ -255,5 +255,29 @@ test("desktop: Keyboard shortcuts on This device opens the shell's dialog", asyn
 		.click();
 	await expect(
 		page.getByRole("dialog", { name: /Keyboard shortcuts/ }),
+	).toBeVisible();
+});
+
+test("the search finds a page of Settings under its old name", async ({
+	page,
+	server,
+	isMobile,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/settings/device");
+	if (isMobile) {
+		await openFromDock(page, "All apps");
+		await page.getByRole("searchbox", { name: "Search apps" }).fill("system");
+		await page.getByRole("button", { name: /^About/ }).click();
+	} else {
+		await page.keyboard.press("ControlOrMeta+k");
+		await page.getByRole("combobox", { name: /Search apps/ }).fill("system");
+		await page.getByRole("option").filter({ hasText: "About" }).first().click();
+	}
+	await expect(
+		appFrame(page, "settings").getByRole("heading", {
+			name: "About",
+			level: 1,
+		}),
 	).toBeVisible();
 });
