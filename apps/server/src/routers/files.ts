@@ -119,6 +119,22 @@ export function filesOf(
 	return service;
 }
 
+/**
+ * A path as a change's audit row has it. A call that was refused before it had a service still says whose files it named,
+ * so that it does not read as a path of this server.
+ */
+function targetOf(
+	service: FilesService | undefined,
+	where: FilesWhere,
+	path: string,
+): string {
+	if (service) return auditPath(service, path);
+	if (where.machine !== undefined) return `machine ${where.machine}:${path}`;
+	if (where.server !== undefined) return `server ${where.server}:${path}`;
+	if (where.session !== undefined) return `session ${where.session}:${path}`;
+	return path;
+}
+
 const audit = (ctx: Context, action: string, target: string) =>
 	writeAudit(ctx.deps.db, ctx.deps.clock(), {
 		...auditActor(ctx),
@@ -332,11 +348,7 @@ export const filesRouter = router({
 				);
 				return result;
 			} catch (error) {
-				audit(
-					ctx,
-					"files.write.failed",
-					service ? auditPath(service, input.path) : input.path,
-				);
+				audit(ctx, "files.write.failed", targetOf(service, input, input.path));
 				throw error;
 			}
 		}),
@@ -376,7 +388,7 @@ export const filesRouter = router({
 				audit(
 					ctx,
 					"files.archive.failed",
-					`${service ? auditPath(service, input.dir) : input.dir} (${input.names.length} items)`,
+					`${targetOf(service, input, input.dir)} (${input.names.length} items)`,
 				);
 				throw error;
 			}
@@ -389,7 +401,7 @@ export const filesRouter = router({
 			audited(
 				ctx,
 				input.kind === "dir" ? "mkdir" : "create",
-				(service) => (service ? auditPath(service, input.path) : input.path),
+				(service) => targetOf(service, input, input.path),
 				() => filesOf(ctx, input, true),
 				async (service) => {
 					await service.create(input.path, input.kind);
@@ -435,7 +447,7 @@ export const filesRouter = router({
 				audit(
 					ctx,
 					"files.extract.failed",
-					service ? auditPath(service, input.path) : input.path,
+					targetOf(service, input, input.path),
 				);
 				throw error;
 			}
@@ -450,7 +462,7 @@ export const filesRouter = router({
 				ctx,
 				"copy",
 				(service) =>
-					`${service ? auditPath(service, input.from) : input.from} -> ${service ? auditPath(service, input.to) : input.to}`,
+					`${targetOf(service, input, input.from)} -> ${targetOf(service, input, input.to)}`,
 				() => filesOf(ctx, input, true),
 				(service) => service.copy(input.from, input.to),
 			),
@@ -464,7 +476,7 @@ export const filesRouter = router({
 				ctx,
 				"rename",
 				(service) =>
-					`${service ? auditPath(service, input.from) : input.from} -> ${service ? auditPath(service, input.to) : input.to}`,
+					`${targetOf(service, input, input.from)} -> ${targetOf(service, input, input.to)}`,
 				() => filesOf(ctx, input, true),
 				async (service) => {
 					await service.rename(input.from, input.to);
@@ -480,7 +492,7 @@ export const filesRouter = router({
 			audited(
 				ctx,
 				input.recursive ? "delete.recursive" : "delete",
-				(service) => (service ? auditPath(service, input.path) : input.path),
+				(service) => targetOf(service, input, input.path),
 				() => filesOf(ctx, input, true),
 				async (service) => {
 					await service.remove(input.path, input.recursive);

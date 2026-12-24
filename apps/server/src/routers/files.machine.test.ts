@@ -650,6 +650,43 @@ describe("files router with a machine by its UUID", () => {
 		},
 	);
 
+	test.each([
+		["machine", { machine: VM1 }, `machine ${VM1}:`],
+		["session", { session: VM, device: CONTROLLER }, `session ${VM}:`],
+		["server", { server: "srv-0a1b2c3d" }, "server srv-0a1b2c3d:"],
+	])(
+		"a change that is refused is audited as the %s's it named, not as this server's",
+		async (_what, where, prefix) => {
+			const t = await setup();
+			put(t);
+			setShells(t, "hidden");
+			const caller = t.caller;
+			for (const call of [
+				...changes(t, where),
+				() =>
+					caller.files.extract({
+						path: join(t.machine, "z.zip"),
+						target: "folder",
+						onConflict: "ask",
+						removeZip: false,
+						...where,
+					}),
+				() =>
+					caller.files.archivePrepare({
+						dir: t.machine,
+						names: ["a.txt"],
+						...where,
+					}),
+			])
+				await expect(call()).rejects.toThrow();
+			const targets = t.rows().map((r) => r.target ?? "");
+			expect(targets).toHaveLength(7);
+			for (const target of targets)
+				for (const part of target.split(" -> "))
+					expect(part.startsWith(`${prefix}${t.machine}`), target).toBe(true);
+		},
+	);
+
 	test("the ticket of a zip names the machine, so the download is made of its files", async () => {
 		const t = await setup();
 		put(t);
