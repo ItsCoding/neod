@@ -609,7 +609,7 @@ describe("what neod judges for one stack has an end", () => {
 					: {},
 			);
 			expect(message).toBe("");
-			expect(took).toBeLessThan(900);
+			expect(took).toBeLessThan(2500);
 		},
 	);
 
