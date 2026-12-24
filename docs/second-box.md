@@ -332,7 +332,7 @@ merges the layer back. It does not live in the connection: the first box tells i
 | The connection is gone for 5 minutes, or the first box is off that long | Merges by itself | No backup: "The connection to <box> was gone for more than 5 minutes, ..." |
 | The first box cannot reach it to ask for the merge | Merges by itself after 5 minutes without word | No backup: "neod could not reach <box> to merge the machine's disks; ..." |
 | Its disk gets too full | Stops the backup and merges | No backup, with how much room was left |
-| It is restarted or switched off | Merges on its way down, before libvirt stops | No backup |
+| It is restarted or switched off | Merges on its way down, before libvirt stops. The restart waits for that, at most 15 minutes; what is not merged by then, neod merges afterwards | No backup |
 | It loses power | Nothing. neod on the first box merges when the box is connected again | No backup |
 | The backup takes more than 48 hours | Merges | No backup |
 
@@ -341,8 +341,9 @@ says that it merged every disk and did so because the first box asked: else the 
 the next backup starts from the beginning.
 
 While a layer that was left behind is there, new backups, exports, moves and restores of that machine are refused until it is
-merged, as on the first box ([If something goes wrong](vm-backups.md#if-something-goes-wrong)). neod merges it when the box is
-connected, and Home says when it cannot, with the box's name; a command you have to type is typed in that box's Terminal. If
+merged, as on the first box ([If something goes wrong](vm-backups.md#if-something-goes-wrong)). A machine that is shut down
+when the second box is restarted may stay on its layer too, since the merge would have to start it. neod merges such a layer
+when the box is connected, and Home says when it cannot, with the box's name; a command you have to type is typed in that box's Terminal. If
 the second box lost power and the first box is off, the machine runs on its layer until the first box is back, and nothing
 watches the room meanwhile.
 
@@ -352,8 +353,8 @@ watches the room meanwhile.
   of a running machine's disk on the second box; into the repository also room on the first box for the staged copy; to a
   folder or share room at the destination. If a place does not fit, the backup is refused and says how much room it needs and
   how much is free; it is never saved unencrypted instead.
-- **One after another, sometimes.** While a disk is being cloned in the second box's machine storage, libvirt lets no working
-  layer be made there. The backup says "Waiting for <box>: ..." and tries again for up to 10 minutes, then fails.
+- **While a disk is cloned there.** libvirt lets no working layer be made in the second box's machine storage while a disk is
+  being cloned in it. The backup says "Waiting for <box>: ..." and tries again for up to 10 minutes, then fails.
 - **The box is off.** A scheduled backup of a machine on a box that does not answer counts as missed, not failed: it leaves no
   failed entry and is not tried again every half minute. When the box is back the backup runs, if that is within the day it was
   due; a backup that is a day late is left for the next planned time. A backup you start by hand is refused with the reason.
