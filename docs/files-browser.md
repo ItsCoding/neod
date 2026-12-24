@@ -96,6 +96,7 @@ A folded group "Volumes" between Apps and System (on the phone a section of the 
 - **A database.** A volume that a running database may be writing to is marked, and a download asks first: a file copied then may be broken or out of date. The way to save a database is the stack's backup.
 - **Who may.** The level of the **Docker** app of the network decides, not the level of Files, plus the transport rule of the terminal. Hidden: no group. View only (by default: from Tailscale): the names, no download. A volume holds app data that is read as root.
 - **How it is read.** One throwaway container per folder opened or file read, in the backup tool's image (`NEO_RESTIC_IMAGE`; without it the page says to run a backup once): the volume read-only, no network, a read-only root, only `DAC_READ_SEARCH`, `--pull never`, no Docker log. It ends by itself, is removed when the page is closed while it loads, and leftovers are removed when neod starts. So a folder takes a second or more to open.
+- **How long it takes** (measured once on a small test runner; most of it is the start of the container): a folder 0.4 s, 2,000 entries 4.3 s, a file of 300 MB 3.1 s.
 - **Limits:** 2 000 entries in a folder, 60 s for a listing, 4 listings and 2 downloads at once, 8 GiB for one file.
 - **Audit:** `volume.files.list` once per session and volume, `volume.files.download` per file.
 - **Not there:** the volumes of the second computer (its driver does not look into volumes), and no tool of the Assistant or of an API token reads them.
