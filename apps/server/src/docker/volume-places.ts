@@ -49,8 +49,8 @@ const CLOSED = {
 	network: `This volume is on a network share neod does not manage.${IN_DOCKER}`,
 	odd: `This volume is not an ordinary folder of Docker.${IN_DOCKER}`,
 	driver: `This volume belongs to another volume driver.${IN_DOCKER}`,
-	// the volume browser takes no longer name, neither in Files nor in Docker › Volumes
-	name: "Its name is too long for Files to open. Docker › Volumes can delete it.",
+	// the volume browser takes no longer name, neither here nor in Docker › Volumes, and neither can it be deleted there
+	name: "Its name is too long for Files to open.",
 } as const;
 
 /** Nothing to open instead, nothing in the way. */

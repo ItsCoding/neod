@@ -542,9 +542,7 @@ describe("a volume Files cannot name", () => {
 
 	test("says why it is not opened, where the volume browser would refuse its name", () => {
 		const [found] = places([volume(LONG)]);
-		expect(found?.closed).toBe(
-			"Its name is too long for Files to open. Docker › Volumes can delete it.",
-		);
+		expect(found?.closed).toBe("Its name is too long for Files to open.");
 		expect(places([volume("a".repeat(128))])[0]?.closed).toBeNull();
 	});
 
