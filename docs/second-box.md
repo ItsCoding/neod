@@ -404,6 +404,9 @@ All of this is there only with a second box.
   again from what was kept. A machine that both boxes define gets one button per box: the other one is shut down the normal way
   first if it runs, and only its definition is removed. It asks for the password, and it refuses when what neod sees is no longer
   what you read.
+- **Forget the move.** When the copy of a finished move was deleted, you can have the original defined again, or, for a machine
+  you deleted on purpose, forget the move. That deletes no file, but drops the saved definition: **Go back** is over, and neod
+  cannot bring the machine back. When the first box is also gone for good, forgetting is all that is offered.
 - **A settle that is cut off** (a step fails, a box drops out, neod restarts) keeps to what you chose. neod writes the choice
   down before the first step it cannot take back. At its next look it finishes exactly that once the box you chose is the only
   one that has the machine; in any other state it does nothing by itself, and Home asks again.
