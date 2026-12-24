@@ -34,13 +34,13 @@ A jump host is a saved server itself, with its own host key and sign-in. It cann
 
 ## Signing in with a key
 
-Each server gets an ed25519 key of its own, or uses one of yours from Security & keys. The line for the server's
+Each server gets an ed25519 key of its own, or uses one of yours from Keys & tokens. The line for the server's
 `authorized_keys` is `restrict,pty <key> neod-<id>`: a terminal and files, no port or agent forwarding. You add that line yourself,
 or neod adds it after signing in once with the account's password, which it does not keep, and then signs in with the key to
 see that it is there. An `authorized_keys` that is a link to
 another file is not changed.
 
-When the key of Security & keys that a server uses is deleted there, choose another one for the server; it then has to be put on
+When the key of Keys & tokens that a server uses is deleted there, choose another one for the server; it then has to be put on
 the server again. A key that neod put on a server stays there, and neod keeps it, when you later switch the server to a saved
 password; removing the server can take it off.
 

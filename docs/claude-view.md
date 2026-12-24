@@ -39,7 +39,7 @@ So the chat follows the access rules of the Terminal app (see "Who may do this" 
 
 ## Install the plugin
 
-Settings > Security & keys > **Claude Code view** lists the host and every machine with tmux. Each row says what is there:
+Settings > Terminal & Claude Code > **Claude Code view** lists the host and every machine with tmux. Each row says what is there:
 Installed, Outdated, Modified on the machine, Turned off in Claude Code, Not installed, Claude Code not found or Not reachable.
 
 - **Install** (or Update) puts neod's plugin on that machine with the `claude plugin` commands, as the machine's login user. It
@@ -74,7 +74,7 @@ Claude Code runs commands as the login user.
   working"), while you have a draft in the terminal or the terminal is in use, or while a dialog is open. It is never typed twice.
 - **Stop** presses Escape for Claude Code, only while it works.
 - **Commands.** The safe built-ins are `/usage`, `/cost`, `/context`, `/model`, `/compact` and `/clear` (`/clear` asks for a
-  confirmation), and you can add plugin commands in Settings > Security & keys > Claude Code view > "Commands the chat may
+  confirmation), and you can add plugin commands in Settings > Terminal & Claude Code > Claude Code view > "Commands the chat may
   run". `/exit`, `/quit`, `/login`, `/logout`, `/config`, `/plugin` and `/reload-plugins` can never be run from the chat, and
   neod's own `neo-` commands cannot be allowed. A command that opens a panel in the terminal instead of answering (on the
   tested version `/usage`, `/cost`, and `/model` without a name) is listed greyed out with "Opens a panel in the terminal. Run it
