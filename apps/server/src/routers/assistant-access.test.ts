@@ -405,6 +405,22 @@ describe("the OK", () => {
 		expect(await panel().list()).toEqual([]);
 	});
 
+	test("says to the panel which leave runs and in which chat; nobody else reads it or what was asked", async () => {
+		const leave = await allow(address(), { chatId: "chat-7" });
+		expect(await panel().list()).toMatchObject([
+			{ id: leave.id, chatId: "chat-7", name: "Immich", running: true },
+		]);
+		for (const over of [
+			{ apiToken: { id: "t1", name: "script" } },
+			{ assistant: { chatId: "chat-7" } },
+		]) {
+			const caller = appRouter.createCaller(ctx(over)).network.gateway
+				.assistant;
+			await expect(caller.list()).rejects.toBeDefined();
+			await expect(caller.log({ id: leave.id })).rejects.toBeDefined();
+		}
+	});
+
 	test("shows the app, and whether neod can see what it reaches", async () => {
 		const route = address();
 		expect(await panel().question({ route })).toEqual({
@@ -996,6 +1012,11 @@ describe("a request with the OK", () => {
 		expect(items[0]?.title).toMatch(
 			/^The Assistant may change things in Immich until \d\d:\d\d UTC$/,
 		);
+		expect(items[0]).toMatchObject({
+			detail:
+				"You allowed it. End it early, or see what it asked, under Access to apps.",
+			href: "/assistant/apps",
+		});
 		live.delete("s1");
 		expect(assistantAttention(service.running())).toEqual([]);
 	});

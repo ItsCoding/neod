@@ -138,7 +138,7 @@ export function assistantAttention(
 		level: "warn",
 		title: `The Assistant may change things in ${leave.name} until ${new Date(leave.expiresAt).toISOString().slice(11, 16)} UTC`,
 		detail:
-			"You allowed it. End it early with network.gateway.assistant.end; network.gateway.assistant.log says what it asked the app.",
-		href: null,
+			"You allowed it. End it early, or see what it asked, under Access to apps.",
+		href: "/assistant/apps",
 	}));
 }
