@@ -101,6 +101,8 @@ export function selfTestText(
 		return word;
 	const ran =
 		view.readAt - Math.max(0, facts.powerOnHours - test.atHours) * 3_600_000;
+	// hours no drive has been on (a wrong answer of a drive or a box) give no date
+	if (ran < 0) return word;
 	return `${word}, about ${dateText(ran, timeZone)}`;
 }
 

@@ -19,6 +19,7 @@ import {
 	dateText,
 	dayWords,
 	perDayText,
+	whenText,
 	writtenText,
 } from "./health-format";
 
@@ -78,6 +79,7 @@ export function HealthNotice({
 	view: DriveHealthView;
 	explained: boolean;
 }) {
+	const timeZone = useHostInfo().data?.timeZone;
 	if (view.health === "failing")
 		return (
 			<Banner
@@ -90,7 +92,14 @@ export function HealthNotice({
 		);
 	if (view.health === "warning")
 		return <Banner kind="warn">{view.text}</Banner>;
-	if (view.health === "asleep") return <p className="drv-note">{view.text}</p>;
+	if (view.health === "asleep")
+		return (
+			<p className="drv-note">
+				{view.readAt === null
+					? view.text
+					: `Asleep, last read ${whenText(view.readAt, timeZone).replace(/^on /, "")}. neod does not wake it.`}
+			</p>
+		);
 	if (view.health === "nodata" && !explained)
 		return (
 			<p className="drv-note">{`${view.text} neod still counts what is written to it.`}</p>
@@ -170,6 +179,9 @@ export function DriveTiles({
 	const perDay = perDayText(view);
 	const timeZone = useHostInfo().data?.timeZone;
 	const { estimate } = view;
+	// a drive that sleeps, or could not be read, keeps its last values: its temperature is not the one of now
+	const readAt =
+		view.state === null || view.state === "ok" ? null : view.readAt;
 	return (
 		<dl className="drv-tiles">
 			<Tile
@@ -241,22 +253,24 @@ export function DriveTiles({
 			</Tile>
 			<Tile
 				label="Temperature"
-				none={away !== null || temperature === null}
+				none={away !== null || readAt !== null || temperature === null}
 				value={
-					away !== null
+					away !== null || readAt !== null
 						? "Unknown"
 						: temperature === null
 							? "Not reported"
 							: `${temperature} °C`
 				}
 			>
-				{away === null ? null : (
+				{away !== null ? (
 					<em>
 						{away.why === "offline"
 							? "the box is off"
 							: "the box is being updated"}
 					</em>
-				)}
+				) : readAt !== null ? (
+					<em>{`last read ${whenText(readAt, timeZone).replace(/^on /, "")}`}</em>
+				) : null}
 			</Tile>
 		</dl>
 	);

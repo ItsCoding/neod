@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { createJobWatch } from "@/test/job-watch";
 import { renderNative } from "@/test/render-native";
+import { driveFacts } from "./health-format";
 
 // Disk > Drives with the drive health, in every situation of the approved page: healthy, worn, failing, not in use, no wear
 // figure, two days counted, a second box that is away, and one without the tool.
@@ -514,6 +515,40 @@ describe("Disk > Drives, health", () => {
 		expect(within(here).queryByText("Wear")).toBeNull();
 	});
 
+	it("shows no old temperature as current when the last reading failed", async () => {
+		answer(
+			[view({ over: { state: "failed", readAt: at(1, 21, 40) } })],
+			boxes(false),
+		);
+		const { frame } = await open();
+		const here = await cardOf(frame, "Drives");
+		expect(within(here).queryByText("38 °C")).toBeNull();
+		expect(within(here).getByText("Unknown")).toBeTruthy();
+		expect(within(here).getByText("last read yesterday at 21:40")).toBeTruthy();
+	});
+
+	it("takes absurd hours of a drive without breaking, and the larger count of failed reads", () => {
+		const base = view();
+		const facts = base.facts as NonNullable<typeof base.facts>;
+		const odd = {
+			...base,
+			facts: {
+				...facts,
+				mediaErrors: null,
+				uncorrectable: 0,
+				reportedUncorrectable: 150,
+				powerOnHours: Number.MAX_SAFE_INTEGER,
+				selfTest: { passed: true, atHours: 0 },
+			},
+		};
+		expect(driveFacts(odd, "UTC")).toEqual(
+			expect.arrayContaining([
+				{ k: "Failed reads and writes", value: "150" },
+				{ k: "Last self-test", value: "Passed" },
+			]),
+		);
+	});
+
 	it("a box that is away keeps its values, marked as old", async () => {
 		const read = at(1, 21, 40);
 		answer(
@@ -536,13 +571,28 @@ describe("Disk > Drives, health", () => {
 	it("a sleeping drive says so; a box being updated says that", async () => {
 		const asleep = "The drive is asleep. neod does not wake it.";
 		answer(
-			[view({ health: "asleep", text: asleep }), view({ box: BOX })],
+			[
+				view({
+					health: "asleep",
+					text: asleep,
+					over: { state: "asleep", readAt: at(1, 14, 5) },
+				}),
+				view({ box: BOX }),
+			],
 			boxes(true, { away: { why: "updating", lastAt: null } }),
 		);
 		const { frame } = await open();
 		const here = await cardOf(frame, "Drives on neo-host");
 		expect(within(here).getByText("Asleep")).toBeTruthy();
-		expect(within(here).getByText(asleep)).toBeTruthy();
+		expect(
+			within(here).getByText(
+				"Asleep, last read yesterday at 14:05. neod does not wake it.",
+			),
+		).toBeTruthy();
+		// what was measured then is not the temperature of now
+		expect(within(here).queryByText("38 °C")).toBeNull();
+		expect(within(here).getByText("Unknown")).toBeTruthy();
+		expect(within(here).getByText("last read yesterday at 14:05")).toBeTruthy();
 		const second = await cardOf(frame, "Drives on box-2");
 		expect(within(second).getByText("box-2 is being updated")).toBeTruthy();
 		expect(
