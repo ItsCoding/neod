@@ -31,7 +31,7 @@ describe("scripts/ci-heavy-summary.sh", () => {
 		const r = run(green);
 		expect(r.status).toBe(0);
 		expect(r.out).toContain(
-			"All unit, web, state-lock, Takeout worker, real-host and e2e jobs succeeded",
+			"All unit, web, state-lock, Python worker, real-host and e2e jobs succeeded",
 		);
 	});
 
@@ -39,7 +39,7 @@ describe("scripts/ci-heavy-summary.sh", () => {
 		["UNIT", "unit and contract shards"],
 		["WEB", "web shards"],
 		["STATE_LOCK", "state-lock tests"],
-		["TAKEOUT", "Takeout worker tests"],
+		["TAKEOUT", "Python worker tests"],
 		["RELEASE", "release build"],
 		["REAL_HOST", "real-host shards"],
 		["E2E", "e2e jobs"],
