@@ -58,6 +58,13 @@
 .db-lane-count {
 	font-variant-numeric: tabular-nums;
 }
+/* What is clicked for itself lies above the button that opens the card. */
+.db-card-more,
+.db-card a,
+.db-card-value button {
+	position: relative;
+	z-index: 1;
+}
 .db-lane-more,
 .db-card-more {
 	display: grid;
@@ -176,13 +183,6 @@
 .db-card-open:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: -2px;
-}
-/* What is clicked for itself lies above the button that opens the card. */
-.db-card-more,
-.db-card a,
-.db-card-value button {
-	position: relative;
-	z-index: 1;
 }
 .db-newcard {
 	padding: 6px 8px;
