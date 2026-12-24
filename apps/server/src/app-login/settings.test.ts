@@ -289,9 +289,7 @@ describe("the ports that reach an app past the gateway", () => {
 			expect.objectContaining({
 				id: "app-login-pass",
 				level: "warn",
-				detail: expect.stringContaining(
-					"sudo neo app-login rotate-key --now",
-				),
+				detail: expect.stringContaining("sudo neo app-login rotate-key --now"),
 			}),
 		]);
 		// neod reads secret.key at its start only, and the recovered one opens the old key again

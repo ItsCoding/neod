@@ -30,8 +30,7 @@ function world(options: { vaultKey?: boolean } = {}) {
 		options.vaultKey === false ? undefined : randomBytes(32),
 	);
 	/** Another program on the same database: the command line, or neod with another `secret.key`. */
-	const open = (store = secrets) =>
-		createPassKeys(db, store, () => clock.now);
+	const open = (store = secrets) => createPassKeys(db, store, () => clock.now);
 	const rows = () => db.select().from(appPassKey).all();
 	const keys = open();
 	const listed = () => keys.published().keys.map((k) => k.kid);

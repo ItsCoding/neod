@@ -374,9 +374,7 @@ function parseAppLogin(
 		given.set(name, rest[i + 1] as string);
 	}
 	const email = given.get("--email");
-	return email === undefined
-		? null
-		: { sub, email, name: given.get("--name") };
+	return email === undefined ? null : { sub, email, name: given.get("--name") };
 }
 
 const MAX_DISPLAY_NAME = 100;
@@ -398,9 +396,7 @@ function setOwnerDetails(
 		name !== undefined &&
 		(name.length > MAX_DISPLAY_NAME || /\p{Cc}/u.test(name))
 	) {
-		io.err(
-			`A name is one line of at most ${MAX_DISPLAY_NAME} characters.`,
-		);
+		io.err(`A name is one line of at most ${MAX_DISPLAY_NAME} characters.`);
 		return EXIT.failed;
 	}
 	return db.$client.transaction(() => {

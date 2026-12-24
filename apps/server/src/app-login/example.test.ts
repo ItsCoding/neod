@@ -168,8 +168,6 @@ describe("the example check", () => {
 	});
 
 	test("the docs show the example as it is", () => {
-		expect(readFileSync(DOCS, "utf8")).toContain(
-			readFileSync(EXAMPLE, "utf8"),
-		);
+		expect(readFileSync(DOCS, "utf8")).toContain(readFileSync(EXAMPLE, "utf8"));
 	});
 });

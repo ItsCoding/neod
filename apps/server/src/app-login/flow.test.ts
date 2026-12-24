@@ -1153,7 +1153,9 @@ describe("the signed pass", () => {
 		const browser = w.browser();
 		await signInTo(browser);
 		const other = await browser.go(appUrl("/", APP2));
-		await expect(verify(w, other.pass, w.clients.grafana)).resolves.toBeDefined();
+		await expect(
+			verify(w, other.pass, w.clients.grafana),
+		).resolves.toBeDefined();
 		await expect(
 			verify(w, other.pass, w.clients.immich),
 		).rejects.toMatchObject({ claim: "aud" });
@@ -1178,7 +1180,9 @@ describe("the signed pass", () => {
 		const browser = w.browser();
 		await signInTo(browser);
 		const known = await browser.request(appUrl("/api/x"));
-		await expect(verify(w, known.pass, w.clients.immich)).resolves.toBeDefined();
+		await expect(
+			verify(w, known.pass, w.clients.immich),
+		).resolves.toBeDefined();
 	});
 
 	test("none while a direct port holds the identity back", async () => {
