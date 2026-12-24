@@ -1711,6 +1711,40 @@ describe("security kernels", () => {
 		]);
 	});
 
+	test.each([true, false])(
+		"a held kernel is said as held in the summary, also when the host may not reboot (allowed: %s)",
+		async (allowReboot) => {
+			const held = "/boot has 20 MB free.";
+			const alone = await rig({
+				packages: [],
+				kernels: [kernel(held)],
+				overrides: { allowReboot },
+			}).go();
+			expect(alone.summary).toBe(`Nothing was installed. ${held}`);
+
+			const t = rig({
+				packages: [pkg("curl")],
+				kernels: [kernel(held)],
+				overrides: { allowReboot },
+			});
+			const out = await t.go();
+			expect(out.summary).toContain(`A security kernel is held: ${held}`);
+			expect(t.held).toEqual([
+				{ what: "linux-image-amd64", reason: "other", detail: held },
+			]);
+
+			// beside something that does wait for a permission, the kernel is not counted among those
+			const both = await rig({
+				packages: [pkg("docker-ce")],
+				kernels: [kernel(held)],
+				overrides: { allowReboot },
+			}).go();
+			expect(both.summary).toBe(
+				`1 update waits for your permission: docker-ce. A security kernel is held: ${held}`,
+			);
+		},
+	);
+
 	test("when the only thing waiting is a blocked kernel the summary says why, not that a permission is missing", async () => {
 		const t = rig({
 			packages: [],
@@ -1735,7 +1769,9 @@ describe("security kernels", () => {
 		});
 		const out = await t.go();
 		expect(out.outcome).toBe("held");
-		expect(out.summary).toBe("Nothing was installed: 1 update was held back");
+		expect(out.summary).toBe(
+			"Nothing was installed: 1 update was held back. A security kernel is held: linux-image-amd64 is on hold (apt-mark hold), so the new kernel is not installed.",
+		);
 		expect(t.held[0]?.detail).toMatch(/on hold/);
 		expect(t.calls).not.toContain("reboot");
 	});

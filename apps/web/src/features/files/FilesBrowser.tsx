@@ -427,7 +427,8 @@ export function FilesBrowser({
 		const queryKey = api.listKey(dir);
 		await queryClient.refetchQueries({ queryKey, exact: true });
 		const error = queryClient.getQueryState(queryKey)?.error;
-		if (error && api.refused(error)) return;
+		// also a "busy" listing that gave up because the place is down
+		if (error && (api.refused(error) || api.down())) return;
 		if (home.isError) void home.refetch();
 		then?.();
 	};

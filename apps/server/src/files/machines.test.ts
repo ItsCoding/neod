@@ -655,7 +655,7 @@ describe("whether a machine's files can be opened", () => {
 			"ssh: connect to host 192.168.1.41 port 22: Connection refused";
 		expect(await state()).toMatchObject({
 			state: "unreachable",
-			text: "Connection refused. Check that its ssh server is on and listens on that port.",
+			text: "Connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
 		});
 	});
 

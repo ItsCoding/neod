@@ -173,8 +173,20 @@ describe("host row", () => {
 				packages: [pkg("a")],
 				kernels: [{ ...kernel, held: "/boot has 20 MB free." }],
 			},
-			"1 update · a security kernel waits",
+			"1 update · a security kernel is held: /boot has 20 MB free",
 			"security",
+		],
+		[
+			"a security kernel that is updated in place (one of the packages)",
+			{ packages: [pkg("linux-image-amd64", true)], kernels: [kernel] },
+			"1 update (1 security)",
+			"security",
+		],
+		[
+			"a newer kernel with security fixes under it",
+			{ packages: [], manualKernels: [{ ...manual, security: true }] },
+			"A newer kernel with security fixes waits: sudo apt upgrade",
+			"ok",
 		],
 		[
 			"a newer kernel of the main archive alone, which is no security update",

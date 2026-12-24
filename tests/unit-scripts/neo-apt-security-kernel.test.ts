@@ -416,7 +416,7 @@ describe("neo-apt-security-kernel.sh", () => {
 		},
 	);
 
-	test("an older security kernel under a newer one of the main archive: the newer one is named", () => {
+	test("a newer security kernel under a newer one of the main archive: the line says that security fixes wait", () => {
 		put(
 			`policy-${META}`,
 			policyOf(META, OLD, NEW, [
@@ -426,10 +426,24 @@ describe("neo-apt-security-kernel.sh", () => {
 			]),
 		);
 		expect(run("check").lines).toEqual([
-			`neo-kernel-manual: ${META} ${OLD} ${NEW}`,
+			`neo-kernel-manual: ${META} ${OLD} ${NEW} security`,
 		]);
 		expect(run("install").lines).toEqual([]);
 		expect(argv()).toEqual([]);
+	});
+
+	test("the installed kernel is the security archive's newest: a newer one of the main archive carries no mark", () => {
+		put(
+			`policy-${META}`,
+			policyOf(META, OLD, NEW, [
+				{ version: NEW, sources: [MAIN] },
+				{ version: OLD, sources: [SECURITY], installed: true },
+				{ version: "6.12.30-1", sources: [SECURITY] },
+			]),
+		);
+		expect(run("check").lines).toEqual([
+			`neo-kernel-manual: ${META} ${OLD} ${NEW}`,
+		]);
 	});
 
 	test("a newer kernel of the main archive for a meta package on hold is not named", () => {
@@ -581,8 +595,9 @@ describe("neo-apt-security-kernel.sh", () => {
 		(state) => {
 			put("states", `installed ok bash\n${state}\n`);
 			// apt-daily-upgrade at work looks the same from here, so the sentence says both
+			// no promise: auto-update may be off, or not allowed to reboot
 			refused(
-				/did not finish, or another one is running.*sudo dpkg --configure -a/,
+				/did not finish, or another one is running.*sudo dpkg --configure -a.*the kernel can be installed\.$/,
 			);
 		},
 	);

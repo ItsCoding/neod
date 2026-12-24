@@ -466,7 +466,7 @@ describe("security updates, reboot, history, attention", () => {
 		);
 		// the switch is gone: the text points to Maintenance, where auto-update lives
 		expect(r.apt.attention()[1]?.detail).toBe(
-			"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update). A security kernel is installed by auto-update when it may reboot this host, or with sudo apt upgrade.",
+			"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update). Auto-update installs a security kernel only when the host is set to update by itself and may reboot; otherwise sudo apt upgrade installs it, and it runs after the next reboot.",
 		);
 		expect(r.apt.attention()[1]?.href).toBe("/maintenance");
 		r.clock.t += 8 * 24 * HOUR;
@@ -1003,5 +1003,35 @@ describe("kernels on Home", () => {
 		expect(r.apt.attention()).toEqual([]);
 		expect(r.apt.waiting()).toBe(0);
 		expect((await r.apt.status()).lastCheck?.manualKernels).toHaveLength(1);
+	});
+});
+
+describe("a held security kernel on Home", () => {
+	const log = (simulate: string, held: boolean) =>
+		`== update ==\n== simulate ==\n${simulate}== uris ==\n== kernel ==\nneo-kernel-waiting: linux-image-amd64 6.12.38-1 6.12.48-1 linux-image-6.12.48+deb13-amd64\n${held ? "neo-kernel-held: linux-image-amd64 /boot has 20 MB free. Make room first.\n" : ""}== end ==\n`;
+
+	test("is said as held, with the script's sentence and no promise", async () => {
+		const r = mk();
+		r.helper.apt.setCheckLog(log("", true));
+		await checked(r);
+		expect(r.apt.attention()).toMatchObject([
+			{
+				title: "A security kernel is held",
+				detail: "/boot has 20 MB free. Make room first.",
+			},
+		]);
+	});
+
+	test("a kernel updated in place counts once, as a package", async () => {
+		const r = mk();
+		r.helper.apt.setCheckLog(
+			log(
+				"Inst linux-image-amd64 [6.12.38-1] (6.12.48-1 Debian-Security:13/stable-security [amd64])\n",
+				false,
+			),
+		);
+		await checked(r);
+		expect(r.apt.waiting()).toBe(1);
+		expect(r.apt.attention()[0]?.title).toBe("1 security update waiting");
 	});
 });

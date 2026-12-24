@@ -94,15 +94,14 @@ function Node(props: NodeProps) {
 			{open ? (
 				<ul role="group">
 					{listing.isPending ? (
-						props.hold ? null : (
-							<li
-								role="none"
-								className="fb-ti-note"
-								style={{ paddingLeft: 30 + depth * 14 }}
-							>
-								Loading…
-							</li>
-						)
+						<li
+							role="none"
+							className="fb-ti-note"
+							style={{ paddingLeft: 30 + depth * 14 }}
+						>
+							{/* held: nothing is asked while the folder on screen is not answered */}
+							{props.hold ? "Not read yet" : "Loading…"}
+						</li>
 					) : listing.isError ? (
 						<li
 							role="none"

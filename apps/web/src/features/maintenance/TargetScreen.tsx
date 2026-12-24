@@ -1,4 +1,4 @@
-import type { OverviewRow } from "@neo/shared";
+import { kernelsBeside, type OverviewRow } from "@neo/shared";
 import { type ReactNode, useRef } from "react";
 import type { IconName } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
@@ -90,8 +90,8 @@ function HostHero({
 }) {
 	const apt = useAptStatus();
 	const packages = apt.data?.lastCheck?.packages ?? [];
-	// a security kernel is only kept back, so it is in none of the packages
-	const kernels = apt.data?.lastCheck?.kernels?.length ?? 0;
+	// a security kernel is only kept back, so it is in none of the packages (but one that is updated in place)
+	const kernels = kernelsBeside(packages, apt.data?.lastCheck?.kernels).length;
 	return (
 		<HeroOf
 			row={row}

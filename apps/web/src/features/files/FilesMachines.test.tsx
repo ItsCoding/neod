@@ -1730,6 +1730,39 @@ describe("what the review of the screens asked for", () => {
 		).toHaveLength(1);
 	});
 
+	it("a folder unfolded while the machine refuses says that it was not read", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openMachine();
+		const tree = within(frame).getByRole("tree", { name: "Folders" });
+		api.list.mockRejectedValue(unavailable(true));
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await within(frame).findAllByText(/cannot be listed now/);
+		await user.click(within(tree).getByRole("button", { name: "Expand /" }));
+		expect(await within(tree).findByText("Not read yet")).toBeTruthy();
+	});
+
+	it("'Refresh' goes no further when a busy listing gave up because the machine is down", async () => {
+		// with the tree unfolded there are other folders that could be asked
+		const { frame, user } = await unfolded();
+		// an upload that is refused: the machine is down, the folder on screen is not asked by it
+		api.stat.mockRejectedValue(unavailable(true));
+		await user.upload(
+			within(frame).getByTestId("fb-picker"),
+			new File(["x"], "up.txt"),
+		);
+		await within(frame).findAllByText(/cannot be listed now/);
+		api.list.mockClear();
+		api.list.mockRejectedValue(
+			trpcError("vm-web is busy; try again in a moment", "UNAVAILABLE"),
+		);
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		// longer than the wait between two tries of a busy call
+		await pause(1300);
+		expect(
+			new Set(api.list.mock.calls.map(([i]) => (i as { path: string }).path)),
+		).toEqual(new Set([DEV]));
+	});
+
 	it("another account seen when the tab comes back: one folder is asked first", async () => {
 		await unfolded();
 		api.list.mockRejectedValue(unavailable(true));
@@ -1747,7 +1780,7 @@ describe("what the review of the screens asked for", () => {
 		api.machine.mockResolvedValue(
 			view({
 				state: "unreachable",
-				text: "Connection refused. Check that its ssh server is on and listens on that port.",
+				text: "Connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
 			}),
 		);
 		const { frame } = await open();
