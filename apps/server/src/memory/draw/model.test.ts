@@ -158,6 +158,14 @@ describe("the monthly limit", () => {
 		expect(fake.requests()).toEqual([]);
 	});
 
+	test("says whether all the calls of a session still fit", () => {
+		const s = setup({ limitUsd: 1 });
+		s.spend(800_000);
+		// each call could cost a little over $0.08
+		expect(s.model.affords([call, call])).toBe(true);
+		expect(s.model.affords([call, call, call])).toBe(false);
+	});
+
 	test("counts Memory's own calls only", async () => {
 		const s = setup({ limitUsd: 1 });
 		s.usage.recordMaintenance(

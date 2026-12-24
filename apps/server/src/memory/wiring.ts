@@ -8,6 +8,7 @@ import {
 } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
+import type { Usage } from "../assistant/usage.js";
 import type { Db } from "../db/open.js";
 import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
@@ -23,6 +24,9 @@ import {
 	type DecisionLog,
 } from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
+import { createDrawModel, type DrawModel } from "./draw/model.js";
+import { createDrawQueue, type DrawQueue } from "./draw/queue.js";
+import { readDrawSettings } from "./draw/settings.js";
 import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
 import { createFacts, type Facts } from "./facts/store.js";
@@ -108,7 +112,25 @@ export interface MemoryDeps {
 	 * Fetches the search model. Absent: nothing is downloaded, and the index has what it needs (the mock host's stand-in).
 	 */
 	fetch?: typeof fetch;
+	/**
+	 * What drawing facts needs: the Assistant's key and cost meter. Absent: nothing is ever drawn. `model` stands in for the
+	 * API (the mock host, tests).
+	 */
+	draw?: {
+		apiKey(): string | undefined;
+		usage: Pick<Usage, "recordMemory" | "sourceMonthMicros">;
+		baseURL?: string;
+		fetch?: typeof fetch;
+		model?: DrawModel;
+	};
 }
+
+/** Without the parts to draw with. */
+const NO_DRAWING: DrawModel = {
+	ready: () => "off",
+	affords: () => false,
+	draw: async () => ({ ok: false, code: "off" }),
+};
 
 /** The free bytes of the disk `path` is on. */
 const freeOn = async (path: string) => {
@@ -131,6 +153,8 @@ export interface Memory {
 	raw: RawStore;
 	/** The short facts neod keeps, with their history. */
 	facts: Facts;
+	/** Drawing facts from sessions: the model and what waits for it. */
+	draw: { model: DrawModel; queue: DrawQueue };
 	places: MemoryLocations;
 	/** The raw folder on neod's disk and the ones beside it (deletions, index, model). */
 	dirs: ReturnType<typeof memoryDirs>;
@@ -371,6 +395,28 @@ export function createMemory(deps: MemoryDeps): Memory {
 	const listed = () =>
 		applied && (!devices.known() || decisions.state() === "ok");
 	const open = () => listed() && !restore.pending();
+	const drawing = deps.draw;
+	const drawModel: DrawModel = !drawing
+		? NO_DRAWING
+		: (drawing.model ??
+			createDrawModel({
+				apiKey: drawing.apiKey,
+				settings: () => readDrawSettings(db),
+				usage: drawing.usage,
+				baseURL: drawing.baseURL,
+				fetch: drawing.fetch,
+				log,
+			}));
+	const queue = createDrawQueue({
+		db,
+		raw,
+		facts,
+		model: drawModel,
+		clock,
+		open,
+		deleted: () => deletedOf(decisions),
+		log,
+	});
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
 	let started = false;
@@ -458,6 +504,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		projects,
 		raw,
 		facts,
+		draw: { model: drawModel, queue },
 		places,
 		dirs,
 		decisions,
@@ -508,10 +555,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 				indexer.start();
 			}
 			void deleted.then(goOn).catch(failed("memory: a move could not go on"));
+			queue.start();
 		},
 		stop() {
 			stopped = true;
 			clearTimeout(retry);
+			queue.stop();
 			keep.stop();
 			indexer?.stop();
 			model.stop();
@@ -527,6 +576,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			open,
 			limits: deps.limits,
 			log,
+			delivered: queue.delivered,
 			stored(session) {
 				for (const listener of listeners)
 					try {

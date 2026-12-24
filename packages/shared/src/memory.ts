@@ -188,6 +188,8 @@ const rowShape = {
 	cut: z.literal(true).optional(),
 	/** Which of several agents of the session wrote it; absent for the main one. */
 	lane: z.string().min(1).max(100).optional(),
+	/** A message no person typed: a program sent it (`claude -p`, the SDK). */
+	typed: z.literal(false).optional(),
 };
 
 const checkRow = (
@@ -334,6 +336,8 @@ export const RowsRequest = z.strictObject({
 	session: MemoryId,
 	title: MemoryTitle.optional(),
 	rows: z.array(MemoryRow).max(MEMORY_ROWS_MAX),
+	/** No person types in this session. Once said of a session, it stays. */
+	interactive: z.literal(false).optional(),
 	/** How many rows of approved projects still wait on the computer after this request. */
 	waiting: z.number().int().min(0).max(MEMORY_WAITING_MAX).optional(),
 });

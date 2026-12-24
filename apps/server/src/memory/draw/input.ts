@@ -55,7 +55,11 @@ function itemOf(row: MemoryViewRow, interactive: boolean): Item | null {
 		default: {
 			// a message that was cut may have lost the start of a pasted block: nobody's words then
 			const typed =
-				kind === "message" && interactive && !row.lane && row.cut !== true;
+				kind === "message" &&
+				interactive &&
+				!row.lane &&
+				row.cut !== true &&
+				row.typed !== false;
 			return {
 				row: {
 					number,

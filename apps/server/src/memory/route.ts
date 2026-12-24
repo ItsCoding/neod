@@ -105,6 +105,8 @@ export interface MemoryRouteDeps {
 	open(): boolean;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
+	/** The same, for drawing facts: when the session is due, and whether a person types in it. */
+	delivered?(session: string, interactive: boolean): void;
 	/** Whether a browser's `Origin` is one of the panel's own. A request without one is not a browser's. */
 	originAllowed(origin: string | undefined): boolean;
 	peerAddress?: (request: IncomingMessage) => string | undefined;
@@ -308,8 +310,10 @@ export function registerMemoryRoute(
 				allowed,
 				onStored: () => rename(session.id),
 			});
-			if (result.stored > 0) deps.stored({ id: session.id, projectId });
-			else if (allowed()) rename(session.id);
+			if (result.stored > 0) {
+				deps.delivered?.(session.id, request.data.interactive !== false);
+				deps.stored({ id: session.id, projectId });
+			} else if (allowed()) rename(session.id);
 			return reply.send(result satisfies RowsReply);
 		} catch (error) {
 			if (!(error instanceof MemoryStopped)) throw error;
