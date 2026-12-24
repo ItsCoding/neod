@@ -356,6 +356,9 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 
 		it("restore-self brings neo back with its owner after the database was wiped, with the password on standard input", async () => {
 			const keyBefore = sh(`sha256sum ${STATE}/secret.key`).split(" ")[0];
+			// the session in use is in this backup, so its refusal after the restore is the restore's doing
+			const last = await host.api.job(backupNow().jobId, 10 * MINUTES);
+			expect(last.state, last.message).toBe("succeeded");
 			sh("systemctl stop neo.service");
 			sh(
 				`rm -f ${STATE}/neo.db ${STATE}/neo.db-wal ${STATE}/neo.db-shm ${STATE}/secret.key`,
