@@ -858,6 +858,15 @@ describe("box-2", () => {
 		expect(t.view("nvme0n1")).toMatchObject({ health: "healthy", state: "ok" });
 	});
 
+	test("Check now does not say a box did not answer when its answer could not be read", async () => {
+		const t = make({ boxes: true });
+		await t.service.refresh("box-0123abcd", "all");
+		t.link.raw = true;
+		await expect(
+			t.service.check("box-0123abcd", t.key("nvme0n1", "box-0123abcd")),
+		).rejects.toThrow("box-2 gave an answer neod cannot read");
+	});
+
 	test("Check now passes on what the box said when it did answer", async () => {
 		const t = make({ boxes: true });
 		await t.service.refresh("box-0123abcd", "all");
