@@ -1,7 +1,13 @@
 import { and, eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { createSoftAuthenticator } from "../../test/webauthn.js";
-import { appGrant, appPasskey, appSession, audit } from "../db/schema.js";
+import {
+	appGrant,
+	appPasskey,
+	appSession,
+	audit,
+	signinFailure,
+} from "../db/schema.js";
 import { GUEST_CSP } from "./guest-host.js";
 import { GUEST_SCRIPT } from "./guest-script.js";
 import { GUEST_COOKIE } from "./guest-sessions.js";
@@ -313,6 +319,17 @@ describe("a post to the sign-in host", () => {
 		expect((await open(secret, other)).status).toBe(200);
 		w.clock.now += 15 * 60_000 + 1;
 		expect((await open(secret)).status).toBe(200);
+	});
+
+	// the owner's sign-in counts its own tries (`auth/signin-limit.ts`); nothing done here may make the owner wait
+	test("counts its tries apart from the owner's sign-in", async () => {
+		const w = await world();
+		const browser = w.browser({ signedIn: false });
+		for (let i = 0; i < 12; i++)
+			await browser.post(at("/guest/invite/open"), { secret: UNKNOWN });
+		for (let i = 0; i < 3; i++)
+			await passkeySignIn(browser, createSoftAuthenticator());
+		expect(w.db.select().from(signinFailure).all()).toEqual([]);
 	});
 });
 
