@@ -15,6 +15,7 @@ import {
 	type InternalName,
 	InternalRemoveInput,
 	InternalUpdateInput,
+	kernelHoldText,
 	MachineHostnameAddInput,
 	Placement,
 	RouteAuth,
@@ -232,8 +233,10 @@ const summaries: Record<Section, Summary> = {
 			apt: {
 				available: apt.available,
 				running: apt.running?.kind ?? null,
-				rebootRequired: apt.reboot.required,
+				// while the kernel holds reboots, none is advised: the reason is in `kernelHold` instead
+				rebootRequired: apt.reboot.required && !apt.kernelHold,
 				rebootPackages: apt.reboot.packages,
+				kernelHold: apt.kernelHold ? kernelHoldText(apt.kernelHold) : null,
 				lastCheck: apt.lastCheck && {
 					checkedAt: apt.lastCheck.checkedAt,
 					upgradable: apt.lastCheck.packages.length,

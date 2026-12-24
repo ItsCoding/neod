@@ -5,10 +5,50 @@ import {
 	AptStatusResult,
 	AptUnit,
 	isKernelPackage,
+	isNewerKernel,
+	kernelHoldText,
 	rebootAlsoRestarts,
 	rebootReason,
 	workloadReason,
 } from "./updates.js";
+
+describe("a kernel that holds automatic reboots", () => {
+	test("boot menu order: the higher version whatever the flavour, then the flavour as sort -V has it", () => {
+		const order = [
+			"6.12.48+deb13-amd64",
+			"6.12.48+deb13-cloud-amd64",
+			"6.12.48+deb13-rt-amd64",
+			"6.12.57+deb13-amd64",
+		];
+		for (const [i, a] of order.entries())
+			for (const [j, b] of order.entries())
+				expect(isNewerKernel(a, b), `${a} > ${b}`).toBe(i > j);
+	});
+
+	test("the words say what is wrong; only the incomplete one says what to run, and none asks for a reboot", () => {
+		const running = "6.12.38+deb13-amd64";
+		const newest = "6.12.48+deb13-amd64";
+		const notUsed = kernelHoldText({ why: "not-used", running, newest });
+		const incomplete = kernelHoldText({ why: "incomplete", running, newest });
+		const unreadable = kernelHoldText({
+			why: "unreadable",
+			running,
+			newest: null,
+		});
+		expect(notUsed.detail).toContain("the last start did not use it");
+		expect(incomplete.title).toBe(
+			`Do not reboot: kernel ${newest} has no initramfs`,
+		);
+		expect(incomplete.detail).toContain(
+			`sudo dpkg-reconfigure linux-image-${newest}`,
+		);
+		expect(unreadable.detail).toContain("neod cannot list /boot");
+		for (const text of [notUsed, incomplete, unreadable])
+			expect(`${text.title} ${text.detail}`).not.toMatch(
+				/reboot is (waiting|needed)|reboot the host/i,
+			);
+	});
+});
 
 describe("the apt units of auto-update", () => {
 	test("the three new units are in the enum, in the run kinds and in the status", () => {

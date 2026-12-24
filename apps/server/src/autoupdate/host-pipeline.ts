@@ -3,8 +3,10 @@ import {
 	type AptKernelUpdate,
 	type AptPackage,
 	type AptRun,
+	type KernelHold,
 	type KernelLines,
 	kernelFlavour,
+	kernelHoldText,
 	kernelReleaseOf,
 	type MachineState,
 	parseKernelLines,
@@ -81,14 +83,10 @@ export interface HostPipelineDeps {
 	/** `uname -r` of the running kernel. */
 	kernelRelease?(): string;
 	/**
-	 * A kernel in `/boot` newer than the running one that the last start did not use, or that has no initramfs
-	 * (`AptService.kernelHold`): the run then never reboots by itself, whatever asked for the reboot.
+	 * A newer kernel in `/boot` that the last start did not use or that has no initramfs, or a `/boot` that cannot be read
+	 * (`AptService.kernelHold`): the run then never reboots by itself, whatever asked for the reboot, and asks nobody to.
 	 */
-	kernelHold(): {
-		running: string;
-		newest: string;
-		incomplete: boolean;
-	} | null;
+	kernelHold(): KernelHold | null;
 	audit(action: string, target: string): void;
 }
 
@@ -507,6 +505,31 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			kernelPending ||
 			kernelsInstalled.length > 0;
 		if (!needed) return { outcome: "updated", summary: cut(installed()) };
+
+		// Before every way out that asks for a reboot: whatever wants one (a library, needrestart, the flag, a kernel of this
+		// run), it would start the first kernel of the boot menu. One that the last start did not use may be why the owner had to
+		// choose the older one, and one without its initramfs does not start at all. Not by itself, and nobody is asked to.
+		const hold = d.kernelHold();
+		if (hold) {
+			const { why, newest } = hold;
+			rec.held({
+				what: "Kernel",
+				reason: "other",
+				detail: cut(kernelHoldText(hold).detail, 500),
+			});
+			const because =
+				why === "unreadable"
+					? "no reboot: /boot cannot be read"
+					: why === "incomplete"
+						? `do not reboot: kernel ${newest} has no initramfs`
+						: `no reboot: the last start did not use kernel ${newest}`;
+			return {
+				outcome: "updated",
+				summary: cut(installed(`, ${because}`)),
+				level: "warn",
+			};
+		}
+
 		if (!settings.allowReboot) {
 			rec.held({
 				what: "Reboot",
@@ -543,33 +566,6 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 				summary: cut(
 					installed(", a reboot is waiting for you (unlock needed)"),
 				),
-				rebootWaiting: true,
-			};
-		}
-
-		// Whatever asked for the reboot (a library, needrestart, the flag, a kernel of this run), it would start the newest kernel
-		// in `/boot`. One that the last start did not use may be why the owner had to choose the older one: not by itself again.
-		const hold = d.kernelHold();
-		if (hold) {
-			const { running, newest, incomplete } = hold;
-			rec.held({
-				what: "Reboot",
-				reason: "other",
-				detail: cut(
-					incomplete
-						? `This computer runs kernel ${running} and the installed ${newest} has no initramfs, so it would not start and auto-update does not reboot; run sudo dpkg --configure -a or sudo update-initramfs -c -k ${newest} first.`
-						: `This computer runs kernel ${running} although ${newest} was installed before the last start, so auto-update does not reboot; try it with Reboot while you can reach the boot menu, or stay on this one until a newer kernel arrives.`,
-					500,
-				),
-			});
-			return {
-				outcome: "updated",
-				summary: cut(
-					installed(
-						`, no reboot: kernel ${newest} ${incomplete ? "is not complete" : "did not start last time"}`,
-					),
-				),
-				level: "warn",
 				rebootWaiting: true,
 			};
 		}
