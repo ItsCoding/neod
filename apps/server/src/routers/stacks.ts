@@ -608,6 +608,12 @@ export const stacksRouter = router({
 				gitOf(ctx).dropDraftKey(input);
 				auditStack(ctx, "stack.git.deploy-key.drop", "draft");
 			}),
+		// Asked hourly while the wizard is open. It only puts off the sweep of a draft that exists, so it is not audited.
+		keepDraftKey: authedProcedure
+			.input(GitDropDraftKeyInput)
+			.mutation(({ ctx, input }) => {
+				gitOf(ctx).keepDraftKey(input);
+			}),
 		regenerateWebhookSecret: authedProcedure
 			.input(StackRefInput)
 			.output(WebhookSecretResult)

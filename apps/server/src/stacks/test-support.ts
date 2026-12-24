@@ -248,6 +248,16 @@ let counter = 0;
 export const opId = (): string =>
 	`00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`;
 
+/** What the deploy dialog would show now as new: the keys of the check of the stack's saved file (`DeployInput.shown`). */
+export async function shownBy(
+	service: StackService,
+	name: string,
+): Promise<string[]> {
+	const { text } = await service.composeGet(name);
+	const check = await service.validate({ name, text });
+	return (check.riskKeys ?? []).filter((k) => !check.allowed?.includes(k));
+}
+
 export function inlineInput(
 	name: string,
 	over: Partial<CreateStackInput> = {},

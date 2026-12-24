@@ -1,3 +1,4 @@
+import { riskDetail } from "@neo/shared";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,9 +10,17 @@ import { next, setupWizard, walk } from "./test-setup";
 const api = vi.hoisted(() => ({}) as Api);
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
 
-const deploy = vi.hoisted(() => ({ state: "running" }));
+const deploy = vi.hoisted(() => ({
+	state: "running",
+	result: undefined as { result: string } | undefined,
+}));
 vi.mock("@/features/docker/JobLog", () => ({
-	useJob: () => ({ job: { state: deploy.state, steps: [] }, linkError: null }),
+	useJob: () => ({
+		job: { state: deploy.state, steps: [], result: deploy.result },
+		linkError: null,
+	}),
+	waitsForApproval: (job: { result?: { result: string } } | null) =>
+		job?.result?.result === "needs-approval",
 	JobLog: () => <div>the log</div>,
 	isJobFailure: (job: { state: string }) => job.state === "failed",
 }));
@@ -37,6 +46,7 @@ beforeEach(() => {
 		warnings: [],
 	});
 	deploy.state = "running";
+	deploy.result = undefined;
 });
 
 const installButton = () =>
@@ -153,6 +163,20 @@ describe("the install wizard: review", () => {
 		);
 	});
 
+	it("names a path with how it is used, without the marks of the key", async () => {
+		api.catalog.preview.mutate.mockResolvedValue({
+			...CHECK,
+			risks: ["bind_outside_roots"],
+			riskKeys: [
+				riskDetail("bind_outside_roots|gallery|/opt/photos", {
+					level: "read",
+				}),
+			],
+		});
+		await review();
+		expect(screen.getByText("gallery: /opt/photos (read only)")).toBeTruthy();
+	});
+
 	it("blocks Install while the check reports an error", async () => {
 		api.catalog.preview.mutate.mockResolvedValue({
 			...CHECK,
@@ -204,6 +228,30 @@ describe("the install wizard: review", () => {
 		await userEvent.click(installButton());
 		await screen.findByRole("heading", { name: "The install did not finish" });
 		expect(screen.getByText("the log")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Open the stack" })).toBeTruthy();
+	});
+
+	it("sends the version it showed with the ticks", async () => {
+		api.catalog.preview.mutate.mockResolvedValue({
+			...CHECK,
+			version: "abc:1",
+		});
+		await review();
+		await userEvent.click(installButton());
+		await waitFor(() =>
+			expect(api.catalog.install.mutate).toHaveBeenCalledWith(
+				expect.objectContaining({ version: "abc:1" }),
+			),
+		);
+	});
+
+	it("does not call an app running whose deploy waits for approval", async () => {
+		deploy.state = "succeeded";
+		deploy.result = { result: "needs-approval" };
+		await review();
+		await userEvent.click(installButton());
+		await screen.findByRole("heading", { name: "Waiting for your approval" });
+		expect(screen.queryByRole("heading", { name: /is running/ })).toBeNull();
 		expect(screen.getByRole("button", { name: "Open the stack" })).toBeTruthy();
 	});
 

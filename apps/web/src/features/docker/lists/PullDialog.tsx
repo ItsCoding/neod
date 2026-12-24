@@ -4,6 +4,7 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/fields";
+import { awayReason, onItsBox } from "@/features/docker/boxes";
 import {
 	isJobFailure,
 	JobErrorText,
@@ -12,6 +13,7 @@ import {
 } from "@/features/docker/JobLog";
 import { imagesKey, useRegistries } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
+import type { MachineBoxes } from "@/features/machines/useMachineBoxes";
 import { maintenanceRefreshKeys } from "@/features/maintenance/keys";
 import { trpcClient } from "@/lib/trpc";
 
@@ -34,13 +36,36 @@ export function registryOf(ref: string): string {
 /** `docker pull` as a job: type a name, optionally pick a registry, watch the log. */
 export function PullDialog({
 	prefill = "",
+	box = "local",
+	boxes,
+	onBoxChange,
 	onClose,
 }: {
 	prefill?: string;
+	/** Where the dialog starts: the box of the row or of the filter. */
+	box?: string;
+	/** With a second box the dialog says, and lets choose, where the image goes. */
+	boxes?: MachineBoxes;
+	/** The owner chose another box: the page keeps it, so that the dialog is still about it when it comes up again. */
+	onBoxChange?: (box: string) => void;
 	onClose: () => void;
 }) {
 	const registries = useRegistries();
 	const [value, setValue] = useState(prefill);
+	const online = (id: string) =>
+		id === "local" || boxes?.byId.get(id)?.link === "online";
+	const [target, setTarget] = useState(box);
+	/** The chosen box's name as last seen, for one that is removed under the dialog. */
+	const [lastName, setLastName] = useState(() => boxes?.byId.get(box)?.name);
+	const targetName =
+		boxes?.byId.get(target)?.name ?? lastName ?? "another computer";
+	// a box that is away cannot pull; the choice stays, nothing moves to another box by itself
+	const away = online(target)
+		? undefined
+		: ((boxes && awayReason({ box: target }, boxes)) ??
+			`${targetName} is not connected any more.`);
+	// a box that was removed while the dialog was open is still the one it names
+	const removed = target !== "local" && !boxes?.byId.has(target);
 	const [registry, setRegistry] = useState("auto");
 	const [jobId, setJobId] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -66,12 +91,14 @@ export function PullDialog({
 	const hasLogin = (registries.data ?? []).some((r) => r.host === host);
 
 	const start = async () => {
+		if (away) return;
 		setBusy(true);
 		setError(undefined);
 		try {
 			const result = await trpcClient.docker.images.pull.mutate({
 				ref,
 				opId: crypto.randomUUID(),
+				...onItsBox({ box: target }),
 			});
 			setJobId(result.jobId);
 		} catch (cause) {
@@ -86,7 +113,7 @@ export function PullDialog({
 			open
 			onOpenChange={(open) => !open && !running && onClose()}
 			title="Pull image"
-			subtitle="docker pull, then it is available to every stack"
+			subtitle={`docker pull, then it is available to every stack${boxes?.multi ? ` on ${targetName}` : ""}`}
 			icon="download"
 			size="md"
 			persistent={running}
@@ -102,6 +129,7 @@ export function PullDialog({
 							variant="primary"
 							icon="download"
 							disabled={!valid || busy}
+							disabledReason={away}
 							loading={busy}
 							onClick={() => void start()}
 						>
@@ -131,7 +159,7 @@ export function PullDialog({
 						) : null}
 						{done ? (
 							<Banner kind="success" title={`${ref} is ready`}>
-								The image is on this host.
+								The image is on {target === "local" ? "this host" : targetName}.
 							</Banner>
 						) : null}
 					</>
@@ -169,6 +197,35 @@ export function PullDialog({
 								</button>
 							))}
 						</div>
+						{boxes?.multi || away ? (
+							<Field label="Pull on" htmlFor="pull-box" error={away}>
+								<Select
+									id="pull-box"
+									value={target}
+									options={[
+										...(boxes?.boxes ?? []).map((b) => ({
+											value: b.id,
+											label: online(b.id) ? b.name : `${b.name} (offline)`,
+											disabled: !online(b.id),
+										})),
+										...(removed
+											? [
+													{
+														value: target,
+														label: `${targetName} (removed)`,
+														disabled: true,
+													},
+												]
+											: []),
+									]}
+									onChange={(e) => {
+										setTarget(e.target.value);
+										setLastName(boxes?.byId.get(e.target.value)?.name);
+										onBoxChange?.(e.target.value);
+									}}
+								/>
+							</Field>
+						) : null}
 						<Field label="Registry" htmlFor="pull-registry">
 							<Select
 								id="pull-registry"

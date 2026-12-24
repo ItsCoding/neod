@@ -1,10 +1,11 @@
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { ComposeModel, DockerDriver } from "@neo/host";
 import {
 	type BoxId,
 	NeoError,
 	RISK_TEXT,
 	type RiskCode,
+	riskValueText,
 	type StackApplyInput,
 	type StackApplyWire,
 	type StackCheck,
@@ -17,6 +18,12 @@ import { Registries, registryLogins } from "../docker/registries.js";
 import type { StackDeployParams } from "../jobs/kinds/stack-deploy.js";
 import type { ValueRedactor } from "../jobs/redact.js";
 import { publishedServices } from "../publishing/routes.js";
+import {
+	frozenModel,
+	modelKeys,
+	notAllowed,
+	revisionModel,
+} from "./allowed.js";
 import { analyzeCompose, externalInventory } from "./analyze.js";
 import { PREPARE, type StepSink, stepper, VALIDATE, WRITE } from "./apply.js";
 import {
@@ -61,12 +68,14 @@ import {
 	approvalToken,
 	codesOf,
 	crossKeys,
-	newRisks,
+	notShown,
 	policyFrom,
 	riskKey,
 	TOP_LEVEL,
 	unreviewed,
 } from "./risk.js";
+import { noteRollback, withNotBack } from "./rollback-files.js";
+import { serverSeal } from "./seal.js";
 import type { RevisionRow, StackRow, StackStore } from "./store.js";
 
 const AUTO_TRIGGERS = ["webhook", "poll", "image-update"];
@@ -180,6 +189,17 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		// A rollback puts the files back first: a restore that fails fails the deploy before compose or env are touched.
 		if (p.trigger === "rollback" && p.fromRev !== undefined) {
 			const target = store.revision(row.id, p.fromRev)?.filesCommit ?? null;
+			// I-8: noted before the first change, and put back unless the containers get made (a box does it there)
+			const noteFiles = box
+				? null
+				: await noteRollback({
+						layout,
+						name: row.name,
+						docker,
+						rev: p.rev,
+						composeText: revision.composeText,
+						log,
+					});
 			if (box) {
 				restore = {
 					rev: p.fromRev,
@@ -200,13 +220,16 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 						layout,
 						targetRev: p.fromRev,
 					});
-					const done = await e.files.restore({
-						id: row.id,
-						dir: layout.projectDir,
-						rev: p.fromRev,
-						targetCommit: target,
-						currentExclude: live,
-					});
+					const done = await e.files.restore(
+						{
+							id: row.id,
+							dir: layout.projectDir,
+							rev: p.fromRev,
+							targetCommit: target,
+							currentExclude: live,
+						},
+						(before) => noteFiles?.({ before, after: target }),
+					);
 					log(`Restored ${done.restored} files, deleted ${done.deleted}`);
 					// the router wrote the row with the owner; this one has the numbers (paths are not in it)
 					writeAudit(deps.db, deps.clock(), {
@@ -265,6 +288,8 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		plain: revision.envPlain,
 	});
 	e.redactor.learn(probe.secretValues);
+	// What keys are made with here: this server's key, also for a stack on another box (this server decides).
+	const seal = serverSeal(deps.secrets, probe.secretValues);
 	// The project's `.env` is read once, into the state folder; the check and the start both use that copy
 	// (a container with a writable project folder cannot change it in between).
 	const frozenEnv = readTextOrNull(layout.dotEnv) ?? "";
@@ -344,6 +369,13 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	}
 	// fail closed: an external network or volume that cannot be looked at is not joined
 	const existing = await externalInventory(model, box?.docker ?? docker);
+	const policy = policyFrom({
+		projects: deps.roots.projects,
+		proxySubnet: deps.proxySubnet,
+		lanSubnet: deps.lanSubnet,
+		dockerPool: deps.dockerPool,
+	});
+	const others = await footprints(false);
 	const analysis = analyzeCompose(model, {
 		projectDir: at.projectDir,
 		baseDir: at.composeDir,
@@ -356,17 +388,13 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		},
 		existing,
 		strictExternal: true,
-		others: await footprints(false),
+		others,
 		panel: mine,
 		home: p.home ?? null,
 		homeDown: p.homeDown === true,
 		strictHome: true,
-		policy: policyFrom({
-			projects: deps.roots.projects,
-			proxySubnet: deps.proxySubnet,
-			lanSubnet: deps.lanSubnet,
-			dockerPool: deps.dockerPool,
-		}),
+		policy,
+		seal,
 	});
 	const failure = analysis.issues.find((i) => i.severity === "error");
 	if (failure)
@@ -391,52 +419,113 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	const beyondReview = p.reviewed
 		? unreviewed(riskKeys, p.reviewed, p.acknowledge, at.projectDir)
 		: [];
+	// What the owner allowed this stack before and is unchanged stays allowed; `added` is what is asked for.
+	const deployed =
+		row.deployedRev === null ? null : store.revision(row.id, row.deployedRev);
+	let added = riskKeys;
+	// A rollback may also do what the revision it goes back to was allowed; the files are that revision's.
+	const target =
+		p.trigger === "rollback" && p.fromRev !== undefined
+			? store.revision(row.id, p.fromRev)
+			: null;
+	/** What the model of a revision asks for, judged as the new file is. */
+	const asksFor = async (model: ComposeModel | null) =>
+		modelKeys(model, {
+			docker: box?.docker ?? docker,
+			dirs: { root: at.projectDir, base: at.composeDir },
+			policy: { ...policy, ...(p.home ? { home: p.home.folder } : {}) },
+			others,
+			panel: mine,
+			seal,
+		});
+	const remade = (of: RevisionRow) =>
+		revisionModel({
+			row,
+			revision: of,
+			compose,
+			env: e.env,
+			work: join(e.work, `r${of.rev}`),
+			folder: box ? at.projectDir : at.composeDir,
+		});
+	if (deployed && added.length > 0)
+		added = await notAllowed(analysis.flags, deployed.riskKeys, async () =>
+			asksFor(box ? await remade(deployed) : frozenModel(layout)),
+		);
+	if (target && added.length > 0) {
+		const beyond = await notAllowed(analysis.flags, target.riskKeys, async () =>
+			asksFor(await remade(target)),
+		);
+		added = added.filter((key) => beyond.includes(key));
+	}
+	// A deploy by hand: a tick counts for what the dialog showed with it, and for nothing that turned up since (the
+	// draft, a variable or the folder's files changed in between).
+	const unseen =
+		p.trigger === "manual" ? notShown(added, p.shown ?? [], at.projectDir) : [];
+	/** What waits for the owner: the new settings to tick, and the ones that are allowed already. */
+	const waiting = (): NonNullable<StackRow["approval"]> => ({
+		commit: commit ?? null,
+		risks: codesOf(added),
+		details: added,
+		allowed: riskKeys.filter((key) => !added.includes(key)),
+		token,
+		at: deps.clock(),
+		...(p.fromRev === undefined
+			? {}
+			: {
+					again: { fromRev: p.fromRev, rollback: p.trigger === "rollback" },
+				}),
+	});
+	const approving = p.trigger === "approval" || p.approvalToken !== undefined;
 	if (
-		AUTO_TRIGGERS.includes(p.trigger) ||
-		p.gateDetails ||
-		beyondReview.length > 0
+		!approving &&
+		(AUTO_TRIGGERS.includes(p.trigger) ||
+			p.trigger === "rollback" ||
+			p.gateDetails ||
+			beyondReview.length > 0 ||
+			unseen.length > 0)
 	) {
-		const deployed =
-			row.deployedRev === null
-				? []
-				: (store.revision(row.id, row.deployedRev)?.riskKeys ?? []);
-		const added = newRisks(riskKeys, deployed);
 		if (added.length > 0) {
-			let note = `needs approval: ${codesOf(added).join(", ")}`;
+			const asks = `needs approval: ${codesOf(added).join(", ")}`;
 			// the log says what the ticks did not cover; the approval below asks for all of it, nothing being allowed yet
 			const asked = beyondReview.length > 0 ? beyondReview : added;
 			for (const line of approvalLines(asked)) log(line);
-			const notBack = await e.guard.putBack();
-			if (notBack) note = `${note}; ${notBack}`.slice(0, MAX_NOTE);
+			const failed = await e.guard.putBack();
+			const notBack = failed && e.redactor.apply(failed).slice(0, MAX_NOTE);
 			store.update(
 				row.id,
-				{
-					approval: {
-						commit: commit ?? null,
-						risks: codesOf(added),
-						details: added,
-						token,
-						at: deps.clock(),
-					},
-				},
+				{ approval: { ...waiting(), ...(notBack ? { note: notBack } : {}) } },
 				deps.clock(),
 			);
 			return {
 				kind: "approval",
-				note,
+				note: withNotBack(asks, notBack, MAX_NOTE),
 				risks: flags,
 				riskKeys,
 				commit,
 			};
 		}
 	} else {
-		// The owner approved one revision (commit, compose text and flags); anything else is a new look.
-		if (p.trigger === "approval" && p.approvalToken !== token)
+		// The owner approved one revision (commit, compose text and flags) and the ticks shown with it; anything else is
+		// a new look, at what is there now.
+		if (
+			approving &&
+			(p.approvalToken !== token ||
+				added.some((key) => !row.approval?.details.includes(key)))
+		) {
+			store.update(
+				row.id,
+				{ approval: added.length > 0 ? waiting() : null },
+				deps.clock(),
+			);
+			const next = p.trigger === "rollback" ? "roll back again" : "deploy it";
 			throw new NeoError(
 				"INVALID",
-				"the revision changed since you looked at it; review it again",
+				added.length > 0
+					? "the revision changed since you looked at it; review it again"
+					: `nothing in this revision needs your approval any more; ${next}`,
 			);
-		const missing = flags.filter((f) => !p.acknowledge.includes(f));
+		}
+		const missing = codesOf(added).filter((f) => !p.acknowledge.includes(f));
 		if (missing.length > 0)
 			throw new NeoError(
 				"INVALID",
@@ -460,11 +549,12 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		await footprints(true),
 		mine,
 		existing,
+		seal,
 	).filter((key) => !riskKeys.includes(key));
 	if (fresh.length > 0)
 		throw new NeoError(
 			"CONFLICT",
-			`another stack changed while this one was being checked (${fresh.map((k) => k.split("|").slice(2).join("|")).join("; ")}); deploy again`,
+			`another stack changed while this one was being checked (${fresh.map(riskValueText).join("; ")}); deploy again`,
 		);
 	// The first line of the log is the exact command, so the owner can run it by hand.
 	if (box) log(`On ${box.name}:`);
