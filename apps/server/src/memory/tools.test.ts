@@ -221,7 +221,7 @@ describe("searching conversations", () => {
 		);
 		expect(asked).toEqual([
 			{ q: "fence", also: "Zaun" },
-			{ projects: ["p1"], own: { device: "dev1", projects: ["p1"] } },
+			{ projects: ["p1"], own: { device: "dev1", projects: [] } },
 		]);
 		expect(inside(found)).toContain('"Fence work"');
 		expect(inside(found)).toContain("at s9/3: paint the fence");

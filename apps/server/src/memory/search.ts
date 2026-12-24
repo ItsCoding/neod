@@ -43,34 +43,53 @@ export const showsFrom = (
 	(!scope.own?.projects.includes(project) || device === scope.own.device);
 
 /**
- * The name of a project as the scope may know it: a project that other computers share carries the name one of them gave
- * it.
+ * Whether another computer has a folder in the project or content in it. Only then is there something that may be
+ * closed to `device`.
  */
-export function shownName(
-	db: Db,
-	scope: SearchScope,
-	project: { id: string; name: string },
-): string {
-	const own = scope.own;
-	if (!own?.projects.includes(project.id)) return project.name;
-	const others = db
-		.select({ id: memoryAnswer.deviceId })
+export function othersIn(db: Db, project: string, device: string): boolean {
+	const answer = db
+		.select({ device: memoryAnswer.deviceId })
 		.from(memoryAnswer)
 		.where(
 			and(
-				eq(memoryAnswer.projectId, project.id),
-				ne(memoryAnswer.deviceId, own.device),
+				eq(memoryAnswer.projectId, project),
+				ne(memoryAnswer.deviceId, device),
 			),
 		)
 		.limit(1)
 		.get();
-	return others ? "shared project" : project.name;
+	const session = db
+		.select({ device: memorySession.deviceId })
+		.from(memorySession)
+		.where(
+			and(
+				eq(memorySession.projectId, project),
+				ne(memorySession.deviceId, device),
+			),
+		)
+		.limit(1)
+		.get();
+	return answer !== undefined || session !== undefined;
 }
 
 /**
- * What a computer may search: what it sends and what it was given, and nothing that is closed to all computers. A project
- * it was not given shows it only what it sent: that it sends to it says nothing, since anyone with a connected computer can
- * claim a repository's address.
+ * The name of a project as the scope may know it: a project that other computers share carries the name one of them gave
+ * it.
+ */
+export function shownName(
+	scope: SearchScope,
+	project: { id: string; name: string },
+): string {
+	// narrowed to what it sent: others are in it, and one of them may have named it
+	return scope.own?.projects.includes(project.id)
+		? "shared project"
+		: project.name;
+}
+
+/**
+ * What a computer may search: what it sends and what it was given, and nothing that is closed to all computers. Of a
+ * project that others are in and it was not given, it sees only what it sent: that it sends to it says nothing, since
+ * anyone with a connected computer can claim a repository's address.
  */
 export function deviceScope(
 	db: Db,
@@ -96,7 +115,12 @@ export function deviceScope(
 	);
 	return {
 		projects: visible,
-		own: { device: deviceId, projects: visible.filter((id) => !given.has(id)) },
+		own: {
+			device: deviceId,
+			projects: visible.filter(
+				(id) => !given.has(id) && othersIn(db, id, deviceId),
+			),
+		},
 	};
 }
 

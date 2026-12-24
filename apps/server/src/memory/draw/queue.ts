@@ -19,6 +19,7 @@ import {
 import { MemoryLater } from "../errors.js";
 import type { Facts } from "../facts/store.js";
 import type { RawStore } from "../raw-store.js";
+import { othersIn } from "../search.js";
 import { type Accepted, acceptDrawn } from "./accept.js";
 import { chatRows } from "./chats.js";
 import { drawCalls } from "./input.js";
@@ -188,6 +189,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const given =
 			device === undefined ||
 			project === null ||
+			!othersIn(db, project, device) ||
 			db
 				.select({ id: memoryGrant.projectId })
 				.from(memoryGrant)

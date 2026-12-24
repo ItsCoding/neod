@@ -185,7 +185,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				.from(memoryProject)
 				.where(ids === null ? undefined : inArray(memoryProject.id, ids))
 				.all()
-				.map((p) => [p.id, shownName(db, scope, p)]),
+				.map((p) => [p.id, shownName(scope, p)]),
 		);
 	const named = (names: Map<string, string>, id: string) =>
 		`project "${names.get(id) ?? ""}" (${id})`;

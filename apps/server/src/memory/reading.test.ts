@@ -127,6 +127,28 @@ describe("a folder that is No", () => {
 	});
 });
 
+describe("a project only one computer is in", () => {
+	test("shows it everything, also what the owner wrote in the panel", async () => {
+		const laptop = await app.computer("laptop");
+		const mine = laptop.folder("zz-garden-planner");
+		await mine.answer("yes", { repository: REPOSITORY });
+		const project = (
+			await app.get<MemoryProjectSummary[]>("memory.projects.list")
+		)[0]?.id as string;
+		await app.run("memory.facts.add", {
+			project,
+			kind: "decision",
+			text: "The heron key hangs behind the door",
+		});
+		expect(await summary(laptop.token, mine.localId)).toContain(
+			"behind the door",
+		);
+		expect(await tool(laptop.token, "memory_project", { project })).toContain(
+			'Notes of project "zz-garden-planner"',
+		);
+	});
+});
+
 describe("a computer that claims a repository", () => {
 	test("is in the project and reads nothing that others sent", async () => {
 		const s = await shared();

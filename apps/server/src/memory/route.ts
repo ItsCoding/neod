@@ -247,7 +247,7 @@ export function registerMemoryRoute(
 		return reply.send({
 			text: summaryFor(
 				deps.facts,
-				{ id: found.id, name: shownName(db, scope, found) },
+				{ id: found.id, name: shownName(scope, found) },
 				randomBytes(6).toString("hex"),
 				(fact) => showsFrom(scope, found.id, factDevice(fact)),
 			),

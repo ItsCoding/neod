@@ -333,7 +333,7 @@ describe("search", () => {
 			const scope = deviceScope(h.db, projects(), "dev1");
 			expect(scope.projects?.sort()).toEqual([own, granted].sort());
 			// only what it was given shows it what other computers sent
-			expect(scope.own).toEqual({ device: "dev1", projects: [own] });
+			expect(scope.own).toEqual({ device: "dev1", projects: [] });
 			expect(deviceScope(h.db, projects(), "dev9").projects).toEqual([]);
 		});
 	});
