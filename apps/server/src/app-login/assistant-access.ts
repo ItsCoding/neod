@@ -52,7 +52,8 @@ const TEXT =
 /** Anything shaped like a signed token, also one the end of the text cut short. */
 const TOKEN_SHAPED = /eyJ[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*){1,2}/g;
 
-const NO_LEAVE = "The owner has not allowed this, or the time is over.";
+const NO_LEAVE =
+	"The owner has not allowed this, or the time is over. They can allow it in the panel.";
 const USED_UP = `The ${ASSISTANT_REQUESTS_MAX} requests of this leave are used up.`;
 
 type Row = typeof appAssistantAccess.$inferSelect;
