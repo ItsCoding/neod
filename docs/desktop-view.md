@@ -143,7 +143,11 @@ two commands, one on each server.
    ```
 
 The other server needs its own gateway with a certificate. The first command takes effect within a minute, the second
-with the next request.
+with the next request. `sudo neo gateway status` lists, on each server, the addresses it marked and the other addresses
+its panel answers to.
+
+Do not mark the address of an app that is told who signed in (**Tell the app**): a marked address is told no name, and an
+ordinary app may take everybody without one for its owner. The command says so and asks for `--yes`.
 
 **What the mark changes, at that one internal address:** the request reaches the other neod under its own name (`Host`
 and the certificate's name), with its session and device cookie and its `X-Neo-*` headers. This server's own cookies for
@@ -154,10 +158,17 @@ the other neod is not told who you are. Public names through the tunnel are not 
 
 - This server passes your sign-in on, so it sees everything you type and get there: publish only a neod that this server
   may see that much of.
-- The mark goes when the address leads somewhere else or is removed. A renamed address keeps it; run `also-at` on the
-  other server again with the new name. To take the mark away yourself: `sudo neo gateway other-neod second off`.
+- The mark goes when the address leads somewhere else or is removed. A renamed address keeps it: on the other server, run
+  `also-at` with the new name **and `also-at off` with the old one**. To take the mark away yourself:
+  `sudo neo gateway other-neod second off`. It holds once the gateway has loaded the change; an address with sign-in lets
+  nobody in until then.
 - When you remove or repoint the address, also run `sudo neo gateway also-at off https://second.lab.example.com` on the
   other server: until then it trusts pages of that address.
+- Do not use the name of a marked address again, for another neod or for an app. Your browser still holds what it got
+  there: the sign-in cookie of the first neod would go to the next one, and whatever the first one left running in the
+  browser would see its pages.
+- To add a box to the other server (**Add a box**), open that server at its own address: the setup command
+  points at the address you are using, and would otherwise go through this server.
 - The other neod sees every visitor with this server's address, so as **home network**. Whatever it allows the home
   network, it allows everyone who reaches this address; choose who may open it accordingly. Its limits on failed
   sign-ins also count all these visitors as one.
