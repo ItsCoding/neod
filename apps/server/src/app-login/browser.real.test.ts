@@ -41,6 +41,8 @@ import { openDb } from "../db/open.js";
 import { appPerson, gatewayRoute, owner, setting } from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
 import { saveClient, storedClient } from "./clients.js";
+import { giveAccess, takeAccess } from "./guest-access.js";
+import { createGuests } from "./guests.js";
 import { addStack } from "./test-harness.js";
 
 // Signing in to apps in a real browser: Chromium on this machine, the real Caddy in the dev target with the configuration
@@ -78,6 +80,9 @@ const APPS = [
 const PORT = 8123;
 const PANEL_PORT = 8080;
 
+/** Every `Cookie` line any app was sent. */
+const brought: string[] = [];
+
 /** An app that shows what it was told, on a page and over a WebSocket. */
 function appServer(label: string): Server {
 	const told = (headers: Record<string, unknown>) =>
@@ -91,6 +96,7 @@ function appServer(label: string): Server {
 			.replaceAll("<", "&lt;")
 			.replaceAll(">", "&gt;");
 	const server = createHttpServer((request, response) => {
+		brought.push(request.headers.cookie ?? "");
 		response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 		response.end(
 			`<!doctype html><title>${label}</title><pre id="who">${text(JSON.stringify(told(request.headers)))}</pre><pre id="pass">${text(String(request.headers["x-neo-jwt-assertion"] ?? ""))}</pre><p id="path">${text(request.url ?? "")}</p>`,
@@ -659,4 +665,78 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 		await open(page, `${IMMICH}/a`);
 		expect(await talk()).toBe("immich sam ping");
 	});
+
+	// a virtual authenticator, which only Chromium's protocol offers
+	it.skipIf(ENGINE !== "chromium")(
+		"a guest accepts the invitation with a passkey, opens the app as that guest and loses it at the next request",
+		async () => {
+			const guests = createGuests(db, () => Date.now());
+			const { id, secret } = guests.add(
+				{ name: "Robin", email: "robin@example.com", shortName: "robin" },
+				{},
+			);
+			const route = new RouteStore(db, () => Date.now())
+				.list()
+				.find((r) => r.label === "immich");
+			if (!route) throw new Error("no address for immich");
+			giveAccess(db, Date.now(), id, route, {});
+
+			move("home");
+			// WebAuthn refuses a page with a certificate error unless the browser is told to overlook it altogether
+			const own = await chromium.launch({
+				proxy: { server: `http://127.0.0.1:${portOf(proxy)}` },
+				args: ["--ignore-certificate-errors"],
+			});
+			try {
+				const context = await own.newContext({ ignoreHTTPSErrors: true });
+				const page = await context.newPage();
+				const devtools = await context.newCDPSession(page);
+				await devtools.send("WebAuthn.enable");
+				await devtools.send("WebAuthn.addVirtualAuthenticator", {
+					options: {
+						protocol: "ctap2",
+						transport: "internal",
+						hasResidentKey: true,
+						hasUserVerification: true,
+						isUserVerified: true,
+						automaticPresenceSimulation: true,
+					},
+				});
+				const before = brought.length;
+				await page.goto(`${LOGIN}/invite#${secret}`);
+				await page.getByRole("button", { name: "Set up a passkey" }).click();
+				await page.waitForURL(`${LOGIN}/`);
+				await page.goto(`${IMMICH}/`);
+				expect(await who(page)).toEqual({
+					"remote-user": "robin",
+					"remote-email": "robin@example.com",
+					"remote-name": "Robin",
+					"remote-groups": "guest",
+				});
+				// the passkey button works on the way too, after the sign-in ended
+				await context.clearCookies();
+				await page.goto(`${IMMICH}/again`);
+				await page
+					.getByRole("button", { name: "Sign in with passkey" })
+					.click();
+				await page.waitForURL(`${IMMICH}/again`);
+				expect((await who(page))["remote-user"]).toBe("robin");
+
+				// the guest's cookie belongs to the sign-in host: no app is sent it
+				expect(brought.length).toBeGreaterThan(before);
+				expect(brought.slice(before).join("\n")).not.toContain("neo_guest");
+				// the link's secret stayed in the browser
+				expect(
+					sh("journalctl -u neo-alb-caddy --no-pager 2>/dev/null; true"),
+				).not.toContain(secret);
+
+				takeAccess(db, Date.now(), id, route, {});
+				await page.goto(`${IMMICH}/once-more`);
+				expect(await title(page)).toBe("You can’t open Immich");
+			} finally {
+				await own.close();
+			}
+		},
+		60_000,
+	);
 });
