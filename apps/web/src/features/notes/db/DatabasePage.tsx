@@ -30,6 +30,7 @@ import { type ToastHandle, useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { useIsDesktop } from "@/lib/hooks";
 import type { CollabState, SocketLike } from "../editor/collab";
+import { BlockBar, type DbPlace } from "./BlockBar";
 import { CellEditor } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
@@ -128,7 +129,10 @@ export function DatabasePage({
 	onTreeChanged,
 	trashedPages = NO_PAGES,
 	createSocket,
+	place,
 }: {
+	/** The block of a note that shows it; without it, this is the database's own page. */
+	place?: DbPlace;
 	/** The note id of the database. */
 	id: string;
 	name?: string;
@@ -151,7 +155,14 @@ export function DatabasePage({
 	/** Replaces the browser WebSocket of an entry's page (tests). */
 	createSocket?: (url: string) => SocketLike;
 }) {
-	const [store, db] = useDbStore(id);
+	const [store, db] = useDbStore(
+		id,
+		place && {
+			key: place.key,
+			viewId: place.viewId,
+			extra: place.extra,
+		},
+	);
 	const toast = useToast();
 	const root = useRef<HTMLDivElement>(null);
 	const [editing, setEditing] = useState<Editing | null>(null);
@@ -193,6 +204,8 @@ export function DatabasePage({
 
 	useEffect(() => {
 		store.setHandlers({
+			// Into the trash or back: the list of notes knows which.
+			onReset: () => treeChanged.current?.(),
 			onMessage: (message) => toast(message, { kind: "error" }),
 			onSaved: (commands) => {
 				let message = words.current.get(commands);
@@ -368,7 +381,8 @@ export function DatabasePage({
 	};
 
 	const openFilter = (start?: string) => {
-		const anchor = filterButton.current;
+		if (place && !place.onExtra) return;
+		const anchor = filterButton.current ?? root.current;
 		if (anchor && view)
 			openPopup({ kind: "filter", anchor, view: view.id, start });
 	};
@@ -376,6 +390,7 @@ export function DatabasePage({
 	const showView = (id: string) => {
 		setSearching(false);
 		store.setQuery({ viewId: id });
+		place?.onView?.(id);
 	};
 	const addView = () => {
 		if (!db.schema) return;
@@ -587,10 +602,19 @@ export function DatabasePage({
 				entry: {
 					id: entryId,
 					title: NEW_TITLE,
-					values: db.schema ? prefill(db.schema, filter, today) : {},
+					values: db.schema
+						? {
+								...prefill(db.schema, filter, today),
+								// What the place shows is what the new entry has to be.
+								...prefill(db.schema, place?.extra, today),
+							}
+						: {},
 					// With entries not read yet, or filtered out, the last key is not known: one by the clock comes after all.
 					sort:
-						db.hasMore || filter?.conditions.length || db.query.search
+						db.hasMore ||
+						filter?.conditions.length ||
+						place?.extra?.conditions.length ||
+						db.query.search
 							? `y${now().toString(36).padStart(9, "0")}1`
 							: orderBetween(last, null),
 					createdAt: now(),
@@ -622,6 +646,18 @@ export function DatabasePage({
 		else store.undo();
 	};
 
+	if (db.status === "error" && place)
+		return (
+			<div className="db-quiet">
+				<p>
+					<b>This database cannot be read</b>
+					<span>{db.error}</span>
+				</p>
+				<Button onClick={() => void store.reload()} size="sm">
+					Try again
+				</Button>
+			</div>
+		);
 	if (db.status === "error")
 		return (
 			<div className="db-state">
@@ -686,7 +722,8 @@ export function DatabasePage({
 	// The entry as it was last seen is good enough to keep typing into, should another device delete it now.
 	const none = db.rows.length === 0 && db.settled;
 	const empty = none && !db.query.search && (db.stats?.live ?? 0) === 0;
-	const filtered = (filter?.conditions.length ?? 0) > 0;
+	const onlyHere = (place?.extra?.conditions.length ?? 0) > 0;
+	const filtered = onlyHere || (filter?.conditions.length ?? 0) > 0;
 	const nothing = none && !empty && (filtered || db.query.search !== "");
 	const full = (db.stats?.live ?? 0) >= 10_000;
 
@@ -700,8 +737,8 @@ export function DatabasePage({
 			return popup.kind === "filter" ? (
 				<FilterPanel
 					blocked={gone ?? offline}
-					change={setFilter}
-					filter={filter}
+					change={place ? (next) => place.onExtra?.(next) : setFilter}
+					filter={place ? place.extra : filter}
 					leave={popupLeave}
 					schema={schema}
 					start={popup.start}
@@ -810,7 +847,12 @@ export function DatabasePage({
 
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: undo and redo from anywhere inside the database
-		<div className="db" onKeyDown={onKeyDown} ref={root} tabIndex={-1}>
+		<div
+			className={place ? "db is-block" : "db"}
+			onKeyDown={onKeyDown}
+			ref={root}
+			tabIndex={-1}
+		>
 			{db.online ? null : (
 				<div className="db-offline">
 					<Banner kind="warn" title="Offline">
@@ -819,137 +861,153 @@ export function DatabasePage({
 					</Banner>
 				</div>
 			)}
-			<div className="db-bar">
-				<div className="db-tabs">
-					<div aria-label="Views" className="db-views" role="tablist">
-						{views.map((v) => (
-							<button
-								aria-selected={v.id === db.viewId}
-								className={v.id === db.viewId ? "tab is-active" : "tab"}
-								key={v.id}
-								onClick={() => showView(v.id)}
-								role="tab"
-								type="button"
-							>
-								<Icon name={VIEW_ICONS[v.kind] ?? "table"} />
-								{v.name}
-							</button>
-						))}
+			{place ? (
+				<BlockBar
+					filterRef={filterButton}
+					name={name}
+					online={db.online}
+					onFilter={() => openFilter()}
+					onSearch={() => (searchOpen ? closeSearch() : setSearching(true))}
+					onView={showView}
+					place={place}
+					schema={schema}
+					searchOpen={searchOpen}
+					viewId={db.viewId}
+					views={views}
+				/>
+			) : (
+				<div className="db-bar">
+					<div className="db-tabs">
+						<div aria-label="Views" className="db-views" role="tablist">
+							{views.map((v) => (
+								<button
+									aria-selected={v.id === db.viewId}
+									className={v.id === db.viewId ? "tab is-active" : "tab"}
+									key={v.id}
+									onClick={() => showView(v.id)}
+									role="tab"
+									type="button"
+								>
+									<Icon name={VIEW_ICONS[v.kind] ?? "table"} />
+									{v.name}
+								</button>
+							))}
+						</div>
+						{locked || !view ? null : (
+							<>
+								<button
+									aria-haspopup="dialog"
+									aria-label={`View options: ${view.name}`}
+									className="db-viewbtn"
+									onClick={(event) =>
+										openPopup({
+											kind: "view",
+											anchor: event.currentTarget,
+											view,
+											mode: "menu",
+										})
+									}
+									ref={viewButton}
+									type="button"
+								>
+									<Icon name="more-horizontal" size="sm" />
+								</button>
+								<button
+									aria-label="Add a view"
+									className="db-viewbtn"
+									disabled={views.length >= 20}
+									onClick={addView}
+									type="button"
+								>
+									<Icon name="plus" size="sm" />
+								</button>
+							</>
+						)}
 					</div>
-					{locked || !view ? null : (
-						<>
-							<button
-								aria-haspopup="dialog"
-								aria-label={`View options: ${view.name}`}
-								className="db-viewbtn"
-								onClick={(event) =>
-									openPopup({
-										kind: "view",
-										anchor: event.currentTarget,
-										view,
-										mode: "menu",
-									})
-								}
-								ref={viewButton}
-								type="button"
-							>
-								<Icon name="more-horizontal" size="sm" />
-							</button>
-							<button
-								aria-label="Add a view"
-								className="db-viewbtn"
-								disabled={views.length >= 20}
-								onClick={addView}
-								type="button"
-							>
-								<Icon name="plus" size="sm" />
-							</button>
-						</>
-					)}
-				</div>
-				<div className="db-tools">
-					<Button
-						aria-label="Search in this database"
-						aria-pressed={searchOpen}
-						disabled={!db.online}
-						icon="search"
-						iconOnly
-						onClick={() => (searchOpen ? closeSearch() : setSearching(true))}
-						size="sm"
-					/>
-					<Button
-						aria-haspopup="dialog"
-						className={filtered ? "db-on" : undefined}
-						disabled={!view}
-						icon="filter"
-						onClick={() => openFilter()}
-						ref={filterButton}
-						size="sm"
-					>
-						Filter
-					</Button>
-					<Button
-						aria-haspopup="dialog"
-						className={sorts?.length ? "db-on" : undefined}
-						disabled={!view}
-						icon="arrows-up-down"
-						onClick={(event) =>
-							view &&
-							openPopup({
-								kind: "sort",
-								anchor: event.currentTarget,
-								view: view.id,
-							})
-						}
-						size="sm"
-					>
-						Sort
-					</Button>
-					{locked || !view ? null : (
-						<Menu
-							align="end"
-							items={[
-								{ heading: "Columns in this view" },
-								...orderedColumns(schema, view).map((c) => ({
-									label: c.name,
-									icon:
-										c.id === TITLE_COLUMN
-											? ("type" as const)
-											: typeInfo(c.type).icon,
-									toggle: true,
-									checked: c.id === TITLE_COLUMN || shownIds.includes(c.id),
-									disabled: c.id === TITLE_COLUMN,
-									onSelect: () => {
-										const hide = shownIds.includes(c.id);
-										changeView(
-											hiddenPatch(view, c.id, hide),
-											hide ? `“${c.name}” is hidden in this view` : undefined,
-										);
-									},
-								})),
-							]}
-							label="Columns in this view"
-							trigger={
-								<Button
-									aria-label="Columns in this view"
-									icon="sliders"
-									iconOnly
-									size="sm"
-								/>
-							}
+					<div className="db-tools">
+						<Button
+							aria-label="Search in this database"
+							aria-pressed={searchOpen}
+							disabled={!db.online}
+							icon="search"
+							iconOnly
+							onClick={() => (searchOpen ? closeSearch() : setSearching(true))}
+							size="sm"
 						/>
-					)}
-					<Button
-						disabled={locked || full}
-						icon="plus"
-						onClick={addEntry}
-						size="sm"
-						variant="primary"
-					>
-						{desktop ? "New entry" : "New"}
-					</Button>
+						<Button
+							aria-haspopup="dialog"
+							className={filtered ? "db-on" : undefined}
+							disabled={!view}
+							icon="filter"
+							onClick={() => openFilter()}
+							ref={filterButton}
+							size="sm"
+						>
+							Filter
+						</Button>
+						<Button
+							aria-haspopup="dialog"
+							className={sorts?.length ? "db-on" : undefined}
+							disabled={!view}
+							icon="arrows-up-down"
+							onClick={(event) =>
+								view &&
+								openPopup({
+									kind: "sort",
+									anchor: event.currentTarget,
+									view: view.id,
+								})
+							}
+							size="sm"
+						>
+							Sort
+						</Button>
+						{locked || !view ? null : (
+							<Menu
+								align="end"
+								items={[
+									{ heading: "Columns in this view" },
+									...orderedColumns(schema, view).map((c) => ({
+										label: c.name,
+										icon:
+											c.id === TITLE_COLUMN
+												? ("type" as const)
+												: typeInfo(c.type).icon,
+										toggle: true,
+										checked: c.id === TITLE_COLUMN || shownIds.includes(c.id),
+										disabled: c.id === TITLE_COLUMN,
+										onSelect: () => {
+											const hide = shownIds.includes(c.id);
+											changeView(
+												hiddenPatch(view, c.id, hide),
+												hide ? `“${c.name}” is hidden in this view` : undefined,
+											);
+										},
+									})),
+								]}
+								label="Columns in this view"
+								trigger={
+									<Button
+										aria-label="Columns in this view"
+										icon="sliders"
+										iconOnly
+										size="sm"
+									/>
+								}
+							/>
+						)}
+						<Button
+							disabled={locked || full}
+							icon="plus"
+							onClick={addEntry}
+							size="sm"
+							variant="primary"
+						>
+							{desktop ? "New entry" : "New"}
+						</Button>
+					</div>
 				</div>
-			</div>
+			)}
 			{searchOpen ? (
 				<div className="db-search">
 					<input
@@ -978,18 +1036,20 @@ export function DatabasePage({
 					/>
 				</div>
 			) : null}
-			<Chips
-				filter={filter}
-				note={
-					db.query.filter || db.query.sorts
-						? "Only for you, not saved"
-						: "Saved with this view"
-				}
-				onFilter={db.online ? setFilter : undefined}
-				onSorts={db.online ? setSorts : undefined}
-				schema={schema}
-				sorts={sorts ?? []}
-			/>
+			{place ? null : (
+				<Chips
+					filter={filter}
+					note={
+						db.query.filter || db.query.sorts
+							? "Only for you, not saved"
+							: "Saved with this view"
+					}
+					onFilter={db.online ? setFilter : undefined}
+					onSorts={db.online ? setSorts : undefined}
+					schema={schema}
+					sorts={sorts ?? []}
+				/>
+			)}
 			{full && !locked ? (
 				<div className="db-offline">
 					<Banner kind="warn" title="This database is full: 10,000 entries">
@@ -1036,6 +1096,7 @@ export function DatabasePage({
 						)
 					}
 					onColumn={(id) => openColumn(id)}
+					onLeave={place?.onLeave}
 					onWidth={(id, width) => changeView(widthPatch(view, id, width))}
 					openColumn={menu?.column}
 					addRow={
@@ -1101,7 +1162,11 @@ export function DatabasePage({
 								{filtered ? (
 									<Button
 										disabled={!db.online}
-										onClick={() => setFilter(undefined)}
+										onClick={() =>
+											onlyHere && place
+												? place.onExtra?.(undefined)
+												: setFilter(undefined)
+										}
 									>
 										Clear the filter
 									</Button>

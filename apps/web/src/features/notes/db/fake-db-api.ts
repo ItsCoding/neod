@@ -150,6 +150,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 			{
 				filter: input.filter ?? view?.filter,
 				sorts: input.sorts ?? view?.sorts,
+				extra: input.extra,
 				search: input.search,
 			},
 			{ timeZone: input.timeZone, now: Date.now() },

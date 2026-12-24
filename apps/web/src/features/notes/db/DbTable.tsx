@@ -55,7 +55,10 @@ export function DbTable({
 	onWidth,
 	addColumn,
 	keep,
+	onLeave,
 }: {
+	/** An arrow past the first or last row, where the table is part of something larger (a note). */
+	onLeave?: (to: "up" | "down") => void;
 	/** Entries that are drawn also when scrolled far away: the one being typed in, the one in the panel. */
 	keep?: readonly string[];
 	name: string;
@@ -210,6 +213,17 @@ export function DbTable({
 			focusOn({ entry: HEAD, column: ref.column });
 			return;
 		}
+		const past =
+			event.key === "ArrowUp" && row === 0
+				? "up"
+				: event.key === "ArrowDown" && row === rows.length - 1
+					? "down"
+					: null;
+		if (past && onLeave && !event.ctrlKey && !event.metaKey) {
+			event.preventDefault();
+			onLeave(past);
+			return;
+		}
 		const to = moveCell(
 			{ row, col },
 			event.key,
@@ -254,7 +268,13 @@ export function DbTable({
 			next = { entry: HEAD, column: columns[0].id };
 		const last = columns.at(-1);
 		if (event.key === "End" && last) next = { entry: HEAD, column: last.id };
-		if (!next) return;
+		if (!next) {
+			if (event.key === "ArrowUp" && onLeave) {
+				event.preventDefault();
+				onLeave("up");
+			}
+			return;
+		}
 		event.preventDefault();
 		focusOn(next);
 	};

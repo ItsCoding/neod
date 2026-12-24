@@ -95,6 +95,8 @@ type Job = {
 
 export type DbStoreOptions = {
 	onMessage?: (message: string) => void;
+	/** The server says to read everything anew (after the trash, a restore, a restart). */
+	onReset?: () => void;
 	/** The server took a change of this device (not an undo). */
 	onSaved?: (commands: readonly DbCommand[]) => void;
 	timeZone?: string;
@@ -105,8 +107,9 @@ export type DbStoreOptions = {
 
 /** Stores with something not sent yet, so that the page that opens the database again finds them. */
 const unsent = new WeakMap<NotesDbApi, Map<string, DbStore>>();
-export const storeOf = (api: NotesDbApi, id: string): DbStore =>
-	unsent.get(api)?.get(id) ?? new DbStore(api, id, {});
+/** `place`: a block in a note, which keeps a store of its own, with its own filter and view. */
+export const storeOf = (api: NotesDbApi, id: string, place = ""): DbStore =>
+	unsent.get(api)?.get(id + place) ?? new DbStore(api, id, {}, place);
 
 const errorMessage = (error: unknown) =>
 	error instanceof Error ? error.message : "That did not work.";
@@ -126,6 +129,8 @@ export class DbStore {
 	};
 	private extras = new Map<string, DbEntry>();
 	private query: DbQueryState = { viewId: null, search: "" };
+	/** The filter of the place the database is shown in, on top of the view's. */
+	private extra: DbFilter | undefined;
 	private queue: Job[] = [];
 	private undoStack: DbCommand[][] = [];
 	private redoStack: DbCommand[][] = [];
@@ -164,6 +169,7 @@ export class DbStore {
 		private readonly api: NotesDbApi,
 		readonly id: string,
 		private readonly options: DbStoreOptions,
+		private readonly place = "",
 	) {}
 
 	start(): void {
@@ -181,7 +187,7 @@ export class DbStore {
 		if (this.queue.length) {
 			this.detached = true;
 			const stores = unsent.get(this.api) ?? new Map<string, DbStore>();
-			unsent.set(this.api, stores.set(this.id, this));
+			unsent.set(this.api, stores.set(this.id + this.place, this));
 			return;
 		}
 		this.end();
@@ -196,8 +202,8 @@ export class DbStore {
 		window.removeEventListener("beforeunload", this.onLeave);
 		this.unwatch?.();
 		this.unwatch = null;
-		if (unsent.get(this.api)?.get(this.id) === this)
-			unsent.get(this.api)?.delete(this.id);
+		if (unsent.get(this.api)?.get(this.id + this.place) === this)
+			unsent.get(this.api)?.delete(this.id + this.place);
 	}
 
 	private get online(): boolean {
@@ -239,7 +245,9 @@ export class DbStore {
 		return this.snapshot;
 	};
 
-	setHandlers(handlers: Pick<DbStoreOptions, "onMessage" | "onSaved">): void {
+	setHandlers(
+		handlers: Pick<DbStoreOptions, "onMessage" | "onSaved" | "onReset">,
+	): void {
 		Object.assign(this.options, handlers);
 	}
 
@@ -266,6 +274,7 @@ export class DbStore {
 			view: viewId ?? undefined,
 			filter,
 			sorts,
+			extra: this.extra,
 			search: search.trim() || undefined,
 			cursor,
 			limit: PART,
@@ -397,6 +406,7 @@ export class DbStore {
 			{
 				filter: this.query.filter ?? view?.filter,
 				sorts: this.query.sorts ?? view?.sorts,
+				extra: this.extra,
 				search: this.query.search.trim() || undefined,
 			},
 			{
@@ -498,6 +508,23 @@ export class DbStore {
 		this.refreshSoon();
 	}
 
+	/** The view a place names; a store that shows it already is left alone. */
+	showView(viewId: string) {
+		if (viewId === this.query.viewId) return;
+		if (this.reads === 0) this.query = { ...this.query, viewId };
+		else this.setQuery({ viewId });
+	}
+
+	setExtra(extra: DbFilter | undefined) {
+		if (JSON.stringify(extra) === JSON.stringify(this.extra)) return;
+		this.extra = extra;
+		// Nothing was read yet: the first read asks with it.
+		if (this.reads === 0) return;
+		this.newQuery();
+		this.changed();
+		this.refreshSoon();
+	}
+
 	/** What was read for the old filter or order counts no longer. */
 	private newQuery() {
 		this.held.clear();
@@ -588,6 +615,7 @@ export class DbStore {
 
 	private onEvent(event: NotesDbEvent) {
 		if ("reset" in event) {
+			this.options.onReset?.();
 			this.refreshSoon(true);
 			return;
 		}
