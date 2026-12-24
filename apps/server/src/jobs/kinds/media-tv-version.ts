@@ -164,9 +164,12 @@ async function removeLeftoverPart(
  * Start-up, the part that neo waits for: rows left queued or converting by a stopped neo go back to "needs", and containers left
  * over are removed (first, so no ffmpeg still writes). Never touches the NAS.
  */
-export async function sweepMedia(deps: MediaDeps): Promise<void> {
+export async function sweepMedia(
+	deps: MediaDeps,
+	onError?: (error: unknown) => void,
+): Promise<void> {
 	deps.store.resetActive();
-	await deps.docker.removeLabelled(MEDIA_LABEL_FILTER).catch(() => 0);
+	await deps.docker.removeLabelled(MEDIA_LABEL_FILTER).catch(onError);
 }
 
 /** How long a share may take to answer, and a row's delete to finish, before the sweep leaves it for a later one. */
@@ -220,6 +223,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 			ctx.signal.addEventListener("abort", winding, { once: true });
 			if (ctx.signal.aborted) winding();
 			try {
+				await deps.leftoversGone?.();
 				const svc = await deps.serviceOf(stack);
 				if (!svc) throw new Error(`${stack} has no Jellyfin service`);
 				const base: MediaRunBase = {

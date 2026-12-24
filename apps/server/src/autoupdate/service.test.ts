@@ -1090,3 +1090,24 @@ describe("VM items: passwordless sudo", () => {
 		});
 	});
 });
+
+describe("a close while the start still settles", () => {
+	// the start no longer waits for a Docker that does not answer, so neod can be told to close before this has ended
+	test("leaves no timer behind", async () => {
+		vi.useFakeTimers();
+		let release = () => {};
+		const t = setup({
+			legacy: () =>
+				new Promise<void>((resolve) => {
+					release = resolve;
+				}),
+		});
+		const starting = t.service.start();
+		await vi.advanceTimersByTimeAsync(0);
+		t.service.stop();
+		release();
+		await starting;
+		expect(vi.getTimerCount()).toBe(0);
+		vi.useRealTimers();
+	});
+});

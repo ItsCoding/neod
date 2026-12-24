@@ -11,7 +11,12 @@ import type { RiskCode } from "@neo/shared";
 import { riskDetail } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { publicHostname, stackExposure, stackMount } from "../db/schema.js";
+import {
+	job,
+	publicHostname,
+	stackExposure,
+	stackMount,
+} from "../db/schema.js";
 import { whyItFailed } from "../jobs/kinds/stack-deploy.js";
 import { computeStackAttention } from "./attention.js";
 import { ProxyIpam } from "./ipam.js";
@@ -1329,7 +1334,7 @@ describe("settle", () => {
 			images: [],
 		});
 		h.service.store.update(row.id, { deployedRev: null }, h.now.value);
-		await h.service.settleDeploys();
+		await h.service.settleAtStart();
 		expect(revision(row, rev)).toMatchObject({ result: "succeeded", jobId });
 		expect(revision(row, rev)?.images).toHaveLength(1);
 		expect(h.service.store.byName("late")?.deployedRev).toBe(rev);
@@ -1361,9 +1366,89 @@ describe("settle", () => {
 			filesChanged: null,
 			filesNote: null,
 		});
-		await h.service.settleDeploys();
+		await h.service.settleAtStart();
 		expect(revision(row, 1)).toMatchObject({ result: "interrupted" });
 		expect(h.service.store.byName("lost")?.deployedRev).toBeNull();
+	});
+
+	// the start no longer waits for hooks that ask a silent Docker, so a deploy asked for meanwhile watches its own job; taken
+	// into this list too, it would be ended twice
+	test("at a start the deploys that still run are taken before anything is waited for", async () => {
+		const row = await make("slowhooks");
+		await deploy("slowhooks");
+		h.service.store.updateRevision(row.id, 1, { result: "running" });
+		let asked = 0;
+		const active = h.jobs.activeParams.bind(h.jobs);
+		h.jobs.activeParams = (kind) => {
+			if (kind === "stack.deploy") asked++;
+			return active(kind);
+		};
+		let release = () => {};
+		let waiting = false;
+		h.service.onDeployed(
+			() =>
+				new Promise<void>((resolve) => {
+					waiting = true;
+					release = resolve;
+				}),
+		);
+		const settled = h.service.settleAtStart();
+		await waitFor(() => waiting, "the hook");
+		expect(asked).toBe(1);
+		release();
+		await settled;
+	});
+
+	// a delete that waits for a silent Docker must not put off the rows: the start answers meanwhile, and a deploy asked for
+	// then has its row before it has its job, which settling would take for a deploy that was lost
+	test("a deploy started while a delete of the start waits for Docker is not taken for a lost one", async () => {
+		const gone = await make("goneapp");
+		const row = await make("fresh");
+		h.db
+			.insert(job)
+			.values({
+				id: "delete000001",
+				kind: "stack.delete",
+				state: "succeeded",
+				target: "goneapp",
+				params: { stackId: gone.id },
+				createdAt: h.now.value,
+				updatedAt: h.now.value,
+				runner: "in-process",
+			})
+			.run();
+		let answer = () => {};
+		let waiting = false;
+		h.service.onDeleted(
+			() =>
+				new Promise<void>((resolve) => {
+					waiting = true;
+					answer = resolve;
+				}),
+		);
+		// the deploy's job is still being started (on a real host: a unit) when the delete goes on
+		let startJob = () => {};
+		let starting = false;
+		const start = h.jobs.start.bind(h.jobs);
+		h.jobs.start = async (kind, params) => {
+			starting = true;
+			await new Promise<void>((resolve) => {
+				startJob = resolve;
+			});
+			return start(kind, params);
+		};
+		const settled = h.service.settleAtStart();
+		await waitFor(() => waiting, "the delete");
+		const asked = deploy("fresh");
+		await waitFor(() => starting, "the job of the deploy");
+		answer();
+		await settled;
+		startJob();
+		await asked;
+
+		expect(revision(row, 1)).toMatchObject({ result: "succeeded" });
+		expect(h.service.store.byName("fresh")?.deployedRev).toBe(1);
+		expect(h.service.store.byName("goneapp")).toBeNull();
 	});
 
 	test("the onDeployed hooks run after a succeeded deploy and not after a failed one", async () => {
