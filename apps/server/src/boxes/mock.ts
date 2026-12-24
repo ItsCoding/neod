@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import {
 	createMockHelper,
 	type DockerDriver,
@@ -72,7 +73,12 @@ export function mockTransportFor(o: {
 		const helper = lastingMockHelper();
 		const stacks =
 			o.docker && o.stackProjects
-				? testStacks({ docker: o.docker, projects: o.stackProjects }).deps
+				? testStacks({
+						docker: o.docker,
+						projects: o.stackProjects,
+						// the dev loop removes that folder when it ends
+						base: dirname(o.stackProjects),
+					}).deps
 				: undefined;
 		const transport = inProcessTransport({
 			ops: () =>
