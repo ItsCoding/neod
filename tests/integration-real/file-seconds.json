@@ -97,7 +97,7 @@
 	"tests/integration-real/vm-backup.test.ts": 213,
 	"tests/integration-real/vm-e2e.test.ts": 119,
 	"tests/integration-real/vm-metrics.test.ts": 174,
-	"tests/integration-real/vm-terminal.test.ts": 96,
+	"tests/integration-real/vm-terminal.test.ts": 130,
 	"tests/integration-real/volume-read.test.ts": 120,
 	"tests/integration-real/vulns-trivy.test.ts": 33,
 	"tests/integration-real/web-address.test.ts": 70,
