@@ -1,6 +1,7 @@
 import { EncryptionStatus, JobId, NeoError } from "@neo/shared";
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
+import { pinnedImageOnlyOutdated } from "../preboot-host/guard.js";
 import { NOT_CONFIGURED } from "../preboot-host/service.js";
 import { authedProcedure, criticalStep, router } from "../trpc.js";
 
@@ -18,8 +19,17 @@ const panelOnly = authedProcedure.use(({ ctx, next }) => {
 export const encryptionRouter = router({
 	/** Whether this host encrypts its system disk at boot, with the device, the unlock environment per kernel and the state of a running pass. */
 	status: panelOnly
-		.output(EncryptionStatus)
-		.query(({ ctx }) => ctx.services.preboot?.status() ?? NOT_CONFIGURED),
+		.output(
+			// and the kernels whose image is held back only because it is outdated (guard.ts): the card does not call those incomplete
+			EncryptionStatus.extend({ outdatedKernels: z.array(z.string()) }),
+		)
+		.query(async ({ ctx }) => {
+			const s = await (ctx.services.preboot?.status() ?? NOT_CONFIGURED);
+			const outdatedKernels = s.initramfs
+				.map((c) => c.kernel)
+				.filter((k) => pinnedImageOnlyOutdated(k, s.initramfs));
+			return { ...s, outdatedKernels };
+		}),
 
 	/**
 	 * "Rebuild now": starts the job that runs `neo-preboot refresh --now` through the root helper. Critical (it rewrites the files that

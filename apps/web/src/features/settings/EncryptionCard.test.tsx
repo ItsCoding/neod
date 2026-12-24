@@ -29,7 +29,9 @@ const UUID = "0f1e2d3c-4b5a-4968-8777-6655443322ff";
 const T0 = Date.UTC(2026, 11, 21, 12);
 const CANARY = "SECRET-CANARY-DO-NOT-RENDER";
 
-const status = (over: Partial<EncryptionStatus> = {}): EncryptionStatus => ({
+/** The server's answer: the helper's facts and the kernels whose image is only outdated (routers/encryption.ts). */
+type Answer = EncryptionStatus & { outdatedKernels: string[] };
+const status = (over: Partial<Answer> = {}): Answer => ({
 	configured: true,
 	broken: null,
 	layout: "fresh",
@@ -56,6 +58,7 @@ const status = (over: Partial<EncryptionStatus> = {}): EncryptionStatus => ({
 	sshLogins: 2,
 	sshPort: 2222,
 	tailscale: "host",
+	outdatedKernels: [],
 	...over,
 });
 
@@ -509,5 +512,60 @@ describe("EncryptionCard", () => {
 		expect(
 			await screen.findByText("Could not read the encryption status"),
 		).toBeTruthy();
+	});
+});
+
+describe("EncryptionCard: an image that is only outdated (E9)", () => {
+	// check.json as part E9 of the proof left it, the ssh keys taken away
+	const KERNEL = "6.12.122+deb13-amd64";
+	const E9_CHECK = `[{"kernel":"6.12.122+deb13-amd64","ok":false,"missing":["not rebuilt since its inputs changed: it may still hold what was taken away ?a removed ssh key?"],"builtAt":1798116112000},{"kernel":"unlock-build","ok":false,"missing":["an authorized ssh key"],"builtAt":1798116686000}]`;
+	const e9 = () => JSON.parse(E9_CHECK) as EncryptionStatus["initramfs"];
+	const INCOMPLETE = "The unlock environment is incomplete: do not reboot";
+	const NOT_REBUILT = "The unlock environment is not rebuilt: do not reboot";
+	const OUTDATED = "The unlock environment is outdated: do not reboot";
+	const answer = (
+		initramfs: EncryptionStatus["initramfs"],
+		outdatedKernels: string[],
+	) =>
+		api.encryption.status.query.mockResolvedValue(
+			status({ initramfs, pinnedKernel: KERNEL, outdatedKernels }),
+		);
+	const list = () =>
+		screen.getByRole("list", { name: "Unlock environment per kernel" });
+
+	it("with the failed build known, its reason is shown and nothing is called incomplete or missing", async () => {
+		answer(e9(), [KERNEL]);
+		mount();
+		expect(await screen.findByText(NOT_REBUILT)).toBeTruthy();
+		expect(screen.getByText(/Reason: an authorized ssh key/)).toBeTruthy();
+		expect(screen.queryByText(INCOMPLETE)).toBeNull();
+		expect(screen.queryByText(OUTDATED)).toBeNull();
+		expect(list().textContent).toContain(
+			"not rebuilt since its inputs changed",
+		);
+		expect(list().textContent).not.toContain("missing:");
+	});
+
+	it("without a failed build it reads as outdated", async () => {
+		answer(e9().slice(0, 1), [KERNEL]);
+		mount();
+		expect(await screen.findByText(OUTDATED)).toBeTruthy();
+		expect(
+			screen.getByText(/may still hold what was taken away, such as/),
+		).toBeTruthy();
+		expect(screen.queryByText(INCOMPLETE)).toBeNull();
+		expect(screen.queryByText(NOT_REBUILT)).toBeNull();
+		expect(screen.queryByText(/need a keyboard/)).toBeNull();
+	});
+
+	it("with any other part missing it stays incomplete", async () => {
+		const [stale, build] = e9();
+		if (!stale || !build) throw new Error("two verdicts");
+		answer([{ ...stale, missing: [...stale.missing, "dropbear"] }, build], []);
+		mount();
+		expect(await screen.findByText(INCOMPLETE)).toBeTruthy();
+		expect(screen.queryByText(OUTDATED)).toBeNull();
+		expect(screen.queryByText(NOT_REBUILT)).toBeNull();
+		expect(list().textContent).toContain("missing:");
 	});
 });

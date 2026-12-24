@@ -108,7 +108,10 @@ describe("encryption.status", () => {
 	test("a host without the service, or with it off, says not configured and the helper is not asked", async () => {
 		for (const h of [undefined, host(false)]) {
 			const caller = appRouter.createCaller(makeCtx(h));
-			expect(await caller.encryption.status()).toEqual(NOT_CONFIGURED);
+			expect(await caller.encryption.status()).toEqual({
+				...NOT_CONFIGURED,
+				outdatedKernels: [],
+			});
 		}
 	});
 
@@ -192,5 +195,33 @@ describe("encryption.refresh", () => {
 			"CONFLICT",
 		);
 		expect(started).toEqual([]);
+	});
+});
+
+describe("encryption.status: which images are only outdated (E9)", () => {
+	const KERNEL = "6.12.122+deb13-amd64";
+	const stale =
+		"not rebuilt since its inputs changed: it may still hold what was taken away ?a removed ssh key?";
+	const statusWith = async (missing: string[]) => {
+		const caller = appRouter.createCaller(
+			makeCtx(
+				host(true, {
+					...NOT_CONFIGURED,
+					configured: true,
+					pinnedKernel: KERNEL,
+					initramfs: [{ kernel: KERNEL, ok: false, missing, builtAt: 1 }],
+				}),
+			),
+		);
+		return caller.encryption.status();
+	};
+
+	test("an image held back for no other reason is named", async () => {
+		expect((await statusWith([stale])).outdatedKernels).toEqual([KERNEL]);
+	});
+
+	test("an image with a part missing is not", async () => {
+		expect((await statusWith([stale, "dropbear"])).outdatedKernels).toEqual([]);
+		expect((await statusWith(["dropbear"])).outdatedKernels).toEqual([]);
 	});
 });

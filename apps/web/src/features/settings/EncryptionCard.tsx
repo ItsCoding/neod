@@ -199,11 +199,17 @@ export function EncryptionCard() {
 		);
 
 	const panel = gateway.data?.panelUrl ?? null;
+	// an image that is only outdated is not "incomplete": the failed build (its cause) is said, or else that it is outdated
+	const pinnedOutdated =
+		s.pinnedKernel !== null && s.outdatedKernels.includes(s.pinnedKernel);
 	const incomplete =
-		s.broken === null && !pinnedImageOk(s.pinnedKernel, s.initramfs);
-	// the image in use passes, but the last build failed: it no longer matches this system
+		s.broken === null &&
+		!pinnedOutdated &&
+		!pinnedImageOk(s.pinnedKernel, s.initramfs);
+	// no part is missing from the image in use, but the last build failed: it no longer matches this system
 	const buildFailed =
 		s.broken === null && !incomplete ? unlockBuildFailure(s.initramfs) : null;
+	const outdated = s.broken === null && pinnedOutdated && buildFailed === null;
 	const kernels = s.initramfs.filter((c) => c.kernel !== UNLOCK_BUILD);
 	const items: KvItem[] = [
 		{
@@ -285,6 +291,18 @@ export function EncryptionCard() {
 							press Rebuild now.
 						</Banner>
 					) : null}
+					{outdated ? (
+						<Banner
+							kind="error"
+							title="The unlock environment is outdated: do not reboot"
+						>
+							The kernel that boots next ({s.pinnedKernel}) has an unlock
+							environment that was not rebuilt after its inputs changed: it may
+							still hold what was taken away, such as a removed ssh key. A
+							reboot is held back. Press Rebuild now, or run sudo neo-preboot
+							refresh --now on the host.
+						</Banner>
+					) : null}
 					<InplaceBanners s={s} />
 					<Kv items={items} />
 					{s.reencrypt &&
@@ -338,7 +356,7 @@ export function EncryptionCard() {
 											built {formatDateTime(c.builtAt)}
 											{c.ok
 												? ""
-												: `, missing: ${c.missing.join("; ") || "something"}`}
+												: `, ${s.outdatedKernels.includes(c.kernel) ? "" : "missing: "}${c.missing.join("; ") || "something"}`}
 										</span>
 									</li>
 								))
