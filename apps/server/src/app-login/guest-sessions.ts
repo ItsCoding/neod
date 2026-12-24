@@ -2,7 +2,13 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { NeoError, type Network } from "@neo/shared";
 import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { appInvite, appPasskey, appPerson, appSession } from "../db/schema.js";
+import {
+	appGrant,
+	appInvite,
+	appPasskey,
+	appPerson,
+	appSession,
+} from "../db/schema.js";
 import { grantCookieOf } from "../desktop/grants.js";
 
 // A guest's sign-in on the sign-in host: its own cookie and its own table. The panel reads neither, and no row of `session`
@@ -137,4 +143,28 @@ export function createGuestSessions(
 				.run();
 		},
 	};
+}
+
+/** The apps a guest is signed in to now, one line per grant, for the owner's list. */
+export function appSignIns(db: Db, now: number, personId: string) {
+	return db
+		.select({
+			grant: appGrant.id,
+			app: appGrant.routeId,
+			userAgent: appSession.userAgent,
+			network: appGrant.network,
+			since: appGrant.createdAt,
+		})
+		.from(appGrant)
+		.innerJoin(appSession, eq(appSession.id, appGrant.guestSessionId))
+		.where(
+			and(
+				eq(appGrant.personId, personId),
+				eq(appGrant.kind, "login"),
+				gt(appGrant.expiresAt, now),
+				gt(appSession.expiresAt, now),
+			),
+		)
+		.orderBy(asc(appGrant.createdAt), sql`${appGrant}.rowid`)
+		.all();
 }

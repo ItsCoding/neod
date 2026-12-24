@@ -96,6 +96,12 @@ describe("appOfProcedure", () => {
 		expect(kindOfProcedure("files.machine", "query")).toBe("view");
 	});
 
+	test("managing guests follows Settings", () => {
+		expect(appOfProcedure("guests.add")).toBe("settings");
+		expect(kindOfProcedure("guests.list", "query")).toBe("view");
+		expect(kindOfProcedure("guests.remove", "mutation")).toBe("change");
+	});
+
 	test("the passkeys' settings follow Settings, the sign-in and confirm calls of `auth` are open", () => {
 		for (const path of [
 			"passkeys.list",

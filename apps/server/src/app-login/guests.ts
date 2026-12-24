@@ -63,6 +63,8 @@ export interface Guests {
 	remove(id: string, by: By): void;
 	undo(id: string, by: By): void;
 	signOutEverywhere(id: string, by: By): void;
+	/** Ends one app's grant of a guest; their sign-in on the sign-in host stays. */
+	signOutApp(id: string, grantId: string, by: By): void;
 }
 
 export const secretHash = (secret: string): string =>
@@ -345,6 +347,25 @@ export function createGuests(
 				must(id);
 				endSignIns(id);
 				note("guest.signed-out", id, by);
+			});
+		},
+
+		signOutApp(id, grantId, by) {
+			db.transaction(() => {
+				must(id);
+				const { changes } = db
+					.delete(appGrant)
+					.where(
+						and(
+							eq(appGrant.id, grantId),
+							eq(appGrant.personId, id),
+							eq(appGrant.kind, "login"),
+						),
+					)
+					.run();
+				if (changes === 0)
+					throw new NeoError("NOT_FOUND", "There is no such sign-in.");
+				note("guest.app.signed-out", id, by);
 			});
 		},
 	};

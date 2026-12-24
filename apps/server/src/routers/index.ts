@@ -20,6 +20,7 @@ import { dockerRouter } from "./docker.js";
 import { dropRouter } from "./drop.js";
 import { featuresRouter } from "./features.js";
 import { filesRouter } from "./files.js";
+import { guestsRouter } from "./guests.js";
 import { healthRouter } from "./health.js";
 import { homeRouter } from "./home.js";
 import { hostRouter } from "./host.js";
@@ -75,6 +76,7 @@ export const appRouter = router({
 	docker: dockerRouter,
 	features: featuresRouter,
 	files: filesRouter,
+	guests: guestsRouter,
 	health: healthRouter,
 	home: homeRouter,
 	hwcheck: hwcheckRouter,

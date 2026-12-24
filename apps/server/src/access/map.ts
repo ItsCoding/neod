@@ -105,6 +105,7 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["devices", "settings"],
 	["sshKeys", "settings"],
 	["knownHosts", "settings"],
+	["guests", "settings"],
 	["updates", "settings"],
 	["autoUpdate", "settings"],
 	["neoUpdate", "settings"],
