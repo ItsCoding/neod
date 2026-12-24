@@ -27,9 +27,9 @@ import {
 	type MemoryNas,
 	memoryDirs,
 } from "./location.js";
+import { createMemoryMachines, type MemoryMachines } from "./machines.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
-import { createMemoryMachines, type MemoryMachines } from "./machines.js";
 import {
 	type MemoryPluginDeps,
 	registerMemoryPluginRoute,
