@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { ChangesView } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { placeTag } from "../docker/unnamed.js";
 import type { ItemKindDriver } from "../items/kinds.js";
@@ -174,9 +175,41 @@ describe("what changed", () => {
 		expect(same.notes.join(" ")).not.toContain("new volume");
 		newest?.tags.splice(-2, 2, ...holds("b".repeat(64)));
 		const out = await rig.browse.changes({ id: item.id, pointId });
+		// nothing is said about what the list holds: picked paths narrow it, and a long one is cut
 		expect(out.notes).toContain(
-			"web · /cache has a new volume since then, so all its files are listed.",
+			"web · /cache has a new volume since then, so its files count as removed and new.",
 		);
+		// a second container since: the first one's volume is called "(container 1)" then
+		newest?.tags.push(
+			`volume:${"c".repeat(64)}`,
+			placeTag("c".repeat(64), { service: "web", path: "/cache", number: 2 }),
+		);
+		const two = await rig.browse.changes({ id: item.id, pointId });
+		expect(two.notes).toContain(
+			"web · /cache has a new volume since then, so its files count as removed and new.",
+		);
+	});
+
+	// the answer takes five notes of 300 characters: a view over that fails as a whole
+	test("a stack: many new volumes, also at very long paths, are said in one note that fits", async () => {
+		const { item, pointId } = await rig.stackBackup();
+		await backUpAgain(item.id);
+		const [then, newest] = rig.rig.restic.repo?.snapshots.slice(-2) ?? [];
+		for (let i = 0; i < 8; i++) {
+			const at = { service: "web", path: `/${"d".repeat(80)}${i}`, number: 1 };
+			for (const [snap, name] of [
+				[then, `a${i}`.padEnd(64, "0")],
+				[newest, `b${i}`.padEnd(64, "0")],
+			] as const)
+				snap?.tags.push(`volume:${name}`, placeTag(name, at));
+		}
+		const out = await rig.browse.changes({ id: item.id, pointId });
+		const said = out.notes.filter((n) => n.includes("new volumes"));
+		expect(said).toHaveLength(1);
+		expect(said[0]).toMatch(
+			/have new volumes since then, so their files count as removed and new\.$/,
+		);
+		expect(ChangesView.shape.notes.safeParse(out.notes).success).toBe(true);
 	});
 
 	test("neod has nothing live to compare with", async () => {

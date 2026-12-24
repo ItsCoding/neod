@@ -666,15 +666,27 @@ export class BrowseService {
 						);
 					between = parser.result();
 					// restic compares by path, and a redeploy gives a volume without a name a new one
-					for (const was of point.unnamed ?? [])
-						if (
-							point.newest.unnamed?.some(
-								(v) => v.label === was.label && v.name !== was.name,
-							)
-						)
-							notes.push(
-								`${was.label} has a new volume since then, so all its files are listed.`,
-							);
+					// a single container's volume is called by its place alone, the first of two by "(container 1)" too
+					const at = (label: string) =>
+						/\(container \d+\)$/.test(label) ? label : `${label} (container 1)`;
+					const now = point.newest.unnamed ?? [];
+					const replaced = (point.unnamed ?? []).filter(
+						(was) =>
+							!now.some((v) => v.name === was.name) &&
+							now.some((v) => at(v.label) === at(was.label)),
+					);
+					// one note for all of them, cut to what the answer takes (five notes of 300 characters)
+					if (replaced.length > 0) {
+						const which = replaced
+							.map((v) => v.label)
+							.join(", ")
+							.slice(0, 200);
+						notes.push(
+							replaced.length === 1
+								? `${which} has a new volume since then, so its files count as removed and new.`
+								: `${which} have new volumes since then, so their files count as removed and new.`,
+						);
+					}
 					if (point.kind === "neo")
 						notes.push(
 							"Parts of neod's backup that hold its secrets are not listed.",
