@@ -142,13 +142,28 @@ after each change of the key. The list holds public keys only.
 An app can fetch it from `https://login.<zone>/.well-known/jwks.json` instead, where it can reach that address. From a
 container on this server that takes all of these:
 
-- a Docker network with a way out: an internal one has none, and `neo-proxy` is internal;
-- the name `login.<zone>` answering inside the container with this server's home-network or Tailscale address;
-- a certificate the app trusts. With neod's own certificate authority the app needs that root (Node:
+- **A network with a way out.** An internal network has none, and `neo-proxy` is internal. A container that is in an
+  internal network and also in an ordinary one is fine.
+- **The name.** `login.<zone>` has to resolve inside the container to this server's home-network address. A DNS server
+  that answers it does that: the one the server itself asks, or one named with `dns:` in the stack. Or put the name into
+  the stack:
+
+  ```yaml
+  services:
+    app:
+      extra_hosts:
+        - "login.lab.example.net:192.168.1.10"
+  ```
+
+  Containers do not see the server's `/etc/hosts`. `host-gateway` in place of the address does not work: the gateway
+  does not listen there.
+- **The certificate.** Ordinary images trust one from Let's Encrypt. A server set to its own certificate authority
+  (`NEO_GATEWAY_ISSUER=internal`) has to give the app that authority's root: copy
+  `/var/lib/neo-caddy/xdg-data/caddy/pki/authorities/local/root.crt`, as root, to a file the app can read (Node:
   `NODE_EXTRA_CA_CERTS`).
 
-neod's firewall for containers should not stand in the way of a connection to this server itself; your DNS or a firewall
-of your own may. Try it from inside the app's container before you rely on it.
+neod's firewall for containers does not stand in the way of this connection. Your DNS, or a firewall of your own, may:
+try it from inside the app's container before you rely on it.
 
 ### Changing the key
 
