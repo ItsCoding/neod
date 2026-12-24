@@ -135,7 +135,8 @@ describe("isSecurityOrigin", () => {
 describe("summaryOfCheck", () => {
 	test("counts updates and security ones", () => {
 		expect(summaryOfCheck(parseCheckLog(MOCK_APT_CHECK_LOG))).toBe(
-			"3 updates found (2 security)",
+			// three from `upgrade` and the security kernel it keeps back
+			"4 updates found (3 security)",
 		);
 	});
 });
@@ -158,5 +159,42 @@ describe("parseSimulate", () => {
 			security: true,
 			sizeBytes: null,
 		});
+	});
+});
+
+describe("the kernel section of a check", () => {
+	const log = (kernel: string) =>
+		`== update ==\n== simulate ==\nCalculating upgrade...\n== uris ==\n== kernel ==\n${kernel}== end ==\n`;
+	const WAITING =
+		"neo-kernel-waiting: linux-image-amd64 6.12.38-1 6.12.48-1 linux-image-6.12.48+deb13-amd64\n";
+
+	test("a waiting security kernel, with the sentence of why it cannot be installed", () => {
+		expect(parseCheckLog(log(WAITING)).kernels).toEqual([
+			{
+				meta: "linux-image-amd64",
+				from: "6.12.38-1",
+				to: "6.12.48-1",
+				image: "linux-image-6.12.48+deb13-amd64",
+				held: null,
+			},
+		]);
+		const sentence =
+			"/boot has 20 MB free (dkms: r8125); run sudo apt upgrade.";
+		const held = parseCheckLog(
+			log(`${WAITING}neo-kernel-held: linux-image-amd64 ${sentence}\n`),
+		);
+		expect(held.kernels?.[0]?.held).toBe(sentence);
+		// a kernel alone is not "up to date"
+		expect(summaryOfCheck(held)).toBe("1 update found (1 security)");
+	});
+
+	test("lines of another shape, or outside the section, are not a kernel", () => {
+		for (const text of [
+			log(""),
+			log("neo-kernel-waiting: linux-image-amd64 6.12.48-1\n"),
+			log("neo-kernel-waiting: Evil; 1 2 linux-image-x\n"),
+			log("").replace("== simulate ==\n", `== simulate ==\n${WAITING}`),
+		])
+			expect(parseCheckLog(text).kernels).toBeUndefined();
 	});
 });

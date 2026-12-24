@@ -8,6 +8,8 @@ import {
 	copyText,
 	initialDraft,
 	inPlaceBlocker,
+	inPlaceText,
+	inPlaceWarning,
 	whatOptions,
 	whatWords,
 	whereWords,
@@ -110,6 +112,48 @@ describe("unnamed volumes in the restore sheet", () => {
 			);
 	});
 
+	it("named volumes and the project folder go by the chosen backup too, not by today's settings", () => {
+		// "pgdata" was added after this backup, "old_cache" switched off since, and the project folder was not backed up then
+		const then = point({ volumes: ["old_cache"], projectDir: false });
+		const options = whatOptions(stack, config, [], then);
+		expect(options.map((o) => o.title)).toEqual([
+			"The whole stack",
+			"Volume old_cache",
+		]);
+		expect(options[0]?.desc).toBe("1 volume.");
+	});
+
+	it("name no project folder in a restore of the whole stack from a backup that holds none", () => {
+		const draft = initialDraft(stack);
+		const said = (at: RestorePointView) =>
+			[
+				inPlaceText(stack, whole, config, at),
+				inPlaceWarning(stack, "9 Dec", whole, config, at).text,
+				copyText(stack, whole, at),
+				whereWords(stack, draft, config, at),
+				whereWords(stack, { ...draft, mode: "in-place" }, config, at),
+			].join(" ");
+		expect(said(point({ projectDir: false }))).not.toMatch(/project|folder, /i);
+		expect(said(point({ projectDir: false }))).not.toContain("new folder");
+		expect(said(point({ projectDir: true }))).toContain("project folder");
+		expect(said(point({ projectDir: true }))).toContain("a new folder");
+	});
+
+	it("say of a volume that is on the NAS now that its copy is made on this computer's disk", () => {
+		const nas: ItemConfig = {
+			...config,
+			volumes: [{ name: "media", enabled: true, nfs: true }],
+		};
+		const at = point({ volumes: ["media"] });
+		expect(copyText(stack, volume("media"), at, nas)).toBe(
+			"The volume media stays on the NAS, untouched. The copy is a new volume on this computer's disk, called media-restored-<date>, and needs room there.",
+		);
+		expect(copyText(stack, whole, at, nas)).toContain(
+			"The copy of media is made on this computer's disk, not on the NAS, and needs room there.",
+		);
+		expect(copyText(stack, whole, at, config)).not.toContain("NAS");
+	});
+
 	it("block in place only what the server says it would refuse: one volume, the whole stack, picked files", () => {
 		expect(inPlaceBlocker(stack, config, volume(HELD_GONE), taken)).toBe(
 			NO_PLACE,
@@ -122,6 +166,30 @@ describe("unnamed volumes in the restore sheet", () => {
 		expect(inPlaceBlocker(stack, config, picked(HELD), taken)).toBeNull();
 		expect(inPlaceBlocker(stack, config, volume("pgdata"), taken)).toBeNull();
 		expect(inPlaceBlocker(stack, config, whole, point())).toBeNull();
+	});
+
+	// the restore would refuse these at Go, the whole stack only after it had restored other parts
+	it("block in place a named volume the backup holds that the stack has no more, or has on the NAS now", () => {
+		const now: ItemConfig = {
+			...config,
+			volumes: [
+				{ name: "pgdata", enabled: true, nfs: false },
+				{ name: "media", enabled: true, nfs: true },
+			],
+		};
+		for (const [name, why] of [
+			["old_cache", "does not exist now"],
+			["media", "is on the NAS now"],
+		] as const) {
+			const at = point({ volumes: ["pgdata", name] });
+			expect(inPlaceBlocker(stack, now, volume(name), at)).toBe(
+				`The volume ${name} ${why}, so it can only be restored as a copy.`,
+			);
+			expect(inPlaceBlocker(stack, now, whole, at)).toBe(
+				`The volume ${name} ${why}, so the whole stack can only be restored as a copy. The other parts can be restored one by one.`,
+			);
+			expect(inPlaceBlocker(stack, now, volume("pgdata"), at)).toBeNull();
+		}
 	});
 
 	it("judge nothing from today's settings: a place that has a named volume now is not called empty", () => {

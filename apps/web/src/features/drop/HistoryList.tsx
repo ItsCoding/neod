@@ -295,6 +295,7 @@ function History() {
 			() => toast("Text added", { kind: "success" }),
 			(error: unknown) => {
 				toast.error("Could not add the text", error);
+				return false;
 			},
 		);
 	const upload = (dropped: Dropped, pasted = false) => {

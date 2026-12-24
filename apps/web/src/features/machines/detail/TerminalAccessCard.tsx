@@ -11,12 +11,13 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Field, Input } from "@/components/ui/fields";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
-import { messageOf, useFeatureIds } from "@/features/machines/detail/queries";
+import {
+	messageOf,
+	terminalAccessKey,
+	useFeatureIds,
+} from "@/features/machines/detail/queries";
 import { trpcClient } from "@/lib/trpc";
 import { useKeepMounted } from "@/lib/window";
-
-export const terminalAccessKey = (name: string) =>
-	["machines", "terminal", name] as const;
 
 /**
  * Terminal access to a machine (`terminal.vms`, spec 4.8). neo installs its own key for a user of the machine once, with

@@ -83,12 +83,17 @@ function sendFailure(reply: FastifyReply, error: unknown) {
 			.code(STATUS[error.filesCode])
 			.send({ error: error.message, code: error.filesCode });
 	}
-	if (error instanceof MachineFilesRefusal) {
-		return reply.code(error.status).send({ error: error.message });
-	}
 	if (error instanceof NeoError) {
-		const status = error.code === "UNAVAILABLE" ? 503 : 400;
-		return reply.code(status).send({ error: error.message });
+		const status =
+			error instanceof MachineFilesRefusal
+				? error.status
+				: error.code === "UNAVAILABLE"
+					? 503
+					: 400;
+		// "NEOD": the page does not count it as the other computer not answering
+		return reply
+			.code(status)
+			.send({ error: error.message, ...(error.neodOwn && { code: "NEOD" }) });
 	}
 	throw error;
 }

@@ -874,6 +874,30 @@ describe("after a start", () => {
 });
 
 describe("an edit does not shorten the backoff", () => {
+	/** When the next run is due, from now. */
+	const nextRun = () => Math.min(...timers.map((t) => t.at)) - now;
+
+	test("a page that keeps failing waits its turn alone: other pages are copied as soon as ever", async () => {
+		page("p1", "Broken");
+		page("p2", "Fine");
+		failContent.add("p1");
+		const w = make();
+		w.schedule("p1");
+		// some failures, until the wait is at its longest
+		await advance(200_000, w);
+		expect(w.status().pending).toBe(1);
+		// an edit of the broken page keeps waiting
+		w.schedule("p1");
+		expect(nextRun()).toBeGreaterThan(5000);
+		// an edit of another one does not
+		w.schedule("p2");
+		expect(nextRun()).toBe(5000);
+		await advance(5000, w);
+		expect(listing()).toEqual(["Fine.json"]);
+		// and the broken one is back to its own, long wait
+		expect(nextRun()).toBeGreaterThan(5000);
+	});
+
 	test("typing during an outage does not ask the share before the retry time", async () => {
 		page("p1", "Wait");
 		rootState = { kind: "down", share: "nas", warning: "not answering" };

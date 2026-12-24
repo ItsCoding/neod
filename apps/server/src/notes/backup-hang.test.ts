@@ -25,11 +25,14 @@ const hooks = vi.hoisted(() => ({
 	unlink: null as
 		| null
 		| ((path: string, ...rest: unknown[]) => Promise<unknown>),
+	statfs: null as
+		| null
+		| ((path: string, ...rest: unknown[]) => Promise<unknown>),
 	real: {} as Record<string, (...args: unknown[]) => Promise<unknown>>,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const real = await importOriginal<typeof import("node:fs/promises")>();
-	const call = (name: "open" | "readFile" | "unlink") => {
+	const call = (name: "open" | "readFile" | "unlink" | "statfs") => {
 		hooks.real[name] = real[name] as unknown as (
 			...args: unknown[]
 		) => Promise<unknown>;
@@ -41,6 +44,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 		open: call("open"),
 		readFile: call("readFile"),
 		unlink: call("unlink"),
+		statfs: call("statfs"),
 	};
 });
 
@@ -186,6 +190,7 @@ afterEach(async () => {
 	hooks.open = null;
 	hooks.readFile = null;
 	hooks.unlink = null;
+	hooks.statfs = null;
 	for (const w of writers) w.stop();
 	for (const t of tracked) await t.realClose().catch(() => {});
 	vi.useRealTimers();
@@ -238,10 +243,9 @@ describe("a handle that arrives after the deadline", () => {
 	});
 });
 
-// A share that hangs in the middle of a run keeps the run where it is: the clean-up of the page that hung waits for the share,
-// so the run neither goes on to the next page nor lets a new run begin. A run that went on would put one more stuck call into
-// the file system for every page, and every stuck call holds a thread of the pool that the whole server shares. These two
-// tests pin that behaviour, and that one file that does not answer in time stops no other page.
+// A share that hangs in the middle of a run ends the run, and no new one begins while it does not answer. A run that went on
+// would put one more stuck call into the file system for every page, and every stuck call holds a thread of the pool that
+// the whole server shares. These tests pin that, and that one file that does not answer in time stops no other page.
 describe("a share that hangs", () => {
 	const PAGES = 30;
 	/**
@@ -278,7 +282,7 @@ describe("a share that hangs", () => {
 	};
 
 	test.each(Object.keys(hangs))(
-		"a hang in %s, 30 pending pages, many retries: one or two calls stay stuck",
+		"a hang in %s, 30 pending pages, many retries: the run ends, one or two calls stay stuck",
 		async (kind) => {
 			nodes = Array.from({ length: PAGES }, (_, i) => page(i + 1));
 			const w = make();
@@ -289,6 +293,9 @@ describe("a share that hangs", () => {
 				ownedBy(owner, path) && path.includes("/.tmp/bk-")
 					? hang(owner)
 					: real("unlink", path, ...rest);
+			// the whole share hangs: asked whether it still answers, it says nothing
+			hooks.statfs = (path, ...rest) =>
+				path === owner ? never() : real("statfs", path, ...rest);
 			let finished = false;
 			void w.flushAll().then(() => {
 				finished = true;
@@ -306,7 +313,9 @@ describe("a share that hangs", () => {
 			await turns();
 			expect(stuck).toBeGreaterThanOrEqual(1);
 			expect(stuck).toBeLessThanOrEqual(2);
-			expect(finished).toBe(false);
+			expect(finished).toBe(true);
+			expect(w.status().lastError).toBe("The NAS share is not answering");
+			expect(w.status().pending).toBeGreaterThanOrEqual(PAGES);
 			expect(jsonFiles()).toHaveLength(0);
 		},
 	);

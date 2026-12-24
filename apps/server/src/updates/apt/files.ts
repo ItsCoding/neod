@@ -7,6 +7,8 @@ import {
 	readSync,
 	statSync,
 } from "node:fs";
+import { release } from "node:os";
+import { isNewerKernel } from "@neo/shared";
 
 // What neo reads about apt without asking the helper: world-readable files. Each read is bounded and never throws.
 
@@ -30,6 +32,48 @@ export interface AptFiles {
 	listsChangedAt(): number | null;
 	/** `/proc/sys/kernel/random/boot_id`: a new uuid at every boot. Auto-update tells a reboot from none by it. */
 	bootId?(): string | null;
+	/** `uname -r` of the running kernel (default: `os.release`; the mock host has its own). */
+	kernelRelease?(): string;
+	/** The newest kernel in `/boot` when its version is newer than the running one's, or null. */
+	newerKernel?(): NewerKernel | null;
+}
+
+export interface NewerKernel {
+	/** `uname -r`. */
+	running: string;
+	newest: string;
+	/** When its image arrived in `/boot` (ms): the change time, which dpkg sets when it puts the file in place. */
+	installedAt: number;
+	/** Its initramfs is there (or the running kernel has none either): without one it would not start. */
+	complete: boolean;
+}
+
+export interface BootFile {
+	name: string;
+	changedAt: number;
+	size: number;
+}
+
+/** The newest kernel among the `/boot` entries, when its version is newer than the running one's. */
+export function newerKernelOf(
+	running: string,
+	boot: BootFile[],
+): NewerKernel | null {
+	const size = (name: string) => boot.find((f) => f.name === name)?.size ?? 0;
+	const usesInitrd = size(`initrd.img-${running}`) > 0;
+	let best: NewerKernel | null = null;
+	for (const file of boot) {
+		const release = /^vmlinuz-([0-9a-z.+~-]{1,80})$/.exec(file.name)?.[1];
+		if (release && isNewerKernel(release, best?.newest ?? running))
+			best = {
+				running,
+				newest: release,
+				installedAt: file.changedAt,
+				complete:
+					!usesInitrd || (file.size > 0 && size(`initrd.img-${release}`) > 0),
+			};
+	}
+	return best;
 }
 
 export const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
@@ -39,6 +83,7 @@ export const REBOOT_PKGS = "/run/reboot-required.pkgs";
 export const APT_CONF_DIR = "/etc/apt/apt.conf.d";
 export const SECURITY_FILE_NAME = "52neo-security-updates";
 export const PKGCACHE = "/var/cache/apt/pkgcache.bin";
+const BOOT_DIR = "/boot";
 
 export interface SecurityState {
 	/** apt runs unattended upgrades every day (whoever configured that). */
@@ -154,6 +199,25 @@ export const realAptFiles = (): AptFiles => ({
 	bootId() {
 		const id = (tailOfFile(BOOT_ID_FILE, 128) ?? "").trim();
 		return /^[0-9a-f-]{36}$/.test(id) ? id : null;
+	},
+	newerKernel() {
+		try {
+			return newerKernelOf(
+				release(),
+				readdirSync(BOOT_DIR)
+					.filter((name) => /^(vmlinuz|initrd\.img)-/.test(name))
+					.map((name) => {
+						const info = statSync(`${BOOT_DIR}/${name}`);
+						return {
+							name,
+							changedAt: Math.floor(info.ctimeMs),
+							size: info.size,
+						};
+					}),
+			);
+		} catch {
+			return null;
+		}
 	},
 });
 

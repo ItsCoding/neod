@@ -207,6 +207,22 @@ describe("the history", () => {
 		);
 	});
 
+	it("a text that could not be added stays in its field", async () => {
+		const user = userEvent.setup();
+		renderNative("/drop", { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: "Drop" });
+		api.drop.items.addText.mutate.mockRejectedValueOnce(new Error("no room"));
+		await user.click(
+			await within(win).findByRole("button", { name: "Add text" }),
+		);
+		await user.keyboard("typed with the keyboard");
+		await user.keyboard("{Control>}{Enter}{/Control}");
+		expect(await screen.findByText("Could not add the text")).toBeTruthy();
+		expect(
+			(within(win).getByLabelText("Text to add") as HTMLTextAreaElement).value,
+		).toBe("typed with the keyboard");
+	});
+
 	it("asks the server once when typing pauses, and the list stays while the answer is on its way", async () => {
 		items = [item()];
 		const user = userEvent.setup();

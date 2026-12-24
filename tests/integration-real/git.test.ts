@@ -596,6 +596,78 @@ describe.skipIf(skipRealHost)("git stacks through neo.service", () => {
 	);
 
 	it(
+		"a compose file in a subfolder that includes and builds from above it deploys with Compose limited to the checkout",
+		async () => {
+			const name = "neo-t-gitsub";
+			await idle();
+			commitFiles(
+				REPO,
+				{
+					"deploy/compose.yaml": `include:\n  - ../common.yaml\nservices:\n  web:\n    build: ../app\n    image: localhost:5000/neo-test/pgit:1\n    env_file: ../shared.env\n    command: ["sleep", "3600"]\n`,
+					"common.yaml": `services:\n  side:\n    image: ${BUSYBOX}\n    command: ["sleep", "3600"]\n`,
+					"shared.env": "GREETING=from-above\n",
+					"app/Dockerfile": `FROM ${BUSYBOX}\nCOPY msg.txt /msg.txt\n`,
+					"app/msg.txt": "built-from-above\n",
+				},
+				"a stack in a subfolder",
+			);
+			createStack(name, {}, "deploy/compose.yaml");
+			authorizeKey(
+				api.query<{ deployKey: { publicKey: string } }>("stacks.get", { name })
+					.deployKey.publicKey,
+			);
+			const { job, jobId } = await deploy(name);
+			expect(
+				job.state,
+				job.state === "succeeded"
+					? job.message
+					: sh(`cat /var/lib/neo/jobs/${jobId}/log`),
+			).toBe("succeeded");
+			expect(sh(`cat /var/lib/neo/jobs/${jobId}/log`)).toContain(
+				"Compose may open only this stack's own folder and what it needs to run",
+			);
+			expect(running(name)).toHaveLength(2);
+			const web = ok([
+				"docker",
+				"ps",
+				"-q",
+				"--filter",
+				`label=com.docker.compose.project=${name}`,
+				"--filter",
+				"label=com.docker.compose.service=web",
+			]).trim();
+			expect(ok(["docker", "exec", web, "cat", "/msg.txt"]).trim()).toBe(
+				"built-from-above",
+			);
+			expect(ok(["docker", "exec", web, "printenv", "GREETING"]).trim()).toBe(
+				"from-above",
+			);
+			// gone again, so that nothing polls for it in the later cases
+			const removed = api.do<{ jobId: string }>("stacks.delete", {
+				name,
+				confirm: name,
+				removeVolumes: true,
+				removeProjectDir: true,
+				opId: api.opId(),
+			});
+			const gone = await api.job(removed.jobId, 5 * MINUTES);
+			expect(gone.state, gone.message).toBe("succeeded");
+			commitFiles(
+				REPO,
+				{
+					"deploy/compose.yaml": null,
+					"common.yaml": null,
+					"shared.env": null,
+					"app/Dockerfile": null,
+					"app/msg.txt": null,
+				},
+				"back",
+			);
+		},
+		20 * MINUTES,
+	);
+
+	it(
 		"a compose path symlinked outside the repo is refused",
 		async () => {
 			commitFiles(
