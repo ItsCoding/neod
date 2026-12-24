@@ -49,13 +49,12 @@ const CLIENT = `${DIR}/processes-client.mjs`;
 const FEATURES = ["home", "activity", "settings", "settings.storage"];
 const MINUTE = 60_000;
 const MIB = 1024 * 1024;
-/** Design 7: at most 50 ms of helper CPU per 10 s look; twice that here, for a loaded runner. */
-const HELPER_CPU_BUDGET_US = 2 * 30 * 50_000;
-
 /**
- * A fixed piece of work beside the budget above, logged and not judged: the CPU that 30 plain reads of every process
- * take on this machine. It tells a slow runner from a helper that does more, once enough runs have shown the ratio.
+ * Guards what an idle host costs the helper over its 30 looks: at most 12 times the CPU of a fixed piece of work (30 plain
+ * reads of every process) measured in the same run, so that the speed of the runner is in both. The 12: two CI runs showed
+ * 8.7 (1939 of 222 ms) and 7.4 (2798 of 380 ms), and it is half as much again as their middle.
  */
+const HELPER_CPU_BUDGET_REFERENCES = 12;
 const REFERENCE_SCRIPT = `const fs=require("fs");const from=process.cpuUsage();for(let n=0;n<30;n++)for(const pid of fs.readdirSync("/proc")){if(!(pid>0))continue;for(const file of ["stat","status","io"])try{fs.readFileSync("/proc/"+pid+"/"+file)}catch{}}const used=process.cpuUsage(from);console.log((used.user+used.system)/1000)`;
 
 /**
@@ -338,9 +337,10 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				`select * from process_recorded where ${between(from, to)} order by minute`,
 			);
 			const used = cpuAfter.usec - cpu.usec;
+			const budget = HELPER_CPU_BUDGET_REFERENCES * referenceCpuMs * 1000;
 			log("idle", {
 				helperCpuMs: used / 1000,
-				budgetMs: HELPER_CPU_BUDGET_US / 1000,
+				budgetMs: budget / 1000,
 				referenceCpuMs,
 				calls,
 				shareOps: raised,
@@ -350,7 +350,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			});
 			// the same process throughout: its counter did not start again
 			expect(cpuAfter.pid).toBe(cpu.pid);
-			expect(used).toBeLessThanOrEqual(HELPER_CPU_BUDGET_US);
+			expect(used).toBeLessThanOrEqual(budget);
 			expect(calls["proc.sample"]).toBeGreaterThanOrEqual(28);
 			expect(calls["proc.files"] ?? 0).toBe(0);
 			// the kernel's NFS connection is asked about once; nothing else of an idle host moves 64 KiB
