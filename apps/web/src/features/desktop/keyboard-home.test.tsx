@@ -354,35 +354,143 @@ describe("after a mouse action the keyboard is in the window that looks focused"
 		d.expectHome("list");
 	});
 
-	it("leaves selected text selected, also for a copy; the next key goes to the window", async () => {
+	/** The keys that copy, by system and layout; the browser says "copy" for each, and only it knows them all. */
+	const COPY_KEYS: [string, string, KeyboardEventInit][] = [
+		["Cmd+C", "c", { code: "KeyC", metaKey: true }],
+		["Ctrl+C", "c", { code: "KeyC", ctrlKey: true }],
+		["Ctrl+C on a Cyrillic layout", "с", { code: "KeyC", ctrlKey: true }],
+		["Ctrl+Insert", "Insert", { ctrlKey: true }],
+	];
+	it.each(COPY_KEYS)(
+		"leaves selected text to be copied with %s, then goes to the window",
+		async (_name, key, init) => {
+			const d = setup();
+			d.typeIn("list");
+			const got: string[] = [];
+			d.terminal("list").addEventListener("keydown", (e) => got.push(e.key));
+			const text = message();
+			selectByMouse(text);
+			await wait();
+			d.key("Control", { ctrlKey: true });
+			d.key(key, init);
+			await wait();
+			expect(document.activeElement).toBe(document.body);
+			expect(String(getSelection())).toBe("Moved to Desktop 2");
+			fireEvent.copy(text);
+			// The browser takes the text after the event.
+			expect(document.activeElement).toBe(document.body);
+			await wait();
+			d.expectHome("list");
+			expect(got).toEqual([]);
+		},
+	);
+
+	it("takes the end of a press from the context menu, where no release follows", async () => {
 		const d = setup();
 		d.typeIn("list");
-		const got: string[] = [];
-		d.terminal("list").addEventListener("keydown", (e) => got.push(e.key));
-		selectByMouse(message());
+		const press = (el: Element) => {
+			const at = { button: 2, pointerId: 1, pointerType: "mouse" };
+			fireEvent.pointerDown(el, at);
+			act(() => (document.activeElement as HTMLElement).blur());
+			fireEvent.contextMenu(el);
+		};
+		press(d.bar("list"));
+		await wait();
+		d.expectHome("list");
+		// On a message its text stays selected for the menu's Copy.
+		const text = message();
+		selectByMouse(text);
+		press(text);
 		await wait();
 		expect(document.activeElement).toBe(document.body);
 		expect(String(getSelection())).toBe("Moved to Desktop 2");
-		d.key("Meta", { metaKey: true });
-		d.key("c", { metaKey: true });
-		d.key("c", { ctrlKey: true });
-		expect(document.activeElement).toBe(document.body);
-		expect(String(getSelection())).toBe("Moved to Desktop 2");
-		// A letter that is a desktop key too ("/" opens the search) is typed, not acted on; and it arrives once.
-		d.key("/", { code: "Slash" });
+		fireEvent.copy(text);
+		await wait();
 		d.expectHome("list");
-		expect(got).toEqual(["/"]);
-		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
-	it("goes to the window with the next key when old text is still selected after a click elsewhere", async () => {
+	it("goes to the window on the release when old text is still selected elsewhere", async () => {
 		const d = setup();
 		d.typeIn("list");
 		selectByMouse(message());
 		d.click(d.desk(1));
 		await wait();
-		d.key("Enter");
 		d.expectHome("list");
+	});
+
+	it("goes to the window on a press on its title bar when the whole page is selected", async () => {
+		const d = setup();
+		d.typeIn("list");
+		getSelection()?.selectAllChildren(document.body);
+		d.press("list");
+		await wait();
+		d.expectHome("list");
+	});
+
+	it("does not follow a copy made with a finger", async () => {
+		const d = setup();
+		d.typeIn("list");
+		const text = message();
+		const at = { pointerId: 2, pointerType: "touch" };
+		fireEvent.pointerDown(text, at);
+		act(() => d.terminal("list").blur());
+		getSelection()?.selectAllChildren(text);
+		fireEvent.pointerUp(text, at);
+		fireEvent.copy(text);
+		await wait();
+		expect(document.activeElement).toBe(document.body);
+	});
+
+	describe("after typing in an embedded page", () => {
+		/** The keyboard is in an embedded page of `app`, by a click in it: this page hears no event, no window comes forward. */
+		function embedded(app: string) {
+			const d = setup();
+			const tile = (name: string, zone: "left" | "right") =>
+				d.controller.store.dispatch({ type: "tile", id: d.win(name).id, zone });
+			act(() => {
+				tile("counter", "left");
+				tile("list", "right");
+			});
+			d.typeIn("list");
+			const page = document.createElement("iframe");
+			d.frame(app).querySelector(".wm-body")?.append(page);
+			const quiet = (event: Event) => event.stopImmediatePropagation();
+			window.addEventListener("focusin", quiet, true);
+			page.focus();
+			window.removeEventListener("focusin", quiet, true);
+			expect(document.activeElement).toBe(page);
+			expect(d.state().focused).toBe(d.win("list").id);
+			return { d, page };
+		}
+		const at = { button: 0, pointerId: 1, pointerType: "mouse" };
+
+		// The browser's own handling of these presses is refused, so nothing but neod moves the keyboard.
+		it.each<[string, (d: Desktop) => Element | null]>([
+			["title bar", (d) => d.bar("list")],
+			["resize edge", (d) => d.frame("list").querySelector(".wm-rz-nw")],
+			[
+				"shared border",
+				() => screen.getByRole("separator", { name: /^Border between/ }),
+			],
+		])(
+			"a press on the %s gives the window in front the keyboard",
+			async (_name, target) => {
+				const { d } = embedded("counter");
+				const el = target(d) as Element;
+				fireEvent.pointerDown(el, at);
+				fireEvent.pointerUp(el, at);
+				await wait();
+				d.expectHome("list");
+			},
+		);
+
+		it("a press on the title bar of its own window leaves it in the page", async () => {
+			const { d, page } = embedded("list");
+			fireEvent.pointerDown(d.bar("list"), at);
+			fireEvent.pointerUp(d.bar("list"), at);
+			await wait();
+			expect(document.activeElement).toBe(page);
+		});
 	});
 
 	it("takes no key from the search palette, while text is selected behind it", async () => {
