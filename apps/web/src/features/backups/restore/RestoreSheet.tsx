@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { mayOpen } from "@/features/access/model";
 import { useAccess } from "@/features/access/useAccess";
+import { refreshVolumes } from "@/features/docker/queries";
 import {
 	STILL_LOOKING,
 	useOnlyCopy,
@@ -420,6 +421,10 @@ export function RestoreSheet({
 		"The restore did not finish.";
 	const phase =
 		jobId === null ? "form" : done ? "done" : failed ? "fail" : "run";
+	// a restore that ends, well or not, may have made volumes and stopped or started containers
+	useEffect(() => {
+		if (phase === "done" || phase === "fail") refreshVolumes(queryClient);
+	}, [phase, queryClient]);
 
 	const start = async () => {
 		setError(undefined);

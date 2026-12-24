@@ -10,6 +10,7 @@ import { RestoreSheet } from "@/features/backups/restore/RestoreSheet";
 import { ConfirmStep } from "@/features/backups/restore/steps/ConfirmStep";
 import type { RestoreContext } from "@/features/backups/restore/types";
 import { item, point } from "@/features/backups/test-fixtures";
+import { volumePlacesKey } from "@/features/docker/queries";
 import { DeleteDialog } from "@/features/machines/detail/DeleteDialog";
 import { DEBIAN, detailOf, machine } from "@/features/machines/test-fixtures";
 
@@ -102,13 +103,12 @@ const original = (over: Partial<OriginalView> = {}): OriginalView => ({
 const never = () => new Promise<never>(() => {});
 const LOOKING = "neod is still looking whether this is the only copy";
 
-const show = (dialog: ReactNode) =>
+const show = (
+	dialog: ReactNode,
+	client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) =>
 	render(
-		<QueryClientProvider
-			client={
-				new QueryClient({ defaultOptions: { queries: { retry: false } } })
-			}
-		>
+		<QueryClientProvider client={client}>
 			<ToastProvider>{dialog}</ToastProvider>
 		</QueryClientProvider>,
 	);
@@ -463,6 +463,18 @@ describe("a restore as a new machine", () => {
 		mocks.job = { state: "succeeded", steps: [], result: { box } };
 		await user.click(button("Restore as new machine"));
 		await vi.waitFor(() => expect(document.body.textContent).toContain(said));
+	});
+
+	it("has Files' list of volumes read again also where the restore failed", async () => {
+		const client = new QueryClient();
+		client.setQueryData(volumePlacesKey, []);
+		show(<RestoreSheet item={VM} onClose={() => {}} />, client);
+		const user = await toConfirm();
+		mocks.job = { state: "failed", steps: [], message: "No room" };
+		await user.click(button("Restore as new machine"));
+		await vi.waitFor(() =>
+			expect(client.getQueryState(volumePlacesKey)?.isInvalidated).toBe(true),
+		);
 	});
 
 	it("names no box with one server only", async () => {
