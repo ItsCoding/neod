@@ -77,6 +77,8 @@ const FIXED: Rule[] = [
 		"/etc/group",
 		"/etc/localtime",
 		"/dev/urandom",
+		// Compose and buildx read the CPU variant from it on arm64; without it they log an error and go on
+		"/proc/cpuinfo",
 	].map((path): Rule => ({ kind: "ro", path })),
 	{ kind: "rw", path: "/dev/null" },
 ];
@@ -411,6 +413,10 @@ async function works(
 	rules: Rule[],
 ): Promise<Outcome | null> {
 	const r = await call(way, what, rules);
+	// it is in the list: no call may say that it could not open it
+	expect
+		.soft(`${r.out}\n${r.err}`, `${way.name}, ${label}`)
+		.not.toContain("/proc/cpuinfo");
 	const denied = r.err
 		.split("\n")
 		.filter((l) => /permission denied|operation not permitted/i.test(l));
@@ -725,6 +731,47 @@ describe.skipIf(skipRealHost)(
 					const limited = await call(way, passwd, usr);
 					expect.soft(limited.status, `${limited.err}\n${where()}`).not.toBe(0);
 					expect.soft(limited.err, where()).toMatch(/permission denied/i);
+				},
+				timeout,
+			);
+
+			// neo.service lets capset through for setpriv; this is what that must not change. The job units and a login as neo
+			// have a full bounding set, so only this way is looked at.
+			test.runIf(way.id === "server")(
+				"1b: the unit holds no capability, and none can be added in it",
+				async () => {
+					const caps =
+						"grep -E '^(Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs):' /proc/self/status";
+					const script = [
+						caps,
+						// an ambient one: setpriv goes on when the kernel does not raise it, so what follows is looked at
+						`setpriv --ambient-caps=+chown -- ${caps}`,
+						// an inheritable one: the kernel refuses it
+						`setpriv --inh-caps=+chown -- ${caps}`,
+						`echo "refused $?"`,
+						// under a Landlock rule list, as Compose is started
+						`setpriv --landlock-access fs:write-file -- ${caps}`,
+						caps,
+					].join("\n");
+					const r = await call(way, { argv: ["bash", "-c", script] }, null);
+					const report = `${r.out}\n${r.err}\n${where()}`;
+					console.log(`WALL capabilities in neo.service's sandbox:\n${report}`);
+					const lines = r.out.split("\n");
+					const sets = lines.filter((l) => l.startsWith("Cap"));
+					// before, under the rule list and after: five sets each (six with the ambient try)
+					expect(sets.length, report).toBeGreaterThanOrEqual(15);
+					for (const line of sets)
+						expect.soft(line, report).toMatch(/:\s+0{16}$/);
+					expect
+						.soft(
+							lines.filter((l) => l.startsWith("NoNewPrivs")),
+							report,
+						)
+						.not.toContainEqual(expect.stringMatching(/0$/));
+					expect.soft(r.out, report).toMatch(/^refused [1-9]/m);
+					// its own capset went through ("activate"), the one that adds did not ("apply")
+					expect.soft(r.err, report).toContain("apply capabilities");
+					expect.soft(r.err, report).not.toContain("activate capabilities");
 				},
 				timeout,
 			);
