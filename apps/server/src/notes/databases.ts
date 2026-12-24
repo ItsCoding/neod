@@ -14,7 +14,6 @@ import {
 	entriesNeeded,
 	entryBytes,
 	groupEntries,
-	type JsonValue,
 	LONG_SORT_KEY,
 	NeoError,
 	type NoteNode,
@@ -65,6 +64,7 @@ import { deletingOf } from "./delete-note.js";
 import type { NotesChange, NotesEvents } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
+import { storedJson, undamaged } from "./stored.js";
 import { createNoteVersions, type NoteVersions } from "./versions.js";
 
 // Notes databases on the server. A database is a `note` page plus a row in `note_database`; its entries are rows of their own.
@@ -345,13 +345,21 @@ export function createNoteDatabases(deps: {
 	const cache = new Map<string, Loaded>();
 
 	const row = (id: string) =>
-		db.select().from(noteDatabase).where(eq(noteDatabase.noteId, id)).get() ??
-		fail("NOT_FOUND", "No such database");
+		undamaged("database", id, () =>
+			db.select().from(noteDatabase).where(eq(noteDatabase.noteId, id)).get(),
+		) ?? fail("NOT_FOUND", "No such database");
+	/** Every database, one by one: a damaged one is named. */
+	const allRows = () =>
+		db
+			.select({ id: noteDatabase.noteId })
+			.from(noteDatabase)
+			.all()
+			.map((d) => row(d.id));
 
 	const entryFrom = (r: EntryRow): DbEntry => ({
 		id: r.id,
 		title: r.title,
-		values: JSON.parse(r.data) as Record<string, JsonValue>,
+		values: storedJson(r.data, "values", r.id),
 		sort: r.sort,
 		createdAt: r.created_at,
 		deletedAt: r.deleted_at,
@@ -513,9 +521,11 @@ export function createNoteDatabases(deps: {
 				gone: [],
 				reload: true,
 			};
-		return JSON.parse(
+		return storedJson<NotesDbApplied>(
 			gunzipSync(done.result).toString("utf8"),
-		) as NotesDbApplied;
+			"answer to a request",
+			id,
+		);
 	};
 
 	const listeners = new Map<string, Set<(event: NotesDbEvent) => void>>();
@@ -1184,13 +1194,17 @@ export function createNoteDatabases(deps: {
 	/** What the entries of each database say, made when a search asks and the database changed since. */
 	const texts = new Map<string, { rev: number; text: string }>();
 	const TEXT_ROWS =
-		"select title, data from note_entry where database_id = ? and deleted_at is null";
-	type TextRow = { title: string; data: string };
+		"select id, title, data from note_entry where database_id = ? and deleted_at is null";
+	type TextRow = { id: string; title: string; data: string };
 	const textIn = (schema: DbSchema, rows: TextRow[]): string => {
 		const parts: string[] = [];
 		for (const r of rows) {
 			parts.push(r.title);
-			const values = JSON.parse(r.data) as Record<string, unknown>;
+			const values = storedJson<Record<string, unknown>>(
+				r.data,
+				"values",
+				r.id,
+			);
 			for (const column of schema.columns) {
 				const text = valueText(column, values[column.id]);
 				if (text) parts.push(text);
@@ -1207,7 +1221,7 @@ export function createNoteDatabases(deps: {
 		return text;
 	};
 	const warmTexts = async () => {
-		for (const d of db.select().from(noteDatabase).all()) {
+		for (const d of allRows()) {
 			if (texts.get(d.noteId)?.rev === d.rev) continue;
 			const order = client
 				.prepare(
@@ -1396,7 +1410,7 @@ export function createNoteDatabases(deps: {
 		idsWithText(term) {
 			const found = new Set<string>();
 			const wanted = searchable(term);
-			const all = db.select().from(noteDatabase).all();
+			const all = allRows();
 			const ids = new Set(all.map((d) => d.noteId));
 			for (const id of texts.keys()) if (!ids.has(id)) texts.delete(id);
 			for (const d of all)

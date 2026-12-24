@@ -2,6 +2,7 @@ import { promisify } from "node:util";
 import { gunzipSync, gzip } from "node:zlib";
 import { z } from "zod";
 import { BackupAncestor, BackupFileRef } from "./backup-format.js";
+import { storedJson } from "./stored.js";
 
 // The copy of one Notes database in the Notes storage, in two files:
 //
@@ -114,7 +115,8 @@ export async function makeDatabaseFile(
 		const slice = rows.slice(i, i + SLICE).map((row) => {
 			each?.(row);
 			const { data, ...entry } = row;
-			return JSON.stringify({ ...entry, values: JSON.parse(data) });
+			const values = storedJson(data as string, "values", row.id as string);
+			return JSON.stringify({ ...entry, values });
 		});
 		add(`${i === 0 ? "" : ","}${slice.join(",")}`);
 		await breathe();
