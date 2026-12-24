@@ -1,3 +1,4 @@
+import type { IncomingHttpHeaders } from "node:http";
 import fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { headerLimit } from "../header-limit.js";
 import {
@@ -76,8 +77,17 @@ export async function createSignInApp(
 		return signIn && found ? { id, signIn, ...found } : null;
 	};
 
-	const toPanel = (reply: FastifyReply, id: string, signIn: AppSignIn) => {
-		const hop = state.hops.create(signIn.host, { state: id });
+	const toPanel = (
+		reply: FastifyReply,
+		id: string,
+		signIn: AppSignIn,
+		headers: IncomingHttpHeaders,
+	) => {
+		const hop = state.hops.create(
+			signIn.host,
+			{ state: id },
+			header(headers, "x-forwarded-for") ?? "",
+		);
 		return redirect(
 			reply,
 			`https://${state.panelHost()}/app-login/confirm?hop=${hop.id}`,
@@ -111,14 +121,14 @@ export async function createSignInApp(
 		if (signIn.moved)
 			return send(reply, networkPage(client.name, signIn.host, on));
 		return cookieOf(headers, WAY_COOKIE) === "owner"
-			? toPanel(reply, id, signIn)
+			? toPanel(reply, id, signIn, headers)
 			: send(reply, askPage(client.name, signIn.host, on));
 	});
 
-	page("/continue", (query, _headers, reply) => {
+	page("/continue", (query, headers, reply) => {
 		const found = pendingOf(query);
 		return found
-			? toPanel(reply, found.id, found.signIn)
+			? toPanel(reply, found.id, found.signIn, headers)
 			: send(reply, expiredPage(null, null));
 	});
 

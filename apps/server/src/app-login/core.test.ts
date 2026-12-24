@@ -9,6 +9,7 @@ import { headerValue, identityHeaders } from "./identity.js";
 import { askPage, renderPage } from "./pages.js";
 import {
 	PENDING_PER_APP,
+	PENDING_PER_SENDER,
 	PENDING_TOTAL,
 	PENDING_TTL_MS,
 	Pending,
@@ -36,8 +37,8 @@ const clock = () => now;
 describe("pending sign-ins", () => {
 	test("an id and a secret of their own, 32 random bytes each", () => {
 		const pending = new Pending<number>(clock);
-		const a = pending.create("app", 1);
-		const b = pending.create("app", 2);
+		const a = pending.create("app", 1, "a");
+		const b = pending.create("app", 2, "a");
 		for (const token of [a.id, a.secret, b.id, b.secret])
 			expect(token).toMatch(TOKEN);
 		expect(new Set([a.id, a.secret, b.id, b.secret]).size).toBe(4);
@@ -46,8 +47,8 @@ describe("pending sign-ins", () => {
 
 	test("held by its own secret only", () => {
 		const pending = new Pending<number>(clock);
-		const a = pending.create("app", 1);
-		const b = pending.create("app", 2);
+		const a = pending.create("app", 1, "a");
+		const b = pending.create("app", 2, "a");
 		expect(pending.heldBy(a.id, a.secret)).toBe(true);
 		for (const secret of [b.secret, a.id, "", null, `${a.secret}x`])
 			expect(pending.heldBy(a.id, secret)).toBe(false);
@@ -56,7 +57,7 @@ describe("pending sign-ins", () => {
 
 	test("gone after ten minutes", () => {
 		const pending = new Pending<number>(clock);
-		const a = pending.create("app", 1);
+		const a = pending.create("app", 1, "a");
 		now += PENDING_TTL_MS - 1;
 		expect(pending.get(a.id)).toBe(1);
 		now += 1;
@@ -66,9 +67,9 @@ describe("pending sign-ins", () => {
 
 	test("at most 20 per app, the oldest goes; another app is not pushed out", () => {
 		const pending = new Pending<number>(clock);
-		const other = pending.create("other", 0);
+		const other = pending.create("other", 0, "b");
 		const made = Array.from({ length: PENDING_PER_APP + 1 }, (_, i) =>
-			pending.create("app", i),
+			pending.create("app", i, `device-${i}`),
 		);
 		expect(pending.get(made[0]?.id ?? "")).toBeNull();
 		expect(pending.get(made[1]?.id ?? "")).toBe(1);
@@ -76,18 +77,31 @@ describe("pending sign-ins", () => {
 		expect(pending.size()).toBe(PENDING_PER_APP + 1);
 	});
 
+	test("one sender holds five for an app, and its own oldest goes, not another's", () => {
+		const pending = new Pending<number>(clock);
+		const owner = pending.create("app", 0, "owner");
+		const loud = Array.from({ length: PENDING_PER_APP * 2 }, (_, i) =>
+			pending.create("app", i, "loud"),
+		);
+		expect(pending.get(owner.id)).toBe(0);
+		expect(loud.filter((s) => pending.get(s.id) !== null)).toEqual(
+			loud.slice(-PENDING_PER_SENDER),
+		);
+	});
+
 	test("at most 500 in all", () => {
 		const pending = new Pending<number>(clock);
-		const first = pending.create("app-0", 0);
-		for (let i = 1; i <= PENDING_TOTAL; i++) pending.create(`app-${i}`, i);
+		const first = pending.create("app-0", 0, "a");
+		for (let i = 1; i <= PENDING_TOTAL; i++)
+			pending.create(`app-${i}`, i, `device-${i}`);
 		expect(pending.size()).toBe(PENDING_TOTAL);
 		expect(pending.get(first.id)).toBeNull();
 	});
 
 	test("each sign-in has a cookie of its own name", () => {
 		const pending = new Pending<number>(clock);
-		const a = pending.create("app", 1);
-		const b = pending.create("app", 2);
+		const a = pending.create("app", 1, "a");
+		const b = pending.create("app", 2, "a");
 		expect(pendingCookie("__Host-neo_hop", a.id)).not.toBe(
 			pendingCookie("__Host-neo_hop", b.id),
 		);

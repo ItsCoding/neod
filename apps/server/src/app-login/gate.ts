@@ -230,14 +230,18 @@ export function createGate(state: AppLoginState): LoginGate {
 				state.refuse("too-many-rounds", request.ip, client.id);
 				return page(loopPage(client.name, request.host), dead);
 			}
-			const signIn = state.appSignIns.create(request.host, {
-				host: request.host,
-				routeId: route.id,
-				clientId: client.id,
-				returnTo: returnPath(request.uri),
-				rounds,
-				moved: reason === "other-network",
-			});
+			const signIn = state.appSignIns.create(
+				request.host,
+				{
+					host: request.host,
+					routeId: route.id,
+					clientId: client.id,
+					returnTo: returnPath(request.uri),
+					rounds,
+					moved: reason === "other-network",
+				},
+				request.ip,
+			);
 			return redirect(302, `https://${login}/start?app=${signIn.id}`, [
 				...dead,
 				setCookie(
