@@ -376,7 +376,6 @@ export const CONTENT_SECURITY_POLICY = contentSecurityPolicy(null);
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-/** The routes are registered; the caller listens (or injects). */
 /** Memory's search index: a process of its own behind a socket, or without one in this process. */
 function memoryIndexOf({ memory, clock }: AppDeps) {
 	if (!memory?.dir) return {};
@@ -396,6 +395,7 @@ function memoryIndexOf({ memory, clock }: AppDeps) {
 			};
 }
 
+/** The routes are registered; the caller listens (or injects). */
 export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const { config } = deps;
 	const csrf = createCsrf(deps.db, deps.clock());
