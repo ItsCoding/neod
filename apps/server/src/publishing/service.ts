@@ -687,7 +687,20 @@ export class Publishing {
 		let oldRoute: typeof gatewayRoute.$inferSelect | undefined;
 		// One transaction: the name never leads elsewhere under the id its passes had. The route built from the old place
 		// goes with it, so that nothing is told there under the new id; the sync below puts the new one.
+		const asRead = (of: typeof next) =>
+			JSON.stringify([of.label, of.service, of.port, of.enabled, of.access]);
 		this.d.db.transaction((tx) => {
+			// `previous` was read before the wait on Docker: a change made meanwhile is not written over with what it read
+			const stands = tx
+				.select()
+				.from(stackExposure)
+				.where(eq(stackExposure.id, previous.id))
+				.get();
+			if (!stands || asRead(stands) !== asRead(previous))
+				throw new NeoError(
+					"CONFLICT",
+					`${previous.label} was changed meanwhile. Look at it again and repeat the change.`,
+				);
 			tx.update(stackExposure)
 				// auth is written only when the call gave it: `previous` was read before the wait on Docker, and a setAuth that
 				// narrowed the name meanwhile must not be put back to the stale value (omitted: the choice stays, through a
@@ -710,7 +723,8 @@ export class Publishing {
 			oldRoute = tx.select().from(gatewayRoute).where(its).get();
 			tx.delete(gatewayRoute).where(its).run();
 		});
-		const refused = await this.syncSlot(row.id, previous.id);
+		// the sync puts a route that was taken away above again, under what the name already was
+		const refused = await this.syncSlot(row.id, previous.id, oldRoute?.auth);
 		if (refused && !(refused.error instanceof NotLiveError)) {
 			// a refused route leaves the name as it was: every column the update changed. Auth is compare-and-set: it goes back
 			// only when the call set it and the stored value is still the one this call wrote, so a narrowing that happened
@@ -758,6 +772,16 @@ export class Publishing {
 		)
 			this.pending(row, `the internal address ${next.label} needs a deploy`);
 		this.d.stacks.touch(row.name);
+		// A name that leads elsewhere must not stay in Caddy as it was, also when it has no address at its new place yet
+		// and the sync found nothing to put.
+		if (moved && this.d.gateway) {
+			const applied = await this.d.gateway.apply();
+			if (!applied.ok)
+				throw new NeoError(
+					"UNAVAILABLE",
+					`Saved, but the gateway could not load it, so ${previous.label} may still lead where it led before. neod lets nobody into a sign-in there until it has: ${applied.message ?? "Caddy did not load the configuration"}`,
+				);
+		}
 		if (refused) throw refused.error;
 		return this.get(input.name);
 	}
@@ -808,9 +832,11 @@ export class Publishing {
 	private async syncSlot(
 		stackId: string,
 		slot: string,
+		/** What the name of this slot was, where its route was taken away for a move. */
+		stored?: RouteAuth,
 	): Promise<{ error: unknown } | null> {
 		try {
-			const { failed } = await this.routes.sync(stackId, slot);
+			const { failed } = await this.routes.sync(stackId, slot, stored);
 			return failed.has(slot) ? { error: failed.get(slot) } : null;
 		} catch (error) {
 			return { error };

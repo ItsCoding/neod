@@ -1481,10 +1481,10 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 
 		// refused: the name stays where it was, and so does its id
 		const put = gateway.putRoute.bind(gateway);
-		let refuse = true;
+		// by what is put, not by which call comes first: a sync of everything may run beside the change
 		gateway.putRoute = async (input) => {
-			if (!refuse) return put(input);
-			refuse = false;
+			if (!("port" in input.upstream) || input.upstream.port !== 9000)
+				return put(input);
 			throw new NeoError("CONFLICT", "refused by the gateway");
 		};
 		await expect(editName("blog", { port: 9000 })).rejects.toThrow(
@@ -1529,10 +1529,10 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 
 		// refused: the old route stands again, with the id its passes had
 		const kept = { route: stackRoutes()[0], id: storedClient(h.db, owner)?.id };
-		let refuse = true;
+		// by what is put, not by which call comes first: a sync of everything may run beside the change
 		gateway.putRoute = async (input) => {
-			if (!refuse) return put(input);
-			refuse = false;
+			if (!("port" in input.upstream) || input.upstream.port !== 9000)
+				return put(input);
 			throw new NeoError("CONFLICT", "refused by the gateway");
 		};
 		await expect(editName("blog", { port: 9000 })).rejects.toThrow(
@@ -1541,6 +1541,105 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 		gateway.putRoute = put;
 		expect(stackRoutes()[0]?.id).toBe(kept.route?.id);
 		expect(storedClient(h.db, owner)?.id).toBe(kept.id);
+	});
+
+	/** A deployed stack with one internal name, `docs` on web, with rules of a sign-in. */
+	async function namedWithSignIn(over: Record<string, unknown> = {}) {
+		await make("blog");
+		await addName("blog", { label: "docs", ...over });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const owner = {
+			kind: "stack",
+			id: h.service.store.byName("blog")?.id ?? "",
+			slot: await nameId("blog"),
+		} as const;
+		if (over.auth !== "login")
+			saveClient(h.db, h.now.value, owner, {
+				name: "docs",
+				policy: DEFAULT_LOGIN_POLICY,
+				enabled: true,
+			});
+		const { caddy } = (
+			gateway as unknown as {
+				deps: {
+					caddy: {
+						load(config: unknown): Promise<void>;
+						config(): Promise<unknown>;
+					};
+				};
+			}
+		).deps;
+		return { owner, caddy, id: () => storedClient(h.db, owner)?.id };
+	}
+
+	test("a name moved to a service with no address yet leaves Caddy at once", async () => {
+		const w = await namedWithSignIn();
+		const served = async () => JSON.stringify(await w.caddy.config());
+		expect(await served()).toContain("docs.lab.example.test");
+		// `api` had no name at the deploy, so it has no address until the next one
+		await editName("blog", { service: "api" });
+		expect(stackRoutes()).toEqual([]);
+		expect(await served()).not.toContain("docs.lab.example.test");
+	});
+
+	test("and the owner is told when Caddy does not take it down", async () => {
+		const w = await namedWithSignIn();
+		w.caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(editName("blog", { service: "api" })).rejects.toThrow(
+			/docs may still lead where it led before.*Caddy refused/,
+		);
+	});
+
+	test("a name with sign-in can be moved while there is no certificate, and with the feature off", async () => {
+		await namedWithSignIn({ auth: "login" });
+		const inner = gateway as unknown as {
+			deps: { probe: () => Promise<null>; appLoginSocket?: string };
+			lastProbe: unknown;
+		};
+		inner.deps.probe = async () => null;
+		inner.lastProbe = null;
+		await editName("blog", { port: 8081 });
+		expect(stackRoutes()).toMatchObject([
+			{ auth: "login", upstream: { port: 8081 } },
+		]);
+		delete inner.deps.appLoginSocket;
+		await editName("blog", { port: 8082 });
+		expect(stackRoutes()).toMatchObject([
+			{ auth: "login", upstream: { port: 8082 } },
+		]);
+	});
+
+	test("of two changes to a name made at once, the second is refused", async () => {
+		const w = await namedWithSignIn();
+		const first = w.id();
+		const both = await Promise.allSettled([
+			editName("blog", { port: 8081 }),
+			editName("blog", { label: "papers" }),
+		]);
+		expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+		expect(both.find((r) => r.status === "rejected")).toMatchObject({
+			reason: { code: "CONFLICT" },
+		});
+		const name = (await publishing.get("blog")).internal[0];
+		// whichever came first, what moved has a new id and what did not move keeps its own
+		if (name?.port === 8081) expect(w.id()).not.toBe(first);
+		else expect([name?.label, w.id()]).toEqual(["papers", first]);
+	});
+
+	test("a move that cannot be written whole changes nothing", async () => {
+		const w = await namedWithSignIn();
+		const first = w.id();
+		h.db.$client.exec(
+			"create trigger crash before delete on gateway_route begin select raise(abort, 'crash'); end",
+		);
+		await expect(editName("blog", { port: 8081 })).rejects.toThrow("crash");
+		h.db.$client.exec("drop trigger crash");
+		expect((await publishing.get("blog")).internal[0]?.port).toBe(8080);
+		expect(w.id()).toBe(first);
+		expect(stackRoutes()).toHaveLength(1);
 	});
 
 	test("a direct port is stored, needs a deploy, conflicts with another stack and cannot be neod's own", async () => {
