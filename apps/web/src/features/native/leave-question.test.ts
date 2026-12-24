@@ -9,6 +9,8 @@ describe("sameScreen: addresses that unmount nothing", () => {
 		// the chat a new chat's first file makes
 		["/assistant", "/assistant/c9"],
 		["/assistant/new", "/assistant/c9?plain=true"],
+		// which instance of the terminal the window is says nothing about the form
+		["/terminal/servers?server=a", "/terminal/servers?instance=1&server=a"],
 	])("%s and %s", (from, to) => {
 		expect(sameScreen(from, to)).toBe(true);
 	});
@@ -21,6 +23,10 @@ describe("sameScreen: addresses that unmount nothing", () => {
 		["/assistant/memory", "/assistant"],
 		["/assistant", "/assistant/rules"],
 		["/assistant/c1", "/assistant/c2"],
+		// the query says whose form is open
+		["/terminal/servers?server=a", "/terminal/servers?server=b"],
+		["/terminal/servers?server=a", "/terminal/servers"],
+		["/terminal/servers?add=true", "/terminal/servers?server=a"],
 	])("not %s and %s", (from, to) => {
 		expect(sameScreen(from, to)).toBe(false);
 	});

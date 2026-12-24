@@ -10,12 +10,16 @@ import { DiscardDialog } from "@/features/files/dialogs";
  * over the auto-update list, or the Assistant moves into the chat it has just made for a new chat's first file.
  */
 export function sameScreen(from: string, to: string): boolean {
+	const read = (href: string) => new URL(href, "http://panel");
 	const path = (href: string) =>
-		new URL(href, "http://panel").pathname.replace(
-			/^(\/maintenance\/auto-update)\/.*/,
-			"$1",
-		);
+		read(href).pathname.replace(/^(\/maintenance\/auto-update)\/.*/, "$1");
 	const [a, b] = [path(from), path(to)];
+	// there the query says whose form is open (`?server=`, `?add=`): another one takes what was typed with it
+	const form = (href: string) => {
+		const query = read(href).searchParams;
+		return `${query.get("server")} ${query.get("add")}`;
+	};
+	if (a === "/terminal/servers" && a === b) return form(from) === form(to);
 	if (a === b) return true;
 	return (
 		/^\/assistant(\/new)?$/.test(a) &&
