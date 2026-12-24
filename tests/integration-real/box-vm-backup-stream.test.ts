@@ -226,6 +226,28 @@ describe.skipIf(skipRealHost)(
 				120_000,
 			);
 
+		/**
+		 * `online` is the link's last word: a cable that was cut and put back leaves a control session that is dead without
+		 * saying so, until box.ping is missed (45 s). What is asked over it meanwhile fails then, in whatever case runs.
+		 */
+		const answers = async () => {
+			const since = Date.now();
+			await until(
+				"box 2 to answer",
+				() =>
+					driver.capabilities().then(
+						() => true,
+						() => false,
+					),
+				120_000,
+				1000,
+			);
+			if (Date.now() - since > 5000)
+				process.stderr.write(
+					`[box-vm-backup-stream] box 2 answered again after ${Date.now() - since} ms\n`,
+				);
+		};
+
 		const booted = () =>
 			until(
 				"box 2 to have booted",
@@ -702,6 +724,7 @@ describe.skipIf(skipRealHost)(
 				`rm -f /usr/local/bin/virsh /usr/local/bin/qemu-img ${LOCK_DIR}/test-* ${WATCH}; systemctl start libvirtd.socket libvirtd.service`,
 			);
 			await online();
+			await answers();
 			for (const job of rig.jobs.list({ active: true })) {
 				await rig.jobs.cancel(job.id).catch(() => undefined);
 				await ended(job.id).catch(() => undefined);
@@ -721,12 +744,28 @@ describe.skipIf(skipRealHost)(
 
 		afterAll(async () => {
 			rig?.dispose();
-			await driver?.dispose();
-			await connection?.stop();
-			await transport?.dispose();
-			cable?.close();
-			stopSecond();
-			if (work) rmSync(work, { recursive: true, force: true });
+			try {
+				// each by its name: a hang has to say what hung
+				await within(
+					"the driver to be disposed",
+					Promise.resolve(driver?.dispose()),
+					60_000,
+				);
+				await within(
+					"the connection to stop",
+					Promise.resolve(connection?.stop()),
+					60_000,
+				);
+				await within(
+					"the transport to be disposed",
+					Promise.resolve(transport?.dispose()),
+					60_000,
+				);
+			} finally {
+				cable?.close();
+				stopSecond();
+				if (work) rmSync(work, { recursive: true, force: true });
+			}
 		}, 300_000);
 
 		test("a running machine with two disks, UEFI and a TPM: what it writes meanwhile is not in the backup and is on its disks afterwards; restored on either computer the disks are the backed up bytes", async () => {
