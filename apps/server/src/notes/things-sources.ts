@@ -117,9 +117,13 @@ function hereWithoutStats(
 	rows: ReturnType<StackService["store"]["list"]>,
 	containers: Containers,
 ): Promise<Stack[]> {
-	const { opts } = stacks as unknown as {
-		opts: { docker: HostDrivers["docker"] };
+	const here = rows.filter((r) => !isElsewhere(r));
+	const { opts, views } = stacks as unknown as {
+		opts?: { docker: HostDrivers["docker"] };
+		views?: unknown;
 	};
+	// These two are the service's own. Should they change, the plain list still says the states, only with `docker stats`.
+	if (!opts || typeof views !== "function") return stacks.list();
 	const quiet = Object.create(stacks, {
 		opts: {
 			value: {
@@ -131,7 +135,7 @@ function hereWithoutStats(
 			},
 		},
 	}) as { views(rows: unknown[]): Promise<Stack[]> };
-	return quiet.views(rows.filter((r) => !isElsewhere(r)));
+	return quiet.views(here);
 }
 
 const machineHref = (name: string) => `/machines/${encodeURIComponent(name)}`;
