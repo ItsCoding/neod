@@ -11,6 +11,7 @@ import { type DropEvent, NeoError, type RoomEvent } from "@neo/shared";
 import type { TRPCError } from "@trpc/server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { signIn as signInAs } from "../../test/signin.js";
+import { readPolicy, writePolicy } from "../access/policy.js";
 import {
 	createTokenService,
 	type TokenService,
@@ -633,6 +634,29 @@ describe("links", () => {
 					)
 				).code,
 			).toBe("SERVICE_UNAVAILABLE");
+		});
+
+		test("needs Files on this network, like a download of the same file", async () => {
+			publish();
+			const ctx = await withFiles(["home", "terminal"]);
+			const files = (level: "hidden" | "view") => {
+				const policy = readPolicy(h.db);
+				policy.levels.files.lan = level;
+				writePolicy(h.db, policy, "owner1", clock.now);
+			};
+			files("hidden");
+			expect(
+				(
+					await errorOf(() =>
+						call(ctx).drop.links.shareFromFiles({ path: "/report.txt" }),
+					)
+				).code,
+			).toBe("FORBIDDEN");
+			expect((await call(ctx).drop.usage()).usedBytes).toBe(0);
+			files("view");
+			expect(
+				await call(ctx).drop.links.shareFromFiles({ path: "/report.txt" }),
+			).toMatchObject({ state: "done" });
 		});
 
 		test("without a hostname nothing is copied", async () => {

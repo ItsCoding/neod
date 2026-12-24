@@ -16,8 +16,10 @@ import {
 	type MockHelper,
 } from "@neo/host";
 import type { BoxId, JobKind, JobView } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
+import { setting } from "../db/schema.js";
 import type { RunTool } from "../jobs/kinds/machine-create.js";
 import type { AwayWait } from "../jobs/kinds/on-box.js";
 import { createVmBackupJob } from "../jobs/kinds/vm-backup.js";
@@ -37,6 +39,7 @@ import {
 	resticSnapshots,
 } from "./docker/restic.js";
 import { BackupService } from "./engine.js";
+import { KEEP_SINCE_KEY } from "./notes.js";
 import type { VmResticJobDeps, VmResticPort } from "./vm-restic.js";
 
 const RIG_PASSWORD = "r".repeat(43);
@@ -116,6 +119,11 @@ export async function makeRig(
 	mkdirSync(join(base, "mnt"), { recursive: true });
 	const db = openDb(":memory:");
 	runMigrations(db);
+	// the clean-up's rule in its own form: a test of what an older backup keeps sets the stamp itself
+	db.update(setting)
+		.set({ value: 0 })
+		.where(eq(setting.key, KEEP_SINCE_KEY))
+		.run();
 	const now = { value: T0 };
 	const info: Rig["info"] = [];
 	const errors: Rig["errors"] = [];

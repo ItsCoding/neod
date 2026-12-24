@@ -46,7 +46,7 @@ describe("retention", () => {
 		});
 		const now = rig.h.now.value;
 		const old = [1, 2, 3, 4].map((d) =>
-			rig.restic.seed({
+			rig.history({
 				time: now - d * DAY,
 				tags: ["neo", "stack:app"],
 				paths: ["/data/app_data"],
@@ -57,9 +57,12 @@ describe("retention", () => {
 			tags: ["neo", "stack:other"],
 			paths: ["/data/x"],
 		});
-		const { jobId } = await rig.service.runNow("app");
-		await rig.done(jobId);
-		expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+		const stack = rig.h.service.store.byName("app") as { id: string };
+		const jobId = await rig.service
+			.subjectKind()
+			.start({ kind: "stack", stackId: stack.id });
+		await rig.done(jobId as string);
+		expect(rig.h.jobs.get(jobId as string)?.state).toBe("succeeded");
 		const left = rig.restic.repo?.snapshots.map((s) => s.id) ?? [];
 		expect(left).toContain(old[0]?.id);
 		expect(left).toContain(other.id);
@@ -68,7 +71,9 @@ describe("retention", () => {
 		expect(forgets).toHaveLength(1);
 		// restic's own --keep-* counts days in UTC: the host-zone policy decides, restic only deletes the ids
 		expect(forgets[0]?.args.some((a) => a.startsWith("--keep"))).toBe(false);
-		expect(rig.h.jobs.get(jobId)?.result).toMatchObject({ forgotten: 3 });
+		expect(rig.h.jobs.get(jobId as string)?.result).toMatchObject({
+			forgotten: 3,
+		});
 	});
 
 	test("sixty snapshots of a stack: exactly what the keep rules say goes, never the newest or a pre-update one", async () => {
@@ -78,7 +83,7 @@ describe("retention", () => {
 		await rig.service.update({ retention: policy });
 		const now = rig.h.now.value;
 		const old = Array.from({ length: 60 }, (_, i) =>
-			rig.restic.seed({
+			rig.history({
 				time: now - (i + 1) * DAY,
 				tags: ["neo", "stack:app"],
 				paths: ["/data/app_data"],
@@ -110,7 +115,13 @@ describe("retention", () => {
 			...old.map((s) => ({ id: s.id, createdAt: s.time })),
 			{ id: made?.id as string, createdAt: made?.time as number },
 		];
-		const keep = selectToKeep(series, policy, rig.zone.value);
+		// the rule picks among the scheduled ones; the one the owner started now stays on its own time
+		const keep = selectToKeep(
+			series.slice(0, old.length),
+			policy,
+			rig.zone.value,
+		);
+		keep.add(made?.id as string);
 		expect(keep.size).toBeLessThan(series.length);
 		const left = new Set(rig.restic.repo?.snapshots.map((s) => s.id));
 		for (const s of series) expect(left.has(s.id), s.id).toBe(keep.has(s.id));
@@ -130,7 +141,7 @@ describe("retention", () => {
 			retention: { daily: 1, weekly: 0, monthly: 0 },
 		});
 		for (let i = 1; i <= 10; i++)
-			rig.restic.seed({
+			rig.history({
 				time: rig.h.now.value - i * DAY,
 				tags: ["neo", "stack:app"],
 				paths: ["/data/app_data"],
@@ -150,11 +161,12 @@ describe("retention", () => {
 		await rig.setUp();
 		await rig.deploy("app", APP_COMPOSE);
 		rig.restic.fail.forget = "repository is already locked";
-		rig.restic.seed({
-			time: rig.h.now.value - 40 * DAY,
-			tags: ["neo", "stack:app"],
-			paths: ["/data/app_data"],
-		});
+		for (const days of [40, 41])
+			rig.history({
+				time: rig.h.now.value - days * DAY,
+				tags: ["neo", "stack:app"],
+				paths: ["/data/app_data"],
+			});
 		await rig.service.update({
 			retention: { daily: 1, weekly: 0, monthly: 0 },
 		});
@@ -567,5 +579,29 @@ describe("neod's own state", () => {
 		const snapshotId = await backedUp(DB_COMPOSE, "pg");
 		expect(snapshotId).toMatch(/^[a-f0-9]+$/);
 		expect(rig.restic.repo?.snapshots[0]?.tags).toContain("volume:pg_pg");
+	});
+});
+
+describe("a backup of a stack of your own and the schedule", () => {
+	test("a manual backup at 18:00 does not remove the scheduled one of 02:00", async () => {
+		await rig.setUp();
+		await rig.deploy("app", APP_COMPOSE);
+		const stack = rig.h.service.store.byName("app") as { id: string };
+		const run = async (at: number, trigger: "scheduled" | "manual") => {
+			rig.h.now.value = at;
+			const jobId =
+				trigger === "manual"
+					? (await rig.service.runNow("app")).jobId
+					: await rig.service
+							.subjectKind()
+							.start({ kind: "stack", stackId: stack.id });
+			await rig.done(jobId as string);
+			rig.service.settle();
+			return rig.restic.repo?.snapshots.at(-1)?.id as string;
+		};
+		await run(Date.UTC(2027, 0, 19, 2, 0), "scheduled");
+		const night = await run(Date.UTC(2027, 0, 20, 2, 0), "scheduled");
+		await run(Date.UTC(2027, 0, 20, 18, 0), "manual");
+		expect(rig.restic.repo?.snapshots.map((s) => s.id)).toContain(night);
 	});
 });

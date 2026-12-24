@@ -102,6 +102,39 @@ describe("deploy keys", () => {
 		expect(() => keys.adoptDraft("a/b", "s1")).toThrow();
 	});
 
+	test("an open setup keeps its key past a day: each sign of life starts the day again", () => {
+		const open = keys.draft();
+		const left = keys.draft();
+		for (let day = 0; day < 3; day++) {
+			now += 23 * 3_600_000;
+			keys.keepDraft(open.draftId);
+			keys.sweepDrafts();
+		}
+		expect(keys.draft(open.draftId)).toEqual(open);
+		expect(secrets.list(`draft/${left.draftId}/`)).toEqual([]);
+	});
+
+	test("showing a draft again counts its day from then", () => {
+		const open = keys.draft();
+		now += 23 * 3_600_000;
+		expect(keys.draft(open.draftId)).toEqual(open);
+		now += 2 * 3_600_000;
+		keys.sweepDrafts();
+		expect(keys.hasPrivate({ kind: "draft", draftId: open.draftId })).toBe(
+			true,
+		);
+	});
+
+	test("keeping never makes a key: a draft that is gone stays gone", () => {
+		const old = keys.draft();
+		now += 25 * 3_600_000;
+		keys.sweepDrafts();
+		keys.keepDraft(old.draftId);
+		keys.keepDraft("never-made-aaaaaaaa");
+		expect(secrets.list("draft/")).toEqual([]);
+		expect(() => keys.keepDraft("../stack/s1")).toThrow();
+	});
+
 	test("drafts older than a day are deleted when the next one is made", () => {
 		const old = keys.draft();
 		now += 25 * 3_600_000;

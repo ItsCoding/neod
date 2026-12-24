@@ -245,7 +245,11 @@ const Xml = z
  * agent only sends it once exactly the announced number of bytes has come in; it never repeats anything the other side sent.
  */
 export const VmWriteDone = z.union([
-	z.strictObject({ done: z.literal(true) }),
+	z.strictObject({
+		done: z.literal(true),
+		/** Firmware state only: the folder of the older files the box set aside while it wrote (see `FirmwareWriteResult`). */
+		kept: z.string().max(200).optional(),
+	}),
 	z.strictObject({
 		failed: z.strictObject({
 			code: NeoErrorCode,
@@ -277,7 +281,12 @@ export const VM_OPS = {
 		timeoutMs: SHORT_ACTION_MS,
 	},
 	"vm.delete": {
-		args: z.strictObject({ name: DomainName, deleteDisks: z.boolean() }),
+		args: z.strictObject({
+			name: DomainName,
+			deleteDisks: z.boolean(),
+			/** Refuse a machine that is not off, instead of forcing it off. */
+			onlyOff: z.boolean().optional(),
+		}),
 		result: Nothing,
 		timeoutMs: 600_000,
 	},

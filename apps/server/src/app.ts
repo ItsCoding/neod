@@ -15,6 +15,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import {
 	type ContainerRecord,
 	createMockVmApt,
+	helperOn,
 	linkGuest,
 	type MockRemote,
 } from "@neo/host";
@@ -78,6 +79,7 @@ import { createAssistant } from "./assistant/wiring.js";
 import { writeAudit } from "./auth/audit.js";
 import { RateLimiter } from "./auth/ratelimit.js";
 import { type Session, withoutPlainCookies } from "./auth/sessions.js";
+import { safetyBackups } from "./autoupdate/vm-safety-backups.js";
 import { createAutoUpdate } from "./autoupdate/wiring.js";
 import { logBackgroundFailure } from "./background-failure.js";
 import { attachBrowse } from "./backups/browse/index.js";
@@ -99,7 +101,6 @@ import { wireICloud } from "./backups/icloud/wiring.js";
 import { attachItemsNotify } from "./backups/items/notify.js";
 import { wireBackupItems } from "./backups/items/wiring.js";
 import { attachNeoSelfBackup } from "./backups/neo-self/index.js";
-import { startRestore } from "./backups/restore.js";
 import { BackupScheduler, dueSoonUser } from "./backups/scheduler.js";
 import { wireBackupServers } from "./backups/servers/wiring.js";
 import { takeoutAttention } from "./backups/takeout/attention.js";
@@ -188,6 +189,7 @@ import {
 	type ArchiveTicketValue,
 	registerFilesRoutes,
 } from "./files/routes.js";
+import { ServerFiles } from "./files/servers.js";
 import { Tickets } from "./files/tickets.js";
 import { TUNNEL_DEFAULT_PORT } from "./gateway/caddy-config.js";
 import { Gateway } from "./gateway/service.js";
@@ -218,6 +220,7 @@ import { createLan } from "./lan/wire.js";
 import { restoreCreateClaims } from "./machines/create-claims.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
+import { keepFirmware } from "./machines/firmware-kept.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
 import { MachineRuntime } from "./machines/runtime.js";
@@ -426,6 +429,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let boxTerminal: BoxTerminalTargets | undefined;
 	// The saved ssh servers too.
 	let serverTargets: ServerTerminalTargets | undefined;
+	// ... and their files, with `terminal.servers` only.
+	let serverFiles: ServerFiles | undefined;
 	// ... and the boxes themselves: a job in a process of its own is given what it takes to reach the boxes its machines live on.
 	let boxCredentials: ((ids: BoxId[]) => BoxCredentials) | undefined;
 	const terminal =
@@ -467,6 +472,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			registry: terminal,
 			driver: () => deps.host.terminal,
 			vmsEnabled: () => config.features.includes("terminal.vms"),
+			servers: () => serverFiles,
 		});
 	const archiveTickets =
 		deps.services?.archiveTickets ??
@@ -2618,30 +2624,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 														: deps.host.vm,
 													...(backups
 														? {
-																backups: {
-																	hasTarget: (m: { id: string }) =>
-																		backups.store.settings(m.id).schedule
-																			?.target != null,
-																	run: (input: { name: string }) =>
-																		backups.run({ name: input.name }),
-																	restoreOver: async (
-																		backupId: string,
-																		name: string,
-																	) => {
-																		const started = await startRestore(
-																			backups,
-																			{
-																				backupId,
-																				mode: "overwrite",
-																				confirmName: name,
-																				firmware: "restore",
-																				safetySnapshot: false,
-																				opId: randomUUID(),
-																			},
-																		);
-																		return { jobId: started.jobId };
-																	},
-																},
+																backups: safetyBackups(backups),
 															}
 														: {}),
 													dataKey: deps.dataKey ?? null,
@@ -2912,11 +2895,34 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					dataKey: deps.dataKey,
 					clock: deps.clock,
 					driver: deps.host.sshServers,
-					sessions: () => terminal,
+					// a change that lets the sessions go ends the files' connection too
+					sessions: () => ({
+						list: () => terminal.list(),
+						endTarget: (target) => {
+							serverFiles?.drop(target);
+							terminal.endTarget(target);
+						},
+						closeTarget: (target) => {
+							serverFiles?.drop(target);
+							terminal.closeTarget(target);
+						},
+						endKept: (target) => terminal.endKept(target),
+						askAgain: (target) => terminal.askAgain(target),
+					}),
 				})
 			: undefined;
 	if (sshServers) {
 		serverTargets = sshServers.targets;
+		if (config.features.includes("terminal.servers")) {
+			serverFiles = new ServerFiles({
+				store: sshServers.store,
+				registry: terminal,
+				driver: () => deps.host.terminal,
+				maxUploadBytes: deps.files?.maxUploadBytes,
+			});
+			const files = serverFiles;
+			app.addHook("onClose", async () => files.close());
+		}
 		deps.host.terminal.useResolver?.(
 			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
 		);
@@ -2939,6 +2945,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		boxName: (id) => boxStore.get(id)?.name,
 		isKept: (box, pool, volume) =>
 			machines?.originals.isKept(box, pool, volume) ?? false,
+		keepFirmware: (box, name, uuid) =>
+			keepFirmware(helperOn(deps.host.vm, deps.host.helper, box), uuid, [name]),
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));
@@ -3688,6 +3696,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			service: () => deps.files,
 			machines: machineFiles,
 			archiveTickets,
+			refusedAccess: (reason, ip, actor) =>
+				accessService.refused(reason, ip, actor),
 			enabled: () => terminalOn,
 		},
 		deps.files?.maxUploadBytes ?? FILES.DEFAULT_MAX_UPLOAD_BYTES,

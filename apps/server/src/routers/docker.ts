@@ -119,7 +119,11 @@ export const dockerRouter = router({
 			.input(ImagePruneInput)
 			.output(ImagePruneResult)
 			.mutation(async ({ ctx, input }) => {
-				const result = await dockerOf(ctx).images.prune(input.all, input.box);
+				const result = await dockerOf(ctx).images.prune(
+					input.all,
+					input.box,
+					input.only,
+				);
 				audit(
 					ctx,
 					input.all ? "image.prune-all" : "image.prune",

@@ -60,8 +60,10 @@ export interface VmSafetyDeps {
 	backups: {
 		/** Whether the machine has a NAS target for its VM backups. */
 		hasTarget(machine: Machine): boolean;
-		/** Starts a VM backup of the machine with its own target. */
-		run(input: { name: string }): Promise<{ backupId: string; jobId: string }>;
+		/** Starts the VM backup an update takes first, with the machine's own target; it stays 30 days. */
+		runBeforeUpdate(input: {
+			name: string;
+		}): Promise<{ backupId: string; jobId: string }>;
 		/** Starts the restore of a backup over the (stopped) machine it was made from. */
 		restoreOver(backupId: string, name: string): Promise<{ jobId: string }>;
 	};
@@ -252,7 +254,9 @@ export function createVmSafety(d: VmSafetyDeps): VmSafety {
 						"CONFLICT",
 						`No safety copy possible: set a backup target for this machine (${support.reason})`,
 					);
-				const started = await d.backups.run({ name: machine.name });
+				const started = await d.backups.runBeforeUpdate({
+					name: machine.name,
+				});
 				const state = await d.wait(started.jobId, BACKUP_WAIT_MS, signal);
 				if (state !== "succeeded")
 					throw new NeoError(

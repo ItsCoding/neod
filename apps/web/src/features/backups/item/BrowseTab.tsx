@@ -251,7 +251,7 @@ function Browser({
 							}}
 							options={list.map((p) => ({
 								value: p.pointId,
-								label: `${formatDateTime(p.at, zone)}${p.bytes ? ` · ${formatBytes(p.bytes)}` : ""}`,
+								label: `${formatDateTime(p.at, zone)}${p.bytes ? ` · ${formatBytes(p.bytes)}` : ""}${p.note ? ` · ${p.note}` : ""}`,
 							}))}
 						/>
 					</div>

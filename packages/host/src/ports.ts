@@ -756,7 +756,11 @@ export interface VmDriver {
 	power(name: string, action: PowerAction): Promise<void>;
 	watch(listener: (e: VmEvent) => void): () => void;
 	define(spec: DomainSpec): Promise<void>;
-	deleteMachine(name: string, opts: { deleteDisks: boolean }): Promise<void>;
+	/** A machine that runs is forced off first; with `onlyOff` it is refused instead (CONFLICT) and nothing is changed. */
+	deleteMachine(
+		name: string,
+		opts: { deleteDisks: boolean; onlyOff?: boolean },
+	): Promise<void>;
 	/** The persistent (inactive) definition as libvirt writes it. Never with `--security-info`, so no password is in it (4.3). */
 	dumpXml(name: string): Promise<string>;
 	/**
@@ -1427,10 +1431,12 @@ export interface DockerDriver {
 	/**
 	 * Dangling images, or (`all`) every unused one. Never a worker image (the iCloud or the Takeout worker: label `neo.icloud.tag` or `neo.takeout.tag`, kept for the releases
 	 * that run it), and never an image whose ID is in `keep` (the workers that an installed release names, labelled or not).
+	 * With `only`, none that is not in it: it narrows what goes and lifts no rule (an empty list removes nothing).
 	 */
 	pruneImages(opts: {
 		all: boolean;
 		keep?: readonly string[];
+		only?: readonly string[];
 	}): Promise<{ reclaimedBytes: number; removed: string[] }>;
 	volumes(): Promise<VolumeRecord[]>;
 	volumeSizes(): Promise<Record<string, number>>;

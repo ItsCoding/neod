@@ -27,6 +27,7 @@ import {
 } from "@neo/shared";
 import { isNull } from "drizzle-orm";
 import { z } from "zod";
+import { checkAccess } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context, DropParts } from "../context.js";
 import { dropItem, dropUpload } from "../db/schema.js";
@@ -55,9 +56,18 @@ const panelOnly = authedProcedure.use(({ ctx, next }) => {
 	return next();
 });
 
-/** `shareFromFiles` reads files, so it passes the Files gate (the terminal rules) as well, after the token refusal. */
+/**
+ * `shareFromFiles` reads files, so it passes the Files gate (the terminal rules) as well, after the token refusal, and needs
+ * what downloading the same bytes needs: Files at `view` on this network. (The router itself is Drop's row of the rules.)
+ */
 const shareFromFilesProcedure = panelOnly.use(({ ctx, next }) => {
 	requireTerminalShell(ctx);
+	try {
+		checkAccess(ctx, "files", "view");
+	} catch (error) {
+		ctx.services.access?.refused("files view", ctx.ip, auditActor(ctx).actor);
+		throw error;
+	}
 	return next();
 });
 
@@ -390,7 +400,13 @@ export const dropRouter = router({
 				const parts = dropOf(ctx);
 				const service = filesOf(ctx, input);
 				const device = parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
-				const { path, session: _session, device: _device, ...options } = input;
+				const {
+					path,
+					session: _session,
+					device: _device,
+					server: _server,
+					...options
+				} = input;
 				const where = auditPath(service, path);
 				return parts.links.shareFromFiles(
 					service,

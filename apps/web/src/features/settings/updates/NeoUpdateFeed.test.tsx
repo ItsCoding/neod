@@ -253,7 +253,7 @@ describe("the channel", () => {
 		).toBeTruthy();
 		expect(
 			await radio(
-				/^Nightly\s*A build of every day's changes, and everything above$/,
+				/^Nightly\s*A build of the newest changes, and everything above$/,
 			),
 		).toBeTruthy();
 		expect(((await radio(/^Release/)) as HTMLInputElement).checked).toBe(true);

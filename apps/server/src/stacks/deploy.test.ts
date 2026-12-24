@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { RiskCode } from "@neo/shared";
+import { riskDetail } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { publicHostname, stackExposure, stackMount } from "../db/schema.js";
@@ -21,6 +22,7 @@ import {
 	opId,
 	SIMPLE_COMPOSE,
 	type StackHarness,
+	shownBy,
 	stackHarness,
 	waitFor,
 } from "./test-support.js";
@@ -56,7 +58,12 @@ async function over(jobId: string): Promise<void> {
 }
 
 async function deploy(name: string, acknowledge: RiskCode[] = []) {
-	const result = await h.service.deploy({ name, opId: opId(), acknowledge });
+	const result = await h.service.deploy({
+		name,
+		opId: opId(),
+		acknowledge,
+		shown: await shownBy(h.service, name),
+	});
 	await over(result.jobId);
 	return result;
 }
@@ -197,6 +204,7 @@ describe("deploy", () => {
 			name: "refuse",
 			opId: opId(),
 			acknowledge: ["bind_outside_roots", "privileged"],
+			shown: await shownBy(h.service, "refuse"),
 		});
 		await over(result.jobId);
 		const view = h.jobs.get(result.jobId);
@@ -423,6 +431,7 @@ describe("deploy", () => {
 			name: "preview",
 			opId: opId(),
 			acknowledge: check.risks,
+			shown: await shownBy(h.service, "preview"),
 		});
 		await over(result.jobId);
 		expect(revision(row, 1)?.result).toBe("succeeded");
@@ -471,6 +480,7 @@ describe("deploy", () => {
 						name: "first",
 						opId: opId(),
 						acknowledge: ["bind_outside_roots"],
+						shown: await shownBy(h.service, "first"),
 					});
 					await over(result.jobId);
 				},
@@ -489,6 +499,7 @@ describe("deploy", () => {
 			name: "second",
 			opId: opId(),
 			acknowledge: ["bind_outside_roots"],
+			shown: await shownBy(h.service, "second"),
 		});
 		await over(result.jobId);
 		expect(h.jobs.get(result.jobId)?.state).toBe("failed");
@@ -521,6 +532,7 @@ describe("deploy", () => {
 			name: "inside",
 			opId: opId(),
 			acknowledge: ["bind_outside_roots"],
+			shown: await shownBy(h.service, "inside"),
 		});
 		await over(result.jobId);
 		const keys = revision(row, 1)?.riskKeys ?? [];
@@ -542,6 +554,7 @@ describe("deploy", () => {
 			name: "joiner",
 			opId: opId(),
 			acknowledge: ["network_driver", "bind_outside_roots"],
+			shown: await shownBy(h.service, "joiner"),
 		});
 		await over(result.jobId);
 		expect(h.jobs.get(result.jobId)?.state).toBe("failed");
@@ -573,6 +586,7 @@ describe("deploy", () => {
 			name: "risky",
 			opId: opId(),
 			acknowledge: [],
+			shown: await shownBy(h.service, "risky"),
 		});
 		await over(refused.jobId);
 		expect(h.jobs.get(refused.jobId)?.message).toBe("acknowledge privileged");
@@ -805,6 +819,8 @@ describe("deploy", () => {
 		await waitFor(
 			() =>
 				h.service.store.maxRev(row.id) === 2 &&
+				// a revision is written before its job is listed: not busy alone does not say it ran
+				revision(row, 2)?.result !== "running" &&
 				!h.service.busyByName().has("hook"),
 			"the follow-up deploy",
 		);
@@ -1025,6 +1041,7 @@ describe("approval gate", () => {
 			name: "sock2",
 			opId: opId(),
 			acknowledge: [],
+			shown: await shownBy(h.service, "sock2"),
 		});
 		await over(started.jobId);
 		expect(h.jobs.get(started.jobId)?.message).toContain("acknowledge");
@@ -1061,7 +1078,7 @@ describe("approval gate", () => {
 		await over(h.service.store.latestRevision(row.id)?.jobId ?? "");
 		expect(revision(row, 3)).toMatchObject({ result: "needs-approval" });
 		expect(h.service.store.byName("binds")?.approval?.details).toEqual([
-			"bind_outside_roots|b|/opt/two",
+			`bind_outside_roots|b|${riskDetail("/opt/two", { level: "write" })}`,
 		]);
 	});
 
@@ -1169,6 +1186,7 @@ describe("approval gate", () => {
 			name: "sad",
 			opId: opId(),
 			acknowledge: [],
+			shown: await shownBy(h.service, "sad"),
 		});
 		await over(failed.jobId);
 		const items = computeStackAttention(await h.service.list());

@@ -1,12 +1,12 @@
-# The nightly build of neod (spec 3.6): once a day, from main, when main has changed since the last nightly and its full run (real-host.yml) passed.
+# The nightly build of neod (spec 3.6): started by hand (no schedule), from main, when main has changed since the last nightly and its
+# full run (real-host.yml) passed.
 # The version is one patch above the newest release (X.Y.(Z+1)-nightly.<UTC time>.g<sha>). It is signed with the NIGHTLY key, which
 # hosts accept only for channel=nightly, and published as a GitHub pre-release; the newest 7 nightlies are kept.
 #
 # The nightly key lives in the GitHub environment `nightly` (deployment branch: main only), apart from the release key of the
-# `release` environment. The design is an environment WITHOUT a required reviewer, so that a schedule does not wait for an
-# approval; as of 2026-12-23 the environment has one required reviewer, so the publish job of a scheduled run waits for that
-# approval (an environment setting, not this file). Without its secrets (MINISIGN_NIGHTLY_SECRET_KEY,
-# MINISIGN_NIGHTLY_PASSWORD) the publish job says so and publishes nothing. This workflow never touches the release key.
+# `release` environment. It needs no required reviewer; as of 2026-12-23 it has one, so the publish job waits for that approval
+# (an environment setting, not this file). Without its secrets (MINISIGN_NIGHTLY_SECRET_KEY, MINISIGN_NIGHTLY_PASSWORD) the
+# publish job says so and publishes nothing. This workflow never touches the release key.
 #
 # Safety: no pull_request trigger; `permissions: {}` here, each job asks only for what it needs; the publish job runs no `pnpm` and
 # no build; the cleanup job has no secrets and deletes only pre-releases whose tag is exactly a nightly version. Actions are pinned
@@ -15,8 +15,6 @@
 name: Nightly
 
 on:
-  schedule:
-    - cron: "0 3 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -69,7 +67,7 @@ jobs:
           # The same rule as the skip on main (scripts/ci-full-run-evidence.sh), see release.yml.
           sh scripts/ci-full-run-evidence.sh > "$RUNNER_TEMP/evidence.txt"
           if ! grep -qx 'run=false' "$RUNNER_TEMP/evidence.txt"; then
-            echo "::notice::The full run (real-host.yml) has not finished with success for $short; no nightly today."
+            echo "::notice::The full run (real-host.yml) has not finished with success for $short; no nightly."
             echo "proceed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

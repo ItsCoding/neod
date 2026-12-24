@@ -355,6 +355,7 @@ export function createRealDocker(
 			// Like Docker's own prune, an image that a container (running or not) uses is not touched at all: Docker refuses only
 			// the last name of such an image, so the others would go.
 			const keep = new Set(opts.keep ?? []);
+			const only = opts.only ? new Set(opts.only) : null;
 			const used = new Set(
 				(
 					await inspectContainers(
@@ -369,6 +370,7 @@ export function createRealDocker(
 			const tried: ImageRecord[] = [];
 			for (const image of parseImages(await listAndInspect("image", []))) {
 				if (
+					(only !== null && !only.has(image.id)) ||
 					keep.has(image.id) ||
 					used.has(image.id) ||
 					NEO_WORKER_IMAGE_LABELS.some(

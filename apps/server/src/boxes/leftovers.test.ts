@@ -36,6 +36,19 @@ let leftovers: BoxLeftovers;
 let skew = 0;
 /** The volumes of box 2 that a kept original holds (what `isKept` says). */
 let kept: Set<string>;
+/** The machines whose UEFI and TPM files were kept aside, and whether each was still there when it happened. */
+let asided: { name: string; uuid: string; thereStill: boolean }[];
+let asideFails = false;
+const keepFirmware = async (_box: string, name: string, uuid: string) => {
+	if (asideFails)
+		throw new NeoError("CONFLICT", "no room to keep the files aside");
+	asided.push({
+		name,
+		uuid,
+		thereStill: (await host.box.vm.get(name)) !== null,
+	});
+	return `/var/lib/libvirt/neo-firmware/${uuid}`;
+};
 
 const jobs = () => ({
 	activeIds: () => active,
@@ -56,6 +69,7 @@ function make(): BoxLeftovers {
 		boxExists: () => true,
 		boxName: () => "box 2",
 		isKept: (_box, pool, volume) => kept.has(`${pool}/${volume}`),
+		keepFirmware,
 		log: (m) => logged.push(m),
 		intervalMs: 3_600_000,
 	});
@@ -70,6 +84,8 @@ beforeEach(async () => {
 	states = {};
 	ended = {};
 	kept = new Set();
+	asided = [];
+	asideFails = false;
 	skew = 0;
 	logged = [];
 	leftovers = make();
@@ -112,6 +128,34 @@ async function online(): Promise<void> {
 }
 
 describe("what a finished job left on box 2 is removed when the box answers", () => {
+	test("a machine goes only after its UEFI and TPM files were kept aside, and stays when they cannot be", async () => {
+		await addMachine(host.box.vm, "orphan");
+		const orphan = await host.box.vm.get("orphan");
+		note(JOB, {
+			kind: "machine",
+			pool: "",
+			name: "orphan",
+			uuid: orphan?.id,
+			stamp: await stampOf("orphan"),
+		});
+		states[JOB] = "failed";
+		await online();
+
+		asideFails = true;
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await host.box.vm.get("orphan")).not.toBeNull();
+		expect(leftovers.pending()).toHaveLength(1);
+
+		asideFails = false;
+		await leftovers.sweep();
+		expect(await host.box.vm.get("orphan")).toBeNull();
+		expect(asided).toEqual([
+			{ name: "orphan", uuid: orphan?.id, thereStill: true },
+		]);
+		expect(logged.some((m) => m.includes("were not deleted"))).toBe(true);
+	});
+
 	test("a half-copied volume and a machine whose undo could not run, after a broken connection and a restart of neod", async () => {
 		await host.box.vm.createVolume("neo-vms", "half.qcow2", 8 * MIB, "qcow2");
 		await addMachine(host.box.vm, "orphan");
@@ -288,6 +332,7 @@ describe("it never removes what belongs to somebody else", () => {
 			jobsRoot: root,
 			jobs: jobs(),
 			boxExists: () => false,
+			keepFirmware,
 			log: () => {},
 		});
 		leftovers.collect(JOB);
@@ -557,6 +602,7 @@ describe("the walk over the job folders", () => {
 			jobsRoot: join(root, "does-not-exist"),
 			jobs: jobs(),
 			boxExists: () => true,
+			keepFirmware,
 			log: (m) => logged.push(m),
 		});
 		expect(() => broken.collectAll()).not.toThrow();
@@ -572,6 +618,7 @@ describe("the walk over the job folders", () => {
 				},
 			},
 			boxExists: () => true,
+			keepFirmware,
 			log: (m) => logged.push(m),
 		});
 		expect(() => failing.collectAll()).not.toThrow();

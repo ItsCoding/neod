@@ -57,6 +57,8 @@ export function useOnlyCopy(machine: CopyFacts | undefined, ask = true) {
 		original,
 		kept,
 		only,
+		/** The name of the box the copy is on. */
+		toName: (original && boxes.byId.get(original.toBox)?.name) ?? "its box",
 		/** The name of the box the original is on. */
 		fromName:
 			(original && boxes.byId.get(original.fromBox)?.name) ?? "the other box",
@@ -80,7 +82,7 @@ export function OnlyCopyNotice({
 	what: "delete" | "restore over";
 }) {
 	const copy = useOnlyCopy(machine);
-	const { state, original, kept, only, fromName } = copy;
+	const { state, original, kept, only, fromName, toName } = copy;
 	if (!copy.asking) return null;
 	const anyway = `Type its name only if you want to ${what} it anyway.`;
 	if (copy.unread)
@@ -129,20 +131,33 @@ export function OnlyCopyNotice({
 	const tpm = only.data.kinds.includes("tpm");
 	const nvram = only.data.kinds.includes("nvram");
 	if (!tpm && !nvram) return null;
+	const said = (kinds: readonly string[]) =>
+		[
+			...(kinds.includes("tpm") ? ["TPM state"] : []),
+			...(kinds.includes("nvram") ? ["UEFI variables"] : []),
+		].join(" and ");
+	const both = said(only.data.kinds);
+	// what the original was seen to lack, and what neod cannot tell, are said apart
+	const { unsure } = only.data;
+	const lost = said(only.data.kinds.filter((kind) => !unsure.includes(kind)));
 	return (
 		<Banner kind={tpm ? "error" : "warn"}>
-			The original on {fromName} no longer has this machine's{" "}
-			{tpm && nvram
-				? "TPM state and UEFI variables"
-				: tpm
-					? "TPM state"
-					: "UEFI variables"}
-			. If you {what} this copy,{" "}
-			{!tpm
-				? "they are gone for good, with its boot entries and any Secure Boot keys of its own."
-				: nvram
-					? "both are gone for good; a disk encrypted with the TPM state then needs its recovery key."
-					: "the TPM state is gone for good; a disk encrypted with it then needs its recovery key."}
+			{lost
+				? `The original on ${fromName} no longer has this machine's ${lost}. `
+				: ""}
+			{unsure.length > 0
+				? `neod cannot tell whether the original on ${fromName} still has this machine's ${said(unsure)}. `
+				: ""}
+			{what === "restore over"
+				? // a restore keeps what it replaces; only a delete (the owner's order) takes it
+					`If you restore over this copy, its ${both} ${tpm && !nvram ? "is" : "are"} replaced by the backup's. neod keeps ${tpm && !nvram ? "the one" : "the ones"} it has now on ${toName}, in /var/lib/libvirt/neo-firmware.`
+				: `If you delete this copy, ${
+						!tpm
+							? "they are gone for good, with its boot entries and any Secure Boot keys of its own."
+							: nvram
+								? "both are gone for good; a disk encrypted with the TPM state then needs its recovery key."
+								: "the TPM state is gone for good; a disk encrypted with it then needs its recovery key."
+					}`}
 		</Banner>
 	);
 }

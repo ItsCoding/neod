@@ -1,4 +1,5 @@
 import type { AttentionItem } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -6,7 +7,33 @@ import { axe } from "vitest-axe";
 import { AttentionPills } from "./AttentionCard";
 import { AttentionList } from "./AttentionList";
 
-vi.mock("@/lib/trpc", () => ({ trpcClient: {} }));
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		machines: {
+			moveSettlePlan: {
+				query: async () => ({
+					name: "mv-1",
+					facts: ["box 2: mv-1 is defined here (stopped)."],
+					choices: [
+						{
+							id: "keep-copy",
+							label: "Settle this move",
+							will: "The copy on box 2 is the machine.",
+						},
+					],
+					warning: null,
+					refused: null,
+					seen: "0123456789abcdef",
+					away: [],
+				}),
+			},
+			moveSettle: { mutate: async () => ({ message: "Settled for good." }) },
+		},
+	},
+}));
+vi.mock("@/features/auth/ConfirmDialog", () => ({
+	useRetryAfterConfirm: () => (run: () => Promise<unknown>) => run(),
+}));
 
 // The dialog itself is tested with Settings > Updates; here only that the button opens it.
 vi.mock("@/features/settings/updates/RebootDialog", () => ({
@@ -184,20 +211,50 @@ describe("AttentionList", () => {
 		expect(within(row).getByRole("link", { name: /Open/ })).toBeTruthy();
 	});
 
-	it("a move that cannot finish by itself is the server's text and Open, with no button that settles it", () => {
-		const stuck: AttentionItem = {
-			id: "machine-move:11111111-2222-4333-8444-555555555555",
-			level: "warn",
-			title: "The move of mv-1 is not finished",
-			detail: "A box is away.",
-			href: "/machines",
-			action: "settle-move",
-		};
+	const stuck: AttentionItem = {
+		id: "machine-move:11111111-2222-4333-8444-555555555555",
+		level: "warn",
+		title: "The move of mv-1 is not finished",
+		detail: "A box is away.",
+		href: "/machines",
+		action: "settle-move",
+	};
+
+	it("a move that cannot finish by itself is the server's text, Open, and the button that settles it", () => {
 		render(<AttentionList items={[stuck]} />);
 		expect(screen.getByText("The move of mv-1 is not finished")).toBeTruthy();
 		expect(screen.getByText("A box is away.")).toBeTruthy();
 		expect(screen.getByRole("link", { name: /Open/ })).toBeTruthy();
+		const button = screen.getByRole("button", { name: "Settle this move…" });
+		expect(button.className).not.toMatch(/danger/);
+	});
+
+	it("a notice without the action has no such button", () => {
+		render(<AttentionList items={[{ ...stuck, action: undefined }]} />);
 		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("the dialog stays and says what was done, although settling takes the notice away", async () => {
+		const user = userEvent.setup();
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		const list = (items: AttentionItem[]) => (
+			<QueryClientProvider client={client}>
+				<AttentionList items={items} />
+			</QueryClientProvider>
+		);
+		const view = render(list([stuck]));
+		await user.click(screen.getByRole("button", { name: "Settle this move…" }));
+		await screen.findByText("The copy on box 2 is the machine.");
+		await user.click(screen.getByRole("button", { name: "Settle this move" }));
+		expect(await screen.findByText("Settled for good.")).toBeTruthy();
+		view.rerender(list([]));
+		expect(screen.getByText("Settled for good.")).toBeTruthy();
+		// (the last one is the footer's; the first is the dialog's cross)
+		const close = screen.getAllByRole("button", { name: "Close" });
+		await user.click(close[close.length - 1] as HTMLElement);
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("an item without a link has no Open button", () => {

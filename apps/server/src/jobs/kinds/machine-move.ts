@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { pipeline, Transform, Writable } from "node:stream";
 import { pipeline as pipelineDone } from "node:stream/promises";
-import { editDomain } from "@neo/host";
 import {
 	type BoxId,
 	formatSize,
@@ -11,6 +10,10 @@ import {
 	type OriginalVolume,
 } from "@neo/shared";
 import { diskCopyBytes } from "../../machines/move.js";
+import {
+	definitionToSend,
+	firmwareNotMoved,
+} from "../../machines/move-firmware.js";
 import {
 	assertDefinitionAllowed,
 	assertDisksSelfContained,
@@ -324,15 +327,20 @@ async function moveMachine(
 		firmware: detail.firmware,
 	};
 	await targetFirmware(env, forFirmware);
+	// The check of the move may be old: a machine whose UEFI variables or TPM state neod does not reach is not moved without them.
+	const assertAllMoves = (xml: string) => {
+		const why = firmwareNotMoved(xml, p.name);
+		if (why) throw new NeoError("CONFLICT", `${why.text}. ${why.fix}`);
+	};
+	const asItIs = await onSide(env, from, () => from.vm.dumpXml(p.name));
+	assertAllMoves(asItIs);
 	// The definition of a machine that comes from another box is looked at before the machine is touched in any way.
 	if (untrusted)
-		await assertDefinitionAllowed(
-			env,
-			to,
-			await onSide(env, from, () => from.vm.dumpXml(p.name)),
-			from,
-			{ name: p.name, uuid: p.uuid, volumes },
-		);
+		await assertDefinitionAllowed(env, to, asItIs, from, {
+			name: p.name,
+			uuid: p.uuid,
+			volumes,
+		});
 	// The row exists from here on: the name and the volumes are reserved, and a panel that dies in the middle finds how far it got.
 	let row: OriginalRow = deps.originals.begin({
 		uuid: p.uuid,
@@ -596,6 +604,7 @@ async function moveMachine(
 				`${p.name} was started while its disks were copied, so the copy is not of its last state; the move ends`,
 			);
 		const xml = await onSide(env, from, () => from.vm.dumpXml(p.name));
+		assertAllMoves(xml);
 		if (untrusted) {
 			// What box 1 defines comes from a box that is not trusted: the definition and every copied disk are checked here, on box 1,
 			// before the original is given up.
@@ -633,7 +642,7 @@ async function moveMachine(
 			row = { ...row, xml: retiredXml };
 			deps.originals.update(p.uuid, { xml: retiredXml });
 		}
-		const forTarget = editDomain(row.xml, (doc) => doc.ejectCdroms());
+		const forTarget = definitionToSend(row.xml);
 		try {
 			await to.vm.defineXml(forTarget, "create");
 		} catch (error) {
@@ -678,7 +687,9 @@ async function moveMachine(
 		const left =
 			undoFailed === null
 				? undone === "restored"
-					? off
+					? // (no copy is left on the other box then, so these are the two ways on)
+						off &&
+						`${off}. Restore its last backup, or start it if new, empty files are all right`
 					: `${p.name} stays on ${to.label}: it was started or written to there. The original is kept`
 				: refused
 					? undoFailed
@@ -789,6 +800,8 @@ async function moveBack(
 		uuid: row.uuid,
 		box: row.fromBox,
 		started: result.started,
+		...(result.kept ? { kept: result.kept } : {}),
+		...(result.stay ? { stay: true } : {}),
 	};
 }
 

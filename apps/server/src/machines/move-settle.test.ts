@@ -125,10 +125,8 @@ describe("the three stuck states of the review, and what settling does about the
 			action: "settle-move",
 		});
 		expect(item?.detail).toMatch(
-			/^neod could not finish this move by itself\. .*was not kept.*neod tries again every 5 minutes and when both boxes answer\. Nothing is deleted\.$/,
+			/^The definition of mv-1 was not kept\. neod deleted nothing: .*"Settle this move" shows what is on each box and what can be done, and deletes nothing$/,
 		);
-		// the dialog that settles it is not approved: nothing tells the owner to use it
-		expect(item?.detail).not.toMatch(/settle/i);
 		const deps = { ...restarted(), stuck: (u: string) => recovery.isStuck(u) };
 
 		const seen = await plan(deps);
@@ -139,7 +137,7 @@ describe("the three stuck states of the review, and what settling does about the
 		const done = await settle(deps);
 		// what was staged stays on box 2, and the answer says so
 		expect(done.message).toBe(
-			`${willOf(seen)} Copies of the UEFI or TPM files of mv-1 stay on box 2 and may be the only ones: the next restore or move of mv-1 to that box removes them, and so does deleting it there.`,
+			`${willOf(seen)} Copies of the UEFI or TPM files of mv-1 stay on box 2 and may be the only ones. neod does not delete them: a later move or restore of mv-1 to that box keeps them aside there (docs/second-box.md says how to put them back).`,
 		);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
@@ -451,8 +449,9 @@ describe("a box that does not answer", () => {
 			id: `machine-move:${m.uuid}`,
 			action: "settle-move",
 		});
-		expect(item?.detail).toMatch(/box 2 does not answer/);
-		expect(item?.detail).not.toMatch(/settle/i);
+		expect(item?.detail).toMatch(
+			/box 2 does not answer.*If a box is gone for good, settle the move$/,
+		);
 		expect(recovery.isStuck(m.uuid)).toBe(true);
 		// the box is back: the item goes
 		const back = liveRecovery(m);
@@ -471,8 +470,9 @@ describe("a box that does not answer", () => {
 		const item = recovery.attention()[0];
 		expect(item?.id).toBe(`machine-move:${m.uuid}`);
 		expect(item?.action).toBeUndefined();
-		expect(item?.detail).toMatch(/Nothing needs doing/);
-		expect(item?.detail).not.toMatch(/settle/i);
+		expect(item?.detail).toMatch(
+			/Nothing needs doing; if the box stays away for a day, Home offers to settle the move$/,
+		);
 		m.startDeps.stuck = (u) => recovery.isStuck(u);
 		const seen = await plan(m.startDeps, m.dstBox);
 		expect(seen.choices).toEqual([]);
@@ -542,8 +542,9 @@ describe("I-1: a box called gone for good comes back with the copy", () => {
 			action: "settle-move",
 			title: "mv-1 is defined on box 1 and box 2",
 		});
-		expect(item?.detail).toMatch(/^It runs on box 2\. /);
-		expect(item?.detail).not.toMatch(/settle/i);
+		expect(item?.detail).toMatch(
+			/^It runs on box 2\. .*Settle it: choose the one to keep/,
+		);
 		// the advice can be followed without a move row: keep the one on box 2 (it runs on), box 1's definition goes
 		const seen = await plan();
 		expect(seen.facts[1]).toMatch(/it runs here/);

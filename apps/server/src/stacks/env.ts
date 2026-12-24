@@ -36,6 +36,8 @@ export interface Materialised {
 }
 
 const secretName = (id: string, key: string) => `stack/${id}/env/${key}`;
+/** What stands for a secret's value where the value of another time is meant (`materialise`). */
+const UNKNOWN_SECRET = "neod-value-unknown";
 
 /**
  * The variables neo passes to Compose (`stack.env` for plain values, `secrets.env` for secrets). Secret values live
@@ -328,8 +330,11 @@ export class StackEnv {
 		opts: {
 			dir?: string;
 			plain?: Record<string, string>;
-			/** false: leave the secrets out (an empty secrets file), for a host whose key is not loaded. */
-			secrets?: boolean;
+			/**
+			 * false: leave the secrets out (an empty secrets file), for a host whose key is not loaded. "unknown": a
+			 * stand-in instead of each value, for a model that must not take today's secret for the one of back then.
+			 */
+			secrets?: boolean | "unknown";
 		} = {},
 	): Materialised {
 		const l = this.host.layoutOf(row);
@@ -359,7 +364,10 @@ export class StackEnv {
 	 */
 	values(
 		row: StackRow,
-		opts: { plain?: Record<string, string>; secrets?: boolean } = {},
+		opts: {
+			plain?: Record<string, string>;
+			secrets?: boolean | "unknown";
+		} = {},
 	): { plain: Record<string, string>; secret: Record<string, string> } {
 		const own = this.rows(row.id);
 		const plain =
@@ -372,7 +380,12 @@ export class StackEnv {
 		const secret = Object.fromEntries(
 			own
 				.filter((r) => r.kind === "secret" && opts.secrets !== false)
-				.map((r) => [r.key, this.secretValue(row.id, r.key)]),
+				.map((r) => [
+					r.key,
+					opts.secrets === "unknown"
+						? UNKNOWN_SECRET
+						: this.secretValue(row.id, r.key),
+				]),
 		);
 		return { plain, secret };
 	}

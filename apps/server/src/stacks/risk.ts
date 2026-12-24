@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import {
+	closeSync,
+	constants,
+	fstatSync,
+	lstatSync,
+	openSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+} from "node:fs";
 import {
 	basename,
 	dirname,
@@ -11,13 +20,25 @@ import {
 import type { ComposeModel, NetworkRecord, VolumeRecord } from "@neo/host";
 import {
 	type ComposeIssue,
+	hideAddress,
+	hideRiskValue,
+	hideUserinfo,
 	isNeoWorkerImageRef,
+	isRiskMarker,
+	RISK_MORE,
 	type RiskCode,
+	type RiskLevel,
+	type RiskMore,
+	riskCovers,
+	riskDetail,
+	splitRiskKey,
 } from "@neo/shared";
 import { parse as parseYaml } from "yaml";
+import { SECCOMP_FILE } from "./box-rules.js";
 import { homeClass, plainPath } from "./home-path.js";
 import { cidrOverlaps } from "./ipam.js";
 import { isInside } from "./layout.js";
+import { type Seal, unkeptSeal } from "./seal.js";
 
 type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
@@ -464,6 +485,12 @@ interface HostRef {
 	readOnly: boolean;
 	/** A `type: bind` mount of a service (it can write to its source unless `readOnly`), not a build input or a file. */
 	mount: boolean;
+	/** The top-level entry the path comes from: who gets it is whoever uses that entry. */
+	of?: { section: "volumes" | "configs" | "secrets"; name: string };
+	/** A build output (`cache_to`): the build writes there. */
+	writes?: boolean;
+	/** Mount options that change what the mount may do (`propagation`, `recursive`). */
+	options?: string;
 }
 
 const LOCAL_CONTEXT_REMOTE = /^([a-z][a-z0-9+.-]*:|[\w.-]+@[\w.-]+:)/i;
@@ -471,18 +498,23 @@ const LOCAL_CONTEXT_REMOTE = /^([a-z][a-z0-9+.-]*:|[\w.-]+@[\w.-]+:)/i;
 const isLocalContext = (value: string): boolean =>
 	!LOCAL_CONTEXT_REMOTE.test(value);
 
+/** Propagation modes that hand mounts made inside on to the host, or take the host's in. */
+const PASSING = new Set(["shared", "rshared", "slave", "rslave"]);
+
 /** `type: bind` entries of `volumes:`, and the short `src:dst[:mode]` strings (a path-like source is a bind). */
 function serviceMounts(service: Obj): {
 	type: string;
 	source: string | undefined;
 	readOnly: boolean;
 	subpath: string | undefined;
+	options: string;
 }[] {
 	const out: {
 		type: string;
 		source: string | undefined;
 		readOnly: boolean;
 		subpath: string | undefined;
+		options: string;
 	}[] = [];
 	for (const entry of list(service.volumes)) {
 		if (typeof entry === "string") {
@@ -499,17 +531,34 @@ function serviceMounts(service: Obj): {
 				source,
 				readOnly: parts.slice(2).join(",").split(",").includes("ro"),
 				subpath: undefined,
+				options: parts
+					.slice(2)
+					.join(",")
+					.split(",")
+					.filter((o) => PASSING.has(o))
+					.join(","),
 			});
-		} else if (isObj(entry))
+		} else if (isObj(entry)) {
+			const how = isObj(entry.bind) ? entry.bind : {};
+			const propagation = String(how.propagation ?? "");
+			const recursive = String(how.recursive ?? "");
 			out.push({
 				type: typeof entry.type === "string" ? entry.type : "",
 				source: typeof entry.source === "string" ? entry.source : undefined,
-				readOnly: entry.read_only === true,
+				// a read-only mount whose submounts stay writable is not read-only
+				readOnly: entry.read_only === true && recursive !== "writable",
 				subpath:
 					isObj(entry.volume) && typeof entry.volume.subpath === "string"
 						? entry.volume.subpath
 						: undefined,
+				options: [
+					PASSING.has(propagation) ? propagation : "",
+					recursive === "writable" ? recursive : "",
+				]
+					.filter(Boolean)
+					.join(","),
 			});
+		}
 	}
 	return out;
 }
@@ -545,14 +594,28 @@ function volumeMount(value: unknown): {
 	return { kind: "other", device };
 }
 
+const PASSWORD_OPTION = /^(password2?|passwd|pass)$/i;
+const PASSWORD_PIECE = /(?<=^|,)\s*(password2?|passwd|pass)=[^,]*/gi;
+/** An address with a host of its own, where a value starts: what a plugin connects to. */
+const PLUGIN_URL =
+	/(?<=^|[=,\s])(?:https?|wss?|tcp|udp):\/\/[^/,\s]+(?:\/[^,\s]*)?/gi;
+
 /** Absolute paths inside the option values of a volume (overlay `lowerdir=`, a plugin's `mountpoint`, ...). */
 function pathsInOptions(value: unknown, skip: string[]): string[] {
 	const opts =
 		isObj(value) && isObj(value.driver_opts) ? value.driver_opts : {};
+	const driver =
+		isObj(value) && typeof value.driver === "string" ? value.driver : "";
+	// the local driver mounts what its options say: nothing in them is set aside as an address
+	const plugin = driver !== "" && driver !== "local";
 	const out: string[] = [];
 	for (const [key, v] of Object.entries(opts)) {
-		if (skip.includes(key) || typeof v !== "string") continue;
-		for (const m of v.matchAll(/(?:^|[=,:\s])(\/[^,\s:]*)/g))
+		if (skip.includes(key) || PASSWORD_OPTION.test(key)) continue;
+		if (typeof v !== "string") continue;
+		// a password is not a folder to mount, and neither is the path of a plugin's address (a key would spell out either)
+		const bare = v.replace(PASSWORD_PIECE, "");
+		const paths = plugin ? bare.replace(PLUGIN_URL, "") : bare;
+		for (const m of paths.matchAll(/(?:^|[=,:\s])(\/[^,\s:]*)/g))
 			if (m[1]) out.push(m[1]);
 	}
 	return out;
@@ -582,7 +645,8 @@ function hostRefs(model: ComposeModel, dirs: string | ProjectDirs): HostRef[] {
 		base: string,
 		readOnly = false,
 		mount = false,
-	) => refs.push({ service, what, verb, raw, base, readOnly, mount });
+		more: Pick<HostRef, "of" | "writes" | "options"> = {},
+	) => refs.push({ service, what, verb, raw, base, readOnly, mount, ...more });
 	for (const [name, value] of Object.entries(model.services)) {
 		const service = isObj(value) ? value : {};
 		for (const m of serviceMounts(service))
@@ -595,6 +659,7 @@ function hostRefs(model: ComposeModel, dirs: string | ProjectDirs): HostRef[] {
 					projectDir,
 					m.readOnly,
 					true,
+					{ options: m.options },
 				);
 		const build = service.build;
 		const spec: Obj = isObj(build)
@@ -646,19 +711,23 @@ function hostRefs(model: ComposeModel, dirs: string | ProjectDirs): HostRef[] {
 		for (const path of sshPaths)
 			if (typeof path === "string" && path !== "")
 				push(name, "the build ssh key", "uses the ssh key", path, projectDir);
-		for (const cache of [
-			...strings(spec.cache_from),
-			...strings(spec.cache_to),
-		])
-			for (const m of cache.matchAll(/(?:src|dest)=([^,]+)/g))
-				if (m[1]?.startsWith("/") || m[1]?.startsWith("."))
-					push(
-						name,
-						"the build cache",
-						"uses the build cache",
-						m[1],
-						projectDir,
-					);
+		for (const [entries, writes] of [
+			[strings(spec.cache_from), false],
+			[strings(spec.cache_to), true],
+		] as const)
+			for (const cache of entries)
+				for (const m of cache.matchAll(/(?:src|dest)=([^,]+)/g))
+					if (m[1]?.startsWith("/") || m[1]?.startsWith("."))
+						push(
+							name,
+							"the build cache",
+							"uses the build cache",
+							m[1],
+							projectDir,
+							false,
+							false,
+							{ writes },
+						);
 	}
 	for (const section of ["configs", "secrets"] as const) {
 		const top = (model as unknown as Obj)[section];
@@ -672,6 +741,9 @@ function hostRefs(model: ComposeModel, dirs: string | ProjectDirs): HostRef[] {
 					`reads the ${section} file`,
 					file,
 					projectDir,
+					false,
+					false,
+					{ of: { section, name } },
 				);
 		}
 	}
@@ -680,13 +752,32 @@ function hostRefs(model: ComposeModel, dirs: string | ProjectDirs): HostRef[] {
 		for (const [name, value] of Object.entries(volumes)) {
 			const mount = volumeMount(value);
 			const what = `the device of volume ${name}`;
-			if (mount.kind !== "network" && mount.device.startsWith("/"))
-				push(null, what, "mounts the device", mount.device, "/");
-			else if (mount.kind === "bind" && mount.device !== "")
-				push(null, what, "mounts the device", mount.device, "/");
+			const of = { of: { section: "volumes", name } } as const;
+			const device = () =>
+				push(
+					null,
+					what,
+					"mounts the device",
+					mount.device,
+					"/",
+					false,
+					false,
+					of,
+				);
+			if (mount.kind !== "network" && mount.device.startsWith("/")) device();
+			else if (mount.kind === "bind" && mount.device !== "") device();
 			if (mount.kind !== "network")
 				for (const path of pathsInOptions(value, ["device"]))
-					push(null, `an option of volume ${name}`, "mounts", path, "/");
+					push(
+						null,
+						`an option of volume ${name}`,
+						"mounts",
+						path,
+						"/",
+						false,
+						false,
+						of,
+					);
 		}
 	return refs;
 }
@@ -1047,6 +1138,193 @@ export function homeRefsOf(
 	return out;
 }
 
+/** `service:x` of `network_mode`, `pid` or `ipc`: the service of the stack it shares that with. */
+const sharedWith = (value: unknown): string | null =>
+	typeof value === "string" && value.startsWith("service:")
+		? value.slice(8)
+		: null;
+
+type Users = Map<string, RiskLevel>;
+type Access = { user: string; level: RiskLevel };
+
+/** What each service ends up mounting, the volumes it takes from another service of the stack included. */
+function mountsByService(
+	model: ComposeModel,
+): Map<string, ReturnType<typeof serviceMounts>> {
+	const of = (
+		name: string,
+		seen: Set<string>,
+	): ReturnType<typeof serviceMounts> => {
+		const value = model.services[name];
+		if (!isObj(value) || seen.has(name)) return [];
+		seen.add(name);
+		const taken = strings(value.volumes_from).flatMap((ref) => {
+			const [from = "", mode] = ref.split(":");
+			const mounts = from === "container" ? [] : of(from, new Set(seen));
+			return mode === "ro"
+				? mounts.map((m) => ({ ...m, readOnly: true }))
+				: mounts;
+		});
+		return [...serviceMounts(value), ...taken];
+	};
+	return new Map(
+		Object.keys(model.services).map((name) => [name, of(name, new Set())]),
+	);
+}
+
+/** Whether a volume's own options mount it read-only, whatever a service asks for. */
+const volumeReadOnly = (value: unknown): boolean => {
+	const opts =
+		isObj(value) && isObj(value.driver_opts) ? value.driver_opts : {};
+	return (
+		typeof opts.o === "string" &&
+		opts.o.split(",").some((o) => o.trim().toLowerCase() === "ro")
+	);
+};
+
+/** The services that are given a `configs` or `secrets` entry. */
+function fileUsers(
+	model: ComposeModel,
+	section: "configs" | "secrets",
+	name: string,
+): Users {
+	const users: Users = new Map();
+	const names = (entries: unknown) =>
+		list(entries).map((e) => (isObj(e) ? e.source : e));
+	for (const [service, value] of Object.entries(model.services)) {
+		const s = isObj(value) ? value : {};
+		if (names(s[section]).includes(name)) users.set(service, "read");
+		else if (
+			section === "secrets" &&
+			isObj(s.build) &&
+			names(s.build.secrets).includes(name)
+		)
+			users.set(service, "build");
+	}
+	return users;
+}
+
+/** The services on the network `key` of the file, those that share another service's network included. */
+function networkUsers(model: ComposeModel, key: string): string[] {
+	const on = (name: string, seen: Set<string>): boolean => {
+		const value = model.services[name];
+		if (!isObj(value) || seen.has(name)) return false;
+		seen.add(name);
+		const mode = value.network_mode;
+		const from = sharedWith(mode);
+		if (from !== null) return on(from, seen);
+		if (typeof mode === "string" && mode !== "") return false;
+		const nets = Array.isArray(value.networks)
+			? strings(value.networks)
+			: isObj(value.networks)
+				? Object.keys(value.networks)
+				: [];
+		return nets.length > 0 ? nets.includes(key) : key === "default";
+	};
+	return Object.keys(model.services).filter((name) => on(name, new Set()));
+}
+
+/** A keyed hash of a value of the model, the stack's own folder written as a word so that a check and a deploy agree. */
+const hasher =
+	(folders: string[], seal: Seal) =>
+	(value: unknown): string => {
+		const sorted = (v: unknown): unknown =>
+			Array.isArray(v)
+				? v.map(sorted)
+				: isObj(v)
+					? Object.fromEntries(
+							Object.keys(v)
+								.sort()
+								.map((k) => [k, sorted(v[k])]),
+						)
+					: v;
+		const text = folders.reduce(
+			(out, folder) => out.split(folder).join(STACK_FOLDER),
+			JSON.stringify(sorted(value)) ?? "",
+		);
+		return seal.mac(text);
+	};
+
+const MAX_PROFILE = 1024 * 1024;
+
+/** What a profile file says; null for one that is not a small readable file of the owner's. */
+function readProfile(path: string): Buffer | null {
+	let fd: number | null = null;
+	try {
+		const real = realPath(path);
+		if (isRefusedPath(real)) return null;
+		// what was judged is what is read: no link in its place since, and a pipe is not waited for
+		fd = openSync(
+			real,
+			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.size > MAX_PROFILE) return null;
+		return readFileSync(fd);
+	} catch {
+		return null;
+	} finally {
+		if (fd !== null) closeSync(fd);
+	}
+}
+
+/**
+ * The profile files of the model that cannot be read: what they say cannot be kept with the approval, so a stack that
+ * names one is not deployed.
+ */
+export function profileIssues(
+	model: ComposeModel,
+	dirs: string | ProjectDirs,
+): ComposeIssue[] {
+	const { base } = dirsOf(dirs);
+	return Object.entries(model.services).flatMap(([name, value]) =>
+		strings(isObj(value) ? value.security_opt : []).flatMap((opt) => {
+			const profile = SECCOMP_FILE.exec(opt)?.[1];
+			if (!profile) return [];
+			if (refusedEither(profile, base, true))
+				return [
+					issue(
+						"refused-path",
+						name,
+						`the seccomp profile ${profile} is not allowed (it belongs to neod or to the host's system)`,
+					),
+				];
+			if (readProfile(resolve(base, profile)) !== null) return [];
+			return [
+				issue(
+					"security_opt_unconfined",
+					name,
+					`The seccomp profile ${profile} cannot be read or is larger than 1 MB`,
+				),
+			];
+		}),
+	);
+}
+
+/** Where the `devices` entries named by a link that may be pointed elsewhere (`leads`) really lead. */
+function deviceLinks(
+	devices: unknown[],
+	leads: (source: string) => string | null,
+): string[] {
+	const out: string[] = [];
+	for (const entry of devices) {
+		const source = isObj(entry)
+			? entry.source
+			: typeof entry === "string"
+				? entry.split(":")[0]
+				: undefined;
+		// (as Docker resolves it: `/dev/..` walks out of `/dev`)
+		if (
+			typeof source !== "string" ||
+			(isAbsolute(source) && resolve(source).startsWith("/dev/"))
+		)
+			continue;
+		const real = leads(source);
+		if (real !== null) out.push(real);
+	}
+	return out;
+}
+
 /** The pseudo-service of flags that belong to a top-level section (volumes, networks, secrets). */
 export const TOP_LEVEL = "(project)";
 
@@ -1165,8 +1443,9 @@ export function crossKeys(
 	others: Footprint[],
 	panel: PanelMount[] = [],
 	existing?: ExternalInventory,
+	seal: Seal = unkeptSeal,
 ): string[] {
-	return riskFlags(model, projectDir, undefined, existing, others, panel)
+	return riskFlags(model, projectDir, undefined, existing, others, panel, seal)
 		.filter((f) => f.detail.startsWith("cross:"))
 		.map(riskKey);
 }
@@ -1175,8 +1454,15 @@ export interface RiskFlag {
 	code: RiskCode;
 	service: string;
 	message: string;
-	/** The concrete value behind the flag (the path, the capability list, ...): auto-deploys compare it. */
+	/**
+	 * The concrete value behind the flag (the path, the capability list, ...), with how it is used after `RISK_MORE` where
+	 * that can get stronger: deploys compare it.
+	 */
 	detail: string;
+	/** Keys that stand for this flag in an approval: another service's, when this one gets the setting from it. */
+	was?: string[];
+	/** An older version of neod did not look at what this flag records, so its keys say nothing about it. */
+	unrecorded?: boolean;
 }
 
 /** The identity of a flag: what a deployed revision and a new one are compared by. */
@@ -1200,11 +1486,29 @@ export function inStackFolder(keys: string[], dir: string): string[] {
 					.split(folder)
 					.reduce(
 						(head, tail) =>
-							head + (/^($|[/>:,"])/.test(tail) ? STACK_FOLDER : folder) + tail,
+							head +
+							(tail === "" || `/>:,"${RISK_MORE}`.includes(tail.charAt(0))
+								? STACK_FOLDER
+								: folder) +
+							tail,
 					),
 			key,
 		),
 	);
+}
+
+/**
+ * The keys that were not among those a dialog showed (`shown`: the keys of the check it made). The stack's own folder
+ * `dir` is written as a word on both sides, so that a check of a new file and its deploy compare.
+ */
+export function notShown(
+	keys: string[],
+	shown: string[],
+	dir: string,
+): string[] {
+	const seen = new Set(inStackFolder(shown, dir));
+	const own = inStackFolder(keys, dir);
+	return keys.filter((_, i) => !seen.has(own[i] as string));
 }
 
 /**
@@ -1217,12 +1521,9 @@ export function unreviewed(
 	ticked: RiskCode[],
 	dir: string,
 ): string[] {
-	const seen = new Set(shown);
-	const own = inStackFolder(keys, dir);
+	const unseen = new Set(notShown(keys, shown, dir));
 	return keys.filter(
-		(key, i) =>
-			!ticked.includes(key.split("|")[0] as RiskCode) ||
-			!seen.has(own[i] as string),
+		(key) => !ticked.includes(key.split("|")[0] as RiskCode) || unseen.has(key),
 	);
 }
 
@@ -1242,32 +1543,92 @@ export function riskFlags(
 	others: Footprint[] = [],
 	/** The owner's panel mounts of this stack: inner paths and, when writable, parents of the nested rule (G1-4 I-12). */
 	panel: PanelMount[] = [],
+	/** The key of the hashes and the values that are never spelled out. */
+	seal: Seal = unkeptSeal,
 ): RiskFlag[] {
 	const projectDir = dirsOf(dirs).root;
 	const original = model;
 	model = withExternal(model, existing);
 	const out: RiskFlag[] = [];
+	const project = realPath(projectDir);
+	const hashOf = hasher([project, projectDir], seal);
+	/**
+	 * Returns whether the flag asks for something the list did not have. A value that may hold a secret is not spelled out;
+	 * the keyed hash of what it was notices a change.
+	 */
 	const add = (
 		code: RiskCode,
 		service: string,
 		message: string,
-		detail = "",
-	) => {
-		if (
-			!out.some(
-				(f) => f.code === code && f.service === service && f.detail === detail,
-			)
-		)
-			out.push({ code, service, message, detail });
+		value = "",
+		more?: RiskMore,
+		extra: Pick<RiskFlag, "was" | "unrecorded"> = {},
+	): boolean => {
+		// (a value may hold the separator of a key itself: it is not one there)
+		const safe = isRiskMarker(code, value)
+			? value
+			: seal.hide(hideRiskValue(code, value)).split(RISK_MORE).join("\uFFFD");
+		const sealed =
+			safe === value
+				? more
+				: { ...more, hash: hashOf([more?.hash ?? "", value]) };
+		const detail = sealed ? riskDetail(safe, sealed) : safe;
+		const flag = {
+			code,
+			service,
+			message: seal.hide(hideUserinfo(message)),
+			detail,
+			...extra,
+		};
+		const key = riskKey(flag);
+		if (out.some((f) => riskCovers(riskKey(f), key))) return false;
+		// a stronger one takes the place of the weaker one of the same setting
+		const weaker = out.findIndex((f) => riskCovers(key, riskKey(f)));
+		if (weaker === -1) out.push(flag);
+		else out[weaker] = flag;
+		return true;
 	};
-	const project = realPath(projectDir);
 	const roots = BIND_ROOTS.map((r) => realPath(r));
 	const stacksRoot = realPath(policy.projectsRoot);
 	const services = new Set(Object.keys(model.services));
+	const mounted = mountsByService(model);
+	const volumeDefs = isObj(model.volumes) ? model.volumes : {};
+	/** The services that get the volume, and whether each can write to it. */
+	const volumeUsers = (name: string): Users => {
+		const users: Users = new Map();
+		const fixed = volumeReadOnly(volumeDefs[name]);
+		for (const [service, mounts] of mounted)
+			for (const m of mounts) {
+				if (m.type !== "volume" || m.source !== name) continue;
+				if (users.get(service) === "write") continue;
+				users.set(service, m.readOnly || fixed ? "read" : "write");
+			}
+		return users;
+	};
+	/** A flag of a setting of the whole file: once for each service that gets it. */
+	const addShared = (
+		code: RiskCode,
+		message: string,
+		value: string,
+		hash: string,
+		users: Users,
+		unused: RiskLevel = "",
+	) => {
+		if (users.size === 0)
+			add(code, TOP_LEVEL, message, value, { level: unused, hash });
+		for (const [user, level] of users)
+			add(code, TOP_LEVEL, message, value, { level, hash, user });
+	};
 
 	for (const key of Object.keys(model as unknown as Obj))
 		if (!TOP_KEYS.has(key) && !key.startsWith("x-"))
-			add("unreviewed_option", TOP_LEVEL, `uses the top-level key ${key}`, key);
+			add(
+				"unreviewed_option",
+				TOP_LEVEL,
+				`uses the top-level key ${key}`,
+				key,
+				{ hash: hashOf((model as unknown as Obj)[key]) },
+			);
 
 	const refs = hostRefs(model, dirs);
 	const reals = refs.map((ref) => realPath(ref.raw, ref.base));
@@ -1275,25 +1636,65 @@ export function riskFlags(
 	// device of a volume) lets its container swap that path for a symlink, and the next start mounts what the link
 	// points at. The writable mounts are service binds and local or external volumes that are binds of a host folder.
 	const parents = writableParents(model, refs, reals, panel);
+	/** How a path is used by the services that get it. */
+	const accessOf = (ref: HostRef): Access[] => {
+		if (!ref.of) {
+			const level: RiskLevel = ref.mount
+				? ref.readOnly
+					? "read"
+					: "write"
+				: ref.writes
+					? "write"
+					: "build";
+			return [{ user: "", level }];
+		}
+		const users =
+			ref.of.section === "volumes"
+				? volumeUsers(ref.of.name)
+				: fileUsers(model, ref.of.section, ref.of.name);
+		return users.size === 0
+			? [{ user: "", level: "" }]
+			: [...users].map(([user, level]) => ({ user, level }));
+	};
+	/** A flag about a path: one for each service that gets the path, with how. */
+	const addPath = (
+		ref: { access: Access[]; options?: string },
+		service: string,
+		message: string,
+		value: string,
+	) => {
+		for (const { user, level } of ref.access)
+			add("bind_outside_roots", service, message, value, {
+				level,
+				user,
+				hash: ref.options ? hashOf(ref.options) : "",
+			});
+	};
 	const inners = [
 		...refs.map((ref, i) => ({
 			service: ref.service ?? TOP_LEVEL,
 			raw: ref.raw,
 			real: reals[i] as string,
+			access: accessOf(ref),
+			options: ref.options ?? "",
 		})),
 		...panel.flatMap((m) =>
 			panelPaths(m.source).map((real) => ({
 				service: m.service,
 				raw: `the panel mount ${m.source}`,
 				real,
+				access: [
+					{ user: "", level: (m.readOnly ? "read" : "write") as RiskLevel },
+				],
+				options: "",
 			})),
 		),
 	];
 	for (const parent of parents)
 		for (const other of inners)
 			if (other.real !== parent.real && isInside(parent.real, other.real))
-				add(
-					"bind_outside_roots",
+				addPath(
+					other,
 					parent.service,
 					`mounts ${parent.raw} writable, and the stack also uses ${other.raw} inside it: the container can swap that path for a link`,
 					`nested:${parent.real}>${other.real}`,
@@ -1306,8 +1707,8 @@ export function riskFlags(
 			if (other.sameStack && ownWritable.has(writable)) continue;
 			for (const ref of inners)
 				if (ref.real !== writable && isInside(writable, ref.real))
-					add(
-						"bind_outside_roots",
+					addPath(
+						ref,
 						ref.service,
 						`uses ${ref.raw} inside ${writable}, which ${other.name} mounts writable: a container there can swap it for a link`,
 						`cross:${other.name}:${writable}>${ref.real}`,
@@ -1335,6 +1736,9 @@ export function riskFlags(
 			READ_ONLY_OK.some((ok) => isInside(ok, written))
 		)
 			return;
+		const used = { access: accessOf(ref), options: ref.options ?? "" };
+		const flag = (message: string, value: string) =>
+			addPath(used, service, message, value);
 		// C-3: Docker resolves a bind source again at every container start. A source that is a symlink (or sits below
 		// one) can be pointed somewhere else by whoever can write the link; one that is neo-checked today is not tomorrow.
 		// Only where a container can write the link: the project folder and the shared roots (`/var/run` and
@@ -1345,16 +1749,12 @@ export function riskFlags(
 			spelled !== real &&
 			[project, ...roots].some((root) => isInside(root, spelled))
 		)
-			add(
-				"bind_outside_roots",
-				service,
+			flag(
 				`${ref.verb} ${ref.raw}, which is or lies below a symbolic link (to ${real})`,
 				`symlink:${spelled}`,
 			);
 		if (ref.raw.includes("$"))
-			add(
-				"bind_outside_roots",
-				service,
+			flag(
 				`${ref.verb} ${ref.raw}, which still holds a variable and cannot be judged`,
 				ref.raw,
 			);
@@ -1371,20 +1771,13 @@ export function riskFlags(
 		// (judged as written: neo does not look at the home folder's disk, so its own `realPath` says nothing about it)
 		const asWritten = plainPath(written);
 		if (home && asWritten !== home && isInside(home, asWritten)) {
-			add(
-				"bind_outside_roots",
-				service,
-				`uses your home folder: ${asWritten}`,
-				asWritten,
-			);
+			flag(`uses your home folder: ${asWritten}`, asWritten);
 			return;
 		}
 		const inside = isInside(project, real);
 		const otherStack = !inside && isInside(stacksRoot, real);
 		if (otherStack || (!inside && !roots.some((root) => isInside(root, real))))
-			add(
-				"bind_outside_roots",
-				service,
+			flag(
 				otherStack
 					? `${ref.verb} ${ref.raw} from another stack's folder`
 					: `${ref.verb} ${ref.raw} from outside the project folder, /srv, /mnt and /media`,
@@ -1401,6 +1794,7 @@ export function riskFlags(
 					name,
 					`uses the option ${key}, which neod has not reviewed`,
 					key,
+					{ hash: hashOf(s[key]) },
 				);
 		if (truthy(s.privileged))
 			add(
@@ -1417,8 +1811,26 @@ export function riskFlags(
 				`adds capabilities (${caps.join(", ")})`,
 				[...caps].sort().join(","),
 			);
-		if (list(s.devices).length > 0)
-			add("devices", name, "gets host devices", JSON.stringify(s.devices));
+		if (list(s.devices).length > 0) {
+			// a device named by a path that is a link a container or a commit can point elsewhere
+			const linked = deviceLinks(list(s.devices), (source) => {
+				const base = dirsOf(dirs).base;
+				const spelled = lexical(resolve(base, source), projectDir, project);
+				const real = realPath(source, base);
+				return real !== spelled &&
+					[project, ...roots].some((root) => isInside(root, spelled))
+					? real
+					: null;
+			});
+			add(
+				"devices",
+				name,
+				"gets host devices",
+				JSON.stringify(s.devices),
+				linked.length > 0 ? { hash: hashOf(linked) } : undefined,
+				linked.length > 0 ? { unrecorded: true } : {},
+			);
+		}
 		if (list(s.device_cgroup_rules).length > 0)
 			add(
 				"devices",
@@ -1464,16 +1876,27 @@ export function riskFlags(
 		const logDriver = typeof logging.driver === "string" ? logging.driver : "";
 		if (logDriver !== "" && !LOG_DRIVERS.has(logDriver)) {
 			const opts = isObj(logging.options) ? logging.options : {};
-			const address = Object.entries(opts)
+			const addresses = Object.entries(opts)
 				.filter(([key]) => /address|url|endpoint|host/i.test(key))
-				.map(([key, v]) => `${key}=${String(v)}`)
-				.sort()
+				.sort(([a], [b]) => (a < b ? -1 : 1));
+			// a comma in a name or a value would read as one more address
+			const pairs = addresses.map(
+				([key, v]) =>
+					[
+						key.replace(/[,=]/g, "_"),
+						String(v).split(",").join("%2C"),
+					] as const,
+			);
+			const address = pairs.map(([key, v]) => `${key}=${v}`).join(",");
+			const shown = pairs
+				.map(([key, v]) => `${key}=${hideAddress(v)}`)
 				.join(",");
 			add(
 				"network_driver",
 				name,
-				`uses the log driver ${logDriver}${address ? ` (${address})` : ""}: the Docker daemon connects to it from the host, past neod's firewall`,
+				`uses the log driver ${logDriver}${shown ? ` (${shown})` : ""}: the Docker daemon connects to it from the host, past neod's firewall`,
 				`logging=${logDriver}${address ? `:${address}` : ""}`,
+				{ hash: hashOf(opts) },
 			);
 		}
 
@@ -1546,7 +1969,9 @@ export function riskFlags(
 			if (
 				SECURITY_UNCONFINED.test(opt) ||
 				!/^no-new-privileges([:=](true|false))?$/i.test(opt)
-			)
+			) {
+				// a profile in a file of its own: what the file says is what is allowed
+				const profile = SECCOMP_FILE.exec(opt)?.[1];
 				add(
 					"security_opt_unconfined",
 					name,
@@ -1554,7 +1979,17 @@ export function riskFlags(
 						? "turns off seccomp, AppArmor or the masked system paths"
 						: `changes the confinement (${opt})`,
 					opt,
+					profile
+						? {
+								hash: seal.mac(
+									readProfile(resolve(dirsOf(dirs).base, profile)) ??
+										"unreadable profile",
+								),
+							}
+						: undefined,
+					profile ? { unrecorded: true } : {},
 				);
+			}
 		if (
 			isObj(s.sysctls)
 				? Object.keys(s.sysctls).length > 0
@@ -1579,6 +2014,8 @@ export function riskFlags(
 				add("privileged", name, "runs a lifecycle hook privileged", "hook");
 
 		// mounts that are not binds
+		const entries = (type: string) =>
+			list(s.volumes).filter((v) => isObj(v) && (v.type ?? "") === type);
 		for (const m of serviceMounts(s)) {
 			if (!["bind", "volume", "tmpfs", "image"].includes(m.type))
 				add(
@@ -1586,6 +2023,7 @@ export function riskFlags(
 					name,
 					`uses the mount type ${m.type || "(none)"}`,
 					`mount=${m.type}`,
+					{ hash: hashOf(entries(m.type)) },
 				);
 			if (m.type === "bind" && m.source === undefined)
 				add(
@@ -1593,6 +2031,7 @@ export function riskFlags(
 					name,
 					"has a bind mount without a source",
 					"bind-without-source",
+					{ hash: hashOf(entries("bind")) },
 				);
 		}
 
@@ -1606,6 +2045,7 @@ export function riskFlags(
 						name,
 						`uses the build option ${key}`,
 						`build.${key}`,
+						{ hash: hashOf(build[key]) },
 					);
 			if (truthy(build.privileged))
 				add("privileged", name, "builds privileged", "build");
@@ -1622,69 +2062,89 @@ export function riskFlags(
 	}
 
 	// M-f: `dev.neo.*` labels are neo's own (the Docker pages read them): a file that sets one spoofs a stack, a share or a volume
-	const neoLabels = (value: unknown): string[] => {
+	const neoLabels = (value: unknown): [string, unknown][] => {
 		const labels = isObj(value) ? value.labels : undefined;
-		const keys = isObj(labels)
-			? Object.keys(labels)
-			: strings(labels).map((l) => l.split("=")[0] ?? l);
-		return keys.filter((key) => key.startsWith("dev.neo."));
+		const entries: [string, unknown][] = isObj(labels)
+			? Object.entries(labels)
+			: strings(labels).map((l) => [
+					l.split("=")[0] ?? l,
+					l.split("=").slice(1).join("="),
+				]);
+		return entries.filter(([key]) => key.startsWith("dev.neo."));
 	};
 	for (const [name, value] of Object.entries(model.services))
-		for (const key of neoLabels(value))
+		for (const [key, set] of neoLabels(value))
 			add(
 				"unreviewed_option",
 				name,
 				`sets the neod label ${key}`,
 				`label:${key}`,
+				{ hash: hashOf(set) },
 			);
 	for (const section of ["volumes", "networks"] as const) {
 		const defs = model[section];
 		if (isObj(defs))
 			for (const [name, value] of Object.entries(defs))
-				for (const key of neoLabels(value))
+				for (const [key, set] of neoLabels(value))
 					add(
 						"unreviewed_option",
 						TOP_LEVEL,
 						`${section === "volumes" ? "volume" : "network"} ${name} sets the neod label ${key}`,
 						`${name}:label:${key}`,
+						{ hash: hashOf(set) },
 					);
 	}
 
 	// top-level volumes, networks
-	const volumes = isObj(model.volumes) ? model.volumes : {};
-	for (const [name, value] of Object.entries(volumes)) {
+	/** The name on the host of an `external` entry: the same words in the file can name another one. */
+	const outsideName = (
+		section: "volumes" | "networks",
+		key: string,
+	): string | null => {
+		const defs = original[section];
+		const def = isObj(defs) && isObj(defs[key]) ? (defs[key] as Obj) : {};
+		return externalName(key, def);
+	};
+	for (const [name, value] of Object.entries(volumeDefs)) {
 		const def = isObj(value) ? value : {};
 		if (def.external) continue;
 		const driver = typeof def.driver === "string" ? def.driver : "local";
 		const mount = volumeMount(def);
-		if (driver !== "local")
-			add(
+		const outside = outsideName("volumes", name);
+		const flag = (message: string, detail: string, hash: unknown) =>
+			addShared(
 				"volume_mount",
-				TOP_LEVEL,
+				message,
+				detail,
+				hash === null ? "" : hashOf(hash),
+				volumeUsers(name),
+			);
+		if (driver !== "local")
+			flag(
 				`volume ${name} uses the volume driver ${driver}`,
 				`${name}:driver=${driver}`,
+				[def.driver_opts, outside],
 			);
 		else if (mount.kind === "network" || mount.kind === "other")
-			add(
-				"volume_mount",
-				TOP_LEVEL,
+			flag(
 				`volume ${name} makes the daemon mount ${JSON.stringify((def.driver_opts as Obj).type ?? "")} ${mount.device}`.trim(),
 				`${name}:${JSON.stringify(def.driver_opts)}`,
+				outside,
 			);
 		else if (mount.kind === "bind" && mount.device === "")
-			add(
-				"volume_mount",
-				TOP_LEVEL,
+			flag(
 				`volume ${name} is a bind mount without a device`,
 				`${name}:nodevice`,
+				[def.driver_opts, outside],
 			);
 	}
 	for (const vol of foreignProject(original, "volumes", existing))
-		add(
+		addShared(
 			"volume_mount",
-			TOP_LEVEL,
 			`volume ${vol.name} belongs to the stack ${vol.project}`,
 			`${vol.key}:foreign=${vol.project}`,
+			hashOf(vol.name),
+			volumeUsers(vol.key),
 		);
 	const originalNetworks = isObj(original.networks) ? original.networks : {};
 	const networks = isObj(model.networks) ? model.networks : {};
@@ -1695,80 +2155,156 @@ export function riskFlags(
 			isObj(originalNetworks[name]) ? originalNetworks[name].external : false,
 		);
 		const realName = typeof net.name === "string" ? net.name : name;
+		const reach: RiskLevel = truthy(net.internal) ? "closed" : "open";
+		const users: Users = new Map(
+			networkUsers(model, name).map((user) => [user, reach]),
+		);
+		const flag = (
+			code: RiskCode,
+			message: string,
+			value: string,
+			of: unknown,
+		) =>
+			addShared(
+				code,
+				message,
+				value,
+				hashOf([of, external ? realName : null]),
+				users,
+				reach,
+			);
 		if (external && realName === "host")
-			add(
+			flag(
 				"network_mode_host",
-				TOP_LEVEL,
 				`network ${name} is the host's network`,
 				`${name}:host`,
+				null,
 			);
 		// an external network that does not exist (or no inventory) is Compose's to refuse; one that exists is judged below
 		if (truthy(net.external)) continue;
+		const opts = isObj(net.driver_opts) ? net.driver_opts : {};
 		if (driver !== "bridge")
-			add(
+			flag(
 				"network_driver",
-				TOP_LEVEL,
 				`network ${name} uses the driver ${driver}, which neod's firewall does not see`,
 				`${name}:driver=${driver}`,
+				opts,
 			);
-		const opts = isObj(net.driver_opts) ? net.driver_opts : {};
 		const extraOpts = Object.keys(opts).filter(
 			(k) => k !== "com.docker.network.driver.mtu",
 		);
 		if (extraOpts.length > 0)
-			add(
+			flag(
 				"network_driver",
-				TOP_LEVEL,
 				`network ${name} sets driver options (${extraOpts.join(", ")})`,
 				`${name}:opts=${extraOpts.sort().join(",")}`,
+				extraOpts.map((k) => [k, opts[k]]),
 			);
 		if (truthy(net.enable_ipv6))
-			add(
+			flag(
 				"network_driver",
-				TOP_LEVEL,
 				`network ${name} turns IPv6 on`,
 				`${name}:ipv6`,
+				null,
 			);
 		const ipam = isObj(net.ipam) ? net.ipam : {};
 		if (typeof ipam.driver === "string" && ipam.driver !== "default")
-			add(
+			flag(
 				"network_driver",
-				TOP_LEVEL,
 				`network ${name} uses the IPAM driver ${ipam.driver}`,
 				`${name}:ipam=${ipam.driver}`,
+				ipam,
 			);
 		for (const cfg of list(ipam.config)) {
 			const subnet =
 				isObj(cfg) && typeof cfg.subnet === "string" ? cfg.subnet : "";
 			if (subnet === "") continue;
 			if (subnet.includes(":"))
-				add(
+				flag(
 					"network_driver",
-					TOP_LEVEL,
 					`network ${name} uses the IPv6 subnet ${subnet}`,
 					`${name}:${subnet}`,
+					cfg,
 				);
 			else if (
 				!cidrOverlaps(subnet, policy.pools.default) &&
 				!cidrOverlaps(subnet, policy.pools.proxy) &&
 				!cidrOverlaps(subnet, policy.pools.lan)
 			)
-				add(
+				flag(
 					"network_driver",
-					TOP_LEVEL,
 					`network ${name} uses the subnet ${subnet}, outside the ranges neod manages`,
 					`${name}:${subnet}`,
+					cfg,
 				);
+		}
+	}
+	// What a service gets from another one of the stack counts as its own setting: its volumes, its network, its
+	// processes, its shared memory.
+	const inherit = (
+		to: string,
+		from: string,
+		codes: RiskCode[],
+		readOnly = false,
+	): boolean => {
+		let changed = false;
+		for (const f of [...out]) {
+			if (f.service !== from || !codes.includes(f.code)) continue;
+			const key = splitRiskKey(riskKey(f));
+			// read while an image was built: nothing a container has
+			if (key.more?.level === "build") continue;
+			const more = key.more && {
+				...key.more,
+				level: readOnly && key.more.level === "write" ? "read" : key.more.level,
+			};
+			changed =
+				add(f.code, to, f.message, key.value, more ?? undefined, {
+					was: [`${f.code}|${from}|${key.value}`, ...(f.was ?? [])],
+					...(f.unrecorded ? { unrecorded: true } : {}),
+				}) || changed;
+		}
+		return changed;
+	};
+	for (let changed = true; changed; ) {
+		changed = false;
+		for (const [name, value] of Object.entries(model.services)) {
+			const s = isObj(value) ? value : {};
+			for (const ref of strings(s.volumes_from)) {
+				const [from = "", mode] = ref.split(":");
+				if (from !== "container" && from !== name && services.has(from))
+					changed =
+						inherit(
+							name,
+							from,
+							["bind_outside_roots", "docker_socket"],
+							mode === "ro",
+						) || changed;
+			}
+			for (const [key, code] of [
+				["network_mode", "network_mode_host"],
+				["pid", "pid_host"],
+				["ipc", "ipc_host"],
+			] as const) {
+				const from = sharedWith(s[key]);
+				if (from !== null && from !== name && services.has(from))
+					changed = inherit(name, from, [code]) || changed;
+			}
 		}
 	}
 	return out;
 }
 
-/** The keys of `current` that `deployed` does not have. `published_ports` is informational (D5 removes the ports) and never counts. */
+/**
+ * The keys of `current` that `deployed` does not include: another setting, or more of one (`riskCovers`).
+ * `published_ports` is informational (D5 removes the ports) and never counts.
+ */
 export function newRisks(current: string[], deployed: string[]): string[] {
 	const have = new Set(deployed);
 	return [...new Set(current)].filter(
-		(key) => !key.startsWith("published_ports|") && !have.has(key),
+		(key) =>
+			!key.startsWith("published_ports|") &&
+			!have.has(key) &&
+			!deployed.some((allowed) => riskCovers(allowed, key)),
 	);
 }
 

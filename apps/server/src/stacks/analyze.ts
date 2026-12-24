@@ -5,6 +5,7 @@ import {
 	type ComposeCheck,
 	type ComposeIssue,
 	type ComposeService,
+	hideUserinfo,
 	type MountView,
 	type RiskCode,
 	ServiceName,
@@ -19,6 +20,7 @@ import {
 	outsideReferences,
 	type PanelMount,
 	type Policy,
+	profileIssues,
 	type RiskFlag,
 	realPath,
 	refusedPaths,
@@ -26,6 +28,7 @@ import {
 	riskKey,
 	unresolvedExternal,
 } from "./risk.js";
+import { type Seal, unkeptSeal } from "./seal.js";
 
 type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
@@ -76,6 +79,8 @@ export interface AnalyzeContext {
 	 * the home itself and dot folders included (fail closed). Not set where no home report is made (the editor's check).
 	 */
 	homeDown?: boolean;
+	/** What keys are made with (`serverSeal`). Absent: for a caller that reads only the codes. */
+	seal?: Seal;
 }
 
 /** " (a link to /home/…)" for a path that is outside /home as written and in it as a real path. */
@@ -391,11 +396,13 @@ export function analyzeCompose(
 } {
 	const issues: ComposeIssue[] = [];
 	const dirs = { root: ctx.projectDir, base: ctx.baseDir ?? ctx.projectDir };
+	const seal = ctx.seal ?? unkeptSeal;
 	const services = Object.entries(model.services).map(([name, value]) =>
 		serviceOf(name, isObj(value) ? value : {}, model, ctx, issues),
 	);
 	issues.push(
 		...refusedPaths(model, dirs, ctx.rawModel, ctx.policy, ctx.existing),
+		...profileIssues(model, dirs),
 	);
 	if (ctx.home)
 		issues.push(...homeIssues(model, dirs, ctx.home, ctx.strictHome === true));
@@ -432,6 +439,7 @@ export function analyzeCompose(
 		ctx.existing,
 		ctx.others,
 		ctx.panel,
+		seal,
 	);
 	for (const warning of ctx.warnings) {
 		const unset = NOT_SET.exec(warning)?.[1];
@@ -447,8 +455,18 @@ export function analyzeCompose(
 	}
 	return {
 		ok: !issues.some((i) => i.severity === "error"),
-		issues,
-		services,
+		// a sentence or a mount can hold a secret variable's value or a share with its password in it
+		issues: issues.map((i) => ({
+			...i,
+			message: seal.hide(hideUserinfo(i.message)),
+		})),
+		services: services.map((s) => ({
+			...s,
+			mounts: s.mounts.map((m) => ({
+				...m,
+				source: m.source === null ? null : seal.hide(hideUserinfo(m.source)),
+			})),
+		})),
 		variables: variablesOf(ctx.rawModel, ctx.warnings),
 		risks: [...new Set(flags.map((f) => f.code))],
 		riskKeys: flags.filter((f) => f.code !== "published_ports").map(riskKey),

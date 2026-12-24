@@ -90,12 +90,12 @@ export class DeployKeys {
 	draft(draftId?: string): PublicKeyView & { draftId: string } {
 		if (draftId !== undefined) {
 			const id = GitDraftId.parse(draftId);
-			const pub = this.secrets.get(draftPublicName(id));
-			if (pub && this.secrets.has(privateName({ kind: "draft", draftId: id })))
+			const publicKey = this.keepDraft(id);
+			if (publicKey)
 				return {
 					draftId: id,
-					publicKey: pub.reveal(),
-					fingerprint: fingerprintOfLine(pub.reveal()),
+					publicKey,
+					fingerprint: fingerprintOfLine(publicKey),
 				};
 		}
 		this.sweepDrafts();
@@ -111,6 +111,21 @@ export class DeployKeys {
 			publicKey: key.publicKey,
 			fingerprint: key.fingerprint,
 		};
+	}
+
+	/**
+	 * A setup that shows or holds this draft is still open: its day counts from now. Returns the public part, or null when
+	 * there is no such draft. It never makes a key: one made unseen would be one the owner never added to the repository.
+	 */
+	keepDraft(draftId: string): string | null {
+		const id = GitDraftId.parse(draftId);
+		const name = privateName({ kind: "draft", draftId: id });
+		const priv = this.secrets.get(name);
+		const pub = this.secrets.get(draftPublicName(id));
+		if (!priv || !pub) return null;
+		this.secrets.put(name, priv.reveal());
+		this.secrets.put(draftPublicName(id), pub.reveal());
+		return pub.reveal();
 	}
 
 	/** The newest draft key that has not been used yet, for an access test that names none. Create never takes it. */
@@ -149,7 +164,7 @@ export class DeployKeys {
 		this.secrets.delete(draftPublicName(id));
 	}
 
-	/** Drafts older than a day are deleted. */
+	/** Drafts that no setup has shown or kept for a day are deleted. */
 	sweepDrafts(): void {
 		const cutoff = this.clock() - DAY_MS;
 		for (const s of this.secrets.list("draft/"))

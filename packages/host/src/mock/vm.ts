@@ -131,6 +131,47 @@ interface Rec {
 	moving: boolean;
 	/** The safety snapshot of auto-update that is in place: the disk volume it protects and its overlay. */
 	safety?: { id: string; base: string; overlay: string } | null;
+	/** What its definition says of the UEFI variables and the TPM that the builder would not (see `MockVm.setFirmwarePlace`). */
+	place?: FirmwarePlace;
+}
+
+/** Where a definition puts the UEFI variables and the TPM state; what is not set is as neod makes it. */
+export interface FirmwarePlace {
+	/** The path of the UEFI variables file. */
+	nvram?: string;
+	/** The template it was made from. */
+	template?: string;
+	/** The whole `<backend>` element of the TPM. */
+	tpm?: string;
+}
+
+const NVRAM_EL = /(<nvram\b[^>]*>)([^<]*)(<\/nvram>)/;
+const TEMPLATE = /(<nvram\b[^>]*\btemplate=')([^']*)/;
+const TPM_BACKEND =
+	/(<tpm\b[^>]*>\s*)(<backend\b[^>]*\/>|<backend\b[^>]*>[\s\S]*?<\/backend>)/;
+
+function withPlace(xml: string, place: FirmwarePlace | undefined): string {
+	let out = xml;
+	if (place?.nvram !== undefined)
+		out = out.replace(NVRAM_EL, `$1${place.nvram}$3`);
+	if (place?.template !== undefined)
+		out = out.replace(TEMPLATE, `$1${place.template}`);
+	if (place?.tpm !== undefined)
+		out = out.replace(TPM_BACKEND, `$1${place.tpm}`);
+	return out;
+}
+
+/** What `xml` says of these places, where that is not what the builder writes (`built`). */
+function placeOf(xml: string, built: string): FirmwarePlace {
+	const differs = (re: RegExp, group: number): string | undefined => {
+		const said = re.exec(xml)?.[group];
+		return said === re.exec(built)?.[group] ? undefined : said;
+	};
+	return {
+		nvram: differs(NVRAM_EL, 2),
+		template: differs(TEMPLATE, 2),
+		tpm: differs(TPM_BACKEND, 2),
+	};
 }
 
 /** The run id of a safety snapshot: it names a file, so nothing else gets through. */
@@ -293,6 +334,11 @@ export interface MockVm extends VmDriver, VmKeptDefinitions {
 	guestFiles(name: string): Map<string, Buffer>;
 	/** Whether the machine's guest agent answers (default yes while the machine runs). */
 	setAgent(name: string, present: boolean): void;
+	/**
+	 * Gives a machine a definition neod would not write: UEFI variables under another name (raw ones, the file of an older name), a
+	 * TPM with a folder or a version of its own. Every definition the mock gives out says so, and one that is defined keeps it.
+	 */
+	setFirmwarePlace(name: string, place: FirmwarePlace): void;
 }
 
 /** An in-memory VmDriver seeded from the click dummy. */
@@ -730,8 +776,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			throw invalid("The path must be 1 to 4096 characters without NUL");
 	};
 
+	const xmlOf = (r: Rec): string =>
+		withPlace(buildDomainXml(specOfDetail(r.detail)), r.place);
+
 	const api: MockVm = {
 		reset: seed,
+
+		setFirmwarePlace(name, place) {
+			const r = recOf(name);
+			r.place = { ...r.place, ...place };
+		},
 
 		inputLog: (name) => [...(inputLogs.get(name) ?? [])],
 		execLog: (name) => [...(execLogs.get(name) ?? [])],
@@ -1050,8 +1104,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async deleteMachine(name, opts) {
 			const r = recOf(name);
-			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
-				throw conflict(`${name} must be shut down before it is deleted`);
+			// like the real driver: a machine that runs is forced off, unless the caller says that it must be off
+			if (opts.onlyOff && r.detail.state !== "stopped")
+				throw conflict(`${name} is not switched off, so it is not deleted`);
 			machines.delete(name);
 			if (opts.deleteDisks) {
 				for (const s of r.snapshots)
@@ -1356,7 +1411,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw conflict(`${name} must be shut down before it is taken over`);
 			if (r.snapshots.length > 0)
 				throw conflict(`${name} has snapshots; delete them first`);
-			const xml = buildDomainXml(specOfDetail(r.detail));
+			const xml = xmlOf(r);
 			// like the real driver: the definition goes, the disks stay (and so would the UEFI variables and the TPM state)
 			machines.delete(name);
 			emit(name, "lifecycle", "Undefined Removed");
@@ -1609,7 +1664,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const base = disk.volume as string;
 			const overlay = safetyOverlay(base, id);
 			await opts?.claim?.([overlay]);
-			const savedXml = buildDomainXml(specOfDetail(r.detail));
+			const savedXml = xmlOf(r);
 			volumes.set(volKey("neo-vms", overlay), {
 				pool: "neo-vms",
 				name: overlay,
@@ -1922,7 +1977,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async dumpXml(name) {
 			const r = recOf(name);
-			return buildDomainXml(specOfDetail(r.detail));
+			return xmlOf(r);
 		},
 
 		async definitions(name) {
@@ -1957,6 +2012,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				if ([...machines.values()].some((m) => m.detail.id === parsed.uuid))
 					throw conflict("a machine with this UUID already exists");
 				await api.define(specOfParsed(parsed));
+				const made = machines.get(parsed.name) as Rec;
+				made.place = placeOf(xml, xmlOf(made));
 				return { name: parsed.name, uuid: parsed.uuid };
 			}
 			if (!existing || existing.detail.id !== parsed.uuid)
@@ -1974,6 +2031,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw error;
 			}
 			const next = machines.get(parsed.name) as Rec;
+			next.place = placeOf(xml, xmlOf(next));
 			next.detail = {
 				...next.detail,
 				state: previous.detail.state,

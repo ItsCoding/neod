@@ -11,6 +11,7 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { PageHeader } from "@/components/ui/page-header";
 import { RetryButton } from "@/components/ui/retry-button";
 import { Tabs } from "@/components/ui/tabs";
+import { useSettleMove } from "@/features/home/SettleMoveDialog";
 import { useReplace } from "@/features/machines/chrome";
 import { CloneDialog } from "@/features/machines/detail/CloneDialog";
 import { DeleteDialog } from "@/features/machines/detail/DeleteDialog";
@@ -91,10 +92,12 @@ type PageProps = {
 export function MachineDetailPage(props: PageProps) {
 	// the dialogs of a move are kept here: the machine is missing for a moment while it switches boxes
 	const moves = useMoves();
+	const settle = useSettleMove();
 	return (
 		<>
-			<DetailView {...props} moves={moves} />
+			<DetailView {...props} moves={moves} settle={settle} />
 			{moves.dialog}
+			{settle.dialog}
 		</>
 	);
 }
@@ -104,7 +107,11 @@ function DetailView({
 	tab,
 	tabs: allTabs,
 	moves,
-}: PageProps & { moves: Moves }) {
+	settle,
+}: PageProps & {
+	moves: Moves;
+	settle: ReturnType<typeof useSettleMove>;
+}) {
 	const queryClient = useQueryClient();
 	const detail = useMachineDetail(name);
 	const features = useFeatureIds();
@@ -117,7 +124,7 @@ function DetailView({
 		if (neoCode(detail.error) === "NOT_FOUND") {
 			return (
 				<>
-					<MoveNotices moves={moves} machine={{ name }} />
+					<MoveNotices moves={moves} settle={settle} machine={{ name }} />
 					<Card>
 						<Empty
 							icon="monitor"
@@ -187,7 +194,7 @@ function DetailView({
 				features={features.data ?? []}
 				moreActions={moves.menuFor(m)}
 			/>
-			<MoveNotices moves={moves} machine={m} />
+			<MoveNotices moves={moves} settle={settle} machine={m} />
 			<Tabs
 				label="Machine sections"
 				className={clsx("mch-tabs tabs-flush", !wide && "is-pills")}

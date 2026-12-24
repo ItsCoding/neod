@@ -1,4 +1,4 @@
-import { type AttentionItem, SETTLE_APPROVED } from "@neo/shared";
+import type { AttentionItem } from "@neo/shared";
 import { useId, useState } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { RebootDialog } from "@/features/settings/updates/RebootDialog";
 import { attentionHref } from "./AttentionCard";
 import { FirmwareChoice } from "./FirmwareChoice";
-import { moveUuidOf, SettleMoveDialog } from "./SettleMoveDialog";
+import { SettleMoveButton, useSettleMove } from "./SettleMoveDialog";
 
 /** The rows the list shows before "N more" (spec section 8, Overview item 4: desktop and phone alike). */
 export const ATTENTION_ROWS = 3;
@@ -29,29 +29,6 @@ function RebootAction() {
 	);
 }
 
-/** The "Settle this move" button of a move that cannot finish by itself: it opens what neod sees and what settling does (nothing is deleted). */
-function SettleMoveAction({ itemId }: { itemId: string }) {
-	const [open, setOpen] = useState(false);
-	return (
-		<>
-			<Button
-				variant="danger"
-				size="sm"
-				icon="alert-triangle"
-				onClick={() => setOpen(true)}
-			>
-				Settle this move…
-			</Button>
-			{open ? (
-				<SettleMoveDialog
-					uuid={moveUuidOf(itemId)}
-					onClose={() => setOpen(false)}
-				/>
-			) : null}
-		</>
-	);
-}
-
 /**
  * What needs the owner, in the status line: one compact row per item (what happened, one line of why, where to look), at most
  * three, then "N more" opens the rest and "Show fewer" folds them again. An item that waits for a reboot has the inline Reboot…;
@@ -60,10 +37,10 @@ function SettleMoveAction({ itemId }: { itemId: string }) {
 export function AttentionList({ items }: { items: AttentionItem[] }) {
 	const [all, setAll] = useState(false);
 	const listId = useId();
-	if (items.length === 0) return null;
+	const settle = useSettleMove();
 	const shown = all ? items : items.slice(0, ATTENTION_ROWS);
 	const hidden = items.length - ATTENTION_ROWS;
-	return (
+	const list = (
 		<section className="hm-attn" aria-label="Needs attention">
 			<ul className="hm-attn-list" id={listId}>
 				{shown.map((item) => {
@@ -91,8 +68,8 @@ export function AttentionList({ items }: { items: AttentionItem[] }) {
 							</div>
 							<div className="hm-acts">
 								{item.action === "reboot" ? <RebootAction /> : null}
-								{SETTLE_APPROVED && item.action === "settle-move" ? (
-									<SettleMoveAction itemId={item.id} />
+								{item.action === "settle-move" ? (
+									<SettleMoveButton onClick={() => settle.open(item.id)} />
 								) : null}
 								{typeof item.action === "object" ? (
 									<FirmwareChoice
@@ -131,5 +108,11 @@ export function AttentionList({ items }: { items: AttentionItem[] }) {
 				</button>
 			) : null}
 		</section>
+	);
+	return (
+		<>
+			{items.length > 0 ? list : null}
+			{settle.dialog}
+		</>
 	);
 }

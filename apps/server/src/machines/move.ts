@@ -7,6 +7,7 @@ import {
 	type MoveCheckResult,
 	NeoError,
 } from "@neo/shared";
+import { firmwareNotMoved, firmwareRefused } from "./move-firmware.js";
 import type { MachineService } from "./service.js";
 
 // Moving a machine to the other box: what is looked at before anything stops (second box, phase 2, milestone 3). Every check says what
@@ -400,6 +401,9 @@ export async function moveChecks(
 		),
 	);
 	checks.push(cpuCheck(detail, fromCaps.host, toCaps.host, toInfo.name));
+	const notMoved =
+		firmwareNotMoved(xml, detail.name) ??
+		firmwareRefused(xml, toCaps.bridges, toInfo.name);
 	if (detail.arch !== "other" && detail.arch !== toCaps.arch)
 		checks.push(
 			refuse(
@@ -424,6 +428,8 @@ export async function moveChecks(
 				`Install swtpm on ${toInfo.name}, and try again`,
 			),
 		);
+	else if (notMoved)
+		checks.push(refuse("firmware", notMoved.text, notMoved.fix));
 	else
 		checks.push(
 			pass(

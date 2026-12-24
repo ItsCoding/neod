@@ -19,6 +19,7 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { z } from "zod";
+import { keepFirmware, keptText } from "../../machines/firmware-kept.js";
 import {
 	presetIsBios,
 	specFor,
@@ -28,6 +29,7 @@ import { defineJob } from "../service.js";
 import {
 	boxesOf,
 	goneIsDone,
+	helperOfJob,
 	type LeftoverNotes,
 	leftoverNotes,
 	vmOfJob,
@@ -486,8 +488,17 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						(found) => found?.id === p.uuid,
 						() => false,
 					);
+				const keep = async () => {
+					const kept = await keepFirmware(
+						helperOfJob(ctx.host, p.box),
+						p.uuid,
+						[p.name],
+					);
+					if (kept) ctx.log(keptText(p.name, "its box", kept));
+				};
 				await undo(
 					vm,
+					keep,
 					p.name,
 					created,
 					machineThere,
@@ -513,6 +524,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
  */
 async function undo(
 	vm: VmDriver,
+	/** Copies the machine's UEFI and TPM files aside, before it is deleted with them; a failure leaves the machine. */
+	keep: () => Promise<void>,
 	name: string,
 	created: string[],
 	defined: boolean,
@@ -521,7 +534,10 @@ async function undo(
 	onBox: boolean,
 ): Promise<void> {
 	if (defined) {
-		const remove = () => vm.deleteMachine(name, { deleteDisks: true });
+		const remove = async () => {
+			await keep();
+			await vm.deleteMachine(name, { deleteDisks: true });
+		};
 		let gone = false;
 		await (onBox ? whileAway(remove, wait) : remove()).catch(
 			(error: unknown) => {

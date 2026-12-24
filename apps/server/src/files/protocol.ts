@@ -22,7 +22,9 @@ export type FsErrorCode =
 	| "READ_ONLY"
 	| "LOOP"
 	| "INCOMPLETE"
-	| "IO";
+	| "IO"
+	/** The place cannot do this (the files of a saved server cannot be zipped, searched, ...). */
+	| "UNSUPPORTED";
 
 export class FsError extends Error {
 	// No parameter property: Node 26 only strips types, and the helper is sent to the machines as TypeScript source in tests.

@@ -56,6 +56,7 @@ describe("backups.items router (B1)", () => {
 					where: "copy",
 				} as never),
 			() => c.deletePoint({ id: "neo", pointId: "p" }),
+			() => c.setNote({ id: "neo", runId: "r", note: "x", keep: "auto" }),
 			() =>
 				c.dumpRestore({
 					id: "stack-x",
@@ -428,8 +429,179 @@ describe("iCloud and the callers that are not the panel", () => {
 	test("the panel starts it, and run-all leaves nothing out", async () => {
 		const service = fake();
 		await via(service).runNow({ id: "icloud" });
-		expect(service.runNow).toHaveBeenCalledWith("icloud");
+		expect(service.runNow).toHaveBeenCalledWith("icloud", {});
 		await via(service).runAll();
 		expect(service.runAll).toHaveBeenCalledWith({});
+	});
+});
+
+describe("notes of single backups", () => {
+	test("a note is one line of at most 120 characters, and the choice one of the offered", async () => {
+		const c = caller();
+		const bad = [
+			{ note: "two\nlines", keep: "auto" },
+			{ note: "x".repeat(121), keep: "auto" },
+			{ note: "bell\u0007", keep: "auto" },
+			{ note: "x", keep: "1y" },
+		];
+		for (const value of bad) {
+			await expect(
+				c.setNote({ id: "neo", runId: "r", ...value } as never),
+			).rejects.toMatchObject({ code: "BAD_REQUEST" });
+			await expect(
+				c.runNow({ id: "neo", ...value } as never),
+			).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		}
+	});
+
+	test("Back up now keeps the note with the backup, and a later change is audited without the text", async () => {
+		const dir = t.folder("docs", { "a.txt": "x" });
+		const view = await caller().folders.create({
+			name: "Documents",
+			config: { kind: "host-folders", paths: [dir], excludes: [] },
+		});
+		const { jobId } = await caller().runNow({
+			id: view.id,
+			note: "before v5 upgrade",
+			keep: "forever",
+		});
+		await t.rig.done(jobId);
+		const [run] = await caller().runs({ itemId: view.id });
+		expect(run).toMatchObject({
+			note: "before v5 upgrade",
+			keep: "forever",
+			keptUntil: "forever",
+		});
+		expect(await caller().points({ id: view.id })).toMatchObject([
+			{ note: "before v5 upgrade" },
+		]);
+		await caller().setNote({
+			id: view.id,
+			runId: run?.id as string,
+			note: "  a secret plan  ",
+			keep: "30d",
+		});
+		const [changed] = await caller().runs({ itemId: view.id });
+		expect(changed).toMatchObject({
+			note: "a secret plan",
+			keep: "30d",
+			keptUntil: (run?.startedAt as number) + 30 * 86_400_000,
+		});
+		const written = t.rig.h.db.select().from(audit).all();
+		expect(written.some((a) => a.action === "backup.item.note")).toBe(true);
+		expect(JSON.stringify(written)).not.toContain("secret plan");
+	});
+
+	test("one the owner started says when it goes, a scheduled one says nothing; an empty note removes it", async () => {
+		const dir = t.folder("docs", { "a.txt": "x" });
+		const view = await caller().folders.create({
+			name: "Documents",
+			config: { kind: "host-folders", paths: [dir], excludes: [] },
+		});
+		const driver = t.items.registry.require("host-folders");
+		for (const trigger of ["scheduled", "manual"] as const) {
+			const { jobId } = await driver.start(view.id, trigger);
+			await t.rig.done(jobId);
+			t.rig.h.now.value += 60_000;
+		}
+		const [manual, scheduled] = await caller().runs({ itemId: view.id });
+		expect(manual?.keptUntil).toBeGreaterThan(t.rig.h.now.value);
+		expect(manual?.keep).toBeUndefined();
+		expect(scheduled?.keptUntil).toBeUndefined();
+		const id = scheduled?.id as string;
+		await caller().setNote({ id: view.id, runId: id, note: "n", keep: "auto" });
+		await caller().setNote({ id: view.id, runId: id, note: "", keep: "auto" });
+		expect(t.items.notes.all().size).toBe(0);
+	});
+
+	test("a backup that failed, is gone or belongs to another item takes no note", async () => {
+		const dir = t.folder("docs", { "a.txt": "x" });
+		const make = (name: string) =>
+			caller().folders.create({
+				name,
+				config: { kind: "host-folders", paths: [dir], excludes: [] },
+			});
+		const [a, b] = [await make("A"), await make("B")];
+		const { jobId } = await caller().runNow({ id: a.id });
+		await t.rig.done(jobId);
+		const [run] = await caller().runs({ itemId: a.id });
+		const set = (id: string, runId: string) =>
+			caller().setNote({ id, runId, note: "x", keep: "forever" });
+		await expect(set(b.id, run?.id as string)).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		t.items.ledger.record({
+			itemId: a.id,
+			kind: "backup",
+			trigger: "scheduled",
+			result: "failed",
+			error: "no",
+		});
+		const failed = (await caller().runs({ itemId: a.id })).find(
+			(r) => r.result === "failed",
+		);
+		await expect(set(a.id, failed?.id as string)).rejects.toMatchObject({
+			code: "BAD_REQUEST",
+		});
+		t.rig.h.db.$client.exec("update backup_run set pruned = 1");
+		await expect(set(a.id, run?.id as string)).rejects.toMatchObject({
+			code: "BAD_REQUEST",
+		});
+		expect(t.items.notes.all().size).toBe(0);
+	});
+
+	test("a stack's backup takes its note from Back up now too", async () => {
+		await t.rig.deploy("app", APP_COMPOSE);
+		const [stack] = (await caller().list()).filter((i) => i.kind === "stack");
+		const id = stack?.id as string;
+		const { jobId } = await caller().runNow({ id, note: "v4", keep: "7d" });
+		await t.rig.done(jobId);
+		const [run] = await caller().runs({ itemId: id });
+		expect(run).toMatchObject({ note: "v4", keep: "7d" });
+		expect(await caller().points({ id })).toMatchObject([{ note: "v4" }]);
+	});
+
+	test("a noted backup stays in the item's list when it is older than the newest page", async () => {
+		const dir = t.folder("docs", { "a.txt": "x" });
+		const view = await caller().folders.create({
+			name: "Documents",
+			config: { kind: "host-folders", paths: [dir], excludes: [] },
+		});
+		const ids: string[] = [];
+		for (let i = 0; i < 4; i++) {
+			const { jobId } = await caller().runNow({
+				id: view.id,
+				...(i === 0 ? { note: "before v5", keep: "forever" } : {}),
+			});
+			await t.rig.done(jobId);
+			t.rig.h.now.value += 60_000;
+			t.items.ledger.settle();
+			ids.push(t.items.ledger.list({ itemId: view.id, limit: 1 })[0]?.id ?? "");
+		}
+		const listed = await caller().runs({ itemId: view.id, limit: 2 });
+		expect(listed.map((run) => run.id)).toEqual([ids[3], ids[2], ids[0]]);
+	});
+
+	test("Back up now says when the note could not be saved", async () => {
+		const dir = t.folder("docs", { "a.txt": "x" });
+		const view = await caller().folders.create({
+			name: "Documents",
+			config: { kind: "host-folders", paths: [dir], excludes: [] },
+		});
+		t.rig.h.db.$client.exec(
+			"create trigger no_note before insert on backup_note begin select raise(abort, 'full'); end",
+		);
+		const started = await caller().runNow({ id: view.id, note: "v4" });
+		expect(started.noteSaved).toBe(false);
+		await t.rig.done(started.jobId);
+		const plain = await caller().runNow({ id: view.id });
+		expect(plain.noteSaved).toBeUndefined();
+		await t.rig.done(plain.jobId);
+	});
+
+	test("an iCloud archive takes no note", async () => {
+		await expect(
+			caller().setNote({ id: "icloud", runId: "r", note: "x", keep: "auto" }),
+		).rejects.toBeInstanceOf(Error);
 	});
 });
