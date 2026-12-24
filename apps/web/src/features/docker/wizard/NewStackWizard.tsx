@@ -20,7 +20,11 @@ import { deploymentsHref, stackHref } from "@/features/docker/format";
 import { stacksKey, useDockerFeatures } from "@/features/docker/queries";
 import { serviceTargets, targetValue } from "@/features/docker/targets";
 import { usePublicHostnames } from "@/features/docker/tunnel";
-import { messageOf, useStacks } from "@/features/docker/useStacks";
+import {
+	isNameConflict,
+	messageOf,
+	useStacks,
+} from "@/features/docker/useStacks";
 import { DeployProgress } from "@/features/docker/wizard/DeployProgress";
 import { boxDirect } from "@/features/docker/wizard/direct";
 import { onPrefill, takePrefill } from "@/features/docker/wizard/prefill";
@@ -200,11 +204,19 @@ export function NewStackWizard() {
 	});
 	// A step's refusal appears under the form, where the sticky action bar can cover it: bring it into view (P-95).
 	const errorRef = useRef<HTMLDivElement>(null);
-	// what is said of the computer: at Where when it is not there to be picked any more, and at Review
+	// without the box's answer the port it would be made with is not known
+	const unchecked =
+		elsewhere && !check
+			? (checkError ?? "The compose file is still being checked.")
+			: undefined;
+	// what is said of the computer: at Where when it is not there to be picked any more, and at Review, where a check of
+	// it that failed is said too
 	const holding =
 		held && (stepId === "review" || (gone && stepId === "where"))
 			? held
-			: undefined;
+			: stepId === "review" && unchecked
+				? (checkError ?? undefined)
+				: undefined;
 	useEffect(() => {
 		if (message || holding)
 			errorRef.current?.scrollIntoView?.({ block: "center" });
@@ -234,11 +246,6 @@ export function NewStackWizard() {
 				}
 			: {}),
 	};
-	// without the box's answer the port it would be made with is not known
-	const unchecked =
-		elsewhere && !check && !checkError
-			? "The compose file is still being checked."
-			: undefined;
 	const allTags = useMemo(() => {
 		const counts = new Map<string, number>();
 		for (const x of stacks)
@@ -325,7 +332,7 @@ export function NewStackWizard() {
 		} catch (cause) {
 			// only a conflict about the name is shown at the name; "box-2 is offline." is one too
 			const why = messageOf(cause, "");
-			if (neoCode(cause) === "CONFLICT" && /name|already exists/i.test(why)) {
+			if (neoCode(cause) === "CONFLICT" && isNameConflict(why)) {
 				setConflict(why);
 				setS((prev) => ({
 					...prev,
@@ -478,7 +485,8 @@ export function NewStackWizard() {
 						)}
 					</div>
 					{holding || message ? (
-						<div className="dkr-wizerr" ref={errorRef}>
+						// the note about the computer is framed by its own banner
+						<div className={holding ? "mt16" : "dkr-wizerr"} ref={errorRef}>
 							<Banner kind={holding ? "warn" : "error"}>
 								{holding ?? message}
 							</Banner>

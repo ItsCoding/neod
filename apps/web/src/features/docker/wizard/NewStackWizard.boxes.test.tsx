@@ -419,6 +419,32 @@ describe("NewStackWizard when the picked box goes away", () => {
 		});
 	});
 
+	it("does not make the stack while the box could not check the file, and says why", async () => {
+		mocks.validate.mockImplementation(async (input: { box?: string }) => {
+			if (input.box) throw new Error("The box did not answer the check.");
+			return composeCheck();
+		});
+		const user = userEvent.setup();
+		await forBox(user, "review");
+		const why = await screen.findAllByText("The box did not answer the check.");
+		expect(why.some((el) => el.closest(".banner"))).toBe(true);
+		expect(isOff(deployButton())).toBe(true);
+		await user.click(deployButton());
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("frames what it says of the computer once", async () => {
+		const user = userEvent.setup();
+		const queryClient = await forBox(user, "review");
+		await boxesAre(queryClient, [LOCAL, OFFLINE]);
+		// the button's reason says it too: the note is the one in a banner
+		const banner = (await screen.findAllByText(/Nothing you entered is lost/))
+			.map((el) => el.closest(".banner"))
+			.find(Boolean);
+		expect(banner).toBeTruthy();
+		expect(banner?.closest(".dkr-wizerr")).toBeNull();
+	});
+
 	it("keeps a refusal about the box out of the name field", async () => {
 		mocks.create.mockRejectedValue(
 			Object.assign(new TRPCClientError("box-2 is offline."), {
@@ -496,17 +522,17 @@ describe("NewStackWizard when the picked box goes away", () => {
 const FILE_PORTS = (ports: string) =>
 	`services:\n  web:\n    image: traefik/whoami:latest\n    ports: [${ports}]\n`;
 
-async function withFile(user: User, text: string) {
-	mocks.validate.mockResolvedValue(
-		composeCheck({
-			services: [
-				composeService({
-					name: "web",
-					ports: [{ container: 80, protocol: "tcp" }],
-				}),
-			],
+async function withFile(
+	user: User,
+	text: string,
+	services = [
+		composeService({
+			name: "web",
+			ports: [{ container: 80, protocol: "tcp" }],
 		}),
-	);
+	],
+) {
+	mocks.validate.mockResolvedValue(composeCheck({ services }));
 	renderWizard();
 	await screen.findByText("Step 1 of 6");
 	const editor = await screen.findByRole("textbox");
@@ -572,6 +598,42 @@ describe("NewStackWizard: the direct port of a stack for another box", () => {
 		expect(page()).toContain(
 			"The file keeps port 80 to one address (127.0.0.1).",
 		);
+		const input = await make(user);
+		expect(input).not.toHaveProperty("direct");
+	});
+
+	it("proposes the app's port, not the database's before it", async () => {
+		const user = userEvent.setup();
+		const file =
+			'services:\n  db:\n    image: postgres\n    ports: ["5432:5432"]\n  web:\n    image: traefik/whoami\n    ports: ["8090:80"]\n';
+		await withFile(user, file, [
+			composeService({
+				name: "db",
+				ports: [{ container: 5432, protocol: "tcp" }],
+			}),
+			composeService({
+				name: "web",
+				ports: [{ container: 80, protocol: "tcp" }],
+			}),
+		]);
+		expect(directSwitch().checked).toBe(true);
+		expect(portField().value).toBe("8090");
+	});
+
+	it("leaves a database's port closed where the file has no other", async () => {
+		const user = userEvent.setup();
+		await withFile(
+			user,
+			'services:\n  db:\n    image: postgres\n    ports: ["5432:5432"]\n',
+			[
+				composeService({
+					name: "db",
+					ports: [{ container: 5432, protocol: "tcp" }],
+				}),
+			],
+		);
+		expect(directSwitch().checked).toBe(false);
+		expect(page()).toContain("Port 5432 is a database's");
 		const input = await make(user);
 		expect(input).not.toHaveProperty("direct");
 	});

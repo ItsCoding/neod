@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => ({
 	stacksWatch: vi.fn(),
 	action: vi.fn(),
 	del: vi.fn(),
+	update: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -81,6 +82,7 @@ vi.mock("@/lib/trpc", () => ({
 				setDirect: { mutate: mocks.setDirect },
 			},
 			deploy: { mutate: mocks.deploy },
+			settings: { update: { mutate: mocks.update } },
 		},
 		docker: {
 			logs: { stream: { subscribe: () => ({ unsubscribe: () => {} }) } },
@@ -176,6 +178,7 @@ beforeEach(() => {
 	mocks.stacksWatch.mockReset().mockReturnValue({ unsubscribe: () => {} });
 	mocks.action.mockReset().mockResolvedValue({});
 	mocks.del.mockReset().mockResolvedValue({ jobId: "job-2" });
+	mocks.update.mockReset().mockResolvedValue(FAR);
 	mockViewport(true);
 });
 
@@ -421,6 +424,45 @@ describe("a stack page that is open while things change", () => {
 		expect(mocks.action.mock.calls[0]?.[0]).toMatchObject({ id: HERE.id });
 	});
 
+	it("keeps nothing typed for the stack that had this name before", async () => {
+		const events = watched();
+		renderPage("settings");
+		await screen.findByText("Not on box-2 yet");
+		const user = userEvent.setup();
+		await user.type(screen.getByLabelText(/^Description/), "typed for box-2");
+
+		const made = detail(HERE, {
+			hooks: { pre: "echo new", post: "" },
+		});
+		mocks.get.mockResolvedValue(made);
+		events.push({ kind: "upsert", stack: HERE });
+
+		await waitFor(() =>
+			expect(screen.getByDisplayValue("echo new")).toBeTruthy(),
+		);
+		expect(screen.queryByDisplayValue("typed for box-2")).toBeNull();
+		expect(
+			(screen.getByRole("button", { name: "Save" }) as HTMLButtonElement)
+				.disabled,
+		).toBe(true);
+	});
+
+	it("saves the settings and acts for the stack its page shows, whatever the list says by then", async () => {
+		renderPage("settings");
+		await screen.findByText("Not on box-2 yet");
+		const user = userEvent.setup();
+		act(() => {
+			client.setQueryData(["stacks", "list"], [{ ...ROW, id: "otherstack99" }]);
+		});
+		await user.type(screen.getByLabelText(/^Description/), "mine");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(mocks.update).toHaveBeenCalled());
+		expect(mocks.update.mock.calls[0]?.[0]).toMatchObject({ id: ROW.id });
+		await user.click(within(hero()).getByRole("button", { name: "Restart" }));
+		await waitFor(() => expect(mocks.action).toHaveBeenCalled());
+		expect(mocks.action.mock.calls[0]?.[0]).toMatchObject({ id: ROW.id });
+	});
+
 	it("lets the delete dialog be left when the box goes away meanwhile", async () => {
 		mocks.jobWatch.mockImplementation(
 			(_input: unknown, o: { onData: (e: unknown) => void }) => {
@@ -583,6 +625,29 @@ describe("the direct port of a stack on another box", () => {
 				"Could not change direct port access of status-page on box-2",
 			),
 		).toBeTruthy();
+	});
+
+	it("is not opened for a database that stands first in the file", async () => {
+		mocks.publishing.mockResolvedValue(exposure({ direct: null }));
+		mocks.setDirect.mockResolvedValue(exposure());
+		mocks.get.mockResolvedValue({
+			...FAR,
+			services: [
+				composeService({ name: "db", exposes: [5432] }),
+				composeService({ name: "web", exposes: [3001] }),
+			],
+		});
+		renderPage("publishing");
+		await screen.findByLabelText("Port on box-2");
+		const user = userEvent.setup();
+		await user.click(
+			screen.getByRole("switch", { name: "Direct port access" }),
+		);
+		await waitFor(() => expect(mocks.setDirect).toHaveBeenCalled());
+		expect(mocks.setDirect.mock.calls[0]?.[0]).toMatchObject({
+			service: "web",
+			containerPort: 3001,
+		});
 	});
 
 	it("changes to the typed port when it is already on", async () => {

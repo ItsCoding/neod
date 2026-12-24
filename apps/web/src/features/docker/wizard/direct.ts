@@ -5,6 +5,7 @@ import {
 } from "@neo/shared";
 import { parseDocument } from "yaml";
 import {
+	isDatabasePort,
 	type ServiceTarget,
 	serviceTargets,
 	targetValue,
@@ -109,7 +110,8 @@ function targetsOf(check: ComposeCheck | null): ServiceTarget[] {
 
 /**
  * The direct port as the wizard holds it. It is on from the start for a port the file publishes to every address; a port
- * the file keeps to one address, or only exposes to the other containers, is opened only when the owner says so.
+ * the file keeps to one address, or only exposes to the other containers, is opened only when the owner says so, and so
+ * is a database's port, which is also not the one proposed while the file has another.
  */
 export function boxDirect(
 	s: WizardState,
@@ -121,14 +123,19 @@ export function boxDirect(
 	const published = filePorts(s.src === "inline" ? s.text : "");
 	const entries = (t: ServiceTarget) =>
 		published.filter((p) => p.service === t.service && p.container === t.port);
+	const others = targets.filter((t) => !isDatabasePort(t.port));
 	const target =
 		targets.find((t) => targetValue(t) === s.direct.target) ??
-		targets.find((t) => entries(t).some(open)) ??
-		targets.find((t) => entries(t).length > 0) ??
+		others.find((t) => entries(t).some(open)) ??
+		others.find((t) => entries(t).length > 0) ??
+		others[0] ??
 		targets[0];
 	const mine = target ? entries(target) : [];
 	const openly = mine.find(open);
-	const on = target !== undefined && (s.direct.on ?? openly !== undefined);
+	const database = target !== undefined && isDatabasePort(target.port);
+	const on =
+		target !== undefined &&
+		(s.direct.on ?? (openly !== undefined && !database));
 	const stated = (openly ?? mine[0])?.host ?? null;
 	const inside = target?.port ?? 0;
 	const proposed =
@@ -156,12 +163,15 @@ export function boxDirect(
 		target: target ? targetValue(target) : "",
 		port,
 		on,
-		why:
-			openly !== undefined || !target
-				? null
-				: mine[0]
-					? `The file keeps port ${target.port} to one address (${mine[0].address}).`
-					: "The file does not publish this port.",
+		why: !target
+			? null
+			: database
+				? `Port ${target.port} is a database's: it is opened only when you turn this on.`
+				: openly !== undefined
+					? null
+					: mine[0]
+						? `The file keeps port ${target.port} to one address (${mine[0].address}).`
+						: "The file does not publish this port.",
 		error: target ? error : null,
 		value:
 			on && picked && number.success && !clash

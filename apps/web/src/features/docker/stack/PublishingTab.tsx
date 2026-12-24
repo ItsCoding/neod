@@ -41,7 +41,7 @@ import {
 import { DeployDialog } from "@/features/docker/stack/DeployDialog";
 import { stackBox } from "@/features/docker/stack-box";
 import { TunnelStatusCard } from "@/features/docker/TunnelStatusCard";
-import { serviceTargets } from "@/features/docker/targets";
+import { isDatabasePort, serviceTargets } from "@/features/docker/targets";
 import {
 	pendingNames,
 	pollWhileUnsettled,
@@ -79,7 +79,11 @@ function DirectPortSwitch({
 	box?: string | undefined;
 }) {
 	const retry = useRetryAfterConfirm();
-	const first = serviceTargets(stack.services)[0];
+	const targets = serviceTargets(stack.services);
+	// on another box the port is opened with no choice of service: not a database's while the file has another
+	const first =
+		(box ? targets.find((t) => !isDatabasePort(t.port)) : undefined) ??
+		targets[0];
 	const settled = [
 		publishingKey(stack.name),
 		stackDetailKey(stack.name),

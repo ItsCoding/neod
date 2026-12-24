@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
@@ -194,6 +195,28 @@ describe("StacksPage with a second box", () => {
 				expect.objectContaining({ box: SECOND.id, name: "notes-copy" }),
 			),
 		);
+	});
+
+	it("says why a copy was refused, and not that its name is taken", async () => {
+		mocks.create.mockRejectedValue(
+			Object.assign(new TRPCClientError("box-2 is offline."), {
+				data: { neoCode: "CONFLICT" },
+			}),
+		);
+		const user = userEvent.setup();
+		await withBoxes();
+		await user.click(
+			within(rowOf("notes")).getByRole("button", { name: "Actions for notes" }),
+		);
+		await user.click(
+			await screen.findByRole("menuitem", { name: "Duplicate…" }),
+		);
+		const copy = await screen.findByRole("dialog", {
+			name: "Duplicate notes on box-2",
+		});
+		await user.click(within(copy).getByRole("button", { name: "Duplicate" }));
+		expect(await within(copy).findByText("box-2 is offline.")).toBeTruthy();
+		expect(copy.textContent).not.toContain("already exists");
 	});
 
 	it("does not say all is running while a box with stacks is being updated", async () => {

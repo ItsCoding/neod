@@ -8,7 +8,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { stackHref } from "@/features/docker/format";
 import { stacksKey } from "@/features/docker/queries";
-import { messageOf } from "@/features/docker/useStacks";
+import { isNameConflict, messageOf } from "@/features/docker/useStacks";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 
@@ -73,10 +73,11 @@ export function DuplicateDialog({
 			onOpenChange(false);
 			go(stackHref(parsed.data));
 		} catch (cause) {
+			const why = messageOf(cause, "The stack could not be copied.");
 			setError(
-				neoCode(cause) === "CONFLICT"
+				neoCode(cause) === "CONFLICT" && isNameConflict(why)
 					? `${name} already exists.`
-					: messageOf(cause, "The stack could not be copied."),
+					: why,
 			);
 		} finally {
 			setBusy(false);
