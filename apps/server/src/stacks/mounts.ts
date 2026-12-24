@@ -446,7 +446,10 @@ export class StackMounts {
 	async update(input: UpdateMountInput): Promise<void> {
 		const row = this.row(input.name);
 		const edited = normalize(input.target);
-		const view = await this.d.composeView(input.name, true);
+		// with the same place in the service there is nothing to ask the compose file: a folder can be re-pointed while the
+		// check is not complete (the one moved away from may be what does not answer)
+		const moved = normalize(input.newTarget) !== edited;
+		const view = await this.d.composeView(input.name, moved);
 		const key = and(
 			eq(stackMount.stackId, row.id),
 			eq(stackMount.service, input.service),

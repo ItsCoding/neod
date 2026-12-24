@@ -23,6 +23,7 @@ import {
 	HELPER_OPS,
 	type HelperArgs,
 	type HelperResult,
+	LIFE_COARSE_WEAR,
 	LIFE_SHORT_CLEAR_DAYS,
 	LIFE_SHORT_DAYS,
 	type LifeEstimate,
@@ -64,6 +65,7 @@ const DAY_MS = 86_400_000;
 const ASLEEP_TEXT = "The drive is asleep. neod does not wake it.";
 const NOT_READ_TEXT = "neod has not read the health of this drive yet.";
 const UNSHOWABLE_TEXT = "neod cannot show the health of this drive.";
+const UNREADABLE_ANSWER = "The box gave an answer neod cannot read";
 export const SHORT_LIFE_TEXT =
 	"At this rate this drive lasts less than a year. Keep your backups current and plan a new drive.";
 const PAST_FIGURE_TEXT =
@@ -363,11 +365,7 @@ export class DriveHealthService {
 			);
 		// what comes back from the box is checked like anything else that comes from it
 		const parsed = HELPER_OPS[op].result.safeParse(answer);
-		if (!parsed.success)
-			throw new NeoError(
-				"UNAVAILABLE",
-				"The box gave an answer neod cannot read",
-			);
+		if (!parsed.success) throw new NeoError("UNAVAILABLE", UNREADABLE_ANSWER);
 		return parsed.data as HelperResult<O>;
 	}
 
@@ -873,9 +871,12 @@ export class DriveHealthService {
 		// what the box said is passed on; a call that got no answer (a lost link, a timeout) says so
 		if (failed instanceof NeoError && failed.code !== "UNAVAILABLE")
 			throw failed;
+		// it did answer, with something this server cannot use
 		throw new NeoError(
 			"UNAVAILABLE",
-			`${place.name} did not answer. Try again in a minute`,
+			failed.message === UNREADABLE_ANSWER
+				? `${place.name} gave an answer neod cannot read`
+				: `${place.name} did not answer. Try again in a minute`,
 		);
 	}
 
@@ -894,11 +895,13 @@ export class DriveHealthService {
 					`The rating must be more than what was already written (${formatWritten(written)})`,
 				);
 		}
-		// another figure starts over: a warning the old one raised must not stay while there is no time to give
+		// Another figure starts over: a warning the old one raised must not stay while there is no time to give. Where the
+		// drive's wear says enough, a typed rating is not the source, and a warning that stands is the wear's.
+		const fromWear = (before.facts?.wearPercent ?? 0) >= LIFE_COARSE_WEAR;
 		this.d.db
 			.update(diskDrive)
 			.set(
-				ratingTb === before.ratingTb
+				ratingTb === before.ratingTb || fromWear
 					? { ratingTb }
 					: { ratingTb, shortLife: false },
 			)

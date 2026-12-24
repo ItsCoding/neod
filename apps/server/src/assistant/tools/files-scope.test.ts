@@ -209,7 +209,7 @@ describe("resolveScope", () => {
 			{ stack: "web" },
 		);
 		expect(() => checkWrite(scope, ["data/x"], { liveData: false })).toThrow(
-			/is live data/,
+			"neod cannot read the compose file, so it cannot tell which files are in use; repeat the call with liveData: true",
 		);
 	});
 

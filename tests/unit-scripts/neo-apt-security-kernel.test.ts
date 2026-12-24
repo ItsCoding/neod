@@ -466,6 +466,30 @@ describe("neo-apt-security-kernel.sh", () => {
 	});
 
 	test.each([
+		[
+			"an image that is not from Debian-Security",
+			() => kernel(META, IMAGE, { imageSources: [THIRD] }),
+		],
+		[
+			"a meta package apt cannot show",
+			() => rmSync(join(dir, `show-${META}=${NEW}`)),
+		],
+	])("check says a held kernel waits, too: %s", (_label, odd) => {
+		kernel();
+		odd();
+		const r = run("check");
+		expect(r.code).toBe(0);
+		// the held reason is shown for a waiting kernel only; the image is not known, so the meta package stands for it
+		expect(r.lines).toEqual([
+			`neo-kernel-waiting: ${META} ${OLD} ${NEW} ${META}`,
+			expect.stringMatching(
+				/^neo-kernel-held: linux-image-amd64 apt does not show the new kernel package/,
+			),
+		]);
+		expect(r.real).toEqual([]);
+	});
+
+	test.each([
 		["an image of another flavour", "linux-image-6.12.48+deb13-rt-amd64"],
 		["an image of another architecture", "linux-image-6.12.48+deb13-arm64"],
 		["something that is not an image", "linux-headers-6.12.48+deb13-amd64"],

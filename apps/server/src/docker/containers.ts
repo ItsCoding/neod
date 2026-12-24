@@ -148,7 +148,8 @@ export class ContainerService {
 	async list(all: boolean, o: { boxes?: boolean } = {}): Promise<Container[]> {
 		this.look();
 		const [containers, away] = await Promise.all([
-			this.o.docker.containers({ all }),
+			// only shown: one container Docker cannot inspect must not cost the others
+			this.o.docker.containers({ all, partial: true }),
 			o.boxes ? this.ofBoxes(all) : [],
 		]);
 		if (this.history.size === 0) await this.sample();

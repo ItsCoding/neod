@@ -5,12 +5,12 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { copyText } from "@/lib/hooks";
-import { clearDraft, drafts } from "./db/drafts";
+import { clearDraft, drafts, type KeptDraft } from "./db/drafts";
 import {
 	currentPlace,
-	discardElsewhere,
 	discardRecords,
 	isElsewhere,
+	onlyInWindow,
 	type UnsentRecord,
 	unsentRecords,
 	watchUnsent,
@@ -20,10 +20,11 @@ import { useNotesApi } from "./queries";
 const signature = () =>
 	[
 		currentPlace(),
+		onlyInWindow(),
 		...unsentRecords().map(
 			(r) => `${r.key}:${r.at}:${r.refused ? 1 : 0}:${r.stale ? 1 : 0}`,
 		),
-		...drafts().map((d) => `${d.entryId}:${d.text}`),
+		...drafts().map((d) => `${d.entryId}.${d.box}:${d.text}`),
 	].join("|");
 
 type Left = {
@@ -54,12 +55,17 @@ export function UnsentNotice({
 	const [byHand, setByHand] = useState<string | null>(null);
 	const api = useNotesApi();
 
-	// Drafts wait for their entry: asked whether it is still there to take them.
+	// Drafts wait for their entry: asked whether it is still there to take them. One line per entry, whatever the boxes.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `kept` says that the drafts changed
-	const waiting = useMemo(
-		() => drafts().filter((d) => currentPlace() && !isElsewhere(d)),
-		[kept],
-	);
+	const waiting = useMemo(() => {
+		const byEntry = new Map<string, KeptDraft[]>();
+		for (const d of drafts())
+			byEntry.set(d.entryId, [...(byEntry.get(d.entryId) ?? []), d]);
+		return [...byEntry.values()].map((all) => ({
+			...(all[0] as KeptDraft),
+			all,
+		}));
+	}, [kept]);
 	const entries = useQueries({
 		queries: waiting.map((d) => ({
 			queryKey: ["notes", "unsent-entry", d.databaseId, d.entryId],
@@ -80,14 +86,27 @@ export function UnsentNotice({
 			const node = nodes.find((n) => n.id === id);
 			return node ? `“${node.title}”` : or;
 		};
-		const place = currentPlace();
+		const has = (id: string | undefined) => nodes.some((n) => n.id === id);
 		const byNote = new Map<string, UnsentRecord[]>();
-		let elsewhere = 0;
+		const elsewhere: (() => void)[] = [];
+		/**
+		 * What is for a page or database this Notes has belongs here. Only for the rest is it asked which Notes it was
+		 * typed into: this one (it has been deleted) or another. "wait" while that cannot be told.
+		 */
+		const belongs = (
+			mine: { at: number; place?: string },
+			...ids: (string | undefined)[]
+		) => {
+			if (ids.some(has)) return "here";
+			// (a time ahead of the clock says that the clock was set back since)
+			const newer = treeAt < mine.at && mine.at <= Date.now();
+			if (newer || !currentPlace()) return "wait";
+			return isElsewhere(mine) ? "elsewhere" : "here";
+		};
 		for (const record of unsentRecords()) {
-			// Until it is known which Notes this is, nothing is said about text that names one.
-			if (record.place !== undefined && !place) continue;
-			if (isElsewhere(record)) elsewhere++;
-			else
+			const of = belongs(record, record.noteId, record.databaseId);
+			if (of === "elsewhere") elsewhere.push(() => discardRecords([record]));
+			if (of === "here")
 				byNote.set(record.noteId, [
 					...(byNote.get(record.noteId) ?? []),
 					record,
@@ -105,18 +124,20 @@ export function UnsentNotice({
 						? `The page of an entry of ${named(entry.databaseId, "a database")} is in the trash. Open that entry in the database and choose “Bring it back”; a deleted entry is under ⋯ > Deleted entries.`
 						: `${name} is in the trash. Restore it and open it to send the text.`
 					: !node
-						? treeAt >= Math.max(...records.map((r) => r.at))
-							? "The page it was typed into has been deleted."
-							: null
+						? "The page it was typed into has been deleted."
 						: readOnly
 							? `You may only view ${name} here now.`
 							: lost.some((r) => r.refused)
 								? `The server refused it as too large for ${name}.`
-								: `${name} was changed elsewhere where you typed, or neod was put back to an older state, before this text arrived.`;
+								: `${name} was changed elsewhere where you typed, or neod was put back to an older state, before this text arrived.${
+										lost.some((r) => r.cut)
+											? " What you deleted there was not deleted either."
+											: ""
+									}`;
 			const text = [...new Set(all.map((r) => r.text).filter(Boolean))].join(
 				"\n",
 			);
-			if (why && text)
+			if (why && all.length > 0)
 				found.push({
 					id: noteId,
 					why,
@@ -125,38 +146,41 @@ export function UnsentNotice({
 				});
 		}
 		waiting.forEach((draft, i) => {
+			const clear = () => {
+				for (const one of draft.all) clearDraft(one.entryId, one.box);
+			};
+			const of = belongs(draft, draft.databaseId);
+			if (of === "elsewhere") elsewhere.push(clear);
+			if (of !== "here") return;
 			const database = nodes.find((n) => n.id === draft.databaseId);
 			const name = named(draft.databaseId, "a database");
 			const entry = entries[i];
-			const why =
-				treeAt >= draft.at && !database
-					? "The database of the entry it was typed for has been deleted."
-					: database && database.trashedAt !== null
-						? `${name} is in the trash. Restore it to send the text.`
-						: entry?.data && entry.data.deletedAt !== null
-							? `The entry it was typed for was deleted. Open ${name}, then ⋯ > Deleted entries, to bring it back.`
-							: notFound(entry?.error)
-								? `The entry of ${name} it was typed for no longer exists.`
-								: readOnly
-									? `You may only view ${name} here now.`
-									: null;
+			const why = !database
+				? "The database of the entry it was typed for has been deleted."
+				: database.trashedAt !== null
+					? `${name} is in the trash. Restore it to send the text.`
+					: entry?.data && entry.data.deletedAt !== null
+						? `The entry it was typed for was deleted. Open ${name}, then ⋯ > Deleted entries, to bring it back.`
+						: notFound(entry?.error)
+							? `The entry of ${name} it was typed for no longer exists.`
+							: readOnly
+								? `You may only view ${name} here now.`
+								: null;
 			if (why)
 				found.push({
 					id: draft.entryId,
 					why,
-					text: draft.text,
-					discard: () => clearDraft(draft.entryId),
+					text: draft.all.map((one) => one.text).join("\n"),
+					discard: clear,
 				});
 		});
-		elsewhere += drafts().filter((d) => place && isElsewhere(d)).length;
-		if (elsewhere > 0)
+		if (elsewhere.length > 0)
 			found.push({
 				id: ELSEWHERE,
 				why: "This device holds unsent text that was typed into another neod at this address.",
 				text: "",
 				discard: () => {
-					discardElsewhere();
-					for (const d of drafts()) if (isElsewhere(d)) clearDraft(d.entryId);
+					for (const discard of elsewhere) discard();
 				},
 			});
 		return found;
@@ -164,6 +188,14 @@ export function UnsentNotice({
 
 	return (
 		<>
+			{onlyInWindow() ? (
+				<div className="nt-unsent">
+					<Banner kind="warn" title="Text is only in this window">
+						This browser would not store it. Keep the window open until neod has
+						it.
+					</Banner>
+				</div>
+			) : null}
 			{left.map(({ id, why, text }) => (
 				<div className="nt-unsent" key={id}>
 					<Banner
@@ -190,7 +222,9 @@ export function UnsentNotice({
 						title="Text on this device was not sent"
 					>
 						{why}
-						<span className="nt-unsent-start">{text}</span>
+						<span className="nt-unsent-start">
+							{id === ELSEWHERE ? "" : text || "Changes without text"}
+						</span>
 					</Banner>
 					{byHand === id ? (
 						<textarea
@@ -208,7 +242,7 @@ export function UnsentNotice({
 			<ConfirmDialog
 				confirmLabel="Discard text"
 				danger
-				message="The text kept on this device is removed. It cannot be brought back."
+				message="The text kept on this device is removed, and cannot be brought back from here; a page that is open still shows it until it is closed or reloaded."
 				onConfirm={async () => {
 					left.find((l) => l.id === asked)?.discard();
 				}}

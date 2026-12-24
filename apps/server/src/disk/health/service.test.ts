@@ -653,6 +653,28 @@ describe("the rating", () => {
 		expect(t.service.attention()).toEqual([]);
 	});
 
+	test("another rating leaves a warning that the drive's wear raised, also before a time can be given", async () => {
+		const t = make();
+		t.local.answers.set("sda", good({ wearPercent: null }));
+		t.counts.rate = { fullDays: 30, bytesPerDay: 10e9 };
+		await t.refresh();
+		const key = t.key("sda");
+		t.service.setRating("local", key, 600);
+		// the drive now says its wear, and at this rate it lasts less than a year
+		t.counts.rate = { fullDays: 30, bytesPerDay: 900e9 };
+		t.local.answers.set("sda", good({ wearPercent: 90 }));
+		await t.refresh();
+		expect(t.view()).toMatchObject({ shortLife: true, health: "warning" });
+		t.counts.rate = { fullDays: 3, bytesPerDay: 900e9 };
+		for (const rating of [700, null])
+			expect(t.service.setRating("local", key, rating)).toMatchObject({
+				ratingTb: rating,
+				shortLife: true,
+				health: "warning",
+				estimate: { kind: "not-yet" },
+			});
+	});
+
 	test("has to be above what is written; empty removes it", async () => {
 		const t = make();
 		t.local.answers.set("sda", good({ wearPercent: null }));
@@ -856,6 +878,15 @@ describe("box-2", () => {
 			t.service.check("box-0123abcd", t.key("nvme0n1", "box-0123abcd")),
 		).rejects.toThrow("box-2 did not answer. Try again in a minute");
 		expect(t.view("nvme0n1")).toMatchObject({ health: "healthy", state: "ok" });
+	});
+
+	test("Check now does not say a box did not answer when its answer could not be read", async () => {
+		const t = make({ boxes: true });
+		await t.service.refresh("box-0123abcd", "all");
+		t.link.raw = true;
+		await expect(
+			t.service.check("box-0123abcd", t.key("nvme0n1", "box-0123abcd")),
+		).rejects.toThrow("box-2 gave an answer neod cannot read");
 	});
 
 	test("Check now passes on what the box said when it did answer", async () => {

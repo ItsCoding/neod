@@ -243,6 +243,7 @@ export function FolderPickerDialog({
 	onSubmit,
 	onClose,
 	onStop,
+	note,
 }: {
 	/** What moving could break is still being asked. */
 	checking?: boolean;
@@ -272,6 +273,8 @@ export function FolderPickerDialog({
 	onClose: (results: BatchResult[] | null) => void;
 	/** The work can be called off while it runs: a "Stop" button, and closing the dialog does the same. */
 	onStop?: () => void;
+	/** Said while it runs. */
+	note?: string | undefined;
 }) {
 	const [dir, setDir] = useState(from);
 	// with `outside`, the one item may get another name: a file of a volume is not in the folder it goes to
@@ -435,6 +438,7 @@ export function FolderPickerDialog({
 						/>
 					</Field>
 				) : null}
+				{busy && note ? <Banner kind="info">{note}</Banner> : null}
 				{refused !== undefined && refused !== TAKEN ? (
 					<Banner kind="error">{refused}</Banner>
 				) : null}

@@ -1692,6 +1692,46 @@ describe("Copy to…", () => {
 		expect(screen.queryByText(STOPPED)).toBeNull();
 	});
 
+	// after the last byte the answer may take long, and the button would seem to do nothing
+	it("says that it may be too late when the copy still runs a second after Stop", async () => {
+		const copy = hanging();
+		const { frame, me } = await open(PLAIN);
+		const dialog = await startCopy(me, frame);
+		const late = /it may be too late to stop/;
+		expect(within(dialog).queryByText(late)).toBeNull();
+		await me.click(within(dialog).getByRole("button", { name: "Stop" }));
+		expect(within(dialog).queryByText(late)).toBeNull();
+		await within(dialog).findByText(late, undefined, { timeout: 3000 });
+		copy.done();
+		await screen.findByText(`Copied “a.png” to ${HOME}`);
+	});
+
+	// as after a log out: the desktop goes once the session has ended, and no stop can be asked for any more
+	it("ends the copy's own call where the stop is refused once the view is gone", async () => {
+		api.stopCopy.mockRejectedValue(
+			trpcError("Sign in again", "UNAUTHENTICATED"),
+		);
+		let ended: AbortSignal | undefined;
+		api.copyOut.mockImplementationOnce(
+			(_input: unknown, options: { signal?: AbortSignal }) =>
+				new Promise((_resolve, reject) => {
+					ended = options.signal;
+					options.signal?.addEventListener("abort", () =>
+						reject(new Error("This operation was aborted")),
+					);
+				}),
+		);
+		const { frame, me } = await open(PLAIN);
+		await startCopy(me, frame);
+		expect(ended?.aborted).toBe(false);
+		await me.click(
+			within(frame).getByRole("button", { name: "Back to your files" }),
+		);
+		await waitFor(() => expect(ended?.aborted).toBe(true));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(screen.queryByText(/Could not/)).toBeNull();
+	});
+
 	it("says that the server could not be asked to stop", async () => {
 		hanging();
 		api.stopCopy.mockRejectedValueOnce(new Error("Failed to fetch"));

@@ -796,6 +796,24 @@ describe("a machine that cannot serve files says why", () => {
 		},
 	);
 
+	test("ssh trouble neod has no words for is logged, and stays out of the sentence", async () => {
+		const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+		onTestFinished(() => void warned.mockRestore());
+		const side = sshSide({
+			node: {
+				node: "ssh-down",
+				stderr: "client_loop: send disconnect: Broken pipe\r\nsecond line",
+			},
+		});
+		const message = await code(side.service.home());
+		expect(message).not.toContain("Broken pipe");
+		expect(warned.mock.calls).toEqual([
+			[
+				"ssh to machine vm1 failed (exit 255): client_loop: send disconnect: Broken pipe",
+			],
+		]);
+	});
+
 	test("a problem of neod's own in a call names no path", async () => {
 		const side = sshSide({
 			node: {

@@ -13,12 +13,10 @@ import {
 import {
 	createAsker,
 	createKeeper,
-	currentPlace,
 	type KeptFor,
+	type Known,
 	sendKept,
 	stopSender,
-	type Vector,
-	watchUnsent,
 } from "./unsent";
 
 export type NoteDocOptions = {
@@ -75,7 +73,7 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 		noteId: string;
 		update: Uint8Array;
 		pending: boolean;
-		held: Vector;
+		held: Known;
 	} | null>(null);
 	/** Something was changed here since the last sync. */
 	const [edited, setEdited] = useState(false);
@@ -129,16 +127,6 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 			if (synced) asker.soon();
 		});
 		window.addEventListener("pagehide", keeper.flush);
-		// Which Notes this is may be read after the page is in: what waits for it goes in then.
-		let place = currentPlace();
-		const unwatch = watchUnsent(() => {
-			if (place === currentPlace()) return;
-			place = currentPlace();
-			if (synced && !readOnly && keeper.load()) {
-				setEdited(true);
-				asker.soon();
-			}
-		});
 		const awareness = new Awareness(ydoc);
 		setState("connecting");
 		setDoc({
@@ -189,7 +177,6 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 				held: keeper.held,
 			};
 			asker.stop();
-			unwatch();
 			window.removeEventListener("pagehide", keeper.flush);
 			keeper.flush();
 			// Closed before the server said it has it: sent without the editor.

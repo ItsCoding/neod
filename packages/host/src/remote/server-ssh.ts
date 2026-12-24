@@ -8,6 +8,7 @@ import {
 	NeoError,
 	type PasswordRefusal,
 	passwordRefusalText,
+	sshResetInUse,
 	sshTrouble,
 } from "@neo/shared";
 import { remoteCommand } from "../quote.js";
@@ -870,6 +871,8 @@ function ownWords({ kind, message }: RemoteError): string {
 		return methods ? `Permission denied (${methods})` : "Permission denied";
 	}
 	if (kind !== "unreachable" && kind !== "failed") return NOT_SHOWN;
+	// kept in neod's words: without it, a reset of a connection in use reads as a drop at the first line
+	if (sshResetInUse(message)) return "client_loop: Connection reset";
 	const said = message.toLowerCase();
 	return (
 		SSH_PHRASES.find((phrase) => said.includes(phrase.toLowerCase())) ??
@@ -963,6 +966,11 @@ export function serverFailureText(
 		error.kind === "unreachable" || error.kind === "failed"
 			? sshTrouble(said ?? error.message)
 			: undefined;
+	// Without words for it the cause would be nowhere: ssh's first line, for the journal alone. Only where `said` was kept,
+	// which is never for what a server with a saved password said (`withoutServerWords`; a jump host in front of it that signs
+	// in with a key keeps its line); printable and cut (`classifySshFailure`).
+	if (said !== undefined && !trouble)
+		console.warn(`ssh to ${hopName} failed (${error.kind}): ${error.message}`);
 	if (error.kind === "unreachable" || trouble) {
 		// ssh tells no reason here, so none is given
 		if (error.hop === "from-jump")

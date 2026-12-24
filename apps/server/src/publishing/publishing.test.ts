@@ -1171,7 +1171,7 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 			baseSha256: sha256,
 		});
 		await expect(addName("blog")).rejects.toThrow(
-			/compose file of the stack cannot be read/,
+			/saved compose file of the stack cannot be read/,
 		);
 		// and what reads the stack is told, so that it does not take the empty list for the services
 		expect((await h.service.get("blog"))?.servicesUnread).toBe(true);
