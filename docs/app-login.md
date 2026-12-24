@@ -161,7 +161,7 @@ sudo neo app-login rotate-key [--now]
 The new key is listed at once and signs an hour later, so that apps have fetched it by then; the old one leaves the list a
 few minutes after that. A list you copied by hand has to be copied again within that hour. With `--now` the new key signs at
 once and the old ones are gone: an app may refuse passes until it has the new list. If neod can no longer open its key, apps
-still open, with the headers and without the pass, and the overview says so.
+still open, with the headers and without the pass, and the overview says so: `rotate-key --now` makes a new key.
 
 ## Limits
 
