@@ -343,7 +343,12 @@ export const LAYER_OPS = {
 					)
 					.max(32),
 			}),
-			z.strictObject({ ok: z.literal(false), reason: Reason }),
+			z.strictObject({
+				ok: z.literal(false),
+				reason: Reason,
+				/** It passes by itself (a copy or another operation holds the storage or a disk): box 1 waits and asks again. */
+				busy: z.literal(true).optional(),
+			}),
 		]),
 		mode: "call",
 		timeoutMs: 15 * 60_000,
@@ -367,6 +372,8 @@ export const LAYER_OPS = {
 	},
 	"vm.layer.list": {
 		args: z.strictObject({}),
+		// a call: an agent without it ends only that session, and the recovery asks every box for it
+		mode: "call",
 		result: z.strictObject({
 			layers: z
 				.array(

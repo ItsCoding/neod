@@ -116,6 +116,13 @@ export interface VmLayerDeps {
 /** Says how the layer ended when it was not the plain way; merged with what the merge says. */
 type End = { cause: LayerCause; message?: string };
 
+/** A refusal that passes by itself once the other copy is done: the run may be asked for again. */
+class PoolBusy extends NeoError {
+	constructor() {
+		super("CONFLICT", POOL_BUSY);
+	}
+}
+
 const gib = (bytes: number): string => (bytes / GIB).toFixed(1);
 const tooFull = (free: number, layers: number): string =>
 	`The disk that holds the VM pool got too full while the machine was being backed up (${gib(free)} GiB free, ${gib(layers)} GiB written meanwhile)`;
@@ -375,7 +382,7 @@ export async function keepLayer(
 					say(
 						`the machine storage could not be refreshed: ${error instanceof Error ? error.message : "?"}`,
 					);
-					throw new NeoError("CONFLICT", POOL_BUSY);
+					throw new PoolBusy();
 				});
 				const free = await deps.freeBytes();
 				const layers = await layersTake(null, free);
@@ -410,7 +417,7 @@ export async function keepLayer(
 				) {
 					await vm.endBackupSnapshot(name, run, targets, { giveUp });
 					asked = false;
-					throw new NeoError("CONFLICT", POOL_BUSY);
+					throw new PoolBusy();
 				}
 				await deps.point?.("snapshot");
 				return save({
@@ -441,6 +448,13 @@ export async function keepLayer(
 				result: "failed",
 				message: words.message,
 				ownerStep: words.ownerStep,
+				// only a refusal from before anything was made: another copy in the pool, or a disk or libvirt that is busy
+				...(!asked &&
+				!signal.aborted &&
+				(error instanceof PoolBusy ||
+					(error instanceof NeoError && error.code === "UNAVAILABLE"))
+					? { busy: true }
+					: {}),
 			});
 			return null;
 		}

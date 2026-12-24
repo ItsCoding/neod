@@ -159,9 +159,21 @@ describe("vm.layer.support", () => {
 					floorBytes: 0,
 				}),
 			).rejects.toMatchObject({ code: "UNAVAILABLE" });
+			// the layers that are there can still be looked for: nothing holds one without units
+			expect(await plain.connection.call("vm.layer.list", {})).toEqual({
+				layers: [],
+				unread: [],
+			});
 		} finally {
 			await plain.stop();
 		}
+	});
+
+	test("says the run of the unit that holds a layer of the machine right now", async () => {
+		await begin();
+		expect(
+			await call("vm.layer.support", { ...machine(), targets: ["vda"] }),
+		).toMatchObject({ ok: false, leftoverId: RUN });
 	});
 
 	test("says the run of a left-over layer, and a reason cut to its length on the box", async () => {
@@ -257,6 +269,32 @@ describe("vm.layer.begin", () => {
 			ok: false,
 			reason: expect.stringContaining("too full"),
 		});
+		expect(rig.started).toHaveLength(1);
+	});
+
+	// box 1 waits and asks again for these: nothing is wrong with the machine
+	test("a refusal that passes says it is busy, and asked again with the same id the layer is made", async () => {
+		changed.volumes = async () => {
+			throw new NeoError("INTERNAL", "pool has asynchronous jobs running");
+		};
+		expect(await begin()).toEqual({
+			ok: false,
+			reason: expect.stringContaining("another copy"),
+			busy: true,
+		});
+		delete changed.volumes;
+		expect(await begin()).toEqual(held);
+		expect(await begin()).toEqual(held);
+		expect(rig.started).toHaveLength(2);
+		expect(await end()).toMatchObject({ result: "merged", cause: "asked" });
+		expect(await onDisk()).toBe(BASE);
+	});
+
+	test("a refusal that does not pass does not say so, and its id stays used", async () => {
+		rig.free = 0;
+		expect(await begin()).not.toHaveProperty("busy");
+		rig.free = 100 * GIB;
+		expect(await begin()).toMatchObject({ ok: false });
 		expect(rig.started).toHaveLength(1);
 	});
 
@@ -761,6 +799,33 @@ describe("a box that does not know the operations", () => {
 			expect(
 				(await older.connection.request("box.ping", {})).t,
 			).toBeGreaterThan(0);
+		} finally {
+			await older.stop();
+		}
+	});
+
+	// the recovery asks every box for its layers, at the start and hourly: that must not cost the control session
+	test("the list of layers ends only that call's session too", async () => {
+		const older = await startTestBox({
+			vm: driver() as MockVm,
+			agentOps: (real) => {
+				const { "vm.layer.list": _def, ...defs } = real.defs;
+				const { "vm.layer.list": _handler, ...handlers } = real.handlers;
+				return { ...real, defs, handlers } as typeof real;
+			},
+		});
+		try {
+			let links = 0;
+			older.connection.onState(() => {
+				links += 1;
+			});
+			await expect(
+				older.connection.call("vm.layer.list", {}),
+			).rejects.toMatchObject({
+				message: expect.stringContaining("unknown operation"),
+			});
+			expect(older.connection.state.link).toBe("online");
+			expect(links).toBeLessThanOrEqual(1);
 		} finally {
 			await older.stop();
 		}

@@ -59,6 +59,8 @@ export const LayerState = z.strictObject({
 	freeBytes: z.number().int().min(0),
 	message: z.string(),
 	ownerStep: z.string(),
+	/** The layer was not made for a reason that passes: the same run may be asked for again. */
+	busy: z.boolean().optional(),
 });
 export type LayerState = z.infer<typeof LayerState>;
 

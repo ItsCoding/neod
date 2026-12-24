@@ -336,7 +336,11 @@ describe("how a held layer ends", () => {
 
 		test("no layer is made: the pool would not learn of its file", async () => {
 			const state = await keep(busy(() => true));
-			expect(state).toMatchObject({ result: "failed", disks: null });
+			expect(state).toMatchObject({
+				result: "failed",
+				disks: null,
+				busy: true,
+			});
 			expect(state.message).toMatch(/another copy/i);
 			expect(await volumes()).toEqual([BASE]);
 			expect(merges).toEqual([]);
@@ -432,6 +436,16 @@ describe("how a held layer ends", () => {
 		expect(giveUp?.()).toBe(false);
 		await clock.sleep(61_000);
 		expect(giveUp?.()).toBe(true);
+	});
+
+	test("a disk another operation holds is a refusal that passes", async () => {
+		const state = await locks.hold([volumeKey("neo-vms", BASE)], () => keep());
+		expect(state).toMatchObject({
+			result: "failed",
+			disks: null,
+			busy: true,
+		});
+		expect(merges).toEqual([]);
 	});
 
 	describe("only a try that can work is repeated", () => {

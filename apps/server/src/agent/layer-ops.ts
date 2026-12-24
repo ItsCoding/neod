@@ -247,13 +247,24 @@ export function createLayers(
 			const state = readLayerState(dir);
 			if (active && state?.phase === "held" && state.disks)
 				return { ok: true as const, disks: state.disks };
-			if (!active || (state && state.phase !== "starting"))
+			// a refusal that passes is answered once the unit is gone, so that asking again starts a new one
+			if (
+				!active ||
+				(state && state.phase !== "starting" && !passing(id))
+			)
 				return {
 					ok: false as const,
 					reason: cutReason(state?.ownerStep || state?.message || NOT_HELD),
+					...(passing(id) ? { busy: true as const } : {}),
 				};
 			await sleep();
 		}
+	}
+
+	/** A unit that made no layer for a reason that passes: nothing is left of its run, so the run may be asked for again. */
+	function passing(id: string): boolean {
+		const state = readLayerState(dirOf(id));
+		return state?.phase === "ended" && !state.disks && state.busy === true;
 	}
 
 	/** Waits for the unit's final word. Leaving (the call was cut) does not stop the merge. */
@@ -291,8 +302,15 @@ export function createLayers(
 		"vm.layer.support": async ({ name, uuid, targets }) => {
 			await targetsOf(name, uuid, targets);
 			if (!deps) return { ok: false, reason: NOT_OFFERED_TEXT };
-			if ((await liveOf(name)).length > 0)
-				return { ok: false, reason: OTHER_LAYER_TEXT };
+			const [live] = await liveOf(name);
+			if (live) {
+				const run = readLayerParams(dirOf(live))?.run;
+				return {
+					ok: false,
+					reason: OTHER_LAYER_TEXT,
+					...(run ? { leftoverId: run } : {}),
+				};
+			}
 			const found = await driver().backupSnapshotSupport(name, targets);
 			return found.ok
 				? { ok: true }
@@ -319,15 +337,20 @@ export function createLayers(
 						)
 							throw new NeoError("CONFLICT", OTHER_RUN_TEXT);
 						const state = readLayerState(dirOf(id));
-						// a unit that gave up before its layer was there: `untilHeld` says why, also to a call asked again
-						if (state?.phase === "ended" && !state.disks) return;
-						if (
-							state?.phase === "ended" ||
-							state?.phase === "merging" ||
-							!(await the().units.active(id))
-						)
-							throw new NeoError("CONFLICT", ENDED_TEXT);
-						return;
+						// a unit that gave up before its layer was there: `untilHeld` says why, also to a call asked again. One
+						// that gave up for a reason that passes is started again (nothing of the run was made)
+						if (state?.phase === "ended" && !state.disks) {
+							if (!passing(id) || (await the().units.active(id))) return;
+							rmSync(dirOf(id), { recursive: true, force: true });
+						} else {
+							if (
+								state?.phase === "ended" ||
+								state?.phase === "merging" ||
+								!(await the().units.active(id))
+							)
+								throw new NeoError("CONFLICT", ENDED_TEXT);
+							return;
+						}
 					}
 					if ((await liveOf(name)).length > 0)
 						throw new NeoError("CONFLICT", OTHER_LAYER_TEXT);
@@ -347,7 +370,7 @@ export function createLayers(
 				return await untilHeld(id, ctx.signal);
 			};
 			// a repeated call finds the unit; only a start needs the old sessions out
-			if (readLayerParams(dirOf(id))) return await begin();
+			if (readLayerParams(dirOf(id)) && !passing(id)) return await begin();
 			// said before the disks are asked for: the start of the other run may hold them in the old folder right now
 			if ((await liveOf(name)).length > 0)
 				throw new NeoError("CONFLICT", OTHER_LAYER_TEXT);
@@ -382,7 +405,8 @@ export function createLayers(
 		},
 
 		"vm.layer.list": async () => {
-			const d = the();
+			// without units nothing can hold a layer: what is there is listed all the same
+			const units = deps?.units;
 			const { layers, unread } = await driver().backupLayers();
 			return {
 				layers: await Promise.all(
@@ -390,9 +414,10 @@ export function createLayers(
 						id,
 						volume,
 						machine,
-						held:
-							(await d.units.active(id)) ||
-							(await d.units.active(mergeUnitId(id))),
+						held: units
+							? (await units.active(id)) ||
+								(await units.active(mergeUnitId(id)))
+							: false,
 					})),
 				),
 				unread: unread.slice(0, 2000),
