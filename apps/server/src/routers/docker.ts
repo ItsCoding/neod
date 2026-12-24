@@ -14,6 +14,7 @@ import {
 	ImagePullInput,
 	ImageRemoveInput,
 	ImageUpdateInput,
+	isHtmlName,
 	LogStreamInput,
 	looksSecret,
 	NeoError,
@@ -295,6 +296,12 @@ export const dockerRouter = router({
 				.mutation(({ ctx, input, signal }) =>
 					audited(ctx, "open", `${input.volume}:${input.path}`, () => {
 						panelOnly(ctx);
+						// HTML is only downloaded: the rule does not hang on the page alone
+						if (isHtmlName(input.path))
+							throw new NeoError(
+								"INVALID",
+								"An HTML file is not opened here; download it",
+							);
 						return dockerOf(ctx).volumeFiles.text(
 							input.volume,
 							input.path,

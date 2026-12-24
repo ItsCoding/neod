@@ -141,6 +141,11 @@ export const VolumeFileQuery = z.object({
 });
 export type VolumeFileQuery = z.infer<typeof VolumeFileQuery>;
 
+/** A page of HTML, by its name: a volume's is only downloaded, never opened, not even as text. */
+export function isHtmlName(name: string): boolean {
+	return /\.(html?|xhtml)$/i.test(name);
+}
+
 /** `secrets.env`, `*.key` and `id_*`, whatever the case: the names that are marked as possibly holding a secret. */
 export function looksSecret(name: string): boolean {
 	const lower = name.toLowerCase();

@@ -433,6 +433,32 @@ describe("opening a text", () => {
 		});
 	});
 
+	test("an HTML file is not opened, however its name is written: no container", async () => {
+		for (const path of [
+			"/page.html",
+			"/evil.svg.html",
+			"/PAGE.HTM",
+			"/dir/a.xhtml",
+			"/.html",
+		])
+			await expect(api().openText(file(path))).rejects.toThrow(
+				"An HTML file is not opened here; download it",
+			);
+		expect(reads()).toBe(0);
+		expect(rows()[0]).toEqual(["volume.files.open.failed", "v:/page.html"]);
+		// only those names: a text that merely talks of HTML opens
+		docker.setVolumeFiles("v", { "/html.txt": "<p>", "/a.htmlx": "<p>" });
+		for (const path of ["/html.txt", "/a.htmlx"])
+			await expect(api().openText(file(path))).resolves.toMatchObject({
+				kind: "text",
+			});
+		// and it can still be downloaded
+		docker.setVolumeFiles("v", contents);
+		await expect(
+			api().prepareDownload(file("/page.html")),
+		).resolves.toMatchObject({ name: "page.html" });
+	});
+
 	test("a folder, a link and a missing file are refused, and the failure is audited without content", async () => {
 		for (const path of ["/dir", "/link", "/nope"])
 			await expect(api().openText(file(path))).rejects.toThrow();
