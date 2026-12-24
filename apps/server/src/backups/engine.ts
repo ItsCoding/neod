@@ -46,7 +46,7 @@ import {
 	readFirmwarePending,
 } from "../jobs/firmware-pending.js";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
-import { diskProblem } from "../jobs/kinds/vm-backup-meta.js";
+import { diskProblem, diskRefusal } from "../jobs/kinds/vm-backup-meta.js";
 import {
 	dropOldDisksNote,
 	markOldDisksRecorded,
@@ -927,12 +927,11 @@ export class BackupService {
 			input.excludeDisks ?? settings.schedule?.excludeDisks ?? [],
 		);
 		const included = detail.disks.filter((d) => !exclude.has(d.target));
-		for (const disk of included)
-			if (disk.readonly || !isVmDiskPool(disk.pool) || !disk.volume)
-				throw new NeoError(
-					"CONFLICT",
-					`The disk ${disk.target} is not in neod's machine storage; leave it out of the backup`,
-				);
+		// before anything starts: never a backup that lacks a disk the owner did not leave out
+		for (const disk of included) {
+			const refusal = diskRefusal(detail.name, disk);
+			if (refusal) throw new NeoError("CONFLICT", refusal);
+		}
 		if (included.length === 0)
 			throw new NeoError(
 				"INVALID",
