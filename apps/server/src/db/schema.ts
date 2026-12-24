@@ -1009,6 +1009,8 @@ export const noteDatabase = sqliteTable("note_database", {
 	schemaAt: integer("schema_at").notNull(),
 	schemaDevice: text("schema_device").notNull().default(""),
 	updatedAt: integer("updated_at").notNull(),
+	/** What the housekeeping has seen of values without a column (`notes/db-orphans.ts`). */
+	orphans: text("orphans", { mode: "json" }).$type<unknown>(),
 });
 
 export const noteEntry = sqliteTable(
@@ -1073,6 +1075,7 @@ export const noteDatabaseVersion = sqliteTable(
 			enum: ["edit", "deletion", "restore"],
 		}).notNull(),
 		name: text("name"),
+		unnamedAt: integer("unnamed_at"),
 		content: blob("content", { mode: "buffer" }).notNull(),
 		sha256: text("sha256").notNull(),
 		size: integer("size").notNull(),

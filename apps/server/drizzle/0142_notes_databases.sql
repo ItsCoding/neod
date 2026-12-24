@@ -8,7 +8,9 @@ CREATE TABLE IF NOT EXISTS `note_database` (
 	`rev` integer NOT NULL DEFAULT 0,
 	`schema_at` integer NOT NULL,
 	`schema_device` text NOT NULL DEFAULT '',
-	`updated_at` integer NOT NULL
+	`updated_at` integer NOT NULL,
+	-- JSON: for how long the housekeeping has seen values of columns that nobody knows
+	`orphans` text
 );
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS `note_entry` (
@@ -61,6 +63,8 @@ CREATE TABLE IF NOT EXISTS `note_database_version` (
 	`device` text NOT NULL DEFAULT '',
 	`reason` text NOT NULL,
 	`name` text,
+	-- when its name was taken away
+	`unnamed_at` integer,
 	`content` blob NOT NULL,
 	`sha256` text NOT NULL,
 	`size` integer NOT NULL
