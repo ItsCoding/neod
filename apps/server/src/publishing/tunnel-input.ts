@@ -95,13 +95,15 @@ function behindAccess(row: typeof publicHostname.$inferSelect): boolean {
 }
 
 /**
- * A stack's or a machine's name with a policy behind Access, whether or not Cloudflare has its application yet: with
- * sign-in to apps neod is asked about each request to it, and refuses where it cannot check.
+ * A stack's or a machine's name with a policy behind Access (or a told one whose policy neod cannot read), whether or
+ * not Cloudflare has its application yet: with sign-in to apps neod is asked about each request to it, and refuses where
+ * it cannot check.
  */
 function askedAbout(db: Db, row: typeof publicHostname.$inferSelect) {
 	const policy = AccessPolicy.safeParse(row.access);
-	return policy.success && policy.data.mode === "access"
-		? { check: { tellApp: publicName(db, row.id).tellApp } }
+	const { tellApp } = publicName(db, row.id);
+	return (policy.success ? policy.data.mode === "access" : tellApp)
+		? { check: { tellApp } }
 		: {};
 }
 

@@ -195,6 +195,9 @@ export function createAccessAudiences(o: AccessAudiencesOptions) {
 		}
 		return running;
 	};
-	/** The names whose last read failed, by row id. */
-	return Object.assign(audienceOf, { failing: () => [...failed.keys()] });
+	/** `failing`: the names whose last read failed, by row id. `kept`: what was read for this application before. */
+	return Object.assign(audienceOf, {
+		failing: () => [...failed.keys()],
+		kept,
+	});
 }

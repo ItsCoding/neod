@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
@@ -164,6 +164,44 @@ describe("the audience of a public name's Access application", () => {
 		const other = await add("music2");
 		secrets.delete(TOKEN_SECRET);
 		expect(await svc.accessFor(other.id)).toBeNull();
+	});
+
+	test("is still checked against once the token is gone", async () => {
+		const name = await add();
+		const aud = (await svc.accessFor(name.id))?.aud;
+		await svc.removeToken();
+		expect((await build().accessFor(name.id))?.aud).toBe(aud);
+		expect(svc.unreadableNames()).toEqual([]);
+	});
+
+	test("a name that cannot be checked is listed, also before anybody has asked for it", async () => {
+		const name = await add();
+		await svc.removeToken();
+		expect(svc.unreadableNames()).toEqual([name.id]);
+		await svc.setToken(TOKEN);
+		expect(svc.unreadableNames()).toEqual([]);
+		db.update(publicHostname)
+			.set({ accessAppId: null })
+			.where(eq(publicHostname.id, name.id))
+			.run();
+		expect(svc.unreadableNames()).toEqual([name.id]);
+		// a name the tunnel does not serve is not one neod is asked about
+		db.update(publicHostname)
+			.set({ dnsState: "conflict" })
+			.where(eq(publicHostname.id, name.id))
+			.run();
+		expect(svc.unreadableNames()).toEqual([]);
+	});
+
+	test("a failed read is tried again by the notice itself, which then goes", async () => {
+		const name = await add();
+		for (let i = 0; i < 10; i++)
+			fake.failNext.push({ method: "GET", path: "/access/apps/" });
+		expect(await svc.accessFor(name.id)).toBeNull();
+		fake.failNext.length = 0;
+		now += AUD_RETRY_MS + 1;
+		expect(svc.unreadableNames()).toEqual([name.id]);
+		await vi.waitFor(() => expect(svc.unreadableNames()).toEqual([]));
 	});
 
 	test("there is none without a team", async () => {

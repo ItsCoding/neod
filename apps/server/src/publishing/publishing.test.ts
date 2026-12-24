@@ -1919,6 +1919,22 @@ describe("tunnelInput", { timeout: 30_000 }, () => {
 			leftover: undefined,
 			odd: undefined,
 		});
+		// a told name whose stored policy neod cannot read is not served past neod: it is asked, and refuses
+		h.db
+			.insert(appPublic)
+			.values({ hostnameId: "odd.example.test", tellApp: true })
+			.run();
+		const told = tunnelInput({
+			db: h.db,
+			store: h.service.store,
+			ipam,
+			port: 8444,
+			ingressPort: 8091,
+			machineRoute: () => null,
+		});
+		expect(
+			told?.routes.find((r) => r.host === "odd.example.test")?.check,
+		).toEqual({ tellApp: true });
 	});
 
 	test("is built from the enabled rows: a stack name to its address, the hooks and the panel to the ingress", async () => {

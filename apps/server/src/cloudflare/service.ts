@@ -696,7 +696,8 @@ export class CloudflareService {
 
 	/**
 	 * What a pass of Cloudflare for this public name is checked against: the audience of its own Access application and
-	 * the team's keys. Null without a team, a token or an application, and while the audience cannot be read.
+	 * the team's keys. Null without a team or an application, and while the audience cannot be read. The token is needed
+	 * to read it once; what was read is kept.
 	 */
 	async accessFor(
 		hostnameId: string,
@@ -706,16 +707,35 @@ export class CloudflareService {
 			.from(publicHostname)
 			.where(eq(publicHostname.id, hostnameId))
 			.get();
-		if (!row?.accessAppId || !this.hasToken) return null;
+		if (!row?.accessAppId) return null;
 		const verifier = this.verifier();
 		if (!verifier) return null;
 		const aud = await this.audiences(hostnameId, row.accessAppId);
 		return aud ? { aud, verifier } : null;
 	}
 
-	/** The public names whose Access application neod could not read, by row id: it refuses their visitors. */
+	/**
+	 * The public names neod is asked about and cannot check, by row id: it refuses their visitors. A read that failed is
+	 * tried again here on its own rhythm, so that the notice goes once the application can be read.
+	 */
 	unreadableNames(): string[] {
-		return this.audiences.failing();
+		const team = this.verifier() !== null;
+		const failing = new Set(this.audiences.failing());
+		return this.rows()
+			.filter((row) => {
+				// (the names the tunnel serves, of those neod is asked about)
+				if (!row.enabled || row.dnsState === "conflict") return false;
+				if (row.kind !== "stack" && row.kind !== "machine") return false;
+				if (AccessPolicy.safeParse(row.access).data?.mode !== "access")
+					return false;
+				if (!team || !row.accessAppId) return true;
+				if (this.audiences.kept(row.id, row.accessAppId)) return false;
+				if (!this.hasToken) return true;
+				if (!failing.has(row.id)) return false;
+				void this.audiences(row.id, row.accessAppId);
+				return true;
+			})
+			.map((row) => row.id);
 	}
 
 	private verifier(): JwtVerifier | null {
