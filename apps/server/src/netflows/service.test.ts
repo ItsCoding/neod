@@ -853,6 +853,18 @@ describe("upkeep", () => {
 		});
 	});
 
+	// nobody waits for the check the start makes: a rejection that leaves it ends neod
+	test("a location update that cannot be asked for at the start is reported", async () => {
+		const s = setup({
+			startGeoipUpdate: async () => {
+				throw new Error("the database is locked");
+			},
+		});
+		await s.service.enable();
+		await tick();
+		expect(s.errors.map(String)).toContain("Error: the database is locked");
+	});
+
 	test("without a job service 'Update now' says it is not available", async () => {
 		const s = setup();
 		await expect(s.service.geoipUpdate()).rejects.toThrow("not available");
