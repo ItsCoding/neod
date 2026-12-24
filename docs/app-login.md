@@ -60,6 +60,5 @@ The gateway removes whatever a visitor sends under these names himself, in every
 - **Public names are their own door.** A public name of the same app does not ask for this sign-in; who may use it is set
   where the public name is.
 - **neod must be running.** While it is down, addresses with sign-in are closed.
-- **Many cookies.** Apps on neighbouring names can set cookies for the whole zone. On your home network and Tailscale the
-  panel and the sign-in address take up to 64 KiB of request headers; past that they answer with a page that removes neod's
-  own cookies.
+- **Request headers.** With sign-in to apps the panel and the sign-in address take up to 64 KiB of request headers. Past
+  that they answer with a page, which removes neod's own cookies there when cookies are what filled the headers.

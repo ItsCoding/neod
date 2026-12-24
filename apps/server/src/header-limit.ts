@@ -2,9 +2,8 @@ import { STATUS_CODES } from "node:http";
 import type { Socket } from "node:net";
 import { INSECURE_SESSION_COOKIE, SESSION_COOKIE } from "./auth/sessions.js";
 
-// How much a request may carry in its headers on the panel and the sign-in host. An app on a neighbour name can set
-// cookies for the whole zone, and the browser then sends them here too, so Node's 16 KiB is soon used up and the panel
-// would be out of reach with a bare error until somebody cleared the browser by hand.
+// How much a request may carry in its headers on the panel and the sign-in host with sign-in to apps (64 KiB), and what
+// is answered past it: a page, which removes neod's cookies there when cookies are what filled the headers.
 
 export const MAX_HEADER_BYTES = 64 * 1024;
 

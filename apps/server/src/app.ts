@@ -390,7 +390,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		forceCloseConnections: true,
 		// A foreign domain may have a name of 200 non-ASCII characters; encoded in a path it is far over the default 100.
 		routerOptions: { maxParamLength: 4096 },
-		// apps on neighbour names, and their cookies, are what sign-in to apps is about: without it Node's own limit stays
+		// the larger limit and its page come with sign-in to apps
 		...(config.features.includes("app-login")
 			? headerLimit(PANEL_COOKIES)
 			: {}),

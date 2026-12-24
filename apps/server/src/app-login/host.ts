@@ -25,7 +25,6 @@ import type { AppLoginState, AppSignIn } from "./state.js";
 
 /** `X-Neo-Listener` as Caddy writes it on the sign-in host's route. */
 export const APP_LOGIN_LISTENER = "app-login";
-/** A neighbour app can set cookies for the whole domain: Node's 16 KiB would turn every request into an error. */
 
 const HOP_MAX_AGE_S = 10 * 60;
 const WAY_MAX_AGE_S = 180 * 24 * 60 * 60;

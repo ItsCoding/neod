@@ -313,10 +313,7 @@ function reverseProxy(
 	return handler;
 }
 
-/**
- * Browsers keep to https for this host from then on: a visitor of the home network cannot answer the plain request with a
- * page of their own. This host only: the apps and the rest of the domain are the owner's business.
- */
+/** Browsers keep to https for this host from then on. This host only. */
 const HSTS = {
 	handler: "headers",
 	response: {

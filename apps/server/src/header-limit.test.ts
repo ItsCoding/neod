@@ -10,9 +10,8 @@ import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import { createIngressApp } from "./ingress/app.js";
 
-// An app on a neighbour name can set cookies for the whole zone, and the browser sends them to the panel and the sign-in
-// host too. Both take 64 KiB of request headers; past that the answer is a page that says so and removes neod's own
-// cookies there, not a bare error.
+// The panel and the sign-in host take 64 KiB of request headers with sign-in to apps. Past that the answer is a page that
+// says so and removes neod's own cookies there.
 
 const open: { close(): Promise<unknown> | unknown }[] = [];
 afterEach(async () => {
@@ -116,14 +115,14 @@ const hosts: [string, () => Promise<number>, string, string[]][] = [
 ];
 
 describe.each(hosts)("%s", (_name, start, path, cookies) => {
-	test("takes a large cookie header from neighbour apps", async () => {
+	test("takes a cookie header of 60 KiB", async () => {
 		const answer = await send(await start(), get(path, jar(15)));
 		expect(status(answer)).not.toContain("431");
 		expect(status(answer)).toMatch(/^HTTP\/1\.1 \d{3} /);
 	});
 
 	// 180 cookies of 4 KiB: what one browser keeps for one domain at the most.
-	test("answers a full cookie jar with a page that removes neod's own cookies", async () => {
+	test("answers cookies past the limit with a page that removes neod's own", async () => {
 		const answer = await send(await start(), get(path, jar(180)));
 		expect(status(answer)).toBe("HTTP/1.1 431 Request Header Fields Too Large");
 		expect(setCookies(answer).map((c) => c.split("=")[0])).toEqual(cookies);
