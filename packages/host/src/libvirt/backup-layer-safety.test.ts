@@ -70,6 +70,8 @@ function libvirtd() {
 		/** Runs on every wait of neod: a test lets libvirtd finish late here. */
 		onWait: (n: number) => void;
 		unreadable: string | null;
+		/** A volume libvirt answers about with an error that is not "no such volume". */
+		broken?: string;
 	} = { snapshot: "ok", start: "ok", onWait: () => {}, unreadable: null };
 	let waits = 0;
 
@@ -156,6 +158,8 @@ function libvirtd() {
 		if (command === "vol-dumpxml") {
 			// by name in the machine pool, or by path: any pool that knows the file answers
 			const key = flag("--vol").replace(`${DIR}/`, "");
+			if (behaviour.broken === key)
+				return fail("error: cannot open volume: Permission denied\n");
 			const volume = hidden.has(key) ? undefined : volumes.get(key);
 			if (!volume) return fail("error: Storage volume not found\n");
 			const under = volume.backing?.startsWith(".")
@@ -648,6 +652,16 @@ describe("a machine whose disk files cannot be followed to the end", () => {
 		expect(await drop(setup({ active: OUT }, undefined, written()))).toEqual({
 			unread: ["db"],
 		});
+	});
+
+	test("a file outside the pool that libvirt cannot open does not stop the look", async () => {
+		const l = setup({ active: OUT });
+		l.behaviour.broken = OUT;
+		expect(await drop(l)).toEqual({ unread: ["db"] });
+		// a file of the machine pool that cannot be asked about still ends it
+		l.behaviour.broken = "web-disk0.qcow2";
+		l.add("other", { live: { active: BASE, chain: [] } });
+		await expect(drop(l)).rejects.toMatchObject({ code: "UNAVAILABLE" });
 	});
 
 	test("a file another pool knows says what it leans on", async () => {

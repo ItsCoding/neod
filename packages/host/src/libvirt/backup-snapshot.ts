@@ -279,7 +279,9 @@ export function createBackupSnapshot(
 			raw = await dump();
 		}
 		if (raw.code !== 0) {
-			if (NO_VOLUME.test(raw.stderr)) return undefined;
+			// outside the machine pool no error stops the other layers: the machine that uses the file is named as unread
+			if (NO_VOLUME.test(raw.stderr) || !path.startsWith(`${dir}/`))
+				return undefined;
 			throw new NeoError(
 				"UNAVAILABLE",
 				`libvirt cannot say what ${basename(path)} leans on; no layer was touched`,
@@ -681,7 +683,8 @@ export function createBackupSnapshot(
 				ref,
 				id,
 				stopped ? "stopped" : "live",
-				stopped || leftPaused,
+				// a machine neod left paused is not one to start
+				stopped,
 			);
 			// otherwise a mark means nothing any more: the machine is off, or its owner runs it
 			if (marked && !leftPaused && !(stopped && layers.length > 0))
