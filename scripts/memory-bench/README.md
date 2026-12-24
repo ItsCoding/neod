@@ -158,6 +158,19 @@ their order (`WORDS` in `engines/settings.mjs`, the rule in `lib/words.mjs`). Wi
 is measured beside the default, and `compare-words` says how much of what one common index finds with `plain` each engine
 and way finds (`results/words-agreement.json`).
 
+The million is measured unattended, so everything has a time limit. A step of one engine that takes longer is noted in
+`unfinished` of its result ("not finished after N minutes") and the next step follows (`MEMORY_BENCH_<STEP>_MINUTES`, the
+steps and their minutes are `MINUTES` in `bench-engine.mjs`); without the load or the index there is nothing to measure,
+and the result says so. A row of searches ends after `MEMORY_BENCH_ROW_MINUTES` (10) and says how many it did. A container
+that runs longer than `MEMORY_BENCH_ENGINE_MINUTES` (300) is ended; its partial result stays. `run.sh` stops at a stage
+that fails, so run the engines one call at a time:
+
+```sh
+for stage in sqlite-vec sqlite-per-project vec1-per-project lancedb qdrant zvec-per-project compare-words; do
+	sh scripts/memory-bench/run.sh "$stage"
+done
+```
+
 The index is built anew in `engines/<name>/` of the data folder. `results/exact.json` holds the exact neighbours all engines
 are compared with, `results/engine-<name>.partial.json` what was measured before a run died. A stored result is only used again
 for the same input, settings and code; otherwise it is renamed to `.previous.json`. All index and search settings, with their

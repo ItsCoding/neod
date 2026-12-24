@@ -178,6 +178,30 @@ describe("run.sh for the databases", () => {
 		expect(runs()[0]).toContain("node compare-words.mjs");
 		expect(runs()[0]).toContain("--network none");
 	});
+	test("ends an engine that takes longer than its time, and says so", () => {
+		// A docker whose measuring container never ends.
+		put(
+			"bin/docker",
+			`#!/bin/sh\ncase "$1 $*" in run*bench-engine*) exec sleep 30 ;; esac\n`,
+		);
+		chmodSync(join(dir, "bin/docker"), 0o755);
+		const ran = spawnSync("sh", [script, "qdrant"], {
+			encoding: "utf8",
+			env: {
+				...process.env,
+				PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+				MEMORY_BENCH_DIR: join(dir, "data"),
+				MEMORY_BENCH_ENGINE_MINUTES: "0.01",
+			},
+		});
+		// The next stage can run.
+		expect(ran.status).toBe(0);
+		expect(
+			JSON.parse(
+				readFileSync(join(dir, "data/results/engine-qdrant.json"), "utf8"),
+			),
+		).toEqual({ failed: "not finished after 0.01 minutes" });
+	});
 	test("tests the databases under the limits and without network", () => {
 		expect(run("test-engines").status).toBe(0);
 		expect(runs()[0]).toContain("--network none");

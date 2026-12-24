@@ -69,6 +69,7 @@ fetching() {
 # measure <result> <command>...: a container with the limits and without network. The command stores results/<result>.json
 # through runStage. When the kernel killed it for its memory, that is its result: written here, so that no table ever shows a
 # gap or the number of an earlier run.
+before=
 measure() {
 	result=$1
 	shift
@@ -77,7 +78,7 @@ measure() {
 	status=0
 	# $LIMITS is a list of words.
 	# shellcheck disable=SC2086
-	docker run --name "$container" --init $LIMITS --user "$(id -u):$(id -g)" -e HOME=/tmp -e MEMORY_BENCH_DIR=/data \
+	$before docker run --name "$container" --init $LIMITS --user "$(id -u):$(id -g)" -e HOME=/tmp -e MEMORY_BENCH_DIR=/data \
 		-v "$data:/data" "$IMAGE" "$@" || status=$?
 	killed=$(docker inspect -f '{{.State.OOMKilled}}' "$container" 2>/dev/null) || killed=false
 	docker rm -f "$container" >/dev/null 2>&1 || true
@@ -91,6 +92,27 @@ measure() {
 	return "$status"
 }
 
+# As `measure`, but a container that runs longer than its time is ended, and that is its result: the million is measured at
+# night, and one engine must not take it all. The harness limits each of its steps itself (bench-engine.mjs); this is for
+# what that cannot end. What was measured until then stays in results/<result>.partial.json.
+measure_engine() {
+	minutes=${MEMORY_BENCH_ENGINE_MINUTES:-300}
+	before="timeout -k 60 ${minutes}m"
+	ended=0
+	measure "$@" || ended=$?
+	before=
+	# 124: the time was up; 137: it had to be killed.
+	case $ended in
+	124 | 137)
+		mkdir -p "$data/results"
+		printf '{"failed":"not finished after %s minutes"}\n' "$minutes" >"$data/results/$1.json"
+		echo "$1: not finished after $minutes minutes" >&2
+		return 0
+		;;
+	esac
+	return "$ended"
+}
+
 # The databases, after the stage that makes the vectors. `test-engines` tries each with 500 made-up pieces; each other stage
 # measures one, with the million pieces, in its own container: run one at a time, on a machine that does nothing else.
 STAGES="$STAGES test-engines lancedb qdrant sqlite-vec sqlite-per-project vec1-per-project zvec-per-project compare-words"
@@ -100,17 +122,20 @@ stage_test_engines() {
 	# shellcheck disable=SC2086
 	docker run --rm --init $LIMITS --user "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" node --test --test-concurrency=1 test/
 }
-stage_lancedb() { measure engine-lancedb node bench-engine.mjs lancedb; }
-stage_qdrant() { measure engine-qdrant node bench-engine.mjs qdrant; }
+stage_lancedb() { measure_engine engine-lancedb node bench-engine.mjs lancedb; }
+stage_qdrant() { measure_engine engine-qdrant node bench-engine.mjs qdrant; }
 # Exact search, and the small form: 1 bit, then ranked again.
 stage_sqlite_vec() {
-	measure engine-sqlite-vec node bench-engine.mjs sqlite-vec
-	measure engine-sqlite-vec-bit node bench-engine.mjs sqlite-vec-bit
+	# The second form is measured also when the first fails.
+	first=0
+	measure_engine engine-sqlite-vec node bench-engine.mjs sqlite-vec || first=$?
+	measure_engine engine-sqlite-vec-bit node bench-engine.mjs sqlite-vec-bit
+	return "$first"
 }
 # One database (collection) for each project.
-stage_sqlite_per_project() { measure engine-sqlite-per-project node bench-engine.mjs sqlite-per-project; }
-stage_vec1_per_project() { measure engine-vec1-per-project node bench-engine.mjs vec1-per-project; }
-stage_zvec_per_project() { measure engine-zvec-per-project node bench-engine.mjs zvec-per-project; }
+stage_sqlite_per_project() { measure_engine engine-sqlite-per-project node bench-engine.mjs sqlite-per-project; }
+stage_vec1_per_project() { measure_engine engine-vec1-per-project node bench-engine.mjs vec1-per-project; }
+stage_zvec_per_project() { measure_engine engine-zvec-per-project node bench-engine.mjs zvec-per-project; }
 # How much of what one common index finds by words each stored result finds; run after the databases.
 stage_compare_words() {
 	# $LIMITS is a list of words.

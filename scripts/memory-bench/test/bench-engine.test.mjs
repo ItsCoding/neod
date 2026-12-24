@@ -82,7 +82,7 @@ describe("bench-engine.mjs", () => {
 	});
 	after(() => rmSync(data, { recursive: true, force: true }));
 
-	const run = (engine) => {
+	const run = (engine, more = {}) => {
 		const ran = spawnSync(process.execPath, [BENCH, engine], {
 			encoding: "utf8",
 			env: {
@@ -97,6 +97,7 @@ describe("bench-engine.mjs", () => {
 				MEMORY_BENCH_MANY: "10",
 				MEMORY_BENCH_MANY_PIECES: "20",
 				MEMORY_BENCH_MANY_SECONDS: "5",
+				...more,
 			},
 		});
 		assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
@@ -179,6 +180,53 @@ describe("bench-engine.mjs", () => {
 			// LanceDB stores text compressed, so its proof is that no file from before is left.
 			if (engine === "lancedb") assert.equal(result.delete.filesKept, 0);
 		});
+
+	// A limit of 0 minutes is one that is over at once.
+	test("notes a step that takes too long and goes on with the next", () => {
+		rmSync(join(data, "results/engine-sqlite-per-project.json"), {
+			force: true,
+		});
+		const result = run("sqlite-per-project", {
+			MEMORY_BENCH_REBUILD_MINUTES: "0",
+			MEMORY_BENCH_ADDING_MINUTES: "0",
+			MEMORY_BENCH_MANY_MINUTES: "0",
+			// A row of searches ends after this long, but not before the third.
+			MEMORY_BENCH_ROW_MINUTES: "0",
+		});
+		assert.equal(result.failed, undefined);
+		assert.deepEqual(result.unfinished, {
+			adding: "not finished after 0 minutes",
+			rebuild: "not finished after 0 minutes",
+			many: "not finished after 0 minutes",
+		});
+		assert.equal(result.search.meaning.all.searches, 3);
+		assert.equal(result.wordWays.plain.all.searches, 3);
+		assert.ok(result.found10.all.searches > 0);
+		// The steps after an unfinished one ran.
+		assert.equal(result.delete.markerGone, true);
+		assert.equal(
+			result.manyProjects.notFinished,
+			"not finished after 0 minutes",
+		);
+	});
+
+	test("says why nothing came of an engine whose loading takes too long", () => {
+		const ran = spawnSync(process.execPath, [BENCH, "vec1-per-project"], {
+			encoding: "utf8",
+			env: {
+				...process.env,
+				MEMORY_BENCH_DIR: data,
+				MEMORY_BENCH_QUERIES: join(data, "queries.json"),
+				MEMORY_BENCH_SEARCHES: "12",
+				MEMORY_BENCH_LOAD_MINUTES: "0",
+			},
+		});
+		assert.equal(ran.status, 1);
+		const result = JSON.parse(
+			readFileSync(join(data, "results/engine-vec1-per-project.json"), "utf8"),
+		);
+		assert.equal(result.failed, "load: not finished after 0 minutes");
+	});
 
 	test("says how much of the common index's words each engine finds", () => {
 		const ran = spawnSync(process.execPath, [COMPARE], {

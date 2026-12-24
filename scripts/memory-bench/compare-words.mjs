@@ -22,7 +22,7 @@ const shared = (found, count) => {
 	const shares = wanted
 		.slice(0, count)
 		.flatMap((ids, i) =>
-			ids.length
+			ids.length && found[i]
 				? [ids.filter((id) => found[i].includes(id)).length / ids.length]
 				: [],
 		);

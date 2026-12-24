@@ -114,6 +114,26 @@ const SOME_SEARCHES = 50;
 // An engine that takes a second to open every closed project would search for hours: a row of searches among the many
 // projects ends after this long, but not before the third.
 const MANY_SECONDS = setting("MANY_SECONDS", 30);
+// The million is measured at night, and one slow step must not take it all: the minutes each step may take
+// (MEMORY_BENCH_<STEP>_MINUTES). Without the load or the index there is nothing to measure; any other step that is not
+// done in time is noted in `unfinished`, and the next one follows.
+const MINUTES = {
+	load: 90,
+	index: 90,
+	cold: 15,
+	searches: 90,
+	ways: 45,
+	first: 15,
+	all: 20,
+	adding: 20,
+	rebuild: 30,
+	delete: 15,
+	many: 45,
+};
+const minutesOf = (step) =>
+	setting(`${step.toUpperCase()}_MINUTES`, MINUTES[step]);
+// One row of searches (one kind with one filter) ends after this long, but not before the third, and says how many it did.
+const ROW_MINUTES = setting("ROW_MINUTES", 10);
 const queriesFile =
 	process.env.MEMORY_BENCH_QUERIES ??
 	new URL("./queries.json", import.meta.url);
@@ -159,6 +179,7 @@ const fingerprintOf = (input) =>
 	hashOf([
 		input,
 		[WARMUP, IDLE_SECONDS, ADDED, MANY, MANY_PIECES, MANY_SECONDS],
+		[ROW_MINUTES, Object.keys(MINUTES).map(minutesOf)],
 		[
 			"bench-engine.mjs",
 			"engines/settings.mjs",
@@ -226,11 +247,62 @@ const average = (numbers) =>
 		? round(numbers.reduce((a, b) => a + b, 0) / numbers.length, 4)
 		: null;
 
+/**
+ * Runs `work(over)`, but no longer than the step's minutes. Then the engine's processes are ended, `over()` tells a loop
+ * that still runs to stop, and the message that says so is returned.
+ */
+const limited = async (state, step, work) => {
+	const minutes = minutesOf(step);
+	let over = minutes <= 0;
+	if (!over) {
+		const running = work(() => over);
+		// Looked at through the race; once it has lost, its failure says nothing new.
+		running.catch(() => {});
+		let timer;
+		const overdue = new Promise((resolve) => {
+			timer = setTimeout(() => {
+				over = true;
+				resolve();
+			}, minutes * 60_000);
+		});
+		await Promise.race([running, overdue]).finally(() => clearTimeout(timer));
+		if (!over) return undefined;
+	}
+	for (const pid of state.engine.pids())
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {
+			// Gone already.
+		}
+	await state.engine.close().catch(() => {});
+	return `not finished after ${minutes} minutes`;
+};
+
+/** Searches one after the other with `ask`: their times, and the ids each found. */
+const rowOf = async (searches, ask, over) => {
+	const times = [];
+	const found = [];
+	const until = performance.now() + ROW_MINUTES * 60_000;
+	for (const search of searches) {
+		if (over() || (times.length >= 3 && performance.now() > until)) break;
+		const [ms, hits] = await timed(() => ask(search));
+		times.push(ms);
+		found.push(hits.map((hit) => hit.id));
+	}
+	return { times: { ...timesOf(times), searches: times.length }, found };
+};
+
+const warmUp = async (searches, ask, over) => {
+	const until = performance.now() + (ROW_MINUTES * 60_000) / 10;
+	for (let i = 0; i < WARMUP && !over() && performance.now() < until; i++)
+		await ask(searches[i % searches.length]);
+};
+
 /** The share of each list of `wanted` that the list of `found` at the same place has, on average. */
 const sharedWith = (found, wanted) =>
 	average(
 		wanted.flatMap((ids, i) =>
-			ids.length
+			ids.length && found[i]
 				? [ids.filter((id) => found[i].includes(id)).length / ids.length]
 				: [],
 		),
@@ -239,7 +311,15 @@ const sharedWith = (found, wanted) =>
 const sized = (paths) => ({ ...sizeOf(paths), files: listFiles(paths).length });
 
 /** Loads the first pieces as many small projects, and measures what their number costs. */
-async function manyProjects({ state, files, vectors, searches, dims }) {
+async function manyProjects({
+	into,
+	state,
+	files,
+	vectors,
+	searches,
+	dims,
+	over,
+}) {
 	const count = Math.min(MANY * MANY_PIECES, files.prepared.pieces);
 	const dir = join(data, "engines", `${name}-many`);
 	rmSync(dir, { recursive: true, force: true });
@@ -249,16 +329,18 @@ async function manyProjects({ state, files, vectors, searches, dims }) {
 		return state.engine;
 	};
 	let engine = await openEngine();
-	const many = {
+	// Filled as it goes, so that what was measured stays when it takes too long.
+	into.manyProjects = {
 		projects: Math.ceil(count / MANY_PIECES),
 		pieces: count,
 	};
+	const many = into.manyProjects;
 
 	const chunk = vectors.read(0, count);
 	let started = performance.now();
 	let batch = [];
 	for await (const piece of readPieces(files.piecesFile)) {
-		if (piece.id >= count) break;
+		if (piece.id >= count || over()) break;
 		const { id, kind, time, text } = piece;
 		batch.push({
 			id,
@@ -312,7 +394,7 @@ async function manyProjects({ state, files, vectors, searches, dims }) {
 			const times = [];
 			const until = performance.now() + MANY_SECONDS * 1000;
 			for (const search of some) {
-				if (times.length >= 3 && performance.now() > until) break;
+				if (over() || (times.length >= 3 && performance.now() > until)) break;
 				times.push((await timed(() => run[kind](search, filter)))[0]);
 			}
 			many[key][kind] = { searches: times.length, ...timesOf(times) };
@@ -326,18 +408,18 @@ async function manyProjects({ state, files, vectors, searches, dims }) {
 	await engine.compact();
 	many.deleteMs = round(performance.now() - started, 2);
 	await engine.close();
-	rmSync(dir, { recursive: true, force: true });
-	return many;
 }
 
 async function measure(result, state) {
-	const phase = (next) => {
-		state.phase = next;
-		// What is measured so far stays readable when a later step dies.
+	// What is measured so far stays readable when a later step dies.
+	const save = () =>
 		writeFileSync(
 			join(data, "results", `engine-${name}.partial.json`),
-			JSON.stringify({ ...result, next }, null, "\t"),
+			JSON.stringify({ ...result, next: state.phase }, null, "\t"),
 		);
+	const phase = (next) => {
+		state.phase = next;
+		save();
 		log(next);
 	};
 
@@ -384,6 +466,23 @@ async function measure(result, state) {
 	let engine = await openEngine();
 	const pids = () => engine.pids();
 	result.memory = {};
+	result.unfinished = {};
+	/** A step the run can do without: noted when it takes too long, and the engine is opened again for the next. */
+	const step = async (key, work) => {
+		const message = await limited(state, key, work);
+		if (message) {
+			result.unfinished[key] = message;
+			log(`${key}: ${message}`);
+			engine = await openEngine();
+		}
+		save();
+		return message;
+	};
+	/** A step without which there is nothing to measure. */
+	const needed = async (key, work) => {
+		const message = await limited(state, key, work);
+		if (message) throw new Error(`${key}: ${message}`);
+	};
 
 	phase("load");
 	const marker = markerRow(rows, dims, 0);
@@ -399,32 +498,35 @@ async function measure(result, state) {
 	const loadStarted = performance.now();
 	let chunk;
 	let marked = false;
-	for await (const piece of readPieces(files.piecesFile)) {
-		const at = piece.id % LOAD_BATCH;
-		if (at === 0)
-			chunk = vectors.read(piece.id, Math.min(LOAD_BATCH, rows - piece.id));
-		const { id, project, kind, time, text } = piece;
-		batch.push({
-			id,
-			project,
-			kind,
-			time,
-			text,
-			vector: chunk.subarray(at * dims, (at + 1) * dims),
-		});
-		if (project !== DELETED) {
-			// Only texts that no other project holds prove anything.
-			for (const slice of inputs.slices)
-				if (text.includes(slice)) inputs.slices.delete(slice);
-		} else if (!marked) {
-			batch.push({ ...marker, time });
-			marked = true;
+	await needed("load", async (over) => {
+		for await (const piece of readPieces(files.piecesFile)) {
+			if (over()) return;
+			const at = piece.id % LOAD_BATCH;
+			if (at === 0)
+				chunk = vectors.read(piece.id, Math.min(LOAD_BATCH, rows - piece.id));
+			const { id, project, kind, time, text } = piece;
+			batch.push({
+				id,
+				project,
+				kind,
+				time,
+				text,
+				vector: chunk.subarray(at * dims, (at + 1) * dims),
+			});
+			if (project !== DELETED) {
+				// Only texts that no other project holds prove anything.
+				for (const slice of inputs.slices)
+					if (text.includes(slice)) inputs.slices.delete(slice);
+			} else if (!marked) {
+				batch.push({ ...marker, time });
+				marked = true;
+			}
+			if (batch.length >= LOAD_BATCH) await flush();
+			if (id % 100_000 === 99_999) log(`${id + 1} pieces loaded`);
 		}
-		if (batch.length >= LOAD_BATCH) await flush();
-		if (id % 100_000 === 99_999) log(`${id + 1} pieces loaded`);
-	}
-	if (!marked) batch.push(marker);
-	await flush();
+		if (!marked) batch.push(marker);
+		await flush();
+	});
 	result.load = {
 		// Time inside the engine; `wallSeconds` also has the reading of the files.
 		seconds: round(inserting, 2),
@@ -436,11 +538,13 @@ async function measure(result, state) {
 	phase("index");
 	watch = watchMemory(pids);
 	let started = performance.now();
-	await engine.buildIndex();
-	result.index = { seconds: round(secondsSince(started), 2) };
-	result.memory.index = watch.stop();
-	result.disk = sized(engine.diskPaths());
-	result.info = await engine.info();
+	await needed("index", async () => {
+		await engine.buildIndex();
+		result.index = { seconds: round(secondsSince(started), 2) };
+		result.memory.index = watch.stop();
+		result.disk = sized(engine.diskPaths());
+		result.info = await engine.info();
+	});
 
 	const run = {
 		words: (search, filter) => engine.searchText(search.text, 10, filter),
@@ -452,73 +556,78 @@ async function measure(result, state) {
 	phase("cold searches");
 	result.search = { words: {}, meaning: {}, both: {} };
 	const starts = [];
-	let next = 0;
-	for (const kind of KINDS)
-		for (const [filterName, filter] of Object.entries(FILTERS)) {
-			await engine.close();
-			dropCache(engine.diskPaths());
-			started = performance.now();
-			engine = await openEngine();
-			starts.push(secondsSince(started));
-			const search = inputs.searches[next++ % inputs.searches.length];
-			const [ms] = await timed(() => run[kind](search, filter));
-			result.search[kind][filterName] = { cold: round(ms, 2) };
-		}
-	result.startSeconds = round(percentiles(starts).p50, 3);
+	await step("cold", async (over) => {
+		let next = 0;
+		for (const kind of KINDS)
+			for (const [filterName, filter] of Object.entries(FILTERS)) {
+				if (over()) return;
+				await engine.close();
+				dropCache(engine.diskPaths());
+				started = performance.now();
+				engine = await openEngine();
+				starts.push(secondsSince(started));
+				const search = inputs.searches[next++ % inputs.searches.length];
+				const [ms] = await timed(() => run[kind](search, filter));
+				result.search[kind][filterName] = { cold: round(ms, 2) };
+			}
+	});
+	const { p50 } = percentiles(starts);
+	result.startSeconds = p50 === null ? null : round(p50, 3);
 
 	phase("searches");
 	watch = watchMemory(pids);
 	// The hits of every warm search, to compare.
 	const hits = { words: {}, meaning: {}, both: {} };
-	for (const kind of KINDS)
-		for (const [filterName, filter] of Object.entries(FILTERS)) {
-			for (let i = 0; i < WARMUP; i++)
-				await run[kind](inputs.searches[i % inputs.searches.length], filter);
-			const times = [];
-			hits[kind][filterName] = [];
-			for (const search of inputs.searches) {
-				const [ms, found] = await timed(() => run[kind](search, filter));
-				times.push(ms);
-				hits[kind][filterName].push(found.map((hit) => hit.id));
+	await step("searches", async (over) => {
+		for (const kind of KINDS)
+			for (const [filterName, filter] of Object.entries(FILTERS)) {
+				if (over()) return;
+				const ask = (search) => run[kind](search, filter);
+				await warmUp(inputs.searches, ask, over);
+				const row = await rowOf(inputs.searches, ask, over);
+				if (over()) return;
+				hits[kind][filterName] = row.found;
+				result.search[kind][filterName] = {
+					...result.search[kind][filterName],
+					...row.times,
+				};
+				save();
+				log(`${kind} ${filterName}: p50 ${row.times.p50} ms`);
 			}
-			Object.assign(result.search[kind][filterName], timesOf(times));
-			log(
-				`${kind} ${filterName}: p50 ${result.search[kind][filterName].p50} ms`,
-			);
-		}
+	});
 	result.memory.search = watch.stop();
-	result.top = { words: hits.words.all };
+	result.top = { words: hits.words.all ?? [] };
 
 	// The other ways to search words that the engine has, each against its default.
 	if (result.info.wordWays?.length) {
 		phase("other ways to search words");
 		result.wordWays = {};
-		for (const way of result.info.wordWays) {
-			const measured = {};
-			const found = [];
-			for (const [filterName, filter] of Object.entries(FILTERS)) {
-				const ask = (search) =>
-					engine.searchText(search.text, 10, filter, { way });
-				for (let i = 0; i < WARMUP; i++)
-					await ask(inputs.searches[i % inputs.searches.length]);
-				const times = [];
-				const ids = [];
-				for (const search of inputs.searches) {
-					const [ms, list] = await timed(() => ask(search));
-					times.push(ms);
-					ids.push(list.map((hit) => hit.id));
+		await step("ways", async (over) => {
+			for (const way of result.info.wordWays) {
+				const measured = {};
+				const found = [];
+				for (const [filterName, filter] of Object.entries(FILTERS)) {
+					if (over()) return;
+					const ask = (search) =>
+						engine.searchText(search.text, 10, filter, { way });
+					await warmUp(inputs.searches, ask, over);
+					const row = await rowOf(inputs.searches, ask, over);
+					if (over()) return;
+					measured[filterName] = row.times;
+					found.push(
+						...row.found.map((list, i) => [list, hits.words[filterName]?.[i]]),
+					);
+					if (filterName === "all") measured.top = row.found;
 				}
-				measured[filterName] = timesOf(times);
-				found.push(...ids.map((list, i) => [list, hits.words[filterName][i]]));
-				if (filterName === "all") measured.top = ids;
+				// How much of what this way finds the default finds too, over every filter.
+				measured.sameAsDefault = sharedWith(
+					found.map(([, standard]) => standard),
+					found.map(([list]) => list),
+				);
+				result.wordWays[way] = measured;
+				save();
 			}
-			// How much of what this way finds the default finds too, over every filter.
-			measured.sameAsDefault = sharedWith(
-				found.map(([, standard]) => standard),
-				found.map(([list]) => list),
-			);
-			result.wordWays[way] = measured;
-		}
+		});
 	}
 
 	phase("idle");
@@ -529,7 +638,7 @@ async function measure(result, state) {
 	result.found10 = {};
 	for (const [filterName, filter] of Object.entries(FILTERS)) {
 		const truth = exact[filter?.project ?? "all"];
-		const shares = hits.meaning[filterName].flatMap((found, i) =>
+		const shares = (hits.meaning[filterName] ?? []).flatMap((found, i) =>
 			truth[i].length
 				? [truth[i].filter((id) => found.includes(id)).length / truth[i].length]
 				: [],
@@ -542,9 +651,9 @@ async function measure(result, state) {
 
 	// The asked questions, by the documents that answer them.
 	const lists = {
-		words: hits.words.all,
-		meaning: hits.meaning.all,
-		both: hits.both.all,
+		words: hits.words.all ?? [],
+		meaning: hits.meaning.all ?? [],
+		both: hits.both.all ?? [],
 		exact: exact.all,
 		...Object.fromEntries(
 			Object.entries(result.wordWays ?? {}).map(([way, { top }]) => [
@@ -563,7 +672,7 @@ async function measure(result, state) {
 		found: inputs.searches
 			.slice(0, inputs.asked)
 			.filter((search, i) =>
-				list[i].some((id) => search.expect.includes(paths.get(id))),
+				list[i]?.some((id) => search.expect.includes(paths.get(id))),
 			).length,
 		of: inputs.asked,
 	});
@@ -578,83 +687,98 @@ async function measure(result, state) {
 
 	phase("first search after start");
 	result.firstSearch = {};
-	for (const kind of KINDS) {
-		const opens = [];
-		const firsts = [];
-		for (let i = 0; i < RESTARTS; i++) {
-			await engine.close();
-			dropCache(engine.diskPaths());
-			started = performance.now();
-			engine = await openEngine();
-			opens.push(performance.now() - started);
-			const search = inputs.searches[i % inputs.searches.length];
-			firsts.push((await timed(() => run[kind](search)))[0]);
+	await step("first", async (over) => {
+		for (const kind of KINDS) {
+			const opens = [];
+			const firsts = [];
+			for (let i = 0; i < RESTARTS && !over(); i++) {
+				await engine.close();
+				dropCache(engine.diskPaths());
+				started = performance.now();
+				engine = await openEngine();
+				opens.push(performance.now() - started);
+				const search = inputs.searches[i % inputs.searches.length];
+				firsts.push((await timed(() => run[kind](search)))[0]);
+			}
+			if (over()) return;
+			result.firstSearch[kind] = {
+				openMs: round(percentiles(opens).p50, 2),
+				searchMs: round(percentiles(firsts).p50, 2),
+			};
 		}
-		result.firstSearch[kind] = {
-			openMs: round(percentiles(opens).p50, 2),
-			searchMs: round(percentiles(firsts).p50, 2),
-		};
-	}
+	});
 
 	// A process that only ever searched all projects: what that alone takes.
 	phase("searches over all projects");
 	await engine.close();
 	engine = await openEngine();
 	watch = watchMemory(pids);
-	for (const kind of KINDS)
-		for (const search of inputs.searches.slice(0, SOME_SEARCHES))
-			await run[kind](search);
+	await step("all", async (over) => {
+		for (const kind of KINDS)
+			await rowOf(
+				inputs.searches.slice(0, SOME_SEARCHES),
+				(search) => run[kind](search),
+				over,
+			);
+	});
 	result.memory.allProjects = watch.stop();
 
 	phase("searches while adding");
-	const times = { words: [], meaning: [], both: [] };
-	let added = false;
-	started = performance.now();
-	let addSeconds = 0;
-	let insertSeconds = 0;
-	const adding = (async () => {
-		try {
-			for (let at = 0; at < inputs.added.length; at += ADD_BATCH) {
-				const due = started + (at / ADD_BATCH) * ADD_BATCH_MS;
-				await sleep(Math.max(0, due - performance.now()));
-				const inserted = performance.now();
-				await engine.insert(inputs.added.slice(at, at + ADD_BATCH));
-				insertSeconds += secondsSince(inserted);
+	const adds = await step("adding", async (over) => {
+		const times = { words: [], meaning: [], both: [] };
+		let added = false;
+		started = performance.now();
+		let addSeconds = 0;
+		let insertSeconds = 0;
+		const adding = (async () => {
+			try {
+				for (let at = 0; at < inputs.added.length; at += ADD_BATCH) {
+					const due = started + (at / ADD_BATCH) * ADD_BATCH_MS;
+					await sleep(Math.max(0, due - performance.now()));
+					if (over()) return;
+					const inserted = performance.now();
+					await engine.insert(inputs.added.slice(at, at + ADD_BATCH));
+					insertSeconds += secondsSince(inserted);
+				}
+				addSeconds = secondsSince(started);
+			} finally {
+				added = true;
 			}
-			addSeconds = secondsSince(started);
-		} finally {
-			added = true;
+		})();
+		// Looked at below; without this, a failure before that would end the program.
+		adding.catch(() => {});
+		for (let i = 0; !added && !over(); i++) {
+			const kind = KINDS[i % KINDS.length];
+			const search = inputs.searches[i % inputs.searches.length];
+			const [ms] = await timed(() => run[kind](search));
+			times[kind].push(ms);
+			await setImmediate();
 		}
-	})();
-	// Looked at below; without this, a failure before that would end the program.
-	adding.catch(() => {});
-	for (let i = 0; !added; i++) {
-		const kind = KINDS[i % KINDS.length];
-		const search = inputs.searches[i % inputs.searches.length];
-		const [ms] = await timed(() => run[kind](search));
-		times[kind].push(ms);
-		await setImmediate();
-	}
-	await adding;
-	result.whileAdding = {
-		added: inputs.added.length,
-		seconds: round(addSeconds, 2),
-		// Of that, the time inside the engine.
-		insertSeconds: round(insertSeconds, 2),
-		...Object.fromEntries(
-			KINDS.map((kind) => [
-				kind,
-				{ searches: times[kind].length, ...timesOf(times[kind]) },
-			]),
-		),
-	};
+		if (over()) return;
+		await adding;
+		result.whileAdding = {
+			added: inputs.added.length,
+			seconds: round(addSeconds, 2),
+			// Of that, the time inside the engine.
+			insertSeconds: round(insertSeconds, 2),
+			...Object.fromEntries(
+				KINDS.map((kind) => [
+					kind,
+					{ searches: times[kind].length, ...timesOf(times[kind]) },
+				]),
+			),
+		};
+	});
+	if (adds) result.whileAdding = { notFinished: adds };
 
 	phase("rebuild");
-	// Only Qdrant works on after a write was answered; that is not part of the rebuild.
-	await engine.settle?.();
-	started = performance.now();
-	await engine.rebuild();
-	result.rebuildSeconds = round(secondsSince(started), 2);
+	await step("rebuild", async () => {
+		// Only Qdrant works on after a write was answered; that is not part of the rebuild.
+		await engine.settle?.();
+		started = performance.now();
+		await engine.rebuild();
+		result.rebuildSeconds = round(secondsSince(started), 2);
+	});
 
 	phase("delete");
 	const slices = [...inputs.slices].slice(0, SLICES);
@@ -673,54 +797,70 @@ async function measure(result, state) {
 			vector: found.at(-1).length > 0,
 		};
 	};
-	await engine.settle?.();
-	const seenBefore = look();
-	const filesBefore = new Set(listFiles(engine.diskPaths()));
-	watch = watchMemory(pids);
-	started = performance.now();
-	await engine.deleteProject(DELETED);
-	await engine.compact();
-	const deleteSeconds = secondsSince(started);
-	const memoryPeak = watch.stop();
-	const left = look();
-	result.delete = {
-		project: DELETED,
-		pieces: inputs.deleted,
-		// Removing files takes less than a hundredth.
-		seconds: round(deleteSeconds, 4),
-		memory: memoryPeak,
-		markerGone: !left.marker,
-		textsChecked: slices.length,
-		textsLeft: left.texts,
-		vectorGone: !left.vector,
-		// Files from before that are still there: 0 where everything was written anew.
-		filesKept: listFiles(engine.diskPaths()).filter((file) =>
-			filesBefore.has(file),
-		).length,
-		// A search of the bytes proves nothing where it did not see them before (compressed or encoded storage).
-		seenBefore,
-		proof: await engine.proof(),
-		markerFound: (await engine.searchText(MARKER, 10)).length,
-	};
+	const deleting = await step("delete", async () => {
+		await engine.settle?.();
+		const seenBefore = look();
+		const filesBefore = new Set(listFiles(engine.diskPaths()));
+		watch = watchMemory(pids);
+		started = performance.now();
+		await engine.deleteProject(DELETED);
+		await engine.compact();
+		const deleteSeconds = secondsSince(started);
+		const memoryPeak = watch.stop();
+		const left = look();
+		result.delete = {
+			project: DELETED,
+			pieces: inputs.deleted,
+			// Removing files takes less than a hundredth.
+			seconds: round(deleteSeconds, 4),
+			memory: memoryPeak,
+			markerGone: !left.marker,
+			textsChecked: slices.length,
+			textsLeft: left.texts,
+			vectorGone: !left.vector,
+			// Files from before that are still there: 0 where everything was written anew.
+			filesKept: listFiles(engine.diskPaths()).filter((file) =>
+				filesBefore.has(file),
+			).length,
+			// A search of the bytes proves nothing where it did not see them before (compressed or encoded storage).
+			seenBefore,
+			proof: await engine.proof(),
+			markerFound: (await engine.searchText(MARKER, 10)).length,
+		};
+	});
+	if (deleting) result.delete = { notFinished: deleting };
 
 	phase("many projects");
 	// Its memory and, for a server, its port are free for the next.
 	await engine.close();
 	try {
-		result.manyProjects = await manyProjects({
-			state,
-			files,
-			vectors,
-			searches: inputs.searches,
-			dims,
-		});
+		const late = await limited(state, "many", (over) =>
+			manyProjects({
+				into: result,
+				state,
+				files,
+				vectors,
+				searches: inputs.searches,
+				dims,
+				over,
+			}),
+		);
+		if (late) {
+			result.unfinished.many = late;
+			result.manyProjects = { ...result.manyProjects, notFinished: late };
+		}
 	} catch (error) {
 		result.manyProjects = {
+			...result.manyProjects,
 			failed: ranOutOfMemory()
 				? "ran out of memory"
 				: String(error?.message ?? error),
 		};
 	}
+	rmSync(join(data, "engines", `${name}-many`), {
+		recursive: true,
+		force: true,
+	});
 	phase("done");
 	vectors.close();
 	return result;
