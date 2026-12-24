@@ -517,6 +517,24 @@ describe("redaction of arguments in the journal", () => {
 			expect(r.audit[0]).not.toContain(secret.slice(0, 8));
 	});
 
+	test("the drive id of drive.health, which can hold the serial number, is in the journal as a hash only", async () => {
+		const r = await rig({
+			handler: async () => {
+				throw new NeoError("CONFLICT", "That drive is being read already");
+			},
+		});
+		await ask(
+			r.socket,
+			req("drive.health", { driveId: "Example-SERIAL123-500" }),
+		);
+		await ask(r.socket, req("drive.health", { driveId: "SERIAL123", x: 1 }));
+		expect(r.audit).toHaveLength(2);
+		for (const line of r.audit) {
+			expect(line).toMatch(/op=drive\.health args=\{"drive":"[0-9a-f]{12}"\} /);
+			expect(line).not.toContain("SERIAL");
+		}
+	});
+
 	test("also when the operation fails and when the arguments are refused", async () => {
 		const r = await rig({
 			policy: { redactArgs: hide },
