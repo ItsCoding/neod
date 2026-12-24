@@ -36,7 +36,7 @@ const SECRETS = "/srv/neo-t-wall-sec";
 const CLOSED = "/srv/neo-t-wall-closed";
 const OUTSIDE = [MORE, CONTEXT, DOCKERFILES, CACHE, SECRETS, CLOSED];
 const KEPT_BACK = "kept-back-value";
-const REFUSED = /outside|permission denied/i;
+const REFUSED = /outside|permission denied|another stack's folder/i;
 
 const image = (key: string) => `localhost:5000/neo-test/pwall-${key}:1`;
 
@@ -126,14 +126,21 @@ describe.skipIf(skipRealHost)("stacks under the limit on Compose", () => {
 			builds?: Awaited<ReturnType<typeof buildsOf>>;
 		} = {},
 	): Promise<void> {
-		await limited.compose.up(s.project, {
-			pull: "never",
-			build: o.build ?? false,
-			...(o.builds ? { builds: o.builds } : {}),
-			wait: true,
-			waitTimeoutS: 120,
-			onLine: () => {},
-		});
+		const said: string[] = [];
+		try {
+			await limited.compose.up(s.project, {
+				pull: "never",
+				build: o.build ?? false,
+				...(o.builds ? { builds: o.builds } : {}),
+				wait: true,
+				waitTimeoutS: 120,
+				onLine: (line) => said.push(line),
+			});
+		} catch (error) {
+			// all of it, for the run that did not expect this (and for the ones that did: the words are Compose's)
+			console.log(`WALL ${s.name}, docker said:\n${said.join("\n")}`);
+			throw error;
+		}
 	}
 
 	const down = (s: Stack) =>
@@ -337,6 +344,34 @@ describe.skipIf(skipRealHost)("stacks under the limit on Compose", () => {
 			expect(error?.message).toMatch(REFUSED);
 			expect(error?.message).not.toContain(KEPT_BACK);
 			expect(await limited.compose.ps(s.project).catch(() => [])).toEqual([]);
+		},
+		10 * MINUTES,
+	);
+
+	test(
+		"a stack folder that becomes a link to another stack's folder opens nothing of it",
+		async () => {
+			const service = { image: BUSYBOX, command: ["sleep", "600"] };
+			const other = stack("other", {
+				services: { web: { ...service, environment: { KEPT: KEPT_BACK } } },
+			});
+			const s = stack("folderswap", { services: { web: service } });
+			await limited.compose.config(s.project, { interpolate: true });
+			swap(s.layout.projectDir, other.layout.projectDir);
+			const error = await up(s).then(
+				() => null,
+				(e: Error) => e,
+			);
+			expect(error?.message).toMatch(REFUSED);
+			expect(error?.message).not.toContain(KEPT_BACK);
+			expect(
+				innerDocker([
+					"ps",
+					"-aq",
+					"--filter",
+					`label=com.docker.compose.project=${s.name}`,
+				]).trim(),
+			).toBe("");
 		},
 		10 * MINUTES,
 	);

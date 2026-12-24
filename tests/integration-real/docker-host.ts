@@ -244,6 +244,8 @@ export const targetDocker = (extra: RealDockerOptions = {}): DockerDriver =>
 		spawn: dockerSpawn,
 		tmpDir: tmpdir(),
 		wallPaths: targetWallPaths,
+		// a look at a path is a `docker exec` here, far slower than on a server
+		wallAnswerMs: 60_000,
 		...extra,
 	});
 
@@ -279,7 +281,7 @@ export function cleanupInnerDocker(opts: { registries?: boolean } = {}): void {
 			"for n in $(docker network ls --format '{{.Name}}' | grep '^neo-t-'); do docker network rm $n >/dev/null 2>&1; done",
 			"for v in $(docker volume ls -q | grep '^neo-t-'); do docker volume rm $v >/dev/null 2>&1; done",
 			"for i in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^localhost:5000/neo-test/p'); do docker rmi $i >/dev/null 2>&1; done",
-			"rm -rf /var/lib/neo/test-stacks",
+			"rm -rf /srv/neo-test-stacks",
 			"true",
 		].join("\n"),
 	);

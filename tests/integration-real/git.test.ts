@@ -617,7 +617,12 @@ describe.skipIf(skipRealHost)("git stacks through neo.service", () => {
 					.deployKey.publicKey,
 			);
 			const { job, jobId } = await deploy(name);
-			expect(job.state, job.message).toBe("succeeded");
+			expect(
+				job.state,
+				job.state === "succeeded"
+					? job.message
+					: sh(`cat /var/lib/neo/jobs/${jobId}/log`),
+			).toBe("succeeded");
 			expect(sh(`cat /var/lib/neo/jobs/${jobId}/log`)).toContain(
 				"Compose may open only this stack's own folder and what it needs to run",
 			);

@@ -109,6 +109,16 @@ const create = (
 	}
 };
 
+/** The message of a job that did not end as a case expects: its log, with all that Docker said, comes with it. */
+const why = (
+	jobId: string,
+	job: { state: string; message?: string | null },
+	wanted = "succeeded",
+): string =>
+	job.state === wanted
+		? (job.message ?? "")
+		: `${job.message}\n${jobLog(jobId)}`;
+
 const deploy = async (short: string, acknowledge: string[] = []) => {
 	const started = api.do<{ jobId: string; rev: number }>("stacks.deploy", {
 		name: stackName(short),
@@ -758,7 +768,7 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 				token: approval?.token ?? "",
 			});
 			const job = await api.job(approved.jobId, 10 * MINUTES);
-			expect(job.state, job.message).toBe("succeeded");
+			expect(job.state, why(approved.jobId, job)).toBe("succeeded");
 			const log = jobLog(approved.jobId);
 			expect(log).toContain(LIMITED);
 			expect(log).toContain(`lib leads to ${SHARED}`);
@@ -788,7 +798,7 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 					opId: api.opId(),
 				});
 				const done = await api.job(jobId, 10 * MINUTES);
-				expect(done.state, `${action}: ${done.message}`).toBe("succeeded");
+				expect(done.state, `${action}: ${why(jobId, done)}`).toBe("succeeded");
 				if (action === "down") ok(["docker", "rmi", image]);
 			}
 			expect(message()).toBe("from-shared");
@@ -827,7 +837,7 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 			expect(clients()).not.toBe("");
 			api.do("jobs.cancel", { id: started.jobId });
 			const job = await api.job(started.jobId, 5 * MINUTES);
-			expect(job.state).toBe("failed");
+			expect(job.state, why(started.jobId, job, "cancelled")).toBe("cancelled");
 			await waitFor(
 				"Compose and the builder to be gone",
 				() =>
@@ -857,7 +867,7 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 				expect(wallCheck()).toContain("It is switched off");
 				create("off", web('["sleep", "3600"]'));
 				const { jobId, job } = await deploy("off");
-				expect(job.state, job.message).toBe("succeeded");
+				expect(job.state, why(jobId, job)).toBe("succeeded");
 				expect(jobLog(jobId)).toContain(
 					"Compose runs without its second protection: it is switched off",
 				);
@@ -889,8 +899,8 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 			sh(
 				`mkdir -p ${dir}/app && printf 'FROM ${BUSYBOX}\\n' > ${dir}/app/Dockerfile && chown -R neo:neo ${dir}`,
 			);
-			const { job } = await deploy("cache");
-			expect(job.state, job.message).toBe("succeeded");
+			const { jobId, job } = await deploy("cache");
+			expect(job.state, why(jobId, job)).toBe("succeeded");
 			expect(ok(["ls", `${dir}/cache`])).toContain("index.json");
 		},
 		20 * MINUTES,
@@ -919,7 +929,7 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 				// the server's own calls (a create reads the file with Compose) work as before; a job has no such filter
 				create("oldunit", web('["sleep", "3600"]'));
 				const { jobId, job } = await deploy("oldunit");
-				expect(job.state, job.message).toBe("succeeded");
+				expect(job.state, why(jobId, job)).toBe("succeeded");
 				expect(jobLog(jobId)).toContain(LIMITED);
 			} finally {
 				sh(`rm -f ${OLD_UNIT}`);

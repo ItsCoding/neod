@@ -314,58 +314,110 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(stateOf()).toBe("stopped");
 		});
 
-		it("a stack whose folder lies on the share is built and started with Compose limited to that folder", async () => {
-			const folder = `${NFS_EXPORT}/proj`;
-			const written = onServer([
-				"bash",
-				"-c",
-				[
-					`rm -rf ${folder}`,
-					`mkdir -p ${folder}/app`,
-					`printf 'FROM ${BUSYBOX}\\nCOPY msg.txt /msg.txt\\n' > ${folder}/app/Dockerfile`,
-					`printf 'from-the-share\\n' > ${folder}/app/msg.txt`,
-					`printf 'GREETING=from-the-env-file\\n' > ${folder}/app.env`,
-					`printf 'services:\\n  web:\\n    build: ./app\\n    image: localhost:5000/neo-test/pnas:1\\n    env_file: app.env\\n    command: ["sleep", "3600"]\\n' > ${folder}/compose.yaml`,
-					`chmod -R 0777 ${folder}`,
-				].join(" && "),
-			]);
-			expect(written.status, written.stderr).toBe(0);
-			host.api.do("stacks.create", {
-				opId: host.api.opId(),
-				name: "neo-t-nasdir",
-				source: {
-					kind: "directory",
-					path: `${SHARE}/proj`,
-					composeFile: "compose.yaml",
-				},
-				tags: [],
-				description: "",
-				env: [],
-				internal: null,
-				publicHostname: null,
-				deploy: false,
-			});
-			const started = host.api.do<{ jobId: string }>("stacks.deploy", {
-				name: "neo-t-nasdir",
-				opId: host.api.opId(),
-				acknowledge: [],
-			});
-			const job = await host.api.job(started.jobId, 10 * MINUTES);
-			expect(job.state, job.message).toBe("succeeded");
-			expect(sh(`cat /var/lib/neo/jobs/${started.jobId}/log`)).toContain(
-				"Compose may open only this stack's own folder and what it needs to run",
-			);
-			const id = sh(
-				"docker ps -q --filter label=com.docker.compose.project=neo-t-nasdir",
-			).trim();
-			expect(run(["docker", "exec", id, "cat", "/msg.txt"]).out.trim()).toBe(
-				"from-the-share",
-			);
-			expect(
-				run(["docker", "exec", id, "printenv", "GREETING"]).out.trim(),
-			).toBe("from-the-env-file");
-			run(["docker", "rm", "-f", "-v", id]);
-		});
+		it(
+			"a stack whose folder lies on the share is built and started with Compose limited to that folder",
+			async () => {
+				const folder = `${NFS_EXPORT}/proj`;
+				const written = onServer([
+					"bash",
+					"-c",
+					[
+						`rm -rf ${folder}`,
+						`mkdir -p ${folder}/app`,
+						`printf 'FROM ${BUSYBOX}\\nCOPY msg.txt /msg.txt\\n' > ${folder}/app/Dockerfile`,
+						`printf 'from-the-share\\n' > ${folder}/app/msg.txt`,
+						`printf 'GREETING=from-the-env-file\\n' > ${folder}/app.env`,
+						`printf 'services:\\n  web:\\n    build: ./app\\n    image: localhost:5000/neo-test/pnas:1\\n    env_file: app.env\\n    command: ["sleep", "3600"]\\n' > ${folder}/compose.yaml`,
+						`chmod -R 0777 ${folder}`,
+					].join(" && "),
+				]);
+				expect(written.status, written.stderr).toBe(0);
+				host.api.do("stacks.create", {
+					opId: host.api.opId(),
+					name: "neo-t-nasdir",
+					source: {
+						kind: "directory",
+						path: `${SHARE}/proj`,
+						composeFile: "compose.yaml",
+					},
+					tags: [],
+					description: "",
+					env: [],
+					internal: null,
+					publicHostname: null,
+					deploy: false,
+				});
+				const started = host.api.do<{ jobId: string }>("stacks.deploy", {
+					name: "neo-t-nasdir",
+					opId: host.api.opId(),
+					acknowledge: [],
+				});
+				const job = await host.api.job(started.jobId, 10 * MINUTES);
+				// with all that Docker said, for a run that did not expect this
+				const jobLog = (jobId: string) =>
+					sh(`cat /var/lib/neo/jobs/${jobId}/log`);
+				expect(
+					job.state,
+					job.state === "succeeded" ? job.message : jobLog(started.jobId),
+				).toBe("succeeded");
+				expect(jobLog(started.jobId)).toContain(
+					"Compose may open only this stack's own folder and what it needs to run",
+				);
+				const id = sh(
+					"docker ps -q --filter label=com.docker.compose.project=neo-t-nasdir",
+				).trim();
+				expect(run(["docker", "exec", id, "cat", "/msg.txt"]).out.trim()).toBe(
+					"from-the-share",
+				);
+				expect(
+					run(["docker", "exec", id, "printenv", "GREETING"]).out.trim(),
+				).toBe("from-the-env-file");
+				// the share's server is gone: the folder gets no rule, and a stop still runs
+				freezeNfsServer();
+				try {
+					await waitFor(
+						"the share to stall",
+						() =>
+							host.api
+								.query<{ spec: { name: string }; status: { state: string } }[]>(
+									"storage.mounts.list",
+								)
+								.some(
+									(m) => m.spec.name === "nas" && m.status.state === "stalled",
+								),
+						90_000,
+						2000,
+					);
+					const stop = host.api.do<{ jobId: string }>("stacks.action", {
+						name: "neo-t-nasdir",
+						action: "stop",
+						opId: host.api.opId(),
+					});
+					const stopped = await host.api.job(stop.jobId, 5 * MINUTES);
+					expect(
+						stopped.state,
+						stopped.state === "succeeded"
+							? stopped.message
+							: jobLog(stop.jobId),
+					).toBe("succeeded");
+				} finally {
+					thawNfsServer();
+				}
+				await waitFor(
+					"the share to answer again",
+					() =>
+						host.api
+							.query<{ spec: { name: string }; status: { state: string } }[]>(
+								"storage.mounts.list",
+							)
+							.every((m) => m.status.state !== "stalled"),
+					180_000,
+					2000,
+				);
+				run(["docker", "rm", "-f", "-v", id]);
+			},
+			20 * MINUTES,
+		);
 
 		it("an NFS volume of a share has exactly the fixed options and labels, and two containers share what one writes", () => {
 			host.api.do("docker.volumes.create", {

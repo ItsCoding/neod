@@ -13,9 +13,9 @@ import {
 import { container, run } from "./helpers.js";
 
 // The real `DockerContractFixture`: the driver on the Mac, docker inside the dev target as `neo`; stacks live under
-// /var/lib/neo/test-stacks/neo-t-*; a local registry (`registry:3` on 127.0.0.1:5000) takes the pushes of the tests.
+// /srv/neo-test-stacks/neo-t-*; a local registry (`registry:3` on 127.0.0.1:5000) takes the pushes of the tests.
 
-export const STACKS_ROOT = "/var/lib/neo/test-stacks";
+export const STACKS_ROOT = "/srv/neo-test-stacks";
 export const REGISTRY = "localhost:5000";
 export const REGISTRY_NAME = "neo-t-registry";
 

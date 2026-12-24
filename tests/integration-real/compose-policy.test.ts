@@ -38,8 +38,8 @@ describe.skipIf(skipRealHost)(
 			files: Record<string, string>,
 			opts: { env?: string; compose?: string[] } = {},
 		) {
-			// The project lives where stacks do (/srv/stacks), not under /var/lib/neo where the test fixtures are: the
-			// policy refuses binds there, and the relative paths of the model resolve against this folder.
+			// The project lives where stacks do (/srv/stacks), not where the test fixtures are: the relative paths of the
+			// model resolve against this folder, and the policy judges them there.
 			const dir = `/srv/stacks/${name}`;
 			const local = mkdtempSync(join(tmpdir(), "neo-policy-"));
 			try {
