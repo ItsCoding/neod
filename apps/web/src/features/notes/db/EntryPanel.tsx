@@ -238,7 +238,6 @@ export function EntryPanel({
 			return (
 				<>
 					{tabs}
-					<h3 className="db-etitle">{entry.title}</h3>
 					{changes(entry)}
 				</>
 			);

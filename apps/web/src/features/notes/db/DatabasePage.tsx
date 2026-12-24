@@ -1224,19 +1224,9 @@ export function DatabasePage({
 							locked={locked}
 							now={now()}
 							online={db.online}
-							onPutBack={(column, value) => {
-								change(
-									[
-										{
-											op: "entry.set",
-											entry: of.id,
-											column: column.id,
-											value: value ?? null,
-										},
-									],
-									`Put “${column.name}” back`,
-								);
-							}}
+							onPutBack={(column, value) =>
+								set({ entry: of.id, column: column.id }, value)
+							}
 							rev={db.rev}
 						/>
 					)}

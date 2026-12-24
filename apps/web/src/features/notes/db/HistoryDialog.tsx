@@ -137,33 +137,35 @@ export function HistoryDialog({
 						: `Columns and views of “${name}”`
 				}
 			>
-				{offline}
-				{view === "deleted" ? (
-					<DeletedList
-						id={store.id}
-						locked={locked}
-						now={now}
-						onBringBack={onBringBack}
-						online={online}
-						rev={rev}
-						stillDeleted={stillDeleted}
-					/>
-				) : (
-					<VersionRows
-						id={store.id}
-						locked={locked}
-						now={now}
-						onClose={onClose}
-						onName={(versionId) => setKeeping({ versionId })}
-						online={online}
-						reread={reread}
-						restored={restored}
-						rev={rev}
-						saving={saving}
-						schema={schema}
-						store={store}
-					/>
-				)}
+				<div className="db-history">
+					{offline}
+					{view === "deleted" ? (
+						<DeletedList
+							id={store.id}
+							locked={locked}
+							now={now}
+							onBringBack={onBringBack}
+							online={online}
+							rev={rev}
+							stillDeleted={stillDeleted}
+						/>
+					) : (
+						<VersionRows
+							id={store.id}
+							locked={locked}
+							now={now}
+							onClose={onClose}
+							onName={(versionId) => setKeeping({ versionId })}
+							online={online}
+							reread={reread}
+							restored={restored}
+							rev={rev}
+							saving={saving}
+							schema={schema}
+							store={store}
+						/>
+					)}
+				</div>
 			</Dialog>
 			{keeping ? (
 				<TitleDialog
@@ -424,13 +426,12 @@ function VersionRow({
 					) : (
 						<Button
 							aria-label={`Stop keeping ${version.name}`}
-							icon="x"
-							iconOnly
 							onClick={onUnname}
 							size="sm"
-							title="Stop keeping by name"
 							variant="ghost"
-						/>
+						>
+							Stop keeping
+						</Button>
 					)}
 					{changes && changes.length === 0 ? null : (
 						<Button

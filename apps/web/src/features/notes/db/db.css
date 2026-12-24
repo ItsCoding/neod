@@ -985,15 +985,45 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 .db-entry-editor[hidden] {
 	display: none;
 }
-/* The history of the page takes the panel. */
+/* The history of the page takes the panel, which scrolls as a whole. */
+.db-entry-page:has(> .db-page-past) {
+	margin-top: 0;
+	border-top: 0;
+	padding-top: 0;
+}
 .db-page-past {
 	display: flex;
 	flex-direction: column;
-	min-height: 0;
+	min-height: 60vh;
 }
 .db-page-past > .nt-history {
-	flex: 1 1 auto;
+	flex: 1 0 auto;
 	margin: 0;
 	border-left: 0;
 	background: transparent;
+}
+.db-page-past .nt-history-b {
+	flex: none;
+	overflow: visible;
+}
+.db-page-past > .nt-version {
+	flex: 1 0 auto;
+}
+/* On the phone the history of a database and of an entry's page fill the screen. */
+@media (max-width: 719.98px) {
+	.dlg.is-drawer:has(.db-history) {
+		height: 100dvh;
+		max-height: none;
+		padding-top: env(safe-area-inset-top, 0px);
+		border-radius: 0;
+	}
+	.dlg.is-drawer:has(.db-history) .dlg-grab {
+		display: none;
+	}
+	.dlg.is-drawer:has(.db-history) .dlg-b {
+		flex: 1 1 0;
+	}
+	.db-page-past {
+		min-height: calc(100dvh - 90px);
+	}
 }
