@@ -55,19 +55,22 @@ for that (nothing in it runs) and turned off again.
 
 neod removes a layer only when libvirt says that no machine uses it and no snapshot call can still be running for it. A
 layer that no machine uses is removed only if nothing was ever written into it, and only after it stayed unused for an hour.
-One that holds data is kept, and Home says "A backup layer no machine uses holds data". That is often a copy that was merged
-already (neod was stopped before it removed the file, or libvirt could not say what another machine uses). Look in the
-machine that your newest files are there, then remove it: `sudo virsh -c qemu:///system vol-delete --pool neo-vms <file>`.
+One that holds data is kept, and Home says "A backup layer no machine uses holds data". It holds what was written during a
+backup. Often it is a copy that was merged already (neod was stopped before it removed the file, or libvirt could not say
+what another machine uses), but neod cannot tell, so **do not delete it**. Do not merge it by hand either: once the disk
+under it has been used again, merging it damages that disk. If something you made while that backup ran is missing, shut the
+machine down so that its disk changes no further, and get help before you do anything with the file.
 When libvirt cannot say which layers were left behind, Home says "neod cannot look for backup layers that were left behind".
 
-Do not take or delete snapshots of a machine by hand (`virsh`) while it is being backed up. neod does not merge a layer that
-such a snapshot depends on, and Home says why:
+Do not take or delete snapshots of a machine by hand while it is being backed up. neod does not merge a layer that such a
+snapshot depends on, and Home says why. In neod's Terminal (a plain `virsh` there sees no machine), with the snapshot's name
+from `sudo virsh -c qemu:///system snapshot-list <machine>`:
 
-- A snapshot inside the layer (`virsh snapshot-create-as` without `--disk-only`): delete it
-  (`virsh snapshot-delete <machine> <snapshot>`).
-- A snapshot in a file of its own (`--disk-only`): merge that file first, while the machine runs
-  (`virsh blockcommit <machine> <disk> --shallow --active --pivot --wait`), then take the snapshot off the list
-  (`virsh snapshot-delete <machine> <snapshot> --metadata`).
+- A snapshot inside the layer (`virsh snapshot-create-as` without `--disk-only`): delete it with
+  `sudo virsh -c qemu:///system snapshot-delete <machine> <snapshot>`. What it held is then gone.
+- A snapshot in a file of its own (`--disk-only`): start the machine if it is off. Merge your file on each disk that has one,
+  `sudo virsh -c qemu:///system blockcommit <machine> <disk> --shallow --active --pivot --wait`, then take the snapshot off
+  the list with `sudo virsh -c qemu:///system snapshot-delete <machine> <snapshot> --metadata`.
 
 neod then merges its layer within an hour. A layer that was merged by hand while the backup read the disks, also the layer of
 one disk only, makes the backup fail.
