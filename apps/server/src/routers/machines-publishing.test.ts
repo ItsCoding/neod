@@ -166,6 +166,7 @@ function context(): Context {
 			machines: {
 				list,
 				record: () => {},
+				originals: { get: () => null },
 				driver: { deleteMachine: async (n: string) => void deleted.push(n) },
 				run: async (
 					_n: string,

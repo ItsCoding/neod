@@ -4,7 +4,12 @@ import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { stackHref } from "@/features/docker/format";
-import { isJobFailure, JobLog, useJob } from "@/features/docker/JobLog";
+import {
+	isJobFailure,
+	JobLog,
+	useJob,
+	waitsForApproval,
+} from "@/features/docker/JobLog";
 import { stacksKey } from "@/features/docker/queries";
 import { catalogKey } from "../queries";
 import { InstalledScreen } from "./InstalledScreen";
@@ -33,6 +38,27 @@ export function InstallProgress({
 			{warning}
 		</Banner>
 	));
+	// nothing was started: what the app asks for is allowed on the stack's page first
+	if (waitsForApproval(job ?? null))
+		return (
+			<>
+				<h1>Waiting for your approval</h1>
+				<p className="sto-sub">
+					The stack is there, but nothing runs yet: look at what it asks for on
+					its page and allow it there.
+				</p>
+				{warnings}
+				<div className="sto-actions">
+					<Button
+						size="lg"
+						variant="primary"
+						onClick={() => go(stackHref(installed.name))}
+					>
+						Open the stack
+					</Button>
+				</div>
+			</>
+		);
 	if (job?.state === "succeeded")
 		return (
 			<>

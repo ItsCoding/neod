@@ -13,6 +13,7 @@ import {
 	sameLeftover,
 	volumePicture,
 } from "../jobs/leftovers.js";
+import { keptText } from "../machines/firmware-kept.js";
 
 // What a job left on a box other than this server (I-3): a half-copied volume, a machine whose undo could not run. A job writes each such
 // thing into `leftovers.json` of its folder before it makes it and strikes it out when it has removed it (`jobs/leftovers.ts`), and strikes
@@ -60,6 +61,11 @@ export interface BoxLeftoversDeps {
 	boxName?(id: BoxId): string | undefined;
 	/** Whether a volume of a box is a disk of a kept original of a moved machine: held by no definition, and never removed here. */
 	isKept?(box: BoxId, pool: string, volume: string): boolean;
+	/**
+	 * Copies a machine's UEFI and TPM files aside on its box, before it is deleted with them (`machines/firmware-kept.ts`); returns
+	 * where. Throws when it cannot, and then the machine stays.
+	 */
+	keepFirmware(box: BoxId, name: string, uuid: string): Promise<string | null>;
 	log(message: string): void;
 	intervalMs?: number;
 }
@@ -396,6 +402,19 @@ export class BoxLeftovers {
 					`has a disk that machine ${others[0]} uses as well`,
 				);
 		}
+		const aside = await this.d.keepFirmware(
+			row.boxId as BoxId,
+			row.name,
+			row.uuid,
+		);
+		if (aside)
+			this.d.log(
+				keptText(
+					row.name,
+					this.d.boxName?.(row.boxId as BoxId) ?? "its box",
+					aside,
+				),
+			);
 		await driver.deleteMachine(row.name, { deleteDisks: true });
 		return this.remove(row.id);
 	}

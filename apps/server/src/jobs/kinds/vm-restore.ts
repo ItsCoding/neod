@@ -39,6 +39,7 @@ import {
 	type VmResticJobDeps,
 } from "../../backups/vm-restic.js";
 import { streamDiskFromRestic } from "../../backups/vm-stream.js";
+import { keepFirmware, keptText } from "../../machines/firmware-kept.js";
 import {
 	dropFirmwarePending,
 	fingerprintAfter,
@@ -516,6 +517,13 @@ export function createVmRestoreJob(
 			// What a call to a box that is away waits for (only on another box: this server's own driver does not go away).
 			const away = <T>(work: () => Promise<T>): Promise<T> =>
 				onBox ? whileAway(work, deps.awayWait) : work();
+			// The helper keeps what a step removes or replaces of the UEFI and TPM files: the owner is told where, once.
+			let toldKept = false;
+			const sayKept = (done: { kept?: string } | undefined): void => {
+				if (!done?.kept || toldKept) return;
+				toldKept = true;
+				ctx.log(keptText(p.name, "its box", done.kept));
+			};
 			// Each disk is copied once from the share into this job's own folder (read once, never through a symlink,
 			// hashed on the way), compared with the verified manifest, checked as an image, and only that copy is uploaded
 			// (C-2, I-6): nothing is looked up twice by path on the share, and no image reaches a pool unchecked.
@@ -674,13 +682,15 @@ export function createVmRestoreJob(
 							after,
 						});
 					firmwareTouched = true;
-					await helper.call("vm.firmware.write", {
-						name: p.name,
-						uuid: p.uuid,
-						step: "stage",
-						...(firmware.nvram !== null ? { nvram: firmware.nvram } : {}),
-						...(firmware.tpm.length > 0 ? { tpm: firmware.tpm } : {}),
-					});
+					sayKept(
+						await helper.call("vm.firmware.write", {
+							name: p.name,
+							uuid: p.uuid,
+							step: "stage",
+							...(firmware.nvram !== null ? { nvram: firmware.nvram } : {}),
+							...(firmware.tpm.length > 0 ? { tpm: firmware.tpm } : {}),
+						}),
+					);
 				}
 				ctx.step(2, "done");
 
@@ -744,18 +754,15 @@ export function createVmRestoreJob(
 								// over a machine: only over the state read before the stage (a machine started meanwhile keeps its own)
 								...(overwrite ? { keep: true, expect: before } : {}),
 							})
-							.then(
-								() => undefined,
-								(error: unknown) => {
-									if (
-										error instanceof NeoError &&
-										error.code === "NOT_FOUND" &&
-										/Nothing is staged/.test(error.message)
-									)
-										return undefined;
-									throw error;
-								},
-							),
+							.then(sayKept, (error: unknown) => {
+								if (
+									error instanceof NeoError &&
+									error.code === "NOT_FOUND" &&
+									/Nothing is staged/.test(error.message)
+								)
+									return undefined;
+								throw error;
+							}),
 					);
 					committed = true;
 					// nothing is kept for a new machine: the state is final
@@ -790,9 +797,13 @@ export function createVmRestoreJob(
 						() => false,
 					);
 				if (machineThere)
-					onRestored = await away(() =>
-						vm.deleteMachine(p.name, { deleteDisks: true }),
-					)
+					onRestored = await away(async () => {
+						// The delete takes its UEFI and TPM files with it, and those of an earlier machine of this name or identity may be
+						// among them: copied aside first. A copy that cannot be made leaves the machine where it is.
+						const kept = await keepFirmware(helper, p.uuid, [p.name]);
+						sayKept({ kept: kept ?? undefined });
+						await vm.deleteMachine(p.name, { deleteDisks: true });
+					})
 						.catch(goneIsDone)
 						.then(
 							() => {
@@ -825,7 +836,8 @@ export function createVmRestoreJob(
 								: { step: "discard" as const }),
 						}),
 					).then(
-						() => {
+						(done) => {
+							sayKept(done);
 							if (ctx.dir) dropFirmwarePending(ctx.dir);
 						},
 						(e: unknown) => {
@@ -886,7 +898,8 @@ export function createVmRestoreJob(
 						step: "settle",
 					}),
 				).then(
-					() => {
+					(done) => {
+						sayKept(done);
 						if (ctx.dir) dropFirmwarePending(ctx.dir);
 					},
 					// the note stays: neo clears it away later, and the next restore of this machine waits for that

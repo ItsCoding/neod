@@ -446,7 +446,11 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 			await conn.request("docker.image.remove", { id });
 		},
 		// `keep` names images of box 1 (its workers): they mean nothing on the box, which keeps its labelled ones by itself
-		pruneImages: ({ all }) => conn.request("docker.image.prune", { all }),
+		pruneImages: ({ all, only }) =>
+			conn.request("docker.image.prune", {
+				all,
+				...(only ? { only: [...only] } : {}),
+			}),
 		async volumes() {
 			const rows = await conn.request("docker.volumes", {});
 			return listed("volumes", VolumeWire, rows);

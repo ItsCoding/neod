@@ -58,7 +58,15 @@ function harness(
 	vm: VmDriver,
 	runTool?: RunTool,
 	extra: Partial<MachineCreateDeps> = {},
+	// what the undo asks the helper to keep aside before it deletes a machine
+	keep: (args: {
+		name: string;
+		uuid: string;
+	}) => Promise<unknown> = async () => ({ ok: true }),
 ) {
+	const helper = {
+		call: (_op: string, args: { name: string; uuid: string }) => keep(args),
+	};
 	const job = createMachineCreateJob({
 		runTool,
 		stagingDir: staging,
@@ -77,7 +85,7 @@ function harness(
 		job.run({
 			id: "abcdef012345",
 			params: p,
-			host: { vm } as unknown as HostDrivers,
+			host: { vm, helper } as unknown as HostDrivers,
 			signal: controller.signal,
 			progress: (_percent: number | null, message: string) => {
 				progress.push(message);
@@ -191,6 +199,35 @@ describe("machine.create job", () => {
 		expect(h.steps).toEqual(["done", "done", "failed"]);
 		expect(await mock.get("new-box")).toBeNull();
 		expect(await volumeNames(mock)).not.toContain("new-box-disk0.qcow2");
+	});
+
+	// The delete takes the machine's UEFI and TPM files, and an older machine of this name may have left one: copied aside first.
+	test.each([
+		["keeps the UEFI and TPM files aside before it deletes the machine", false],
+		["leaves the machine when the files cannot be kept aside", true],
+	])("the undo of a machine that did not start %s", async (_what, full) => {
+		const vm = createMockVm();
+		vm.power = async () => {
+			throw new NeoError("INTERNAL", "the start failed");
+		};
+		const asked: { name: string; uuid: string; there: boolean }[] = [];
+		const h = harness(vm, undefined, {}, async ({ name, uuid }) => {
+			asked.push({ name, uuid, there: (await vm.get(name)) !== null });
+			if (full) throw new NeoError("CONFLICT", "no room");
+			return { ok: true, kept: `/var/lib/libvirt/neo-firmware/${uuid}` };
+		});
+		await expect(h.run(params())).rejects.toThrow("the start failed");
+		expect(asked).toEqual([
+			expect.objectContaining({ name: "new-box", uuid: UUID, there: true }),
+		]);
+		if (full) {
+			expect(await vm.get("new-box")).not.toBeNull();
+			expect(await volumeNames(vm)).toContain("new-box-disk0.qcow2");
+			expect(h.log.join("\n")).toContain("could not undo everything");
+		} else {
+			expect(await vm.get("new-box")).toBeNull();
+			expect(h.log.join("\n")).toContain("were not deleted");
+		}
 	});
 
 	test("a disk that cannot be made fails the first step and leaves nothing", async () => {

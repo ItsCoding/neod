@@ -21,7 +21,6 @@ import {
 	type BoxUpdateView,
 	type BoxView,
 	NeoError,
-	SETTLE_APPROVED,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 import {
@@ -587,13 +586,13 @@ export class BoxService {
 				...(kept ? [`go back or delete the original of ${kept}`] : []),
 				...(open
 					? [
-							`let the move of ${open} finish (Home says what it waits for${SETTLE_APPROVED ? ', and "Settle this move" there ends it when neod cannot' : ""})`,
+							`let the move of ${open} finish (Home says what it waits for, and "Settle this move" there ends it when neod cannot)`,
 						]
 					: []),
 			].join(", and ");
 			const way = connected
 				? `First ${ways}`
-				: `${box.name} cannot be removed while this is open. It is not connected${SETTLE_APPROVED ? `. If ${box.name} is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day` : `: once it is, ${ways}. The step that ends this for a box that is gone for good is not in the panel yet`}`;
+				: `${box.name} cannot be removed while this is open. It is not connected. If ${box.name} is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day`;
 			throw new NeoError(
 				"CONFLICT",
 				`The move of ${moves.map((m) => m.name).join(", ")} names ${box.name}: an original is kept there or a move is not finished. ${way}`,

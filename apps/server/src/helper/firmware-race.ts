@@ -33,8 +33,10 @@ export async function runSwapRace(root: string): Promise<string[]> {
 	const run = join(root, "run");
 	const decoy = join(root, "decoy");
 	const tpm = join(swtpm, UUID, "tpm2");
+	const kept = join(root, "kept");
 	for (const dir of [nvram, swtpm, run, join(run, "swtpm"), decoy, tpm])
 		mkdirSync(dir, { recursive: true });
+	mkdirSync(kept, { mode: 0o700 });
 	writeFileSync(join(root, "qemu.conf"), 'swtpm_user = "tss"\n');
 	const uid = process.getuid?.() ?? 0;
 	writeFileSync(join(root, "passwd"), `tss:x:${uid}:${uid}::/:/bin/false\n`);
@@ -55,6 +57,7 @@ export async function runSwapRace(root: string): Promise<string[]> {
 		...defaultFirmwareDeps(),
 		nvramDir: nvram,
 		swtpmDir: swtpm,
+		keptDir: kept,
 		qemuRunDir: run,
 		swtpmRunDir: join(run, "swtpm"),
 		qemuConf: join(root, "qemu.conf"),
@@ -116,6 +119,18 @@ export async function runSwapRace(root: string): Promise<string[]> {
 	decoyIntact("commit");
 	if (readFileSync(join(moved, "tpm2-00.permall"), "utf8") !== "NEW")
 		problems.push("commit did not swap the file in the folder it opened");
+
+	// 3. what the steps replaced is kept aside (the helper says so), and it comes from the folder it opened, never from the decoy
+	const sets = join(kept, UUID);
+	const aside = (existsSync(sets) ? readdirSync(sets) : []).flatMap((set) =>
+		readdirSync(join(sets, set)).map((file) =>
+			readFileSync(join(sets, set, file), "utf8"),
+		),
+	);
+	if (!aside.includes("OLD"))
+		problems.push("the file the commit replaced was not kept aside");
+	if (aside.some((text) => text !== "OLD" && text !== "NEW"))
+		problems.push("something from outside the folder was kept aside");
 	return problems;
 }
 

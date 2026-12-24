@@ -1186,6 +1186,39 @@ describe("files_write", () => {
 	});
 });
 
+describe("a hidden value and the file tools", () => {
+	test("neither writes the word over what it stands for", async () => {
+		putFile(`${WEB}/a.conf`, "url=postgres://u:Zq7secret@db/x\nother=1\n");
+		await expect(
+			run("files_write", {
+				scope: { stack: "web" },
+				path: "a.conf",
+				content: "url=postgres://[redacted]@db/x\nother=2\n",
+			}),
+		).rejects.toThrow(/Not saved.*files_edit/);
+		await expect(
+			run("files_edit", {
+				scope: { stack: "web" },
+				path: "a.conf",
+				oldString: "other=1",
+				newString: "other=[redacted]",
+			}),
+		).rejects.toThrow("Not saved");
+		expect(vfs.get(`${WEB}/a.conf`)?.content).toContain("Zq7secret");
+	});
+
+	test("a file that holds the word itself is edited as before", async () => {
+		putFile(`${WEB}/b.txt`, "log: [redacted]\nother=1\n");
+		await run("files_edit", {
+			scope: { stack: "web" },
+			path: "b.txt",
+			oldString: "other=1",
+			newString: "other=2",
+		});
+		expect(vfs.get(`${WEB}/b.txt`)?.content).toBe("log: [redacted]\nother=2\n");
+	});
+});
+
 describe("files_edit", () => {
 	const edit = (extra: Record<string, unknown>) =>
 		run("files_edit", {

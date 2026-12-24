@@ -2324,7 +2324,7 @@ export class BackupService {
 		}
 	}
 
-	/** The machine keeps the state it has: what the restore staged and what it kept are deleted. */
+	/** The machine keeps the state it has: what the restore staged and what it kept go (the helper keeps a copy). */
 	private async letGo(note: FirmwarePending, name: string): Promise<void> {
 		await this.firmwareStep(note, name, "discard");
 		await this.firmwareStep(note, name, "settle");
@@ -2332,7 +2332,7 @@ export class BackupService {
 
 	/**
 	 * The owner's choice on the Home item of a restore whose UEFI and TPM state neo left as it was (N-2): `leave` keeps the machine's
-	 * state as it is and deletes what the restore staged and kept; `back` puts the kept earlier state back (only where it fits the
+	 * state as it is and clears away what the restore staged and kept; `back` puts the kept earlier state back (only where it fits the
 	 * disks the machine is on). Under the machine's hold, like the sweep, and only after the facts were looked at again: a note that
 	 * neo can finish by itself now is finished instead, one that waits for the box or a stop refuses. Afterwards the note, the kept
 	 * copies and the Home item are gone.

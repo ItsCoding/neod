@@ -23,9 +23,13 @@ import {
 	parseStoreList,
 	type StoreCandidate,
 } from "@neo/catalog";
-import { CATALOG_REPOSITORIES, type CatalogApp } from "@neo/shared";
+import {
+	CATALOG_REPOSITORIES,
+	type CatalogApp,
+	splitRiskKey,
+} from "@neo/shared";
 import { spawnGit } from "../git/git.js";
-import type { RiskFlag } from "../stacks/risk.js";
+import { type RiskFlag, riskKey } from "../stacks/risk.js";
 import {
 	type Checkout,
 	defaultBranch,
@@ -65,7 +69,7 @@ function countUnusual(into: Record<string, number>, risks: RiskFlag[]) {
 	const keys = new Set(
 		risks.map((f) =>
 			f.code === "unreviewed_option"
-				? `unreviewed_option: ${f.detail}`
+				? `unreviewed_option: ${splitRiskKey(riskKey(f)).value}`
 				: f.code,
 		),
 	);

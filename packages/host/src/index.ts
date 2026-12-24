@@ -143,6 +143,10 @@ export {
 export { buildDomainXml } from "./libvirt/xml/build.js";
 export { editDomain } from "./libvirt/xml/edit.js";
 export { FIRMWARE, NVRAM_DIR } from "./libvirt/xml/firmware.js";
+export {
+	type FirmwareElsewhere,
+	firmwareElsewhere,
+} from "./libvirt/xml/firmware-place.js";
 export { createMockActivity } from "./mock/activity.js";
 export {
 	MOCK_APT_CHECK_LOG,

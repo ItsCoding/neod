@@ -4,6 +4,7 @@ import {
 	type DeployResult,
 	type DeployTrigger,
 	type DockerRetentionSettings,
+	hideRiskKey,
 	RestartPolicy,
 	type RiskCode,
 	ServiceName,
@@ -14,6 +15,7 @@ import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
 import {
+	job,
 	stack,
 	stackEnv,
 	stackExposure,
@@ -22,6 +24,7 @@ import {
 	stackSubnet,
 } from "../db/schema.js";
 import { labelHolders } from "../gateway/routes.js";
+import { withoutSecrets } from "../jobs/store.js";
 import { readDockerRetention } from "../settings/docker-retention.js";
 import { codesOf } from "./risk.js";
 
@@ -38,8 +41,14 @@ const Approval = z.object({
 	risks: z.array(z.string()),
 	/** `code|service|detail` of what is new; the owner approves exactly this. */
 	details: z.array(z.string()).default([]),
+	/** The settings of that revision the owner allowed before: shown, not ticked. */
+	allowed: z.array(z.string()).default([]),
 	/** Hash of commit, compose text and details: what the owner looked at. */
 	token: z.string().default(""),
+	/** The waiting deploy is of an earlier revision (a rollback, an image update), not of the stack's files as they are. */
+	again: z.object({ fromRev: z.number(), rollback: z.boolean() }).optional(),
+	/** What went wrong while it was set aside: the folder that could not be put back. */
+	note: z.string().optional(),
 	at: z.number(),
 });
 const Direct = z.object({
@@ -68,8 +77,11 @@ export interface StackRow {
 		commit: string | null;
 		risks: RiskCode[];
 		details: string[];
+		allowed?: string[];
 		token: string;
 		at: number;
+		again?: { fromRev: number; rollback: boolean } | undefined;
+		note?: string | undefined;
 	} | null;
 	direct: z.infer<typeof Direct> | null;
 	createdAt: number;
@@ -118,6 +130,32 @@ function columns(
 type StackRecord = typeof stack.$inferSelect;
 type RevisionRecord = typeof stackRevision.$inferSelect;
 
+type Waiting = NonNullable<StackRow["approval"]>;
+
+/**
+ * The token of an approval whose keys are not those that were stored: no deploy's token is this, so approving it gets
+ * the revision looked at again.
+ */
+const STALE_TOKEN = "review-again";
+
+/**
+ * An older neod spelled passwords out in the keys of what waits. They are hidden here, before anything reads them; the
+ * stored token, a hash over the spelled keys, goes with them.
+ */
+function hiddenApproval(approval: Waiting): Waiting {
+	const details = approval.details.map(hideRiskKey);
+	const allowed = approval.allowed?.map(hideRiskKey);
+	const changed =
+		details.some((key, i) => key !== approval.details[i]) ||
+		(allowed?.some((key, i) => key !== approval.allowed?.[i]) ?? false);
+	return {
+		...approval,
+		details,
+		...(allowed ? { allowed } : {}),
+		token: changed ? STALE_TOKEN : approval.token,
+	};
+}
+
 const toStack = (r: StackRecord): StackRow => ({
 	id: r.id,
 	name: r.name,
@@ -134,7 +172,7 @@ const toStack = (r: StackRecord): StackRow => ({
 	draftSha256: r.draftSha256,
 	deployedRev: r.deployedRev,
 	approval: r.approval
-		? (Approval.parse(r.approval) as StackRow["approval"])
+		? hiddenApproval(Approval.parse(r.approval) as Waiting)
 		: null,
 	direct: r.direct ? Direct.parse(r.direct) : null,
 	createdAt: r.createdAt,
@@ -155,7 +193,7 @@ const toRevision = (r: RevisionRecord): RevisionRow => ({
 	overrideText: r.overrideText,
 	images: r.images,
 	risks: codesOf(r.risks),
-	riskKeys: r.risks,
+	riskKeys: r.risks.map(hideRiskKey),
 	lanAccess: r.lanAccess,
 	result: r.result as DeployResult,
 	durationMs: r.durationMs,
@@ -177,6 +215,44 @@ export type RevisionPatch = Partial<
 /** Rows of the stack tables. No business rules here: those are in `StackService` and the deploy engine. */
 export class StackStore {
 	constructor(private readonly db: Db) {}
+
+	/**
+	 * The rows an older neod wrote spell passwords out in their keys (approvals that wait, revisions, deploy results).
+	 * Every read hides them; this takes them out of the database too. Running it again changes nothing.
+	 */
+	scrubStoredKeys(): void {
+		for (const r of this.db.select().from(stack).all()) {
+			if (!r.approval) continue;
+			const approval = hiddenApproval(Approval.parse(r.approval) as Waiting);
+			if (approval.token !== STALE_TOKEN) continue;
+			if (JSON.stringify(approval) === JSON.stringify(r.approval)) continue;
+			this.db.update(stack).set({ approval }).where(eq(stack.id, r.id)).run();
+		}
+		for (const r of this.db.select().from(stackRevision).all()) {
+			const risks = r.risks.map(hideRiskKey);
+			if (risks.every((key, i) => key === r.risks[i])) continue;
+			this.db
+				.update(stackRevision)
+				.set({ risks })
+				.where(
+					and(
+						eq(stackRevision.stackId, r.stackId),
+						eq(stackRevision.rev, r.rev),
+					),
+				)
+				.run();
+		}
+		for (const r of this.db
+			.select()
+			.from(job)
+			.where(eq(job.kind, "stack.deploy"))
+			.all()) {
+			if (!r.result) continue;
+			const result = withoutSecrets(r.result);
+			if (JSON.stringify(result) === JSON.stringify(r.result)) continue;
+			this.db.update(job).set({ result }).where(eq(job.id, r.id)).run();
+		}
+	}
 
 	/** Settings > Docker: the deployment history and revisions kept (the defaults until one is saved). */
 	retention(): DockerRetentionSettings {

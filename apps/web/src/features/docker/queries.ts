@@ -13,6 +13,7 @@ import type {
 } from "@neo/shared";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useFeatureIds } from "@/features/machines/detail/queries";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval, useRefetchOnFront } from "@/lib/visible-interval";
 
@@ -31,39 +32,59 @@ export const sharesKey = ["docker", "shares"] as const;
 /** Containers refresh on a short timer: there is no Docker event stream on the wire, only `stacks.watch`. */
 const LIST_REFRESH_MS = 5000;
 
-export function useContainers() {
+/**
+ * A list of the Docker app: of every box when there is another one, else of this server only. The merged list has its own key
+ * (under `base`, so what refreshes `base` refreshes it too): a caller that asks about this server alone (`everywhere` off)
+ * never reads a box's entries from the cache. Nothing is asked while the boxes are still being read.
+ */
+function useList<T>(
+	base: readonly string[],
+	ms: number,
+	read: (input: { boxes: true } | undefined) => Promise<T[]>,
+	{ everywhere = true, wanted = true } = {},
+) {
+	const { multi, pending } = useMachineBoxes(everywhere);
+	const queryKey = multi ? [...base, "boxes"] : base;
 	return useQuery({
-		queryKey: containersKey,
-		queryFn: (): Promise<Container[]> =>
-			trpcClient.docker.containers.list.query({ all: true }),
-		refetchInterval: useInFrontInterval(LIST_REFRESH_MS, containersKey),
+		queryKey,
+		queryFn: () => read(multi ? { boxes: true } : undefined),
+		enabled: wanted && !pending,
+		// the list of this server stays on screen while the one of every box is read
+		placeholderData: multi ? keepPreviousData : undefined,
+		refetchInterval: useInFrontInterval(ms, queryKey),
 	});
 }
 
-export function useImages() {
-	return useQuery({
-		queryKey: imagesKey,
-		queryFn: (): Promise<ImageInfo[]> => trpcClient.docker.images.list.query(),
-		refetchInterval: useInFrontInterval(LIST_REFRESH_MS * 3, imagesKey),
-	});
+/** `wanted` false: a caller that has nothing to do with the containers now. */
+export function useContainers({ wanted = true } = {}) {
+	return useList<Container>(
+		containersKey,
+		LIST_REFRESH_MS,
+		(boxes) => trpcClient.docker.containers.list.query({ all: true, ...boxes }),
+		{ wanted },
+	);
+}
+
+/** This server's images; `everywhere` (the Docker app's own lists) adds those of the other boxes. */
+export function useImages({ everywhere = false } = {}) {
+	return useList<ImageInfo>(
+		imagesKey,
+		LIST_REFRESH_MS * 3,
+		(boxes) => trpcClient.docker.images.list.query(boxes),
+		{ everywhere },
+	);
 }
 
 export function useVolumes() {
-	return useQuery({
-		queryKey: volumesKey,
-		queryFn: (): Promise<DockerVolume[]> =>
-			trpcClient.docker.volumes.list.query(),
-		refetchInterval: useInFrontInterval(LIST_REFRESH_MS * 3, volumesKey),
-	});
+	return useList<DockerVolume>(volumesKey, LIST_REFRESH_MS * 3, (boxes) =>
+		trpcClient.docker.volumes.list.query(boxes),
+	);
 }
 
 export function useNetworks() {
-	return useQuery({
-		queryKey: networksKey,
-		queryFn: (): Promise<DockerNetwork[]> =>
-			trpcClient.docker.networks.list.query(),
-		refetchInterval: useInFrontInterval(LIST_REFRESH_MS * 3, networksKey),
-	});
+	return useList<DockerNetwork>(networksKey, LIST_REFRESH_MS * 3, (boxes) =>
+		trpcClient.docker.networks.list.query(boxes),
+	);
 }
 
 export function useRegistries() {

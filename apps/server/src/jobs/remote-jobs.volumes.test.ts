@@ -267,6 +267,85 @@ describe("remove volumes", () => {
 		expect(await names()).not.toContain("web_data");
 	});
 
+	/** An unnamed volume that a container made by hand left on the box. */
+	async function leftUnnamed(): Promise<string> {
+		await handProject(
+			"other",
+			`services:\n  old:\n${image}    volumes:\n      - /cache\n`,
+		);
+		const [name] = await anonymous();
+		return name as string;
+	}
+	const oldContainer = async () =>
+		(await docker().containers({ all: true })).find(
+			(c) => c.name === "other-old-1",
+		)?.id as string;
+
+	test("keeps an unnamed volume the compose file takes by its name", async () => {
+		const taken = await leftUnnamed();
+		await docker().containerAction(await oldContainer(), "remove");
+		await app(named(`    name: ${taken}\n`));
+		await deleted();
+		expect(await names()).toContain(taken);
+	});
+
+	test("keeps it too when a later revision no longer names it", async () => {
+		const taken = await leftUnnamed();
+		await docker().containerAction(await oldContainer(), "remove");
+		await app(named(`    name: ${taken}\n`));
+		// the container still has it: the record is all that says whose it is
+		const { sha256 } = await t.h.service.composeGet("web");
+		await t.h.service.composeSave({
+			name: "web" as never,
+			text: NONE,
+			baseSha256: sha256 as string,
+		} as never);
+		for (const file of ["frozen.json", "frozen.next.json"])
+			writeFileSync(
+				join(
+					t.stacks.deps.roots.state,
+					t.h.service.store.byName("web")?.id as string,
+					file,
+				),
+				"{",
+			);
+		await deleted();
+		expect(await names()).toContain(taken);
+	});
+
+	test("keeps the unnamed volumes it took from another container with volumes_from", async () => {
+		const taken = await leftUnnamed();
+		await t.h.service.create(
+			boxInput("web", {
+				compose: `services:\n  web:\n${image}    volumes_from:\n      - container:other-old-1\n`,
+			}),
+		);
+		const { jobId } = await t.h.service.deploy({
+			name: "web" as never,
+			opId: opId(),
+			acknowledge: ["shares_namespace"],
+		});
+		expect(await ended(jobId)).toMatchObject({ state: "succeeded" });
+		await waitFor(async () => !t.h.service.busyByName().has("web"), "idle");
+		await docker().containerAction(await oldContainer(), "remove");
+		await deleted();
+		expect(await names()).toContain(taken);
+	});
+
+	test("removes the unnamed volume the app made, also after down took its container", async () => {
+		await app(ANON);
+		const { jobId } = await t.h.service.action({
+			name: "web" as never,
+			action: "down",
+			opId: opId(),
+		});
+		await ended(jobId);
+		await waitFor(async () => !t.h.service.busyByName().has("web"), "idle");
+		expect(await anonymous()).toHaveLength(1);
+		await deleted();
+		expect(await anonymous()).toEqual([]);
+	});
+
 	test("unnamed volumes of an app stay without the tick", async () => {
 		await app(ANON);
 		await deleted(false);

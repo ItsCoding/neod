@@ -770,6 +770,11 @@ export function createStorage(
 			const ref = await domainRef(virsh, name);
 			// NOT_FOUND when missing.
 			const { state } = await domains.state(name);
+			if (opts.onlyOff && state !== "stopped")
+				throw new NeoError(
+					"CONFLICT",
+					`${name} is not switched off, so it is not deleted`,
+				);
 			const inactive = parseDomainXml(
 				await virsh.run(["dumpxml", "--domain", ref, "--inactive"]),
 			);

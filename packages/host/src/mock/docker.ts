@@ -823,6 +823,20 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					}
 				}
 
+				// `volumes_from: container:x` mounts what that container mounts
+				for (const ref of Array.isArray(svc.volumes_from)
+					? svc.volumes_from
+					: []) {
+					const from = /^container:([^:]+)/.exec(String(ref))?.[1];
+					for (const other of containers.values())
+						if (other.name === from)
+							for (const m of other.mounts)
+								if (m.type === "volume" && m.volume) {
+									volumeNames.add(m.volume);
+									mounts.push({ ...m });
+								}
+				}
+
 				const nets = objectOf(svc.networks);
 				const keys = Object.keys(nets);
 				const attached = new Map<string, string | null>();
@@ -1258,6 +1272,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				if (NEO_WORKER_IMAGE_LABELS.some((l) => img.labels?.[l] !== undefined))
 					continue;
 				if (opts.keep?.includes(img.id)) continue;
+				if (opts.only && !opts.only.includes(img.id)) continue;
 				if (!opts.all && img.repoTags.length > 0) continue;
 				images.delete(img.id);
 				removed.push(img.id);

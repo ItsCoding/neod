@@ -1,4 +1,5 @@
 import {
+	hideRiskKey,
 	JobKind,
 	type JobState,
 	type JobStep,
@@ -187,6 +188,16 @@ export function toView(row: Row): JobView {
 		target: row.target,
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
-		result: row.result ?? null,
+		result: row.result ? withoutSecrets(row.result) : null,
 	};
+}
+
+/** The result of a deploy an older neod ran spells passwords out in its risk keys: they are hidden as the job is read. */
+export function withoutSecrets(
+	result: NonNullable<JobView["result"]>,
+): NonNullable<JobView["result"]> {
+	const keys = result.riskKeys;
+	return Array.isArray(keys)
+		? { ...result, riskKeys: keys.map((key) => hideRiskKey(String(key))) }
+		: result;
 }

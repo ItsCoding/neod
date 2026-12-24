@@ -28,6 +28,8 @@ export interface DeployHost {
 	jobs: JobService;
 	clock(): number;
 	layoutOf(row: StackRow): StackLayout;
+	/** Takes back the files of a rollback whose job ended without making its containers. */
+	putBackRollback(row: StackRow): Promise<void>;
 	composeText(row: StackRow): Promise<string | null>;
 	busy(name: string): Busy | undefined;
 	nasMounts(): Promise<
@@ -61,6 +63,8 @@ export interface StartDeployInput {
 	approvalToken?: string;
 	/** Create with the wizard's ticks: the flags shown with them; a tick counts for those only. */
 	reviewed?: string[];
+	/** A deploy by hand: the flags its dialog showed as new; anything else that is new waits for the owner. */
+	shown?: string[];
 	/** Judge the flags like an automatic deploy: anything new waits for the owner ("Pull now" deploys a head nobody has seen). */
 	gateDetails?: boolean;
 }
@@ -182,6 +186,7 @@ export class Deployer {
 			acknowledge: input.acknowledge,
 			...(input.approvalToken ? { approvalToken: input.approvalToken } : {}),
 			...(input.reviewed ? { reviewed: input.reviewed } : {}),
+			...(input.shown ? { shown: input.shown } : {}),
 			...(input.gateDetails ? { gateDetails: true } : {}),
 			// Compose does not change a network in place: a change of LAN access means down, then up.
 			recreateNetworks:
@@ -302,6 +307,8 @@ export class Deployer {
 		settleRunningRevisions(store, this.host.jobs, this.host.clock(), {
 			stackId: row.id,
 		});
+		// a job that was killed could not do it itself
+		await this.host.putBackRollback(row);
 		this.prune(name);
 		this.host.touch(name);
 		await this.announce(name, rev);

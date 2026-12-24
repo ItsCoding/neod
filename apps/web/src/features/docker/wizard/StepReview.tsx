@@ -162,6 +162,8 @@ export function StepReview({
 					details={check?.riskKeys ?? []}
 					acknowledged={s.acknowledged}
 					onChange={(acknowledged) => patch({ acknowledged })}
+					// the server takes ticks from here for a pasted file alone; for a folder or a repository it asks itself
+					later={s.src !== "inline"}
 				/>
 				<Switch
 					label="Deploy now"

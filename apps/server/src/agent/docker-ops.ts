@@ -53,6 +53,9 @@ const PULL_LINES_PER_SEC = 20;
 
 const cut = (text: string, max: number): string =>
 	text.length > max ? text.slice(0, max) : text;
+/** How many tags of an image `docker.images` sends. */
+const IMAGE_TAGS = 50;
+
 const cutList = (values: readonly string[], max = 100, chars = 255): string[] =>
 	values.slice(0, max).map((v) => cut(v, chars));
 
@@ -207,7 +210,7 @@ export function createDockerHandlers(
 			fit(
 				(await driver().images()).map((i) => ({
 					id: cut(i.id, 80),
-					repoTags: cutList(i.repoTags, 50, 512),
+					repoTags: cutList(i.repoTags, IMAGE_TAGS, 512),
 					repoDigests: cutList(i.repoDigests, 50, 600),
 					sizeBytes: i.sizeBytes,
 					createdAt: i.createdAt,
@@ -275,11 +278,22 @@ export function createDockerHandlers(
 			await locks.images("exclusive", () => driver().removeImage(id));
 			return null;
 		},
-		"docker.image.prune": async ({ all }) => {
+		"docker.image.prune": async ({ all, only }) => {
 			// no `keep`: the ids box 1 keeps are its own workers'; the labelled ones of this box stay by the driver's own rule
-			const result = await locks.images("exclusive", () =>
-				driver().pruneImages({ all: all === true }),
-			);
+			const result = await locks.images("exclusive", async () => {
+				// `only` names what was shown: an image whose tags the list cut was not shown whole
+				const cutOff = new Set(
+					only?.length
+						? (await driver().images())
+								.filter((i) => i.repoTags.length > IMAGE_TAGS)
+								.map((i) => i.id)
+						: [],
+				);
+				return driver().pruneImages({
+					all: all === true,
+					...(only ? { only: only.filter((id) => !cutOff.has(id)) } : {}),
+				});
+			});
 			return {
 				reclaimedBytes: result.reclaimedBytes,
 				removed: cutList(result.removed, L.LIST, 80),

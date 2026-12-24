@@ -164,9 +164,13 @@ export function reviewChecks(s: WizardState, ctx: StepContext): ReviewCheck[] {
 	}
 	const risks = ctx.check?.risks ?? [];
 	if (risks.some((r) => r !== "published_ports")) {
+		// only a pasted file's ticks count; a folder or a repository is allowed on the stack's page
+		const here = s.src === "inline";
 		out.push({
-			ok: allAcknowledged(risks, s.acknowledged),
-			title: "Extra powers are acknowledged",
+			ok: !here || allAcknowledged(risks, s.acknowledged),
+			title: here
+				? "Extra powers are acknowledged"
+				: "Extra powers are asked for on the stack's page",
 			detail: risks.join(", "),
 		});
 	}

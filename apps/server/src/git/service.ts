@@ -275,6 +275,11 @@ export class GitStacks {
 		this.o.keys.dropDraft(input.draftId);
 	}
 
+	/** The wizard is still open: its draft key is not to be swept. */
+	keepDraftKey(input: GitDropDraftKeyInput): void {
+		this.o.keys.keepDraft(input.draftId);
+	}
+
 	async testAccess(input: GitAccessInput): Promise<GitAccessResult> {
 		let owner: KeyOwner | null = null;
 		const existing = input.name

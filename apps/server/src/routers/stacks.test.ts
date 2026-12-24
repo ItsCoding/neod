@@ -608,6 +608,21 @@ describe("stacks.git (3.4)", () => {
 		);
 	});
 
+	test("keepDraftKey keeps the key of an open setup, needs CSRF, and shows nothing", async () => {
+		const c = caller(withGit());
+		const key = await c.stacks.git.deployKey({ draftId: "kept-aaaaaaaaaaaa" });
+		csrfOk = false;
+		await expect(
+			c.stacks.git.keepDraftKey({ draftId: key.draftId }),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		csrfOk = true;
+		expect(
+			await c.stacks.git.keepDraftKey({ draftId: key.draftId }),
+		).toBeUndefined();
+		await c.stacks.git.keepDraftKey({ draftId: "never-made-aaaaaaaa" });
+		expect(h.secrets.list("draft/")).toHaveLength(2);
+	});
+
 	test("testAccess passes the draft key to the source, asks for the host key confirmation flag through, and is audited", async () => {
 		const c = caller(withGit());
 		const key = await c.stacks.git.deployKey({});

@@ -26,6 +26,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		host: { info: { query: mocks.hostInfo } },
+		// a host with no second box: the Docker pages ask which boxes there are
+		boxes: {
+			list: { query: async () => [] },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 		stacks: {
 			list: { query: mocks.list },
 			get: { query: mocks.get },

@@ -366,6 +366,8 @@ export const ComposeCheck = z.object({
 	risks: z.array(RiskCode),
 	/** Every flag the deploy will ask for as `code|service|detail` (the codes alone hide which path or stack it is about). */
 	riskKeys: z.array(z.string()).optional(),
+	/** Those of `riskKeys` the deployed revision of this stack was allowed already: they need no tick. */
+	allowed: z.array(z.string()).optional(),
 });
 export type ComposeCheck = z.infer<typeof ComposeCheck>;
 
@@ -459,8 +461,12 @@ export const StackDetail = Stack.extend({
 			risks: z.array(RiskCode),
 			/** `code|service|detail` of what is new. */
 			details: z.array(z.string()),
+			/** Those of the waiting revision that are allowed already: shown without a tick. */
+			allowed: z.array(z.string()).optional(),
 			/** Identifies the revision (commit, compose text, flags) that waits; `approve` must send it back. */
 			token: z.string(),
+			/** What the owner should know besides: the stack's folder could not be put back. */
+			note: z.string().optional(),
 			at: EpochMs,
 		})
 		.nullable(),
@@ -627,6 +633,11 @@ export type CreateStackResult = z.infer<typeof CreateStackResult>;
 export const ComposeGetResult = z.object({
 	text: z.string(),
 	sha256: z.string(),
+	/**
+	 * Names this text without saying anything of it: a keyed hash, for a reader that is not shown every value (a plain
+	 * one would let a password in the text be guessed). Null without the server's key.
+	 */
+	readKey: z.string().nullable().optional(),
 	deployedSha256: z.string().nullable(),
 	deployedText: z.string().nullable(),
 	/** directory and git stacks are edited in their folder or repository */
@@ -665,6 +676,11 @@ export const DeployInput = z.object({
 	name: StackName,
 	opId: OpId,
 	acknowledge: z.array(RiskCode).max(20),
+	/**
+	 * The keys (`ComposeCheck.riskKeys`) the dialog showed as new, with the ticks. A tick counts for those alone:
+	 * whatever else is new waits for the owner.
+	 */
+	shown: z.array(z.string().max(262_144)).max(500).optional(),
 	message: z.string().max(200).optional(),
 });
 export type DeployInput = z.infer<typeof DeployInput>;
