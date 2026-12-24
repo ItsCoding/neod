@@ -1,4 +1,4 @@
-import type { ItemConfig, RestoreRequest } from "@neo/shared";
+import { type ItemConfig, NeoError, type RestoreRequest } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Context } from "../../context.js";
 import { appRouter } from "../../routers/index.js";
@@ -923,6 +923,38 @@ describe("what the restore sheet is told: the judgement of the restore itself", 
 		);
 		expect(job?.state).toBe("succeeded");
 		expect(restoredInto(held)).toBe(held);
+	});
+});
+
+describe("a whole restore that stops half way", () => {
+	test("a later part that is refused does not say that nothing was changed", async () => {
+		await mountedAt("/data");
+		const snap = await backup();
+		// the stack changes between two parts: the second one is refused with the sentence of a restore of its own
+		const real = t.rig.service.restore.bind(t.rig.service);
+		let parts = 0;
+		t.rig.service.restore = async (input, opts) => {
+			parts += 1;
+			if (parts === 1) return real(input, opts);
+			throw new NeoError(
+				"INVALID",
+				"The volume of web at /data is on the NAS now. Nothing was changed. Restore it as a copy.",
+			);
+		};
+		const started = await t.items.restore({
+			itemId,
+			pointId: snap.id,
+			what: { kind: "whole" },
+			where: "in-place",
+			confirm: "app",
+		});
+		const chain = () => t.items.restoreChain(started.chain as string);
+		await waitFor(() => chain()?.state !== "running", "the chain");
+		expect(chain()).toMatchObject({
+			state: "failed",
+			message:
+				"The volume of web at /data is on the NAS now. Restore it as a copy.",
+		});
 	});
 });
 
