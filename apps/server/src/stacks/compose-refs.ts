@@ -65,7 +65,14 @@ const error = (
 	code: ComposeIssue["code"] = "env-file",
 	line: number | null = null,
 	service: string | null = null,
-): ComposeIssue => ({ severity: "error", code, service, message, line });
+): ComposeIssue => ({
+	severity: "error",
+	code,
+	// (one refusal per entry of a service: a long name in each would make an answer without an end in sight)
+	service: service?.slice(0, 200) ?? null,
+	message,
+	line,
+});
 
 // ---- one path ----
 

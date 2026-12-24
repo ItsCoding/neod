@@ -579,6 +579,18 @@ describe("what neod judges for one stack has an end", () => {
 		expect(await judged(`${web}    build: ${address}\n`)).toBe("");
 	});
 
+	test("a refusal names a long service by its beginning only", async () => {
+		const name = "s".repeat(100_000);
+		const files = Array.from({ length: 20 }, (_, i) => `${i}.env`);
+		const { reads } = await folder(
+			`services:\n  ? ${name}\n  : {image: x, env_file: [${files.join(", ")}]}\n`,
+		);
+		const { issues } = composeReads(reads);
+		expect(issues).toHaveLength(20);
+		for (const issue of issues) expect(issue.service).toBe(name.slice(0, 200));
+		expect(JSON.stringify(issues).length).toBeLessThan(20_000);
+	});
+
 	test.each<[string, string[]]>([
 		["files", Array.from({ length: 990 }, (_, i) => `${i}.env`)],
 		[
