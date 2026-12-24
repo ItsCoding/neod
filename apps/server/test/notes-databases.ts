@@ -72,7 +72,7 @@ export async function setup() {
 	});
 
 	/** A server's part for databases, as a new start of neod makes it. */
-	const start = () => {
+	const start = (more: Partial<Context> = {}) => {
 		const databases = createNoteDatabases({
 			db,
 			clock,
@@ -81,7 +81,7 @@ export async function setup() {
 			versions,
 		});
 		cleanup.push(() => databases.stop());
-		const router = appRouter.createCaller({
+		const context = {
 			deps: {
 				db,
 				auth: app.auth,
@@ -101,8 +101,16 @@ export async function setup() {
 			ip: "127.0.0.1",
 			network: "lan",
 			csrfHeader: csrf.token(session.id),
-		} as unknown as Context);
-		return { databases, notes: router.notes, dbs: router.notes.db };
+			...more,
+		} as unknown as Context;
+		const router = appRouter.createCaller(context);
+		return {
+			databases,
+			context,
+			router,
+			notes: router.notes,
+			dbs: router.notes.db,
+		};
 	};
 	const server = start();
 
