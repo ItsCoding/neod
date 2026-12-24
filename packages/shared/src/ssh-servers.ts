@@ -56,8 +56,15 @@ export const hostKeyChangedText = (who: string): string =>
 
 /** What ssh says for each kind of trouble (the first that fits), and what neod says and advises instead. */
 const SSH_TROUBLES = [
+	// neod asks for the host key type it trusted: this is most often a server whose keys are new
 	{
-		said: /no matching (key exchange|host key|cipher|mac)|no common key exchange/i,
+		said: /no matching host key/i,
+		reason: "no matching host key type",
+		advice:
+			"Its host keys may have been changed (a reinstall, for example), or its ssh server is too old for this one.",
+	},
+	{
+		said: /no matching (key exchange|cipher|mac)|no common key exchange/i,
 		reason: "no common key exchange or cipher",
 		advice:
 			"Its ssh server and this one have no algorithm in common: update its ssh server.",
@@ -70,12 +77,13 @@ const SSH_TROUBLES = [
 	{
 		said: /connection refused/i,
 		reason: "connection refused",
-		advice: "Check that its ssh server is on and listens on that port.",
+		advice:
+			"Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
 	},
 	{
 		said: /no route|network is unreachable|host is down/i,
 		reason: "no route to it",
-		advice: "Check that it is on, and on the same network.",
+		advice: "Check that it is on and can be reached from this server.",
 	},
 	{
 		said: /timed out/i,

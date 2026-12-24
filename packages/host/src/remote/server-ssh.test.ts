@@ -554,7 +554,7 @@ describe("failures", () => {
 				"ssh: connect to host bastion.example.com port 22: Connection refused\r\n",
 			),
 		).toBe(
-			"The jump host bastion cannot be reached: connection refused. Check that its ssh server is on and listens on that port.",
+			"The jump host bastion cannot be reached: connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
 		);
 		// All ssh says at `LogLevel ERROR` when the jump cannot open the connection, whatever the cause (OpenSSH 10.0 ssh.c
 		// `ssh_stdio_confirm`, fatal). The reason (channels.c `open failed`) and the outer ssh's closing line are INFO.
@@ -610,7 +610,7 @@ describe("failures", () => {
 		],
 		[
 			"ssh: connect to host 192.168.1.50 port 22: No route to host",
-			"cannot be reached: no route to it. Check that it is on, and on the same network.",
+			"cannot be reached: no route to it. Check that it is on and can be reached from this server.",
 		],
 		[
 			"kex_exchange_identification: Connection closed by remote host\r\nConnection closed by 192.168.1.50 port 22",
