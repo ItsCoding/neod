@@ -704,8 +704,8 @@ describe("in a desktop window", () => {
 		expect(router.state.location.pathname).toBe("/terminal/sessions");
 	});
 
-	it.each([["Close build"], ["Detach"]])(
-		"%s asks first when a message to Claude is typed and not sent",
+	it.each([["Close build"], ["Kill session…"], ["Detach"]])(
+		"%s asks when a message to Claude is typed and not sent",
 		async (step) => {
 			// the chat thread's stick-to-bottom needs it
 			vi.stubGlobal(
@@ -731,8 +731,27 @@ describe("in a desktop window", () => {
 			fireEvent.change(message(), { target: { value: "run the tests" } });
 			const question = () =>
 				screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+			/** Takes the step as far as neod's question about the message. */
+			const take = async () => {
+				if (step === "Kill session…") {
+					await user.pointer({
+						keys: "[MouseRight]",
+						target: screen.getByRole("tab", { name: /build/ }),
+					});
+					await user.click(
+						await screen.findByRole("menuitem", { name: /^Kill session/ }),
+					);
+				} else await user.click(screen.getByRole("button", { name: step }));
+				// closing a running session asks what is to become of it; leaving it running is a plain close
+				if (step !== "Detach")
+					await user.click(
+						await screen.findByRole("button", {
+							name: "Leave running in the background",
+						}),
+					);
+			};
 
-			await user.click(screen.getByRole("button", { name: step }));
+			await take();
 			await user.click(
 				within(await question()).getByRole("button", { name: "Keep editing" }),
 			);
@@ -740,27 +759,55 @@ describe("in a desktop window", () => {
 			expect(router.state.location.pathname).toBe("/");
 			expect(localStorage.getItem("neo-terminal-windows:v1")).toContain(ID);
 
-			await user.click(screen.getByRole("button", { name: step }));
+			await take();
 			await user.click(
 				within(await question()).getByRole("button", {
 					name: "Discard changes",
 				}),
 			);
-			// closing a running session still asks what is to become of it
-			if (step === "Close build")
-				await user.click(
-					await screen.findByRole("button", {
-						name: "Leave running in the background",
-					}),
-				);
 			await waitFor(() =>
 				expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
 			);
 			// the tab is gone by the owner's step: the router is told that nothing is left to ask about
 			expect(router.history.location.state).toMatchObject(DONE);
+			expect(mocks.kill).not.toHaveBeenCalled();
 			vi.unstubAllGlobals();
 		},
 	);
+
+	it("asks about a file on its way to Claude as well", async () => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		// the upload never ends
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise(() => {})),
+		);
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		await screen.findByRole("textbox", { name: "Message Claude Code" });
+		const input = document.querySelector(
+			'.cv-stage [data-testid="attach-input"]',
+		) as HTMLInputElement;
+		fireEvent.change(input, {
+			target: { files: [new File([new Uint8Array(3)], "shot.png")] },
+		});
+
+		await user.click(screen.getByRole("button", { name: "Detach" }));
+		expect(
+			await screen.findByRole("dialog", { name: "Discard unsaved changes?" }),
+		).toBeTruthy();
+		vi.unstubAllGlobals();
+	});
 
 	it("Detach without a window asks before it detaches when a message to Claude is not sent", async () => {
 		vi.stubGlobal(

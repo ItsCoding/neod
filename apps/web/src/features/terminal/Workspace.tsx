@@ -770,7 +770,8 @@ export function Workspace({
 	// The chat view stays mounted once opened, so its thread survives a switch to the terminal and back.
 	const chatSeen = useRef(false);
 	if (chat) chatSeen.current = true;
-	// A message to Claude that is typed and not sent goes with the tab: a step that takes the tab away asks first.
+	// A message to Claude that is typed and not sent, or a file still on its way to it, goes with the tab: a step that
+	// takes the tab away asks first.
 	const unsentMessage = useRef(false);
 	const [discard, setDiscard] = useState<{ step: () => void } | null>(null);
 	const unlessUnsent = (step: () => void) => {
@@ -952,12 +953,10 @@ export function Workspace({
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		const asks =
 			listedTab?.state === "running" && (id !== sessionId || askable);
-		const close = () => {
-			if (asks) setCloseAsk({ id, name: titleOf(listedTab).full });
-			else finishTabClose(id);
-		};
-		if (id === sessionId) unlessUnsent(close);
-		else close();
+		// where it asks, the question about an unsent message comes with the answer (`answerClose`)
+		if (asks) setCloseAsk({ id, name: titleOf(listedTab).full });
+		else if (id === sessionId) unlessUnsent(() => finishTabClose(id));
+		else finishTabClose(id);
 	};
 	// The question goes by what is true now: a tab dragged to another window takes its question along.
 	const sessionNow = useSessionNow(device, { id: sessionId, session });
@@ -994,11 +993,13 @@ export function Workspace({
 				});
 				return;
 			}
-		} else if (ask.id === sessionId) {
-			socket.detach();
 		}
 		setCloseAsk(null);
-		finishTabClose(ask.id);
+		// left running, it is a plain close of the tab, whichever way the question was opened; a killed session takes its
+		// message with it
+		if (choice !== "kill" && ask.id === sessionId)
+			unlessUnsent(() => finishTabClose(ask.id));
+		else finishTabClose(ask.id);
 	};
 
 	/** "Kill session…" of a tab's menu always asks, whatever state this view of the session is in. */
@@ -1202,7 +1203,7 @@ export function Workspace({
 			{actions.dialog}
 			{discard ? (
 				<DiscardDialog
-					text="The message to Claude that you typed and did not send is lost."
+					text="What you typed or attached for Claude and did not send is lost."
 					onKeep={() => setDiscard(null)}
 					onDiscard={() => {
 						setDiscard(null);

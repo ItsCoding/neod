@@ -38,7 +38,7 @@ export function ClaudeChatView({
 	active?: boolean;
 	/** The name of the session, for the lines of the confirm dialog. */
 	sessionName?: string;
-	/** Set while a message is typed and not sent, for the screen that can take this view away. */
+	/** Set while a message is typed and not sent, or a file is uploading, for the screen that can take this view away. */
 	unsentRef?: { current: boolean };
 }) {
 	const { state, error, historyError, loadOlder, loadingOlder, reconnecting } =
@@ -46,7 +46,9 @@ export function ClaudeChatView({
 	const send = useClaudeSend(terminalId, state.status);
 	const approvals = useApprovals(terminalId, active, sessionName);
 	const [draft, setDraft] = useState("");
-	const unsent = draft.trim() !== "";
+	// a file on its way to the box is not sent either
+	const [uploading, setUploading] = useState(false);
+	const unsent = draft.trim() !== "" || uploading;
 	useKeepMounted(unsent);
 	useEffect(() => {
 		if (!unsentRef) return;
@@ -203,6 +205,7 @@ export function ClaudeChatView({
 						status={state.status}
 						value={draft}
 						onChange={setDraft}
+						onUploading={setUploading}
 					/>
 				</div>
 			</LaneContext.Provider>
