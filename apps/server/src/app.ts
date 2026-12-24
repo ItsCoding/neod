@@ -2258,7 +2258,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							(e) => e.id === slot,
 						);
 						if (!row || !name) return undefined;
-						const text = await stacks.composeText(row);
+						// (a file neod does not read gives no icon)
+						const text = await stacks.composeText(row).catch(() => null);
 						return text === null ? undefined : iconLabelOf(text, name.service);
 					}
 				: undefined,

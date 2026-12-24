@@ -1,7 +1,8 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CreateStackInput, RiskCode } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { HomeBinds } from "../stacks/home-binds.js";
 import {
 	inlineInput,
 	opId,
@@ -27,7 +28,13 @@ let repo: TestRepo;
 
 beforeEach(async () => {
 	const roots = () => h.service.roots;
+	// a home folder there is: a git stack's links do not reach into it
 	h = stackHarness({
+		homeBinds: {
+			folder: async () => h.dirs.base,
+			probe: async () => h.dirs.base,
+			report: async () => ({ folder: h.dirs.base, verdicts: {} }),
+		} as unknown as HomeBinds,
 		runner: { delayMs: 0 },
 		jobDeps: {
 			git: (row, ctx, target) =>
@@ -257,5 +264,44 @@ describe("a later commit of a git stack that was allowed something", () => {
 		repo.commit({ "compose.yaml": compose("") });
 		expect((await auto("tapes"))?.result).toBe("needs-approval");
 		expect(rowOf("tapes").approval?.risks).toEqual(["bind_outside_roots"]);
+	});
+});
+
+describe("links of a git stack", () => {
+	const COMPOSE =
+		"services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    env_file: linked.env\n";
+
+	test("inside the repository are followed as before", async () => {
+		repo.commit({
+			"compose.yaml": COMPOSE,
+			"conf/real.env": "A=1\n",
+			"linked.env": { link: "conf/real.env" },
+			".env": { link: "conf/real.env" },
+		});
+		const { row } = await created("linked");
+		expect(h.service.store.revision(row.id, 1)?.result).toBe("succeeded");
+	});
+
+	test("that somebody made lead out of the checkout refuse the next deploy, also into the home folder", async () => {
+		repo.commit({ "compose.yaml": HOSTNET.replace("network_mode: host", "") });
+		const { row } = await created("planted");
+		writeFileSync(join(h.dirs.base, "home.env"), "A=1\n");
+		symlinkSync(
+			join(h.dirs.base, "home.env"),
+			join(h.service.layoutOf(row).projectDir, ".env"),
+		);
+		const { jobId, rev } = await h.service.deploy({
+			name: "planted",
+			opId: opId(),
+			acknowledge: [],
+		});
+		await h.jobs.ended(jobId);
+		await waitFor(
+			() => !h.service.busyByName().has("planted"),
+			"the stack to be idle",
+		);
+		expect(h.service.store.revision(row.id, rev)?.note).toContain(
+			"neod does not read .env: it is a link",
+		);
 	});
 });

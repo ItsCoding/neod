@@ -818,3 +818,10 @@ describe("machines on another box", () => {
 		);
 	});
 });
+
+// (neod parses these inside the server process: a broken file must not hold it up)
+test("the binds of a compose text with a mistake at every step are given up on at once", () => {
+	const start = performance.now();
+	expect(plannedBinds("o: } ".repeat(40_000), "/srv/stacks/a")).toBeNull();
+	expect(performance.now() - start).toBeLessThan(4500);
+});

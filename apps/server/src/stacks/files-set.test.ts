@@ -300,3 +300,10 @@ volumes:
 		);
 	});
 });
+
+// (neod parses these inside the server process: a broken file must not hold it up)
+test("a compose text with a mistake at every step is given up on at once", () => {
+	const start = performance.now();
+	composeTextBindSources("o: } ".repeat(40_000), "/srv/stacks/a");
+	expect(performance.now() - start).toBeLessThan(4500);
+});

@@ -125,6 +125,15 @@ describe("the time it takes grows with the text only", () => {
 		["open names in a flow map", `x: {${fill("TOKEN: ")}`],
 		["anchors", `x: {${fill("TOKEN:&,")}`],
 		["open quotes", fill(`"o: `)],
+		// a reference stays: the walk to the end of its line must not be made again from every head on it
+		["references behind mount passwords", fill("pass=$ ")],
+		["references behind mount options", fill("o=$ ")],
+		["references behind shares", fill("device=$ ")],
+		["references behind log addresses", fill("x-url=$ ")],
+		["quoted references behind names", fill('{TOKEN: "$\\"')],
+		["many aliases", `x-a: &a 1\nx-b:\n${"  - *a\n".repeat(20_000)}`],
+		// a broken file has a mistake at every step
+		["a mistake at every step", fill("o: } ")],
 		[
 			"a password in every line",
 			Array.from({ length: 10_000 }, (_, i) => `A_TOKEN: secret${i}x`).join(

@@ -1,5 +1,5 @@
 import { constants, existsSync } from "node:fs";
-import { open, readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { dirname, posix } from "node:path";
 import type { ContainerRecord, ParsedDomain } from "@neo/host";
@@ -49,6 +49,7 @@ import { findNode } from "../disk/tree.js";
 import { inTime, isIn, LOOK_MS, walk } from "../files/walk.js";
 import { parseDotenv } from "../stacks/dotenv.js";
 import { stackLayout } from "../stacks/layout.js";
+import { readStackFile } from "../stacks/stack-file.js";
 import { readLayout } from "./layout.js";
 import type { StorageService } from "./service.js";
 
@@ -697,12 +698,20 @@ async function collect(
 			["compose", layout.composeFile, "compose.yaml"],
 			["env", layout.dotEnv, ".env"],
 		] as const) {
-			let text: string;
+			let text: string | null;
 			try {
-				text = await readFile(file, "utf8");
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-					broken(user, where, s.name, field);
+				text = readStackFile(file, {
+					root: layout.projectDir,
+					home: deps.env.loginHome ?? null,
+				});
+			} catch {
+				// also a file neod does not read: what it names cannot be told
+				broken(user, where, s.name, field);
+				continue;
+			}
+			if (text === null) {
+				// a folder where the file belongs
+				if (existsSync(file)) broken(user, where, s.name, field);
 				continue;
 			}
 			const paths = where === "env" ? envPaths(text) : composePaths(text);
@@ -838,11 +847,15 @@ async function stackUses(
 		// a share that is disconnected is an empty folder: what the file there binds is not known
 		if (saved === null && mayBeAway(layout.projectDir)) unread();
 		const compose = saved ?? "";
-		const env = (await text(layout.dotEnv)) ?? "";
+		// a `.env` may be a link into the home folder, which neod itself cannot enter: that matters when the compose file needs it
+		const env = await text(layout.dotEnv).then(
+			(written) => written ?? "",
+			() => null,
+		);
 
 		const values = new Map<string, string>();
 		const filled = filler(values);
-		for (const { key, value } of parseDotenv(env).entries)
+		for (const { key, value } of parseDotenv(env ?? "").entries)
 			values.set(key, filled(value));
 		for (const row of deps.db
 			.select()
@@ -853,12 +866,19 @@ async function stackUses(
 				values.set(row.key, row.valuePlain);
 
 		// parsed as written and filled in afterwards, as Compose does it: a value may be anything but YAML
-		const binds = plannedBinds(compose, layout.composeDir, filled);
+		const binds = plannedBinds(
+			compose,
+			layout.composeDir,
+			filled,
+			STACK_TEXT_BYTES,
+		);
+		const full = filled(compose);
 		// not YAML: the lines below still count, but what it binds is not known
 		if (binds === null) unread();
+		else if (env === null && full.replaceAll("$$", "").includes("$")) unread();
 		const paths = [
-			...composePaths(filled(compose), PATH_WITH_BLANKS),
-			...envPaths(filled(env), PATH_WITH_BLANKS),
+			...composePaths(full, PATH_WITH_BLANKS),
+			...envPaths(filled(env ?? ""), PATH_WITH_BLANKS),
 			// a relative bind stays listed: a link in the stack's folder may lead anywhere
 			...(binds ?? [])
 				.map((b) => b.source)

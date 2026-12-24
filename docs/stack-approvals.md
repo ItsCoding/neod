@@ -13,8 +13,12 @@ A tick counts for what was shown with it. A setting that turns up between the di
 file of the stack changed meanwhile) waits for you on the stack's page. An app from the store that changed in the store since you
 looked at it is not installed until you have looked again.
 
-A seccomp profile read from a file is judged by what it holds. A file that cannot be read, or is larger than 1 MB, is refused; for
-a stack on a second server any profile file is refused for now. It is judged at each deploy, not at a later start.
+A seccomp profile read from a file is judged by what it holds. Compose takes every `seccomp:` value but `unconfined` and `builtin`
+for the name of a file, so neod does too; a profile written out in the compose file is refused, as is a name that starts with `~`.
+A file that cannot be read, or is larger than 1 MB, is refused; for
+a stack on a second server any profile file is refused for now. It is judged at each deploy, and the containers are made from
+neod's copy of what was judged, also at a later `up`: a change to the file takes effect only with a new deploy, which asks again.
+A link may not lead it out of the stack's folder ([stack-files.md](stack-files.md)).
 
 An allowance belongs to one stack. It is asked for again when:
 

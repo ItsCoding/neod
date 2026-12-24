@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -1324,6 +1324,26 @@ describe("apps on another box", () => {
 		const win = await open();
 		await waitFor(() => expect(api.boxes.list.query).toHaveBeenCalled());
 		expect(api.stacks.list.query).not.toHaveBeenCalled();
+		expect(
+			within(win).queryByRole("region", { name: "Not covered yet" }),
+		).toBeNull();
+	});
+
+	it("say nothing, and leave the page up, where the computers cannot be read", async () => {
+		const refused = new TRPCClientError("Settings is not open to this network");
+		api.boxes.list.query.mockRejectedValue(refused);
+		api.boxes.watch.subscribe.mockImplementation(
+			(_: unknown, handlers: { onError: (error: unknown) => void }) => {
+				handlers.onError(refused);
+				return { unsubscribe: () => {} };
+			},
+		);
+		const win = await open();
+		await waitFor(() => expect(api.boxes.watch.subscribe).toHaveBeenCalled());
+		// the refused read has reached the page
+		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+		expect(api.boxes.list.query).toHaveBeenCalled();
+		expect(within(win).getByRole("region", { name: "Protected" })).toBeTruthy();
 		expect(
 			within(win).queryByRole("region", { name: "Not covered yet" }),
 		).toBeNull();

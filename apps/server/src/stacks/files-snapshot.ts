@@ -533,7 +533,12 @@ export class StackFiles {
 	 * Drops the refs of revisions that are no longer kept, and pre-rollback refs older than a week, and compacts the
 	 * repository when the last time was a day ago. A stack that never had a snapshot has no repository: nothing is done.
 	 */
-	async prune(input: { id: string; keepRevs: number[] }): Promise<void> {
+	async prune(input: {
+		id: string;
+		keepRevs: number[];
+		/** Commits that stay whatever their age or their revision (an open rollback note). */
+		keep?: string[];
+	}): Promise<void> {
 		const gitDir = this.#gitDir(input.id);
 		const exists = await readFile(join(gitDir, "HEAD")).then(
 			() => true,
@@ -545,7 +550,9 @@ export class StackFiles {
 			const keep = new Set(input.keepRevs);
 			const now = this.#o.clock();
 			const drop: string[] = [];
-			for (const ref of (await repo.refs("refs/neo/")).keys()) {
+			const held = new Set(input.keep);
+			for (const [ref, commit] of await repo.refs("refs/neo/")) {
+				if (held.has(commit)) continue;
 				const rev = /^refs\/neo\/r(\d+)$/.exec(ref);
 				const stamp = /^refs\/neo\/pre-rollback\/(\d+)$/.exec(ref);
 				if (rev && !keep.has(Number(rev[1]))) drop.push(ref);

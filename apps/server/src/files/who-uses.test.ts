@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	createMockHelperHandle,
@@ -367,6 +367,46 @@ describe("stacks", () => {
 		expect(await users(FILMS)).toEqual(["stack both"]);
 		expect(await users(more)).toEqual(["stack both"]);
 		expect(await users(join(home, "Documents"))).toEqual([]);
+	});
+
+	/** A stack made from a folder; returns the folder. */
+	async function adopt(compose: string) {
+		const path = join(h.dirs.base, "adopted");
+		mkdirSync(path);
+		writeFileSync(join(path, "compose.yaml"), compose);
+		await h.service.create(
+			inlineInput("old", {
+				source: { kind: "directory", path, composeFile: "compose.yaml" },
+			}),
+		);
+		return path;
+	}
+
+	test("a compose file larger than one neod deploys is still read, up to 1 MiB", async () => {
+		const path = await adopt(binds(FILMS));
+		const filled = (size: number) =>
+			writeFileSync(
+				join(path, "compose.yaml"),
+				`${binds(FILMS)}${`# ${"x".repeat(97)}\n`.repeat(size / 100)}`,
+			);
+		filled(700_000);
+		expect(await users(FILMS)).toEqual(["stack old"]);
+		filled(1_100_000);
+		expect((await ask(FILMS)).unchecked).toBe(true);
+	});
+
+	test("a .env that is a link into the home folder counts only when the compose file needs it", async () => {
+		writeFileSync(join(home, "stack.env"), "DIR=/mnt/neo/media/Films\n");
+		const path = await adopt(
+			binds(FILMS).replace(
+				"    volumes",
+				"    command: echo $$$$HOME\n    volumes",
+			),
+		);
+		symlinkSync(join(home, "stack.env"), join(path, ".env"));
+		expect(await users(FILMS)).toEqual(["stack old"]);
+		writeFileSync(join(path, "compose.yaml"), binds("$DIR"));
+		expect((await ask(FILMS)).unchecked).toBe(true);
 	});
 
 	test("a folder that was adopted", async () => {
