@@ -10,6 +10,9 @@ import { sleep, waitFor } from "./vm-api.js";
 // The counting of disk use on the dev target: the reader that both boxes use answers there for the account of neod and of the
 // agent (no root), and a service that writes 50 MB shows them in its cgroup where the container's cgroups count I/O at all. The
 // installed neo.service, inside its sandbox, stores its first look.
+// The target shares the runner's cgroup tree (`--cgroupns=host`), so its systemd and every service of it hang below the
+// container's own cgroup, where the reader does not look: on a server `system.slice` is at the top. For the service the reader
+// is given a root in which the container's cgroup is that top.
 // NOT covered here (servers only): LVM, dm-crypt, SATA and NVMe drives, Docker's and libvirt's cgroups on real hardware.
 
 const remote = `/var/tmp/neo-disk-counters-${process.pid}`;
@@ -20,17 +23,23 @@ const FILE = "/var/tmp/neo-disktest.bin";
 const MIB = 2 ** 20;
 
 /** Puts a script into the target and gives what it prints, run by neod's own node as `user`. */
-function script(host: NeoHost, name: string, code: string, user: string) {
+function script(
+	host: NeoHost,
+	name: string,
+	code: string,
+	user: string,
+	...args: string[]
+) {
 	const local = join(host.work, name);
 	writeFileSync(local, code);
 	execFileSync("docker", ["cp", local, `${container}:${remote}/${name}`]);
-	const r = run([NODE, `${remote}/${name}`], user);
+	const r = run([NODE, `${remote}/${name}`, ...args], user);
 	if (r.status !== 0) throw new Error(`${name} failed: ${r.err}`);
 	return r.out;
 }
 
 const LOOK = `import { readDiskCounters } from "${APP}/node_modules/@neo/host/dist/real/disk-counters.js";
-console.log(JSON.stringify(await readDiskCounters("/")));`;
+console.log(JSON.stringify(await readDiskCounters(process.argv[2])));`;
 
 const STORED = `import { createRequire } from "node:module";
 const Database = createRequire("${APP}/dist/main.js")("better-sqlite3");
@@ -40,8 +49,30 @@ console.log(JSON.stringify(db.prepare("select box, boot_id as bootId from disk_c
 describe.skipIf(skipRealHost)("disk counters on the dev target", () => {
 	let host: NeoHost;
 
-	const look = () =>
-		DiskCounters.parse(JSON.parse(script(host, "look.mjs", LOOK, "neo")));
+	const look = (root = "/") =>
+		DiskCounters.parse(JSON.parse(script(host, "look.mjs", LOOK, "neo", root)));
+
+	/** A root for the reader in which the cgroup that holds the target's `system.slice` is the top, found by a service of it. */
+	const ownRoot = (unit: string) => {
+		const pid = ok([
+			"systemctl",
+			"show",
+			"--property=MainPID",
+			"--value",
+			`${unit}.service`,
+		]).trim();
+		const group =
+			ok(["cat", `/proc/${pid}/cgroup`])
+				.trim()
+				.split("::")[1] ?? "";
+		const tail = `/system.slice/${unit}.service`;
+		expect(group.endsWith(tail), group).toBe(true);
+		const root = `${remote}/root`;
+		sh(
+			`mkdir -p ${root}/sys/fs && ln -sfn /proc ${root}/proc && ln -sfn /sys/block ${root}/sys/block && ln -sfn '/sys/fs/cgroup${group.slice(0, -tail.length)}' ${root}/sys/fs/cgroup`,
+		);
+		return root;
+	};
 
 	beforeAll(async () => {
 		host = await installNeo(remote, ["home"]);
@@ -79,10 +110,9 @@ describe.skipIf(skipRealHost)("disk counters on the dev target", () => {
 			120_000,
 		);
 		await sleep(2000);
-		const found = look().groups.find(
-			(g) => g.path === `system.slice/${UNIT}.service`,
-		);
-		expect(found).toBeDefined();
+		const groups = look(ownRoot(UNIT)).groups;
+		const found = groups.find((g) => g.path === `system.slice/${UNIT}.service`);
+		expect(found, groups.map((g) => g.path).join(" ")).toBeDefined();
 		if (found?.io === null) {
 			console.log(
 				"the dev target's system.slice has no io controller: io is null, and nothing per service can be checked here",
@@ -93,7 +123,7 @@ describe.skipIf(skipRealHost)("disk counters on the dev target", () => {
 			(sum, line) => sum + line.writeBytes,
 			0,
 		);
-		expect(written).toBeGreaterThanOrEqual(45 * MIB);
+		expect(written, JSON.stringify(found?.io)).toBeGreaterThanOrEqual(45 * MIB);
 		run(["rm", "-f", `${FILE}.done`]);
 	});
 
