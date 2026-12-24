@@ -103,9 +103,7 @@ describe("the groups of a board", () => {
 
 	it("has both groups of a tick", () => {
 		expect(
-			titles(
-				groupsNow({ schema, column: paid, rows: [a, c], sorts: [], ctx }),
-			),
+			titles(groupsNow({ schema, column: paid, rows: [a, c], sorts: [], ctx })),
 		).toEqual([
 			["No Paid", 1, ["a"]],
 			["Paid", 1, ["c"]],
@@ -353,9 +351,9 @@ describe("a new card", () => {
 		expect(
 			newCardValues(schema, paid, "false", [filter], "2026-12-24"),
 		).toEqual({ [area.id]: ["yard00000001"] });
-		expect(
-			newCardValues(schema, area, null, [filter], "2026-12-24"),
-		).toEqual({ [paid.id]: true });
+		expect(newCardValues(schema, area, null, [filter], "2026-12-24")).toEqual({
+			[paid.id]: true,
+		});
 	});
 });
 

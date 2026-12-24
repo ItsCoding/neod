@@ -146,9 +146,7 @@ export function groupsNow({
 			more: (at?.next ?? null) !== null,
 		};
 	});
-	return groups.filter(
-		(g) => g.count > 0 || (!hideEmpty && !(g.key === null)),
-	);
+	return groups.filter((g) => g.count > 0 || (!hideEmpty && !(g.key === null)));
 }
 
 const valueFor = (

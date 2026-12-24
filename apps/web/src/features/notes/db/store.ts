@@ -29,6 +29,13 @@ import { deviceTimeZone } from "@/lib/format";
 import type { NotesDbApi } from "./api";
 import { type DbQuestion, questionKey, ReadAnswers } from "./offline-view";
 import { plainError } from "./plain-error";
+import type { BoardKey, BoardRead } from "./views/board-model";
+import {
+	type BoardPage,
+	moreOfGroup,
+	readBoard,
+	showsBoard,
+} from "./views/board-read";
 
 export const PART = 100;
 const UNDO_STEPS = 50;
@@ -71,6 +78,10 @@ export type DbSnapshot = {
 	loadingMore: boolean;
 	sums: Record<string, number>;
 	groups: NotesDbGroupInfo[] | undefined;
+	/** A board: what neod counted and read of each group. */
+	board: BoardRead | undefined;
+	/** The groups of a board whose next cards are on their way. */
+	loadingGroups: ReadonlySet<BoardKey>;
 	/** The entries asked for cannot be read without a connection. */
 	unread: boolean;
 	/** False while another view's entries are on their way. */
@@ -126,12 +137,12 @@ const errorMessage = (error: unknown) =>
 /** A new filter or order for a view. */
 const changesWhatIsShown = (command: DbCommand) =>
 	command.op === "view.change" &&
-	("filter" in command.patch || "sorts" in command.patch);
+	["filter", "sorts", "kind", "groupBy"].some((key) => key in command.patch);
 
 export class DbStore {
 	private info: NotesDbInfo | null = null;
 	private list: DbEntry[] = [];
-	private page: Omit<NotesDbPage, "entries" | "rev"> = {
+	private page: BoardPage = {
 		total: 0,
 		next: null,
 		sums: {},
@@ -170,6 +181,7 @@ export class DbStore {
 	private full = false;
 	private purged = new Set<string>();
 	private loadingMore = false;
+	private loadingGroups: ReadonlySet<BoardKey> = new Set();
 	private status: DbSnapshot["status"] = "loading";
 	private error: string | null = null;
 	private listeners = new Set<() => void>();
@@ -345,13 +357,22 @@ export class DbStore {
 			const viewId = this.viewId(info.schema);
 			const sumsFor = info.schema.views.find((v) => v.id === viewId)?.sums;
 			const want = this.list.length;
+			const board = showsBoard(info.schema, viewId);
 			const light =
+				!board &&
 				!full &&
 				this.status === "ready" &&
 				want > (this.options.lightFrom ?? LIGHT_FROM) &&
 				this.sameQuestion(info.schema, viewId) &&
 				!this.needsPageTitles(info.schema, viewId);
-			let part = await this.api.entries(this.entriesInput(viewId));
+			let part: BoardPage & { entries: DbEntry[] } = board
+				? await readBoard(
+						this.api,
+						this.entriesInput(viewId),
+						board,
+						this.page.board,
+					)
+				: await this.api.entries(this.entriesInput(viewId));
 			let entries = [...part.entries];
 			while (!light && entries.length < want && part.next) {
 				part = await this.api.entries(this.entriesInput(viewId, part.next));
@@ -390,8 +411,10 @@ export class DbStore {
 				next: part.next,
 				sums: part.sums,
 				groups: part.groups,
+				board: part.board,
 			};
-			this.complete = part.next === null;
+			this.complete =
+				part.next === null && !part.board?.groups.some((g) => g.next !== null);
 			this.asked = questionKey(this.question(viewId));
 			this.unread = false;
 			this.answers.remember(
@@ -567,6 +590,42 @@ export class DbStore {
 		this.changed();
 	};
 
+	/** The next cards of one group of a board. */
+	loadGroup = async (key: BoardKey): Promise<void> => {
+		const board = this.page.board;
+		const column = this.info?.schema.columns.find(
+			(c) => c.id === board?.column,
+		);
+		if (!board || !column || this.loadingGroups.has(key)) return;
+		this.loadingGroups = new Set(this.loadingGroups).add(key);
+		this.changed();
+		const read = this.reads;
+		try {
+			const more = await moreOfGroup(
+				this.api,
+				this.entriesInput(this.query.viewId),
+				board,
+				key,
+				column,
+			);
+			if (more && read === this.reads) {
+				const have = new Set(this.list.map((e) => e.id));
+				this.list = [
+					...this.list,
+					...more.entries.filter((e) => !have.has(e.id)),
+				];
+				this.page = { ...this.page, board: more.board };
+				this.complete = !more.board.groups.some((g) => g.next !== null);
+			}
+		} catch (error) {
+			this.say(errorMessage(error));
+		}
+		const rest = new Set(this.loadingGroups);
+		rest.delete(key);
+		this.loadingGroups = rest;
+		this.changed();
+	};
+
 	/** Another view begins with nothing of one's own; a filter, order or search keeps what is shown until the answer. */
 	setQuery(query: Partial<DbQueryState>) {
 		const other = "viewId" in query && query.viewId !== this.query.viewId;
@@ -577,6 +636,7 @@ export class DbStore {
 			this.settled = false;
 			this.list = [];
 			this.pinned = null;
+			this.page = { ...this.page, board: undefined };
 		}
 		this.newQuery();
 		if (!this.online) this.answerHere();
@@ -1090,6 +1150,8 @@ export class DbStore {
 			loadingMore: this.loadingMore,
 			sums: here?.sums ?? this.sums(schema),
 			groups: this.page.groups,
+			board: this.page.board,
+			loadingGroups: this.loadingGroups,
 			entry: (id) => rows.find((e) => e.id === id) ?? extras.get(id),
 			online: this.online,
 			saving: this.queue.length > 0,

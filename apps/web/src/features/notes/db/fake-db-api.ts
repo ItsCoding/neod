@@ -1,12 +1,14 @@
 // An in-memory stand-in for `notes.db.*`, built on the same pure functions as the server. For tests of the page.
 import {
 	applyAll,
+	boardGroups,
 	type DbCommand,
 	type DbEntry,
 	type DbFileRef,
 	type DbSchema,
 	type DbState,
 	dbState,
+	groupEntries,
 	LONG_SORT_KEY,
 	type NoteNode,
 	type NotesDbApplied,
@@ -33,6 +35,7 @@ import {
 	type NotesDbWatchInput,
 	notesDbTemplate,
 	orderBetween,
+	pageOfGroups,
 	planTypeChange,
 	queryEntries,
 	shortenSorts,
@@ -285,6 +288,29 @@ export class FakeNotesDbApi implements NotesDbApi {
 		for (const [ref, fn] of Object.entries(view?.sums ?? {})) {
 			const value = sumColumn(this.schema, all, ref, fn);
 			if (value !== null) sums[ref] = value;
+		}
+		if (
+			view?.groupBy &&
+			(input.perGroup !== undefined || input.groupKey !== undefined)
+		) {
+			const context = { timeZone: input.timeZone, now: Date.now() };
+			let groups = groupEntries(this.schema, all, view.groupBy, context);
+			if (view.kind === "board")
+				groups = boardGroups(this.schema, groups, view.groupBy);
+			return {
+				rev: this.rev,
+				total: all.length,
+				next: null,
+				sums,
+				...pageOfGroups(groups, {
+					limit,
+					cursor: input.cursor,
+					...(input.perGroup === undefined
+						? {}
+						: { perGroup: Math.min(input.perGroup, this.pageSize) }),
+					...(input.groupKey === undefined ? {} : { groupKey: input.groupKey }),
+				}),
+			};
 		}
 		return {
 			rev: this.rev,
