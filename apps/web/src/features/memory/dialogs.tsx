@@ -103,15 +103,17 @@ export function DeleteDialog({
 			{note ? <p className="mm-p">{note}</p> : null}
 			<p className="mm-p">{BACKUP_NOTE}</p>
 			{typed ? (
-				<Field label="Type delete to confirm" htmlFor="mm-confirm-delete">
-					<Input
-						id="mm-confirm-delete"
-						className="mono"
-						autoComplete="off"
-						value={word}
-						onChange={(event) => setWord(event.target.value)}
-					/>
-				</Field>
+				<div className="mm-type">
+					<Field label="Type delete to confirm" htmlFor="mm-confirm-delete">
+						<Input
+							id="mm-confirm-delete"
+							className="mono"
+							autoComplete="off"
+							value={word}
+							onChange={(event) => setWord(event.target.value)}
+						/>
+					</Field>
+				</div>
 			) : null}
 			<Failure error={error} />
 		</Dialog>

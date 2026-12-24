@@ -16,6 +16,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
+import { formatBytes } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { useWatchJob } from "@/lib/use-watch-job";
 import { useInFrontInterval } from "@/lib/visible-interval";
@@ -315,7 +316,7 @@ function Cards({
 								<span className="mm-wrap">
 									{storage.freeBytes === null
 										? "Free space unknown"
-										: `${memorySize(storage.freeBytes)} free`}
+										: `${formatBytes(storage.freeBytes)} free`}
 								</span>
 							</div>
 							{storage.nasFolder === null ? null : (

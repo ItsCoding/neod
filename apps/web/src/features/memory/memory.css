@@ -286,6 +286,10 @@
 	border-radius: var(--r-md);
 	background: var(--surface-2);
 }
+/* the phone scrolls with less room above */
+.nx-scroll .mm-matchbar {
+	top: -6px;
+}
 .mm-match-q {
 	flex: 1;
 	min-width: 0;
@@ -570,6 +574,12 @@
 }
 .mm-goes li:last-child {
 	border-bottom: 0;
+}
+.mm-cbs .cb {
+	display: flex;
+}
+.mm-type {
+	margin-top: 16px;
 }
 .mm-cmdbox {
 	display: flex;

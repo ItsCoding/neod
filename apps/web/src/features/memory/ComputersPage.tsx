@@ -132,53 +132,51 @@ export function ComputersPage() {
 										</div>
 									</div>
 								</div>
-								<div className="card-b">
-									<dl className="kv">
-										<dt>Last delivery</dt>
-										<dd>
-											{computer.sessions === 0 || computer.lastSeenAt === null
-												? "Nothing yet"
-												: ago(computer.lastSeenAt, now)}
-										</dd>
-										<dt>Waiting to send</dt>
-										<dd>{waitingText(computer)}</dd>
-										<dt>May see</dt>
-										<dd>
-											<div className="mm-chips">
-												{computer.sends.map((id) => (
-													<a
-														className="chip"
-														href={`/memory/projects/${id}`}
-														key={id}
+								<dl className="kv">
+									<dt>Last delivery</dt>
+									<dd>
+										{computer.sessions === 0 || computer.lastSeenAt === null
+											? "Nothing yet"
+											: ago(computer.lastSeenAt, now)}
+									</dd>
+									<dt>Waiting to send</dt>
+									<dd>{waitingText(computer)}</dd>
+									<dt>May see</dt>
+									<dd>
+										<div className="mm-chips">
+											{computer.sends.map((id) => (
+												<a
+													className="chip"
+													href={`/memory/projects/${id}`}
+													key={id}
+												>
+													{projectName(id)}
+												</a>
+											))}
+											{added.map((id) => (
+												<span className="chip" key={id}>
+													{projectName(id)}
+													<em>added by you</em>
+													<button
+														type="button"
+														className="chip-x"
+														aria-label={`Stop ${name} seeing ${projectName(id)}`}
+														onClick={() => void unsee(computer, id)}
 													>
-														{projectName(id)}
-													</a>
-												))}
-												{added.map((id) => (
-													<span className="chip" key={id}>
-														{projectName(id)}
-														<em>added by you</em>
-														<button
-															type="button"
-															className="chip-x"
-															aria-label={`Stop ${name} seeing ${projectName(id)}`}
-															onClick={() => void unsee(computer, id)}
-														>
-															<Icon name="x" size="xs" />
-														</button>
-													</span>
-												))}
-												{computer.sends.length + added.length === 0 ? (
-													<span className="muted">
-														Only what it sends, and it sends nothing yet
-													</span>
-												) : null}
-											</div>
-										</dd>
-										<dt>Added</dt>
-										<dd>{formatDate(computer.createdAt)}</dd>
-									</dl>
-								</div>
+														<Icon name="x" size="xs" />
+													</button>
+												</span>
+											))}
+											{computer.sends.length + added.length === 0 ? (
+												<span className="muted">
+													Only what it sends, and it sends nothing yet
+												</span>
+											) : null}
+										</div>
+									</dd>
+									<dt>Added</dt>
+									<dd>{formatDate(computer.createdAt)}</dd>
+								</dl>
 								<div className="card-f mm-cfoot">
 									<Button
 										size="sm"
@@ -309,7 +307,7 @@ function AllowDialog({
 				</p>
 			) : (
 				<>
-					<div className="stack-12">
+					<div className="stack-12 mm-cbs">
 						{rest.map((project) => (
 							<Checkbox
 								key={project.id}
