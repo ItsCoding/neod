@@ -436,6 +436,7 @@ describe("a drag of a miniature, or of a Dock icon", () => {
 				clientY: 200,
 			});
 		});
+		expect(d.controller.drag.get().dragging).toBe(true);
 		act(() =>
 			d.controller.store.dispatch({ type: "close", id: d.win("list").id }),
 		);
