@@ -127,6 +127,7 @@ beforeEach(() => {
 		secretKey: at("var", "secret.key"),
 		stagingRoot: at("var", "staging"),
 		restoredRoot: at("var", "restored"),
+		memoryRestoredDir: at("var", "memory-restored"),
 		stacksRoot: at("srv", "stacks"),
 		stacksState: at("var", "stacks"),
 		wallpaperDir: at("var", "wallpaper"),

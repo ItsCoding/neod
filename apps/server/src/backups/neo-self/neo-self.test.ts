@@ -362,7 +362,7 @@ describe("Memory's conversations in neod's backup", () => {
 			readOnly: true,
 		});
 		const snapshot = rig.restic.repo?.snapshots.at(-1);
-		expect(snapshot?.files.get("/neo-self/memory/p1/s1.mem")?.toString()).toBe(
+		expect(snapshot?.files?.get("/neo-self/memory/p1/s1.mem")?.toString()).toBe(
 			"sealed",
 		);
 	});

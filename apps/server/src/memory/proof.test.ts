@@ -16,6 +16,7 @@ import {
 	startMemoryApp,
 } from "../../test/memory-app.js";
 import { sealedSecret, setting } from "../db/schema.js";
+import type { NasStorage } from "../stacks/nas.js";
 import { engine, engineBuilt } from "./index/engine.js";
 import { memoryDirs } from "./location.js";
 import { bytesBelow, fakeNas, filesBelow } from "./test-support.js";
@@ -64,7 +65,7 @@ const boot = () =>
 		logs,
 		appDeps: {
 			dataKey,
-			services: { nasStorage: nas },
+			services: { nasStorage: nas as unknown as NasStorage },
 			// with the search database of a real host, so that the proof is about its files
 			memory: {
 				dir: join(dir, "memory"),
