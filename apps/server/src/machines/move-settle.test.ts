@@ -817,3 +817,43 @@ describe("a machine on the layer of a backup, defined on both boxes", () => {
 		expect((await m.src.get(MV))?.disks.map((d) => d.volume)).toContain(DISK);
 	});
 });
+
+// Review of settle fix round 6, m-3 and m-4: a warning on Home has a way to end.
+describe("a copy that is deleted after the move", () => {
+	test("m-3: deleted on purpose: the move can be forgotten, and the original's disk stays", async () => {
+		await moved();
+		await m.dst.retire(MV);
+		stuckToo();
+		const seen = await plan();
+		expect(seen.choices.map((c) => c.id)).toEqual([
+			"define-original",
+			"forget",
+		]);
+		await settle(m.startDeps, { choice: "forget" });
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(await m.src.get(MV).catch(() => null)).toBeNull();
+		expect(await names(m.src)).toEqual([DISK]);
+	});
+
+	test.each([
+		["its original kept", "kept"],
+		["its move still open", "copying"],
+	] as const)(
+		"m-4: came from box 2, which is gone for good, %s: the move can be forgotten",
+		async (_, state) => {
+			m = await moveRig({ onBox2: true });
+			const view = await finished(m.rig.jobs, (await m.move()).jobId);
+			expect(view.state, view.message).toBe("succeeded");
+			m.rig.machines.originals.update(m.uuid, { state });
+			await m.dst.retire(MV);
+			stuckToo();
+			goOffline();
+			const seen = await plan(m.startDeps, m.srcBox);
+			expect(seen.choices.map((c) => c.id)).toEqual(["forget"]);
+			expect(seen.warning).toMatch(/neod cannot look at box 2/);
+			await settle(m.startDeps, { lost: m.srcBox });
+			expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+			expect(await names(m.dst)).toEqual([DISK]);
+		},
+	);
+});
