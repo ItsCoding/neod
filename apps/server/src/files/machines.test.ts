@@ -132,6 +132,7 @@ beforeEach(() => {
 		maxUploadBytes: 4096,
 		machines: () => listed,
 		enrolmentOf: (id) => enrolled.get(id),
+		enrolledAs: (name) => ({ vm1: VM1, vm2: VM2 })[name],
 		boxName: () => "Attic",
 	});
 });
@@ -447,7 +448,43 @@ describe("a machine by its UUID", () => {
 		expect(vm.started).toBe(0);
 	});
 
-	test.each(["box-0a1b2c3d", "srv-0a1b2c3d", "local", "host", "Not.A.Name"])(
+	test("a machine called local is a machine like any other, by session and by UUID", async () => {
+		listed = [machineOf(VM1, "local")];
+		sessions.set("localsess1", session("localsess1", "local"));
+		expect(byUuid().machine).toBe("local");
+		expect(
+			machines.forCall(
+				{ session: "localsess1" },
+				{ mutating: false, allow: allowed },
+			),
+		).toBe(byUuid());
+		expect(await machines.state("local", { allow: allowed })).toMatchObject({
+			state: "ready",
+		});
+	});
+
+	test("after a rename a session under the old name and the UUID share one service", () => {
+		listed = [machineOf(VM1, "vm1-renamed")];
+		const bySession = machines.forCall(
+			{ session: VM_SESSION },
+			{ mutating: false, allow: allowed },
+		);
+		expect(bySession).toBe(byUuid());
+		expect(bySession.machine).toBe("vm1-renamed");
+	});
+
+	test("a session call before the list was read shares it too", () => {
+		const read = listed;
+		listed = undefined;
+		const early = machines.forCall(
+			{ session: VM_SESSION },
+			{ mutating: false, allow: allowed },
+		);
+		listed = read;
+		expect(byUuid()).toBe(early);
+	});
+
+	test.each(["box-0a1b2c3d", "srv-0a1b2c3d", "host", "Not.A.Name"])(
 		"a machine named %s is not opened",
 		async (name) => {
 			listed = [machineOf(VM1, name)];

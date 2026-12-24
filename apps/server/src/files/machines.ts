@@ -39,6 +39,8 @@ export interface MachineFilesOptions {
 	machines?: () => Machine[] | undefined;
 	/** The terminal access of a machine, by its UUID. */
 	enrolmentOf?: (id: string) => { user: string } | undefined;
+	/** The UUID of the machine whose terminal access was set up under this name. */
+	enrolledAs?: (name: string) => string | undefined;
 	/** What the owner calls the second server, for a machine whose server is away. */
 	boxName?: (box: BoxId) => string | undefined;
 	/** The `terminal.vms` feature: sessions on a machine are served only with it. */
@@ -73,10 +75,14 @@ const STOPPED: Record<Exclude<Machine["state"], "running">, string> = {
 	suspended: "is suspended",
 };
 
+/** A terminal target that is a second server. Not `local`: a machine may be called that, and no added server is. */
+const isSecondServer = (target: string) =>
+	target !== "local" && BoxId.safeParse(target).success;
+
 /** A machine whose name means something else to the terminal (a box, a saved server, this computer) is not opened. */
 const openableName = (name: string) =>
 	ExistingMachineName.safeParse(name).success &&
-	!BoxId.safeParse(name).success &&
+	!isSecondServer(name) &&
 	!isServerTarget(name);
 
 /**
@@ -129,7 +135,7 @@ export class MachineFiles {
 		}
 		if (isServerTarget(session.target)) return this.#server(where, options);
 		// a terminal on the second server is not a machine: its files are not browsed this way
-		if (BoxId.safeParse(session.target).success) {
+		if (isSecondServer(session.target)) {
 			throw new MachineFilesRefusal(
 				404,
 				"NOT_FOUND",
@@ -149,8 +155,18 @@ export class MachineFiles {
 				"This device only watches the session (or another device took it over); take it over to change files in the machine",
 			);
 		}
-		const listed = this.#o.machines?.()?.find((m) => m.name === session.target);
-		return this.#heldFor(listed?.id, session.target).service;
+		// The machine as the terminal's resolver finds it: by its name, else by the name its access was set up under (it was
+		// renamed since), so that a session and the UUID share one service.
+		const machines = this.#o.machines?.();
+		let machine = machines?.find((m) => m.name === session.target);
+		const enrolledAs = machine
+			? undefined
+			: this.#o.enrolledAs?.(session.target);
+		machine ??= machines?.find((m) => m.id === enrolledAs);
+		return this.#heldFor(
+			machine?.id ?? enrolledAs,
+			machine?.name ?? session.target,
+		).service;
 	}
 
 	/**

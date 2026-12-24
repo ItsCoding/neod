@@ -58,6 +58,15 @@ export class TerminalTargets implements TerminalTargetResolver {
 		return this.#byUuid(machine.id);
 	}
 
+	/** The UUID of the machine whose access was set up under this name; a rename since then leaves it. */
+	enrolledUnder(name: string): string | undefined {
+		return this.#db
+			.select()
+			.from(vmTerminalTarget)
+			.where(eq(vmTerminalTarget.machineName, name))
+			.get()?.machineUuid;
+	}
+
 	/** The enrolment behind a terminal target id (the machine's current name, or the one it was enrolled under). */
 	#rowFor(target: string): { row: Row; machine: Machine | undefined } | null {
 		const machines = this.#machines();

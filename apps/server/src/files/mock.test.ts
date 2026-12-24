@@ -110,6 +110,8 @@ describe("the files of the mock host's machines", () => {
 		const targets = new TerminalTargets({ db, machines: () => listed });
 		for (const id of [DEV, MEDIA])
 			expect(targets.enrolmentOf({ id })?.user).toBe("user");
+		expect(targets.enrolledUnder("dev-debian-01")).toBe(DEV);
+		expect(targets.enrolledUnder("nobody")).toBeUndefined();
 		db.$client.close();
 	});
 });

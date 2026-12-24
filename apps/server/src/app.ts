@@ -481,6 +481,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			// made further down: asked only while a call is served
 			machines: () => (machines?.loaded ? machines.list() : undefined),
 			enrolmentOf: (id) => terminalTargets?.enrolmentOf({ id }),
+			enrolledAs: (name) => terminalTargets?.enrolledUnder(name),
 			boxName: (id) => terminalBoxName(id),
 			build: deps.machineFilesBuild,
 		});
