@@ -274,11 +274,9 @@ test("the search finds a page of Settings under its old name", async ({
 		await page.getByRole("combobox", { name: /Search apps/ }).fill("system");
 		await page.getByRole("option").filter({ hasText: "About" }).first().click();
 	}
+	// (the phone has its title in the bar, so the check is a card of the page)
 	await expect(
-		appFrame(page, "settings").getByRole("heading", {
-			name: "About",
-			level: 1,
-		}),
+		appFrame(page, "settings").getByRole("region", { name: "About neod" }),
 	).toBeVisible();
 });
 
