@@ -23,6 +23,7 @@ import { errorText } from "@/lib/errors";
 import { TitleDialog } from "../dialogs";
 import { useNotesApi } from "../queries";
 import { versionWhen, versionWhenInText } from "../versions/model";
+import { focusSoon } from "./focus-soon";
 import type { DbStore } from "./store";
 
 export type HistoryView = "versions" | "deleted";
@@ -452,6 +453,13 @@ function VersionRow({
 	);
 }
 
+/** Runs after a row has left the list or come into it. */
+function OnRowsChanged({ count, run }: { count: number; run(): void }) {
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once for each change of the number of rows
+	useEffect(run, [count]);
+	return null;
+}
+
 function DeletedList({
 	id,
 	rev,
@@ -475,6 +483,11 @@ function DeletedList({
 	const [asked, setAsked] = useState<{ id: string; title: string } | null>(
 		null,
 	);
+	/** What asked the question: it gets the keyboard back. */
+	const opener = useRef<HTMLElement | null>(null);
+	/** A row was brought back or deleted here: when it leaves, its button goes with the focus. */
+	const acted = useRef(false);
+	const rows = useRef<HTMLDivElement>(null);
 	const api = useNotesApi().db;
 	const list = useInfiniteQuery({
 		queryKey: dbHistoryKeys.deleted(id),
@@ -503,7 +516,19 @@ function DeletedList({
 		.flatMap((page) => page.entries)
 		.filter((e) => stillDeleted(e.id));
 	return (
-		<>
+		<div className="db-deleted" ref={rows} tabIndex={-1}>
+			<OnRowsChanged
+				count={entries.length}
+				run={() => {
+					const at = document.activeElement;
+					if (!acted.current || (at && at !== document.body)) return;
+					(
+						rows.current?.querySelector<HTMLElement>(
+							'[aria-label^="Bring back"]',
+						) ?? rows.current
+					)?.focus();
+				}}
+			/>
 			{entries.length === 0 && !list.hasNextPage ? (
 				<p className="dim db-log-none">No entry was deleted.</p>
 			) : (
@@ -525,14 +550,20 @@ function DeletedList({
 										disabled={!online}
 										icon="trash"
 										iconOnly
-										onClick={() => setAsked(entry)}
+										onClick={(event) => {
+											opener.current = event.currentTarget;
+											setAsked(entry);
+										}}
 										size="sm"
 										title="Delete for good"
 										variant="ghost"
 									/>
 									<Button
 										aria-label={`Bring back ${entry.title}`}
-										onClick={() => onBringBack(entry.id)}
+										onClick={() => {
+											acted.current = true;
+											onBringBack(entry.id);
+										}}
 										size="sm"
 									>
 										Bring it back
@@ -558,12 +589,19 @@ function DeletedList({
 				danger
 				message={`“${asked?.title ?? ""}” and its page are removed. This cannot be undone.`}
 				onConfirm={async () => {
+					acted.current = true;
 					if (asked) onPurge(asked.id);
 				}}
-				onOpenChange={(open) => !open && setAsked(null)}
+				onOpenChange={(open) => {
+					if (open) return;
+					setAsked(null);
+					focusSoon(() =>
+						opener.current?.isConnected ? opener.current : rows.current,
+					);
+				}}
 				open={asked !== null}
 				title="Delete for good?"
 			/>
-		</>
+		</div>
 	);
 }

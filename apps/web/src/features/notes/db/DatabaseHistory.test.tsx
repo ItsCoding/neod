@@ -281,6 +281,32 @@ describe("the deleted entries", () => {
 		expect(api.state.entries.get(first().id)).toBeUndefined();
 	});
 
+	it("keep the keyboard's place: after the question, and when a row leaves", async () => {
+		await mount({ history: "deleted" }, (fake) => {
+			for (const entry of entries)
+				fake.remote([{ op: "entry.delete", entry: entry.id, at: 1 }]);
+		});
+		const dialog = await deletedDialog();
+		await within(dialog).findByText("Order tiles");
+		const trash = within(dialog).getByRole("button", {
+			name: "Delete Order tiles for good",
+		});
+		trash.focus();
+		await userEvent.keyboard("{Enter}");
+		await screen.findByRole("dialog", { name: "Delete for good?" });
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(document.activeElement).toBe(trash));
+		within(dialog)
+			.getByRole("button", { name: "Bring back Order tiles" })
+			.focus();
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				within(dialog).getByRole("button", { name: "Bring back Fix the tap" }),
+			),
+		);
+	});
+
 	it("come 100 at a time", async () => {
 		await mount({ history: "deleted" }, (fake) => {
 			fake.deletedPageSize = 1;
