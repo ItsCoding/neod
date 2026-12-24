@@ -4,10 +4,10 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost, type MockCaddy } from "@neo/host";
-import { DEFAULT_GATEWAY_SETTINGS } from "@neo/shared";
+import { DEFAULT_GATEWAY_SETTINGS, NeoError } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
 import { createLocalJWKSet, jwtVerify } from "jose";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { sessionOn } from "../test/signin.js";
 import { createApp } from "./app.js";
 import { saveClient, storedClient } from "./app-login/clients.js";
@@ -147,9 +147,19 @@ const NAVIGATE = {
 	"sec-fetch-dest": "document",
 	"x-forwarded-for": "192.168.1.50",
 };
-const atCheck = (cookie?: string, path = "/check/address") =>
-	via(check, path, {
+/** What the route Caddy was given for the app says of itself; Caddy writes it on every check. */
+const saidByCaddy = async (): Promise<string | undefined> => {
+	await loadedRoutes();
+	const caddy = host.caddy as MockCaddy;
+	return /"X-Neo-Leads-To":\["([^"]+)"\]/.exec(
+		JSON.stringify(await caddy.config()),
+	)?.[1];
+};
+const atCheck = async (cookie?: string, path = "/check/address") => {
+	const says = await saidByCaddy();
+	return via(check, path, {
 		...NAVIGATE,
+		...(says ? { "x-neo-leads-to": says } : {}),
 		"x-neo-listener": "svc-auth",
 		"x-forwarded-host": APP,
 		"x-forwarded-method": "GET",
@@ -157,6 +167,7 @@ const atCheck = (cookie?: string, path = "/check/address") =>
 		"x-neo-uri": "/albums?x=1",
 		...(cookie ? { cookie } : {}),
 	});
+};
 const atSignIn = (path: string, cookie?: string) =>
 	via(signIn, path, {
 		...NAVIGATE,
@@ -256,7 +267,7 @@ describe("with the feature app-login and no desktop", () => {
 		);
 		expect(payload.preferred_username).toBe("owner");
 
-		// the address leads elsewhere and the gateway has not loaded that: nobody is named to the app
+		// the address leads elsewhere and Caddy has not taken that: the route it holds was built for another place
 		new RouteStore(db, () => T0).put({
 			owner: { kind: "stack", id: "immich" },
 			label: "immich",
@@ -273,6 +284,25 @@ describe("with the feature app-login and no desktop", () => {
 		expect(held.body).toContain("has not loaded it yet");
 		expect(held.headers["remote-user"]).toBeUndefined();
 		expect(held.headers["x-neo-jwt-assertion"]).toBeUndefined();
+	}, 30_000);
+
+	test("the overview says so when the gateway does not load its configuration", async () => {
+		(host.caddy as MockCaddy).load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await start(["home", "gateway", "app-login"]);
+		const session = sessionOn(db, "lan", T0);
+		const listed = async () => {
+			const answer = await (app as FastifyInstance).inject({
+				url: "/trpc/attention.list",
+				headers: { host: "127.0.0.1:8080", cookie: session.cookie },
+			});
+			const data = answer.json().result?.data as { id: string }[] | undefined;
+			return (data ?? []).map((item) => item.id);
+		};
+		await vi.waitFor(async () =>
+			expect(await listed()).toContain("app-login-gateway"),
+		);
 	}, 30_000);
 
 	test("a key that left the list is taken away at the start", async () => {

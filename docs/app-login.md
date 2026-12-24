@@ -52,6 +52,12 @@ desktop-only or open: the release before this one cannot read them.
 
 `network.gateway.route.check` asks the gateway what a visitor who is not signed in gets for an address.
 
+An address with sign-in lets somebody through only when the gateway's configuration is up to date for it. After a change
+to where it leads (another app, another port, another network address of a machine) or to what stands at its name, it
+answers with a page that says so, to everybody: signed-in visitors, open paths and the home network. That lasts until the
+gateway has loaded the change, usually a moment. If the gateway does not take it, neod tries again every minute and the
+overview says so.
+
 ## What the app is told
 
 | Header | Value |
@@ -61,10 +67,6 @@ desktop-only or open: the release before this one cannot read them.
 | `Remote-Name` | the display name |
 | `Remote-Groups` | `owner` |
 | `X-Neo-Jwt-Assertion` | the signed pass, see below |
-
-After something about an address changes (it leads elsewhere, or was taken away and added again), neod names nobody
-to the app there until the gateway has loaded the change. That is a moment; if the gateway cannot load it, the address does
-not open for a signed-in visitor and the overview says so.
 
 Header values are printable ASCII. In a name, control characters are dropped, and every byte of UTF-8 outside space to `~`,
 and `%` itself, is written as `%XX`: percent-decoding gives the name back.

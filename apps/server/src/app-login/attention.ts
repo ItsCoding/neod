@@ -8,14 +8,14 @@ import { identityHeld } from "./settings.js";
 
 /**
  * The overview: the apps that are to be told who signed in and are held back, that the pass cannot be signed
- * (`passUsable`, `PassKeys.usable`), and the addresses nobody is named at because the gateway did not load a change
- * (`notLoaded`, given while the last apply failed).
+ * (`passUsable`, `PassKeys.usable`), and that the gateway did not load its configuration (`gatewayFailed`), which keeps
+ * addresses with sign-in closed where something about them changed.
  */
 export function appLoginAttention(
 	db: Db,
 	routes: readonly GatewayRoute[],
 	passUsable = true,
-	notLoaded?: (route: GatewayRoute) => boolean,
+	gatewayFailed = false,
 ): AttentionItem[] {
 	const items: AttentionItem[] = [];
 	const told = (route: GatewayRoute) =>
@@ -30,15 +30,13 @@ export function appLoginAttention(
 				"neod cannot open the key that signs it. If secret.key is missing, on the server: sudo neo secrets recover, then sudo systemctl restart neo. Make a new key only if this notice stays: sudo neo app-login rotate-key --now.",
 			href: null,
 		});
-	for (const route of notLoaded
-		? routes.filter((r) => told(r) && notLoaded(r))
-		: [])
+	if (gatewayFailed && routes.some((r) => r.auth === "login"))
 		items.push({
-			id: `app-login-not-loaded:${route.id}`,
+			id: "app-login-gateway",
 			level: "warn",
-			title: `${route.label}: the app is not opened after the sign-in`,
+			title: "The gateway did not load its configuration",
 			detail:
-				"A change to this address is saved, but the gateway could not load it. neod does not tell the app who signed in until it has. Look at the gateway in Settings > Network.",
+				"An address with sign-in where something changed is not opened until it has. neod tries again every minute. Look at the gateway in Settings > Network.",
 			href: null,
 		});
 	for (const route of routes) {

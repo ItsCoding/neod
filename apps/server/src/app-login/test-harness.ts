@@ -15,15 +15,17 @@ import { type Db, openDb } from "../db/open.js";
 import { appPerson, loginDevice, owner, session, stack } from "../db/schema.js";
 import { ServiceGrants } from "../desktop/grants.js";
 import { createServiceAuthApp } from "../desktop/listener.js";
-import { CHECK_PATH } from "../gateway/caddy-config.js";
+import { buildCaddyConfig, CHECK_PATH } from "../gateway/caddy-config.js";
+import { LEADS_TO_HEADER } from "../gateway/leads-to.js";
 import { SecretStore } from "../secrets/store.js";
-import { saveClient } from "./clients.js";
+import { renewClient, saveClient, storedClient } from "./clients.js";
 import { createPassKeys } from "./keys.js";
 import { createAppLogin } from "./wiring.js";
 
 // A small world for the sign-in to apps: the three doors Caddy leads to (the check and the app host's own paths, the
 // sign-in host, the panel), a database, and browsers with cookie jars that follow redirects. The part of Caddy is played
-// by `Browser.request`: the check before every request of an app, identity headers copied from a 2xx answer only.
+// by `Browser.request`: the check before every request of an app, identity headers copied from a 2xx answer only. What
+// the check is told about the route comes from the configuration neod would write (`holdCaddy` keeps an older one).
 
 export const PANEL = "neo.lab.example.net";
 export const LOGIN = "login.lab.example.net";
@@ -185,6 +187,44 @@ export async function createWorld(
 				? "tailscale"
 				: "internet";
 
+	/** What each host's route says of itself in the configuration neod would write for the routes as they are now. */
+	const written = (): Map<string, string> => {
+		const config = buildCaddyConfig({
+			names: NAMES,
+			listen: { lan: "192.168.1.20", tailscale: null },
+			panelPort: 8080,
+			routes,
+			issuer: "internal",
+			acmeCa: "staging",
+			tokenFile: "/var/lib/neo-gateway/caddy/cf-dns-token",
+			svcAuthSocket: "/run/neo/svc-auth.sock",
+			appLogin: { socket: "/run/neo/app-login.sock" },
+			adminSocket: "unix//run/neo-caddy/admin.sock|0660",
+			storageRoot: "/var/lib/neo-caddy/data",
+			audienceOf: (r) => storedClient(db, r.owner)?.id ?? null,
+		}) as {
+			apps: {
+				http: {
+					servers: {
+						internal: { routes: { match?: { host?: string[] }[] }[] };
+					};
+				};
+			};
+		};
+		const says = new Map<string, string>();
+		for (const entry of config.apps.http.servers.internal.routes) {
+			const host = entry.match?.[0]?.host?.[0];
+			const found = new RegExp(`"${LEADS_TO_HEADER}":\\["([^"]+)"\\]`).exec(
+				JSON.stringify(entry),
+			);
+			if (host && found?.[1] && !says.has(host)) says.set(host, found[1]);
+		}
+		return says;
+	};
+	/** Null: Caddy holds what neod would write now. */
+	let held: Map<string, string> | null = null;
+	const saysAt = (host: string) => (held ?? written()).get(host);
+
 	/** As at a start of neod: everything that is kept in memory is new. */
 	const start = async () => {
 		const grants = new ServiceGrants({
@@ -238,6 +278,41 @@ export async function createWorld(
 			doors = await start();
 		},
 		routes: () => routes,
+		saysAt,
+		/** Caddy takes no new configuration from here on: it goes on with what neod would write now. */
+		holdCaddy() {
+			held = written();
+		},
+		/** Caddy takes what neod writes again. */
+		loadCaddy() {
+			held = null;
+		},
+		/** The address leads elsewhere; `newId` as for a move (a machine that only got another address keeps its id). */
+		move(
+			label: string,
+			upstream: { host?: string; port?: number },
+			{ newId = true }: { newId?: boolean } = {},
+		) {
+			routes = routes.map((r) =>
+				r.label === label
+					? {
+							...r,
+							upstream: { ...r.upstream, ...upstream } as typeof r.upstream,
+						}
+					: r,
+			);
+			const owner = routes.find((r) => r.label === label)?.owner;
+			if (newId && owner?.kind === "stack")
+				renewClient(db, owner.kind, owner.id);
+		},
+		/** The address is removed. */
+		drop(label: string) {
+			routes = routes.filter((r) => r.label !== label);
+		},
+		/** The address gets another name; the app and its id stay. */
+		rename(label: string, to: string) {
+			routes = routes.map((r) => (r.label === label ? { ...r, label: to } : r));
+		},
 		setAuth(label: string, value: RouteAuth) {
 			routes = routes.map((r) =>
 				r.label === label ? { ...r, auth: value } : r,
@@ -267,7 +342,7 @@ export async function createWorld(
 		},
 		/** A browser of the owner; `signedIn`: with a session of the panel on its network. */
 		browser(options: { signedIn?: boolean; ip?: string } = {}) {
-			const browser = new Browser(() => doors, options.ip ?? HOME_IP);
+			const browser = new Browser(() => doors, options.ip ?? HOME_IP, saysAt);
 			if (options.signedIn !== false) world.signIn(browser);
 			return browser;
 		},
@@ -295,6 +370,9 @@ export class Browser {
 			panel: FastifyInstance;
 		},
 		public ip: string,
+		/** What the route Caddy holds for a host says of itself (`leads-to.ts`). */
+		private readonly saysAt: (host: string) => string | undefined = () =>
+			undefined,
 	) {}
 
 	set(host: string, name: string, value: string): void {
@@ -410,11 +488,16 @@ export class Browser {
 			return answer(
 				await listener.inject({ method, url: path, headers: listenerHeaders }),
 			);
+		// Caddy writes this itself, over whatever a visitor sent
+		const says = this.saysAt(host);
+		const asked: Record<string, string> = { ...listenerHeaders };
+		delete asked[LEADS_TO_HEADER.toLowerCase()];
+		if (says) asked[LEADS_TO_HEADER.toLowerCase()] = says;
 		const check = await listener.inject({
 			method: "GET",
 			url: CHECK_PATH,
 			headers: {
-				...listenerHeaders,
+				...asked,
 				"x-forwarded-method": method,
 				"x-forwarded-upgrade": headers.upgrade ?? "",
 				"x-neo-uri": path,

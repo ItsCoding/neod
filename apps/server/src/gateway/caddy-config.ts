@@ -21,6 +21,7 @@ import {
 	sleepServerLogs,
 } from "./caddy-sleep.js";
 import { stripIdentity } from "./identity-headers.js";
+import { LEADS_TO_HEADER, leadsTo } from "./leads-to.js";
 import {
 	AUTH_DOWN,
 	authDownExpression,
@@ -108,6 +109,11 @@ export interface CaddyInput {
 	lanCidr?: string | null;
 	panelPort: number;
 	routes: GatewayRoute[];
+	/**
+	 * The id the passes of an address are made for; null: it has none. Given while sign-in to apps is on: every route
+	 * that asks neod then says what it was built for (`leads-to.ts`).
+	 */
+	audienceOf?: (route: GatewayRoute) => string | null;
 	issuer: "acme" | "internal";
 	acmeCa: "production" | "staging";
 	/** The file the DNS token is read from (`{file.<path>}`); only the path is in the configuration. */
@@ -491,6 +497,7 @@ function caddyLogging(sleep: SleepInput | undefined): {
 function svcAuthProxy(
 	socket: string,
 	set: Record<string, string[]>,
+	remove: string[] = [],
 ): Record<string, unknown> {
 	return {
 		handler: "reverse_proxy",
@@ -503,6 +510,7 @@ function svcAuthProxy(
 					"X-Forwarded-Host": ["{http.request.host}"],
 					...set,
 				},
+				...(remove.length > 0 ? { delete: remove } : {}),
 			},
 		},
 		// A hung listener must not hold every request open (Caddy's default is no timeout); both fail closed (502/504).
@@ -533,6 +541,8 @@ function desktopOnlyRoute(
 	sleep: Record<string, unknown>[],
 	/** A `login` address: also neod's sign-in paths, and who signed in is handed to the app. */
 	login = false,
+	/** What the check is told this route was built for (`leads-to.ts`); null: nothing, undefined: not asked for. */
+	leads?: string | null,
 ): Record<string, unknown> {
 	const wellKnown = {
 		match: [
@@ -547,13 +557,19 @@ function desktopOnlyRoute(
 		terminal: true,
 	};
 	const authCheck = {
-		...svcAuthProxy(svcAuthSocket, {
-			"X-Forwarded-Method": ["{http.request.method}"],
-			"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"],
-			// The address as it was asked for: open paths and where a sign-in ends go by it. Every protected route
-			// writes it, so an address whose sign-in changed is served rightly by the route that is still loaded.
-			"X-Neo-Uri": ["{http.request.uri}"],
-		}),
+		...svcAuthProxy(
+			svcAuthSocket,
+			{
+				"X-Forwarded-Method": ["{http.request.method}"],
+				"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"],
+				// The address as it was asked for: open paths and where a sign-in ends go by it. Every protected route
+				// writes it, so an address whose sign-in changed is served rightly by the route that is still loaded.
+				"X-Neo-Uri": ["{http.request.uri}"],
+				...(leads ? { [LEADS_TO_HEADER]: [leads] } : {}),
+			},
+			// a visitor's own never reaches the check
+			leads === null ? [LEADS_TO_HEADER] : [],
+		),
 		rewrite: { method: "GET", uri: CHECK_PATH },
 		handle_response: [
 			{
@@ -809,6 +825,14 @@ function tunnelServer(
 }
 
 /** Builds the whole configuration for Caddy's `POST /load`. */
+function leadsHeader(
+	audienceOf: NonNullable<CaddyInput["audienceOf"]>,
+	route: GatewayRoute,
+): string | null {
+	const audience = audienceOf(route);
+	return audience ? leadsTo(audience, route) : null;
+}
+
 export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 	mustBe(FILE_PATH.test(input.tokenFile), "the token file path");
 	mustBe(FILE_PATH.test(input.storageRoot), "the storage path");
@@ -945,6 +969,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 								r.auth === "login" ? COPIED_HEADERS : [],
 							),
 							r.auth === "login",
+							input.audienceOf && leadsHeader(input.audienceOf, r),
 						),
 			),
 		// A name whose access did not admit the client is a 403 that says so; only a name nobody serves is a 404.

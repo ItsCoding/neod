@@ -41,11 +41,6 @@ export interface AppLoginDeps {
 	network: (headers: IncomingHttpHeaders, ip: string | undefined) => Network;
 	/** The keys that sign the pass an app is told who signed in with. */
 	passKeys: PassKeys;
-	/**
-	 * Whether the gateway has loaded the address as neod has it now (`Gateway.inForce`); left out, everything is loaded.
-	 * Nobody is named to an app while it has not: the gateway may still lead where the address led before.
-	 */
-	inForce?: (route: GatewayRoute) => boolean;
 }
 
 /** A sign-in that an app's host started; its id is the `state` of the way. */

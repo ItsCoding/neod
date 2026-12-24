@@ -64,7 +64,7 @@ import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
 import { appLoginAttention } from "./app-login/attention.js";
-import { clientOf } from "./app-login/clients.js";
+import { storedClient } from "./app-login/clients.js";
 import { createPassKeys } from "./app-login/keys.js";
 import { createAppLogin } from "./app-login/wiring.js";
 import { startIdleSweep } from "./apps/idle.js";
@@ -1590,8 +1590,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					// Desktop-only routes ask neo's service-auth socket; a published panel name of the same site may frame them
 					// (the gateway keeps only the https origins of the zone's site).
 					svcAuthSocket: deps.desktop?.svcAuth?.socket,
-					routeMark: config.features.includes("app-login")
-						? (route) => clientOf(deps.db, route.owner)?.id ?? ""
+					audienceOf: config.features.includes("app-login")
+						? (route) => storedClient(deps.db, route.owner)?.id ?? null
 						: undefined,
 					// the sign-in host, only while the feature is on
 					appLoginSocket: config.features.includes("app-login")
@@ -2319,7 +2319,6 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					db: deps.db,
 					clock: deps.clock,
 					routes: () => gateway.routes(),
-					inForce: (route) => gateway.inForce(route),
 					names: () => gateway.names(),
 					grants: kept,
 					isLive: (id) => deps.auth.isActive(id),
@@ -2334,9 +2333,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					deps.db,
 					gateway.routes(),
 					passKeys?.usable(),
-					gateway.applyFailed()
-						? (route) => !gateway.inForce(route)
-						: undefined,
+					gateway.applyFailed(),
 				),
 			);
 			appLogin.panel(app, (request) => networkOfRequest(request));

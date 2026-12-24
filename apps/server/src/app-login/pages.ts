@@ -150,7 +150,7 @@ export const notLoadedPage = (app: string, host: string): Page => ({
 	title: `${app} cannot be opened yet`,
 	host,
 	lines: [
-		"Something about this address changed and the gateway has not loaded it yet. neod does not tell the app who you are before it has.",
+		"Something about this address changed and the gateway has not loaded it yet. neod lets nobody in here before it has.",
 		"Try again in a moment. If it stays, look at the gateway in neod (Settings > Network).",
 	],
 });

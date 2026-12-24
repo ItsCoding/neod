@@ -694,6 +694,7 @@ describe("who passes, and what the app is told", () => {
 						"x-forwarded-method": "GET",
 						"x-forwarded-upgrade": "",
 						"x-forwarded-for": HOME_IP,
+						"x-neo-leads-to": w.saysAt(APP) ?? "",
 						"x-neo-uri": uri,
 					},
 				})
@@ -732,6 +733,7 @@ describe("who passes, and what the app is told", () => {
 						"x-forwarded-method": "GET",
 						"x-forwarded-upgrade": "",
 						"x-forwarded-for": HOME_IP,
+						"x-neo-leads-to": w.saysAt(APP) ?? "",
 						...extra,
 					},
 				})

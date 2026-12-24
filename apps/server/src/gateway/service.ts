@@ -43,6 +43,7 @@ import {
 	deleteWildcardRecord,
 	upsertWildcardRecord,
 } from "./cloudflare.js";
+import { leadsTo } from "./leads-to.js";
 import {
 	assertNoPlaceholders,
 	caddyPlaceholders,
@@ -131,8 +132,6 @@ export function onNotLive(log: (route: GatewayRoute) => void) {
 }
 
 export interface GatewayService {
-	/** Whether the gateway has loaded this address as it is now: where it leads and what `routeMark` says of it. */
-	inForce(route: GatewayRoute): boolean;
 	/** Whether the last apply did not get the configuration into Caddy. */
 	applyFailed(): boolean;
 	status(): Promise<GatewayStatus>;
@@ -261,8 +260,8 @@ export interface GatewayDeps {
 	svcAuthSocket?: string;
 	/** The socket of the sign-in host `login.<zone>` (feature `app-login`); without it the zone has no sign-in host. */
 	appLoginSocket?: string;
-	/** What else of an address has to be loaded with it for it to be in force (`inForce`): the id its passes are made for. */
-	routeMark?: (route: GatewayRoute) => string;
+	/** The id the passes of an address are made for, for what each route says of itself (`leads-to.ts`). */
+	audienceOf?: (route: GatewayRoute) => string | null;
 	/** Stacks with Sleep when idle, read on every apply (`sleep/service.ts`). */
 	sleep?: () => SleepInput | undefined;
 	/** Published panel origins that may frame a desktop-only app (same site only; the caller filters). Read on every apply. */
@@ -348,8 +347,6 @@ export class Gateway implements GatewayService {
 	private disabled = new Map<string, string>();
 	/** Routes narrowed since the last apply that worked: route id to what the loaded configuration asks for. */
 	private readonly unapplied = new Map<string, RouteAuth | "new">();
-	/** `#stateOf` of every address in the configuration that was last loaded, by route id; empty before the first load. */
-	private loaded = new Map<string, string>();
 	private retry: ReturnType<typeof setTimeout> | undefined;
 	/** Set by `stop()`: a probe that was in flight must not touch the database or schedule another one. */
 	private stopped = false;
@@ -416,12 +413,9 @@ export class Gateway implements GatewayService {
 		return this.policies.register(kind, check);
 	}
 
-	#stateOf(route: GatewayRoute): string {
-		return `${canonicalJson(route.upstream)}\n${this.deps.routeMark?.(route) ?? ""}`;
-	}
-
-	inForce(route: GatewayRoute): boolean {
-		return this.loaded.get(route.id) === this.#stateOf(route);
+	/** What a route of this address would say of itself in a configuration built now. */
+	#built(route: GatewayRoute): string {
+		return leadsTo(this.deps.audienceOf?.(route) ?? "", route);
 	}
 
 	applyFailed(): boolean {
@@ -435,6 +429,8 @@ export class Gateway implements GatewayService {
 		access?: RouteAccess;
 		auth?: RouteAuth;
 		elsewhere?: boolean;
+		/** What the address already was, where its route was taken away for a change and is put again. */
+		stored?: RouteAuth;
 	}): Promise<GatewayRoute> {
 		if (!this.names())
 			throw new NeoError(
@@ -488,9 +484,9 @@ export class Gateway implements GatewayService {
 				`The name ${label.data} is already in use`,
 			);
 		const existing = this.store.byOwner(owner.data);
-		const previous = existing?.auth;
+		const previous = existing?.auth ?? input.stored;
 		// before the put, which may give the address a new id for its passes
-		const stateBefore = existing ? this.#stateOf(existing) : null;
+		const builtBefore = existing ? this.#built(existing) : null;
 		if (input.auth === "login") await this.assertLoginOffered(previous);
 		if (owner.data.kind === "machine")
 			this.#assertMachineNotOpened(owner.data, upstream.data, input.auth);
@@ -516,9 +512,9 @@ export class Gateway implements GatewayService {
 		if (
 			!applied.ok &&
 			route.auth === "login" &&
-			stateBefore !== null &&
-			stateBefore !== this.#stateOf(route) &&
-			!this.inForce(route)
+			(builtBefore === null
+				? input.stored === "login"
+				: builtBefore !== this.#built(route))
 		)
 			throw new NotLiveError(route, "moved", applied);
 		return route;
@@ -861,18 +857,13 @@ export class Gateway implements GatewayService {
 			// A route whose upstream no longer passes its owner's policy is left out (and reported), not served.
 			const all = this.store.list();
 			this.disabled = this.evaluateApps(all);
-			// read with the routes, before anything is waited for: what a load puts in force is what stood then
-			const made = new Map(
-				all
-					.filter((r) => !this.disabled.has(r.id))
-					.map((r) => [r.id, this.#stateOf(r)]),
-			);
 			const config = buildCaddyConfig({
 				names: settings.names,
 				listen: { lan: listen.lan, tailscale: listen.tailscale },
 				lanCidr: listen.lanCidr,
 				panelPort: this.deps.panelPort,
 				routes: all.filter((r) => !this.disabled.has(r.id)),
+				...(this.deps.audienceOf ? { audienceOf: this.deps.audienceOf } : {}),
 				svcAuthSocket: this.deps.svcAuthSocket,
 				...(this.deps.appLoginSocket
 					? { appLogin: { socket: this.deps.appLoginSocket } }
@@ -900,9 +891,10 @@ export class Gateway implements GatewayService {
 				.digest("hex");
 			if (!force && hash === this.lastHash) {
 				this.applied = listen;
-				this.loaded = made;
 				return { ok: true, changed: false, message: null };
 			}
+			// until this one is confirmed neod does not know what Caddy has: after a failed or lost answer it loads again
+			this.lastHash = null;
 			await this.load(config, force);
 			const running = await this.deps.caddy.config();
 			if (canonicalJson(running) !== canonicalJson(config)) {
@@ -916,7 +908,6 @@ export class Gateway implements GatewayService {
 			}
 			this.lastHash = hash;
 			this.applied = listen;
-			this.loaded = made;
 			if (this.pendingSince === null) this.pendingSince = at;
 			record(true, null);
 			try {
@@ -1127,7 +1118,6 @@ export class Gateway implements GatewayService {
 		this.lastHash = null;
 		this.lastProbe = null;
 		this.pendingSince = null;
-		this.loaded = new Map();
 		// Back to the bootstrap: the admin socket and nothing that listens.
 		await this.load(
 			{
@@ -1278,7 +1268,10 @@ export class Gateway implements GatewayService {
 	}
 
 	private async checkAddresses(): Promise<void> {
-		if (!this.names() || !this.applied) return;
+		if (!this.names()) return;
+		// a load that failed is tried again here: what changed stays closed until Caddy has the configuration
+		if (this.applyFailed()) await this.apply();
+		if (!this.applied) return;
 		const now = await this.listen();
 		const before = this.applied;
 		if (

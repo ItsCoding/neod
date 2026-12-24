@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 import type { CheckResult } from "../desktop/grants.js";
 import { SVC_COOKIE } from "../gateway/caddy-config.js";
+import { LEADS_TO_HEADER, leadsTo } from "../gateway/leads-to.js";
 import type { LoginClient } from "./clients.js";
 import { headersOf, type PassPerson, personOf } from "./identity.js";
 import {
@@ -185,6 +186,15 @@ export function createGate(state: AppLoginState): LoginGate {
 			const { client, route } = address;
 			const { headers } = request;
 			if (!client) return text(403, "Refused by neod");
+			// The route that asks says what it was built for. A route built for anything but what is at this host now lets
+			// nobody in, on whatever path and from whatever network.
+			if (
+				header(headers, LEADS_TO_HEADER.toLowerCase()) !==
+				leadsTo(client.id, route)
+			) {
+				state.refuse("not-loaded", request.ip, client.id);
+				return page(notLoadedPage(client.name, request.host));
+			}
 			const network = state.network(headers, request.ip);
 			const result = state.grants.check({
 				cookie: header(headers, "cookie"),
@@ -214,13 +224,6 @@ export function createGate(state: AppLoginState): LoginGate {
 					if (held) {
 						state.refuse("identity-held", request.ip, client.id);
 						return page(heldPage(client.name, request.host, held));
-					}
-					// the gateway may still lead where this address led before: what is meant for the new place stays here
-					if (state.inForce && !state.inForce(route)) {
-						if (isOpenPath(client.policy.openPaths, request.uri))
-							return allow();
-						state.refuse("not-loaded", request.ip, client.id);
-						return page(notLoadedPage(client.name, request.host));
 					}
 					return allow(await told(person, client, request.ip));
 				}

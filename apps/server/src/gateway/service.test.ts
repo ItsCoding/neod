@@ -945,12 +945,12 @@ describe("route auth and custom app routes (Desktop view)", () => {
 			).rejects.toThrow(/still open/);
 	});
 
-	test("a moved address with sign-in is not in force until Caddy has loaded where it leads now", async () => {
+	const signIn = async (ids: Map<string, string>) => {
 		probe = served();
-		const marks = new Map<string, string>();
 		const { gateway } = await configured({
 			appLoginSocket: "/run/neo/app-login.sock",
-			routeMark: (route) => marks.get(route.label) ?? "",
+			audienceOf: (route) => ids.get(route.label) ?? null,
+			addressPollMs: 20,
 		});
 		const address = {
 			owner: STACK("a"),
@@ -959,32 +959,77 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		} as const;
 		await gateway.putRoute(address);
 		const { id } = gateway.routes()[0] as GatewayRoute;
+		ids.set("notes", "audience-one");
 		await gateway.setRouteAuth(id, "login");
-		const route = () => gateway.routes()[0] as GatewayRoute;
-		expect(gateway.inForce(route())).toBe(true);
-		expect(gateway.applyFailed()).toBe(false);
+		return { gateway, address };
+	};
+	const says = async () =>
+		/"X-Neo-Leads-To":\["([^"]+)"\]/.exec(
+			JSON.stringify(await caddy.config()),
+		)?.[1];
+	const refusing = async () => {
+		throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+	};
 
+	test("each route with sign-in says to neod what it was built for, and a change of it is loaded", async () => {
+		const ids = new Map<string, string>();
+		const { gateway, address } = await signIn(ids);
+		const first = await says();
+		expect(first).toMatch(/^audience-one\.[0-9a-f]{32}$/);
+		ids.set("notes", "audience-two");
+		await gateway.apply();
+		expect(await says()).toBe(first?.replace("audience-one", "audience-two"));
+		await gateway.putRoute({
+			...address,
+			upstream: { ...UPSTREAM, port: UPSTREAM.port + 1 },
+		});
+		expect(await says()).toMatch(/^audience-two\.[0-9a-f]{32}$/);
+		expect(await says()).not.toContain(first?.split(".")[1]);
+	});
+
+	test("a change to an address with sign-in that Caddy does not load is told, and is tried again by itself", async () => {
+		const ids = new Map<string, string>();
+		const { gateway, address } = await signIn(ids);
+		await gateway.start();
 		const load = caddy.load.bind(caddy);
-		caddy.load = async () => {
-			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
-		};
+		caddy.load = refusing;
 		await expect(
 			gateway.putRoute({
 				...address,
 				upstream: { ...UPSTREAM, port: UPSTREAM.port + 1 },
 			}),
 		).rejects.toThrow(/not in force.*Caddy refused/);
-		expect(gateway.inForce(route())).toBe(false);
 		expect(gateway.applyFailed()).toBe(true);
-		// the mark alone, with the address where it was: the same
 		caddy.load = load;
-		await gateway.apply();
-		expect(gateway.inForce(route())).toBe(true);
-		marks.set("notes", "another");
-		expect(gateway.inForce(route())).toBe(false);
-		// nothing of it changes what Caddy is given, and an apply still puts it in force
-		await gateway.apply();
-		expect(gateway.inForce(route())).toBe(true);
+		// the address poll, without anybody asking
+		await vi.waitFor(() => expect(gateway.applyFailed()).toBe(false));
+		expect(JSON.stringify(await caddy.config())).toContain(
+			`:${UPSTREAM.port + 1}`,
+		);
+	});
+
+	test("after a load neod did not see confirmed, a change back is loaded again", async () => {
+		const ids = new Map<string, string>();
+		const { gateway, address } = await signIn(ids);
+		const read = caddy.config.bind(caddy);
+		// Caddy takes the new configuration; neod cannot read it back
+		caddy.config = async () => {
+			throw new NeoError("UNAVAILABLE", "timed out");
+		};
+		await expect(
+			gateway.putRoute({
+				...address,
+				upstream: { ...UPSTREAM, port: UPSTREAM.port + 1 },
+			}),
+		).rejects.toThrow(/not in force/);
+		caddy.config = read;
+		expect(JSON.stringify(await caddy.config())).toContain(
+			`:${UPSTREAM.port + 1}`,
+		);
+		await gateway.putRoute(address);
+		expect(JSON.stringify(await caddy.config())).not.toContain(
+			`:${UPSTREAM.port + 1}`,
+		);
 	});
 
 	test("a machine's open address follows the machine to its new address beside one with sign-in", async () => {

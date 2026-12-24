@@ -1,0 +1,137 @@
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { APP, APP2, createWorld } from "./test-harness.js";
+
+// An address is open only through a route that was built for what is at that host now. Caddy may hold an older
+// configuration (a load it refused, one that is late, one neod did not see confirmed): the route it holds says what it
+// was built for, and neod compares.
+
+const cleanup: Array<() => unknown> = [];
+afterEach(async () => {
+	for (const fn of cleanup.splice(0).reverse()) await fn();
+});
+
+let world: Awaited<ReturnType<typeof createWorld>>;
+beforeEach(async () => {
+	world = await createWorld(cleanup);
+});
+
+const page = (host: string, path = "/albums") => `https://${host}${path}`;
+type Visitor = ReturnType<Awaited<ReturnType<typeof createWorld>>["browser"]>;
+
+/** To the app and, where neod asks first, through the click to the app. */
+async function visit(browser: Visitor, url: string) {
+	const first = await browser.go(url);
+	if (first.app || first.status !== 200) return first;
+	return browser.go(browser.link(first, "Continue as owner with neod"));
+}
+
+/** A browser that is signed in at both apps and gets in. */
+async function inside() {
+	const browser = world.browser();
+	for (const host of [APP, APP2])
+		expect(
+			(await visit(browser, page(host))).status,
+			`signed in at ${host}`,
+		).toBe(200);
+	return browser;
+}
+
+/** What a signed-in browser, an open path and a visitor from the home network get at this host. */
+async function reach(
+	browser: Awaited<ReturnType<typeof inside>>,
+	host: string,
+): Promise<number[]> {
+	const stranger = world.browser({ signedIn: false });
+	return [
+		(await browser.request(page(host))).status,
+		(await stranger.request(page(host, "/open/feed"))).status,
+		(await stranger.request(page(host))).status,
+	];
+}
+
+const OPEN_AND_HOME = {
+	tellApp: false,
+	skipLan: true,
+	openPaths: ["/open/*"],
+};
+const ALL_IN = [200, 200, 200];
+const NOBODY = [503, 503, 503];
+
+describe("an address Caddy holds an older route for", () => {
+	beforeEach(() => {
+		world.setPolicy("immich", OPEN_AND_HOME);
+		world.setPolicy("grafana", OPEN_AND_HOME);
+	});
+
+	test("moved, and the load refused: nobody gets in until Caddy has the new route", async () => {
+		const browser = await inside();
+		expect(await reach(browser, APP)).toEqual(ALL_IN);
+		world.holdCaddy();
+		world.move("immich", { port: 3001 });
+		expect(await reach(browser, APP)).toEqual(NOBODY);
+		// the other address is not touched by it
+		expect(await reach(browser, APP2)).toEqual(ALL_IN);
+		world.loadCaddy();
+		expect((await visit(browser, page(APP))).status).toBe(200);
+		expect(await reach(browser, APP)).toEqual(ALL_IN);
+	});
+
+	test("another address for the same app, with no new id, is held as well", async () => {
+		const browser = await inside();
+		world.holdCaddy();
+		world.move("immich", { host: "192.168.1.51" }, { newId: false });
+		expect(await reach(browser, APP)).toEqual(NOBODY);
+		world.loadCaddy();
+		expect(await reach(browser, APP)).toEqual(ALL_IN);
+	});
+
+	test("moved there and back without a load: the old route does not match the new id", async () => {
+		const browser = await inside();
+		world.holdCaddy();
+		world.move("immich", { port: 3001 });
+		world.move("immich", { port: 3000 });
+		expect(await reach(browser, APP)).toEqual(NOBODY);
+		world.loadCaddy();
+		expect((await visit(browser, page(APP))).status).toBe(200);
+	});
+
+	test("Caddy ahead of what neod has (a change neod took back) is held too", async () => {
+		const browser = await inside();
+		world.move("immich", { port: 3001 }, { newId: false });
+		world.holdCaddy();
+		world.move("immich", { port: 3000 }, { newId: false });
+		expect(await reach(browser, APP)).toEqual(NOBODY);
+		world.loadCaddy();
+		expect(await reach(browser, APP)).toEqual(ALL_IN);
+	});
+
+	test("another app took the name, and the load refused: its open path and the home network reach nothing", async () => {
+		const browser = await inside();
+		world.holdCaddy();
+		world.drop("immich");
+		world.rename("grafana", "immich");
+		// Caddy still sends this host to the app that had it
+		expect(await reach(browser, APP)).toEqual(NOBODY);
+		world.loadCaddy();
+		const after = world.browser();
+		expect((await visit(after, page(APP))).status).toBe(200);
+		expect(await reach(after, APP)).toEqual(ALL_IN);
+	});
+
+	test("a visitor cannot say it for the route", async () => {
+		const browser = await inside();
+		world.holdCaddy();
+		world.move("immich", { port: 3001 });
+		const forged = await browser.request(page(APP), {
+			headers: { "x-neo-leads-to": "whatever" },
+		});
+		expect(forged.status).toBe(503);
+	});
+
+	test("after a start of neod a right configuration still works, without a new load", async () => {
+		const browser = await inside();
+		world.holdCaddy();
+		await world.restart();
+		expect((await visit(browser, page(APP))).status).toBe(200);
+	});
+});
