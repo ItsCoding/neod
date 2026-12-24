@@ -151,11 +151,24 @@ async function panel(stand: boolean) {
 				headers: { cookie },
 			})
 		).json();
+	const csrf = login.json().result.data.csrfToken as string;
+	const mutate = (path: string, input: object, from = origin) =>
+		app.inject({
+			method: "POST",
+			url: `/trpc/${path}`,
+			headers: {
+				origin: from,
+				cookie,
+				"x-neo-csrf": csrf,
+				"content-type": "application/json",
+			},
+			payload: JSON.stringify(input),
+		});
 	const close = async () => {
 		await app.close();
 		db.$client.close();
 	};
-	return { query, spawn, close };
+	return { query, mutate, spawn, close };
 }
 
 describe("the panel on the mock host", () => {
@@ -176,6 +189,21 @@ describe("the panel on the mock host", () => {
 			list.result.data.entries.map((e: { name: string }) => e.name),
 		).toContain("README.md");
 		expect(t.spawn).not.toHaveBeenCalled();
+		await t.close();
+	});
+
+	test("a change by UUID from another origin is refused", async () => {
+		const t = await panel(true);
+		const made = { path: "/home/user/new.txt", kind: "file", machine: DEV };
+		const foreign = await t.mutate(
+			"files.create",
+			made,
+			"https://elsewhere.example.com",
+		);
+		expect(foreign.statusCode).toBe(403);
+		expect(existsSync(join(root, DEV, "home", "user", "new.txt"))).toBe(false);
+		expect((await t.mutate("files.create", made)).statusCode).toBe(200);
+		expect(existsSync(join(root, DEV, "home", "user", "new.txt"))).toBe(true);
 		await t.close();
 	});
 
