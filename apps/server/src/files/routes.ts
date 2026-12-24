@@ -1,13 +1,11 @@
 import { Readable } from "node:stream";
 import {
-	FILE_PREVIEW_TYPES,
 	FILES,
 	FileArchiveQuery,
 	FileDownloadQuery,
 	type FilesErrorCode,
 	type FilesWhere,
 	FileUploadQuery,
-	fileExtension,
 	NeoError,
 } from "@neo/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -23,7 +21,9 @@ import {
 	fetchDestAllowed,
 	PreviewSlots,
 	parseRange,
-	previewPolicy,
+	previewHeaders,
+	previewSiteAllowed,
+	previewTypeOf,
 } from "./preview.js";
 import type { AllowShells } from "./servers.js";
 import {
@@ -405,17 +405,11 @@ export function registerFilesRoutes(
 			}
 			const query = FileDownloadQuery.safeParse(request.query);
 			if (!query.success) return reply.code(400).send({ error: "Bad path" });
-			// Stricter than the gate, which lets a same-site page through: only neo's own page shows a preview.
-			const site = request.headers["sec-fetch-site"];
-			if (site !== undefined && site !== "same-origin") {
+			if (!previewSiteAllowed(request.headers["sec-fetch-site"])) {
 				return reply.code(403).send({ error: "Forbidden" });
 			}
 			const { path } = query.data;
-			const extension = fileExtension(path.slice(path.lastIndexOf("/") + 1));
-			const type =
-				extension !== null && Object.hasOwn(FILE_PREVIEW_TYPES, extension)
-					? FILE_PREVIEW_TYPES[extension]
-					: undefined;
+			const type = previewTypeOf(path.slice(path.lastIndexOf("/") + 1));
 			if (!type) {
 				return reply
 					.code(415)
@@ -502,13 +496,10 @@ export function registerFilesRoutes(
 			// follow-up requests of its own, whose headers are not known to pass the checks above.
 			if (type.kind !== "pdf") reply.header("accept-ranges", "bytes");
 			return reply
-				.header("content-type", type.contentType)
+				.headers(
+					previewHeaders(type, contentDisposition(file.name, "inline")),
+				)
 				.header("content-length", String(file.size))
-				.header("content-disposition", contentDisposition(file.name, "inline"))
-				.header("cache-control", "no-store")
-				.header("x-content-type-options", "nosniff")
-				.header("cross-origin-resource-policy", "same-origin")
-				.header("content-security-policy", previewPolicy(type.kind))
 				.send(
 					cutWhenIdle(
 						file.body,
