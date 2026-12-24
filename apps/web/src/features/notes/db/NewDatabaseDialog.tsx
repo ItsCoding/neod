@@ -8,6 +8,7 @@ import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
+import { useUnsaved } from "./kept";
 import { plainError } from "./plain-error";
 
 const ICONS: Record<NotesDbTemplate, IconName> = {
@@ -34,6 +35,8 @@ export function NewDatabaseDialog({
 	const [title, setTitle] = useState("");
 	const [problem, setProblem] = useState<string>();
 	const [busy, setBusy] = useState<NotesDbTemplate | null>(null);
+
+	useUnsaved(() => title.trim() !== "");
 
 	const choose = async (template: NotesDbTemplate) => {
 		if (busy) return;

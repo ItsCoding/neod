@@ -626,7 +626,13 @@ export class DbStore {
 			const entry = await this.api.entry({ id: this.id, entryId: id });
 			this.extras.set(id, entry);
 			this.list = this.list.map((e) => (e.id === id ? entry : e));
-		} catch {
+		} catch (error) {
+			const code = (error as { data?: { code?: string } }).data?.code;
+			// neod answered that there is no such entry: it is gone for good.
+			if (!lost(error) && (!code || code === "NOT_FOUND")) {
+				this.purged.add(id);
+				this.changed();
+			}
 			return this.getSnapshot().entry(id) !== undefined;
 		}
 		this.changed();

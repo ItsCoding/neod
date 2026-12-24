@@ -2,6 +2,7 @@ import type { DbSchema } from "@neo/shared";
 import { TRPCClientError } from "@trpc/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DB_ID, FakeNotesDbApi, fakeEntry } from "./fake-db-api";
+import { ReadAnswers } from "./offline-view";
 import { DbStore } from "./store";
 
 const COST = "costaaaaaaaa";
@@ -95,4 +96,20 @@ describe("another question without a connection", () => {
 		store.setQuery({ viewId: CHEAP });
 		await vi.waitFor(() => expect(store.getSnapshot().unread).toBe(true));
 	});
+});
+
+it("keeps only the last few answers", () => {
+	const read = new ReadAnswers();
+	const ask = (search: string) => ({ viewId: null, search });
+	const answer = {
+		list: [],
+		page: { total: 0, next: null, sums: {} },
+		sumsFor: {},
+	};
+	for (let i = 0; i < 40; i++) read.remember(ask(`s${i}`), 1, answer, 5);
+	const kept = (search: string) =>
+		read.answer(ask(search), 1, schema, { timeZone: "UTC", now: 0 });
+	expect(kept("s39")).not.toBeNull();
+	expect(kept("s20")).not.toBeNull();
+	expect(kept("s19")).toBeNull();
 });

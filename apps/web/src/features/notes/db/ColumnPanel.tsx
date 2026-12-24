@@ -18,8 +18,8 @@ import { Button } from "@/components/ui/button";
 import { THING_INFO } from "../things/words";
 import { ChoicesPanel } from "./ChoicesPanel";
 import { isShownType, OFFERED_TYPES, sumChoices, typeInfo } from "./model";
-import { Refused } from "./Refused";
-import { checkName } from "./typed";
+import { NotSaved, Refused } from "./Refused";
+import { type Leave, useTypedName } from "./typed-name";
 
 export type ColumnMode =
 	"menu" | "rename" | "types" | "choices" | "kinds" | "sums";
@@ -102,6 +102,7 @@ export function ColumnPanel({
 	canRight,
 	said,
 	leave,
+	databaseId,
 	sum,
 	follows,
 	actions,
@@ -122,14 +123,11 @@ export function ColumnPanel({
 	canRight: boolean;
 	/** Told to a screen reader after a move or a new width. */
 	said: string;
-	leave: MutableRefObject<(() => unknown) | null>;
+	leave: MutableRefObject<Leave | null>;
+	databaseId: string;
 	actions: ColumnActions;
 }) {
 	const [mode, setMode] = useState<ColumnMode>(initial);
-	const [draft, setDraft] = useState(column.name);
-	/** The name the draft began with: one that was only looked at is not saved over another device's. */
-	const [began] = useState(column.name);
-	const [problem, setProblem] = useState<string | null>(null);
 	const root = useRef<HTMLDivElement>(null);
 	const blocked = gone !== null || offline;
 	const notice =
@@ -145,22 +143,27 @@ export function ColumnPanel({
 		if (first instanceof HTMLInputElement) first.select();
 	}, [mode, initial]);
 
-	const commit = (): boolean => {
-		if (draft === began || draft === column.name) return true;
-		if (blocked) return false;
-		const name = checkName(draft);
-		if (!name.ok) {
-			setProblem(name.message);
-			return false;
-		}
-		return actions.change([
-			{ op: "column.rename", column: column.id, name: name.value },
-		]);
-	};
+	const name = useTypedName({
+		keptKey: `name:${databaseId}:column:${column.id}`,
+		saved: column.name,
+		of: {
+			databaseId,
+			what: `the name of the column “${column.name}”`,
+			column: column.id,
+		},
+		blocked,
+		gone: gone !== null,
+		save: (to) =>
+			actions.change([{ op: "column.rename", column: column.id, name: to }]),
+	});
 	// The list of choices says itself what is to be saved on leaving.
-	if (mode !== "choices") leave.current = mode === "rename" ? commit : null;
+	if (mode !== "choices")
+		leave.current =
+			mode === "rename"
+				? Object.assign(() => name.leave(), { discard: name.discard })
+				: null;
 	const submit = () => {
-		if (commit()) actions.close();
+		if (name.submit()) actions.close();
 	};
 
 	const editable = !isTitle && isShownType(column.type);
@@ -207,17 +210,14 @@ export function ColumnPanel({
 								aria-label="Name of the column"
 								className="control db-input"
 								data-autofocus
-								onChange={(event) => {
-									setDraft(event.target.value);
-									setProblem(null);
-								}}
+								onChange={(event) => name.type(event.target.value)}
 								onKeyDown={(event) => {
 									if (event.key !== "Enter" || event.nativeEvent.isComposing)
 										return;
 									event.preventDefault();
 									submit();
 								}}
-								value={draft}
+								value={name.draft}
 							/>
 							<Button
 								disabled={blocked}
@@ -228,8 +228,22 @@ export function ColumnPanel({
 								Save
 							</Button>
 						</div>
-						{problem ? (
-							<Refused onDiscard={actions.close} problem={problem} />
+						{name.problem ? (
+							<Refused
+								onDiscard={() => {
+									name.discard();
+									actions.close();
+								}}
+								problem={name.problem}
+							/>
+						) : name.found ? (
+							<NotSaved
+								now={name.now}
+								onDiscard={() => {
+									name.discard();
+									actions.close();
+								}}
+							/>
 						) : null}
 					</div>
 				</>
@@ -238,6 +252,7 @@ export function ColumnPanel({
 					blocked={blocked}
 					change={actions.change}
 					column={column}
+					databaseId={databaseId}
 					leave={leave}
 					onDone={actions.close}
 				/>

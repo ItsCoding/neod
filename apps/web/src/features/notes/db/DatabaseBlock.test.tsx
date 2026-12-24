@@ -18,6 +18,7 @@ import { FakeNotesApi, makeNote } from "../fake-api";
 import { NotesApiContext } from "../queries";
 import { NotesBlockContext } from "./block-host";
 import { DB_ID, FakeNotesDbApi, fakeEntry } from "./fake-db-api";
+import { forgetAllTyped } from "./kept";
 
 const AREA = "areaaaaaaaaa";
 const GARDEN = "gardenaaaaaa";
@@ -326,6 +327,46 @@ describe("the database block in a note", () => {
 		await waitFor(() => expect(db.called("change")).toHaveLength(2));
 		expect(db.called<{ undo?: boolean }>("change")[1]?.undo).toBe(true);
 		expect(JSON.stringify(stored())).toContain("text typed");
+	});
+
+	it("does not save a value kept from earlier by leaving its field", async () => {
+		await mount();
+		const id = db.entryList()[0]?.id as string;
+		const title = () => db.entryList()[0]?.title;
+		await grid();
+		const cell = () =>
+			document.querySelector<HTMLElement>(
+				`[data-cell="${id}:title"]`,
+			) as HTMLElement;
+		await userEvent.click(cell());
+		await userEvent.type(
+			screen.getByRole("textbox", { name: "Name of Prune the tree" }),
+			" now",
+		);
+		act(() => db.online(false));
+		await userEvent.click(document.body);
+		await userEvent.click(screen.getByRole("button", { name: "Close" }));
+		act(() => db.online(true));
+		act(() =>
+			db.remote([
+				{ op: "entry.set", entry: id, column: "title", value: "Prune it" },
+			]),
+		);
+		await waitFor(() => expect(cell().textContent).toContain("Prune it"));
+		await userEvent.click(cell());
+		const field = screen.getByRole<HTMLInputElement>("textbox", {
+			name: "Name of Prune it",
+		});
+		expect(field.value).toBe("Prune the tree now");
+		await userEvent.click(document.body);
+		await waitFor(() =>
+			expect(
+				screen.queryByRole("textbox", { name: "Name of Prune it" }),
+			).toBeNull(),
+		);
+		expect(title()).toBe("Prune it");
+		expect(db.called("change")).toEqual([]);
+		forgetAllTyped();
 	});
 
 	it("selects the block on Escape, and arrows leave it", async () => {

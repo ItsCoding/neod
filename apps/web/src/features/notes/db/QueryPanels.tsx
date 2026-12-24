@@ -8,10 +8,17 @@ import {
 	sameJson,
 	TITLE_COLUMN,
 } from "@neo/shared";
-import { type MutableRefObject, useEffect, useRef, useState } from "react";
+import {
+	type MutableRefObject,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { newDbId } from "./ids";
+import { useUnsaved } from "./kept";
 import {
 	conditionLabel,
 	isComplete,
@@ -22,6 +29,8 @@ import {
 	typeInfo,
 } from "./model";
 import { addSort, columnByRef, pickSort } from "./query";
+import { useSayUnsaved } from "./say-unsaved";
+import type { Leave } from "./typed-name";
 
 const columnsOf = (schema: DbSchema) => [
 	{ id: TITLE_COLUMN, name: schema.titleName, type: "text" },
@@ -85,8 +94,9 @@ export function FilterPanel({
 	blocked: string | null;
 	change(filter: DbFilter | undefined): void;
 	/** Set here: saves what was typed when the popup is left. */
-	leave: MutableRefObject<(() => void) | null>;
+	leave: MutableRefObject<Leave | null>;
 }) {
+	const say = useSayUnsaved();
 	const [draft, setDraft] = useState(() => draftOf(filter));
 	/** A value being typed and not saved yet. */
 	const [typing, setTyping] = useState<{ key: string; text: string } | null>(
@@ -105,7 +115,7 @@ export function FilterPanel({
 
 	const save = (next: Draft) => {
 		setDraft(next);
-		setTyping(null);
+		if (!blocked) setTyping(null);
 		setOther(false);
 		const made = filterOf(next);
 		if (blocked || sameJson(made ?? null, sent.current ?? null)) return;
@@ -140,13 +150,18 @@ export function FilterPanel({
 			}),
 		};
 	};
+	/** What is in the field was handed on, or said to be lost. */
+	const done = useRef(false);
 	const commit = () => {
-		if (typing) save(typed());
+		// What cannot be saved stays in its field.
+		if (typing && !blocked) save(typed());
 	};
 	// Left for good: what was typed counts, and a condition that compares with nothing is not kept.
 	leave.current = () => {
 		const next = typed();
 		const rows = next.rows.filter((row) => isComplete(schema, row));
+		if (blocked) return;
+		done.current = true;
 		if (typing || rows.length !== next.rows.length) save({ ...next, rows });
 	};
 
@@ -155,6 +170,21 @@ export function FilterPanel({
 			...typed(),
 			rows: [...typed().rows, { ...newCondition(schema, ref), key: newDbId() }],
 		});
+
+	const unsaved = () =>
+		typing !== null &&
+		typing.text !==
+			String(draft.rows.find((r) => r.key === typing.key)?.value ?? "");
+	useUnsaved(unsaved);
+	/** A value still in its field when the panel goes, as when the page is left. */
+	const latest = useRef(() => {});
+	latest.current = () => {
+		if (done.current || !typing || !unsaved()) return;
+		if (blocked)
+			say.lost("the filter value", "It could not be saved.", typing.text);
+		else save(typed());
+	};
+	useLayoutEffect(() => () => latest.current(), []);
 
 	// Once, for "Filter by this column".
 	const begun = useRef(false);
@@ -210,9 +240,10 @@ export function FilterPanel({
 				className="control"
 				maxLength={200}
 				onBlur={commit}
-				onChange={(event) =>
-					setTyping({ key: row.key, text: event.target.value })
-				}
+				onChange={(event) => {
+					done.current = false;
+					setTyping({ key: row.key, text: event.target.value });
+				}}
 				onKeyDown={(event) => {
 					if (event.key === "Enter" && !event.nativeEvent.isComposing) commit();
 				}}
