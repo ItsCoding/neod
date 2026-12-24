@@ -1,5 +1,11 @@
 import type { DbEntry, DbSchema } from "@neo/shared";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -209,5 +215,47 @@ describe("neod things in a database", () => {
 		await userEvent.click(cell(0, 1));
 		await screen.findByRole("option", { name: /build-vm/ });
 		expect((await axe(screen.getByRole("dialog"))).violations).toEqual([]);
+	});
+
+	it("copies the name of a thing and the word of a status", async () => {
+		await mount();
+		await waitFor(() => expect(cell(0, 3).textContent).toBe("Partly running"));
+		const copied = (at: HTMLElement) => {
+			const setData = vi.fn();
+			fireEvent.copy(at, { clipboardData: { setData } });
+			return setData.mock.calls[0]?.[1];
+		};
+		expect(copied(cell(0, 1))).toBe("new-name");
+		expect(copied(cell(0, 3))).toBe("Partly running");
+	});
+
+	it("changes a thing column to text and says what is lost", async () => {
+		await mount();
+		await userEvent.click(screen.getByRole("button", { name: "Stack" }));
+		await userEvent.click(screen.getByRole("button", { name: /Change type/ }));
+		await userEvent.click(screen.getByRole("button", { name: "Text" }));
+		const dialog = await screen.findByRole("dialog", {
+			name: "Change “Stack” from neod thing to Text?",
+		});
+		await userEvent.click(
+			await within(dialog).findByRole("button", { name: /Change and/ }),
+		);
+		await waitFor(() => expect(api.schema.columns[1]?.type).toBe("text"));
+		const id = api.schema.columns[1]?.id as string;
+		expect(values("Photos")?.[id]).toBe("photos");
+	});
+
+	it("says how old the status is while offline, and asks nothing", async () => {
+		await mount();
+		await waitFor(() => expect(cell(0, 3).textContent).toBe("Partly running"));
+		const before = statusCalls().length;
+		fireEvent(window, new Event("offline"));
+		expect(await screen.findByText(/Status as of \d\d:\d\d/)).toBeTruthy();
+		expect(cell(0, 3).textContent).toBe("Partly running");
+		expect(statusCalls()).toHaveLength(before);
+		// the entry's panel covers the database's notice, so it says it too
+		await userEvent.click(screen.getByRole("button", { name: "Open Photos" }));
+		const panel = await screen.findByRole("dialog");
+		expect(within(panel).getByText(/Status as of/)).toBeTruthy();
 	});
 });

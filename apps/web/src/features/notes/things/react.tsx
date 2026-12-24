@@ -80,6 +80,12 @@ export function useStaleSince(): number | null {
 
 export const staleWords = (at: number) => `Status as of ${formatTime(at)}`;
 
+/** A line of its own for a place that the database's "offline" notice does not reach. */
+export function StaleLine() {
+	const since = useStaleSince();
+	return since === null ? null : <p className="dim t12">{staleWords(since)}</p>;
+}
+
 export function ThingDot({ state }: { state: NotesThingState }) {
 	return <span aria-hidden="true" className={`th-dot th-${state}`} />;
 }

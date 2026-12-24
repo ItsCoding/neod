@@ -18,6 +18,7 @@ import { Skeleton } from "@/components/ui/empty";
 import { useLayer } from "@/components/ui/layer";
 import { useIsDesktop } from "@/lib/hooks";
 import { useSheetPresence } from "@/lib/sheet-presence";
+import { StaleLine } from "../things/react";
 import { statusThing } from "../things/source";
 import { type CellContext, CellValue, rawCell } from "./CellValue";
 import { isEditableType, titleColumn, typeInfo } from "./model";
@@ -222,6 +223,7 @@ export function EntryPanel({
 						{notice}
 					</p>
 				) : null}
+				<StaleLine />
 				{deleted ? (
 					<Banner
 						action={
