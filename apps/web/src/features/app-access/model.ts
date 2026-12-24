@@ -15,6 +15,12 @@ import {
 /** An address as its sign-in settings show it. `guests` is absent while the server does not say who they are. */
 export type Address = SignInAddress & { guests?: string[] };
 
+/**
+ * What a save sends. TO BE REPLACED by `SignInSet` alone once the server takes `guests` with it (and says who they are
+ * in `Address`); until then they are never in an answer, so never sent.
+ */
+export type Change = SignInSet & { guests?: string[] };
+
 export type Phones = "none" | "immich" | "nextcloud" | "custom";
 
 export type Draft = {
@@ -119,6 +125,15 @@ const newGuests = (a: Address, d: Draft) =>
 		? d.guests.filter((id) => !a.guests?.includes(id))
 		: [];
 
+/**
+ * Guests an address kept while it was desktop only get in again with the sign-in. `openings()` does not know guests, so this
+ * one is counted and said here, and the save asks first.
+ */
+export const guestsReturn = (a: Address, d: Draft) =>
+	a.auth === "neo" &&
+	d.auth === "login" &&
+	d.guests.some((id) => a.guests?.includes(id));
+
 /** The owner's word about ports neod cannot see is part of this save. */
 const confirms = (a: Address, d: Draft) =>
 	d.auth === "login" && d.tell && !a.ports.seen && !a.portsConfirmed && d.vmOk;
@@ -143,14 +158,20 @@ export function isDirty(a: Address, d: Draft): boolean {
  * with it, so that a rule kept from an earlier time, which no screen shows, never comes back. `widen` is set only when
  * something on the screen lets more people in.
  */
-export function signInChange(a: Address, d: Draft): SignInSet | null {
+export function signInChange(a: Address, d: Draft): Change | null {
 	if (!isDirty(a, d) && a.live) return null;
 	const widen =
-		openings(before(a), after(d)).length > 0 || newGuests(a, d).length > 0;
+		openings(before(a), after(d)).length > 0 ||
+		newGuests(a, d).length > 0 ||
+		guestsReturn(a, d);
 	return {
 		id: a.id,
 		auth: d.auth,
 		...(d.auth === "login" ? { policy: policyOf(d) } : {}),
+		// the whole set, and only when it differs: left out, the guests stay
+		...(d.auth === "login" && a.guests && !sameSet(d.guests, a.guests)
+			? { guests: d.guests }
+			: {}),
 		...(widen ? { widen: true } : {}),
 		...(confirms(a, d) ? { confirmUnknown: true } : {}),
 	};
@@ -161,9 +182,17 @@ export type Names = { app: string; guests: ReadonlyMap<string, string> };
 /** What lets more people in with this draft, one sentence each: the lines of the password step. */
 export function openingLines(a: Address, d: Draft, names: Names): string[] {
 	const opened = openings(before(a), after(d));
-	if (opened.length === 0) return [];
+	const added = newGuests(a, d);
+	const back = guestsReturn(a, d);
+	if (opened.length === 0 && added.length === 0 && !back) return [];
 	const { app } = names;
 	const lines: string[] = [];
+	if (back) lines.push("The guests of this app can then open it here too.");
+	if (added.length > 0)
+		lines.push(
+			`${added.map((id) => names.guests.get(id) ?? "A guest").join(" and ")} can open ${app}.`,
+		);
+	if (opened.length === 0) return lines;
 	if (d.auth === "none") {
 		lines.push(
 			`${app} becomes open to anyone who can reach ${a.host}: every device on your home network and on Tailscale. No sign-in at neod.`,
@@ -192,20 +221,22 @@ export function openingLines(a: Address, d: Draft, names: Names): string[] {
 		if (was.require === "passkey" && will.require === "session")
 			lines.push("A sign-in with your password is enough for you again.");
 		// asked of the server's own rule, path by path: a path an open one already covers is not new
-		const added = will.openPaths.filter(
+		const paths = will.openPaths.filter(
 			(path) =>
 				openings(
 					{ auth: "login", policy: was },
 					{ auth: "login", policy: { ...was, openPaths: [path] } },
 				).length > 0,
 		);
-		if (added.length > 0)
+		if (paths.length > 0)
 			lines.push(
-				`Open without neod’s sign-in: ${added.map((p) => a.host + p).join(", ")}. Only the app’s own login protects these.`,
+				`Open without neod’s sign-in: ${paths.map((p) => a.host + p).join(", ")}. Only the app’s own login protects these.`,
 			);
 	}
 	// a kind of opening this screen has no words for is still said, in the server's
-	return lines.length > 0 ? lines : opened;
+	return lines.length > (added.length > 0 ? 1 : 0)
+		? lines
+		: [...lines, ...opened];
 }
 
 export type BadgeKind = "info" | "neutral" | "outline" | "warn";

@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
+import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,6 +19,7 @@ import {
 	type Address,
 	checkReport,
 	findDirectPort,
+	guestsReturn,
 	openingLines,
 	PHONE_LABELS,
 	type Phones,
@@ -86,8 +88,10 @@ export function SignInPanel({
 
 	const app = address.label;
 	const login = draft.auth === "login";
-	const lines = openingLines(address, draft, { app, guests: new Map() });
-	const opensByChoice = draft.auth !== address.auth && !login;
+	const lines = openingLines(address, draft, { app, guests: sign.guestNames });
+	// a choice that lets more people in without a switch or a box of its own to say it under
+	const opensByChoice =
+		(draft.auth !== address.auth && !login) || guestsReturn(address, draft);
 	const passkeyDropped =
 		login && address.policy?.require === "passkey" && !draft.passkeyOnly;
 
@@ -150,6 +154,7 @@ export function SignInPanel({
 								asks for your password.
 							</p>
 						) : null}
+						{address.guests ? <Guests sign={sign} onClose={onClose} /> : null}
 					</div>
 					<TellBlock
 						address={address}
@@ -175,6 +180,58 @@ export function SignInPanel({
 				sign={sign}
 			/>
 		</div>
+	);
+}
+
+/** The guests who can open this address: the whole set goes with the next save. */
+function Guests({ sign, onClose }: { sign: SignInDraft; onClose: () => void }) {
+	const { draft, set, guests } = sign;
+	const go = useGo();
+	return (
+		<>
+			<h3 className="al-h3 al-h3-next">Guests you choose</h3>
+			{guests.length > 0 ? (
+				<div className="al-box">
+					{guests.map((guest) => (
+						<div key={guest.id}>
+							<Checkbox
+								label={guest.displayName}
+								desc={`${guest.email}${
+									guest.state === "invited"
+										? " · invited, not set up yet"
+										: guest.state === "off"
+											? " · switched off"
+											: ""
+								}`}
+								checked={draft.guests.includes(guest.id)}
+								onChange={(e) =>
+									set({
+										guests: e.target.checked
+											? [...draft.guests, guest.id]
+											: draft.guests.filter((id) => id !== guest.id),
+									})
+								}
+							/>
+						</div>
+					))}
+				</div>
+			) : (
+				<p className="al-note">
+					No guests yet. Add them under{" "}
+					<button
+						type="button"
+						className="al-link"
+						onClick={() => {
+							onClose();
+							go("/settings/guests");
+						}}
+					>
+						Settings, Guests
+					</button>
+					.
+				</p>
+			)}
+		</>
 	);
 }
 
@@ -289,9 +346,9 @@ function TellBlock({
 							<p className="al-note">What the app gets, for example:</p>
 							<dl className="al-kv al-gap-l">
 								<dt>E-mail</dt>
-								<dd>robin@example.com</dd>
+								<dd>{sign.guests[0]?.email ?? "robin@example.com"}</dd>
 								<dt>Short name</dt>
-								<dd>robin</dd>
+								<dd>{sign.guests[0]?.shortName ?? "robin"}</dd>
 								<dt>Group</dt>
 								<dd>guest or owner</dd>
 								<dt>Signed pass</dt>

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { guest } from "@/features/settings/guests/fixtures";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { address, list, policy, ROUTE, visitorCheck } from "./fixtures";
 import type { Address } from "./model";
@@ -22,9 +23,11 @@ const mocks = vi.hoisted(() => ({
 	confirm: vi.fn(),
 	totp: vi.fn(),
 	status: vi.fn(),
+	guests: vi.fn(),
 }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
+		guests: { list: { query: mocks.guests } },
 		features: { list: { query: mocks.features } },
 		totp: { status: { query: mocks.totp } },
 		auth: {
@@ -75,6 +78,7 @@ beforeEach(() => {
 	mocks.confirm.mockReset().mockResolvedValue({ csrfToken: "c" });
 	mocks.totp.mockReset().mockResolvedValue({ enabled: false });
 	mocks.status.mockReset().mockResolvedValue({ network: "lan" });
+	mocks.guests.mockReset().mockResolvedValue([]);
 });
 
 /** The dialog as a page holds it: closing it unmounts it. */
@@ -476,6 +480,122 @@ describe("SignInDialog", () => {
 		open();
 		expect(await screen.findByText("No such address")).toBeTruthy();
 		expect(save().disabled).toBe(true);
+	});
+
+	const ROBIN = "a".repeat(32);
+	const KIM = "b".repeat(32);
+
+	/** An address whose guests the server names (fake answers: the server part is not built yet). */
+	function withGuests(ids: string[]) {
+		stored = address({ guests: ids });
+		mocks.guests.mockResolvedValue([
+			guest({ id: ROBIN }),
+			guest({
+				id: KIM,
+				displayName: "Kim Example",
+				email: "kim@example.com",
+				shortName: "kim",
+				state: "invited",
+			}),
+		]);
+		mocks.set.mockImplementation(async (body) => {
+			if (body.widen && mocks.confirm.mock.calls.length === 0)
+				throw confirmRequiredError();
+			stored = { ...stored, guests: body.guests ?? stored.guests };
+			return stored;
+		});
+	}
+
+	it("adding a guest asks for the password and sends the whole set", async () => {
+		withGuests([ROBIN]);
+		const { user, onOpenChange } = open();
+		const kim = (await screen.findByRole("checkbox", {
+			name: /Kim Example/,
+		})) as HTMLInputElement;
+		expect(kim.checked).toBe(false);
+		expect(
+			screen.getByText("kim@example.com · invited, not set up yet"),
+		).toBeTruthy();
+		await user.click(kim);
+		await user.click(save());
+		const confirm = await confirmDialog();
+		expect(
+			within(confirm)
+				.getAllByRole("listitem")
+				.map((li) => li.textContent),
+		).toEqual(["Kim Example can open spotify."]);
+		await confirmWithPassword(user);
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(mocks.set).toHaveBeenLastCalledWith({
+			id: ROUTE,
+			auth: "login",
+			policy: policy(),
+			guests: [ROBIN, KIM],
+			widen: true,
+		});
+	});
+
+	it("taking one away sends no widen", async () => {
+		withGuests([ROBIN, KIM]);
+		const { user, onOpenChange } = open();
+		await user.click(
+			await screen.findByRole("checkbox", { name: /Kim Example/ }),
+		);
+		await user.click(save());
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(mocks.set).toHaveBeenCalledTimes(1);
+		expect(mocks.set).toHaveBeenCalledWith({
+			id: ROUTE,
+			auth: "login",
+			policy: policy(),
+			guests: [ROBIN],
+		});
+	});
+
+	it("says that guests come back with the sign-in, and asks before it sends", async () => {
+		// a server that takes anything: what keeps this safe is the panel asking first
+		withGuests([ROBIN]);
+		stored = { ...stored, auth: "neo", policy: null, runs: "neo" };
+		mocks.set.mockImplementation(async (body) => {
+			stored = { ...stored, auth: body.auth, policy: body.policy ?? null };
+			return stored;
+		});
+		const { user, onOpenChange } = open();
+		await user.click(await choice("Sign in with neod"));
+		const line = "The guests of this app can then open it here too.";
+		expect(screen.getByText(line)).toBeTruthy();
+		await user.click(save());
+		const confirm = await confirmDialog();
+		expect(within(confirm).getByText(line)).toBeTruthy();
+		expect(mocks.set).not.toHaveBeenCalled();
+		await confirmWithPassword(user);
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(mocks.set).toHaveBeenCalledTimes(1);
+		expect(mocks.set).toHaveBeenCalledWith({
+			id: ROUTE,
+			auth: "login",
+			policy: policy(),
+			widen: true,
+		});
+	});
+
+	it("says where guests are added while there are none", async () => {
+		withGuests([]);
+		mocks.guests.mockResolvedValue([]);
+		open();
+		expect(
+			await screen.findByText(/No guests yet\. Add them under/),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: "Settings, Guests" }),
+		).toBeTruthy();
+	});
+
+	it("offers no choice of guests while the server does not say who has the address", async () => {
+		open();
+		await screen.findByText("Who gets in");
+		expect(screen.queryByText("Guests you choose")).toBeNull();
+		expect(mocks.guests).not.toHaveBeenCalled();
 	});
 
 	it("passes axe", async () => {

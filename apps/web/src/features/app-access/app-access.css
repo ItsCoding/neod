@@ -12,6 +12,18 @@
 .al-badges button.badge:hover {
 	filter: brightness(1.15);
 }
+.al-badges + .dkr-int-kv {
+	margin-top: 10px;
+}
+/* the choices of who gets in stand one below the other, each with room for its mark */
+.al-tab .rcards {
+	grid-template-columns: minmax(0, 1fr);
+	gap: 8px;
+}
+.al-tab .rcard {
+	align-items: center;
+	padding-right: 40px;
+}
 .al-note {
 	color: var(--fg-3);
 	font-size: 12px;
@@ -33,6 +45,17 @@
 	margin: 0 0 6px;
 	font-size: 13px;
 	font-weight: 600;
+}
+.al-h3-next {
+	margin-top: 12px;
+}
+.al-link {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
 }
 .al-line {
 	display: block;

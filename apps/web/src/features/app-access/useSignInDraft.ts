@@ -1,19 +1,22 @@
-import type { SignInSet } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import {
 	ConfirmCancelledError,
+	useConfirm,
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
 import { customAppsKey } from "@/features/desktop/apps-api";
 import { refreshPublishing } from "@/features/docker/tunnel";
 import { servicesKey } from "@/features/services/queries";
+import { useGuests } from "@/features/settings/guests/queries";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import {
 	type Address,
+	type Change,
 	type Draft,
 	draftOf,
+	guestsReturn,
 	isDirty,
 	needsTick,
 	openingLines,
@@ -73,6 +76,7 @@ export function useSignInDraft(id: string | null) {
 	const routeId = id ?? "";
 	const queryClient = useQueryClient();
 	const retry = useRetryAfterConfirm();
+	const { requestConfirm } = useConfirm();
 	const query = useQuery({
 		queryKey: signInAddressKey(routeId),
 		queryFn: (): Promise<Address> =>
@@ -95,6 +99,11 @@ export function useSignInDraft(id: string | null) {
 
 	const address = state?.base;
 	const draft = state?.draft ?? BLANK;
+	// who can be chosen; only where the server says who an address has
+	const guests = (useGuests(address?.guests !== undefined).data ?? []).filter(
+		(g) => g.state !== "removed",
+	);
+	const guestNames = new Map(guests.map((g) => [g.id, g.displayName]));
 
 	const read = () =>
 		trpcClient.network.gateway.route.get.query({
@@ -131,25 +140,29 @@ export function useSignInDraft(id: string | null) {
 			if (!sameStored(base, now)) throw new Moved(now);
 			return now;
 		};
-		let change: SignInSet | null = null;
+		let change: Change | null = null;
 		try {
 			change = signInChange(await unchanged(), wanted);
 			if (!change) return "unchanged";
 			const body = change;
+			const summary = openingLines(base, wanted, {
+				app: base.label,
+				guests: guestNames,
+			});
 			let first = true;
+			// guests who come back are in no rule the server asks for by itself in every case: asked here, before anything goes
+			if (guestsReturn(base, wanted)) {
+				await requestConfirm({ summary });
+				first = false;
+			}
 			await retry(
 				async () => {
-					// the password step takes a while: looked at again before the second try
+					// the password step takes a while: looked at again before the next try
 					if (!first) await unchanged();
 					first = false;
 					return trpcClient.network.gateway.route.set.mutate(body);
 				},
-				{
-					summary: openingLines(base, wanted, {
-						app: base.label,
-						guests: new Map(),
-					}),
-				},
+				{ summary },
 			);
 		} catch (cause) {
 			if (cause instanceof ConfirmCancelledError) return "cancelled";
@@ -218,6 +231,8 @@ export function useSignInDraft(id: string | null) {
 		address,
 		draft,
 		set,
+		guests,
+		guestNames,
 		dirty: state ? isDirty(state.base, state.draft) : false,
 		needsTick: state ? needsTick(state.base, state.draft) : false,
 		error,
