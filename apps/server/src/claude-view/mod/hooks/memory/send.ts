@@ -17,7 +17,6 @@ import {
 	type Cursor,
 	claim,
 	cursorKey,
-	forgetCursors,
 	homesOf,
 	inside,
 	isHeld,
@@ -146,6 +145,7 @@ declare const granted: unique symbol;
 /** That rows of a folder may be sent: had only from `grantOf`. */
 export interface Grant {
 	readonly localId: string;
+	readonly yesAt?: number;
 	readonly [granted]: true;
 }
 
@@ -162,7 +162,7 @@ export function grantOf(
 		!project.pending &&
 		!isHeld(project, now) &&
 		server?.answer === "yes"
-		? ({ localId: project.localId } as Grant)
+		? ({ localId: project.localId, yesAt: project.yesAt } as Grant)
 		: null;
 }
 
@@ -177,6 +177,7 @@ const rowsRequest = (
 	localId: grant.localId,
 	session,
 	...(title ? { title } : {}),
+	...(grant.yesAt === undefined ? {} : { yesAt: grant.yesAt }),
 	rows: rows.filter(sendable).map(rowOf),
 	...(waiting === undefined ? {} : { waiting }),
 });
@@ -252,6 +253,7 @@ function heard(raw: unknown): HelloProject | null {
 	const p = (raw ?? {}) as Partial<HelloProject>;
 	return typeof p.localId === "string" &&
 		typeof p.revision === "number" &&
+		typeof p.now === "number" &&
 		(p.answer === null ||
 			["yes", "facts", "no", "later"].includes(p.answer as string))
 		? {
@@ -259,31 +261,54 @@ function heard(raw: unknown): HelloProject | null {
 				answer: p.answer as MemoryAnswer | null,
 				older: typeof p.older === "boolean" ? p.older : null,
 				revision: p.revision,
+				now: p.now,
+				...(typeof p.yesAt === "number" ? { yesAt: p.yesAt } : {}),
 			}
 		: null;
 }
 
-/** Takes over an answer neod has, given in the app or by this computer. Returns whether older sessions are newly wanted. */
-function adopt(
-	project: Project,
-	answer: MemoryAnswer,
-	older: boolean | null,
-	now: number,
-	started: number,
-): boolean {
-	const wanted = older === true && project.older !== true;
+/**
+ * Takes over an answer neod has, given in the app or by this computer. Whether older sessions are wanted is asked and answered
+ * here only: neod's `older` is never taken for a wish.
+ */
+function adopt(project: Project, server: HelloProject, now: number): void {
+	const answer = server.answer as MemoryAnswer;
 	if (answer !== project.answer) {
-		if (answer === "yes")
-			// what was written under another answer stays here
-			project.since =
-				project.answer === null || project.answer === "later" ? started : now;
 		project.answer = answer;
-		project.older = older;
-	} else if (older !== null) project.older = older;
-	// what lets less leave, decided in the app, ends the minute; a Yes there does not shorten it
-	if (answer !== "yes") delete project.held;
-	if (project.older === true) project.since = 0;
-	return wanted;
+		project.older = null;
+		delete project.yesAt;
+		// without neod's time for it, a Yes starts now
+		if (answer === "yes" && server.yesAt === undefined)
+			project.since = Math.max(project.since, now);
+	}
+	if (answer !== "yes") {
+		// what lets less leave, decided in the app, ends the minute; a Yes there does not shorten it
+		delete project.held;
+		delete project.yesAt;
+		project.older = null;
+	}
+}
+
+/**
+ * neod's Yes is another one than this computer goes by: in between there may have been none, so nothing written before it is
+ * sent. Its start is read from neod's clock by the distance of the two clocks then or now, whichever gives the later time, and
+ * lies between the last time neod was heard and now. Where neod was never heard before, it starts now.
+ */
+function restart(project: Project, server: HelloProject, now: number): void {
+	const { heard } = project;
+	const from =
+		heard && server.yesAt !== undefined
+			? Math.min(
+					now,
+					Math.max(
+						heard.at,
+						server.yesAt + Math.max(heard.offset, now - server.now),
+					),
+				)
+			: now;
+	project.since = Math.max(project.since, from);
+	project.yesAt = server.yesAt;
+	project.older = null;
 }
 
 /** Whether a file has something neod has not had. */
@@ -347,6 +372,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 		rt.server = new Map();
 		return "ok";
 	}
+	const asked = await $.clock.now();
 	const reply = await post($, rt, "hello", helloRequest(list));
 	if (reply.why !== "ok") return reply.why;
 	const answers = Array.isArray(reply.data.projects) ? reply.data.projects : [];
@@ -357,9 +383,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 			.map((p) => [p.localId, p]),
 	);
 	const now = await $.clock.now();
-	const wanted: string[] = [];
 	const projects = await updateProjects($, (all) => {
-		wanted.length = 0;
 		for (const project of Object.values(all)) {
 			const server = rt.server.get(project.localId);
 			if (!server) continue;
@@ -367,8 +391,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 				// a No given here and not yet told wins over anything else
 				const keep = project.pending && project.answer === "no";
 				if (server.answer !== null && !(keep && server.answer !== "no")) {
-					if (adopt(project, server.answer, server.older, now, rt.started))
-						wanted.push(project.localId);
+					adopt(project, server, now);
 					project.pending = false;
 				}
 				project.revision = server.revision;
@@ -383,10 +406,20 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 				project.described = false;
 				project.revision = server.revision;
 				delete project.held;
+				delete project.yesAt;
 			}
+			// whatever the counter says: a restored database counts from a lower number
+			if (
+				server.answer === "yes" &&
+				server.yesAt !== undefined &&
+				project.answer === "yes" &&
+				!project.pending &&
+				server.yesAt !== project.yesAt
+			)
+				restart(project, server, now);
+			project.heard = { at: asked, offset: now - server.now };
 		}
 	});
-	for (const localId of wanted) await forgetCursors($, localId);
 	for (const project of Object.values(projects)) {
 		const answer = project.answer;
 		const server = rt.server.get(project.localId);
@@ -396,6 +429,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 		// just chosen and still to be undone: not told yet
 		if (isHeld(project, await $.clock.now())) continue;
 		const sent = await post($, rt, "answer", answerRequest(project, answer));
+		const received = await $.clock.now();
 		if (sent.why === "rejected") continue;
 		if (sent.why !== "ok") return sent.why;
 		const stored = heard(sent.data);
@@ -409,9 +443,17 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 			mine.pending = false;
 			mine.described = tells(answer);
 			mine.revision = stored.revision;
+			if (stored.answer === "yes" && stored.yesAt !== undefined) {
+				// the Yes just given here, or one neod has had all along; another than the one gone by started meanwhile
+				if (mine.yesAt === undefined) mine.yesAt = stored.yesAt;
+				else if (mine.yesAt !== stored.yesAt) restart(mine, stored, received);
+			}
 			// neod may make the answer narrower (a project blocked for all computers), never wider
-			if (stored.answer !== null && stored.answer !== "yes")
+			if (stored.answer !== null && stored.answer !== "yes") {
 				mine.answer = stored.answer;
+				mine.older = null;
+				delete mine.yesAt;
+			}
 		});
 	}
 	return "ok";
@@ -464,6 +506,7 @@ async function deliver(
 			answer: answer === "yes" ? null : answer,
 			older: null,
 			revision: rt.server.get(localId)?.revision ?? 0,
+			now: rt.server.get(localId)?.now ?? 0,
 		});
 		await updateProjects($, (all) => {
 			const project = all[localId];
@@ -473,6 +516,7 @@ async function deliver(
 			project.older = null;
 			project.pending = false;
 			delete project.held;
+			delete project.yesAt;
 		});
 		return "stop";
 	}

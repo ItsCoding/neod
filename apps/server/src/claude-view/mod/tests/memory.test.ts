@@ -121,6 +121,8 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 					answer: request.answer,
 					older: request.older ?? null,
 					revision: 1,
+					now: 1,
+					...(request.answer === "yes" ? { yesAt: 1 } : {}),
 				});
 			const reply =
 				path === "hello"
@@ -132,6 +134,7 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 										answer: null,
 										older: null,
 										revision: 0,
+										now: 1,
 									},
 							),
 						}

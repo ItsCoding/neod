@@ -37,8 +37,15 @@ export class Neod {
 	refused: string[] = [];
 	answers = new Map<
 		string,
-		{ answer: MemoryAnswer | null; older: boolean | null; revision: number }
+		{
+			answer: MemoryAnswer | null;
+			older: boolean | null;
+			revision: number;
+			yesAt?: number;
+		}
 	>();
+	/** neod's clock: the computer's, once one is attached. */
+	clock = () => START;
 	rows = new Map<string, MemoryRow[]>();
 	/** Rows that came twice. */
 	known = 0;
@@ -65,9 +72,32 @@ export class Neod {
 	/** The owner answers in the app. */
 	decide(answer: MemoryAnswer) {
 		for (const project of this.answers.values()) {
-			project.answer = answer;
+			this.set(project, answer, undefined);
 			project.revision++;
 		}
+	}
+
+	/** As neod keeps it: wanted older sessions and the start of a Yes go with the answer. */
+	private set(
+		project: ReturnType<Neod["project"]>,
+		answer: MemoryAnswer,
+		older: boolean | undefined,
+	) {
+		if (answer !== "yes") {
+			project.older = null;
+			delete project.yesAt;
+		} else {
+			if (project.answer !== "yes") {
+				project.older = null;
+				project.yesAt = this.clock();
+			}
+			project.older = older ?? project.older;
+		}
+		project.answer = answer;
+	}
+
+	private view(localId: string) {
+		return { localId, ...this.project(localId), now: this.clock() };
 	}
 
 	all(): MemoryRow[] {
@@ -123,10 +153,11 @@ export class Neod {
 				this.refused.push(`${path}: ${parsed.error?.message}`);
 				return { status: 400, ok: false, text: "" };
 			}
+			const taken = await this.take(path as string, parsed.data);
 			return {
-				status: 200,
-				ok: true,
-				text: JSON.stringify(await this.take(path as string, parsed.data)),
+				status: taken === null ? 503 : 200,
+				ok: taken !== null,
+				text: JSON.stringify(taken ?? { error: "later", retryAfter: 5 }),
 			};
 		};
 		const answered = await reply();
@@ -137,29 +168,27 @@ export class Neod {
 		return answered;
 	}
 
+	/** The reply, or null for "later". */
 	private async take(path: string, data: unknown): Promise<unknown> {
 		if (path === "hello")
 			return {
-				projects: (data as HelloRequest).folders.map(({ localId }) => ({
-					localId,
-					...this.project(localId),
-				})),
+				projects: (data as HelloRequest).folders.map(({ localId }) =>
+					this.view(localId),
+				),
 			};
 		if (path === "answer") {
 			const request = data as AnswerRequest;
 			const project = this.project(request.localId);
-			const older = request.older ?? project.older;
-			if (project.answer !== request.answer || project.older !== older) {
-				project.answer = request.answer;
-				project.older = older;
-				project.revision++;
-			}
-			return { localId: request.localId, ...project };
+			const before = `${project.answer} ${project.older}`;
+			this.set(project, request.answer, request.older);
+			if (`${project.answer} ${project.older}` !== before) project.revision++;
+			return this.view(request.localId);
 		}
 		const request = data as RowsRequest;
 		await this.onRows?.();
 		const project = this.project(request.localId);
 		if (project.answer !== "yes") return { stop: true, answer: project.answer };
+		if (request.yesAt !== project.yesAt) return null;
 		const key = request.session;
 		const rows = this.rows.get(key) ?? [];
 		let stored = 0;
@@ -406,6 +435,7 @@ export function claudeCode(
 			},
 		},
 	};
+	neod.clock = () => pc.now;
 	registerMemory(on as never, options);
 
 	/** Runs an event through the hooks that hear it, as Claude Code does. */

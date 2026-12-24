@@ -86,32 +86,40 @@ export async function startMemoryApp(
 		/** A folder of this computer. */
 		const folder = (folderName: string) => {
 			const localId = randomUUID();
+			const hello = () =>
+				post(
+					"hello",
+					{ v: 1, folders: [{ localId, name: folderName }] },
+					token,
+				);
 			return {
 				localId,
-				hello: () =>
-					post(
-						"hello",
-						{ v: 1, folders: [{ localId, name: folderName }] },
-						token,
-					),
+				hello,
 				answer: (answer: string, extra: Record<string, unknown> = {}) =>
 					post(
 						"answer",
 						{ v: 1, localId, name: folderName, answer, ...extra },
 						token,
 					),
-				send: (externalId: string, rows: MemoryRow[], title?: string) =>
-					post(
+				/** As the plugin does: it asks which Yes is in force and names it with the rows. */
+				send: async (externalId: string, rows: MemoryRow[], title?: string) => {
+					const heard = (await hello()).json() as {
+						projects?: { yesAt?: number }[];
+					};
+					const yesAt = heard.projects?.[0]?.yesAt;
+					return post(
 						"rows",
 						{
 							v: 1,
 							localId,
 							session: externalId,
 							...(title !== undefined && { title }),
+							...(yesAt !== undefined && { yesAt }),
 							rows,
 						},
 						token,
-					),
+					);
+				},
 			};
 		};
 		return { device, token, folder };

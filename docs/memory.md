@@ -28,7 +28,12 @@ app, per computer.
 - **Before an answer** neod learns the folder's (or repository's) name and a random number, nothing else: no path, no address,
   no count.
 - A **Yes** starts after one minute. `/neo-memory` within that minute takes it back.
-- A Yes sends what happens from then on. Older sessions of the folder are a separate question, asked on the computer.
+- A Yes sends what is written on that computer from the moment it is given. What was written before it stays there, also what
+  was written while the answer was No or Only facts, under **No on all computers**, or before any answer. When the answer was
+  taken back and given again in the app, the computer counts from the new Yes, and where it cannot tell when that was, it
+  sends less.
+- Older sessions of the folder are a separate question, asked on the computer, and asked again after every new Yes. Yes there
+  sends everything written before, also from a time when the answer was No or Only facts.
 - **No** sends nothing. **No on all computers** stops every computer for that project, also ones that are added later.
 - Changing a Yes to something else stops sending at once. neod then asks whether to **keep or delete** what that computer sent;
   until you answer, it is kept.

@@ -74,7 +74,7 @@ const rank = (answer: MemoryAnswer | null) =>
 
 /** Keeps what stood before an answer that lets more leave, so that it can be undone. */
 function hold(project: Project): void {
-	const { answer, older, since, pending, described } = project;
+	const { answer, older, since, pending, described, yesAt } = project;
 	project.held = {
 		until: OPEN,
 		before: project.held?.before ?? {
@@ -83,6 +83,7 @@ function hold(project: Project): void {
 			since,
 			pending,
 			described,
+			yesAt,
 		},
 	};
 }
@@ -156,6 +157,7 @@ async function askOlder($: Api, rt: Runtime, localId: string): Promise<number> {
 				[
 					`There ${count === 1 ? "is 1 older session" : `are ${count} older sessions`} of this project on this computer.`,
 					`${span(Math.min(...times), Math.max(...times))} · ${size < 1_000_000 ? "less than 1" : Math.round(size / 1_000_000)} MB`,
+					"This is everything written before your Yes, also while the answer was No or Only facts.",
 				],
 				options,
 			),
@@ -296,10 +298,12 @@ async function askProject(
 		if (rank(answer) > rank(before)) hold(mine);
 		// what lets no more leave works at once
 		else delete mine.held;
-		if (answer === "yes" && before !== "yes") {
-			// what was written under another answer stays here
-			mine.since = before === null || before === "later" ? rt.started : now;
+		// what was written before the Yes stays here
+		if (answer === "yes" && before !== "yes") mine.since = now;
+		if (answer !== "yes" || before !== "yes") {
+			// older sessions are asked about again under each Yes
 			mine.older = null;
+			delete mine.yesAt;
 		}
 		mine.answer = answer;
 		mine.pending = true;

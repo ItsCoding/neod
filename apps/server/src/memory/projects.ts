@@ -36,7 +36,7 @@ type Entry = typeof memoryAnswer.$inferSelect;
 type Project = typeof memoryProject.$inferSelect;
 
 export type Gate =
-	| { allowed: true; projectId: string }
+	| { allowed: true; projectId: string; yesAt: number | null }
 	| { allowed: false; answer: MemoryAnswer | null };
 
 export interface Projects {
@@ -128,10 +128,18 @@ export function createProjects(deps: {
 		return {
 			localId,
 			answer: blocked ? "no" : entry.answer,
-			older: entry.older,
+			older: blocked ? null : entry.older,
 			revision: entry.revision,
+			now: clock(),
+			...(!blocked && entry.answer === "yes" && entry.yesAt !== null
+				? { yesAt: entry.yesAt }
+				: {}),
 		};
 	};
+
+	/** The start of a Yes given (or in force again) now: never the same as the one before. */
+	const beginsNow = (entry: Entry) =>
+		Math.max(clock(), (entry.yesAt ?? -1) + 1);
 
 	const create = (deviceId: string, localId: string, name: string) => {
 		const have = db
@@ -178,9 +186,11 @@ export function createProjects(deps: {
 		const blocked = projectOf(projectId)?.blocked === true;
 		for (const entry of entriesIn(projectId)) {
 			if (entry.deviceId !== deviceId) continue;
-			const changed =
-				entry.answer !== answer ||
-				(older !== undefined && entry.older !== older);
+			const given = answer === "yes" && entry.answer !== "yes";
+			// wanted older sessions belong to the Yes they were answered under
+			const kept = entry.answer === "yes" ? entry.older : null;
+			const wanted = answer === "yes" ? (older ?? kept) : null;
+			const changed = entry.answer !== answer || entry.older !== wanted;
 			const revision = entry.revision + (changed ? 1 : 0);
 			// what stops sending is written down before it counts
 			if (
@@ -208,7 +218,8 @@ export function createProjects(deps: {
 			db.update(memoryAnswer)
 				.set({
 					answer,
-					older: older ?? entry.older,
+					older: wanted,
+					...(given ? { yesAt: beginsNow(entry) } : {}),
 					keepPending,
 					folder: answer === "no" ? null : entry.folder,
 					...(changed ? { revision, decidedAt: clock(), decidedIn: by } : {}),
@@ -287,6 +298,9 @@ export function createProjects(deps: {
 			db.update(memoryAnswer)
 				.set({
 					revision: entry.revision + 1,
+					older: null,
+					// a block that ends starts the Yes anew
+					...(!blocked && sending ? { yesAt: beginsNow(entry) } : {}),
 					keepPending: !sending
 						? entry.keepPending
 						: blocked && hasSessions(project.id, entry.deviceId),
@@ -364,7 +378,7 @@ export function createProjects(deps: {
 			if (projectOf(entry.projectId)?.blocked !== false)
 				return { allowed: false, answer: "no" };
 			return entry.answer === "yes"
-				? { allowed: true, projectId: entry.projectId }
+				? { allowed: true, projectId: entry.projectId, yesAt: entry.yesAt }
 				: { allowed: false, answer: entry.answer };
 		},
 
@@ -437,6 +451,7 @@ export function createProjects(deps: {
 					db.update(memoryAnswer)
 						.set({
 							answer: d.kind,
+							older: null,
 							revision: d.revision,
 							decidedAt: d.at,
 							keepPending:

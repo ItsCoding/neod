@@ -297,6 +297,7 @@ describe("device protocol", () => {
 			answer: null,
 			older: null,
 			revision: 0,
+			now: 1,
 		};
 		expect(ok(HelloReply, { projects: [project] })).toBe(true);
 		expect(ok(AnswerReply, { ...project, answer: "yes", older: false })).toBe(

@@ -35,7 +35,8 @@ const row = (type: string, extra: object = {}) => {
 	return {
 		type,
 		uuid: id,
-		timestamp: new Date(START + serial).toISOString(),
+		// written after the questions were answered
+		timestamp: new Date(START + 30_000 + serial).toISOString(),
 		cwd: ROOT,
 		sessionId: SESSION,
 		isSidechain: false,
@@ -231,7 +232,7 @@ function setup(replies: unknown[] = []) {
 	pc.replies = [...replies] as never;
 	pc.links.set(`${ROOT}/link`, `${HOME}/work/elsewhere`);
 	write(pc, `${ROOT}/vendor/inner/.git/HEAD`, "ref: x");
-	write(pc, CURRENT, lines(transcript()));
+	write(pc, CURRENT, lines(transcript()), START + 40_000);
 	for (const [id, text] of [
 		[OLDER, "OLD-ONE"],
 		[SECOND, "OLD-TWO"],

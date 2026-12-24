@@ -26,6 +26,8 @@ export interface HelloProject {
 	answer: MemoryAnswer | null;
 	older: boolean | null;
 	revision: number;
+	now: number;
+	yesAt?: number;
 }
 
 export interface AnswerRequest {
@@ -43,6 +45,7 @@ export interface RowsRequest {
 	localId: string;
 	session: string;
 	title?: string;
+	yesAt?: number;
 	rows: MemoryRow[];
 	waiting?: number;
 }

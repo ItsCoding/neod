@@ -293,6 +293,13 @@ const HelloProject = z.strictObject({
 	older: z.boolean().nullable(),
 	/** Rises with every change of the answer, so the computer notices one made in the app. */
 	revision: Count,
+	/** neod's clock when it said this, to read `yesAt` by. */
+	now: At,
+	/**
+	 * With a Yes: when the Yes in force began, on neod's clock. Another value than before means the Yes was interrupted, also
+	 * where the answer reads the same: nothing written before it is sent.
+	 */
+	yesAt: At.optional(),
 });
 
 export const HelloReply = z.strictObject({
@@ -333,6 +340,8 @@ export const RowsRequest = z.strictObject({
 	localId: MemoryLocalId,
 	session: MemoryId,
 	title: MemoryTitle.optional(),
+	/** The `yesAt` the computer goes by; rows under another one are not taken. */
+	yesAt: At.optional(),
 	rows: z.array(MemoryRow).max(MEMORY_ROWS_MAX),
 	/** How many rows of approved projects still wait on the computer after this request. */
 	waiting: z.number().int().min(0).max(MEMORY_WAITING_MAX).optional(),

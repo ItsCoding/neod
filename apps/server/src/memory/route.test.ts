@@ -160,7 +160,16 @@ const rows = (
 	list: unknown[],
 	session = "claude-session-1",
 	extra: Record<string, unknown> = {},
-) => post("rows", { v: 1, localId, session, rows: list, ...extra }, c.token);
+) => {
+	// as the plugin does: it names the Yes it goes by
+	const gate = memory.projects.gate(c.device, localId);
+	const yesAt = gate.allowed ? (gate.yesAt ?? undefined) : undefined;
+	return post(
+		"rows",
+		{ v: 1, localId, session, yesAt, rows: list, ...extra },
+		c.token,
+	);
+};
 
 const sessions = () => h.db.select().from(memorySession).all();
 const stored = async (at = 0) => {
@@ -401,7 +410,9 @@ describe("before and without a Yes", () => {
 			b.token,
 		);
 		expect(res.json()).toEqual({
-			projects: [{ localId, answer: null, older: null, revision: 0 }],
+			projects: [
+				{ localId, answer: null, older: null, revision: 0, now: h.now.value },
+			],
 		});
 	});
 

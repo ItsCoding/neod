@@ -273,11 +273,19 @@ export function registerMemoryRoute(
 		const gate = projects.gate(device.id, localId);
 		if (!gate.allowed) return stop();
 		const { projectId } = gate;
+		// a computer that has not heard of the Yes in force may hold rows written while there was none: it asks first
+		if ((request.data.yesAt ?? null) !== gate.yesAt)
+			return refuse(reply, 503, "later", 5);
 		const stillActive = () =>
 			devices.active(device.id) && tokens.isActive(token.id);
 		const allowed = () => {
 			const now = projects.gate(device.id, localId);
-			return now.allowed && now.projectId === projectId && stillActive();
+			return (
+				now.allowed &&
+				now.projectId === projectId &&
+				now.yesAt === gate.yesAt &&
+				stillActive()
+			);
 		};
 		if (!allowed()) return refuse(reply, 403, "forbidden");
 		const rename = (id: string) => {

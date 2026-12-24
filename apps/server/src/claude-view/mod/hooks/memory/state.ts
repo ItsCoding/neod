@@ -262,13 +262,17 @@ export interface Project extends Identity {
 	described: boolean;
 	/** Rows written before this are not sent; 0: all. */
 	since: number;
+	/** neod's `yesAt` for the Yes this computer goes by. */
+	yesAt?: number;
+	/** When neod was last heard about this folder, and how far this computer's clock was from neod's then. */
+	heard?: { at: number; offset: number };
 	used: number;
 	/** A Yes or "Only facts" (or older sessions) just chosen: not in effect before `until`, and what stood before it. */
 	held?: {
 		until: number;
 		before: Pick<
 			Project,
-			"answer" | "older" | "since" | "pending" | "described"
+			"answer" | "older" | "since" | "pending" | "described" | "yesAt"
 		>;
 	};
 }
