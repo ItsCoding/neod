@@ -10,6 +10,7 @@ import {
 	NotesDbIdInput,
 	NotesDbKeepVersionInput,
 	NotesDbPlanTypeInput,
+	NotesDbQuickAddInput,
 	NotesDbRangeInput,
 	NotesDbRestoreVersionInput,
 	NotesDbTickInput,
@@ -162,6 +163,17 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 						if (!(error instanceof NeoError)) throw error;
 					}
 				}
+				return done.answer;
+			}),
+
+		quickAdd: authedProcedure
+			.input(NotesDbQuickAddInput)
+			.mutation(({ ctx, input }) => {
+				const { databases, events } = of(ctx);
+				const done = databases.quickAdd(input, device(ctx));
+				for (const action of done.audit)
+					audit(ctx, action, done.answer.databaseId);
+				if (done.made) events.emit({ kind: "tree", ids: [done.made] });
 				return done.answer;
 			}),
 

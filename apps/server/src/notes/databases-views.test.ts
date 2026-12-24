@@ -553,3 +553,142 @@ describe("todos", () => {
 		expect(kindOfProcedure("notes.db.todos", "query")).toBe("view");
 	});
 });
+
+describe("quickAdd", () => {
+	type T = Awaited<ReturnType<typeof setup>>;
+	const quick = (t: T, title: string, more: Record<string, unknown> = {}) =>
+		t.dbs.quickAdd({ title, commandId: cid(), ...more });
+	const titles = async (t: T, id: string) =>
+		(await t.list(id)).entries.map((e) => e.title);
+
+	test("adds at the end of the list given, with its date; the audit names no text", async () => {
+		const t = await setup();
+		const list = await todoList(t);
+		await list.task("first");
+		const added = await quick(t, "  Buy secret thing ", {
+			id: list.id,
+			due: day(TODAY),
+		});
+		expect(added).toMatchObject({
+			databaseId: list.id,
+			list: "Jobs",
+			newList: false,
+			entries: [
+				{ title: "Buy secret thing", values: { [list.due]: day(TODAY) } },
+			],
+		});
+		expect(added.entryId).toBe(added.entries[0]?.id);
+		expect(await titles(t, list.id)).toEqual(["first", "Buy secret thing"]);
+		expect(t.audits().at(-1)).toBe("notes.db.entry.create");
+		expect(
+			JSON.stringify(t.db.$client.prepare("select * from audit").all()),
+		).not.toContain("secret");
+		await t.dbs.change({
+			id: list.id,
+			commandId: cid(),
+			commands: added.inverses,
+			undo: true,
+		});
+		expect(await titles(t, list.id)).toEqual(["first"]);
+	});
+
+	test("two devices at once without a list make one “To-dos”", async () => {
+		const t = await setup();
+		const other = t.start();
+		const [a, b] = await Promise.all([
+			quick(t, "one"),
+			other.dbs.quickAdd({ title: "two", commandId: cid() }),
+		]);
+		expect(a.databaseId).toBe(b.databaseId);
+		expect([a.newList, b.newList]).toEqual([true, false]);
+		expect(a.list).toBe("To-dos");
+		expect(await t.node(a.databaseId)).toMatchObject({
+			parentId: null,
+			title: "To-dos",
+			database: true,
+		});
+		expect(t.count("note_database")).toBe(1);
+		expect(await titles(t, a.databaseId)).toEqual(["one", "two"]);
+		expect(t.audits().filter((a) => a === "notes.db.create")).toHaveLength(1);
+	});
+
+	test("goes into the list used last, also after a restart", async () => {
+		const t = await setup();
+		const one = await todoList(t);
+		const two = await todoList(t);
+		expect((await quick(t, "a")).databaseId).toBe(one.id);
+		await quick(t, "b", { id: two.id });
+		expect(
+			(await t.start().dbs.quickAdd({ title: "c", commandId: cid() }))
+				.databaseId,
+		).toBe(two.id);
+	});
+
+	test.each(["trashed", "deleted for good", "without done"])(
+		"takes the first to-do list when the last one is %s",
+		async (what) => {
+			const t = await setup();
+			const one = await todoList(t);
+			const two = await todoList(t);
+			await quick(t, "a", { id: two.id });
+			if (what === "without done")
+				await t.apply(two.id, { op: "role.set", role: "done", value: null });
+			else await t.notes.trash({ id: two.id });
+			if (what === "deleted for good")
+				await t.notes.deleteForever({ id: two.id });
+			expect((await quick(t, "b")).databaseId).toBe(one.id);
+		},
+	);
+
+	test("a request sent again adds nothing", async () => {
+		const t = await setup();
+		const request = { title: "once", commandId: cid() };
+		const first = await t.dbs.quickAdd(request);
+		expect(await t.dbs.quickAdd(request)).toEqual(first);
+		expect(await t.start().dbs.quickAdd(request)).toEqual(first);
+		expect(t.count("note_entry")).toBe(1);
+		expect(t.count("note_database")).toBe(1);
+	});
+
+	test("deleting an entry for good leaves nothing of it in what is remembered, and the request still counts", async () => {
+		const t = await setup();
+		const list = await todoList(t);
+		const request = { id: list.id, title: "forget me", commandId: cid() };
+		const first = await t.dbs.quickAdd(request);
+		await t.apply(list.id, { op: "entry.delete", entry: first.entryId, at: 0 });
+		await t.apply(list.id, { op: "entry.purge", entry: first.entryId });
+		expect(await t.dbs.quickAdd(request)).toMatchObject({
+			entryId: first.entryId,
+			entries: [],
+			inverses: [],
+		});
+		expect(t.count("note_entry")).toBe(0);
+	});
+
+	test("is refused in plain words, and nothing is made", async () => {
+		const t = await setup();
+		const list = await todoList(t);
+		const empty = await t.make("empty");
+		await expect(quick(t, "x", { id: empty, due: day(TODAY) })).rejects.toThrow(
+			/no due date/,
+		);
+		await expect(quick(t, "x", { id: nid() })).rejects.toThrow(/No such/);
+		await expect(quick(t, "  ")).rejects.toThrow();
+		await t.notes.trash({ id: list.id });
+		await expect(quick(t, "x", { id: list.id })).rejects.toThrow(
+			/in the trash/,
+		);
+		expect(t.count("note_entry")).toBe(0);
+		// Without a date any database will do.
+		expect((await quick(t, "x", { id: empty })).databaseId).toBe(empty);
+	});
+
+	test("changes something", () => {
+		expect(
+			appOfProcedure("notes.db.quickAdd", undefined, {
+				targetOf: () => undefined,
+			}),
+		).toBe("notes");
+		expect(kindOfProcedure("notes.db.quickAdd", "mutation")).toBe("change");
+	});
+});

@@ -12,6 +12,7 @@ import {
 	type DbStats,
 	dayOfInstant,
 	dbDone,
+	dbDueColumn,
 	dbState,
 	entriesInRange,
 	entriesNeeded,
@@ -35,10 +36,13 @@ import {
 	type NotesDbKeepVersionInput,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	type NotesDbQuickAdded,
+	type NotesDbQuickAddInput,
 	type NotesDbRange,
 	type NotesDbRangeInput,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
+	type NotesDbTemplate,
 	type NotesDbTickInput,
 	type NotesDbTodos,
 	type NotesDbTodosInput,
@@ -46,6 +50,7 @@ import {
 	type NotesDbVersionContent,
 	type NotesDbVersionReason,
 	notesDbTemplate,
+	orderBetween,
 	pageOfGroups,
 	pageOfList,
 	parseDbCommands,
@@ -62,10 +67,11 @@ import {
 	noteDatabase,
 	noteDatabaseRequest,
 	noteEntry,
+	setting,
 } from "../db/schema.js";
 import { createDbChanges } from "./db-changes.js";
 import { forgetSeen, sweepValues } from "./db-orphans.js";
-import { createDbTodos } from "./db-todos.js";
+import { createDbTodos, todoLists } from "./db-todos.js";
 import {
 	createDbVersions,
 	type StoredDbVersion,
@@ -100,6 +106,14 @@ const COPY_FIRST = new Set<DbCommand["op"]>([
 ]);
 /** More changed entries than this are not sent back: the device reads anew. */
 const SEND_MAX = 500;
+/** The setting that names the to-do list added to last without naming one; neod's, so that all devices agree. */
+const LAST_LIST_KEY = "notes.db.lastTodoList";
+/** A new list made by `quickAdd` when there is none. */
+const NEW_LIST_TITLE = "To-dos";
+/**
+ * In front of the command ids of requests whose database the device does not name: no device can send a colon.
+ */
+const QUICK = "q:";
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 const newId = (): string =>
@@ -112,6 +126,11 @@ export interface NoteDatabases {
 	create(input: NotesDbCreateInput, device: string): NoteNode;
 	get(id: string): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): NotesDbPage;
+	/** `made`: the list this request made, to tell the tree about. */
+	quickAdd(
+		input: NotesDbQuickAddInput,
+		device: string,
+	): { answer: NotesDbQuickAdded; audit: string[]; made: string | null };
 	/** What is due over all to-do lists. */
 	todos(input: NotesDbTodosInput): Promise<NotesDbTodos>;
 	/** The entries of a calendar. */
@@ -878,10 +897,7 @@ export function createNoteDatabases(deps: {
 					.where(eq(noteDatabase.noteId, id))
 					.run();
 			forgetRequests();
-			if (forGood.size > 0)
-				db.delete(noteDatabaseRequest)
-					.where(eq(noteDatabaseRequest.databaseId, id))
-					.run();
+			if (forGood.size > 0) forgetValues(id);
 			db.insert(noteDatabaseRequest)
 				.values({
 					databaseId: id,
@@ -970,6 +986,166 @@ export function createNoteDatabases(deps: {
 			device,
 			{ typing: false },
 		).answer;
+	};
+
+	/** A remembered request of a database, found without naming the database. */
+	const requested = <T>(commandId: string): T | undefined => {
+		const done = db
+			.select({
+				result: noteDatabaseRequest.result,
+				at: noteDatabaseRequest.at,
+			})
+			.from(noteDatabaseRequest)
+			.where(eq(noteDatabaseRequest.commandId, commandId))
+			.get();
+		return done && done.at >= clock() - REQUEST_KEPT_MS
+			? (JSON.parse(gunzipSync(done.result).toString("utf8")) as T)
+			: undefined;
+	};
+
+	const remember = (id: string, commandId: string, answer: unknown) =>
+		db
+			.update(noteDatabaseRequest)
+			.set({ result: gzipSync(JSON.stringify(answer), { level: 1 }) })
+			.where(
+				and(
+					eq(noteDatabaseRequest.databaseId, id),
+					eq(noteDatabaseRequest.commandId, commandId),
+				),
+			)
+			.run();
+
+	/**
+	 * Entries of a database were deleted for good: nothing remembered may hold their values. A request that must still not be
+	 * done twice stays, without them.
+	 */
+	const forgetValues = (id: string) => {
+		const rows = db
+			.select({ commandId: noteDatabaseRequest.commandId })
+			.from(noteDatabaseRequest)
+			.where(eq(noteDatabaseRequest.databaseId, id))
+			.all();
+		for (const { commandId } of rows) {
+			const quick = commandId.startsWith(QUICK)
+				? requested<NotesDbQuickAdded>(commandId)
+				: undefined;
+			if (quick)
+				remember(id, commandId, { ...quick, entries: [], inverses: [] });
+			else
+				db.delete(noteDatabaseRequest)
+					.where(
+						and(
+							eq(noteDatabaseRequest.databaseId, id),
+							eq(noteDatabaseRequest.commandId, commandId),
+						),
+					)
+					.run();
+		}
+	};
+
+	/** A new database from a template, as a page in the tree. Inside a transaction of the caller. */
+	const insertDatabase = (
+		parentId: string | null,
+		title: string,
+		template: NotesDbTemplate,
+		device: string,
+	) => {
+		const node = store.create({ parentId, kind: "page", title });
+		const now = clock();
+		const schema = notesDbTemplate(template, newId);
+		db.insert(noteDatabase)
+			.values({
+				noteId: node.id,
+				schema,
+				schemaAt: now,
+				schemaDevice: device,
+				updatedAt: now,
+			})
+			.run();
+		return { node, schema };
+	};
+
+	/** A sort key after every entry there is. */
+	const lastSort = (loaded: Loaded): string | null => {
+		let last: string | null = null;
+		for (const e of loaded.entries.values())
+			if (last === null || e.sort > last) last = e.sort;
+		return last;
+	};
+
+	/** The list to add to when none is named: the one used last, else the first one. */
+	const usualList = (): string | undefined => {
+		const lists = todoLists(db);
+		const last = db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, LAST_LIST_KEY))
+			.get()?.value;
+		return (lists.find((l) => l.id === last) ?? lists[0])?.id;
+	};
+
+	// All in one go, without waiting anywhere: two devices adding at once make one new list, not two.
+	const quickAdd: NoteDatabases["quickAdd"] = (input, device) => {
+		const commandId = `${QUICK}${input.commandId}`;
+		const before = requested<NotesDbQuickAdded>(commandId);
+		if (before) return { answer: before, audit: [], made: null };
+		let id = input.id ?? usualList();
+		let made: string | null = null;
+		try {
+			return client.transaction(() => {
+				if (id === undefined) {
+					id = insertDatabase(null, NEW_LIST_TITLE, "todo", device).node.id;
+					made = id;
+				}
+				row(id);
+				writable(id);
+				const loaded = load(id);
+				const due = input.due ? dbDueColumn(loaded.schema) : null;
+				if (input.due && !due)
+					fail("CONFLICT", "This list has no due date. Choose one first.");
+				const entry: DbEntry = {
+					id: newId(),
+					title: input.title,
+					values: due ? { [due.id]: input.due as JsonValue } : {},
+					sort: orderBetween(lastSort(loaded), null),
+					createdAt: clock(),
+					deletedAt: null,
+					pageId: null,
+				};
+				const done = commit(
+					id,
+					commandId,
+					[{ op: "entry.add", entry }],
+					device,
+					{},
+				);
+				const answer: NotesDbQuickAdded = {
+					...done.answer,
+					databaseId: id,
+					list: store.get(id)?.title ?? "",
+					entryId: entry.id,
+					newList: made !== null,
+				};
+				remember(id, commandId, answer);
+				if (input.id === undefined || todoLists(db).some((l) => l.id === id))
+					db.insert(setting)
+						.values({ key: LAST_LIST_KEY, value: id, updatedAt: clock() })
+						.onConflictDoUpdate({
+							target: setting.key,
+							set: { value: id, updatedAt: clock() },
+						})
+						.run();
+				return {
+					answer,
+					audit: [...(made ? ["create"] : []), ...done.audit],
+					made,
+				};
+			})();
+		} catch (error) {
+			// What is in memory may be ahead of the tables.
+			if (id !== undefined) cache.delete(id);
+			throw error;
+		}
 	};
 
 	const forgetRequests = () => {
@@ -1132,21 +1308,12 @@ export function createNoteDatabases(deps: {
 	return {
 		create(input, device) {
 			return client.transaction(() => {
-				const node = store.create({
-					parentId: input.parentId,
-					kind: "page",
-					title: input.title,
-				});
-				const now = clock();
-				db.insert(noteDatabase)
-					.values({
-						noteId: node.id,
-						schema: notesDbTemplate(input.template, newId),
-						schemaAt: now,
-						schemaDevice: device,
-						updatedAt: now,
-					})
-					.run();
+				const { node } = insertDatabase(
+					input.parentId,
+					input.title,
+					input.template,
+					device,
+				);
 				return { ...node, database: true as const };
 			})();
 		},
@@ -1292,6 +1459,7 @@ export function createNoteDatabases(deps: {
 
 		apply,
 		tick,
+		quickAdd,
 		todos: (input) => dueLists.todos(input.days ?? NOTES_DB_WEEK_DAYS),
 		openPage,
 		exists,
