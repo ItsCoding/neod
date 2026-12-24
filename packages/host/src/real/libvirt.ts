@@ -43,6 +43,7 @@ import type {
 	VmDriver,
 	VmEvent,
 	VmKeptDefinitions,
+	VmLayerFacts,
 } from "../ports.js";
 import { createConvertImage } from "./qemu-img.js";
 
@@ -113,7 +114,7 @@ async function lanBridges(sysRoot: string): Promise<string[]> {
  */
 export function createRealVm(
 	options: RealVmOptions,
-): VmDriver & VmKeptDefinitions {
+): VmDriver & VmKeptDefinitions & VmLayerFacts {
 	const exec = options.exec ?? execFileResult;
 	const spawn = options.spawn ?? spawnStream;
 	const sysRoot = options.sysRoot ?? "/";
@@ -264,7 +265,7 @@ export function createRealVm(
 		}
 	}
 
-	const api: VmDriver & VmKeptDefinitions = {
+	const api: VmDriver & VmKeptDefinitions & VmLayerFacts = {
 		capabilities,
 
 		list: () => domains.listDomains(),

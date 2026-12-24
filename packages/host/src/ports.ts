@@ -742,6 +742,17 @@ export interface VmKeptDefinitions {
 }
 
 /**
+ * What the agent of a second box also asks of its own driver for `vm.layer.list`: the backup layers as `backupOverlays` gives them,
+ * with the machines whose disk files cannot all be followed (a layer that looks unused may lie under one of them).
+ */
+export interface VmLayerFacts {
+	backupLayers(): Promise<{
+		layers: { id: string; volume: string | null; machine: string | null }[];
+		unread: string[];
+	}>;
+}
+
+/**
  * Called by a driver method with the volumes of the machine pool it is about to create for a machine (a new disk, a snapshot's
  * overlays and memory file, a backup's scratch file), before it creates them. The agent of a second box locks them there, until the
  * method has returned and a definition names them (HOLDINGS); everyone else passes nothing.

@@ -48,6 +48,7 @@ import type {
 	VmDriver,
 	VmEvent,
 	VmKeptDefinitions,
+	VmLayerFacts,
 	VolumeInfo,
 } from "../ports.js";
 import { compileInput } from "../real/rfb-input.js";
@@ -324,7 +325,7 @@ export type MockExecResult = Partial<GuestExecResult>;
 type MockExecScript = (req: GuestExecRequest) => MockExecResult;
 
 /** The mock driver plus what a test needs to see and script on the guest side (A4). */
-export interface MockVm extends VmDriver, VmKeptDefinitions {
+export interface MockVm extends VmDriver, VmKeptDefinitions, VmLayerFacts {
 	reset(): void;
 	/** Every input event sent to the machine so far, in order (as given, text events not split). */
 	inputLog(name: string): InputEvent[];
@@ -1898,6 +1899,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				total +=
 					volumes.get(volKey("neo-vms", layer.overlay))?.allocationBytes ?? 0;
 			return total;
+		},
+
+		async backupLayers() {
+			return { layers: await api.backupOverlays(), unread: [] };
 		},
 
 		async backupOverlays() {

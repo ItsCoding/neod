@@ -5,6 +5,7 @@ import {
 	holdingsOf,
 	type VmDriver,
 	type VmKeptDefinitions,
+	type VmLayerFacts,
 } from "@neo/host";
 import { NeoError, type PoolName } from "@neo/shared";
 import { type VolumeLocks, volumeKey } from "./volume-locks.js";
@@ -24,7 +25,7 @@ export const USED_TEXT =
 	"A machine uses this disk; a disk is not written while a machine has it";
 
 /** The box's own VM driver, which also has the definitions libvirt keeps (the agent runs on the box). */
-export type AgentVm = VmDriver & VmKeptDefinitions;
+export type AgentVm = VmDriver & VmKeptDefinitions & VmLayerFacts;
 
 export interface SafeWrite {
 	vm: AgentVm;

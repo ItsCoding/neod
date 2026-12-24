@@ -650,6 +650,18 @@ describe("a machine whose disk files cannot be followed to the end", () => {
 		});
 	});
 
+	// what a second box tells of its layers (`vm.layer.list`): one that looks unused may lie under such a machine
+	test("the list of layers names it beside them", async () => {
+		const l = setup({ active: OUT });
+		expect(await l.backup.backupLayers()).toEqual({
+			layers: [{ id: ID, volume: LAYER, machine: null }],
+			unread: ["db"],
+		});
+		expect(await l.backup.backupOverlays()).toEqual([
+			{ id: ID, volume: LAYER, machine: null },
+		]);
+	});
+
 	test("a file another pool knows says what it leans on", async () => {
 		const leaning = setup({ active: OUT }, { backing: LAYER });
 		expect(await drop(leaning)).toBe("used");

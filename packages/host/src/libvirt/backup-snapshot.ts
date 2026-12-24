@@ -1,6 +1,6 @@
 import { basename, dirname, resolve } from "node:path";
 import { IsoName, NeoError } from "@neo/shared";
-import type { BackupSnapshot, VmDriver } from "../ports.js";
+import type { BackupSnapshot, VmDriver, VmLayerFacts } from "../ports.js";
 import {
 	checkBackupTargets as checkTargets,
 	isEmptyLayer,
@@ -44,7 +44,8 @@ type Methods = Pick<
 	| "backupOverlayBytes"
 	| "backupOverlays"
 	| "removeBackupLayer"
->;
+> &
+	VmLayerFacts;
 
 export interface BackupSnapshotDeps {
 	/** The first bytes of a volume of the machine pool: whether anything was written into a layer is in them. */
@@ -357,6 +358,37 @@ export function createBackupSnapshot(
 		for (const volume of volumes)
 			if (!users.has(volume))
 				await virsh.run(["vol-delete", "--pool", "neo-vms", "--vol", volume]);
+	}
+
+	/** `backupOverlays` and, from the same look, the machines whose disk files cannot be followed. */
+	async function layersNow() {
+		const layers = await overlaysOfAll();
+		const { users, marked, unread } = await poolUse();
+		const out: {
+			id: string;
+			volume: string | null;
+			machine: string | null;
+		}[] = layers.map(({ id, volume }) => ({
+			id,
+			volume,
+			machine: users.get(volume) ?? null,
+		}));
+		// a layer a definition names and the pool does not have: the machine on it is seen all the same
+		const known = new Set(layers.map((l) => l.volume));
+		for (const [volume, machine] of users) {
+			const found = overlayIdOf(volume);
+			if (
+				found?.marker === MARKER &&
+				JOB_ID.test(found.id) &&
+				!known.has(volume)
+			)
+				out.push({ id: found.id, volume, machine });
+		}
+		// a machine that still carries the mark of a merge, with nothing left to merge
+		for (const { id, machine } of marked)
+			if (!out.some((o) => o.machine === machine))
+				out.push({ id, volume: null, machine });
+		return { layers: out, unread };
 	}
 
 	/**
@@ -801,34 +833,10 @@ export function createBackupSnapshot(
 		},
 
 		async backupOverlays() {
-			const layers = await overlaysOfAll();
-			const { users, marked } = await poolUse();
-			const out: {
-				id: string;
-				volume: string | null;
-				machine: string | null;
-			}[] = layers.map(({ id, volume }) => ({
-				id,
-				volume,
-				machine: users.get(volume) ?? null,
-			}));
-			// a layer a definition names and the pool does not have: the machine on it is seen all the same
-			const known = new Set(layers.map((l) => l.volume));
-			for (const [volume, machine] of users) {
-				const found = overlayIdOf(volume);
-				if (
-					found?.marker === MARKER &&
-					JOB_ID.test(found.id) &&
-					!known.has(volume)
-				)
-					out.push({ id: found.id, volume, machine });
-			}
-			// a machine that still carries the mark of a merge, with nothing left to merge
-			for (const { id, machine } of marked)
-				if (!out.some((o) => o.machine === machine))
-					out.push({ id, volume: null, machine });
-			return out;
+			return (await layersNow()).layers;
 		},
+
+		backupLayers: layersNow,
 
 		async removeBackupLayer(volume, opts) {
 			const found = overlayIdOf(volume);

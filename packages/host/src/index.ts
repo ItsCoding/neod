@@ -105,6 +105,7 @@ export {
 } from "./key-options.js";
 export type { LanDriver, LanInterface } from "./lan.js";
 export { backupVolumeName, isScratchVolume } from "./libvirt/backup.js";
+export { BACKUP_RUN_ID, onBackupLayer } from "./libvirt/backup-layer.js";
 export { OwnerStep } from "./libvirt/backup-snapshot.js";
 export {
 	assertReadable,
@@ -129,6 +130,7 @@ export {
 	headOf,
 	readQcow2Head,
 } from "./libvirt/image-guard.js";
+export { overlayIdOf, overlayName } from "./libvirt/overlay-name.js";
 export {
 	type ParsedDomain,
 	POOL_DIRS,
@@ -311,6 +313,7 @@ export type {
 	VmDriver,
 	VmEvent,
 	VmKeptDefinitions,
+	VmLayerFacts,
 	VolumeClaim,
 	VolumeInfo,
 	VolumeRecord,

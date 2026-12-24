@@ -3,8 +3,6 @@ import {
 	type DockerDriver,
 	localShellSpawner,
 	localTransport,
-	type VmDriver,
-	type VmKeptDefinitions,
 } from "@neo/host";
 import { AgentHello, type HelperOp } from "@neo/shared";
 import { MOCK_DOCKER } from "../agent/docker-info.js";
@@ -16,6 +14,7 @@ import {
 	readBoxInfo,
 	realInfoSources,
 } from "../agent/ops.js";
+import type { AgentVm } from "../agent/safe-write.js";
 import { memoryLocks } from "../agent/volume-locks.js";
 import type { SecretStore } from "../secrets/store.js";
 import { makeBoxKeys, saveBoxKeys } from "./keys.js";
@@ -62,7 +61,7 @@ function lastingMockHelper(): AgentHelper {
 export function mockTransportFor(o: {
 	entry: string;
 	release: string;
-	vm?: VmDriver & VmKeptDefinitions;
+	vm?: AgentVm;
 	docker?: DockerDriver;
 }): NonNullable<BoxServiceDeps["transportFor"]> {
 	if (o.vm) {
