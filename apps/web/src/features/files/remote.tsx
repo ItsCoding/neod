@@ -3,7 +3,7 @@ import {
 	refusalMessage,
 	type SshServerView,
 } from "@neo/shared";
-import { type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAccess } from "@/features/access/useAccess";
 import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
@@ -29,7 +29,6 @@ import {
 	useMachineState,
 	useMachinesOn,
 } from "./machines/queries";
-import { heardOf } from "./server-heard";
 import type { FilesTarget } from "./target";
 
 /**
@@ -137,15 +136,12 @@ export function useMachinePlace(
 		opened.current ? r.id === opened.current.id : r.name === name,
 	);
 	const listed = on === false || rows !== undefined || failed;
-	// A window that is restored minimized or on another desktop signs in to nothing until it is looked at.
-	const visible = useWindowVisible();
-	const looked = useRef(visible);
-	looked.current ||= visible;
+	const looked = useLookedAt();
 	const query = useMachineState(
 		name,
 		row,
 		opened.current === undefined &&
-			looked.current &&
+			looked &&
 			on !== undefined &&
 			listed &&
 			from.asked,
@@ -187,7 +183,11 @@ export function useMachinePlace(
 		(answered === "setup" ||
 			answered === "hostkey" ||
 			answered === "keyrefused");
-	const record = useMachineAccess(row?.name ?? name, awaitsAccess);
+	// It is watched under open files too (not of a deleted machine, whose name may be another's): for the account.
+	const record = useMachineAccess(
+		row?.name ?? name,
+		awaitsAccess || (opened.current !== undefined && row !== undefined),
+	);
 	const access = record && `${record.enrolled} ${record.user}`;
 	// a record that has the access while the machine said "no access" is news at the first look too
 	const overtaken = answered === "setup" && record?.enrolled === true;
@@ -203,7 +203,11 @@ export function useMachinePlace(
 	const tookFocus = useCallback(() => setActed(false), []);
 	const view = opened.current;
 	const current = row?.name ?? view?.name ?? name;
-	const account = view?.user ?? "";
+	// The account of now: access can be set up anew with another one while the files are open, and the home folder and
+	// the listings held are of the account that read them.
+	const latest = useRef<string>(undefined);
+	if (view && row && record?.user) latest.current = record.user;
+	const account = latest.current ?? view?.user ?? "";
 	const readOnly = from.through !== undefined && !from.controls;
 	const id = view?.id;
 	const files = useMemo<(FilesTarget & { kind: "machine" }) | null>(
@@ -289,8 +293,8 @@ export function useMachinePlace(
 
 /** What the view of a saved server's files knows about it. */
 export type ServerPlace =
-	/** The list of servers (or the sessions) is not there yet: nothing is asked of any server. */
-	| { status: "loading" }
+	/** The list, the sessions or a first look at the window is not there yet: nothing is asked of any server. */
+	| { status: "loading"; name?: string }
 	/** Its files are not opened: `reason` says why, and `subject` is the server whose details settle it. */
 	| { status: "refused"; reason: string; name?: string; subject?: string }
 	| {
@@ -325,6 +329,7 @@ export function useServerPlace(
 	const from = useOpenedFrom(session, id);
 	const viewOnly = useShellsViewOnly();
 	useNoAskingOnFocus();
+	const looked = useLookedAt();
 	const found = list.data?.find((s) => s.id === id);
 	const state = found && serverState(found, list.data ?? [], now);
 	const { through, controls } = from;
@@ -365,7 +370,7 @@ export function useServerPlace(
 				reason: state.text ?? state.line,
 				subject: state.subject,
 			};
-		if (!from.asked) return { status: "loading" };
+		if (!from.asked || !looked) return { status: "loading", name: found.name };
 	}
 	const server = (found ?? opened.current) as SshServerView;
 	opened.current = server;
@@ -381,26 +386,25 @@ export function useServerPlace(
 }
 
 /**
- * Each call to a machine or a saved server that neod cannot reach, or that refused its key, is one ssh sign-in. While the
- * last thing heard of one is that (`server-heard`), nothing of it is asked again by itself when the tab gets the focus or
- * the network is back: "Try again" does that, and once something of it was answered again, asking goes on as before.
- *
- * A machine is never asked by itself, whatever was heard of it: coming back to the tab is not a reason to sign in, and
- * "Refresh" reads the folder again.
+ * Asking a machine or a saved server is an ssh sign-in, or goes over one, and a failed one can get neod banned. So
+ * nothing of either is asked again by itself when the tab gets the focus or the network is back: coming back is not a
+ * reason to sign in. "Refresh" reads again, and "Try again" asks after a failure.
  */
 function useNoAskingOnFocus() {
 	const queryClient = useQueryClient();
 	useState(() => {
-		// ["files", "server" | "machine", id, …]
-		const ask = (query: { queryKey: QueryKey }) =>
-			!heardOf(queryClient, String(query.queryKey[2])).down;
-		queryClient.setQueryDefaults(["files", "server"], {
-			refetchOnWindowFocus: ask,
-			refetchOnReconnect: ask,
-		});
-		queryClient.setQueryDefaults(["files", "machine"], {
-			refetchOnWindowFocus: false,
-			refetchOnReconnect: false,
-		});
+		for (const kind of ["server", "machine"])
+			queryClient.setQueryDefaults(["files", kind], {
+				refetchOnWindowFocus: false,
+				refetchOnReconnect: false,
+			});
 	});
+}
+
+/** A window that is restored minimized or on another desktop signs in to nothing until it has been looked at. */
+function useLookedAt(): boolean {
+	const visible = useWindowVisible();
+	const looked = useRef(visible);
+	looked.current ||= visible;
+	return looked.current;
 }

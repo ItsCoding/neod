@@ -12,9 +12,8 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { useItems } from "@/features/backups/queries";
 import { RunAllDialog } from "@/features/backups/shell/dialogs";
-import { maintenanceRefreshKeys } from "@/features/maintenance/keys";
+import { refreshAfterCheckStart } from "@/features/maintenance/queries";
 import { useLanTopology } from "@/features/network/queries";
-import { aptStatusKey } from "@/features/settings/updates/queries";
 import { useRunNow } from "@/features/speedtest/queries";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
@@ -56,9 +55,8 @@ function RunButton({ action }: { action: QuickAction }) {
 	const run = async () => {
 		if (def.type === "check-updates") {
 			const result = await trpcClient.maintenance.checkAll.mutate();
-			// what the Maintenance page's own "Check now" refreshes: its keys and the host's package status
-			for (const queryKey of [...maintenanceRefreshKeys, aptStatusKey])
-				void queryClient.invalidateQueries({ queryKey });
+			// what the Maintenance page's own "Check all" refreshes
+			void refreshAfterCheckStart(queryClient);
 			toast(
 				result.started
 					? "Checking for updates"

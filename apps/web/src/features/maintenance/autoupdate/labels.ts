@@ -155,7 +155,7 @@ export const HOST_DOWNGRADE_NOTE =
 	"A failed host update is not undone automatically; a downgrade is manual.";
 
 export const KERNEL_NOTE =
-	"Kernel updates stay manual, except Debian's security kernels: those are installed when auto-update may reboot this host. Install the others on the computer with sudo apt upgrade.";
+	"Kernel updates stay manual, except Debian's security kernels: those are installed when auto-update updates this host by itself and may reboot, unless one is held back. Install the others on the computer with sudo apt upgrade.";
 
 /** Whether a held part is a kernel (or a package that needs a new one, as a new kernel image does): the note applies to it. */
 export function holdsKernel(held: readonly HeldPart[]): boolean {

@@ -168,9 +168,10 @@ missing image then and says why, and images that are there start as before.
 A local build cache written as a relative path is kept in the stack's folder; neod makes the folder before the build.
 
 A folder that does not answer (a share whose server is gone) is left out, and a deployed stack can still be stopped. neod
-asks a stack's folder before it reads the compose file there, so the panel goes on answering and shows no file text until the
-folder does. A deploy or build waits up to 30 seconds for what it needs (a sleeping NAS wakes in that time) and does not start
-without it.
+asks a stack's folder and what its compose file binds before it looks there, so the panel goes on answering and shows no
+file text or services for that stack until they do. A deploy, build, backup or restore waits up to 30 seconds for what it needs
+(a sleeping NAS wakes in that time) and does not start without it: a backup fails and says which folder, rather than take less,
+and no backup setting is forgotten.
 
 **What it does not do.**
 

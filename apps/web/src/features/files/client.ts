@@ -3,6 +3,7 @@ import {
 	type FileExtractInput,
 	type FilePlaceInfo,
 	type FileSaveInput,
+	isFilesBusy,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
@@ -55,6 +56,10 @@ function inTime<T>(answer: Promise<T>, ms: number): Promise<T> {
 	]).finally(() => clearTimeout(timer));
 }
 
+/** How often a listing refused as "busy" is asked again, and how far apart. */
+const BUSY_TRIES = 10;
+const BUSY_WAIT_MS = 500;
+
 export const homeKey = ["files", "home"] as const;
 export const listKey = (path: string) => ["files", "list", path] as const;
 
@@ -105,6 +110,21 @@ export function useFilesApi() {
 					)
 				: answer;
 		const retry = <T>(call: () => Promise<T>) => noting(confirm(call));
+		// A machine and a server take four small calls at once and refuse the rest, so a tree with more folders unfolded
+		// than that asks again: a refused one never reached the place. Not once the place itself has refused, which every
+		// further call would pay with a failed sign-in.
+		const unlessBusy = async <T>(call: () => Promise<T>): Promise<T> => {
+			for (let tries = 0; ; tries++) {
+				try {
+					return await retry(call);
+				} catch (error) {
+					if (tries >= BUSY_TRIES || !isFilesBusy((error as Error).message))
+						throw error;
+					await new Promise((resolve) => setTimeout(resolve, BUSY_WAIT_MS));
+					if (heard?.down) throw error;
+				}
+			}
+		};
 		return {
 			home: () =>
 				retry(() =>
@@ -113,7 +133,7 @@ export function useFilesApi() {
 						: trpcClient.files.home.query(),
 				),
 			list: (path: string) =>
-				retry(() => trpcClient.files.list.query({ path, ...way.current })),
+				unlessBusy(() => trpcClient.files.list.query({ path, ...way.current })),
 			stat: (path: string) =>
 				retry(() => trpcClient.files.stat.query({ path, ...way.current })),
 			read: (path: string) =>

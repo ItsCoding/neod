@@ -889,7 +889,7 @@ export const note = sqliteTable(
 	(table) => [index("note_parent_idx").on(table.parentId)],
 );
 
-/** How a page is shown (0140). No row: normal width. */
+/** How a page is shown (0099). No row: normal width. */
 export const noteView = sqliteTable("note_view", {
 	noteId: text("note_id")
 		.primaryKey()

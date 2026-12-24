@@ -1,7 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { ComposeModel, VolumeRecord } from "@neo/host";
+import { firstSilent } from "./answers.js";
 import { type StackLayout, type StackRoots, stackLayout } from "./layout.js";
-import { type Footprint, footprintOf, type PanelMount } from "./risk.js";
+import {
+	type Footprint,
+	footprintOf,
+	namedByModel,
+	type PanelMount,
+} from "./risk.js";
 import type { StackRow, StackStore } from "./store.js";
 
 export interface FootprintSources {
@@ -11,6 +17,8 @@ export interface FootprintSources {
 	volumes(): Promise<VolumeRecord[]>;
 	/** Leave out this stack's `frozen.next.json` (the one the job has just written for itself). */
 	skipOwnNext?: boolean;
+	/** In the server: leave out a stack whose paths do not answer, instead of waiting on them. */
+	skipSilent?: boolean;
 }
 
 /**
@@ -75,7 +83,20 @@ export async function deployedFootprints(
 	const inventory = external
 		? { networks: [], volumes: await sources.volumes() }
 		: undefined;
-	return found.map((f) =>
+	const silent = new Set<string>();
+	const kept: typeof found = [];
+	for (const f of found) {
+		const dirs = { root: f.layout.projectDir, base: f.layout.composeDir };
+		if (
+			!sources.skipSilent ||
+			(await firstSilent(
+				[...namedByModel(f.model, dirs), ...f.panel.map((m) => m.source)],
+				{ silent },
+			)) === null
+		)
+			kept.push(f);
+	}
+	return kept.map((f) =>
 		footprintOf(
 			f.name,
 			f.model,

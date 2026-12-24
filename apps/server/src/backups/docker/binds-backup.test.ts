@@ -328,3 +328,65 @@ describe("a switched-on bind mount that went bad does not hold the stack back (R
 		}
 	});
 });
+
+describe("a compose file that cannot be read is not a stack without bind mounts", () => {
+	const switchedOn = async () => {
+		const media = join(rig.bindsDir, "media");
+		put(join(media, "a.txt"), "a");
+		await rig.setUp();
+		await rig.deploy(
+			"app",
+			`services:\n  db:\n    image: postgres:16\n    volumes:\n      - pg:/var/lib/postgresql/data\n      - ${media}:/media\nvolumes:\n  pg: {}\n`,
+			["bind_outside_roots"],
+		);
+		await rig.service.setBinds("app", [{ source: media, enabled: true }]);
+		return media;
+	};
+	const stack = () => {
+		const row = rig.h.service.store.byName("app");
+		if (!row) throw new Error("no stack");
+		return row;
+	};
+
+	test("a broken draft and a run: the switch stays, the volumes are taken, the run is not green and says why", async () => {
+		const media = await switchedOn();
+		const { sha256 } = await rig.h.service.composeGet("app");
+		await rig.h.service.composeSave({
+			name: "app" as never,
+			text: "services: [",
+			baseSha256: sha256,
+		});
+		// the settings page, then a save of it: neither forgets the switch
+		expect(await rig.service.bindsOfHealed("app")).toMatchObject([
+			{ source: media, enabled: true },
+		]);
+		await rig.service.setBinds("app", [{ source: media, enabled: true }]);
+		// no list of services, so the containers say that a database is stopped for the copy
+		expect((await rig.service.stackConfig("app")).stopDuringBackup).toBe(true);
+
+		const { jobId } = await rig.service.runNow("app");
+		await rig.done(jobId);
+		const job = rig.h.jobs.get(jobId);
+		expect(job?.state).toBe("failed");
+		expect(job?.message).toBe(
+			`The bind mount ${media} was not backed up: The compose file of the stack cannot be read`,
+		);
+		expect(rig.restic.repo?.snapshots[0]?.tags).toContain("volume:app_pg");
+		expect(await rig.service.bindsOf("app")).toMatchObject([
+			{ source: media, enabled: true },
+		]);
+		await rig.service.refreshParts("app");
+		expect(rig.service.missingParts(stack().id)).toContain(media);
+	});
+
+	test("what an editor checks and has not saved forgets nothing", async () => {
+		const media = await switchedOn();
+		await rig.h.service.validate({
+			name: "app" as never,
+			text: composeWith(),
+		});
+		expect(await rig.service.bindsOfHealed("app")).toMatchObject([
+			{ source: media, enabled: true },
+		]);
+	});
+});

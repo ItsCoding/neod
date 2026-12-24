@@ -8,6 +8,7 @@ import {
 	NeoError,
 	type PasswordRefusal,
 	passwordRefusalText,
+	sshTrouble,
 } from "@neo/shared";
 import { remoteCommand } from "../quote.js";
 import {
@@ -823,9 +824,21 @@ function classifyPlain(stderr: string, jumpSaid: string): RemoteError {
 			jump.kind !== "failed" ||
 			(own.kind !== "auth" && own.kind !== "host-key-changed")
 		)
-			return new RemoteError(jump.kind, jump.message, "jump");
+			return new SshSaidError(jump, "jump", clean(jumpSaid));
 	}
-	return new RemoteError(own.kind, own.message, "dest");
+	return new SshSaidError(own, "dest", clean(stderr));
+}
+
+/** A failure as ssh told it: its message is ssh's own line, which the owner is never shown. */
+class SshSaidError extends RemoteError {
+	constructor(
+		{ kind, message }: RemoteError,
+		hop: "jump" | "dest",
+		/** All that ssh printed. */
+		readonly said: string,
+	) {
+		super(kind, message, hop);
+	}
 }
 
 /** What stands where a server's own words would. */
@@ -844,6 +857,10 @@ const SSH_PHRASES = [
 	"Name or service not known",
 	"Network is unreachable",
 	"Host is down",
+	"no matching key exchange method",
+	"no matching host key type",
+	"no matching cipher",
+	"no matching MAC",
 ];
 
 function ownWords({ kind, message }: RemoteError): string {
@@ -852,11 +869,11 @@ function ownWords({ kind, message }: RemoteError): string {
 		const methods = loginMethodsOf(message).join(",");
 		return methods ? `Permission denied (${methods})` : "Permission denied";
 	}
-	if (kind !== "unreachable") return NOT_SHOWN;
+	if (kind !== "unreachable" && kind !== "failed") return NOT_SHOWN;
 	const said = message.toLowerCase();
 	return (
 		SSH_PHRASES.find((phrase) => said.includes(phrase.toLowerCase())) ??
-		"the server cannot be reached"
+		(kind === "failed" ? NOT_SHOWN : "the server cannot be reached")
 	);
 }
 
@@ -880,12 +897,6 @@ export interface ServerWords {
 	/** The account on the jump host: a refusal there is about this one, not about `user`. */
 	jumpUser?: string;
 }
-
-// Without the seconds: behind a jump host ssh's limit is 13 s, not 10.
-const reasonOf = (message: string): string =>
-	/timed out/i.test(message)
-		? "connection timed out"
-		: message.replace(/^connect to host \S+ port \d+: /i, "").toLowerCase();
 
 /** The sentences of design section 6 for a saved password; `who` and `account` are the hop's. */
 function signInText(
@@ -946,29 +957,37 @@ export function serverFailureText(
 			`${who} refused neod's key for ${account}. Add the key on the server (Servers › ${who} › Sign-in) or set it up with the password.`,
 		);
 	}
-	if (error.kind === "unreachable") {
-		const reason = reasonOf(error.message);
-		if (error.hop === "jump")
-			return new NeoError(
-				"UNAVAILABLE",
-				`The jump host ${jumpName ?? "(jump)"} cannot be reached: ${reason}.`,
-			);
+	// ssh's line never reaches the owner: what kind of trouble it was, in neod's words
+	const said = error instanceof SshSaidError ? error.said : undefined;
+	const trouble =
+		error.kind === "unreachable" || error.kind === "failed"
+			? sshTrouble(said ?? error.message)
+			: undefined;
+	if (error.kind === "unreachable" || trouble) {
 		// ssh tells no reason here, so none is given
 		if (error.hop === "from-jump")
 			return new NeoError(
 				"UNAVAILABLE",
 				`${jumpName ?? "The jump host"} was reached, but ${name} cannot be reached from it: ${jumpName ?? "the jump host"} could not open the connection.`,
 			);
+		// without words for it: neod's own message (never ssh's)
+		const why = trouble
+			? `${trouble.reason}. ${trouble.advice}`
+			: `${said === undefined ? error.message.toLowerCase() : "no reason neod knows"}.`;
 		return new NeoError(
 			"UNAVAILABLE",
-			`${name} (${address}:${port}) cannot be reached: ${reason}.`,
+			error.hop === "jump"
+				? `The jump host ${jumpName ?? "(jump)"} cannot be reached: ${why}`
+				: `${name} (${address}:${port}) cannot be reached: ${why}`,
 		);
 	}
+	if (error.message === NO_ANSWER)
+		return new NeoError("UNAVAILABLE", `${hopName} did not answer in time`);
 	return new NeoError(
 		"UNAVAILABLE",
-		error.message === NO_ANSWER
-			? `${hopName} did not answer in time`
-			: `ssh to ${hopName} failed: ${error.message}`,
+		said === undefined
+			? `ssh to ${hopName} failed: ${error.message}`
+			: `ssh to ${hopName} failed for a reason neod has no words for`,
 	);
 }
 

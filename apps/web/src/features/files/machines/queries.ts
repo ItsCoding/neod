@@ -179,10 +179,16 @@ const accessQuery = (name: string, enabled: boolean) => ({
 	retry: false,
 });
 
-/** That record, where this network has terminals and `wanted`. */
+/**
+ * That record, where this network has terminals and `wanted`. Stale at once: the access set up on another device is seen
+ * whenever the tab is looked at again (it is neod's database, so asking costs the machine nothing).
+ */
 export function useMachineAccess(name: string, wanted: boolean) {
 	const hidden = useAccess()?.levels?.shells === "hidden";
-	return useQuery(accessQuery(name, wanted && !hidden)).data;
+	return useQuery({
+		...accessQuery(name, wanted && !hidden),
+		staleTime: 0,
+	}).data;
 }
 
 /**

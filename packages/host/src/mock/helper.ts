@@ -14,7 +14,12 @@ import {
 	type QemuImgInfo,
 } from "@neo/shared";
 import type { HelperClient } from "../ports.js";
-import { createMockApt, type MockApt, type MockAptOptions } from "./apt.js";
+import {
+	createMockApt,
+	type MockApt,
+	type MockAptOptions,
+	mockAptCheckLog,
+} from "./apt.js";
 import { type MockDiskMount, mockDiskScan } from "./disk.js";
 import {
 	createMockDriveHost,
@@ -433,7 +438,11 @@ export function createMockHelperHandle(
 			...(state === "unmounted" && s?.armed ? { onDemand: true } : {}),
 		};
 	};
-	const apt = createMockApt(opts.apt ?? {}, now);
+	const aptState = mockAptCheckLog(process.env.NEO_MOCK_APT);
+	const apt = createMockApt(
+		{ ...(aptState ? { checkLog: aptState } : {}), ...opts.apt },
+		now,
+	);
 	const hwcheck = createMockHwcheck(opts.hwcheck ?? {}, now);
 	const firmware = new Map<string, MockFirmware>();
 	const staged = new Map<string, MockFirmware>();

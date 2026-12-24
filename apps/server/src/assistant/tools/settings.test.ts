@@ -529,6 +529,45 @@ describe("settings_get", () => {
 		});
 		expect(shown.updates.images).toBeUndefined();
 		expect(shown.updates.neo.runningVersion).toBe("1.2.3");
+		expect(shown.updates.apt.kernelHold).toBeNull();
+		expect(shown.updates.apt.lastCheck).toMatchObject({
+			securityKernel: null,
+			howASecurityKernelGetsIn: null,
+			newerKernel: null,
+		});
+
+		// a waiting reboot that must not happen is not advised: the reason is given instead
+		const caller = readerCaller();
+		const status = caller.updates.apt.status;
+		caller.updates.apt.status = async () => ({
+			...(await status()),
+			lastCheck: {
+				checkedAt: 1,
+				packages: [],
+				keptBack: [],
+				downloadBytes: null,
+				kernels: [{ meta: "linux-image-amd64", held: "/boot is full." }],
+				manualKernels: [{ meta: "linux-image-rt-amd64" }],
+			},
+			reboot: { required: true, packages: [] },
+			kernelHold: {
+				why: "incomplete",
+				running: "6.12.38+deb13-amd64",
+				newest: "6.12.48+deb13-amd64",
+			},
+		});
+		const held = JSON.parse((await getSettings({}, caller)).result.text);
+		expect(held.updates.apt.lastCheck).toMatchObject({
+			securityKernel: "a security kernel is held: /boot is full.",
+			howASecurityKernelGetsIn: null,
+			newerKernel: "a newer kernel waits: sudo apt upgrade",
+		});
+		expect(held.updates.apt).toMatchObject({
+			rebootRequired: false,
+			kernelHold: {
+				title: "Do not reboot: kernel 6.12.48+deb13-amd64 has no initramfs",
+			},
+		});
 		expect(shown.backups.retention).toEqual({
 			daily: 7,
 			weekly: 4,

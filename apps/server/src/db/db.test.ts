@@ -1164,7 +1164,8 @@ describe("migration 0023_notes", () => {
 
 		runMigrations(db);
 		runMigrations(db);
-		// 0023 makes the four note tables, 0024 (Notes N2) adds note_file, 0025 the tombstones, 0140 note_view, 0141 the versions.
+		// 0023 makes the four note tables, 0024 (Notes N2) adds note_file, 0025 the tombstones, 0099 the width of a page,
+		// 0141 the versions.
 		expect(tables()).toEqual([
 			"note",
 			"note_deleted",
