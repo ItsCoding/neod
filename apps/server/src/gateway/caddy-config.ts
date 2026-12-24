@@ -444,10 +444,7 @@ const copyIdentity = COPIED_HEADERS.map((name) => {
 	};
 });
 
-/**
- * The encoder of Caddy's default log: a line about a request keeps the method, the host, the status and what went wrong. It holds
- * no request headers, no response headers (`resp_headers`, `headers`) and not the address (path and query).
- */
+/** The encoder of Caddy's default log: a line about a request keeps the method, the host, the status and what went wrong. */
 const LOG_FILTER = {
 	format: "filter",
 	wrap: { format: "json" },

@@ -400,7 +400,7 @@ describe("buildCaddyConfig", () => {
 		expect(servers(config).internal.logs).toBeUndefined();
 	});
 
-	test("Caddy's default log holds no headers and no address of a request", () => {
+	test("Caddy's default log has its own encoder", () => {
 		const config = buildCaddyConfig(base) as Record<string, any>;
 		expect(config.logging.logs.default.encoder).toEqual({
 			format: "filter",
