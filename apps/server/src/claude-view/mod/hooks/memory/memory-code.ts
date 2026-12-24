@@ -97,6 +97,13 @@ const JS_FILES = set(
 const JS_PROCESS = set(
 	"version versions argv exit exitCode platform arch stdin stdout stderr uptime memoryUsage hrtime",
 );
+/** What Python and Node have without an import and is not in the lists above. */
+const BROUGHT = set(
+	`breakpoint compile delattr dir eval exec getattr globals hasattr help input locals memoryview open setattr super vars
+	global globalThis fetch process module exports require navigator crypto localStorage sessionStorage Worker WebSocket EventSource
+	Function Reflect Proxy WebAssembly async_hooks child_process cluster dgram dns domain http http2 https inspector net os
+	readline repl sqlite stream tls trace_events tty v8 vm worker_threads zlib`,
+);
 /** Ways to what the program did not name itself. */
 const FORBIDDEN = set("constructor __proto__ prototype eval Function");
 
@@ -311,17 +318,16 @@ function madeIn(tokens: Token[], python: boolean): Set<string> {
 			["as", "def", "class", "const", "let", "var", "function"].includes(before)
 		)
 			made.add(token.text);
-		// `for a, b in`, `lambda a, b:`, `def f(a, b)`, `a, b = …`, `(a, b) =>`, `const {a, b} =`
+		// `for a, b in`, `lambda a, b:`, `def f(a, b)`, `const {a, b} =`
 		if (
-			["for", "lambda", "def", "const", "let", "var", "function"].includes(
-				token.text,
-			) ||
-			(!python && token.text === "async")
+			(python
+				? ["for", "lambda", "def"]
+				: ["const", "let", "var", "function"]
+			).includes(token.text)
 		)
 			for (let n = i + 1; n < Math.min(tokens.length, i + 60); n++) {
 				const next = tokens[n] as Token;
-				if (/^(?:in|of|=|:|=>)$/.test(next.text) && token.text !== "def") break;
-				if (token.text === "def" && next.text === ":") break;
+				if (/^(?:in|of|=|:|=>)$/.test(next.text)) break;
 				if (token.text === "function" && next.text === ")") break;
 				// `let x; other()`
 				if (
@@ -333,18 +339,31 @@ function madeIn(tokens: Token[], python: boolean): Set<string> {
 					made.add(next.text);
 			}
 	}
-	// lists of names before `=` and `=>`
+	// lists of names before `=` and `=>`: `a, b = …`, `(a, b) =>`, `[a, b] = …`
 	for (const [i, token] of tokens.entries()) {
 		if (token.text !== "=" && token.text !== "=>") continue;
 		let n = i - 1;
-		const close = tokens[n]?.text;
-		if (close === ")" || close === "}" || close === "]") n--;
+		const close = /^[)}\]]$/.test(tokens[n]?.text ?? "");
+		if (close) n--;
+		const names: string[] = [];
 		for (; n >= 0; n--) {
 			const at = tokens[n] as Token;
-			if (at.is === "name" && tokens[n - 1]?.text !== ".") made.add(at.text);
-			else if (at.text !== ",") break;
+			if (at.is === "name" && tokens[n - 1]?.text !== ".") names.push(at.text);
+			// (a value given to one of several: `(a, b = 2) =>`)
+			else if (at.text !== "," && !(close && /^(?:=|\d+)$/.test(at.text)))
+				break;
 		}
+		// in brackets it is a list where nothing is called or looked up with them; without, where a line begins
+		const before = tokens[close ? n - 1 : n];
+		const list = close
+			? before === undefined ||
+				(before.is === "sign" && !/^[)\]]$/.test(before.text)) ||
+				/^(?:const|let|var|async|return|default)$/.test(before.text)
+			: python && (before === undefined || /^[\n;:]$/.test(before.text));
+		if (list) for (const name of names) made.add(name);
 	}
+	// what the language brings along is not taken for the program's own, whatever stands before a `=`
+	for (const name of made) if (BROUGHT.has(name)) fail();
 	return made;
 }
 

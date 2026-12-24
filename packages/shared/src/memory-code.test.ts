@@ -75,6 +75,17 @@ describe("small programs on the command line", () => {
 		["python", "n = 1 # a\reval(n)"],
 		["python", 't = 1; print(t"{open(n)}")'],
 		["python", "import sys; print('{0.modules[os].environ}'.format(sys))"],
+		// names that look as if the program made them
+		["node", "for (;0;) console; fetch(1)"],
+		["node", "async; fetch(1)"],
+		["node", "function f(a = fetch) { a(1) }; fetch(1)"],
+		["node", "const f = (a, b) => a; f(fetch, b = 1)(1)"],
+		["node", "let b; [fetch, b = 1][0](1)"],
+		["node", "const fetch = 1; { fetch }"],
+		["python", "def f(g=globals): print(g())\nf()"],
+		["python", "print(globals, end=''); print(globals())"],
+		["python", "d = {}; d[globals] = 1; print(globals())"],
+		["python", "if 0: vars = 1\nprint(vars())"],
 	] as const)("%s hides nothing in %j", (language, code) => {
 		expect(readCode(language, code)).toBeNull();
 	});
@@ -89,6 +100,21 @@ describe("small programs on the command line", () => {
 			"node",
 			'import { readFileSync } from "node:fs"; readFileSync("a")',
 			["a"],
+		],
+		[
+			"node",
+			"const f = async (a, b = 2) => a + b; const [c, d] = [1, 2]; let e; e = f(c, d)",
+			[],
+		],
+		[
+			"node",
+			"for (const [k, v] of Object.entries({ a: 1 })) console.log(k, v)",
+			[],
+		],
+		[
+			"python",
+			"a, b = 1, 2\ndef f(x, y=3):\n  return x + y\nfor i, j in [(a, b)]: print(f(i, y=j))",
+			[],
 		],
 		["node", "console.log((1 + 2) / 3,\n/a\\/b/.test('x'), `${4 / 2} b`)", []],
 		[
