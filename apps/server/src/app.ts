@@ -1314,7 +1314,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					"restic containers of an earlier start were removed",
 				);
 		};
-		const sweepAgain = retrying(sweepRestic);
+		const sweepAgain = retrying(
+			sweepRestic,
+			undefined,
+			undefined,
+			failed("restic container sweep failed again"),
+		);
 		app.addHook("onClose", async () => sweepAgain.stop());
 		app.addHook("onReady", async () => {
 			const sweepFailed = failed("restic container sweep failed");
@@ -1322,7 +1327,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			const first = () =>
 				sweepRestic().catch((error) => {
 					sweepFailed(error);
-					sweepAgain.schedule();
+					sweepAgain.schedule(error);
 				});
 			await waitAMoment(first, sweepFailed);
 		});

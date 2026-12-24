@@ -156,14 +156,19 @@ export class ImageUpdates {
 
 	start(): void {
 		if (this.timer) return;
-		const again = retrying(() => this.checkAll(), RETRY_MS);
+		const again = retrying(
+			() => this.checkAll(),
+			RETRY_MS,
+			undefined,
+			(error) => this.o.onError?.(error),
+		);
 		this.again = again;
 		// Nobody waits for a timed check, so what stops one (Docker does not answer) is told here: a rejection that left it would end
 		// neod. One that failed as a whole is made again after some minutes.
 		const check = () =>
 			void this.checkAll().catch((error) => {
 				this.o.onError?.(error);
-				again.schedule();
+				again.schedule(error);
 			});
 		this.timer = setInterval(check, SIX_HOURS);
 		this.timer.unref?.();

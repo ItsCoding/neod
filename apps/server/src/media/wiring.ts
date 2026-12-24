@@ -136,11 +136,17 @@ export function createMedia(deps: MediaWiringDeps): MediaWiring {
 
 	// The removal at the start, made again when it failed. Jobs may run by then: only the containers of the jobs a restart
 	// interrupted are removed, never those of a job of now.
-	const removeAgain = retrying(async () => {
-		for (const job of deps.jobs.list())
-			if (job.state === "interrupted" && MEDIA_JOBS.includes(job.kind))
-				await docker.removeLabelled(MEDIA_LABEL_FILTER, job.id);
-	});
+	const removeAgain = retrying(
+		async () => {
+			for (const job of deps.jobs.list())
+				if (job.state === "interrupted" && MEDIA_JOBS.includes(job.kind))
+					await docker.removeLabelled(MEDIA_LABEL_FILTER, job.id);
+		},
+		undefined,
+		undefined,
+		(e) =>
+			deps.onError("the leftover TV-version containers were not removed", e),
+	);
 
 	// Rows queued or converting must not outlive the job that works on them:
 	// - a job that failed or was cancelled leaves nothing queued (the job resets its own rows; this covers one that died before
@@ -187,7 +193,7 @@ export function createMedia(deps: MediaWiringDeps): MediaWiring {
 		start: async () => {
 			leftovers = sweepMedia(mediaDeps, (e) => {
 				deps.onError("the leftover TV-version containers were not removed", e);
-				removeAgain.schedule();
+				removeAgain.schedule(e);
 			});
 			await leftovers;
 			sweepInBackground();
