@@ -10,6 +10,7 @@ import {
 	NotesDbIdInput,
 	NotesDbKeepVersionInput,
 	NotesDbPlanTypeInput,
+	NotesDbRangeInput,
 	NotesDbRestoreVersionInput,
 	type NotesDbVersionContent,
 	type NotesDbVersionInfo,
@@ -128,6 +129,10 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 		entries: authedProcedure
 			.input(NotesDbEntriesInput)
 			.query(({ ctx, input }) => of(ctx).databases.entries(input)),
+
+		range: authedProcedure
+			.input(NotesDbRangeInput)
+			.query(({ ctx, input }) => of(ctx).databases.range(input)),
 
 		entry: authedProcedure
 			.input(NotesDbEntryInput)

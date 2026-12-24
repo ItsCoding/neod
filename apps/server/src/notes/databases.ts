@@ -11,6 +11,7 @@ import {
 	type DbStats,
 	dayOfInstant,
 	dbState,
+	entriesInRange,
 	entriesNeeded,
 	entryBytes,
 	groupDue,
@@ -30,6 +31,8 @@ import {
 	type NotesDbKeepVersionInput,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	type NotesDbRange,
+	type NotesDbRangeInput,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
 	type NotesDbTypePlan,
@@ -101,6 +104,8 @@ export interface NoteDatabases {
 	create(input: NotesDbCreateInput, device: string): NoteNode;
 	get(id: string): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): NotesDbPage;
+	/** The entries of a calendar. */
+	range(input: NotesDbRangeInput): NotesDbRange;
 	/** Also a deleted one. */
 	entry(id: string, entryId: string): DbEntry;
 	apply(input: NotesDbApplyInput, device: string): NotesDbDone;
@@ -268,6 +273,33 @@ export function createNoteDatabases(deps: {
 	});
 	const client = db.$client;
 	const cache = new Map<string, Loaded>();
+
+	/** What the pure functions need beside the entries: the zone, the moment, and the titles of pages when one is asked. */
+	const contextOf = (zone: string, now: number): DbContext => {
+		let titles: Map<string, string> | undefined;
+		return {
+			timeZone: zone,
+			now,
+			pageTitle: (pageId) => {
+				titles ??= new Map(
+					(
+						client
+							.prepare(
+								"select id, title from note where kind = 'page' and trashed_at is null",
+							)
+							.all() as { id: string; title: string }[]
+					).map((n) => [n.id, n.title]),
+				);
+				return titles.get(pageId);
+			},
+		};
+	};
+
+	const viewOf = (schema: DbSchema, id: string | undefined) =>
+		id === undefined
+			? undefined
+			: (schema.views.find((v) => v.id === id) ??
+				fail("CONFLICT", "This view was deleted."));
 
 	const row = (id: string) =>
 		db.select().from(noteDatabase).where(eq(noteDatabase.noteId, id)).get() ??
@@ -1068,34 +1100,14 @@ export function createNoteDatabases(deps: {
 		entries(input) {
 			const loaded = load(input.id);
 			const { schema } = loaded;
-			const view =
-				input.view === undefined
-					? undefined
-					: (schema.views.find((v) => v.id === input.view) ??
-						fail("CONFLICT", "This view was deleted."));
+			const view = viewOf(schema, input.view);
 			const groupBy =
 				input.group ?? (view?.kind === "todo" ? "due" : view?.groupBy);
 			/** A to-do list counts its days where the server is. */
 			const zone = groupBy === "due" ? timeZone : input.timeZone;
 			const now = clock();
 			const today = dayOfInstant(now, zone);
-			let titles: Map<string, string> | undefined;
-			const context: DbContext = {
-				timeZone: zone,
-				now,
-				pageTitle: (pageId) => {
-					titles ??= new Map(
-						(
-							client
-								.prepare(
-									"select id, title from note where kind = 'page' and trashed_at is null",
-								)
-								.all() as { id: string; title: string }[]
-						).map((n) => [n.id, n.title]),
-					);
-					return titles.get(pageId);
-				},
-			};
+			const context = contextOf(zone, now);
 			const filter = input.filter ?? view?.filter;
 			const sorts = input.sorts ?? view?.sorts;
 			const matching = queryEntries(
@@ -1166,6 +1178,41 @@ export function createNoteDatabases(deps: {
 							})),
 						}
 					: {}),
+			};
+		},
+
+		range(input) {
+			const loaded = load(input.id);
+			const { schema } = loaded;
+			const view = viewOf(schema, input.view);
+			const column = schema.columns.find((c) => c.id === input.column);
+			if (!column) fail("CONFLICT", "This column was deleted.");
+			else if (column.type !== "date")
+				fail("CONFLICT", "This column holds no dates.");
+			const now = clock();
+			const matching = queryEntries(
+				schema,
+				loaded.entries.values(),
+				{
+					...(view?.filter ? { filter: view.filter } : {}),
+					...(input.extra ? { extra: input.extra } : {}),
+					...(input.search ? { search: input.search } : {}),
+				},
+				contextOf(timeZone, now),
+			);
+			const found = entriesInRange(matching, input.column, {
+				from: input.from,
+				to: input.to,
+				timeZone,
+			});
+			const limit = input.limit ?? 500;
+			return {
+				rev: loaded.rev,
+				entries: found.entries.slice(0, limit),
+				more: found.entries.length > limit,
+				undated: found.undated,
+				day: dayOfInstant(now, timeZone),
+				timeZone,
 			};
 		},
 

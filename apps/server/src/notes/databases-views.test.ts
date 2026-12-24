@@ -3,6 +3,7 @@
 import type { DbSchema, NotesDbPage } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { nid, setup } from "../../test/notes-databases.js";
+import { appOfProcedure, kindOfProcedure } from "../access/map.js";
 
 /** NOW of the app is 2027-01-15T08:00:00Z, a Friday. */
 const TODAY = "2027-01-15";
@@ -120,5 +121,100 @@ describe("a board", () => {
 		const page = await t.list(id, { view: view.id, perGroup: 50 });
 		expect(page.entries.map((e) => e.title)).toEqual(["two", "one"]);
 		expect(page.groups?.map((g) => g.count)).toEqual([1, 1, 0, 0, 0, 0]);
+	});
+});
+
+describe("range", () => {
+	const at = (instant: string) => ({
+		time: true as const,
+		start: Date.parse(instant),
+	});
+
+	async function calendar(timeZone = "Europe/Berlin") {
+		const t = await setup({ timeZone });
+		const list = await todoList(t);
+		const put = (title: string, value?: object, ticked = false) =>
+			t.add(list.id, title, {
+				values: {
+					...(value ? { [list.due]: value as never } : {}),
+					...(ticked ? { [list.done]: true } : {}),
+				},
+			});
+		const range = (more: Record<string, unknown> = {}) =>
+			t.dbs.range({
+				id: list.id,
+				column: list.due,
+				from: "2027-03-01",
+				to: "2027-03-31",
+				...more,
+			});
+		return { t, ...list, put, range };
+	}
+
+	test("what touches the days, by date, and how many have none", async () => {
+		const c = await calendar();
+		await c.put("before", day("2027-02-28"));
+		await c.put("into", day("2027-02-20", "2027-03-02"));
+		// 00:30 on the 1st in Berlin, still February in UTC.
+		await c.put("night", at("2027-02-28T23:30:00Z"));
+		await c.put("after the clocks", at("2027-03-31T21:30:00Z"));
+		await c.put("april", at("2027-03-31T22:30:00Z"));
+		await c.put("done", day("2027-03-10"), true);
+		await c.put("undated");
+		const found = await c.range();
+		expect(found.entries.map((e) => e.title)).toEqual([
+			"into",
+			"night",
+			"done",
+			"after the clocks",
+		]);
+		expect(found).toMatchObject({
+			more: false,
+			undated: 1,
+			day: TODAY,
+			timeZone: "Europe/Berlin",
+		});
+	});
+
+	test("the view's filter, the place's filter and a search narrow it; the limit says there is more", async () => {
+		const c = await calendar();
+		await c.put("alpha", day("2027-03-01"));
+		await c.put("beta", day("2027-03-02"));
+		await c.put("gamma", day("2027-03-03"), true);
+		await c.put("delta");
+		const open = c.schema.views[0]?.id;
+		expect((await c.range({ view: open })).entries.map((e) => e.title)).toEqual(
+			["alpha", "beta"],
+		);
+		expect(await c.range({ search: "et" })).toMatchObject({
+			entries: [{ title: "beta" }],
+			undated: 0,
+		});
+		const extra = {
+			match: "all",
+			conditions: [{ column: "title", op: "contains", value: "a" }],
+		};
+		const cut = await c.range({ extra, limit: 2 });
+		expect(cut.entries.map((e) => e.title)).toEqual(["alpha", "beta"]);
+		expect(cut).toMatchObject({ more: true, undated: 1 });
+	});
+
+	test("refuses a column that is gone or holds no date, a deleted view, and days the wrong way round", async () => {
+		const c = await calendar();
+		await expect(c.range({ column: c.done })).rejects.toThrow(/no dates/);
+		await expect(c.range({ column: nid() })).rejects.toThrow(/was deleted/);
+		await expect(c.range({ view: nid() })).rejects.toThrow(/view was deleted/);
+		await expect(c.range({ to: "2027-02-01" })).rejects.toThrow(/Ends before/);
+		await expect(c.range({ from: "2027-02-30" })).rejects.toThrow();
+		await expect(c.range({ limit: 501 })).rejects.toThrow();
+	});
+
+	test("reads only", () => {
+		expect(
+			appOfProcedure("notes.db.range", undefined, {
+				targetOf: () => undefined,
+			}),
+		).toBe("notes");
+		expect(kindOfProcedure("notes.db.range", "query")).toBe("view");
 	});
 });
