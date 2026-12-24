@@ -15,6 +15,7 @@ const config = {
 	rpId: "example.com",
 	version: "1",
 	keys: [{ kty: "RSA" }],
+	clients: ["app-one"],
 };
 
 describe("what the public sign-in and neod say to each other", () => {

@@ -150,7 +150,12 @@ export function fakeNeod(options: { config?: SignInConfig | null } = {}) {
 	const api: SignInApi = {
 		async config() {
 			call("config");
-			return state.config;
+			return (
+				state.config && {
+					...state.config,
+					clients: state.clients.map((c) => c.client_id),
+				}
+			);
 		},
 		async client(id) {
 			call("client");

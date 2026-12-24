@@ -30,7 +30,7 @@ interface Held {
 }
 
 export function createAdapter(
-	api: SignInApi,
+	api: Pick<SignInApi, "client" | "records">,
 	memory: { max: number } = { max: MEMORY_RECORDS_MAX },
 ): AdapterFactory {
 	/** In the order written, so the first is the oldest. */

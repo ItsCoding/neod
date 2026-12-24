@@ -26,6 +26,8 @@ const config = {
 	rpId: "example.com",
 	version: "1",
 	keys: [key as unknown as Record<string, unknown>],
+	// the stand-in answers with its own list
+	clients: [],
 };
 
 const open: SignInServer[] = [];
@@ -227,19 +229,23 @@ describe("the public sign-in", () => {
 		for (const url of urls) expect(url).toMatch(`${ISSUER}`);
 	});
 
-	test("without the flow cookie, or with another's, the interaction refuses", async () => {
+	test("without its flow cookie, or with another's, the interaction refuses", async () => {
 		const { browser, state } = await serve();
 		const agent = browser();
 		const { page } = await authorize(agent);
-		const uid = page.split("/").at(-1) as string;
-		const flow = agent.jar.get("__Host-neo_flow /");
+		const name = `__Host-neo_flow_${page.split("/").at(-1)} /`;
+		const flow = agent.jar.get(name);
 		if (!flow) throw new Error("no flow cookie");
-		expect(flow.value).toBe(uid);
 		const other = browser();
 		const second = await authorize(other);
-		for (const value of [null, other.jar.get("__Host-neo_flow /")?.value]) {
-			if (value) agent.jar.set("__Host-neo_flow /", { ...flow, value });
-			else agent.jar.delete("__Host-neo_flow /");
+		expect(second.page).not.toBe(page);
+		for (const held of [null, ...other.jar.keys()]) {
+			agent.jar.delete(name);
+			// somebody else's flow cookie says nothing about this sign-in
+			const theirs = held?.startsWith("__Host-neo_flow_")
+				? other.jar.get(held)
+				: undefined;
+			if (held && theirs) agent.jar.set(held, theirs);
 			expect((await agent.get(page)).status).toBe(403);
 			for (const step of ["options", "verify"]) {
 				const answer = await post(agent, `${page}/${step}`, {
@@ -249,17 +255,66 @@ describe("the public sign-in", () => {
 			}
 		}
 		expect(state.calls).not.toContain("passkeyVerify");
-		expect(second.page).not.toBe(page);
 		// nor is a sign-in finished in a browser that did not start it
-		agent.jar.set("__Host-neo_flow /", flow);
+		agent.jar.set(name, flow);
 		const done = await post(agent, `${page}/verify`, {
 			response: { as: SAM.sub },
 		});
 		const { redirectTo } = JSON.parse(done.body);
-		agent.jar.delete("__Host-neo_flow /");
+		agent.jar.delete(name);
 		const resumed = await agent.get(redirectTo);
 		expect(resumed.status).toBe(403);
 		expect(resumed.location).toBeNull();
+	});
+
+	test("two tabs sign in, each to its own app", async () => {
+		const { browser } = await serve();
+		const agent = browser();
+		const first = await authorize(agent, ONE);
+		const second = await authorize(agent, TWO);
+		for (const [tab, app] of [
+			[first, ONE],
+			[second, TWO],
+		] as const) {
+			const { back } = await passkey(agent, tab.page, SAM.sub);
+			expect(back?.origin).toBe(new URL(app.redirect_uris[0] as string).origin);
+			const code = back?.searchParams.get("code") as string;
+			expect((await redeem(agent, code, tab.verifier, app)).status).toBe(200);
+		}
+		// a finished sign-in leaves no flow cookie behind
+		expect([...agent.jar.keys()].filter((k) => k.includes("flow"))).toEqual([]);
+	});
+
+	test("two tabs, two people: the second gets no logout page either", async () => {
+		const { browser, state } = await serve();
+		const agent = browser();
+		const first = await authorize(agent, ONE);
+		const second = await authorize(agent, TWO);
+		await passkey(agent, first.page, SAM.sub);
+		const { back, resumed } = await passkey(agent, second.page, ROBIN.sub);
+		expect(resumed?.body).not.toContain("end_session");
+		expect(back?.searchParams.get("code")).toBeTruthy();
+		const sessions = [...state.records].filter(([at]) =>
+			at.startsWith("Session "),
+		);
+		expect(sessions.map(([, r]) => r.payload.accountId)).toEqual([ROBIN.sub]);
+	});
+
+	test("five sign-ins at a time: the oldest goes", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const t0 = Date.parse("2027-01-01T10:00:00Z");
+		const { browser } = await serve();
+		const agent = browser();
+		const pages: string[] = [];
+		for (let i = 0; i < 7; i++) {
+			vi.setSystemTime(t0 + i * 1000);
+			pages.push((await authorize(agent)).page);
+		}
+		expect(
+			[...agent.jar.keys()].filter((k) => k.includes("flow")),
+		).toHaveLength(5);
+		for (const [i, page] of pages.entries())
+			expect((await agent.get(page)).status, `${i}`).toBe(i < 2 ? 403 : 200);
 	});
 
 	test("the sign-in page: its own script only, and the options of a passkey", async () => {
@@ -574,6 +629,120 @@ describe("the public sign-in", () => {
 		expect(state.events.filter((e) => e === "client-secret")).toEqual([
 			"client-secret",
 		]);
+	});
+
+	/** A call to `/token` in the name of an app nobody registered. */
+	const stranger = (browser: Browser, id = "nobody") =>
+		redeem(browser, "c", "v".repeat(43), ONE, basic({ ...ONE, client_id: id }));
+	const asked = (calls: string[]) => calls.filter((c) => c === "client").length;
+
+	test("an unknown app is refused without the provider; twenty of a sender, then not even looked up", async () => {
+		const { browser, state } = await serve();
+		for (let i = 0; i < 20; i++) {
+			const answer = await stranger(browser(), `nobody-${i}`);
+			expect(answer.status, `${i}`).toBe(401);
+			expect(JSON.parse(answer.body).error).toBe("invalid_client");
+		}
+		expect(asked(state.calls)).toBe(20);
+		expect((await stranger(browser())).status).toBe(429);
+		expect(asked(state.calls)).toBe(20);
+		expect((await stranger(browser("203.0.113.2"))).status).toBe(401);
+		// no id at all, or one that cannot be one, counts the same and is not asked about
+		for (const fields of [{}, { client_id: "../config" }] as Record<
+			string,
+			string
+		>[]) {
+			const answer = await browser("203.0.113.3").form("/token", fields);
+			expect(answer.status).toBe(401);
+		}
+		expect(asked(state.calls)).toBe(21);
+		expect(state.events).toContain("client-secret");
+		// the app with the right secret, from the same address as all of the first
+		const agent = browser();
+		const { verifier, code } = await signIn(agent);
+		expect((await redeem(agent, code as string, verifier)).status).toBe(200);
+		expect(
+			(
+				await agent.form("/token", {
+					grant_type: "authorization_code",
+					client_id: ONE.client_id,
+					client_secret: ONE.client_secret,
+					code: "spent",
+					redirect_uri: ONE.redirect_uris[0] as string,
+					code_verifier: verifier,
+				})
+			).status,
+		).toBe(400);
+	});
+
+	test("two hundred unknown apps in all, whoever sends them", async () => {
+		const { browser, state } = await serve();
+		for (let i = 0; i < 200; i++)
+			expect((await stranger(browser(`198.51.100.${i % 40}`))).status).toBe(
+				401,
+			);
+		expect((await stranger(browser("203.0.113.7"))).status).toBe(429);
+		expect(asked(state.calls)).toBe(200);
+		const agent = browser();
+		const { verifier, code } = await signIn(agent);
+		expect((await redeem(agent, code as string, verifier)).status).toBe(200);
+	});
+
+	test("four unknown apps are looked up at a time; a known one does not wait for them", async () => {
+		const { browser, api } = await serve();
+		const agent = browser();
+		const { verifier, code } = await signIn(agent);
+		const client = api.client;
+		let release = () => {};
+		const held = new Promise<void>((done) => {
+			release = done;
+		});
+		api.client = async (id) => {
+			if (id === "nobody") await held;
+			return client(id);
+		};
+		const sent = Array.from({ length: 10 }, (_, i) =>
+			stranger(browser(`198.51.100.${i}`)),
+		);
+		const early: number[] = [];
+		for (const answer of sent) void answer.then((a) => early.push(a.status));
+		await vi.waitFor(() => expect(early).toEqual(Array(6).fill(429)));
+		expect((await redeem(agent, code as string, verifier)).status).toBe(200);
+		release();
+		const all = (await Promise.all(sent)).map((a) => a.status);
+		expect(all.filter((status) => status === 401)).toHaveLength(4);
+		expect((await stranger(browser("198.51.100.99"))).status).toBe(401);
+	});
+
+	test("after a restart the apps are known before strangers can spend their share", async () => {
+		const first = await serve();
+		const agent = first.browser();
+		const { verifier, code } = await signIn(agent);
+		const app = await createSignInServer({
+			api: first.api,
+			trustForwardedFrom: "loopback",
+		});
+		open.push(app);
+		await app.listen({ port: 0, host: "127.0.0.1" });
+		const { port } = app.server.address() as AddressInfo;
+		const after = createBrowser(port, { "x-forwarded-for": "203.0.113.1" });
+		for (let i = 0; i < 21; i++) await stranger(after);
+		expect((await redeem(after, code as string, verifier)).status).toBe(200);
+	});
+
+	test("an app registered since the configuration was read is served", async () => {
+		const { browser, state } = await serve();
+		const later: TestClient = {
+			client_id: "app-three",
+			client_secret: "secret-three-0123456789abcdefghij",
+			redirect_uris: ["https://three.example.com/callback"],
+		};
+		state.clients.push(later);
+		const agent = browser();
+		const { verifier, code } = await signIn(agent, later);
+		expect((await redeem(agent, code as string, verifier, later)).status).toBe(
+			200,
+		);
 	});
 
 	test("a body of 1 MiB, a URL of 20 KiB and headers of 40 KiB are refused", async () => {

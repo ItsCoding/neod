@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import {
 	PasskeyVerifyAsk,
+	SIGNIN_ID,
 	type SignInConfig,
 	type SignInEvent,
 } from "@neo/shared";
@@ -38,12 +39,21 @@ const PASSKEY_FAILURES = 10;
 const PASSKEY_WINDOW_MS = 15 * 60_000;
 const REQUESTS_PER_SENDER = 300;
 const REQUESTS_WINDOW_MS = 60_000;
+// Calls to the token address that name an app this part has not heard of. Calls that name a known one are never counted:
+// its server may share its address with anybody.
+const UNKNOWN_PER_SENDER = 20;
+const UNKNOWN_IN_ALL = 200;
+const UNKNOWN_WINDOW_MS = 10 * 60_000;
+const UNKNOWN_AT_ONCE = 4;
+/** Sign-ins a browser can have open side by side. */
+const FLOWS_AT_ONCE = 5;
 const BODY_LIMIT = 16 * 1024;
 const MAX_URL = 8 * 1024;
 const MAX_HEADERS = 32 * 1024;
 const EVENT_EVERY_MS = 60_000;
 
-const FLOW_COOKIE = "__Host-neo_flow";
+/** One cookie for each sign-in in progress, with its id in the name and the time it started as its value. */
+const FLOW_PREFIX = "__Host-neo_flow_";
 const SESSION_COOKIE = "__Host-neo_signin";
 
 const HEADERS = {
@@ -92,13 +102,34 @@ function senderOf(
 	return limitKeyOf(isIP(ip) ? ip : "0.0.0.0");
 }
 
-function cookieOf(request: FastifyRequest, name: string): string | undefined {
-	for (const part of request.raw.headers.cookie?.split(";") ?? []) {
+function cookiesOf(header: string | undefined): Array<[string, string]> {
+	const found: Array<[string, string]> = [];
+	for (const part of header?.split(";") ?? []) {
 		const at = part.indexOf("=");
-		if (at > 0 && part.slice(0, at).trim() === name)
-			return part.slice(at + 1).trim();
+		if (at > 0)
+			found.push([part.slice(0, at).trim(), part.slice(at + 1).trim()]);
 	}
-	return undefined;
+	return found;
+}
+
+const setCookie = (name: string, value: string, maxAge: number) =>
+	`${name}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
+
+/** The app a call to `/token` is made for, if it says so in a way the provider would read. */
+function clientIdOf(request: FastifyRequest): string | undefined {
+	const { authorization } = request.raw.headers;
+	if (authorization === undefined)
+		return typeof request.body === "string"
+			? (new URLSearchParams(request.body).get("client_id") ?? undefined)
+			: undefined;
+	const [scheme, token] = authorization.split(" ");
+	if (scheme?.toLowerCase() !== "basic" || !token) return undefined;
+	const [id = ""] = Buffer.from(token, "base64").toString("utf8").split(":");
+	try {
+		return decodeURIComponent(id.replaceAll("+", " "));
+	} catch {
+		return undefined;
+	}
 }
 
 export async function createSignInServer(
@@ -125,7 +156,16 @@ export async function createSignInServer(
 		event("server-error");
 	};
 
-	const adapter = createAdapter(deps.api);
+	/** The apps this part has heard of: from the configuration, and looked up since. */
+	let known = new Set<string>();
+	/** neod's answer for an app, remembered. */
+	const lookUp = async (id: string) => {
+		const client = await deps.api.client(id);
+		if (client) known.add(id);
+		else known.delete(id);
+		return client;
+	};
+	const adapter = createAdapter({ client: lookUp, records: deps.api.records });
 	// kept over a new configuration, so that a sign-in in progress goes on
 	const cookieKeys = [randomBytes(32).toString("base64url")];
 	type Current = {
@@ -156,15 +196,24 @@ export async function createSignInServer(
 				event("client-secret", ctx.oidc?.client?.clientId);
 		});
 		// The library's own interaction cookies cannot be `__Host-` ones, which no other name under the same domain can set.
-		// This one is, and the sign-in pages answer only the browser that holds it.
+		// These are, and the pages of a sign-in answer only the browser that holds its one.
 		provider.use(async (ctx, next) => {
 			await next();
+			if (ctx.status !== 303) return;
 			const to = ctx.response.get("location");
-			if (ctx.status === 303 && to.startsWith("/interaction/"))
-				ctx.append(
-					"set-cookie",
-					`${FLOW_COOKIE}=${to.slice("/interaction/".length)}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax`,
-				);
+			if (to.startsWith("/interaction/")) {
+				const name = FLOW_PREFIX + to.slice("/interaction/".length);
+				const older = cookiesOf(ctx.req.headers.cookie)
+					.filter(([n]) => n.startsWith(FLOW_PREFIX) && n !== name)
+					.sort((a, b) => Number(b[1]) - Number(a[1]));
+				for (const [old] of older.slice(FLOWS_AT_ONCE - 1))
+					ctx.append("set-cookie", setCookie(old, "", 0));
+				ctx.append("set-cookie", setCookie(name, String(Date.now()), 600));
+			} else if (ctx.path.startsWith("/authorize/")) {
+				// this sign-in is finished
+				const uid = ctx.path.slice("/authorize/".length);
+				ctx.append("set-cookie", setCookie(FLOW_PREFIX + uid, "", 0));
+			}
 		});
 		return { config, provider, handle: provider.callback() };
 	}
@@ -175,6 +224,7 @@ export async function createSignInServer(
 			if (!config) current = null;
 			else if (current?.config.version !== config.version)
 				current = build(config);
+			if (config) known = new Set(config.clients);
 		} catch (error) {
 			current = null;
 			if (!(error instanceof NeodUnavailable)) report(error);
@@ -292,7 +342,49 @@ export async function createSignInServer(
 
 	app.get("/.well-known/openid-configuration", provide);
 	app.get("/jwks", provide);
-	app.post("/token", provide);
+	const strangers = new Counter(UNKNOWN_PER_SENDER, UNKNOWN_WINDOW_MS);
+	const allStrangers = new Counter(UNKNOWN_IN_ALL, UNKNOWN_WINDOW_MS, 1);
+	let looking = 0;
+	const refuseToken = (reply: FastifyReply, status: 401 | 429) => {
+		event("client-secret");
+		if (status === 401) reply.header("www-authenticate", "Basic");
+		return json(
+			reply,
+			status === 401
+				? {
+						error: "invalid_client",
+						error_description: "client authentication failed",
+					}
+				: { error: "temporarily_unavailable" },
+			status,
+		);
+	};
+	app.post("/token", async (request, reply) => {
+		const id = clientIdOf(request);
+		if (id !== undefined && known.has(id)) return provide(request, reply);
+		// An app this part has not heard of. Counted before neod is asked, and given back if it turns out to be one.
+		const sender = senderOf(deps.trustForwardedFrom, request);
+		if (
+			strangers.spent(sender) ||
+			allStrangers.spent("") ||
+			looking >= UNKNOWN_AT_ONCE
+		)
+			return refuseToken(reply, 429);
+		strangers.count(sender);
+		allStrangers.count("");
+		let nobody = false;
+		looking += 1;
+		try {
+			nobody = !(id !== undefined && SIGNIN_ID.test(id) && (await lookUp(id)));
+		} finally {
+			looking -= 1;
+			if (!nobody) {
+				strangers.giveBack(sender);
+				allStrangers.giveBack("");
+			}
+		}
+		return nobody ? refuseToken(reply, 401) : provide(request, reply);
+	});
 	app.get("/userinfo", provide);
 	app.post("/userinfo", provide);
 
@@ -309,8 +401,12 @@ export async function createSignInServer(
 		return provide(request, reply);
 	});
 
-	const ofThisBrowser = (request: FastifyRequest) =>
-		cookieOf(request, FLOW_COOKIE) === (request.params as { uid: string }).uid;
+	const ofThisBrowser = (request: FastifyRequest) => {
+		const { uid } = request.params as { uid: string };
+		return cookiesOf(request.raw.headers.cookie).some(
+			([name]) => name === FLOW_PREFIX + uid,
+		);
+	};
 
 	app.get("/authorize/:uid", (request, reply) => {
 		if (!ofThisBrowser(request))
@@ -421,10 +517,12 @@ export async function createSignInServer(
 			}
 			if ("reason" in outcome)
 				return json(reply, { reason: outcome.reason }, 403);
-			// Somebody else signed in here before. Left in place, the library would answer with a page of a logout that is off.
+			// Somebody else signed in here before, in this tab or another. Left in place, the library would answer with a page
+			// of a logout that is off.
+			const here = await sessionOf(request, reply);
+			if (here.accountId && here.accountId !== outcome.sub)
+				await here.destroy();
 			if (details.session && details.session.accountId !== outcome.sub) {
-				const old = await provider.Session.find(String(details.session.cookie));
-				await old?.destroy();
 				delete details.session;
 				await details.save(details.exp - Math.floor(Date.now() / 1000));
 			}

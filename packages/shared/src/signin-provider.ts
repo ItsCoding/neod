@@ -25,6 +25,8 @@ export const SignInConfig = z.strictObject({
 	/** Changes when the public part has to start anew with what is here. */
 	version: z.string().min(1).max(200),
 	keys: z.array(Members).min(1),
+	/** The ids of the registered apps. They are no secret: every sign-in address carries one. */
+	clients: z.array(Id).max(20),
 });
 export type SignInConfig = z.infer<typeof SignInConfig>;
 
