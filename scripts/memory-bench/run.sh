@@ -69,7 +69,7 @@ fetching() {
 # measure <result> <command>...: a container with the limits and without network. The command stores results/<result>.json
 # through runStage. When the kernel killed it for its memory, that is its result: written here, so that no table ever shows a
 # gap or the number of an earlier run.
-before=
+time_limit=
 measure() {
 	result=$1
 	shift
@@ -78,7 +78,7 @@ measure() {
 	status=0
 	# $LIMITS is a list of words.
 	# shellcheck disable=SC2086
-	$before docker run --name "$container" --init $LIMITS --user "$(id -u):$(id -g)" -e HOME=/tmp -e MEMORY_BENCH_DIR=/data \
+	$time_limit docker run --name "$container" --init $LIMITS --user "$(id -u):$(id -g)" -e HOME=/tmp -e MEMORY_BENCH_DIR=/data \
 		-v "$data:/data" "$IMAGE" "$@" || status=$?
 	killed=$(docker inspect -f '{{.State.OOMKilled}}' "$container" 2>/dev/null) || killed=false
 	docker rm -f "$container" >/dev/null 2>&1 || true
@@ -97,10 +97,10 @@ measure() {
 # what that cannot end. What was measured until then stays in results/<result>.partial.json.
 measure_engine() {
 	minutes=${MEMORY_BENCH_ENGINE_MINUTES:-300}
-	before="timeout --foreground -k 60 ${minutes}m"
+	time_limit="timeout --foreground -k 60 ${minutes}m"
 	ended=0
 	measure "$@" || ended=$?
-	before=
+	time_limit=
 	# 124: the time was up; 137: it had to be killed.
 	case $ended in
 	124 | 137)
