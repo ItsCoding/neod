@@ -483,6 +483,16 @@ export function createNotesStore(
 					const parent = anyRow(tx, parentId);
 					// Its folder is still in the trash: it comes back at the top level.
 					if (parent.trashedAt !== null) parentId = null;
+					// The page of an entry that is gone: under its database nobody would find it.
+					else if (
+						parent.kind === "page" &&
+						!tx
+							.select({ id: noteEntry.id })
+							.from(noteEntry)
+							.where(eq(noteEntry.pageId, id))
+							.get()
+					)
+						parentId = null;
 				}
 				const ids = subtree(tx, id, trashedAt);
 				for (const part of chunks(ids))

@@ -143,15 +143,17 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				const done = notes.databases.apply(input, device(ctx));
 				for (const action of done.audit) audit(ctx, action, input.id);
 				// The pages of entries deleted for good. One whose files cannot be removed now stays in the trash.
+				let pagesKept = 0;
 				for (const pageId of done.purgePages) {
 					try {
 						const ids = await deleteNoteForever(ctx.deps.db, notes, pageId);
 						notes.events.emit({ kind: "deleted", ids });
 					} catch (error) {
 						if (!(error instanceof NeoError)) throw error;
+						pagesKept++;
 					}
 				}
-				return done.answer;
+				return pagesKept > 0 ? { ...done.answer, pagesKept } : done.answer;
 			}),
 
 		openPage: authedProcedure

@@ -313,6 +313,11 @@ export interface NotesDbApplied {
 	 * history keeps the columns as they were, and restoring those shows them again.
 	 */
 	hidden?: number;
+	/**
+	 * Entries deleted for good whose pages could not be deleted with them (their files cannot be reached): so many pages are
+	 * still in the trash.
+	 */
+	pagesKept?: number;
 }
 
 /**

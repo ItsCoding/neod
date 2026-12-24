@@ -743,6 +743,39 @@ describe("files", () => {
 		Buffer.alloc(64),
 	]);
 
+	test("delete for good says when an entry's page stays, and that page comes back at the top level", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const two = await t.add(id, "Two");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		const other = await t.dbs.openPage({ id, entryId: two });
+		await t.attachments.store({
+			noteId: pageId,
+			name: "a.png",
+			size: PNG.length,
+			stream: Readable.from([PNG]),
+		});
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		await t.apply(id, { op: "entry.delete", entry: two, at: 0 });
+		// an entry that is still there keeps its page under the database
+		await t.notes.restore({ id: other.pageId });
+		expect((await t.node(other.pageId))?.parentId).toBe(id);
+		t.storage.up = false;
+		const done = await t.apply(id, { op: "entry.purge", entry: one });
+		expect(done.pagesKept).toBe(1);
+		expect((await t.node(pageId))?.trashedAt).not.toBeNull();
+		expect(
+			(await t.apply(id, { op: "entry.purge", entry: two })).pagesKept,
+		).toBeUndefined();
+		await t.notes.restore({ id: pageId });
+		expect(await t.node(pageId)).toMatchObject({
+			parentId: null,
+			trashedAt: null,
+		});
+		expect((await t.node(pageId))?.entryOf).toBeUndefined();
+	});
+
 	test("a file that an entry uses, also a deleted one, goes to the database when its page is deleted", async () => {
 		const t = await setup();
 		const id = await t.make();
