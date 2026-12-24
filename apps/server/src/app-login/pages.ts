@@ -145,6 +145,16 @@ export const heldPage = (app: string, host: string, held: Held): Page => ({
 				],
 });
 
+export const notLoadedPage = (app: string, host: string): Page => ({
+	status: 503,
+	title: `${app} cannot be opened yet`,
+	host,
+	lines: [
+		"Something about this address changed and the gateway has not loaded it yet. neod does not tell the app who you are before it has.",
+		"Try again in a moment. If it stays, look at the gateway in neod (Settings > Network).",
+	],
+});
+
 export const signOutPage = (app: string, host: string): Page => ({
 	status: 200,
 	title: `Sign out of ${app}?`,

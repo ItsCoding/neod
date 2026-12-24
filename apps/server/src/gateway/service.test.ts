@@ -18,7 +18,13 @@ import {
 	type HostAddresses,
 	type MockCaddy,
 } from "@neo/host";
-import { type Machine, NeoError, type TcpUpstream, VSCODE } from "@neo/shared";
+import {
+	type GatewayRoute,
+	type Machine,
+	NeoError,
+	type TcpUpstream,
+	VSCODE,
+} from "@neo/shared";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -937,6 +943,48 @@ describe("route auth and custom app routes (Desktop view)", () => {
 				gateway.setRouteAuth(id, "neo", { widen: true }),
 				`attempt ${attempt}`,
 			).rejects.toThrow(/still open/);
+	});
+
+	test("a moved address with sign-in is not in force until Caddy has loaded where it leads now", async () => {
+		probe = served();
+		const marks = new Map<string, string>();
+		const { gateway } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+			routeMark: (route) => marks.get(route.label) ?? "",
+		});
+		const address = {
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+		} as const;
+		await gateway.putRoute(address);
+		const { id } = gateway.routes()[0] as GatewayRoute;
+		await gateway.setRouteAuth(id, "login");
+		const route = () => gateway.routes()[0] as GatewayRoute;
+		expect(gateway.inForce(route())).toBe(true);
+		expect(gateway.applyFailed()).toBe(false);
+
+		const load = caddy.load.bind(caddy);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(
+			gateway.putRoute({
+				...address,
+				upstream: { ...UPSTREAM, port: UPSTREAM.port + 1 },
+			}),
+		).rejects.toThrow(/not in force.*Caddy refused/);
+		expect(gateway.inForce(route())).toBe(false);
+		expect(gateway.applyFailed()).toBe(true);
+		// the mark alone, with the address where it was: the same
+		caddy.load = load;
+		await gateway.apply();
+		expect(gateway.inForce(route())).toBe(true);
+		marks.set("notes", "another");
+		expect(gateway.inForce(route())).toBe(false);
+		// nothing of it changes what Caddy is given, and an apply still puts it in force
+		await gateway.apply();
+		expect(gateway.inForce(route())).toBe(true);
 	});
 
 	test("a machine's open address follows the machine to its new address beside one with sign-in", async () => {

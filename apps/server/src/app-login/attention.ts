@@ -7,13 +7,15 @@ import { clientOf } from "./clients.js";
 import { identityHeld } from "./settings.js";
 
 /**
- * The overview: the apps that are to be told who signed in and are held back, and that the pass cannot be signed
- * (`passUsable`, `PassKeys.usable`).
+ * The overview: the apps that are to be told who signed in and are held back, that the pass cannot be signed
+ * (`passUsable`, `PassKeys.usable`), and the addresses nobody is named at because the gateway did not load a change
+ * (`notLoaded`, given while the last apply failed).
  */
 export function appLoginAttention(
 	db: Db,
 	routes: readonly GatewayRoute[],
 	passUsable = true,
+	notLoaded?: (route: GatewayRoute) => boolean,
 ): AttentionItem[] {
 	const items: AttentionItem[] = [];
 	const told = (route: GatewayRoute) =>
@@ -26,6 +28,17 @@ export function appLoginAttention(
 			title: "Apps are told who signed in without the signed pass",
 			detail:
 				"neod cannot open the key that signs it. If secret.key is missing, on the server: sudo neo secrets recover, then sudo systemctl restart neo. Make a new key only if this notice stays: sudo neo app-login rotate-key --now.",
+			href: null,
+		});
+	for (const route of notLoaded
+		? routes.filter((r) => told(r) && notLoaded(r))
+		: [])
+		items.push({
+			id: `app-login-not-loaded:${route.id}`,
+			level: "warn",
+			title: `${route.label}: the app is not opened after the sign-in`,
+			detail:
+				"A change to this address is saved, but the gateway could not load it. neod does not tell the app who signed in until it has. Look at the gateway in Settings > Network.",
 			href: null,
 		});
 	for (const route of routes) {

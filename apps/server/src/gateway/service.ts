@@ -90,7 +90,7 @@ export const GATEWAY_DEFAULTS = {
  * What the loaded configuration asks for where a change should have got further: the value an address had before,
  * `new` for a name that it does not have at all, null when neod cannot tell.
  */
-type Running = RouteAuth | "new" | null;
+type Running = RouteAuth | "new" | "moved" | null;
 
 /**
  * The change is stored, but the gateway did not load it, so it is not in force yet. Not a refusal: a caller keeps what it
@@ -109,7 +109,9 @@ export class NotLiveError extends NeoError {
 					? "it still asks for the neod desktop only"
 					: running === "none"
 						? "the app is still open"
-						: null;
+						: running === "moved"
+							? "the change is not in force and neod names nobody to the app there until it is"
+							: null;
 		const why = applied.message ?? "Caddy did not load the configuration";
 		super(
 			"UNAVAILABLE",
@@ -129,6 +131,10 @@ export function onNotLive(log: (route: GatewayRoute) => void) {
 }
 
 export interface GatewayService {
+	/** Whether the gateway has loaded this address as it is now: where it leads and what `routeMark` says of it. */
+	inForce(route: GatewayRoute): boolean;
+	/** Whether the last apply did not get the configuration into Caddy. */
+	applyFailed(): boolean;
 	status(): Promise<GatewayStatus>;
 	routes(): GatewayRoute[];
 	/** Every route of one stack or machine, whatever its slot, sorted by label (empty when it has none). */
@@ -255,6 +261,8 @@ export interface GatewayDeps {
 	svcAuthSocket?: string;
 	/** The socket of the sign-in host `login.<zone>` (feature `app-login`); without it the zone has no sign-in host. */
 	appLoginSocket?: string;
+	/** What else of an address has to be loaded with it for it to be in force (`inForce`): the id its passes are made for. */
+	routeMark?: (route: GatewayRoute) => string;
 	/** Stacks with Sleep when idle, read on every apply (`sleep/service.ts`). */
 	sleep?: () => SleepInput | undefined;
 	/** Published panel origins that may frame a desktop-only app (same site only; the caller filters). Read on every apply. */
@@ -340,6 +348,8 @@ export class Gateway implements GatewayService {
 	private disabled = new Map<string, string>();
 	/** Routes narrowed since the last apply that worked: route id to what the loaded configuration asks for. */
 	private readonly unapplied = new Map<string, RouteAuth | "new">();
+	/** `#stateOf` of every address in the configuration that was last loaded, by route id; empty before the first load. */
+	private loaded = new Map<string, string>();
 	private retry: ReturnType<typeof setTimeout> | undefined;
 	/** Set by `stop()`: a probe that was in flight must not touch the database or schedule another one. */
 	private stopped = false;
@@ -406,6 +416,18 @@ export class Gateway implements GatewayService {
 		return this.policies.register(kind, check);
 	}
 
+	#stateOf(route: GatewayRoute): string {
+		return `${canonicalJson(route.upstream)}\n${this.deps.routeMark?.(route) ?? ""}`;
+	}
+
+	inForce(route: GatewayRoute): boolean {
+		return this.loaded.get(route.id) === this.#stateOf(route);
+	}
+
+	applyFailed(): boolean {
+		return this.lastApply?.ok === false;
+	}
+
 	async putRoute(input: {
 		owner: RouteOwner;
 		label: GatewayLabel;
@@ -465,7 +487,10 @@ export class Gateway implements GatewayService {
 				"CONFLICT",
 				`The name ${label.data} is already in use`,
 			);
-		const previous = this.store.byOwner(owner.data)?.auth;
+		const existing = this.store.byOwner(owner.data);
+		const previous = existing?.auth;
+		// before the put, which may give the address a new id for its passes
+		const stateBefore = existing ? this.#stateOf(existing) : null;
 		if (input.auth === "login") await this.assertLoginOffered(previous);
 		if (owner.data.kind === "machine")
 			this.#assertMachineNotOpened(owner.data, upstream.data, input.auth);
@@ -487,6 +512,15 @@ export class Gateway implements GatewayService {
 		// which does not stop the server from starting
 		if (running !== null && owner.data.kind !== "vscode")
 			throw new NotLiveError(route, running, applied);
+		// an address with sign-in that leads elsewhere now: the change is not there until Caddy has it
+		if (
+			!applied.ok &&
+			route.auth === "login" &&
+			stateBefore !== null &&
+			stateBefore !== this.#stateOf(route) &&
+			!this.inForce(route)
+		)
+			throw new NotLiveError(route, "moved", applied);
 		return route;
 	}
 
@@ -827,6 +861,12 @@ export class Gateway implements GatewayService {
 			// A route whose upstream no longer passes its owner's policy is left out (and reported), not served.
 			const all = this.store.list();
 			this.disabled = this.evaluateApps(all);
+			// read with the routes, before anything is waited for: what a load puts in force is what stood then
+			const made = new Map(
+				all
+					.filter((r) => !this.disabled.has(r.id))
+					.map((r) => [r.id, this.#stateOf(r)]),
+			);
 			const config = buildCaddyConfig({
 				names: settings.names,
 				listen: { lan: listen.lan, tailscale: listen.tailscale },
@@ -860,6 +900,7 @@ export class Gateway implements GatewayService {
 				.digest("hex");
 			if (!force && hash === this.lastHash) {
 				this.applied = listen;
+				this.loaded = made;
 				return { ok: true, changed: false, message: null };
 			}
 			await this.load(config, force);
@@ -875,6 +916,7 @@ export class Gateway implements GatewayService {
 			}
 			this.lastHash = hash;
 			this.applied = listen;
+			this.loaded = made;
 			if (this.pendingSince === null) this.pendingSince = at;
 			record(true, null);
 			try {
@@ -1085,6 +1127,7 @@ export class Gateway implements GatewayService {
 		this.lastHash = null;
 		this.lastProbe = null;
 		this.pendingSince = null;
+		this.loaded = new Map();
 		// Back to the bootstrap: the admin socket and nothing that listens.
 		await this.load(
 			{

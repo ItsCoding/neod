@@ -7,6 +7,7 @@ import {
 	expiredPage,
 	heldPage,
 	loopPage,
+	notLoadedPage,
 	oldBrowserPage,
 	type Page,
 	passkeyPage,
@@ -213,6 +214,13 @@ export function createGate(state: AppLoginState): LoginGate {
 					if (held) {
 						state.refuse("identity-held", request.ip, client.id);
 						return page(heldPage(client.name, request.host, held));
+					}
+					// the gateway may still lead where this address led before: what is meant for the new place stays here
+					if (state.inForce && !state.inForce(route)) {
+						if (isOpenPath(client.policy.openPaths, request.uri))
+							return allow();
+						state.refuse("not-loaded", request.ip, client.id);
+						return page(notLoadedPage(client.name, request.host));
 					}
 					return allow(await told(person, client, request.ip));
 				}

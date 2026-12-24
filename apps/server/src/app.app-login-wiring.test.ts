@@ -255,6 +255,24 @@ describe("with the feature app-login and no desktop", () => {
 			},
 		);
 		expect(payload.preferred_username).toBe("owner");
+
+		// the address leads elsewhere and the gateway has not loaded that: nobody is named to the app
+		new RouteStore(db, () => T0).put({
+			owner: { kind: "stack", id: "immich" },
+			label: "immich",
+			upstream: {
+				host: "172.30.1.3",
+				port: 80,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+			access: { kind: "any" },
+		});
+		const held = await atCheck(cookiesOf(done));
+		expect(held.status).toBe(503);
+		expect(held.body).toContain("has not loaded it yet");
+		expect(held.headers["remote-user"]).toBeUndefined();
+		expect(held.headers["x-neo-jwt-assertion"]).toBeUndefined();
 	}, 30_000);
 
 	test("a key that left the list is taken away at the start", async () => {

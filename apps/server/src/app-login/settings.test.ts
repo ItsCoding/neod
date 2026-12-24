@@ -270,6 +270,32 @@ describe("the ports that reach an app past the gateway", () => {
 		expect(appLoginAttention(d, [route("login")])).toEqual([]);
 	});
 
+	test("the overview names an address whose change the gateway has not loaded, where the app is told", () => {
+		const d = db();
+		addStack(d);
+		const route = {
+			id: "r1",
+			label: "paperless",
+			auth: "login",
+			owner,
+		} as never;
+		const tell = (tellApp: boolean) =>
+			saveClient(d, 1, owner, {
+				name: "Paperless",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp },
+				enabled: true,
+			});
+		tell(true);
+		// only while the last apply failed is this given at all
+		expect(appLoginAttention(d, [route], true)).toEqual([]);
+		expect(appLoginAttention(d, [route], true, () => false)).toEqual([]);
+		expect(appLoginAttention(d, [route], true, () => true)).toEqual([
+			expect.objectContaining({ id: "app-login-not-loaded:r1" }),
+		]);
+		tell(false);
+		expect(appLoginAttention(d, [route], true, () => true)).toEqual([]);
+	});
+
 	test("the overview says so when neod cannot sign", () => {
 		const d = db();
 		addStack(d);

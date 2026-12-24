@@ -62,6 +62,10 @@ desktop-only or open: the release before this one cannot read them.
 | `Remote-Groups` | `owner` |
 | `X-Neo-Jwt-Assertion` | the signed pass, see below |
 
+After something about an address changes (it leads elsewhere, or was taken away and added again), neod names nobody
+to the app there until the gateway has loaded the change. That is a moment; if the gateway cannot load it, the address does
+not open for a signed-in visitor and the overview says so.
+
 Header values are printable ASCII. In a name, control characters are dropped, and every byte of UTF-8 outside space to `~`,
 and `%` itself, is written as `%XX`: percent-decoding gives the name back.
 
