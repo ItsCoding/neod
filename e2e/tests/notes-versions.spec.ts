@@ -211,6 +211,48 @@ test.describe("Notes page versions", () => {
 		).toContainText("1 kept version (1 of them named)");
 	});
 
+	test("after pasting lines and editing one, only that one is shown as changed", async ({
+		page,
+		server,
+	}) => {
+		const { keepNow } = await start(page, server, "Pasted");
+		await write(page, "x");
+		// Lines from another program, pasted as text.
+		await page.evaluate(() => {
+			document.addEventListener(
+				"copy",
+				(event) => {
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					event.clipboardData?.setData(
+						"text/plain",
+						"first line\nsecond line\nthird line",
+					);
+				},
+				{ capture: true, once: true },
+			);
+		});
+		await page.keyboard.press("Control+a");
+		await page.keyboard.press("Control+c");
+		await page.keyboard.press("Control+v");
+		await expect(editor(page)).toContainText("third line");
+		await synced(page);
+		await keepNow("pasted");
+		await caretAtStart(page, "second line");
+		await page.keyboard.type("edited ");
+		await synced(page);
+
+		await openHistory(page);
+		await history(page).getByRole("button", { name: "pasted" }).click();
+		await bar(page).getByRole("button", { name: "Changes" }).click();
+		const changes = page.getByRole("region", { name: "Changes" });
+		await expect(changes).toContainText("edited second line");
+		// The words that came are marked, and no block is marked as changed.
+		await expect(changes.locator("ins")).toHaveCount(1);
+		await expect(changes.locator("ins")).toContainText("edited");
+		await expect(changes.locator(".nt-diff.is-changed")).toHaveCount(0);
+	});
+
 	test("elements of a later neod stay through cut, paste, a drag and a reload", async ({
 		page,
 		server,
