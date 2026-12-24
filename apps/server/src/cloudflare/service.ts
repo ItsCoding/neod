@@ -39,7 +39,7 @@ import {
 } from "../app-login/public-tell.js";
 import type { Db } from "../db/open.js";
 import { appPublic, publicHostname } from "../db/schema.js";
-import type { AllowOpening } from "../gateway/routes.js";
+import { type AllowOpening, askedOnce } from "../gateway/routes.js";
 import type { SecretStore } from "../secrets/store.js";
 import * as access from "./access.js";
 import { createJwtVerifier, type JwtVerifier } from "./access-jwt.js";
@@ -1343,7 +1343,9 @@ export class CloudflareService {
 				enabled: input.enabled ?? row.enabled,
 				tellApp: input.tellApp ?? before.tellApp,
 			};
-			this.checkPublic(after, before, opening.allow);
+			// looked at twice (below); the password step counts once
+			const allow = askedOnce(opening.allow);
+			this.checkPublic(after, before, allow);
 			const tell =
 				input.tellApp === undefined
 					? null
@@ -1391,17 +1393,19 @@ export class CloudflareService {
 				machineScheme: row.machineScheme,
 				machineTlsInsecure: row.machineTlsInsecure,
 			};
+			if (input.service !== undefined && this.o.services) {
+				const stack = row.stackId ? this.o.stacks.byId(row.stackId) : null;
+				const have = stack ? await this.o.services(stack.name).catch(fail) : [];
+				if (!have.includes(input.service))
+					throw new NeoError(
+						"INVALID",
+						`The stack has no service named ${input.service}`,
+					);
+			}
+			// Once more, with no wait left before the first write: the sign-in may have been switched on since.
+			this.checkPublic(after, before, allow);
 			try {
 				if (input.service !== undefined || input.port !== undefined) {
-					if (input.service !== undefined && this.o.services) {
-						const stack = row.stackId ? this.o.stacks.byId(row.stackId) : null;
-						const have = stack ? await this.o.services(stack.name) : [];
-						if (!have.includes(input.service))
-							throw new NeoError(
-								"INVALID",
-								`The stack has no service named ${input.service}`,
-							);
-					}
 					this.o.db.transaction(() => {
 						this.setRow(row.id, {
 							service: input.service ?? row.service,

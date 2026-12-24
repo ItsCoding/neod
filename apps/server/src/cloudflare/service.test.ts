@@ -7,7 +7,13 @@ import {
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { publicHostname, sealedSecret, setting } from "../db/schema.js";
+import {
+	publicHostname,
+	sealedSecret,
+	setting,
+	stack,
+	stackExposure,
+} from "../db/schema.js";
 import { SecretStore } from "../secrets/store.js";
 import {
 	CloudflareService,
@@ -453,6 +459,48 @@ describe("public hostnames", () => {
 			`blog.${BASE}`,
 			`zeta.${BASE}`,
 		]);
+	});
+
+	test("a sign-in switched on while a change waits is looked at before anything is written", async () => {
+		db.insert(stack)
+			.values({
+				id: "stack000001a",
+				name: "blog",
+				sourceKind: "inline",
+				source: {},
+				tags: [],
+				autoDeploy: {},
+				restartPolicy: "unless-stopped",
+				hooks: [],
+				limits: {},
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		const view = await svc.addHostname("blog", spec("blog"));
+		svc.stop();
+		svc = build({
+			// the change asks Docker for the stack's services; meanwhile the owner asks for sign-in at home
+			services: async () => {
+				db.insert(stackExposure)
+					.values({
+						id: "home",
+						stackId: "stack000001a",
+						label: "home",
+						service: "api",
+						port: 8080,
+						access: { kind: "any" },
+						auth: "login",
+						updatedAt: 1,
+					})
+					.run();
+				return ["web", "api"];
+			},
+		});
+		await expect(
+			svc.updateHostname({ id: view.id, service: "api" }),
+		).rejects.toThrow(/asks for sign-in with neod/);
+		expect(db.select().from(publicHostname).get()?.service).toBe("web");
 	});
 
 	test("adding and disabling a hostname hands the new tunnel input to Caddy", async () => {
