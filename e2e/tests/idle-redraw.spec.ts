@@ -363,10 +363,15 @@ test("idle: what mounts while the window is unfocused is visible and on screen (
 			running: 0,
 		});
 	}
+	// the bar of unknown progress has no sweep while idle: it is full and dimmed, so that it does not read as progress
 	const bar = await state("#m-bar > i");
 	expect(bar.inParent).toBe(true);
 	expect(bar.running).toBe(0);
-	expect(bar.opacity).toBe("1");
+	expect(bar.opacity).toBe("0.55");
+	const fill = await page
+		.locator("#m-bar > i")
+		.evaluate((el) => el.getBoundingClientRect().width);
+	expect(fill).toBeCloseTo(200, 0);
 	await expect(html).toHaveAttribute("data-idle", "");
 });
 

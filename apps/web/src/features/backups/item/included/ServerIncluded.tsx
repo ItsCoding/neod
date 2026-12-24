@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Switch } from "@/components/ui/fields";
+import { useKeepMounted } from "@/lib/window";
 import { useConfigChange, useItemConfig } from "../../queries";
 import { RemoteFolderPicker } from "../../servers/RemoteFolderPicker";
 import { LoadError } from "../../shell/parts";
@@ -326,6 +327,7 @@ function CommandsCard({
 	const problem = check(before) ?? check(after);
 	const dirty =
 		before !== (commands.before ?? "") || after !== (commands.after ?? "");
+	useKeepMounted(dirty);
 	return (
 		<Card
 			title="Commands on the server"

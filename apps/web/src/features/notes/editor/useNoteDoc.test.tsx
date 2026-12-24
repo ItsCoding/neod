@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { keptApp } from "@/test/kept-app";
 import type { SocketLike } from "./collab";
 import { CONNECT_TIMEOUT_MS, useNoteDoc } from "./useNoteDoc";
 
@@ -20,6 +21,15 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("useNoteDoc", () => {
+	it("keeps its phone app mounted while the note is not synced", () => {
+		const createSocket = vi.fn(hanging);
+		const { Kept, held } = keptApp();
+		renderHook(() => useNoteDoc("n00000000001", { createSocket }), {
+			wrapper: Kept,
+		});
+		expect(held()).toBe(true);
+	});
+
 	it("reports a connection that does not open within 15 s, and Try again starts a new one", async () => {
 		const createSocket = vi.fn(hanging);
 		const { result } = renderHook(() =>

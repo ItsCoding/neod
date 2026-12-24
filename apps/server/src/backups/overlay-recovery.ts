@@ -33,6 +33,8 @@ export interface OverlayRecovery {
 	skipped: string[];
 	/** Layers no machine uses that something was written into: never removed. */
 	kept: string[];
+	/** Layers kept because these machines' disk files cannot all be read: one of them may lean on the layer. */
+	unread: { volume: string; machines: string[] }[];
 }
 
 export async function recoverBackupOverlays(
@@ -43,6 +45,7 @@ export async function recoverBackupOverlays(
 		failed: [],
 		skipped: [],
 		kept: [],
+		unread: [],
 	};
 	const found = await deps.driver.backupOverlays();
 	/** The job of a layer is over (or the job store does not know it any more): nobody else will merge it. */
@@ -67,6 +70,8 @@ export async function recoverBackupOverlays(
 						volume,
 					});
 				else if (result === "data") out.kept.push(volume);
+				else if (typeof result === "object")
+					out.unread.push({ volume, machines: result.unread });
 				else if (result === "empty") {
 					deps.unused.set(volume, since ?? deps.clock());
 					waiting.add(volume);
@@ -109,11 +114,12 @@ export async function recoverBackupOverlays(
 		}
 	}
 	// a merge takes all the layers of its run, also one that was judged before it
-	if (out.merged.length > 0 && out.kept.length > 0) {
+	if (out.merged.length > 0 && out.kept.length + out.unread.length > 0) {
 		const there = new Set(
 			(await deps.driver.backupOverlays()).map((f) => f.volume),
 		);
 		out.kept = out.kept.filter((volume) => there.has(volume));
+		out.unread = out.unread.filter((u) => there.has(u.volume));
 	}
 	// used, busy, gone or not looked at this time: the wait starts over
 	for (const volume of [...deps.unused.keys()])

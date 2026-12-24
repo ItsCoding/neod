@@ -1,6 +1,6 @@
 import { chmod, mkdir, rm, statfs, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import type { HelperClient, VmDriver } from "@neo/host";
+import { type HelperClient, OwnerStep, type VmDriver } from "@neo/host";
 import {
 	type BackupManifest,
 	type FirmwareReadResult,
@@ -239,8 +239,8 @@ export async function runStreamBackup(
 			if (mergeFailure)
 				throw new NeoError(
 					"UNAVAILABLE",
-					// a CONFLICT asks the owner to do something, in commands a job's message would cut: Home has room for them
-					mergeFailure instanceof NeoError && mergeFailure.code === "CONFLICT"
+					// commands for the owner would be cut in a job's message: Home has room for them, and shows the refusal
+					mergeFailure instanceof OwnerStep
 						? "The backup was read, but the machine's disks could not be merged. Home says why and what to do"
 						: `The backup was read, but merging the machine's disks failed: ${reason(mergeFailure)}. neod tries again within the hour`,
 				);

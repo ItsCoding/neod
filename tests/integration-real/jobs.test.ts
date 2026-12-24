@@ -83,6 +83,8 @@ describe.skipIf(skipRealHost)("job runner on a real host", () => {
 	const unitActive = (id: string) =>
 		run(["systemctl", "is-active", `neo-job-${id}.service`]).out.trim() ===
 		"active";
+	/** What the server last said about a job, for the message of a wait that timed out. */
+	let lastJob = "";
 	const getJob = (id: string): JobBody | null => {
 		const r = run([
 			"curl",
@@ -96,6 +98,7 @@ describe.skipIf(skipRealHost)("job runner on a real host", () => {
 			`input=${JSON.stringify({ id })}`,
 			"http://127.0.0.1:8080/trpc/jobs.get",
 		]);
+		lastJob = r.out.slice(0, 600);
 		try {
 			return JSON.parse(r.out).result.data as JobBody;
 		} catch {
@@ -112,7 +115,9 @@ describe.skipIf(skipRealHost)("job runner on a real host", () => {
 			const value = probe();
 			if (value) return value;
 			if (Date.now() > deadline)
-				throw new Error(`timed out waiting for ${what}`);
+				throw new Error(
+					`timed out waiting for ${what}; last job answer: ${lastJob}`,
+				);
 			await sleep(500);
 		}
 	}

@@ -58,8 +58,10 @@ layer that no machine uses is removed only if nothing was ever written into it, 
 One that holds data is kept, and Home says "A backup layer no machine uses holds data". It holds what was written during a
 backup. Often it is a copy that was merged already (neod was stopped before it removed the file, or libvirt could not say
 what another machine uses), but neod cannot tell, so **do not delete it**. Do not merge it by hand either: once the disk
-under it has been used again, merging it damages that disk. If something you made while that backup ran is missing, shut the
-machine down so that its disk changes no further, and get help before you do anything with the file.
+under it has been used again, merging it damages that disk. If something you made while that backup ran is missing, shut down
+the machine whose disk the file name starts with, so that its disk changes no further, and get help before you do anything
+with the file. While a machine has a disk file that neod cannot follow to its end (one in no libvirt storage pool, or one that
+is gone), neod removes no layer: any of them could lie under it. Home names the machine.
 When libvirt cannot say which layers were left behind, Home says "neod cannot look for backup layers that were left behind".
 
 Do not take or delete snapshots of a machine by hand while it is being backed up. neod does not merge a layer that such a

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { Readable } from "node:stream";
 import {
 	isDockerImageRef,
 	isLocalImageRef,
@@ -48,6 +49,14 @@ import type {
 const PROJECT_LABEL = "com.docker.compose.project";
 const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const LABEL_KEY = /^[a-zA-Z0-9][a-zA-Z0-9_./-]{0,127}$/;
+
+/**
+ * Closes the output of a `docker run` client that was told to stop. The client passes SIGTERM on to its container and stays
+ * until all output is written, so one whose reader has stopped would stay for ever.
+ */
+const closeOutput = (child: { stdout: NodeJS.ReadableStream }): void => {
+	(child.stdout as Readable).destroy();
+};
 
 const lines = (text: string): string[] =>
 	text
@@ -601,7 +610,10 @@ export function createRealDocker(
 			const end = () => {
 				child.kill();
 				remove();
-				setTimeout(remove, 2000).unref();
+				setTimeout(() => {
+					remove();
+					closeOutput(child);
+				}, 2000).unref();
 			};
 			let stopping = false;
 			return {
@@ -646,7 +658,10 @@ export function createRealDocker(
 				kill() {
 					child.kill();
 					remove();
-					setTimeout(remove, 2000).unref();
+					setTimeout(() => {
+						remove();
+						closeOutput(child);
+					}, 2000).unref();
 				},
 			};
 		},

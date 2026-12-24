@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { RetryButton } from "@/components/ui/retry-button";
 import { offerPrefill } from "@/features/docker/wizard/prefill";
+import { useKeepMounted } from "@/lib/window";
 import { useCatalogApp, useCatalogContext, useStackNames } from "../queries";
 import { StoreShell } from "../StoreShell";
 import { appHref, setupOptions } from "../store-model";
@@ -116,6 +117,10 @@ function Manual({ app, taken }: { app: CatalogApp; taken: readonly string[] }) {
 	);
 }
 
+/** What the owner put in, to compare: a field typed and erased again counts as never filled. */
+const entered = (state: ReturnType<typeof initialState>) =>
+	JSON.stringify(state, (_key, value) => (value === "" ? undefined : value));
+
 function Steps({
 	ctx,
 	setup,
@@ -124,9 +129,12 @@ function Steps({
 	setup: string | undefined;
 }) {
 	const go = useGo();
-	const [state, update] = useState(() => initialState(ctx.app, ctx.taken));
+	const [first] = useState(() => initialState(ctx.app, ctx.taken));
+	const [state, update] = useState(first);
 	const [index, setIndex] = useState(0);
 	const [installed, setInstalled] = useState<Installed | null>(null);
+	// What was typed or chosen, passwords included, is in this component's memory only: it is lost with it.
+	useKeepMounted(!installed && entered(state) !== entered(first));
 	const step = STEPS[index] ?? STEPS[0];
 	if (!step) return null;
 	const [title, sub] = HEADINGS[step.id](ctx.app);

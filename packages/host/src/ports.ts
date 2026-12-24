@@ -979,12 +979,15 @@ export interface VmDriver {
 	/**
 	 * Removes a layer no machine uses, only when libvirt says so now, no snapshot call can still be running and nothing
 	 * was ever written into it: "data" (kept, something was written), "used", "busy" (libvirt works on a machine: look
-	 * again later), "empty" (it could go; asked with `remove: false`) or "removed".
+	 * again later), "empty" (it could go; asked with `remove: false`) or "removed". `unread`: machines with a disk whose
+	 * files cannot be followed to the end, so that nothing can say the layer is unused (kept, data or not).
 	 */
 	removeBackupLayer(
 		volume: string,
 		opts: { remove: boolean },
-	): Promise<"data" | "used" | "busy" | "empty" | "removed">;
+	): Promise<
+		"data" | "used" | "busy" | "empty" | "removed" | { unread: string[] }
+	>;
 	updateHardware(name: string, patch: HardwarePatch): Promise<HardwareResult>;
 	expandDisk(name: string, target: string, newBytes: number): Promise<void>;
 	/** Makes a new qcow2 volume and attaches it (live too, for a running machine); `claim` is told its name before it is made. */

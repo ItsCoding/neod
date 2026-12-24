@@ -402,7 +402,7 @@ describe("layers a backup left behind", () => {
 			id: `vm-backup-layer-kept:${STRAY}`,
 			level: "warn",
 			title: "A backup layer no machine uses holds data",
-			detail: `${STRAY} in the machine pool holds what was written during a backup, and no machine uses it. Often it was merged already, but neod cannot tell, so it keeps it. Do not delete it. If something you made while that backup ran is missing, shut that machine down now, so that its disk changes no further, and get help before you do anything with the file`,
+			detail: `${STRAY} in the machine pool holds what was written during a backup, and no machine uses it. Often it was merged already, but neod cannot tell, so it keeps it. Do not delete it. If something you made while that backup ran is missing, shut down the machine whose disk the file name starts with, so that its disk changes no further, and get help before you do anything with the file`,
 			href: "/backups",
 		});
 		// no way to lose the only copy of anything is offered
@@ -415,6 +415,26 @@ describe("layers a backup left behind", () => {
 		remove.mockResolvedValue("used");
 		await rig.backups.recoverOverlays();
 		expect(items()).not.toContain(`vm-backup-layer-kept:${STRAY}`);
+	});
+
+	test("is not called unused while a machine's files cannot all be read", async () => {
+		await setup();
+		await rig.vm.createVolume("neo-vms", STRAY, GIB, "qcow2");
+		const remove = vi
+			.spyOn(rig.vm, "removeBackupLayer")
+			.mockResolvedValue({ unread: ["own-box", "other box"] });
+		await rig.backups.recoverOverlays();
+		expect(rig.backups.attention()).toContainEqual({
+			id: `vm-backup-layer-unread:${STRAY}`,
+			level: "warn",
+			title: "A backup layer is kept: neod cannot read all disk files",
+			detail: `neod cannot follow the disk files of own-box, other box to their end, so it cannot tell whether ${STRAY} is in use, and keeps it. Do not delete it. neod looks again every hour; a disk file outside its VM pool can be read when it lies in a libvirt storage pool`,
+			href: "/backups",
+		});
+		expect(items()).not.toContain(`vm-backup-layer-kept:${STRAY}`);
+		remove.mockResolvedValue("used");
+		await rig.backups.recoverOverlays();
+		expect(items()).not.toContain(`vm-backup-layer-unread:${STRAY}`);
 	});
 
 	test("are looked for again after a minute when libvirt could not say", async () => {

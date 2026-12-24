@@ -116,6 +116,26 @@ describe("the included tab of a container", () => {
 		).toBeTruthy();
 	});
 
+	it("keeps a typed command on the phone: the dock icon does not leave it", async () => {
+		const user = userEvent.setup();
+		renderNative(`/backups/item/${CONTAINER.id}/included`, {
+			device: "phone",
+			features: FEATURES,
+		});
+		const before = await screen.findByLabelText(/Before the backup/);
+		await user.type(before, "sync");
+		await user.click(
+			within(screen.getByRole("navigation", { name: "Dock" })).getByRole(
+				"button",
+				{ name: "Backups" },
+			),
+		);
+		expect(
+			await screen.findByText("This screen has unsaved work"),
+		).toBeTruthy();
+		expect((before as HTMLInputElement).value).toBe("sync");
+	});
+
 	it("a switch sends the container's configuration as it is, with its kind", async () => {
 		const user = userEvent.setup();
 		await open();

@@ -117,6 +117,8 @@ class State:
             "isFavorite": favorite,
             "visibility": visibility,
             "exifInfo": {"dateTimeOriginal": date},
+            # the real Immich sends `null` for an asset that is in no stack; a test of one without the field pops it
+            "stack": None,
         }
         return ident
 
@@ -207,7 +209,7 @@ class State:
             if method == "DELETE":
                 for i in stack["assetIds"]:
                     if i in self.assets:
-                        self.assets[i].pop("stack", None)
+                        self.assets[i]["stack"] = None
                 self.stacks.pop(stack["id"])
                 return send(204)
             return send(200, {"id": stack["id"], "primaryAssetId": stack["primaryAssetId"], "assets": [{"id": i} for i in stack["assetIds"]]})

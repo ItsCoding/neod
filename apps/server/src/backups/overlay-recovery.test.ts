@@ -79,6 +79,7 @@ describe("recoverBackupOverlays", () => {
 				failed: [],
 				skipped: [],
 				kept: [],
+				unread: [],
 			});
 			expect(w.calls).toEqual([]);
 		}
@@ -98,6 +99,7 @@ describe("recoverBackupOverlays", () => {
 			failed: [],
 			skipped: [],
 			kept: [],
+			unread: [],
 		});
 		expect(w.calls).toEqual([
 			"hold web",
@@ -184,6 +186,7 @@ describe("recoverBackupOverlays", () => {
 			failed: [],
 			skipped: ["web"],
 			kept: [],
+			unread: [],
 		});
 		expect(w.calls).toEqual([]);
 	});
@@ -198,6 +201,7 @@ describe("recoverBackupOverlays", () => {
 			failed: [{ machine: "web", reason: "block job failed" }],
 			skipped: [],
 			kept: [],
+			unread: [],
 		});
 		expect(w.calls).toContain("release web");
 	});

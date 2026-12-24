@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { formatDate } from "@/lib/format";
+import { useKeepMounted } from "@/lib/window";
 import { useMemoryList, useMemoryMutations } from "./data";
 import { memoryCountText, memoryProblem, visibleMemories } from "./logic";
 
@@ -23,6 +24,12 @@ export function MemoryPane({ openChat }: { openChat(id: string): void }) {
 	const [failure, setFailure] = useState<string | null>(null);
 
 	const entries = list.data ?? [];
+	// a new memory, or a changed one, that is typed and not saved
+	useKeepMounted(
+		draft.trim() !== "" ||
+			(editing !== null &&
+				editing.text !== entries.find((e) => e.id === editing.id)?.text),
+	);
 	const shown = visibleMemories(entries, query);
 
 	const fail = (cause: unknown) =>
