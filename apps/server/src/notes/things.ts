@@ -47,6 +47,14 @@ interface Read {
 	list: Promise<PartThing[] | null>;
 }
 
+/** A list to answer from; `age` in seconds when it is not the answer of the read that runs, but the one before. */
+interface Known {
+	list: PartThing[];
+	age?: number;
+}
+
+const aged = (age: number | undefined) => (age === undefined ? {} : { age });
+
 export function createThings(options: {
 	parts: ThingParts;
 	clock: () => number;
@@ -62,9 +70,11 @@ export function createThings(options: {
 		onError,
 	} = options;
 	const reads = new Map<ThingKind, Read>();
+	/** The last list a part gave, for while its next read is late. */
+	const last = new Map<ThingKind, { at: number; list: PartThing[] }>();
 
 	/** The list of a kind, or null when it cannot be had now. A part that is still reading is never asked twice. */
-	async function listOf(kind: ThingKind): Promise<PartThing[] | null> {
+	async function listOf(kind: ThingKind): Promise<Known | null> {
 		const part = parts[kind];
 		if (!part) return null;
 		let read = reads.get(kind);
@@ -73,7 +83,13 @@ export function createThings(options: {
 				at: clock(),
 				done: false,
 				list: (async () => part())()
+					.then((list) => {
+						last.set(kind, { at: clock(), list });
+						return list;
+					})
 					.catch((error: unknown) => {
+						// A part that says it cannot read is believed: the old list is not shown any more.
+						last.delete(kind);
 						onError?.(kind, error);
 						return null;
 					})
@@ -86,11 +102,16 @@ export function createThings(options: {
 			read = next;
 		}
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const late = new Promise<null>((resolve) => {
-			timer = setTimeout(() => resolve(null), timeoutMs);
+		const late = new Promise<"late">((resolve) => {
+			timer = setTimeout(() => resolve("late"), timeoutMs);
 		});
 		try {
-			return await Promise.race([read.list, late]);
+			const list = await Promise.race([read.list, late]);
+			if (list !== "late") return list && { list };
+			const before = last.get(kind);
+			return before
+				? { list: before.list, age: Math.round((clock() - before.at) / 1000) }
+				: null;
 		} finally {
 			clearTimeout(timer);
 		}
@@ -118,8 +139,14 @@ export function createThings(options: {
 			const lists = new Map(
 				await Promise.all(
 					wanted.map(async (kind) => {
-						const list = await listOf(kind);
-						return [kind, list && new Map(list.map((t) => [t.id, t]))] as const;
+						const known = await listOf(kind);
+						return [
+							kind,
+							known && {
+								age: known.age,
+								things: new Map(known.list.map((t) => [t.id, t])),
+							},
+						] as const;
 					}),
 				),
 			);
@@ -133,10 +160,12 @@ export function createThings(options: {
 						"unknown",
 						parts[ref.kind] ? "Unknown" : "Not available",
 					);
-				const found = list.get(ref.id);
-				return found
-					? { kind: ref.kind, ...found }
-					: without(ref, "gone", "No longer there");
+				const found = list.things.get(ref.id);
+				if (found) return { kind: ref.kind, ...found, ...aged(list.age) };
+				// An old list cannot say that something is gone: it may be newer than the list.
+				return list.age === undefined
+					? without(ref, "gone", "No longer there")
+					: without(ref, "unknown", "Unknown");
 			});
 		},
 
@@ -148,11 +177,12 @@ export function createThings(options: {
 			const needle = query.trim().toLocaleLowerCase("en");
 			const found = await Promise.all(
 				open.map(async (kind) => {
-					const list = await listOf(kind);
+					const known = await listOf(kind);
 					return {
 						kind,
+						age: known?.age,
 						list:
-							list?.filter((t) =>
+							known?.list.filter((t) =>
 								t.name.toLocaleLowerCase("en").includes(needle),
 							) ?? null,
 					};
@@ -171,8 +201,10 @@ export function createThings(options: {
 				}
 			}
 			return {
-				things: found.flatMap(({ kind, list }, i) =>
-					(list ?? []).slice(0, take[i]).map((t) => ({ kind, ...t })),
+				things: found.flatMap(({ kind, list, age }, i) =>
+					(list ?? [])
+						.slice(0, take[i])
+						.map((t) => ({ kind, ...t, ...aged(age) })),
 				),
 				hidden: asked.filter((kind) => hidden.has(kind)),
 				unavailable: found.filter((f) => f.list === null).map((f) => f.kind),

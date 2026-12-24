@@ -14,7 +14,7 @@ import type { AppServices } from "../context.js";
 import type { Db } from "../db/open.js";
 import { LookStore } from "../look/store.js";
 import { isElsewhere } from "../stacks/boxes.js";
-import { deriveState } from "../stacks/service.js";
+import type { StackService } from "../stacks/service.js";
 import type { PartThing, ThingParts } from "./things.js";
 
 // Where `things.ts` gets each kind from. Everything here reads what a part of neod already knows: no share is asked (their last
@@ -105,6 +105,35 @@ const thing = (
 	href: string | null,
 ): PartThing => ({ id, name, state, word, href });
 
+type Containers = Awaited<ReturnType<HostDrivers["docker"]["containers"]>>;
+
+/**
+ * This server's stacks as the Docker app's list has them, from containers already read: the list's own code, on a stack
+ * service that is told there are no live numbers, so that `docker stats` is never run. It shares everything else (jobs,
+ * restarts seen, sleep, waiting for a NAS). Stacks on other computers are left out: nobody is asked about them.
+ */
+function hereWithoutStats(
+	stacks: StackService,
+	rows: ReturnType<StackService["store"]["list"]>,
+	containers: Containers,
+): Promise<Stack[]> {
+	const { opts } = stacks as unknown as {
+		opts: { docker: HostDrivers["docker"] };
+	};
+	const quiet = Object.create(stacks, {
+		opts: {
+			value: {
+				...opts,
+				docker: {
+					containers: async () => containers,
+					stats: async () => [],
+				},
+			},
+		},
+	}) as { views(rows: unknown[]): Promise<Stack[]> };
+	return quiet.views(rows.filter((r) => !isElsewhere(r)));
+}
+
 const machineHref = (name: string) => `/machines/${encodeURIComponent(name)}`;
 const stackHref = (name: string) => `/docker/${encodeURIComponent(name)}`;
 
@@ -146,42 +175,34 @@ export function thingParts(
 			const rows = stacks.store.list();
 			const named = (id: string, name: string, state: State) =>
 				thing(id, name, state, stackHref(name));
-			// The stack list reads a Docker that does not answer as "everything is stopped": ask it first.
-			let containers: Awaited<ReturnType<HostDrivers["docker"]["containers"]>>;
+			// One read of the containers for all of it. The stack list reads a Docker that does not answer as "everything is
+			// stopped": so ask first.
+			let containers: Containers;
 			try {
 				containers = await deps.host.docker.containers({ all: true });
 			} catch {
 				return rows.map((r) => named(r.id, r.name, ["unknown", "Unknown"]));
 			}
-			// With a stack on another computer the list would ask that computer: then only this server's are worked out here.
-			if (!rows.some(isElsewhere))
-				return (await stacks.list()).map((s) =>
-					named(
-						s.id,
-						s.name,
-						s.sleep?.state === "asleep"
+			const states = new Map(
+				(await hereWithoutStats(stacks, rows, containers)).map((s) => [
+					s.id,
+					s,
+				]),
+			);
+			return rows.map((r) => {
+				const s = states.get(r.id);
+				return named(
+					r.id,
+					r.name,
+					!s
+						? ["unknown", "On another computer"]
+						: s.sleep?.state === "asleep"
 							? s.sleep.failed
 								? ["failed", "Wake failed"]
 								: ["stopped", "Asleep"]
 							: STACK[s.state],
-					),
 				);
-			return rows.map((r) =>
-				named(
-					r.id,
-					r.name,
-					isElsewhere(r)
-						? ["unknown", "On another computer"]
-						: STACK[
-								deriveState(
-									containers
-										.filter((c) => c.project === r.name)
-										.map((c) => ({ state: c.state, restarts10m: 0 })),
-									null,
-								)
-							],
-				),
-			);
+			});
 		};
 
 	if (services.dockerServices)

@@ -51,6 +51,8 @@ export interface NotesThing {
 	word: string;
 	/** Where "Open" leads; null when there is nothing to open. */
 	href: string | null;
+	/** Seconds since this was read; only when the newest read has not answered in time. */
+	age?: number;
 }
 
 export interface NotesThingsFound {

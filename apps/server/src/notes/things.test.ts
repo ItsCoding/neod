@@ -117,6 +117,35 @@ describe("status", () => {
 		expect(read).toHaveBeenCalledTimes(2);
 		expect(hang).toHaveBeenCalledTimes(1);
 	});
+
+	it("answers a late read with the last known list and its age, and says nothing of what that list lacks", async () => {
+		const clock = { now: 1_000 };
+		let hang = false;
+		const things = feed(
+			{
+				stack: () =>
+					hang
+						? new Promise<never>(() => {})
+						: Promise.resolve([item("s1", "media")]),
+			},
+			clock,
+		);
+		const refs = [
+			{ kind: "stack" as const, id: "s1" },
+			{ kind: "stack" as const, id: "new" },
+		];
+		await things.status(refs, NONE);
+		hang = true;
+		clock.now += 12_000;
+		expect(await things.status(refs, NONE)).toEqual([
+			{ kind: "stack", ...item("s1", "media"), age: 12 },
+			expect.objectContaining({ id: "new", state: "unknown" }),
+		]);
+		expect(await things.search({ query: "" }, NONE)).toMatchObject({
+			things: [{ id: "s1", age: 12 }],
+			unavailable: [],
+		});
+	});
 });
 
 describe("search", () => {
