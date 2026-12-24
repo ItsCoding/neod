@@ -1848,7 +1848,7 @@ async function sayNeither(env: MoveEnv, row: OriginalRow): Promise<string> {
 
 /** The same while a box does not answer and the copy cannot be counted on (`MoveFacts.copyGone`). */
 const maybeNeither = (env: MoveEnv, row: OriginalRow): string =>
-	`A box does not answer now. The copy on ${env.to.label} was being deleted or is gone, so ${row.name} may be on neither box. neod looks again when the box answers; "Go back" in Machines then brings the original back`;
+	`A box does not answer now. The copy on ${env.to.label} was being deleted or is gone, so ${row.name} may be on neither box. neod looks again when the box answers; "Go back" in Machines then brings the original back if all its disks are still there`;
 
 /** What Home says of a finished move whose machine no box defines, or may not define (null: one does, or nothing speaks against it). */
 export async function onNeither(

@@ -291,7 +291,7 @@ describe.each([
 			const { choices, refused, seen } = await plan();
 			expect(choices).toEqual([]);
 			expect(refused).toMatch(
-				/on neither box, and there is no copy to keep\. .*when both boxes answer, "Go back" in Machines brings it back/,
+				/on neither box, and there is no copy to keep\. .*when both boxes answer, "Go back" in Machines brings it back if all its disks are still there/,
 			);
 			await expect(
 				settleStuckMove(m.startDeps, {
@@ -359,7 +359,11 @@ describe("a finished move whose machine no box defines", () => {
 			`${MV} is on neither box`,
 		);
 		await boxTwo("away");
-		await asks(/may be on neither box/, `${MV} may be on neither box`);
+		// nobody looked at the original just now: nothing is promised about it
+		await asks(
+			/may be on neither box\. .*"Go back" in Machines then brings the original back if all its disks are still there$/,
+			`${MV} may be on neither box`,
+		);
 		restart();
 		await asks(/may be on neither box/, `${MV} may be on neither box`);
 		await boxTwo("back");

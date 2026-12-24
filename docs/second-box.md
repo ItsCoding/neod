@@ -514,8 +514,8 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
   Choose **Go back** again in Machines, or, while the copy is still there, keep it with **Settle this move**, "Keep it on (box)".
   That also works while the box is away, and does not call it gone for good. Once neod has begun to delete the copy, or did not find
   it any more, "Keep it" is not offered: the machine may be on neither box. Home says so until a box has it again, also while a box is
-  away and after a restart. **Go back** brings the original back when both boxes answer. It also deletes what is left of the copy's
-  disks: Home and the dialog name them and say when they were written since the move, and "Settle this move" keeps them. The same
+  away and after a restart. **Go back** brings the original back when both boxes answer and all of the original's disks are still
+  there. It also deletes what is left of the copy's disks: Home and the dialog name them and say when they were written since the move, and "Settle this move" keeps them. The same
   notice comes when you deleted the moved machine yourself and its original is still kept. After a restart of neod in the middle, neod
   goes on only when both boxes answer, the copy is off, and its disks are as they were when neod had shut it down; otherwise it
   asks in the same way. When it goes on, the original stays switched off: Home says so when it ran before the move, and where the UEFI and
