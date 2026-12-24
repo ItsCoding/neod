@@ -809,6 +809,7 @@ function NotesShell({
 											onPage={setPageNow}
 											onPeers={setPeers}
 											onState={setLive}
+											readOnly={readOnly}
 										/>
 									</div>
 								) : null}
