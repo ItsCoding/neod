@@ -46,8 +46,7 @@ const gone = {
 };
 
 type Showing =
-	| { ok: true; type: PreviewType }
-	| { ok: false; code: number; error: string };
+	{ ok: true; type: PreviewType } | { ok: false; code: number; error: string };
 
 /** What the page may show this file as in this request, judged as the preview of own files judges it; or why not. */
 function showing(request: FastifyRequest, path: string): Showing {
@@ -61,10 +60,7 @@ function showing(request: FastifyRequest, path: string): Showing {
 	const dest = request.headers["sec-fetch-dest"];
 	if (
 		!previewSiteAllowed(request.headers["sec-fetch-site"]) ||
-		!fetchDestAllowed(
-			type.kind,
-			dest === undefined ? undefined : String(dest),
-		)
+		!fetchDestAllowed(type.kind, dest === undefined ? undefined : String(dest))
 	)
 		return { ok: false, code: 403, error: "Forbidden" };
 	return { ok: true, type };
@@ -72,9 +68,7 @@ function showing(request: FastifyRequest, path: string): Showing {
 
 function sendError(reply: FastifyReply, error: unknown) {
 	if (error instanceof NeoError)
-		return reply
-			.code(STATUS[error.code] ?? 500)
-			.send({ error: error.message });
+		return reply.code(STATUS[error.code] ?? 500).send({ error: error.message });
 	throw error;
 }
 
@@ -228,8 +222,7 @@ export function registerVolumeFileRoute(
 			if (!docker)
 				return reply.code(404).send({ error: "Docker is not enabled" });
 			const query = VolumeFileQuery.safeParse(request.query);
-			if (!query.success)
-				return reply.code(400).send({ error: "Bad ticket" });
+			if (!query.success) return reply.code(400).send({ error: "Bad ticket" });
 			const player = docker.volumeViews.peek(session.id, query.data.ticket);
 			if (player) return view(request, reply, docker, decision, player);
 			const held = docker.volumeTickets.take(session.id, query.data.ticket);

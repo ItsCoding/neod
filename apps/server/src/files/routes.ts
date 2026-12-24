@@ -496,9 +496,7 @@ export function registerFilesRoutes(
 			// follow-up requests of its own, whose headers are not known to pass the checks above.
 			if (type.kind !== "pdf") reply.header("accept-ranges", "bytes");
 			return reply
-				.headers(
-					previewHeaders(type, contentDisposition(file.name, "inline")),
-				)
+				.headers(previewHeaders(type, contentDisposition(file.name, "inline")))
 				.header("content-length", String(file.size))
 				.send(
 					cutWhenIdle(
