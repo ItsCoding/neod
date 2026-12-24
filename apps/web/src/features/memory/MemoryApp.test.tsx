@@ -667,7 +667,7 @@ describe("computers", () => {
 			within(card).getByRole("button", { name: "Allow more projects…" }),
 		);
 		const box = await dialog();
-		expect(box.textContent).toContain("Projects work-laptop may see");
+		expect(box.textContent).toContain("What may work-laptop see?");
 		expect(box.textContent).toContain("Sent by laptop");
 		await user.click(within(box).getByRole("checkbox", { name: /invoice/ }));
 		await user.click(within(box).getByRole("button", { name: "Save" }));
@@ -678,6 +678,60 @@ describe("computers", () => {
 			}),
 		);
 		expect(confirmed).toHaveBeenCalled();
+	});
+
+	const shared = project({
+		computers: [part(), part({ device: "d-work", answer: "facts" })],
+	});
+
+	test("a shared project shows what the computer may read of it, and offers the rest", async () => {
+		const user = userEvent.setup();
+		api.memory.projects.list.query.mockResolvedValue([shared]);
+		renderMemory("/memory/computers");
+		const card = await screen.findByRole("region", { name: "work-laptop" });
+		expect(
+			await within(card).findByText("invoice-tool, only what it sent"),
+		).toBeDefined();
+		expect(screen.getByText(/sees only what it sent itself/)).toBeDefined();
+		await user.click(
+			within(card).getByRole("button", { name: "Allow more projects…" }),
+		);
+		const box = await dialog();
+		expect(box.textContent).toContain("It always sees what it sent itself.");
+		expect(box.textContent).toContain(
+			"Also what laptop sent. Its sessions are told of it at their start.",
+		);
+		await user.click(within(box).getByRole("checkbox", { name: /invoice/ }));
+		await user.click(within(box).getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(api.memory.computers.setGrants.mutate).toHaveBeenCalledWith({
+				device: "d-work",
+				projects: ["p-invoice"],
+			}),
+		);
+		expect(confirmed).toHaveBeenCalled();
+	});
+
+	test("the OK for a shared project is taken away again", async () => {
+		api.memory.projects.list.query.mockResolvedValue([shared]);
+		api.memory.computers.list.query.mockResolvedValue([
+			computer({ granted: ["p-invoice"] }),
+			work,
+		]);
+		renderMemory("/memory/computers");
+		const card = await screen.findByRole("region", { name: "laptop" });
+		expect(
+			await within(card).findByText("invoice-tool, also from other computers"),
+		).toBeDefined();
+		await userEvent.click(
+			await button(
+				"Stop laptop seeing what other computers sent to invoice-tool",
+			),
+		);
+		expect(api.memory.computers.setGrants.mutate).toHaveBeenCalledWith({
+			device: "d-laptop",
+			projects: [],
+		});
 	});
 
 	test("removing access says what will not arrive", async () => {

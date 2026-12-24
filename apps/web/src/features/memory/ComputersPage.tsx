@@ -1,4 +1,4 @@
-import type { MemoryComputer } from "@neo/shared";
+import type { MemoryComputer, MemoryProject } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -27,6 +27,31 @@ const waitingText = (computer: MemoryComputer) =>
 	computer.waiting
 		? `${plural(computer.waiting, "message")}${computer.lastSeenAt === null ? "" : `, as of ${formatShortDate(computer.lastSeenAt)}`}`
 		: "Nothing";
+
+/** Whether a computer takes part in a project: it sends its conversations, or only facts. */
+const takesPart = (project: MemoryProject, computer: string) =>
+	!project.blocked &&
+	project.computers.some(
+		(c) =>
+			c.device === computer && (c.answer === "yes" || c.answer === "facts"),
+	);
+
+/**
+ * A project it takes part in that others are in too. Of such a project neod shows it only what it sent itself, until the
+ * owner gives the OK: anyone with a connected computer can claim a repository's address.
+ */
+const shares = (project: MemoryProject, computer: string) =>
+	takesPart(project, computer) &&
+	project.computers.some((c) => c.device !== computer);
+
+/** The other computers of a shared project: those that send or sent something, else all of them. */
+function othersOf(project: MemoryProject, computer: string) {
+	const others = project.computers.filter((c) => c.device !== computer);
+	const senders = others.filter(
+		(c) => c.sessions > 0 || c.answer === "yes" || c.answer === "facts",
+	);
+	return (senders.length > 0 ? senders : others).map((c) => c.device);
+}
 
 type Open =
 	| { type: "add" }
@@ -57,13 +82,17 @@ export function ComputersPage() {
 		);
 		void refresh();
 	};
-	const unsee = async (computer: MemoryComputer, project: string) => {
+	const unsee = async (
+		computer: MemoryComputer,
+		project: string,
+		what = projectName(project),
+	) => {
 		try {
 			await setGrants(
 				computer,
 				computer.granted.filter((id) => id !== project),
 			);
-			toast(`${computer.name} no longer sees ${projectName(project)}`, {
+			toast(`${computer.name} no longer sees ${what}`, {
 				kind: "success",
 			});
 		} catch (cause) {
@@ -104,15 +133,23 @@ export function ComputersPage() {
 		body = (
 			<>
 				<p className="muted mm-gap">
-					A computer can search only the projects it sends itself, unless you
-					allow more.
+					A computer sees only what it sent itself, unless you allow more.
 				</p>
 				<div className="stack-16">
 					{list.map((computer) => {
 						const state = computerState(computer, now);
-						const added = computer.granted.filter(
-							(id) => !computer.sends.includes(id),
+						const own = [
+							...new Set([
+								...computer.sends,
+								...projects
+									.filter((p) => takesPart(p, computer.id))
+									.map((p) => p.id),
+							]),
+						];
+						const shared = new Set(
+							projects.filter((p) => shares(p, computer.id)).map((p) => p.id),
 						);
+						const added = computer.granted.filter((id) => !own.includes(id));
 						const name = visible(computer.name);
 						return (
 							<section className="card" key={computer.id} aria-label={name}>
@@ -144,15 +181,42 @@ export function ComputersPage() {
 									<dt>May see</dt>
 									<dd>
 										<div className="mm-chips">
-											{computer.sends.map((id) => (
-												<a
-													className="chip"
-													href={`/memory/projects/${id}`}
-													key={id}
-												>
-													{projectName(id)}
-												</a>
-											))}
+											{own.map((id) => {
+												const given = computer.granted.includes(id);
+												const link = (
+													<a
+														className={
+															shared.has(id) && given ? undefined : "chip"
+														}
+														href={`/memory/projects/${id}`}
+														key={id}
+													>
+														{shared.has(id)
+															? `${projectName(id)}, ${given ? "also from other computers" : "only what it sent"}`
+															: projectName(id)}
+													</a>
+												);
+												if (!shared.has(id) || !given) return link;
+												return (
+													<span className="chip" key={id}>
+														{link}
+														<button
+															type="button"
+															className="chip-x"
+															aria-label={`Stop ${name} seeing what other computers sent to ${projectName(id)}`}
+															onClick={() =>
+																void unsee(
+																	computer,
+																	id,
+																	`what other computers sent to ${projectName(id)}`,
+																)
+															}
+														>
+															<Icon name="x" size="xs" />
+														</button>
+													</span>
+												);
+											})}
 											{added.map((id) => (
 												<span className="chip" key={id}>
 													{projectName(id)}
@@ -167,7 +231,7 @@ export function ComputersPage() {
 													</button>
 												</span>
 											))}
-											{computer.sends.length + added.length === 0 ? (
+											{own.length + added.length === 0 ? (
 												<span className="muted">
 													Only what it sends, and it sends nothing yet
 												</span>
@@ -268,10 +332,31 @@ function AllowDialog({
 	const [chosen, setChosen] = useState(() => new Set(computer.granted));
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
+	const shared = projects.filter((p) => shares(p, computer.id));
 	const rest = projects.filter(
-		(p) => !computer.sends.includes(p.id) && p.sessions > 0,
+		(p) =>
+			!computer.sends.includes(p.id) &&
+			!takesPart(p, computer.id) &&
+			p.sessions > 0,
 	);
+	const nothing = shared.length + rest.length === 0;
 	const name = visible(computer.name);
+	const who = (devices: string[]) =>
+		devices.map((device) => nameOf(names, device)).join(", ");
+	const box = (project: MemoryProject, desc: string) => (
+		<Checkbox
+			key={project.id}
+			label={visible(project.name)}
+			desc={desc}
+			checked={chosen.has(project.id)}
+			onChange={(event) => {
+				const next = new Set(chosen);
+				if (event.target.checked) next.add(project.id);
+				else next.delete(project.id);
+				setChosen(next);
+			}}
+		/>
+	);
 	const save = async () => {
 		setBusy(true);
 		setError(undefined);
@@ -288,8 +373,8 @@ function AllowDialog({
 		<Dialog
 			open
 			onOpenChange={(open) => !open && !busy && onClose()}
-			title={`Projects ${name} may see`}
-			subtitle="It always sees what it sends itself."
+			title={`What may ${name} see?`}
+			subtitle="It always sees what it sent itself."
 			size="sm"
 			footer={
 				<>
@@ -299,7 +384,7 @@ function AllowDialog({
 					<Button
 						variant="primary"
 						loading={busy}
-						disabled={rest.length === 0}
+						disabled={nothing}
 						onClick={() => void save()}
 					>
 						Save
@@ -307,30 +392,25 @@ function AllowDialog({
 				</>
 			}
 		>
-			{rest.length === 0 ? (
+			{nothing ? (
 				<p className="mm-p">
 					There is no other project with stored conversations.
 				</p>
 			) : (
 				<>
 					<div className="stack-12 mm-cbs">
-						{rest.map((project) => (
-							<Checkbox
-								key={project.id}
-								label={visible(project.name)}
-								desc={`Sent by ${project.computers
-									.filter((c) => c.sessions > 0)
-									.map((c) => nameOf(names, c.device))
-									.join(", ")}`}
-								checked={chosen.has(project.id)}
-								onChange={(event) => {
-									const next = new Set(chosen);
-									if (event.target.checked) next.add(project.id);
-									else next.delete(project.id);
-									setChosen(next);
-								}}
-							/>
-						))}
+						{shared.map((project) =>
+							box(
+								project,
+								`Also what ${who(othersOf(project, computer.id))} sent. Its sessions are told of it at their start.`,
+							),
+						)}
+						{rest.map((project) =>
+							box(
+								project,
+								`Sent by ${who(project.computers.filter((c) => c.sessions > 0).map((c) => c.device))}`,
+							),
+						)}
 					</div>
 					<p className="mm-p t12 dim mt16">
 						Claude Code on {name} can then search and read these conversations.
