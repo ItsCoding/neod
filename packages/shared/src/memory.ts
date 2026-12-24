@@ -295,6 +295,8 @@ const HelloProject = z.strictObject({
 	older: z.boolean().nullable(),
 	/** Rises with every change of the answer, so the computer notices one made in the app. */
 	revision: Count,
+	/** "Only facts", and neod can draw now: send. Absent: keep what there is to send. */
+	take: z.literal(true).optional(),
 });
 
 export const HelloReply = z.strictObject({

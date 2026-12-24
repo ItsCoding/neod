@@ -13,6 +13,7 @@ import {
 	memoryAnswer,
 	memoryDevice,
 	memoryDraw,
+	memoryPending,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
@@ -424,6 +425,89 @@ describe("before and without a Yes", () => {
 		await nothingStored();
 		expect(h.db.$client.serialize().includes(MARKER)).toBe(false);
 		expect(logged.join("")).not.toContain(MARKER);
+	});
+});
+
+describe("an Only facts folder", () => {
+	/** A second start with something to draw with; the model itself is never asked here. */
+	async function drawing() {
+		const state = { ready: "ready" as "ready" | "no-key" | "limit" | "off" };
+		await app.close();
+		app = await start({
+			draw: {
+				apiKey: () => "test-key",
+				usage: {
+					recordMemory: () => ({ costMicros: 0 }),
+					sourceMonthMicros: () => 0,
+				},
+				model: {
+					ready: () => state.ready,
+					keyed: () => state.ready !== "no-key",
+					affords: () => true,
+					draw: async () => ({ ok: true, facts: [] }),
+				},
+			},
+		});
+		return state;
+	}
+	const waiting = () => h.db.select().from(memoryPending).all();
+
+	test("is refused without a key, over the limit and switched off, and nothing is written", async () => {
+		const state = await drawing();
+		const c = await computer();
+		const localId = await folder(c, "facts");
+		for (const ready of ["no-key", "limit", "off"] as const) {
+			state.ready = ready;
+			const res = await rows(c, localId, [message("u1", MARKER)]);
+			expect(res.json()).toEqual({ stop: true, answer: "facts" });
+		}
+		expect(waiting()).toEqual([]);
+		expect(await filesBelow(`${h.disk}-pending`)).toEqual([]);
+		await nothingStored();
+	});
+
+	test("has its rows wait sealed: no session, no raw file, no index, no export, no log", async () => {
+		await drawing();
+		const c = await computer();
+		const localId = await folder(c, "facts");
+		const seen: string[] = [];
+		memory.onStored((session) => seen.push(session.id));
+		const res = await rows(c, localId, [message("u1", MARKER)], undefined, {
+			title: `title ${MARKER}`,
+		});
+		expect(res.json()).toEqual({ stored: 1, known: 0 });
+		expect((await rows(c, localId, [message("u1", MARKER)])).json()).toEqual({
+			stored: 0,
+			known: 1,
+		});
+		await nothingStored();
+		expect(seen).toEqual([]);
+		expect(h.db.select().from(memoryDraw).all()).toEqual([]);
+		expect(waiting()).toMatchObject([{ rows: 1, deviceId: c.device }]);
+		expect(await filesBelow(`${h.disk}-pending`)).toHaveLength(1);
+		expect((await bytesBelow(h.dir)).toString("latin1")).not.toContain(MARKER);
+		expect(logged.join("\n")).not.toContain(MARKER);
+		const hello = await post(
+			"hello",
+			{ v: 1, folders: [{ localId, name: "app" }] },
+			c.token,
+		);
+		expect(hello.json()).toMatchObject({
+			projects: [{ answer: "facts", take: true }],
+		});
+	});
+
+	test("nothing of it waits once the answer is No", async () => {
+		await drawing();
+		const c = await computer();
+		const localId = await folder(c, "facts");
+		await rows(c, localId, [message("u1", MARKER)]);
+		await post("answer", { v: 1, localId, name: "app", answer: "no" }, c.token);
+		const res = await rows(c, localId, [message("u2", MARKER)]);
+		expect(res.json()).toEqual({ stop: true, answer: "no" });
+		await memory.draw.queue.tick();
+		expect(await filesBelow(`${h.disk}-pending`)).toEqual([]);
+		expect(memory.pending.lost()).toBe(1);
 	});
 });
 

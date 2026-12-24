@@ -20,6 +20,8 @@ export type DrawFail =
 
 export interface DrawModel {
 	ready(): "ready" | "no-key" | "limit" | "off";
+	/** Whether there is an API key, switched on or not. */
+	keyed(): boolean;
 	/** Whether all of these calls still fit below the limit: none of them is made for nothing then. */
 	affords(calls: DrawCall[]): boolean;
 	draw(
@@ -149,6 +151,7 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 			// room for a whole call: what is taken in must be drawable
 			return blocked(DRAW_CHARS) ?? "ready";
 		},
+		keyed: () => !!deps.apiKey(),
 		affords(calls) {
 			const settings = deps.settings();
 			const worst = calls.reduce(

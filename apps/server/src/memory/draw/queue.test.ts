@@ -1,12 +1,26 @@
+import { join } from "node:path";
 import { MemoryDrawSettings, type MemoryRow } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { memoryAnswer, memoryProject, memorySession } from "../../db/schema.js";
+import {
+	memoryAnswer,
+	memoryDevice,
+	memoryPending,
+	memoryProject,
+	memorySession,
+} from "../../db/schema.js";
 import { createFacts, type Facts } from "../facts/store.js";
 import { createFactKeys } from "../keys.js";
 import { createRawStore, type RawSession } from "../raw-store.js";
-import { makeStorage, NOW, row, type StorageHarness } from "../test-support.js";
+import {
+	filesBelow,
+	makeStorage,
+	NOW,
+	row,
+	type StorageHarness,
+} from "../test-support.js";
 import type { DrawFail, DrawModel } from "./model.js";
+import { createPending } from "./pending.js";
 import { createDrawQueue } from "./queue.js";
 import { writeDrawSettings } from "./settings.js";
 import type { DrawCall, DrawnFact } from "./types.js";
@@ -56,6 +70,7 @@ function setup() {
 	const calls: DrawCall[] = [];
 	const model: DrawModel = {
 		ready: () => state.ready,
+		keyed: () => state.ready !== "no-key",
 		affords: () => state.affords,
 		async draw(call) {
 			calls.push(call);
@@ -67,6 +82,12 @@ function setup() {
 	};
 	const logged: unknown[] = [];
 	const wrapped: Facts = { ...facts };
+	const pending = createPending({
+		db: h.db,
+		keys: createFactKeys(h.secrets),
+		dir: join(h.dir, "memory-pending"),
+		clock: h.clock,
+	});
 	const queue = createDrawQueue({
 		db: h.db,
 		raw,
@@ -74,6 +95,7 @@ function setup() {
 		model,
 		clock: h.clock,
 		open: () => state.open,
+		pending,
 		deleted: () => ({ projects: new Set<string>(), sessions: state.gone }),
 		log: (message, detail) => void logged.push({ message, detail }),
 	});
@@ -122,6 +144,7 @@ function setup() {
 		texts,
 		all,
 		logged,
+		pending,
 	};
 }
 
@@ -356,6 +379,208 @@ describe("what is not drawn", () => {
 		};
 		await s.quiet();
 		expect(s.texts()).toEqual([]);
+	});
+});
+
+describe("only-facts sessions that wait", () => {
+	const DAY = 24 * HOUR;
+	/** Rows of a folder answered Only facts, as the device route leaves them. */
+	async function wait(
+		s: ReturnType<typeof setup>,
+		rows: MemoryRow[],
+		project = "p1",
+	) {
+		h.db
+			.insert(memoryProject)
+			.values({ id: project, name: "demo", createdAt: NOW })
+			.onConflictDoNothing()
+			.run();
+		h.db
+			.insert(memoryDevice)
+			.values({
+				id: "dev1",
+				name: "laptop",
+				platform: "linux",
+				tokenId: "tok1",
+				createdAt: NOW,
+			})
+			.onConflictDoNothing()
+			.run();
+		h.db
+			.insert(memoryAnswer)
+			.values({
+				projectId: project,
+				deviceId: "dev1",
+				localId: `${project}-folder`,
+				answer: "facts",
+			})
+			.onConflictDoNothing()
+			.run();
+		await s.pending.append(
+			{ project, device: "dev1", external: "claude-1", interactive: true },
+			rows,
+		);
+		return h.db.select().from(memoryPending).all().at(-1)?.id as string;
+	}
+	const waitingFiles = () => filesBelow(join(h.dir, "memory-pending"));
+
+	test("are drawn after 20 quiet minutes, keep no quote, and then nothing is left", async () => {
+		const s = setup();
+		const id = await wait(s, [said("u1", "We deploy with make release")]);
+		h.now.value += 20 * MIN - 1;
+		await s.queue.tick();
+		expect(s.calls).toEqual([]);
+		h.now.value += 1;
+		await s.queue.tick();
+		expect(s.all()).toMatchObject([
+			{
+				level: "said",
+				quote: null,
+				source: { type: "session", session: id, stored: false, number: 1 },
+			},
+		]);
+		expect(await waitingFiles()).toEqual([]);
+		expect(s.pending.lost()).toBe(0);
+	});
+
+	test("go after 24 hours, drawn or not, and are counted", async () => {
+		const s = setup();
+		await wait(s, [said("u1", "We deploy with make release")]);
+		s.state.fail = "api";
+		for (const hours of [1, 2, 9, 11]) {
+			h.now.value += hours * HOUR;
+			await s.queue.tick();
+		}
+		expect(await waitingFiles()).toHaveLength(1);
+		h.now.value += HOUR;
+		await s.queue.tick();
+		expect(await waitingFiles()).toEqual([]);
+		expect(s.pending.lost()).toBe(1);
+		expect(s.queue.status()).toMatchObject({ lost: 1, waiting: 0 });
+	});
+
+	test("go at once when the key is gone", async () => {
+		const s = setup();
+		await wait(s, [said("u1", "We deploy with make release")]);
+		s.state.ready = "no-key";
+		await s.queue.tick();
+		expect(await waitingFiles()).toEqual([]);
+		expect(s.calls).toEqual([]);
+		expect(s.pending.lost()).toBe(1);
+	});
+
+	test("go when the answer is no longer Only facts or the project is blocked", async () => {
+		const s = setup();
+		await wait(s, [said("u1", "Sentence of the first one")], "p1");
+		await wait(s, [said("u1", "Sentence of the second one")], "p2");
+		h.db
+			.update(memoryAnswer)
+			.set({ answer: "no" })
+			.where(eq(memoryAnswer.projectId, "p1"))
+			.run();
+		h.db
+			.update(memoryProject)
+			.set({ blocked: true })
+			.where(eq(memoryProject.id, "p2"))
+			.run();
+		await s.queue.tick();
+		expect(await waitingFiles()).toEqual([]);
+		expect(s.pending.lost()).toBe(2);
+		expect(s.calls).toEqual([]);
+	});
+
+	test("wait while the limit is reached or drawing is off", async () => {
+		const s = setup();
+		await wait(s, [said("u1", "We deploy with make release")]);
+		for (const ready of ["limit", "off"] as const) {
+			s.state.ready = ready;
+			await s.quiet();
+		}
+		expect(await waitingFiles()).toHaveLength(1);
+		expect(s.calls).toEqual([]);
+	});
+
+	test("an answer taken back while the model reads stores nothing and deletes the text", async () => {
+		const s = setup();
+		await wait(s, [said("u1", "We deploy with make release")]);
+		s.state.during = async () => {
+			h.db.update(memoryAnswer).set({ answer: "no" }).run();
+		};
+		await s.quiet();
+		expect(s.texts()).toEqual([]);
+		expect(await waitingFiles()).toEqual([]);
+	});
+
+	test("rows that arrive while the model reads are drawn next", async () => {
+		const s = setup();
+		await wait(s, [said("u1", "We deploy with make release")]);
+		s.state.during = async () => {
+			s.state.during = async () => {};
+			await s.pending.append(
+				{
+					project: "p1",
+					device: "dev1",
+					external: "claude-1",
+					interactive: true,
+				},
+				[said("u2", "Use tabs in this project", h.now.value)],
+			);
+		};
+		await s.quiet();
+		expect(s.texts()).toEqual(["We deploy with make release"]);
+		expect(await waitingFiles()).toHaveLength(1);
+		await s.quiet();
+		expect(s.texts()).toHaveLength(2);
+		expect(await waitingFiles()).toEqual([]);
+	});
+
+	test("try now draws without waiting, also after it was set aside", async () => {
+		const s = setup();
+		const id = await wait(s, [said("u1", "We deploy with make release")]);
+		s.state.fail = "invalid";
+		for (const wait of [20 * MIN, 5 * MIN, HOUR, 6 * HOUR]) {
+			h.now.value += wait;
+			await s.queue.tick();
+		}
+		expect(s.queue.pendingList()).toMatchObject([
+			{ id, project: "p1", rows: 1, setAside: true },
+		]);
+		expect(s.queue.status()).toMatchObject({ setAside: 1, waiting: 0 });
+		s.state.fail = null;
+		await s.queue.tryNow(id);
+		expect(s.texts()).toHaveLength(1);
+		expect(s.queue.pendingList()).toEqual([]);
+	});
+
+	test("try now says why it cannot", async () => {
+		const s = setup();
+		const id = await wait(s, [said("u1", "We deploy with make release")]);
+		s.state.ready = "limit";
+		await expect(s.queue.tryNow(id)).rejects.toThrow(/limit/);
+		s.state.ready = "off";
+		await expect(s.queue.tryNow(id)).rejects.toThrow(/Draw facts/);
+		await expect(s.queue.tryNow("nothing")).rejects.toThrow(/No such/);
+		expect(s.calls).toEqual([]);
+	});
+
+	test("a large one is drawn without waiting", async () => {
+		const s = setup();
+		await wait(s, [said("u1", "We deploy with make release")]);
+		h.db
+			.update(memoryPending)
+			.set({ bytes: 8 * 1024 * 1024 })
+			.run();
+		await s.queue.tick();
+		expect(s.texts()).toHaveLength(1);
+	});
+
+	test("after 30 days nothing of it is left in the database", async () => {
+		const s = setup();
+		await wait(s, [said("u1", "We deploy with make release")]);
+		await s.quiet();
+		h.now.value += 31 * DAY;
+		await s.queue.tick();
+		expect(h.db.select().from(memoryPending).all()).toEqual([]);
 	});
 });
 

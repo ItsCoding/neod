@@ -166,12 +166,48 @@ describe("answering", () => {
 		expect(projects.gate("a", localId)).toEqual({
 			allowed: true,
 			projectId: entry("a", localId).projectId,
+			store: "keep",
 		});
 		// one computer's Yes is not another's
 		expect(projects.gate("b", localId)).toEqual({
 			allowed: false,
 			answer: null,
 		});
+	});
+
+	test("Only facts takes rows while neod can draw, and keeps nothing but facts of them", () => {
+		let can = false;
+		const drawing = createProjects({
+			db: h.db,
+			clock: h.clock,
+			takesFacts: () => can,
+		});
+		const localId = folder("a");
+		say("a", localId, "facts");
+		const { projectId } = entry("a", localId);
+		const hello = () =>
+			drawing.hello("a", [{ localId, name: "app" }])[0] as object;
+		expect(drawing.gate("a", localId)).toEqual({
+			allowed: false,
+			answer: "facts",
+		});
+		expect(hello()).not.toHaveProperty("take");
+		can = true;
+		expect(drawing.gate("a", localId)).toEqual({
+			allowed: true,
+			projectId,
+			store: "facts",
+		});
+		expect(hello()).toMatchObject({ answer: "facts", take: true });
+		// a computer may read the facts of a project it sends
+		expect(drawing.visible("a")).toEqual([projectId]);
+		drawing.block(projectId, true);
+		expect(drawing.gate("a", localId)).toEqual({
+			allowed: false,
+			answer: "no",
+		});
+		expect(hello()).not.toHaveProperty("take");
+		expect(drawing.visible("a")).toEqual([]);
 	});
 
 	test("an answer counts for the computer and the project, so for both of its clones", () => {
@@ -219,6 +255,7 @@ describe("one repository, two computers", () => {
 		expect(projects.gate("b", b)).toEqual({
 			allowed: true,
 			projectId: entry("a", a).projectId,
+			store: "keep",
 		});
 	});
 
@@ -326,7 +363,11 @@ describe("one repository, two computers", () => {
 		const two = entry("b", b).projectId;
 		projects.block(two, false);
 		expect(projects.gate("a", a).allowed).toBe(true);
-		expect(projects.gate("b", b)).toEqual({ allowed: true, projectId: one });
+		expect(projects.gate("b", b)).toEqual({
+			allowed: true,
+			projectId: one,
+			store: "keep",
+		});
 		expect(count()).toBe(1);
 	});
 });
@@ -423,7 +464,11 @@ describe("in the Memory app", () => {
 		projects.keep(id, "a");
 		expect(entry("a", a).keepPending).toBe(false);
 		projects.block(id, false);
-		expect(projects.gate("b", b)).toEqual({ allowed: true, projectId: id });
+		expect(projects.gate("b", b)).toEqual({
+			allowed: true,
+			projectId: id,
+			store: "keep",
+		});
 	});
 
 	test("a computer sees the projects it sends, and those allowed to it besides", () => {

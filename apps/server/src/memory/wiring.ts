@@ -25,6 +25,7 @@ import {
 } from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
 import { createDrawModel, type DrawModel } from "./draw/model.js";
+import { createPending, type Pending } from "./draw/pending.js";
 import { createDrawQueue, type DrawQueue } from "./draw/queue.js";
 import { readDrawSettings } from "./draw/settings.js";
 import { MemoryLater } from "./errors.js";
@@ -128,6 +129,7 @@ export interface MemoryDeps {
 /** Without the parts to draw with. */
 const NO_DRAWING: DrawModel = {
 	ready: () => "off",
+	keyed: () => false,
 	affords: () => false,
 	draw: async () => ({ ok: false, code: "off" }),
 };
@@ -155,6 +157,8 @@ export interface Memory {
 	facts: Facts;
 	/** Drawing facts from sessions: the model and what waits for it. */
 	draw: { model: DrawModel; queue: DrawQueue };
+	/** The rows of "Only facts" sessions that wait for their facts. */
+	pending: Pending;
 	places: MemoryLocations;
 	/** The raw folder on neod's disk and the ones beside it (deletions, index, model). */
 	dirs: ReturnType<typeof memoryDirs>;
@@ -263,7 +267,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 			}
 		},
 	});
-	const projects = createProjects({ db, clock, record: note });
+	/** Whether rows of "Only facts" folders are taken: decided once the drawing below is put together. */
+	let takesFacts = () => false;
+	const projects = createProjects({
+		db,
+		clock,
+		record: note,
+		takesFacts: () => takesFacts(),
+	});
 	const facts = createFacts({
 		db,
 		keys: createFactKeys(deps.secrets),
@@ -407,16 +418,25 @@ export function createMemory(deps: MemoryDeps): Memory {
 				fetch: drawing.fetch,
 				log,
 			}));
+	const pending = createPending({
+		db,
+		keys: createFactKeys(deps.secrets),
+		dir: dirs.pending,
+		clock,
+		log,
+	});
 	const queue = createDrawQueue({
 		db,
 		raw,
 		facts,
 		model: drawModel,
 		clock,
+		pending,
 		open,
 		deleted: () => deletedOf(decisions),
 		log,
 	});
+	takesFacts = () => drawModel.ready() === "ready" && !queue.failing();
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
 	let started = false;
@@ -505,6 +525,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		raw,
 		facts,
 		draw: { model: drawModel, queue },
+		pending,
 		places,
 		dirs,
 		decisions,
@@ -573,6 +594,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			devices,
 			projects,
 			raw,
+			pending,
 			open,
 			limits: deps.limits,
 			log,

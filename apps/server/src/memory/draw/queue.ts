@@ -1,10 +1,15 @@
-import { type MemoryViewRow, NeoError } from "@neo/shared";
+import {
+	type MemoryFactSource,
+	type MemoryViewRow,
+	NeoError,
+} from "@neo/shared";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { costMicros } from "../../assistant/usage.js";
 import type { Db } from "../../db/open.js";
 import {
 	memoryAnswer,
 	memoryDraw,
+	memoryPending,
 	memoryProject,
 	memorySession,
 } from "../../db/schema.js";
@@ -14,11 +19,13 @@ import type { RawStore } from "../raw-store.js";
 import { type Accepted, acceptDrawn } from "./accept.js";
 import { drawCalls } from "./input.js";
 import { charsOf, type DrawModel, worstCaseMicros } from "./model.js";
+import type { Pending, PendingSession } from "./pending.js";
 import { addOlder, readDrawSettings } from "./settings.js";
 import type { DrawCall, KnownFact } from "./types.js";
 
-// Which stored session is drawn when. A session is due 20 quiet minutes after its last delivery, and only while its folder
-// is answered Yes, its project is not blocked and drawing is switched on. One at a time, the newest first. Everything of a
+// Which session is drawn when. A stored session is due 20 quiet minutes after its last delivery, and only while its folder
+// is answered Yes, its project is not blocked and drawing is switched on. A waiting "Only facts" session is drawn the same
+// way, and its text is deleted afterwards, at the latest after a day. One at a time, the newest first. Everything of a
 // session is stored together with how far it was read, so a crash draws it again and nothing twice.
 
 export const QUIET_MS = 20 * 60_000;
@@ -32,12 +39,19 @@ const PAUSE_MS = 60 * 60_000;
 const KNOWN_MAX = 60;
 /** What an answer is guessed to be for an estimate, in tokens. */
 const GUESSED_OUTPUT = 1000;
+/** How long the text of an "Only facts" session may wait. */
+export const PENDING_MS = 24 * 60 * 60_000;
+/** Waiting text above this, of one session or of all, is drawn without waiting for quiet. */
+const PENDING_ONE_BYTES = 8 * 1024 * 1024;
+const PENDING_ALL_BYTES = 256 * 1024 * 1024;
 
 export interface DrawStatus {
 	/** Sessions with rows that are still to be drawn. */
 	waiting: number;
-	/** Sessions given up after several failures; `retry` takes one again. */
+	/** Sessions given up after several failures; `retry` or `tryNow` takes one again. */
 	setAside: number;
+	/** "Only facts" sessions whose text went without facts. */
+	lost: number;
 	failing: boolean;
 	lastAt: number | null;
 }
@@ -49,12 +63,22 @@ export interface SetAside {
 	lastAt: number;
 }
 
+export interface WaitingText {
+	id: string;
+	project: string;
+	device: string;
+	/** Its text is deleted a day after this. */
+	since: number;
+	rows: number;
+	setAside: boolean;
+}
+
 export interface DrawQueue {
 	/** Rows of a session arrived. */
 	delivered(session: string, interactive: boolean): void;
 	start(): void;
 	stop(): void;
-	/** Draws what is due. One round at a time. */
+	/** Deletes what has waited too long and draws what is due. One round at a time. */
 	tick(): Promise<void>;
 	/** What drawing a project's older sessions would cost; nothing is sent. */
 	estimate(
@@ -63,9 +87,15 @@ export interface DrawQueue {
 	/** Takes a project's older sessions in too. Returns how many. Throws `NeoError` while drawing is off. */
 	older(project: string): number;
 	status(): DrawStatus;
+	/** Whether drawing is paused after failures. */
+	failing(): boolean;
 	setAside(): SetAside[];
 	/** Takes a session that was set aside again. */
 	retry(session: string): void;
+	/** The "Only facts" sessions whose text waits. */
+	pendingList(): WaitingText[];
+	/** Draws a waiting one now. Throws `NeoError` with the reason when it cannot. */
+	tryNow(id: string): Promise<void>;
 }
 
 export interface DrawQueueDeps {
@@ -74,6 +104,8 @@ export interface DrawQueueDeps {
 	facts: Facts;
 	model: DrawModel;
 	clock: () => number;
+	/** What waits of "Only facts" sessions. */
+	pending?: Pending;
 	/** False while what was deleted may not be applied: nothing is sent then. */
 	open?: () => boolean;
 	/** What was noted as deleted, whether or not its rows are gone yet. */
@@ -99,8 +131,12 @@ const columns = {
 const answered = (answer: "yes" | "no") =>
 	sql`exists (select 1 from ${memoryAnswer} where ${memoryAnswer.projectId} = ${memorySession.projectId} and ${memoryAnswer.deviceId} = ${memorySession.deviceId} and ${memoryAnswer.answer} = ${answer})`;
 
+type Known = (KnownFact & { id: string })[];
+/** What the model made of a session's calls; `stop`: no call can be made now. */
+type Asked = { found: Accepted[] } | { failed: string } | { stop: true };
+
 export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
-	const { db, raw, facts, model, clock, log } = deps;
+	const { db, raw, facts, model, clock, pending, log } = deps;
 	const quietMs = deps.quietMs ?? QUIET_MS;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let round: Promise<void> | undefined;
@@ -108,6 +144,97 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	let failures = 0;
 	let pausedUntil = 0;
 	let lastAt: number | null = null;
+	/** One session at a time, a round or one asked for by the owner. */
+	let tail: Promise<unknown> = Promise.resolve();
+	const alone = <T>(task: () => Promise<T>): Promise<T> => {
+		const run = tail.then(task);
+		tail = run.catch(() => {});
+		return run;
+	};
+
+	// ------------------------------------------------------------------------------------------------ both kinds
+
+	const knownOf = (project: string): Known =>
+		facts
+			.list({
+				projects: [project],
+				everywhere: false,
+				state: "current",
+				limit: KNOWN_MAX,
+			})
+			.facts.map((fact, i) => ({
+				id: fact.id,
+				n: i + 1,
+				kind: fact.kind,
+				text: fact.text,
+			}));
+
+	const callsOf = (rows: MemoryViewRow[], known: Known, interactive: boolean) =>
+		drawCalls(
+			rows,
+			known.map(({ n, kind, text }) => ({ n, kind, text })),
+			{ interactive },
+		);
+
+	async function ask(calls: DrawCall[]): Promise<Asked> {
+		// all of them or none: a session that stops halfway would pay for its first call again
+		if (calls.length > 0 && !model.affords(calls)) return { stop: true };
+		const found: Accepted[] = [];
+		for (const call of calls) {
+			const result = await model.draw(call, stop.signal);
+			if (stop.signal.aborted) return { stop: true };
+			if (!result.ok)
+				return ["no-key", "limit", "off"].includes(result.code)
+					? { stop: true }
+					: { failed: result.code };
+			found.push(...acceptDrawn(result.facts, call));
+		}
+		return { found };
+	}
+
+	function addAll(
+		project: string,
+		found: Accepted[],
+		known: Known,
+		rows: MemoryViewRow[],
+		source: (number: number) => MemoryFactSource,
+	) {
+		for (const fact of found)
+			facts.add({
+				project,
+				kind: fact.kind,
+				text: fact.text,
+				quote: fact.quote,
+				level: fact.level,
+				origin: "session",
+				source: source(fact.row),
+				happenedAt: rows.find((r) => r.number === fact.row)?.at ?? clock(),
+				replaces: fact.replaces === null ? null : known[fact.replaces - 1]?.id,
+			});
+	}
+
+	/** Counts a failure; returns when to try again, null when the session is set aside. */
+	function failure(id: string, before: number, code: string) {
+		const attempts = before + 1;
+		const wait = RETRY_MS[attempts - 1];
+		if (++failures >= FAILURES) {
+			failures = 0;
+			pausedUntil = clock() + PAUSE_MS;
+		}
+		log?.("memory: a session could not be drawn", {
+			session: id,
+			code,
+			attempts,
+		});
+		return { attempts, nextAt: wait === undefined ? null : clock() + wait };
+	}
+
+	function succeeded() {
+		failures = 0;
+		lastAt = clock();
+	}
+
+	// ------------------------------------------------------------------------------------------------ stored sessions
 
 	/** Sessions with rows to draw whose folder is answered Yes, newest first. */
 	function open(id?: string) {
@@ -144,21 +271,6 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	}
 	const waiting = () => open().filter(allowed());
 
-	const knownOf = (project: string) =>
-		facts
-			.list({
-				projects: [project],
-				everywhere: false,
-				state: "current",
-				limit: KNOWN_MAX,
-			})
-			.facts.map((fact, i) => ({
-				id: fact.id,
-				kind: fact.kind,
-				text: fact.text,
-			}))
-			.map((fact, i) => ({ ...fact, n: i + 1 }));
-
 	async function rowsOf(s: Session): Promise<MemoryViewRow[]> {
 		const rows = await raw.read(
 			{ id: s.id, projectId: s.projectId },
@@ -167,17 +279,6 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		);
 		return rows.map((row, i) => ({ ...row, number: s.upto + 1 + i }));
 	}
-
-	const callsOf = (
-		s: Session,
-		rows: MemoryViewRow[],
-		known: ReturnType<typeof knownOf>,
-	) =>
-		drawCalls(
-			rows,
-			known.map(({ n, kind, text }): KnownFact => ({ n, kind, text })),
-			{ interactive: !!s.interactive },
-		);
 
 	function mark(
 		session: string,
@@ -189,58 +290,10 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			.run();
 	}
 
-	function failed(s: Session, code: string) {
-		const attempts = s.attempts + 1;
-		const wait = RETRY_MS[attempts - 1];
-		mark(s.id, {
-			attempts,
-			nextAt: wait === undefined ? null : clock() + wait,
-		});
-		if (++failures >= FAILURES) {
-			failures = 0;
-			pausedUntil = clock() + PAUSE_MS;
-		}
-		log?.("memory: a session could not be drawn", {
-			session: s.id,
-			code,
-			attempts,
-		});
-	}
+	const failed = (s: Session, code: string) =>
+		mark(s.id, failure(s.id, s.attempts, code));
 
-	/** Stores a session's facts and how far it was read, or nothing. */
-	function store(
-		s: Session,
-		rows: MemoryViewRow[],
-		found: Accepted[],
-		known: ReturnType<typeof knownOf>,
-	) {
-		db.transaction(() => {
-			// asked again: what held when the rows were read may not hold now
-			if (open(s.id).length === 0) return;
-			for (const fact of found)
-				facts.add({
-					project: s.projectId,
-					kind: fact.kind,
-					text: fact.text,
-					quote: fact.quote,
-					level: fact.level,
-					origin: "session",
-					source: {
-						type: "session",
-						session: s.id,
-						number: fact.row,
-						device: s.deviceId,
-						stored: true,
-					},
-					happenedAt: rows.find((r) => r.number === fact.row)?.at ?? s.lastAt,
-					replaces:
-						fact.replaces === null ? null : known[fact.replaces - 1]?.id,
-				});
-			mark(s.id, { upto: s.upto + rows.length, attempts: 0 });
-		});
-	}
-
-	/** One session. False: no session can be drawn now. */
+	/** One stored session. False: no session can be drawn now. */
 	async function draw(s: Session): Promise<boolean> {
 		let rows: MemoryViewRow[];
 		try {
@@ -252,37 +305,153 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		}
 		if (rows.length === 0) return true;
 		const known = knownOf(s.projectId);
-		const calls = callsOf(s, rows, known);
-		if (calls.length > 0 && !model.affords(calls)) return false;
-		const found: Accepted[] = [];
-		for (const call of calls) {
-			const result = await model.draw(call, stop.signal);
-			if (stop.signal.aborted) return false;
-			if (!result.ok) {
-				if (["no-key", "limit", "off"].includes(result.code)) return false;
-				failed(s, result.code);
-				return true;
-			}
-			found.push(...acceptDrawn(result.facts, call));
+		const asked = await ask(callsOf(rows, known, !!s.interactive));
+		if ("stop" in asked) return false;
+		if ("failed" in asked) {
+			failed(s, asked.failed);
+			return true;
 		}
 		try {
-			store(s, rows, found, known);
+			db.transaction(() => {
+				// asked again: what held when the rows were read may not hold now
+				if (open(s.id).length === 0) return;
+				addAll(s.projectId, asked.found, known, rows, (number) => ({
+					type: "session",
+					session: s.id,
+					number,
+					device: s.deviceId,
+					stored: true,
+				}));
+				mark(s.id, { upto: s.upto + rows.length, attempts: 0 });
+			});
 		} catch (error) {
 			failed(s, (error as Error).name);
 			return true;
 		}
-		failures = 0;
-		lastAt = clock();
+		succeeded();
 		return true;
 	}
 
+	// ------------------------------------------------------------------------------------------------ waiting text
+
+	/** Whether a waiting session's folder is still answered Only facts. */
+	function wanted(p: PendingSession) {
+		const project = db
+			.select({ blocked: memoryProject.blocked })
+			.from(memoryProject)
+			.where(eq(memoryProject.id, p.projectId))
+			.get();
+		if (project?.blocked !== false) return false;
+		if (deps.deleted?.().projects.has(p.projectId)) return false;
+		const answers = db
+			.select({ answer: memoryAnswer.answer })
+			.from(memoryAnswer)
+			.where(
+				and(
+					eq(memoryAnswer.projectId, p.projectId),
+					eq(memoryAnswer.deviceId, p.deviceId),
+				),
+			)
+			.all()
+			.map((a) => a.answer);
+		return answers.includes("facts") && !answers.includes("no");
+	}
+
+	/** What may not wait any longer goes, whether or not anything can be drawn. */
+	async function expire() {
+		if (!pending) return;
+		await pending.sweep();
+		const keyless = !model.keyed();
+		const gone = pending
+			.list()
+			.filter((p) => keyless || !wanted(p) || clock() - p.firstAt >= PENDING_MS)
+			.map((p) => p.id);
+		if (gone.length > 0) await pending.drop(gone, "lost");
+	}
+
+	function due(now: number) {
+		const all = pending?.list() ?? [];
+		const full = all.reduce((sum, p) => sum + p.bytes, 0) > PENDING_ALL_BYTES;
+		return all
+			.filter(
+				(p) =>
+					p.attempts < SET_ASIDE &&
+					(p.nextAt ?? 0) <= now &&
+					(full || p.bytes >= PENDING_ONE_BYTES || p.lastAt <= now - quietMs),
+			)
+			.sort((a, b) => b.lastAt - a.lastAt);
+	}
+
+	const failedPending = (p: PendingSession, code: string) =>
+		void db
+			.update(memoryPending)
+			.set(failure(p.id, p.attempts, code))
+			.where(eq(memoryPending.id, p.id))
+			.run();
+
+	/** One waiting session. False: no session can be drawn now. */
+	async function drawPending(p: PendingSession): Promise<boolean> {
+		if (!pending) return true;
+		let rows: MemoryViewRow[];
+		try {
+			rows = await pending.read(p.id);
+		} catch {
+			log?.("memory: waiting rows cannot be read", { id: p.id });
+			await pending.drop([p.id], "lost");
+			return true;
+		}
+		if (rows.length === 0) return true;
+		const known = knownOf(p.projectId);
+		const asked = await ask(callsOf(rows, known, p.interactive));
+		if ("stop" in asked) return false;
+		if ("failed" in asked) {
+			failedPending(p, asked.failed);
+			return true;
+		}
+		if (!wanted(p)) {
+			await pending.drop([p.id], "lost");
+			return true;
+		}
+		try {
+			// the facts and "drawn" together; the file goes after them
+			await pending.finish(p.id, rows.length, () => {
+				if (!wanted(p)) return;
+				addAll(p.projectId, asked.found, known, rows, (number) => ({
+					type: "session",
+					session: p.id,
+					number,
+					device: p.deviceId,
+					stored: false,
+				}));
+			});
+		} catch (error) {
+			failedPending(p, (error as Error).name);
+			return true;
+		}
+		succeeded();
+		return true;
+	}
+
+	// ------------------------------------------------------------------------------------------------ rounds
+
+	const ready = () =>
+		clock() >= pausedUntil &&
+		deps.open?.() !== false &&
+		model.ready() === "ready";
+
 	async function run() {
+		await expire();
 		// each session once a round, so that one that stays due cannot hold the round
 		const seen = new Set<string>();
-		while (!stop.signal.aborted) {
+		while (!stop.signal.aborted && ready()) {
+			// text that is to be deleted goes first
+			const text = due(clock()).find((p) => !seen.has(p.id));
+			if (text) {
+				seen.add(text.id);
+				if (!(await drawPending(text))) return;
+				continue;
+			}
 			const now = clock();
-			if (now < pausedUntil || deps.open?.() === false) return;
-			if (model.ready() !== "ready") return;
 			const next = waiting().find(
 				(s) =>
 					!seen.has(s.id) &&
@@ -297,7 +466,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	}
 
 	const tick = () => {
-		round ??= run().finally(() => {
+		round ??= alone(run).finally(() => {
 			round = undefined;
 		});
 		return round;
@@ -313,6 +482,8 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	}
 
 	const usd = (micros: number) => Math.ceil(micros / 10_000) / 100;
+
+	const unfinished = () => [...waiting(), ...(pending?.list() ?? [])];
 
 	return {
 		delivered(session, interactive) {
@@ -354,7 +525,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			for (const s of olderOf(project)) {
 				let calls: DrawCall[];
 				try {
-					calls = callsOf(s, await rowsOf(s), known);
+					calls = callsOf(await rowsOf(s), known, !!s.interactive);
 				} catch {
 					continue;
 				}
@@ -378,15 +549,17 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			addOlder(db, project, clock());
 			return count;
 		},
-		status: () => {
-			const list = waiting();
+		status() {
+			const list = unfinished();
 			return {
 				waiting: list.filter((s) => s.attempts < SET_ASIDE).length,
 				setAside: list.filter((s) => s.attempts >= SET_ASIDE).length,
+				lost: pending?.lost() ?? 0,
 				failing: clock() < pausedUntil,
 				lastAt,
 			};
 		},
+		failing: () => clock() < pausedUntil,
 		setAside: () =>
 			waiting()
 				.filter((s) => s.attempts >= SET_ASIDE)
@@ -401,6 +574,39 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			// asked by the owner: the pause after failures ends too
 			failures = 0;
 			pausedUntil = 0;
+		},
+		pendingList: () =>
+			(pending?.list() ?? []).map((p) => ({
+				id: p.id,
+				project: p.projectId,
+				device: p.deviceId,
+				since: p.firstAt,
+				rows: p.rows,
+				setAside: p.attempts >= SET_ASIDE,
+			})),
+		tryNow(id) {
+			return alone(async () => {
+				const found = pending?.list().find((p) => p.id === id);
+				if (!pending || !found)
+					throw new NeoError("NOT_FOUND", "No such waiting session");
+				const state = model.ready();
+				const limit = "The monthly limit is reached";
+				if (state === "off")
+					throw new NeoError("CONFLICT", "Switch on Draw facts first");
+				if (state === "no-key")
+					throw new NeoError("CONFLICT", "There is no API key");
+				if (state === "limit") throw new NeoError("CONFLICT", limit);
+				if (deps.open?.() === false)
+					throw new NeoError("UNAVAILABLE", "Nothing can be sent right now");
+				if (!wanted(found)) {
+					await pending.drop([id], "lost");
+					return;
+				}
+				failures = 0;
+				pausedUntil = 0;
+				if (!(await drawPending({ ...found, attempts: 0 })))
+					throw new NeoError("CONFLICT", limit);
+			});
 		},
 	};
 }
