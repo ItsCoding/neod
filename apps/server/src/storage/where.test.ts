@@ -11,11 +11,18 @@ import { type DiskNode, ICLOUD_ITEM_ID, type MountName } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { addFolderBackup, connectICloud } from "../../test/backup-items.js";
+import {
+	DEFAULT_DOCKER_BACKUP,
+	writeDockerBackup,
+} from "../backups/docker/settings.js";
+import { ItemStore } from "../backups/items/store.js";
+import { BackupStore } from "../backups/store.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import {
-	backupItem,
 	backupSchedule,
+	backupStack,
+	boxMachine,
 	imageProject,
 	nasMount,
 	setting,
@@ -105,8 +112,10 @@ async function seedAll() {
 		})
 		.run();
 	setSetting("backups.docker", {
+		...DEFAULT_DOCKER_BACKUP,
 		enabled: true,
 		target: { mount: "nas", folder: "neo-backups/docker" },
+		initialised: true,
 	});
 	setSetting("backup.defaults", {
 		target: { mount: "nas", folder: "neo-backups/vms" },
@@ -723,45 +732,175 @@ describe("usedFolders", () => {
 		});
 	});
 
-	test("backedUp follows the switched-on backup items", async () => {
-		const d = deps();
-		const stacks = join(base, "stacks");
-		// the migration made the item of neod itself, switched on
-		db.update(backupItem)
-			.set({ enabled: false })
-			.where(eq(backupItem.id, "neo"))
-			.run();
-		expect(
-			(await usedFolders(d)).find((f) => f.path === stacks)?.backedUp,
-		).toBe("no");
-		const item = (id: string, kind: string, enabled: boolean) =>
-			db
-				.insert(backupItem)
+	describe("whether the backup holds a folder", () => {
+		const held = async (path: string) =>
+			(await usedFolders(deps())).find((f) => f.path === path)?.backedUp;
+		const neod = (enabled: boolean) =>
+			new ItemStore(db).update("neo", { enabled }, 1);
+		/** A repository, as the Docker backups set it up; `on` is their schedule. */
+		const repository = (on = false) =>
+			writeDockerBackup(
+				db,
+				{
+					...DEFAULT_DOCKER_BACKUP,
+					enabled: on,
+					schedule: { ...DEFAULT_DOCKER_BACKUP.schedule, enabled: on },
+					target: { mount: "nas", folder: "docker" },
+					initialised: true,
+				},
+				1,
+			);
+		const deployed = (name: string, id: string) => {
+			seedStack(name, id);
+			db.update(stack).set({ deployedRev: 1 }).where(eq(stack.id, id)).run();
+		};
+
+		test("without a repository nothing but a machine is", async () => {
+			deployed("web", "aaaaaaaaaaaa");
+			new ItemStore(db).setOverlay("aaaaaaaaaaaa", "web", { enabled: true }, 1);
+			await addFolderBackup(db, "Folders", ["/home/user/Documents"]);
+			expect(await held("/home/user/Documents")).toBe("no");
+			expect(await held("/var/lib/neo")).toBe("no");
+			expect(await held(join(base, "stacks"))).toBe("no");
+		});
+
+		test("the backup of neod holds all project folders and a part of its own", async () => {
+			repository();
+			expect(await held(join(base, "stacks"))).toBe("yes");
+			expect(await held("/var/lib/neo")).toBe("partly");
+			expect(await held("/etc/neo")).toBe("partly");
+			expect(await held("/opt/neo")).toBe("no");
+			neod(false);
+			expect(await held(join(base, "stacks"))).toBe("no");
+			expect(await held("/var/lib/neo")).toBe("no");
+		});
+
+		test("the backups of stacks hold their project folders only", async () => {
+			repository(true);
+			neod(false);
+			const stacks = join(base, "stacks");
+			// a stack that never ran is in no backup
+			seedStack("draft", "bbbbbbbbbbbb");
+			expect(await held(stacks)).toBe("no");
+			deployed("web", "aaaaaaaaaaaa");
+			expect(await held(stacks)).toBe("partly");
+			db.insert(backupStack)
 				.values({
-					id,
-					kind,
-					name: id,
-					enabled,
-					config: {},
-					createdAt: 1,
+					stackId: "aaaaaaaaaaaa",
+					config: {
+						stack: "web",
+						volumes: [],
+						projectDir: false,
+						stopDuringBackup: false,
+					},
 					updatedAt: 1,
 				})
 				.run();
-		item("stack-a", "stack", true);
-		item("stack-b", "stack", false);
-		expect(
-			(await usedFolders(d)).find((f) => f.path === "/var/lib/neo")?.backedUp,
-		).toBe("no");
-		db.update(backupItem)
-			.set({ enabled: true })
-			.where(eq(backupItem.id, "neo"))
-			.run();
-		const folders = await usedFolders(d);
-		expect(folders.find((f) => f.path === stacks)?.backedUp).toBe("partly");
-		expect(folders.find((f) => f.path === "/var/lib/neo")?.backedUp).toBe(
-			"partly",
+			expect(await held(stacks)).toBe("no");
+			db.delete(backupStack).run();
+			new ItemStore(db).setOverlay(
+				"aaaaaaaaaaaa",
+				"web",
+				{ enabled: false },
+				1,
+			);
+			expect(await held(stacks)).toBe("no");
+		});
+
+		test("the backups of machines hold a part of the libvirt folder", async () => {
+			const backups = new BackupStore(db);
+			const save = (enabled: boolean) =>
+				backups.saveSchedule(
+					"uuid-1",
+					{
+						enabled,
+						at: "03:00",
+						days: [],
+						target: { mount: "nas", folder: "vms" },
+						encryptFirmware: false,
+						excludeDisks: [],
+					} as Parameters<BackupStore["saveSchedule"]>[1],
+					DEFAULT_DOCKER_BACKUP.retention,
+					1,
+				);
+			expect(await held("/var/lib/libvirt")).toBe("no");
+			save(true);
+			expect(await held("/var/lib/libvirt")).toBe("partly");
+			// a machine of the second computer has its disks there
+			db.insert(boxMachine)
+				.values({
+					boxId: "box-2",
+					machines: JSON.stringify([{ id: "uuid-1", name: "web" }]),
+					seenAt: 1,
+				})
+				.run();
+			expect(await held("/var/lib/libvirt")).toBe("no");
+			db.delete(boxMachine).run();
+			save(false);
+			expect(await held("/var/lib/libvirt")).toBe("no");
+		});
+
+		test("a folder backup that leaves something out holds a part", async () => {
+			repository();
+			connectICloud(db, {
+				drive: { place: "home", share: null, folder: "iCloud Drive" },
+				photos: { place: "home", share: null, folder: "iCloud Photos" },
+			});
+			await addFolderBackup(db, "Home", ["/home/user"], ["iCloud Photos"]);
+			expect(await held("/home/user")).toBe("partly");
+			// left out by its name, with all below it
+			expect(await held("/home/user/iCloud Photos")).toBe("no");
+			// a pattern may meet anything below
+			expect(await held("/home/user/iCloud Drive")).toBe("partly");
+			// a second backup without excludes holds it all
+			await addFolderBackup(db, "Drive", ["/home/user/iCloud Drive"]);
+			expect(await held("/home/user/iCloud Drive")).toBe("yes");
+			expect(await held("/home/user")).toBe("partly");
+		});
+
+		test("a folder backup never holds the folders it may not read", async () => {
+			repository();
+			neod(false);
+			await addFolderBackup(db, "System", ["/etc", "/var/lib"]);
+			// each has a place in it that is left out
+			expect(await held("/etc")).toBe("partly");
+			expect(await held("/var/lib")).toBe("partly");
+			for (const path of [
+				"/etc/neo",
+				"/var/lib/neo",
+				"/var/lib/libvirt",
+				// a mount, and a backup stays on one file system
+				"/var/lib/neonotesnas",
+			])
+				expect([path, await held(path)]).toEqual([path, "no"]);
+			expect(await held("/var/lib/neo-update")).toBe("yes");
+		});
+
+		test("a backup of a folder below holds a part, one that is off holds nothing", async () => {
+			repository();
+			const id = await addFolderBackup(db, "Folders", ["/home/user/Documents"]);
+			expect(await held("/home/user")).toBe("partly");
+			expect(await held("/home/user/Documents")).toBe("yes");
+			new ItemStore(db).update(id, { enabled: false }, 1);
+			expect(await held("/home/user")).toBe("unknown");
+			expect(await held("/home/user/Documents")).toBe("no");
+		});
+	});
+
+	test("a folder only a backup copies is yours in the home folder and the Home share, else neod's", async () => {
+		await addFolderBackup(db, "Folders", [
+			"/home/user/Documents",
+			"/etc",
+			"/var/lib",
+		]);
+		const kinds = Object.fromEntries(
+			(await usedFolders(deps())).map((f) => [f.path, f.kind]),
 		);
-		expect(folders.find((f) => f.path === "/opt/neo")?.backedUp).toBe("no");
+		expect(kinds).toMatchObject({
+			"/home/user/Documents": "yours",
+			"/etc": "neod",
+			"/var/lib": "neod",
+		});
 	});
 });
 

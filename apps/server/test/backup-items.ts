@@ -50,6 +50,7 @@ export function addFolderBackup(
 	db: Db,
 	name: string,
 	paths: string[],
+	excludes: string[] = [],
 ): Promise<string> {
 	const deps: Pick<
 		FolderDriverDeps,
@@ -62,6 +63,6 @@ export function addFolderBackup(
 	};
 	return createFolderDriver(deps as FolderDriverDeps).create(name, {
 		paths,
-		excludes: [],
+		excludes,
 	});
 }

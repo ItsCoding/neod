@@ -80,3 +80,9 @@ export function writeDockerBackup(
 		})
 		.run();
 }
+
+/** Whether a stack is backed up on a schedule: its own switch, else the one of the Docker backups. */
+export const stackBackupOn = (
+	s: StoredDockerBackup,
+	own: { enabled: boolean } | undefined,
+): boolean => own?.enabled ?? (s.enabled && s.schedule.enabled);

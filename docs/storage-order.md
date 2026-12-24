@@ -73,7 +73,10 @@ With a neod's share and a folder for the box:
   reported with `unreadable: true`, never skipped.
 - `usedFolders` groups them by folder with the users of each, adds the fixed system folders (`fixed: true`), the legacy
   `/srv/data`, `/srv/icloud`, `/srv/takeout` when they exist, the home folder and the folders of the two roles, the size from the
-  last space scan (and its date) and whether a backup covers the folder (`yes`, `no`, `partly`, `unknown`).
+  last space scan (and its date) and whether a backup that is switched on holds the folder. `yes` only when nothing at or below
+  it is left out: a folder backup without excludes and with none of neod's own folders below it, or, for `/srv/stacks`, the
+  backup of neod. `partly` when some of it is left out, `no` when all of it is (without a repository only machines
+  are backed up), `unknown` when no backup item says anything about it. A drive mounted by hand below a backed-up folder is not in the backup and not seen here.
 - The tRPC routes: `storage.layout.get`, `storage.layout.defaults`, `storage.layout.set` (critical) and `storage.where.list`.
 
 `vm_backup.target_kind` and `backups.items.defaults` hold no path and are not read.

@@ -6,11 +6,16 @@ import type { ContainerRecord, ParsedDomain } from "@neo/host";
 import {
 	type BackedUp,
 	DropTarget,
+	excludesFor,
+	HostFoldersConfig,
 	ICLOUD_LOCAL_ROOT,
 	IMAGE_PROJECTS,
+	isDeniedHostPath,
 	MountName,
 	NOTES_NAS_FOLDER,
+	NOTES_NAS_PATH,
 	type PathRef,
+	StackBackupConfig,
 	StackSource,
 	type StorageKind,
 	TAKEOUT_LOCAL_ROOT,
@@ -19,11 +24,17 @@ import {
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { OFFLOAD_FOLDER } from "../apps/contract.js";
-import { withoutNested } from "../backups/folders/paths.js";
+import { stackBackupProjectDir } from "../backups/docker/eligibility.js";
+import { readDockerBackup, stackBackupOn } from "../backups/docker/settings.js";
+import { hostFolderDenied, withoutNested } from "../backups/folders/paths.js";
+import { ItemStore } from "../backups/items/store.js";
+import { BackupStore } from "../backups/store.js";
 import type { Db } from "../db/open.js";
 import {
 	backupItem,
 	backupSchedule,
+	backupStack,
+	boxMachine,
 	imageProject,
 	nasMount,
 	setting,
@@ -1041,7 +1052,7 @@ export async function usedFolders(deps: WhereDeps): Promise<UsedFolder[]> {
 		["/var/lib/libvirt", "neod", "Virtual machines: their disks and settings"],
 		[normal(env.stacksRoot), "apps", "The project files of the Docker stacks"],
 		[
-			"/var/lib/neonotesnas",
+			NOTES_NAS_PATH,
 			"neod",
 			"Where the Notes folder of the NAS is bound for neod",
 		],
@@ -1114,9 +1125,13 @@ export async function usedFolders(deps: WhereDeps): Promise<UsedFolder[]> {
 		);
 		const copied = users.length > 0 && using.length === 0;
 		const first = using[0]?.type;
+		// what lies in the home folder is the owner's, whoever else copies it
+		const home = env.loginHome && inside(normal(env.loginHome), e.path);
 		const kind =
 			e.kind ??
-			(copied ? "yours" : kindOf(e.path, using, layout, neoMount, homeMount));
+			(copied && home
+				? "yours"
+				: kindOf(e.path, using, layout, neoMount, homeMount));
 		out.push({
 			path: e.path,
 			kind,
@@ -1193,38 +1208,97 @@ async function sizesOf(
 }
 
 /**
- * Whether a backup of neod covers a folder, judged from the backup items that are switched on: host folders cover what they list,
- * the stack items cover `/srv/stacks`, the machine items cover the libvirt folder, the neod item
- * covers part of neod's own folders. A backup's own folder is not in a backup. Anything else is not known.
+ * Whether a backup that is switched on holds a folder. "yes" only when nothing at or below it is left out, judged by what the
+ * jobs copy:
+ *   - a folder backup copies what it lists, without its excludes, neod's own folders, Docker's data and mounted shares and
+ *     drives (`folders/jobs.ts`). A drive the owner mounted below a listed folder by hand is not seen here;
+ *   - the backup of neod copies all of `/srv/stacks` and parts of `/var/lib/neo` and `/etc/neo` (`neo-self/paths.ts`);
+ *   - the backup of a stack copies its project folder, one of those below `/srv/stacks`;
+ *   - the backup of a machine copies its disks and definition, not the other files below `/var/lib/libvirt`.
+ * Without a repository only machines are backed up. A folder that only holds backups is in none; anything else is not known.
  */
 function coverageOf(
 	deps: WhereDeps,
 	stacksRoot: string,
 ): (path: string, fixed: boolean, users: UsedFolder["users"]) => BackedUp {
-	const items = deps.db.select().from(backupItem).all();
-	const on = items.filter((i) => i.enabled);
-	const listed: string[] = [];
-	for (const i of on) {
-		const c = i.config as Record<string, unknown> | null;
-		if (i.kind === "host-folders" && Array.isArray(c?.paths))
-			listed.push(...c.paths.filter((p): p is string => typeof p === "string"));
-	}
-	const share = (kind: string): BackedUp => {
-		const all = items.filter((i) => i.kind === kind);
-		const enabled = all.filter((i) => i.enabled);
-		if (enabled.length === 0) return "no";
-		return enabled.length === all.length ? "yes" : "partly";
-	};
-	const neoOn = on.some((i) => i.kind === "neo");
-	return (path, fixed, users) => {
-		if (listed.some((p) => inside(normal(p), path))) return "yes";
-		if (fixed) {
-			if (path === "/var/lib/neo" || path === "/etc/neo")
-				return neoOn ? "partly" : "no";
-			if (path === normal(stacksRoot)) return share("stack");
-			if (path === "/var/lib/libvirt") return share("machine");
-			return "no";
+	const { db } = deps;
+	const docker = readDockerBackup(db);
+	const items =
+		docker.target && docker.initialised
+			? new ItemStore(db).all().filter((i) => i.enabled)
+			: [];
+	const neoOn = items.some((i) => i.kind === "neo");
+	const folders = items.flatMap((i) => {
+		const config = HostFoldersConfig.safeParse(i.config);
+		return i.kind === "host-folders" && config.success ? [config.data] : [];
+	});
+	const denied = hostFolderDenied(null);
+
+	/** What the folder backups hold of a folder; null when none reaches it. */
+	const copied = (path: string): BackedUp | null => {
+		// the Notes folder of the NAS is a mount, and no backup goes into one
+		if (path === NOTES_NAS_PATH || isDeniedHostPath(path, denied)) return null;
+		let held: BackedUp | null = null;
+		for (const { paths, excludes } of folders) {
+			const whole = paths.some((p) => inside(normal(p), path));
+			if (!whole && !paths.some((p) => inside(path, normal(p)))) continue;
+			if (whole && !excludes.length && !excludesFor(path, denied).length)
+				return "yes";
+			// restic leaves out a folder with that name wherever it is, and all below it
+			if (whole && excludes.some((e) => path.split("/").includes(e)))
+				held ??= "no";
+			else held = "partly";
 		}
+		return held;
+	};
+	const stacksHeld = (): BackedUp => {
+		if (neoOn) return "yes";
+		const configs = new Map(
+			db
+				.select()
+				.from(backupStack)
+				.all()
+				.map((r) => [r.stackId, StackBackupConfig.safeParse(r.config).data]),
+		);
+		const on =
+			docker.target &&
+			docker.initialised &&
+			db
+				.select()
+				.from(stack)
+				.all()
+				.some(
+					(s) =>
+						s.box === "local" &&
+						s.deployedRev !== null &&
+						stackBackupOn(docker, new ItemStore(db).overlay(s.id)) &&
+						stackBackupProjectDir(configs.get(s.id) ?? null),
+				);
+		return on ? "partly" : "no";
+	};
+	const fixedHeld = (path: string): BackedUp => {
+		if (path === "/var/lib/neo" || path === "/etc/neo")
+			return neoOn ? "partly" : "no";
+		if (path === normal(stacksRoot)) return stacksHeld();
+		if (path === "/var/lib/libvirt") {
+			// a machine of the second computer has its disks there
+			const away = db.select().from(boxMachine).all();
+			return new BackupStore(db)
+				.enabledSchedules()
+				.some((m) => !away.some((box) => box.machines.includes(m.uuid)))
+				? "partly"
+				: "no";
+		}
+		return "no";
+	};
+	return (path, fixed, users) => {
+		const held = copied(path);
+		if (held === "yes") return held;
+		if (fixed) {
+			const own = fixedHeld(path);
+			return own === "no" ? (held ?? "no") : own;
+		}
+		if (held) return held;
 		if (users.length > 0 && users.every((u) => u.type === "backup"))
 			return "no";
 		return "unknown";
