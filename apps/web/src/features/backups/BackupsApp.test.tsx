@@ -1283,8 +1283,10 @@ describe("apps on another box", () => {
 	});
 
 	it("are not asked for with one box", async () => {
+		api.stacks.list.query.mockClear().mockResolvedValue(stacks);
 		const win = await open();
 		await waitFor(() => expect(api.boxes.list.query).toHaveBeenCalled());
+		expect(api.stacks.list.query).not.toHaveBeenCalled();
 		expect(
 			within(win).queryByRole("region", { name: "Not covered yet" }),
 		).toBeNull();
