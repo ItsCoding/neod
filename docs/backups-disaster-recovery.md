@@ -130,16 +130,17 @@ of the database and the vault key on the unencrypted root file system would defe
 
 ## Signing in after a restore
 
-A restore in place, from the command line or from the Backups app, starts neod with everybody signed out: sessions, sign-ins
-to apps and API tokens end, and approved browsers are forgotten. If neod cannot sign everybody out in the database of the
-backup, the restore stops and nothing changes.
+A restore in place, from the command line or from the Backups app, starts neod with everybody signed out: sessions and
+sign-ins to apps end, approved browsers are forgotten, and **all API tokens end**. If neod cannot sign everybody out in the
+database of the backup, the restore stops and nothing changes.
 
 - Sign in with your password and code, or with a passkey, and approve the browser: press the power button once at home, or run
   `sudo neo device approve` on the server (over SSH works too).
 - On a network that takes no new devices (Settings > Access) no browser can be approved. Before you restore from afar, make
   sure you have one where it can: your home network, or one whose new devices you approve over SSH.
-- Make a new API token (Settings > API tokens) for each tool that used one, for example Claude Code or the upload shortcut on a
-  phone.
+- **Connect Claude Code and the iPhone upload again**, and every other tool that used an API token. For Claude Code make a new
+  token in Settings > API tokens ([api-tokens.md](api-tokens.md)); for the iPhone Shortcut make a new upload token in
+  Drop > Settings and put it into the Shortcut ([drop.md](drop.md#the-iphone-shortcut)).
 - Password, second factor, recovery codes, passkeys, share links and the browsers that get notifications are those of the
   backup. What you changed or removed since then, change or remove once more.
 - If the backup asks for a passkey only (or is passwordless) and you have no passkey it knows, `sudo neo passkey only-off` turns
@@ -188,7 +189,7 @@ Give everything to the neo user (`sudo chown -R neo:neo <path>`), then `sudo sys
 
 A database copied by hand keeps its sessions, approved browsers and API tokens. After the start, end them:
 `sudo neo sessions revoke` (the sign-ins to apps end with it), `sudo neo device list` and `sudo neo device revoke <id>` for each
-browser, and revoke the API tokens in Settings > API tokens.
+browser, and revoke the API tokens in Settings > API tokens and, for the iPhone Shortcut, in Drop > Settings.
 
 ### A single stack or volume
 

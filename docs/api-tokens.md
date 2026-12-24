@@ -132,6 +132,9 @@ days before a token expires and another while it is expired. Revoking the token 
 In Settings > API tokens, choose the menu of the token, then Revoke. It takes effect on the next call: that call is answered
 with HTTP 401. A revoked or expired token stays in the list, with its calls, so you can see what it did.
 
+**A restore of neod ends every API token**, the upload tokens of Drop included. Afterwards connect Claude Code again with a new
+token (step 1 above), and put a new upload token into the iPhone Shortcut (`docs/drop.md`).
+
 ## Reach
 
 `/mcp` is served on the panel's own name, on the LAN and over Tailscale. It is never served through the Cloudflare tunnel: a

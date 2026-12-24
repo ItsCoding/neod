@@ -194,7 +194,7 @@ export function createNeoRestoreJob(
 						`the database of this backup could not be prepared (${why}); nothing was changed`,
 					);
 				ctx.log(
-					"In the restored database everybody is signed out. Each browser is approved again: the power button, or sudo neo device approve.",
+					"In the restored database everybody is signed out and all API tokens are ended. Approve each browser again (the power button, or sudo neo device approve), and connect Claude Code and the iPhone upload again.",
 				);
 				await writeFile(
 					join(folder, "meta.json"),
@@ -268,7 +268,7 @@ export function createNeoRestoreJob(
 					restoredTo: null,
 					keptAside: join(p.restoredRoot, `${BEFORE_PREFIX}${p.stagingId}`),
 					preRestoreCopy: p.meta.preRestoreCopy,
-					note: "neod restarts with the restored data; everybody is signed out and each browser is approved again",
+					note: "neod restarts with the restored data; everybody is signed out and all API tokens are ended: connect Claude Code and the iPhone upload again",
 				};
 			} catch (error) {
 				// nothing was swapped in: the staged copy of an in-place restore is of no use (a copy for the owner stays, as far as it got)

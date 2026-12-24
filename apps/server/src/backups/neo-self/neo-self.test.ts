@@ -483,6 +483,7 @@ describe("restoring neod", () => {
 		const params = started.find((s) => s.kind === "neo.restore")
 			?.params as Record<string, unknown>;
 		const staged = stagedDatabase(params.staged as string);
+		expect(view?.result?.note).toContain("Claude Code and the iPhone upload");
 		// the swap moves the database file alone, so all of it has to be in that file
 		expect(existsSync(`${staged}-wal`)).toBe(false);
 		expect(signedIn(staged)).toEqual(nobody);

@@ -44,7 +44,8 @@ function seeded(): string {
 			('d2', 'h2', 'Phone', 1, 1, 'cli', 7);
 		insert into api_token (id, name, hash, prefix, ceiling, created_at, kind, revoked_at) values
 			('a1', 'Laptop', 'h1', 'p1', 'read', 1, 'mcp', null),
-			('a2', 'Phone', 'h2', 'p2', 'read', 1, 'drop-upload', 8);
+			('a2', 'Phone', 'h2', 'p2', 'read', 1, 'drop-upload', 8),
+			('a3', 'Shortcut', 'h3', 'p3', 'read', 1, 'drop-upload', null);
 		insert into login_approval (id, challenge_hash, ip_hash, device_name, network, via, created_at, expires_at)
 			values (1, 'c', 'i', 'Tablet', 'lan', 'button', 1, 2);
 		insert into app_grant (id, token_hash, kind, person_id, session_id, route_id, host, subject, network, created_at, expires_at, last_seen_at)
@@ -129,6 +130,7 @@ describe("signEverybodyOut", () => {
 		).toEqual([
 			{ id: "a1", revoked_at: NOW },
 			{ id: "a2", revoked_at: 8 },
+			{ id: "a3", revoked_at: NOW },
 		]);
 		expect(read(path, "select password_hash from owner")).toEqual([
 			{ password_hash: "the hash" },

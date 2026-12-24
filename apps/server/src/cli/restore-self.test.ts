@@ -880,6 +880,7 @@ describe("the sign-ins of a restored database", () => {
 		expect(rows(paths.db, "select id from app_grant")).toEqual([]);
 		expect(out.join("\n")).toContain("Everybody is signed out");
 		expect(out.join("\n")).toContain("sudo neo device approve");
+		expect(out.join("\n")).toContain("Claude Code and the iPhone upload");
 	});
 
 	test("a database that cannot be prepared changes nothing", async () => {
