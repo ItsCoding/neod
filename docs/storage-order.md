@@ -15,12 +15,15 @@ their own pages as they land.)
 A new feature says which kind its data is, and puts it there.
 
 Memory (the stored Claude Code sessions) is kind **neod**: `/var/lib/neo/memory/`, or `<neo share>/<box>/memory` when it was
-moved to the NAS, always sealed with one key per project. Beside it `/var/lib/neo/memory-deletions/` (the ids of what was
-deleted, so a restored backup does not bring it back; never backed up).
+moved to the NAS, always sealed with one key per project. neod writes the NAS folder only through the bind the root helper
+makes of it onto `/var/lib/neomemorynas` (`memory.bind.start` / `memory.bind.stop`, like the Notes folder), and the files are
+moved by the job `memory.move`. Beside the raw folder are `/var/lib/neo/memory-deletions/` (the ids of what was deleted, so a
+restored backup does not bring it back), `memory-index/` and `memory-model/` (the search index and its model, both can be made
+again); none of the three is backed up. "Export everything" is made while it is downloaded and leaves no file on neod.
 
 **Fixed paths are never moved.** The installer, the root helper, `verify.sh` and the self-update expect `/opt/neo` (with
 `releases` and `current`), `/var/lib/neo` (with `neo.db`, `secret.key`, `jobs/`), `/etc/neo`, `/var/lib/neo-update`,
-`/var/lib/libvirt`, `/srv/stacks`, `/var/lib/neonotesnas`, `/run/neo-*`, `/media/neo` and the `/mnt/neo/<name>` mount points
+`/var/lib/libvirt`, `/srv/stacks`, `/var/lib/neonotesnas`, `/var/lib/neomemorynas`, `/run/neo-*`, `/media/neo` and the `/mnt/neo/<name>` mount points
 where they are. Large media (`movies`) stays a share of its own.
 
 ## Two roles for NAS shares, and the box folder
@@ -70,7 +73,7 @@ With a neod's share and a folder for the box:
 `apps/server/src/storage/where.ts` answers "who uses which folder, and where is that path written":
 
 - `pathRefs` reads every place a share path, a `/srv` path or a home path is stored: the settings `backups.docker`,
-  `backup.defaults`, `nas` (ISO folders), `notes.storage`, `apps.root`, `apps.offload`, `backups.takeout`; the tables `nas_mount`,
+  `backup.defaults`, `nas` (ISO folders), `notes.storage`, `memory.raw`, `apps.root`, `apps.offload`, `backups.takeout`; the tables `nas_mount`,
   `backup_schedule`, `vm_backup`, `backup_item` (iCloud, machine, host folders, stack binds), `stack_mount`, `image_project`;
   the compose file and `.env` of every inline stack; the disks of the machines. A place that cannot be read or understood is
   reported with `unreadable: true`, never skipped.
