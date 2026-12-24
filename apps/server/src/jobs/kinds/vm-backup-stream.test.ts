@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { qcow2Header } from "@neo/host";
-import { BackupManifest } from "@neo/shared";
+import { BackupManifest, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { IMAGE } from "../../backups/docker/mock-restic.js";
 import { finished, makeRig, type Rig, T0 } from "../../backups/test-rig.js";
@@ -330,6 +330,20 @@ describe("a running machine", () => {
 			"The backup was read, but merging the machine's disks failed: block job failed. neod tries again within the hour",
 		);
 		expect(partsOfRepo()).toHaveLength(2);
+		expect(heads()).toEqual([]);
+	});
+
+	// a job's message is cut at 500 characters, and half a command does harm: the way out is Home's to tell
+	test("a merge that needs the owner leaves the commands to Home", async () => {
+		await twoDisks();
+		vi.spyOn(rig.vm, "endBackupSnapshot").mockRejectedValue(
+			new NeoError("CONFLICT", '"sudo virsh -c qemu:///system start x"'),
+		);
+		const { view } = await run(WIN);
+		expect(view.state).toBe("failed");
+		expect(view.message).toBe(
+			"The backup was read, but the machine's disks could not be merged. Home says why and what to do",
+		);
 		expect(heads()).toEqual([]);
 	});
 

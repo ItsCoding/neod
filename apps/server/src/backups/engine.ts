@@ -469,10 +469,11 @@ export class BackupService {
 			id: `vm-backup-layer-kept:${volume}`,
 			level: "warn" as const,
 			title: "A backup layer no machine uses holds data",
+			// nothing here tells the owner to remove it: it may be the only copy of what was written during a backup
 			detail:
-				`${volume} is left from a backup and no machine uses it. Often it is a copy that was merged already. Look in the machine whose disk the name starts with: are your newest files there? If not, keep this file, they may be in it. If yes, remove it in Terminal: sudo virsh -c qemu:///system vol-delete --pool neo-vms ${volume}`.slice(
+				`${volume} in the machine pool holds what was written during a backup, and no machine uses it. Often it was merged already, but neod cannot tell, so it keeps it. Do not delete it. If something you made while that backup ran is missing, shut that machine down now, so that its disk changes no further, and get help before you do anything with the file`.slice(
 					0,
-					500,
+					1000,
 				),
 			href: "/backups",
 		}));
@@ -500,7 +501,7 @@ export class BackupService {
 			id: `vm-backup-merge-pending:${machine}`,
 			level: "warn" as const,
 			title: `neod could not merge the backup layer of ${machine}`,
-			detail: `${reason.replace(/\.$/, "").slice(0, 380)}. neod tries again every hour; until then backups of this machine wait`,
+			detail: `${reason.replace(/\.$/, "").slice(0, 900)}. neod tries again every hour; until then backups of this machine wait`,
 			href: "/backups",
 		}));
 	}

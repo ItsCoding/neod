@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { qcow2Header } from "@neo/host";
 import type { BoxId } from "@neo/shared";
-import { NeoError } from "@neo/shared";
+import { AttentionItem, NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { startTestHost, type TestHost } from "../agent/test-rig.js";
 import { permissiveGuard } from "../machines/guard.js";
@@ -328,6 +328,21 @@ describe("layers a backup left behind", () => {
 		expect(await layers()).toEqual([]);
 	});
 
+	test("Home keeps a long reason whole: its commands are copied from there", async () => {
+		await setup();
+		await leaveLayer(WIN);
+		const command = `"sudo virsh -c qemu:///system snapshot-delete m${"a".repeat(63)} NAME --metadata"`;
+		const reason = `${"x".repeat(900 - command.length)}${command}`;
+		vi.spyOn(rig.vm, "endBackupSnapshot").mockRejectedValue(new Error(reason));
+		await rig.backups.recoverOverlays();
+		const item = rig.backups
+			.attention()
+			.find((i) => i.id === "vm-backup-merge-pending:win11-desktop");
+		expect(item?.detail).toContain(reason);
+		// the router checks every item it sends: one that is too long would take the whole list with it
+		expect(AttentionItem.parse(item).detail).toBe(item?.detail);
+	});
+
 	test("the hourly round looks again", async () => {
 		await setup();
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -387,9 +402,16 @@ describe("layers a backup left behind", () => {
 			id: `vm-backup-layer-kept:${STRAY}`,
 			level: "warn",
 			title: "A backup layer no machine uses holds data",
-			detail: `${STRAY} is left from a backup and no machine uses it. Often it is a copy that was merged already. Look in the machine whose disk the name starts with: are your newest files there? If not, keep this file, they may be in it. If yes, remove it in Terminal: sudo virsh -c qemu:///system vol-delete --pool neo-vms ${STRAY}`,
+			detail: `${STRAY} in the machine pool holds what was written during a backup, and no machine uses it. Often it was merged already, but neod cannot tell, so it keeps it. Do not delete it. If something you made while that backup ran is missing, shut that machine down now, so that its disk changes no further, and get help before you do anything with the file`,
 			href: "/backups",
 		});
+		// no way to lose the only copy of anything is offered
+		expect(
+			rig.backups
+				.attention()
+				.map((i) => i.detail)
+				.join(" "),
+		).not.toMatch(/vol-delete|virsh|\brm\b|remove it/i);
 		remove.mockResolvedValue("used");
 		await rig.backups.recoverOverlays();
 		expect(items()).not.toContain(`vm-backup-layer-kept:${STRAY}`);

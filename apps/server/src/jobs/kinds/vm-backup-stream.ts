@@ -239,7 +239,10 @@ export async function runStreamBackup(
 			if (mergeFailure)
 				throw new NeoError(
 					"UNAVAILABLE",
-					`The backup was read, but merging the machine's disks failed: ${reason(mergeFailure)}. neod tries again within the hour`,
+					// a CONFLICT asks the owner to do something, in commands a job's message would cut: Home has room for them
+					mergeFailure instanceof NeoError && mergeFailure.code === "CONFLICT"
+						? "The backup was read, but the machine's disks could not be merged. Home says why and what to do"
+						: `The backup was read, but merging the machine's disks failed: ${reason(mergeFailure)}. neod tries again within the hour`,
 				);
 		}
 		ctx.signal.throwIfAborted();
