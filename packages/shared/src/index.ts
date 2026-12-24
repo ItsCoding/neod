@@ -58,6 +58,7 @@ export * from "./netflows.js";
 export * from "./network.js";
 export * from "./notes.js";
 export * from "./notes-files.js";
+export * from "./notes-versions.js";
 export * from "./notifications.js";
 export * from "./passkeys.js";
 export * from "./processes.js";
