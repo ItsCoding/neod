@@ -29,15 +29,49 @@ Everything you type is sent to the server as you type and appears on every other
 - A page is limited to 32 MiB of text and edits; a bigger one is refused ("This note is too large to sync"): split it.
 - The list of pages (tree, tags, trash) is read again every 10 seconds and when the window gets focus, so a page created on another device shows up within that time.
 
+## Versions
+
+neod keeps older states of each page, so that you can look at them and go back. A version is a whole copy of the page's content. Open them with "⋯" in the page header > "Version history"; a page in the Trash has the same button, to look only.
+
+### When a version is kept
+
+A version is always the page as it was **before** a change:
+
+- while you edit, before the first change and then once every 10 minutes (a page whose content is longer than 8 MiB: at most once an hour);
+- before a large deletion: a quarter of the page's text (at least 200 characters), 2000 characters, or 10 blocks;
+- before the Assistant changes the page;
+- before a restore.
+
+A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing.
+
+### In the history
+
+The list is grouped into Today, Yesterday, the ones you kept by a name, and older ones, with the device that last changed the page. A version opens read only, either as "The page then" or as "Changes" (what was added and removed since; on a very long page it says "The page has changed" and compares again when you ask). "Keep this version" gives it a name, "Stop keeping" takes the name away. "Copy" copies all of it, and selecting text offers "Copy this part"; paste it into any page.
+
+### Restore
+
+"Restore" makes the page read as the version did, on all your devices at once, and keeps the page as it was first, so "Undo" in the message (or restoring the "Before a restore" version) brings it back. Only the content is restored, not the title, tags or folder.
+
+What another device had already sent when the restore happens is part of the page at that moment: it goes back with the rest, and is in the "Before a restore" version. What is typed into ordinary text and arrives afterwards stays on the page, also from a device that was offline. What is typed at that moment into a table, a code block, columns, a link or a block that the restored version does not have can be lost.
+
+### How long they stay
+
+Once an hour neod thins the versions out: all of the last 24 hours stay, then the newest of each day for 30 days, then the newest of each week for 52 more weeks. A version with a name is never thinned. Deleting a page for good removes its versions, named ones too; the question says how many.
+
+Notes settings (the gear) > Versions sets the four numbers (how often while you edit, and the three spans) and shows how much space the versions use. Lowering one removes older versions within the hour.
+
 ## Where things are kept
 
 | What | Where |
 |---|---|
 | The text, tree, tags | neod's database on the host (`/var/lib/neo`). This is the live copy. |
 | Attachments | `<storage>/files/<random>.<ext>` |
+| Versions of pages | neod's database on the host, with copies in `<storage>/.versions/` |
 | A lossless backup of every page | `<storage>/<folders>/<title>.json`, one way (database to files) |
 
 `<storage>` is `<NAS share>/neo-notes` when you have chosen a share, otherwise the host's `/var/lib/neo/notes` (`NEO_NOTES_DIR`), and the status line under the page says which, with a warning for the local disk.
+
+Versions are also copied to `.versions/` in the Notes folder, one compressed JSON file each, so old states of a page can be read without neod; restoring from these files is not built yet. They are written when the page backup has just written, otherwise at most once a day, and a copy is removed when neod thins its version or deletes the page for good. Without a share they lie on the same disk as the database, so they do not protect against losing that disk.
 
 **Choosing the NAS share:** Notes settings (the gear) > Storage. The list holds the shares that are set up for Docker in Disk > NAS shares and writable; "This machine's data directory" is the other choice. It needs your password (a recent login). Attachments already stored are **not** moved: the choice is refused while any page has an attachment, so choose the share before you attach files (or delete the attachments first). The backup needs no move, it is written anew to the new place. A chosen share that is not mounted never turns into a folder on the host's disk: uploads fail with the reason and the copies wait until the share is back.
 
@@ -53,6 +87,10 @@ The backup is for keeping safe (the NAS has its own snapshots and backups) and f
 
 **Restoring from the backup** (the database lost, or a page deleted for good): the text is in the `content` array of the `.json` file; there is no import button yet. The file is valid JSON and every other field is described above, so a script can recreate pages from it, and the attachments are the files named in the `files` list: in `files/`, or in `.orphaned/<timestamp>/files/` if neod has set them aside since.
 
+## Between versions of neod
+
+A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database.
+
 ## What it does not do
 
-No import, no export to other formats, no sharing with other people (everything is behind the owner's login), no comments, no history browser, no offline start (the app needs the server), and no tree updates pushed from the server (a 10 second refresh instead).
+No import, no export to other formats, no sharing with other people (everything is behind the owner's login), no comments, no offline start (the app needs the server), and no tree updates pushed from the server (a 10 second refresh instead).
