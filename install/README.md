@@ -64,6 +64,7 @@ The project is called neod, but on a host the services, the service user, the pa
 - **smartd:** Debian starts `smartmontools.service` with the package. neod switches it off only where neod brought the package; one that was there before is not touched.
 - **What runs it:** `neo-helper`'s read-only `drive.health` starts `smartctl` in a transient unit for one drive (`install/units/neo-helper.service`).
 - `verify.sh` says whether the tool is there and never fails on it. `uninstall.sh` leaves the package.
+- **The programs that change a drive (same stage, panel only):** `e2fsprogs`, `fdisk`, `exfatprogs`, `dosfstools` and, for the erase of the old system disk after a system move, `nvme-cli` and on a UEFI host `efibootmgr`. Optional as well: `verify.sh` says which is missing and never fails on it, and `uninstall.sh` leaves them.
 
 ## Hardware check (stage 78, with the self-update)
 
