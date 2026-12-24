@@ -370,7 +370,7 @@ describe("the sign-in counts attempts for the account", () => {
 		expect((await t.attempt(PASSWORD, { ip })).answer.kind).toBe("approval");
 	});
 
-	test("unlocking from another process clears the counts per address too", async () => {
+	test("unlocking from another process clears the counts per address too, once", async () => {
 		const t = await setup();
 		const ip = "10.9.9.9";
 		for (let i = 0; i < 8; i++) await fail(t.attempt(WRONG, { ip }));
@@ -378,6 +378,12 @@ describe("the sign-in counts attempts for the account", () => {
 		// what `neo signin unlock` calls: the database only, not this server's memory
 		createSigninLimit(t.db).clearAll();
 		expect((await t.attempt(PASSWORD, { ip })).answer.kind).toBe("approval");
+		// from then on the address is counted as before
+		for (let i = 0; i < 5; i++)
+			expect((await fail(t.attempt(WRONG, { ip }))).code).toBe(
+				"UNAUTHENTICATED",
+			);
+		expect((await fail(t.attempt(PASSWORD, { ip }))).message).toBe(WAIT);
 	});
 
 	test("a wait on one network leaves the others alone", async () => {

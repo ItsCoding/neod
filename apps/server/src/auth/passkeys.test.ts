@@ -653,6 +653,20 @@ describe("challenges", () => {
 		expect(await stillOpen(setup, approved, known)).toBe(true);
 	}, 60_000);
 
+	test("a full network of one request each keeps an approved browser's, though it is the oldest", async () => {
+		const setup = await registered();
+		const { pk, b } = setup.t;
+		const known = { ip: "10.3.0.1", deviceId: "d1" };
+		const approved = await pk.authenticationOptions(b(known));
+		const next = { ip: "10.3.0.2" };
+		const nextOldest = await pk.authenticationOptions(b(next));
+		// up to the ceiling of 5000, and one more
+		for (let i = 0; i < 4999; i++)
+			await pk.authenticationOptions(b({ ip: `10.4.${i >> 8}.${i & 255}` }));
+		expect(await stillOpen(setup, nextOldest, next)).toBe(false);
+		expect(await stillOpen(setup, approved, known)).toBe(true);
+	}, 60_000);
+
 	test("expired challenges are swept when new options are issued", async () => {
 		const { t, auth } = await registered();
 		const old = await t.pk.authenticationOptions(t.b({ ip: "10.3.0.1" }));
