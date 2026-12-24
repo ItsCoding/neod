@@ -259,15 +259,15 @@ cmd_p15() {
 	gcheck "$GUEST/checks-old.sh" P15 held || true
 	mvx "use the old disk again" -- way-back --confirm || c_fail P15 "way-back --confirm failed"
 	gcheck "$GUEST/checks-old.sh" P15 normal || true
-	gcheck "$GUEST/p15.sh" plant || true
+	gcheck "$GUEST/p15.sh" P15 plant || true
 	redo_plain && c_pass P15 "prepare --redo after the way back" || c_fail P15 "prepare --redo after the way back failed"
-	gcheck "$GUEST/p15.sh" gone || true
+	gcheck "$GUEST/p15.sh" P15 gone || true
 	mvq copy && c_pass P15 "copy after the redo" || c_fail P15 "copy after the redo failed"
 	flow_cutover plain && c_pass P15 "the second cut-over completed" || c_fail P15 "the second cut-over failed"
 	reboot_wait 1800 || c_fail P15 "no reboot after the second cut-over"
 	trial_is_up P15
 	gcheck "$GUEST/checks-after.sh" P15 plain trial "$(rel_dir)/install" || true
-	gcheck "$GUEST/p15.sh" after || true
+	gcheck "$GUEST/p15.sh" P15 after || true
 }
 
 # ---- P12: a full old disk ----
