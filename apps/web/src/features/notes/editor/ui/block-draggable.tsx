@@ -146,6 +146,7 @@ function Draggable(props: PlateElementProps) {
 							<Button
 								className="absolute -left-0 h-6 w-full p-0"
 								aria-label="Drag to move the block"
+								data-block-handle
 								data-plate-prevent-deselect
 								ref={handleRef}
 								style={{ top: `${dragButtonTop + 3}px` }}

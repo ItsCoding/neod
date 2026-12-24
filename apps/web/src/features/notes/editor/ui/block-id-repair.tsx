@@ -3,11 +3,20 @@ import { useEffect } from "react";
 import { flushSync } from "react-dom";
 import { repairBlockIds } from "@/features/notes/editor/block-ids";
 
-const TEXT = "[data-slate-string], [data-slate-zero-width]";
+/** The drag handles and a toggle's button: pressing one goes by the block's id. */
+const HANDLE = "[data-block-handle]";
+
+/** Where a selection area can be drawn from (what `@platejs/selection` starts one on). */
+const emptySpace = (target: Element) =>
+	target instanceof HTMLElement &&
+	(target.dataset.slateEditor === "true" ||
+		target.dataset.plateSelectable === "true");
 
 /**
- * Repairs equal block ids when a gesture that goes by id begins. It listens before React does and draws at once, so the
- * handler of the same event already reads the new ids. Pressing into text or typing is no such gesture.
+ * Repairs equal block ids when a gesture that goes by id begins: a press on a drag handle or a toggle's button, the right
+ * button or a block's menu, and a selection being drawn with the mouse. It listens before React does and draws at once,
+ * so the handler of the same event already reads the new ids. Pointing, clicking, typing and swiping are no such gesture.
+ * (Escape and Ctrl/Cmd+A are seen to where they select: `block-ids.ts`.)
  */
 export function BlockIdRepair() {
 	const editor = useEditorRef();
@@ -20,29 +29,38 @@ export function BlockIdRepair() {
 			target instanceof Element &&
 			!!document.getElementById(editor.meta.uid as string)?.contains(target);
 
-		// the drag handle, the gutter, a toggle's button, the space a block selection is drawn from; any other button
+		// a press on empty space that may become a selection area: where it began
+		let armed: { x: number; y: number } | null = null;
 		const onPointerDown = (event: PointerEvent) => {
+			armed = null;
 			if (!inPage(event.target)) return;
-			if (event.button > 0 || !event.target.closest(TEXT)) repair();
+			if (event.button === 2) repair();
+			if (event.button !== 0) return;
+			if (event.target.closest(HANDLE)) repair();
+			else if (event.pointerType !== "touch" && emptySpace(event.target))
+				armed = { x: event.clientX, y: event.clientY };
 		};
-		const onPointerOver = (event: PointerEvent) => {
-			if (inPage(event.target) && event.target.closest(".slate-gutterLeft"))
-				repair();
+		// The first movement, before the few pixels after which the area is drawn and reads the ids.
+		const onPointerMove = (event: PointerEvent) => {
+			if (!armed || !(event.buttons & 1)) return;
+			if (event.clientX === armed.x && event.clientY === armed.y) return;
+			armed = null;
+			repair();
 		};
+		const onPointerEnd = () => {
+			armed = null;
+		};
+		// also the menu key and a long press
 		const onContextMenu = (event: Event) => {
 			if (inPage(event.target)) repair();
-		};
-		// Escape selects the block of the cursor, Ctrl/Cmd+A all of them
-		const onKeyDown = (event: KeyboardEvent) => {
-			const all = (event.ctrlKey || event.metaKey) && event.key === "a";
-			if ((event.key === "Escape" || all) && inPage(event.target)) repair();
 		};
 
 		const listeners = [
 			["pointerdown", onPointerDown],
-			["pointerover", onPointerOver],
+			["pointermove", onPointerMove],
+			["pointerup", onPointerEnd],
+			["pointercancel", onPointerEnd],
 			["contextmenu", onContextMenu],
-			["keydown", onKeyDown],
 		] as [string, EventListener][];
 		for (const [type, listener] of listeners)
 			document.addEventListener(type, listener, true);

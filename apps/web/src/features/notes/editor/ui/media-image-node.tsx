@@ -83,6 +83,7 @@ export const ImageElement = withHOC(
 										focused && selected && "ring-2 ring-ring",
 										isDragging && "opacity-50",
 									)}
+									data-block-handle
 									ref={handleRef}
 								/>
 							</div>

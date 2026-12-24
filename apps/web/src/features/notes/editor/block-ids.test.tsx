@@ -1,11 +1,13 @@
 // Every block of a page has its own id, in the editor and in the stored document, with the real live editor over a Yjs
 // document (`NoteEditor`, a fake socket to a server that keeps its own document) and a second device next to it.
 import { BlockSelectionPlugin } from "@platejs/selection/react";
+import { TogglePlugin } from "@platejs/toggle/react";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type { TElement } from "platejs";
 import type { PlateEditor } from "platejs/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { repairBlockIds } from "./block-ids";
 import type { Backoff, CollabState } from "./collab";
 import { NoteEditor } from "./Editor";
 import { installEditorDom } from "./test-dom";
@@ -98,6 +100,12 @@ function texts(nodes: Json[]): string {
 		)
 		.join("");
 }
+
+/** Waits until slate has handed everything on: what is going to be written has then reached the server. */
+const quiet = async (device: Device) => {
+	await act(async () => {});
+	await waitFor(() => expect(device.editor.operations).toEqual([]), WAIT);
+};
 
 /**
  * The first line of a page that was empty is stored without an id (a fixed one would make a second line next to an
@@ -450,6 +458,25 @@ const select = (device: Device, id: string) =>
 		device.editor.getApi(BlockSelectionPlugin).blockSelection.set(id);
 	});
 
+/** A key pressed in the page: its hotkeys listen only while it has the focus, which jsdom needs a tab index for. */
+function press(device: Device, more: KeyboardEventInit & { which: number }) {
+	const page = device.root.querySelector(
+		'[contenteditable="true"]',
+	) as HTMLElement;
+	page.tabIndex = 0;
+	page.focus();
+	fireEvent.keyDown(page, { keyCode: more.which, ...more });
+}
+
+const pressEscape = (device: Device) =>
+	press(device, { key: "Escape", code: "Escape", which: 27 });
+
+const selectAll = (device: Device) =>
+	press(device, { key: "a", code: "KeyA", which: 65, ctrlKey: true });
+
+const string = (device: Device, index: number) =>
+	device.root.querySelectorAll("[data-slate-string]")[index] as Element;
+
 const handle = (device: Device, index: number) =>
 	device.root.querySelectorAll('[aria-label="Drag to move the block"] svg')[
 		index
@@ -462,7 +489,7 @@ describe("a page whose blocks already share ids", () => {
 		const before = state(server);
 		const a = await open(server);
 		await change(() => end(a.editor, [2]));
-		await new Promise((resolve) => setTimeout(resolve, 100));
+		await quiet(a);
 		expect(state(server)).toBe(before);
 		a.close();
 		expect(state(server)).toBe(before);
@@ -470,60 +497,62 @@ describe("a page whose blocks already share ids", () => {
 
 	it("nor is a page without ids, or one that ends with a heading", async () => {
 		const server = new FakeNotesServer();
-		seed(server, [p("no id"), p("two", { id: "b" }), p("end", { id: "c" })]);
-		const before = state(server);
+		seed(server, [
+			p("no id"),
+			p("two", { id: "b" }),
+			{ type: "h2", id: "c", children: [{ text: "end" }] },
+		]);
+		const before = storedPage(server);
 		const a = await open(server);
 		await change(() => end(a.editor, [1]));
-		await new Promise((resolve) => setTimeout(resolve, 100));
-		expect(state(server)).toBe(before);
+		await quiet(a);
+		// the empty line under a closing heading is the editor's own doing, as before; nothing else is touched
+		expect(storedPage(server).slice(0, 3)).toEqual(before);
 		a.close();
 	});
 
+	const editable = (a: Device) =>
+		a.root.querySelector('[contenteditable="true"]') as Element;
+	const down = (target: Element, more: PointerEventInit = {}) =>
+		fireEvent.pointerDown(target, { button: 0, buttons: 1, ...more });
+	const move = (target: Element, more: PointerEventInit = {}) =>
+		fireEvent.pointerMove(target, {
+			buttons: 1,
+			clientX: 3,
+			clientY: 3,
+			...more,
+		});
+	const release = (target: Element, more: PointerEventInit = {}) =>
+		fireEvent.pointerUp(target, { button: 0, ...more });
 	it.each([
+		["the drag handle is pressed", (a: Device) => down(handle(a, 1))],
 		[
-			"the drag handle is pressed",
-			(a: Device) => {
-				fireEvent.pointerDown(handle(a, 1));
-			},
-		],
-		[
-			"the pointer reaches the drag handle",
-			(a: Device) => {
-				fireEvent.pointerOver(handle(a, 1));
-			},
-		],
-		[
-			"a block is right-clicked",
-			(a: Device) => {
-				fireEvent.contextMenu(
-					a.root.querySelectorAll("[data-block-id]")[2] as Element,
-				);
-			},
+			"the right button goes down on a block",
+			(a: Device) =>
+				down(a.root.querySelectorAll("[data-block-id]")[2] as Element, {
+					button: 2,
+					buttons: 2,
+				}),
 		],
 		[
 			"Escape selects a block",
 			(a: Device) => {
 				end(a.editor, [2]);
-				fireEvent.keyDown(
-					a.root.querySelector('[contenteditable="true"]') as Element,
-					{ key: "Escape", code: "Escape", keyCode: 27 },
-				);
+				pressEscape(a);
 			},
 		],
 		[
 			"everything is selected with Ctrl+A",
 			(a: Device) => {
-				end(a.editor, [2]);
-				fireEvent.keyDown(
-					a.root.querySelector('[contenteditable="true"]') as Element,
-					{ key: "a", code: "KeyA", keyCode: 65, ctrlKey: true },
-				);
+				a.editor.tf.select(a.editor.api.range([2]) as never);
+				selectAll(a);
 			},
 		],
 		[
-			"the page is pressed beside the text, where a selection is drawn from",
+			"a selection is drawn from the empty space",
 			(a: Device) => {
-				fireEvent.pointerDown(a.root.querySelector(".notes-editor") as Element);
+				down(editable(a));
+				move(editable(a));
 			},
 		],
 	])("gets ids of their own when %s", async (_, gesture) => {
@@ -538,19 +567,151 @@ describe("a page whose blocks already share ids", () => {
 		a.close();
 	});
 
-	it("is not renumbered by pressing into the text", async () => {
+	it.each([
+		["pressing into the text", (a: Device) => down(string(a, 1))],
+		[
+			"the pointer passing over the gutter and the handle",
+			(a: Device) => {
+				fireEvent.pointerOver(handle(a, 1));
+				fireEvent.pointerMove(handle(a, 1), { clientX: 2, clientY: 2 });
+			},
+		],
+		[
+			"a click on the empty space",
+			(a: Device) => {
+				down(editable(a));
+				release(editable(a));
+				move(editable(a), { buttons: 0 });
+			},
+		],
+		[
+			"a touch swipe over the empty space",
+			(a: Device) => {
+				down(editable(a), { pointerType: "touch" });
+				move(editable(a), { pointerType: "touch" });
+				release(editable(a), { pointerType: "touch" });
+			},
+		],
+		[
+			"a press right of a line's end that is dragged",
+			(a: Device) => {
+				const line = a.root.querySelectorAll("[data-block-id]")[1] as Element;
+				down(line);
+				move(line);
+				release(line);
+			},
+		],
+		[
+			"Ctrl+A marking a line's text",
+			(a: Device) => {
+				end(a.editor, [2]);
+				selectAll(a);
+				expect(a.editor.api.isExpanded()).toBe(true);
+			},
+		],
+		[
+			"Escape with no cursor in the page",
+			(a: Device) => {
+				pressEscape(a);
+			},
+		],
+	])("is not renumbered by %s", async (_, gesture) => {
 		const server = new FakeNotesServer();
 		seed(server, SHARED);
 		const before = state(server);
 		const a = await open(server);
-		await change(() => {
-			fireEvent.pointerDown(
-				a.root.querySelectorAll("[data-slate-string]")[1] as Element,
-			);
-		});
-		await new Promise((resolve) => setTimeout(resolve, 100));
+		await change(() => gesture(a));
+		await quiet(a);
 		expect(state(server)).toBe(before);
 		a.close();
+	});
+
+	it("selects exactly the block whose menu is asked for, not the first with its id", async () => {
+		const server = new FakeNotesServer();
+		seed(server, SHARED);
+		const a = await open(server);
+		await change(() => {
+			fireEvent.contextMenu(
+				a.root.querySelectorAll("[data-block-id]")[2] as Element,
+			);
+		});
+		await change(() =>
+			a.editor.getTransforms(BlockSelectionPlugin).blockSelection.removeNodes(),
+		);
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe(
+			"[one][two][four][[[in column]][[beside]]][last]",
+		);
+		a.close();
+	});
+
+	it("does not take what was just typed into the repair's step", async () => {
+		const server = new FakeNotesServer();
+		seed(server, SHARED);
+		const a = await open(server);
+		await change(() => {
+			end(a.editor, [0]);
+			a.editor.tf.insertText("!");
+			// before slate has handed the typed text on
+			repairBlockIds(a.editor);
+		});
+		await expectSame(server, a);
+		await change(() => a.editor.undo());
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe(ALL);
+		a.close();
+	});
+
+	it("does not take its own repair for a change from elsewhere", async () => {
+		const server = new FakeNotesServer();
+		seed(server, SHARED);
+		const a = await open(server);
+		const shared = a.editor as unknown as {
+			applyRemoteEvents: (...args: unknown[]) => void;
+		};
+		const apply = shared.applyRemoteEvents;
+		const applied = vi.fn(apply);
+		shared.applyRemoteEvents = applied;
+		await change(() => {
+			repairBlockIds(a.editor);
+		});
+		await expectSame(server, a);
+		expect(applied).not.toHaveBeenCalled();
+		a.close();
+	});
+
+	const TOGGLES = [
+		{ type: "toggle", id: "t", children: [{ text: "first" }] },
+		p("in the first", { id: "u", indent: 1 }),
+		{ type: "toggle", id: "t", children: [{ text: "second" }] },
+		p("in the second", { id: "v", indent: 1 }),
+	];
+	const openToggles = (a: Device) =>
+		a.editor.children
+			.filter((n) => n.type === "toggle")
+			.map((n) =>
+				(a.editor.getOption(TogglePlugin, "openIds") as Set<string>).has(
+					n.id as string,
+				),
+			);
+
+	it("keeps open toggles open, repaired here or by the other device", async () => {
+		const server = new FakeNotesServer();
+		seed(server, TOGGLES);
+		const a = await open(server);
+		const b = await open(server);
+		for (const device of [a, b])
+			await change(() =>
+				device.editor.getApi(TogglePlugin).toggle.toggleIds(["t"], true),
+			);
+		await change(() => {
+			repairBlockIds(a.editor);
+		});
+		await expectSame(server, a, b);
+		expect(openToggles(a)).toEqual([true, true]);
+		expect(openToggles(b)).toEqual([true, true]);
+		a.close();
+		b.close();
 	});
 
 	it("is never written to when it can only be read", async () => {
@@ -561,7 +722,7 @@ describe("a page whose blocks already share ids", () => {
 		act(() => server.dropAll(4401));
 		await waitFor(() => expect(a.state()).toBe("signed-out"), WAIT);
 		await change(() => {
-			fireEvent.pointerDown(a.root.querySelector(".notes-editor") as Element);
+			fireEvent.pointerDown(handle(a, 1) ?? a.root, { button: 0 });
 			fireEvent.contextMenu(
 				a.root.querySelectorAll("[data-block-id]")[2] as Element,
 			);
@@ -582,7 +743,7 @@ describe("a page whose blocks already share ids", () => {
 		});
 		await newStep();
 		await change(() => {
-			fireEvent.pointerDown(a.root.querySelector(".notes-editor") as Element);
+			fireEvent.pointerDown(string(a, 0), { button: 2 });
 		});
 		await expectSame(server, a);
 		const renumbered = ids(storedPage(server));
@@ -601,12 +762,12 @@ describe("a page whose blocks already share ids", () => {
 		server.reachable = false;
 		act(() => server.dropAll(1006));
 		await change(() => {
-			fireEvent.pointerDown(a.root.querySelector(".notes-editor") as Element);
+			fireEvent.pointerDown(string(a, 0), { button: 2 });
 			end(a.editor, [1]);
 			a.editor.tf.insertText(" A");
 		});
 		await change(() => {
-			fireEvent.pointerDown(b.root.querySelector(".notes-editor") as Element);
+			fireEvent.pointerDown(string(b, 0), { button: 2 });
 			end(b.editor, [3]);
 			b.editor.tf.insertText(" B");
 		});
@@ -699,6 +860,67 @@ describe("an action on selected blocks touches those and no more", () => {
 		);
 		await expectSame(server, a);
 		expect(texts(storedPage(server))).toBe("[one][other device]");
+		a.close();
+	});
+
+	const fromElsewhere = (
+		server: FakeNotesServer,
+		at: number,
+		text: string,
+		id?: string,
+	) => {
+		const block = new Y.XmlText();
+		block.setAttribute("type", "p");
+		if (id) block.setAttribute("id", id);
+		block.insert(0, text);
+		server.doc.get("content", Y.XmlText).insertEmbed(at, block);
+	};
+
+	it.each([
+		["a pasted copy above it", 1, "newcomer"],
+		["an empty line, as Enter at its start makes,", 1, ""],
+		["a line at the top", 0, "newcomer"],
+	])(
+		"keeps the selection on its block when the other device brings %s with the same id",
+		async (_, at, text) => {
+			const server = new FakeNotesServer();
+			seed(server, [p("one", { id: "a" }), p("two", { id: "b" })]);
+			const a = await open(server);
+			await select(a, "b");
+			await change(() => fromElsewhere(server, at, text, "b"));
+			await change(() =>
+				a.editor
+					.getTransforms(BlockSelectionPlugin)
+					.blockSelection.removeNodes(),
+			);
+			await expectSame(server, a);
+			expect(texts(storedPage(server))).not.toContain("two");
+			expect(storedPage(server)).toHaveLength(2);
+			a.close();
+		},
+	);
+
+	it("gives a block that came without an id one only when something goes by it", async () => {
+		const server = new FakeNotesServer();
+		seed(server, [p("one", { id: "a" }), p("two", { id: "b" })]);
+		const a = await open(server);
+		await change(() => fromElsewhere(server, 1, "no id"));
+		await quiet(a);
+		const before = state(server);
+		await quiet(a);
+		expect(state(server)).toBe(before);
+		expect(storedPage(server)[1]?.id).toBeUndefined();
+		expect(a.editor.children[1]?.id).toBeUndefined();
+		await change(() => {
+			end(a.editor, [1]);
+			pressEscape(a);
+		});
+		await expectSame(server, a);
+		await change(() =>
+			a.editor.getTransforms(BlockSelectionPlugin).blockSelection.removeNodes(),
+		);
+		await expectSame(server, a);
+		expect(texts(storedPage(server))).toBe("[one][two]");
 		a.close();
 	});
 });

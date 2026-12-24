@@ -67,6 +67,7 @@ export const ColumnElement = withHOC(
 							"pointer-events-auto flex items-center",
 							"opacity-0 transition-opacity group-hover/column:opacity-100",
 						)}
+						data-block-handle
 						ref={handleRef}
 					>
 						<ColumnDragHandle />

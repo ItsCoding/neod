@@ -1179,6 +1179,7 @@ function RowDragHandle({ dragRef }: { dragRef: React.Ref<any> }) {
 			onClick={() => {
 				editor.tf.select(element);
 			}}
+			data-block-handle
 			ref={dragRef}
 			variant="outline"
 		>
