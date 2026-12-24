@@ -15,7 +15,11 @@ import { ATTACHMENT_PROMPT } from "./attachments/model.js";
 import { registerAttachmentRoutes } from "./attachments/routes.js";
 import { ATTACHMENTS_DIR, createAttachments } from "./attachments/store.js";
 import type { ShellGate } from "./gates.js";
-import { createMemory, memoryProvider } from "./memory.js";
+import {
+	createMemory,
+	memoryProvider,
+	type Memory as Notes,
+} from "./memory.js";
 import { ownerOfContext } from "./owner.js";
 import {
 	createRegistry,
@@ -86,6 +90,8 @@ export interface AssistantWiringDeps extends FilesGateDeps {
 	vmDriver?: VmToolDeps["driver"];
 	/** What the memory tools answer; given only while Memory is on. */
 	memoryTools?: MemoryTools;
+	/** The notes with their facts; given with `memoryTools`. */
+	memoryNotes?: Notes;
 	options?: AssistantOptions;
 }
 
@@ -176,6 +182,7 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 		}),
 		...(deps.apps && { apps: deps.apps }),
 		...(deps.memoryTools && { memoryTools: deps.memoryTools }),
+		...(deps.memoryNotes && { memoryNotes: deps.memoryNotes }),
 		// The VM tools' own gate is the run's shell gate: every call that types, clicks, runs a command or writes a file goes through it.
 		...(deps.vmDriver && { vm: { driver: deps.vmDriver, shellGate } }),
 	};

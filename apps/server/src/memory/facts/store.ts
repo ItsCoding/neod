@@ -57,7 +57,10 @@ export interface FactInput {
 	/** The current fact this one takes the place of, if it may. */
 	replaces?: string | null;
 	/** The row in `assistant_memory` a moved note keeps. */
+	/** The note it was taken from: a fact of its own, never merged with one that says the same. */
 	noteId?: string;
+	/** Never merged into another fact; only the one it replaces, when the text is the same, stays as it is. */
+	apart?: boolean;
 }
 
 export type FactOutcome =
@@ -372,8 +375,15 @@ export function createFacts(deps: FactsDeps): Facts {
 			.from(memoryFact)
 			.where(and(inProject(input.project), eq(memoryFact.hash, hash)))
 			.all();
-		const known = same.find((row) => row.state === "current");
-		if (!known && input.level !== "owner")
+		const known = input.noteId
+			? undefined
+			: same.find(
+					(row) =>
+						row.state === "current" &&
+						(!input.apart ||
+							(row.id === input.replaces && toFact(row)?.text === text)),
+				);
+		if (!known && !input.noteId && input.level !== "owner")
 			if (same.some((row) => row.state === "wrong"))
 				return { outcome: "refused-wrong", id: null };
 
@@ -642,6 +652,8 @@ export function createFacts(deps: FactsDeps): Facts {
 						source: { type: "none" },
 						happenedAt: Math.max(clock(), old.happenedAt),
 						replaces: old.id,
+						// the owner's wording stands for itself, also when another fact says the same
+						apart: true,
 					},
 					touched,
 				);

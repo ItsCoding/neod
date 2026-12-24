@@ -110,10 +110,10 @@ export function createMemory(
 		},
 
 		/**
-		 * Stores an entry; the same text again (any case) gives the entry that exists. Too long, empty, or over a cap: a `NeoError`
-		 * with a sentence the model or the owner may read.
+		 * The checks of a new entry: its one line, and the entry that holds it already. Too long, empty, or over a cap: a
+		 * `NeoError` with a sentence the model or the owner may read.
 		 */
-		add(input: AddInput): { entry: MemoryEntry; created: boolean } {
+		prepare(input: AddInput): { text: string; known?: MemoryEntry } {
 			const text = oneLine(input.text);
 			if (text === "") throw new NeoError("INVALID", "The entry is empty.");
 			const max = input.manual
@@ -125,7 +125,7 @@ export function createMemory(
 					`The entry is too long: at most ${max} characters. Keep it short.`,
 				);
 			const known = api.list().find((entry) => same(entry.text, text));
-			if (known) return { entry: known, created: false };
+			if (known) return { text, known };
 			const have = counts();
 			if (have.total >= MEMORY_LIMITS.total)
 				throw new NeoError(
@@ -137,6 +137,13 @@ export function createMemory(
 					"CONFLICT",
 					`The memory holds ${MEMORY_LIMITS.tool} entries written by the Assistant already. Forget some first.`,
 				);
+			return { text };
+		},
+
+		/** Stores an entry; the same text again (any case) gives the entry that exists. */
+		add(input: AddInput): { entry: MemoryEntry; created: boolean } {
+			const { text, known } = api.prepare(input);
+			if (known) return { entry: known, created: false };
 			const chat = input.sourceChatId
 				? db
 						.select({ id: assistantChat.id, title: assistantChat.title })
@@ -158,8 +165,8 @@ export function createMemory(
 			return { entry: api.get(id) as MemoryEntry, created: true };
 		},
 
-		/** The owner's edit. An entry the owner changed is the owner's from then on: the Assistant may not forget it. */
-		update(id: string, textIn: string): MemoryEntry {
+		/** The one line of the owner's edit. Throws `NeoError` when it is empty or too long. */
+		checkEdit(textIn: string): string {
 			const text = oneLine(textIn);
 			if (text === "") throw new NeoError("INVALID", "The entry is empty.");
 			if ([...text].length > MEMORY_LIMITS.ownerChars)
@@ -167,6 +174,12 @@ export function createMemory(
 					"INVALID",
 					`The entry is too long: at most ${MEMORY_LIMITS.ownerChars} characters.`,
 				);
+			return text;
+		},
+
+		/** The owner's edit. An entry the owner changed is the owner's from then on: the Assistant may not forget it. */
+		update(id: string, textIn: string): MemoryEntry {
+			const text = api.checkEdit(textIn);
 			const changed = db
 				.update(assistantMemory)
 				.set({ text, manual: true })
@@ -190,6 +203,13 @@ export function createMemory(
 		 * entries (written or edited by the owner) are refused.
 		 */
 		forgetOwn(idOrPrefix: string): MemoryEntry {
+			const entry = api.findOwn(idOrPrefix);
+			api.remove(entry.id);
+			return entry;
+		},
+
+		/** The entry the Assistant may forget, by its id or the first characters the note showed. */
+		findOwn(idOrPrefix: string): MemoryEntry {
 			const wanted = idOrPrefix.trim().toLowerCase();
 			if (wanted.length < SHORT_ID)
 				throw new NeoError(
@@ -209,7 +229,6 @@ export function createMemory(
 					"FORBIDDEN",
 					"The owner wrote that entry. Only the owner can remove it; tell the owner if it is wrong.",
 				);
-			api.remove(entry.id);
 			return entry;
 		},
 	};

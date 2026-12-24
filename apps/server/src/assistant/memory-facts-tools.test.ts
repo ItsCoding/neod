@@ -72,6 +72,10 @@ describe("with Memory on", () => {
 		expect(facts()).toMatchObject([
 			{ level: "said", origin: "assistant", chatId: chat, projectId: null },
 		]);
+		// and it stands in the pane, with its chat
+		expect(await app.get("assistant.memory.list")).toMatchObject([
+			{ text: "The shed key hangs behind the door", sourceChatId: chat },
+		]);
 		const found = JSON.stringify(request(2).body.messages);
 		expect(found).toContain("<neod-memory");
 		expect(found).toContain("The shed key hangs behind the door");
@@ -84,7 +88,7 @@ describe("with Memory on", () => {
 		await turn(
 			"hello",
 			use("memory_remember", {
-				text: "The barn roof leaks near the chimney",
+				text: "The barn roof leaks",
 				quote: "The barn roof leaks near the chimney",
 			}),
 			say("done"),
