@@ -1,5 +1,6 @@
 import { rmSync } from "node:fs";
 import { afterEach, describe, expect, test } from "vitest";
+import { otherBoxStack } from "./conversion-visit.js";
 import {
 	BLOCK_SIZE,
 	DISK,
@@ -8,7 +9,6 @@ import {
 	neoDb,
 	ROOT_DEV,
 } from "./preboot-inplace-fixture.js";
-import { otherBoxStack } from "./conversion-visit.js";
 
 // `neo-preboot inplace check` (plan T29): read-only, every check one case. The disk is a set of stand-in answers (tests/unit-scripts/bin/preboot-inplace).
 

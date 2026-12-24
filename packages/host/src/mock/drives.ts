@@ -677,7 +677,10 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 			const d = eraseCheck(args);
 			const report = (step: string, bytes: number): void =>
 				ctx?.onProgress?.({ step, bytes, total: d.sizeBytes });
-			report("Trying: a discard with zeros: remapped blocks may keep old data", 0);
+			report(
+				"Trying: a discard with zeros: remapped blocks may keep old data",
+				0,
+			);
 			for (let i = 1; i <= 3; i += 1) {
 				await new Promise((resolve) =>
 					setTimeout(resolve, opts.eraseStepMs ?? 400),

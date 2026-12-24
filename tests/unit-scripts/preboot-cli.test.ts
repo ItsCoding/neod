@@ -410,7 +410,7 @@ describe("prepare: the unlock node of Tailscale", () => {
 		const daemon = calls.find((c) => c.startsWith("tailscaled "));
 		// written under a temporary name: the real one only after the tag was seen
 		expect(daemon).toContain(
-			"--state=" + h.path("etc/neo/preboot/ts-unlock/tailscaled.state.new"),
+			`--state=${h.path("etc/neo/preboot/ts-unlock/tailscaled.state.new")}`,
 		);
 		expect(daemon).toContain("TS_NO_LOGS_NO_SUPPORT=true");
 		expect(daemon).toContain("--tun=userspace-networking");

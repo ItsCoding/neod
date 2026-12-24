@@ -405,9 +405,7 @@ describe("firmware entries of an earlier move", () => {
 	/** the entry `neod old disk` points somewhere else from here on */
 	const loseOld = () =>
 		setEfi(
-			m
-				.efi()
-				.replace(/(neod old disk\tHD\(1,GPT,)[0-9a-f-]+/, `$1${GONE}`),
+			m.efi().replace(/(neod old disk\tHD\(1,GPT,)[0-9a-f-]+/, `$1${GONE}`),
 		);
 	const guidOf = (label: string) =>
 		new RegExp(`\\* ${label}\\tHD\\(1,GPT,([0-9a-f-]+),`).exec(m.efi())?.[1];
