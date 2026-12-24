@@ -84,7 +84,11 @@ function written(text: string | undefined): Obj {
 	if (text === undefined) return {};
 	try {
 		// `<<` merge keys as Compose reads them; a duplicate key is Compose's to refuse (the check is quadratic)
-		const doc = parseYaml(text, { merge: true, uniqueKeys: false });
+		const doc = parseYaml(text, {
+			merge: true,
+			uniqueKeys: false,
+			prettyErrors: false,
+		});
 		return isObj(doc) ? doc : {};
 	} catch {
 		return {};

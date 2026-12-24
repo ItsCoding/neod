@@ -279,7 +279,7 @@ export function composeTextBindSources(
 	let doc: unknown;
 	try {
 		// no duplicate-key check: it is quadratic, and Compose refuses a duplicate itself
-		doc = parseYaml(text, { uniqueKeys: false });
+		doc = parseYaml(text, { uniqueKeys: false, prettyErrors: false });
 	} catch {
 		return [];
 	}
