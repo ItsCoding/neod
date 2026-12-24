@@ -37,6 +37,12 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 			throw new NeoError("UNAVAILABLE", "Databases are not set up");
 		return { ...notes, databases: notes.databases };
 	};
+	/** The database, read into memory without holding up the server. */
+	const warmed = async (ctx: Context, id: string) => {
+		const notes = of(ctx);
+		await notes.databases.warm(id);
+		return notes;
+	};
 	const device = (ctx: Context) =>
 		(ctx.session as { deviceId: string }).deviceId;
 	const audit = (ctx: Context, action: string, target: string) =>
@@ -123,11 +129,15 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		get: authedProcedure
 			.input(NotesDbIdInput)
-			.query(({ ctx, input }) => of(ctx).databases.get(input.id)),
+			.query(async ({ ctx, input }) =>
+				(await warmed(ctx, input.id)).databases.get(input.id),
+			),
 
 		entries: authedProcedure
 			.input(NotesDbEntriesInput)
-			.query(({ ctx, input }) => of(ctx).databases.entries(input)),
+			.query(async ({ ctx, input }) =>
+				(await warmed(ctx, input.id)).databases.entries(input),
+			),
 
 		entry: authedProcedure
 			.input(NotesDbEntryInput)
@@ -139,7 +149,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 		change: authedProcedure
 			.input(NotesDbApplyInput)
 			.mutation(async ({ ctx, input }) => {
-				const notes = of(ctx);
+				const notes = await warmed(ctx, input.id);
 				const done = notes.databases.apply(input, device(ctx));
 				for (const action of done.audit) audit(ctx, action, input.id);
 				// The pages of entries deleted for good. One whose files cannot be removed now stays in the trash.
@@ -213,6 +223,8 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 
 		planType: authedProcedure
 			.input(NotesDbPlanTypeInput)
-			.query(({ ctx, input }) => of(ctx).databases.planType(input)),
+			.query(async ({ ctx, input }) =>
+				(await warmed(ctx, input.id)).databases.planType(input),
+			),
 	});
 }

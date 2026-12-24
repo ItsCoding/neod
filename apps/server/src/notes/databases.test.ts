@@ -497,6 +497,48 @@ describe("reading", () => {
 	});
 });
 
+describe("reading a large database into memory", () => {
+	test("lets the server do other things, and a change meanwhile is not lost", async () => {
+		const t = await setup();
+		const id = await t.make();
+		for (let i = 0; i < 1500; i += 500)
+			await t.apply(
+				id,
+				...Array.from({ length: 500 }, (_, k) => ({
+					op: "entry.add" as const,
+					entry: entry(`${i + k}`),
+				})),
+			);
+		const server = t.start();
+		let turns = 0;
+		let changed = false;
+		const turn = () => {
+			turns++;
+			if (turns === 2) {
+				// a change that arrives while the entries are being read
+				server.databases.apply(
+					{
+						id,
+						commandId: cid(),
+						commands: [{ op: "entry.add", entry: entry("late") }],
+					},
+					"dev",
+				);
+				changed = true;
+			}
+			if (turns < 50) setImmediate(turn);
+		};
+		setImmediate(turn);
+		await server.databases.warm(id);
+		expect(turns).toBeGreaterThanOrEqual(2);
+		expect(changed).toBe(true);
+		expect((await server.dbs.get({ id })).stats.total).toBe(1501);
+		expect((await server.dbs.entries({ id, timeZone: "UTC" })).total).toBe(
+			1501,
+		);
+	});
+});
+
 describe("a change of type", () => {
 	test("is planned with what it loses, done in one step and undone", async () => {
 		const t = await setup();

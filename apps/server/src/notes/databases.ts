@@ -89,7 +89,15 @@ const newId = (): string =>
 		() => ID_ALPHABET[randomInt(ID_ALPHABET.length)],
 	).join("");
 
+/** So many entries are read into memory, then the server does other things. */
+const LOAD_SLICE = 500;
+
 export interface NoteDatabases {
+	/**
+	 * Reads a database into memory a piece at a time, so that the call after this one does not hold up the server for
+	 * reading all of it at once. A database that changes meanwhile is left to that call.
+	 */
+	warm(id: string): Promise<void>;
 	create(input: NotesDbCreateInput, device: string): NoteNode;
 	get(id: string): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): NotesDbPage;
@@ -345,38 +353,78 @@ export function createNoteDatabases(deps: {
 		pageId: r.page_id,
 	});
 
+	const ENTRY_COLUMNS =
+		"select id, title, data, sort, created_at, deleted_at, page_id, bytes from note_entry where database_id = ?";
+	type StoredEntry = EntryRow & { bytes: number };
+
+	const emptyLoaded = (current: ReturnType<typeof row>): Loaded => ({
+		rev: current.rev,
+		schema: current.schema as DbSchema,
+		entries: new Map(),
+		stats: { live: 0, total: 0, bytes: 0 },
+	});
+	const take = (into: Loaded, rows: StoredEntry[]) => {
+		for (const r of rows) {
+			into.entries.set(r.id, entryFrom(r));
+			into.stats.total++;
+			if (r.deleted_at === null) into.stats.live++;
+			into.stats.bytes += r.bytes;
+		}
+	};
+
+	/** Puts one into memory, as the one used last; the oldest one goes out. */
+	const remember = (id: string, loaded: Loaded) => {
+		cache.delete(id);
+		cache.set(id, loaded);
+		for (const old of cache.keys()) {
+			if (cache.size <= CACHED) break;
+			cache.delete(old);
+		}
+	};
+
+	const warming = new Map<string, Promise<void>>();
+	const readSlowly = async (id: string) => {
+		const current = row(id);
+		if (cache.get(id)?.rev === current.rev) return;
+		const found = emptyLoaded(current);
+		const order = client
+			.prepare("select rowid from note_entry where database_id = ?")
+			.pluck()
+			.all(id) as number[];
+		const slice = client.prepare(
+			`${ENTRY_COLUMNS} and rowid in (select value from json_each(?))`,
+		);
+		for (let i = 0; i < order.length; i += LOAD_SLICE) {
+			await new Promise((resolve) => setImmediate(resolve));
+			const part = JSON.stringify(order.slice(i, i + LOAD_SLICE));
+			take(found, slice.all(id, part) as StoredEntry[]);
+		}
+		// every change of an entry or of the columns counts the revision up: unchanged, this is one state
+		const after = db
+			.select({ rev: noteDatabase.rev })
+			.from(noteDatabase)
+			.where(eq(noteDatabase.noteId, id))
+			.get();
+		if (after?.rev === found.rev) remember(id, found);
+	};
+	const warm = (id: string): Promise<void> => {
+		let running = warming.get(id);
+		if (!running) {
+			running = readSlowly(id).finally(() => warming.delete(id));
+			warming.set(id, running);
+		}
+		return running;
+	};
+
 	/** The database with all its entries, read from the tables only when its revision is not the one in memory. */
 	const load = (id: string): Loaded => {
 		const current = row(id);
 		let found = cache.get(id);
 		if (found?.rev !== current.rev) {
-			const entries = new Map<string, DbEntry>();
-			const stats = { live: 0, total: 0, bytes: 0 };
-			const rows = client
-				.prepare(
-					"select id, title, data, sort, created_at, deleted_at, page_id, bytes from note_entry where database_id = ?",
-				)
-				.all(id) as (EntryRow & { bytes: number })[];
-			for (const r of rows) {
-				entries.set(r.id, entryFrom(r));
-				stats.total++;
-				if (r.deleted_at === null) stats.live++;
-				stats.bytes += r.bytes;
-			}
-			found = {
-				rev: current.rev,
-				schema: current.schema as DbSchema,
-				entries,
-				stats,
-			};
+			found = emptyLoaded(current);
+			take(found, client.prepare(ENTRY_COLUMNS).all(id) as StoredEntry[]);
 		}
-		// The one used last goes to the end, the oldest one out.
-		cache.delete(id);
-		cache.set(id, found);
-		for (const old of cache.keys()) {
-			if (cache.size <= CACHED) break;
-			cache.delete(old);
-		}
+		remember(id, found);
 		return found;
 	};
 
@@ -1152,6 +1200,8 @@ export function createNoteDatabases(deps: {
 	takeTitles("all");
 
 	return {
+		warm,
+
 		create(input, device) {
 			return client.transaction(() => {
 				const node = store.create({
