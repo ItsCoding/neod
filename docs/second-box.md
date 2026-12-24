@@ -217,8 +217,8 @@ app, also while the box's own terminal is switched off. It needs the access leve
 In the Docker app the **Containers**, **Images**, **Volumes** and **Networks** pages show both boxes: each row says which box
 it is on, and a filter above the list shows one box alone. Logs, shells, start, stop and removing work from there as on the
 first box. These stay with the first box: looking into a volume, creating volumes and networks, removing a network and the
-check for newer images on the Images page. The pages show the second box only where the network you are on may open
-Settings.
+check for newer images on the Images page. **Stacks** shows the apps of both boxes the same way, with the box beside each
+name. The pages show the second box only where the network you are on may open Settings.
 
 Logs and shells that are open on the second box take memory there for as long as they are open, so at most 8 of them can be open
 at once, logs and shells together. The next one is refused: close a log view or a terminal shell and try again. A log stays open
@@ -240,6 +240,27 @@ from a registry, Docker volumes, folders below its own folder, one direct port o
 root-level settings as on the first box (privileged, devices, the host's network, the Docker socket), with the same question
 before the deploy. **So whoever controls the first box can get root on the second.** Its name must be free on both
 boxes: a compose project or a stack folder of that name on the first one is refused.
+
+**Making one.** With a second box, **New stack** asks **Where should it run?** after the source. Each box shows the memory
+it has not given to machines and the room for machines' disks, and the one with the most free memory is marked
+**Suggested**. What the stack needs is read from the file: the memory limits (512 MB is assumed for a service without one)
+and the sizes of the images that are already there. A box that is offline cannot be picked; one that does not take the file
+(a folder of the host in it, say) or is too small for its limits says why. If the picked box is removed, goes offline, or
+can no longer be read from your network while you are still in the wizard, the stack is not made anywhere else: Review says
+so and waits.
+
+**Reaching it.** An app of the second box has no web address yet. It is reached on its **direct port**: one port opened on
+the second box's LAN address, never on every address. **Publishing** in the wizard offers it with the port the compose file
+publishes, switched on; the port can be changed, and the switch turned off. It starts switched off for a port the file
+keeps to one address (`127.0.0.1:8090:80`) or only exposes, and for a database's port (5432 and the like), which is also
+not the one proposed while the file publishes another. neod's own ports (8080 and the like) are free on the second box,
+which is asked what listens there before anything starts.
+
+**Its page** carries the box and **Not backed up**. It has no Files or Storage tab. **Publishing** holds the direct port:
+a port turned on or changed there opens with the next deploy, which the tab offers (**Redeploy**). **Settings** lists what is not there yet, each with the reason. While the box is away the app is shown the way it was:
+nothing can be started, stopped or deleted, the compose file and the environment can still be edited and saved, and
+**Backups** and Home do not count it as running. The **Backups** app lists the apps of the second box under **Not covered
+yet**.
 
 The deploy is planned on the first box and runs on the second as a unit of its own: a lost connection or a restart of the panel
 does not stop it. While the second box is away the deploy shows "Waiting for box-2"; a deploy that was cut off on the second box

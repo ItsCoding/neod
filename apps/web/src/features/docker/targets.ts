@@ -16,3 +16,13 @@ export function serviceTargets(
 }
 
 export const targetValue = (t: ServiceTarget) => `${t.service}:${t.port}`;
+
+/**
+ * Ports that only databases listen on: such a port is not proposed for the LAN while there is another, and starts off.
+ * Not 8086 and 8123: they are the web pages of InfluxDB and of Home Assistant.
+ */
+const DATABASE_PORTS = new Set([
+	1433, 1521, 2379, 3306, 5432, 5984, 6379, 7687, 9042, 9200, 11211, 26257,
+	27017,
+]);
+export const isDatabasePort = (port: number) => DATABASE_PORTS.has(port);

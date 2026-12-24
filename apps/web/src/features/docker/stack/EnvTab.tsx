@@ -21,7 +21,9 @@ import { envKey, stackDetailKey, useStackEnv } from "@/features/docker/queries";
 import { DeployDialog } from "@/features/docker/stack/DeployDialog";
 import { EnvEditDialog } from "@/features/docker/stack/EnvEditDialog";
 import { EnvExportDialog } from "@/features/docker/stack/EnvExportDialog";
+import { stackBox } from "@/features/docker/stack-box";
 import { messageOf } from "@/features/docker/useStacks";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useWideLayout } from "@/features/native/app-host";
 import { copyText } from "@/lib/hooks";
 import { trpcClient } from "@/lib/trpc";
@@ -70,6 +72,8 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 	const toast = useToast();
 	const wide = useWideLayout();
 	const retry = useRetryAfterConfirm();
+	const boxes = useMachineBoxes(stack.box !== undefined);
+	const far = stackBox(stack, boxes);
 	const [editing, setEditing] = useState<{
 		variable: EnvVar | null;
 		key?: string;
@@ -134,6 +138,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 		await retry(() =>
 			trpcClient.stacks.env.set.mutate({
 				name: stack.name,
+				id: stack.id,
 				key,
 				kind,
 				value,
@@ -145,7 +150,11 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 	const remove = async (keys: string[]) => {
 		for (const key of keys)
 			await retry(() =>
-				trpcClient.stacks.env.delete.mutate({ name: stack.name, key }),
+				trpcClient.stacks.env.delete.mutate({
+					name: stack.name,
+					id: stack.id,
+					key,
+				}),
 			);
 		refresh();
 		applied(
@@ -156,6 +165,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 		const result = await retry(() =>
 			trpcClient.stacks.env.import.mutate({
 				name: stack.name,
+				id: stack.id,
 				text,
 				secretsByName,
 			}),
@@ -231,6 +241,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 								size="sm"
 								variant="primary"
 								icon="rocket"
+								disabledReason={far?.away}
 								onClick={() => setRedeploy(true)}
 							>
 								Redeploy now

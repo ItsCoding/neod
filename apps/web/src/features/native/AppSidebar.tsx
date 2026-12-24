@@ -53,7 +53,9 @@ function ItemBody({ item }: { item: SidebarItem }) {
 			{item.dot && (item.icon || item.lead) ? (
 				<StatusDot kind={item.dot} />
 			) : null}
-			{item.dot ? <span className="sr-only"> {DOT_TEXT[item.dot]}</span> : null}
+			{item.dot ? (
+				<span className="sr-only"> {item.dotText ?? DOT_TEXT[item.dot]}</span>
+			) : null}
 			{item.count !== undefined ? (
 				<>
 					{" "}
@@ -222,7 +224,12 @@ export function AppSidebar({
 					{(section.loading ? [] : section.items).map((item) => {
 						const row = (it: SidebarItem, child: boolean) => {
 							const on = it.id === active;
-							const className = clsx("nv-i", child && "nv-c", on && "on");
+							const className = clsx(
+								"nv-i",
+								child && "nv-c",
+								on && "on",
+								it.off && "is-off",
+							);
 							// What the trailing icon means, as the entry's description (its name stays the label).
 							const trailId = `${uid}-${section.id}-${it.id}-trail`;
 							const describedBy = it.trailLabel ? trailId : undefined;

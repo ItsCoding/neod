@@ -16,6 +16,7 @@ import {
 	riskLine,
 } from "@/features/docker/RiskAck";
 import { RISK_TEXT } from "@/features/docker/risk";
+import { useStackFar } from "@/features/docker/stack-box";
 import { messageOf, useStackDetail } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 
@@ -45,6 +46,8 @@ function ApprovalDialog({
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const replaced = current?.token !== shown.token;
+	const far = useStackFar(name);
+	const label = far ? `${name} on ${far.name}` : name;
 	const { job } = useJob(jobId);
 	const approve = useMutation({
 		mutationFn: () => {
@@ -77,7 +80,7 @@ function ApprovalDialog({
 				if (jobId && job?.state !== "succeeded" && !failed) return;
 				if (!next) onClose();
 			}}
-			title={`Approve and deploy ${name}`}
+			title={`Approve and deploy ${label}`}
 			icon="shield-check"
 			size="md"
 			footer={
@@ -91,6 +94,7 @@ function ApprovalDialog({
 							icon="rocket"
 							loading={approve.isPending}
 							disabled={replaced || !allAcknowledged(shown.risks, acknowledged)}
+							disabledReason={far?.away}
 							onClick={() => approve.mutate()}
 						>
 							Approve and deploy
@@ -103,7 +107,7 @@ function ApprovalDialog({
 				{jobId ? (
 					<JobLog
 						jobId={jobId}
-						title={`Deploy log · ${name}`}
+						title={`Deploy log · ${label}`}
 						height={240}
 						job={job}
 					/>
@@ -129,6 +133,7 @@ function ApprovalDialog({
 							</ul>
 						) : null}
 						<RiskAck
+							box={far?.name}
 							risks={shown.risks}
 							acknowledged={acknowledged}
 							onChange={setAcknowledged}

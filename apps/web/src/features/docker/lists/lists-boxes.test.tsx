@@ -1063,7 +1063,8 @@ describe("an entry of another box that is no longer what the dialog showed", () 
 		await act(() => queryClient.refetchQueries());
 		const confirm = () =>
 			within(screen.getByRole("dialog")).getByRole("button", {
-				name: "Prune 2 images",
+				// what is gone with its box is not counted
+				name: "Prune 1 image",
 			});
 		await waitFor(() => expect(isOff(confirm())).toBe(true));
 		expect(screen.getByRole("dialog").textContent).toContain(
@@ -1525,7 +1526,7 @@ describe("an image with several names in the prune", () => {
 	});
 
 	it.each([
-		{ ...HERE, entry: "Remove image" },
+		{ ...HERE, entry: "In use by 1 container" },
 		{ ...THERE, entry: "In use by 1 container" },
 	])("cannot be removed by its other name: $where", async ({ at, entry }) => {
 		mocks.images.mockResolvedValue(twoNames(at));
@@ -1544,7 +1545,7 @@ describe("'Remove image' and the names of the image", () => {
 	const named = (tag: string, at: Partial<ImageInfo>, containers = 0) =>
 		image({ id: PG, repo: "local/app", tag, containers, ...at });
 	const openRemove = async (at: Partial<ImageInfo>) => {
-		mocks.images.mockResolvedValue([named("b3", at), named("b4", at)]);
+		mocks.images.mockResolvedValue([named("b4", at)]);
 		const { change } = await openImages();
 		await openMenu(screen.getByText(":b4").closest("tr") as HTMLElement);
 		await userEvent.click(
@@ -1563,7 +1564,7 @@ describe("'Remove image' and the names of the image", () => {
 		{ ...THERE, why: "local/app:b4 on box-2 changed since this was opened." },
 	])("removes nothing when a name was added: $where", async ({ at, why }) => {
 		const { dialog, confirm, change } = await openRemove(at);
-		await change([named("b3", at), named("b4", at), named("latest", at)]);
+		await change([named("b4", at), named("latest", at)]);
 		await waitFor(() => expect(isOff(confirm())).toBe(true));
 		expect(dialog.textContent).toContain(`${why} Nothing is done.`);
 		await userEvent.click(confirm());
@@ -1647,5 +1648,102 @@ describe("the volume prune's sentence about what is unused", () => {
 		expect(dialog.textContent).toContain(
 			"This volume and its data (200 MB) will be deleted for good.",
 		);
+	});
+});
+
+describe("an unused image with two names", () => {
+	const pair = (at: Partial<ImageInfo> = {}) =>
+		twoNames(at).map((i) => ({ ...i, containers: 0 }));
+
+	// Docker refuses to remove an id that has more than one name
+	it.each(WHERE)(
+		"says why it cannot be removed by itself: $where",
+		async ({ at }) => {
+			mocks.images.mockResolvedValue(pair(at));
+			await openImages();
+			await openMenu(screen.getByText(":latest").closest("tr") as HTMLElement);
+			expect(
+				screen
+					.getByRole("menuitem", {
+						name: "Has 2 names: Prune unused removes them",
+					})
+					.hasAttribute("data-disabled"),
+			).toBe(true);
+		},
+	);
+
+	it("is one image in the prune and in the sizes", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.images.mockResolvedValue([lonely, ...pair()]);
+		renderPage(<ImagesPage />);
+		await screen.findByRole("table");
+		const both = formatSize(8_000_000);
+		expect(screen.getByText(`${both} reclaimable`)).toBeTruthy();
+		expect(screen.getByText(new RegExp(`^${both} on`))).toBeTruthy();
+		const dialog = await pruneDialog();
+		expect(dialog.textContent).toContain(
+			"2 images are not used by any container",
+		);
+		expect(within(dialog).getByRole("button", { name: "Prune 2 images" }));
+		expect(dialog.textContent).toContain(`Reclaimable space${both}`);
+	});
+});
+
+describe("the figures of a prune with an entry that changed", () => {
+	it("do not count it: images of another box", async () => {
+		mocks.images.mockResolvedValue([
+			image({ id: PG, repo: "postgres", tag: "16", ...FAR }),
+			image({ id: OLD, repo: "lonely", tag: "1", ...FAR }),
+		]);
+		const { change } = await openImages();
+		const dialog = await pruneDialog();
+		await change([
+			image({ id: PG, repo: "postgres", tag: "16", containers: 1, ...FAR }),
+			image({ id: OLD, repo: "lonely", tag: "1", ...FAR }),
+		]);
+		await within(dialog).findByText("postgres:16 (in use)");
+		expect(dialog.textContent).toContain(
+			"1 image is not used by any container",
+		);
+		expect(within(dialog).getByRole("button", { name: "Prune 1 image" }));
+		expect(dialog.textContent).toContain(
+			`Reclaimable space${formatSize(4_000_000)}`,
+		);
+	});
+});
+
+describe("a volume prune while it runs", () => {
+	it("does not call a volume it is deleting itself gone", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		const cache = volume({ name: "cache" });
+		const logs = volume({ name: "logs" });
+		mocks.volumes.mockResolvedValue([cache, logs]);
+		let release = () => {};
+		mocks.volumeRemove.mockImplementation(
+			({ name }: { name: string }) =>
+				new Promise((resolve) => {
+					if (name === "cache") resolve({ ok: true });
+					else release = () => resolve({ ok: true });
+				}),
+		);
+		const queryClient = renderPage(<VolumesPage />);
+		await screen.findByRole("table");
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.type(within(dialog).getByRole("textbox"), "prune");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete 2 volumes" }),
+		);
+		mocks.volumes.mockResolvedValue([logs]);
+		await act(() => queryClient.refetchQueries());
+		// the list behind the dialog has read the new state
+		await waitFor(() =>
+			expect(document.querySelectorAll("tbody tr")).toHaveLength(1),
+		);
+		expect(dialog.textContent).not.toContain("(gone)");
+		expect(dialog.textContent).not.toContain("Not deleted");
+		expect(within(dialog).getByRole("button", { name: /Delete 2 volumes/ }));
+		release();
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 });

@@ -93,7 +93,7 @@ const svcWin = (page: Page, name: string) =>
  * layout, and the start app opens the Overview again, so the Overview is closed (a deep link opens its own window instead).
  */
 async function openDesktop(page: Page, query = "") {
-	await page.evaluate(() => localStorage.removeItem("neo-desktop:v1"));
+	await page.evaluate(() => localStorage.removeItem("neo-desktop:v2"));
 	await page.goto(`/desktop${query}`);
 	await expect(page.getByRole("toolbar", { name: "Menu bar" })).toBeVisible();
 	if (query) return;

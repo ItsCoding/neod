@@ -28,7 +28,13 @@ describe("Dock", () => {
 		const names = within(toolbar)
 			.getAllByRole("button")
 			.map((b) => b.getAttribute("aria-label"));
-		expect(names).toEqual(["Notes", "Counter", "Long list", "Search"]);
+		expect(names).toEqual([
+			"Notes",
+			"Counter",
+			"Long list",
+			"Search",
+			"All desktops",
+		]);
 	});
 
 	it("opens an app on click and marks it running and focused", () => {
@@ -116,11 +122,11 @@ describe("Dock", () => {
 		await user.keyboard("{ArrowRight}");
 		expect(document.activeElement).toBe(dockItem("Counter"));
 		await user.keyboard("{End}");
-		expect(document.activeElement).toBe(dockItem("Search"));
+		expect(document.activeElement).toBe(dockItem("All desktops"));
 		await user.keyboard("{ArrowRight}");
 		expect(document.activeElement).toBe(dockItem("Notes"));
 		await user.keyboard("{ArrowLeft}");
-		expect(document.activeElement).toBe(dockItem("Search"));
+		expect(document.activeElement).toBe(dockItem("All desktops"));
 		await user.keyboard("{Home}");
 		expect(document.activeElement).toBe(dockItem("Notes"));
 	});

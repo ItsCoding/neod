@@ -162,6 +162,7 @@ describe("SettingsTab", () => {
 		await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
 		expect(mocks.update).toHaveBeenCalledWith({
 			name: "tracker",
+			id: TRACKER_DETAIL.id,
 			patch: { description: "Chat bot", restartPolicy: "always" },
 		});
 	});

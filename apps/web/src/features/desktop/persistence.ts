@@ -1,43 +1,85 @@
 import { z } from "zod";
 import { clampRect, zoneRect } from "./geometry";
-import { DEFAULT_MIN_SIZE, MAX_WINDOWS } from "./limits";
+import { placeRect, ZONES } from "./layouts";
+import { DEFAULT_MIN_SIZE, MAX_DESKS, MAX_WINDOWS } from "./limits";
 import { createInitialState, topShown } from "./reducer";
 import type { DesktopStore, Signal } from "./store";
 import type { DesktopState, Rect, Size, Win } from "./types";
 
 /**
- * The window layout in localStorage (spec 3.3): `neo-desktop:v1`, written debounced and on `pagehide`.
- * Only layout is stored: never tickets, grants or page data.
+ * The window layout in localStorage (spec 3.3): `neo-desktop:v2`, written debounced and on `pagehide`.
+ * Only layout is stored: never tickets, grants or page data. `neo-desktop:v1` (before snapped places and desktops) is read
+ * while there is no v2 and never written, so an older neod started afterwards still finds the layout it left.
  */
-export const LAYOUT_KEY = "neo-desktop:v1";
+export const LAYOUT_KEY = "neo-desktop:v2";
+export const LEGACY_LAYOUT_KEY = "neo-desktop:v1";
 export const SAVE_DELAY_MS = 500;
 
 const Num = z.number().finite();
 const StoredRect = z.object({ x: Num, y: Num, w: Num, h: Num });
-const TileZone = z.enum(["left", "right", "tl", "tr", "bl", "br"]);
+const Part = z.number().min(0).max(1);
+/** A snapped window's place, inside the desktop. */
+const StoredPlace = z
+	.object({ x: Part, y: Part, w: Part.gt(0), h: Part.gt(0) })
+	.refine((p) => p.x + p.w <= 1.001 && p.y + p.h <= 1.001);
+/** v1 stored the name of a half or a quarter. */
+const LegacyTile = z
+	.enum(["left", "right", "tl", "tr", "bl", "br"])
+	.transform((zone) => ({ ...ZONES[zone] }));
 
-const StoredWindow = z.object({
-	app: z.string().min(1).max(80),
-	key: z.string().min(1).max(300),
-	href: z.string().max(2048).nullable(),
-	svc: z.string().max(80).nullable(),
-	title: z.string().max(200),
-	bounds: StoredRect,
-	state: z.enum(["normal", "minimized", "maximized", "tiled"]),
-	before: z.enum(["normal", "maximized", "tiled"]).default("normal"),
-	tile: TileZone.nullable(),
-	restore: StoredRect.nullable(),
-	/** Layouts stored before the sidebar existed have none: "by width". */
-	sidebar: z.boolean().nullable().default(null),
+/**
+ * One stored window. What says which window it is must be right, or it is left out (the others stay); a damaged detail
+ * of how it looked reads as its default.
+ */
+const storedWindow = <T extends z.ZodType>(tile: T) =>
+	z.object({
+		app: z.string().min(1).max(80),
+		key: z.string().min(1).max(300),
+		href: z.string().max(2048).nullable(),
+		svc: z.string().max(80).nullable(),
+		title: z.string().max(200),
+		bounds: StoredRect,
+		state: z
+			.enum(["normal", "minimized", "maximized", "tiled"])
+			.catch("normal"),
+		before: z.enum(["normal", "maximized", "tiled"]).catch("normal"),
+		tile: tile.nullable().catch(null),
+		restore: StoredRect.nullable().catch(null),
+		/** Layouts stored before the sidebar existed have none: "by width". */
+		sidebar: z.boolean().nullable().catch(null),
+		/** The place of the window's desktop in the row, from 0; layouts of before had one desktop. */
+		desk: z
+			.number()
+			.int()
+			.min(0)
+			.max(MAX_DESKS - 1)
+			.catch(0),
+	});
+const StoredWindow = storedWindow(StoredPlace);
+const LegacyWindow = storedWindow(LegacyTile);
+
+const Envelope = z.object({
+	v: z.union([z.literal(1), z.literal(2)]),
+	/** Z-order, bottom to top; each entry is checked on its own. */
+	windows: z.array(z.unknown()),
+	pins: z.array(z.string().max(80)).max(24).optional().catch(undefined),
+	/** How many desktops there are, and which was shown (from 0). */
+	desks: z.number().int().min(1).max(MAX_DESKS).catch(1),
+	desk: z
+		.number()
+		.int()
+		.min(0)
+		.max(MAX_DESKS - 1)
+		.catch(0),
 });
 
-const StoredLayout = z.object({
-	v: z.literal(1),
-	/** Z-order, bottom to top. */
-	windows: z.array(StoredWindow).max(MAX_WINDOWS),
-	pins: z.array(z.string().max(80)).max(24).optional(),
-});
-export type StoredLayout = z.infer<typeof StoredLayout>;
+export type StoredLayout = {
+	v: 2;
+	windows: z.infer<typeof StoredWindow>[];
+	pins?: string[] | undefined;
+	desks: number;
+	desk: number;
+};
 
 export function serializeLayout(
 	state: DesktopState,
@@ -58,8 +100,15 @@ export function serializeLayout(
 			tile: win.tile,
 			restore: win.restore,
 			sidebar: win.sidebar,
+			desk: state.desks.indexOf(win.desk),
 		}));
-	const layout: StoredLayout = { v: 1, windows, pins: [...pins] };
+	const layout: StoredLayout = {
+		v: 2,
+		windows,
+		pins: [...pins],
+		desks: state.desks.length,
+		desk: state.desks.indexOf(state.desk),
+	};
 	return JSON.stringify(layout);
 }
 
@@ -79,7 +128,10 @@ export type HydrateContext = {
 	keyOf?: (win: { app: string; key: string; href: string | null }) => string;
 };
 
-/** Parses and validates stored JSON; null for anything that is not a valid v1 layout (the desktop then starts empty). */
+/**
+ * Parses stored JSON of either version; null for anything that is not a layout at all. A window that cannot be read is left
+ * out, and of more windows than the desktop holds the top-most stay: one bad entry never empties the desktop.
+ */
 export function parseLayout(raw: string | null): StoredLayout | null {
 	if (!raw) return null;
 	let json: unknown;
@@ -88,8 +140,17 @@ export function parseLayout(raw: string | null): StoredLayout | null {
 	} catch {
 		return null;
 	}
-	const parsed = StoredLayout.safeParse(json);
-	return parsed.success ? parsed.data : null;
+	const parsed = Envelope.safeParse(json);
+	if (!parsed.success) return null;
+	const schema = parsed.data.v === 1 ? LegacyWindow : StoredWindow;
+	const windows = parsed.data.windows
+		.flatMap((entry) => {
+			const win = schema.safeParse(entry);
+			return win.success ? [win.data as z.infer<typeof StoredWindow>] : [];
+		})
+		.slice(-MAX_WINDOWS);
+	const { pins, desks, desk } = parsed.data;
+	return { v: 2, windows, pins, desks, desk };
 }
 
 /** Builds the desktop state from a stored layout: invalid windows dropped, bounds re-clamped to the current area. */
@@ -98,6 +159,18 @@ export function hydrateLayout(
 	ctx: HydrateContext,
 ): { state: DesktopState; pins: string[] | undefined } {
 	let state = createInitialState(ctx.area);
+	// As many desktops as were stored, and no fewer than a stored window names; a shown one that is not there is the first.
+	const count = Math.max(
+		layout.desks,
+		...layout.windows.map((stored) => stored.desk + 1),
+	);
+	const desks = Array.from({ length: count }, (_, i) => i + 1);
+	state = {
+		...state,
+		desks,
+		desk: desks[layout.desk] ?? 1,
+		deskSeq: count,
+	};
 	const windows: Record<string, Win> = {};
 	const order: string[] = [];
 	// Two stored windows with one key (a native app that had one window per detail, a changed key scheme, hand-edited
@@ -120,7 +193,7 @@ export function hydrateLayout(
 			shown === "maximized"
 				? zoneRect("max", ctx.area)
 				: tiled && stored.tile
-					? zoneRect(stored.tile, ctx.area)
+					? placeRect(stored.tile, ctx.area)
 					: clampRect(stored.bounds, ctx.area, min);
 		const minimized = stored.state === "minimized";
 		windows[id] = {
@@ -144,6 +217,7 @@ export function hydrateLayout(
 			chromeless: false,
 			sidebar: stored.sidebar,
 			badge: null,
+			desk: desks[stored.desk] ?? 1,
 		};
 		order.push(id);
 	}
@@ -156,13 +230,14 @@ export function loadLayout(
 	storage: Pick<Storage, "getItem">,
 	ctx: HydrateContext,
 ): { state: DesktopState; pins: string[] | undefined } | null {
-	let raw: string | null = null;
+	let layout: StoredLayout | null;
 	try {
-		raw = storage.getItem(LAYOUT_KEY);
+		layout =
+			parseLayout(storage.getItem(LAYOUT_KEY)) ??
+			parseLayout(storage.getItem(LEGACY_LAYOUT_KEY));
 	} catch {
 		return null;
 	}
-	const layout = parseLayout(raw);
 	return layout ? hydrateLayout(layout, ctx) : null;
 }
 

@@ -99,12 +99,25 @@ export const BUSY_TEXT: Record<StackOp, string> = {
 	unpause: "Resuming…",
 };
 
-/** States the "Attention" filter and the alert card care about. */
+/** A stack on another box that cannot be asked now: what is shown of it is what it was. */
+export const isAway = (stack: Pick<Stack, "offlineSince">) =>
+	stack.offlineSince !== undefined;
+
+/** A stack on another box whose last deploy was cut off there, and not done again since. */
+export const isCutOff = (stack: Stack) =>
+	stack.box !== undefined &&
+	!isAway(stack) &&
+	!stack.busy &&
+	stack.lastDeploy?.result === "interrupted";
+
+/** States the "Attention" filter and the alert card care about; nothing is known of a stack whose box is away. */
 export const needsAttention = (stack: Stack) =>
-	stack.state === "crashloop" ||
-	stack.state === "partial" ||
-	stack.state === "waiting-nas" ||
-	stack.pendingApproval;
+	!isAway(stack) &&
+	(stack.state === "crashloop" ||
+		stack.state === "partial" ||
+		stack.state === "waiting-nas" ||
+		stack.pendingApproval ||
+		isCutOff(stack));
 
 export function containerBadge(c: Container): {
 	kind: StatusKind;

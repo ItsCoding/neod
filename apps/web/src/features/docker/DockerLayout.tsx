@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusDot } from "@/components/ui/status-dot";
 import { NoBuildContext } from "@/features/docker/boxes";
+import { isAway, isCutOff } from "@/features/docker/format";
 import { PublicUrlsDialog } from "@/features/docker/PublicUrlsDialog";
 import {
 	useContainers,
@@ -17,6 +18,7 @@ import {
 	useVolumes,
 } from "@/features/docker/queries";
 import { SubNav, sectionOf } from "@/features/docker/SubNav";
+import { awayWord } from "@/features/docker/stack-box";
 import {
 	tunnelKind,
 	tunnelText,
@@ -66,27 +68,32 @@ function TunnelChip({ count, onOpen }: { count: number; onOpen: () => void }) {
 
 /**
  * "5 stacks · 12 containers · 1 restarting" (or "· 2 stopped", "· all running"): the line under the title. A box that is
- * offline is said instead: nothing is known of what it runs.
+ * offline, or otherwise not there, is said instead: nothing is known of what it runs.
  */
 function subtitleOf(
 	stacks: Stack[],
 	containerCount: number | undefined,
-	offline: string[],
+	away: string[],
 ) {
-	const restarting = stacks.filter((s) => s.state === "crashloop").length;
-	const stopped = stacks.filter((s) => s.state === "stopped").length;
+	// nothing is known of a stack whose box is away
+	const known = stacks.filter((s) => !isAway(s));
+	const restarting = known.filter((s) => s.state === "crashloop").length;
+	const stopped = known.filter((s) => s.state === "stopped").length;
+	const cutOff = known.filter(isCutOff).length;
 	const lead = `${stacks.length} stack${stacks.length === 1 ? "" : "s"}${
 		containerCount !== undefined ? ` · ${containerCount} containers` : ""
 	}`;
 	const tail = restarting
 		? `${restarting} restarting`
-		: offline.length
-			? `${offline.join(", ")} offline`
-			: stopped
-				? `${stopped} stopped`
-				: stacks.length
-					? "all running"
-					: "";
+		: cutOff
+			? `${cutOff} need${cutOff === 1 ? "s" : ""} attention`
+			: away.length
+				? away.join(", ")
+				: stopped
+					? `${stopped} stopped`
+					: stacks.length
+						? "all running"
+						: "";
 	return {
 		lead,
 		tail,
@@ -124,10 +131,14 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 		0,
 	);
 	const containerCount = containers.data?.length;
-	const offline = useMachineBoxes()
-		.boxes.filter((box) => box.link === "offline")
-		.map((box) => box.name);
-	const subtitle = subtitleOf(data.stacks, containerCount, offline);
+	// every box with stacks that cannot say what they do now
+	const away = useMachineBoxes()
+		.boxes.filter(
+			(box) =>
+				box.link !== "online" && data.stacks.some((s) => s.box === box.id),
+		)
+		.map((box) => `${box.name} ${awayWord(box)}`);
+	const subtitle = subtitleOf(data.stacks, containerCount, away);
 
 	useScreen(
 		native

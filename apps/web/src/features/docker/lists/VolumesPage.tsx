@@ -2,6 +2,7 @@ import type { DockerVolume } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
+import { NotBackedUp } from "@/components/NotBackedUp";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -39,7 +40,10 @@ import {
 } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
 import { MachineBoxChip } from "@/features/machines/MachineBox";
-import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
+import {
+	type MachineBoxes,
+	useMachineBoxes,
+} from "@/features/machines/useMachineBoxes";
 import { useWideLayout } from "@/features/native/app-host";
 import { useHostInfo } from "@/lib/host";
 import { useOptimisticMutation } from "@/lib/mutations";
@@ -65,18 +69,20 @@ function BackupCell({
 	v,
 	timeZone,
 	running,
+	boxes,
 }: {
 	v: DockerVolume;
+	boxes: MachineBoxes;
 	timeZone?: string;
 	running?: boolean;
 }) {
 	// nothing on another box is backed up
 	if (elsewhere(v))
 		return (
-			<Badge sq>
-				<Icon name="archive" size="xs" />
-				Not backed up
-			</Badge>
+			<NotBackedUp
+				box={boxName(v, boxes)}
+				thisName={boxes.byId.get("local")?.name ?? "this server"}
+			/>
 		);
 	if (running)
 		return (
@@ -532,6 +538,7 @@ export function VolumesPage() {
 											width: "150px",
 											render: (v: DockerVolume) => (
 												<BackupCell
+													boxes={boxes}
 													v={v}
 													timeZone={timeZone}
 													running={Boolean(
@@ -622,6 +629,7 @@ export function VolumesPage() {
 					onOpenChange={(open) => !open && setPruning(null)}
 					why={toPrune.why}
 					title="Delete unused volumes?"
+					still
 					// never "0 volumes": when none is left, the dialog keeps its number and is off
 					confirmLabel={`Delete ${plural(toPrune.list.length || pruning.length)}`}
 					confirmText="prune"

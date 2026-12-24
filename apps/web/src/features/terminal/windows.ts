@@ -298,11 +298,14 @@ export function terminalWindows(
  * open window it names, else to the last focused Terminal window, else to the main one. Returns the address of that window.
  */
 export function resolveTerminalHref(href: string, state: DesktopState): string {
-	// Bottom to top: the last one is the one focused last.
-	const open = state.order.flatMap((id) => {
-		const win = state.windows[id];
-		return win ? terminalWindows({ [id]: win }).map((w) => w.name) : [];
-	});
+	// Bottom to top: the last one is the one focused last. A window of the shown desktop comes before one elsewhere.
+	const rank = (id: WinId) => (state.windows[id]?.desk === state.desk ? 1 : 0);
+	const open = [...state.order]
+		.sort((a, b) => rank(a) - rank(b))
+		.flatMap((id) => {
+			const win = state.windows[id];
+			return win ? terminalWindows({ [id]: win }).map((w) => w.name) : [];
+		});
 	const session = sessionIdOf(href);
 	const owner = session ? ownerOf(readTerminalWindows(), session) : undefined;
 	const named = instanceOf(
