@@ -1316,7 +1316,7 @@ describe("readVolume", () => {
 describe("image builds and local tags", () => {
 	const ID = `sha256:${"d".repeat(64)}`;
 	const spec = {
-		context: "/var/lib/neo/stacks/.images/hello",
+		context: "/srv/stacks/.images/hello",
 		dockerfile: "Dockerfile",
 		tags: ["local/hello:b1", "local/hello:latest"],
 		buildArgs: { VERSION: "1.2" },
@@ -1334,7 +1334,7 @@ describe("image builds and local tags", () => {
 			"build",
 			"--progress=plain",
 			"--file",
-			"/var/lib/neo/stacks/.images/hello/Dockerfile",
+			"/srv/stacks/.images/hello/Dockerfile",
 			"--tag",
 			"local/hello:b1",
 			"--tag",
@@ -1342,7 +1342,7 @@ describe("image builds and local tags", () => {
 			"--build-arg",
 			"VERSION=1.2",
 			"--",
-			"/var/lib/neo/stacks/.images/hello",
+			"/srv/stacks/.images/hello",
 		]);
 		expect(call?.env?.DOCKER_BUILDKIT).toBe("1");
 		const argv = JSON.stringify(call?.args);
@@ -1403,6 +1403,7 @@ describe("image builds and local tags", () => {
 		expect(build?.tmp).toContain("neo-docker-");
 		expect(rules).toContain(`refer:${build?.tmp}`);
 		expect(rules).not.toMatch(/:\/var\/lib\/neo\/stacks$/m);
+		expect(rules).not.toMatch(/:\/srv\/stacks$/m);
 	});
 
 	test("the image id is read from the first tag after the build", async () => {
