@@ -801,6 +801,32 @@ describe("every way out of a place asks first", () => {
 		expect((await banner(frame)).textContent).toContain("web-02");
 	});
 
+	// the same place: the browser itself asks, as its editor closes on the way to the places
+	it("the phone's Files item and Back ask before they drop unsaved text of the host's file", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open("/files", "phone");
+		const places = await within(frame).findByRole("list", { name: "Places" });
+		await user.click(
+			await within(places).findByRole("link", { name: /^Home/ }),
+		);
+		await within(frame).findByRole("row", { name: "notes.txt" });
+		const box = await type(frame, user, "notes.txt", "x");
+		for (const leave of [
+			() => dock("Files"),
+			() => screen.findByRole("button", { name: /^Back to / }),
+		]) {
+			await user.click(await leave());
+			await user.click(await screen.findByRole("button", { name: /Keep/ }));
+			expect(box.isConnected).toBe(true);
+			expect((box as HTMLTextAreaElement).value).toContain("x");
+		}
+		await user.click(await dock("Files"));
+		await user.click(
+			await screen.findByRole("button", { name: "Discard changes" }),
+		);
+		await waitFor(() => expect(box.isConnected).toBe(false));
+	});
+
 	it("the phone's Files item asks before it drops unsaved text of a server's file", async () => {
 		const user = userEvent.setup();
 		const { frame } = await open(serverHref(), "phone");

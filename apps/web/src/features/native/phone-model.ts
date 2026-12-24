@@ -30,6 +30,8 @@ export type PhoneState = {
 	beforeLibrary: AppId | null;
 	/** Apps with unsaved text or a running upload: unmounting them would lose it. */
 	kept: AppId[];
+	/** Those of them whose screen would lose it if the dock icon took the app to its root. */
+	blocking: AppId[];
 };
 
 export const initialPhoneState: PhoneState = {
@@ -40,16 +42,20 @@ export const initialPhoneState: PhoneState = {
 	openedFrom: {},
 	beforeLibrary: null,
 	kept: [],
+	blocking: [],
 };
 
 export type PhoneAction =
-	/** Brings `app` forward at `href`; without an href an app in front pops to its root, unless it holds unsaved work. */
+	/** Brings `app` forward at `href`; without an href an app in front pops to its root, unless that would lose unsaved work. */
 	| { type: "open"; app: AppId; href?: string; from?: AppId }
 	/** Brings a mounted (or new) app forward and leaves its stack as it is. */
 	| { type: "front"; app: AppId }
 	| { type: "popToRoot"; app: AppId }
-	/** The app has (or no longer has) work that unmounting it would lose. */
-	| { type: "keep"; app: AppId; on: boolean }
+	/**
+	 * The app has (or no longer has) work that unmounting it would lose. `blocks: false` when going to the app's root loses
+	 * none of it (the page stays, or asks first); left out, it would.
+	 */
+	| { type: "keep"; app: AppId; on: boolean; blocks?: boolean }
 	/** The app's router settled at `href`. */
 	| { type: "navigated"; app: AppId; href: string }
 	/** Shows or leaves the app library. */
@@ -83,6 +89,12 @@ function mount(state: PhoneState, app: AppId): PhoneState {
 	return { ...state, mounted, order, hrefs, openedFrom };
 }
 
+/** `list` with or without `app`; the same list when nothing changes. */
+function withApp(list: AppId[], app: AppId, on: boolean): AppId[] {
+	if (list.includes(app) === on) return list;
+	return on ? [...list, app] : list.filter((other) => other !== app);
+}
+
 function withoutHref(state: PhoneState, app: AppId): PhoneState {
 	if (!(app in state.hrefs)) return state;
 	const hrefs = { ...state.hrefs };
@@ -102,8 +114,8 @@ export function phoneReducer(
 			next = { ...next, front: app };
 			if (href !== undefined)
 				next = { ...next, hrefs: { ...next.hrefs, [app]: href } };
-			// not while it holds unsaved work: the root would unmount the screen that holds it
-			else if (wasFront && !state.kept.includes(app))
+			// not while the root would unmount a screen with unsaved work
+			else if (wasFront && !state.blocking.includes(app))
 				next = withoutHref(next, app);
 			if (from !== undefined && from !== app)
 				next = { ...next, openedFrom: { ...next.openedFrom, [app]: from } };
@@ -114,8 +126,14 @@ export function phoneReducer(
 		case "popToRoot":
 			return withoutHref(state, action.app);
 		case "keep": {
-			const rest = state.kept.filter((app) => app !== action.app);
-			return { ...state, kept: action.on ? [...rest, action.app] : rest };
+			const kept = withApp(state.kept, action.app, action.on);
+			const blocking = withApp(
+				state.blocking,
+				action.app,
+				action.on && action.blocks !== false,
+			);
+			if (kept === state.kept && blocking === state.blocking) return state;
+			return { ...state, kept, blocking };
 		}
 		case "navigated":
 			if (!state.mounted.includes(action.app)) return state;

@@ -190,12 +190,12 @@ export default function PhoneShell({
 
 	const openApp = useCallback(
 		(app: AppId, href?: string) => {
-			const { front: from, kept, hrefs } = stateRef.current;
-			// A tap on the app in front goes to its root; one with unsaved work stays where it is, and says so.
+			const { front: from, blocking, hrefs } = stateRef.current;
+			// A tap on the app in front goes to its root; a screen that would lose unsaved work there stays, and says so.
 			if (
 				href === undefined &&
 				from === app &&
-				kept.includes(app) &&
+				blocking.includes(app) &&
 				hrefs[app] !== undefined &&
 				hrefs[app] !== findApp(apps, app)?.launchHref
 			)
@@ -443,7 +443,9 @@ export default function PhoneShell({
 								openOther={openHref}
 								onBack={() => dispatch({ type: "back", app })}
 								onImmersive={(on) => setImmersiveOf(app, on)}
-								onKeep={(on) => dispatch({ type: "keep", app, on })}
+								onKeep={(on, blocks) =>
+									dispatch({ type: "keep", app, on, blocks })
+								}
 							/>
 						))}
 						{front === "library" ? (

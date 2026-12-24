@@ -266,8 +266,10 @@ function FilesScreens({
 		name: string;
 		isFolder: boolean;
 	}>();
+	// the dock icon may go to the places: the browser (the same place) or this page (another) asks first
 	useWindowCloseGuard(
 		dirty ? DIRTY_MESSAGE : uploading ? UPLOAD_MESSAGE : null,
+		"asks",
 	);
 	useEffect(() => {
 		busy.current = dirty || uploading;

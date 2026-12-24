@@ -951,7 +951,7 @@ describe("exporting a chat from its row", () => {
 describe("the composer on the phone", () => {
 	it("keeps its app mounted while words are waiting", async () => {
 		const user = userEvent.setup();
-		const { Kept, held } = keptApp();
+		const { Kept, held, blocks } = keptApp();
 		render(<Harness server={new FakeAssistantServer()} start="c1" />, {
 			wrapper: Kept,
 		});
@@ -959,6 +959,8 @@ describe("the composer on the phone", () => {
 		expect(held()).toBe(false);
 		await user.type(await field(), "half a question");
 		expect(held()).toBe(true);
+		// every Assistant address is the same page: the dock icon's tap to the chat list loses nothing
+		expect(blocks()).toBe(false);
 		await user.clear(await field());
 		expect(held()).toBe(false);
 	});

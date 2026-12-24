@@ -149,6 +149,36 @@ describe("phoneReducer", () => {
 		expect(state.hrefs.docker).toBe("/docker/blog");
 	});
 
+	it("open of the front app with no href goes to its root when its holds lose nothing or ask for themselves", () => {
+		const state = run([
+			{ type: "open", app: "assistant", href: "/assistant/c1" },
+			{ type: "keep", app: "assistant", on: true, blocks: false },
+			{ type: "open", app: "assistant" },
+		]);
+		expect(state.hrefs.assistant).toBeUndefined();
+		// kept all the same: it takes none of the six places
+		expect(state.kept).toEqual(["assistant"]);
+		// one screen that would lose its work is enough to stay, until it lets go
+		const both = run(
+			[
+				{ type: "navigated", app: "assistant", href: "/assistant/rules" },
+				{ type: "keep", app: "assistant", on: true, blocks: true },
+				{ type: "open", app: "assistant" },
+			],
+			state,
+		);
+		expect(both.hrefs.assistant).toBe("/assistant/rules");
+		const saved = run(
+			[
+				{ type: "keep", app: "assistant", on: true, blocks: false },
+				{ type: "open", app: "assistant" },
+			],
+			both,
+		);
+		expect(saved.hrefs.assistant).toBeUndefined();
+		expect(saved.kept).toEqual(["assistant"]);
+	});
+
 	it("fronting an app moves it out of the way of the drop", () => {
 		const apps: AppId[] = [
 			"home",

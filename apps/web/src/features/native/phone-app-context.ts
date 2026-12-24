@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { Leaving } from "@/lib/window";
 import type { AppId } from "./app-host";
 
 /** What one app of the phone shell knows about itself: shared by its frame, its navigation bar and its pages' host. */
@@ -11,7 +12,7 @@ export type PhoneAppValue = {
 	setImmersive(on: boolean): void;
 	setBadge(count: number | null): void;
 	/** The shell does not drop this app until the returned function is called; see `useKeepMounted`. */
-	keepMounted(): () => void;
+	keepMounted(leaving: Leaving): () => void;
 };
 
 export const PhoneAppContext = createContext<PhoneAppValue | null>(null);

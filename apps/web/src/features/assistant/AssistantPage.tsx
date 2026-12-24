@@ -363,6 +363,8 @@ function AssistantView(
 			[...fileDrafts.current].some(
 				([key, list]) => reachable(key) && list.length > 0,
 			),
+		// every Assistant address is this page: going to the chat list loses nothing
+		"safe",
 	);
 
 	// Another chat has its own words and its own files. The one exception: the chat this page made for a new chat's first file or

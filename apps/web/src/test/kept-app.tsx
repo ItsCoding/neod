@@ -1,19 +1,23 @@
 import type { ReactNode } from "react";
 import { PhoneAppContext } from "@/features/native/phone-app-context";
+import type { Leaving } from "@/lib/window";
 
-/** A phone app that counts the holds on it: `held()` is above zero while the shell must not drop it. */
+/**
+ * A phone app that counts the holds on it: `held()` is true while the shell must not drop it, `blocks()` while a tap on its
+ * dock icon must not leave the screen either.
+ */
 export function keptApp() {
-	let holds = 0;
+	const holds: Leaving[] = [];
 	const value = {
 		app: "home" as const,
 		visible: true,
 		immersive: false,
 		setImmersive: () => {},
 		setBadge: () => {},
-		keepMounted: () => {
-			holds++;
+		keepMounted: (leaving: Leaving) => {
+			holds.push(leaving);
 			return () => {
-				holds--;
+				holds.splice(holds.indexOf(leaving), 1);
 			};
 		},
 	};
@@ -23,5 +27,9 @@ export function keptApp() {
 			{children}
 		</PhoneAppContext.Provider>
 	);
-	return { Kept, held: () => holds > 0 };
+	return {
+		Kept,
+		held: () => holds.length > 0,
+		blocks: () => holds.includes("loses"),
+	};
 }
