@@ -160,4 +160,63 @@ describe("databases in the Notes app", () => {
 		// The database, not the entry's page, is what this browser opens next time.
 		expect(localStorage.getItem("neo.notes.last-open")).toBe("jobs00000000");
 	});
+
+	const twoEntries = () => [
+		...jobs(),
+		makeNote("taps", {
+			title: "Fix the tap",
+			parentId: "jobs00000000",
+			entryOf: "jobs00000000",
+		}),
+	];
+	const withTwo = () => {
+		api.db.seed(["Order tiles", "Fix the tap", "No page"]);
+		const [a, b, c] = api.db.entryList() as [DbEntry, DbEntry, DbEntry];
+		api.db.state = dbState(api.db.schema, [
+			{ ...a, pageId: "tiles0000000" },
+			{ ...b, pageId: "taps00000000" },
+			c,
+		]);
+	};
+
+	it("lets the address follow the next and the previous entry", async () => {
+		const opened: (string | null)[] = [];
+		mount(twoEntries(), {
+			noteId: "tiles0000000",
+			onOpenNote: (id) => opened.push(id),
+		});
+		withTwo();
+		const panel = await screen.findByRole("dialog", {
+			name: "Entry in House jobs",
+		});
+		await within(panel).findByRole("button", { name: "Name: Order tiles" });
+		const next = () =>
+			userEvent.click(
+				within(panel).getByRole("button", { name: "Next entry" }),
+			);
+		await next();
+		await within(panel).findByRole("button", { name: "Name: Fix the tap" });
+		expect(opened).toEqual(["taps00000000"]);
+		await next();
+		await within(panel).findByRole("button", { name: "Name: No page" });
+		expect(opened).toEqual(["taps00000000", "jobs00000000"]);
+	});
+
+	it("offers to bring back the deleted entry a link names", async () => {
+		const nodes = jobs();
+		(nodes[1] as { trashedAt: number | null }).trashedAt = 3;
+		mount(nodes, { noteId: "tiles0000000" });
+		withEntry();
+		const entry = api.db.entryList()[0] as DbEntry;
+		api.db.state = dbState(api.db.schema, [{ ...entry, deletedAt: 3 }]);
+		const panel = await screen.findByRole("dialog", {
+			name: "Entry in House jobs",
+		});
+		await userEvent.click(
+			await within(panel).findByRole("button", { name: "Bring it back" }),
+		);
+		await waitFor(() =>
+			expect(api.db.state.entries.get(entry.id)?.deletedAt).toBeNull(),
+		);
+	});
 });

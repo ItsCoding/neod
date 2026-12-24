@@ -303,6 +303,23 @@ describe("a change of type", () => {
 		expect(api.commands()).toEqual([]);
 	});
 
+	it("does nothing when the database moved on unseen, and says so", async () => {
+		await mount();
+		const dialog = await choose();
+		await screen.findByRole("button", { name: "Change and empty 1 value" });
+		// Another device changed something the list does not show, and the live connection has not told.
+		api.watchers.clear();
+		api.remote([{ op: "column.rename", column: COST, name: "Price" }]);
+		await press("Change and empty 1 value");
+		await waitFor(() =>
+			expect(dialog.textContent).toContain("changed meanwhile"),
+		);
+		expect(column(LINK)?.type).toBe("link");
+		await press("Change and empty 1 value");
+		await waitFor(() => expect(api.schema.columns[1]?.type).toBe("number"));
+		expect(api.called<{ ifRev?: number }>("change").at(-1)?.ifRev).toBe(2);
+	});
+
 	it("says so when the column is deleted meanwhile", async () => {
 		await mount();
 		const dialog = await choose();

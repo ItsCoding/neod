@@ -711,6 +711,13 @@ function NotesShell({
 										createSocket={createSocket}
 										linked={linked}
 										onLinkedClose={() => open(database.id, DONE)}
+										onLinkedMove={(pageId) => {
+											const named = nodes.some(
+												(n) => n.id === pageId && n.entryOf === database.id,
+											);
+											open(named ? pageId : database.id, DONE);
+											return named;
+										}}
 										onTreeChanged={readTree}
 										pages={linkable}
 										readOnly={readOnly}

@@ -97,6 +97,8 @@ type Panel = {
 	opener: CellRef | null;
 	/** The page whose address opened it. */
 	from?: string;
+	/** Opened by an address, which then names whatever the panel shows. */
+	follows?: boolean;
 };
 
 /** A cell of the table, or the same value in the panel. */
@@ -122,6 +124,7 @@ export function DatabasePage({
 	now = Date.now,
 	linked,
 	onLinkedClose,
+	onLinkedMove,
 	onTreeChanged,
 	trashedPages = NO_PAGES,
 	createSocket,
@@ -139,6 +142,8 @@ export function DatabasePage({
 	linked?: { pageId: string; title: string };
 	/** The panel that the address opened was closed. */
 	onLinkedClose?: () => void;
+	/** The panel shows another entry: the address names its page, if it can. False when it names the database. */
+	onLinkedMove?: (pageId: string | null) => boolean;
 	/** Pages of entries changed: the list of notes is read again. */
 	onTreeChanged?: () => void;
 	/** Pages that are in the trash. */
@@ -471,7 +476,7 @@ export function DatabasePage({
 		setPanel(null);
 		setWide(false);
 		store.pin(null);
-		if (at?.from) onLinkedClose?.();
+		if (at?.follows) onLinkedClose?.();
 		toRow(at?.opener ?? null, 0);
 	};
 
@@ -480,23 +485,28 @@ export function DatabasePage({
 		if (!panel || rowOfPanel < 0) return;
 		if (rowOfPanel + by >= db.rows.length) await store.loadMore();
 		const next = store.getSnapshot().rows[rowOfPanel + by];
-		if (next) showEntry(next.id, { opener: panel.opener, from: panel.from });
+		if (!next) return;
+		const { opener, follows } = panel;
+		const named = follows && onLinkedMove?.(next.pageId) && next.pageId;
+		showEntry(next.id, { opener, follows, from: named || undefined });
 	};
 
 	const deleteEntry = () => {
 		if (!panel?.entry) return;
-		const { entry, from } = panel;
+		const { entry, follows } = panel;
 		settle();
 		store.pin(null);
 		if (!change([{ op: "entry.delete", entry, at: now() }], "Entry deleted"))
 			return;
 		setPanel(null);
 		setWide(false);
-		if (from) onLinkedClose?.();
+		if (follows) onLinkedClose?.();
 		// The row is gone: the one that takes its place.
 		toRow(null, rowOfPanel);
 	};
 
+	const shown = useRef(panel);
+	shown.current = panel;
 	// An address that names an entry's page opens that entry; leaving the address closes what it opened.
 	const linkedPage = linked?.pageId;
 	const ready = db.status === "ready";
@@ -506,8 +516,15 @@ export function DatabasePage({
 			return;
 		}
 		if (!ready) return;
+		// The panel went there itself (next, previous).
+		if (shown.current?.from === linkedPage && shown.current.entry) return;
 		let stale = false;
-		const none = { entry: null, opener: null, from: linkedPage };
+		const none = {
+			entry: null,
+			opener: null,
+			from: linkedPage,
+			follows: true,
+		};
 		setPanel({ ...none, gone: false });
 		store.findByPage(linkedPage).then(
 			(found) => {
@@ -520,7 +537,7 @@ export function DatabasePage({
 				// Only while the panel still waits for it.
 				setPanel((now) =>
 					now?.from === linkedPage
-						? { entry: found, gone: false, opener: null, from: linkedPage }
+						? { ...none, entry: found, gone: false }
 						: now,
 				);
 			},
@@ -1401,16 +1418,20 @@ export function DatabasePage({
 					column={retyped}
 					gone={goneMessage(retype.before, schema, retype.column)}
 					offline={!db.online}
-					onApply={(command) => {
-						change(
-							[command],
+					onApply={(command, ifRev) => {
+						const commands = [command];
+						words.current.set(
+							commands,
 							`“${retyped.name}” is now of the type ${typeInfo(retype.to).label}`,
 						);
+						saved.current?.dismiss();
+						return store.sendFor(commands, ifRev);
 					}}
 					onClose={() => {
 						setRetype(null);
 						toHead(retype.column);
 					}}
+					reload={store.reload}
 					plan={() => store.planType(retype.column, retype.to as never)}
 					rev={db.rev}
 					saving={db.saving}

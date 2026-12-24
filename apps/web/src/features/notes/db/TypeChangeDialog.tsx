@@ -8,6 +8,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
 import { errorText } from "@/lib/errors";
 import { typeChangeWords } from "./columns";
+import type { DbSent } from "./store";
 
 /** What the plan says is lost; the ids of new choices differ from plan to plan and are not part of it. */
 const said = (plan: NotesDbTypePlan) =>
@@ -21,6 +22,7 @@ export function TypeChangeDialog({
 	gone,
 	offline,
 	plan: ask,
+	reload,
 	onApply,
 	onClose,
 }: {
@@ -34,12 +36,19 @@ export function TypeChangeDialog({
 	gone: string | null;
 	offline: boolean;
 	plan(): Promise<NotesDbTypePlan>;
-	onApply(command: DbCommand): void;
+	/** Reads the database anew. */
+	reload(): Promise<void>;
+	/** Changes it only if the database is still at `ifRev`. */
+	onApply(command: DbCommand, ifRev: number): Promise<DbSent>;
 	onClose(): void;
 }) {
 	const [plan, setPlan] = useState<NotesDbTypePlan | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [other, setOther] = useState(false);
+	/** The database had moved on: nothing was done. */
+	const [moved, setMoved] = useState(false);
+	const at = useRef(rev);
+	at.current = rev;
 	const [busy, setBusy] = useState(false);
 	const shown = useRef<NotesDbTypePlan | null>(null);
 	const latest = useRef(ask);
@@ -70,12 +79,24 @@ export function TypeChangeDialog({
 
 	const confirm = async () => {
 		setBusy(true);
+		setMoved(false);
 		try {
 			const before = shown.current;
+			// Taken before asking, so that whatever changes from here on refuses the change.
+			const rev = at.current;
 			const next = await latest.current();
 			if (before && said(before) === said(next)) {
-				onApply({ op: "column.changeType", column: column.id, to: next.to });
-				onClose();
+				const done = await onApply(
+					{ op: "column.changeType", column: column.id, to: next.to },
+					rev,
+				);
+				if (done.ok) return onClose();
+				await reload();
+				if (at.current === rev) setError(done.message);
+				else {
+					setMoved(true);
+					take(await latest.current());
+				}
 			} else take(next);
 		} catch (cause) {
 			setError(errorText(cause));
@@ -135,7 +156,12 @@ export function TypeChangeDialog({
 				<Skeleton kind="rows" lines={3} />
 			) : (
 				<>
-					{other ? (
+					{moved ? (
+						<p className="db-changed" role="status">
+							The database was changed meanwhile, so nothing was done. This is
+							how it looks now.
+						</p>
+					) : other ? (
 						<p className="db-changed" role="status">
 							Values were changed meanwhile. This is the new list.
 						</p>
