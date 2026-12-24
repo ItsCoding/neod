@@ -430,7 +430,7 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 	});
 
 	test("renaming a name behind the sign-in, and a deploy of its stack, keep it there", async () => {
-		const { id } = await make("blog");
+		const id = (await make("blog"))?.id as string;
 		await addName("blog", { auth: "login" });
 		await deployed("blog");
 		await waitFor(() => stackRoutes()[0]?.auth === "login", "the route");
@@ -446,7 +446,7 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 	});
 
 	test("a switch to sign-in that the gateway refuses with the edit stays on the name", async () => {
-		const { id } = await make("blog");
+		const id = (await make("blog"))?.id as string;
 		await addName("blog", { auth: "none" });
 		await deployed("blog");
 		await waitFor(() => stackRoutes()[0]?.auth === "none", "the route");
