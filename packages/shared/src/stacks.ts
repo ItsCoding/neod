@@ -457,6 +457,8 @@ export const StackDetail = Stack.extend({
 	commandLine: z.string(),
 	/** A path the stack names that did not answer: its services (and what they mount) are then not known. */
 	unanswered: z.string().optional(),
+	/** The compose file was not analysed: that no services are listed says nothing about what the stack has. */
+	servicesUnread: z.boolean().optional(),
 	deployedRev: Count.nullable(),
 	composeDirty: z.boolean(),
 	envDirty: z.boolean(),

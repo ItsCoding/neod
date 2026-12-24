@@ -1132,7 +1132,7 @@ export class StackService {
 				? (await this.farContainers([row])).get(row.id)
 				: (await this.containersByProject()).get(row.name)) ?? [];
 		const stats = await this.statsById([row]);
-		const { services, silent: unanswered } = await this.analysisOf(row);
+		const { services, silent: unanswered, unread } = await this.analysisOf(row);
 		const deployed =
 			row.deployedRev === null
 				? null
@@ -1158,6 +1158,7 @@ export class StackService {
 			neoDir: layout.neoDir,
 			commandLine,
 			...(unanswered === undefined ? {} : { unanswered }),
+			...(unread ? { servicesUnread: true } : {}),
 			deployedRev: row.deployedRev,
 			composeDirty:
 				deployed === null || text === null

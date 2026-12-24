@@ -198,7 +198,10 @@ export async function resolveScope(
 					: "stack-inline",
 		readOnlyReason: detail.source === "git" ? GIT_REASON : null,
 		protectedNames: [composeName, ".env"],
-		liveData: liveDataOf(detail.projectDir, detail.services),
+		// with a compose file that cannot be read, which files a service writes is not known: all of them count
+		liveData: detail.servicesUnread
+			? ["."]
+			: liveDataOf(detail.projectDir, detail.services),
 		confineTo: detail.source === "directory" ? root : null,
 	};
 }
