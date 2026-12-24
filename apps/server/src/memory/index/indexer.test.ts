@@ -466,7 +466,7 @@ describe("the indexer", () => {
 		down = true;
 		expect(indexer.status().paused).toBe("unavailable");
 		asked.length = 0;
-		indexer.stored();
+		indexer.stored(h.session());
 		await expect.poll(() => asked).toContain("progress");
 		await expect.poll(() => indexer.status().paused).toBeNull();
 	});
