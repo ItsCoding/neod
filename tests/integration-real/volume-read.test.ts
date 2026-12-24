@@ -23,7 +23,7 @@ import {
 	innerDocker,
 	TEST_IMAGES,
 } from "./docker-host.js";
-import { run, skipRealHost } from "./helpers.js";
+import { run, runAsync, skipRealHost } from "./helpers.js";
 
 // The reading of a Docker volume against Docker itself: the script in the backup tool's image (busybox applets), the
 // read-only mount, and that no container stays behind. The unit tests run against a mock that imitates the script.
@@ -435,7 +435,10 @@ describe.skipIf(skipRealHost)("looking into a volume on Docker", () => {
 		"leaves nothing behind when the reader is killed half way through a copy",
 		async () => {
 			const { root, service } = homeFolder();
-			let killed = false;
+			// Not `innerDocker` for the removal: Docker finishes one only once the container's output has been read, and this
+			// process is what reads it. A command that holds the event loop would wait for itself until its time limit.
+			let removal: ReturnType<typeof runAsync> | undefined;
+			let removed = false;
 			const into = {
 				maxUploadBytes: service.maxUploadBytes,
 				stat: (path: string) => service.stat(path),
@@ -443,11 +446,17 @@ describe.skipIf(skipRealHost)("looking into a volume on Docker", () => {
 					// The first piece is here: the container cannot have sent 300 MB yet, and is removed from outside.
 					const gate = new Transform({
 						transform(chunk, _encoding, done) {
-							if (!killed) {
-								killed = true;
-								innerDocker(["rm", "-f", ...readers().split("\n")]);
-							}
-							done(null, chunk);
+							removal ??= runAsync([
+								"docker",
+								"rm",
+								"-f",
+								...readers().split("\n"),
+							]).finally(() => {
+								removed = true;
+							});
+							// slowly until the container is gone, so that the copy cannot be through before that
+							if (removed) done(null, chunk);
+							else setTimeout(done, 5, null, chunk);
 						},
 					});
 					pipeline(input.stream, gate, () => {});
@@ -461,7 +470,7 @@ describe.skipIf(skipRealHost)("looking into a volume on Docker", () => {
 						into,
 					),
 				).rejects.toThrow("nothing was copied");
-				expect(killed).toBe(true);
+				expect((await removal)?.status).toBe(0);
 				await expect.poll(() => readdirSync(root)).toEqual([]);
 				expect(await readersLeft()).toBe("");
 			} finally {
