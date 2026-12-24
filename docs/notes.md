@@ -6,6 +6,7 @@ A notes app inside neod: pages in folders, with tags and search, written in a ri
 ## Using it
 
 - **Pages and folders.** "New page" and "New folder" in the sidebar; a new item goes into the folder of the page you have open. Rename with the pencil or F2, move by dragging or with "Move to..." in the row's menu (the keyboard way), reorder with Alt+Up and Alt+Down. The tree is an ordinary keyboard tree: arrows, Home and End, Enter, Right and Left to open and close folders.
+- **Page width.** The arrows button beside Rename switches the open page between the usual centred column and the full width of the window. Each page keeps its own width, and a new page (also one the Assistant makes) starts with what you chose last. A phone always uses the whole width, so the button is not there. The width is not part of the JSON backup.
 - **Tags.** On the open page: type a tag and press Enter (lowercase letters, digits, spaces, `-` and `_`, up to 32 characters, up to 20 tags per page). The tag chips above the tree filter by tag.
 - **Search.** The field above the tree searches titles, tags and the text of pages. Escape clears it.
 - **Trash.** Deleting a page or folder moves it (and what is in it) to the Trash, with an Undo in the message. The Trash view restores it, or deletes it for good after a question. Deleting for good also removes the attachments of those pages and cannot be undone.
@@ -36,7 +37,7 @@ Everything you type is sent to the server as you type and appears on every other
 
 | What | Where |
 |---|---|
-| The text, tree, tags | neod's database on the host (`/var/lib/neo`). This is the live copy. |
+| The text, tree, tags, page widths | neod's database on the host (`/var/lib/neo`). This is the live copy. |
 | Attachments | `<storage>/files/<random>.<ext>` |
 | A lossless backup of every page | `<storage>/<folders>/<title>.json`, one way (database to files) |
 
