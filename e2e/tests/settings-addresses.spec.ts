@@ -111,6 +111,35 @@ test("the old API tokens address lands on the tokens, further down Keys & tokens
 	await expect(tokens).toBeFocused();
 });
 
+test("after a reload, the tokens in a window behind leave the front window its focus", async ({
+	page,
+	server,
+	isMobile,
+}) => {
+	test.skip(Boolean(isMobile), "windows are the desktop's");
+	await firstRunSetup(page, server, { names: "skip" });
+	await gotoApp(page, "/settings/api-tokens");
+	const tokens = appFrame(page, "settings").getByRole("region", {
+		name: "API tokens",
+	});
+	await expect(tokens).toBeFocused();
+	const win = (app: string) =>
+		page
+			.getByRole("region", { name: new RegExp(`^${app}( — .+)?$`) })
+			.and(page.locator("section.wm-win"));
+	await page
+		.getByRole("toolbar", { name: "Dock" })
+		.getByRole("button", { name: "Machines", exact: true })
+		.click();
+	await expect(win("Machines")).toHaveClass(/is-focus/);
+	await page.reload();
+	// the page of the window behind is there again, with what it loads
+	await expect(tokens.getByText("No API tokens")).toBeVisible();
+	await expect(win("Machines")).toHaveClass(/is-focus/);
+	await expect(win("Settings")).not.toHaveClass(/is-focus/);
+	await expect(tokens).not.toBeFocused();
+});
+
 test("on the phone, Back from an old address is the list", async ({
 	page,
 	server,

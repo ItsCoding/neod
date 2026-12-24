@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import {
@@ -7,6 +7,7 @@ import {
 	tailscaleStatus,
 	unconfiguredGateway,
 } from "@/features/settings/network/fixtures";
+import { useFeatures } from "@/lib/features";
 import { ReachabilityBody, reachabilityTile } from "./ReachabilityTile";
 
 const api = vi.hoisted(() => ({
@@ -36,9 +37,11 @@ beforeEach(() => {
 	api.network.gateway.status.query.mockResolvedValue(gatewayStatus());
 });
 
-/** Where a press on the whole tile goes. */
+/** Where a press on the whole tile goes, once the features are known (before, the answer is the same for every host). */
 function Target() {
-	return <span>{reachabilityTile.useOpen?.(undefined)}</span>;
+	const features = useFeatures();
+	const href = reachabilityTile.useOpen?.(undefined);
+	return features ? <span>{href}</span> : null;
 }
 
 describe("ReachabilityBody", () => {
@@ -92,7 +95,6 @@ describe("ReachabilityBody", () => {
 		async ({ features, page }) => {
 			api.features.list.query.mockResolvedValue(features);
 			renderNet(<Target />);
-			await waitFor(() => expect(api.features.list.query).toHaveBeenCalled());
 			expect(await screen.findByText(`/settings/${page}`)).toBeTruthy();
 		},
 	);

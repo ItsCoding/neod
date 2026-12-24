@@ -6,7 +6,7 @@ const INPUTS = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
 
 /**
  * Goes to the element whose id is the address's fragment, inside the page's own `.set` (the returned ref): it takes the focus
- * once the page is drawn and is scrolled to, and again when `ready` turns true (what stands above has loaded and pushed the
+ * once the page is drawn (not in a desktop window behind another) and is scrolled to, and again when `ready` turns true (what stands above has loaded and pushed the
  * target down) unless the user has scrolled, tapped or typed by then. Not the router's own scrolling, which looks through the
  * whole document.
  */
@@ -32,7 +32,10 @@ export function useScrollToHash(ready: boolean) {
 				capture: true,
 				passive: true,
 			});
-		target()?.focus({ preventScroll: true });
+		// Focus raises a desktop window. A page that is only back after a reload, in a window behind another, takes none.
+		const element = target();
+		if (!element?.closest(".wm-win:not(.is-focus)"))
+			element?.focus({ preventScroll: true });
 		return () => {
 			for (const input of INPUTS)
 				document.removeEventListener(input, takeOver, { capture: true });
