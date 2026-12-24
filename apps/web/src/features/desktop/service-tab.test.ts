@@ -7,7 +7,7 @@ vi.mock("@/lib/trpc", () => ({
 	trpcClient: { desktop: { services: { open: { mutate: mocks.open } } } },
 }));
 
-const service = (auth: "neo" | "none"): ServiceApp => ({
+const service = (auth: ServiceApp["auth"]): ServiceApp => ({
 	routeId: "aaaaaaaaaaaa",
 	label: "nas",
 	title: "NAS",
@@ -32,6 +32,20 @@ describe("openServiceInTab: Open in Browser tab", () => {
 	it("a desktop-only app (auth neod) gets a one-time ticket, and the tab opens on its URL with no handle on the panel", async () => {
 		mocks.open.mockResolvedValue({ url: TICKET, expiresAt: 1 });
 		await openServiceInTab(service("neo"));
+		expect(mocks.open).toHaveBeenCalledWith({
+			routeId: "aaaaaaaaaaaa",
+			next: "/",
+		});
+		expect(opened).toHaveBeenCalledWith(
+			TICKET,
+			"_blank",
+			"noopener,noreferrer",
+		);
+	});
+
+	it("an app behind neod's sign-in gets a ticket too: the desktop's sign-in carries over", async () => {
+		mocks.open.mockResolvedValue({ url: TICKET, expiresAt: 1 });
+		await openServiceInTab(service("login"));
 		expect(mocks.open).toHaveBeenCalledWith({
 			routeId: "aaaaaaaaaaaa",
 			next: "/",
