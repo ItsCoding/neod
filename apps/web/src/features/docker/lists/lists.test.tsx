@@ -770,10 +770,10 @@ describe("VolumesPage", () => {
 			name: "Files in jellyfin_config",
 		});
 		await within(dialog).findByText("This volume is empty.");
-		expect(mocks.volumeFiles).toHaveBeenCalledWith({
-			volume: "jellyfin_config",
-			path: "/",
-		});
+		expect(mocks.volumeFiles).toHaveBeenCalledWith(
+			{ volume: "jellyfin_config", path: "/" },
+			expect.anything(),
+		);
 	});
 
 	it("hides the backup column and menu entry without docker.backups", async () => {
