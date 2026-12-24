@@ -105,7 +105,8 @@ never navigate the desktop) and the real address in a strip above it.
   Other headers pass, such as `X-authentik-CSRF`, which authentik's own page sends to authentik. A sign-in proxy that
   stands in front of neod is not heard: its identity headers are removed like a visitor's. Before an app (not before the panel)
   `X-Original-URL` and `X-Rewrite-URL` go too: they could name another address than the one asked for. So do all `X-Neo-*`
-  headers, which are neod's own.
+  headers, which are neod's own. An nginx elsewhere (also SWAG or Nginx Proxy Manager) that asks Authelia or authentik
+  through its neod name therefore gets no access: point that check at the app's own address and port instead.
 - **A second neod behind this gateway cannot be signed in to.** Publish another neod as an app here and its sign-in cookies
   and `X-Neo-*` headers are removed, as for any app. Open it at its own address.
 - **What Cloudflare Access sets.** `Cf-Access-*` headers and the `CF_Authorization` cookie are passed on only on a public

@@ -89,9 +89,9 @@ The gateway removes whatever a visitor sends under these names, and under those 
   is open or desktop-only again. `neo backups restore-self` also ends all sign-ins to apps.
 - **The browser keeps to https for a day.** With sign-in to apps, `neo.<zone>`, `login.<zone>` and the panel's public name
   tell a browser to use only https for that name for one day (`Strict-Transport-Security`, this name only, no subdomains).
-  During that day `http://neo.<zone>` with any port (the plain panel address, a direct port of an app opened by that name)
-  is turned into https and fails, and a certificate fault on the name cannot be clicked past. Use the server's IP address
-  then: `http://<server address>:8080`, after `sudo neo gateway unlock` on the server if you had closed the plain address.
+  During that day `http://neo.<zone>` with another port than 80 (the plain panel address, a direct port of an app opened by
+  that name) is turned into https and fails, and a certificate fault on the name cannot be clicked past. Use the server's IP
+  address then: `http://<server address>:8080`, after `sudo neo gateway unlock` on the server if you had closed the plain address.
   Switching the feature off stops neod saying it, but it cannot take it back: a browser holds to it until one day after its
   last visit while the feature was on. Without the feature neod says nothing of this.
 - **neod must be running.** While it is down, addresses with sign-in are closed.
