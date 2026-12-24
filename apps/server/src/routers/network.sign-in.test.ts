@@ -462,6 +462,28 @@ describe("the Assistant switches a sign-in on", () => {
 		expect(confirmed).toBe(true);
 	});
 
+	test("not beside a public name for anyone: that is the owner's password", async () => {
+		const id = await addressOf("machine", "vm");
+		const owner = gateway.routes().find((r) => r.id === id)?.owner;
+		if (owner?.kind !== "machine") throw new Error("not a machine's address");
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: owner.uuid,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		confirmed = true;
+		await expect(run().signInOn({ id })).rejects.toThrow(/vm\.example\.test/);
+		expect(authOf(id)).toBe("none");
+		expect(confirmed).toBe(true);
+	});
+
 	test("a stack's name is switched by way of its stack", async () => {
 		const id = await addressOf("stack");
 		await run().signInOn({ id });
