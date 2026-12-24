@@ -939,7 +939,11 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 							accessRanges(r.access, input.lanCidr),
 							svcAuthSocket,
 							frameAncestors,
-							sleepHandlers(sleep, `private:${r.id}`),
+							sleepHandlers(
+								sleep,
+								`private:${r.id}`,
+								r.auth === "login" ? COPIED_HEADERS : [],
+							),
 							r.auth === "login",
 						),
 			),

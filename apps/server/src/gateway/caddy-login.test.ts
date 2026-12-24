@@ -334,3 +334,39 @@ describe("large headers", () => {
 		expect(JSON.stringify(config).match(/max_header_bytes/g)).toHaveLength(1);
 	});
 });
+
+describe("the gate of a sleeping app", () => {
+	const gateOf = (route: string, config: unknown) => {
+		const found: Json[] = [];
+		const walk = (node: unknown) => {
+			if (typeof node !== "object" || node === null) return;
+			const own = node as Json;
+			if (own.headers?.request?.set?.["X-Neo-Wake"]) found.push(own);
+			Object.values(own).forEach(walk);
+		};
+		walk(routeFor(route, "internal", config as Json));
+		return found[0]?.headers.request.delete as string[];
+	};
+	const sleep: CaddyInput["sleep"] = {
+		wakerSocket: "/var/lib/neo-gateway/caddy/stack-wake.sock",
+		heartbeatSocket: "/run/neo-caddy/heartbeat.sock",
+		markerDir: "/var/lib/neo-gateway/caddy/sleep",
+		logPort: 8097,
+		routes: new Map(
+			["loginroute00", "neoroute0000"].map((id) => [
+				`private:${id}`,
+				{ slot: "private:s", tier: "internal" as const, ignore: [] },
+			]),
+		),
+	};
+
+	test("is asked without the names and the pass neod writes for the app", () => {
+		const made = buildCaddyConfig({ ...input, sleep });
+		const gone = gateOf("immich.lab.example.net", made);
+		for (const name of COPIED_HEADERS) expect(gone).toContain(name);
+		// where nothing is written for the app, the gate is as it was
+		expect(gateOf("grafana.lab.example.net", made)).not.toContain(
+			"Remote-User",
+		);
+	});
+});
