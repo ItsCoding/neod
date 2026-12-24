@@ -49,7 +49,9 @@ export function thinningClock(
 	oldest?: number | null,
 ): number {
 	const from =
-		previous !== null && Number.isFinite(previous) ? previous : (oldest ?? null);
+		previous !== null && Number.isFinite(previous)
+			? previous
+			: (oldest ?? null);
 	return from === null ? now : Math.min(now, from + DAY);
 }
 
