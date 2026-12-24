@@ -117,6 +117,50 @@ const stanza = (
 		"",
 	].join("\n");
 
+// The two stanzas as trixie-security lists them (binary-amd64/Packages, read 2026-12-24).
+const ARCHIVE_META = `Package: linux-image-amd64
+Source: linux-signed-amd64 (6.12.122+1)
+Version: 6.12.122-1
+Installed-Size: 13
+Maintainer: Debian Kernel Team <debian-kernel@lists.debian.org>
+Architecture: amd64
+Provides: linux-image-generic, linux-latest-modules-6.12.122+deb13-amd64, virtualbox-guest-modules, wireguard-modules (= 1.0.0)
+Depends: linux-image-6.12.122+deb13-amd64 (= 6.12.122-1)
+Description: Linux for 64-bit PCs (meta-package)
+Homepage: https://www.kernel.org/
+Description-md5: 6a25122b463a5515998ee600e16b3daf
+Section: kernel
+Priority: optional
+Filename: pool/updates/main/l/linux-signed-amd64/linux-image-amd64_6.12.122-1_amd64.deb
+Size: 1480
+SHA256: 87eedfce3918905cb91b602962944b6479a700a0771f2aa02ee703061e7ee95e
+
+`;
+const ARCHIVE_IMAGE = `Package: linux-image-6.12.122+deb13-amd64
+Source: linux-signed-amd64 (6.12.122+1)
+Version: 6.12.122-1
+Installed-Size: 109194
+Maintainer: Debian Kernel Team <debian-kernel@lists.debian.org>
+Architecture: amd64
+Replaces: linux-image-6.12.122+deb13-amd64-unsigned
+Depends: kmod, initramfs-tools (>= 0.120+deb8u2) | linux-initramfs-tool
+Suggests: firmware-linux-free, linux-doc-6.12, debian-kernel-handbook, grub-pc | grub-efi-amd64 | extlinux
+Conflicts: linux-image-6.12.122+deb13-amd64-unsigned
+Breaks: fwupdate (<< 12-7), initramfs-tools (<< 0.120+deb8u2), wireless-regdb (<< 2019.06.03-1~)
+Description: Linux 6.12 for 64-bit PCs (signed)
+Homepage: https://www.kernel.org/
+Built-Using: linux (= 6.12.122-1)
+Description-md5: 224c8e7ad16235c8d318cebf70217775
+Pre-Depends: linux-base (>= 4.12~)
+Recommends: apparmor
+Section: kernel
+Priority: optional
+Filename: pool/updates/main/l/linux-signed-amd64/linux-image-6.12.122+deb13-amd64_6.12.122-1_amd64.deb
+Size: 108794644
+SHA256: 0a8bcdd2e6177a15a3226a1e0e51b9b2d1d7b8f7a4c803fbcf934534f94350f1
+
+`;
+
 const inst = (name: string, version: string, from?: string): string =>
 	`Inst ${name} ${from ? `[${from}] ` : ""}(${version} Debian-Security:13/stable-security [amd64])\n`;
 const simulation = (...lines: string[]): string =>
@@ -207,6 +251,14 @@ last=\${@: -1}
 case " $* " in
   *" -s "*) cat "${dir}/sim-\${last%%=*}"; exit 0 ;;
 esac
+# what a failing run leaves in dpkg, and what the kernel's hooks leave in /boot (name, or name: for an empty file)
+[ ! -f "${dir}/run-states" ] || cp "${dir}/run-states" "${dir}/states"
+for file in $(cat "${dir}/hook-files" 2>/dev/null); do
+  case "$file" in
+    *:) : > "${root}/boot/\${file%:}-6.12.48+deb13-amd64" ;;
+    *) echo k > "${root}/boot/$file-6.12.48+deb13-amd64" ;;
+  esac
+done
 exit "$(cat "${dir}/run-exit" 2>/dev/null || echo 0)"`,
 	);
 	fake(
@@ -219,7 +271,7 @@ else cat "${dir}/show-$2"; fi`,
 		"dpkg",
 		`case "$1" in
   --print-architecture) echo amd64 ;;
-  --compare-versions) [[ "$2" > "$4" ]] ;;
+  --compare-versions) [ "$2" != "$4" ] && [ "$(printf '%s\\n' "$2" "$4" | sort -V | tail -n 1)" = "$2" ] ;;
 esac`,
 	);
 	fake(
@@ -483,7 +535,10 @@ describe("neo-apt-security-kernel.sh", () => {
 		"an unfinished dpkg (%s) refuses the kernel and names the command",
 		(state) => {
 			put("states", `installed ok bash\n${state}\n`);
-			refused(/did not finish.*sudo dpkg --configure -a/);
+			// apt-daily-upgrade at work looks the same from here, so the sentence says both
+			refused(
+				/did not finish, or another one is running.*sudo dpkg --configure -a/,
+			);
 		},
 	);
 
@@ -499,7 +554,9 @@ describe("neo-apt-security-kernel.sh", () => {
 		const r = run("check");
 		expect(r.lines).toEqual([
 			`neo-kernel-waiting: ${META} ${NEW} ${NEW} ${IMAGE}`,
-			expect.stringMatching(/^neo-kernel-held: .*sudo dpkg --configure -a/),
+			expect.stringMatching(
+				/^neo-kernel-held: .*another one is running.*sudo dpkg --configure -a.*older kernel/,
+			),
 		]);
 		expect(run("install").real).toEqual([]);
 	});
@@ -585,16 +642,102 @@ describe("neo-apt-security-kernel.sh", () => {
 		expect(argv()).toEqual([]);
 	});
 
+	// The dependency lines the real archive ships (Pre-Depends, alternatives, a Built-Using with an exact version that is not
+	// a dependency) must keep passing.
+	test("the archive's own stanzas of linux-image-amd64 6.12.122-1 pass", () => {
+		const version = "6.12.122-1";
+		const image = "linux-image-6.12.122+deb13-amd64";
+		for (const [name, installed, extra] of [
+			[META, OLD, [{ version: OLD, sources: [MAIN], installed: true }]],
+			[image, "(none)", []],
+		] as const) {
+			put(
+				`policy-${name}`,
+				policyOf(name, installed, version, [
+					{ version, sources: [SECURITY] },
+					...extra,
+				]),
+			);
+		}
+		put(`show-${META}=${version}`, ARCHIVE_META);
+		put(`show-${image}=${version}`, ARCHIVE_IMAGE);
+		put(
+			`sim-${META}`,
+			simulation(inst(image, version), inst(META, version, OLD)),
+		);
+		expect(run("install").lines).toEqual([
+			`neo-kernel-installed: ${META} ${version} ${image}`,
+		]);
+	});
+
 	test("a failing install says so, keeps the older kernel and leaves no restart flag", () => {
 		put("run-exit", "100");
 		const r = run("install");
 		expect(r.code).toBe(100);
+		// nothing is unfinished (a download that failed, a busy lock): no command to run
 		expect(r.lines).toEqual([
-			"neo-refused: the new kernel was not installed. The old one still starts. Run sudo dpkg --configure -a",
+			"neo-refused: the new kernel was not installed; an older kernel is still there. The next run tries again.",
 		]);
 		// short enough for a run's summary
 		expect(r.lines[0]?.length).toBeLessThanOrEqual(140);
 		expect(existsSync(flag())).toBe(false);
+	});
+
+	test("an install that leaves dpkg unfinished names the command", () => {
+		// apt-get fails in the middle of the package's own scripts
+		put("run-exit", "100");
+		put("run-states", `half-configured ok ${IMAGE}\n`);
+		const r = run("install");
+		expect(r.lines).toEqual([
+			"neo-refused: the new kernel was not installed. An older kernel is still there. Run sudo dpkg --configure -a",
+		]);
+		expect(r.lines[0]?.length).toBeLessThanOrEqual(140);
+		expect(existsSync(flag())).toBe(false);
+	});
+
+	// A hook that skips silently (INITRD=No, no initramfs tool): the next start would have nothing to open the disk with.
+	test.each([
+		["no initramfs", ["vmlinuz"]],
+		["an empty initramfs", ["vmlinuz", "initrd.img:"]],
+		["no kernel file", ["initrd.img"]],
+	])(
+		"apt succeeds but leaves %s: a failure and no restart flag",
+		(_l, files) => {
+			writeFileSync(join(root, "boot", "initrd.img-6.12.38+deb13-amd64"), "i");
+			put("hook-files", files.join(" "));
+			const r = run("install");
+			expect(r.code).toBe(1);
+			expect(r.lines).toEqual([
+				"neo-refused: the new kernel has no initramfs, do not reboot into it. Run sudo update-initramfs -c -k 6.12.48+deb13-amd64",
+			]);
+			expect(existsSync(flag())).toBe(false);
+		},
+	);
+
+	test("with a kernel and an initramfs in /boot the install counts", () => {
+		writeFileSync(join(root, "boot", "initrd.img-6.12.38+deb13-amd64"), "i");
+		put("hook-files", "vmlinuz initrd.img");
+		expect(run("install").lines).toEqual([
+			`neo-kernel-installed: ${META} ${NEW} ${IMAGE}`,
+		]);
+		expect(existsSync(flag())).toBe(true);
+	});
+
+	test.each(["boot/efi", "efi"])(
+		"systemd-boot with a full EFI partition on /%s refuses the kernel",
+		(mount) => {
+			mkdirSync(join(root, mount, "loader", "entries"), { recursive: true });
+			put("free-efi", "50000");
+			refused(
+				/EFI partition has 48 MB free and the new kernel needs about 100 MB/,
+			);
+		},
+	);
+
+	test("an EFI partition that only holds grub is not measured", () => {
+		mkdirSync(join(root, "boot", "efi", "EFI", "debian"), { recursive: true });
+		put("free-efi", "50000");
+		expect(run("install").real).toHaveLength(1);
 	});
 
 	test("it takes no other argument", () => {

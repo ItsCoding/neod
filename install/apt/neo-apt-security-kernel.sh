@@ -17,6 +17,7 @@
 #   - it needs exactly one kernel image of its flavour, at one exact version (= V). The image, and what the image needs at an
 #     exact version from the same source package, pass the same test and are of the host's architecture;
 #   - apt's simulation of `install <meta>=<candidate>` shows those packages at those versions and nothing else.
+# After the install, a kernel without its initramfs (a hook that skips silently) is a failure: no reboot may follow.
 # Any other kernel (not from the security archive) stays manual and is not mentioned. Nothing is removed (--no-remove), no
 # option here touches how apt checks signatures, and the older kernels stay installed.
 #
@@ -37,6 +38,7 @@ RUNNING=${NEO_KERNEL:-$(uname -r)}
 # The smallest room /boot needs for one more kernel, and what /usr needs beside the packages themselves (the download, the
 # initramfs being built), in KB.
 MIN_BOOT_KB=153600
+MIN_ESP_KB=102400
 SPARE_USR_KB=307200
 
 case "$MODE" in
@@ -204,7 +206,7 @@ reason_against() {
 		fi
 	done <<<"$meta $candidate"$'\n'"$allowed"
 	if [ -n "$(unfinished_packages)" ]; then
-		echo "An earlier installation did not finish. Run sudo dpkg --configure -a on this computer; after that the kernel is installed."
+		echo "An earlier installation did not finish, or another one is running right now. If this stays, run sudo dpkg --configure -a on this computer; after that the kernel is installed."
 		return 0
 	fi
 	for dir in "$ROOT"/var/lib/dkms/*/; do
@@ -278,6 +280,17 @@ reason_against() {
 		echo "/boot has $((${free:-0} / 1024)) MB free and the new kernel needs about $((need / 1024)) MB. Make room first (sudo apt autoremove removes old kernels)."
 		return 0
 	fi
+	# systemd-boot copies kernel and initramfs to the EFI partition, where its entries live; grub does not.
+	for dir in "$ROOT/efi" "$ROOT/boot/efi"; do
+		[ -d "$dir/loader/entries" ] || continue
+		need=$total
+		[ "$need" -ge "$MIN_ESP_KB" ] || need=$MIN_ESP_KB
+		free=$(free_kb "$dir")
+		if ! [[ $free =~ ^[0-9]+$ ]] || [ "$free" -lt "$need" ]; then
+			echo "The EFI partition has $((${free:-0} / 1024)) MB free and the new kernel needs about $((need / 1024)) MB. Make room first (sudo apt autoremove removes old kernels)."
+			return 0
+		fi
+	done
 	need=$((size_kb + SPARE_USR_KB))
 	free=$(free_kb "$ROOT/usr")
 	if ! [[ $free =~ ^[0-9]+$ ]] || [ "$free" -lt "$need" ]; then
@@ -321,7 +334,7 @@ while read -r meta _want _flag state version arch; do
 		echo "neo-kernel-waiting: $meta $version $candidate $image"
 	fi
 	if [ "$unfinished" -eq 1 ]; then
-		reason="An earlier installation did not finish. Run sudo dpkg --configure -a on this computer. The older kernel still starts it."
+		reason="An earlier installation did not finish, or another one is running right now. If this stays, run sudo dpkg --configure -a on this computer. An older kernel is still there."
 	else
 		reason=$(reason_against "$meta" "$candidate")
 	fi
@@ -334,9 +347,20 @@ while read -r meta _want _flag state version arch; do
 	status=0
 	"$APT_GET" -y "${options[@]}" install "$meta=$candidate" </dev/null || status=$?
 	if [ "$status" -ne 0 ]; then
-		# Short: a run's summary keeps the first 140 characters.
-		echo "neo-refused: the new kernel was not installed. The old one still starts. Run sudo dpkg --configure -a"
+		# Short: a run's summary keeps the first 140 characters. dpkg's command is named only when dpkg has something to finish.
+		if [ -n "$(unfinished_packages)" ]; then
+			echo "neo-refused: the new kernel was not installed. An older kernel is still there. Run sudo dpkg --configure -a"
+		else
+			echo "neo-refused: the new kernel was not installed; an older kernel is still there. The next run tries again."
+		fi
 		failed=$status
+		break
+	fi
+	release=${image#linux-image-}
+	if [ -s "$ROOT/boot/initrd.img-$RUNNING" ] &&
+		{ [ ! -s "$ROOT/boot/vmlinuz-$release" ] || [ ! -s "$ROOT/boot/initrd.img-$release" ]; }; then
+		echo "neo-refused: the new kernel has no initramfs, do not reboot into it. Run sudo update-initramfs -c -k $release"
+		failed=1
 		break
 	fi
 	echo "neo-kernel-installed: $meta $candidate $image"
