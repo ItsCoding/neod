@@ -258,11 +258,6 @@ function upstreamTransport(
 	};
 }
 
-/**
- * A reverse_proxy to one upstream. Caddy sets `X-Neo-Listener` itself and replaces whatever the client sent
- * (`set` overwrites), and `X-Forwarded-For` is the one client address Caddy saw, written as the placeholder
- * `{http.vars.client_ip}`. `X-Forwarded-Proto` and `X-Forwarded-Host` are Caddy's own for an untrusted client.
- */
 // neod's cookies on an app's host, and those of the panel should a browser ever send them there. Each pair is taken out
 // wherever it stands in the line, also a second one of the same name.
 const NEOD_COOKIES =
@@ -276,6 +271,11 @@ const NEOD_COOKIE_STRIP = [
 	{ search_regexp: "^\\s*;\\s*", replace: "" },
 ];
 
+/**
+ * A reverse_proxy to one upstream. Caddy sets `X-Neo-Listener` itself and replaces whatever the client sent
+ * (`set` overwrites), and `X-Forwarded-For` is the one client address Caddy saw, written as the placeholder
+ * `{http.vars.client_ip}`. `X-Forwarded-Proto` and `X-Forwarded-Host` are Caddy's own for an untrusted client.
+ */
 function reverseProxy(
 	upstream: RouteUpstream,
 	/** The upstream is an app, not neod: none of neod's cookies reaches it, and neod says who may frame it. */

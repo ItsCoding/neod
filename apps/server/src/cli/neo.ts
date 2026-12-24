@@ -283,7 +283,6 @@ export function ensureDefaultSshKey(
 		.immediate();
 }
 
-/** Runs one command and returns the exit code. `env`, `io` and `now` are parameters so a test can drive it. */
 /** `gateway route-auth <label> none`: opens one address, and says what it asked before. */
 function openAddress(db: Db, now: number, label: string, io: CliIo): number {
 	const routes = new RouteStore(db, () => now);
@@ -324,6 +323,7 @@ function openAddress(db: Db, now: number, label: string, io: CliIo): number {
 	return EXIT.done;
 }
 
+/** Runs one command and returns the exit code. `env`, `io` and `now` are parameters so a test can drive it. */
 export async function runNeo(
 	argv: string[],
 	env: NodeJS.ProcessEnv,
