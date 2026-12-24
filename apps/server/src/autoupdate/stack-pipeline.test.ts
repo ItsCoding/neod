@@ -683,6 +683,17 @@ describe("stack pipeline", () => {
 			{ jobStates: { jrollback001: "failed" as const } },
 			"The rollback did not work, the previous version is not deployed: The rollback deploy failed",
 		],
+		// a job that ran out of time, or whose run was cancelled, may still end well
+		[
+			"because the deploy takes too long",
+			{ jobStates: { jrollback001: "timeout" as const } },
+			"The rollback did not work, the previous version may not be deployed: The rollback deploy did not finish in time",
+		],
+		[
+			"because the run is cancelled during the deploy",
+			{ jobStates: { jrollback001: "cancelled" as const } },
+			"The rollback did not work, the previous version may not be deployed: Cancelled",
+		],
 		[
 			"to deploy it with data still to restore",
 			{

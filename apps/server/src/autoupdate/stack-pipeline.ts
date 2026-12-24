@@ -121,6 +121,9 @@ class Cancelled extends Error {
 /** The deploy job did not work: the stack may be half way, so the update is undone. */
 class DeployFailed extends Error {}
 
+/** A job that was waited for long enough: it may still run, and still succeed. */
+class TimedOut extends Error {}
+
 class Unhealthy extends Error {}
 
 /** The running local image cannot be kept for a rollback: the update is left to the owner. */
@@ -291,7 +294,7 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 			const state = await d.wait(jobId, timeoutMs, signal);
 			if (state === "cancelled" || signal.aborted) throw new Cancelled();
 			if (state === "timeout")
-				throw new Error(`${what} did not finish in time`);
+				throw new TimedOut(`${what} did not finish in time`);
 			if (state !== "succeeded") throw new Error(`${what} failed`);
 		};
 		const startAgain = async (): Promise<void> => {
@@ -712,8 +715,14 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 					const started = await d.stacks.rollback(name, previousRev);
 					s.job(started.jobId);
 					// a deploy that fails half way may have started some of the containers: "stopped" is not said of it
-					left = `, the previous version is not deployed${missing}`;
-					await waitOk(started.jobId, DEPLOY_MS, "The rollback deploy");
+					try {
+						await waitOk(started.jobId, DEPLOY_MS, "The rollback deploy");
+					} catch (error) {
+						const open =
+							error instanceof Cancelled || error instanceof TimedOut;
+						left = `, the previous version ${open ? "may not be" : "is not"} deployed${missing}`;
+						throw error;
+					}
 					// a job that stopped for the owner ends well, and started nothing
 					if (
 						d.stacks.revision(name, started.rev)?.result === "needs-approval"
