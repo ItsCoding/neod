@@ -30,8 +30,8 @@ arranging windows (snapping and several desktops) and the parts that need the ga
 Up to eight desktops, switched at the end of the Dock. With one desktop only the grid button (*All desktops*) shows there;
 add a second one in that overview.
 When the Dock runs out of room (many desktops or minimised windows, a small screen) its icons and the small screens get
-smaller together, the icons no smaller than 28 px. Then the minimised windows scroll (mouse wheel, or the arrow keys in
-the Dock). The apps scroll too only when they alone do not fit, on a very small screen.
+smaller together, the icons no smaller than 28 px. Then the minimised windows scroll (mouse wheel, a swipe over them, or
+the arrow keys in the Dock). The apps scroll too only when they alone do not fit, on a very small screen.
 
 - **Switch:** click a desktop's number, or use Option/Alt with the left and right arrows. A click on a Dock icon whose
   windows are all elsewhere goes to them.
@@ -48,8 +48,11 @@ the Dock). The apps scroll too only when they alone do not fit, on a very small 
 
 After anything you do with the mouse, the keyboard is in the window that looks focused, where you were last typing in it:
 after a press on a title bar, a desktop's number, a drop, a move to another desktop, a layout, *All desktops*, closing or
-minimising. It stays elsewhere where you put it: in an open menu, search or drawer, in a field beside the windows, on a
-desktop icon, inside an embedded web app. If you use the keys, it stays on the Dock or the menu you are using.
+minimising. It goes there when you let the button go. Text you select outside the windows (in a message, for example)
+stays selected and can be copied; the next key you type goes to the window. The keyboard stays elsewhere where you put it:
+in an open menu, search or drawer, in a field beside the windows, on a desktop icon, inside an embedded web app. If you use
+the keys, it stays on the Dock or the menu you are using, and a title-bar button you were on has it again when you come
+back from another desktop or from *All desktops*.
 
 ### Keys and known limits
 
