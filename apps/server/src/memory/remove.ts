@@ -209,10 +209,10 @@ export function createRemoval(deps: {
 		for (const projectId of whole)
 			if (!projects.has(projectId))
 				await erase(projectId, [], () => {}, { folder: true });
-		// all of a project: also what of it a listener holds and the database does not know
-		if (whole.size) await tell({ projects: [...whole], sessions: [] });
 		answerWhatIsGone();
 		checkpoint();
+		// all of a project: also what of it a listener holds and the database does not know
+		if (whole.size) await tell({ projects: [...whole], sessions: [] });
 	}
 
 	async function deleteFound(list: Found, whole?: Set<string>) {
@@ -243,9 +243,9 @@ export function createRemoval(deps: {
 		await erase(projectId, null, () => {
 			db.delete(memoryProject).where(eq(memoryProject.id, projectId)).run();
 		});
+		checkpoint();
 		// once more: rows that arrived between the first telling and the project's end
 		await tell({ projects: [projectId], sessions: [] });
-		checkpoint();
 	}
 
 	async function finishNow() {
