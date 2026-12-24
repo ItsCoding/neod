@@ -79,7 +79,10 @@ when the container is made anew.
   the service and the path, ending in `-restored-<date>`.
 - Backups made before this have no unnamed volumes in them. They restore as before. A stack that has such a volume reads
   **Incomplete** until its next backup.
-- An older neod does not save them.
+- Switching off a row whose place has no volume now forgets it: a volume that comes back there is on by default.
+- An older neod does not save them. After going back to one, restore a backup made by this release part by part: its **The
+  whole stack** in place stops half way at the unnamed volume (the named volumes are back, the project folder and the bind
+  mounts are not), and its whole copy is refused.
 
 ## Volumes whose names change
 
