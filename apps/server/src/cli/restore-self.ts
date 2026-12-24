@@ -285,6 +285,17 @@ export function runAs<T>(
 	}
 }
 
+/** What may help when the database of a backup cannot be prepared, by the error code; "" where nothing is known to. */
+export function prepareAdvice(why: string, stagingRoot: string): string {
+	if (/^(NOT_A_FILE|SQLITE_(CORRUPT|NOTADB|ERROR))/.test(why))
+		return " Try an older backup with --snapshot.";
+	if (
+		/^(EACCES|EPERM|ENOSPC|SQLITE_(CANTOPEN|READONLY|FULL|IOERR))/.test(why)
+	)
+		return ` neod's user must be able to write in ${stagingRoot}, and there must be free space.`;
+	return "";
+}
+
 /**
  * Makes the staging folder where it is missing. What it makes is `uid:gid`'s, the folders above it included; a folder that was
  * there already keeps its owner.
@@ -638,7 +649,7 @@ export async function restoreSelf(
 		if (why !== null) {
 			await rm(staged, { recursive: true, force: true });
 			io.err(
-				`The database of this backup could not be prepared (${why}); nothing was changed. Try an older backup with --snapshot.`,
+				`The database of this backup could not be prepared (${why}); nothing was changed.${prepareAdvice(why, paths.stagingRoot)}`,
 			);
 			return X.failed;
 		}

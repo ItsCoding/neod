@@ -22,6 +22,7 @@ import {
 	hasOwner,
 	makeStagingRoot,
 	parseRestoreSelfArgs,
+	prepareAdvice,
 	type RestoreSelfDeps,
 	restoreSelf,
 	runAs,
@@ -828,6 +829,28 @@ describe("running work as another user", () => {
 		const { calls, ids } = processOf(998, 997);
 		expect(runAs(998, 997, () => "done", ids)).toBe("done");
 		expect(calls).toEqual([]);
+	});
+});
+
+describe("the advice when a database cannot be prepared", () => {
+	test.each(["NOT_A_FILE", "SQLITE_CORRUPT", "SQLITE_NOTADB", "SQLITE_ERROR"])(
+		"%s: an older backup",
+		(why) => {
+			expect(prepareAdvice(why, "/s")).toContain("--snapshot");
+		},
+	);
+
+	test.each([
+		"EACCES",
+		"SQLITE_CANTOPEN",
+		"SQLITE_READONLY_DIRECTORY",
+		"SQLITE_FULL",
+	])("%s: the staging folder", (why) => {
+		expect(prepareAdvice(why, "/s")).toContain("must be able to write in /s");
+	});
+
+	test("an unknown code gets no advice", () => {
+		expect(prepareAdvice("UNKNOWN", "/s")).toBe("");
 	});
 });
 
