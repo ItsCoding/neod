@@ -27,8 +27,8 @@ export interface LinkedFiles {
 	key: (...parts: string[]) => readonly unknown[];
 	/** The text of a file; the signal stops the read when nobody waits for it any more. */
 	text: (path: string, signal: AbortSignal) => Promise<VolumeTextResult>;
-	/** A new address for the picture or player of a file. */
-	link: (path: string) => Promise<string>;
+	/** A new address for the picture or player of a file; the signal stops the check behind it. */
+	link: (path: string, signal: AbortSignal) => Promise<string>;
 }
 
 /** Where a preview takes a file from: the Files API of a place, or a place that hands out links. */
@@ -223,7 +223,7 @@ function LinkedPreview({
 }) {
 	const link = useQuery({
 		queryKey: api.key("preview-link", path),
-		queryFn: () => api.link(path),
+		queryFn: ({ signal }) => api.link(path, signal),
 		retry: false,
 		gcTime: 0,
 		// a new link restarts the player: none is fetched behind the person's back

@@ -39,11 +39,15 @@ export const volumeText = (
 		{ ...ALONE, ...(signal ? { signal } : {}) },
 	);
 
-/** A link that shows a picture, a video, a sound or a PDF of a volume. */
-export const volumeLink = async (volume: string, path: string) => {
+/** A link that shows a picture, a video, a sound or a PDF of a volume. The signal stops the check behind it. */
+export const volumeLink = async (
+	volume: string,
+	path: string,
+	signal?: AbortSignal,
+) => {
 	const prepared = await trpcClient.docker.volumes.files.prepareDownload.mutate(
 		{ volume, path, show: true },
-		ALONE,
+		{ ...ALONE, ...(signal ? { signal } : {}) },
 	);
 	return ticketHref(prepared.ticket);
 };

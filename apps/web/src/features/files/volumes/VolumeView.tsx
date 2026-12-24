@@ -100,7 +100,7 @@ export function VolumeView({
 				held.current?.path === file
 					? Promise.resolve(held.current.text)
 					: volumeText(place.name, file, signal),
-			link: (file) => volumeLink(place.name, file),
+			link: (file, signal) => volumeLink(place.name, file, signal),
 		}),
 		[place.name],
 	);
@@ -110,11 +110,16 @@ export function VolumeView({
 	const inDialog = shown !== null || asking !== null || copying !== null;
 	const wasInDialog = useRef(false);
 	useEffect(() => {
-		if (wasInDialog.current && !inDialog)
+		const closed = wasInDialog.current && !inDialog;
+		wasInDialog.current = inDialog;
+		if (!closed) return;
+		// a step later: a window keeps what is under its dialog out of reach until it has heard that the dialog is gone
+		const later = setTimeout(() =>
 			[...(rows.current?.querySelectorAll("button") ?? [])]
 				.find((button) => button.title === about.current)
-				?.focus();
-		wasInDialog.current = inDialog;
+				?.focus(),
+		);
+		return () => clearTimeout(later);
 	}, [inDialog]);
 	/** Who has left the volume while the list was read does not get the file on another page. */
 	const here = useRef(true);
@@ -220,7 +225,7 @@ export function VolumeView({
 		call.signal.addEventListener("abort", () => tab?.close());
 		setOpening(file);
 		try {
-			const href = await volumeLink(place.name, file);
+			const href = await volumeLink(place.name, file, call.signal);
 			if (call.signal.aborted) return;
 			// the tab has its file now: a later click must not close it
 			opener.current = null;

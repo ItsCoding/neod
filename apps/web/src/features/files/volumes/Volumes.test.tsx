@@ -1306,6 +1306,25 @@ describe("opening a file of a volume", () => {
 		expect(screen.queryByText("Could not open that")).toBeNull();
 	});
 
+	it("stops asking for a picture's link when the next one is stepped to", async () => {
+		api.prepare.mockImplementationOnce(never);
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "a.png"));
+		const dialog = await preview("a.png");
+		await waitFor(() => expect(api.prepare).toHaveBeenCalled());
+		const [, { signal }] = api.prepare.mock.calls[0] as [
+			unknown,
+			{
+				signal: AbortSignal;
+			},
+		];
+		expect(signal.aborted).toBe(false);
+		await me.click(within(dialog).getByRole("button", { name: "Next" }));
+		await waitFor(() => expect(signal.aborted).toBe(true));
+		const next = await preview("b.jpg");
+		await within(next).findByRole("img", { name: "b.jpg" });
+	});
+
 	it("stops the read of a dialog that is closed while its text loads", async () => {
 		api.openText.mockImplementation(never);
 		const { frame, me } = await open(PLAIN);

@@ -245,12 +245,16 @@ describe("FilePreview of a place that hands out links", () => {
 		);
 	}
 
-	it("asks for one link, though effects run twice", async () => {
-		const link = vi.fn(async () => "/link?ticket=1");
+	it("shows one link, though effects run twice: the first asking is called off", async () => {
+		const signals: AbortSignal[] = [];
+		const link = vi.fn(async (_path: string, signal: AbortSignal) => {
+			signals.push(signal);
+			return `/link?ticket=${signals.length}`;
+		});
 		linked("/d/a.png", { link });
 		const img = await within(dialog()).findByRole("img");
-		expect(img.getAttribute("src")).toBe("/link?ticket=1");
-		expect(link).toHaveBeenCalledTimes(1);
+		expect(signals.filter((signal) => !signal.aborted)).toHaveLength(1);
+		expect(img.getAttribute("src")).toBe(`/link?ticket=${signals.length}`);
 		// no Previous and Next where there is nothing to step to
 		expect(
 			within(dialog()).queryByRole("button", { name: "Previous" }),

@@ -974,6 +974,22 @@ describe("opening and copying over real HTTP", () => {
 		await request;
 		await vi.waitFor(() => expect(held.killed).toBe(1));
 	});
+
+	test("a browser that leaves while a link is prepared stops the container", async () => {
+		// says nothing: the check behind the link is still waiting for the file's first line
+		const { held, start } = holding("");
+		readVolume = start;
+		const leave = new AbortController();
+		const request = post(
+			"prepareDownload",
+			{ ...file("/film.mp4"), show: true },
+			leave.signal,
+		).catch(() => undefined);
+		await vi.waitFor(() => expect(held.started).toBe(1));
+		leave.abort();
+		await request;
+		await vi.waitFor(() => expect(held.killed).toBe(1));
+	});
 });
 
 describe("copying a file out of a volume", () => {

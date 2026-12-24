@@ -248,7 +248,7 @@ export const dockerRouter = router({
 			prepareDownload: terminalShellProcedure
 				.input(VolumeFileDownloadInput)
 				.output(VolumeFileTicket)
-				.mutation(async ({ ctx, input }) => {
+				.mutation(async ({ ctx, input, signal }) => {
 					panelOnly(ctx);
 					const docker = dockerOf(ctx);
 					const name = input.path.slice(input.path.lastIndexOf("/") + 1);
@@ -263,16 +263,19 @@ export const dockerRouter = router({
 					const found = await docker.volumeFiles.stat(
 						input.volume,
 						input.path,
-						type?.kind === "image"
-							? {
-									max: VOLUME_FILES.IMAGE_MAX_BYTES,
-									tooLarge:
-										"That picture is larger than 20 MiB, the most that is shown; download it instead",
-								}
-							: // a player reads in pieces: any size
-								type?.kind === "video" || type?.kind === "audio"
-								? { max: null }
-								: {},
+						{
+							signal,
+							...(type?.kind === "image"
+								? {
+										max: VOLUME_FILES.IMAGE_MAX_BYTES,
+										tooLarge:
+											"That picture is larger than 20 MiB, the most that is shown; download it instead",
+									}
+								: // a player reads in pieces: any size
+									type?.kind === "video" || type?.kind === "audio"
+									? { max: null }
+									: {}),
+						},
 					);
 					const ticket =
 						type && type.kind !== "image"

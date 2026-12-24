@@ -336,7 +336,12 @@ export class VolumeFiles {
 	async stat(
 		volume: string,
 		path: string,
-		options: { max?: number | null; tooLarge?: string } = {},
+		options: {
+			max?: number | null;
+			tooLarge?: string;
+			/** The caller's: a link nobody waits for any more stops its container. */
+			signal?: AbortSignal | undefined;
+		} = {},
 	): Promise<{ name: string; size: number; version: string }> {
 		await this.#mustExist(volume);
 		// A stat starts a container like a listing does, so it takes a listing's place while it runs.
@@ -348,7 +353,7 @@ export class VolumeFiles {
 		this.#lists += 1;
 		let header: VolumeHeader;
 		try {
-			const started = await this.#open(volume, path, "read");
+			const started = await this.#open(volume, path, "read", options.signal);
 			started.opened.kill();
 			header = started.header;
 		} finally {
