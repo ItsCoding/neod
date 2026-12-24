@@ -18,6 +18,13 @@ export interface OverlayWatchOptions {
 /** How often it looks once the room is getting short: below four times what stops the backup. */
 const CLOSE_MS = 3_000;
 
+/** When to look at the room next (also for the unit that holds a layer on a second box, `jobs/kinds/vm-layer.ts`). */
+export const nextLookMs = (
+	free: number,
+	needed: number,
+	everyMs: number,
+): number => (free < 4 * needed ? Math.min(CLOSE_MS, everyMs) : everyMs);
+
 export function watchOverlay(opts: OverlayWatchOptions): { stop(): void } {
 	let stopped = false;
 	let told = false;
@@ -40,8 +47,7 @@ export function watchOverlay(opts: OverlayWatchOptions): { stop(): void } {
 				opts.onLow({ free, overlay });
 				return;
 			}
-			everyMs =
-				free < 4 * needed ? Math.min(CLOSE_MS, opts.everyMs) : opts.everyMs;
+			everyMs = nextLookMs(free, needed, opts.everyMs);
 		} catch (error) {
 			// unknown is not "too full": nothing is stopped on a probe that failed
 			if (!told && !stopped) {
