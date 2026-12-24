@@ -8,7 +8,9 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
 import { AddTileSheet } from "../grid/AddTileSheet";
+import { HomeDataContext } from "./home-data";
 import { OPEN_PAGES, RUN_ACTIONS } from "./quick-actions";
 import { allTiles, tileDef } from "./registry";
 
@@ -19,11 +21,26 @@ const state = vi.hoisted(() => ({
 	notes: [] as unknown[],
 	processesLive: vi.fn(() => ({ unsubscribe: () => undefined })),
 }));
+// A feed that says nothing: what a tile follows.
+const quiet = vi.hoisted(() => ({
+	subscribe: () => ({ unsubscribe: () => undefined }),
+}));
 
 vi.mock("@/lib/features", () => ({ useFeatures: () => state.features }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
-		netflows: { status: { query: async () => state.traffic } },
+		netflows: {
+			status: { query: async () => state.traffic },
+			live: quiet,
+		},
+		activity: { live: quiet, hardware: { live: quiet } },
+		machines: { list: { query: async () => [] }, watch: quiet },
+		stacks: { list: { query: async () => [] }, watch: quiet },
+		assistant: {
+			watch: quiet,
+			chats: { list: { query: async () => [] } },
+			usage: { summary: { query: async () => ({ monthMicros: 0 }) } },
+		},
 		lan: {
 			topology: {
 				query: async () => ({ devices: state.devices, tailnet: [] }),
@@ -90,13 +107,27 @@ beforeEach(() => {
 });
 
 function sheet(onAdd = vi.fn(), onClose = vi.fn(), columns = 4) {
+	// As on the Overview, which opens the sheet: a preview reads the same data as the tile on the grid.
 	render(
 		<QueryClientProvider
 			client={
 				new QueryClient({ defaultOptions: { queries: { retry: false } } })
 			}
 		>
-			<AddTileSheet columns={columns} onAdd={onAdd} onClose={onClose} />
+			<ToastProvider>
+				<HomeDataContext.Provider
+					value={{
+						conn: "live",
+						latest: undefined,
+						series: [],
+						range: "1h",
+						timeZone: "UTC",
+						address: "neo-host",
+					}}
+				>
+					<AddTileSheet columns={columns} onAdd={onAdd} onClose={onClose} />
+				</HomeDataContext.Provider>
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 	return { onAdd, onClose };
