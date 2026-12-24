@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -8,6 +9,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -326,6 +328,30 @@ describe("backing up neod", () => {
 		expect(items.list().find((i) => i.id === NEO_ITEM_ID)).toMatchObject({
 			state: "protected",
 		});
+	});
+
+	test("what a run left behind that was cut off is removed when neod starts, not a day later", async () => {
+		const left = join(stagingBase(), randomUUID());
+		const young = join(stagingBase(), randomUUID());
+		for (const folder of [left, young])
+			write(join(folder, "vault-key", "secret.key"), "the vault key");
+		const now = rig.h.now.value / 1000;
+		utimesSync(left, now - 7_200, now - 7_200);
+		utimesSync(young, now - 60, now - 60);
+		detach?.();
+		const wired = attachNeoSelfBackup({
+			items,
+			db: rig.h.db,
+			jobs: rig.h.jobs,
+			restic: rig.service,
+			clock: () => rig.h.now.value,
+			zone: () => rig.zone.value,
+			paths,
+		});
+		detach = wired?.detach;
+		await wired?.onReady();
+		expect(existsSync(left)).toBe(false);
+		expect(existsSync(young)).toBe(true);
 	});
 
 	test("refuses a second run while one is running", async () => {

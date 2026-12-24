@@ -31,8 +31,11 @@ import { BEFORE_PREFIX, PRE_RESTORE_COPY } from "./swap.js";
 // What the items layer asks of neo's own backup (`NeoBackupHooks`): start a backup, list the restore points, restore (as a copy, or
 // in place), delete a point and verify. The work itself is the two jobs, `neo.backup` and `neo.restore`.
 
-/** A staging folder nobody owns any more is removed after this long (a run does not take a day). */
-const STAGING_MAX_AGE_MS = 24 * 3_600_000;
+/**
+ * A staging folder nobody owns any more (it holds a copy of the database and the vault key) is removed after this long. Asked for
+ * only while no run of neod is going on; one that is being made ready is younger.
+ */
+export const STAGING_MAX_AGE_MS = 3_600_000;
 
 export interface NeoSelfHooksDeps {
 	db: { $client: Database };

@@ -4,7 +4,8 @@ import type { JobService } from "../../jobs/service.js";
 import type { ResticPort } from "../items/restic-port.js";
 import type { ItemsService } from "../items/service.js";
 import { ownScheduleOf } from "../items/store.js";
-import { createNeoSelfHooks } from "./hooks.js";
+import { sweepStaging } from "./backup.js";
+import { createNeoSelfHooks, STAGING_MAX_AGE_MS } from "./hooks.js";
 import {
 	type Conversations,
 	type NeoSelfPaths,
@@ -64,6 +65,17 @@ export function attachNeoSelfBackup(
 	const undo = neo.attach(hooks);
 	let timer: NodeJS.Timeout | undefined;
 	let looking = false;
+	let tidying: NodeJS.Timeout | undefined;
+	/** What a run left behind that was cut off (a crash, a power loss): not kept until the next backup. */
+	const tidy = async () => {
+		const going = w.jobs
+			.list({ active: true })
+			.some((job) => job.kind === "neo.backup" || job.kind === "neo.restore");
+		if (going) return;
+		await sweepStaging(paths.stagingRoot, w.clock(), STAGING_MAX_AGE_MS).catch(
+			(error) => w.onError?.("what a backup of neod left behind", error),
+		);
+	};
 	const look = async (): Promise<boolean> => {
 		try {
 			// a restore job that is still waiting for the swap's outcome reads the file itself and settles its stacks: not taken from it
@@ -95,10 +107,15 @@ export function attachNeoSelfBackup(
 	return {
 		detach: () => {
 			if (timer) clearInterval(timer);
+			if (tidying) clearInterval(tidying);
 			undo();
 		},
 		onReady: async () => {
 			await look();
+			await tidy();
+			if (tidying) clearInterval(tidying);
+			tidying = setInterval(() => void tidy(), STAGING_MAX_AGE_MS);
+			tidying.unref();
 			// The swap that restarted neo writes its result after it has asked neo whether it answers, so the file may come a few
 			// seconds after this start; a swap that was refused leaves neo running and its result comes at any time after the job.
 			if (timer) clearInterval(timer);
