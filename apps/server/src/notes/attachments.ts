@@ -24,10 +24,12 @@ import {
 	sniffFile,
 } from "./sniff.js";
 import {
+	ensureDirChain,
 	ensureDirs,
 	FILES_DIR,
 	joinInside,
 	type NotesRoot,
+	ORPHANED,
 	freeBytes as realFreeBytes,
 	rootAnswers,
 	TMP_DIR,
@@ -103,9 +105,11 @@ export interface Attachments {
 	/** Uploads running now: into one note, or (no argument) in all. A delete or a change of the storage waits for them. */
 	activeUploads(noteId?: string): number;
 	/**
-	 * Removes what no note owns: rows (and their files) of notes that are gone, and, at most once a day, files in `files/`
-	 * that no row names and that are older than `SWEEP_GRACE_MS`, and leftover `up-*` temp files. With nothing to do it does
-	 * not touch the storage. Throws when the storage is not usable; rows then stay for the next run.
+	 * Deletes what belongs to notes that are gone (their rows and files). At most once a day it also looks for files no row
+	 * names: those in `files/` older than `SWEEP_GRACE_MS` are set aside in `.orphaned/`, never deleted (a database that was
+	 * reinstalled or restored does not know files that are still wanted), and old temporary uploads are deleted. With nothing
+	 * to do it does not touch the storage. Throws when the storage is not usable; rows then stay for the next run.
+	 * `files` counts both the deleted and the set aside.
 	 */
 	sweep(): Promise<{ rows: number; files: number }>;
 }
@@ -315,6 +319,28 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 				set: { value: at, updatedAt: at },
 			})
 			.run();
+	};
+
+	/** Moves `files/<name>` to `.orphaned/<stamp>/files/<name>`. False, and nothing moved, when something is there already. */
+	const setAside = async (
+		root: string,
+		stamp: string,
+		name: string,
+	): Promise<boolean> => {
+		const dir = await io(() =>
+			ensureDirChain(root, [ORPHANED, stamp, FILES_DIR]),
+		);
+		const target = joinInside(dir, name);
+		const free = await io(() => lstat(target)).then(
+			() => false,
+			(error: NodeJS.ErrnoException) => {
+				if (error.code === "ENOENT") return true;
+				throw error;
+			},
+		);
+		if (!free) return false;
+		await io(() => rename(joinInside(root, FILES_DIR, name), target));
+		return true;
 	};
 
 	const rateLimit = () => {
@@ -657,8 +683,8 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 					.where(eq(noteFile.storedName, name))
 					.get() !== undefined;
 			const found: {
+				dir: string;
 				name: string;
-				path: string;
 				mtimeMs: number;
 				grace: number;
 				isKept: (n: string) => boolean;
@@ -675,10 +701,11 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 				);
 				for (const name of names) {
 					if (!pattern.test(name) || isKept(name)) continue;
-					const path = joinInside(root, dir, name);
-					const info = await io(() => lstat(path)).catch(() => null);
+					const info = await io(() => lstat(joinInside(root, dir, name))).catch(
+						() => null,
+					);
 					if (info?.isFile())
-						found.push({ name, path, mtimeMs: info.mtimeMs, grace, isKept });
+						found.push({ dir, name, mtimeMs: info.mtimeMs, grace, isKept });
 				}
 			};
 			await collect(FILES_DIR, STORED_NAME, SWEEP_GRACE_MS, isKnown);
@@ -687,13 +714,18 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			// Age is judged by the clock of the share itself (a file made there, only when there is something to judge), not by
 			// neo's: a NAS that runs behind would make a fresh file look old. The local disk has neo's own clock.
 			const now = kind === "nas" ? await shareClock(root) : deps.clock();
-			for (const { name, path, mtimeMs, grace, isKept } of found) {
+			const stamp = new Date(deps.clock()).toISOString().replace(/[:.]/g, "-");
+			for (const { dir, name, mtimeMs, grace, isKept } of found) {
 				if (now - mtimeMs < grace) continue;
-				// Looked at again right before the delete: a row that appeared meanwhile keeps its file, and so does an upload
-				// that started meanwhile.
+				// Looked at again right before it goes: a row that appeared meanwhile keeps its file, and so does an upload that
+				// started meanwhile.
 				if (isKept(name) || active > 0) continue;
-				await io(() => unlink(path)).catch(() => {});
-				files++;
+				// only a temporary file is deleted; a stored file that no row names may be one a lost database had
+				const gone = await (dir === TMP_DIR
+					? io(() => unlink(joinInside(root, dir, name))).then(() => true)
+					: setAside(root, stamp, name)
+				).catch(() => false);
+				if (gone) files++;
 			}
 			return { rows, files };
 		},

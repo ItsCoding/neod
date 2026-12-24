@@ -41,7 +41,7 @@ Everything you type is sent to the server as you type and appears on every other
 
 **Choosing the NAS share:** Notes settings (the gear) > Storage. The list holds the shares that are set up for Docker in Disk > NAS shares and writable; "This machine's data directory" is the other choice. It needs your password (a recent login). Attachments already stored are **not** moved: the choice is refused while any page has an attachment, so choose the share before you attach files (or delete the attachments first). The backup needs no move, it is written anew to the new place. A chosen share that is not mounted never turns into a folder on the host's disk: uploads fail with the reason and the copies wait until the share is back.
 
-So that a NAS can sleep, neod does not touch the share for the notes while there is nothing to do. The files of a page deleted for good go with it (or within the hour, if that failed). Once a day neod looks for files left over by a crash. An attachment you only remove from the text of a page is kept until the page is deleted for good.
+So that a NAS can sleep, neod does not touch the share for the notes while there is nothing to do. The attachments of a page deleted for good are deleted with it; if they cannot be deleted, the page stays in the Trash. Once a day neod looks for files in `files/` that its database does not know (left over by a crash, or written before the database was lost or restored from an older copy): it moves them to `.orphaned/<timestamp>/files/` and never deletes them. Only unfinished uploads in `.tmp/` are deleted. An attachment you only remove from the text of a page is kept until the page is deleted for good.
 
 ### The backup (JSON)
 
@@ -51,7 +51,7 @@ Every page is written to a `.json` file about five seconds after the last edit (
 
 The backup is for keeping safe (the NAS has its own snapshots and backups) and for getting your text out, not a second place to edit: neod never reads a file back into the app while it runs. A file that is at the place of a page and is not the one neod wrote (edited by hand, or from another database), or one neod wrote from a later state of the page than the database had when neod started (the database was restored from an older copy), or one that cannot be read as a backup of the page, is moved to `.orphaned/<timestamp>/` before the page is written, never overwritten. Older versions of neod wrote `.md` files; on the first start with this version each page gets its `.json` and the old `.md` is moved to `.orphaned/<timestamp>/` (it is not deleted; the folder can be removed once the `.json` files look right). A page that cannot be written as a backup (more than 64 MiB, or nested more than 128 levels) is skipped and named in the status line; the other pages go on.
 
-**Restoring from the backup** (the database lost, or a page deleted for good): the text is in the `content` array of the `.json` file; there is no import button yet. The file is valid JSON and every other field is described above, so a script can recreate pages from it, and the attachments are the files in `files/` named in the `files` list.
+**Restoring from the backup** (the database lost, or a page deleted for good): the text is in the `content` array of the `.json` file; there is no import button yet. The file is valid JSON and every other field is described above, so a script can recreate pages from it, and the attachments are the files named in the `files` list: in `files/`, or in `.orphaned/<timestamp>/files/` if neod has set them aside since.
 
 ## What it does not do
 

@@ -36,8 +36,11 @@ import {
 	freeBytes,
 	joinInside,
 	type NotesRoot,
+	ORPHANED,
 	TMP_DIR,
 } from "./storage.js";
+
+export { ORPHANED };
 
 // The backup copy of every page (docs/superpowers/specs/notes-N2-as-built.md, notes-backup-json-as-built.md): one JSON file per
 // page that holds the editor's Plate/Slate node tree exactly as it is (backup-format.ts), written from the database to the notes
@@ -63,8 +66,6 @@ import {
 const MANIFEST = ".neo-backup-manifest.json";
 const TRASH = ".trash";
 const MAX_SEGMENT_BYTES = 120;
-/** Where the copies of notes the database does not know are put aside, below `<root>/.orphaned/<timestamp>/`. Only the owner removes them. */
-export const ORPHANED = ".orphaned";
 /** At most this many manifest entries are retired in one start (the rest on the next one). */
 const MAX_RETIRED_PER_START = 2000;
 /** A copy larger than this is never read back to prove that it is ours; it is left alone. */

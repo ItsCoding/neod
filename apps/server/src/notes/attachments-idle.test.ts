@@ -206,7 +206,12 @@ describe("work is still done", () => {
 		await pass(23 * HOUR);
 		expect(calls).toEqual([]);
 		await pass(2 * HOUR);
+		// set aside, not deleted
 		expect(existsSync(join(root, "files", STRAY))).toBe(false);
+		const [stamp] = readdirSync(join(root, ".orphaned"));
+		expect(
+			existsSync(join(root, ".orphaned", stamp as string, "files", STRAY)),
+		).toBe(true);
 		expect(calls).toContain("open .tmp/clock");
 		expect(readdirSync(join(root, ".tmp"))).toEqual([]);
 	});
