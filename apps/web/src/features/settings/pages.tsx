@@ -14,6 +14,7 @@ import { CloudflarePage } from "./cloudflare/CloudflarePage";
 import { DesktopSettingsPage } from "./desktop/DesktopSettingsPage";
 import { DevicePage } from "./device/DevicePage";
 import { DockerSettingsPage } from "./docker/DockerSettingsPage";
+import { GuestPage } from "./guests/GuestPage";
 import { GuestsPage } from "./guests/GuestsPage";
 import { NetworkPage } from "./network/NetworkPage";
 import { NotificationsPage } from "./notifications/NotificationsPage";
@@ -102,5 +103,14 @@ export const settingsPages: AnyPageDef[] = [
 	connectivityRedirect,
 	settingsPage("/settings/device", () => <DevicePage />),
 	settingsPage("/settings/guests", () => <GuestsPage />),
+	// one guest, in the one Settings window; "up" is the list of guests
+	definePage({
+		path: "/settings/guests/$id",
+		app: "settings",
+		windowKey: () => "settings",
+		title: () => "Settings",
+		parent: () => "/settings/guests",
+		render: ({ params }) => <GuestPage id={params.id} />,
+	}),
 	settingsPage("/settings/notifications", () => <NotificationsPage />),
 ];

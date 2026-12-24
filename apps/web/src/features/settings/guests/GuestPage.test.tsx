@@ -1,0 +1,225 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { confirmRequiredError, trpcError } from "@/test/errors";
+import type { GuestView } from "./api";
+import {
+	APPS,
+	guest,
+	invited,
+	KIM_ID,
+	PHOTOS,
+	ROBIN_ID,
+	SPOTIFY,
+} from "./fixtures";
+import { GuestPage } from "./GuestPage";
+import { GuestsPage } from "./GuestsPage";
+import { renderAt } from "./test-utils";
+
+const mocks = vi.hoisted(() => ({
+	features: vi.fn(),
+	list: vi.fn(),
+	apps: vi.fn(),
+	signIn: vi.fn(),
+	confirm: vi.fn(),
+	totp: vi.fn(),
+	link: vi.fn(),
+	give: vi.fn(),
+	take: vi.fn(),
+	switchOn: vi.fn(),
+	switchOff: vi.fn(),
+	remove: vi.fn(),
+	signOutEverywhere: vi.fn(),
+	signOutApp: vi.fn(),
+	removePasskey: vi.fn(),
+}));
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		features: { list: { query: mocks.features } },
+		totp: { status: { query: mocks.totp } },
+		auth: { confirm: { mutate: mocks.confirm } },
+		network: { gateway: { route: { list: { query: mocks.signIn } } } },
+		guests: {
+			list: { query: mocks.list },
+			apps: { query: mocks.apps },
+			link: { mutate: mocks.link },
+			give: { mutate: mocks.give },
+			take: { mutate: mocks.take },
+			switchOn: { mutate: mocks.switchOn },
+			switchOff: { mutate: mocks.switchOff },
+			remove: { mutate: mocks.remove },
+			signOutEverywhere: { mutate: mocks.signOutEverywhere },
+			signOutApp: { mutate: mocks.signOutApp },
+			removePasskey: { mutate: mocks.removePasskey },
+		},
+	},
+}));
+
+let stored: GuestView[];
+const ok = { ok: true };
+
+beforeEach(() => {
+	stored = [guest(), invited()];
+	for (const m of Object.values(mocks)) m.mockReset().mockResolvedValue(ok);
+	mocks.features.mockResolvedValue(["app-login", "gateway"]);
+	mocks.list.mockImplementation(async () => stored);
+	mocks.apps.mockResolvedValue(APPS);
+	mocks.signIn.mockResolvedValue({ keysUrl: null, addresses: [] });
+	mocks.confirm.mockResolvedValue({ csrfToken: "c" });
+	mocks.totp.mockResolvedValue({ enabled: false });
+	mocks.link.mockResolvedValue({
+		id: KIM_ID,
+		url: "https://login.lab.example.com/invite#abc",
+		expiresAt: 1,
+	});
+});
+
+const show = (id = ROBIN_ID) =>
+	renderAt(`/settings/guests/${id}`, (path) =>
+		path === "/settings/guests" ? <GuestsPage /> : <GuestPage id={id} />,
+	);
+
+const click = async (
+	user: ReturnType<typeof show>["user"],
+	name: string,
+	within_?: HTMLElement,
+) =>
+	user.click(
+		within_
+			? within(within_).getByRole("button", { name })
+			: await screen.findByRole("button", { name }),
+	);
+
+describe("GuestPage", () => {
+	it("says until when the link of an invited guest works and offers a new one", async () => {
+		const { user } = show(KIM_ID);
+		expect(await screen.findByText(/The link works once, until/)).toBeTruthy();
+		await user.click(
+			screen.getAllByRole("button", { name: "New link" })[0] as Element,
+		);
+		expect(
+			await screen.findByRole("dialog", { name: "Link for Kim" }),
+		).toBeTruthy();
+		expect(mocks.link).toHaveBeenCalledWith({ id: KIM_ID });
+		expect(screen.getByText("No passkey yet.")).toBeTruthy();
+	});
+
+	it("switches off after one question and no password", async () => {
+		const { user } = show();
+		await click(user, "Switch off");
+		const ask = await screen.findByRole("dialog", {
+			name: "Switch off Robin Example?",
+		});
+		expect(ask.textContent).not.toMatch(/public/);
+		await click(user, "Switch off", ask);
+		await waitFor(() =>
+			expect(mocks.switchOff).toHaveBeenCalledWith({ id: ROBIN_ID }),
+		);
+		expect(
+			await screen.findByText("Robin Example is switched off"),
+		).toBeTruthy();
+		expect(mocks.confirm).not.toHaveBeenCalled();
+	});
+
+	it("offers to switch a guest on again, with the password", async () => {
+		stored = [guest({ state: "off", sessions: [] })];
+		mocks.switchOn.mockImplementation(async () => {
+			if (mocks.confirm.mock.calls.length === 0) throw confirmRequiredError();
+			return ok;
+		});
+		const { user } = show();
+		expect(await screen.findByText("Switched off")).toBeTruthy();
+		await user.click(
+			screen.getAllByRole("button", { name: "Switch on" })[0] as Element,
+		);
+		const confirm = await screen.findByRole("dialog", {
+			name: "Confirm it's you",
+		});
+		await user.type(within(confirm).getByLabelText("Password"), "pw");
+		await click(user, "Confirm", confirm);
+		await waitFor(() => expect(mocks.switchOn).toHaveBeenCalledTimes(2));
+		expect(screen.queryByRole("button", { name: "New link" })).toBeNull();
+	});
+
+	it("removing goes back to the list with the undo hint", async () => {
+		const { user, history } = show();
+		await click(user, "Remove");
+		const ask = await screen.findByRole("dialog", {
+			name: "Remove Robin Example?",
+		});
+		await click(user, "Remove guest", ask);
+		await waitFor(() =>
+			expect(history.location.pathname).toBe("/settings/guests"),
+		);
+		expect(mocks.remove).toHaveBeenCalledWith({ id: ROBIN_ID });
+		expect(
+			await screen.findByText("You can undo this under Removed."),
+		).toBeTruthy();
+	});
+
+	it("says that removing the only passkey needs a new link", async () => {
+		const { user } = show();
+		await click(user, "Remove Robin’s phone");
+		const ask = await screen.findByRole("dialog", {
+			name: "Remove “Robin’s phone”?",
+		});
+		expect(ask.textContent).toContain(
+			"It is their only passkey: they will need a new link.",
+		);
+		await click(user, "Remove passkey", ask);
+		await waitFor(() =>
+			expect(mocks.removePasskey).toHaveBeenCalledWith({
+				id: ROBIN_ID,
+				passkey: "p1",
+			}),
+		);
+	});
+
+	it("takes an app away, adds one and signs out of one, by their ids", async () => {
+		stored = [guest({ apps: [SPOTIFY] })];
+		const { user } = show();
+		await click(user, "Take away spotify");
+		await waitFor(() =>
+			expect(mocks.take).toHaveBeenCalledWith({ id: ROBIN_ID, app: SPOTIFY }),
+		);
+		await click(user, "Sign out of spotify");
+		await waitFor(() =>
+			expect(mocks.signOutApp).toHaveBeenCalledWith({
+				id: ROBIN_ID,
+				grant: "g1",
+			}),
+		);
+		await click(user, "Add app");
+		await waitFor(() =>
+			expect(mocks.give).toHaveBeenCalledWith({ id: ROBIN_ID, app: PHOTOS }),
+		);
+		expect(screen.getByText(/Phone · Home network · since today/)).toBeTruthy();
+	});
+
+	it("says that an app without sign-in asks none", async () => {
+		show();
+		expect(
+			await screen.findByText("No “Sign in with neod” on its address yet"),
+		).toBeTruthy();
+	});
+
+	it("shows the server's words when something is refused", async () => {
+		mocks.take.mockRejectedValue(trpcError("No such guest", "NOT_FOUND"));
+		const { user } = show();
+		await click(user, "Take away spotify");
+		expect(await screen.findByText("No such guest")).toBeTruthy();
+	});
+
+	it("shows the list for an unknown or removed guest", async () => {
+		const { history } = show("e".repeat(32));
+		await waitFor(() =>
+			expect(history.location.pathname).toBe("/settings/guests"),
+		);
+	});
+
+	it("passes axe", async () => {
+		const { container } = show();
+		await screen.findByText("Passkeys and devices");
+		expect((await axe(container)).violations).toEqual([]);
+	});
+});
