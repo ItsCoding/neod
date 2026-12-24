@@ -67,6 +67,7 @@ export * from "./notes-db-types.js";
 export * from "./notes-db-value.js";
 export * from "./notes-diff.js";
 export * from "./notes-files.js";
+export * from "./notes-things.js";
 export * from "./notes-versions.js";
 export * from "./notifications.js";
 export * from "./passkeys.js";
