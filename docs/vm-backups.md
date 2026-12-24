@@ -11,7 +11,11 @@ a backup runs, how much room it needs, and how to get a machine back without neo
    snapshot holds the definition, the manifest with the checksum of every disk, and the UEFI and TPM state.
 3. It merges the working layers back into the disks and deletes them.
 
-No copy of a disk is made on the server. A disk that arrives shorter or different than it was read is not kept.
+No copy of a disk is made. A disk that arrives shorter or different than it was read is not kept.
+
+A machine on a [second box](second-box.md#backing-up-and-restoring-machines-of-the-second-box) is backed up the same way: the
+working layers are made and merged on the box it runs on, and the disks are read there and sent to the first box, which puts
+them into the repository.
 
 A stopped machine is read the same way, without a working layer. neod does not start it while the backup reads it.
 
@@ -26,16 +30,18 @@ size of the disks, not what is used on them, so a large and mostly empty disk ca
 about 205 GiB free. While the disks are read, neod looks at the pool every few seconds. When the free room gets close to
 what merging needs (1 GiB plus what the layers hold), it stops the backup and merges at once.
 
+The room is asked for on the computer the machine runs on. A second box is asked for 1 GiB more, and watches its pool itself.
+
 The staging folder of neod holds only the small last snapshot (about 0.3 GiB must be free).
 
 When the share stops answering and no data moves for 15 minutes, neod gives up: it merges the layers and the backup fails.
 
 ## When neod copies the disks first instead
 
-Some machines cannot be read in place. Their backup copies each disk on the server first, which needs about as much free room
-as the disks take. The run's history says "Copied the old way" and why. This happens for:
+Some machines cannot be read in place. Their backup copies each disk first, which needs about as much free room as the disks
+take: on this server, or for a running machine of a second box on that box (and then on this server). The run's history says
+"Copied the old way" and why. This happens for:
 
-- a machine on a second box (its disks are copied there and sent over),
 - a running machine with snapshots of its own,
 - a disk that is not a qcow2 image in neod's machine storage (a raw disk, a disk on a NAS share or another path),
 - a running machine with a disk that sits on a base image or keeps its data in a second file (a stopped one is not backed
@@ -51,7 +57,8 @@ no "Copied the old way" note: it never reads in place.
 
 A backup that fails, is cancelled or is cut off by a restart or power loss is not listed as a backup. If the machine is
 still on its working layer, neod merges it when it starts again and then every hour. A machine that was off is started paused
-for that (nothing in it runs) and turned off again.
+for that (nothing in it runs) and turned off again. For a machine of a second box, that box usually merges by itself; what it
+could not, neod merges when the box is connected. See [second box](second-box.md#backing-up-and-restoring-machines-of-the-second-box).
 
 neod removes a layer only when libvirt says that no machine uses it and no snapshot call can still be running for it. A
 layer that no machine uses is removed only if nothing was ever written into it, and only after it stayed unused for an hour.

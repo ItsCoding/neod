@@ -140,7 +140,8 @@ added again later.
 - If the panel still lists machines or apps on that box, it refuses and offers to forget them. They keep running on the box;
   the panel stops showing them. For apps, forgetting also deletes what the panel kept of them: their settings, revisions and
   secrets. Their folders and volumes stay on that computer.
-- While an app of that box is being deployed or changed, the box is not removed. Wait for it to finish, or cancel it.
+- While an app of that box is being deployed or changed, or one of its machines is being backed up, restored or moved, the box
+  is not removed. Wait for it to finish, or cancel it.
 - If the box was online, it deletes the panel's key files itself, and the panel says it was removed.
 - If the box was offline, it could not, and the panel says so. Run `sudo neo box leave` on that computer later; it removes the
   two key files, and until then the panel's old key still opens the box.
@@ -161,9 +162,10 @@ back), it compares the two releases.
   tries once per release, then raises an item and shows the reason on the box's card with **Try again**.
 - **Machines and apps keep running.** Updating a box does not stop its machines or containers, or restart libvirt, QEMU or its
   network. Docker is restarted only when neod changed its settings.
-- **It waits for an app.** While an app of that box is being deployed or changed, the box's release is not switched. After half an
-  hour Home says so; cancel that job to update at once. Updating the first box does not wait: what runs on the second box goes on,
-  and is followed again afterwards.
+- **It waits for an app, and for a machine's backup, restore or move.** While an app of that box is being deployed or changed,
+  or one of its machines is being backed up, restored or moved, the box's release is not switched. After half an hour Home says
+  so; cancel that job to update at once. Updating the first box does not wait: what runs on the second box goes on, and is
+  followed again afterwards.
 - **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
   again from a signed release); the panel says so on the box's card.
 - **Once, after this update:** terminal access that was set up for a machine of the second box while it was on that box's NAT
@@ -292,26 +294,59 @@ addresses, sleep, hooks, LAN access and automatic updates; backups; a seccomp pr
 ## Backing up and restoring machines of the second box
 
 A machine on the second box is backed up like one on the first: **Backups** lists it, the schedule and the retention are the same,
-and a backup goes to the same repository or share. Its disks are copied on the box that has them and sent to the first box over
-the connection, so nothing is written to the second box's own disks except a temporary copy of the disk of a running machine.
+and a backup goes to the same repository or share.
 
-- **Room.** A backup of a running machine needs room for that temporary copy in the storage of the box the machine is on. A backup
-  into the repository is staged on the first box first and needs room there for the staged copy; a backup to a folder or share
-  needs room at the destination. If a place does not fit, the backup is refused and says how much room it needs and how much is
-  free; it is never saved unencrypted instead.
+**Into the repository** its disks are read where they lie on the second box and sent to the first box, which puts them into the
+repository. No copy of a disk is made on either box. The repository's password stays on the first box; the second box never
+gets it. Which machines are copied first instead is the same list as on the first box
+([Backups of virtual machines](vm-backups.md#when-neod-copies-the-disks-first-instead)); the run's history says so.
+
+For a running machine a small service of its own on the second box makes the working layer, watches the free room there, and
+merges the layer back. It does not live in the connection: the first box tells it every 15 seconds that it is still reading.
+
+| What happens | What the second box does | What you see |
+|---|---|---|
+| The backup is read to the end | Merges when the first box asks | The backup |
+| You cancel it, or the share fails | Merges at once | No backup |
+| The connection is gone for 5 minutes, or the first box is off that long | Merges by itself | No backup: "The connection to <box> was gone for more than 5 minutes, ..." |
+| The first box cannot reach it to ask for the merge | Merges by itself after 5 minutes without word | No backup: "neod could not reach <box> to merge the machine's disks; ..." |
+| Its disk gets too full | Stops the backup and merges | No backup, with how much room was left |
+| It is restarted or switched off | Merges on its way down, before libvirt stops | No backup |
+| It loses power | Nothing. neod on the first box merges when the box is connected again | No backup |
+| The backup takes more than 48 hours | Merges | No backup |
+
+A layer is never deleted before libvirt has switched the machine back to its disks. A backup is kept only when the second box
+says that it merged every disk and did so because the first box asked: else the disk may have changed while it was read, and
+the next backup starts from the beginning.
+
+While a layer that was left behind is there, new backups, exports, moves and restores of that machine are refused until it is
+merged, as on the first box ([If something goes wrong](vm-backups.md#if-something-goes-wrong)). neod merges it when the box is
+connected, and Home says when it cannot, with the box's name; a command you have to type is typed in that box's Terminal. If
+the second box lost power and the first box is off, the machine runs on its layer until the first box is back, and nothing
+watches the room meanwhile.
+
+- **Room.** A backup that reads a running machine in place needs room for the working layers only, in the machine storage of the
+  second box: twice 5 % of the machine's disks (at least 2 GiB), and 1 GiB more. The first box needs only about 0.3 GiB.
+  A backup that copies first (into a folder or share, or one of the machines that are copied) needs room for a temporary copy
+  of a running machine's disk on the second box; into the repository also room on the first box for the staged copy; to a
+  folder or share room at the destination. If a place does not fit, the backup is refused and says how much room it needs and
+  how much is free; it is never saved unencrypted instead.
+- **One after another, sometimes.** While a disk is being cloned in the second box's machine storage, libvirt lets no working
+  layer be made there. The backup says "Waiting for <box>: ..." and tries again for up to 10 minutes, then fails.
 - **The box is off.** A scheduled backup of a machine on a box that does not answer counts as missed, not failed: it leaves no
   failed entry and is not tried again every half minute. When the box is back the backup runs, if that is within the day it was
   due; a backup that is a day late is left for the next planned time. A backup you start by hand is refused with the reason.
+  The same goes while the box runs another release than the first one. A backup that was cut off is not continued: the next one
+  reads the disks from the beginning.
 - **A damaged disk.** A disk file of no bytes (a crash truncated it) is not saved as an empty disk: the backup fails and says which disk
   looks damaged. The same goes for a UEFI variable store that names a backing file: it is not copied or restored, because libvirt
   would follow the name.
-- **A connection that breaks during a backup.** The backup fails and the temporary copy is removed as soon as the box answers
-  again; if it does not, the panel removes it when the box is back, by its name (it carries the number of the backup job), even if
-  another machine of that box cannot be read just then. The working folder a killed backup leaves on the first box is removed
-  after an hour.
-- **A full disk on the second box.** A backup that reads a running machine's disks in place puts a working layer in front of them,
-  and the box merges it back while there is still room. A layer that was left behind (after a crash or a power cut) is merged by a
-  new unit on that box, which needs a little free room to start: on a completely full disk, free some first.
+- **A connection that breaks while a disk is copied first.** The backup fails and the temporary copy is removed as soon as the
+  box answers again; if it does not, the panel removes it when the box is back, by its name (it carries the number of the backup
+  job), even if another machine of that box cannot be read just then. The working folder a killed backup leaves on the first box
+  is removed after an hour.
+- **A full disk on the second box.** A layer that was left behind is merged by a new service on that box, which needs a little
+  free room to start: on a completely full disk, free some first.
 - **Mostly empty disks.** A disk is stored on the first box as a sparse file: its empty parts take no room there. Restoring writes
   the whole disk on the box (libvirt's upload does not keep holes), and the room check counts the whole disk, so it is exact.
 - **Restore asks which box.** A new machine is made on the box you choose; it starts as the box of the machine in the backup. The
