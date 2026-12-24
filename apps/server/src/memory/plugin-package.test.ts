@@ -40,12 +40,26 @@ describe("the plugin a computer gets", () => {
 		expect(manifest.userConfig.memory_token.sensitive).toBe(true);
 	});
 
-	// with the hooks left out, this is all that runs: it can write no file (only Claude Code's own store) and start nothing
-	it("has no code that writes a file or starts a program", () => {
-		for (const file of files.filter((file) => file.path.endsWith(".ts")))
+	// with the hooks left out, this is all that runs: it can write no file (only Claude Code's own store), and the one
+	// program it starts is git, to read the owner's own commits for the timeline
+	it("has no code that writes a file, and starts nothing but git", () => {
+		const sources = files.filter((file) => file.path.endsWith(".ts"));
+		for (const file of sources)
 			expect(file.content, file.path).not.toMatch(
-				/\$\.fs\.(write|rename|mkdir|remove)\(|\$\.process\.(run|spawn)\(/,
+				/\$\.fs\.(write|rename|mkdir|remove)\(|\$\.process\.spawn\(/,
 			);
+		const starts = sources.flatMap((file) =>
+			(file.content.match(/\$\.process\.run\([^\n]*/g) ?? []).map((call) => [
+				file.path,
+				call,
+			]),
+		);
+		expect(starts).toEqual([
+			[
+				"hooks/memory/activity.ts",
+				'$.process.run(["git", ...SAFE_GIT, ...args], {',
+			],
+		]);
 	});
 
 	it("says only what it does there", () => {
