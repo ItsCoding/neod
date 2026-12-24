@@ -19,6 +19,22 @@ export const IDENTITY_HEADERS: readonly string[] = [
 	"X-Neo-Jwt-Assertion",
 ];
 
+/** Families of such names that sign-in proxies write, and apps configured for one of them read. */
+const IDENTITY_FAMILIES = [
+	"X-Remote",
+	"X-Auth-Request",
+	"X-Authentik",
+	"X-Webauth",
+	"Tailscale-User",
+];
+const OTHER_IDENTITY = ["X-Authenticated-User"];
+
+/**
+ * Names some apps take the address of a request from, in place of the request line: a visitor could name another path
+ * there than the one neod judged. neod's own pages are asked about no such header, so only apps lose them.
+ */
+const ADDRESS_OVERRIDES = ["X-Original-URL", "X-Rewrite-URL"];
+
 /** What Cloudflare Access tells an app. Real only on a public name that a Cloudflare Access policy protects. */
 const CF_ACCESS_IDENTITY = [
 	"Cf-Access-Authenticated-User-Email",
@@ -72,7 +88,12 @@ export function stripIdentity({
 		handler: "headers",
 		request: {
 			delete: [
-				...IDENTITY_HEADERS.flatMap(spellings),
+				...[...IDENTITY_HEADERS, ...OTHER_IDENTITY].flatMap(spellings),
+				...IDENTITY_FAMILIES.flatMap(spellings).flatMap((n) => [
+					`${n}-*`,
+					`${n}_*`,
+				]),
+				...(toNeod ? [] : ADDRESS_OVERRIDES.flatMap(spellings)),
 				...(toNeod ? NEOD_ODD : ["X-Neo-*", ...NEOD_ODD]),
 				...(cloudflareAccess
 					? [

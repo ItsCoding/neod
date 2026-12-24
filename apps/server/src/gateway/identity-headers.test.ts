@@ -74,7 +74,22 @@ const oddCase = (name: string) =>
 const anyCase = (names: string[]) =>
 	names.flatMap((n) => [n, n.toLowerCase(), n.toUpperCase(), oddCase(n)]);
 
-const identitySent = anyCase(IDENTITY.flatMap(allSpellings));
+/** Names of the families sign-in proxies write, and one more an app may read. */
+const OTHERS = [
+	"X-Remote-User",
+	"X-Remote-Email-Address",
+	"X-Auth-Request-User",
+	"X-Auth-Request-Preferred-Username",
+	"X-Authentik-Username",
+	"X-Webauth-Email",
+	"Tailscale-User-Login",
+	"X-Authenticated-User",
+];
+const identitySent = anyCase([...IDENTITY, ...OTHERS].flatMap(allSpellings));
+/** Names an app may take the address from: gone before an app, left towards neod, which reads none. */
+const addressSent = anyCase(
+	["X-Original-URL", "X-Rewrite-URL"].flatMap(allSpellings),
+);
 /** neod's own namespace: Caddy writes the ones it needs after the removal. */
 const neoOwn = ["X-Neo-Listener", "X-Neo-Wake-Client", "X-Neo-Anything"];
 /** What neod's web page sends to neod: these must reach the panel. */
@@ -109,6 +124,7 @@ const benign = [
 
 const everything = [
 	...identitySent,
+	...addressSent,
 	...anyCase(neoOwn),
 	...neoForged,
 	...panelNeeds,
@@ -178,12 +194,17 @@ const neoNamespace = [
  */
 const survivors: Record<Target, string[]> = {
 	home: benign,
-	"home-panel": [...benign, ...neoNamespace],
+	"home-panel": [...benign, ...addressSent, ...neoNamespace],
 	// a public name without a Cloudflare Access policy: nothing sets those headers there, so only a visitor can
 	tunnel: benign,
-	"tunnel-panel": [...benign, ...neoNamespace],
+	"tunnel-panel": [...benign, ...addressSent, ...neoNamespace],
 	"tunnel-access": [...benign, ...cloudflareSets],
-	"tunnel-panel-access": [...benign, ...cloudflareSets, ...neoNamespace],
+	"tunnel-panel-access": [
+		...benign,
+		...addressSent,
+		...cloudflareSets,
+		...neoNamespace,
+	],
 };
 
 const sorted = (names: readonly string[]) =>
