@@ -22,7 +22,7 @@ import {
 	parseDomstate,
 } from "./parse.js";
 import { parseVolumeNames } from "./storage.js";
-import { assertDomainName, type Virsh } from "./virsh.js";
+import { assertDomainName, isAmbiguousDomainRef, type Virsh } from "./virsh.js";
 
 // The point-in-time view of a running machine's disks for a backup: a disk-only external snapshot of exactly the
 // disks that are read (`--atomic`, `--no-metadata`: libvirt keeps nothing about it, the overlay's name is the whole
@@ -68,6 +68,12 @@ export const LOST_ANSWER =
 	/end of file while reading|cannot (?:recv|receive|write) data|connection reset|client socket is closed|connection (?:is )?closed|broken pipe|keepalive|failed to (?:re)?connect/i;
 /** virsh's words for a volume that is not there. */
 const NO_VOLUME = /Storage volume not found|no storage vol with matching/i;
+
+/** A machine name that can stand in a command as it is. */
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** A command for the owner: neod's Terminal signs in as the login user, whose plain virsh sees no machine. */
+const typed = (command: string): string =>
+	`"sudo virsh -c qemu:///system ${command}"`;
 
 const conflict = (message: string): never => {
 	throw new NeoError("CONFLICT", message);
@@ -402,22 +408,54 @@ export function createBackupSnapshot(
 		await clearMark(ref);
 	}
 
-	/** The disks of the run `id` that sit on a layer now: the live definition, with the base behind each. */
+	/** A volume's XML, "" if the pool does not know it. A file made by hand is new to the pool until it is refreshed. */
+	async function volumeXml(volume: string): Promise<string> {
+		const dump = () =>
+			virsh.run(["vol-dumpxml", "--pool", "neo-vms", "--vol", volume]);
+		return dump().catch(async () => {
+			await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
+			return dump().catch(() => "");
+		});
+	}
+
+	/** What a stopped machine's definition does not say: the file under this one, from the file's own header. */
+	const headerBase = async (volume: string): Promise<string | undefined> =>
+		/<backingStore>\s*<path>([^<]+)<\/path>/.exec(await volumeXml(volume))?.[1];
+
+	/**
+	 * The disks of the run `id` that sit on a layer now: the live definition, with the base behind each, and what the
+	 * machine is called in a command for its owner.
+	 */
 	async function layered(
 		ref: string,
 		id: string,
 		state: "stopped" | "live",
-	): Promise<{ disk: ParsedDisk; base: string }[]> {
+	): Promise<{ disk: ParsedDisk; base: string; as: string }[]> {
 		const parsed = parseDomainXml(
 			await virsh.run(["dumpxml", "--domain", ref]),
 		);
+		// its name, or its id where a shell or virsh would misread the name
+		const as =
+			PLAIN_NAME.test(parsed.name) && !isAmbiguousDomainRef(parsed.name)
+				? parsed.name
+				: parsed.uuid;
 		const suffix = `${MARKER}${id}.qcow2`;
-		const found: { disk: ParsedDisk; base: string }[] = [];
+		const found: { disk: ParsedDisk; base: string; as: string }[] = [];
+		const onTop: string[] = [];
 		for (const disk of parsed.disks) {
 			if (disk.readonly) continue;
-			const mine =
-				disk.volume?.endsWith(suffix) ||
-				disk.backing.some((b) => basename(b).endsWith(suffix));
+			const top = disk.volume?.endsWith(suffix) === true;
+			let under = disk.backing;
+			if (!top && !under.length && state === "stopped" && disk.volume) {
+				under = [];
+				let at: string | undefined = disk.volume;
+				// a few files deep: snapshots made by hand on top of one another
+				while (at && under.length < 8 && !at.endsWith(suffix)) {
+					at = await headerBase(basename(at));
+					if (at) under.push(at);
+				}
+			}
+			const mine = top || under.some((b) => basename(b).endsWith(suffix));
 			// a layer of another run is not ours to merge, and ours must not be merged around it
 			if (!mine && isBkOverlay(disk.volume))
 				return conflict(
@@ -425,19 +463,15 @@ export function createBackupSnapshot(
 				);
 			if (!mine) continue;
 			// ours is behind the active file: a snapshot made by hand (`--disk-only`) sits on top of it
-			if (!disk.volume?.endsWith(suffix))
-				return conflict(
-					`A file of your own, a snapshot made by hand perhaps, sits on the backup layer of ${parsed.name}. Merge it first, while the machine runs (virsh blockcommit ${parsed.name} ${disk.target} --shallow --active --pivot --wait), then take the snapshot off the list (virsh snapshot-delete ${parsed.name} <name> --metadata). neod then merges its layer`,
-				);
-			// the active file must be exactly the layer neod made of the file behind it, and nothing sits on top
-			let base = disk.backing[0];
-			if (!base && state === "stopped" && disk.volume) {
-				// a stopped machine's definition carries no backing chain: the layer's own file names its base
-				const dump = await virsh
-					.run(["vol-dumpxml", "--pool", "neo-vms", "--vol", disk.volume])
-					.catch(() => "");
-				base = /<backingStore>\s*<path>([^<]+)<\/path>/.exec(dump)?.[1];
+			if (!top) {
+				onTop.push(disk.target);
+				continue;
 			}
+			// the active file must be exactly the layer neod made of the file behind it, and nothing sits on top
+			let base = under[0];
+			// a stopped machine's definition carries no backing chain: the layer's own file names its base
+			if (!base && state === "stopped" && disk.volume)
+				base = await headerBase(disk.volume);
 			const expected =
 				base && !isNeoOverlay(basename(base))
 					? `${dir}/${overlayName(basename(base), id, MARKER)}`
@@ -446,9 +480,19 @@ export function createBackupSnapshot(
 				return conflict(
 					"The disk is not exactly this backup's layer; nothing was merged",
 				);
-			found.push({ disk, base: base as string });
+			found.push({ disk, base: base as string, as });
 		}
-		return found;
+		const [first, ...more] = onTop;
+		if (first === undefined) return found;
+		// every command whole and as typed in neod's Terminal; the prose stays short, Home cuts a long reason
+		const start =
+			state === "stopped"
+				? `start the machine with ${typed(`start ${as}`)}, `
+				: "";
+		const rest = more.length ? ` (then the same with ${more.join(", ")})` : "";
+		return conflict(
+			`A file of your own (a snapshot made by hand?) sits on a backup layer. In neod's Terminal ${start}merge your file with ${typed(`blockcommit ${as} ${first} --shallow --active --pivot --wait`)}${rest}, find the snapshot's name with ${typed(`snapshot-list ${as}`)} and drop it with ${typed(`snapshot-delete ${as} NAME --metadata`)}. neod then merges its layer`,
+		);
 	}
 
 	async function mergeAll(
@@ -616,14 +660,15 @@ export function createBackupSnapshot(
 				return "nothing";
 			}
 			// an internal snapshot somebody made by hand meanwhile lives in the layer's file, and would go with it
+			const as = layers[0]?.as;
 			if (
-				layers.length > 0 &&
+				as !== undefined &&
 				(
 					await virsh.run(["snapshot-list", "--domain", ref, "--name"])
 				).trim() !== ""
 			)
 				return conflict(
-					`${name} has a snapshot that was made while it was on a backup layer, and merging would throw it away. Delete it (virsh snapshot-delete ${name} <snapshot>) and neod merges the layer`,
+					`${name} has a snapshot that was made while it was on a backup layer, and merging would throw it away. In neod's Terminal see its name with ${typed(`snapshot-list ${as}`)} and delete it with ${typed(`snapshot-delete ${as} NAME`)} (what it held is then gone). neod then merges the layer`,
 				);
 			// asked before the merge: the caller's disks are all there, and nobody else commits one of them into its base
 			let whole =

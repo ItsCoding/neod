@@ -588,25 +588,23 @@ describe("endBackupSnapshot", () => {
 	});
 
 	test("a disk with a snapshot of the owner on top of the layer is CONFLICT", async () => {
-		const xml = layered(FILE_DISK, [
-			{
-				base: "fx-linux-disk0.qcow2",
-				active: `fx-linux-disk0.neo-bk-${ID}.mine.qcow2`,
-				chain: [overlay0, "fx-linux-disk0.qcow2"],
-			},
-		]);
-		const r = rig({ xml });
+		const topped = (disk: number) => ({
+			base: `fx-linux-disk${disk}.qcow2`,
+			active: `fx-linux-disk${disk}.neo-bk-${ID}.mine`,
+			chain: [
+				layer(`fx-linux-disk${disk}.qcow2`),
+				`fx-linux-disk${disk}.qcow2`,
+			],
+		});
+		const r = rig({ xml: layered(TWO_DISKS, [topped(0), topped(1)]) });
 		const refused = await r.backup
 			.endBackupSnapshot("fx-linux", ID)
 			.catch((error: Error & { code?: string }) => error);
 		expect(refused).toMatchObject({ code: "CONFLICT" });
-		// the way out, whole: Home shows the first 380 characters
-		const said = (refused as Error).message;
-		expect(said).toContain(
-			"virsh blockcommit fx-linux vda --shallow --active --pivot --wait",
+		// a `--disk-only` snapshot makes a file on every disk: each is named at once
+		expect((refused as Error).message).toContain(
+			'"sudo virsh -c qemu:///system blockcommit fx-linux vda --shallow --active --pivot --wait" (then the same with vdb)',
 		);
-		expect(said).toContain("virsh snapshot-delete fx-linux <name> --metadata");
-		expect(said.length).toBeLessThanOrEqual(380);
 		expect(names(r.calls)).not.toContain("blockcommit");
 	});
 

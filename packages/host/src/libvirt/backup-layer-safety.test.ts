@@ -514,6 +514,72 @@ describe("a machine that was off", () => {
 	});
 });
 
+// `snapshot-create-as --disk-only` by hand puts a file of the owner's on top of the layer. The way out is told whole, in
+// commands that work in neod's Terminal: the login user's plain virsh is the session's, and sees no machine
+describe("a file of the owner's on top of the layer", () => {
+	const SUDO = "sudo virsh -c qemu:///system";
+	const long = `m${"a".repeat(63)}`;
+
+	const topped = (
+		name: string,
+		state: "running" | "shut off",
+		file = `web-disk0.neo-bk-${ID}.mine`,
+	) => {
+		const l = libvirtd();
+		const d = l.onLayer(name, { state });
+		l.volumes.set(file, l.layerFile(LAYER));
+		d.live = { active: file, chain: [LAYER, BASE] };
+		d.next = { active: file, chain: [LAYER, BASE] };
+		return l;
+	};
+	const said = async (
+		l: ReturnType<typeof libvirtd>,
+		name: string,
+	): Promise<string> => {
+		const error = await l.backup
+			.endBackupSnapshot(name, ID)
+			.catch((e: Error & { code?: string }) => e);
+		expect(error).toMatchObject({ code: "CONFLICT" });
+		expect([...l.ran("blockcommit"), ...l.ran("start")]).toEqual([]);
+		return (error as Error).message;
+	};
+	// a machine that is off is started first: there is nothing to merge into without it
+	const wayOut = (ref: string, state: "running" | "shut off") => [
+		...(state === "shut off" ? [`"${SUDO} start ${ref}"`] : []),
+		`"${SUDO} blockcommit ${ref} vda --shallow --active --pivot --wait"`,
+		`"${SUDO} snapshot-list ${ref}"`,
+		`"${SUDO} snapshot-delete ${ref} NAME --metadata"`,
+	];
+
+	test.each([
+		["running", `web-disk0.neo-bk-${ID}.mine`],
+		["shut off", `web-disk0.neo-bk-${ID}.mine`],
+		// a file the owner named themselves says nothing by its name
+		["shut off", "mine.qcow2"],
+	] as const)(
+		"%s, file %s: the same way out, whole for a long name",
+		async (state, file) => {
+			const message = await said(topped(long, state, file), long);
+			for (const command of wayOut(long, state))
+				expect(message).toContain(command);
+			expect(message.includes("virsh -c qemu:///system start ")).toBe(
+				state === "shut off",
+			);
+			// Home takes 900 characters of a reason
+			expect(message.length).toBeLessThanOrEqual(900);
+		},
+	);
+
+	test("a name a shell would take apart is replaced by the machine's id", async () => {
+		const message = await said(
+			topped("my old server", "running"),
+			"my old server",
+		);
+		for (const command of wayOut(OTHER_UUID, "running"))
+			expect(message).toContain(command);
+	});
+});
+
 // an internal snapshot made by hand while the machine is on the layer lives in the layer's file
 test.each(["running", "shut off"] as const)(
 	"a %s machine with a snapshot made meanwhile is not merged: it would go with the layer",
@@ -522,7 +588,9 @@ test.each(["running", "shut off"] as const)(
 		l.onLayer("web", { state, snapshots: "mine\n" });
 		await expect(l.backup.endBackupSnapshot("web", ID)).rejects.toMatchObject({
 			code: "CONFLICT",
-			message: expect.stringContaining("virsh snapshot-delete web"),
+			message: expect.stringMatching(
+				/"sudo virsh -c qemu:\/\/\/system snapshot-list web".*"sudo virsh -c qemu:\/\/\/system snapshot-delete web NAME"/,
+			),
 		});
 		expect([...l.ran("blockcommit"), ...l.ran("start")]).toEqual([]);
 		expect(l.ran("vol-delete")).toEqual([]);
