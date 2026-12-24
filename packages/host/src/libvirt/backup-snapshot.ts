@@ -368,13 +368,15 @@ export function createBackupSnapshot(
 	}
 
 	/**
-	 * Deletes the files of a run that a merge has just made useless (`merged`: the layers it merged). A file made while the pool
-	 * could not be refreshed (a clone ran in it) is unknown to the pool, and only a file it knows can be deleted: it is waited
-	 * for, or it would stay and look like a layer with data for good.
+	 * Deletes the files of a run that a merge has just made useless (`merged`: the layers it merged; `keep`: those another
+	 * merge finished, which are left to it and to the recovery). A file made while the pool could not be refreshed (a clone
+	 * ran in it) is unknown to the pool, and only a file it knows can be deleted: it is waited for, or it would stay and look
+	 * like a layer with data for good.
 	 */
 	async function dropMerged(
 		id: string,
 		merged: string[],
+		keep: string[],
 		giveUp?: () => boolean,
 	): Promise<void> {
 		for (let waited = 0; ; waited += UNSEEN_STEP_MS) {
@@ -385,7 +387,7 @@ export function createBackupSnapshot(
 				giveUp?.() ||
 				merged.every((volume) => files.includes(volume))
 			)
-				return await dropUnused(files);
+				return await dropUnused(files.filter((f) => !keep.includes(f)));
 			await wait(UNSEEN_STEP_MS);
 		}
 	}
@@ -586,42 +588,72 @@ export function createBackupSnapshot(
 		);
 	}
 
+	/**
+	 * Whether the machine is live and its disk is on `base` itself: nothing but a pivot takes a live disk off its layer. A
+	 * machine that is off shows a definition only, which somebody could have written by hand, so it proves nothing.
+	 */
+	async function mergedInto(
+		ref: string,
+		target: string,
+		base: string,
+	): Promise<boolean> {
+		if ((await stateOf(ref)) === "stopped") return false;
+		const now = parseDomainXml(
+			await virsh.run(["dumpxml", "--domain", ref]),
+		).disks.find((d) => d.target === target);
+		return now?.path === base;
+	}
+
+	/** Merges one disk's layer into `base`. */
+	async function mergeDisk(
+		ref: string,
+		target: string,
+		base: string,
+	): Promise<void> {
+		// a merge whose virsh was killed (the job or neod died in the middle) stays with QEMU as a job, and a second one is
+		// refused: it is aborted, which is safe before the pivot (the layer still holds everything written since the snapshot)
+		const job = await virsh.run(["blockjob", "--domain", ref, target, "--raw"]);
+		if (job.includes("type="))
+			await virsh.run(["blockjob", "--domain", ref, target, "--abort"], {
+				timeoutMs: SNAPSHOT_MS,
+			});
+		await virsh.run(
+			[
+				"blockcommit",
+				"--domain",
+				ref,
+				target,
+				"--active",
+				"--pivot",
+				"--wait",
+				// the base is named, not guessed: libvirt would take the next file of the chain, which is this one, but a
+				// named base is what the checks above verified
+				"--base",
+				base,
+			],
+			{ timeoutMs: MERGE_MS },
+		);
+	}
+
+	/**
+	 * Merges the layers. Returns the disks another merge finished first (one of an earlier try that is still on its way, the
+	 * owner by hand, a second neod): libvirt refuses then, and the machine says why, not the words of the refusal.
+	 */
 	async function mergeAll(
 		name: string,
 		ref: string,
 		id: string,
 		layers: { disk: ParsedDisk; base: string }[],
-	): Promise<void> {
+	): Promise<ParsedDisk[]> {
+		const elsewhere: ParsedDisk[] = [];
 		for (const { disk, base } of layers) {
-			// a merge whose virsh was killed (the job or neod died in the middle) stays with QEMU as a job, and a second one is
-			// refused: it is aborted, which is safe before the pivot (the layer still holds everything written since the snapshot)
-			const job = await virsh.run([
-				"blockjob",
-				"--domain",
-				ref,
-				disk.target,
-				"--raw",
-			]);
-			if (job.includes("type="))
-				await virsh.run(["blockjob", "--domain", ref, disk.target, "--abort"], {
-					timeoutMs: SNAPSHOT_MS,
-				});
-			await virsh.run(
-				[
-					"blockcommit",
-					"--domain",
-					ref,
-					disk.target,
-					"--active",
-					"--pivot",
-					"--wait",
-					// the base is named, not guessed: libvirt would take the next file of the chain, which is this one, but a
-					// named base is what the checks above verified
-					"--base",
-					base,
-				],
-				{ timeoutMs: MERGE_MS },
-			);
+			try {
+				await mergeDisk(ref, disk.target, base);
+			} catch (error) {
+				if (!(await mergedInto(ref, disk.target, base).catch(() => false)))
+					throw error;
+				elsewhere.push(disk);
+			}
 		}
 		domains.invalidate(name);
 		const after = parseDomainXml(await virsh.run(["dumpxml", "--domain", ref]));
@@ -631,6 +663,7 @@ export function createBackupSnapshot(
 				"UNAVAILABLE",
 				`${name} did not return to its base disks after the merge`,
 			);
+		return elsewhere;
 	}
 
 	/** The definition of the next start must not name a layer any more before its file is deleted. */
@@ -782,6 +815,7 @@ export function createBackupSnapshot(
 				}
 			opts?.judged?.(whole);
 			let failure: unknown;
+			let elsewhere: ParsedDisk[] = [];
 			if (stopped) {
 				const info = await virsh.run(["dominfo", "--domain", ref]);
 				// a start would take the saved state up, and the destroy after the merge would throw it away
@@ -801,7 +835,7 @@ export function createBackupSnapshot(
 				else
 					try {
 						layers = await layered(ref, id, "live", true);
-						await mergeAll(name, ref, id, layers);
+						elsewhere = await mergeAll(name, ref, id, layers);
 					} catch (error) {
 						failure = error;
 					}
@@ -812,7 +846,7 @@ export function createBackupSnapshot(
 				}
 			} else {
 				try {
-					await mergeAll(name, ref, id, layers);
+					elsewhere = await mergeAll(name, ref, id, layers);
 				} catch (error) {
 					failure = error;
 				}
@@ -828,13 +862,18 @@ export function createBackupSnapshot(
 			await assertDefinitionLetGo(name, ref, id);
 			// the merge is done, whatever the clean-up meets (another machine libvirt cannot describe): a file that stays is the
 			// recovery's
+			const theirs = elsewhere.map((disk) => basename(disk.path));
 			await dropMerged(
 				id,
-				layers.map(({ disk }) => basename(disk.path)),
+				layers
+					.map(({ disk }) => basename(disk.path))
+					.filter((file) => !theirs.includes(file)),
+				theirs,
 				opts?.giveUp,
 			).catch(() => undefined);
 			domains.invalidate(name);
-			return whole ? "merged" : "part";
+			// somebody else wrote into a file the caller read, or may have: when their merge began cannot be told
+			return whole && !(targets && theirs.length > 0) ? "merged" : "part";
 		},
 
 		async backupOverlayBytes(name, idIn) {
