@@ -1,4 +1,5 @@
 // Copying in the editor: what is on the clipboard after Slate and the pictures have written to it.
+import { BlockSelectionPlugin } from "@platejs/selection/react";
 import { act, render, waitFor } from "@testing-library/react";
 import type { Value } from "platejs";
 import type { PlateEditor } from "platejs/react";
@@ -112,6 +113,32 @@ describe("copying a selection with pictures", () => {
 		expect(notify.mock.calls[0]?.[0]).toMatch(
 			/1 picture was left out of the formatted text: not loaded yet/,
 		);
+	});
+
+	it("copies selected blocks up to the page's empty last line", async () => {
+		const { editor } = await mount();
+		act(() => {
+			editor.tf.insertNodes(
+				{ type: "p", id: "d", children: [{ text: "" }] },
+				{ at: [3] },
+			);
+		});
+		act(() => {
+			editor.setOption(
+				BlockSelectionPlugin,
+				"selectedIds",
+				new Set(["a", "b", "c", "d"]),
+			);
+		});
+		const input = await waitFor(() => {
+			const found = document.querySelector(".slate-shadow-input");
+			expect(found).toBeTruthy();
+			return found as Element;
+		});
+		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+		const data = copyEvent(input);
+		expect(data.get("text/plain")).toBe("Before\n[Image: boat.png]\nAfter\n");
+		expect(data.get("text/html")).toContain('data-neo-image-line="1"');
 	});
 
 	it("a cut takes the pictures along too", async () => {
