@@ -23,6 +23,8 @@ export type LazyNoteEditorProps = {
 	autoFocus?: boolean;
 	/** Told once, when the page is in sync and can be typed into. */
 	onEditorReady?: (editor: import("platejs/react").PlateEditor) => void;
+	/** The text uses the whole width of the window. */
+	fullWidth?: boolean;
 	/** Tests hand in a fake socket factory. */
 	createSocket?: (url: string) => import("./editor/collab").SocketLike;
 };

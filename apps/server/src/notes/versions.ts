@@ -1,6 +1,7 @@
 import { createHash, randomInt } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
+	NOTES_VERSION_MAX_DEPTH,
 	NOTES_VERSIONS_DEFAULTS,
 	NotesVersionsSettings,
 	type NotesVersionsState,
@@ -9,7 +10,7 @@ import {
 	thinningClock,
 	thinVersions,
 } from "@neo/shared";
-import { asc, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	noteLastEdit,
@@ -25,7 +26,8 @@ import { attachmentIdsOf } from "./backup-format.js";
 const SETTING_KEY = "notes.versions";
 /** The "now" the last thinning went by (see `thinningClock`). */
 const THINNED_KEY = "notes.versions.thinnedAt";
-const MAX_DEPTH = 128;
+/** No version is older than this: an earlier time comes from a clock that was wrong, and thinning does not start there. */
+export const FIRST_VERSIONS = Date.UTC(2026, 0, 1);
 /** How long it is remembered that a version was thinned, for the copy of it in the storage. */
 const REMEMBER_REMOVED_MS = 90 * 24 * 3_600_000;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -37,7 +39,8 @@ const newId = (): string =>
 	).join("");
 
 function sorted(value: unknown, depth = 0): unknown {
-	if (depth > MAX_DEPTH) throw new Error("The note is nested too deeply");
+	if (depth > NOTES_VERSION_MAX_DEPTH)
+		throw new Error("The note is nested too deeply");
 	if (Array.isArray(value)) return value.map((v) => sorted(v, depth + 1));
 	if (value !== null && typeof value === "object") {
 		const out: Record<string, unknown> = {};
@@ -53,6 +56,35 @@ function sorted(value: unknown, depth = 0): unknown {
 /** A page's blocks as JSON with sorted keys, the form `content` has in the JSON backup. */
 export const canonicalContent = (content: unknown): string =>
 	JSON.stringify(sorted(content));
+
+/** Blocks of text: with nothing written in them there is nothing to see. */
+const PLAIN = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
+
+/**
+ * Whether a page has no visible content: nothing, or only empty paragraphs and headings (a page nothing was written on is
+ * a bare text outside any block). A list item, a divider, a picture or an empty table can be seen.
+ */
+export function isBlankPage(blocks: readonly unknown[]): boolean {
+	const stack = [...blocks];
+	while (stack.length > 0) {
+		const node = stack.pop() as {
+			type?: unknown;
+			text?: unknown;
+			children?: unknown;
+			listStyleType?: unknown;
+		};
+		if (typeof node?.text === "string") {
+			if (node.text.trim() !== "") return false;
+		} else if (
+			!PLAIN.has(node?.type as string) ||
+			node.listStyleType !== undefined ||
+			!Array.isArray(node.children)
+		)
+			return false;
+		else stack.push(...node.children);
+	}
+	return true;
+}
 
 export interface VersionInput {
 	noteId: string;
@@ -87,7 +119,7 @@ export interface NoteVersions {
 	 */
 	save(input: VersionInput): string;
 	setName(id: string, name: string | null): void;
-	count(noteIds: readonly string[]): number;
+	count(noteIds: readonly string[]): { count: number; named: number };
 	lastDevice(noteId: string): string;
 	setLastDevice(noteId: string, device: string): void;
 	/** Removes what the settings no longer keep, one page per turn of the event loop. Returns how many went. */
@@ -134,14 +166,19 @@ export function createNoteVersions(deps: {
 
 	const thinNow = async (): Promise<number> => {
 		const previous = readSetting(THINNED_KEY);
-		const oldest = db
-			.select({ at: sql<number | null>`min(${noteVersion.keptAt})` })
+		const kept = db
+			.select({
+				oldest: sql<number | null>`min(${noteVersion.keptAt})`,
+				newest: sql<number | null>`max(${noteVersion.keptAt})`,
+			})
 			.from(noteVersion)
-			.get()?.at;
+			.where(gte(noteVersion.keptAt, FIRST_VERSIONS))
+			.get();
 		const now = thinningClock(
 			typeof previous === "number" ? previous : null,
 			clock(),
-			oldest,
+			kept?.oldest,
+			kept?.newest,
 		);
 		writeSetting(THINNED_KEY, now);
 		db.delete(noteVersionRemoved)
@@ -158,6 +195,9 @@ export function createNoteVersions(deps: {
 					id: noteVersion.id,
 					at: noteVersion.keptAt,
 					name: noteVersion.name,
+					changedAt: noteVersion.at,
+					reason: noteVersion.reason,
+					unnamedAt: noteVersion.unnamedAt,
 				})
 				.from(noteVersion)
 				.where(eq(noteVersion.noteId, noteId))
@@ -254,6 +294,7 @@ export function createNoteVersions(deps: {
 					id: noteVersion.id,
 					sha256: noteVersion.sha256,
 					name: noteVersion.name,
+					reason: noteVersion.reason,
 				})
 				.from(noteVersion)
 				.where(eq(noteVersion.noteId, input.noteId))
@@ -265,7 +306,12 @@ export function createNoteVersions(deps: {
 				(input.name === undefined || newest.name === null)
 			) {
 				db.update(noteVersion)
-					.set({ keptAt, ...(input.name ? { name: input.name } : {}) })
+					.set({
+						keptAt,
+						// The one that stands for it is kept as long as the copy asked for now would be.
+						...(newest.reason === "edit" ? { reason: input.reason } : {}),
+						...(input.name ? { name: input.name } : {}),
+					})
 					.where(eq(noteVersion.id, newest.id))
 					.run();
 				return newest.id;
@@ -291,22 +337,26 @@ export function createNoteVersions(deps: {
 
 		setName(id, name) {
 			db.update(noteVersion)
-				// A version that loses its name starts again as a young one, not as one that is due at once.
-				.set({ name, ...(name === null ? { keptAt: clock() } : {}) })
+				// Its place in time stays; thinning leaves one that just lost its name for a while.
+				.set({ name, unnamedAt: name === null ? clock() : null })
 				.where(eq(noteVersion.id, id))
 				.run();
 		},
 
 		count(noteIds) {
-			let total = 0;
-			for (let i = 0; i < noteIds.length; i += 400)
-				total +=
-					db
-						.select({ n: sql<number>`count(*)` })
-						.from(noteVersion)
-						.where(inArray(noteVersion.noteId, noteIds.slice(i, i + 400)))
-						.orderBy(asc(noteVersion.id))
-						.get()?.n ?? 0;
+			const total = { count: 0, named: 0 };
+			for (let i = 0; i < noteIds.length; i += 400) {
+				const part = db
+					.select({
+						count: sql<number>`count(*)`,
+						named: sql<number>`count(${noteVersion.name})`,
+					})
+					.from(noteVersion)
+					.where(inArray(noteVersion.noteId, noteIds.slice(i, i + 400)))
+					.get();
+				total.count += part?.count ?? 0;
+				total.named += part?.named ?? 0;
+			}
 			return total;
 		},
 

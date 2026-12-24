@@ -12,6 +12,7 @@ import { NotesEditorKit } from "./plugins";
 import { Editor, EditorContainer } from "./ui/editor";
 import { RemoteCursors } from "./ui/remote-cursors";
 import { TooltipProvider } from "./ui/tooltip";
+import { useCopyPictures } from "./use-copy-pictures";
 import { type NoteDoc, type NoteDocOptions, useNoteDoc } from "./useNoteDoc";
 import "./editor.css";
 import type { PageNow } from "../versions/model";
@@ -56,6 +57,19 @@ export function CollabBanner({ state }: { state: CollabState }) {
 	}
 }
 
+/** The editable area. Copying from it takes the pictures along. */
+function EditorSurface({ fullWidth }: { fullWidth?: boolean }) {
+	const copy = useCopyPictures();
+	return (
+		<EditorContainer className="notes-editor" {...copy}>
+			<Editor
+				aria-label="Note text"
+				data-width={fullWidth ? "full" : "normal"}
+			/>
+		</EditorContainer>
+	);
+}
+
 const FINAL: readonly CollabState[] = ["gone", "signed-out", "too-big"];
 
 /** The editor of one note over a local document: no network. Used for previews and tests. */
@@ -65,12 +79,14 @@ export function LocalNoteEditor({
 	onReady,
 	env,
 	readOnly,
+	fullWidth,
 }: {
 	value?: Value;
 	onChange?: (value: Value) => void;
 	onReady?: (editor: PlateEditor) => void;
 	env?: Partial<NoteEditorEnv>;
 	readOnly?: boolean;
+	fullWidth?: boolean;
 }) {
 	const editor = usePlateEditor({ plugins: NotesEditorKit, value });
 	useEffect(() => onReady?.(editor), [editor, onReady]);
@@ -86,9 +102,7 @@ export function LocalNoteEditor({
 					onChange={({ value: next }) => onChange?.(next)}
 					readOnly={readOnly}
 				>
-					<EditorContainer className="notes-editor">
-						<Editor aria-label="Note text" />
-					</EditorContainer>
+					<EditorSurface fullWidth={fullWidth} />
 				</Plate>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
@@ -102,10 +116,12 @@ function CollabPlate({
 	autoFocus,
 	onPage,
 	onEditorReady,
+	fullWidth,
 }: {
 	onPage?: (page: PageNow | null) => void;
 	onEditorReady?: (editor: PlateEditor) => void;
 	doc: NoteDoc;
+	fullWidth?: boolean;
 	readOnly: boolean;
 	env: NoteEditorEnv;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
@@ -201,9 +217,7 @@ function CollabPlate({
 					}}
 					readOnly={readOnly}
 				>
-					<EditorContainer className="notes-editor">
-						<Editor aria-label="Note text" />
-					</EditorContainer>
+					<EditorSurface fullWidth={fullWidth} />
 				</Plate>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
@@ -219,6 +233,7 @@ export function NoteEditor({
 	onPage,
 	onEditorReady,
 	autoFocus,
+	fullWidth,
 	...options
 }: {
 	/** Told once, when the page is in sync and can be typed into. */
@@ -228,6 +243,8 @@ export function NoteEditor({
 	noteId: string;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
+	/** The text uses the whole width of the window. */
+	fullWidth?: boolean;
 	notify?: NoteEditorEnv["notify"];
 	/** Told of every connection state (the app's status line). */
 	onState?: (state: CollabState) => void;
@@ -272,6 +289,7 @@ export function NoteEditor({
 					autoFocus={autoFocus}
 					doc={doc}
 					env={env}
+					fullWidth={fullWidth}
 					key={doc.ydoc.guid}
 					onEditorReady={onEditorReady}
 					onPage={onPage}

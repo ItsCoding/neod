@@ -12,7 +12,6 @@ import {
 	useReadOnly,
 } from "platejs/react";
 import * as React from "react";
-
 import { Button } from "@/features/notes/editor/ui/button";
 import {
 	Command,
@@ -27,6 +26,7 @@ import {
 	PopoverContent,
 	PopoverTrigger,
 } from "@/features/notes/editor/ui/popover";
+import { clipboardWritten } from "@/lib/copied-pictures";
 import { cn } from "@/lib/utils";
 
 type CodeBlockElementProps = PlateElementProps<TCodeBlockElement> & {
@@ -300,6 +300,7 @@ function CopyButton({
 	return (
 		<Button
 			onClick={() => {
+				clipboardWritten();
 				void navigator.clipboard.writeText(
 					typeof value === "function" ? value() : value,
 				);

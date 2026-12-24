@@ -348,17 +348,73 @@ describe("keeping and restoring", () => {
 		);
 	});
 
+	it("offers no Undo when there was nothing on the page to keep", async () => {
+		const u = user();
+		mount();
+		await openOld();
+		vi.spyOn(api.versions, "restore").mockResolvedValue({ keptId: null });
+		await u.click(screen.getByRole("button", { name: "Restore" }));
+		const dialog = await screen.findByRole("dialog");
+		await u.click(within(dialog).getByRole("button", { name: "Restore" }));
+		await screen.findByText(/^Restored the version of today, /);
+		expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+	});
+
+	it("says that no version can be kept of a page nested too deeply", async () => {
+		let node: unknown = { text: "deep" };
+		for (let i = 0; i < 70; i += 1) node = { type: "p", children: [node] };
+		live.value = [node];
+		mount([]);
+		await openHistory();
+		expect(panel().textContent).toContain(
+			"This page is nested too deeply, so no version of it can be kept.",
+		);
+		expect(panel().textContent).not.toContain("neod keeps one while you edit");
+	});
+
+	it("copies a version with its pictures, for other programs", async () => {
+		const url = "/api/notes/files/abcdefghij12";
+		const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(
+			async () =>
+				({
+					ok: true,
+					headers: new Headers(),
+					blob: async () => new Blob(["png"], { type: "image/png" }),
+				}) as unknown as Response,
+		);
+		const data: Record<string, string> = {};
+		document.execCommand = vi.fn(() => {
+			const event = new Event("copy", { bubbles: true, cancelable: true });
+			const setData = (type: string, value: string) => {
+				data[type] = value;
+			};
+			Object.assign(event, { clipboardData: { setData } });
+			document.body.dispatchEvent(event);
+			return true;
+		});
+		const picture = { type: "img", url, children: [{ text: "" }] };
+		mount([version("new", { content: [p("see"), picture] })]);
+		await openHistory();
+		await waitFor(() => expect(fetched).toHaveBeenCalledWith(url));
+		await waitFor(async () => {
+			await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+			expect(data["text/html"]).toContain('src="data:image/png');
+		});
+		expect(data["text/plain"]).toBe("see\n[Image: picture]");
+		fetched.mockRestore();
+	});
+
 	it("restores after a question, and undoes it from the message", async () => {
 		const u = user();
 		mount();
 		await openOld();
 		await u.click(screen.getByRole("button", { name: "Restore" }));
 		const dialog = await screen.findByRole("dialog");
-		expect(dialog.textContent).toContain("The page goes back to Today");
+		expect(dialog.textContent).toContain("The page goes back to today, ");
 		expect(dialog.textContent).toContain("is kept as a version first");
 		expect(api.called("versions.restore")).toHaveLength(0);
 		await u.click(within(dialog).getByRole("button", { name: "Restore" }));
-		await screen.findByText(/^Restored the version of Today/);
+		await screen.findByText(/^Restored the version of today, /);
 		expect(screen.queryByRole("region", { name: "History" })).toBeNull();
 		const keptId = api.versionRows.at(-1)?.id;
 		await u.click(screen.getByRole("button", { name: "Undo" }));
@@ -482,7 +538,7 @@ describe("a page in the trash", () => {
 		);
 		const dialog = await screen.findByRole("dialog");
 		await waitFor(() =>
-			expect(dialog.textContent).toContain("3 kept versions"),
+			expect(dialog.textContent).toContain("3 kept versions (1 of them named)"),
 		);
 	});
 });
@@ -502,7 +558,9 @@ describe("the settings of versions", () => {
 		expect((days as HTMLInputElement).value).toBe("30");
 		expect(group.textContent).toContain("38 MB");
 		expect(group.textContent).toContain("1,214 versions of 86 pages");
-		expect(group.textContent).toContain("2 kept by name are never removed");
+		expect(group.textContent).toContain(
+			"2 versions kept by name are never removed",
+		);
 		await userEvent.clear(days);
 		await userEvent.type(days, "7");
 		expect(
@@ -510,6 +568,19 @@ describe("the settings of versions", () => {
 		).toBeTruthy();
 		await userEvent.click(within(group).getByRole("button", { name: "Save" }));
 		await waitFor(() => expect(api.versionSettings.dailyDays).toBe(7));
+	});
+
+	it("speaks of one version kept by name as one", async () => {
+		mount();
+		const state = await api.versions.settings();
+		vi.spyOn(api.versions, "settings").mockResolvedValue({
+			...state,
+			named: 1,
+		});
+		const group = await openSettings();
+		expect(group.textContent).toContain(
+			"1 version kept by name is never removed",
+		);
 	});
 
 	it("does not save a number out of range", async () => {

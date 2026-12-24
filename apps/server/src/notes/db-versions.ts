@@ -9,10 +9,10 @@ import {
 	thinningClock,
 	thinVersions,
 } from "@neo/shared";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { noteDatabaseVersion, setting } from "../db/schema.js";
-import { canonicalContent } from "./versions.js";
+import { canonicalContent, FIRST_VERSIONS } from "./versions.js";
 
 // The kept versions of the columns and views of Notes databases: each a full copy of the schema. When one is kept is decided
 // where the change happens (databases.ts). They are thinned by the settings of page versions.
@@ -245,14 +245,19 @@ export function createDbVersions(deps: {
 				.from(setting)
 				.where(eq(setting.key, THINNED_KEY))
 				.get()?.value;
-			const oldest = db
-				.select({ at: sql<number | null>`min(${noteDatabaseVersion.keptAt})` })
+			const kept = db
+				.select({
+					oldest: sql<number | null>`min(${noteDatabaseVersion.keptAt})`,
+					newest: sql<number | null>`max(${noteDatabaseVersion.keptAt})`,
+				})
 				.from(noteDatabaseVersion)
-				.get()?.at;
+				.where(gte(noteDatabaseVersion.keptAt, FIRST_VERSIONS))
+				.get();
 			const now = thinningClock(
 				typeof value === "number" ? value : null,
 				clock(),
-				oldest,
+				kept?.oldest,
+				kept?.newest,
 			);
 			db.insert(setting)
 				.values({ key: THINNED_KEY, value: now, updatedAt: clock() })

@@ -79,7 +79,8 @@ export interface VersionCopies {
 	tick(): Promise<void>;
 	/** Looks every minute whether it is time. */
 	start(): void;
-	stop(): void;
+	/** Resolves once a running pass has ended (it stops at its next file). */
+	stop(): Promise<void>;
 	/** Why the last pass did not copy everything; null when it did. */
 	lastError(): string | null;
 }
@@ -148,6 +149,9 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 	let followed: number | null = null;
 	/** When a pass for versions alone is due next. */
 	let dailyAt = deps.clock() + DAY;
+	/** Passes that failed since the last one that worked: each one makes the wait for the next longer. */
+	let failures = 0;
+	const wait = () => Math.min(DAY, HOUR * 2 ** Math.min(failures++, 5));
 	/** What the database held when everything of it was last in the storage. */
 	let copied: string | null = null;
 	/** Storages whose listed files were looked for since the start. */
@@ -430,14 +434,16 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 				!resolved.root
 			) {
 				// the page backup says why the storage is not there
-				dailyAt = deps.clock() + HOUR;
+				lastError = null;
+				dailyAt = deps.clock() + wait();
 				return;
 			}
 			const before = state();
 			lastError = await pass(resolved);
 			copied = before;
+			failures = 0;
 		} catch (error) {
-			dailyAt = deps.clock() + HOUR;
+			dailyAt = deps.clock() + wait();
 			copied = null;
 			const why = error instanceof Error ? error.message : "unknown error";
 			lastError = `Page versions were not copied: ${why}`;
@@ -474,6 +480,7 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		stop() {
 			stopped = true;
 			if (timer) clearInterval(timer);
+			return running ?? Promise.resolve();
 		},
 		lastError: () => lastError,
 	};

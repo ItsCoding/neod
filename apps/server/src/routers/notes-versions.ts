@@ -15,7 +15,11 @@ import type { Context } from "../context.js";
 import type { NotesService } from "../notes/events.js";
 import { createNoteContentSource } from "../notes/readers.js";
 import { restoreVersion } from "../notes/version-restore.js";
-import { canonicalContent, type StoredVersion } from "../notes/versions.js";
+import {
+	canonicalContent,
+	isBlankPage,
+	type StoredVersion,
+} from "../notes/versions.js";
 import { authedProcedure, router } from "../trpc.js";
 import { Ok } from "./stub.js";
 
@@ -104,7 +108,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 		/** How many versions go when this note is deleted for good (a folder: with everything below it). */
 		count: authedProcedure
 			.input(NoteVersionPageInput)
-			.output(z.object({ count: z.number() }))
+			.output(z.object({ count: z.number(), named: z.number() }))
 			.query(({ ctx, input }) => {
 				const { store, versions } = of(ctx);
 				const tree = store.tree();
@@ -112,7 +116,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 				for (let i = 0; i < ids.length; i += 1)
 					for (const node of tree)
 						if (node.parentId === ids[i]) ids.push(node.id);
-				return { count: versions.count(ids) };
+				return versions.count(ids);
 			}),
 
 		keep: authedProcedure
@@ -132,6 +136,11 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 				const { store, versions } = of(ctx);
 				const node = livePage(ctx, input.noteId);
 				const content = await createNoteContentSource(store).slateJson(node.id);
+				if (isBlankPage(content ?? []))
+					throw new NeoError(
+						"INVALID",
+						"There is nothing on this page to keep",
+					);
 				const id = versions.save({
 					noteId: node.id,
 					at: node.updatedAt,
@@ -146,7 +155,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 
 		restore: authedProcedure
 			.input(NoteVersionIdInput)
-			.output(z.object({ keptId: z.string() }))
+			.output(z.object({ keptId: z.string().nullable() }))
 			.mutation(({ ctx, input }) => {
 				const { versions, live } = of(ctx);
 				const { noteId } = version(ctx, input.id);

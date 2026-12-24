@@ -7,21 +7,13 @@ import { versionKeys } from "./api";
 
 export type Doomed = { count: number; named: number };
 
-/** A page's versions, or those of everything in a folder (the server counts them; it does not say which are named). */
+/** A page's versions, or those of everything in a folder. */
 export function useDoomedVersions(node: NoteNode | null) {
 	const api = useNotesApi();
 	const query = useQuery({
 		queryKey: versionKeys.count(node?.id ?? ""),
-		queryFn: async (): Promise<Doomed> => {
-			const noteId = (node as NoteNode).id;
-			if (node?.kind !== "page")
-				return { ...(await api.versions.count({ noteId })), named: 0 };
-			const versions = await api.versions.list({ noteId });
-			return {
-				count: versions.length,
-				named: versions.filter((v) => v.name !== null).length,
-			};
-		},
+		queryFn: (): Promise<Doomed> =>
+			api.versions.count({ noteId: (node as NoteNode).id }),
 		enabled: node !== null,
 		staleTime: 0,
 		gcTime: 0,

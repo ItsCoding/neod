@@ -1,6 +1,14 @@
 // Puts blocks of a version on the clipboard the way the editor itself does, so that pasting into a page keeps them as
-// blocks; other programs get the HTML or the text.
+// blocks; other programs get the HTML or the text, with the pictures inside as a copy from the editor has them.
+import { rememberCopy } from "@/lib/copied-pictures";
 import { copyText } from "@/lib/hooks";
+import {
+	buildCopy,
+	type CopyNode,
+	hasOwnPicture,
+	type PictureBytes,
+} from "../editor/copy-pictures";
+import { leftOutMessage } from "../editor/use-copy-pictures";
 import { plainText, withoutIds } from "./model";
 
 /** What Slate reads on paste (`x-slate-fragment`). */
@@ -15,6 +23,11 @@ export async function copyContent(
 	content: readonly unknown[],
 	html?: string,
 	text: string = plainText(content),
+	pictures?: {
+		of(node: { url: string }): PictureBytes | null;
+		/** Some pictures are not in the formatted text. */
+		leftOut(message: string): void;
+	},
 ): Promise<boolean> {
 	let taken = false;
 	const fill = (event: ClipboardEvent) => {
@@ -22,12 +35,23 @@ export async function copyContent(
 		if (!data) return;
 		const fragment = encoded(content);
 		data.setData("application/x-slate-fragment", fragment);
-		data.setData("text/plain", text);
-		if (html)
-			data.setData(
-				"text/html",
-				`<div data-slate-fragment="${fragment}">${html}</div>`,
-			);
+		const nodes = withoutIds(content) as CopyNode[];
+		if (pictures && hasOwnPicture(nodes)) {
+			const made = buildCopy(nodes, fragment, pictures.of);
+			data.setData("text/html", made.html);
+			data.setData("text/plain", made.text);
+			// for a terminal's Ctrl+Shift+V, which gets the text alone
+			rememberCopy(made.text, made.html);
+			if (made.tooMany + made.notLoaded > 0)
+				pictures.leftOut(leftOutMessage(made.tooMany, made.notLoaded));
+		} else {
+			data.setData("text/plain", text);
+			if (html)
+				data.setData(
+					"text/html",
+					`<div data-slate-fragment="${fragment}">${html}</div>`,
+				);
+		}
 		event.preventDefault();
 		// The editor's own handler would answer with whatever is selected.
 		event.stopImmediatePropagation();

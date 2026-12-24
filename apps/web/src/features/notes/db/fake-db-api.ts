@@ -113,6 +113,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 			createdAt: 1,
 			updatedAt: 1,
 			trashedAt: null,
+			fullWidth: false,
 			database: true,
 		};
 		this.onCreate?.(node);

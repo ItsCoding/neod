@@ -1,8 +1,12 @@
 // "Version history" of one page: the list at the side and the version that is open. On a narrow screen one of the two.
-import type { NoteVersionContent, NoteVersionInfo } from "@neo/shared";
+import {
+	isTooDeepForVersion,
+	type NoteVersionContent,
+	type NoteVersionInfo,
+} from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -18,7 +22,14 @@ import { TitleDialog } from "../dialogs";
 import { useNotesApi } from "../queries";
 import { versionKeys } from "./api";
 import { copyContent } from "./copy";
-import { groupVersions, type PageNow, reasonText, versionWhen } from "./model";
+import {
+	groupVersions,
+	type PageNow,
+	reasonText,
+	versionWhen,
+	versionWhenInText,
+} from "./model";
+import { useVersionPictures } from "./use-version-pictures";
 import { LazyVersionPage } from "./VersionPageLazy";
 import "./versions.css";
 
@@ -84,6 +95,10 @@ export function History(props: HistoryProps) {
 		void queryClient.invalidateQueries({ queryKey: key });
 	});
 	const [changes, setChanges] = useState(false);
+	const tooDeep = useMemo(
+		() => pageNow !== null && isTooDeepForVersion(pageNow),
+		[pageNow],
+	);
 
 	// With room for both, the newest version is shown right away. Only once: later ones must not take its place.
 	const chosen = useRef(versionId !== null);
@@ -123,6 +138,7 @@ export function History(props: HistoryProps) {
 					onRetry={() => void list.refetch()}
 					onSelect={onSelect}
 					selected={versionId}
+					tooDeep={tooDeep}
 					versions={list.data}
 				/>
 			) : null}
@@ -140,6 +156,7 @@ function VersionList({
 	onSelect,
 	onClose,
 	onRetry,
+	tooDeep,
 }: {
 	versions: NoteVersionInfo[] | undefined;
 	error: unknown;
@@ -150,6 +167,8 @@ function VersionList({
 	onSelect: (id: string) => void;
 	onClose: () => void;
 	onRetry: () => void;
+	/** The page as it is now cannot be kept. */
+	tooDeep: boolean;
 }) {
 	const box = useRef<HTMLElement>(null);
 	const focusOnOpen = useRef(focusId);
@@ -186,6 +205,11 @@ function VersionList({
 				className="nt-history-b scroll-thin"
 				onKeyDown={(event) => moveFocusOnArrows(event.currentTarget, event)}
 			>
+				{tooDeep ? (
+					<p className="nt-history-none" role="status">
+						This page is nested too deeply, so no version of it can be kept.
+					</p>
+				) : null}
 				{error ? (
 					<Banner
 						action={<RetryButton loading={loading} onClick={onRetry} />}
@@ -197,9 +221,11 @@ function VersionList({
 				) : !versions ? (
 					<Skeleton kind="rows" lines={5} />
 				) : versions.length === 0 ? (
-					<p className="nt-history-none">
-						No versions yet. neod keeps one while you edit.
-					</p>
+					tooDeep ? null : (
+						<p className="nt-history-none">
+							No versions yet. neod keeps one while you edit.
+						</p>
+					)
 				) : (
 					groupVersions(versions, now).map((group) => (
 						<div key={group.label}>
@@ -371,13 +397,24 @@ function VersionBar({
 	const queryClient = useQueryClient();
 	const [asking, setAsking] = useState<"restore" | "keep" | null>(null);
 	const when = versionWhen(info.at, now);
+	const picture = useVersionPictures(version?.content);
 	const mayChange = !trashed && !readOnly;
 	const reread = () =>
 		queryClient.invalidateQueries({ queryKey: versionKeys.all });
 
+	const undo = (id: string) => ({
+		label: "Undo",
+		onClick: () =>
+			void api.versions
+				.restore({ id })
+				.then(() => toast("Restore undone", { kind: "success" }))
+				.catch((error) => toast.error("Could not undo the restore", error))
+				.finally(() => void reread()),
+	});
+
 	// The message and its Undo outlive this view: they use nothing of it.
 	const restore = async () => {
-		let keptId: string;
+		let keptId: string | null;
 		try {
 			({ keptId } = await api.versions.restore({ id: info.id }));
 		} finally {
@@ -385,18 +422,11 @@ function VersionBar({
 			void reread();
 		}
 		onRestored();
-		toast(`Restored the version of ${when}`, {
+		toast(`Restored the version of ${versionWhenInText(info.at, now)}`, {
 			kind: "success",
 			duration: 15_000,
-			action: {
-				label: "Undo",
-				onClick: () =>
-					void api.versions
-						.restore({ id: keptId })
-						.then(() => toast("Restore undone", { kind: "success" }))
-						.catch((error) => toast.error("Could not undo the restore", error))
-						.finally(() => void reread()),
-			},
+			// Nothing was on the page: there is nothing kept to go back to.
+			...(keptId !== null && { action: undo(keptId) }),
 		});
 	};
 
@@ -430,9 +460,17 @@ function VersionBar({
 		const view = document.querySelector<HTMLElement>(
 			'.nt-version-page[data-changes="false"] [data-slate-editor]',
 		);
-		void copyContent(version.content, view?.innerHTML).then((done) =>
+		let leftOut = "";
+		void copyContent(version.content, view?.innerHTML, undefined, {
+			of: picture,
+			leftOut: (message) => {
+				leftOut = message;
+			},
+		}).then((done) =>
 			done
-				? toast("Version copied", { kind: "success" })
+				? toast(leftOut || "Version copied", {
+						kind: leftOut ? "info" : "success",
+					})
 				: toast("The browser did not allow copying", { kind: "error" }),
 		);
 	};
@@ -501,9 +539,10 @@ function VersionBar({
 				confirmLabel="Restore"
 				message={
 					<>
-						The page goes back to <strong>{when}</strong>. The page as it is now
-						is kept as a version first. Your other devices get the change at
-						once, and you can undo it.
+						The page goes back to{" "}
+						<strong>{versionWhenInText(info.at, now)}</strong>. The page as it
+						is now is kept as a version first. Your other devices get the change
+						at once, and you can undo it.
 					</>
 				}
 				onConfirm={restore}

@@ -18,7 +18,10 @@ import {
 	type NotesDbApplied,
 	type NotesDbApplyInput,
 	type NotesDbCreateInput,
+	type NotesDbDeletedInput,
+	type NotesDbDeletedPage,
 	type NotesDbEntriesInput,
+	type NotesDbEntryChange,
 	type NotesDbEvent,
 	type NotesDbInfo,
 	type NotesDbKeepVersionInput,
@@ -45,6 +48,8 @@ import {
 	noteDatabaseRequest,
 	noteEntry,
 } from "../db/schema.js";
+import { createDbChanges } from "./db-changes.js";
+import { forgetSeen, sweepValues } from "./db-orphans.js";
 import {
 	createDbVersions,
 	type StoredDbVersion,
@@ -115,7 +120,8 @@ export interface NoteDatabases {
 	idsWithText(term: string): Set<string>;
 	history: NotesDbHistory;
 	/**
-	 * Forgets the remembered requests that are too old (at once), then thins the kept versions. Runs once at a time.
+	 * Forgets the remembered requests that are too old (at once), then the old lines of the change lists, thins the kept
+	 * versions and removes values nothing knows any more (`db-orphans.ts`). To run once an hour; one pass at a time.
 	 */
 	housekeeping(): Promise<void>;
 	/** Stops following the notes. */
@@ -123,6 +129,13 @@ export interface NoteDatabases {
 }
 
 export interface NotesDbHistory {
+	/** The changes of an entry, newest first; `device` is the id. */
+	entry(
+		id: string,
+		entryId: string,
+	): (Omit<NotesDbEntryChange, "device"> & { device: string })[];
+	/** The deleted entries, newest deletion first. */
+	deleted(input: NotesDbDeletedInput): NotesDbDeletedPage;
 	/** Newest first; `device` is the id. */
 	versions(id: string): StoredDbVersion[];
 	versionContent(
@@ -238,6 +251,7 @@ export function createNoteDatabases(deps: {
 }): NoteDatabases {
 	const { db, clock, store, events } = deps;
 	const settingsOf = deps.versions ?? createNoteVersions({ db, clock });
+	const changeLists = createDbChanges({ db, clock });
 	const kept = createDbVersions({
 		db,
 		clock,
@@ -401,6 +415,15 @@ export function createNoteDatabases(deps: {
 		const rev = loaded.rev + 1;
 		const now = clock();
 		client.transaction(() => {
+			changeLists.record(
+				id,
+				changed.map((e) => {
+					const before = loaded.entries.get(e.id)?.title ?? e.title;
+					return { entry: e.id, field: "title", before, after: e.title };
+				}),
+				device,
+				true,
+			);
 			for (const entry of changed)
 				upsert.run({
 					databaseId: id,
@@ -733,7 +756,17 @@ export function createNoteDatabases(deps: {
 				schemaHash: schemaHash(state.schema),
 			} as NotesDbRestored;
 
+		const removed = touched.entries.filter((e) => !state.entries.has(e));
 		const pages = client.transaction(() => {
+			// An entry that is gone takes its list along.
+			changeLists.forget(id, removed);
+			const gone = new Set(removed);
+			changeLists.record(
+				id,
+				touched.changes.filter((c) => !gone.has(c.entry)),
+				device,
+				!undo,
+			);
 			for (const entryId of touched.entries) {
 				const entry = state.entries.get(entryId);
 				if (!entry) {
@@ -772,7 +805,12 @@ export function createNoteDatabases(deps: {
 						rev,
 						updatedAt: now,
 						...(touched.schema
-							? { schema: state.schema, schemaAt: now, schemaDevice: device }
+							? {
+									schema: state.schema,
+									schemaAt: now,
+									schemaDevice: device,
+									orphans: forgetSeen(row(id).orphans, state.schema),
+								}
 							: {}),
 					})
 					.where(eq(noteDatabase.noteId, id))
@@ -836,15 +874,65 @@ export function createNoteDatabases(deps: {
 	let running: Promise<void> | null = null;
 	const housekeeping = (): Promise<void> => {
 		forgetRequests();
-		running ??= kept
-			.thin(() => stopped)
-			.finally(() => {
-				running = null;
-			});
+		running ??= tidy().finally(() => {
+			running = null;
+		});
 		return running;
+	};
+	const tidy = async () => {
+		changeLists.prune();
+		await kept.thin(() => stopped);
+		for (const { id } of db
+			.select({ id: noteDatabase.noteId })
+			.from(noteDatabase)
+			.all()) {
+			await new Promise((resolve) => setImmediate(resolve));
+			if (stopped) return;
+			// One in the trash is left as it is.
+			const node = store.get(id);
+			if (!node || node.trashedAt !== null) continue;
+			try {
+				if (!sweepValues({ db, clock, versions: kept }, id)) continue;
+				cache.delete(id);
+				publish(id, { reset: true });
+			} catch (error) {
+				deps.onError?.("leftover values of a database stayed", error);
+			}
+		}
 	};
 
 	const history: NotesDbHistory = {
+		entry(id, entryId) {
+			if (!load(id).entries.has(entryId))
+				fail("NOT_FOUND", "This entry is not there any more.");
+			return changeLists.list(id, entryId);
+		},
+
+		deleted({ id, cursor }) {
+			const all = [...load(id).entries.values()]
+				.filter((e) => e.deletedAt !== null)
+				.sort(newestDeletion);
+			// The cursor is the last entry of the page before, as it was then: a restore meanwhile moves nothing.
+			const [at, last] = (cursor ?? "").split(",");
+			const after =
+				cursor === undefined
+					? all
+					: all.filter(
+							(e) =>
+								newestDeletion(e, { deletedAt: Number(at), id: last ?? "" }) >
+								0,
+						);
+			const page = after.slice(0, DELETED_PAGE);
+			const end = page.at(-1);
+			return {
+				entries: page,
+				next:
+					after.length > page.length && end
+						? `${end.deletedAt},${end.id}`
+						: null,
+			};
+		},
+
 		versions(id) {
 			row(id);
 			return kept.list(id);
@@ -1112,6 +1200,17 @@ export function createNoteDatabases(deps: {
 			};
 		},
 	};
+}
+
+const DELETED_PAGE = 100;
+
+/** Newest deletion first; of two deleted at once the lower id. */
+function newestDeletion(
+	a: Pick<DbEntry, "id" | "deletedAt">,
+	b: Pick<DbEntry, "id" | "deletedAt">,
+): number {
+	const by = (b.deletedAt ?? 0) - (a.deletedAt ?? 0);
+	return by || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
 /**

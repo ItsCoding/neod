@@ -29,16 +29,23 @@ const dateOf = (at: number, now: number) =>
 		? formatShortDate(at)
 		: formatDate(at);
 
+const DAY_NAMES = { today: "today", yesterday: "yesterday" };
+
 /** "Today 13:40", "Yesterday 21:30", "12 Dec 13:40": one version, said on its own. */
 export function versionWhen(at: number, now: number): string {
 	const day = dayOf(at, now);
 	const date =
-		day === "today"
-			? "Today"
-			: day === "yesterday"
-				? "Yesterday"
-				: dateOf(at, now);
+		day === "older"
+			? dateOf(at, now)
+			: DAY_NAMES[day].replace(/^./, (c) => c.toUpperCase());
 	return `${date} ${formatTime(at)}`;
+}
+
+/** The same inside a sentence: "today, 13:40", "12 Dec, 13:40". */
+export function versionWhenInText(at: number, now: number): string {
+	const day = dayOf(at, now);
+	const date = day === "older" ? dateOf(at, now) : DAY_NAMES[day];
+	return `${date}, ${formatTime(at)}`;
 }
 
 export const reasonText = (reason: NoteVersionReason) => REASONS[reason];

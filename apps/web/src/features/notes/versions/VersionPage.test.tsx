@@ -246,6 +246,44 @@ describe("copying", () => {
 		expect(data["text/html"]).toContain("data-slate-fragment=");
 	});
 
+	it("copies the part that is selected with its pictures, for other programs", async () => {
+		const data = clipboard();
+		vi.spyOn(globalThis, "fetch").mockImplementation(
+			async () =>
+				({
+					ok: true,
+					headers: new Headers(),
+					blob: async () => new Blob(["png"], { type: "image/png" }),
+				}) as unknown as Response,
+		);
+		mount([
+			p("Before"),
+			{
+				type: "img",
+				url: "/api/notes/files/abcdefghij12",
+				children: [{ text: "" }],
+			},
+			p("After the picture"),
+		]);
+		await waitFor(() => expect(editable().textContent).toContain("After"));
+		const strings = [...editable().querySelectorAll("[data-slate-string]")];
+		const range = document.createRange();
+		range.setStart(strings[0]?.firstChild as Node, 0);
+		range.setEnd(strings.at(-1)?.firstChild as Node, 5);
+		window.getSelection()?.removeAllRanges();
+		window.getSelection()?.addRange(range);
+		fireEvent(document, new Event("selectionchange"));
+		await screen.findByRole("button", { name: "Copy this part" });
+		await waitFor(() => expect(fetch).toHaveBeenCalled());
+		// Pressed again until the bytes are there.
+		await waitFor(async () => {
+			await userEvent.click(
+				screen.getByRole("button", { name: "Copy this part" }),
+			);
+			expect(data["text/html"]).toContain('src="data:image/png');
+		});
+	});
+
 	it("copies the part that is selected", async () => {
 		const data = clipboard();
 		mount([p("Dig in compost"), p("Fix the fence")]);
@@ -263,4 +301,26 @@ describe("copying", () => {
 		);
 		expect(fragment(data)).toEqual([p("compost"), p("Fix")]);
 	});
+});
+
+describe("the changes of a very long page", () => {
+	const long = Array.from({ length: 900 }, (_, i) => p(`line ${i}`));
+
+	it("are compared again only on request", async () => {
+		const view = mount(long, long, true);
+		await waitFor(() => expect(editable().textContent).toContain("line 899"));
+		const now = [p("typed elsewhere"), ...long];
+		view.rerender(<VersionPage changes content={long} pageNow={now} />);
+		expect(screen.getByRole("status").textContent).toContain(
+			"The page has changed",
+		);
+		expect(editable().textContent).not.toContain("typed elsewhere");
+		await userEvent.click(
+			screen.getByRole("button", { name: "Compare again" }),
+		);
+		await waitFor(() =>
+			expect(editable().textContent).toContain("typed elsewhere"),
+		);
+		expect(screen.queryByRole("button", { name: "Compare again" })).toBeNull();
+	}, 60_000);
 });

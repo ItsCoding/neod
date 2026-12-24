@@ -1,4 +1,5 @@
 import { useCallback, useState, useSyncExternalStore } from "react";
+import { clipboardWritten } from "./copied-pictures";
 
 /** Phone layout starts below this width (click dummy: `@media (max-width: 719.98px)`). */
 export const DESKTOP_QUERY = "(min-width: 720px)";
@@ -50,6 +51,7 @@ export function useControllable<T>(
 
 /** Copies the text; true when the browser took it, false when there is no clipboard (plain http) or it refused. */
 export async function copyText(text: string): Promise<boolean> {
+	clipboardWritten();
 	try {
 		const clipboard = navigator.clipboard;
 		if (!clipboard) return false;

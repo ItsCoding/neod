@@ -545,3 +545,25 @@ describe("diffPages on random pages", () => {
 		}
 	}, 30_000);
 });
+
+describe("what the owner cannot see", () => {
+	it("is no change: the `_id` a paste leaves in the stored page", () => {
+		// as stored after pasting lines: every block with the first one's id twice; the editor that pasted gave new ones
+		const line = (text: string, more: Record<string, unknown>) => ({
+			type: "p",
+			children: [{ text }],
+			...more,
+		});
+		const kept = [0, 1, 2].map((i) => line(`line ${i}`, { id: "a", _id: "a" }));
+		const now = [
+			line("line 0", { id: "a" }),
+			line("line 1 edited", { id: "b" }),
+			line("line 2", { id: "c" }),
+		];
+		expect(diffPages(kept, now).summary).toEqual({
+			added: 0,
+			removed: 0,
+			changed: 1,
+		});
+	});
+});

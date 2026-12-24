@@ -6,6 +6,7 @@ A notes app inside neod: pages in folders, with tags and search, written in a ri
 ## Using it
 
 - **Pages and folders.** "New page" and "New folder" in the sidebar; a new item goes into the folder of the page you have open. Rename with the pencil or F2, move by dragging or with "Move to..." in the row's menu (the keyboard way), reorder with Alt+Up and Alt+Down. The tree is an ordinary keyboard tree: arrows, Home and End, Enter, Right and Left to open and close folders.
+- **Page width.** The arrows button beside Rename switches the open page between the usual centred column and the full width of the window. Each page keeps its own width, and a new page (also one the Assistant makes) starts with what you chose last. A phone always uses the whole width, so the button is not there. The width is not part of the JSON backup.
 - **Tags.** On the open page: type a tag and press Enter (lowercase letters, digits, spaces, `-` and `_`, up to 32 characters, up to 20 tags per page). The tag chips above the tree filter by tag.
 - **Search.** The field above the tree searches titles, tags and the text of pages. Escape clears it.
 - **Trash.** Deleting a page or folder moves it (and what is in it) to the Trash, with an Undo in the message. The Trash view restores it, or deletes it for good after a question. Deleting for good also removes the attachments of those pages and cannot be undone.
@@ -16,6 +17,9 @@ A notes app inside neod: pages in folders, with tags and search, written in a ri
 Type `/` for the block menu (headings, lists, to-do lists, quote, code block, table, callout, toggle, columns, divider, image, file, embed), or use the toolbar above the text; select text for the floating toolbar (bold, italic, link and so on). `#`, `-`, `1.`, `[]`, three backticks and the other Markdown shortcuts work as you type. Blocks can be dragged by the handle at their left. There is no AI anywhere in it.
 
 - **Images and files.** Paste, drop or use the toolbar button. Pictures (PNG, JPEG, GIF, WebP, ICO) show in the page; PDF, MP4, WebM, ZIP, plain text, SVG and HTML are attached as a file you download (SVG and HTML are never shown or run). Anything else is refused. One file is at most 50 MiB, at most 50 uploads a minute. Files are kept on the NAS or the machine's disk, see below.
+- **A picture's menu.** Copy image, Download (under the file's name) and Open large: right click the picture (or the menu key / Shift+F10 with the picture selected), where they come before Delete, Duplicate and the rest; hold it with a finger on a phone or tablet; or use its toolbar. With the picture selected, Tab moves into that toolbar instead of indenting (Escape goes back to the text); on a picture that is a list item Tab still indents. A page in the Trash has the browser's own menu only. Copy image puts a PNG on the clipboard, which needs https; without it, or when the browser refuses, a message says so: use Download.
+- **Copying text with pictures.** Copy (or cut) a selection that has pictures and the clipboard holds formatted text with the pictures inside it, which mail and documents take, and plain text with a line per picture, `[Image: caption or file name]`. One copy takes at most 10 pictures and 20 MB; what does not fit, and a picture that has not loaded yet, is left out of the formatted text, keeps its line, and a message says so. Pasting into a note works as before and uploads nothing again.
+- **Pasting it into neod's terminal** uploads the pictures like pasted files and puts their paths where their lines are, with no Enter at the end (a program such as Claude Code can then read them); one message says how many went in, or why some did not, with "Copy paths". Cmd+V (Mac), Shift+Insert and the browser's right click > Paste bring the formatted text. Ctrl+Shift+V in Chrome and Edge brings the plain text only: so it takes the pictures only in the tab where they were copied: neod keeps that one copy in memory until the next copy or cut in any neod tab of this browser, or until you are signed out. A copy made in another program is not noticed. Otherwise the `[Image: ...]` lines are pasted and a message says to press Shift+Insert (on a touch device and on a Mac: that the pictures were not pasted). A device that only watches the session types nothing, and a shell in a container takes the text without the pictures. Other terminals only take the plain text: use Copy image there.
 - **Links:** only `http`, `https` and `mailto` addresses are links (anything else, such as a `javascript:` address, stays text). **Embeds** show only pages of neod's own zone (a gateway service) in a frame, because the panel's content security policy allows no other frames; other addresses stay plain links.
 - **Code blocks** are highlighted (the common languages).
 
@@ -29,15 +33,54 @@ Everything you type is sent to the server as you type and appears on every other
 - A page is limited to 32 MiB of text and edits; a bigger one is refused ("This note is too large to sync"): split it.
 - The list of pages (tree, tags, trash) is read again every 10 seconds and when the window gets focus, so a page created on another device shows up within that time.
 
+## Versions
+
+neod keeps older states of each page, so that you can look at them and go back. A version is a whole copy of the page's content. Open them with "⋯" in the page header > "Version history"; a page in the Trash has the same button, to look only.
+
+### When a version is kept
+
+A version is always the page as it was **before** a change:
+
+- while you edit, before the first change and then once every 10 minutes (a page whose content is longer than 8 MiB: at most once an hour);
+- before a large deletion: a quarter of the page's text (at least 200 characters), 2000 characters, or 10 blocks;
+- before the Assistant changes the page;
+- before a restore.
+
+A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing.
+
+### In the history
+
+The list is grouped into Today, Yesterday, the ones you kept by a name, and older ones, with the device that last changed the page. A version opens read only, either as "The page then" or as "Changes" (what was added and removed since; on a very long page it says "The page has changed" and compares again when you ask). "Keep this version" gives it a name, "Stop keeping" takes the name away. "Copy" copies all of it, and selecting text offers "Copy this part"; paste it into any page.
+
+### Restore
+
+"Restore" makes the page read as the version did, on all your devices at once, and keeps the page as it was first, so "Undo" in the message (or restoring the "Before a restore" version) brings it back. A page with nothing on it is not kept, so restoring onto one has no Undo. Only the content is restored, not the title, tags or folder.
+
+What another device had already sent when the restore happens is part of the page at that moment: it goes back with the rest, and is in the "Before a restore" version. What is typed into ordinary text (paragraphs, headings, lists, links in them) and arrives afterwards stays on the page, also from a device that was offline, though it may stand at an odd spot where the restore changed the words around it. What is typed at that moment, or offline before it arrives, can be lost only here:
+
+- in a table, a code block, columns, or a quote of several paragraphs that the restore changes;
+- in a block that the restored version does not have, has in another place, or has as another kind of block (a picture or a table instead of text);
+- in a link that the restored version does not have;
+- in the caption of a picture or in an equation that the restore changes.
+
+### How long they stay
+
+Once an hour neod thins the versions out: all of the last 24 hours stay, then the newest of each day for 30 days, then the newest of each week for 52 more weeks. Some stay longer than that: the page as it was before a day's first change stays as long as that day's newest version, a state that had stood unchanged for more than a day stays through the days and the weeks, and one kept before a large deletion, an AI change or a restore stays for all of the 30 days. A version with a name is never thinned; one whose name you take away stays for at least another 24 hours. Deleting a page for good removes its versions, named ones too; the question says how many.
+
+Notes settings (the gear) > Versions sets the four numbers (how often while you edit, and the three spans) and shows how much space the versions use. Lowering one removes older versions within the hour.
+
 ## Where things are kept
 
 | What | Where |
 |---|---|
-| The text, tree, tags | neod's database on the host (`/var/lib/neo`). This is the live copy. |
+| The text, tree, tags, page widths | neod's database on the host (`/var/lib/neo`). This is the live copy. |
 | Attachments | `<storage>/files/<random>.<ext>` |
+| Versions of pages | neod's database on the host, with copies in `<storage>/.versions/` |
 | A lossless backup of every page | `<storage>/<folders>/<title>.json`, one way (database to files) |
 
 `<storage>` is `<NAS share>/neo-notes` when you have chosen a share, otherwise the host's `/var/lib/neo/notes` (`NEO_NOTES_DIR`), and the status line under the page says which, with a warning for the local disk.
+
+Versions are also copied to `.versions/` in the Notes folder, one compressed JSON file each, so old states of a page can be read without neod; restoring from these files is not built yet. They are written when the page backup has just written, otherwise at most once a day, and a copy is removed when neod thins its version or deletes the page for good. Without a share they lie on the same disk as the database, so they do not protect against losing that disk.
 
 **Choosing the NAS share:** Notes settings (the gear) > Storage. The list holds the shares that are set up for Docker in Disk > NAS shares and writable; "This machine's data directory" is the other choice. It needs your password (a recent login). Attachments already stored are **not** moved: the choice is refused while any page has an attachment, so choose the share before you attach files (or delete the attachments first). The backup needs no move, it is written anew to the new place. A chosen share that is not mounted never turns into a folder on the host's disk: uploads fail with the reason and the copies wait until the share is back.
 
@@ -53,6 +96,10 @@ The backup is for keeping safe (the NAS has its own snapshots and backups) and f
 
 **Restoring from the backup** (the database lost, or a page deleted for good): the text is in the `content` array of the `.json` file; there is no import button yet. The file is valid JSON and every other field is described above, so a script can recreate pages from it, and the attachments are the files named in the `files` list: in `files/`, or in `.orphaned/<timestamp>/files/` if neod has set them aside since.
 
+## Between versions of neod
+
+A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database.
+
 ## What it does not do
 
-No import, no export to other formats, no sharing with other people (everything is behind the owner's login), no comments, no history browser, no offline start (the app needs the server), and no tree updates pushed from the server (a 10 second refresh instead).
+No import, no export to other formats, no sharing with other people (everything is behind the owner's login), no comments, no offline start (the app needs the server), and no tree updates pushed from the server (a 10 second refresh instead).
