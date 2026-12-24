@@ -109,8 +109,12 @@ function Numbers({
 		) : (
 			<Empty
 				icon="hard-drive"
-				title={`Nothing is counted ${rangeWords(view, timeZone)}`}
-				text="Longer ranges may have numbers."
+				title={`No numbers ${rangeWords(view, timeZone)}`}
+				text={
+					view.away
+						? `They are added when ${name} answers again.`
+						: "neod adds to them about once a minute."
+				}
 			/>
 		);
 
