@@ -10,10 +10,21 @@ import {
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
-import { escapeUnsafeNameChars, NETWORK_LABELS, NeoError } from "@neo/shared";
+import {
+	escapeUnsafeNameChars,
+	internalHost,
+	LOGIN_LABEL,
+	NETWORK_LABELS,
+	NeoError,
+	PersonEmail,
+} from "@neo/shared";
 import Database from "better-sqlite3";
 import { and, eq, isNull } from "drizzle-orm";
 import { PRESET, writePolicy } from "../access/policy.js";
+import { storedClient } from "../app-login/clients.js";
+import { createPassKeys, KEYS_PATH } from "../app-login/keys.js";
+import { PASS_HEADER } from "../app-login/pass.js";
+import { identityHeld } from "../app-login/settings.js";
 import { writeAudit } from "../auth/audit.js";
 import { createDevices } from "../auth/devices.js";
 import { clearPasswordlessFlag, createPasskeys } from "../auth/passkeys.js";
@@ -24,19 +35,26 @@ import { createSigninLimit } from "../auth/signin-limit.js";
 import { clearTotp, createTotp } from "../auth/totp.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { owner, session, sshKey, stackExposure } from "../db/schema.js";
+import {
+	appPerson,
+	owner,
+	session,
+	sshKey,
+	stackExposure,
+} from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
 import { readGatewaySettings, setGatewayLocked } from "../gateway/service.js";
 import { encrypt } from "../secrets/cipher.js";
 import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
 import { unwrapWithRecovery, wrapKeyForRecovery } from "../secrets/recovery.js";
 import { generateEd25519 } from "../secrets/sshkey.js";
+import { SecretStore } from "../secrets/store.js";
 import { EXIT } from "./exit.js";
 import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
 const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -324,6 +342,186 @@ function openAddress(db: Db, now: number, label: string, io: CliIo): number {
 		`${label}: was ${was}, now none. Anyone who reaches the address gets in without a sign-in by neod.`,
 	);
 	return EXIT.done;
+}
+
+type AppLoginCommand =
+	| { sub: "show"; keys: boolean }
+	| { sub: "owner"; email: string; name: string | undefined }
+	| { sub: "rotate-key"; now: boolean };
+
+/** Null: not one of the three forms. */
+function parseAppLogin(
+	sub: string | undefined,
+	rest: string[],
+): AppLoginCommand | null {
+	const flag = (name: string) =>
+		rest.length === 0 ? false : rest.length === 1 && rest[0] === name;
+	if (sub === "show") {
+		const keys = flag("--keys");
+		return keys || rest.length === 0 ? { sub, keys } : null;
+	}
+	if (sub === "rotate-key") {
+		const now = flag("--now");
+		return now || rest.length === 0 ? { sub, now } : null;
+	}
+	if (sub !== "owner" || rest.length % 2 !== 0) return null;
+	const given = new Map<string, string>();
+	for (let i = 0; i < rest.length; i += 2) {
+		const name = rest[i] as string;
+		if ((name !== "--email" && name !== "--name") || given.has(name))
+			return null;
+		given.set(name, rest[i + 1] as string);
+	}
+	const email = given.get("--email");
+	return email === undefined
+		? null
+		: { sub, email, name: given.get("--name") };
+}
+
+const MAX_DISPLAY_NAME = 100;
+
+/** `app-login owner`: what apps are told about the owner besides the short name. Returns the exit code. */
+function setOwnerDetails(
+	db: Db,
+	now: number,
+	input: { email: string; name: string | undefined },
+	io: CliIo,
+): number {
+	const none = input.email === "none";
+	if (!none && !PersonEmail.safeParse(input.email).success) {
+		io.err("That is not an e-mail address. To remove it: --email none");
+		return EXIT.failed;
+	}
+	const name = input.name?.trim();
+	if (
+		name !== undefined &&
+		(name.length > MAX_DISPLAY_NAME || /\p{Cc}/u.test(name))
+	) {
+		io.err(
+			`A name is one line of at most ${MAX_DISPLAY_NAME} characters.`,
+		);
+		return EXIT.failed;
+	}
+	return db.$client.transaction(() => {
+		const person = db
+			.select()
+			.from(appPerson)
+			.where(eq(appPerson.kind, "owner"))
+			.get();
+		if (!person) {
+			io.err("There is no owner yet; finish the first-run setup first.");
+			return EXIT.failed;
+		}
+		db.update(appPerson)
+			.set({
+				email: none ? null : input.email,
+				...(name === undefined ? {} : { displayName: name }),
+				// 0 says that the short name has not been taken from the install yet, and stays
+				updatedAt: person.updatedAt === 0 ? 0 : now,
+			})
+			.where(eq(appPerson.id, person.id))
+			.run();
+		writeAudit(db, now, { actor: ACTOR, action: "app-login.owner.changed" });
+		io.out(none ? "Apps are told no e-mail address." : "Saved.");
+		return EXIT.done;
+	})();
+}
+
+/** `app-login show`: what somebody who sets up an app needs to know. */
+function showAppLogin(db: Db, now: () => number, io: CliIo): number {
+	const names = readGatewaySettings(db).names;
+	if (!names) {
+		io.err("The gateway is not set up, so there is no sign-in address.");
+		return EXIT.failed;
+	}
+	const issuer = `https://${internalHost(LOGIN_LABEL, names)}`;
+	const person = db
+		.select()
+		.from(appPerson)
+		.where(eq(appPerson.kind, "owner"))
+		.get();
+	io.out(`issuer:\t${issuer}`);
+	io.out(`keys:\t${issuer}${KEYS_PATH}`);
+	io.out(`header:\t${PASS_HEADER}`);
+	if (person)
+		io.out(
+			`owner:\t${printable(person.shortName)}\t${person.email ? printable(person.email) : "no e-mail set"}\t${printable(person.displayName || person.shortName)}`,
+		);
+	const addresses = new RouteStore(db, now)
+		.list()
+		.filter((r) => r.auth === "login");
+	if (addresses.length === 0) io.out("No address asks for the sign-in.");
+	for (const route of addresses) {
+		const client = storedClient(db, route.owner);
+		if (!client?.enabled) {
+			io.out(`${printable(route.label)}\tno rules: closed`);
+			continue;
+		}
+		const held = identityHeld(db, route.owner, client);
+		const told = !client.policy.tellApp
+			? "not told"
+			: !held
+				? "told"
+				: held.reason === "direct-port"
+					? `held (direct port ${held.ports.join(", ")})`
+					: "held (ports not confirmed)";
+		io.out(`${printable(route.label)}\taudience ${client.id}\t${told}`);
+	}
+	return EXIT.done;
+}
+
+/** `app-login …`. The key file is read only to make a key: the public list needs none. */
+async function appLogin(
+	command: AppLoginCommand,
+	env: NodeJS.ProcessEnv,
+	io: CliIo,
+	now: () => number,
+): Promise<number> {
+	let db: Db | undefined;
+	try {
+		// the key first: without it nothing is changed, not even the database
+		const dataKey =
+			command.sub === "rotate-key"
+				? loadKeyFile(env.NEO_SECRET_KEY ?? DEFAULT_SECRET_KEY)
+				: undefined;
+		db = openDb(env.NEO_DB ?? DEFAULT_DB);
+		runMigrations(db);
+		if (command.sub === "owner")
+			return setOwnerDetails(db, now(), command, io);
+		const keys = createPassKeys(db, new SecretStore(db, dataKey, now), now);
+		if (command.sub === "show") {
+			if (!command.keys) return showAppLogin(db, now, io);
+			const list = keys.published();
+			io.out(JSON.stringify(list));
+			if (list.keys.length === 0)
+				io.err(
+					"There is no key yet: neod makes one at the first sign-in. To make it now: sudo neo app-login rotate-key",
+				);
+			return EXIT.done;
+		}
+		const made = await keys.rotate(command.now);
+		writeAudit(db, now(), {
+			actor: ACTOR,
+			action: "app-login.key.rotated",
+			detail: { kid: made.kid, immediately: command.now },
+		});
+		io.out(
+			made.signsFrom > now()
+				? `A new key is listed now and signs from ${new Date(made.signsFrom).toISOString()}.`
+				: "A new key signs from now.",
+		);
+		io.out(
+			command.now
+				? "The old keys are gone from the list: an app may refuse passes until it fetches the list again."
+				: "An app with a copied list needs it again: sudo neo app-login show --keys",
+		);
+		return EXIT.done;
+	} catch (error) {
+		io.err(error instanceof Error ? error.message : "The command failed.");
+		return EXIT.failed;
+	} finally {
+		db?.$client.close();
+	}
 }
 
 /** Runs one command and returns the exit code. `env`, `io` and `now` are parameters so a test can drive it. */
@@ -625,6 +823,10 @@ export async function runNeo(
 		} finally {
 			db.$client.close();
 		}
+	}
+	if (command === "app-login") {
+		const parsed = parseAppLogin(sub, rest);
+		if (parsed) return appLogin(parsed, env, io, now);
 	}
 	const isRevoke =
 		command === "sessions" && sub === "revoke" && rest.length <= 1;

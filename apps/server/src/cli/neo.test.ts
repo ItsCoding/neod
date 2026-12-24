@@ -9,6 +9,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { DEFAULT_LOGIN_POLICY } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import {
 	addPasskeyRow,
@@ -22,12 +24,17 @@ import {
 	SIGNIN_DEFAULTS,
 	writePolicy,
 } from "../access/policy.js";
+import { saveClient } from "../app-login/clients.js";
+import { nameOwnerPerson } from "../app-login/ground.js";
+import { addStack } from "../app-login/test-harness.js";
 import { createDevices } from "../auth/devices.js";
 import { type Auth, createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import {
+	appPassKey,
+	appPerson,
 	audit,
 	owner,
 	passkey,
@@ -96,7 +103,7 @@ afterEach(() => {
 	for (const fn of cleanup.splice(0)) fn();
 });
 
-async function fixture() {
+async function fixture(env: NodeJS.ProcessEnv = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "neo-cli-"));
 	cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
 	const path = join(dir, "neo.db");
@@ -114,7 +121,7 @@ async function fixture() {
 		readRecoveryCode: async () => "",
 	};
 	const run = (...argv: string[]) =>
-		runNeo(argv, { NEO_DB: path }, io, () => T + 1000);
+		runNeo(argv, { NEO_DB: path, ...env }, io, () => T + 1000);
 	cleanup.push(() => db.$client.close());
 	return {
 		db,
@@ -1114,5 +1121,186 @@ describe("neo gateway route-auth", () => {
 				.map((r) => r.auth)
 				.sort(),
 		).toEqual(["login", "neo"]);
+	});
+});
+
+describe("neod app-login", () => {
+	async function apps(options: { keyFile?: boolean; names?: boolean } = {}) {
+		const dir = mkdtempSync(join(tmpdir(), "neo-cli-app-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const keyPath = join(dir, "secret.key");
+		if (options.keyFile !== false) generateKeyFile(keyPath);
+		const made = await fixture({ NEO_SECRET_KEY: keyPath });
+		if (options.names !== false) setGatewayNames(made.db, "example.net");
+		addStack(made.db, "immich");
+		const app = { kind: "stack", id: "immich" } as const;
+		new RouteStore(made.db, () => T).put({
+			owner: app,
+			label: "immich",
+			upstream: {
+				host: "172.30.1.2",
+				port: 80,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+			access: { kind: "any" },
+			auth: "login",
+		});
+		const audience = saveClient(made.db, T, app, {
+			name: "Immich",
+			policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+			enabled: true,
+		});
+		const person = () =>
+			made.db
+				.select()
+				.from(appPerson)
+				.where(eq(appPerson.kind, "owner"))
+				.get();
+		const keys = () => made.db.select().from(appPassKey).all();
+		/** What one command printed. */
+		const printed = async (...argv: string[]) => {
+			made.out.length = 0;
+			expect(await made.run(...argv), made.err.join("\n")).toBe(EXIT.done);
+			return made.out.join("\n");
+		};
+		const listed = async () =>
+			(
+				JSON.parse(await printed("app-login", "show", "--keys")) as {
+					keys: Record<string, unknown>[];
+				}
+			).keys;
+		const audited = (action: string) =>
+			made.db
+				.select()
+				.from(audit)
+				.all()
+				.filter((r) => r.action === action);
+		return { ...made, audience, person, keys, printed, listed, audited };
+	}
+
+	test("sets the owner's e-mail and name", async () => {
+		const f = await apps();
+		await f.printed(
+			"app-login",
+			"owner",
+			"--email",
+			"sam@example.com",
+			"--name",
+			"Sam Müller",
+		);
+		expect(f.person()).toMatchObject({
+			email: "sam@example.com",
+			displayName: "Sam Müller",
+		});
+		const rows = f.audited("app-login.owner.changed");
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.actor).toBe("cli");
+		expect(JSON.stringify(rows)).not.toContain("sam@example.com");
+	});
+
+	test("leaves the short name to be taken from the install", async () => {
+		const f = await apps();
+		await f.printed("app-login", "owner", "--email", "sam@example.com");
+		expect(f.person()?.updatedAt).toBe(0);
+		nameOwnerPerson(f.db, "sam", T);
+		expect(f.person()?.shortName).toBe("sam");
+		// and once it is set, a change is written down as one
+		await f.printed("app-login", "owner", "--email", "other@example.com");
+		expect(f.person()?.updatedAt).toBe(T + 1000);
+	});
+
+	test("takes no address that is none", async () => {
+		const f = await apps();
+		expect(
+			await f.run("app-login", "owner", "--email", "not an address"),
+		).toBe(EXIT.failed);
+		expect(f.person()?.email).toBeNull();
+		expect(
+			await f.run(
+				"app-login",
+				"owner",
+				"--email",
+				"sam@example.com",
+				"--name",
+				"x".repeat(101),
+			),
+		).toBe(EXIT.failed);
+		expect(f.person()?.email).toBeNull();
+		await f.printed("app-login", "owner", "--email", "sam@example.com");
+		await f.printed("app-login", "owner", "--email", "none");
+		expect(f.person()?.email).toBeNull();
+	});
+
+	test("shows what an app needs", async () => {
+		const f = await apps();
+		const text = await f.printed("app-login", "show");
+		expect(text).toContain("https://login.lab.example.net");
+		expect(text).toContain("/.well-known/jwks.json");
+		expect(text).toContain("X-Neo-Jwt-Assertion");
+		expect(text).toContain("no e-mail set");
+		expect(text).toContain(`immich\taudience ${f.audience}\ttold`);
+		// reading makes no key
+		expect(f.keys()).toEqual([]);
+	});
+
+	test("says where there is no sign-in address", async () => {
+		const f = await apps({ names: false });
+		expect(await f.run("app-login", "show")).toBe(EXIT.failed);
+		expect(f.err.join("\n")).toContain("gateway is not set up");
+	});
+
+	test("prints the public keys and no private part", async () => {
+		const f = await apps();
+		expect(await f.listed()).toEqual([]);
+		await f.printed("app-login", "rotate-key");
+		const keys = await f.listed();
+		expect(keys).toHaveLength(1);
+		expect(keys[0]).not.toHaveProperty("d");
+	});
+
+	test("changes the key, at once with --now", async () => {
+		const f = await apps();
+		await f.printed("app-login", "rotate-key");
+		const [first] = await f.listed();
+		await f.printed("app-login", "rotate-key");
+		expect(await f.listed()).toHaveLength(2);
+		await f.printed("app-login", "rotate-key", "--now");
+		const after = await f.listed();
+		expect(after).toHaveLength(1);
+		expect(after[0]?.kid).not.toBe(first?.kid);
+		const rows = f.audited("app-login.key.rotated");
+		expect(rows).toHaveLength(3);
+		expect(rows.at(-1)?.detail).toEqual({
+			kid: after[0]?.kid,
+			immediately: true,
+		});
+	});
+
+	test("without the key file it changes nothing", async () => {
+		const f = await apps({ keyFile: false });
+		expect(await f.run("app-login", "rotate-key")).toBe(EXIT.failed);
+		expect(f.keys()).toEqual([]);
+		expect(f.audited("app-login.key.rotated")).toEqual([]);
+	});
+
+	test("anything else is the usage text, which lists the three commands", async () => {
+		const f = await apps();
+		for (const argv of [
+			[],
+			["show", "--all"],
+			["owner"],
+			["owner", "--name", "Sam"],
+			["owner", "--email"],
+			["owner", "--email", "a@example.com", "--email", "b@example.com"],
+			["rotate-key", "--later"],
+			["keys"],
+		])
+			expect(await f.run("app-login", ...argv), argv.join(" ")).toBe(
+				EXIT.usage,
+			);
+		for (const command of ["show", "owner", "rotate-key"])
+			expect(f.err[0]).toContain(`app-login ${command}`);
+		expect(f.person()?.email).toBeNull();
 	});
 });
