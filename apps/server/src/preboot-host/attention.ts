@@ -140,9 +140,9 @@ export function prebootAttention(
 		items.push({
 			id: "preboot-build-failed",
 			level: "error",
-			title: "Building the unlock environment failed: do not reboot",
+			title: "The unlock environment is not rebuilt: do not reboot",
 			detail:
-				`It failed with: ${failed}. A reboot is held back until a build passes. Repair that, then press Rebuild now on the Encryption card or run sudo neo-preboot refresh --now.`.slice(
+				`Reason: ${failed}. A reboot is held back until every image is built and passes its check. If something failed, repair it, then press Rebuild now on the Encryption card or run sudo neo-preboot refresh --now.`.slice(
 					0,
 					500,
 				),

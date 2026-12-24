@@ -97,6 +97,6 @@ else
 	info E9 "rebootImpact: $(printf '%s' "$imp" | tr '\n' ' ' | head -c 400)"
 	rb="$("${API[@]}" mutate updates.apt.reboot '{"confirm":"reboot"}' 2>&1 | head -c 800)"
 	info E9 "the reboot button says: $(printf '%s' "$rb" | tr '\n' ' ' | head -c 300)"
-	expect_match E9 "the reboot button refuses and says why" 'Building the unlock environment failed \(an authorized ssh key\)' "$rb"
+	expect_match E9 "the reboot button refuses and says why" 'The unlock environment is not rebuilt \(an authorized ssh key\)' "$rb"
 	# the keys come back after the scenario's reboot test, in kernel-update.sh e9-restore
 fi

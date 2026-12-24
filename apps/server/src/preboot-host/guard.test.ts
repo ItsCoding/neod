@@ -295,7 +295,7 @@ describe("a failed build of the unlock environment holds the reboot back althoug
 		builtAt: 1766300000000,
 	};
 	const expected =
-		"Building the unlock environment failed (an authorized ssh key), so a reboot is held back. Repair that, then run sudo neo-preboot refresh --now";
+		"The unlock environment is not rebuilt (an authorized ssh key), so a reboot is held back. If something failed, repair it, then run sudo neo-preboot refresh --now";
 
 	test("from the files", async () => {
 		const p = await host({

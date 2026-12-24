@@ -28,7 +28,7 @@ export function prebootLockoutCheck(
 			const failed = unlockBuildFailure(s.initramfs);
 			if (failed !== null)
 				problems.push(
-					`building the unlock environment failed (${failed}), so the image in use no longer matches this system: repair that and run sudo neo-preboot refresh --now`,
+					`the unlock environment is not rebuilt (${failed}), so the image in use may not match this system: run sudo neo-preboot refresh --now`,
 				);
 			if (s.sshLogins < 1)
 				problems.push(

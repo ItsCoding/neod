@@ -18,9 +18,9 @@ import { PB_CONF, PB_STATE } from "../preboot/paths.js";
 
 export const REBOOT_INCOMPLETE =
 	"The unlock environment is incomplete: rebooting now would need a keyboard at the box. Run sudo neo-preboot refresh --now";
-/** A build of the unlock environment failed: the kept image would still unlock, but it no longer matches this system. */
+/** A build failed, or has to happen (a rollback): the kept image would still unlock, but it may not match this system. */
 const rebootBuildFailed = (why: string) =>
-	`Building the unlock environment failed (${why}), so a reboot is held back. Repair that, then run sudo neo-preboot refresh --now`;
+	`The unlock environment is not rebuilt (${why}), so a reboot is held back. If something failed, repair it, then run sudo neo-preboot refresh --now`;
 /** The image of the kernel that boots next first (the worse news), then a failed build. */
 function unlockBlocker(
 	pinned: string | null,

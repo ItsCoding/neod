@@ -278,10 +278,11 @@ export function EncryptionCard() {
 					{buildFailed !== null ? (
 						<Banner
 							kind="error"
-							title="Building the unlock environment failed: do not reboot"
+							title="The unlock environment is not rebuilt: do not reboot"
 						>
-							It failed with: {buildFailed}. A reboot is held back until a build
-							passes. Repair that, then press Rebuild now.
+							Reason: {buildFailed}. A reboot is held back until every image is
+							built and passes its check. If something failed, repair it, then
+							press Rebuild now.
 						</Banner>
 					) : null}
 					<InplaceBanners s={s} />

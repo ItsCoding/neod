@@ -168,11 +168,11 @@ A computer **without** disk encryption gets the three boot scripts in its initra
 every script, whatever the hook does). Each of them ends at once without the unlock environment.
 
 If a build fails (for example because no ssh key is left, or the network driver was not found), the old image stays and GRUB keeps booting
-it. The failure and what was missing are written to the check results (`sudo neo-preboot status`), Home shows **"Building the unlock
-environment failed: do not reboot"** and the reboot buttons refuse: the old image would still unlock, but it no longer matches this system.
-Fix the cause and run `sudo neo-preboot refresh --now`; a build whose images pass the check clears the failure. If no image of the kernel that boots next
-passed the check, Home shows **"The unlock environment is incomplete: do not reboot"**: a host whose images are not whole would need a
-keyboard at the box after a reboot.
+it. The failure and what was missing are written to the check results (`sudo neo-preboot status`), Home shows **"The unlock environment is not
+rebuilt: do not reboot"** and the reboot buttons refuse: the old image would still unlock, but it no longer matches this system.
+Fix the cause and run `sudo neo-preboot refresh --now`; a build whose images pass the check clears the failure. A rollback of neod
+shows the same while the images are built again. If no image of the kernel that boots next passed the check, Home shows **"The unlock
+environment is incomplete: do not reboot"**: a host whose images are not whole would need a keyboard at the box after a reboot.
 
 A build that finishes with an image which then fails the check counts as a failed build in the same way, whether a refresh or a system update
 (apt) built it: the reason is recorded, **Rebuild now** reports it with what is missing, and the reboot is held back, also when an older

@@ -381,7 +381,7 @@ describe("EncryptionCard", () => {
 		mount();
 		expect(
 			await screen.findByText(
-				"Building the unlock environment failed: do not reboot",
+				"The unlock environment is not rebuilt: do not reboot",
 			),
 		).toBeTruthy();
 		expect(screen.getByText(/an authorized ssh key/)).toBeTruthy();

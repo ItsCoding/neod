@@ -503,7 +503,7 @@ describe("a failed build of the unlock environment on Home (E9)", () => {
 		expect(items[0]).toMatchObject({
 			id: "preboot-build-failed",
 			level: "error",
-			title: "Building the unlock environment failed: do not reboot",
+			title: "The unlock environment is not rebuilt: do not reboot",
 		});
 		expect(items[0]?.detail).toContain("an authorized ssh key");
 		expect(items[0]?.detail).toContain("sudo neo-preboot refresh --now");
