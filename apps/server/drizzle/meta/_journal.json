@@ -596,6 +596,13 @@
 			"when": 1793500098000,
 			"tag": "0098_app_client_ports",
 			"breakpoints": true
+		},
+		{
+			"idx": 85,
+			"version": "6",
+			"when": 1793500140000,
+			"tag": "0140_note_view",
+			"breakpoints": true
 		}
 	]
 }
