@@ -556,7 +556,7 @@ describe("renames, moves, trash, delete", () => {
 			expect(readFileSync(manifest, "utf8")).toBe(damaged);
 			expect(b.status()).toMatchObject({ pending: 1 });
 			expect(b.status().lastError).toBe(
-				"The backup stopped: its list of files (.neo-backup-manifest.json) could not be read (damaged or half-written). neod tries again. To start a new list, move that file away; no copy is deleted.",
+				`The backup stopped: its list of files (.neo-backup-manifest.json) could not be read (damaged or half-written). neod tries again. To start a new list, move that file away in Files (it is in the share's neo-notes folder; turn on "Show hidden files"); no copy is deleted.`,
 			);
 			// the way out: the file is moved away, the next run starts a new list and keeps the older copy
 			renameSync(manifest, join(dir, "manifest.aside"));
@@ -585,13 +585,32 @@ describe("renames, moves, trash, delete", () => {
 		expect(listing()).toEqual(["First.json"]);
 		expect(b.status()).toMatchObject({ pending: 1 });
 		expect(b.status().lastError).toBe(
-			"The backup stopped: its list of files (.neo-backup-manifest.json) could not be read (EISDIR). neod tries again. To start a new list, move that file away; no copy is deleted.",
+			`The backup stopped: its list of files (.neo-backup-manifest.json) could not be read (EISDIR). neod tries again. To start a new list, move that file away in Files (it is in the share's neo-notes folder; turn on "Show hidden files"); no copy is deleted.`,
 		);
 		rmSync(manifest, { recursive: true });
 		writeFileSync(manifest, kept);
 		await b.flushAll();
 		expect(listing()).toEqual(["Second.json"]);
 		expect(b.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
+	// without a share the folder is neod's own, which Files does not open: the message names the file
+	test("a damaged manifest without a share says where the file is", async () => {
+		rootState = { kind: "local", root };
+		mkdirSync(root, { recursive: true });
+		const manifest = join(root, ".neo-backup-manifest.json");
+		writeFileSync(manifest, "");
+		page("p1", "First");
+		const w = make();
+		w.schedule("p1");
+		await w.flushAll();
+		expect(w.status().lastError).toBe(
+			`The backup stopped: its list of files (.neo-backup-manifest.json) could not be read (damaged or half-written). neod tries again. To start a new list, move ${manifest} away in a root shell on this machine (Files does not open that folder); no copy is deleted.`,
+		);
+		renameSync(manifest, join(dir, "manifest.aside"));
+		await w.flushAll();
+		expect(listing()).toEqual(["First.json"]);
+		w.stop();
 	});
 
 	test("a manifest that names a path outside the root is never followed", async () => {

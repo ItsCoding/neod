@@ -347,7 +347,10 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		}
 	}
 
-	async function loadManifest(root: string): Promise<Manifest> {
+	async function loadManifest(
+		root: string,
+		kind: "nas" | "local",
+	): Promise<Manifest> {
 		if (manifest?.root === root) return manifest.data;
 		let data: Manifest = { version: 1, notes: {} };
 		try {
@@ -362,8 +365,13 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 					error instanceof SyntaxError
 						? "damaged or half-written"
 						: (code ?? messageOf(error));
+				// the owner's way out: Files opens the share, but not neod's own folder
+				const move =
+					kind === "nas"
+						? 'move that file away in Files (it is in the share\'s neo-notes folder; turn on "Show hidden files")'
+						: `move ${join(root, MANIFEST)} away in a root shell on this machine (Files does not open that folder)`;
 				throw new Error(
-					`The backup stopped: its list of files (${MANIFEST}) could not be read (${why}). neod tries again. To start a new list, move that file away; no copy is deleted.`,
+					`The backup stopped: its list of files (${MANIFEST}) could not be read (${why}). neod tries again. To start a new list, ${move}; no copy is deleted.`,
 				);
 			}
 		}
@@ -584,7 +592,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			throw new Error(resolved.warning ?? "The notes storage is not available");
 		const root = resolved.root;
 		await ensureDirs(resolved);
-		const data = await loadManifest(root);
+		const data = await loadManifest(root, resolved.kind);
 		let dirty = false;
 		if (reconcile) {
 			reconcile = false;
