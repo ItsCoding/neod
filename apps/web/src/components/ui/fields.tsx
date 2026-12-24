@@ -202,12 +202,15 @@ export const Radio = (props: Omit<ComponentProps<typeof Choice>, "kind">) => (
 /** Selectable cards (radio group), e.g. stack source: inline / directory / git. */
 export function RadioCards({
 	name,
+	label,
 	options,
 	value,
 	defaultValue,
 	onValueChange,
 }: {
 	name: string;
+	/** The group's accessible name, where no heading stands above it. */
+	label?: string;
 	options: {
 		value: string;
 		title: string;
@@ -225,7 +228,7 @@ export function RadioCards({
 		onValueChange,
 	);
 	return (
-		<div className="rcards" role="radiogroup">
+		<div className="rcards" role="radiogroup" aria-label={label}>
 			{options.map((o) => (
 				<label className="rcard" key={o.value}>
 					<input

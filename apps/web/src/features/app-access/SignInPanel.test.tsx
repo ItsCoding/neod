@@ -1,0 +1,487 @@
+import type { SignInSet, VisitorCheck } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { confirmRequiredError, trpcError } from "@/test/errors";
+import { address, list, policy, ROUTE, visitorCheck } from "./fixtures";
+import type { Address } from "./model";
+import { SignInDialog } from "./SignInDialog";
+
+const mocks = vi.hoisted(() => ({
+	features: vi.fn(),
+	get: vi.fn(),
+	list: vi.fn(),
+	set: vi.fn(),
+	check: vi.fn(),
+	applyNow: vi.fn(),
+	confirm: vi.fn(),
+	totp: vi.fn(),
+	status: vi.fn(),
+}));
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		features: { list: { query: mocks.features } },
+		totp: { status: { query: mocks.totp } },
+		auth: {
+			confirm: { mutate: mocks.confirm },
+			status: { query: mocks.status },
+		},
+		network: {
+			gateway: {
+				applyNow: { mutate: mocks.applyNow },
+				route: {
+					get: { query: mocks.get },
+					list: { query: mocks.list },
+					set: { mutate: mocks.set },
+					check: { mutate: mocks.check },
+				},
+			},
+		},
+	},
+}));
+
+/** What the server stores for the address. */
+let stored: Address;
+
+/** A server that asks for the password before it takes a `widen`. */
+function serverTakes(body: SignInSet) {
+	if (body.widen && mocks.confirm.mock.calls.length === 0)
+		return Promise.reject(confirmRequiredError());
+	stored = {
+		...stored,
+		auth: body.auth,
+		policy: body.auth === "login" ? (body.policy ?? stored.policy) : null,
+		runs: body.auth,
+		live: true,
+	};
+	return Promise.resolve(stored);
+}
+
+beforeEach(() => {
+	stored = address();
+	mocks.features.mockReset().mockResolvedValue(["app-login", "gateway"]);
+	mocks.get.mockReset().mockImplementation(async () => stored);
+	mocks.list.mockReset().mockImplementation(async () => list(stored));
+	mocks.set.mockReset().mockImplementation(serverTakes);
+	mocks.check.mockReset();
+	mocks.applyNow
+		.mockReset()
+		.mockResolvedValue({ ok: true, changed: true, message: null });
+	mocks.confirm.mockReset().mockResolvedValue({ csrfToken: "c" });
+	mocks.totp.mockReset().mockResolvedValue({ enabled: false });
+	mocks.status.mockReset().mockResolvedValue({ network: "lan" });
+});
+
+/** The dialog as a page holds it: closing it unmounts it. */
+function Held({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
+	const [isOpen, setOpen] = useState(true);
+	return (
+		<SignInDialog
+			routeId={ROUTE}
+			open={isOpen}
+			onOpenChange={(next) => {
+				onOpenChange(next);
+				setOpen(next);
+			}}
+		/>
+	);
+}
+
+function open() {
+	const onOpenChange = vi.fn();
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	const view = render(
+		<QueryClientProvider client={client}>
+			<ToastProvider>
+				<ConfirmProvider>
+					<Held onOpenChange={onOpenChange} />
+				</ConfirmProvider>
+			</ToastProvider>
+		</QueryClientProvider>,
+	);
+	return { ...view, client, onOpenChange, user: userEvent.setup() };
+}
+
+afterEach(() => {
+	for (const fold of document.querySelectorAll("body > details")) fold.remove();
+});
+
+const dialog = () => screen.findByRole("dialog", { name: "Edit spotify" });
+const choice = (title: string) =>
+	screen.findByRole("radio", { name: new RegExp(title) });
+const toggle = (name: string) =>
+	screen.getByRole("switch", { name }) as HTMLInputElement;
+const save = () =>
+	screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement;
+const confirmDialog = () =>
+	screen.findByRole("dialog", { name: "Confirm it's you" });
+
+async function confirmWithPassword(user: ReturnType<typeof userEvent.setup>) {
+	await user.type(await screen.findByLabelText("Password"), "pw");
+	await user.click(screen.getByRole("button", { name: "Confirm" }));
+}
+
+describe("SignInDialog", () => {
+	it("shows the three choices with the approved words", async () => {
+		open();
+		const box = await dialog();
+		expect(
+			within(box).getByText("spotify.lab.example.com · Private network"),
+		).toBeTruthy();
+		const group = within(box).getByRole("radiogroup", { name: "Sign-in" });
+		expect(
+			within(group)
+				.getAllByRole("radio")
+				.map((r) => r.closest("label")?.querySelector("b")?.textContent),
+		).toEqual([
+			"No sign-in at neod",
+			"Sign in with neod",
+			"Only in the neod desktop",
+		]);
+		expect(
+			((await choice("Sign in with neod")) as HTMLInputElement).checked,
+		).toBe(true);
+		expect(within(box).getByText("Who gets in")).toBeTruthy();
+		expect(
+			within(box).getByText("The owner of this server, always."),
+		).toBeTruthy();
+	});
+
+	it("shows what opening does and asks for the password with the same lines", async () => {
+		const { user, onOpenChange } = open();
+		await user.click(await choice("No sign-in at neod"));
+		expect(screen.getByText("This opens things up")).toBeTruthy();
+		expect(screen.getByText("Saving asks for your password.")).toBeTruthy();
+		await user.click(save());
+		const confirm = await confirmDialog();
+		expect(
+			within(confirm)
+				.getAllByRole("listitem")
+				.map((li) => li.textContent),
+		).toEqual([
+			"spotify becomes open to anyone who can reach spotify.lab.example.com: every device on your home network and on Tailscale. No sign-in at neod.",
+		]);
+		await confirmWithPassword(user);
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(mocks.set).toHaveBeenCalledTimes(2);
+		expect(mocks.set).toHaveBeenLastCalledWith({
+			id: ROUTE,
+			auth: "none",
+			widen: true,
+		});
+		expect(await screen.findByText("Works at the next request.")).toBeTruthy();
+	});
+
+	it("cancelling the password keeps the dialog and saves nothing", async () => {
+		const { user, onOpenChange } = open();
+		await user.click(await choice("No sign-in at neod"));
+		await user.click(save());
+		const confirm = await confirmDialog();
+		await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(confirm.isConnected).toBe(false));
+		expect(mocks.set).toHaveBeenCalledTimes(1);
+		expect(stored.auth).toBe("login");
+		expect(onOpenChange).not.toHaveBeenCalled();
+		expect(screen.queryByText("Not saved")).toBeNull();
+		expect(
+			((await choice("No sign-in at neod")) as HTMLInputElement).checked,
+		).toBe(true);
+	});
+
+	it("shows a refusal in the server's words and does not send it again", async () => {
+		mocks.set
+			.mockReset()
+			.mockRejectedValue(
+				trpcError(
+					"neod cannot offer a sign-in: it has no certificate yet. Set up the names under Settings, Network.",
+					"BAD_REQUEST",
+				),
+			);
+		stored = address({ auth: "none", policy: null, runs: "none" });
+		const { user, onOpenChange } = open();
+		await user.click(await choice("Sign in with neod"));
+		await user.click(save());
+		expect(await screen.findByText(/it has no certificate yet/)).toBeTruthy();
+		expect(mocks.set).toHaveBeenCalledTimes(1);
+		expect(mocks.set.mock.calls[0]?.[0]).not.toHaveProperty("widen");
+		expect(onOpenChange).not.toHaveBeenCalled();
+	});
+
+	it("shows an address changed somewhere else again and saves nothing", async () => {
+		const { user, onOpenChange } = open();
+		await user.click(
+			await screen.findByRole("switch", { name: "Only after a passkey" }),
+		);
+		stored = address({ auth: "neo", policy: null, runs: "neo" });
+		await user.click(save());
+		expect(
+			await screen.findByText(
+				"This address was changed somewhere else. Look again before you save.",
+			),
+		).toBeTruthy();
+		expect(mocks.set).not.toHaveBeenCalled();
+		expect(onOpenChange).not.toHaveBeenCalled();
+		expect(
+			((await choice("Only in the neod desktop")) as HTMLInputElement).checked,
+		).toBe(true);
+	});
+
+	it("looks again after the password, and sends nothing if the address changed meanwhile", async () => {
+		const { user } = open();
+		await user.click(await choice("No sign-in at neod"));
+		await user.click(save());
+		await confirmDialog();
+		stored = address({ policy: policy({ require: "passkey" }) });
+		await confirmWithPassword(user);
+		expect(await screen.findByText(/changed somewhere else/)).toBeTruthy();
+		expect(mocks.set).toHaveBeenCalledTimes(1);
+		expect(stored.auth).toBe("login");
+	});
+
+	it("narrowing saves without the password and without widen", async () => {
+		const { user, onOpenChange } = open();
+		await user.click(
+			await screen.findByRole("switch", { name: "Only after a passkey" }),
+		);
+		await user.click(save());
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(mocks.set).toHaveBeenCalledTimes(1);
+		expect(mocks.set).toHaveBeenCalledWith({
+			id: ROUTE,
+			auth: "login",
+			policy: policy({ require: "passkey" }),
+		});
+	});
+
+	it("a save that changes nothing sends nothing", async () => {
+		const { user, onOpenChange } = open();
+		await dialog();
+		await waitFor(() => expect(save().disabled).toBe(false));
+		await user.click(save());
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(mocks.set).not.toHaveBeenCalled();
+	});
+
+	it("a direct port blocks telling and offers to show it", async () => {
+		stored = address({ ports: { seen: true, direct: [2342] } });
+		const port = document.createElement("details");
+		port.innerHTML =
+			'<summary>Direct port access (advanced)</summary><label><input type="checkbox" role="switch"><span class="sr-only">Direct port access</span></label>';
+		document.body.append(port);
+		const { user, onOpenChange } = open();
+		await dialog();
+		expect(
+			await screen.findByText("neod can’t tell this app yet"),
+		).toBeTruthy();
+		expect(screen.getByText(/also has a direct port \(2342\)/)).toBeTruthy();
+		expect(toggle("Tell the app who signed in").disabled).toBe(true);
+		await user.click(
+			screen.getByRole("button", { name: "Show the direct port" }),
+		);
+		expect(onOpenChange).toHaveBeenCalledWith(false);
+		await waitFor(() => expect(port.open).toBe(true));
+		await waitFor(() =>
+			expect(document.activeElement).toBe(port.querySelector("input")),
+		);
+	});
+
+	it("says where the direct port is when this page has no switch for it", async () => {
+		stored = address({ ports: { seen: true, direct: [2342] } });
+		const { user, onOpenChange } = open();
+		await user.click(
+			await screen.findByRole("button", { name: "Show the direct port" }),
+		);
+		expect(
+			screen.getByText(/under Publishing of the stack, Direct port access/),
+		).toBeTruthy();
+		expect(onOpenChange).not.toHaveBeenCalled();
+	});
+
+	it("telling can be switched off while a direct port holds it back", async () => {
+		stored = address({
+			ports: { seen: true, direct: [2342] },
+			identity: "held-direct-port",
+			policy: policy({ tellApp: true }),
+		});
+		const { user } = open();
+		await dialog();
+		await screen.findByText(/Until then neod refuses spotify/);
+		const tell = toggle("Tell the app who signed in");
+		expect(tell.checked).toBe(true);
+		expect(tell.disabled).toBe(false);
+		await user.click(tell);
+		await user.click(save());
+		await waitFor(() => expect(mocks.set).toHaveBeenCalledTimes(1));
+		expect(mocks.set.mock.calls[0]?.[0].policy.tellApp).toBe(false);
+	});
+
+	it("a machine needs the tick before telling can be saved", async () => {
+		stored = address({
+			label: "spotify",
+			owner: { kind: "machine", uuid: "0".repeat(32) },
+			ports: { seen: false, direct: [] },
+		});
+		const { user } = open();
+		await dialog();
+		await user.click(
+			await screen.findByRole("switch", { name: "Tell the app who signed in" }),
+		);
+		expect(screen.getByText(/It runs in a virtual machine/)).toBeTruthy();
+		expect(screen.getByText("Tick the box to save")).toBeTruthy();
+		expect(save().disabled).toBe(true);
+		await user.click(
+			screen.getByRole("checkbox", {
+				name: "I have checked that spotify is reachable only through this address",
+			}),
+		);
+		expect(save().disabled).toBe(false);
+		await user.click(save());
+		await waitFor(() => expect(mocks.set).toHaveBeenCalledTimes(1));
+		expect(mocks.set.mock.calls[0]?.[0]).toMatchObject({
+			confirmUnknown: true,
+		});
+	});
+
+	it("shows the pass details only when both are known", async () => {
+		stored = address({ clientId: null });
+		const { user } = open();
+		await user.click(
+			await screen.findByRole("switch", { name: "Tell the app who signed in" }),
+		);
+		expect(screen.getByText("What the app gets, for example:")).toBeTruthy();
+		expect(screen.queryByText("For people building an app")).toBeNull();
+	});
+
+	it("home network and telling disable each other", async () => {
+		const { user } = open();
+		await dialog();
+		const home = () => toggle("No sign-in from your home network");
+		const tell = () => toggle("Tell the app who signed in");
+		await user.click(
+			await screen.findByRole("switch", { name: "Tell the app who signed in" }),
+		);
+		expect(home().disabled).toBe(true);
+		await user.click(tell());
+		await user.click(home());
+		expect(tell().disabled).toBe(true);
+		expect(
+			screen.getByText("At home, the guests you chose don’t matter"),
+		).toBeTruthy();
+	});
+
+	it("offers the phone presets with their paths and says they skip the sign-in", async () => {
+		const { user } = open();
+		await dialog();
+		await user.click(await screen.findByText("Apps on phones"));
+		await user.selectOptions(
+			screen.getByLabelText("Let apps through"),
+			"nextcloud",
+		);
+		expect(screen.getByText("/index.php/login/v2/*")).toBeTruthy();
+		expect(screen.getByText("These paths skip neod’s sign-in")).toBeTruthy();
+		await user.selectOptions(
+			screen.getByLabelText("Let apps through"),
+			"custom",
+		);
+		await user.type(screen.getByLabelText("Paths"), "/*");
+		expect(screen.getByText("That would open the whole app")).toBeTruthy();
+		await user.click(save());
+		expect(mocks.set).not.toHaveBeenCalled();
+	});
+
+	it("says the second sentence without sign-in only when the gateway runs none", async () => {
+		stored = address({ live: false, runs: "none" });
+		const first = open();
+		expect(await screen.findByText("Saved but not live yet")).toBeTruthy();
+		expect(screen.getByText("without neod’s sign-in")).toBeTruthy();
+		first.unmount();
+
+		stored = address({ live: false, runs: "neo" });
+		open();
+		expect(await screen.findByText("Saved but not live yet")).toBeTruthy();
+		expect(screen.queryByText("without neod’s sign-in")).toBeNull();
+	});
+
+	it("applies the stored settings again without sending the draft", async () => {
+		stored = address({ live: false, runs: "none" });
+		const { user } = open();
+		await user.click(await choice("Only in the neod desktop"));
+		await user.click(screen.getByRole("button", { name: "Apply again" }));
+		await waitFor(() => expect(mocks.applyNow).toHaveBeenCalledTimes(1));
+		expect(mocks.set).not.toHaveBeenCalled();
+	});
+
+	it("goes on from what is stored when a save could not go live", async () => {
+		mocks.set.mockReset().mockImplementation(async (body: SignInSet) => {
+			stored = {
+				...stored,
+				auth: body.auth,
+				policy: body.policy ?? null,
+				live: false,
+			};
+			throw trpcError(
+				"Saved, but the gateway could not apply it yet",
+				"UNAVAILABLE",
+			);
+		});
+		stored = address({ auth: "none", policy: null, runs: "none" });
+		const { user } = open();
+		await user.click(await choice("Sign in with neod"));
+		await user.click(save());
+		expect(await screen.findByText("Saved but not live yet")).toBeTruthy();
+		expect(screen.getByText(/could not apply it yet/)).toBeTruthy();
+		// what was stored is not "changed somewhere else"
+		mocks.set.mockImplementation(serverTakes);
+		await user.click(save());
+		await waitFor(() => expect(mocks.set).toHaveBeenCalledTimes(2));
+		expect(screen.queryByText(/changed somewhere else/)).toBeNull();
+	});
+
+	it("shows one row per probe and the direct port, and says it checks what is saved", async () => {
+		stored = address({ ports: { seen: true, direct: [2342] } });
+		const probes: VisitorCheck["probes"] = [
+			{ from: "lan", path: "/", status: 302, outcome: "sign-in" },
+			{ from: "tailscale", path: "/", status: 302, outcome: "sign-in" },
+		];
+		mocks.check.mockResolvedValue(visitorCheck(probes));
+		const { user } = open();
+		await user.click(
+			await screen.findByRole("switch", { name: "Only after a passkey" }),
+		);
+		expect(
+			screen.getByText(
+				"It checks what is saved now, not the changes you have not saved.",
+			),
+		).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Check" }));
+		expect(await screen.findByText("Not protected")).toBeTruthy();
+		expect(screen.getAllByText("neod’s sign-in page")).toHaveLength(2);
+		expect(screen.getByText("Direct port 2342")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+		expect(mocks.check).toHaveBeenCalledWith({ id: ROUTE });
+		expect(mocks.set).not.toHaveBeenCalled();
+	});
+
+	it("says why the settings could not be read", async () => {
+		mocks.get
+			.mockReset()
+			.mockRejectedValue(trpcError("No such address", "NOT_FOUND"));
+		open();
+		expect(await screen.findByText("No such address")).toBeTruthy();
+		expect(save().disabled).toBe(true);
+	});
+
+	it("passes axe", async () => {
+		open();
+		const box = await dialog();
+		await within(box).findByText("Who gets in");
+		expect((await axe(box)).violations).toEqual([]);
+	});
+});
