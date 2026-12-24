@@ -2,9 +2,11 @@ import type { IsoImage, JobView, NasMount, NasSetting } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { trpcError } from "@/test/errors";
+import { keptApp } from "@/test/kept-app";
 import { AddImageDialog } from "./AddImageDialog";
 import { nameFromUrl } from "./UrlPanel";
 
@@ -63,7 +65,10 @@ const view = (over: Partial<JobView>): JobView => ({
 	...over,
 });
 
-function renderDialog(onClose = vi.fn()) {
+function renderDialog(
+	onClose = vi.fn(),
+	wrapper?: (props: { children: ReactNode }) => ReactNode,
+) {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 	});
@@ -71,6 +76,7 @@ function renderDialog(onClose = vi.fn()) {
 		<QueryClientProvider client={queryClient}>
 			<AddImageDialog onClose={onClose} />
 		</QueryClientProvider>,
+		{ wrapper },
 	);
 	return { onClose, queryClient };
 }
@@ -144,9 +150,9 @@ describe("Add image tabs", () => {
 });
 
 describe("From URL", () => {
-	async function open() {
+	async function open(wrapper?: (props: { children: ReactNode }) => ReactNode) {
 		const user = userEvent.setup();
-		const { onClose, queryClient } = renderDialog();
+		const { onClose, queryClient } = renderDialog(vi.fn(), wrapper);
 		await user.click(await screen.findByRole("tab", { name: "From URL" }));
 		return { user, onClose, queryClient };
 	}
@@ -229,6 +235,21 @@ describe("From URL", () => {
 		await waitFor(() =>
 			expect(invalidate).toHaveBeenCalledWith({ queryKey: ["iso", "list"] }),
 		);
+	});
+
+	// the download goes on without the page: a link or a tab loses nothing, only the progress leaves the screen
+	it("keeps its app for a running download without standing in the way of leaving it", async () => {
+		const { Kept, held, blocks } = keptApp();
+		const { user } = await open(Kept);
+		await user.type(
+			screen.getByLabelText("Address"),
+			"https://example.org/x.iso",
+		);
+		await user.click(screen.getByRole("button", { name: "Download" }));
+		await waitFor(() => expect(observer).toBeDefined());
+		act(() => observer?.onData(view({})));
+		await waitFor(() => expect(held()).toBe(true));
+		expect(blocks()).toBe(false);
 	});
 
 	it("cancels a running download", async () => {
