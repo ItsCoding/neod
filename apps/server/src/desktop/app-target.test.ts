@@ -475,6 +475,39 @@ describe("AppTargets.resolve", () => {
 		});
 	});
 
+	// the start gives up waiting for its read of the networks, so that read can fail after a later one has answered
+	test("a read that fails late keeps what a newer one found", async () => {
+		const net: NetworkRecord = {
+			id: "n1",
+			name: "mynet",
+			driver: "bridge",
+			internal: false,
+			subnets: [{ subnet: "10.77.0.0/24", gateway: null }],
+			labels: {},
+			containers: [],
+		};
+		let asked = 0;
+		let failFirst = (_error: Error) => {};
+		const t = new AppTargets({
+			ownAddresses: () => [],
+			interfaces: () => [],
+			docker: {
+				networks: async () => {
+					asked += 1;
+					if (asked > 1) return [net];
+					return new Promise<NetworkRecord[]>((_, reject) => {
+						failFirst = reject;
+					});
+				},
+			},
+		});
+		const first = t.refresh();
+		await t.refresh();
+		failFirst(new Error("docker did not finish in time"));
+		await first;
+		expect(() => t.check("10.77.0.5")).toThrow(/Docker network/);
+	});
+
 	test("the first check is strict before any refresh: docker0's default bridge and neod's networks are known at once", () => {
 		const t = targets();
 		expect(() => t.check("172.17.5.5")).toThrow(/Docker network/);

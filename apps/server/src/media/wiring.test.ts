@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { fixtureProbe } from "./fixtures.js";
+import { jobCtx } from "./test-support.js";
 import { verdictOf } from "./tv-profile.js";
 import { createMedia, pinned } from "./wiring.js";
 
@@ -65,6 +66,9 @@ function rig(
 	const configCalls: ComposeProject[] = [];
 	const projectCalls: string[] = [];
 	const removed: string[] = [];
+	/** Set: the removal of leftover containers ends only when this does. */
+	const slowRemoval: { until?: Promise<void> } = {};
+	const jobImpls = new Map<string, { run(ctx: unknown): Promise<unknown> }>();
 	const failStart = { value: "" };
 	const media = createMedia({
 		db,
@@ -79,12 +83,19 @@ function rig(
 				},
 				removeLabelled: async (l: string) => {
 					removed.push(l);
+					await slowRemoval.until;
 					return 0;
 				},
 			},
 		} as never,
 		jobs: {
-			register: (impl: { kind: string }) => registered.push(impl.kind),
+			register: (impl: {
+				kind: string;
+				run(ctx: unknown): Promise<unknown>;
+			}) => {
+				registered.push(impl.kind);
+				jobImpls.set(impl.kind, impl);
+			},
 			start: async (kind: string, params: unknown) => {
 				started.push({ kind, params });
 				if (failStart.value) throw new Error(failStart.value);
@@ -123,6 +134,8 @@ function rig(
 		configCalls,
 		projectCalls,
 		removed,
+		slowRemoval,
+		jobImpls,
 		failStart,
 		tick: (ms: number) => {
 			now += ms;
@@ -345,5 +358,26 @@ describe("createMedia", () => {
 		expect(t.removed).toEqual(["dev.neo.media=1"]);
 		t.media.stop();
 		expect(t.listeners).toHaveLength(0);
+	});
+});
+
+describe("a conversion while the leftover containers of a stopped neod are still being removed", () => {
+	// the removal asks for every media container by label: run beside a conversion it would take that one's ffmpeg too
+	test("starts its work only after them", async () => {
+		const t = rig();
+		let release = () => {};
+		t.slowRemoval.until = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const starting = t.media.start();
+		const run = t.jobImpls
+			.get("media.tv-version")
+			?.run(jobCtx({ stack: "jellyfin" }).ctx);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(t.configCalls).toHaveLength(0);
+		release();
+		await Promise.all([starting, run]);
+		expect(t.configCalls).toHaveLength(1);
+		t.media.stop();
 	});
 });

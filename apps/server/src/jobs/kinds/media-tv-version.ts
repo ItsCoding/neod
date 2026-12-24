@@ -220,6 +220,7 @@ export function createMediaTvVersionJob(getDeps: () => MediaDeps) {
 			ctx.signal.addEventListener("abort", winding, { once: true });
 			if (ctx.signal.aborted) winding();
 			try {
+				await deps.leftoversGone?.();
 				const svc = await deps.serviceOf(stack);
 				if (!svc) throw new Error(`${stack} has no Jellyfin service`);
 				const base: MediaRunBase = {

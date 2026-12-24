@@ -21,6 +21,11 @@ export interface MediaDeps {
 	 */
 	winding?: Set<string>;
 	/**
+	 * Resolves when the containers a stopped neod left behind are gone. That removal goes by the label alone, so a conversion
+	 * waits for it before it starts one of its own. Absent: nothing is left over (tests).
+	 */
+	leftoversGone?(): Promise<void>;
+	/**
 	 * Whether the folder of a bind is there to be touched: its NAS share is mounted and it answers a stat. Only the start-up `.part`
 	 * sweep asks (a hard NFS mount that does not answer must never block it for long). Absent: always ready (tests).
 	 */
