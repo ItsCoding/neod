@@ -24,6 +24,21 @@ export function previewSiblings(dir: string, entries: FileEntry[]): string[] {
 		.map((entry) => joinPath(dir, entry.name));
 }
 
+/**
+ * Opens a new tab now (inside the click), so it is not taken for a pop-up; the address follows when it is known. Null where
+ * the browser gives none.
+ */
+export function reserveTab(): Window | null {
+	try {
+		const tab = window.open("about:blank", "_blank");
+		// What loads in it must have no handle on neo's page.
+		if (tab) tab.opener = null;
+		return tab;
+	} catch {
+		return null;
+	}
+}
+
 /** Opens `href` in a new tab. Not `noreferrer`: the server's gate needs the referrer of a plain link. */
 export function openInTab(href: string): void {
 	const link = document.createElement("a");
