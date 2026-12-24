@@ -27,6 +27,9 @@ export type DbAnswer = {
 export const questionKey = (q: DbQuestion): string =>
 	JSON.stringify([q.viewId, q.filter, q.sorts, q.search.trim(), q.extra]);
 
+/** Every letter of a search is a question of its own: only the last answers are kept. */
+const ANSWERS = 20;
+
 export class ReadAnswers {
 	private answers = new Map<string, DbAnswer>();
 	private whole: DbEntry[] | null = null;
@@ -40,7 +43,13 @@ export class ReadAnswers {
 			this.whole = null;
 			this.rev = rev;
 		}
-		this.answers.set(questionKey(question), answer);
+		const key = questionKey(question);
+		this.answers.delete(key);
+		this.answers.set(key, answer);
+		for (const old of this.answers.keys()) {
+			if (this.answers.size <= ANSWERS) break;
+			this.answers.delete(old);
+		}
 		if (answer.page.next === null && answer.list.length === live)
 			this.whole = answer.list;
 	}
