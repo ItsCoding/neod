@@ -242,6 +242,7 @@ import { MCP_PATH, registerMcpRoute } from "./mcp/route.js";
 import { createMedia } from "./media/wiring.js";
 import { MetricsService } from "./metrics/service.js";
 import { createNetflows } from "./netflows/wiring.js";
+import { notesBackupAttention } from "./notes/attention.js";
 import { registerNotesFiles } from "./notes/attachments-route.js";
 import { createNotesBindControl } from "./notes/bind.js";
 import {
@@ -2473,6 +2474,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		}
 		// Everything is looked at once after a start: unchanged notes are skipped by their hash, files that went missing come back.
 		app.addHook("onReady", async () => notesFiles.backup.scheduleAll());
+		// a backup that has not got through for a while is on Home, like the other failing backups
+		attentionSources.push(() =>
+			notesBackupAttention(notesFiles.backup, deps.clock()),
+		);
 		// The last changes are written before the storage service stops (hooks run in reverse order, this one is added later).
 		const sweeper = startSweeper(notesFiles.attachments, {
 			onError: (what, error) => failed(what)(error),

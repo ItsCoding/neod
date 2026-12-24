@@ -118,6 +118,8 @@ export interface BackupWriter {
 	/** Resolves when no export is running or queued. */
 	whenIdle(): Promise<void>;
 	status(): NotesBackupStatus;
+	/** Since when every run has left something not backed up; null when the last one got everything through. */
+	failingSince(): number | null;
 	/** Cancels the timers (pending notes stay in memory only). */
 	stop(): void;
 }
@@ -363,6 +365,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	/** The pages that failed in the last run, and whether that run could not go through at all. */
 	let failing = new Set<string>();
 	let down = false;
+	let failingSince: number | null = null;
 	/** Set by `scheduleAll`: the next run also removes the copies of notes that no longer exist (see `runBatch`). */
 	let reconcile = false;
 	let tail: Promise<unknown> = Promise.resolve();
@@ -1180,6 +1183,9 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		inflight = new Set();
 		failing = new Set(errors.keys());
 		for (const id of errors.keys()) pending.add(id);
+		// a page that cannot be a backup at all counts too: the status line calls that failing
+		if (errors.size === 0 && skipped.size === 0) failingSince = null;
+		else failingSince ??= deps.clock();
 		if (errors.size === 0) {
 			lastOk = deps.clock();
 			lastError = null;
@@ -1248,6 +1254,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 				await seen;
 			} while (seen !== tail);
 		},
+		failingSince: () => failingSince,
 		status() {
 			const first = skipped.values().next().value;
 			return {
