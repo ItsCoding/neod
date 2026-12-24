@@ -85,9 +85,10 @@ export const SVC_COOKIE = "__Host-neo_svc";
 /** The path prefix on a desktop-only host that belongs to neo's listener and never reaches the app. */
 export const SVC_WELL_KNOWN = "/.well-known/neo-desktop/";
 /**
- * What Caddy itself takes of request headers. Its own limit (about 20 KiB) is used up by the cookies of a few neighbour
- * apps, and it refuses with a bare line no browser gets past. This is more than one browser holds for a domain, so the
- * panel and the sign-in host, which take 64 KiB, are the ones that refuse, with a page that removes neod's cookies.
+ * What the private listener takes of request headers. Caddy's own limit (about 20 KiB) is used up by the cookies of a few
+ * neighbour apps, and it refuses with a bare line no browser gets past. This is more than one browser holds for a domain,
+ * so the panel and the sign-in host, which take 64 KiB, are the ones that refuse, with a page that removes neod's cookies.
+ * The tunnel's server keeps Caddy's limit: what comes from the Internet is not given more room.
  */
 const MAX_HEADER_BYTES = 1024 * 1024;
 
@@ -732,7 +733,6 @@ function tunnelServer(
 		}));
 	return {
 		listen: [`127.0.0.1:${tunnel.port}`],
-		max_header_bytes: MAX_HEADER_BYTES,
 		automatic_https: { disable: true },
 		trusted_proxies: { source: "static", ranges: ["127.0.0.1/32", "::1/128"] },
 		client_ip_headers: ["Cf-Connecting-Ip"],

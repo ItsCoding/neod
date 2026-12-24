@@ -312,7 +312,6 @@
 				},
 				"tunnel": {
 					"listen": ["127.0.0.1:8444"],
-					"max_header_bytes": 1048576,
 					"automatic_https": {
 						"disable": true
 					},

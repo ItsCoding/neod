@@ -325,6 +325,36 @@ describe.skipIf(skipRealHost)(
 			expect(cookiesIn(lines)).toContain("CF_Authorization=a");
 		});
 
+		it("large headers: the private listener takes them, the tunnel's server keeps Caddy's own limit", () => {
+			const cookie = ["-H", `Cookie: c=${"x".repeat(40_000)}`, "--http1.1"];
+			const status = (url: string, extra: string[]) =>
+				run([
+					"curl",
+					"-sk",
+					"--noproxy",
+					"*",
+					"-o",
+					"/dev/null",
+					"-w",
+					"%{http_code}",
+					...cookie,
+					...extra,
+					url,
+				]).out.trim();
+			expect(
+				status("https://open.lab.example.test/", [
+					"--resolve",
+					"open.lab.example.test:443:127.0.0.1",
+				]),
+			).toBe("200");
+			expect(
+				status(`http://127.0.0.1:${TUNNEL_PORT}/`, [
+					"-H",
+					"Host: open.example.com",
+				]),
+			).toBe("431");
+		});
+
 		it("tunnel, the panel: the same, and its page's headers stay", () => {
 			const lines = tunnel("neo.example.com");
 			expect(has(lines, "X-Neo-Csrf")).toBe(true);

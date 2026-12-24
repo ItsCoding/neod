@@ -251,15 +251,31 @@ describe("Strict-Transport-Security", () => {
 });
 
 describe("large headers", () => {
-	// Cloudflare and Caddy would otherwise answer before neod can: Caddy's own limit is about 20 KiB, with a bare line.
-	test("Caddy takes more than a browser holds for one domain, so neod is the one to refuse, with its page", () => {
+	// Caddy's own limit is about 20 KiB, refused with a bare line, before neod can answer.
+	test("the private listener takes more than a browser holds for one domain, so neod refuses, with its page", () => {
 		const { appLogin: _, ...without } = input;
-		for (const config of [input, without]) {
-			const built = servers(buildCaddyConfig(config));
-			for (const server of ["internal", "tunnel"])
-				expect(built[server].max_header_bytes).toBeGreaterThanOrEqual(
-					180 * 4096,
-				);
-		}
+		for (const config of [input, without])
+			expect(
+				servers(buildCaddyConfig(config)).internal.max_header_bytes,
+			).toBeGreaterThanOrEqual(180 * 4096);
+	});
+
+	test("every other server of Caddy, the tunnel's above all, keeps its own limit", () => {
+		const config = buildCaddyConfig({
+			...input,
+			sleep: {
+				wakerSocket: "/run/neo/waker.sock",
+				logPort: 8093,
+				markerDir: "/run/neo-caddy/sleep",
+				heartbeatSocket: "/run/neo-caddy/heartbeat.sock",
+				routes: new Map(),
+			},
+		});
+		const built = servers(config);
+		const others = Object.keys(built).filter((name) => name !== "internal");
+		expect(others).toContain("tunnel");
+		for (const name of others)
+			expect(built[name], name).not.toHaveProperty("max_header_bytes");
+		expect(JSON.stringify(config).match(/max_header_bytes/g)).toHaveLength(1);
 	});
 });
