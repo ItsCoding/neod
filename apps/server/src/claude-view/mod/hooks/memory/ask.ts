@@ -16,6 +16,7 @@ import {
 	forgetCursors,
 	HOLD_MS,
 	identify,
+	inside,
 	isHeld,
 	loadProjects,
 	mayLeave,
@@ -401,13 +402,17 @@ async function record(
 	let localId: string | undefined;
 	await updateProjects($, (all) => {
 		let mine = Object.values(all).find((p) => p.key === identity.key);
-		// a folder belongs to one project at a time, also when its new one is not asked about here
 		const here = new Set(identity.roots.map(normalPath));
-		for (const other of Object.values(all))
-			if (other !== mine)
-				other.roots = other.roots.filter((r) => !here.has(normalPath(r)));
-		if (!mine) {
-			if (!create) return;
+		// a folder of its own inside a recorded one is noted also where nobody can be asked (a renamed folder that was
+		// answered No, say): unanswered, it does not go with the outer one's Yes
+		const inner = Object.values(all).some((p) =>
+			p.roots.some((root) =>
+				identity.roots.some(
+					(r) => inside(r, root) && normalPath(r) !== normalPath(root),
+				),
+			),
+		);
+		if (!mine && (create || inner)) {
 			mine = {
 				...identity,
 				localId: randomId(),
@@ -422,6 +427,12 @@ async function record(
 			};
 			all[mine.localId] = mine;
 		}
+		// a folder belongs to one project at a time, so that an old Yes does not go on for what became another one. Where no
+		// record takes it over, only a Yes is let go of: a No stays where it is.
+		for (const other of Object.values(all))
+			if (other !== mine && (mine || other.answer === "yes"))
+				other.roots = other.roots.filter((r) => !here.has(normalPath(r)));
+		if (!mine) return;
 		Object.assign(mine, {
 			name: identity.name,
 			label: identity.label,

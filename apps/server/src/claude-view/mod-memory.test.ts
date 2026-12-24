@@ -634,6 +634,104 @@ describe("what else must hold", () => {
 		expect(neod.bytes()).not.toContain("NO-NEW-OWNER");
 	});
 
+	/** An approved folder that is no repository, and one inside it answered No. */
+	const WORK = `${HOME}/work`;
+	const OUTER = `${DIR}-work`;
+	async function outerYesInnerNo(inner: string, innerDir: string) {
+		const pc = computer();
+		const neod = new Neod();
+		write(pc, `${OUTER}/${SESSION}.jsonl`, "");
+		write(pc, `${innerDir}/${SECOND}.jsonl`, "");
+		pc.root = WORK;
+		pc.dir = OUTER;
+		pc.replies = [...YES_NEW];
+		await claudeCode(pc, neod).start();
+		await pass(pc, HOLD);
+		pc.root = inner;
+		pc.dir = innerDir;
+		pc.replies = ["No"];
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, HOLD);
+		return { pc, neod };
+	}
+	/** A row written now about the folder `cwd`, in the outer folder's session. */
+	async function fromOuter(
+		pc: ReturnType<typeof computer>,
+		neod: Neod,
+		mark: string,
+		cwd: string,
+	) {
+		pc.root = WORK;
+		pc.dir = OUTER;
+		pc.repo = null;
+		pc.interactive = true;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		pc.now += 1_000;
+		append(
+			pc,
+			`${OUTER}/${SESSION}.jsonl`,
+			lines([
+				typed("OUTER-GOES-ON", {
+					cwd: WORK,
+					timestamp: new Date(pc.now).toISOString(),
+				}),
+				typed(mark, { cwd, timestamp: new Date(pc.now).toISOString() }),
+			]),
+		);
+		await claude.turn();
+		await pass(pc, HOLD);
+		// the outer folder itself still sends
+		expect(neod.bytes()).toContain("OUTER-GOES-ON");
+	}
+
+	it("keeps a No when the folder became another project in a script", async () => {
+		const { pc, neod } = await outerYesInnerNo(ROOT, DIR);
+		pc.repo = { root: ROOT, remote: "https://example.com/work/theirs" };
+		pc.interactive = false;
+		pc.now += 1_000;
+		append(
+			pc,
+			`${DIR}/${SECOND}.jsonl`,
+			lines([
+				typed("NO-SCRIPT", { timestamp: new Date(pc.now).toISOString() }),
+			]),
+		);
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, HOLD);
+		expect(neod.bytes()).not.toContain("NO-SCRIPT");
+
+		await fromOuter(pc, neod, "NO-FROM-OUTER", ROOT);
+		expect(neod.bytes()).not.toContain("NO-FROM-OUTER");
+	});
+
+	it("does not take a folder of its own inside an approved one with the outer Yes in a script", async () => {
+		// the folder answered No was renamed: its new name is a folder neod was never asked about
+		const { pc, neod } = await outerYesInnerNo(
+			`${WORK}/private`,
+			`${DIR}-work-private`,
+		);
+		const renamed = `${WORK}/secret`;
+		pc.root = renamed;
+		pc.dir = `${DIR}-work-secret`;
+		pc.interactive = false;
+		pc.now += 1_000;
+		const at = new Date(pc.now).toISOString();
+		write(
+			pc,
+			`${pc.dir}/${SECOND}.jsonl`,
+			lines([typed("NO-RENAMED", { cwd: renamed, timestamp: at })]),
+		);
+		const asked = pc.asked.length;
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, HOLD);
+		expect(pc.asked).toHaveLength(asked);
+		expect(neod.bytes()).not.toContain("NO-RENAMED");
+
+		await fromOuter(pc, neod, "NO-RENAMED-FROM-OUTER", renamed);
+		expect(neod.bytes()).not.toContain("NO-RENAMED-FROM-OUTER");
+	});
+
 	it("sends from a repository inside the folder once that has its own Yes", async () => {
 		const pc = computer();
 		const neod = new Neod();

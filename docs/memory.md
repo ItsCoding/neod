@@ -40,6 +40,10 @@ app, per computer.
   until you answer, it is kept.
 - Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
   Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
+- A folder inside an approved one, where Claude Code was started itself, is a project of its own: until you answer for it,
+  nothing of it is sent. An answer belongs to a folder by its path (a repository: by its address). So a folder you said No
+  to, **renamed or moved** inside an approved folder and no repository, is new to neod: it is held back from the moment
+  Claude Code is started in it, and until then, what a session of the outer folder reads in it counts as the outer folder's.
 
 ## What is sent
 
