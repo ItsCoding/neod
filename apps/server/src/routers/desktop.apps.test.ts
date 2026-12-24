@@ -226,6 +226,36 @@ describe("desktop.apps while Caddy does not load", () => {
 });
 
 describe("desktop.apps: the id an address's passes are made for", () => {
+	test("is new for another origin saved together with the address's settings", async () => {
+		const c = caller();
+		const address = {
+			label: "nas",
+			auth: "neo" as const,
+			access: { kind: "any" as const },
+			tlsInsecure: false,
+		};
+		confirmed = true;
+		const { id } = await c.desktop.apps.create({
+			title: "NAS",
+			url: "http://192.168.1.50:5000",
+			route: address,
+		});
+		const owner = { kind: "app", id } as const;
+		saveClient(db, 1, owner, {
+			name: "nas",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		const first = storedClient(db, owner)?.id;
+		confirmed = true;
+		await c.desktop.apps.update({
+			id,
+			url: "http://192.168.1.50:5001",
+			route: address,
+		});
+		expect(storedClient(db, owner)?.id).not.toBe(first);
+	});
+
 	test("is new for another origin or a removed address, and stays for another path, name or a new look", async () => {
 		const c = caller();
 		const address = {

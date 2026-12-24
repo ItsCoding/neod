@@ -219,6 +219,21 @@ describe("web address of a machine", () => {
 			expect(id()).not.toBe(second);
 		});
 
+		test("the addresses of a deleted machine give up the ids of their passes", async () => {
+			const m = machine();
+			const { web, db, gateway } = await setup([m]);
+			const a = await web.set(input(), WHO);
+			const owner = { kind: "machine", uuid: m.id, slot: a.slot } as const;
+			saveClient(db, 1, owner, {
+				name: "dev",
+				policy: DEFAULT_LOGIN_POLICY,
+				enabled: true,
+			});
+			const first = storedClient(db, owner)?.id;
+			await gateway.removeOwnerRoutes("machine", m.id);
+			expect(storedClient(db, owner)?.id).not.toBe(first);
+		});
+
 		test("a slot that is not the machine's is NOT_FOUND, also the slot of another machine, and nothing is created", async () => {
 			const a = machine();
 			const b = machine({
