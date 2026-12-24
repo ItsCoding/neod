@@ -82,6 +82,7 @@ function drive(
 			const next = onMove(latest);
 			if (next) rect = next;
 		}
+		target.removeEventListener("mousedown", press);
 		target.removeEventListener("pointermove", move);
 		window.removeEventListener("pointerup", up, true);
 		window.removeEventListener("pointercancel", gone, true);
@@ -99,6 +100,8 @@ function drive(
 		}
 		onEnd(final, event);
 	};
+	// The press is only a drag: it takes the keyboard from nowhere, and selects no text on its way (Safari would).
+	const press = (event: MouseEvent) => event.preventDefault();
 	const up = (event: PointerEvent) => {
 		if (event.pointerId === pointerId) finish(event, false);
 	};
@@ -109,9 +112,12 @@ function drive(
 	const onKey = (event: KeyboardEvent) => {
 		if (event.key === "Escape") {
 			event.preventDefault();
+			// The window keeps the keyboard during a drag: a terminal in it must not get this key.
+			event.stopPropagation();
 			finish(null, true);
 		}
 	};
+	target.addEventListener("mousedown", press);
 	target.addEventListener("pointermove", move);
 	// On the window: the drag still ends when what holds the pointer is taken off the screen (its window closed).
 	window.addEventListener("pointerup", up, true);

@@ -8,6 +8,7 @@ import { renderDesktop, testController } from "./test-utils";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	getSelection()?.removeAllRanges();
 	Reflect.deleteProperty(document, "elementFromPoint");
 });
 
@@ -135,6 +136,23 @@ function setup() {
 		key,
 		expectHome,
 	};
+}
+
+/** A text outside the windows, as a message of the panel. */
+function message() {
+	const text = document.createElement("p");
+	text.textContent = "Moved to Desktop 2";
+	document.querySelector(".wm-desktop")?.append(text);
+	return text;
+}
+
+/** Drags over `text`: the press takes the keyboard off, the browser selects on the way. */
+function selectByMouse(text: HTMLElement) {
+	const at = { button: 0, pointerId: 1, pointerType: "mouse" };
+	fireEvent.pointerDown(text, at);
+	act(() => (document.activeElement as HTMLElement).blur());
+	getSelection()?.selectAllChildren(text);
+	fireEvent.pointerUp(text, at);
 }
 
 type Desktop = ReturnType<typeof setup>;
@@ -284,7 +302,7 @@ describe("after a mouse action the keyboard is in the window that looks focused"
 		d.typeIn("counter");
 		d.typeIn("list");
 		await action(d);
-		await wait();
+		await wait(50);
 		d.expectHome(home);
 	});
 
@@ -322,6 +340,93 @@ describe("after a mouse action the keyboard is in the window that looks focused"
 		expect(document.activeElement).toBe(document.body);
 	});
 
+	it("moves nothing while the button is down, and goes home on the release", async () => {
+		const d = setup();
+		d.typeIn("list");
+		const text = message();
+		const at = { button: 0, pointerId: 1, pointerType: "mouse" };
+		fireEvent.pointerDown(text, at);
+		act(() => d.terminal("list").blur());
+		await wait();
+		expect(document.activeElement).toBe(document.body);
+		fireEvent.pointerUp(text, at);
+		await wait();
+		d.expectHome("list");
+	});
+
+	it("leaves selected text selected, also for a copy; the next key goes to the window", async () => {
+		const d = setup();
+		d.typeIn("list");
+		const got: string[] = [];
+		d.terminal("list").addEventListener("keydown", (e) => got.push(e.key));
+		selectByMouse(message());
+		await wait();
+		expect(document.activeElement).toBe(document.body);
+		expect(String(getSelection())).toBe("Moved to Desktop 2");
+		d.key("Meta", { metaKey: true });
+		d.key("c", { metaKey: true });
+		d.key("c", { ctrlKey: true });
+		expect(document.activeElement).toBe(document.body);
+		expect(String(getSelection())).toBe("Moved to Desktop 2");
+		// A letter that is a desktop key too ("/" opens the search) is typed, not acted on; and it arrives once.
+		d.key("/", { code: "Slash" });
+		d.expectHome("list");
+		expect(got).toEqual(["/"]);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("goes to the window with the next key when old text is still selected after a click elsewhere", async () => {
+		const d = setup();
+		d.typeIn("list");
+		selectByMouse(message());
+		d.click(d.desk(1));
+		await wait();
+		d.key("Enter");
+		d.expectHome("list");
+	});
+
+	it("takes no key from the search palette, while text is selected behind it", async () => {
+		const d = setup();
+		d.typeIn("list");
+		selectByMouse(message());
+		d.click(d.dock().getByRole("button", { name: "Search" }));
+		const search = await screen.findByRole("combobox");
+		act(() => search.focus());
+		d.key("a");
+		await wait();
+		expect(document.activeElement).toBe(search);
+	});
+
+	it("is not lost by a press on the title bar or an edge, which selects nothing either", () => {
+		const d = setup();
+		// What a browser does with a press, taking the keyboard and selecting, is refused; a button's press is not.
+		const refused = (el: Element) => {
+			const at = { button: 0, pointerId: 1, pointerType: "mouse" };
+			fireEvent.pointerDown(el, at);
+			const went = fireEvent.mouseDown(el);
+			fireEvent.pointerUp(el, at);
+			return !went;
+		};
+		expect(refused(d.bar("list"))).toBe(true);
+		expect(refused(d.frame("list").querySelector(".wm-rz-nw") as Element)).toBe(
+			true,
+		);
+		expect(refused(d.button("list", "Maximize"))).toBe(false);
+	});
+
+	it("keeps the Escape that gives up a title drag from the terminal", () => {
+		const d = setup();
+		d.typeIn("list");
+		const got: string[] = [];
+		d.terminal("list").addEventListener("keydown", (e) => got.push(e.key));
+		const at = { button: 0, pointerId: 1, pointerType: "mouse" };
+		fireEvent.pointerDown(d.bar("list"), { ...at, clientX: 300, clientY: 100 });
+		d.key("Escape");
+		fireEvent.pointerUp(d.bar("list"), at);
+		expect(got).toEqual([]);
+		d.expectHome("list");
+	});
+
 	it("stays on a desktop icon that was clicked", async () => {
 		const d = setup();
 		d.typeIn("list");
@@ -331,6 +436,86 @@ describe("after a mouse action the keyboard is in the window that looks focused"
 		await wait();
 		expect(document.activeElement).toBe(icon);
 	});
+});
+
+describe("someone who uses the keys", () => {
+	/** On "Maximize" of "list" by keys, with "counter" on desktop 2. */
+	function onTitleBar() {
+		const d = setup();
+		// Alt with the arrows is the shell's own in a terminal.
+		d.terminal("counter").remove();
+		d.typeIn("list");
+		act(() =>
+			d.controller.store.dispatch({
+				type: "moveToDesk",
+				ids: [d.win("counter").id],
+				desk: d.state().desks[1] as number,
+			}),
+		);
+		d.key("Tab", { shiftKey: true });
+		const green = d.button("list", "Maximize");
+		act(() => green.focus());
+		return { d, green };
+	}
+
+	it("is back on the title-bar button after another desktop", async () => {
+		const { d, green } = onTitleBar();
+		d.key("ArrowRight", { altKey: true });
+		expect(d.frame("counter").contains(document.activeElement)).toBe(true);
+		d.key("ArrowLeft", { altKey: true });
+		await wait();
+		expect(document.activeElement).toBe(green);
+	});
+
+	it.each(["Escape", "the shown desktop"])(
+		"is back on the title-bar button after all desktops, left by %s",
+		async (way) => {
+			const { d, green } = onTitleBar();
+			d.key("ArrowUp", { altKey: true });
+			await wait();
+			expect(document.activeElement).not.toBe(green);
+			if (way === "Escape") d.key("Escape");
+			else {
+				const shown = screen.getByRole("button", { name: "Desktop 1" });
+				act(() => shown.focus());
+				d.key("Enter");
+				fireEvent.click(shown, { detail: 0 });
+			}
+			await wait();
+			expect(document.activeElement).toBe(green);
+		},
+	);
+
+	it("but a mouse action after that goes to where they typed", async () => {
+		const { d } = onTitleBar();
+		d.press("list");
+		await wait();
+		d.expectHome("list");
+	});
+});
+
+describe("the layout picker opened by right click or by holding", () => {
+	it.each(["mouse", "touch"])(
+		"gives the window the keyboard back on Escape (%s)",
+		async (pointerType) => {
+			const d = setup();
+			d.typeIn("list");
+			const green = d.button("list", "Maximize");
+			const at = { button: pointerType === "mouse" ? 2 : 0, pointerType };
+			fireEvent.pointerDown(green, at);
+			act(() => green.focus());
+			if (pointerType === "mouse") fireEvent.contextMenu(green);
+			else await wait(500);
+			fireEvent.pointerUp(green, at);
+			await wait();
+			const picker = screen.getByRole("dialog", { name: /^Layouts for/ });
+			expect(picker.contains(document.activeElement)).toBe(true);
+			d.key("Escape");
+			await wait();
+			expect(screen.queryByRole("dialog")).toBeNull();
+			d.expectHome("list");
+		},
+	);
 });
 
 describe("the layout picker opened by key from a terminal", () => {

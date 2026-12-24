@@ -1,13 +1,18 @@
 import { useEffect } from "react";
 import { coverUp } from "@/lib/signed-out";
 import { focusWindow } from "./arrow-focus";
-import { isTyping } from "./keyboard";
+import { focusedElement, isTyping } from "./keyboard";
 import type { DesktopController } from "./store";
 
 /** What is open on top of the windows and has the keyboard while it is: menus, lists, dialogs, all desktops. */
 const OVERLAYS = "[role='dialog'], [role='menu'], [role='listbox']";
+const MODIFIERS = ["Shift", "Control", "Alt", "Meta", "AltGraph"];
 
-/** Whether the keyboard may stay where it is, with `frame` the window that looks focused. */
+/** What was used last. A finger or a pen (`touch`) never moves the keyboard: no on-screen keyboard out of nowhere. */
+let last: "keys" | "mouse" | "touch" = "keys";
+export const byKeys = () => last === "keys";
+
+/** Whether the keyboard may stay where the mouse left it, with `frame` the window that looks focused. */
 function atHome(active: Element | null, frame: Element): boolean {
 	if (active && active !== document.body) {
 		// In the window, but not left on a button of its title bar.
@@ -24,47 +29,72 @@ function atHome(active: Element | null, frame: Element): boolean {
 	);
 }
 
+const textSelected = () => getSelection()?.isCollapsed === false;
+
 /**
- * After anything done with the mouse the keyboard is in the window that looks focused, where the user was last typing
- * in it (WindowFrame keeps that place). One rule for the title bar, the desktops' numbers, drops, menus, the layouts,
- * all desktops and the Dock. Someone who uses the keys stays where they are, and a finger too (no on-screen keyboard
- * out of nowhere).
+ * After a mouse action the keyboard goes to the window that looks focused, where the user was last typing in it
+ * (WindowFrame keeps that place): when the button is released, or, while text is selected (taking the keyboard would
+ * undo that), with the next key. Losing the focus moves nothing. Someone who uses the keys stays where they are.
  */
 export function useKeyboardHome({ store }: DesktopController) {
 	useEffect(() => {
-		let mouse = false;
+		last = "keys";
+		/** The mouse button is held: nothing moves, and a key (Escape in a drag) belongs to what is being done with it. */
+		let down = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
-		const settle = () => {
-			timer = undefined;
+		/** Returns whether the keyboard had to move, and did. */
+		const goHome = () => {
 			const id = store.getState().focused;
 			const frame = id && document.querySelector(`[data-wm-id="${id}"]`);
-			if (!mouse || !id || !frame || coverUp()) return;
-			if (!atHome(document.activeElement, frame)) focusWindow(id);
+			if (last !== "mouse" || down || !id || !frame || coverUp()) return false;
+			if (atHome(document.activeElement, frame)) return false;
+			focusWindow(id);
+			return frame.contains(document.activeElement);
 		};
 		// Once the event has done its work: what it opens, closes or moves is there by then.
 		const later = () => {
-			if (mouse) timer ??= setTimeout(settle);
+			timer ??= setTimeout(() => {
+				timer = undefined;
+				if (!textSelected()) goHome();
+			});
 		};
-		const pointer = (event: PointerEvent) => {
-			mouse = event.pointerType !== "touch" && event.pointerType !== "pen";
-			// Not on the press: what it starts (a drag, a menu) is still to come.
-			if (event.type !== "pointerdown") later();
+		const press = (event: PointerEvent) => {
+			last = ["touch", "pen"].includes(event.pointerType) ? "touch" : "mouse";
+			down = last === "mouse";
 		};
-		const keys = () => {
-			mouse = false;
+		const release = () => {
+			down = false;
+			later();
 		};
-		const pointers = ["pointerdown", "pointerup", "pointercancel"] as const;
-		// `focusin` and `focusout`: a menu that closes hands the keyboard on a moment after the click.
-		const others = ["click", "focusin", "focusout"] as const;
-		for (const type of pointers) window.addEventListener(type, pointer, true);
-		for (const type of others) window.addEventListener(type, later, true);
-		window.addEventListener("keydown", keys, true);
+		const key = (event: KeyboardEvent) => {
+			// A modifier says nothing yet, and a copy is of what is selected.
+			const copy =
+				(event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c";
+			if (down || MODIFIERS.includes(event.key) || (copy && textSelected()))
+				return;
+			const moved = goHome();
+			last = "keys";
+			if (!moved) return;
+			// The key was on its way to where the mouse had left the keyboard. A terminal and the desktop's own keys go by where
+			// it arrives, so it is sent again; what it types follows the focus by itself.
+			event.stopImmediatePropagation();
+			const again = new KeyboardEvent(event.type, event);
+			if (!focusedElement()?.dispatchEvent(again)) event.preventDefault();
+		};
+		// The browser's own drag (a file, a link) cancels the pointer and ends with `dragend`: the button is down until then.
+		const releases = ["pointerup", "dragend"] as const;
+		window.addEventListener("pointerdown", press, true);
+		for (const type of releases) window.addEventListener(type, release, true);
+		// A menu that closes puts the keyboard on its button a moment after the click.
+		window.addEventListener("focusin", later, true);
+		window.addEventListener("keydown", key, true);
 		return () => {
 			clearTimeout(timer);
-			for (const type of pointers)
-				window.removeEventListener(type, pointer, true);
-			for (const type of others) window.removeEventListener(type, later, true);
-			window.removeEventListener("keydown", keys, true);
+			window.removeEventListener("pointerdown", press, true);
+			for (const type of releases)
+				window.removeEventListener(type, release, true);
+			window.removeEventListener("focusin", later, true);
+			window.removeEventListener("keydown", key, true);
 		};
 	}, [store]);
 }

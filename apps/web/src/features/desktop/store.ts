@@ -94,6 +94,8 @@ export type PickerUi = {
 	hover: boolean;
 	/** What had the keyboard when it opened: someone who was typing there gets it back with the choice. */
 	from: Element | null;
+	/** Opened by keys: Escape goes back to the green button. Right click, holding: into the window. */
+	byKeys: boolean;
 };
 
 /** "Which window goes here?": the layout just used, and the windows that have their place. */

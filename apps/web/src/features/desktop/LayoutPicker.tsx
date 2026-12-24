@@ -141,9 +141,13 @@ export function LayoutPicker({
 			event.preventDefault();
 			event.stopPropagation();
 			const inside = ref.current?.contains(document.activeElement);
-			const back = typingIn(controller, id) ?? anchor.current;
+			const back =
+				typingIn(controller, id) ??
+				(controller.picker.get()?.byKeys ? anchor.current : null);
 			controller.picker.set(null);
-			if (inside) back?.focus({ preventScroll: true });
+			if (!inside) return;
+			if (back) back.focus({ preventScroll: true });
+			else focusWindow(id);
 		};
 		document.addEventListener("pointerdown", outside, true);
 		document.addEventListener("keydown", onEscape, true);

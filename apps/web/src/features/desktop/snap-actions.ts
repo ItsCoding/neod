@@ -1,5 +1,6 @@
 import { windowsOn } from "./desk-model";
 import { focusedElement, isTyping } from "./keyboard";
+import { byKeys } from "./keyboard-home";
 import { type LayoutId, layoutOf, placeOf } from "./layouts";
 import type { DesktopController } from "./store";
 import type { DesktopState, WinId } from "./types";
@@ -79,5 +80,11 @@ export function openPicker(
 ) {
 	controller.assist.set(null);
 	// The window is not raised here: pointing at the button of a window behind must not reorder anything.
-	controller.picker.set({ id, focus, hover, from: focusedElement() });
+	controller.picker.set({
+		id,
+		focus,
+		hover,
+		from: focusedElement(),
+		byKeys: byKeys(),
+	});
 }

@@ -34,6 +34,7 @@ import { toggleFrameFullscreen } from "./fullscreen";
 import { GreenButton } from "./GreenButton";
 import { type Edge, growRect } from "./geometry";
 import { isTyping } from "./keyboard";
+import { byKeys } from "./keyboard-home";
 import { KEY_STEP, KEY_STEP_BIG } from "./limits";
 import { startMove, startResize } from "./pointer";
 import { chordLabel } from "./shortcut-labels";
@@ -90,6 +91,8 @@ export function WindowFrame({
 	const frameRef = useRef<HTMLElement | null>(null);
 	const bodyRef = useRef<HTMLDivElement | null>(null);
 	const lastFocus = useRef<HTMLElement | null>(null);
+	/** The title bar's button that has, or had, the keyboard for someone who uses the keys. */
+	const barFocus = useRef<HTMLElement | null>(null);
 	const focusBodyAfterMenu = useRef(false);
 	/** "Layouts…" of the window menu: the picker opens once the menu is closed, so the menu cannot take the focus back. */
 	const layoutsAfterMenu = useRef(false);
@@ -214,7 +217,7 @@ export function WindowFrame({
 	const restoreFocus = () => {
 		const frame = frameRef.current;
 		if (!frame) return;
-		const last = lastFocus.current;
+		const last = (byKeys() && barFocus.current) || lastFocus.current;
 		let target: HTMLElement | null | undefined =
 			last?.isConnected && frame.contains(last) ? last : null;
 		if (dialogOpen && !(target && layerRef.current?.contains(target))) {
@@ -389,14 +392,14 @@ export function WindowFrame({
 						onFocusCapture={(event) => {
 							raise();
 							const target = event.target as HTMLElement;
-							// Menus and the layouts are portalled (React still brings their focus here), and a button of the title
-							// bar is not where anyone types: neither takes the place to go back to.
-							if (
-								!event.currentTarget.contains(target) ||
-								(target.closest(".wm-bar") && !isTyping(target))
-							)
-								return;
-							lastFocus.current = target === bodyRef.current ? null : target;
+							// Menus and the layouts are portalled (React still brings their focus here).
+							if (!event.currentTarget.contains(target)) return;
+							// Nobody types on a button of the title bar: it does not replace where they did. Reached by keys it is
+							// still the place of someone who goes on with the keys.
+							const button = target.closest(".wm-bar") && !isTyping(target);
+							barFocus.current = button && byKeys() ? target : null;
+							if (!button)
+								lastFocus.current = target === bodyRef.current ? null : target;
 						}}
 						onKeyDown={onKeyDown}
 					>
