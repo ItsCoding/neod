@@ -31,6 +31,20 @@ import { useSignInList } from "./queries";
 import { type SignInDraft, STALE } from "./useSignInDraft";
 import "./app-access.css";
 
+/** A sentence of the warning with its first words in bold, where they say what happens to the app. */
+function Lead({ line, app }: { line: string; app: string }) {
+	const lead = [`${app} becomes open`, `${app} opens without sign-in`].find(
+		(words) => line.startsWith(words),
+	);
+	if (!lead) return line;
+	return (
+		<>
+			<strong>{lead}</strong>
+			{line.slice(lead.length)}
+		</>
+	);
+}
+
 const CHOICES: {
 	value: string;
 	title: string;
@@ -120,7 +134,7 @@ export function SignInPanel({
 					<Banner kind="warn" title="This opens things up">
 						{lines.map((line) => (
 							<span className="al-line" key={line}>
-								{line}
+								<Lead line={line} app={app} />
 							</span>
 						))}
 					</Banner>

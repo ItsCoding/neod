@@ -185,11 +185,16 @@ function Guest({ guest }: { guest: GuestView }) {
 	);
 
 	return (
-		<div className="set-page">
+		<div className="set-page gs-page">
 			<SettingsHead
 				current="guests"
 				title={guest.displayName}
-				subtitle={`${guest.email} · short name ${guest.shortName}`}
+				subtitle={
+					<>
+						{guest.email} · short name{" "}
+						<code className="m">{guest.shortName}</code>
+					</>
+				}
 				back={{ label: "Guests", href: "/settings/guests" }}
 				badges={who}
 			/>

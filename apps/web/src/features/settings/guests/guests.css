@@ -119,7 +119,7 @@ a.gs-line:focus-visible {
 .gs-compact {
 	display: none;
 }
-@container (max-width: 640px) {
+@container (max-width: 600px) {
 	.gs-line.is-head {
 		display: none;
 	}
@@ -161,6 +161,13 @@ a.gs-line:focus-visible {
 }
 .gs-removed summary::-webkit-details-marker {
 	display: none;
+}
+/* what stands below another card or a warning keeps its distance */
+.gs-page > .card + .card {
+	margin-top: 16px;
+}
+.gs-page > .banner {
+	margin-bottom: 12px;
 }
 .gs-card {
 	margin-top: 16px;

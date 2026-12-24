@@ -55,7 +55,7 @@ function Guests() {
 	const noEmail = owner !== undefined && owner.email === null;
 
 	return (
-		<div className="set-page">
+		<div className="set-page gs-page">
 			<SettingsHead
 				current="guests"
 				subtitle={SUBTITLE}

@@ -31,7 +31,7 @@ export function SettingsHead({
 	/** The page's title; the section's label when it is left out. */
 	title?: string;
 	/** The line under the title; the section's `sub` (the one of the phone list) when it is left out. */
-	subtitle?: string;
+	subtitle?: ReactNode;
 	/** What the page can do: in the phone's navigation bar, elsewhere as buttons beside the title. */
 	actions?: ScreenAction[];
 }) {
