@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -632,7 +633,75 @@ describe("the sweep", () => {
 		opened.stream.destroy();
 	});
 
-	test("files that no row names go when they are old; young ones, odd names and rows' files stay", async () => {
+	/** What was set aside, by its path below `.orphaned/<timestamp>/`. */
+	const aside = () => {
+		const at = join(root, ".orphaned");
+		if (!existsSync(at)) return {} as Record<string, Buffer>;
+		return Object.fromEntries(
+			readdirSync(at).flatMap((stamp) =>
+				readdirSync(join(at, stamp, "files")).map(
+					(name) =>
+						[
+							`files/${name}`,
+							readFileSync(join(at, stamp, "files", name)),
+						] as const,
+				),
+			),
+		);
+	};
+
+	test("a database that was reinstalled or restored knows no file of the share: they are set aside, never deleted", async () => {
+		await put(PNG);
+		const stored = filesOnDisk()[0] as string;
+		old(join(root, "files", stored));
+		// the database is lost (or an older copy is put back): no row, and no page either
+		db.delete(noteFile).run();
+		db.delete(note).run();
+		now = 10_000_000;
+		expect(await att.sweep()).toEqual({ rows: 0, files: 1 });
+		expect(filesOnDisk()).toEqual([]);
+		expect(aside()).toEqual({ [`files/${stored}`]: PNG });
+	});
+
+	test("a set-aside file never lands on one that is there", async () => {
+		const name = `${"a".repeat(32)}.png`;
+		await put(PNG);
+		writeFileSync(join(root, "files", name), PNG);
+		old(join(root, "files", name));
+		now = 10_000_000;
+		const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
+		mkdirSync(join(root, ".orphaned", stamp, "files"), { recursive: true });
+		writeFileSync(join(root, ".orphaned", stamp, "files", name), "earlier");
+		expect(await att.sweep()).toEqual({ rows: 0, files: 0 });
+		expect(filesOnDisk()).toContain(name);
+		expect(aside()[`files/${name}`]).toEqual(Buffer.from("earlier"));
+	});
+
+	test("a leftover behind thousands of known files is still found", async () => {
+		await put(PNG);
+		const filesDir = join(root, "files");
+		const row = db
+			.select()
+			.from(noteFile)
+			.get() as typeof noteFile.$inferSelect;
+		db.transaction((tx) => {
+			for (let i = 0; i < 2100; i++) {
+				const storedName = `${String(i).padStart(32, "0")}.png`;
+				tx.insert(noteFile)
+					.values({ ...row, id: `k${String(i).padStart(11, "0")}`, storedName })
+					.run();
+				writeFileSync(join(filesDir, storedName), "x");
+			}
+		});
+		const leftover = `${"f".repeat(32)}.png`;
+		writeFileSync(join(filesDir, leftover), PNG);
+		old(join(filesDir, leftover));
+		now = 10_000_000;
+		expect(await att.sweep()).toEqual({ rows: 0, files: 1 });
+		expect(aside()).toEqual({ [`files/${leftover}`]: PNG });
+	});
+
+	test("files that no row names are set aside when they are old; young ones, odd names and rows' files stay", async () => {
 		await put(PNG);
 		const kept = filesOnDisk()[0] as string;
 		const filesDir = join(root, "files");
@@ -650,6 +719,7 @@ describe("the sweep", () => {
 		expect(filesOnDisk().sort()).toEqual(
 			[kept, orphanYoung, "notes-by-hand.txt"].sort(),
 		);
+		expect(aside()).toEqual({ [`files/${orphanOld}`]: PNG });
 	});
 
 	test("leftover temporary uploads go when they are old, the backup's temporary files are not touched", async () => {
@@ -674,6 +744,34 @@ describe("the sweep", () => {
 		rootState = { kind: "local", root };
 		expect(await att.sweep()).toMatchObject({ rows: 1 });
 	});
+
+	test.each(["the sweep", "deleting the page for good"])(
+		"%s keeps the rows when the mount goes away under it: a file not found is not a file deleted",
+		async (what) => {
+			await put(PNG, { noteId: "gonenote1234" });
+			if (what === "the sweep")
+				db.delete(note).where(eq(note.id, "gonenote1234")).run();
+			// there when it was asked first; then the mount is gone and only the empty folder under it is left
+			const mounted: NotesRoot = { kind: "nas", root, share: "nas" };
+			let asked = 0;
+			const stored = join(root, "files", filesOnDisk()[0] as string);
+			const other = createAttachments({
+				db,
+				clock: () => now,
+				root: async () => {
+					if (++asked === 1) {
+						renameSync(stored, join(dir, "away"));
+						return mounted;
+					}
+					return { kind: "down", warning: "down" };
+				},
+			});
+			const work =
+				what === "the sweep" ? other.sweep() : other.purgeNote("gonenote1234");
+			expect((await failure(work)).status).toBe(409);
+			expect(db.select().from(noteFile).all()).toHaveLength(1);
+		},
+	);
 
 	test("on a share, age is the share's own clock: a neod clock far ahead does not make fresh files look old", async () => {
 		mkdirSync(root, { recursive: true });
