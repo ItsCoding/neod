@@ -63,6 +63,9 @@ export function useFilesApi() {
 			/** `stat` with the owner and group. */
 			info: (path: string) =>
 				retry(() => trpcClient.files.info.query({ path, ...way.current })),
+			/** Who uses a path of this server, machine disks included (this server's files only). */
+			placeInfo: (path: string) =>
+				retry(() => trpcClient.files.placeInfo.query({ path })),
 			/** The size of a folder. */
 			count: (path: string) =>
 				retry(() => trpcClient.files.count.query({ path, ...way.current })),

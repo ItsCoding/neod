@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
 	type DragEvent,
-	type FormEvent,
 	type ReactNode,
 	useCallback,
 	useEffect,
@@ -16,14 +15,20 @@ import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { Sheet } from "@/components/ui/dialog";
+import { Dialog as Modal, Sheet } from "@/components/ui/dialog";
 import type { MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
+import {
+	detectPlatform,
+	inTerminal,
+	isTyping,
+} from "@/features/desktop/keyboard";
 import { SidebarHeading } from "@/features/native/AppSidebar";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { errorText } from "@/features/settings/format";
 import { neoCode } from "@/lib/errors";
 import { copyText } from "@/lib/hooks";
+import { useWindow } from "@/lib/window";
 import { BulkBar } from "./BulkBar";
 import {
 	type BatchResult,
@@ -36,7 +41,13 @@ import {
 } from "./bulk";
 import { BulkDeleteDialog, FolderPickerDialog } from "./bulk-dialogs";
 import { useFilesApi } from "./client";
-import { DeleteDialog, DiscardDialog, NameDialog } from "./dialogs";
+import {
+	DeleteDialog,
+	DiscardDialog,
+	NameDialog,
+	Question,
+	useQuestion,
+} from "./dialogs";
 import {
 	decideDrop,
 	decodeMove,
@@ -57,9 +68,13 @@ import { FileEditor } from "./FileEditor";
 import { type EntryAction, FileList, type RowDrag } from "./FileList";
 import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
+import { useFavorites } from "./favorites";
 import { planFromEntry, planFromPicked, planLimits } from "./folder-plan";
+import { GoToFolder } from "./GoToFolder";
+import { useFilesHome } from "./home";
 import { InfoDialog } from "./InfoDialog";
 import { filesLayout } from "./layout";
+import { badgeFor, localQuestion, markFor } from "./outside";
 import { FilesToolbar } from "./parts/FilesToolbar";
 import { FolderState } from "./parts/FolderState";
 import type { CrumbDrag } from "./parts/PathCrumbs";
@@ -73,11 +88,10 @@ import {
 	joinPath,
 	parentOf,
 	previewUrl,
-	resolveTyped,
 	type SortKey,
 	sortEntries,
 } from "./paths";
-import { OwnPlacesNav, PlacesNav, ServersNav } from "./places";
+import { OwnPlacesNav, PlacesSidebar, ServersNav } from "./places";
 import { isIOS, openInTab, previewSiblings } from "./preview";
 import {
 	type Checked,
@@ -88,6 +102,8 @@ import {
 	selectAll,
 	toggle,
 } from "./selection";
+import { useShareActions } from "./shares";
+import { filesShortcut } from "./shortcut";
 import {
 	dragTargetOf,
 	nameOf,
@@ -154,6 +170,11 @@ export interface FilesBrowserProps {
 	onServer?: (id: string) => void;
 	/** Where the upload tray is drawn instead of the foot of the pane: the foot of the window, shared by the panes of a split. */
 	traySlot?: HTMLElement | null;
+	/**
+	 * False for the pane of a split window that is not the active one: Ctrl/Cmd+Shift+G and Ctrl/Cmd+Shift+. from the
+	 * window's body or its sidebar are the other pane's.
+	 */
+	keys?: boolean;
 	/**
 	 * Locks the browser to this folder (an absolute path). A path outside it opens the root instead, the breadcrumb and the
 	 * tree start at it, and the places, Home and the folder picker of Move and Copy stay inside it. `initialPath` defaults to it.
@@ -238,6 +259,7 @@ export function FilesBrowser({
 	onOwnPlace,
 	onServer,
 	traySlot,
+	keys = true,
 	root,
 	rootLabel,
 	readOnly: frozen = false,
@@ -285,12 +307,29 @@ export function FilesBrowser({
 	const queryClient = useQueryClient();
 	const download = useDownload();
 	const downloadZip = useArchiveDownload();
-	const home = useQuery({
-		queryKey: api.homeKey,
-		queryFn: api.home,
-		staleTime: Number.POSITIVE_INFINITY,
-		retry: false,
-	});
+	const home = useFilesHome();
+	// this server's own places, in their groups: Favorites are changed here
+	const grouped = home.data?.favorites !== undefined;
+	const favorites = useFavorites();
+	const shares = useShareActions();
+	// A share that is disconnected or does not answer is not asked about at all: a silent NAS would hang the question and
+	// what waits behind it.
+	const blockedAt = useCallback(
+		(path: string) =>
+			target
+				? undefined
+				: home.data?.places.find(
+						(place) =>
+							place.detach?.kind === "share" &&
+							!place.available &&
+							isWithin(path, place.path),
+					),
+		[target, home.data],
+	);
+	const why = (path: string) => {
+		const place = blockedAt(path);
+		return place && (place.reason ?? "Not available");
+	};
 	// What cannot be done on this place is not offered. A saved server can do none of it, also before it has said so.
 	const capabilities =
 		home.data?.capabilities ??
@@ -315,17 +354,28 @@ export function FilesBrowser({
 	const [previewing, setPreviewing] = useState<string | null>(null);
 	const [dialog, setDialog] = useState<Dialog | null>(null);
 	const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
-	const [typing, setTyping] = useState<string | null>(null);
+	const [goingTo, setGoingTo] = useState(false);
+	// a move by drag that could break an app, while it is asked about
+	const [asking, setAsking] = useState<{
+		names: string[];
+		to: string;
+		question: string;
+		go: () => void;
+	}>();
 	const [dragging, setDragging] = useState(false);
 	const dirty = useRef(false);
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(
 		() => new Set(ancestorsOf(start ?? "/")),
 	);
 
+	const blocked = current === undefined ? undefined : blockedAt(current);
+	// a folder of a share waits for the places, which say whether it may be asked at all
+	const waits =
+		!target && home.isPending && current?.startsWith("/mnt/neo/") === true;
 	const listing = useQuery({
 		queryKey: api.listKey(current ?? ""),
 		queryFn: () => api.list(current as string),
-		enabled: current !== undefined,
+		enabled: current !== undefined && blocked === undefined && !waits,
 		retry: false,
 	});
 
@@ -555,6 +605,13 @@ export function FilesBrowser({
 		);
 	};
 
+	const copyPathOf = (path: string) =>
+		void copyText(path).then((copied) =>
+			toast(copied ? "Path copied" : "The path could not be copied", {
+				kind: copied ? "success" : "warn",
+			}),
+		);
+
 	const menuFor = (entry: FileEntry): MenuItem[] => {
 		if (!current) return [];
 		const path = joinPath(current, entry.name);
@@ -572,14 +629,17 @@ export function FilesBrowser({
 			move: () => pick("Move"),
 			copy: () => pick("Copy"),
 			rename: () => act("rename", entry),
-			copyPath: () =>
-				void copyText(path).then(() =>
-					toast("Path copied", { kind: "success" }),
-				),
+			copyPath: () => copyPathOf(path),
 			shareLink: () => onShareLink?.(path, entry),
 			openInTerminal: () => onOpenInTerminal?.(path),
 			delete: () => act("delete", entry),
+			favorite: () => favorites.add([path]),
+			unfavorite: () => favorite && favorites.remove(favorite),
 		};
+		const favorite = home.data?.favorites?.find((f) => f.path === path);
+		// Home is a favorite that stays, and a stack's Files tab (`root`) offers none
+		const favorable =
+			grouped && root === undefined && !frozen && path !== home.data?.home;
 		return entryActions(entry, {
 			capabilities,
 			frozen,
@@ -587,6 +647,7 @@ export function FilesBrowser({
 			pinned: pinned(entry.name),
 			shareLink: onShareLink !== undefined,
 			openInTerminal: onOpenInTerminal !== undefined,
+			favorite: favorable ? (favorite ? "remove" : "add") : undefined,
 		}).map((row) => {
 			if ("divider" in row) return row;
 			const { command, ...item } = row;
@@ -781,6 +842,12 @@ export function FilesBrowser({
 			toast(decision.message, { kind: readOnly ? "info" : "warn" });
 			return;
 		}
+		// nothing is written below the mount point of a share that is not there
+		const gone = why(to);
+		if (gone !== undefined) {
+			toast(`${to}: ${gone}.`, { kind: "warn" });
+			return;
+		}
 		const verb = decision.kind === "copy" ? "Copy" : "Move";
 		const past = decision.kind === "copy" ? "Copied" : "Moved";
 		// The ticks that follow the result are those of the pane the rows came from, when this is that pane (another pane
@@ -809,7 +876,22 @@ export function FilesBrowser({
 			});
 			setSelected(null);
 		};
-		await run(payload.names);
+		const question =
+			decision.kind === "copy"
+				? undefined
+				: localQuestion(
+						payload.names.map((name) => joinPath(payload.dir, name)),
+						"move",
+						home.data,
+					);
+		if (question === undefined) await run(payload.names);
+		else
+			setAsking({
+				names: payload.names,
+				to,
+				question,
+				go: () => void run(payload.names),
+			});
 	};
 	const rowDrag: RowDrag = {
 		onStart: (entry, event) => {
@@ -823,7 +905,19 @@ export function FilesBrowser({
 				refuse(pinnedMessage(held));
 				return false;
 			}
-			startDrag({ pane: paneId, dir: current, names });
+			startDrag({
+				pane: paneId,
+				dir: current,
+				names,
+				folders: target
+					? undefined
+					: names.flatMap((name) => {
+							const dragged = byName.get(name);
+							return dragged && isFolder(dragged)
+								? [joinPath(current, name)]
+								: [];
+						}),
+			});
 			event.dataTransfer.effectAllowed = "copyMove";
 			event.dataTransfer.setData(
 				MOVE_TYPE,
@@ -871,6 +965,10 @@ export function FilesBrowser({
 			refuse();
 			return;
 		}
+		if (blocked) {
+			toast(`${why(current)}.`, { kind: "warn" });
+			return;
+		}
 		const files: File[] = [];
 		const dropped: FileSystemDirectoryEntry[] = [];
 		for (const item of [...event.dataTransfer.items]) {
@@ -899,18 +997,72 @@ export function FilesBrowser({
 	const hasFiles = (event: DragEvent) =>
 		[...event.dataTransfer.types].includes("Files");
 
-	const goTyped = (event: FormEvent) => {
+	const toggleHidden = useCallback(
+		(show: boolean) => {
+			setShowHidden(show);
+			toast(show ? "Hidden files are shown" : "Hidden files are hidden", {
+				kind: "info",
+			});
+		},
+		[setShowHidden, toast],
+	);
+	// Ctrl/Cmd+Shift+G and Ctrl/Cmd+Shift+. belong to the browser the person is at: the focus in it or in its sidebar, or,
+	// in the focused window, on what is around it (the window's body after a click on the title bar). A terminal and a text
+	// field keep every key.
+	const win = useWindow();
+	const onKey = useRef<(event: KeyboardEvent) => void>(() => {});
+	onKey.current = (event) => {
+		const shortcut = filesShortcut(event, detectPlatform() === "mac");
+		const at = event.target as Node;
+		const own = box.current;
+		if (!shortcut || !own || own.closest("[hidden], [inert]")) return;
+		if (isTyping(at) || inTerminal(at)) return;
+		const within = own.contains(at);
+		const beside =
+			keys &&
+			(sidebarSlot?.contains(at) === true ||
+				(at.contains(own) && win?.focused !== false));
+		if (!within && !beside) return;
 		event.preventDefault();
-		const target = resolveTyped(
-			typing ?? "",
-			current ?? "/",
-			home.data?.home ?? "/",
-		);
-		if (target) {
-			go(target);
-			setTyping(null);
-		}
+		if (shortcut === "hidden") toggleHidden(!showHidden);
+		else if (current !== undefined) setGoingTo(true);
 	};
+	useEffect(() => {
+		const listen = (event: KeyboardEvent) => onKey.current(event);
+		document.addEventListener("keydown", listen);
+		return () => document.removeEventListener("keydown", listen);
+	}, []);
+
+	// What the folder shown is, outside the owner's own places.
+	const badge =
+		current === undefined ? undefined : badgeFor(current, home.data);
+	const marked =
+		current === undefined ? undefined : markFor(current, home.data?.managed);
+	const managed = home.data?.managed;
+	const markOf =
+		managed && current !== undefined
+			? (entry: FileEntry) =>
+					managed.find((f) => f.path === joinPath(current, entry.name))?.text
+			: undefined;
+	// the question before the rename or delete the dialog is about to do
+	const changing =
+		dialog?.kind === "rename" || dialog?.kind === "delete" ? dialog : undefined;
+	const question = useQuestion(
+		api,
+		home.data,
+		changing?.kind,
+		changing && current !== undefined
+			? joinPath(current, changing.entry.name)
+			: undefined,
+	);
+	const questionOfTicked = (names: string[], verb: "delete" | "move") =>
+		current === undefined
+			? undefined
+			: localQuestion(
+					names.map((name) => joinPath(current, name)),
+					verb,
+					home.data,
+				);
 
 	// Names the server holds that cannot be shown: said under a list, and where there is no list.
 	const skipped = listing.data?.skipped
@@ -941,6 +1093,8 @@ export function FilesBrowser({
 			api={api}
 			onToggle={onToggle}
 			onOpen={onOpen}
+			blocked={(path) => blockedAt(path) !== undefined}
+			draggable={!target}
 		/>
 	);
 
@@ -983,6 +1137,42 @@ export function FilesBrowser({
 					<Button icon="refresh" onClick={() => void home.refetch()}>
 						Try again
 					</Button>
+				}
+			/>
+		);
+	} else if (blocked) {
+		const gone = blocked.reason === "Disconnected";
+		content = (
+			<FolderState
+				state="error"
+				title={
+					gone
+						? "This share is disconnected"
+						: blocked.reason === "The NAS does not answer"
+							? `${blocked.label} does not answer`
+							: `Cannot open ${blocked.label}`
+				}
+				text={
+					gone
+						? "Connect it to see its files."
+						: blocked.reason === "The NAS does not answer"
+							? "The NAS has not replied. The other places work as usual."
+							: `${blocked.reason ?? "Not available"}. The other places work as usual.`
+				}
+				actions={
+					blocked.detach?.connected === false ? (
+						<Button
+							icon="plug"
+							loading={shares.busy !== undefined}
+							onClick={() => void shares.connect(blocked)}
+						>
+							Connect
+						</Button>
+					) : (
+						<Button icon="refresh" onClick={() => void home.refetch()}>
+							Try again
+						</Button>
+					)
 				}
 			/>
 		);
@@ -1046,7 +1236,7 @@ export function FilesBrowser({
 				}
 				actions={
 					hiddenCount > 0 ? (
-						<Button icon="eye" onClick={() => setShowHidden(true)}>
+						<Button icon="eye" onClick={() => toggleHidden(true)}>
 							Show hidden files
 						</Button>
 					) : undefined
@@ -1077,6 +1267,7 @@ export function FilesBrowser({
 					readOnly={readOnly}
 					drag={rowDrag}
 					badgeOf={decorate ? (entry) => decorOf(entry)?.badge : undefined}
+					markOf={markOf}
 				/>
 				{listing.data?.truncated ? (
 					<p className="fb-note">
@@ -1096,24 +1287,47 @@ export function FilesBrowser({
 				hidden={editorScreen}
 				paneLabel={paneLabel}
 				places={placeSwitch ? places : []}
+				grouped={grouped}
 				current={current}
 				root={root}
 				rootLabel={rootLabel}
 				onOpen={go}
 				onRefresh={(dir) => void refreshDir(dir)}
 				crumbDrag={crumbDrag}
-				typing={typing}
-				onType={setTyping}
-				onSubmitTyped={goTyped}
+				goToField={
+					goingTo && current !== undefined ? (
+						<GoToFolder
+							current={current}
+							home={home.data?.home ?? "/"}
+							root={root}
+							showHidden={showHidden}
+							api={api}
+							why={why}
+							onGo={(path) => {
+								setGoingTo(false);
+								go(path);
+							}}
+							onClose={() => setGoingTo(false)}
+						/>
+					) : undefined
+				}
+				onGoTo={() => setGoingTo(true)}
+				mark={
+					marked
+						? { name: baseName(marked.path) || "/", text: marked.text }
+						: undefined
+				}
+				badge={badge}
+				onCopyPath={() => current !== undefined && copyPathOf(current)}
 				onShowTree={() => setTreeOpen(true)}
 				folderActions={folderActions}
 				showHidden={showHidden}
-				onShowHidden={setShowHidden}
+				onShowHidden={toggleHidden}
 				onOpenInTerminal={onOpenInTerminal}
 				barExtra={barExtra}
 				frozen={frozen}
 				readOnly={readOnly}
-				failed={listing.isError}
+				failed={listing.isError || blocked !== undefined}
 				selectMode={selectMode}
 				onToggleSelect={toggleSelect}
 				onNew={(type) => setDialog({ kind: "new", type })}
@@ -1232,7 +1446,7 @@ export function FilesBrowser({
 									onOpen={onOwnPlace}
 								/>
 							) : places.length > 1 && root === undefined ? (
-								<PlacesNav places={places} current={current} onOpen={go} />
+								<PlacesSidebar current={current} onOpen={go} />
 							) : null}
 							{onServer && root === undefined ? (
 								<ServersNav
@@ -1294,6 +1508,8 @@ export function FilesBrowser({
 					initial={dialog.entry.name}
 					submitLabel="Rename"
 					taken={takenNames}
+					warning={question.warning}
+					checking={question.checking}
 					onSubmit={(name) => renameItem(dialog.entry, name)}
 					onClose={() => setDialog(null)}
 				/>
@@ -1303,6 +1519,8 @@ export function FilesBrowser({
 					entry={dialog.entry}
 					path={joinPath(current, dialog.entry.name)}
 					api={api}
+					warning={question.warning}
+					checking={question.checking}
 					onConfirm={(recursive) => deleteItem(dialog.entry, recursive)}
 					onClose={() => setDialog(null)}
 				/>
@@ -1311,6 +1529,7 @@ export function FilesBrowser({
 				<BulkDeleteDialog
 					names={dialog.names}
 					entries={byName}
+					warning={questionOfTicked(dialog.names, "delete")}
 					onConfirm={deleteTicked}
 					onClose={(results) => {
 						setDialog(null);
@@ -1325,6 +1544,13 @@ export function FilesBrowser({
 					from={current}
 					api={api}
 					places={places}
+					grouped={grouped}
+					why={why}
+					warning={
+						dialog.verb === "Move"
+							? questionOfTicked(dialog.names, "move")
+							: undefined
+					}
 					home={home.data?.home}
 					root={root}
 					rootLabel={rootLabel}
@@ -1336,6 +1562,35 @@ export function FilesBrowser({
 						settleBatch(dialog.verb === "Move" ? "Moved" : "Copied", results);
 					}}
 				/>
+			) : null}
+			{asking ? (
+				<Modal
+					open
+					onOpenChange={(open) => !open && setAsking(undefined)}
+					title={
+						asking.names.length === 1
+							? `Move “${asking.names[0]}”?`
+							: `Move ${asking.names.length} items?`
+					}
+					subtitle={`to ${asking.to}`}
+					size="sm"
+					footer={
+						<>
+							<Button onClick={() => setAsking(undefined)}>Cancel</Button>
+							<Button
+								variant="primary"
+								onClick={() => {
+									setAsking(undefined);
+									asking.go();
+								}}
+							>
+								Move anyway
+							</Button>
+						</>
+					}
+				>
+					<Question text={asking.question} />
+				</Modal>
 			) : null}
 			{dialog?.kind === "extract" && current ? (
 				<ExtractDialog

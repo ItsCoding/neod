@@ -4,13 +4,15 @@ import { type FormEvent, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { Field, Input, Select } from "@/components/ui/fields";
+import { Field, Input } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
 import { type BatchResult, CROSS_SIDE_MESSAGE, sideOf } from "./bulk";
 import type { FilesApi } from "./client";
+import { Question } from "./dialogs";
 import { FolderRows } from "./parts/FolderRows";
 import { PathCrumbs } from "./parts/PathCrumbs";
 import { baseName, isFolder, joinPath, parentOf } from "./paths";
+import { PlaceSelect } from "./places";
 
 const SHOWN = 6;
 
@@ -119,11 +121,14 @@ function useBatch(
 export function BulkDeleteDialog({
 	names,
 	entries,
+	warning,
 	onConfirm,
 	onClose,
 }: {
 	names: readonly string[];
 	entries: ReadonlyMap<string, FileEntry>;
+	/** What deleting could break. */
+	warning?: string;
 	onConfirm: (
 		names: readonly string[],
 		onProgress: (done: number) => void,
@@ -174,6 +179,7 @@ export function BulkDeleteDialog({
 			}
 		>
 			<form id="fb-bulk-delete-form" onSubmit={submit}>
+				<Question text={warning} />
 				<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
 					{folders > 0
 						? `${folders === 1 ? "A folder is" : `${folders} folders are`} deleted with everything in it. This cannot be undone. Links are deleted, not what they point at.`
@@ -215,12 +221,21 @@ export function FolderPickerDialog({
 	from,
 	api,
 	places,
+	grouped = false,
+	why = () => undefined,
 	home,
 	root,
 	rootLabel,
+	warning,
 	onSubmit,
 	onClose,
 }: {
+	/** The places are this server's own, shown in their groups. */
+	grouped?: boolean;
+	/** Why a folder is not to be listed (below a share that does not answer). */
+	why?: (path: string) => string | undefined;
+	/** What moving could break (a copy changes nothing). */
+	warning?: string;
 	verb: "Move" | "Copy";
 	names: readonly string[];
 	/** The folder the items are in. */
@@ -243,11 +258,14 @@ export function FolderPickerDialog({
 		(some, onProgress) => onSubmit(dir, some, onProgress),
 		onClose,
 	);
+	const blocked = why(dir);
 	const listing = useQuery({
 		queryKey: api.listKey(dir),
 		queryFn: () => api.list(dir),
+		enabled: blocked === undefined,
 		retry: false,
 	});
+	const unlisted = blocked !== undefined || listing.isError;
 	const folders = (listing.data?.entries ?? [])
 		.filter((e) => isFolder(e) && e.type === "dir")
 		.sort((a, b) => a.name.localeCompare(b.name));
@@ -256,14 +274,11 @@ export function FolderPickerDialog({
 	const side = sideOf(dir, places);
 	const crossing = side !== sideOf(from, places);
 	const same = verb === "Move" && dir === from;
-	const placeIn = places.find(
-		(p) => dir === p.path || dir.startsWith(`${p.path}/`) || p.path === "/",
-	);
 	const target = baseName(dir) || "/";
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
-		if (busy || crossing || same || listing.isError) return;
+		if (busy || crossing || same || unlisted) return;
 		await start(names);
 	};
 
@@ -286,31 +301,25 @@ export function FolderPickerDialog({
 							form="fb-pick-form"
 							variant="primary"
 							loading={busy}
-							disabled={crossing || same || listing.isError}
+							disabled={crossing || same || unlisted}
 						>
 							{busy
 								? `${verb === "Move" ? "Moving" : "Copying"} ${done} of ${total}`
-								: `${verb} to ${target}`}
+								: `${verb} to ${target}${warning ? " anyway" : ""}`}
 						</Button>
 					</>
 				)
 			}
 		>
 			<form id="fb-pick-form" onSubmit={submit}>
+				<Question text={warning} />
 				<div className="fb-pick-bar">
 					{places.length > 1 && root === undefined ? (
-						<Select
-							aria-label="Place"
-							value={placeIn?.id ?? ""}
-							options={places.map((p) => ({
-								value: p.id,
-								label: p.label,
-								disabled: !p.available,
-							}))}
-							onChange={(event) => {
-								const place = places.find((p) => p.id === event.target.value);
-								if (place) setDir(place.path);
-							}}
+						<PlaceSelect
+							places={places}
+							grouped={grouped}
+							current={dir}
+							onOpen={setDir}
 						/>
 					) : null}
 					<Button
@@ -350,10 +359,14 @@ export function FolderPickerDialog({
 							title: blocked ? "This folder is being moved" : path,
 						};
 					})}
-					state={
-						listing.isPending ? "loading" : listing.isError ? "error" : "ready"
+					state={unlisted ? "error" : listing.isPending ? "loading" : "ready"}
+					error={
+						blocked !== undefined
+							? `${blocked}.`
+							: listing.isError
+								? errorText(listing.error)
+								: undefined
 					}
-					error={listing.isError ? errorText(listing.error) : undefined}
 					emptyText="There are no folders here."
 					onOpen={(name) => setDir(joinPath(dir, name))}
 				/>

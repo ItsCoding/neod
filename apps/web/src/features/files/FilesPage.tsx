@@ -602,6 +602,7 @@ function FilesScreens({
 							>
 								<FilesBrowser
 									paneLabel={splitOn ? "Left pane" : undefined}
+									keys={!splitOn || active === "a"}
 									traySlot={splitOn ? traySlot : undefined}
 									key={firstKey}
 									className="fb-win"
@@ -635,6 +636,7 @@ function FilesScreens({
 									<FilesBrowser
 										className="fb-win"
 										paneLabel="Right pane"
+										keys={active === "b"}
 										traySlot={traySlot}
 										initialPath={split}
 										followInitialPath

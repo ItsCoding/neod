@@ -6,7 +6,8 @@ import clsx from "clsx";
 import { type KeyboardEvent, useMemo } from "react";
 import { Icon } from "@/components/icons";
 import type { FilesApi } from "./client";
-import { baseName, isFolder } from "./paths";
+import { endDrag, FOLDER_TYPE, startDrag } from "./drag";
+import { baseName, isFolder, parentOf } from "./paths";
 
 interface NodeProps {
 	path: string;
@@ -18,11 +19,16 @@ interface NodeProps {
 	api: FilesApi;
 	onToggle: (path: string) => void;
 	onOpen: (path: string) => void;
+	/** A folder that is not to be listed (below a share that does not answer). */
+	blocked?: (path: string) => boolean;
+	/** Folders of this server can be dragged out, to Favorites. */
+	draggable?: boolean;
 }
 
 function Node(props: NodeProps) {
 	const { path, label, depth, current, expanded, showHidden, api } = props;
-	const open = expanded.has(path);
+	const blocked = props.blocked?.(path) === true;
+	const open = expanded.has(path) && !blocked;
 	const listing = useQuery({
 		queryKey: api.listKey(path),
 		queryFn: () => api.list(path),
@@ -53,6 +59,18 @@ function Node(props: NodeProps) {
 				className={clsx("fb-ti", current === path && "is-current")}
 				style={{ paddingLeft: 6 + depth * 14 }}
 				onClick={() => props.onOpen(path)}
+				draggable={props.draggable === true && path !== "/"}
+				onDragStart={(event) => {
+					startDrag({
+						pane: "tree",
+						dir: parentOf(path),
+						names: [baseName(path)],
+						folders: [path],
+					});
+					event.dataTransfer.effectAllowed = "link";
+					event.dataTransfer.setData(FOLDER_TYPE, path);
+				}}
+				onDragEnd={endDrag}
 			>
 				<button
 					type="button"

@@ -400,9 +400,9 @@ describe("FilesBrowser", () => {
 		renderBrowser({ initialPath: "/secret" });
 		// the start folder failed: home is shown with a notice; going there by hand shows the error
 		await row("notes.txt");
-		await user.click(screen.getByRole("button", { name: "Type a path" }));
-		await user.clear(screen.getByLabelText("Go to path"));
-		await user.type(screen.getByLabelText("Go to path"), "/secret{Enter}");
+		await user.click(screen.getByRole("button", { name: "Go to folder…" }));
+		await user.clear(screen.getByLabelText("Go to folder"));
+		await user.type(screen.getByLabelText("Go to folder"), "/secret{Enter}");
 		expect(await screen.findByText("No access")).toBeTruthy();
 		expect(
 			screen.getAllByText("Permission denied for user").length,
