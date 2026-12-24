@@ -23,6 +23,7 @@ import {
 	HELPER_OPS,
 	type HelperArgs,
 	type HelperResult,
+	LIFE_COARSE_WEAR,
 	LIFE_SHORT_CLEAR_DAYS,
 	LIFE_SHORT_DAYS,
 	type LifeEstimate,
@@ -894,11 +895,13 @@ export class DriveHealthService {
 					`The rating must be more than what was already written (${formatWritten(written)})`,
 				);
 		}
-		// another figure starts over: a warning the old one raised must not stay while there is no time to give
+		// Another figure starts over: a warning the old one raised must not stay while there is no time to give. Where the
+		// drive's wear says enough, a typed rating is not the source, and a warning that stands is the wear's.
+		const fromWear = (before.facts?.wearPercent ?? 0) >= LIFE_COARSE_WEAR;
 		this.d.db
 			.update(diskDrive)
 			.set(
-				ratingTb === before.ratingTb
+				ratingTb === before.ratingTb || fromWear
 					? { ratingTb }
 					: { ratingTb, shortLife: false },
 			)
