@@ -21,9 +21,7 @@ describe("Back while the sign-in covers the screen", () => {
 	});
 
 	it("asks again once the cover is gone", () => {
-		const { result } = renderHook(() =>
-			useLeaveQuestion(() => true, vi.fn()),
-		);
+		const { result } = renderHook(() => useLeaveQuestion(() => true, vi.fn()));
 		setCover("signed-out");
 		act(() => void result.current.stay("/notes/n1", "/notes/n2"));
 		setCover(null);
