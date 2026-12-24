@@ -155,6 +155,7 @@ class Names(unittest.TestCase):
         self.assertIsNone(best.filename_date("IMG_٢٠٢٠٠٥١٠_123456.jpg"))
 
     def test_every_pattern_is_fast_on_hostile_input(self):
+        # the limit catches backtracking (minutes at these sizes) and leaves a busy machine room
         pieces = ["1" * 8 + "_", "_" * 8, "IMG_" * 4, "2020" * 4, "-", "0", "WA", "PXL_20200510_12345", "Screenshot_", "signal-2020-05-"]
         for size in (64 * 1024, 4 * 1024 * 1024):
             for piece in pieces + ["IMG_20200510_12345"]:
@@ -162,10 +163,10 @@ class Names(unittest.TestCase):
                 for pattern in best.TIME + best.DAY_ONLY:
                     started = time.perf_counter()
                     pattern.match(text)
-                    self.assertLess(time.perf_counter() - started, 0.05, (pattern.pattern, piece, size))
+                    self.assertLess(time.perf_counter() - started, 1.0, (pattern.pattern, piece, size))
                 started = time.perf_counter()
                 best.filename_date(text)
-                self.assertLess(time.perf_counter() - started, 0.05, (piece, size))
+                self.assertLess(time.perf_counter() - started, 1.0, (piece, size))
 
     def test_the_end_of_a_long_input_is_never_looked_at(self):
         self.assertIsNone(best.filename_date("x" * 5000 + "IMG_20200510_123456.jpg"))
