@@ -967,7 +967,8 @@ export function serverFailureText(
 			? sshTrouble(said ?? error.message)
 			: undefined;
 	// Without words for it the cause would be nowhere: ssh's first line, for the journal alone. Only where `said` was kept,
-	// which is never on a connection with a password (`withoutServerWords`); printable and cut (`classifySshFailure`).
+	// which is never for what a server with a saved password said (`withoutServerWords`; a jump host in front of it that signs
+	// in with a key keeps its line); printable and cut (`classifySshFailure`).
 	if (said !== undefined && !trouble)
 		console.warn(`ssh to ${hopName} failed (${error.kind}): ${error.message}`);
 	if (error.kind === "unreachable" || trouble) {
