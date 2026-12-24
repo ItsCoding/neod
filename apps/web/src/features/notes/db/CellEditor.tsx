@@ -10,15 +10,21 @@ import {
 	type DbSchema,
 	DbThingValue,
 	type NoteNode,
-	NoteTitle,
 	noteFileUrl,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import clsx from "clsx";
-import { type KeyboardEvent, type MutableRefObject, useState } from "react";
+import {
+	type KeyboardEvent,
+	type MutableRefObject,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
+import { useIsDesktop } from "@/lib/hooks";
 import { useKeepMounted } from "@/lib/window";
 import { ThingCard } from "../things/react";
 import { statusThing } from "../things/source";
@@ -26,9 +32,21 @@ import { Choice, filesOf, rawCell } from "./CellValue";
 import { ChoicesPanel } from "./ChoicesPanel";
 import { newOption } from "./columns";
 import { newDbId } from "./ids";
+import { forgetTyped, keepTyped, readTyped } from "./kept";
 import { MiniMonth } from "./MiniMonth";
-import { dayOfInstant, parseNumberInput, timeOfInstant } from "./model";
+import { dayOfInstant, timeOfInstant } from "./model";
 import { ThingPicker } from "./ThingPicker";
+import { checkTyped } from "./typed";
+
+/** What an editor with typed text answers for when something else is asked for. */
+export type EditorGuard = {
+	/** Saves what was typed. False when it cannot be, and the editor stays. */
+	save(): boolean;
+	/** Gives up what was typed. */
+	discard(): void;
+	/** Brings the keyboard back to the field. */
+	focus(): void;
+};
 
 export type EditorProps = {
 	entry: DbEntry;
@@ -42,8 +60,14 @@ export type EditorProps = {
 	/** Nothing can be changed just now; the popup says why. */
 	blocked: boolean;
 	close(): void;
-	/** Set by an editor with typed text: saves it when the editor is left. */
-	leave: MutableRefObject<(() => void) | null>;
+	/** Set by an editor with typed text. */
+	leave: MutableRefObject<EditorGuard | null>;
+	/** What typed text is kept under, if the editor has to go without saving it. */
+	keptKey: string;
+	/** The entry or column is gone: there is no place to keep anything for. */
+	lost: boolean;
+	/** Says that typed text was kept. */
+	onKept(): void;
 	upload(file: File): Promise<{ fileId: string; name: string }>;
 	notify(message: string): void;
 	/** The value now, for a save that ends later. */
@@ -55,36 +79,74 @@ export type EditorProps = {
 const labelOf = (column: DbColumn, entry: DbEntry) =>
 	`${column.name} of ${entry.title}`;
 
-function TextEditor({ entry, column, save, close, leave }: EditorProps) {
+/** Runs `gone` with the latest state when the editor goes, however it goes. */
+function useOnGone(gone: () => void) {
+	const latest = useRef(gone);
+	latest.current = gone;
+	// Before the page's own effects end: the change is then still sent by the page's store.
+	useLayoutEffect(() => () => latest.current(), []);
+}
+
+function TextEditor({
+	entry,
+	column,
+	save,
+	close,
+	leave,
+	blocked,
+	keptKey,
+	lost,
+	onKept,
+}: EditorProps) {
 	const value = rawCell(entry, column);
 	const [initial] = useState(() => (value === undefined ? "" : String(value)));
-	const [draft, setDraft] = useState(initial);
-	const [problem, setProblem] = useState<string | null>(null);
+	const [draft, setDraft] = useState(() => readTyped(keptKey) ?? initial);
+	const [problem, setProblem] = useState<string | null>(() => {
+		const checked = checkTyped(column, draft);
+		return draft === initial || checked.ok ? null : checked.message;
+	});
+	const desktop = useIsDesktop();
+	const field = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+	/** What is saved, as far as this editor knows. */
+	const base = useRef(initial);
+	const touched = useRef(false);
 	const multiline = column.type === "text" && column.id !== TITLE_COLUMN;
 
 	const commit = (): boolean => {
-		if (draft === initial) return true;
-		if (column.id === TITLE_COLUMN) {
-			const title = NoteTitle.safeParse(draft);
-			if (!title.success) {
-				setProblem(title.error.issues[0]?.message ?? "Give it a title");
-				return false;
-			}
-			return save(title.data);
+		if (draft === base.current) {
+			forgetTyped(keptKey);
+			return true;
 		}
-		if (column.type === "number") {
-			const number = parseNumberInput(draft);
-			if (!number.ok) {
-				setProblem("Type a number, such as 12 or 12,5.");
-				return false;
-			}
-			return save(number.value);
+		const checked = checkTyped(column, draft);
+		if (!checked.ok) {
+			setProblem(checked.message);
+			return false;
 		}
-		return save(draft.trim() === "" ? undefined : draft);
+		// Why nothing can be changed stands above.
+		if (blocked) return false;
+		if (!save(checked.value)) {
+			setProblem("This could not be saved.");
+			return false;
+		}
+		base.current = draft;
+		forgetTyped(keptKey);
+		return true;
 	};
-	leave.current = () => {
-		commit();
+	const discard = () => {
+		touched.current = false;
+		forgetTyped(keptKey);
 	};
+	leave.current = {
+		save: commit,
+		discard,
+		focus: () => field.current?.focus(),
+	};
+	useOnGone(() => {
+		if (!touched.current || draft === base.current || commit()) return;
+		if (lost) return;
+		keepTyped(keptKey, draft);
+		onKept();
+	});
 	const submit = () => {
 		if (commit()) close();
 	};
@@ -92,8 +154,10 @@ function TextEditor({ entry, column, save, close, leave }: EditorProps) {
 		"aria-label": labelOf(column, entry),
 		className: "control db-input",
 		"data-autofocus": true,
+		ref: field,
 		value: draft,
 		onChange: (event: { target: { value: string } }) => {
+			touched.current = true;
 			setDraft(event.target.value);
 			setProblem(null);
 		},
@@ -121,9 +185,13 @@ function TextEditor({ entry, column, save, close, leave }: EditorProps) {
 				</Button>
 			</div>
 			{problem ? (
-				<p className="err" role="alert">
-					{problem}
-				</p>
+				<Refused
+					onDiscard={() => {
+						discard();
+						close();
+					}}
+					problem={desktop ? `${problem} Escape to discard.` : problem}
+				/>
 			) : (
 				<p className="dim t11">
 					{multiline
@@ -131,6 +199,26 @@ function TextEditor({ entry, column, save, close, leave }: EditorProps) {
 						: "Enter saves."}
 				</p>
 			)}
+		</div>
+	);
+}
+
+/** Why typed text is not taken, at its field, with the way to give it up. */
+function Refused({
+	problem,
+	onDiscard,
+}: {
+	problem: string;
+	onDiscard(): void;
+}) {
+	return (
+		<div className="db-refused">
+			<p className="err" role="alert">
+				{problem}
+			</p>
+			<Button onClick={onDiscard} size="sm">
+				Discard
+			</Button>
 		</div>
 	);
 }
@@ -152,6 +240,10 @@ function ChoiceEditor(props: EditorProps) {
 	const [editing, setEditing] = useState(false);
 	const [draft, setDraft] = useState("");
 	const [problem, setProblem] = useState<string | null>(null);
+	const newField = useRef<HTMLInputElement>(null);
+	const touched = useRef(false);
+	/** The panel of the choices saves its own typed names. */
+	const inPanel = useRef<(() => unknown) | null>(null);
 	const several = column.type === "choices";
 	const value = rawCell(entry, column);
 	const chosen: unknown[] = Array.isArray(value) ? value : [value];
@@ -186,11 +278,25 @@ function ChoiceEditor(props: EditorProps) {
 				: [{ op: "option.add" as const, column: column.id, option }]),
 			{ op: "entry.set", entry: entry.id, column: column.id, value: next },
 		]);
-		if (done) setDraft("");
+		if (done) {
+			touched.current = false;
+			setDraft("");
+		}
 		return done;
 	};
 	const submit = () => {
 		if (draft.trim() && add() && !several) close();
+	};
+	useOnGone(() => {
+		if (touched.current && draft.trim()) add();
+	});
+	leave.current = {
+		save: () =>
+			editing ? inPanel.current?.() !== false : !draft.trim() || add(),
+		discard: () => {
+			touched.current = false;
+		},
+		focus: () => newField.current?.focus(),
 	};
 
 	if (editing)
@@ -199,18 +305,14 @@ function ChoiceEditor(props: EditorProps) {
 				blocked={blocked}
 				change={change}
 				column={column}
-				leave={leave}
+				leave={inPanel}
 				onDone={() => {
-					leave.current = null;
+					inPanel.current = null;
 					setEditing(false);
 				}}
 				start={chosen[0]}
 			/>
 		);
-	leave.current = () => {
-		if (draft.trim()) add();
-	};
-
 	return (
 		<>
 			<div className="menu-h" aria-hidden="true">
@@ -252,6 +354,7 @@ function ChoiceEditor(props: EditorProps) {
 						className="control db-input"
 						maxLength={100}
 						onChange={(event) => {
+							touched.current = true;
 							setDraft(event.target.value);
 							setProblem(null);
 						}}
@@ -262,6 +365,7 @@ function ChoiceEditor(props: EditorProps) {
 							submit();
 						}}
 						placeholder="New choice"
+						ref={newField}
 						value={draft}
 					/>
 					<Button disabled={blocked} onClick={submit} size="sm">

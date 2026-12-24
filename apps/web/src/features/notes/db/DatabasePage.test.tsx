@@ -182,7 +182,7 @@ describe("the table of a database", () => {
 		const input = screen.getByRole("textbox");
 		await userEvent.clear(input);
 		await userEvent.type(input, "many{Enter}");
-		expect(screen.getByText("Type a number, such as 12 or 12,5.")).toBeTruthy();
+		expect(screen.getByText(/^Type a number, such as 12 or 12,5\./)).toBeTruthy();
 		expect(value(COST)).toBe(420);
 	});
 

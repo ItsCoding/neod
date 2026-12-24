@@ -1315,3 +1315,13 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 		min-height: 40px;
 	}
 }
+
+.db-refused {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.db-refused .err {
+	flex: 1;
+	min-width: 0;
+}

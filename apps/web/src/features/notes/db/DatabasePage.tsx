@@ -34,7 +34,7 @@ import type { CollabState, SocketLike } from "../editor/collab";
 import { staleWords, ThingsProvider, useStaleSince } from "../things/react";
 import { chosenFrom, statusChoices } from "../things/source";
 import { BlockBar, type DbPlace } from "./BlockBar";
-import { CellEditor } from "./CellEditor";
+import { CellEditor, type EditorGuard } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
 import { ChangesList } from "./ChangesList";
@@ -202,7 +202,7 @@ export function DatabasePage({
 	const treeChanged = useRef(onTreeChanged);
 	treeChanged.current = onTreeChanged;
 	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-	const leave = useRef<(() => void) | null>(null);
+	const leave = useRef<EditorGuard | null>(null);
 	const saved = useRef<ToastHandle | null>(null);
 	/** What the toast of a change says, by its list of commands. */
 	const words = useRef(new WeakMap<readonly DbCommand[], string>());
@@ -481,14 +481,23 @@ export function DatabasePage({
 			openColumn(column.id, "rename");
 	};
 
+	/** Saves what is typed in an editor that is open, and closes it. False: it stays, with the keyboard back in it. */
+	const settle = (): boolean => {
+		if (!editing) return true;
+		if (leave.current && !leave.current.save()) {
+			leave.current.focus();
+			return false;
+		}
+		leave.current = null;
+		setEditing(null);
+		return true;
+	};
+
 	const open = (ref: Editing) => {
-		// What is typed for a column that is gone stays until it is closed by hand.
-		if (
-			editing &&
-			editing.column !== TITLE_COLUMN &&
-			!db.schema?.columns.some((c) => c.id === editing.column)
-		)
-			return;
+		if (editing && cellKey(editing) === cellKey(ref)) {
+			if (!!editing.panel === !!ref.panel) return;
+		}
+		if (!settle()) return;
 		store.pin(ref.entry);
 		leave.current = null;
 		setEditing(ref);
@@ -504,17 +513,8 @@ export function DatabasePage({
 		if (ref && refocus) focusSoon(() => editedElement(ref));
 	};
 
-	/** Saves what is typed in an editor that is open, and closes it. */
-	const settle = () => {
-		if (!editing) return;
-		const at = store.getSnapshot().entry(editing.entry);
-		if (at && at.deletedAt === null) leave.current?.();
-		leave.current = null;
-		setEditing(null);
-	};
-
 	const showEntry = (entry: string, next: Omit<Panel, "entry" | "gone">) => {
-		settle();
+		if (!settle()) return;
 		store.pin(entry);
 		void store.show(entry);
 		setPanel({ entry, gone: false, ...next });
@@ -533,7 +533,7 @@ export function DatabasePage({
 
 	const closePanel = () => {
 		const at = panel;
-		settle();
+		if (!settle()) return;
 		setPanel(null);
 		setWide(false);
 		store.pin(null);
@@ -543,7 +543,8 @@ export function DatabasePage({
 
 	const rowOfPanel = db.rows.findIndex((e) => e.id === panel?.entry);
 	const step = async (by: 1 | -1) => {
-		if (!panel || rowOfPanel < 0) return;
+		// Before the address names another entry.
+		if (!panel || rowOfPanel < 0 || !settle()) return;
 		if (rowOfPanel + by >= db.rows.length) await store.loadMore();
 		const next = store.getSnapshot().rows[rowOfPanel + by];
 		if (!next) return;
@@ -555,7 +556,7 @@ export function DatabasePage({
 	const deleteEntry = () => {
 		if (!panel?.entry) return;
 		const { entry, follows } = panel;
-		settle();
+		if (!settle()) return;
 		store.pin(null);
 		if (!change([{ op: "entry.delete", entry, at: now() }], "Entry deleted"))
 			return;
@@ -636,7 +637,14 @@ export function DatabasePage({
 			},
 		]);
 
+	// The panel went to another entry, or away, by the address: the editor of its field goes too, and keeps what was typed.
+	const panelEntry = panel?.entry ?? null;
+	useEffect(() => {
+		setEditing((now) => (now?.panel && now.entry !== panelEntry ? null : now));
+	}, [panelEntry]);
+
 	const addEntry = () => {
+		if (!settle()) return;
 		const last = db.rows.reduce<string | null>(
 			(max, e) => (max === null || e.sort > max ? e.sort : max),
 			null,
@@ -1270,9 +1278,9 @@ export function DatabasePage({
 					key={cellKey(editing)}
 					label={`${column.name} of ${entry.title}`}
 					onDismiss={(reason) => {
-						// Typed text of a column that is gone is not thrown away by a click elsewhere.
-						if (reason === "outside" && cellNotice) return;
-						if (reason === "outside") leave.current?.();
+						// Typed text that cannot be saved is not thrown away by a click elsewhere.
+						if (reason === "outside" && leave.current?.save() === false) return;
+						if (reason === "escape") leave.current?.discard();
 						close(reason === "escape");
 					}}
 				>
@@ -1298,6 +1306,14 @@ export function DatabasePage({
 						}}
 						entry={entry}
 						leave={leave}
+						keptKey={`${id}:${cellKey(editing)}`}
+						lost={!!(cellGone || entryGone)}
+						onKept={() =>
+							toast(
+								`Not saved: ${column.name} of ${entry.title}. What you typed is kept, open it again.`,
+								{ kind: "warn" },
+							)
+						}
 						notify={(message) => toast(message, { kind: "error" })}
 						pages={pages}
 						save={(value) => (entryGone ? false : set(editing, value))}

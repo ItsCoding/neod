@@ -1,0 +1,303 @@
+// What a person typed into a cell and neod does not take: it is never thrown away, and never holds anybody.
+import type { DbEntry, DbSchema } from "@neo/shared";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { mockViewport } from "@/test/media";
+import { installEditorDom } from "../editor/test-dom";
+import { FakeNotesServer } from "../editor/test-socket";
+import { FakeNotesApi } from "../fake-api";
+import { NotesApiContext } from "../queries";
+import { DatabasePage } from "./DatabasePage";
+import { DB_ID, FakeNotesDbApi, fakeEntry } from "./fake-db-api";
+import { forgetAllTyped } from "./kept";
+
+const COST = "costaaaaaaaa";
+const TEXT = "textaaaaaaaa";
+const LINK = "linkaaaaaaaa";
+
+const schema: DbSchema = {
+	titleName: "Name",
+	columns: [
+		{ id: COST, name: "Cost", type: "number" },
+		{ id: TEXT, name: "Note", type: "text" },
+		{ id: LINK, name: "Link", type: "link" },
+	],
+	views: [{ id: "viewaaaaaaaa", name: "Table", kind: "table" }],
+	roles: {},
+};
+
+let api: FakeNotesDbApi;
+let notes: FakeNotesApi;
+let server: FakeNotesServer;
+let entries: DbEntry[];
+
+function page() {
+	return (
+		<ToastProvider>
+			<NotesApiContext.Provider value={notes}>
+				<DatabasePage
+					createSocket={server.createSocket}
+					id={DB_ID}
+					name="House jobs"
+					pages={[]}
+					readOnly={false}
+				/>
+			</NotesApiContext.Provider>
+		</ToastProvider>
+	);
+}
+
+/** The database alone, or nothing: as when another page is chosen. */
+function Host({ shown }: { shown: boolean }) {
+	return (
+		<ToastProvider>
+			<NotesApiContext.Provider value={notes}>
+				{shown ? (
+					<DatabasePage
+						createSocket={server.createSocket}
+						id={DB_ID}
+						name="House jobs"
+						pages={[]}
+						readOnly={false}
+					/>
+				) : (
+					<p>Another page</p>
+				)}
+			</NotesApiContext.Provider>
+		</ToastProvider>
+	);
+}
+
+async function mount() {
+	const view = render(page());
+	await screen.findByRole("grid");
+	return view;
+}
+
+const first = () => entries[0] as DbEntry;
+const stored = () => api.entryList().find((e) => e.id === first().id);
+const cell = (column: string, entry = first()) =>
+	document.querySelector<HTMLElement>(
+		`[data-cell="${entry.id}:${column}"]`,
+	) as HTMLElement;
+const field = (name = "Cost") =>
+	screen.getByRole<HTMLInputElement>("textbox", {
+		name: `${name} of Order tiles`,
+	});
+const noField = (name = "Cost") =>
+	screen.queryByRole("textbox", { name: `${name} of Order tiles` });
+
+async function typeInto(column: string, name: string, text: string) {
+	await userEvent.click(cell(column));
+	const input = await screen.findByRole<HTMLInputElement>("textbox", {
+		name: `${name} of Order tiles`,
+	});
+	await userEvent.clear(input);
+	if (text.length > 100) fireEvent.change(input, { target: { value: text } });
+	else if (text) await userEvent.type(input, text);
+	return input;
+}
+const elsewhere = () => userEvent.click(document.body);
+const escapeSays = () =>
+	document.querySelector(".db-pop [role=alert]")?.textContent;
+
+beforeEach(() => {
+	mockViewport(true);
+	installEditorDom();
+	localStorage.clear();
+	forgetAllTyped();
+	server = new FakeNotesServer();
+	entries = [
+		fakeEntry("Order tiles", { [COST]: 420 }, "1"),
+		fakeEntry("Fix the tap", {}, "2"),
+	];
+	api = new FakeNotesDbApi(schema, entries);
+	notes = new FakeNotesApi();
+	notes.db = api;
+});
+
+describe("a value that is not accepted", () => {
+	it("stays at its field, with why, when something else is clicked", async () => {
+		await mount();
+		await typeInto(COST, "Cost", "twelve");
+		await elsewhere();
+		expect(field().value).toBe("twelve");
+		expect(escapeSays()).toBe(
+			"Type a number, such as 12 or 12,5. Escape to discard.",
+		);
+		expect(api.called("change")).toEqual([]);
+	});
+
+	it("says the limit and how long the text is", async () => {
+		await mount();
+		await typeInto(TEXT, "Note", "x".repeat(20_500));
+		await elsewhere();
+		expect(field("Note").value).toHaveLength(20_500);
+		expect(escapeSays()).toBe(
+			"A text can have up to 20,000 characters, this has 20,500. Escape to discard.",
+		);
+	});
+
+	it("says it for a title that is empty or too long, and a link that is refused", async () => {
+		await mount();
+		await typeInto("title", "Name", "");
+		await elsewhere();
+		expect(escapeSays()).toBe("Give it a title. Escape to discard.");
+		fireEvent.change(field("Name"), { target: { value: "y".repeat(214) } });
+		await elsewhere();
+		expect(escapeSays()).toBe(
+			"A title can have up to 200 characters, this has 214. Escape to discard.",
+		);
+		await userEvent.keyboard("{Escape}");
+		await typeInto(LINK, "Link", "file:///etc");
+		await elsewhere();
+		expect(escapeSays()).toBe(
+			"Only http, https and mailto links. Escape to discard.",
+		);
+		expect(api.called("change")).toEqual([]);
+	});
+
+	it("is given up with Escape or Discard, and only then", async () => {
+		await mount();
+		await typeInto(COST, "Cost", "twelve{Enter}");
+		expect(field().value).toBe("twelve");
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(noField()).toBeNull());
+		await userEvent.click(cell(COST));
+		expect(field().value).toBe("420");
+		await userEvent.clear(field());
+		await userEvent.type(field(), "no{Enter}");
+		await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+		await waitFor(() => expect(noField()).toBeNull());
+		await userEvent.click(cell(COST));
+		expect(field().value).toBe("420");
+		expect(api.called("change")).toEqual([]);
+	});
+
+	it("stays when another cell or a new entry is asked for, with the focus back at it", async () => {
+		await mount();
+		await typeInto(COST, "Cost", "twelve");
+		await userEvent.click(cell(TEXT));
+		await waitFor(() => expect(document.activeElement).toBe(field()));
+		expect(field().value).toBe("twelve");
+		expect(noField("Note")).toBeNull();
+		await userEvent.click(screen.getByRole("button", { name: "New entry" }));
+		expect(field().value).toBe("twelve");
+		expect(api.called("change")).toEqual([]);
+		// Put right, it is saved and the next cell opens.
+		await userEvent.clear(field());
+		await userEvent.type(field(), "12");
+		await userEvent.click(cell(TEXT));
+		await waitFor(() => expect(stored()?.values[COST]).toBe(12));
+		expect(noField()).toBeNull();
+	});
+
+	it("can be tapped away from on the phone only with Discard", async () => {
+		mockViewport(false);
+		await mount();
+		await typeInto(COST, "Cost", "twelve");
+		const scrim = document.querySelector(".menu-scrim") as HTMLElement;
+		await userEvent.click(scrim);
+		expect(field().value).toBe("twelve");
+		// No keyboard with an Escape key there: the button is the way.
+		expect(escapeSays()).toBe("Type a number, such as 12 or 12,5.");
+		await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+		await waitFor(() => expect(noField()).toBeNull());
+	});
+
+	it("keeps the panel of the entry open, also for the next entry", async () => {
+		await mount();
+		await userEvent.click(
+			screen.getByRole("button", { name: "Open Order tiles" }),
+		);
+		const panel = await screen.findByRole("dialog", {
+			name: "Entry in House jobs",
+		});
+		await userEvent.click(
+			within(panel).getByRole("button", { name: "Cost 420" }),
+		);
+		await userEvent.clear(field());
+		await userEvent.type(field(), "twelve");
+		for (const name of ["Close", "Next entry", "Delete entry"]) {
+			await userEvent.click(within(panel).getByRole("button", { name }));
+			expect(field().value).toBe("twelve");
+		}
+		expect(
+			within(panel).getByRole("button", { name: /^Name: Order tiles/ }),
+		).toBeTruthy();
+		expect(api.called("change")).toEqual([]);
+	});
+
+	it("is kept when the page is left, and is there again in the cell", async () => {
+		const view = render(<Host shown />);
+		await screen.findByRole("grid");
+		await typeInto(COST, "Cost", "twelve");
+		view.rerender(<Host shown={false} />);
+		expect(
+			await screen.findByText(/Not saved: Cost of Order tiles\./),
+		).toBeTruthy();
+		view.rerender(<Host shown />);
+		await screen.findByRole("grid");
+		await userEvent.click(cell(COST));
+		expect(field().value).toBe("twelve");
+		expect(escapeSays()).toContain("Type a number");
+	});
+
+	it("that is accepted is saved when the page is left", async () => {
+		const view = render(<Host shown />);
+		await screen.findByRole("grid");
+		await typeInto(COST, "Cost", "99");
+		view.rerender(<Host shown={false} />);
+		await waitFor(() => expect(stored()?.values[COST]).toBe(99));
+	});
+
+	it.each([
+		["row", () => ({ op: "entry.delete" as const, entry: first().id, at: 9 })],
+		["column", () => ({ op: "column.delete" as const, column: COST })],
+	])("stays when another device takes the %s away", async (_, command) => {
+		await mount();
+		await typeInto(COST, "Cost", "99");
+		act(() => api.remote([command()]));
+		await screen.findByText(/deleted/);
+		await elsewhere();
+		expect(field().value).toBe("99");
+		await userEvent.click(cell(TEXT, entries[1]));
+		expect(field().value).toBe("99");
+		expect(api.called("change")).toEqual([]);
+		await userEvent.click(screen.getByRole("button", { name: "Close" }));
+		await waitFor(() => expect(noField()).toBeNull());
+	});
+
+	it("stays while offline, and Close keeps it for later", async () => {
+		await mount();
+		await typeInto(COST, "Cost", "99");
+		act(() => api.online(false));
+		await elsewhere();
+		expect(field().value).toBe("99");
+		await userEvent.click(screen.getByRole("button", { name: "Close" }));
+		await waitFor(() => expect(noField()).toBeNull());
+		act(() => api.online(true));
+		await waitFor(() => expect(screen.queryByText("Offline")).toBeNull());
+		await userEvent.click(cell(COST));
+		expect(field().value).toBe("99");
+		await userEvent.type(field(), "{Enter}");
+		await waitFor(() => expect(stored()?.values[COST]).toBe(99));
+	});
+
+	it("lets a cell that was only looked at go, also offline", async () => {
+		await mount();
+		await userEvent.click(cell(COST));
+		act(() => api.online(false));
+		await elsewhere();
+		await waitFor(() => expect(noField()).toBeNull());
+	});
+});

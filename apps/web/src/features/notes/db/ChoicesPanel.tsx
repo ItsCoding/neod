@@ -29,7 +29,7 @@ export function ChoicesPanel({
 	blocked: boolean;
 	change(commands: DbCommand[]): boolean;
 	/** Set here: saves what was typed when the popup is left. */
-	leave: MutableRefObject<(() => void) | null>;
+	leave: MutableRefObject<(() => unknown) | null>;
 	onDone(): void;
 }) {
 	const options = column.options ?? [];
@@ -91,9 +91,11 @@ export function ChoicesPanel({
 		}
 		return true;
 	};
-	leave.current = () => {
-		if (mode === "add" || mode === "rename") commit();
-	};
+	const typed =
+		mode === "add"
+			? draft.trim() !== ""
+			: mode === "rename" && draft.trim() !== selected?.name;
+	leave.current = () => !typed || commit();
 	const submit = () => {
 		if (commit()) go("list");
 	};
