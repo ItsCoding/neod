@@ -18,7 +18,6 @@ import { defineJob } from "../../jobs/service.js";
 import { composeProjectOf, stackLayout } from "../../stacks/layout.js";
 import { StackStore } from "../../stacks/store.js";
 import { checkBind, storedBinds } from "../docker/binds.js";
-import { stillMounted, VolumeAt } from "../docker/unnamed.js";
 import {
 	type BackupJobDeps,
 	envBackupJobDeps,
@@ -31,6 +30,7 @@ import {
 	resticRun,
 	resticSnapshot,
 } from "../docker/restic.js";
+import { stillMounted, VolumeAt } from "../docker/unnamed.js";
 import { ASIDE_EXCLUDE } from "../folders/aside.js";
 import { GIVE_TO_NEO_SCRIPT } from "../folders/jobs.js";
 import { checkHostFolder } from "../folders/paths.js";
