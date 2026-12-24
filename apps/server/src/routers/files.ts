@@ -206,12 +206,13 @@ export const filesRouter = router({
 
 	/**
 	 * Who uses these paths of this server, folders they lie in or folders below them: asked before a rename, delete or move
-	 * (files/place-info.ts).
+	 * (files/place-info.ts). A read, sent as a mutation: thousands of paths do not fit into the URL of a query. The access
+	 * policy judges it as a view (access/map.ts).
 	 */
 	placeInfo: terminalShellProcedure
 		.input(FilePlaceInfoInput)
 		.output(FilePlaceInfo)
-		.query(({ ctx, input }) => {
+		.mutation(({ ctx, input }) => {
 			panelOnly(ctx);
 			const service = filesOf(ctx);
 			const where = ctx.services.storageWhere;

@@ -50,7 +50,7 @@ vi.mock("@/lib/trpc", () => ({
 			list: { query: host.list },
 			rename: { mutate: host.rename },
 			remove: { mutate: host.remove },
-			placeInfo: { query: host.placeInfo },
+			placeInfo: { mutate: host.placeInfo },
 			favorites: { change: { mutate: host.changeFavorites } },
 		},
 		access: { mine: { query: host.access } },
@@ -638,9 +638,10 @@ describe("an app's folder", () => {
 		expect(
 			await screen.findByText(/The stack “immich” uses this folder/),
 		).toBeTruthy();
-		expect(host.placeInfo).toHaveBeenCalledWith({
-			paths: ["/srv/stacks/immich/data"],
-		});
+		expect(host.placeInfo).toHaveBeenCalledWith(
+			{ paths: ["/srv/stacks/immich/data"] },
+			ALONE,
+		);
 	});
 
 	it("wears App and a mark in the path bar", async () => {
@@ -653,6 +654,9 @@ describe("an app's folder", () => {
 		).toBeTruthy();
 	});
 });
+
+/** A question is a call of its own: a batch would put several into one body. */
+const ALONE = { context: { skipBatch: true } };
 
 describe("until neod has said who uses a folder", () => {
 	const CHECKING = "Checking what uses this…";
@@ -733,7 +737,10 @@ describe("until neod has said who uses a folder", () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		renderBrowser();
 		await drag("docs", "target");
+		// the server gives a share that is only waking up 5 s
 		await act(() => vi.advanceTimersByTimeAsync(7000));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		await act(() => vi.advanceTimersByTimeAsync(4000));
 		const move = await screen.findByRole("dialog", { name: "Move “docs”?" });
 		expect(within(move).getByText(COULD_NOT)).toBeTruthy();
 	});
@@ -790,9 +797,10 @@ describe("what only the server knows is said on every way of changing", () => {
 		await tick(user, "docs", "notes.txt");
 		await user.click(bulk(/Delete/));
 		expect(await screen.findByText(SAID)).toBeTruthy();
-		expect(host.placeInfo).toHaveBeenCalledWith({
-			paths: [`${HOME}/docs`, `${HOME}/notes.txt`],
-		});
+		expect(host.placeInfo).toHaveBeenCalledWith(
+			{ paths: [`${HOME}/docs`, `${HOME}/notes.txt`] },
+			ALONE,
+		);
 	});
 
 	it("Move to… of one item", async () => {

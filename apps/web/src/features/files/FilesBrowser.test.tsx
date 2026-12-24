@@ -52,7 +52,7 @@ vi.mock("@/lib/trpc", () => ({
 			create: { mutate: host.files.create },
 			rename: { mutate: host.files.rename },
 			placeInfo: {
-				query: (input: { paths: string[] }) => nobodyUses(input),
+				mutate: (input: { paths: string[] }) => nobodyUses(input),
 			},
 			remove: { mutate: host.files.remove },
 		},

@@ -42,7 +42,7 @@ vi.mock("@/lib/trpc", () => ({
 			remove: { mutate: api.remove },
 			rename: { mutate: api.rename },
 			placeInfo: {
-				query: (input: { paths: string[] }) => nobodyUses(input),
+				mutate: (input: { paths: string[] }) => nobodyUses(input),
 			},
 			copy: { mutate: api.copy },
 		},

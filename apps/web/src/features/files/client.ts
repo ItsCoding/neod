@@ -1,4 +1,9 @@
-import type { FileExtractInput, FileSaveInput } from "@neo/shared";
+import {
+	FILE_PLACE_INFO_MAX,
+	type FileExtractInput,
+	type FilePlaceInfo,
+	type FileSaveInput,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
@@ -7,8 +12,36 @@ import { heardOf, isRefusal, noteRefusal } from "./server-heard";
 import { scopeOf, useFilesTarget, whereOf } from "./target";
 import { sendUpload } from "./upload";
 
-/** How long `placeInfo` may take before a change asks without its answer (dialogs.tsx, outside.ts). */
-const QUESTION_MS = 6000;
+/**
+ * How long one `placeInfo` call may take before a change asks without its answer (dialogs.tsx, outside.ts): the server
+ * gives a share that is just waking up 5 s.
+ */
+const QUESTION_MS = 10_000;
+/** The most path text of one call: the server takes a body of 1 MiB. */
+const QUESTION_BYTES = 512 * 1024;
+
+/** `paths` in pieces that one call each takes, in order. */
+function pieces(paths: readonly string[]): string[][] {
+	const out: string[][] = [];
+	const encoder = new TextEncoder();
+	let bytes = 0;
+	for (const path of paths) {
+		const size = encoder.encode(JSON.stringify(path)).length + 1;
+		const last = out.at(-1);
+		if (
+			!last ||
+			last.length >= FILE_PLACE_INFO_MAX ||
+			bytes + size > QUESTION_BYTES
+		) {
+			out.push([path]);
+			bytes = size;
+		} else {
+			last.push(path);
+			bytes += size;
+		}
+	}
+	return out;
+}
 
 /** `answer`, or a failure when it takes too long. */
 function inTime<T>(answer: Promise<T>, ms: number): Promise<T> {
@@ -78,13 +111,26 @@ export function useFilesApi() {
 			info: (path: string) =>
 				retry(() => trpcClient.files.info.query({ path, ...way.current })),
 			/** Who uses these paths of this server, machine disks included (this server's files only). */
-			placeInfo: (paths: readonly string[]) =>
-				retry(() =>
-					inTime(
-						trpcClient.files.placeInfo.query({ paths: [...paths] }),
-						QUESTION_MS,
-					),
-				),
+			placeInfo: async (paths: readonly string[]): Promise<FilePlaceInfo> => {
+				const all: FilePlaceInfo = { items: [], users: [], unchecked: false };
+				// one after the other: each takes processes on the server
+				for (const piece of pieces(paths)) {
+					const info = await retry(() =>
+						inTime(
+							trpcClient.files.placeInfo.mutate(
+								{ paths: piece },
+								// alone: batched calls would share one body
+								{ context: { skipBatch: true } },
+							),
+							QUESTION_MS,
+						),
+					);
+					for (const item of info.items) all.items.push(item);
+					for (const user of info.users) all.users.push(user);
+					all.unchecked ||= info.unchecked;
+				}
+				return all;
+			},
 			/** The size of a folder. */
 			count: (path: string) =>
 				retry(() => trpcClient.files.count.query({ path, ...way.current })),
