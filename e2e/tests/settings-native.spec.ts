@@ -268,7 +268,7 @@ test("the search finds a page of Settings under its old name", async ({
 	if (isMobile) {
 		await openFromDock(page, "All apps");
 		await page.getByRole("searchbox", { name: "Search apps" }).fill("system");
-		await page.getByRole("button", { name: /^About/ }).click();
+		await page.getByRole("button", { name: "About Settings" }).click();
 	} else {
 		await page.keyboard.press("ControlOrMeta+k");
 		await page.getByRole("combobox", { name: /Search apps/ }).fill("system");
