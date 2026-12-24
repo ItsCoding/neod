@@ -32,6 +32,30 @@ export interface WizardContext {
 	context: CatalogContext;
 	/** Names of the stacks that exist. */
 	taken: readonly string[];
+	/** Sign-in for apps is on and has its certificate: "Ask for neod sign-in first" then means neod’s sign-in page. */
+	signInOffered?: boolean;
+}
+
+/**
+ * With neod's sign-in on a home address, the server takes no address beside it that opens the app without signing in: said
+ * here, so that the owner drops one of the two before anything is sent.
+ */
+function aroundSignIn(addresses: readonly AddressDraft[]): string | null {
+	if (!addresses.some((a) => a.type === "home" && a.signIn)) return null;
+	const what = addresses.some((a) => a.type === "port")
+		? "a direct port"
+		: addresses.some((a) => a.type === "home" && !a.signIn)
+			? "a home address without it"
+			: addresses.some(
+						(a) =>
+							(a.type === "public" || a.type === "custom") &&
+							a.access === "anyone",
+					)
+				? "a public address anyone can open"
+				: null;
+	return what
+		? `neod’s sign-in and ${what} cannot be installed together: the app would open without signing in. Remove that address, or switch “Ask for neod sign-in first” off.`
+		: null;
 }
 
 /** What Continue and Install wait for when a desktop with no login of its own is open to anyone: the box below the addresses. */
@@ -150,6 +174,8 @@ export function stepError(
 			if (names.has(name)) return "Two addresses have the same name";
 			names.add(name);
 		}
+		const around = ctx.signInOffered ? aroundSignIn(state.addresses) : null;
+		if (around) return around;
 		if (needsDesktopWord(state, ctx.app) && !state.desktopAcknowledged)
 			return DESKTOP_WORD;
 		return null;
