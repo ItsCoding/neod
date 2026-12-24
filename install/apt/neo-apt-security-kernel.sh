@@ -184,6 +184,14 @@ free_kb() {
 	"$DF" -Pk "$1" | awk 'NR == 2 { print $4 }'
 }
 
+# The packages dpkg has not finished (a power cut, a failed maintainer script), one per line. Not `dpkg --audit`, which also
+# names packages that only lack a checksum file.
+unfinished_packages() {
+	# shellcheck disable=SC2016  # the ${...} are dpkg-query's, not the shell's
+	"$DPKG_QUERY" -W -f='${db:Status-Status} ${db:Status-Eflag} ${Package}\n' |
+		awk '$1 ~ /^(half-installed|unpacked|half-configured|triggers-awaited|triggers-pending)$/ || $2 == "reinstreq" { print $NF }'
+}
+
 # The reason why the meta package $1 (candidate $2) cannot be installed now, on stdout; nothing when it can.
 reason_against() {
 	local meta=$1 candidate=$2 name version dir modules="" file total=0 need free have other=0 kernel sim line rest pkg ver seen=$'\n'
@@ -195,7 +203,7 @@ reason_against() {
 			return 0
 		fi
 	done <<<"$meta $candidate"$'\n'"$allowed"
-	if [ -n "$("$DPKG" --audit)" ]; then
+	if [ -n "$(unfinished_packages)" ]; then
 		echo "An earlier installation did not finish. Run sudo dpkg --configure -a on this computer; after that the kernel is installed."
 		return 0
 	fi
@@ -293,8 +301,7 @@ while read -r meta _want _flag state version arch; do
 	unfinished=0
 	if [ "$candidate" = "$version" ]; then
 		# Nothing newer. A kernel that was cut off half way (a power cut) is still told: it needs the owner.
-		audit=$("$DPKG" --audit)
-		case "$audit" in
+		case "$(unfinished_packages)" in
 		*linux-image-*) unfinished=1 ;;
 		*) continue ;;
 		esac
@@ -327,7 +334,8 @@ while read -r meta _want _flag state version arch; do
 	status=0
 	"$APT_GET" -y "${options[@]}" install "$meta=$candidate" </dev/null || status=$?
 	if [ "$status" -ne 0 ]; then
-		echo "neo-refused: the new kernel was not installed completely (apt ended with $status). The older kernel is still there; run sudo dpkg --configure -a"
+		# Short: a run's summary keeps the first 140 characters.
+		echo "neo-refused: the new kernel was not installed. The old one still starts. Run sudo dpkg --configure -a"
 		failed=$status
 		break
 	fi

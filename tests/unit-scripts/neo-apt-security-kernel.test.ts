@@ -26,7 +26,8 @@ const LIST_SCRIPT = fileURLToPath(
 	new URL("../../install/apt/neo-apt-upgrade-list.sh", import.meta.url),
 );
 
-const SECURITY = "http://security.debian.org/debian-security trixie-security/main";
+const SECURITY =
+	"http://security.debian.org/debian-security trixie-security/main";
 const MAIN = "http://deb.debian.org/debian trixie/main";
 const BACKPORTS = "http://deb.debian.org/debian trixie-backports/main";
 const THIRD = "https://packages.example.com/apt trixie-security/main";
@@ -118,7 +119,8 @@ const simulation = (...lines: string[]): string =>
 
 let dir: string;
 let root: string;
-const put = (name: string, text: string) => writeFileSync(join(dir, name), text);
+const put = (name: string, text: string) =>
+	writeFileSync(join(dir, name), text);
 const fake = (name: string, body: string) => {
 	put(name, `#!/bin/bash\n${body}\n`);
 	chmodSync(join(dir, name), 0o755);
@@ -189,7 +191,8 @@ beforeEach(() => {
 	put("argv.log", "");
 	put("listing", installedLine(META, OLD) + installedLine(OLD_IMAGE, OLD));
 	put("policy", GLOBAL_POLICY);
-	put("audit", "");
+	// what dpkg-query says of the state of every package (status, error flag, name)
+	put("states", "installed ok bash\n");
 	put("free-boot", "900000");
 	put("free-usr", "9000000");
 	fake(
@@ -211,11 +214,16 @@ else cat "${dir}/show-$2"; fi`,
 		"dpkg",
 		`case "$1" in
   --print-architecture) echo amd64 ;;
-  --audit) cat "${dir}/audit" ;;
   --compare-versions) [[ "$2" > "$4" ]] ;;
 esac`,
 	);
-	fake("dpkg-query", `cat "${dir}/listing"`);
+	fake(
+		"dpkg-query",
+		`case "$*" in
+  *db:Status-Status*) cat "${dir}/states" ;;
+  *) cat "${dir}/listing" ;;
+esac`,
+	);
 	fake(
 		"df",
 		`printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfake 1 1 %s 1%% %s\\n' "$(cat "${dir}/free-\${2##*/}")" "$2"`,
@@ -295,9 +303,7 @@ describe("neo-apt-security-kernel.sh", () => {
 			`-s ${OPTIONS} install ${META}=${NEW}`,
 			`-y ${OPTIONS} install ${META}=${NEW}`,
 		]);
-		expect(r.lines).toEqual([
-			`neo-kernel-installed: ${META} ${NEW} ${IMAGE}`,
-		]);
+		expect(r.lines).toEqual([`neo-kernel-installed: ${META} ${NEW} ${IMAGE}`]);
 		// apt's signature checks are as they are
 		expect(argv().join(" ")).not.toMatch(
 			/allow-unauthenticated|allow-insecure|trusted|AllowUnauthenticated/i,
@@ -349,6 +355,27 @@ describe("neo-apt-security-kernel.sh", () => {
 	])("a meta package that asks for %s is refused", (_label, other) => {
 		kernel(META, other);
 		refused(/not show the new kernel package/);
+	});
+
+	test("an image apt shows for another architecture is refused, whatever its name says", () => {
+		put(
+			`show-${IMAGE}=${NEW}`,
+			stanza(IMAGE, NEW, { source: "linux-signed-amd64", arch: "arm64" }),
+		);
+		refused(/not show the new kernel package/);
+	});
+
+	test("a candidate older than what is installed is never installed", () => {
+		put(
+			`policy-${META}`,
+			policyOf(META, "6.12.57-1", NEW, [
+				{ version: "6.12.57-1", sources: [MAIN], installed: true },
+				{ version: NEW, sources: [SECURITY] },
+			]),
+		);
+		put("listing", installedLine(META, "6.12.57-1"));
+		silent();
+		expect(argv()).toEqual([]);
 	});
 
 	test("a meta package whose dependency is not exact is refused", () => {
@@ -417,9 +444,7 @@ describe("neo-apt-security-kernel.sh", () => {
 		);
 		put(
 			`policy-${modules}`,
-			policyOf(modules, "(none)", NEW, [
-				{ version: NEW, sources: [SECURITY] },
-			]),
+			policyOf(modules, "(none)", NEW, [{ version: NEW, sources: [SECURITY] }]),
 		);
 		expect(run("install").real).toHaveLength(1);
 
@@ -442,10 +467,19 @@ describe("neo-apt-security-kernel.sh", () => {
 		refused(/is on hold \(apt-mark hold\)/);
 	});
 
-	test("a half-configured dpkg refuses the kernel and names the command", () => {
-		put("audit", "The following packages are only half configured:\n libfoo\n");
-		refused(/did not finish.*sudo dpkg --configure -a/);
-	});
+	test.each([
+		"half-configured ok libfoo",
+		"unpacked ok libfoo",
+		"half-installed reinstreq libfoo",
+		"triggers-pending ok libfoo",
+		"installed reinstreq libfoo",
+	])(
+		"an unfinished dpkg (%s) refuses the kernel and names the command",
+		(state) => {
+			put("states", `installed ok bash\n${state}\n`);
+			refused(/did not finish.*sudo dpkg --configure -a/);
+		},
+	);
 
 	test("a kernel install that was cut off (a power cut) is told, although nothing newer waits", () => {
 		put(
@@ -455,10 +489,7 @@ describe("neo-apt-security-kernel.sh", () => {
 			]),
 		);
 		put("listing", `${META} install ok unpacked ${NEW} amd64\n`);
-		put(
-			"audit",
-			`The following packages have been unpacked but not yet configured.\n ${IMAGE} Linux 6.12\n`,
-		);
+		put("states", `unpacked ok ${IMAGE}\n`);
 		const r = run("check");
 		expect(r.lines).toEqual([
 			`neo-kernel-waiting: ${META} ${NEW} ${NEW} ${IMAGE}`,
@@ -506,10 +537,7 @@ describe("neo-apt-security-kernel.sh", () => {
 	});
 
 	test("two kernels: each is judged alone", () => {
-		put(
-			"listing",
-			installedLine(META, OLD) + installedLine(CLOUD, OLD),
-		);
+		put("listing", installedLine(META, OLD) + installedLine(CLOUD, OLD));
 		kernel(CLOUD, CLOUD_IMAGE);
 		const both = run("install");
 		expect(both.lines).toEqual([
@@ -556,10 +584,10 @@ describe("neo-apt-security-kernel.sh", () => {
 		const r = run("install");
 		expect(r.code).toBe(100);
 		expect(r.lines).toEqual([
-			expect.stringMatching(
-				/^neo-refused: the new kernel was not installed completely.*older kernel is still there/,
-			),
+			"neo-refused: the new kernel was not installed. The old one still starts. Run sudo dpkg --configure -a",
 		]);
+		// short enough for a run's summary
+		expect(r.lines[0]?.length).toBeLessThanOrEqual(140);
 		expect(existsSync(flag())).toBe(false);
 	});
 
@@ -577,10 +605,14 @@ describe("neo-apt-upgrade-list.sh with a security kernel", () => {
 	function runList(list: string) {
 		put("upgrade-list.txt", list);
 		put("sim-curl", simulation(inst("curl", "2", "1")));
-		const out = spawnSync("bash", [LIST_SCRIPT, join(dir, "upgrade-list.txt")], {
-			encoding: "utf8",
-			env: env(),
-		});
+		const out = spawnSync(
+			"bash",
+			[LIST_SCRIPT, join(dir, "upgrade-list.txt")],
+			{
+				encoding: "utf8",
+				env: env(),
+			},
+		);
 		return { code: out.status, out: out.stdout + out.stderr };
 	}
 
