@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+	DEFAULT_LOGIN_POLICY,
 	LoginPolicy,
 	ownerRefOf,
 	ownerSlotOf,
@@ -72,4 +73,37 @@ export function saveClient(
 		})
 		.run();
 	return id;
+}
+
+/** A `login` address has rules of sign-in: the strict ones are made when it has none. What is stored stays as it is. */
+export function ensureClient(
+	db: Db,
+	now: number,
+	owner: RouteOwner,
+	name: string,
+): void {
+	if (
+		db.select({ id: appClient.id }).from(appClient).where(ofOwner(owner)).get()
+	)
+		return;
+	saveClient(db, now, owner, {
+		name,
+		policy: DEFAULT_LOGIN_POLICY,
+		enabled: true,
+	});
+}
+
+/** Takes back what let visitors pass without a sign-in: a later `login` of this owner starts without it. */
+export function closeOpenings(db: Db, now: number, owner: RouteOwner): void {
+	const row = db.select().from(appClient).where(ofOwner(owner)).get();
+	const policy = LoginPolicy.safeParse(row?.policy);
+	if (!row || !policy.success) return;
+	if (!policy.data.skipLan && policy.data.openPaths.length === 0) return;
+	db.update(appClient)
+		.set({
+			policy: { ...policy.data, skipLan: false, openPaths: [] },
+			updatedAt: now,
+		})
+		.where(eq(appClient.id, row.id))
+		.run();
 }

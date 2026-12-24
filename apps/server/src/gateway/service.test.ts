@@ -29,7 +29,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit, setting, stackExposure } from "../db/schema.js";
 import type { CertProbe } from "./certs.js";
-import { reserveLabel } from "./routes.js";
+import { RouteStore, reserveLabel } from "./routes.js";
 import { Gateway, type GatewayDeps, setGatewayLocked } from "./service.js";
 
 const TOKEN = "cf_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
@@ -853,8 +853,50 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		});
 	});
 
+	test("without the sign-in host, nothing is newly set to `login`; an address that holds it keeps being served", async () => {
+		const { gateway, db } = await configured();
+		const put = (auth?: "login" | "none") =>
+			gateway.putRoute({
+				owner: STACK("a"),
+				label: "notes",
+				upstream: UPSTREAM,
+				...(auth ? { auth } : {}),
+			});
+		await expect(put("login")).rejects.toThrow(/not switched on/);
+		const r = await put();
+		await expect(gateway.setRouteAuth(r.id, "login")).rejects.toThrow(
+			/not switched on/,
+		);
+		expect(gateway.routes()[0]?.auth).toBe("none");
+		// stored while the feature was on
+		new RouteStore(db, () => now).setAuth(r.id, "login");
+		await expect(put("login")).resolves.toMatchObject({ auth: "login" });
+		await expect(gateway.setRouteAuth(r.id, "login")).resolves.toMatchObject({
+			auth: "login",
+		});
+	});
+
+	test("off `login` only with `widen`", async () => {
+		const { gateway } = await configured({ appLoginSocket: "/run/login.sock" });
+		const r = await gateway.putRoute({
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+			auth: "login",
+		});
+		for (const auth of ["none", "neo"] as const)
+			await expect(gateway.setRouteAuth(r.id, auth)).rejects.toThrow(
+				/sign-in with neod/,
+			);
+		await expect(
+			gateway.setRouteAuth(r.id, "none", { widen: true }),
+		).resolves.toMatchObject({ auth: "none" });
+	});
+
 	test("`login` is served behind the check like desktop-only, and narrowing to it fails visibly too", async () => {
-		const { gateway } = await configured();
+		const { gateway } = await configured({
+			appLoginSocket: "/run/login.sock",
+		});
 		const r = await gateway.putRoute({
 			owner: STACK("a"),
 			label: "notes",

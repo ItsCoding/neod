@@ -10,8 +10,9 @@ import {
 	type RouteUpstream,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
+import { closeOpenings, ensureClient } from "../app-login/clients.js";
 import type { Db } from "../db/open.js";
-import { gatewayRoute, stackExposure } from "../db/schema.js";
+import { appGrant, gatewayRoute, stackExposure } from "../db/schema.js";
 
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -113,17 +114,18 @@ function rowToRoute(row: typeof gatewayRoute.$inferSelect): GatewayRoute {
 }
 
 /**
- * An address that asks for sign-in with neod (`login`) is never opened by a plain `none`: a dialog that knows only open and
- * desktop-only sends `none` for it. Making it desktop-only stays possible.
+ * An address that asks for sign-in with neod (`login`) is not taken off it by the way: not by a dialog that knows only open
+ * and desktop-only, not by a rename, not by a deploy. It takes a call that says it may open the address (`widen`, after the
+ * password step).
  */
 export function assertStaysProtected(
 	stored: string,
 	wanted: RouteAuth | undefined,
 ): void {
-	if (stored === "login" && wanted === "none")
+	if (stored === "login" && wanted !== undefined && wanted !== "login")
 		throw new NeoError(
 			"INVALID",
-			"This address asks for sign-in with neod, so it cannot be opened to everyone from here. Make it desktop-only first, then open it.",
+			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Change it where its sign-in is set, with your password. On the server, `sudo neo gateway route-auth <label> none` opens it.",
 		);
 }
 
@@ -229,6 +231,7 @@ export class RouteStore {
 				})
 				.where(eq(gatewayRoute.id, existing.id))
 				.run();
+			this.#follow(input.owner, input.label, auth, existing.id);
 			return rowToRoute({
 				...existing,
 				label: input.label,
@@ -252,11 +255,31 @@ export class RouteStore {
 			updatedAt: now,
 		};
 		this.db.insert(gatewayRoute).values(row).run();
+		this.#follow(input.owner, input.label, row.auth, row.id);
 		return rowToRoute(row);
 	}
 
-	/** Changes only who may open a route. NOT_FOUND when there is no such route. */
-	setAuth(id: string, auth: RouteAuth): GatewayRoute {
+	/** What goes with who may open a route: the rules of sign-in are there for `login`, and nothing they opened outlives it. */
+	#follow(owner: RouteOwner, label: string, auth: RouteAuth, routeId: string) {
+		if (auth === "login") {
+			ensureClient(this.db, this.clock(), owner, label);
+			return;
+		}
+		closeOpenings(this.db, this.clock(), owner);
+		this.db
+			.delete(appGrant)
+			.where(and(eq(appGrant.routeId, routeId), eq(appGrant.kind, "login")))
+			.run();
+	}
+
+	/**
+	 * Changes only who may open a route. NOT_FOUND when there is no such route. `widen`: the caller may take it off `login`.
+	 */
+	setAuth(
+		id: string,
+		auth: RouteAuth,
+		{ widen = false }: { widen?: boolean } = {},
+	): GatewayRoute {
 		const existing = this.db
 			.select()
 			.from(gatewayRoute)
@@ -268,14 +291,16 @@ export class RouteStore {
 				"INVALID",
 				"The VS Code server is only reachable through the neod desktop; that cannot be changed",
 			);
-		assertStaysProtected(existing.auth, auth);
+		if (!widen) assertStaysProtected(existing.auth, auth);
 		const updatedAt = this.clock();
 		this.db
 			.update(gatewayRoute)
 			.set({ auth, updatedAt })
 			.where(eq(gatewayRoute.id, id))
 			.run();
-		return rowToRoute({ ...existing, auth, updatedAt });
+		const route = rowToRoute({ ...existing, auth, updatedAt });
+		this.#follow(route.owner, route.label, auth, id);
+		return route;
 	}
 
 	/** Removes exactly the route of this owner and slot (no slot is the slot `""`). */

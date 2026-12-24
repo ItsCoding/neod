@@ -67,6 +67,8 @@ beforeEach(async () => {
 		units: createMockUnits(["neo-caddy.service"]),
 		addresses: createMockAddresses({ tailscale: createMockTailscale() }),
 		panelPort: 8080,
+		// the sign-in host is there: an internal name may ask for sign-in with neod
+		appLoginSocket: "/run/neo/app-login.sock",
 		issuer: "internal",
 		acmeCa: "production",
 		tokenFile: join(h.dirs.base, "caddy", "cf-dns-token"),

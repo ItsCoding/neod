@@ -16,6 +16,8 @@ import {
 	internalHost,
 	isUnixUpstream,
 	NeoError,
+	ownerRefOf,
+	ownerSlotOf,
 	panelHost,
 	panelOrigin,
 	plainLine,
@@ -92,7 +94,12 @@ export interface GatewayService {
 		auth?: RouteAuth;
 	}): Promise<GatewayRoute>;
 	/** Changes only who may open a route (`none` or `neo`). NOT_FOUND: no such route. UNAVAILABLE: not configured. */
-	setRouteAuth(id: string, auth: RouteAuth): Promise<GatewayRoute>;
+	setRouteAuth(
+		id: string,
+		auth: RouteAuth,
+		/** `widen`: the caller may take the address off `login` (it has had the owner's password step). */
+		options?: { widen?: boolean },
+	): Promise<GatewayRoute>;
 	/** No-op when absent. */
 	removeRoute(owner: RouteOwner): Promise<void>;
 	/** Removes every route of one stack or machine, whatever its slot; returns how many (0 when none, then nothing is applied). */
@@ -392,6 +399,15 @@ export class Gateway implements GatewayService {
 				"CONFLICT",
 				`The name ${label.data} is already in use`,
 			);
+		if (input.auth === "login") {
+			const sameOwner = (o: RouteOwner) =>
+				o.kind === owner.data.kind &&
+				ownerRefOf(o) === ownerRefOf(owner.data) &&
+				ownerSlotOf(o) === ownerSlotOf(owner.data);
+			this.#assertLoginOffered(
+				this.store.list().find((r) => sameOwner(r.owner))?.auth,
+			);
+		}
 		const route = this.store.put({
 			owner: owner.data,
 			label: label.data,
@@ -407,7 +423,20 @@ export class Gateway implements GatewayService {
 		return route;
 	}
 
-	async setRouteAuth(id: string, auth: RouteAuth): Promise<GatewayRoute> {
+	/** `login` leads to the sign-in host, which is there only with the feature: nothing is newly set to it without. */
+	#assertLoginOffered(stored: RouteAuth | undefined): void {
+		if (stored !== "login" && !this.deps.appLoginSocket)
+			throw new NeoError(
+				"INVALID",
+				"Sign-in with neod is not switched on (the feature app-login)",
+			);
+	}
+
+	async setRouteAuth(
+		id: string,
+		auth: RouteAuth,
+		options: { widen?: boolean } = {},
+	): Promise<GatewayRoute> {
 		if (!this.names())
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -416,11 +445,15 @@ export class Gateway implements GatewayService {
 		const parsed = RouteAuth.safeParse(auth);
 		if (!parsed.success)
 			throw new NeoError("INVALID", "That route access is not valid");
-		const route = this.store.setAuth(id, parsed.data);
+		const previous = this.store.byId(id)?.auth;
+		if (parsed.data === "login") this.#assertLoginOffered(previous);
+		const route = this.store.setAuth(id, parsed.data, options);
 		const applied = await this.apply();
 		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays (the safe
 		// direction: the next successful apply puts it in place); the caller is told it is not live yet.
-		if (parsed.data !== "none" && !applied.ok)
+		// Off `login` is opening too: the stricter configuration Caddy still runs is no failure to report here.
+		const opened = previous === "login" && parsed.data !== "login";
+		if (parsed.data !== "none" && !opened && !applied.ok)
 			throw new NeoError(
 				"UNAVAILABLE",
 				`Saved, but the gateway could not apply it yet, so the app is still open: ${applied.message ?? "Caddy did not load the configuration"}`,
