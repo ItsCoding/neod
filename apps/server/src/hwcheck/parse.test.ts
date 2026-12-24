@@ -386,7 +386,14 @@ describe("SMART", () => {
 					device: { type: "sat", protocol: "ATA" },
 					smart_status: { passed: true },
 					ata_smart_attributes: {
-						table: [{ id: 177, value: 100, raw: { value: raw } }],
+						table: [
+							{
+								id: 177,
+								name: "Wear_Leveling_Count",
+								value: 100,
+								raw: { value: raw },
+							},
+						],
 					},
 				}),
 				"/dev/sda",

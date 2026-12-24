@@ -81,8 +81,9 @@ export const DriveReading = z.strictObject({
 	/** ATA attributes 5, 197, 198 (raw). */
 	reallocated: Count.nullable(),
 	pending: Count.nullable(),
-	/** Reads and writes that failed for good (ATA 198 or 187). */
 	uncorrectable: Count.nullable(),
+	/** ATA attribute 187: reads that failed for good, counted as errors and not as sectors. It never goes down. */
+	reportedUncorrectable: Count.nullable(),
 	/** ATA attribute 199: errors of the cable or connection. */
 	crcErrors: Count.nullable(),
 	/** NVMe `media_errors`. */
@@ -92,9 +93,11 @@ export const DriveReading = z.strictObject({
 	/** NVMe available spare and its threshold, in percent. */
 	sparePercent: Byte.nullable(),
 	spareLimit: Byte.nullable(),
-	/** An ATA attribute is below its threshold now, or was once (`when_failed`). False when none or not known. */
+	/**
+	 * An ATA attribute the drive itself marks as pre-failure is below its threshold now. Other attributes, and ones that were below
+	 * it once, are no sign of a failing drive (a warm drive's airflow value is one). False when none or not known.
+	 */
 	failedNow: z.boolean(),
-	failedPast: z.boolean(),
 	/** The last self-test in the drive's log. `never`: the log is empty. Null: there is no log, or it could not be read. */
 	selfTest: z
 		.union([

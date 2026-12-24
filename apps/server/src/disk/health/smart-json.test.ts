@@ -48,7 +48,6 @@ describe("the old SATA SSD", () => {
 			crcErrors: 0,
 			selfTest: "never",
 			failedNow: false,
-			failedPast: false,
 		});
 	});
 
@@ -266,7 +265,6 @@ describe("drives that answer less", () => {
 			reallocated: 8,
 			powerOnHours: 1396,
 			powerCycles: 7,
-			failedPast: true,
 			failedNow: false,
 		});
 	});
@@ -295,36 +293,208 @@ describe("wear", () => {
 	const table = (...entries: object[]) => ({
 		ata_smart_attributes: { table: entries },
 	});
+	// the attributes by the names smartctl's drive database gives them
+	const life231 = (value: number, raw: number) =>
+		attribute(231, value, raw, { name: "SSD_Life_Left" });
+	const wearout233 = (value: number, raw: number) =>
+		attribute(233, value, raw, { name: "Media_Wearout_Indicator" });
+	const remain202 = (value: number, raw: number) =>
+		attribute(202, value, raw, { name: "Percent_Lifetime_Remain" });
+	const levelling177 = (value: number, raw: number) =>
+		attribute(177, value, raw, { name: "Wear_Leveling_Count" });
+	const statistics = (value: number) => ({
+		ata_device_statistics: {
+			pages: [{ number: 7, table: [{ offset: 8, value }] }],
+		},
+	});
 
 	test("NVMe, then the device statistics, then a life attribute", () => {
-		const statistics = {
-			ata_device_statistics: {
-				pages: [{ number: 7, table: [{ offset: 8, value: 6 }] }],
-			},
-		};
 		expect(
 			wearOf({
 				nvme_smart_health_information_log: { percentage_used: 101 },
-				...statistics,
+				...statistics(6),
 			}),
 		).toBe(101);
-		expect(wearOf({ ...statistics, ...table(attribute(231, 40, 1)) })).toBe(6);
-		expect(wearOf(table(attribute(177, 98, 42), attribute(231, 40, 1)))).toBe(
-			60,
-		);
-		expect(wearOf(table(attribute(202, 90, 3)))).toBe(10);
-		expect(wearOf(table(attribute(233, 70, 3)))).toBe(30);
+		expect(wearOf({ ...statistics(6), ...table(life231(90, 1)) })).toBe(6);
+		expect(wearOf(table(levelling177(98, 42), life231(40, 1)))).toBe(60);
+		expect(wearOf(table(remain202(90, 3)))).toBe(10);
+		expect(wearOf(table(wearout233(70, 0)))).toBe(30);
 	});
 
 	test("100 with a raw value of 0 is not reported, not 0 % worn", () => {
-		expect(wearOf(table(attribute(177, 100, 0)))).toBeNull();
+		expect(wearOf(table(levelling177(100, 0)))).toBeNull();
 		// a drive that counts and is new says 0
-		expect(wearOf(table(attribute(177, 100, 3)))).toBe(0);
+		expect(wearOf(table(levelling177(100, 3)))).toBe(0);
 		// the next attribute may say something
-		expect(wearOf(table(attribute(231, 100, 0), attribute(177, 93, 60)))).toBe(
-			7,
-		);
+		expect(wearOf(table(remain202(100, 0), levelling177(93, 60)))).toBe(7);
 		expect(wearOf({})).toBeNull();
-		expect(wearOf(table(attribute(177, 253, 1)))).toBeNull();
+		expect(wearOf(table(levelling177(253, 1)))).toBeNull();
+	});
+
+	test("a SandForce SSD that does not report its life is not 100 % worn", () => {
+		const sandforce = table(
+			life231(100, 0),
+			attribute(233, 0, 1234, { name: "SandForce_Internal" }),
+		);
+		expect(wearOf(sandforce)).toBeNull();
+		// a drive with 231 is judged by 231 only, whatever its 233 is called
+		expect(wearOf(table(life231(100, 0), wearout233(1, 1234)))).toBeNull();
+		expect(
+			wearOf(
+				table(
+					attribute(231, 100, 0, { name: "Temperature_Celsius" }),
+					wearout233(40, 1234),
+				),
+			),
+		).toBeNull();
+		// 0 is no figure of a life attribute
+		expect(wearOf(table(wearout233(0, 1234)))).toBeNull();
+		expect(wearOf(table(life231(0, 0)))).toBeNull();
+		// and 233 at 100 may as well count what was written
+		expect(wearOf(table(wearout233(100, 45_000)))).toBeNull();
+	});
+
+	test("an attribute that means something else is not wear", () => {
+		// a WD SSD counts GB written in 233, a hard disk address mark errors in 202
+		expect(
+			wearOf(table(attribute(233, 100, 45_000, { name: "NAND_GB_Written_TLC" }))),
+		).toBeNull();
+		expect(
+			wearOf(table(attribute(202, 1, 5, { name: "Data_Address_Mark_Errs" }))),
+		).toBeNull();
+		expect(
+			wearOf(table(attribute(177, 1, 5, { name: "Wear_Range_Delta" }))),
+		).toBeNull();
+		expect(wearOf(table(attribute(233, 8, 1234)))).toBeNull();
+	});
+
+	test("a drive smartctl does not know has only the figures the standard defines", () => {
+		const unknown = {
+			in_smartctl_database: false,
+			...table(wearout233(1, 1234), levelling177(2, 9)),
+		};
+		expect(wearOf(unknown)).toBeNull();
+		expect(wearOf({ ...unknown, ...statistics(6) })).toBe(6);
+	});
+
+	test("a hard disk has no wear", () => {
+		expect(
+			wearOf({ rotation_rate: 7200, ...table(wearout233(1, 0)) }),
+		).toBeNull();
+		expect(wearOf({ rotation_rate: 5400, ...statistics(6) })).toBeNull();
+	});
+
+	test("two figures that contradict each other say nothing", () => {
+		expect(wearOf({ ...statistics(6), ...table(life231(40, 1)) })).toBeNull();
+		expect(wearOf({ ...statistics(100), ...table(life231(95, 1)) })).toBeNull();
+		// a few percent apart is the same answer counted two ways
+		expect(wearOf({ ...statistics(6), ...table(life231(90, 1)) })).toBe(6);
+	});
+});
+
+describe("a value below the maker's limit", () => {
+	const flagged = (id: number, when: string, prefailure: boolean) =>
+		attribute(id, 40, 60, {
+			thresh: 45,
+			when_failed: when,
+			flags: { prefailure },
+		});
+	const judged = (...table: object[]) => {
+		const reading = readSmart(
+			smart({ rotation_rate: 7200, ata_smart_attributes: { table } }),
+			0,
+			1,
+		);
+		return {
+			failedNow: reading.failedNow,
+			health: judgeDrive(reading, {
+				badSectors: null,
+				crcErrors: null,
+				hot: false,
+			}).health,
+		};
+	};
+
+	test("a warm hard disk whose airflow temperature is below its limit is healthy", () => {
+		for (const when of ["now", "past"])
+			expect(judged(flagged(190, when, false))).toEqual({
+				failedNow: false,
+				health: "healthy",
+			});
+	});
+
+	test("only an attribute the drive marks as pre-failure, below its limit now, is failing", () => {
+		expect(judged(flagged(3, "now", true))).toEqual({
+			failedNow: true,
+			health: "failing",
+		});
+		expect(judged(flagged(3, "past", true))).toEqual({
+			failedNow: false,
+			health: "healthy",
+		});
+		expect(judged(flagged(9, "now", false))).toEqual({
+			failedNow: false,
+			health: "healthy",
+		});
+	});
+
+	test("the drive's own verdict still counts", () => {
+		const reading = readSmart(
+			smart({
+				smart_status: { passed: false },
+				ata_smart_attributes: { table: [flagged(190, "now", false)] },
+			}),
+			8,
+			1,
+		);
+		expect(
+			judgeDrive(reading, { badSectors: null, crcErrors: null, hot: false }),
+		).toMatchObject({ health: "failing" });
+	});
+});
+
+describe("attribute 187", () => {
+	const judged = (errors: number, more: object[] = []) => {
+		const reading = readSmart(
+			smart({
+				rotation_rate: 7200,
+				ata_smart_attributes: {
+					table: [
+						attribute(5, 100, 0),
+						attribute(187, 1, errors),
+						attribute(197, 100, 0),
+						attribute(198, 100, 0),
+						...more,
+					],
+				},
+			}),
+			0,
+			1,
+		);
+		return {
+			reading,
+			...judgeDrive(reading, { badSectors: 0, crcErrors: 0, hot: false }),
+		};
+	};
+
+	test("alone never makes a drive failing, at 100 and more", () => {
+		for (const errors of [100, 150, 9000]) {
+			const { health, text, reading } = judged(errors);
+			expect(health).toBe("warning");
+			expect(text).toBe(
+				`${errors} reads failed for good. Keep your backups current and watch it.`,
+			);
+			expect(reading).toMatchObject({
+				uncorrectable: 0,
+				reportedUncorrectable: errors,
+			});
+		}
+		expect(judged(1).text).toMatch(/^1 read failed for good\./);
+	});
+
+	test("is not added to the sectors", () => {
+		const { health, text } = judged(150, [attribute(196, 100, 1)]);
+		expect(health).toBe("warning");
+		expect(text).not.toContain("sector");
 	});
 });

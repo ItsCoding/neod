@@ -78,6 +78,7 @@ const good = (over: Partial<DriveReading> = {}): DriveReading => ({
 	reallocated: 0,
 	pending: 0,
 	uncorrectable: 0,
+	reportedUncorrectable: null,
 	crcErrors: 0,
 	temperatureC: 40,
 	wearPercent: 10,

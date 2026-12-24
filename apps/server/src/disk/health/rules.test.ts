@@ -123,6 +123,7 @@ const ata = (over: Partial<DriveReading> = {}): DriveReading => ({
 	reallocated: 0,
 	pending: 0,
 	uncorrectable: 0,
+	reportedUncorrectable: null,
 	crcErrors: 0,
 	temperatureC: 40,
 	...over,
@@ -186,7 +187,7 @@ describe("the table of the judgement", () => {
 			{ badSectors: 3 },
 			"(5 more than a week ago)",
 		],
-		["below the limit once", ata({ failedPast: true }), {}, "limit once"],
+		["reads that failed for good", ata({ reportedUncorrectable: 3 }), {}, "failed for good"],
 		["90 % worn", ata({ wearPercent: 90 }), {}, "90 % of its expected life"],
 		[
 			"90 % worn (NVMe)",

@@ -200,8 +200,10 @@ export function judgeDrive(
 				: (badWords as string),
 		);
 	}
-	if (r.failedPast)
-		warnings.push("one of its values was below the maker's limit once");
+	// errors, not sectors, and they alone never make a drive failing
+	const reads = r.reportedUncorrectable ?? 0;
+	if (reads > 0)
+		warnings.push(`${many(reads, "read", "reads")} failed for good`);
 	if (r.wearPercent !== null && r.wearPercent >= WEAR_WARNING)
 		warnings.push(`${r.wearPercent} % of its expected life is used`);
 	if (

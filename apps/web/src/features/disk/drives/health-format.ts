@@ -111,7 +111,12 @@ export function driveFacts(
 ): { k: string; value: string }[] {
 	const facts = view.facts;
 	if (facts === null || view.health === "nodata") return [];
-	const errors = facts.mediaErrors ?? facts.uncorrectable;
+	// 198 and 187 count some of the same, so the larger one and not the sum
+	const ata = [facts.uncorrectable, facts.reportedUncorrectable].filter(
+		(n) => n !== null,
+	);
+	const errors =
+		facts.mediaErrors ?? (ata.length > 0 ? Math.max(...ata) : null);
 	const rows: [string, string | null][] = [
 		[
 			"Powered on",

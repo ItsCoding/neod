@@ -41,13 +41,13 @@ const NOTHING: Omit<DriveReading, "at" | "state" | "reason"> = {
 	reallocated: null,
 	pending: null,
 	uncorrectable: null,
+	reportedUncorrectable: null,
 	crcErrors: null,
 	mediaErrors: null,
 	criticalWarning: null,
 	sparePercent: null,
 	spareLimit: null,
 	failedNow: false,
-	failedPast: false,
 	selfTest: null,
 	values: [],
 };
@@ -118,6 +118,7 @@ function sata(at: number, f: Figures, tested: boolean): DriveReading {
 		reallocated: 0,
 		pending: 0,
 		uncorrectable: 0,
+		reportedUncorrectable: null,
 		crcErrors: 0,
 		selfTest: tested
 			? { passed: true, atHours: f.hours - TESTED_AGO }
