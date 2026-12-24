@@ -399,6 +399,40 @@ describe("deleting what was drawn", () => {
 		expect(factKey("p1")).toBeTruthy();
 	});
 
+	test("the keep time leaves facts, and takes the quote from the drawn ones only", async () => {
+		const gone = await stored("p1", "dev1", 400);
+		const of = (text: string, origin: "session" | "command") =>
+			memory.facts.add({
+				project: "p1",
+				kind: "decision",
+				text,
+				quote: `the words of ${text}`,
+				level: "said",
+				origin,
+				source: {
+					type: "session",
+					session: gone.id,
+					number: 1,
+					device: "dev1",
+					stored: true,
+				},
+				happenedAt: NOW - 400 * DAY,
+			}).fact?.id as string;
+		const drawn = of("drawn from it", "session");
+		const asked = of("asked for in it", "command");
+		await memory.removal.deleteBefore(NOW - 100 * DAY);
+		expect(memory.facts.get(drawn)?.fact.quote).toBeNull();
+		expect(memory.facts.get(asked)?.fact.quote).toBe(
+			"the words of asked for in it",
+		);
+		// also when the deletion is finished after a restart
+		h.db.$client.prepare("update memory_fact set level = level").run();
+		memory.stop();
+		memory = start();
+		await memory.removal.finish();
+		expect(memory.facts.get(drawn)?.fact.quote).toBeNull();
+	});
+
 	test("the keep time leaves facts", async () => {
 		const old = await stored("p1", "dev1", 400);
 		const drawn = fact("p1", "still true after the session went", {

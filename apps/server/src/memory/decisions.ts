@@ -209,6 +209,8 @@ export function applyDecisions(deps: {
 	devices: Pick<Devices, "enforce">;
 	/** Takes from the facts that stay what points into these sessions. */
 	unlink?: (sessions: string[]) => void;
+	/** Takes the quoted words from what was drawn from sessions the keep time took. */
+	unquote?: (sessions: string[]) => void;
 }): Promise<boolean> {
 	const projects: string[] = [];
 	const sessions: { id: string; projectId: string }[] = [];
@@ -216,6 +218,8 @@ export function applyDecisions(deps: {
 		const facts: string[] = [];
 		for (const decision of deps.decisions)
 			if (decision.kind === "fact") facts.push(decision.id);
+			else if (decision.kind === "session" && decision.facts === "kept")
+				deps.unquote?.([decision.id]);
 			// also what was drawn from a deleted session while its deletion ran
 			else if (decision.kind === "session" && decision.facts !== "kept") {
 				deps.unlink?.([decision.id]);

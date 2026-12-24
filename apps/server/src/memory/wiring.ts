@@ -327,6 +327,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			projects,
 			devices,
 			unlink: facts.unlinkSessions,
+			unquote: facts.unquote,
 		});
 	const pending = createPending({
 		db,
@@ -350,9 +351,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 			facts.removeFor(what);
 			facts.dropKeys(whole);
 		},
-		async finish({ facts: noted, projects, sessions }) {
+		aged: facts.unquote,
+		async finish({ facts: noted, projects, sessions, aged }) {
 			facts.drop(noted);
 			facts.unlinkSessions(sessions);
+			facts.unquote(aged);
 			const waiting = projects.map((id) => pending.removeFor({ forget: id }));
 			scrubMemory(db, projects);
 			await Promise.all(waiting);

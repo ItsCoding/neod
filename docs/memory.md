@@ -172,8 +172,9 @@ ask for your password.
 - Deleting by computer, by age or everything, and deleting an Assistant chat, takes the facts drawn from what goes, and what a
   model noted on its own. **What you wrote in neod or asked it to remember stays**, without the link to the deleted
   conversation and without the quoted words.
-- **The keep time deletes conversations only.** Facts stay, with their quoted sentence; delete them on the Facts page if you
-  want them gone.
+- **The keep time deletes conversations only.** Facts stay. A fact drawn from a conversation that goes loses its quoted
+  sentence; one you wrote or asked neod to remember keeps it. Delete facts on the Facts page if you want them gone. A drawn
+  fact counts as drawn also after you said it is true.
 - Copies that the Assistant's memory tools put into a chat are replaced by a short note that they were removed. What the
   Assistant wrote in its own words stays, and so does a fact of no project that mentions a deleted project.
 - **Older encrypted backups still contain it** (names, answers and keys; conversations once they are part of the backup) until

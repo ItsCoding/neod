@@ -49,6 +49,12 @@ afterEach(async () => {
 
 const store = () =>
 	createRawStore({ db: h.db, keys: h.keys, places: h.places });
+const replayed = () =>
+	createFacts({
+		db: h.db,
+		keys: createFactKeys(h.secrets),
+		clock: h.clock,
+	});
 const apply = () => {
 	const tokens = createTokenService(h.db, h.clock);
 	return applyDecisions({
@@ -57,11 +63,8 @@ const apply = () => {
 		decisions: createDecisionLog(dir).read().decisions,
 		devices: createDevices({ db: h.db, tokens, clock: h.clock }),
 		projects: createProjects({ db: h.db, clock: h.clock }),
-		unlink: createFacts({
-			db: h.db,
-			keys: createFactKeys(h.secrets),
-			clock: h.clock,
-		}).unlinkSessions,
+		unlink: replayed().unlinkSessions,
+		unquote: replayed().unquote,
 	});
 };
 const project = (id: string): Decision => ({ kind: "project", id, at: 1 });
@@ -316,6 +319,23 @@ describe("facts in an older database", () => {
 		add("written in the app", c.id, "app");
 		const asked = add("asked to remember", c.id, "command");
 		add("from the one that aged out", b.id);
+		// drawn with its quoted words, which a restore brings back
+		const quoted = facts().add({
+			project: b.projectId,
+			kind: "fact",
+			text: "quoted from the one that aged out",
+			quote: "the quoted words",
+			level: "said",
+			origin: "session",
+			source: {
+				type: "session",
+				session: b.id,
+				number: 1,
+				device: "d1",
+				stored: true,
+			},
+			happenedAt: 1,
+		}).fact?.id as string;
 		log.record(
 			{ kind: "session", project: c.projectId, id: c.id, at: 2 },
 			{
@@ -331,8 +351,10 @@ describe("facts in an older database", () => {
 		expect(left()).toEqual([
 			"asked to remember",
 			"from the one that aged out",
+			"quoted from the one that aged out",
 			"written in the app",
 		]);
+		expect(facts().get(quoted)?.fact.quote).toBeNull();
 		// it stays, without the place in the conversation that went
 		expect(facts().get(asked)?.fact.source).toEqual({
 			type: "none",

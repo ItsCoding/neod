@@ -128,6 +128,10 @@ export interface Facts {
 	unlink(what: FactRemoval): void;
 	/** The same for facts that point into these sessions; for a deletion that is applied again. */
 	unlinkSessions(sessions: string[]): void;
+	/**
+	 * The keep time takes these sessions: facts stay, and those nobody asked for lose the sentence they quoted from them.
+	 */
+	unquote(sessions: string[]): void;
 	/** `matching`, `delete`, `unlink` and, for a whole project, its key. Returns what went. */
 	removeFor(what: FactRemoval): string[];
 	/** Told the ids of what changed. */
@@ -563,6 +567,21 @@ export function createFacts(deps: FactsDeps): Facts {
 	const removalWhere = (what: FactRemoval): SQL | undefined =>
 		takesAll(what) ? reached(what) : and(reached(what), not(factAskedFor()));
 
+	/** The row's content sealed anew without its quote; nothing when there is none or it cannot be read. */
+	function withoutQuote(row: Row): Buffer | undefined {
+		const key = keys.get(row.projectId);
+		const fact = key && toFact(row);
+		return key && fact && fact.quote !== null
+			? seal(key, row.id, { text: fact.text, quote: null })
+			: undefined;
+	}
+
+	/** The log of the database holds the old pages until here; inside a caller's transaction it cannot be emptied yet. */
+	function checkpoint() {
+		if (!db.$client.inTransaction)
+			db.$client.pragma("wal_checkpoint(TRUNCATE)");
+	}
+
 	/** Takes the link and the quote from these rows; with `device` the computer too. */
 	function strip(rows: Row[], device: (row: Row) => boolean) {
 		if (rows.length === 0) return;
@@ -570,8 +589,7 @@ export function createFacts(deps: FactsDeps): Facts {
 			for (const row of rows) {
 				const gone = device(row) && row.deviceId !== null;
 				if (!row.sessionId && !row.chatId && !gone) continue;
-				const key = keys.get(row.projectId);
-				const fact = key && toFact(row);
+				const sealed = withoutQuote(row);
 				set(row.id, {
 					sessionId: null,
 					number: null,
@@ -579,17 +597,12 @@ export function createFacts(deps: FactsDeps): Facts {
 					chatId: null,
 					messageId: null,
 					...(gone && { deviceId: null }),
-					...(key &&
-						fact && {
-							sealed: seal(key, row.id, { text: fact.text, quote: null }),
-						}),
+					...(sealed && { sealed }),
 				});
 				touched.add(row.id);
 			}
 		});
-		// the log of the database holds the old pages until here; inside a caller's transaction it cannot be emptied yet
-		if (!db.$client.inTransaction)
-			db.$client.pragma("wal_checkpoint(TRUNCATE)");
+		checkpoint();
 	}
 
 	function unlink(what: FactRemoval) {
@@ -922,6 +935,25 @@ export function createFacts(deps: FactsDeps): Facts {
 		drop: dropRows,
 		dropKeys,
 		unlink,
+		unquote(sessions) {
+			if (sessions.length === 0) return;
+			change((touched) => {
+				const rows = db
+					.select()
+					.from(memoryFact)
+					.where(
+						and(inArray(memoryFact.sessionId, sessions), not(factAskedFor())),
+					)
+					.all();
+				for (const row of rows) {
+					const sealed = withoutQuote(row);
+					if (!sealed) continue;
+					set(row.id, { sealed });
+					touched.add(row.id);
+				}
+			});
+			checkpoint();
+		},
 		unlinkSessions(sessions) {
 			if (sessions.length === 0) return;
 			strip(
