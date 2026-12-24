@@ -751,6 +751,24 @@ describe("an end that is told which disks were switched", () => {
 		l.onLayer("web", { job: "type=Active Block Commit\n" });
 		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
 	});
+
+	// a caller that tries again after a failed merge keeps the first verdict: it has to have it before anything is merged
+	test.each([
+		["all of them on their layers", ["vda"], "judged true"],
+		["one of them not on its layer", ["vda", "vdb"], "judged false"],
+	])(
+		"the verdict is told before the first disk is merged: %s",
+		async (_when, targets, told) => {
+			const l = libvirtd();
+			l.onLayer();
+			await l.backup.endBackupSnapshot("web", ID, targets, {
+				judged: (whole) => l.calls.push(`judged ${whole}`),
+			});
+			expect(l.ran("judged")).toEqual([told]);
+			const merge = l.calls.findIndex((c) => c.startsWith("blockcommit "));
+			expect(merge).toBeGreaterThan(l.calls.indexOf(told));
+		},
+	);
 });
 
 // the merge is done at that point: the file stays for the recovery, the backup is not thrown away
@@ -804,7 +822,22 @@ describe("while libvirt refuses to refresh the pool", () => {
 		expect(l.volumes.has(LAYER)).toBe(true);
 	});
 
-	test("a merge the driver will never do is said so", async () => {
+	// a unit that is to stop does not sit out a long clone: the merge is done, only the file of the layer stays
+test("a caller that gives up ends the wait for the pool, and the merge stands", async () => {
+	const l = libvirtd();
+	l.add("web");
+	l.behaviour.busyPool = true;
+	await l.backup.beginBackupSnapshot("web", ID, ["vda"]);
+	expect(
+		await l.backup.endBackupSnapshot("web", ID, ["vda"], {
+			giveUp: () => l.waits() >= 2,
+		}),
+	).toBe("merged");
+	expect(l.waits()).toBe(2);
+	expect(l.volumes.has(LAYER)).toBe(true);
+});
+
+test("a merge the driver will never do is said so", async () => {
 		const l = libvirtd();
 		l.onLayer("web", { managedSave: true, state: "shut off" });
 		await expect(l.backup.endBackupSnapshot("web", ID)).rejects.toBeInstanceOf(

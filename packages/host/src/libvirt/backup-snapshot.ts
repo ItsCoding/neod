@@ -372,12 +372,17 @@ export function createBackupSnapshot(
 	 * could not be refreshed (a clone ran in it) is unknown to the pool, and only a file it knows can be deleted: it is waited
 	 * for, or it would stay and look like a layer with data for good.
 	 */
-	async function dropMerged(id: string, merged: string[]): Promise<void> {
+	async function dropMerged(
+		id: string,
+		merged: string[],
+		giveUp?: () => boolean,
+	): Promise<void> {
 		for (let waited = 0; ; waited += UNSEEN_STEP_MS) {
 			const { refreshed, files } = await overlaysOf(id);
 			if (
 				refreshed ||
 				waited >= UNSEEN_MS ||
+				giveUp?.() ||
 				merged.every((volume) => files.includes(volume))
 			)
 				return await dropUnused(files);
@@ -826,6 +831,7 @@ export function createBackupSnapshot(
 			await dropMerged(
 				id,
 				layers.map(({ disk }) => basename(disk.path)),
+				opts?.giveUp,
 			).catch(() => undefined);
 			domains.invalidate(name);
 			return whole ? "merged" : "part";
