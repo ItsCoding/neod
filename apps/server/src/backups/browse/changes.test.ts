@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { placeTag } from "../docker/unnamed.js";
 import type { ItemKindDriver } from "../items/kinds.js";
 import { type BrowseRig, browseRig, neoHooksFor } from "./test-support.js";
 
@@ -156,6 +157,26 @@ describe("what changed", () => {
 		expect(mounts.some((m) => m.source === "gone_vol")).toBe(false);
 		expect(out.notes.join(" ")).toMatch(/gone_vol is not there now/);
 		expect(out.isNewest).toBe(true);
+	});
+
+	// restic compares by path: after a redeploy every file of an unnamed volume reads as removed and new
+	test("a stack: a volume without a name that is a new one since the backup is said to be one", async () => {
+		const { item, pointId } = await rig.stackBackup();
+		await backUpAgain(item.id);
+		const [then, newest] = rig.rig.restic.repo?.snapshots.slice(-2) ?? [];
+		const holds = (name: string) => [
+			`volume:${name}`,
+			placeTag(name, { service: "web", path: "/cache", number: 1 }),
+		];
+		then?.tags.push(...holds("a".repeat(64)));
+		newest?.tags.push(...holds("a".repeat(64)));
+		const same = await rig.browse.changes({ id: item.id, pointId });
+		expect(same.notes.join(" ")).not.toContain("new volume");
+		newest?.tags.splice(-2, 2, ...holds("b".repeat(64)));
+		const out = await rig.browse.changes({ id: item.id, pointId });
+		expect(out.notes).toContain(
+			"web · /cache has a new volume since then, so all its files are listed.",
+		);
 	});
 
 	test("neod has nothing live to compare with", async () => {

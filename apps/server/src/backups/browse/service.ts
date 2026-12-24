@@ -665,6 +665,16 @@ export class BrowseService {
 							),
 						);
 					between = parser.result();
+					// restic compares by path, and a redeploy gives a volume without a name a new one
+					for (const was of point.unnamed ?? [])
+						if (
+							point.newest.unnamed?.some(
+								(v) => v.label === was.label && v.name !== was.name,
+							)
+						)
+							notes.push(
+								`${was.label} has a new volume since then, so all its files are listed.`,
+							);
 					if (point.kind === "neo")
 						notes.push(
 							"Parts of neod's backup that hold its secrets are not listed.",
