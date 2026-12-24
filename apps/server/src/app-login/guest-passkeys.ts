@@ -4,6 +4,7 @@ import {
 	type Network,
 	PASSKEY_TIMEOUT_MS,
 	PasskeyName,
+	type PersonKind,
 	type PersonState,
 	PROJECT,
 } from "@neo/shared";
@@ -18,7 +19,7 @@ import {
 	verifyRegistrationResponse,
 } from "@simplewebauthn/server";
 import { COSEALG } from "@simplewebauthn/server/helpers";
-import { and, asc, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
 import { appInvite, appPasskey, appPerson } from "../db/schema.js";
@@ -26,6 +27,9 @@ import type { By } from "./guests.js";
 
 // The passkeys of guests. A table of their own (`app_passkey`): nothing here reads the owner's `passkey`, and the owner's
 // sign-in reads nothing here. The challenges are kept by whoever asks (the sign-in host), one per ceremony.
+//
+// The same table holds the passkeys the owner signs in to apps with from outside. Only a caller that names `owner` among
+// its `kinds` sees or makes them (the panel, and the public sign-in); at the home sign-in host they are unknown.
 
 export const MAX_GUEST_PASSKEYS = 5;
 
@@ -44,7 +48,13 @@ export interface GuestPasskeys {
 	): Promise<{ personId: string; passkeyId: string }>;
 	/** Names no credential: the browser offers what it holds for this domain. */
 	signInOptions(): Promise<PublicKeyCredentialRequestOptionsJSON>;
-	/** Null: not a passkey of a guest, or the answer does not hold. */
+	/** The owner's passkey for outside, made by the panel; FORBIDDEN without `owner` among the kinds. */
+	registerOwner(
+		name: string,
+		challenge: string,
+		response: RegistrationResponseJSON,
+	): Promise<{ passkeyId: string }>;
+	/** Null: not a passkey of the kinds asked for, or the answer does not hold. */
 	signIn(
 		challenge: string,
 		response: AuthenticationResponseJSON,
@@ -80,6 +90,8 @@ export function createGuestPasskeys(
 		rpId: () => string | null;
 		/** `https://<the sign-in host>`: the one origin a ceremony runs from. */
 		origin: () => string | null;
+		/** Whose passkeys these are; guests only unless said. */
+		kinds?: readonly PersonKind[];
 	},
 ): GuestPasskeys {
 	const where = () => {
@@ -90,11 +102,14 @@ export function createGuestPasskeys(
 		return { rpId, origin };
 	};
 
+	const kinds = [...(deps.kinds ?? (["guest"] as const))];
+
+	/** The person, when they are of a kind this is for. */
 	const guest = (personId: string) =>
 		db
 			.select()
 			.from(appPerson)
-			.where(and(eq(appPerson.id, personId), eq(appPerson.kind, "guest")))
+			.where(and(eq(appPerson.id, personId), inArray(appPerson.kind, kinds)))
 			.get();
 
 	const mayRegister = (personId: string) => {
@@ -119,6 +134,71 @@ export function createGuestPasskeys(
 				`There are ${MAX_GUEST_PASSKEYS} passkeys here already: remove one first.`,
 			);
 	};
+
+	/** The credential of a registration that holds; FORBIDDEN otherwise. */
+	const accepted = async (
+		challenge: string,
+		response: RegistrationResponseJSON,
+	) => {
+		const { rpId, origin } = where();
+		let verified: Awaited<ReturnType<typeof verifyRegistrationResponse>>;
+		try {
+			verified = await verifyRegistrationResponse({
+				response,
+				expectedChallenge: challenge,
+				expectedOrigin: origin,
+				expectedRPID: rpId,
+				requireUserVerification: true,
+				supportedAlgorithmIDs: ALGORITHMS,
+			});
+		} catch {
+			throw new NeoError("FORBIDDEN", FAILED);
+		}
+		if (!verified.verified) throw new NeoError("FORBIDDEN", FAILED);
+		return { credential: verified.registrationInfo.credential, rpId };
+	};
+
+	const named = (name: string) => {
+		const parsed = PasskeyName.safeParse(name);
+		if (!parsed.success)
+			throw new NeoError("INVALID", "A name is 1 to 60 characters.");
+		return parsed.data;
+	};
+
+	/** The new row; CONFLICT for a credential that is stored already. Inside the caller's transaction. */
+	const store = (
+		personId: string,
+		name: string,
+		{ credential, rpId }: Awaited<ReturnType<typeof accepted>>,
+		now: number,
+	): string => {
+		const taken = db
+			.select({ id: appPasskey.id })
+			.from(appPasskey)
+			.where(eq(appPasskey.credentialId, credential.id))
+			.get();
+		if (taken)
+			throw new NeoError("CONFLICT", "This passkey is in use already.");
+		const passkeyId = randomUUID();
+		db.insert(appPasskey)
+			.values({
+				id: passkeyId,
+				personId,
+				credentialId: credential.id,
+				publicKey: Buffer.from(credential.publicKey),
+				counter: credential.counter,
+				transports: credential.transports ?? null,
+				rpId,
+				name,
+				createdAt: now,
+			})
+			.run();
+		return passkeyId;
+	};
+
+	/** What the audit calls a passkey of this person. */
+	const actionOf = (personId: string, what: "removed" | "counter") =>
+		`${guest(personId)?.kind === "owner" ? "signin" : "guest"}.passkey.${what}`;
 
 	return {
 		async registrationOptions(personId) {
@@ -152,25 +232,8 @@ export function createGuestPasskeys(
 		},
 
 		async register(inviteId, name, challenge, response) {
-			const { rpId, origin } = where();
-			const parsed = PasskeyName.safeParse(name);
-			if (!parsed.success)
-				throw new NeoError("INVALID", "A name is 1 to 60 characters.");
-			let verified: Awaited<ReturnType<typeof verifyRegistrationResponse>>;
-			try {
-				verified = await verifyRegistrationResponse({
-					response,
-					expectedChallenge: challenge,
-					expectedOrigin: origin,
-					expectedRPID: rpId,
-					requireUserVerification: true,
-					supportedAlgorithmIDs: ALGORITHMS,
-				});
-			} catch {
-				throw new NeoError("FORBIDDEN", FAILED);
-			}
-			if (!verified.verified) throw new NeoError("FORBIDDEN", FAILED);
-			const { credential } = verified.registrationInfo;
+			const label = named(name);
+			const made = await accepted(challenge, response);
 			// Everything is asked again here, after the await: the link, the person, the room.
 			return db.$client.transaction(() => {
 				const now = deps.now();
@@ -184,27 +247,7 @@ export function createGuestPasskeys(
 				const { personId } = invite;
 				const person = mayRegister(personId);
 				room(personId);
-				const taken = db
-					.select({ id: appPasskey.id })
-					.from(appPasskey)
-					.where(eq(appPasskey.credentialId, credential.id))
-					.get();
-				if (taken)
-					throw new NeoError("CONFLICT", "This passkey is in use already.");
-				const passkeyId = randomUUID();
-				db.insert(appPasskey)
-					.values({
-						id: passkeyId,
-						personId,
-						credentialId: credential.id,
-						publicKey: Buffer.from(credential.publicKey),
-						counter: credential.counter,
-						transports: credential.transports ?? null,
-						rpId,
-						name: parsed.data,
-						createdAt: now,
-					})
-					.run();
+				const passkeyId = store(personId, label, made, now);
 				db.update(appInvite)
 					.set({ usedAt: now })
 					.where(and(eq(appInvite.id, inviteId), isNull(appInvite.usedAt)))
@@ -215,6 +258,22 @@ export function createGuestPasskeys(
 						.where(eq(appPerson.id, personId))
 						.run();
 				return { personId, passkeyId };
+			})();
+		},
+
+		async registerOwner(name, challenge, response) {
+			if (!kinds.includes("owner")) throw new NeoError("FORBIDDEN", FAILED);
+			const label = named(name);
+			const made = await accepted(challenge, response);
+			return db.$client.transaction(() => {
+				const owner = db
+					.select({ id: appPerson.id })
+					.from(appPerson)
+					.where(eq(appPerson.kind, "owner"))
+					.get();
+				if (!owner) throw new NeoError("FORBIDDEN", FAILED);
+				room(owner.id);
+				return { passkeyId: store(owner.id, label, made, deps.now()) };
 			})();
 		},
 
@@ -237,7 +296,7 @@ export function createGuestPasskeys(
 					appPerson,
 					and(
 						eq(appPerson.id, appPasskey.personId),
-						eq(appPerson.kind, "guest"),
+						inArray(appPerson.kind, kinds),
 					),
 				)
 				.where(
@@ -249,7 +308,7 @@ export function createGuestPasskeys(
 				.get();
 			if (!found) return null;
 			const { key } = found;
-			const handle = response.response.userHandle;
+			const handle = response.response?.userHandle;
 			if (handle !== undefined && handle !== "" && handle !== found.handle)
 				return null;
 			let verified: Awaited<ReturnType<typeof verifyAuthenticationResponse>>;
@@ -291,7 +350,7 @@ export function createGuestPasskeys(
 					// no row left is a passkey removed meanwhile, not a counter that went back
 					if (of(key.personId).some((k) => k.id === key.id))
 						writeAudit(db, now, {
-							action: "guest.passkey.counter",
+							action: actionOf(key.personId, "counter"),
 							target: key.personId,
 							detail: { passkey: key.id },
 						});
@@ -321,7 +380,7 @@ export function createGuestPasskeys(
 					)
 					.run();
 				writeAudit(db, deps.now(), {
-					action: "guest.passkey.removed",
+					action: actionOf(personId, "removed"),
 					target: personId,
 					...(by.actor === undefined ? {} : { actor: by.actor }),
 					...(by.ip === undefined ? {} : { ip: by.ip }),

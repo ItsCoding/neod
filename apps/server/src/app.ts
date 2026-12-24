@@ -79,6 +79,7 @@ import { createPassKeys } from "./app-login/keys.js";
 import { createOidcClients } from "./app-login/public/clients.js";
 import { createSignInDoor } from "./app-login/public/internal-api.js";
 import { createProviderKeys } from "./app-login/public/keys.js";
+import { createPublicPasskeys } from "./app-login/public/passkeys.js";
 import { createRecords } from "./app-login/public/records.js";
 import { publicRouteIdAt } from "./app-login/public-names.js";
 import { createAppLogin } from "./app-login/wiring.js";
@@ -2463,14 +2464,24 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				const keys = createProviderKeys(deps.db, secrets, deps.clock);
 				// a key that left the list while neod was down
 				keys.sweep();
+				const hostname = deps.signIn?.hostname ?? (() => null);
 				const door = createSignInDoor({
 					db: deps.db,
 					clock: deps.clock,
-					hostname: deps.signIn?.hostname ?? (() => null),
+					hostname,
 					rpId: () => rpIdOf(deps.db),
 					keys,
 					clients,
 					records,
+					passkeys: createPublicPasskeys(deps.db, {
+						now: deps.clock,
+						rpId: () => rpIdOf(deps.db),
+						origin: () => {
+							const host = hostname();
+							return host ? `https://${host}` : null;
+						},
+						clients,
+					}),
 					onError: (name) =>
 						app.log.warn({ name }, "a call of the public sign-in failed"),
 				});

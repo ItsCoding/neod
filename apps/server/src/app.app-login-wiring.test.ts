@@ -703,6 +703,36 @@ describe("the socket for the public sign-in", () => {
 		expect((await atSignIn("/")).status).toBeLessThan(500);
 	});
 
+	test("it asks for passkeys of the base domain once there is a name", async () => {
+		await startNamed(["home", "gateway", "app-login", "app-login.provider"]);
+		const answer = await new Promise<{ status: number; body: string }>(
+			(resolve, reject) => {
+				const req = request(
+					{
+						socketPath: api(),
+						path: "/passkey/options",
+						method: "POST",
+						headers: { "content-type": "application/json" },
+					},
+					(res) => {
+						let body = "";
+						res.on("data", (c) => {
+							body += c;
+						});
+						res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+					},
+				);
+				req.on("error", reject);
+				req.end(JSON.stringify({ interaction: "one" }));
+			},
+		);
+		expect(answer.status).toBe(200);
+		expect(JSON.parse(answer.body).options).toMatchObject({
+			rpId: "example.test",
+			userVerification: "required",
+		});
+	}, 30_000);
+
 	test("with a name it gives the configuration, the gateway's base domain as the passkey domain", async () => {
 		await startNamed(["home", "gateway", "app-login", "app-login.provider"]);
 		const answer = await config();
