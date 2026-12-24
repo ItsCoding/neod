@@ -608,7 +608,9 @@ function NotesShell({
 								{livePage ? (
 									<>
 										<PresenceChips peers={peers} />
-										{host?.kind === "phone" || versionShown || database ? null : (
+										{host?.kind === "phone" ||
+										versionShown ||
+										database ? null : (
 											<Button
 												aria-label="Full width"
 												aria-pressed={livePage.fullWidth}
