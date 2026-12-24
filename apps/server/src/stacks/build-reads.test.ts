@@ -1,6 +1,6 @@
 import type { ComposeModel } from "@neo/host";
 import { describe, expect, test } from "vitest";
-import { buildReads } from "./build-reads.js";
+import { anchorCaches, buildReads } from "./build-reads.js";
 
 const dirs = { root: "/srv/stacks/blog", base: "/srv/stacks/blog/deploy" };
 
@@ -159,5 +159,44 @@ describe("what the build sections of a model name", () => {
 			"/etc/cache",
 			"/etc/shadow",
 		]);
+	});
+});
+
+describe("a local build cache written as a relative path", () => {
+	const model = (cache_to: string[]) =>
+		({
+			services: { web: { build: { context: "/x", cache_to } } },
+		}) as ComposeModel;
+	const after = (entry: string) =>
+		(
+			anchorCaches(model([entry]), dirs).services.web as {
+				build: { cache_to: string[] };
+			}
+		).build.cache_to[0];
+
+	test("is named from where the model's relative paths start", () => {
+		expect(after("type=local,dest=./cache,mode=max")).toBe(
+			"type=local,dest=/srv/stacks/blog/deploy/cache,mode=max",
+		);
+		expect(after("type=local,src=cache")).toBe(
+			"type=local,src=/srv/stacks/blog/deploy/cache",
+		);
+		// what `buildReads` gives for the same entry
+		expect(after("type=local,dest=../../shared")).toBe(
+			`type=local,dest=${reads({ cache_to: ["type=local,dest=../../shared"] }).write[0]}`,
+		);
+	});
+
+	test("anything else stays as written, and the model is the same one", () => {
+		for (const entry of [
+			"user/app:cache",
+			"type=registry,ref=user/app:cache",
+			"type=local,dest=/srv/cache",
+			// bare and leading out of the stack's folder: neod's check never saw it
+			"type=local,dest=a/../../../other",
+		]) {
+			const given = model([entry]);
+			expect(anchorCaches(given, dirs)).toBe(given);
+		}
 	});
 });

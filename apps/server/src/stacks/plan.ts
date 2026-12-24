@@ -40,7 +40,7 @@ import {
 	boxWrittenRules,
 } from "./box-rules.js";
 import { BOX_TEXT, boxOf, rebasePaths } from "./boxes.js";
-import { pinBuildLinks } from "./build-reads.js";
+import { anchorCaches, pinBuildLinks } from "./build-reads.js";
 import {
 	sha256Hex,
 	writeComposeFile,
@@ -601,7 +601,11 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	// a seccomp profile is read by Compose at every `up`: it gets neod's copy of what was just judged and approved
 	const frozen = box
 		? model
-		: pinProfiles(links.model, dirs, join(layout.neoDir, "profiles"));
+		: pinProfiles(
+				anchorCaches(links.model, dirs),
+				dirs,
+				join(layout.neoDir, "profiles"),
+			);
 	writeFileAtomic(layout.frozenNext, JSON.stringify(frozen), { mode: 0o600 });
 	// G1-4 I-11: stacks are queued one by one, not across each other, and this check was made minutes ago. Written
 	// first, read now: of two deploys in flight at least one sees the other's model here. Anything that was not in

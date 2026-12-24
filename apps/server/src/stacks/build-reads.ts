@@ -1,4 +1,4 @@
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import type { ComposeModel } from "@neo/host";
 import { isInside } from "./layout.js";
 import {
@@ -232,4 +232,45 @@ export function pinBuildLinks(
 		} as ComposeModel,
 		pinned,
 	};
+}
+
+/**
+ * Compose names every local path of a model in full, except a local build cache written as a relative one: the builder
+ * reads that from where it was started, which is neod's own folder. Named in full here, it lands in the stack's folder, as
+ * the compose file means it and as `buildReads` gives it.
+ */
+export function anchorCaches(
+	model: ComposeModel,
+	dirs: { root: string; base: string },
+): ComposeModel {
+	let changed = false;
+	const anchor = (entry: unknown) => {
+		if (typeof entry !== "string" || !/(^|,)type=local(,|$)/.test(entry))
+			return entry;
+		const named = entry.replace(
+			/((?:^|,)(?:src|dest)=)([^,]+)/g,
+			(all, key: string, path: string) => {
+				const full = resolve(dirs.base, path);
+				// a path that starts with `.` was judged by neod's own check; a bare one only counts inside the folder
+				return isAbsolute(path) ||
+					(!path.startsWith(".") && !isInside(dirs.root, full))
+					? all
+					: `${key}${full}`;
+			},
+		);
+		changed ||= named !== entry;
+		return named;
+	};
+	const services = Object.fromEntries(
+		Object.entries(model.services).map(([name, value]) => {
+			const build = isObj(value) ? value.build : undefined;
+			if (!isObj(value) || !isObj(build)) return [name, value];
+			const spec: Obj = { ...build };
+			for (const key of ["cache_from", "cache_to"] as const)
+				if (Array.isArray(spec[key]))
+					spec[key] = (spec[key] as unknown[]).map(anchor);
+			return [name, { ...value, build: spec }];
+		}),
+	);
+	return changed ? ({ ...model, services } as ComposeModel) : model;
 }
