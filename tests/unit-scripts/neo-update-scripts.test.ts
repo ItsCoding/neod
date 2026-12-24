@@ -507,6 +507,45 @@ describe("run.sh", () => {
 			expect(status()).toMatchObject({ state: "failed" });
 		});
 
+		// review of n1 to n7, m7: the database is put back before the switch, so "nothing changed" is not what happened
+		const switchFails = () =>
+			writeFileSync(
+				p("bin/mv"),
+				'#!/bin/bash\nfor a in "$@"; do case "$a" in */current.new) exit 1 ;; esac; done\nexec /bin/mv "$@"\n',
+				{ mode: 0o755 },
+			);
+
+		test.each([
+			["with a copy of the newer database", true],
+			["without one (started from the shell)", false],
+		])(
+			"a switch that fails after the database was put back says so, %s",
+			(_name, saved) => {
+				releases();
+				writeFileSync(p("state/neo.db"), "new data");
+				const copy = p(`state/backups/pre-update-${OLD}.db`);
+				writeFileSync(copy, "old data");
+				utimesSync(copy, new Date(2020, 1, 1), new Date(2020, 1, 1));
+				if (saved)
+					writeFileSync(p(`state/backups/pre-rollback-${NEW}.db`), "new data");
+				switchFails();
+				const r = sh("rollback.sh", [RUN, OLD, "with-db"]);
+				expect(r.status, r.stderr + r.stdout).toBe(6);
+				expect(readFileSync(p("state/neo.db"), "utf8")).toBe("old data");
+				expect(status()).toMatchObject({
+					state: "failed",
+					message: expect.stringContaining(
+						`${NEW} still runs, but its database is already the copy from before the update`,
+					),
+				});
+				expect(r.stdout).toContain(
+					saved
+						? `first copy away what was saved since then: ${p(`state/backups/pre-rollback-${NEW}.db`)}`
+						: "What was saved since then is not in neod now",
+				);
+			},
+		);
+
 		test("a rollback after which neod does not answer leaves the hold and builds nothing with that release", () => {
 			releases();
 			encryptedHost();

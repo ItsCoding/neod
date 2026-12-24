@@ -282,14 +282,22 @@ update_undo() {
 		umask 022
 		printf '%s\n' "$run_id" >"$marker"
 	) 2>/dev/null || true
-	if bash "$here/rollback.sh" "$run_id" "$from" "$mode" "$flag"; then
+	local rc=0 again="sudo neo update rollback $from"
+	# an older release on the newer database would not start where the two differ
+	[ "$mode" != with-db ] || again="$again --with-db"
+	bash "$here/rollback.sh" "$run_id" "$from" "$mode" "$flag" || rc=$?
+	if [ "$rc" -eq 0 ]; then
 		UPDATE_REASON="$reason"
 		update_status "$run_id" update rolled-back - "$version" "The update was undone and $from is running again"
 		rm -f "$marker"
 		return 0
 	fi
-	UPDATE_REASON="$reason; going back failed: run 'sudo neo update rollback $from'"
-	update_status "$run_id" update failed - "$version" "The update failed and going back also failed"
+	UPDATE_REASON="$reason; going back failed: run '$again'"
+	if [ "$rc" -eq 6 ]; then
+		update_status "$run_id" update failed - "$version" "The update failed, and going back could not switch the release: $version still runs, on the database from before the update. Run: $again"
+	else
+		update_status "$run_id" update failed - "$version" "The update failed and going back also failed"
+	fi
 	rm -f "$marker"
 	return 1
 }

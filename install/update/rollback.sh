@@ -11,6 +11,9 @@
 # Nothing here is chosen by a client: the helper checked that <release> is an installed release folder other than the running one
 # and that the copy exists; this script checks the same again, as root, before it stops anything.
 #
+# Exit 6: the release could not be switched and the database copy is already in place, so the release that was running runs on the
+# older database. The callers say so (update_undo, recover.sh).
+#
 # A fourth argument `--auto` is the undo of an update that did not stay up (run.sh and recover.sh): the status of the run is then
 # written by the caller, not here, and `with-db` takes the newest copy stage 40 made with neod stopped
 # (backup-pre-upgrade/<time>-<release>/, restored through the neo user like the other copy) before the online
@@ -184,8 +187,21 @@ main() {
 			start_neo
 			update_preboot_refresh "${active#releases/}"
 		fi
-		fail "the release could not be switched; the one that ran keeps running" 4
-		return 4
+		if [ "$mode" != with-db ]; then
+			fail "the release could not be switched; the one that ran keeps running" 4
+			return 4
+		fi
+		# the database copy was put back before the switch: this is not "nothing changed"
+		local ran="${active#releases/}" newer said
+		said="The release could not be switched: $ran still runs, but its database is already the copy from before the update to $RELEASE."
+		# neod saves the database it is about to replace (a rollback started in the panel); a next rollback writes over that file
+		newer="$NEO_UPDATE_STATE/backups/pre-rollback-$ran.db"
+		if [ "$AUTO" -eq 0 ] && [ -f "$newer" ] && [ "$newer" -nt "$copy" ]; then
+			fail "$said Run the rollback again, but first copy away what was saved since then: $newer" 6
+		else
+			fail "$said What was saved since then is not in neod now. Run the rollback with the database again." 6
+		fi
+		return 6
 	fi
 	# The helper keeps the code and the Node it started with: stop it, as stage 67 does on every update, so the socket starts it again
 	# from the release that runs now.
