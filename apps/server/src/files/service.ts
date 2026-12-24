@@ -34,6 +34,7 @@ import {
 } from "./executor.js";
 import { PathLocks } from "./locks.js";
 import type { ByteRange, HelperHeader, HelperRequest } from "./protocol.js";
+import type { WalkEnd, Walked } from "./walk.js";
 
 /** A failure of the file helper: a `NeoError` that also says which kind of file system problem it was. */
 export class FilesFailure extends NeoError {
@@ -85,6 +86,19 @@ const QUICK_BODY_BYTES = 64 * 1024;
 const AFTER_ANSWER_MS = 10_000;
 const UPLOAD_ANSWER_MS = 30_000;
 const GRACE_MS = 2000;
+/** `resolve` gives each path its own time; this is for the call as a whole. */
+const RESOLVE_MS = 5000;
+/** A request is one line of at most 64 KiB (helper.ts), so a long list of paths goes in several. */
+const RESOLVE_BATCH_BYTES = 40 * 1024;
+const WALK_ENDS = new Set<WalkEnd>([
+	"dir",
+	"file",
+	"other",
+	"missing",
+	"denied",
+	"avoided",
+	"silent",
+]);
 const ARCHIVE_PLAN_MS = 60_000;
 const COPY_MAX_MS = 30 * 60_000;
 const MAX_QUICK = 8;
@@ -250,6 +264,7 @@ export class FilesService {
 	readonly #archivePlanMs: number;
 	readonly #copyMaxMs: number;
 	readonly #locks = new PathLocks();
+	#avoided: () => string[] = () => [];
 	#quick = 0;
 	#transfers = 0;
 
@@ -291,6 +306,68 @@ export class FilesService {
 	renameMachine(machine: string, auditAs: string): void {
 		this.#machine = machine;
 		this.#auditAs = auditAs;
+	}
+
+	/**
+	 * Says which folders must not be touched now (NAS shares that do not answer): asked for every request, which then carries
+	 * them to the helper.
+	 */
+	avoidFrom(avoided: () => string[]): void {
+		this.#avoided = avoided;
+	}
+
+	/** The home folder alone: one helper call, where `home()` also looks at every place. */
+	async homePath(): Promise<string> {
+		const { result } = await this.#quickCall({ op: "home" });
+		return String(result.home);
+	}
+
+	/** Where the place with this id is, if there is one. */
+	placePath(id: string): string | undefined {
+		return this.#places.find((place) => place.id === id)?.path;
+	}
+
+	/** Where the places served by the neo user are. */
+	get placePaths(): string[] {
+		return this.#places.map((place) => place.path);
+	}
+
+	/** Where each path really leads, in the order asked; no link into a silent share is followed. */
+	async resolve(paths: readonly string[]): Promise<Walked[]> {
+		const batches: string[][] = [];
+		let bytes = 0;
+		for (const path of paths) {
+			const size = Buffer.byteLength(JSON.stringify(path)) + 1;
+			if (batches.length === 0 || bytes + size > RESOLVE_BATCH_BYTES) {
+				batches.push([]);
+				bytes = 0;
+			}
+			batches[batches.length - 1]?.push(path);
+			bytes += size;
+		}
+		const found: Walked[] = [];
+		// one after the other: they share the quick-call slots with the rest of the panel
+		for (const batch of batches) {
+			const { result } = await this.#quickCall(
+				{ op: "resolve", paths: batch },
+				undefined,
+				RESOLVE_MS,
+			);
+			const entries = result.entries;
+			if (
+				!Array.isArray(entries) ||
+				entries.length !== batch.length ||
+				!entries.every(
+					(e) =>
+						isPlain(e) &&
+						typeof e.real === "string" &&
+						WALK_ENDS.has(e.type as WalkEnd),
+				)
+			)
+				throw this.#nonsense();
+			found.push(...(entries as Walked[]));
+		}
+		return found;
 	}
 
 	async home(): Promise<FilesHome> {
@@ -1132,10 +1209,16 @@ export class FilesService {
 		// A task that runs inside `confinedTo` (the Assistant's tools on a directory stack) keeps the helper inside that folder.
 		const folder =
 			this.machine === undefined ? currentConfinement() : undefined;
+		const avoid =
+			this.machine === undefined && request.op !== "home"
+				? this.#avoided()
+				: [];
 		try {
-			return await this.#executor.start(
-				folder === undefined ? request : { ...request, confineTo: folder },
-			);
+			return await this.#executor.start({
+				...request,
+				...(folder === undefined ? {} : { confineTo: folder }),
+				...(avoid.length === 0 ? {} : { avoid }),
+			});
 		} catch (error) {
 			throw this.#unavailable(error);
 		}
@@ -1381,7 +1464,12 @@ export class FilesService {
 						: 0;
 				const chunks: Buffer[] = [];
 				let total = 0;
-				for await (const chunk of call.body) {
+				// This server's own helper may stay behind after its answer, caught in a share that stopped answering: what is
+				// said in the header of a listing or of `resolve` is not held up for its end.
+				const headerOnly =
+					request.op === "resolve" ||
+					(request.op === "list" && this.machine === undefined);
+				for await (const chunk of headerOnly ? [] : call.body) {
 					total += (chunk as Buffer).length;
 					if (total > cap) {
 						call.abort();

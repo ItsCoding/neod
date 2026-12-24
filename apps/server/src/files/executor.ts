@@ -317,7 +317,9 @@ export function createRoutingExecutor(options: {
 	return {
 		start(request) {
 			switch (request.op) {
+				// where links lead is asked as the login user: the other helper is bound to the folders it serves
 				case "home":
+				case "resolve":
 					return options.host.start(request);
 				case "rename":
 					if (inRoots(request.from) !== inRoots(request.to)) {
