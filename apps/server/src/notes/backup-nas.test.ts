@@ -157,7 +157,7 @@ describe("calls that do not come back are counted across runs", () => {
 		}
 		expect(started).toBe(3);
 		expect(w.status().lastError).toBe(
-			"3 file calls on the NAS share nas1 have not come back; neod waits for them",
+			"3 file calls on the NAS share nas1 have not come back; neod waits for them. If this stays, restart the NAS or neod",
 		);
 		expect(w.status().pending).toBe(30);
 		share.fault = null;
@@ -372,6 +372,44 @@ describe("a page that did not answer", () => {
 		await run(w);
 		expect(read("Plan.json")).toContain("the new plan");
 		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+});
+
+describe("the message names the page", () => {
+	test("a call that did not answer, and then waiting for it: the title is in front, with what helps", async () => {
+		nodes = [page(1, "Shopping"), page(2)];
+		const w = await backedUp();
+		bodies.set(id(1), "edited");
+		share.fault = (call) =>
+			call.op === "readFile" && call.path.endsWith("Shopping.json")
+				? never()
+				: undefined;
+		ask(w, 1);
+		await run(w);
+		expect(w.status().lastError).toBe(
+			'"Shopping": A file of the notes storage did not answer in time',
+		);
+		await run(w);
+		expect(w.status().lastError).toBe(
+			'"Shopping": Still waiting for an earlier call for this page. If this stays, restart the NAS or neod',
+		);
+	});
+
+	test("a page that is gone is named by its file, on this machine with its own advice", async () => {
+		kind = "local";
+		nodes = [page(1, "Shopping"), page(2)];
+		const w = await backedUp();
+		remove(1);
+		share.fault = (call) =>
+			call.op === "readFile" && call.path.endsWith("Shopping.json")
+				? never()
+				: undefined;
+		ask(w, 1);
+		await run(w);
+		await run(w);
+		expect(w.status().lastError).toBe(
+			'"Shopping": Still waiting for an earlier call for this page. If this stays, restart neod',
+		);
 	});
 });
 

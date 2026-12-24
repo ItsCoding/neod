@@ -713,8 +713,11 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 				: "The disk with the notes is not answering";
 		// calls out on another storage, chosen before, neither hold anything here nor lose their name in a message
 		calls.on(`${resolved.kind}:${resolved.share ?? ""}:${root}`, place);
+		/** What the owner can do about calls that stay out. */
+		const help = () =>
+			`If this stays, restart ${(calls.where() ?? place).startsWith("the NAS") ? "the NAS or neod" : "neod"}`;
 		const stillOut = () =>
-			`${calls.count()} file calls on ${calls.where() ?? place} have not come back; neod waits for them`;
+			`${calls.count()} file calls on ${calls.where() ?? place} have not come back; neod waits for them. ${help()}`;
 		if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
 		if (calls.count() > 0 && !(await answers(root))) throw new Error(silent);
 		await ensureDirs(resolved);
@@ -777,6 +780,16 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 				if (path !== undefined) keys.push(path.toLowerCase());
 			return keys;
 		};
+		/** The message with the page's title in front, as skipped pages have it; a page that is gone by its file's name. */
+		const named = (id: string, message: string): string => {
+			const title =
+				deps.tree.get(id)?.title ??
+				data.notes[id]?.path
+					.split("/")
+					.at(-1)
+					?.replace(/\.(json|md)$/, "");
+			return title === undefined ? message : `"${title}": ${message}`;
+		};
 		/** Starts the work on a page. False: an earlier call for it, or for one of its files, has not come back. */
 		const begin = (id: string): boolean => {
 			// A moved page may not have been scheduled (its folder was renamed): kept pending if this run ends before it is done.
@@ -784,7 +797,13 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			const keys = keysOf(id);
 			calls.workOn(keys);
 			if (calls.holds(keys)) {
-				errors.set(id, "Still waiting for an earlier call for this page");
+				errors.set(
+					id,
+					named(
+						id,
+						`Still waiting for an earlier call for this page. ${help()}`,
+					),
+				);
 				return false;
 			}
 			late.delete(id);
@@ -793,8 +812,12 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		/** A page failed. When a call did not answer, the run goes on only if the storage does and few calls are out. */
 		const failed = async (id: string, error: unknown) => {
 			if (error instanceof StorageChanged) throw error;
-			errors.set(id, messageOf(error));
-			if (!(error instanceof Unanswered)) return;
+			const silentCall = error instanceof Unanswered;
+			errors.set(
+				id,
+				silentCall ? named(id, messageOf(error)) : messageOf(error),
+			);
+			if (!silentCall) return;
 			late.add(id);
 			if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
 			if (!(await answers(root))) throw new Error(silent);
