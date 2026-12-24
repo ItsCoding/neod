@@ -89,6 +89,36 @@ export const networkPage = (
 	actions: [{ label: "Continue as owner with neod", href: owner }],
 });
 
+/**
+ * A refusal at a public address. Whoever Cloudflare let in may see it, so it says nothing about the server: no port, no
+ * setting, and not why somebody is blocked.
+ */
+export const publicPage = (
+	kind: "closed" | "unchecked" | "blocked" | "nobody" | "held",
+	host: string,
+): Page => ({
+	status: 403,
+	title:
+		kind === "blocked" || kind === "nobody"
+			? "You can’t open this app"
+			: "This app was not opened",
+	host,
+	lines: {
+		closed: ["neod does not serve this address right now."],
+		unchecked: [
+			"neod could not check the sign-in at Cloudflare. Reload the page in a minute.",
+		],
+		blocked: [
+			"This app is not shared with you.",
+			"If you need it, ask the person who invited you.",
+		],
+		nobody: [
+			"This app needs to know who you are, and your sign-in names no e-mail address.",
+		],
+		held: ["Its owner can see why in neod."],
+	}[kind],
+});
+
 /** `app` null: neod no longer knows which app the link was for. */
 export const expiredPage = (app: string | null, link: string | null): Page => ({
 	status: 400,

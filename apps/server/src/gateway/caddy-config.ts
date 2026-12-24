@@ -87,6 +87,8 @@ export const SVC_AUTH_LISTENER = "svc-auth";
  * visitor sent under `X-Neo-*` and writes it itself. A check on plain `/check` comes with no address.
  */
 export const CHECK_PATH = "/check/address";
+/** The check of a public address behind Cloudflare Access, on the same socket (`app-login/public-gate.ts`). */
+export const PUBLIC_CHECK_PATH = "/check/public";
 
 /** The grant cookie of a desktop-only app (a `__Host-` cookie: Secure, host-only, Path=/). */
 export const SVC_COOKIE = "__Host-neo_svc";

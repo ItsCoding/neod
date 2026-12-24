@@ -328,6 +328,17 @@ describe("with the feature app-login and no desktop", () => {
 		expect(JSON.stringify(byHost(APP))).toContain("X-Neo-Uri");
 	}, 30_000);
 
+	test("the check of a public address is served and refuses a name it does not know", async () => {
+		await start(["home", "gateway", "app-login"]);
+		const answer = await via(check, "/check/public", {
+			"x-neo-listener": "svc-auth",
+			"x-forwarded-host": "music.example.com",
+			"x-forwarded-for": "203.0.113.5",
+		});
+		expect(answer.status).toBe(403);
+		expect(answer.body).toContain("This app was not opened");
+	}, 30_000);
+
 	test("/oidc is a 404", async () => {
 		await start(["home", "gateway", "app-login"]);
 		const answer = await (app as FastifyInstance).inject({
@@ -352,6 +363,11 @@ describe("without the feature app-login", () => {
 			headers: { host: "127.0.0.1:8080" },
 		});
 		expect(hop.statusCode).toBe(404);
+		const elsewhere = await via(check, "/check/public", {
+			"x-neo-listener": "svc-auth",
+			"x-forwarded-host": "music.example.com",
+		});
+		expect(elsewhere.status).toBe(404);
 	}, 30_000);
 
 	test("without the feature there are no keys and none are made", async () => {

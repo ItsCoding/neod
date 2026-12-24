@@ -1,6 +1,8 @@
-import { eq } from "drizzle-orm";
+import type { GatewayRoute, RouteOwner } from "@neo/shared";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { appPublic } from "../db/schema.js";
+import { appPublic, stackExposure } from "../db/schema.js";
+import { clientOf } from "./clients.js";
 
 // What neod keeps about a public name behind Cloudflare Access (table `app_public`), and the audience of the Access
 // application in front of it. A name without a row is one nothing was ever set for.
@@ -25,6 +27,68 @@ export function publicName(db: Db, hostnameId: string): PublicName {
 		confirmedTarget: row?.confirmedTarget ?? null,
 		passAudience: row?.passAudience ?? null,
 	};
+}
+
+/** What a public name leads to (a row of `public_hostname`). */
+export interface PublicTarget {
+	id: string;
+	kind: string;
+	stackId: string | null;
+	machineId: string | null;
+	service: string | null;
+	port: number | null;
+}
+
+/** The place the owner confirms nothing else reaches; another machine or port is not confirmed any more. */
+export const targetOf = (name: PublicTarget): string =>
+	name.kind === "machine"
+		? `machine:${name.machineId}:${name.port}`
+		: `stack:${name.stackId}`;
+
+/**
+ * The id the passes of a public name are made for: that of the address at home that asks for sign-in and leads to the
+ * same service and port (machine: the same port), so that an app takes both as itself. With no such address, the name's
+ * own. Null: the name never told anything.
+ */
+export function publicAudience(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	name: PublicTarget,
+): string | null {
+	const owners: RouteOwner[] =
+		name.kind === "stack"
+			? db
+					.select({ id: stackExposure.id })
+					.from(stackExposure)
+					.where(
+						and(
+							eq(stackExposure.stackId, name.stackId ?? ""),
+							eq(stackExposure.auth, "login"),
+							eq(stackExposure.service, name.service ?? ""),
+							eq(stackExposure.port, name.port ?? 0),
+						),
+					)
+					.all()
+					.map((e) => ({
+						kind: "stack",
+						id: name.stackId ?? "",
+						slot: e.id,
+					}))
+			: routes
+					.filter(
+						(r) =>
+							r.auth === "login" &&
+							r.owner.kind === "machine" &&
+							r.owner.uuid === name.machineId &&
+							"port" in r.upstream &&
+							r.upstream.port === name.port,
+					)
+					.map((r) => r.owner);
+	for (const owner of owners) {
+		const home = clientOf(db, owner);
+		if (home) return home.id;
+	}
+	return publicName(db, name.id).passAudience;
 }
 
 export interface AccessAudiencesOptions {

@@ -9,9 +9,11 @@ import fastify, {
 	type FastifyRequest,
 } from "fastify";
 import type { GateAnswer, LoginGate } from "../app-login/gate.js";
+import type { PublicGate } from "../app-login/public-gate.js";
 import {
 	CHECK_PATH,
 	LOGIN_WELL_KNOWN,
+	PUBLIC_CHECK_PATH,
 	SVC_AUTH_LISTENER,
 	SVC_COOKIE,
 	SVC_WELL_KNOWN,
@@ -28,6 +30,8 @@ export interface ServiceAuthDeps {
 	audit: (reason: string, ip: string) => void;
 	/** Signing in to apps (feature `app-login`); without it a `login` address is refused. */
 	login?: LoginGate;
+	/** The check of a public address behind Cloudflare Access (feature `app-login`); without it there is none. */
+	publicGate?: PublicGate;
 	/** The network a request was made from, which a `login` address asks for. */
 	network?: (headers: IncomingHttpHeaders, ip: string) => Network;
 }
@@ -82,6 +86,8 @@ const header = (value: string | string[] | undefined): string | undefined =>
  * - `GET /.well-known/neo-desktop/enter?t=<ticket>&next=<path>` exchanges a ticket for the grant cookie.
  * - With `login`, `/check` of a `login` address also sends a page view without a grant to the sign-in host, names who
  *   signed in on its 2xx answer, and `/.well-known/neo-login/{callback,logout}` are served (`app-login/gate.ts`).
+ * - With `publicGate`, `GET /check/public` is Caddy's subrequest for a public address behind Cloudflare Access
+ *   (`app-login/public-gate.ts`).
  * - Everything else is 404.
  */
 export async function createServiceAuthApp(
@@ -204,6 +210,22 @@ export async function createServiceAuthApp(
 	app.get(CHECK_PATH, (request, reply) =>
 		check(request, reply, header(request.headers["x-neo-uri"]) ?? ""),
 	);
+
+	app.get(PUBLIC_CHECK_PATH, async (request, reply) => {
+		const gate = deps.publicGate;
+		if (!gate) return send(reply, 404, "not-found", false);
+		const host = header(request.headers["x-forwarded-host"])?.toLowerCase();
+		if (!host || !HOST.test(host))
+			return send(reply, 403, "bad-request", false);
+		return passOn(
+			reply,
+			await gate.check({
+				headers: request.headers,
+				host,
+				ip: clientIp(request),
+			}),
+		);
+	});
 
 	app.get(`${SVC_WELL_KNOWN}enter`, async (request, reply) => {
 		const refuse = (reason: string) => {

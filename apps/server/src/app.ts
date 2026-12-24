@@ -2325,6 +2325,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					session: (cookie, network) => deps.auth.validate(cookie, network),
 					network: networkOfHeaders,
 					passKeys,
+					accessFor: async (id) => (await cloudflareRef?.accessFor(id)) ?? null,
 				})
 			: undefined;
 		if (appLogin) {
@@ -2399,6 +2400,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			const listener = await createServiceAuthApp({
 				grants: kept,
 				login: appLogin?.gate,
+				publicGate: appLogin?.publicGate,
 				network: networkOfHeaders,
 				panelOrigins: () => gateway.framePanelOrigins(),
 				audit: createRefusalAudit(deps.db, deps.clock, "desktop-ticket"),
