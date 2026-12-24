@@ -266,6 +266,14 @@ export function DiskUseTab({
 	const use = useDiskUse(box, range);
 	const [order, setOrder] = useState(FIRST_ORDER);
 	const view = use.data;
+	// the computers of the last answer: a box that is asked for the first time has no data yet, and its chips stay
+	const known = useRef<DiskUseView["boxes"]>([]);
+	if (view) known.current = view.boxes;
+	// removed while the tab was open: what is still held of it is of nothing
+	const gone = use.isError && neoCode(use.error) === "NOT_FOUND";
+	const boxes = gone
+		? known.current.filter((b) => b.box !== box)
+		: known.current;
 	const to = (next: string, of: DiskUseRange) =>
 		router?.history.replace(diskUseHref(next, of));
 	return (
@@ -279,10 +287,10 @@ export function DiskUseTab({
 					value={range}
 					onValueChange={(v) => to(box, v as DiskUseRange)}
 				/>
-				{view && view.boxes.length > 1 ? (
+				{boxes.length > 1 ? (
 					// biome-ignore lint/a11y/useSemanticElements: a div group avoids fieldset's default styling
 					<div className="chips" role="group" aria-label="Box">
-						{view.boxes.map((b) => (
+						{boxes.map((b) => (
 							<Chip
 								key={b.box}
 								pressed={b.box === box}
@@ -295,32 +303,34 @@ export function DiskUseTab({
 					</div>
 				) : null}
 			</div>
-			{view ? (
-				<Page
-					view={view}
-					order={order}
-					onOrder={(key) => setOrder((before) => nextOrder(before, key))}
-				/>
+			{gone ? (
+				<Banner
+					kind="info"
+					action={
+						<NavLink className="btn btn-secondary btn-sm" href="/activity/use">
+							This server
+						</NavLink>
+					}
+				>
+					{errorText(use.error)}
+				</Banner>
+			) : view ? (
+				<>
+					{use.isError ? (
+						<Banner kind="warn" title="Could not read the disk use again">
+							{`These are the numbers from before. ${errorText(use.error)}`}
+						</Banner>
+					) : null}
+					<Page
+						view={view}
+						order={order}
+						onOrder={(key) => setOrder((before) => nextOrder(before, key))}
+					/>
+				</>
 			) : use.isError ? (
-				neoCode(use.error) === "NOT_FOUND" ? (
-					<Banner
-						kind="info"
-						action={
-							<NavLink
-								className="btn btn-secondary btn-sm"
-								href="/activity/use"
-							>
-								This server
-							</NavLink>
-						}
-					>
-						{errorText(use.error)}
-					</Banner>
-				) : (
-					<Banner kind="error" title="Could not read the disk use">
-						{errorText(use.error)}
-					</Banner>
-				)
+				<Banner kind="error" title="Could not read the disk use">
+					{errorText(use.error)}
+				</Banner>
 			) : (
 				<Skeleton kind="rows" lines={6} />
 			)}

@@ -1,8 +1,9 @@
-import { type DiskUseRow, type DiskUseView, NeoError } from "@neo/shared";
+import type { DiskUseRow, DiskUseView } from "@neo/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
 
 // Activity > Disk use: the sentence, the table and the list, what each kind of row opens to, the ranges and the box switch,
@@ -387,6 +388,61 @@ describe("Activity > Disk use", () => {
 		).toBeTruthy();
 	});
 
+	it("keeps the box switch and never shows another box's numbers while a box loads", async () => {
+		api.activity.diskUse.query.mockImplementation(
+			(input: { box: string }) =>
+				input.box === "local"
+					? Promise.resolve(view({ boxes: TWO_BOXES }))
+					: new Promise(() => {}),
+		);
+		const user = userEvent.setup();
+		const { frame } = await open();
+		await table(frame);
+		const chip = within(frame).getByRole("button", { name: "box-2" });
+		await user.click(chip);
+		await waitFor(() =>
+			expect(chip.getAttribute("aria-pressed")).toBe("true"),
+		);
+		expect(chip.isConnected).toBe(true);
+		expect(document.activeElement).toBe(chip);
+		expect(within(frame).queryByRole("table")).toBeNull();
+		expect(within(frame).queryByText("build-vm")).toBeNull();
+	});
+
+	it("drops the numbers and the chip of a box that was removed meanwhile", async () => {
+		answer({ boxes: TWO_BOXES });
+		const { frame, queryClient } = await open(`/activity/use/${BOX}`);
+		await table(frame);
+		api.activity.diskUse.query.mockRejectedValue(
+			trpcError("That box is not there any more", "NOT_FOUND"),
+		);
+		await queryClient.refetchQueries({ queryKey: ["activity", "disk-use"] });
+		expect(
+			await within(frame).findByText("That box is not there any more"),
+		).toBeTruthy();
+		expect(within(frame).queryByRole("table")).toBeNull();
+		expect(within(frame).queryByRole("group", { name: "Box" })).toBeNull();
+		expect(
+			within(frame).getByRole("link", { name: "This server" }),
+		).toBeTruthy();
+	});
+
+	it("keeps the numbers and says so when they cannot be read again", async () => {
+		const { frame, queryClient } = await open();
+		await table(frame);
+		api.activity.diskUse.query.mockRejectedValue(
+			trpcError("The database is busy", "UNAVAILABLE"),
+		);
+		await queryClient.refetchQueries({ queryKey: ["activity", "disk-use"] });
+		expect(
+			await within(frame).findByText("Could not read the disk use again"),
+		).toBeTruthy();
+		expect(frame.textContent).toContain(
+			"These are the numbers from before. The database is busy",
+		);
+		expect(within(frame).getByRole("table")).toBeTruthy();
+	});
+
 	it("opens a box and a range from its address", async () => {
 		answer({ boxes: TWO_BOXES });
 		const { frame } = await open(`/activity/use/${BOX}?range=30`);
@@ -504,11 +560,14 @@ describe("Activity > Disk use", () => {
 
 	it("says so when the box is not there any more", async () => {
 		api.activity.diskUse.query.mockRejectedValue(
-			new NeoError("NOT_FOUND", "That box is not there any more"),
+			trpcError("That box is not there any more", "NOT_FOUND"),
 		);
 		const { frame } = await open(`/activity/use/box-0000dead`);
 		expect(
 			await within(frame).findByText("That box is not there any more"),
+		).toBeTruthy();
+		expect(
+			within(frame).getByRole("link", { name: "This server" }),
 		).toBeTruthy();
 	});
 
