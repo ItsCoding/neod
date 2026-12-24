@@ -608,6 +608,73 @@ describe("endBackupSnapshot", () => {
 		expect(names(r.calls)).not.toContain("blockcommit");
 	});
 
+	test("a disk without a layer of neod's is named beside the way out", async () => {
+		const xml = layered(TWO_DISKS, [
+			{
+				base: "fx-linux-disk0.qcow2",
+				active: `fx-linux-disk0.neo-bk-${ID}.mine`,
+				chain: [layer("fx-linux-disk0.qcow2"), "fx-linux-disk0.qcow2"],
+			},
+		]);
+		await expect(
+			rig({ xml }).backup.endBackupSnapshot("fx-linux", ID),
+		).rejects.toMatchObject({
+			message: expect.stringContaining("without a layer of neod's: vdb"),
+		});
+	});
+
+	test("a machine that was off is told to start it, also when only the running look finds the file", async () => {
+		const plain = {
+			base: "fx-linux-disk1.qcow2",
+			active: layer("fx-linux-disk1.qcow2"),
+		};
+		const off = layered(TWO_DISKS, [
+			{
+				base: "fx-linux-disk0.qcow2",
+				active: "mine.qcow2",
+				chained: false,
+			},
+			{ ...plain, chained: false },
+		]);
+		const running = layered(TWO_DISKS, [
+			{
+				base: "fx-linux-disk0.qcow2",
+				active: "mine.qcow2",
+				chain: [layer("fx-linux-disk0.qcow2"), "fx-linux-disk0.qcow2"],
+			},
+			plain,
+		]);
+		const r = rig({
+			state: "shut off (shutdown)",
+			table: {
+				"dumpxml --domain fx-linux": [{ stdout: off }, { stdout: running }],
+				"dumpxml --domain fx-linux --inactive": { stdout: FILE_DISK },
+				"vol-dumpxml --pool neo-vms --vol mine.qcow2": {
+					code: 1,
+					stderr: "error: Storage volume not found\n",
+				},
+				[`vol-dumpxml --pool neo-vms --vol ${plain.active}`]: {
+					stdout: `<volume><backingStore><path>${DIR}/fx-linux-disk1.qcow2</path></backingStore></volume>`,
+				},
+				"start --domain fx-linux --paused": {},
+				"destroy --domain fx-linux": {},
+				[`metadata --domain fx-linux --uri urn:neod:backup-merge --key neomerge --set <merge run='${ID}'/> --config`]:
+					{},
+				"metadata --domain fx-linux --uri urn:neod:backup-merge --config --remove":
+					{},
+			},
+		});
+		await expect(
+			r.backup.endBackupSnapshot("fx-linux", ID),
+		).rejects.toMatchObject({
+			message: expect.stringContaining(
+				'"sudo virsh -c qemu:///system start fx-linux"',
+			),
+		});
+		expect(names(r.calls)).toContain("destroy");
+		expect(names(r.calls)).not.toContain("blockcommit");
+	});
+
 	test("a layer whose base is not the file it was made from is CONFLICT", async () => {
 		const xml = layered(FILE_DISK, [
 			{

@@ -18,7 +18,10 @@ const LAYER = `web-disk0.neo-bk-${ID}.qcow2`;
 const MARK_URI = "urn:neod:backup-merge";
 
 interface Disk {
+	/** A name in the machine pool, or a path somewhere else. */
 	active: string;
+	/** The `<driver type>`; qcow2 when not said. */
+	format?: string;
 	/** The files behind it, as a running machine's live definition shows them. */
 	chain: string[];
 }
@@ -39,15 +42,16 @@ interface Domain {
 
 type Outcome = "ok" | "killed" | "lost" | "refused";
 
+const at = (file: string) => (file.startsWith("/") ? file : `${DIR}/${file}`);
 const xmlOf = (d: Domain, disk: Disk, withChain: boolean) =>
 	`<domain type='kvm'><name>${d.name}</name><uuid>${d.uuid}</uuid>
   ${d.mark ? `<metadata><neomerge:merge xmlns:neomerge="${MARK_URI}" run="${d.mark}"/></metadata>` : ""}
   <memory unit='KiB'>1048576</memory><vcpu>1</vcpu><os><type arch='aarch64' machine='virt'>hvm</type></os>
-  <devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='${DIR}/${disk.active}'/>${
+  <devices><disk type='file' device='disk'><driver name='qemu' type='${disk.format ?? "qcow2"}'/><source file='${at(disk.active)}'/>${
 		withChain
 			? disk.chain.reduceRight(
 					(inner, file) =>
-						`<backingStore type='file'><format type='qcow2'/><source file='${DIR}/${file}'/>${inner}</backingStore>`,
+						`<backingStore type='file'><format type='qcow2'/><source file='${at(file)}'/>${inner}</backingStore>`,
 					"<backingStore/>",
 				)
 			: ""
@@ -58,6 +62,8 @@ function libvirtd() {
 	/** The volumes of the pool, with the file each leans on. */
 	const volumes = new Map<string, { backing: string | null; head: Buffer }>();
 	const calls: string[] = [];
+	/** Files the pool has not seen: they are there after a `pool-refresh`. */
+	const hidden = new Set<string>();
 	const behaviour: {
 		snapshot: Outcome;
 		start: Outcome;
@@ -139,16 +145,24 @@ function libvirtd() {
 					.join("\n"),
 			);
 		}
-		if (command === "pool-refresh") return reply();
+		if (command === "pool-refresh") {
+			hidden.clear();
+			return reply();
+		}
 		if (command === "vol-list")
 			return reply(
 				` Name   Path\n-----------\n${[...volumes.keys()].map((v) => ` ${v}   ${DIR}/${v}`).join("\n")}\n`,
 			);
 		if (command === "vol-dumpxml") {
-			const volume = volumes.get(flag("--vol"));
+			// by name in the machine pool, or by path: any pool that knows the file answers
+			const key = flag("--vol").replace(`${DIR}/`, "");
+			const volume = hidden.has(key) ? undefined : volumes.get(key);
 			if (!volume) return fail("error: Storage volume not found\n");
+			const under = volume.backing?.startsWith(".")
+				? volume.backing
+				: volume.backing && at(volume.backing);
 			return reply(
-				`<volume>${volume.backing ? `<backingStore><path>${DIR}/${volume.backing}</path></backingStore>` : ""}</volume>`,
+				`<volume>${under ? `<backingStore><path>${under}</path></backingStore>` : ""}</volume>`,
 			);
 		}
 		if (command === "vol-delete")
@@ -236,6 +250,8 @@ function libvirtd() {
 		calls,
 		behaviour,
 		volumes,
+		hidden,
+		domains,
 		add,
 		onLayer,
 		switchToLayer,
@@ -556,6 +572,8 @@ describe("a file of the owner's on top of the layer", () => {
 		["shut off", `web-disk0.neo-bk-${ID}.mine`],
 		// a file the owner named themselves says nothing by its name
 		["shut off", "mine.qcow2"],
+		// and need not be in neod's pool
+		["shut off", "/srv/own/mine.qcow2"],
 	] as const)(
 		"%s, file %s: the same way out, whole for a long name",
 		async (state, file) => {
@@ -570,6 +588,21 @@ describe("a file of the owner's on top of the layer", () => {
 		},
 	);
 
+	test("is found however many files lie in between", async () => {
+		const l = topped("web", "shut off", "f1.qcow2");
+		for (let n = 2; n <= 40; n++)
+			l.volumes.set(`f${n}.qcow2`, l.layerFile(`f${n - 1}.qcow2`));
+		const d = l.domains[0];
+		if (d) d.next = d.live = { active: "f40.qcow2", chain: [] };
+		await said(l, "web");
+	});
+
+	test("is found when the pool has not seen it yet", async () => {
+		const l = topped("web", "shut off", "mine.qcow2");
+		l.hidden.add("mine.qcow2");
+		await said(l, "web");
+	});
+
 	test("a name a shell would take apart is replaced by the machine's id", async () => {
 		const message = await said(
 			topped("my old server", "running"),
@@ -577,6 +610,65 @@ describe("a file of the owner's on top of the layer", () => {
 		);
 		for (const command of wayOut(OTHER_UUID, "running"))
 			expect(message).toContain(command);
+	});
+});
+
+// an empty layer can be under a file made by hand, and that machine does not start without it
+describe("a machine whose disk files cannot be followed to the end", () => {
+	const OUT = "/srv/own/mine.qcow2";
+	/** An empty (or `head`) layer in the pool, and a machine that is off on the file `disk`. */
+	const setup = (
+		disk: Partial<Disk> & { active: string },
+		volume?: { backing: string | null },
+		head?: Buffer,
+	) => {
+		const l = libvirtd();
+		l.add("web");
+		l.volumes.set(LAYER, l.layerFile(BASE, head));
+		if (volume)
+			l.volumes.set(disk.active, { ...volume, head: qcow2Header({}) });
+		const on = { chain: [], ...disk };
+		l.add("db", { state: "shut off", live: on, next: on });
+		return l;
+	};
+	const drop = (l: ReturnType<typeof libvirtd>) =>
+		l.backup.removeBackupLayer(LAYER, { remove: true });
+
+	test.each([
+		["a file no pool knows", OUT],
+		["a file of the pool that is gone", "gone.qcow2"],
+	])("%s: the layer stays, and the machine is named", async (_what, file) => {
+		const l = setup({ active: file });
+		expect(await drop(l)).toEqual({ unread: ["db"] });
+		expect(l.ran("vol-delete")).toEqual([]);
+		expect(l.volumes.has(LAYER)).toBe(true);
+	});
+
+	test("a layer that holds data is not said to be unused either", async () => {
+		expect(await drop(setup({ active: OUT }, undefined, written()))).toEqual({
+			unread: ["db"],
+		});
+	});
+
+	test("a file another pool knows says what it leans on", async () => {
+		const leaning = setup({ active: OUT }, { backing: LAYER });
+		expect(await drop(leaning)).toBe("used");
+		// so the machine is found on the layer, and Home can tell the way out
+		expect((await leaning.backup.backupOverlays())[0]?.machine).toBe("db");
+		expect(await drop(setup({ active: OUT }, { backing: null }))).toBe(
+			"removed",
+		);
+	});
+
+	test("a file that names the one under it relatively keeps it", async () => {
+		const l = setup({ active: "mine.qcow2" }, { backing: `./${LAYER}` });
+		expect(await drop(l)).toBe("used");
+	});
+
+	test("a raw disk leans on nothing, wherever it is", async () => {
+		expect(await drop(setup({ active: "/dev/sdz", format: "raw" }))).toBe(
+			"removed",
+		);
 	});
 });
 
@@ -588,8 +680,9 @@ test.each(["running", "shut off"] as const)(
 		l.onLayer("web", { state, snapshots: "mine\n" });
 		await expect(l.backup.endBackupSnapshot("web", ID)).rejects.toMatchObject({
 			code: "CONFLICT",
+			// a snapshot whose file the owner has just merged is only dropped from the list
 			message: expect.stringMatching(
-				/"sudo virsh -c qemu:\/\/\/system snapshot-list web".*"sudo virsh -c qemu:\/\/\/system snapshot-delete web NAME"/,
+				/"sudo virsh -c qemu:\/\/\/system snapshot-list web".*"sudo virsh -c qemu:\/\/\/system snapshot-delete web NAME".*if you have just merged its file, add --metadata/,
 			),
 		});
 		expect([...l.ran("blockcommit"), ...l.ran("start")]).toEqual([]);

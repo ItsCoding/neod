@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { qcow2Header } from "@neo/host";
+import { OwnerStep, qcow2Header } from "@neo/host";
 import { BackupManifest, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { IMAGE } from "../../backups/docker/mock-restic.js";
@@ -337,7 +337,7 @@ describe("a running machine", () => {
 	test("a merge that needs the owner leaves the commands to Home", async () => {
 		await twoDisks();
 		vi.spyOn(rig.vm, "endBackupSnapshot").mockRejectedValue(
-			new NeoError("CONFLICT", '"sudo virsh -c qemu:///system start x"'),
+			new OwnerStep('"sudo virsh -c qemu:///system start x"'),
 		);
 		const { view } = await run(WIN);
 		expect(view.state).toBe("failed");
@@ -345,6 +345,18 @@ describe("a running machine", () => {
 			"The backup was read, but the machine's disks could not be merged. Home says why and what to do",
 		);
 		expect(heads()).toEqual([]);
+	});
+
+	// Home may show nothing of one that passes (the recovery merges right away): the reason stays in the job
+	test("a refusal without commands keeps its reason in the job", async () => {
+		await twoDisks();
+		vi.spyOn(rig.vm, "endBackupSnapshot").mockRejectedValue(
+			new NeoError("CONFLICT", "cannot acquire state change lock"),
+		);
+		const { view } = await run(WIN);
+		expect(view.message).toBe(
+			"The backup was read, but merging the machine's disks failed: cannot acquire state change lock. neod tries again within the hour",
+		);
 	});
 
 	test("a snapshot whose answer never came is ended like any other", async () => {
