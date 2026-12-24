@@ -241,9 +241,14 @@ async function rulesOf(
 		const at = await paths.real(path);
 		if (!at) continue;
 		const hit = [resolve(path), at.path].find(isRefused);
+		// a listing is an extra: where it may not be given, the call goes without it
+		if (kind === "list") {
+			if (hit === undefined && at.dir)
+				rules.push({ kind, path: at.path, dir: true });
+			continue;
+		}
 		if (hit !== undefined)
 			throw wallSetupError(`${hit} holds more than one stack's files`);
-		if (kind === "list" && !at.dir) continue;
 		rules.push({ kind, path: at.path, dir: at.dir });
 	}
 	return rules;

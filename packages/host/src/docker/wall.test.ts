@@ -246,6 +246,14 @@ describe("the rules of one call", () => {
 		expect(rules).not.toContain(`${folderRights("rw")} /tmp`);
 	});
 
+	test("a folder that may not be given is not listed either, and the call still runs", async () => {
+		const { rules } = await commandFor(host(), {
+			...grant,
+			list: ["/srv"],
+		});
+		expect(rules).not.toContain("read-dir /srv");
+	});
+
 	test("a Docker settings folder that is not there yet is made", async () => {
 		const paths = host();
 		await commandFor(paths, grant, { DOCKER_CONFIG: "/var/lib/neo/fresh" });
