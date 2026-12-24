@@ -260,14 +260,8 @@ test("with eight desktops the whole switcher is on screen in a side Dock, and ta
 	await expect(desk(page, 8)).toHaveAccessibleName(/Settings/);
 });
 
-test("with many minimised windows the whole switcher stays on screen in a bottom Dock", async ({
-	page,
-	server,
-}) => {
-	await page.setViewportSize({ width: 1280, height: 720 });
-	await firstRunSetup(page, server);
-	await page.goto("/desktop");
-	await expect(dock(page)).toBeVisible();
+/** Puts 24 minimised windows and eight desktops into the stored layout and loads it. */
+async function crowd(page: Page) {
 	await page.evaluate(() => {
 		const windows = Array.from({ length: 24 }, (_, i) => ({
 			app: "terminal",
@@ -289,8 +283,98 @@ test("with many minimised windows the whole switcher stays on screen in a bottom
 	});
 	await page.reload();
 	await expect(dock(page).locator(".dk.min")).toHaveCount(24);
-	await switcherOnScreen(page);
-});
+	// So many are over the window limit: the message about it (until closed, it lies over the Dock's end) is not asked here.
+	await page.addStyleTag({ content: ".toasts { display: none }" });
+}
+
+/** The app icons, the drawer, search and the switcher take a click where they are; no icon is under 28 px. */
+async function dockInReach(page: Page) {
+	const found = await dock(page).evaluate((bar) => {
+		const size = (el: Element) => {
+			const r = el.getBoundingClientRect();
+			return Math.min(r.width, r.height);
+		};
+		const fixed = [
+			...bar.querySelectorAll("[data-dock-item]:not(.min)"),
+		] as HTMLElement[];
+		return {
+			smallest: Math.min(...[...bar.querySelectorAll(".dk")].map(size)),
+			missed: fixed
+				.filter((el) => {
+					const r = el.getBoundingClientRect();
+					const hit = document.elementFromPoint(
+						r.x + r.width / 2,
+						r.y + r.height / 2,
+					);
+					return !el.contains(hit);
+				})
+				.map((el) => el.getAttribute("aria-label")),
+		};
+	});
+	expect(found.smallest).toBeGreaterThanOrEqual(28);
+	expect(found.missed).toEqual([]);
+}
+
+/** The tooltip of an icon in a part that scrolls is whole and next to its icon. */
+async function tipByIcon(icon: Locator, side: string) {
+	await icon.hover();
+	await expect
+		.poll(async () => {
+			const at = await box(icon);
+			const tip = await box(icon.locator(".dk-tip"));
+			const middle = (b: typeof at) => [b.x + b.width / 2, b.y + b.height / 2];
+			const [x, y] = middle(at) as [number, number];
+			const [tx, ty] = middle(tip) as [number, number];
+			if (side === "bottom")
+				return Math.abs(tx - x) < 4 && tip.y + tip.height < at.y;
+			if (Math.abs(ty - y) >= 4) return false;
+			return side === "left"
+				? tip.x > at.x + at.width
+				: tip.x + tip.width < at.x;
+		})
+		.toBe(true);
+}
+
+for (const side of ["bottom", "left", "right"]) {
+	test(`with 24 minimised windows and eight desktops everything in a ${side} Dock is in reach`, async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await page.goto("/settings/appearance");
+		if (side !== "bottom") {
+			await appWin(page, "settings")
+				.getByRole("group", { name: "Dock position" })
+				.getByRole("button", { name: side === "left" ? "Left" : "Right" })
+				.click();
+			await expect(page.locator(`.wm-dock-${side}`)).toBeVisible();
+		}
+		await page.setViewportSize({ width: 1280, height: 720 });
+		await expect(dock(page)).toBeVisible();
+		await expect(appWin(page, "settings")).toBeVisible();
+		await crowd(page);
+		await switcherOnScreen(page);
+		await dockInReach(page);
+		await tipByIcon(dock(page).locator(".dk-apps .dk").first(), side);
+		await tipByIcon(dock(page).locator(".dk.min").first(), side);
+		// A wheel reaches the minimised windows that do not fit; the last one can then be clicked.
+		await page.mouse.wheel(0, 4000);
+		const mins = dock(page).locator(".dk-mins");
+		await expect
+			.poll(() => mins.evaluate((el) => el.scrollLeft + el.scrollTop))
+			.toBeGreaterThan(0);
+		const last = dock(page).locator(".dk.min").last();
+		await tipByIcon(last, side);
+		await last.click();
+		await expect(dock(page).locator(".dk.min")).toHaveCount(23);
+		// On a screen too small for the apps alone, their part scrolls as well.
+		await page.setViewportSize({ width: 1024, height: 420 });
+		for (const icon of await dock(page)
+			.locator("[data-dock-item].dk:not(.min)")
+			.all())
+			await icon.click({ trial: true });
+	});
+}
 
 test("after a click on a desktop's number the keyboard is in the window that looks focused", async ({
 	page,
@@ -401,4 +485,52 @@ test("a terminal keeps the keyboard when a chord offers the other windows: typin
 		terminal.locator(".xterm-rows > div").filter({ hasText: /^on\s*$/ }),
 	).toHaveCount(1);
 	await expect(settings).toHaveAttribute("data-state", "normal");
+});
+
+test("the keyboard stays with the window that looks focused: title bar, shown desktop, a layout for another window", async ({
+	page,
+	server,
+}) => {
+	const { settings } = await openTwo(page, server);
+	await settings.getByRole("button", { name: "Window menu" }).click();
+	await page.getByRole("menuitem", { name: "Left half" }).click();
+	await dockIcon(page, "Terminal").click();
+	const terminal = appWin(page, "terminal");
+	await terminal
+		.getByRole("link", { name: /New session/ })
+		.first()
+		.click();
+	await page.getByLabel("Session name").fill("work");
+	await page.getByRole("button", { name: "Create session" }).click();
+	await expect(terminal.locator(".trm-status")).toContainText("Controller");
+	const home = () =>
+		page.evaluate(
+			() =>
+				document.activeElement?.closest("section.wm-win.is-focus") !== null &&
+				document.activeElement?.matches(".xterm-helper-textarea") === true,
+		);
+	await expect.poll(home).toBe(true);
+	const bar = await box(terminal.getByRole("toolbar").first());
+	await page.mouse.click(bar.x + bar.width * 0.62, bar.y + 10);
+	await expect.poll(home).toBe(true);
+	await dock(page).getByRole("button", { name: "All desktops" }).click();
+	const overview = page.getByRole("dialog", { name: "All desktops" });
+	await overview.getByRole("button", { name: "New desktop" }).click();
+	await overview.getByRole("button", { name: "Done" }).click();
+	await expect.poll(home).toBe(true);
+	await desk(page, 1).click();
+	await expect.poll(home).toBe(true);
+	await terminal.getByRole("button", { name: "Window menu" }).click();
+	await page.getByRole("menuitem", { name: "Right half" }).click();
+	await expect.poll(home).toBe(true);
+	// A layout for another window: the keyboard goes with it, not to the terminal under it.
+	await settings.getByRole("button", { name: "Maximize" }).hover();
+	await page
+		.getByRole("dialog", { name: /^Layouts for Settings/ })
+		.getByRole("button", { name: "Right half" })
+		.first()
+		.click();
+	await expect
+		.poll(() => settings.evaluate((el) => el.contains(document.activeElement)))
+		.toBe(true);
 });
