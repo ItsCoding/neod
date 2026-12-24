@@ -17,7 +17,7 @@ import {
 	TITLE_COLUMN,
 } from "./notes-db-types.js";
 
-// The router `notes.db.*` as server and web know it: what goes in (zod) and what comes back (types), and the templates of a
+// The router `notes.db.*` as server and web know it (commands go to `notes.db.change`): what goes in (zod) and what comes back (types), and the templates of a
 // new database. Entries travel as plain `DbEntry`, so that the pure functions take them as they come. Pure.
 
 // --- templates --------------------------------------------------------------------------------------------------------
@@ -280,7 +280,7 @@ export interface NotesDbPage {
 	groups?: NotesDbGroupInfo[];
 }
 
-/** `notes.db.apply` (and `history.restoreVersion`) */
+/** `notes.db.change` (and `history.restoreVersion`). The procedure is not called `apply`: tRPC reserves that name. */
 export interface NotesDbApplied {
 	rev: number;
 	/** To undo: send these with `undo: true`. */

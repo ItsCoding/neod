@@ -12,6 +12,7 @@ import { and, asc, eq, inArray, isNull, lt, lte, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	note,
+	noteDatabase,
 	noteDeleted,
 	noteSnapshot,
 	noteTag,
@@ -109,7 +110,7 @@ export function createNotesStore(
 	/** A query runner: the database or a transaction of it. */
 	type Q = Db | Tx;
 
-	const toNode = (row: Row, tags: string[]): NoteNode => ({
+	const toNode = (row: Row, tags: string[], database: boolean): NoteNode => ({
 		id: row.id,
 		parentId: row.parentId,
 		kind: row.kind,
@@ -119,7 +120,15 @@ export function createNotesStore(
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 		trashedAt: row.trashedAt,
+		...(database ? { database: true as const } : {}),
 	});
+
+	const isDatabase = (q: Q, id: string): boolean =>
+		q
+			.select({ id: noteDatabase.noteId })
+			.from(noteDatabase)
+			.where(eq(noteDatabase.noteId, id))
+			.get() !== undefined;
 
 	const tagsOf = (q: Q, id: string): string[] =>
 		q
@@ -133,7 +142,7 @@ export function createNotesStore(
 	const nodeOf = (q: Q, id: string): NoteNode => {
 		const row = q.select().from(note).where(eq(note.id, id)).get();
 		if (!row) return fail("NOT_FOUND", "No such note");
-		return toNode(row, tagsOf(q, id));
+		return toNode(row, tagsOf(q, id), isDatabase(q, id));
 	};
 
 	/** The text as the search reads it: cut to the limit, lower case. */
@@ -250,7 +259,16 @@ export function createNotesStore(
 			if (list) list.push(t.tag);
 			else byNote.set(t.noteId, [t.tag]);
 		}
-		return rows.map((row) => toNode(row, byNote.get(row.id) ?? []));
+		const databases = new Set(
+			db
+				.select({ id: noteDatabase.noteId })
+				.from(noteDatabase)
+				.all()
+				.map((d) => d.id),
+		);
+		return rows.map((row) =>
+			toNode(row, byNote.get(row.id) ?? [], databases.has(row.id)),
+		);
 	};
 
 	return {
@@ -258,7 +276,7 @@ export function createNotesStore(
 
 		get(id) {
 			const row = db.select().from(note).where(eq(note.id, id)).get();
-			return row ? toNode(row, tagsOf(db, id)) : undefined;
+			return row ? toNode(row, tagsOf(db, id), isDatabase(db, id)) : undefined;
 		},
 
 		create(input) {

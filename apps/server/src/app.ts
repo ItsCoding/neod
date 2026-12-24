@@ -244,6 +244,7 @@ import { MetricsService } from "./metrics/service.js";
 import { createNetflows } from "./netflows/wiring.js";
 import { registerNotesFiles } from "./notes/attachments-route.js";
 import { createNotesBindControl } from "./notes/bind.js";
+import { createNoteDatabases } from "./notes/databases.js";
 import {
 	createNotesEvents,
 	type NotesLive,
@@ -2450,6 +2451,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		versions:
 			notesBase.versions ??
 			createNoteVersions({ db: deps.db, clock: deps.clock }),
+		databases:
+			notesBase.databases ??
+			createNoteDatabases({
+				db: deps.db,
+				clock: deps.clock,
+				store: notesBase.store,
+			}),
 	};
 	if (notesOn && notesFiles) {
 		// The chosen share cannot be unmounted or removed while the notes keep their files on it.
