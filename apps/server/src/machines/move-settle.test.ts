@@ -798,6 +798,16 @@ describe("a machine on the layer of a backup, defined on both boxes", () => {
 		});
 	});
 
+	// box 2 has a machine of that name too: the refusal must not read as if it were about that one
+	test("the refusal says which computer's machine is on the layer", async () => {
+		await layeredOnBox1();
+		await expect(m.rig.machines.hold(MV, "move")).rejects.toMatchObject({
+			message: expect.stringMatching(
+				/^mv-1 on this server still runs on the working layer of a backup/,
+			),
+		});
+	});
+
 	test("keeping the one on box 2 does not take box 1's apart: it keeps running, with its definition and its layer", async () => {
 		await layeredOnBox1();
 		await expect(
