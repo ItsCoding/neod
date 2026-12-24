@@ -55,6 +55,8 @@ export interface CliCall {
 export interface DockerCli {
 	/** Stdout of a call that must succeed; a failure throws the mapped `NeoError`. */
 	run(args: string[], opts?: CliCall): Promise<string>;
+	/** The sentence for what of `grant.must` the limit would keep closed; null when none, or no limit is set. */
+	closed(grant: WallGrant, signal?: AbortSignal): Promise<NeoError | null>;
 	/** The result of the call, whatever the exit code. */
 	raw(
 		args: string[],
@@ -119,6 +121,8 @@ interface Limited {
 	file: string;
 	args: string[];
 	env: Record<string, string>;
+	/** Folders of the grant that did not answer and got no rule. */
+	silent?: string[];
 	done(): Promise<void>;
 }
 
@@ -295,6 +299,23 @@ export function createDockerCli(
 	return {
 		env: envOf,
 		raw,
+		async closed(grant, signal) {
+			const wall = opts.wall;
+			if (!wall || !grant.must?.length) return null;
+			const state = await unlessCancelled(wall.state(), signal);
+			if (!state.on) return null;
+			const found = await unlessCancelled(
+				wall.denied(
+					"",
+					envOf(),
+					{ ...grant, build: "stack" },
+					// what a build needs, judged as the limit itself judges it
+					grant.must,
+				),
+				signal,
+			);
+			return found ? wallDeniedError(found, "stack") : null;
+		},
 		async run(args, call = {}) {
 			const r = await raw(args, call);
 			if (r.code !== 0)
@@ -321,6 +342,10 @@ export function createDockerCli(
 			return limit(wall, args, env, grant, call.signal).then(
 				async (limited) => {
 					if (!limited) return follow("docker", args, env, call);
+					for (const path of limited.silent ?? [])
+						call.onLine(
+							`${path} did not answer within 5 seconds: Compose is started without it`,
+						);
 					try {
 						const result = await follow(
 							limited.file,

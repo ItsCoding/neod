@@ -315,7 +315,14 @@ describe("a limited call", () => {
 		const cli = createDockerCli(fakeExec().exec, spawn.spawn, {
 			wall: silentShare(20),
 		});
-		await cli.stream(["compose", "stop"], { onLine: () => {}, wall: grant });
+		const lines: string[] = [];
+		await cli.stream(["compose", "stop"], {
+			onLine: (line) => lines.push(line),
+			wall: grant,
+		});
+		expect(lines).toEqual([
+			"/srv/stacks/blog did not answer within 5 seconds: Compose is started without it",
+		]);
 		expect(spawn.calls[0]?.file).toBe("setpriv");
 		expect(spawn.calls[0]?.args.join(" ")).not.toContain("/srv/stacks/blog");
 		expect(spawn.calls[0]?.args.slice(-3)).toEqual([
@@ -529,7 +536,48 @@ describe("what each Compose call may open", () => {
 			temp: true,
 			build: "stack",
 			own: base.own,
+			// all of it has to be readable, or the build is not started
+			must: ["/srv/shared", "/srv/cache"],
 		});
+	});
+
+	test("what a build would find closed is asked without starting anything", async () => {
+		const builds = {
+			read: ["/srv/more"],
+			write: [],
+			make: [],
+			list: [],
+		};
+		const off = createComposeRunner(
+			createDockerCli(fakeExec().exec, noSpawn, {
+				wall: fakeWall({ state: { on: false, why: "off" } }).wall,
+			}),
+		);
+		expect(await off.closedBuildInput(project, builds)).toBeNull();
+		const on = createComposeRunner(
+			createDockerCli(fakeExec().exec, noSpawn, {
+				wall: fakeWall({ denied: { path: "/srv/more" } }).wall,
+			}),
+		);
+		expect((await on.closedBuildInput(project, builds))?.message).toContain(
+			"The build tried to read /srv/more,",
+		);
+	});
+
+	test("an `up` that may not build says so to Compose", async () => {
+		const { wall, asked } = fakeWall();
+		const runner = createComposeRunner(
+			createDockerCli(fakeExec().exec, fakeSpawn(0).spawn, { wall }),
+		);
+		await runner.up(project, {
+			pull: "never",
+			build: false,
+			noBuild: true,
+			wait: false,
+			waitTimeoutS: 1,
+			onLine,
+		});
+		expect(asked[0]?.args).toContain("--no-build");
 	});
 
 	test("a pull with a login has the folder of that one call as its Docker settings", async () => {

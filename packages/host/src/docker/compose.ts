@@ -11,7 +11,7 @@ import { withAuthConfig } from "./auth-config.js";
 import { DOCKER_TIMEOUTS, type DockerCli } from "./cli.js";
 import { dockerError } from "./errors.js";
 import { parseInspectContainers } from "./parse.js";
-import { projectGrant, type WallGrant } from "./wall.js";
+import { projectGrant, upGrant, type WallGrant } from "./wall.js";
 
 const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const SERVICE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
@@ -175,8 +175,11 @@ export function createComposeRunner(
 			return r.stdout;
 		},
 
+		async closedBuildInput(p, builds, opts) {
+			return cli.closed(upGrant(p, builds), opts?.signal);
+		},
+
 		async up(p, opts) {
-			const grant = projectGrant(p);
 			return checked(
 				argv(p, "up", [
 					"--detach",
@@ -184,6 +187,7 @@ export function createComposeRunner(
 					"--pull",
 					opts.pull,
 					...(opts.build ? ["--build"] : []),
+					...(opts.noBuild ? ["--no-build"] : []),
 					...(opts.wait
 						? [
 								"--wait",
@@ -199,13 +203,7 @@ export function createComposeRunner(
 					inputs: async () =>
 						buildInputs((await runner.config(p, { interpolate: true })).model),
 					wall: {
-						...grant,
-						read: [...grant.read, ...(opts.builds?.read ?? [])],
-						write: [...grant.write, ...(opts.builds?.write ?? [])],
-						make: opts.builds?.make ?? [],
-						list: opts.builds?.list ?? [],
-						// every `up`, not only with `--build`: Compose builds a missing image by itself
-						temp: true,
+						...upGrant(p, opts.builds),
 						...(opts.build ? { build: "stack" as const } : {}),
 					},
 				},

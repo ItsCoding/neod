@@ -34,6 +34,7 @@ import type {
 	TerminalTarget,
 	VideoModel,
 } from "@neo/shared";
+import type { NeoError } from "@neo/shared/errors";
 import type { BoxedDocker } from "./box/boxed-docker.js";
 import type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 import type { VolumeReadSpec } from "./docker/volume-read.js";
@@ -1422,7 +1423,19 @@ export interface DockerInfo {
 	available: boolean;
 }
 
+/** What the `build` sections of a model need of this machine (see `WallGrant`). */
+export type ComposeBuilds = Pick<WallGrant, "read" | "write" | "make" | "list">;
+
 export interface ComposeRunner {
+	/**
+	 * The sentence for what a build of this `up` would read or write and the limit on Compose would keep closed; null when
+	 * there is none, or no limit is set. The builder sends such a folder as empty and says nothing.
+	 */
+	closedBuildInput(
+		p: ComposeProject,
+		builds: ComposeBuilds,
+		opts?: { signal?: AbortSignal },
+	): Promise<NeoError | null>;
 	config(
 		p: ComposeProject,
 		opts: { interpolate: boolean },
@@ -1441,7 +1454,9 @@ export interface ComposeRunner {
 			waitTimeoutS: number;
 			services?: string[];
 			/** Outside the stack's folder, what the `build` sections of the model name: Compose may open it for this `up`. */
-			builds?: Pick<WallGrant, "read" | "write" | "make" | "list">;
+			builds?: ComposeBuilds;
+			/** A missing image is not built: the start then fails on it (`--no-build`). */
+			noBuild?: boolean;
 			onLine(line: string): void;
 			signal?: AbortSignal;
 		},

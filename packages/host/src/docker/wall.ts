@@ -2,9 +2,9 @@ import { constants } from "node:fs";
 import { access, mkdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { NeoError } from "@neo/shared/errors";
-import type { ComposeProject, HostExec } from "../ports.js";
+import type { ComposeBuilds, ComposeProject, HostExec } from "../ports.js";
 import { dockerEnv } from "./env.js";
-import { wallSetupError } from "./errors.js";
+import { WallError, wallDeniedError, wallSetupError } from "./errors.js";
 
 // What Compose and a build may open. Every such call is started through `setpriv` (util-linux) with a Landlock rule list made
 // for that one call: the stack's folder and what Compose needs besides. The kernel holds the call and every program it starts
@@ -45,6 +45,11 @@ export interface WallGrant {
 	temp?: boolean;
 	/** The call builds an image: of a stack, or of a folder. Only the words of a refusal depend on it. */
 	build?: "stack" | "folder";
+	/**
+	 * What a build of this call reads or writes. The builder sends what it may not open as empty and says nothing, so each is
+	 * judged before the call: one without a rule, or without an answer in 30 s, and the call is not started.
+	 */
+	must?: string[];
 }
 
 /** How paths are looked at. Tests whose Docker runs inside the dev target bring their own. */
@@ -55,6 +60,8 @@ export interface WallPaths {
 	readable(path: string): Promise<boolean>;
 	/** `mkdir -p`; a folder that cannot be made is left to the program to report. */
 	make(path: string): Promise<void>;
+	/** Whether a look at `path` was given up on and is still waiting; where looks have a time limit. */
+	silent?(path: string): boolean;
 }
 
 /** A path the call was not allowed to open, by the limit. */
@@ -66,17 +73,22 @@ export interface WallDenial {
 	target?: string;
 	/** `path` leads into neod's own places or another stack's folder, so the call was not given it. */
 	foreign?: true;
+	/** neod itself may not read `path`, an input of a build. */
+	unreadable?: true;
 }
 
 export interface ComposeWall {
 	/** Asked once per process; "not there" is asked again after 10 minutes. Throws when it could not be asked. */
 	state(): Promise<WallState>;
-	/** The program that runs `docker <args>` with the limit of this call. */
+	/**
+	 * The program that runs `docker <args>` with the limit of this call. `silent`: folders of the grant that did not answer and
+	 * so got no rule. Throws where something of `grant.must` would be closed.
+	 */
 	command(
 		args: string[],
 		env: Record<string, string>,
 		grant: WallGrant,
-	): Promise<{ file: string; args: string[] }>;
+	): Promise<{ file: string; args: string[]; silent?: string[] }>;
 	/** What a failed call was not allowed to open, when the limit was the reason; null otherwise. `inputs`: what it reads. */
 	denied(
 		output: string,
@@ -157,6 +169,12 @@ const NEVER_BELOW = ["/etc/neo"];
 const NEOD_PLACES = ["/var/lib/neo", "/opt/neo", "/etc/neo"];
 /** Below it, each folder is one stack's. */
 const STACKS_ROOT = "/srv/stacks";
+/**
+ * neod's folders on a NAS (`<neo share>/<box>/{backups,machines,images}`), by their shape: which share and folders those are is
+ * a setting this process does not read. Only a link that leads there is judged by it.
+ */
+const NAS_NEOD =
+	/^\/mnt\/neo\/[^/]+\/[^/]+\/(?:backups|machines|images)(?:\/|$)/;
 
 /** The folders that decide what a call is never given. */
 export interface WallPlaces {
@@ -200,6 +218,20 @@ const below = (folder: string, path: string): boolean => {
 /** How long a look at a path may take. */
 export const PATH_ANSWER_MS = 5000;
 
+/** How long a build waits for a folder it needs: a sleeping NAS may need 10 to 20 s to wake its disks. */
+export const BUILD_ANSWER_MS = 30_000;
+
+let unanswered = 0;
+/** Looks that have not answered yet: each holds a thread of this process, and `process.exit` waits for every thread. */
+export const pendingLooks = (): number => unanswered;
+/** `look`, counted in `pendingLooks` until it answers. */
+export function counted<T>(look: Promise<T>): Promise<T> {
+	unanswered++;
+	return look.finally(() => {
+		unanswered--;
+	});
+}
+
 /**
  * A look at the disk that gives up: a share whose server is gone never answers (NFS `hard` mounts), and the thread that asked
  * stays with it. One look per path is under way at a time, and nothing below a path that has not answered is asked.
@@ -208,15 +240,22 @@ function limitedLook<T>(
 	look: (path: string) => Promise<T>,
 	none: T,
 	ms: number,
-): (path: string) => Promise<T> {
+): ((path: string) => Promise<T>) & { late(path: string): boolean } {
 	const waiting = new Map<string, { answer: Promise<T>; since: number }>();
-	return (path) => {
+	// (a timer may fire a moment before its time by the clock)
+	const overdue = (since: number) => Date.now() - since >= ms - 10;
+	const late = (path: string): boolean =>
+		[...waiting].some(
+			([other, { since }]) =>
+				overdue(since) && (other === path || below(other, path)),
+		);
+	const ask = (path: string): Promise<T> => {
 		for (const [other, { since }] of waiting)
 			if (Date.now() - since >= ms && below(other, path))
 				return Promise.resolve(none);
 		let asked = waiting.get(path);
 		if (!asked) {
-			const answer = look(path).finally(() => waiting.delete(path));
+			const answer = counted(look(path)).finally(() => waiting.delete(path));
 			asked = { answer, since: Date.now() };
 			waiting.set(path, asked);
 		}
@@ -229,17 +268,22 @@ function limitedLook<T>(
 			answer.then(done, failed).finally(() => clearTimeout(timer));
 		});
 	};
+	return Object.assign(ask, { late });
 }
 
 /** `paths` with every look limited: a path that does not answer is as one that is not there. */
 export const limitedPaths = (
 	paths: WallPaths,
 	ms = PATH_ANSWER_MS,
-): WallPaths => ({
-	real: limitedLook((path) => paths.real(path), null, ms),
-	readable: limitedLook((path) => paths.readable(path), false, ms),
-	make: limitedLook((path) => paths.make(path), undefined, ms),
-});
+): WallPaths => {
+	const real = limitedLook((path) => paths.real(path), null, ms);
+	return {
+		real,
+		readable: limitedLook((path) => paths.readable(path), false, ms),
+		make: limitedLook((path) => paths.make(path), undefined, ms),
+		silent: real.late,
+	};
+};
 
 const diskPaths: WallPaths = {
 	async real(path) {
@@ -280,6 +324,27 @@ export function projectGrant(project: ComposeProject): WallGrant {
 		write: inside ? [folder] : [folder, project.directory],
 		read: [...own, ...(project.also ?? [])],
 		own,
+	};
+}
+
+/**
+ * The grant of an `up`: the project's, and what the build sections name (`builds`), of which everything that is there has to
+ * be readable (`must`).
+ */
+export function upGrant(
+	project: ComposeProject,
+	builds?: ComposeBuilds,
+): WallGrant {
+	const grant = projectGrant(project);
+	return {
+		...grant,
+		read: [...grant.read, ...(builds?.read ?? [])],
+		write: [...grant.write, ...(builds?.write ?? [])],
+		make: builds?.make ?? [],
+		list: builds?.list ?? [],
+		// every `up`, not only with `--build`: Compose builds a missing image by itself
+		temp: true,
+		...(builds ? { must: [...builds.read, ...builds.write] } : {}),
 	};
 }
 
@@ -333,6 +398,7 @@ function isForeign(
 		return false;
 	const there = stackOf(places.stacks, real);
 	if (there !== null) return stackOf(places.stacks, written) !== there;
+	if (written !== real && NAS_NEOD.test(real)) return true;
 	return places.neod.some((root) => real === root || below(root, real));
 }
 
@@ -412,16 +478,21 @@ async function rulesOf(
 /** Whether `folder` may be made for a call: not where that would be in neod's own places or another stack's folder. */
 async function mayMake(
 	folder: string,
+	write: readonly string[],
 	own: readonly string[],
 	paths: WallPaths,
 	given: WallPlaces,
 ): Promise<boolean> {
 	const places = await followed(given, paths);
+	// written inside a folder that is given: it has to stay inside that folder, wherever a link in it goes
+	const inside = write.find((path) => below(path, folder));
+	const kept = inside === undefined ? null : await paths.real(inside);
 	const rest: string[] = [];
 	for (let at = resolve(folder); ; at = dirname(at)) {
 		const found = await paths.real(at);
 		if (found) {
 			const real = join(found.path, ...rest);
+			if (kept && real !== kept.path && !below(kept.path, real)) return false;
 			return (
 				!isNever(places, real) && !isForeign(resolve(folder), real, own, places)
 			);
@@ -463,7 +534,15 @@ export function wallJudge(
 		const { rules, withheld } = await made;
 		const asked = resolve(path);
 		const kept = withheld.find((w) => w === asked || below(w, asked));
-		if (kept !== undefined) return { path: kept, foreign: true };
+		if (kept !== undefined) {
+			// for a build, as for any link in it: where it leads is said too
+			const to = grant.build === "stack" ? await paths.real(kept) : null;
+			return {
+				path: kept,
+				foreign: true,
+				...(to && to.path !== kept ? { target: to.path } : {}),
+			};
+		}
 		const at = await paths.real(path);
 		// not there yet: judged by the folder it would be made in
 		const parent = at ? null : await paths.real(dirname(path));
@@ -516,6 +595,8 @@ function lastLines(output: string): string[] {
 	const lines = output
 		.slice(-64 * SAID_BYTES)
 		.split("\n")
+		// judged whole: the second half of a cut line would have lost the beginning that says whose words it is
+		.filter((line) => !NOT_THE_CLIENT.test(line))
 		.flatMap((line) =>
 			line.length > LINE_CHARS
 				? [line.slice(0, half), line.slice(-half)]
@@ -550,8 +631,9 @@ export function createComposeWall(options: {
 	exec: HostExec;
 	mode?: WallMode;
 	paths?: WallPaths;
-	/** How long one look at a path may take (default 5 s). */
+	/** How long one look at a path may take (default 5 s), and one of a call that builds (30 s). */
 	answerMs?: number;
+	buildAnswerMs?: number;
 	/** Where this server's stacks and their state are (`NEO_STACKS_ROOT`, `NEO_STACKS_STATE`). */
 	stacksRoot?: string;
 	stateRoot?: string;
@@ -560,6 +642,12 @@ export function createComposeWall(options: {
 	now?: () => number;
 }): ComposeWall {
 	const paths = limitedPaths(options.paths ?? diskPaths, options.answerMs);
+	// for a build, which needs what it names: a share's disks get the time to wake
+	const patient = limitedPaths(
+		options.paths ?? diskPaths,
+		options.buildAnswerMs ?? BUILD_ANSWER_MS,
+	);
+	const looksFor = (grant: WallGrant) => (grant.must ? patient : paths);
 	const places = wallPlaces(options);
 	const now = options.now ?? Date.now;
 	let known: { state: WallState; at: number } | null = null;
@@ -597,6 +685,25 @@ export function createComposeWall(options: {
 		return { on: true };
 	};
 
+	/** The first of `inputs` that is there and gets no rule. */
+	const closedOf = async (
+		inputs: readonly string[],
+		env: Record<string, string>,
+		grant: WallGrant,
+		look: WallPaths,
+	): Promise<WallDenial | null> => {
+		const judge = wallJudge(env, grant, look, places);
+		for (const path of inputs) {
+			const at = await look.real(path);
+			if (!at) continue;
+			const found = await judge(path);
+			if (found) return found;
+			// what this user may not read at all arrives just as empty
+			if (!(await look.readable(at.path))) return { path, unreadable: true };
+		}
+		return null;
+	};
+
 	return {
 		async state() {
 			if (options.mode === "off") return { on: false, why: "off" };
@@ -620,34 +727,53 @@ export function createComposeWall(options: {
 
 		async command(args, env, grant) {
 			const own = ownOf(env, grant);
+			const look = looksFor(grant);
+			// asked, and waited for, before anything is made of them
+			for (const path of grant.must ?? []) {
+				await look.real(path);
+				if (look.silent?.(path))
+					throw new WallError(
+						"denied",
+						`${path} did not answer within 30 seconds, so nothing was built. Is the server of that share reachable? Try again.`,
+					);
+			}
 			for (const folder of grant.make ?? [])
-				if (await mayMake(folder, own, paths, places)) await paths.make(folder);
+				if (await mayMake(folder, grant.write, own, look, places))
+					await look.make(folder);
 			// buildx makes its state in it, and may not make the folder itself under the limit
 			const config = env.DOCKER_CONFIG;
-			if (config !== undefined && !(await paths.real(config)))
-				await paths.make(config);
-			const { rules } = await rulesOf(env, grant, paths, places);
+			if (config !== undefined && !(await look.real(config)))
+				await look.make(config);
+			// the builder sends what it may not open as empty, and the build succeeds: such a call is not started
+			const closed = await closedOf(
+				grant.must ?? [],
+				env,
+				{ ...grant, build: "stack" },
+				look,
+			);
+			if (closed) throw wallDeniedError(closed, "stack");
+			const { rules } = await rulesOf(env, grant, look, places);
 			return {
 				file: "setpriv",
 				args: setprivArgs(ruleArgs(rules), ["docker", ...args]),
+				// left out: the call goes without them
+				silent: [...grant.write, ...grant.read].filter((path) =>
+					look.silent?.(path),
+				),
 			};
 		},
 
 		async denied(output, env, grant, inputs = []) {
-			const judge = wallJudge(env, grant, paths, places);
+			const look = looksFor(grant);
+			const judge = wallJudge(env, grant, look, places);
 			for (const line of lastLines(output)) {
-				if (NOT_THE_CLIENT.test(line)) continue;
 				for (const [, path] of line.matchAll(REFUSED_OPEN)) {
 					const found = await judge(path as string);
 					if (found) return found;
 				}
 			}
 			// buildx says nothing of a folder it could not list: it sends an empty one, and the daemon misses a file in it
-			for (const path of inputs) {
-				const found = (await paths.real(path)) ? await judge(path) : null;
-				if (found) return found;
-			}
-			return null;
+			return closedOf(inputs, env, grant, look);
 		},
 	};
 }

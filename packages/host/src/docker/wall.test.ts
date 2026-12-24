@@ -675,6 +675,128 @@ describe("what a link leads to, when it is neod's or another stack's", () => {
 	});
 });
 
+describe("what a build reads or writes, judged before it starts", () => {
+	const build = (extra: string[]): WallGrant => ({
+		...grant,
+		read: [...grant.read, ...extra],
+		must: extra,
+	});
+
+	test.each([
+		["a link to a place that is not given", "/data/shared"],
+		["a link to another stack's folder", "/srv/stacks/other"],
+	])("%s in the stack's folder ends the call", async (_w, target) => {
+		const paths = host({
+			[`${STACK}/common`]: target,
+			"/data/shared/": null,
+			"/srv/stacks/other/": null,
+		});
+		await expect(commandFor(paths, build([`${STACK}/common`]))).rejects.toThrow(
+			`The build follows a link: common leads to ${target}, which is outside this stack's folder.`,
+		);
+	});
+
+	test("an outside folder that leads into another stack's: the link and where it leads", async () => {
+		const paths = host({
+			"/srv/apps/lib": "/srv/stacks/other",
+			"/srv/stacks/other/": null,
+		});
+		await expect(commandFor(paths, build(["/srv/apps/lib"]))).rejects.toThrow(
+			"/srv/apps/lib leads to /srv/stacks/other, which is among neod's own files or another stack's folder",
+		);
+	});
+
+	test("one neod may not read at all ends the call too: it would arrive empty", async () => {
+		const paths = host({ "/srv/apps/lib/": null }, ["/srv/apps/lib"]);
+		await expect(commandFor(paths, build(["/srv/apps/lib"]))).rejects.toThrow(
+			"neod may not read /srv/apps/lib",
+		);
+	});
+
+	test("what is given, and what is not there, start the call", async () => {
+		const paths = host({ "/srv/apps/lib/": null, [`${STACK}/app/`]: null });
+		const { rules } = await commandFor(
+			paths,
+			build(["/srv/apps/lib", `${STACK}/app`, "/srv/apps/none"]),
+		);
+		expect(rules.join("\n")).toContain("/srv/apps/lib");
+	});
+
+	test("one that does not answer ends the call, after the longer wait", async () => {
+		const paths = host({ "/mnt/neo/nas/lib/": null });
+		const slow = (ms: number): WallPaths => ({
+			...paths,
+			real: async (path) => {
+				if (path.startsWith("/mnt/neo/nas"))
+					await new Promise((done) => setTimeout(done, ms));
+				return paths.real(path);
+			},
+		});
+		const call = (answersAfter: number) =>
+			createComposeWall({
+				exec: noExec,
+				paths: slow(answersAfter),
+				answerMs: 20,
+				buildAnswerMs: 200,
+			}).command(["compose", "up"], env, build(["/mnt/neo/nas/lib"]));
+		// slower than a look, within a build's wait
+		expect((await call(60)).args.join(" ")).toContain("/mnt/neo/nas/lib");
+		await expect(call(60_000)).rejects.toThrow(
+			"/mnt/neo/nas/lib did not answer within 30 seconds, so nothing was built.",
+		);
+	});
+
+	test("a folder that does not answer, of a call that builds nothing, is named as left out", async () => {
+		const paths = host();
+		const wall = createComposeWall({
+			exec: noExec,
+			answerMs: 20,
+			paths: {
+				...paths,
+				real: (path) =>
+					path === STACK ? new Promise(() => {}) : paths.real(path),
+			},
+		});
+		const command = await wall.command(["compose", "stop"], env, grant);
+		expect(command.silent).toEqual([STACK]);
+	});
+
+	test("a cache folder written inside the stack's folder is not made where a link there leads out", async () => {
+		const paths = host({
+			[`${STACK}/out`]: "/data/shared",
+			"/data/shared/": null,
+		});
+		await commandFor(paths, {
+			...grant,
+			make: [`${STACK}/out/cache`, `${STACK}/cache`],
+		});
+		expect(paths.made).toEqual([`${STACK}/cache`]);
+	});
+
+	test.each(["backups", "machines", "images"])(
+		"a stack folder that is a link to neod's %s on a NAS is not given",
+		async (part) => {
+			const target = `/mnt/neo/nas/neo-host/${part}`;
+			const paths = host({
+				[`${target}/`]: null,
+				"/srv/apps/blog": target,
+			});
+			const { rules } = await commandFor(paths, {
+				write: ["/srv/apps/blog"],
+				read: [],
+			});
+			expect(rules.join("\n")).not.toContain(target);
+		},
+	);
+
+	test("a long line of a build step is not Compose's refusal, also in its second half", async () => {
+		const paths = host({ "/srv/x.env": null });
+		const wall = createComposeWall({ exec: noExec, paths });
+		const line = `#5 1.2 ${"x".repeat(5000)} open /srv/x.env: permission denied`;
+		expect(await wall.denied(line, env, grant)).toBeNull();
+	});
+});
+
 describe("looks that take too long, and words that are too long", () => {
 	test("nothing below a path that did not answer is asked", async () => {
 		const asked: string[] = [];

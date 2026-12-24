@@ -31,14 +31,25 @@ const named = (path: string): string => {
 
 /** The sentence for a path the call was not allowed to open. */
 export function wallDeniedError(
-	found: { path: string; below?: string; target?: string; foreign?: true },
+	found: {
+		path: string;
+		below?: string;
+		target?: string;
+		foreign?: true;
+		unreadable?: true;
+	},
 	build?: "stack" | "folder",
 ): WallError {
 	const path = named(found.path);
+	if (found.unreadable)
+		return new WallError(
+			"denied",
+			`neod may not read ${path} (its owner and permissions), so a build would find it empty. Give the user neo read access to it.`,
+		);
 	if (found.foreign)
 		return new WallError(
 			"denied",
-			`${path} leads into neod's own files or another stack's folder, which Compose is not given. Put a file or folder of its own there in place of the link.`,
+			`${path} leads ${found.target === undefined ? "into" : `to ${named(found.target)}, which is among`} neod's own files or another stack's folder, which Compose is not given. Put a file or folder of its own there in place of the link.`,
 		);
 	// a build of a stack that goes through a link: the link, where it leads, and the way out
 	if (
