@@ -162,5 +162,8 @@ describe("questionFor names containers and machines", () => {
 		expect(asked("machine", ["web"])).toBe(
 			"The machine “web” uses this folder. After renaming it, it may not start.",
 		);
+		expect(asked("machine", ["web", "db"])).toBe(
+			"The machines “web” and “db” use this folder. After renaming it, they may not start.",
+		);
 	});
 });

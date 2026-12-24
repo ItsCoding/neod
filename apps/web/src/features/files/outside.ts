@@ -141,7 +141,9 @@ export function questionFor(
 			case "apps":
 				return `Files of ${list(names)}, built in neod, are in ${at}. After ${what} ${it}, the app may not work.`;
 			case "machine":
-				return `The machine ${list(names)} uses ${at}. After ${what} ${it}, it may not start.`;
+				return names.length === 1
+					? `The machine ${list(names)} uses ${at}. After ${what} ${it}, it may not start.`
+					: `The machines ${list(names)} use ${at}. After ${what} ${it}, they may not start.`;
 			case "container":
 				return names.length === 1
 					? `The container ${list(names)} uses ${at}. After ${what} ${it}, it may not find its data.`
