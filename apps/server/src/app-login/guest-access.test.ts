@@ -8,6 +8,7 @@ import { RouteStore } from "../gateway/routes.js";
 import {
 	accessOf,
 	giveAccess,
+	guestsOf,
 	guestsWithAccess,
 	mayOpen,
 	shareable,
@@ -186,6 +187,23 @@ describe("which guest may open which address", () => {
 		expect(guestsWithAccess(w.db, w.immich)).toBe(1);
 		w.guests.remove(w.robin, by);
 		expect(guestsWithAccess(w.db, w.immich)).toBe(0);
+	});
+
+	test("an address's guests are every guest given it but removed ones", () => {
+		const w = world();
+		const route = w.address(w.immich, "immich");
+		const kim = w.guests.add(
+			{ name: "Kim", email: "kim@example.com", shortName: "kim" },
+			by,
+		).id;
+		expect(guestsOf(w.db, w.immich)).toEqual([]);
+		giveAccess(w.db, T0, w.robin, route, by);
+		giveAccess(w.db, T0, kim, route, by);
+		w.guests.switchOff(kim, by);
+		expect(guestsOf(w.db, w.immich).sort()).toEqual([w.robin, kim].sort());
+		w.guests.remove(kim, by);
+		expect(guestsOf(w.db, w.immich)).toEqual([w.robin]);
+		expect(guestsOf(w.db, { kind: "stack", id: "nas" })).toEqual([]);
 	});
 
 	test("no other call lets the guests of a desktop-only address in", () => {

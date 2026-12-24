@@ -12,7 +12,7 @@ import {
 import type { Db } from "../db/open.js";
 import { otherNeodsOf } from "../gateway/other-neod.js";
 import { saveClient, storedClient } from "./clients.js";
-import { GUESTS_GET_IN, guestsWithAccess } from "./guest-access.js";
+import { assertGuests, GUESTS_GET_IN, guestsOf } from "./guest-access.js";
 import { directPorts } from "./ports.js";
 import { publicForAnyone } from "./public-rules.js";
 
@@ -64,20 +64,42 @@ export interface SignInPlan {
 	openings: string[];
 	/** The rules to store; null: the address does not become or stay `login`. */
 	policy: LoginPolicy | null;
+	/** The guests to give the address, and those to take it from; both empty where the change names none. */
+	give: string[];
+	take: string[];
 }
 
-/** Checks a change before anything is written. Throws NeoError INVALID for what is not taken at all. */
+/**
+ * Checks a change before anything is written. Throws NeoError INVALID for what is not taken at all, NOT_FOUND for a guest
+ * who is not there.
+ */
 export function planSignIn(
 	db: Db,
 	route: GatewayRoute,
 	input: SignInSet,
 ): SignInPlan {
+	const had = guestsOf(db, route.owner);
+	const wanted = input.guests ? [...new Set(input.guests)] : had;
+	if (input.guests) assertGuests(db, wanted);
+	const give = wanted.filter((id) => !had.includes(id));
+	const take = had.filter((id) => !wanted.includes(id));
+	const more =
+		give.length === 0
+			? []
+			: give.length === 1
+				? ["1 more guest gets in"]
+				: [`${give.length} more guests get in`];
 	const stored = storedClient(db, route.owner);
 	const before: Reach = { auth: route.auth, policy: stored?.policy ?? null };
 	if (input.auth !== "login")
 		return {
-			openings: openings(before, { auth: input.auth, policy: null }),
+			openings: [
+				...openings(before, { auth: input.auth, policy: null }),
+				...more,
+			],
 			policy: null,
+			give,
+			take,
 		};
 	const policy = input.policy ?? stored?.policy ?? DEFAULT_LOGIN_POLICY;
 	// Another neod is told no name (`gateway/other-neod.ts`): switching this on would say it is.
@@ -105,15 +127,16 @@ export function planSignIn(
 	}
 	const found = openings(before, { auth: "login", policy });
 	// a desktop-only address takes nobody but the owner; with a sign-in it takes whoever was given it
-	if (route.auth === "neo" && guestsWithAccess(db, route.owner) > 0)
+	if (route.auth === "neo" && had.length > take.length)
 		found.push(GUESTS_GET_IN);
+	found.push(...more);
 	// the other order of "no public address for anyone beside a sign-in" (`public-rules.ts`): the address was there first
 	const open = route.auth === "login" ? null : publicForAnyone(db, route);
 	if (open)
 		found.push(
 			`the public address ${open} lets anyone in without this sign-in`,
 		);
-	return { openings: found, policy };
+	return { openings: found, policy, give, take };
 }
 
 /** Stores the rules of a `login` address; the value of the address itself is the gateway's. */

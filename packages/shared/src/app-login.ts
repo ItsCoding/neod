@@ -132,6 +132,8 @@ export type PersonView = z.infer<typeof PersonView>;
 
 const RouteId = z.string().regex(/^[a-z0-9]{12}$/);
 
+export const PersonId = z.string().regex(/^[0-9a-f]{32}$/);
+
 /** What apps are told about the owner (`appLogin.owner.get` and `.set`). */
 export const OwnerDetails = z.strictObject({
 	/** Apps keep their accounts by it. */
@@ -153,7 +155,8 @@ export type KeyRotated = z.infer<typeof KeyRotated>;
 /**
  * Who may open one address and, with `login`, what its sign-in asks (`network.gateway.route.set`). `policy` omitted: what is
  * stored stays. `widen`: the caller knows this opens the address to more, and the owner's password is asked. `confirmUnknown`:
- * the owner's word that the app may be told who signed in although neod cannot see its ports (a machine, a device).
+ * the owner's word that the app may be told who signed in although neod cannot see its ports (a machine, a device). `guests`:
+ * the whole set of guests who may open the address; omitted, they stay. Each one who is new opens it to more.
  */
 export const SignInSet = z.strictObject({
 	id: RouteId,
@@ -161,6 +164,7 @@ export const SignInSet = z.strictObject({
 	policy: LoginPolicy.optional(),
 	widen: z.boolean().optional(),
 	confirmUnknown: z.boolean().optional(),
+	guests: z.array(PersonId).max(50).optional(),
 });
 export type SignInSet = z.infer<typeof SignInSet>;
 
@@ -192,6 +196,8 @@ export const SignInAddress = SignInSettings.extend({
 	runs: RouteAuth.nullable(),
 	/** The app's id in the pass; null until the address asked for sign-in once. */
 	clientId: z.string().nullable(),
+	/** The guests who were given the address: every guest but removed ones. */
+	guests: z.array(PersonId),
 });
 export type SignInAddress = z.infer<typeof SignInAddress>;
 
@@ -239,9 +245,7 @@ export const GuestShortName = PersonShortName.refine(
 	{ message: "An app may treat this name as special: choose another one" },
 );
 
-export const PersonId = z.string().regex(/^[0-9a-f]{32}$/);
-
-/** `guests.add`: `apps` are the ids of the addresses the guest may open from the start. */
+/** `guests.add`:`apps` are the ids of the addresses the guest may open from the start. */
 export const GuestAdd = z.strictObject({
 	name: z
 		.string()

@@ -13,13 +13,19 @@ import {
 	type LoginPolicy,
 	NeoError,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { clientOf } from "../app-login/clients.js";
-import { giveAccess, mayOpen } from "../app-login/guest-access.js";
+import {
+	accessOf,
+	giveAccess,
+	guestsOf,
+	mayOpen,
+} from "../app-login/guest-access.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
@@ -221,6 +227,7 @@ describe("to sign-in with neod", () => {
 			live: true,
 			runs: "none",
 			clientId: null,
+			guests: [],
 		});
 		await expect(api().set({ id, auth: "login" })).resolves.toMatchObject({
 			auth: "login",
@@ -771,5 +778,207 @@ describe("the addresses as the screens list them", () => {
 		await expect(api().list()).rejects.toSatisfy(
 			(e) => code(e) === "UNAVAILABLE",
 		);
+	});
+});
+
+describe("an address's guests in the same Save", () => {
+	const ROBIN = "a".repeat(32);
+	const KIM = "b".repeat(32);
+	const routeOf = (id: string) =>
+		gateway.routes().find((r) => r.id === id) as GatewayRoute;
+	const addGuest = (id: string, shortName: string, state = "active") =>
+		db
+			.insert(appPerson)
+			.values({
+				id,
+				kind: "guest",
+				shortName,
+				email: `${shortName}@example.com`,
+				displayName: shortName,
+				state: state as "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+	const give = (guest: string, id: string) =>
+		giveAccess(db, T0, guest, routeOf(id), {});
+	const guestsAt = (id: string) => guestsOf(db, routeOf(id).owner).sort();
+	async function nas(auth: "none" | "neo" | "login" = "login") {
+		const id = await addressOf("app", "nas");
+		if (auth !== "none") await api().set({ id, auth });
+		addGuest(ROBIN, "robin");
+		addGuest(KIM, "kim");
+		return id;
+	}
+
+	test("adding a guest asks for the password, once, together with anything else that opens", async () => {
+		const id = await nas();
+		const change = {
+			id,
+			auth: "login" as const,
+			policy: policy({ skipLan: true }),
+			guests: [ROBIN],
+		};
+		await expect(api().set(change)).rejects.toThrow(
+			/home network.*1 more guest gets in.*widen: true/,
+		);
+		await expect(api().set({ ...change, widen: true })).rejects.toThrow(
+			/Confirm with your password/,
+		);
+		expect(guestsAt(id)).toEqual([]);
+		await expect(api().get({ id })).resolves.toMatchObject({
+			policy: DEFAULT_LOGIN_POLICY,
+			guests: [],
+		});
+
+		confirmed = true;
+		await api().set({ ...change, widen: true });
+		expect(confirmed).toBe(false);
+		expect(guestsAt(id)).toEqual([ROBIN]);
+		await expect(api().get({ id })).resolves.toMatchObject({
+			policy: policy({ skipLan: true }),
+			guests: [ROBIN],
+		});
+		expect(actions()).toEqual(
+			expect.arrayContaining([
+				"gateway.route.sign-in login widened nas",
+				`guest.app.given ${ROBIN}`,
+			]),
+		);
+	});
+
+	test("two new guests are counted in the words", async () => {
+		const id = await nas();
+		await expect(
+			api().set({ id, auth: "login", guests: [ROBIN, KIM, ROBIN] }),
+		).rejects.toThrow(/2 more guests get in/);
+	});
+
+	test("taking one away asks for none", async () => {
+		const id = await nas();
+		give(ROBIN, id);
+		give(KIM, id);
+		confirmed = true;
+		await api().set({ id, auth: "login", guests: [KIM] });
+		expect(confirmed).toBe(true);
+		expect(guestsAt(id)).toEqual([KIM]);
+		expect(actions()).toContain(`guest.app.taken ${ROBIN}`);
+	});
+
+	test("without widen nothing changes, neither guests nor rules", async () => {
+		const id = await nas();
+		give(ROBIN, id);
+		await expect(
+			api().set({
+				id,
+				auth: "login",
+				policy: policy({ require: "passkey" }),
+				guests: [KIM],
+			}),
+		).rejects.toThrow(/widen: true/);
+		expect(guestsAt(id)).toEqual([ROBIN]);
+		await expect(api().get({ id })).resolves.toMatchObject({
+			policy: DEFAULT_LOGIN_POLICY,
+		});
+	});
+
+	test("a wrong id changes nothing", async () => {
+		const id = await nas();
+		give(ROBIN, id);
+		addGuest("c".repeat(32), "gone", "removed");
+		for (const wrong of ["d".repeat(32), "c".repeat(32)]) {
+			confirmed = true;
+			await expect(
+				api().set({
+					id,
+					auth: "login",
+					policy: policy({ require: "passkey" }),
+					guests: [KIM, wrong],
+					widen: true,
+				}),
+			).rejects.toSatisfy((e) => code(e) === "NOT_FOUND");
+			expect(confirmed).toBe(true);
+		}
+		expect(guestsAt(id)).toEqual([ROBIN]);
+		await expect(api().get({ id })).resolves.toMatchObject({
+			policy: DEFAULT_LOGIN_POLICY,
+		});
+	});
+
+	test("a token and an Assistant run cannot set guests", async () => {
+		const id = await nas();
+		give(ROBIN, id);
+		confirmed = true;
+		for (const over of [{ apiToken: {} }, { assistant: {} }]) {
+			const as = api(over as Partial<Context>);
+			for (const guests of [[ROBIN, KIM], []])
+				await expect(
+					as.set({ id, auth: "login", guests, widen: true }),
+				).rejects.toSatisfy((e) => code(e) === "FORBIDDEN");
+		}
+		expect(guestsAt(id)).toEqual([ROBIN]);
+		expect(confirmed).toBe(true);
+	});
+
+	test("left out, the guests stay", async () => {
+		const id = await nas();
+		give(ROBIN, id);
+		await api().set({
+			id,
+			auth: "login",
+			policy: policy({ require: "passkey" }),
+		});
+		expect(guestsAt(id)).toEqual([ROBIN]);
+	});
+
+	test("a removed guest is not named, and what they had is not touched", async () => {
+		const id = await nas();
+		give(ROBIN, id);
+		db.update(appPerson)
+			.set({ state: "removed" })
+			.where(eq(appPerson.id, ROBIN))
+			.run();
+		await expect(api().get({ id })).resolves.toMatchObject({ guests: [] });
+		await api().set({ id, auth: "login", guests: [] });
+		expect(accessOf(db, ROBIN, gateway.routes()).map((r) => r.id)).toEqual([
+			id,
+		]);
+		expect(
+			(await api().list()).addresses.find((a) => a.id === id)?.guests,
+		).toEqual([]);
+	});
+
+	test("desktop-only to sign-in names the guests who get in with it, and new ones with them", async () => {
+		const id = await nas("neo");
+		give(ROBIN, id);
+		await expect(
+			api().set({ id, auth: "login", guests: [ROBIN, KIM] }),
+		).rejects.toThrow(
+			/the guests you gave this address get in; 1 more guest gets in/,
+		);
+		expect(authOf(id)).toBe("neo");
+		confirmed = true;
+		await api().set({ id, auth: "login", guests: [ROBIN, KIM], widen: true });
+		expect(confirmed).toBe(false);
+		expect(authOf(id)).toBe("login");
+		expect(guestsAt(id)).toEqual([ROBIN, KIM]);
+	});
+
+	test("desktop-only to sign-in with every guest taken lets nobody new in", async () => {
+		const id = await nas("neo");
+		give(ROBIN, id);
+		confirmed = true;
+		await api().set({ id, auth: "login", guests: [] });
+		expect(confirmed).toBe(true);
+		expect(authOf(id)).toBe("login");
+		expect(guestsAt(id)).toEqual([]);
+	});
+
+	test("without the feature no guests are set", async () => {
+		const id = await nas();
+		features = ["gateway"];
+		await expect(
+			api().set({ id, auth: "login", guests: [] }),
+		).rejects.toSatisfy((e) => code(e) === "UNAVAILABLE");
 	});
 });

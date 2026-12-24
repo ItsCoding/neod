@@ -12,6 +12,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { storedClient } from "../app-login/clients.js";
+import { giveAccess, guestsOf, takeAccess } from "../app-login/guest-access.js";
 import {
 	planSignIn,
 	signInSettings,
@@ -53,7 +54,10 @@ function routeOf(
 	return { gateway, route };
 }
 
-/** Stores the rules and switches the address; asks for `widen` and the password where that lets more in. */
+/**
+ * Stores the rules, switches the address and sets its guests; asks for `widen` and the password, once, where that lets more
+ * in.
+ */
 async function change(ctx: Context, input: SignInSet) {
 	const { gateway, route } = routeOf(ctx, input.id);
 	if (
@@ -67,8 +71,13 @@ async function change(ctx: Context, input: SignInSet) {
 		);
 	// before the rules are stored: a switch that cannot be made leaves nothing behind
 	if (input.auth === "login") await gateway.assertLoginOffered(route.auth);
-	// the owner's own word about what neod cannot see: not a program's
-	if (input.confirmUnknown) requirePanelSession(ctx);
+	// the owner's own word about what neod cannot see, and who their guests are: not a program's
+	if (input.confirmUnknown || input.guests) requirePanelSession(ctx);
+	if (input.guests && !ctx.deps.config.features.includes("app-login"))
+		throw new NeoError(
+			"UNAVAILABLE",
+			"Guests need sign-in with neod (the feature app-login)",
+		);
 	const plan = planSignIn(ctx.deps.db, route, input);
 	const widen = plan.openings.length > 0;
 	if (widen) {
@@ -82,6 +91,14 @@ async function change(ctx: Context, input: SignInSet) {
 	// the one password above covers a public name for anyone beside the address, which the openings name
 	const step =
 		widen && input.auth === "login" ? { widen, allow: () => {} } : { widen };
+	// what is taken goes first and what is given comes last: nobody gets in under rules the owner did not see for them
+	const by = { ...auditActor(ctx), ip: ctx.ip };
+	for (const id of plan.take)
+		takeAccess(ctx.deps.db, ctx.deps.clock(), id, route, by);
+	const give = () => {
+		for (const id of plan.give)
+			giveAccess(ctx.deps.db, ctx.deps.clock(), id, route, by);
+	};
 	// the rules first: a route that becomes `login` finds them in place
 	if (plan.policy)
 		storeSignIn(
@@ -116,15 +133,19 @@ async function change(ctx: Context, input: SignInSet) {
 				audit();
 			throw error;
 		}
-	} else if (input.auth !== "none") {
-		// asked again: the value is stored, the loaded configuration may not have it yet (and is not retried by itself)
-		try {
-			await gateway.setRouteAuth(route.id, input.auth);
-		} catch (error) {
-			// the rules are stored above, and neod judges by them at once
-			audit();
-			throw error;
-		}
+		give();
+	} else {
+		// the address stays what it is, so the guests are given whether or not the gateway takes its configuration
+		give();
+		if (input.auth !== "none")
+			// asked again: the value is stored, the loaded configuration may not have it yet (and is not retried by itself)
+			try {
+				await gateway.setRouteAuth(route.id, input.auth);
+			} catch (error) {
+				// the rules are stored above, and neod judges by them at once
+				audit();
+				throw error;
+			}
 	}
 	audit();
 	return signInSettings(ctx.deps.db, routeOf(ctx, input.id).route);
@@ -145,6 +166,7 @@ function signInAddress(
 		live: runs === route.auth,
 		runs,
 		clientId: storedClient(ctx.deps.db, route.owner)?.id ?? null,
+		guests: guestsOf(ctx.deps.db, route.owner),
 	};
 }
 

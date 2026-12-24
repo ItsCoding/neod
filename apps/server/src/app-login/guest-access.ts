@@ -276,8 +276,8 @@ export function takeAway(
 	});
 }
 
-/** How many guests were given this address; removed ones are not counted. */
-export function guestsWithAccess(db: Db, owner: RouteOwner): number {
+/** The ids of the guests who were given this address, whatever their state; removed ones are not among them. */
+export function guestsOf(db: Db, owner: RouteOwner): string[] {
 	return db
 		.select({ id: appAccess.personId })
 		.from(appAccess)
@@ -291,5 +291,16 @@ export function guestsWithAccess(db: Db, owner: RouteOwner): number {
 				ne(appPerson.state, "removed"),
 			),
 		)
-		.all().length;
+		.all()
+		.map((row) => row.id);
+}
+
+export const guestsWithAccess = (db: Db, owner: RouteOwner): number =>
+	guestsOf(db, owner).length;
+
+/** Throws NOT_FOUND unless each of these is a guest who was not removed. */
+export function assertGuests(db: Db, personIds: readonly string[]): void {
+	for (const id of personIds)
+		if (guestState(db, id) === "removed")
+			throw new NeoError("NOT_FOUND", "There is no such guest.");
 }

@@ -23,6 +23,7 @@ import {
 	type Reach,
 	SignInAddress,
 	SignInList,
+	SignInSet,
 	VisitorCheck,
 	VisitorProbe,
 } from "./app-login.js";
@@ -337,7 +338,16 @@ describe("an address as the screens show it", () => {
 		live: true,
 		runs: "none",
 		clientId: null,
+		guests: ["b".repeat(32)],
 	};
+
+	test("a Save may name the whole set of an address's guests", () => {
+		const set = { id: "aaaaaaaaaaaa", auth: "login" };
+		expect(SignInSet.parse({ ...set, guests: [] }).guests).toEqual([]);
+		expect(SignInSet.parse(set).guests).toBeUndefined();
+		for (const guests of [["robin"], Array(51).fill("b".repeat(32))])
+			expect(SignInSet.safeParse({ ...set, guests }).success).toBe(false);
+	});
 
 	test("is the settings of the address and how the gateway runs it", () => {
 		expect(SignInAddress.parse(address)).toEqual(address);

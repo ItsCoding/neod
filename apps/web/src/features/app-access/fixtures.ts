@@ -20,6 +20,7 @@ export function address(over: Partial<Address> = {}): Address {
 		live: true,
 		runs: "login",
 		clientId: "app-spotify-4nf8k2qd",
+		guests: [],
 		...over,
 	};
 }
