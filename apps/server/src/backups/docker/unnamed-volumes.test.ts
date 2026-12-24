@@ -927,35 +927,40 @@ describe("what the restore sheet is told: the judgement of the restore itself", 
 });
 
 describe("a whole restore that stops half way", () => {
-	test("a later part that is refused does not say that nothing was changed", async () => {
-		await mountedAt("/data");
-		const snap = await backup();
-		// the stack changes between two parts: the second one is refused with the sentence of a restore of its own
-		const real = t.rig.service.restore.bind(t.rig.service);
-		let parts = 0;
-		t.rig.service.restore = async (input, opts) => {
-			parts += 1;
-			if (parts === 1) return real(input, opts);
-			throw new NeoError(
-				"INVALID",
-				"The volume of web at /data is on the NAS now. Nothing was changed. Restore it as a copy.",
-			);
-		};
-		const started = await t.items.restore({
-			itemId,
-			pointId: snap.id,
-			what: { kind: "whole" },
-			where: "in-place",
-			confirm: "app",
-		});
-		const chain = () => t.items.restoreChain(started.chain as string);
-		await waitFor(() => chain()?.state !== "running", "the chain");
-		expect(chain()).toMatchObject({
-			state: "failed",
-			message:
-				"The volume of web at /data is on the NAS now. Restore it as a copy.",
-		});
-	});
+	test.each([
+		[
+			"The volume of web at /data is on the NAS now. Nothing was changed. Restore it as a copy.",
+			"The volume of web at /data is on the NAS now. Restore it as a copy.",
+		],
+		[
+			"the unnamed volume web · /data changed while the restore was starting; nothing was touched, start it again",
+			"the unnamed volume web · /data changed while the restore was starting, start it again",
+		],
+	])(
+		"a later part that is refused does not say that nothing was changed: %s",
+		async (refusal, said) => {
+			await mountedAt("/data");
+			const snap = await backup();
+			// the stack changes between two parts: the second one is refused with the sentence of a restore of its own
+			const real = t.rig.service.restore.bind(t.rig.service);
+			let parts = 0;
+			t.rig.service.restore = async (input, opts) => {
+				parts += 1;
+				if (parts === 1) return real(input, opts);
+				throw new NeoError("INVALID", refusal);
+			};
+			const started = await t.items.restore({
+				itemId,
+				pointId: snap.id,
+				what: { kind: "whole" },
+				where: "in-place",
+				confirm: "app",
+			});
+			const chain = () => t.items.restoreChain(started.chain as string);
+			await waitFor(() => chain()?.state !== "running", "the chain");
+			expect(chain()).toMatchObject({ state: "failed", message: said });
+		},
+	);
 });
 
 describe("the safety copy of an auto-update", () => {

@@ -342,7 +342,11 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				record.state = "failed";
 				// true of one refused part, not of the whole restore once a part before it has written
 				record.message = (
-					restored ? message.replace(" Nothing was changed.", "") : message
+					restored
+						? message
+								.replace(" Nothing was changed.", "")
+								.replace("; nothing was touched", "")
+						: message
 				).slice(0, 500);
 			};
 			const follow = (jobId: string, rest: (typeof steps)[number][]) => {
