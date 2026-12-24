@@ -9,12 +9,13 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { installEditorDom } from "../editor/test-dom";
 import { FakeNotesServer } from "../editor/test-socket";
 import { setPlace, stopSenders, unsentRecords } from "../editor/unsent";
-import { readDraft, writeDraft } from "./drafts";
+import { forgetWindow, readDraft, writeDraft } from "./drafts";
 import { EntryPage } from "./EntryPage";
 
 const DB = "dbaaaaaaaaaa";
@@ -57,6 +58,29 @@ const page = (readOnly = false, key = "a") => (
 		pageId={PAGE}
 		pageTrashed={() => false}
 		readOnly={readOnly}
+		visible
+	/>
+);
+
+/** A box for an entry that has no page yet. */
+const waiting = (key: string, opening: Promise<string>) => (
+	<EntryPage
+		createSocket={server.createSocket}
+		databaseId={DB}
+		deleted={false}
+		entryId={ENTRY}
+		history={false}
+		key={key}
+		notify={() => {}}
+		now={Date.now}
+		onHistory={() => {}}
+		onPagesChanged={() => {}}
+		onPending={() => {}}
+		online
+		openPage={() => opening}
+		pageId={null}
+		pageTrashed={() => false}
+		readOnly={false}
 		visible
 	/>
 );
@@ -195,17 +219,104 @@ describe("a draft for an entry's page", () => {
 		expect(times(onServer(), "Full up")).toBe(1);
 	});
 
-	it("of another neod at this address is neither shown nor typed", async () => {
-		writeDraft(ENTRY, "Theirs", DB);
+	it("is typed where this database is, also when the Notes got a new id (a database from before)", async () => {
+		writeDraft(ENTRY, "Mine after all", DB);
 		setPlace("neod-two");
 		render(page());
-		await screen.findByRole(
-			"textbox",
-			{ name: "Note text" },
-			{ timeout: 5000 },
-		);
-		await pause(300);
-		expect(onServer()).toBe("");
-		expect(screen.queryByDisplayValue("Theirs")).toBeNull();
+		await waitFor(() => expect(onServer()).toContain("Mine after all"));
 	});
+
+	it("is shown, and not written over, while it is not known yet which Notes this is", async () => {
+		writeDraft(ENTRY, "Typed before", DB);
+		setPlace(undefined);
+		render(waiting("a", new Promise<string>(() => {})));
+		const box = await screen.findByRole("textbox", { name: "Page text" });
+		expect((box as HTMLTextAreaElement).value).toBe("Typed before");
+	});
+
+	it("of two boxes without a page yet: each text reaches the page, once", async () => {
+		let made = (_: string) => {};
+		const opening = new Promise<string>((done) => {
+			made = done;
+		});
+		render(
+			<>
+				{waiting("a", opening)}
+				{waiting("b", opening)}
+			</>,
+		);
+		const [first, second] = await screen.findAllByRole("textbox", {
+			name: "Page text",
+		});
+		await userEvent.type(first as HTMLElement, "From the first");
+		await userEvent.type(second as HTMLElement, "From the second");
+		expect((first as HTMLTextAreaElement).value).toBe("From the first");
+		made(PAGE);
+		await waitFor(() => expect(onServer()).toContain("From the second"));
+		await waitFor(() => expect(onServer()).toContain("From the first"));
+		await pause(1800);
+		expect(times(onServer(), "From the first")).toBe(1);
+		expect(times(onServer(), "From the second")).toBe(1);
+		expect(localStorage.length).toBe(0);
+	});
+
+	it("of two boxes is still there after a reload, and reaches the page once", async () => {
+		const never = new Promise<string>(() => {});
+		const view = render(
+			<>
+				{waiting("a", never)}
+				{waiting("b", never)}
+			</>,
+		);
+		const [first, second] = await screen.findAllByRole("textbox", {
+			name: "Page text",
+		});
+		await userEvent.type(first as HTMLElement, "Kept one");
+		await userEvent.type(second as HTMLElement, "Kept two");
+		view.unmount();
+		render(page());
+		await waitFor(() => expect(onServer()).toContain("Kept two"));
+		await waitFor(() => expect(onServer()).toContain("Kept one"));
+		await pause(1800);
+		expect(times(onServer(), "Kept one")).toBe(1);
+		expect(times(onServer(), "Kept two")).toBe(1);
+		expect(localStorage.length).toBe(0);
+	});
+
+	it("is not typed again after a reload when the page has it, with a storage that took no copy of it", async () => {
+		writeDraft(ENTRY, "Only the once", DB);
+		const real = Storage.prototype.setItem;
+		vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+			this: Storage,
+			key,
+			value,
+		) {
+			if (key.startsWith("neo.notes.unsent."))
+				throw new DOMException("full", "QuotaExceededError");
+			real.call(this, key, value);
+		});
+		// Nothing is confirmed: the server's answers to questions are lost.
+		const receive = server.receive.bind(server);
+		let asked = 0;
+		server.receive = (socket, data) => {
+			if (data[0] !== 0 || data[1] !== 0 || asked++ === 0)
+				receive(socket, data);
+		};
+		const first = render(page());
+		await waitFor(() => expect(onServer()).toContain("Only the once"));
+		const left = { ...localStorage };
+		first.unmount();
+		// The reload: the window forgets, the browser keeps.
+		stopSenders();
+		forgetWindow();
+		localStorage.clear();
+		for (const [key, value] of Object.entries(left))
+			real.call(localStorage, key, value);
+		server.receive = receive;
+		render(page());
+		await screen.findByRole("textbox", { name: "Note text" });
+		await pause(2500);
+		expect(times(onServer(), "Only the once")).toBe(1);
+		expect(readDraft(ENTRY)).toBe("");
+	}, 20_000);
 });

@@ -5,6 +5,7 @@ import {
 	type KeyboardEvent,
 	type ReactNode,
 	useEffect,
+	useId,
 	useMemo,
 	useRef,
 	useState,
@@ -23,7 +24,11 @@ import { typeInto } from "./draft-editor";
 import {
 	claimDraft,
 	clearDraft,
+	closeBox,
+	draftsOf,
 	givenDraft,
+	holdBox,
+	openBox,
 	readDraft,
 	writeDraft,
 } from "./drafts";
@@ -76,13 +81,20 @@ export function EntryPage({
 	tags?(pageId: string, disabled: boolean): ReactNode;
 	now(): number;
 }) {
-	const [draft, setDraft] = useState(() => readDraft(entryId));
+	/** Which draft this box writes: one of its own, or the one that was left. */
+	const id = useId();
+	const [box, setBox] = useState(() => openBox(entryId, id));
+	useEffect(() => {
+		holdBox(entryId, id, box);
+		return () => closeBox(id);
+	}, [entryId, id, box]);
+	const [draft, setDraft] = useState(() => readDraft(entryId, box));
 	const [made, setMade] = useState<string | null>(null);
 	const [failed, setFailed] = useState<string | null>(null);
 	const pageId = saved ?? made;
 	/** The editor has taken over from the box. */
 	const [handed, setHanded] = useState(() => saved !== null && draft === "");
-	const box = useRef<HTMLTextAreaElement>(null);
+	const field = useRef<HTMLTextAreaElement>(null);
 	const making = useRef(false);
 	/** True while a character is composed; a function once the editor waits for it. */
 	const composing = useRef<boolean | (() => void)>(false);
@@ -136,7 +148,7 @@ export function EntryPage({
 	// Text left from before (the page could not be made then, or the window was closed).
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once, when the entry is opened
 	useEffect(() => {
-		if (draft !== "" && saved === null && !deleted) make();
+		if (draftsOf(entryId).length > 0 && saved === null && !deleted) make();
 	}, []);
 
 	// The connection is back: what could not be made is made now.
@@ -147,13 +159,13 @@ export function EntryPage({
 		if (back && failed && draft !== "" && saved === null && !deleted) make();
 	});
 
-	// The draft can be taken into the page by another block or tab: the box does not hold on to it then.
+	// The draft can be taken into the page by another box, or be written by a second tab: the box shows what is stored.
 	useEffect(
 		() =>
 			watchUnsent(() => {
-				if (!composing.current && !readDraft(entryId)) setDraft("");
+				if (!composing.current) setDraft(readDraft(entryId, box));
 			}),
-		[entryId],
+		[entryId, box],
 	);
 
 	const gone = useRef(false);
@@ -175,26 +187,47 @@ export function EntryPage({
 		void claimDraft(entryId, () => {
 			// The panel was closed while the claim was waited for: the draft stays for the next time.
 			if (gone.current) return;
-			const field = box.current;
+			const shownBox = field.current;
 			// Focus first, then read: no key press can come between the two.
-			if (field && shown.current && document.activeElement === field)
+			if (shownBox && shown.current && document.activeElement === shownBox)
 				editor.tf.focus({ edge: "endEditor" });
-			// What is stored, not what the box shows: another block or tab may have taken it.
-			const text = readDraft(entryId);
-			if (text) {
-				typeInto(editor, text);
-				// It goes only when something else holds it: the page's kept copy, or the server.
+			// What is stored, not what the box shows: another block or tab may have taken it. Every box's, in one go.
+			const all = draftsOf(entryId);
+			if (all.length > 0) {
+				// What was typed into the page before a reload, and arrived, is not typed a second time.
+				const lines = new Set(
+					editor.children.map((_, i) => editor.api.string([i])),
+				);
+				const missing = all.filter(
+					(one) =>
+						!one.sent || !one.text.split("\n").every((line) => lines.has(line)),
+				);
+				if (missing.length > 0)
+					typeInto(editor, missing.map((one) => one.text).join("\n"));
+				// They go only when something else holds them: the page's kept copy, or the server.
 				const kept = keep();
-				if (kept.stored) clearDraft(entryId);
+				const clear = () => {
+					for (const one of all) clearDraft(entryId, one.box);
+				};
+				if (kept.stored || missing.length === 0) clear();
 				else {
-					givenDraft(entryId);
-					kept.onHeld(() => clearDraft(entryId));
+					for (const one of all) givenDraft(entryId, one.box);
+					kept.onHeld(clear);
 				}
+				// A draft of its own from here on: the old one may still be stored until the server has it.
+				setBox(Math.random().toString(36).slice(2, 8));
 			}
 			setDraft("");
 			setHanded(true);
 		});
 	};
+
+	// Where nothing can be changed, what every box kept is offered in one.
+	const keptText = readOnly
+		? draftsOf(entryId)
+				.map((one) => one.text)
+				.join("\n")
+		: "";
 
 	const editor = pageId !== null && !deleted && !trashed;
 	const past = history && editor;
@@ -284,10 +317,10 @@ export function EntryPage({
 					{failed}
 				</p>
 			) : null}
-			{readOnly && draft !== "" ? (
+			{readOnly && keptText !== "" ? (
 				<Banner
 					action={
-						<Button onClick={() => void copyText(draft)} size="sm">
+						<Button onClick={() => void copyText(keptText)} size="sm">
 							Copy text
 						</Button>
 					}
@@ -308,7 +341,7 @@ export function EntryPage({
 					onChange={(event) => {
 						const text = event.target.value;
 						setDraft(text);
-						setOnlyHere(!writeDraft(entryId, text, databaseId));
+						setOnlyHere(!writeDraft(entryId, text, databaseId, box));
 						if (text && pageId === null && !failed && !deleted) make();
 					}}
 					onCompositionEnd={() => {
@@ -322,7 +355,7 @@ export function EntryPage({
 					}}
 					placeholder={PAGE_HINT}
 					readOnly={readOnly}
-					ref={box}
+					ref={field}
 					rows={Math.max(3, draft.split("\n").length + 1)}
 					value={draft}
 				/>

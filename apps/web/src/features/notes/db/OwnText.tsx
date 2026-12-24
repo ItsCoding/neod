@@ -25,7 +25,9 @@ export function OwnText({
 	createSocket?: (url: string) => SocketLike;
 }) {
 	// Changes of that text made here and not sent yet: opened, so that they are sent.
-	const waiting = unsentRecords(id).some((record) => !record.refused);
+	const waiting = unsentRecords(id).some(
+		(record) => !record.refused && !record.stale,
+	);
 	const [open, setOpen] = useState(waiting);
 	// Open, it stays when the last letter is deleted, until it is closed.
 	if (!hasText && !open && !waiting) return null;

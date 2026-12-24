@@ -6,10 +6,18 @@ import * as Y from "yjs";
 import { keptApp } from "@/test/kept-app";
 import { type Backoff, NotesProvider } from "./collab";
 import { FakeNotesServer } from "./test-socket";
-import { setPlace, stopSenders, unsentRecords, unsentText } from "./unsent";
+import {
+	onlyInWindow,
+	setPlace,
+	stopSenders,
+	unsentRecords,
+	unsentText,
+} from "./unsent";
 import { useNoteDoc } from "./useNoteDoc";
 
 const NOTE = "n00000000001";
+/** How many random runs; more by hand with UNSENT_RUNS. */
+const RUNS = Number(import.meta.env.VITE_UNSENT_RUNS ?? 10);
 const FAST: Backoff = { initialMs: 100, maxMs: 500, jitter: 0 };
 
 let server: FakeNotesServer;
@@ -144,20 +152,19 @@ describe("the kept copy", () => {
 		expect(unsentText(NOTE)).toBe("charlie");
 	});
 
-	it("is not sent to another neod at the same address, and its text is not shown", async () => {
+	it("goes to its page also when the Notes got a new id: a page that is here is the page it was typed into", async () => {
 		server = serverWith("Mine");
 		const tab = await open();
 		lose();
-		tab.type(" private words");
+		tab.type(" kept words");
 		await wait(500);
 		tab.kill();
 		setPlace("neod-two");
-		const other = serverWith("Theirs");
-		await open(other);
+		server.reachable = true;
+		await open();
 		await wait();
-		expect(textOf(other.doc)).toBe("Theirs");
-		expect(unsentText(NOTE)).toBe("");
-		expect(unsentRecords(NOTE)).toHaveLength(1);
+		expect(textOf(server.doc)).toBe("Mine kept words");
+		expect(unsentRecords(NOTE)).toEqual([]);
 	});
 
 	it("is not sent by itself once the server went back to an older state", async () => {
@@ -208,6 +215,24 @@ describe("the kept copy", () => {
 		expect(unsentRecords(NOTE)).toMatchObject([{ stale: true }]);
 	});
 
+	it("keeps both when a second block goes after the first", async () => {
+		server = serverWith("Keep", "One", "Two");
+		const tab = await open();
+		for (const [words, at] of [
+			[" first loss", 1],
+			[" second loss", 1],
+		] as const) {
+			lose();
+			tab.type(words, at);
+			await wait(500);
+			root(server.doc).delete(at, 1);
+			comeBack();
+			await wait();
+		}
+		expect(unsentText(NOTE)).toContain("first loss");
+		expect(unsentText(NOTE)).toContain("second loss");
+	});
+
 	it("of an old and a new tab both reach the page, each once", async () => {
 		server = serverWith("Start");
 		const old = await open();
@@ -252,7 +277,9 @@ describe("the kept copy", () => {
 			});
 		tab.type(" only here");
 		await wait(500);
-		expect(unsentText(NOTE)).toBe("kept");
+		// The browser has the older copy, the window the newer one.
+		expect(stored()).not.toContain("only here");
+		expect(unsentText(NOTE)).toBe("kept only here");
 		comeBack();
 		await wait();
 		set.mockRestore();
@@ -260,8 +287,8 @@ describe("the kept copy", () => {
 		expect(localStorage.length).toBe(0);
 	});
 
-	it.each([1, 2, 3, 4, 5, 6])(
-		"loses and doubles no letter over reloads and lost connections, and brings none back (%i)",
+	it.each(Array.from({ length: RUNS }, (_, i) => i + 1))(
+		"loses and doubles no letter over reloads, lost connections, old servers, a set clock and a full storage (%i)",
 		async (seed) => {
 			let state = seed * 7919;
 			const random = (n: number) => {
@@ -269,16 +296,35 @@ describe("the kept copy", () => {
 				return state % n;
 			};
 			server = serverWith("");
-			const tabs = [await open(), await open()];
+			type Tab = Awaited<ReturnType<typeof open>>;
+			const tabs: Tab[] = [await open(), await open()];
 			const offline = () => server.reachable === false;
 			let next = 0x4e00;
 			const typed = new Set<string>();
 			const deleted = new Set<string>();
+			/** What a server has had, and what a server that was put back brought with it. */
+			const had = new Set<string>();
+			const brought = new Set<string>();
+			let snapshot: Uint8Array | null = null;
+			let wentBack = false;
+			let full: ReturnType<typeof vi.spyOn> | null = null;
+			const look = () => {
+				for (const letter of textOf(server.doc)) had.add(letter);
+			};
+			/** After the last write: whether closing now loses nothing (else the browser asks first). */
+			const written = async () => {
+				await wait(300);
+				return !onlyInWindow();
+			};
+			const room = () => {
+				full?.mockRestore();
+				full = null;
+			};
 			for (let step = 0; step < 80; step++) {
 				const at = random(2);
-				const tab = tabs[at] as Awaited<ReturnType<typeof open>>;
+				const tab = tabs[at] as Tab;
 				const block = blocks(tab.doc)[0];
-				const action = random(10);
+				const action = random(14);
 				if (action < 5 && block) {
 					const letter = String.fromCharCode(next++);
 					typed.add(letter);
@@ -289,32 +335,81 @@ describe("the kept copy", () => {
 					act(() => block.delete(where, 1));
 				} else if (action === 6) {
 					offline() ? comeBack() : lose();
-				} else if (action === 7) {
+				} else if (action === 7 && (await written())) {
 					// reloaded at any moment after the last write
-					await wait(300);
 					tab.kill();
 					const was = server.reachable;
 					server.reachable = true;
 					tabs[at] = await open();
 					if (!was) lose();
+				} else if (action === 8) {
+					snapshot ??= Y.encodeStateAsUpdate(server.doc);
+				} else if (
+					action === 9 &&
+					snapshot &&
+					random(3) === 0 &&
+					(await written())
+				) {
+					// The database goes back while no tab is open.
+					look();
+					for (const one of tabs) one.kill();
+					server = restored(snapshot);
+					snapshot = null;
+					wentBack = true;
+					for (const letter of textOf(server.doc)) brought.add(letter);
+					tabs[0] = await open();
+					tabs[1] = await open();
+				} else if (action === 10) {
+					vi.setSystemTime(Date.now() - 3_600_000);
+				} else if (action === 11) {
+					if (full) room();
+					else
+						full = vi
+							.spyOn(Storage.prototype, "setItem")
+							.mockImplementation(() => {
+								throw new DOMException("full", "QuotaExceededError");
+							});
 				}
 				await wait([20, 300, 1500][random(3)]);
+				look();
 			}
-			await wait(300);
-			for (const tab of tabs) tab.kill();
+			room();
 			comeBack();
+			await wait(40_000);
+			look();
+			for (const tab of tabs) tab.kill();
 			for (let round = 0; round < 2; round++) {
 				const last = await open();
 				await wait(40_000);
 				last.kill();
 			}
+			look();
 			const page = [...textOf(server.doc)];
+			const kept = new Set(unsentRecords(NOTE).flatMap((r) => [...r.text]));
+			// none twice
 			expect(new Set(page).size).toBe(page.length);
-			expect(page.sort()).toEqual(
-				[...typed].filter((letter) => !deleted.has(letter)).sort(),
-			);
-			expect({ ...localStorage }).toEqual({});
+			// none lost: on the server, offered to be copied, or gone with the database that was put back
+			expect(
+				[...typed].filter(
+					(letter) =>
+						!deleted.has(letter) &&
+						!page.includes(letter) &&
+						!kept.has(letter) &&
+						!had.has(letter),
+				),
+			).toEqual([]);
+			// none back, but what the old database itself brought
+			expect(
+				page.filter((letter) => deleted.has(letter) && !brought.has(letter)),
+			).toEqual([]);
+			// Without a database that went back, everything arrives and nothing stays here.
+			if (!wentBack) {
+				expect(page.sort()).toEqual(
+					[...typed].filter((letter) => !deleted.has(letter)).sort(),
+				);
+				expect({ ...localStorage }).toEqual({});
+			}
 		},
-		20_000,
+		60_000,
 	);
 });
