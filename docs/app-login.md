@@ -73,8 +73,9 @@ The gateway removes whatever a visitor sends under these names, and under those 
 - **Direct ports.** An app that is told who signed in believes the headers, so it must be reached through neod's gateway only.
   neod refuses "Tell the app" while the app's stack has a direct port, and when a port is added later it stops opening the app
   to you and says why. For a virtual machine, a device on your network and a stack with a network of its own or on the
-  host's, neod cannot see the ports: you confirm once that nothing else reaches them. It cannot see them either after a
-  deploy that failed or was stopped, until you confirm or a deploy succeeds.
+  host's, neod cannot see the ports: you confirm once that nothing else reaches them. While a deploy runs, and after one
+  that failed or was stopped, the ports it was applying count. After one that did not get as far as the containers, neod
+  cannot see the ports until a deploy succeeds or you confirm. Switching a direct port on takes your confirmation back.
 - **What runs on this server.** Every process on the server, every container with `network_mode: host` and every container
   that shares the proxy network with an app reaches it without passing neod, and could send these headers itself. Tell an
   app who signed in only if you trust what runs next to it.
