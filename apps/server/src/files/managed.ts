@@ -59,8 +59,7 @@ export async function managedFolders(
 			from: deps.storage.pathOf(name as MountName),
 			to: `${MOUNT_ROOT}/${name}`,
 		}));
-	if (stacksShown)
-		moved.push({ from: deps.env.stacksRoot, to: stacksShown });
+	if (stacksShown) moved.push({ from: deps.env.stacksRoot, to: stacksShown });
 	const shown = (path: string): string => {
 		const at = moved.find(
 			(m) => path === m.from || path.startsWith(`${m.from}/`),

@@ -31,10 +31,7 @@ test("the files service is told which shares do not answer, by their state of no
 		},
 	});
 	const storage = {
-		known: () => [
-			share("media", () => state),
-			share("nas", () => "mounted"),
-		],
+		known: () => [share("media", () => state), share("nas", () => "mounted")],
 		shareNames: () => [],
 		attention: () => [],
 		list: async () => [],
