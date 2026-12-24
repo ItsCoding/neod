@@ -525,6 +525,12 @@ export class Publishing {
 		);
 	}
 
+	/** The name of this stack that asks for sign-in with neod and leads where the name `slot` leads; null: none does. */
+	loginBeside(stackId: string, slot: string): string | null {
+		const found = this.routes.exposure(stackId, slot);
+		return found ? this.loginName(stackId, found.service, slot) : null;
+	}
+
 	async addInternal(
 		input: InternalAddInput,
 		{ allow }: { allow?: AllowOpening } = {},
@@ -603,12 +609,13 @@ export class Publishing {
 						what: `${previous.label} asks for sign-in with neod, and this takes it off the service ${previous.service}`,
 						label: previous.label,
 					};
-		if (auth !== "none") return null;
+		// a name that is switched off reaches nothing: switching it on is looked at then
+		if (auth !== "none" || !next.enabled) return null;
 		const reachesMore =
 			previous.auth !== "none" ||
 			next.service !== previous.service ||
 			next.port !== previous.port ||
-			(next.enabled && !previous.enabled);
+			!previous.enabled;
 		if (!reachesMore) return null;
 		const beside = this.loginName(stackId, next.service, previous.id);
 		return beside

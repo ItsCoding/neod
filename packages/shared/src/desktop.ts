@@ -113,5 +113,7 @@ export type ServiceProbeResult = z.infer<typeof ServiceProbeResult>;
 
 export const ServiceSetAuthInput = ServiceRouteInput.extend({
 	auth: RouteAuthChoice,
+	/** The call may open what another address asks sign-in for (the password is asked). */
+	widen: z.boolean().optional(),
 });
 export type ServiceSetAuthInput = z.infer<typeof ServiceSetAuthInput>;

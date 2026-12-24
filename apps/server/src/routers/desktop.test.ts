@@ -560,6 +560,19 @@ describe("desktop.services.setAuth", () => {
 		expect(gateway.routes()[0]?.auth).toBe("login");
 	});
 
+	test("opening an address beside one that asks for sign-in takes the owner's step", async () => {
+		const guarded = await stackRoute("notes", "notes", "neo", "aaaaaaaaaaaa");
+		const side = await stackRoute("notes", "side", "neo", "bbbbbbbbbbbb");
+		await caller().desktop.services.setAuth({
+			routeId: guarded.id,
+			auth: "login",
+		});
+		await expect(
+			caller().desktop.services.setAuth({ routeId: side.id, auth: "none" }),
+		).rejects.toThrow(/notes asks for sign-in with neod.*widen: true/s);
+		expect(gateway.routes().find((r) => r.id === side.id)?.auth).toBe("neo");
+	});
+
 	test("setting what it already is changes nothing", async () => {
 		const r = await stackRoute("notes", "notes", "neo");
 		await caller().desktop.services.setAuth({ routeId: r.id, auth: "neo" });

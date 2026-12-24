@@ -11,6 +11,7 @@ import {
 	DesktopSourcesInput,
 	defaultDesktopPrefs,
 	NeoError,
+	ownerSlotOf,
 	ServiceApp,
 	ServiceOpenInput,
 	ServiceOpenResult,
@@ -28,6 +29,7 @@ import {
 	writeDesktopPrefs,
 } from "../desktop/prefs.js";
 import type { DesktopServices } from "../desktop/service.js";
+import { assertOpeningAllowed, protectedBy } from "../gateway/routes.js";
 import { allowOpening, authedProcedure, router } from "../trpc.js";
 import { featureOn } from "./machines.js";
 import { Ok } from "./stub.js";
@@ -325,6 +327,28 @@ export const desktopRouter = router({
 				if (!route || route.owner.kind === "panel")
 					throw new NeoError("NOT_FOUND", "No such app");
 				const gateway = ctx.services.gateway;
+				if (route.auth !== input.auth && input.auth === "none") {
+					// opened beside an address that asks for sign-in: the owner's password step
+					// a stack's name that is switched off has no route, so its stack is asked as well
+					const beside =
+						protectedBy(gateway?.routes() ?? [], route.owner, route.upstream)
+							?.label ??
+						(route.owner.kind === "stack"
+							? ctx.services.publishing?.loginBeside(
+									route.owner.id,
+									ownerSlotOf(route.owner),
+								)
+							: null);
+					assertOpeningAllowed(
+						beside
+							? {
+									what: `${beside} asks for sign-in with neod, and ${route.label} would be open beside it`,
+									label: beside,
+								}
+							: null,
+						allowOpening(ctx, input.widen),
+					);
+				}
 				if (route.auth !== input.auth) {
 					try {
 						await desktop.setAuth(input.routeId, input.auth);
