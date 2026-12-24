@@ -838,6 +838,25 @@ describe("a picture that two pages use", () => {
 		expect(between).toBe(true);
 	});
 
+	test("asks for the changes of one page at a time, not of all pages", async () => {
+		const t = await withFiles();
+		const { id } = await t.owner();
+		t.env.seed([p("one")]);
+		t.env.seed([p("two")]);
+		const asked = vi.spyOn(t.env.db.$client, "prepare");
+		await keepSharedFiles(
+			{ db: t.env.db, store: t.env.app.store },
+			new Set([id]),
+			new Set([id]),
+		);
+		const numbers = asked.mock.calls
+			.map(([sql]) => sql)
+			.filter((sql) => /from "note_(update|snapshot)"/.test(sql));
+		expect(numbers.length).toBeGreaterThan(0);
+		expect(numbers.filter((sql) => !sql.includes("where"))).toEqual([]);
+		asked.mockRestore();
+	});
+
 	test("sees a picture that came into a page after that page was looked through", async () => {
 		const t = await withFiles();
 		const { id, info } = await t.owner();
