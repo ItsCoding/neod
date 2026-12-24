@@ -274,6 +274,7 @@ describe("a value is found in every usual shape of a secret file", () => {
 	test.each<[string, string, string]>([
 		["a number", "PIN=4821", "4821"],
 		["a longer number", "DOOR_PIN=93481277", "93481277"],
+		["short, of both cases and a digit", "DOOR=jaUuvysy9", "jaUuvysy9"],
 		["a word", "DB_PASSWORD=sunflower", "sunflower"],
 		["a short one", "password: ab12", "ab12"],
 		["camelCase", '{"clientSecret":"sunflower"}', "sunflower"],

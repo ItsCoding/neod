@@ -92,6 +92,8 @@ function isOrdinary(value: string): boolean {
 	// (a long number may be a token; a time and an amount are shorter, or have signs in them)
 	if (/^[+-]?[\d._:,/-]+$/.test(value)) return !/\d{9}/.test(value);
 	if (isPlace(value)) return true;
+	// `jaUuvysy9`: words run together do not end in a number
+	if (/[a-z][A-Z][a-z]+\d/.test(value)) return false;
 	const pieces = piecesOf(value);
 	return pieces.length <= 3 && pieces.every(isWord);
 }

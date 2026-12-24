@@ -151,6 +151,7 @@ Cutting by value and by name **finds much, not everything**. What still goes to 
 - What a command prints that reads other places by itself (a script, a test run, `make`, `docker compose logs`) is judged by
   the words of the command only. The same holds for a file that was copied into the project: it is the project's then.
 - The rules look at the files and links as they are when the row is sent, moments after the command ran.
+- The rules read commands as people and Claude write them. They are no fence against a program written to get around them.
 
 Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a
 second time on neod. **This finds much, not everything.** A secret with no known shape, no name next to it and in no secret
