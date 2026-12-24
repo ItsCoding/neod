@@ -247,8 +247,12 @@ export function registerVolumeFileRoute(
 					);
 				}
 				audit(session, ip, action, held);
-				if (left.signal.aborted) download.abort();
-				else reply.raw.once("close", () => download.abort());
+				// a caller that has left is not sent a stream that is already broken off
+				if (left.signal.aborted) {
+					download.abort();
+					return reply;
+				}
+				reply.raw.once("close", () => download.abort());
 				reply.headers(
 					shown
 						? previewHeaders(

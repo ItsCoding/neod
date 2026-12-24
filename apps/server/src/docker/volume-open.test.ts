@@ -15,7 +15,6 @@ import {
 	createMockDocker,
 	type DockerDriver,
 	type MockDocker,
-	type MockVolumeFiles,
 } from "@neo/host";
 import {
 	NeoError,
@@ -23,6 +22,7 @@ import {
 	TRANSPORT_REFUSED_MESSAGE,
 	VOLUME_FILES,
 } from "@neo/shared";
+import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Policy, PRESET, writePolicy } from "../access/policy.js";
@@ -63,7 +63,7 @@ const SVG =
 	'<svg xmlns="http://www.w3.org/2000/svg"><script>x()</script></svg>';
 const PDF = "%PDF-1.4 a small one %%EOF";
 
-const contents: MockVolumeFiles = {
+const contents: Parameters<MockDocker["setVolumeFiles"]>[1] = {
 	"/notes.txt": "plain notes",
 	"/exact.txt": "a".repeat(2 * MIB),
 	"/over.txt": "a".repeat(2 * MIB + 1),
@@ -96,6 +96,7 @@ let now: number;
 let network: "lan" | "tailscale" | "internet";
 let peerAddress: string;
 let idleMs: number | undefined;
+let routeConfig: { ownCsp?: boolean } | undefined;
 /** What the reading container does instead of the mock's, when a test sets it. */
 let readVolume: DockerDriver["readVolume"] | undefined;
 let volumes: VolumeFiles;
@@ -187,6 +188,9 @@ beforeEach(async () => {
 	} as unknown as Context;
 	caller = appRouter.createCaller(base);
 	app = Fastify();
+	app.addHook("onRoute", (route) => {
+		routeConfig = route.config as typeof routeConfig;
+	});
 	registerVolumeFileRoute(app, {
 		db,
 		clock: () => now,
@@ -507,6 +511,11 @@ describe("showing a picture", () => {
 		expect(res.rawPayload).toEqual(PNG);
 		expect((await get(ticket)).statusCode).toBe(404);
 		expect(rows()).toEqual([["volume.files.open", "v:/photo.png"]]);
+	});
+
+	// without `ownCsp` the app-wide hook would put the panel's policy, which allows its scripts, over the sandbox
+	test("the route keeps its own content policy in the app", () => {
+		expect(routeConfig?.ownCsp).toBe(true);
 	});
 
 	test("an SVG goes out as a picture in a sandbox, as own files do", async () => {
@@ -853,6 +862,90 @@ describe("how many readers run, and for how long", () => {
 		const one = await open(ticket);
 		await vi.waitFor(() => expect(held.started).toBe(1));
 		one.leave();
+		await vi.waitFor(() => expect(held.killed).toBe(1));
+	});
+});
+
+// The calls are mutations: their request has been read in full long before the answer, and that must not count as leaving.
+describe("opening and copying over real HTTP", () => {
+	let http: FastifyInstance;
+	beforeEach(async () => {
+		http = Fastify();
+		await http.register(fastifyTRPCPlugin, {
+			prefix: "/trpc",
+			trpcOptions: { router: appRouter, createContext: () => base },
+		});
+		await http.listen({ port: 0, host: "127.0.0.1" });
+	});
+	afterEach(async () => {
+		http.server.closeAllConnections();
+		await http.close();
+	});
+	const post = (name: string, input: unknown, signal?: AbortSignal) => {
+		const { port } = http.server.address() as { port: number };
+		return fetch(`http://127.0.0.1:${port}/trpc/docker.volumes.files.${name}`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(input),
+			...(signal ? { signal } : {}),
+		});
+	};
+	const into = { dir: "/home", name: "copy.txt" };
+
+	test("a text is opened and a file is copied while the caller stays", async () => {
+		// a reader that answers a moment later, as a container does: the request's body is long read by then
+		readVolume = (spec) => {
+			const child = docker.readVolume(spec);
+			const stdout = new PassThrough();
+			setTimeout(() => (child.stdout as PassThrough).pipe(stdout), 100);
+			return { ...child, stdout };
+		};
+		const text = await post("openText", file("/notes.txt"));
+		expect((await text.json()).result.data).toEqual({
+			kind: "text",
+			content: "plain notes",
+			size: 11,
+		});
+		const copied = await post("copyOut", { ...file("/notes.txt"), ...into });
+		expect((await copied.json()).result.data).toEqual({
+			name: "copy.txt",
+			size: 11,
+		});
+		expect(home()).toEqual(["copy.txt"]);
+	});
+
+	test("a browser that leaves during a copy stops the container and leaves nothing", async () => {
+		const { held, start } = holding("NEOVOL1 FILE 1000 1 1 1\nabc");
+		readVolume = start;
+		const leave = new AbortController();
+		const request = post(
+			"copyOut",
+			{ ...file("/notes.txt"), ...into },
+			leave.signal,
+		).catch(() => undefined);
+		await vi.waitFor(() => expect(home()).toHaveLength(1));
+		expect(held.killed).toBe(0);
+		leave.abort();
+		await request;
+		await vi.waitFor(() => expect(held.killed).toBe(1));
+		await vi.waitFor(() => expect(home()).toEqual([]));
+		await vi.waitFor(() =>
+			expect(rows()).toEqual([
+				["volume.files.copy.failed", "v:/notes.txt -> /home/copy.txt"],
+			]),
+		);
+	});
+
+	test("a browser that leaves while a text is read stops the container", async () => {
+		const { held, start } = holding("NEOVOL1 FILE 10 1 1 1\nabc");
+		readVolume = start;
+		const leave = new AbortController();
+		const request = post("openText", file("/notes.txt"), leave.signal).catch(
+			() => undefined,
+		);
+		await vi.waitFor(() => expect(held.started).toBe(1));
+		leave.abort();
+		await request;
 		await vi.waitFor(() => expect(held.killed).toBe(1));
 	});
 });
