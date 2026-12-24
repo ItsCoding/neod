@@ -288,7 +288,7 @@ async function collect(
 		onMachines,
 	}: {
 		stackFiles?: boolean;
-		onMachines?: (list: { uuid?: string }[]) => void;
+		onMachines?: (list: { name: string; uuid?: string }[]) => void;
 	} = {},
 ): Promise<Found[]> {
 	const found: Found[] = [];
@@ -1135,12 +1135,12 @@ export async function usedFolders(deps: WhereDeps): Promise<UsedFolder[]> {
 		});
 
 	// everything that is written somewhere
-	/** The machines of this server that exist, when that can be told. */
-	let machines: Set<string> | null = null;
+	/** The machines of this server that exist (name to uuid), when that can be told. */
+	let machines: Map<string, string> | null = null;
 	const written = await collect(deps, {
 		onMachines: (list) => {
 			if (list.every((m) => m.uuid))
-				machines = new Set(list.map((m) => m.uuid as string));
+				machines = new Map(list.map((m) => [m.name, m.uuid as string]));
 		},
 	});
 	for (const found of written) {
@@ -1263,11 +1263,11 @@ async function sizesOf(
  *   - the backup of a stack copies its project folder, one of those below `/srv/stacks` unless it was made from a folder;
  *   - the backup of a machine copies its disks and definition, not the other files below `/var/lib/libvirt`.
  * Without a repository only machines are backed up. A folder that only holds backups is in none; anything else is not known,
- * and so is a folder that a folder backup leaves out while a stack or a machine uses it: their own backups may hold it.
+ * and so is a folder that a folder backup leaves out while a stack or a machine uses it whose own backup runs: it may hold it.
  */
 function coverageOf(
 	deps: WhereDeps,
-	machines: ReadonlySet<string> | null,
+	machines: ReadonlyMap<string, string> | null,
 ): (path: string, fixed: boolean, users: UsedFolder["users"]) => BackedUp {
 	const { db } = deps;
 	const stacksRoot = normal(deps.env.stacksRoot);
@@ -1311,6 +1311,21 @@ function coverageOf(
 		}
 		return held;
 	};
+	/** The apps of this server whose own backup runs. */
+	const backedUpStacks =
+		docker.target && docker.initialised
+			? db
+					.select()
+					.from(stack)
+					.all()
+					.filter(
+						(s) =>
+							s.box === "local" &&
+							s.deployedRev !== null &&
+							stackBackupOn(docker, new ItemStore(db).overlay(s.id)),
+					)
+			: [];
+	const schedules = new BackupStore(db).enabledSchedules();
 	const stacksHeld = (): BackedUp => {
 		if (neoOn) return "yes";
 		const configs = new Map(
@@ -1320,22 +1335,20 @@ function coverageOf(
 				.all()
 				.map((r) => [r.stackId, StackBackupConfig.safeParse(r.config).data]),
 		);
-		const on =
-			docker.target &&
-			docker.initialised &&
-			db
-				.select()
-				.from(stack)
-				.all()
-				.some(
-					(s) =>
-						s.box === "local" &&
-						s.deployedRev !== null &&
-						ownFolderBelow(s) &&
-						stackBackupOn(docker, new ItemStore(db).overlay(s.id)) &&
-						stackBackupProjectDir(configs.get(s.id) ?? null),
-				);
+		const on = backedUpStacks.some(
+			(s) =>
+				ownFolderBelow(s) && stackBackupProjectDir(configs.get(s.id) ?? null),
+		);
 		return on ? "partly" : "no";
+	};
+	/** Whether the app or the machine has a backup of its own that runs. */
+	const ownBackupOn = (user: UsedFolder["users"][number]): boolean => {
+		if (user.type === "stack")
+			return backedUpStacks.some((s) => s.name === user.name);
+		if (user.type !== "machine") return false;
+		// which machine a schedule is for cannot be told: any of them may be this one's
+		if (!machines) return schedules.length > 0;
+		return schedules.some((m) => m.uuid === machines.get(user.name));
 	};
 	const fixedHeld = (path: string): BackedUp => {
 		if (path === "/var/lib/neo" || path === "/etc/neo")
@@ -1344,13 +1357,12 @@ function coverageOf(
 		if (path === "/var/lib/libvirt") {
 			// a machine of the second computer has its disks there
 			const away = db.select().from(boxMachine).all();
-			return new BackupStore(db)
-				.enabledSchedules()
-				.some(
-					(m) =>
-						machines?.has(m.uuid) !== false &&
-						!away.some((box) => box.machines.includes(m.uuid)),
-				)
+			const here = machines && new Set(machines.values());
+			return schedules.some(
+				(m) =>
+					here?.has(m.uuid) !== false &&
+					!away.some((box) => box.machines.includes(m.uuid)),
+			)
 				? "partly"
 				: "no";
 		}
@@ -1364,11 +1376,7 @@ function coverageOf(
 			return own === "no" ? (held ?? "no") : own;
 		}
 		// the backup of the app or the machine that uses it may hold what a folder backup leaves out
-		if (
-			held === "no" &&
-			users.some((u) => u.type === "stack" || u.type === "machine")
-		)
-			return "unknown";
+		if (held === "no" && users.some(ownBackupOn)) return "unknown";
 		if (held) return held;
 		if (users.length > 0 && users.every((u) => u.type === "backup"))
 			return "no";

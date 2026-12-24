@@ -905,25 +905,57 @@ describe("usedFolders", () => {
 			expect(await held(join(base, "stacks"))).toBe("no");
 		});
 
-		// The backup of the app or the machine may hold what the folder backup leaves out.
-		test("a folder left out by its name is not said to be in no backup while an app or a machine uses it", async () => {
-			repository(true);
+		/** An app and a machine on folders that the folder backup leaves out by their names. */
+		const leftOut = async () => {
 			neod(false);
 			await addFolderBackup(db, "Home", ["/home/user"], ["appdata", "vms"]);
 			seedStack("web", "aaaaaaaaaaaa", "volumes:\n  - /home/user/appdata:/d\n");
-			const folders = await usedFolders(
-				deps({
-					machines: {
-						list: async () => [
-							{ name: "vm1", disks: ["/home/user/vms/a.qcow2"] },
-						],
-					},
-				}),
+			db.update(stack).set({ deployedRev: 1 }).run();
+			const read = async () => {
+				const folders = await usedFolders(
+					deps({
+						machines: {
+							list: async () => [
+								{
+									uuid: "uuid-vm1",
+									name: "vm1",
+									disks: ["/home/user/vms/a.qcow2"],
+								},
+							],
+						},
+					}),
+				);
+				return ["/home/user/appdata", "/home/user/vms"].map(
+					(path) => folders.find((f) => f.path === path)?.backedUp,
+				);
+			};
+			return read;
+		};
+
+		// The backup of the app or the machine may hold what the folder backup leaves out.
+		test("a folder left out by its name is not said to be in no backup while the backup of its app or machine runs", async () => {
+			repository(true);
+			const read = await leftOut();
+			new BackupStore(db).saveSchedule(
+				"uuid-vm1",
+				{
+					enabled: true,
+					at: "03:00",
+					days: [],
+					target: { mount: "nas", folder: "vms" },
+					encryptFirmware: false,
+					excludeDisks: [],
+				} as Parameters<BackupStore["saveSchedule"]>[1],
+				DEFAULT_DOCKER_BACKUP.retention,
+				1,
 			);
-			const of = (path: string) =>
-				folders.find((f) => f.path === path)?.backedUp;
-			expect(of("/home/user/appdata")).toBe("unknown");
-			expect(of("/home/user/vms")).toBe("unknown");
+			expect(await read()).toEqual(["unknown", "unknown"]);
+		});
+
+		test("it is said to be in no backup when the app and the machine have none that runs", async () => {
+			repository(false);
+			const read = await leftOut();
+			expect(await read()).toEqual(["no", "no"]);
 		});
 
 		test("a folder backup that leaves something out holds a part", async () => {
