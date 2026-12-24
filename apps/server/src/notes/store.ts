@@ -400,7 +400,11 @@ export function createNotesStore(
 						parentId: databaseId,
 						kind: "page",
 						title: clean,
-						sort: nextSort(tx, databaseId),
+						// Asked of the table: reading all the pages before for each of 1,000 new ones takes seconds.
+						sort:
+							tx.get<{ s: number }>(
+								sql`select coalesce(max(sort) + 1, 0) as s from note where parent_id = ${databaseId} and trashed_at is null`,
+							)?.s ?? 0,
 						createdAt: now,
 						updatedAt: now,
 					})
