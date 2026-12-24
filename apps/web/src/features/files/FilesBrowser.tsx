@@ -392,8 +392,9 @@ export function FilesBrowser({
 	}>();
 	const [dragging, setDragging] = useState(false);
 	const dirty = useRef(false);
-	// In a machine each folder of the tree is an ssh sign-in: its tree stays folded until the person unfolds it.
-	const foldedTree = target?.kind === "machine";
+	// In a machine or on a server each folder of the tree is a call over ssh: its tree stays folded until the person
+	// unfolds it.
+	const foldedTree = !mine;
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(
 		() => new Set(foldedTree ? [] : ancestorsOf(start ?? "/")),
 	);
@@ -418,6 +419,16 @@ export function FilesBrowser({
 		},
 		[queryClient, api],
 	);
+	/**
+	 * "Refresh". Nothing else reads a machine's or a server's files again, so there it reads every folder on screen, the
+	 * tree's too, and a home folder that failed.
+	 */
+	const refresh = (dir: string) => {
+		if (mine) return void refreshDir(dir);
+		changed.current?.();
+		if (home.isError) void home.refetch();
+		void queryClient.invalidateQueries({ queryKey: api.key("list") });
+	};
 	// Zips that were just uploaded and not yet asked about (one question at a time). Folder uploads never ask.
 	const [zips, setZips] = useState<{ dir: string; name: string }[]>([]);
 	const uploads = useUploads({
@@ -1391,7 +1402,7 @@ export function FilesBrowser({
 				root={root}
 				rootLabel={rootLabel}
 				onOpen={go}
-				onRefresh={(dir) => void refreshDir(dir)}
+				onRefresh={refresh}
 				crumbDrag={crumbDrag}
 				goToField={
 					goingTo && current !== undefined ? (
@@ -1419,8 +1430,8 @@ export function FilesBrowser({
 				badge={badge}
 				onCopyPath={() => current !== undefined && copyPathOf(current)}
 				onShowTree={() => {
-					// asking for the tree is unfolding it
-					unfoldTree();
+					// asking for a tree that is folded from the top is unfolding it; what the person folded since stays folded
+					if (foldedTree && !expanded.has("/")) unfoldTree();
 					setTreeOpen(true);
 				}}
 				folderActions={folderActions}
