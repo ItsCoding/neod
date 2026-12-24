@@ -1778,6 +1778,54 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 		expect(stackRoutes()).toHaveLength(1);
 	});
 
+	test("an edit does not switch on a sign-in that would let guests in, and stores nothing of it", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog", { label: "docs", auth: "neo" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes()[0]?.auth === "neo", "the route");
+		h.db
+			.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		giveAccess(
+			h.db,
+			h.now.value,
+			"guest",
+			stackRoutes()[0] as GatewayRoute,
+			{},
+		);
+		const stored = () =>
+			h.db
+				.select()
+				.from(stackExposure)
+				.where(eq(stackExposure.stackId, id))
+				.get();
+		const before = stored();
+		const refused = () =>
+			expect(
+				editName("blog", { auth: "login", label: "papers" }),
+			).rejects.toThrow(/guests you gave this address get in/);
+
+		await refused();
+		expect(stored()).toEqual(before);
+		expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
+		// switched off there is no route that would refuse it, and switched on again it would be made with the sign-in
+		await editName("blog", { enabled: false });
+		await refused();
+		await editName("blog", { enabled: true });
+		await waitFor(() => stackRoutes().length === 1, "the route again");
+		expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
+	});
+
 	test("a name that leads elsewhere is taken from its guests, a renamed one is not", async () => {
 		await make("blog");
 		await addName("blog", { label: "docs" });

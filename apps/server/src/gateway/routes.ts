@@ -140,7 +140,7 @@ export function assertStaysProtected(
  * A desktop-only address that guests were given does not take a sign-in by the way either: that would let them in. The way
  * is the one above, the call that carries the password step.
  */
-function assertNoGuestsLetIn(
+export function assertNoGuestsLetIn(
 	db: Db,
 	owner: RouteOwner,
 	stored: string,

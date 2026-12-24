@@ -39,6 +39,7 @@ import {
 import {
 	type AllowOpening,
 	askedOnce,
+	assertNoGuestsLetIn,
 	assertOpeningAllowed,
 	assertStaysProtected,
 	labelHolders,
@@ -710,6 +711,12 @@ export class Publishing {
 		const previous = this.nameRow(row.id, input.id);
 		// before anything is written: a name that is switched off has no route that would refuse it later
 		assertStaysProtected(previous.auth, input.auth);
+		assertNoGuestsLetIn(
+			this.d.db,
+			ownerOf(row.id, previous.id),
+			previous.auth,
+			input.auth,
+		);
 		if (input.auth === "login") await this.assertLoginOffered(previous.auth);
 		const next = {
 			label: input.label ?? previous.label,
