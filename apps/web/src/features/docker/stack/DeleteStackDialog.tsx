@@ -27,6 +27,7 @@ export function DeleteStackDialog({
 	name,
 	source,
 	ownFolder,
+	far,
 	open,
 	onOpenChange,
 	onDeleted,
@@ -35,6 +36,8 @@ export function DeleteStackDialog({
 	source: "inline" | "directory" | "git";
 	/** The stack's `ownFolder`: a directory stack whose folder is neo's own (a detached stack) may have it deleted too. */
 	ownFolder?: boolean | undefined;
+	/** The other box the stack is on. */
+	far?: { name: string; removed: boolean } | undefined;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	onDeleted: () => void;
@@ -42,6 +45,9 @@ export function DeleteStackDialog({
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const folderIsNeos = source !== "directory" || ownFolder === true;
+	const label = far ? `${name} on ${far.name}` : name;
+	// nothing can be done on a removed computer: its containers and volumes stay where they are
+	const gone = far?.removed === true;
 	const [typed, setTyped] = useState("");
 	const [removeVolumes, setRemoveVolumes] = useState(false);
 	const [removeProjectDir, setRemoveProjectDir] = useState(false);
@@ -58,11 +64,13 @@ export function DeleteStackDialog({
 		void queryClient.invalidateQueries({ queryKey: stacksKey });
 		void queryClient.invalidateQueries({ queryKey: volumesKey });
 		queryClient.removeQueries({ queryKey: stackDetailKey(name) });
-		toast(`${name} deleted`, {
+		toast(`${label} deleted`, {
 			kind: "success",
-			sub: removeVolumes
-				? "Containers and volumes removed"
-				: "Volumes were kept",
+			sub: gone
+				? "Only what neod kept of it"
+				: removeVolumes
+					? "Containers and volumes removed"
+					: "Volumes were kept",
 		});
 		onOpenChange(false);
 		onDeleted();
@@ -94,7 +102,7 @@ export function DeleteStackDialog({
 				if (running) return;
 				onOpenChange(next);
 			}}
-			title={`Delete ${name}?`}
+			title={`Delete ${label}?`}
 			icon="trash"
 			tone="bad"
 			size="sm"
@@ -118,17 +126,30 @@ export function DeleteStackDialog({
 		>
 			<div className="stack-16">
 				<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-					This stops and removes the containers of <b>{name}</b> and deletes its
-					stored settings, environment and public hostnames.
+					{gone ? (
+						<>
+							That computer is not one of your computers any more. neod deletes
+							what it keeps of <b>{name}</b>; nothing on that computer is
+							removed.
+						</>
+					) : (
+						<>
+							This stops and removes the containers of <b>{name}</b>
+							{far ? ` on ${far.name}` : ""} and deletes its stored settings,
+							environment and public hostnames.
+						</>
+					)}
 				</p>
-				<Checkbox
-					name="delete-volumes"
-					label="Also delete its volumes"
-					desc="This deletes the stack's data and cannot be undone. Bind mounts on the host are never touched."
-					checked={removeVolumes}
-					onChange={(e) => setRemoveVolumes(e.target.checked)}
-				/>
-				{folderIsNeos ? (
+				{gone ? null : (
+					<Checkbox
+						name="delete-volumes"
+						label="Also delete its volumes"
+						desc="This deletes the stack's data and cannot be undone. Bind mounts on the host are never touched."
+						checked={removeVolumes}
+						onChange={(e) => setRemoveVolumes(e.target.checked)}
+					/>
+				)}
+				{gone ? null : folderIsNeos ? (
 					<Checkbox
 						name="delete-dir"
 						label="Also delete the project folder"

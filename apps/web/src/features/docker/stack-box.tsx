@@ -1,0 +1,153 @@
+import type { Stack } from "@neo/shared";
+import { useQuery } from "@tanstack/react-query";
+import { BoxChip } from "@/components/BoxChip";
+import type { StatusKind } from "@/components/ui/status-dot";
+import {
+	BUSY_TEXT,
+	isAway,
+	isCutOff,
+	stateBadge,
+} from "@/features/docker/format";
+import { revisionsKey } from "@/features/docker/queries";
+import type { MachineBoxes } from "@/features/machines/useMachineBoxes";
+import { formatTime } from "@/lib/format";
+import { trpcClient } from "@/lib/trpc";
+
+// What is shown of a stack that is on a second box. A stack of this server has no `box`: nothing here changes it.
+
+/** The box of a stack as its screens name it; undefined for a stack of this server. */
+export function stackBox(
+	stack: { box?: string; offlineSince?: number },
+	boxes: MachineBoxes,
+) {
+	if (!stack.box) return undefined;
+	const box = boxes.byId.get(stack.box);
+	// the boxes were read and this one is not among them
+	const removed = !box && boxes.local !== undefined;
+	const name =
+		box?.name ?? (removed ? "a computer that was removed" : "another computer");
+	return {
+		id: stack.box,
+		box,
+		name,
+		thisName: boxes.local?.name ?? "this server",
+		removed,
+		/** Why nothing can be asked of it now. */
+		away: removed
+			? "That computer is not one of your computers any more."
+			: stack.offlineSince === undefined
+				? undefined
+				: box?.link === "mismatch"
+					? `${name} is being updated.`
+					: `${name} is offline.`,
+	};
+}
+
+/** A stack's name as a message says it: with its box when it is not on this server. */
+export const onStackBox = (
+	stack: { name: string; box?: string },
+	boxes: MachineBoxes,
+): string => {
+	const far = stackBox(stack, boxes);
+	return far ? `${stack.name} on ${far.name}` : stack.name;
+};
+
+/** The chip of a stack's box. Nothing with one box. */
+export function StackBoxChip({
+	stack,
+	boxes,
+	large,
+}: {
+	stack: { box?: string };
+	boxes: MachineBoxes;
+	large?: boolean;
+}) {
+	const far = stackBox(stack, boxes);
+	if (far)
+		return (
+			<BoxChip
+				name={far.removed ? "removed computer" : far.name}
+				color={far.box?.color ?? "gray"}
+				large={large}
+			/>
+		);
+	const local = boxes.multi ? boxes.byId.get("local") : undefined;
+	return local ? (
+		<BoxChip name={local.name} color={local.color} large={large} />
+	) : null;
+}
+
+/** What a stack's status reads: the box's state first, then a cut off deploy, then its own. */
+export function stackStatus(
+	stack: Stack,
+	boxes: MachineBoxes,
+	cutAt?: string,
+): {
+	kind: StatusKind;
+	label: string;
+	sub?: string | undefined;
+	asleep?: boolean | undefined;
+	pending?: boolean;
+} {
+	const far = stackBox(stack, boxes);
+	if (far?.removed) return { kind: "stopped", label: "Computer removed" };
+	if (far && isAway(stack)) {
+		if (stack.busy)
+			return {
+				kind: "info",
+				label: `Waiting for ${far.name}`,
+				sub: stack.busy.op === "deploy" ? "deploy was running" : undefined,
+				pending: true,
+			};
+		const link = far.box?.link;
+		if (link === "mismatch") return { kind: "warn", label: "Being updated" };
+		if (link === "refused") return { kind: "warn", label: "Not connected" };
+		return {
+			kind: "stopped",
+			label: "Offline",
+			sub: `since ${formatTime(stack.offlineSince ?? 0)}`,
+		};
+	}
+	if (stack.busy)
+		return { kind: "info", label: BUSY_TEXT[stack.busy.op], pending: true };
+	if (isCutOff(stack))
+		return { kind: "warn", label: "Deploy cut off", sub: cutAt };
+	const badge = stateBadge(stack.state, stack.sleep);
+	return {
+		...badge,
+		sub:
+			stack.state === "crashloop"
+				? `${stack.restarts10m} restarts`
+				: stack.pendingApproval
+					? "needs review"
+					: undefined,
+	};
+}
+
+/**
+ * Where a cut off deploy stopped, from the note of its revision. Read only for a stack that has one. `title` is the sentence
+ * without the advice; `at` the short form for a list.
+ */
+export function useCutOff(stack: Stack, boxes: MachineBoxes) {
+	const cut = isCutOff(stack);
+	const revisions = useQuery({
+		queryKey: revisionsKey(stack.name),
+		queryFn: () =>
+			trpcClient.stacks.revisions.query({ name: stack.name, limit: 50 }),
+		enabled: cut,
+	});
+	if (!cut) return undefined;
+	const rev = stack.lastDeploy?.rev;
+	const note = revisions.data?.find((r) => r.rev === rev)?.note ?? "";
+	const step = note.match(/«([^»]*)»/)?.[1];
+	const at = step
+		? `at “${step}”`
+		: note.includes("before it started")
+			? "before it started"
+			: undefined;
+	const name = stackBox(stack, boxes)?.name ?? "another computer";
+	return {
+		at,
+		title: `The deploy of ${stack.name} on ${name} was cut off${at ? ` ${at}` : ""}`,
+	};
+}

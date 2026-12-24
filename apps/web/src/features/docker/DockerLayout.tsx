@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusDot } from "@/components/ui/status-dot";
 import { NoBuildContext } from "@/features/docker/boxes";
+import { isAway, isCutOff } from "@/features/docker/format";
 import { PublicUrlsDialog } from "@/features/docker/PublicUrlsDialog";
 import {
 	useContainers,
@@ -73,20 +74,25 @@ function subtitleOf(
 	containerCount: number | undefined,
 	offline: string[],
 ) {
-	const restarting = stacks.filter((s) => s.state === "crashloop").length;
-	const stopped = stacks.filter((s) => s.state === "stopped").length;
+	// nothing is known of a stack whose box is away
+	const known = stacks.filter((s) => !isAway(s));
+	const restarting = known.filter((s) => s.state === "crashloop").length;
+	const stopped = known.filter((s) => s.state === "stopped").length;
+	const cutOff = known.filter(isCutOff).length;
 	const lead = `${stacks.length} stack${stacks.length === 1 ? "" : "s"}${
 		containerCount !== undefined ? ` · ${containerCount} containers` : ""
 	}`;
 	const tail = restarting
 		? `${restarting} restarting`
-		: offline.length
-			? `${offline.join(", ")} offline`
-			: stopped
-				? `${stopped} stopped`
-				: stacks.length
-					? "all running"
-					: "";
+		: cutOff
+			? `${cutOff} need${cutOff === 1 ? "s" : ""} attention`
+			: offline.length
+				? `${offline.join(", ")} offline`
+				: stopped
+					? `${stopped} stopped`
+					: stacks.length
+						? "all running"
+						: "";
 	return {
 		lead,
 		tail,

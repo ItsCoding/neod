@@ -15,10 +15,13 @@ import { trpcClient } from "@/lib/trpc";
 /** Copies an inline stack (compose file, tags and plain variables; secrets are never copied) under a new name, not deployed. */
 export function DuplicateDialog({
 	stack,
+	onBox,
 	open,
 	onOpenChange,
 }: {
 	stack: Stack;
+	/** The name of the other box the stack is on: the copy is made there. */
+	onBox?: string | undefined;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 }) {
@@ -48,6 +51,7 @@ export function DuplicateDialog({
 			await trpcClient.stacks.create.mutate({
 				opId: crypto.randomUUID(),
 				name: parsed.data,
+				...(stack.box ? { box: stack.box } : {}),
 				source: { kind: "inline" },
 				compose: compose.text,
 				tags: stack.tags,
@@ -83,7 +87,7 @@ export function DuplicateDialog({
 		<Dialog
 			open={open}
 			onOpenChange={onOpenChange}
-			title={`Duplicate ${stack.name}`}
+			title={`Duplicate ${stack.name}${onBox ? ` on ${onBox}` : ""}`}
 			subtitle="Copies the compose file and the plain variables"
 			icon="copy"
 			size="sm"

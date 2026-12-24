@@ -10,26 +10,37 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { Input } from "@/components/ui/fields";
 import { RetryButton } from "@/components/ui/retry-button";
 import { Segmented } from "@/components/ui/segmented";
+import { DockerBoxFilter, useBoxFilter } from "@/features/docker/boxes";
 import { useDockerData } from "@/features/docker/DockerLayout";
-import { needsAttention, stackHref } from "@/features/docker/format";
+import {
+	isAway,
+	isCutOff,
+	needsAttention,
+	stackHref,
+} from "@/features/docker/format";
 import { useImages } from "@/features/docker/queries";
 import { StackCards } from "@/features/docker/StackCards";
 import { useStackMenu } from "@/features/docker/StackMenu";
 import { StacksTable } from "@/features/docker/StacksTable";
+import { onStackBox, useCutOff } from "@/features/docker/stack-box";
 import { useStackAction } from "@/features/docker/useStacks";
+import { AwayBoxes } from "@/features/machines/MachineBox";
+import {
+	type MachineBoxes,
+	useMachineBoxes,
+} from "@/features/machines/useMachineBoxes";
 import { useNow } from "@/features/machines/useMachines";
 import { useWideLayout } from "@/features/native/app-host";
 import { useHostInfo } from "@/lib/host";
 
 type Filter = "all" | "running" | "attention" | "stopped";
 
+// a stack whose box is away is neither running nor stopped: nothing is known of it
 const matchesFilter = (s: Stack, filter: Filter) =>
 	filter === "all" ||
-	(filter === "running"
-		? s.state === "running"
-		: filter === "attention"
-			? needsAttention(s)
-			: s.state === "stopped");
+	(filter === "attention"
+		? needsAttention(s)
+		: !isAway(s) && s.state === (filter === "running" ? "running" : "stopped"));
 
 const matchesQuery = (s: Stack, query: string) => {
 	const needle = query.trim().toLowerCase();
@@ -47,11 +58,49 @@ const matchesQuery = (s: Stack, query: string) => {
 		.includes(needle);
 };
 
+function CutAlert({
+	stack,
+	boxes,
+	onDeploy,
+}: {
+	stack: Stack;
+	boxes: MachineBoxes;
+	onDeploy: (name: string) => void;
+}) {
+	const cut = useCutOff(stack, boxes);
+	if (!cut) return null;
+	return (
+		<Banner
+			kind="warn"
+			title={cut.title}
+			action={
+				<div className="dkr-alert-a">
+					<Button size="sm" asChild>
+						<NavLink href={stackHref(stack.name)}>Open stack</NavLink>
+					</Button>
+					<Button
+						size="sm"
+						variant="primary"
+						icon="rocket"
+						onClick={() => onDeploy(stack.name)}
+					>
+						Deploy again
+					</Button>
+				</div>
+			}
+		>
+			Nothing was retried. Deploy again, or roll back to the last good version.
+		</Banner>
+	);
+}
+
 function CrashAlert({
 	stack,
+	boxes,
 	onRestart,
 }: {
 	stack: Stack;
+	boxes: MachineBoxes;
 	onRestart: (s: Stack) => void;
 }) {
 	const restarting = stack.busy?.op === "restart";
@@ -64,7 +113,7 @@ function CrashAlert({
 				<Icon name="alert-triangle" />
 			</span>
 			<div className="dkr-alert-t">
-				<h2>{stack.name} is crash looping</h2>
+				<h2>{onStackBox(stack, boxes)} is crash looping</h2>
 				<p>
 					<b>{stack.containers.total - stack.containers.up}</b> of{" "}
 					{stack.containers.total} containers are down and restarted{" "}
@@ -125,6 +174,8 @@ export function StacksPage() {
 	const now = useNow();
 	const act = useStackAction();
 	const menu = useStackMenu();
+	const boxes = useMachineBoxes();
+	const { filter: box, setFilter: setBox, inFilter } = useBoxFilter(boxes);
 	const [filter, setFilter] = useState<Filter>("all");
 	const [tag, setTag] = useState("all");
 	const [query, setQuery] = useState("");
@@ -142,15 +193,18 @@ export function StacksPage() {
 			stacks
 				.filter(
 					(s) =>
+						inFilter(s) &&
 						matchesFilter(s, filter) &&
 						matchesQuery(s, query) &&
 						(tag === "all" || s.tags.includes(tag)),
 				)
 				.sort((a, b) => a.name.localeCompare(b.name)),
-		[stacks, filter, query, tag],
+		[stacks, filter, query, tag, inFilter],
 	);
-	const crashing = stacks.filter((s) => s.state === "crashloop");
+	const crashing = stacks.filter((s) => s.state === "crashloop" && !isAway(s));
+	const cutOff = stacks.filter(isCutOff);
 	const clear = () => {
+		setBox("all");
 		setFilter("all");
 		setTag("all");
 		setQuery("");
@@ -199,8 +253,29 @@ export function StacksPage() {
 				</p>
 			) : null}
 			{crashing.map((s) => (
-				<CrashAlert key={s.name} stack={s} onRestart={restart} />
+				<CrashAlert key={s.name} stack={s} boxes={boxes} onRestart={restart} />
 			))}
+			{cutOff.length > 0 ? (
+				<div className="bx-away">
+					{cutOff.map((s) => (
+						<CutAlert
+							key={s.name}
+							stack={s}
+							boxes={boxes}
+							onDeploy={menu.redeploy}
+						/>
+					))}
+				</div>
+			) : null}
+			<AwayBoxes entries={stacks.filter(isAway)} boxes={boxes}>
+				{(away, count) => (
+					<>
+						Its {count === 1 ? "stack is" : `${count} stacks are`} shown the way{" "}
+						{count === 1 ? "it was" : "they were"}. You cannot start, stop or
+						open {count === 1 ? "it" : "them"} until {away.name} is back.
+					</>
+				)}
+			</AwayBoxes>
 			<div className="dkr-tools">
 				<div className="dkr-search">
 					<Input
@@ -220,6 +295,12 @@ export function StacksPage() {
 					options={filters}
 				/>
 			</div>
+			<DockerBoxFilter
+				boxes={boxes}
+				entries={stacks}
+				value={box}
+				onChange={setBox}
+			/>
 			{tags.length ? (
 				<div className="dkr-tagrow">
 					<Icon name="tag" size="sm" />
@@ -245,10 +326,11 @@ export function StacksPage() {
 					</fieldset>
 				</div>
 			) : null}
-			<div className="mt16">
+			<div className={boxes.multi ? "mt16 bx-tbl" : "mt16"}>
 				{wide ? (
 					<StacksTable
 						rows={visible}
+						boxes={boxes}
 						now={now}
 						timeZone={timeZone}
 						menu={menu.items}
@@ -258,6 +340,7 @@ export function StacksPage() {
 				) : (
 					<StackCards
 						rows={visible}
+						boxes={boxes}
 						now={now}
 						timeZone={timeZone}
 						menu={menu.items}

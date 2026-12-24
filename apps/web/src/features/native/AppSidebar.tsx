@@ -222,7 +222,12 @@ export function AppSidebar({
 					{(section.loading ? [] : section.items).map((item) => {
 						const row = (it: SidebarItem, child: boolean) => {
 							const on = it.id === active;
-							const className = clsx("nv-i", child && "nv-c", on && "on");
+							const className = clsx(
+								"nv-i",
+								child && "nv-c",
+								on && "on",
+								it.off && "is-off",
+							);
 							// What the trailing icon means, as the entry's description (its name stays the label).
 							const trailId = `${uid}-${section.id}-${it.id}-trail`;
 							const describedBy = it.trailLabel ? trailId : undefined;

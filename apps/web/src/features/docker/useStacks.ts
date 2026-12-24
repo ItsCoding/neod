@@ -1,4 +1,10 @@
-import type { Stack, StackDetail, StackName, StacksEvent } from "@neo/shared";
+import type {
+	BoxView,
+	Stack,
+	StackDetail,
+	StackName,
+	StacksEvent,
+} from "@neo/shared";
 import {
 	type QueryClient,
 	useQuery,
@@ -12,6 +18,7 @@ import {
 	stacksKey,
 } from "@/features/docker/queries";
 import { jobDidNotSucceed, waitForJob } from "@/features/docker/wait-for-job";
+import { boxesKey } from "@/features/settings/boxes/queries";
 import { errorText, neoCode } from "@/lib/errors";
 import { meQueryKey } from "@/lib/session";
 import { useSharedSubscription } from "@/lib/shared-subscription";
@@ -166,6 +173,21 @@ function markBusy(queryClient: QueryClient, name: string, op: StackActionName) {
 	};
 }
 
+/** A stack's name as a toast says it: with its box, from the lists already read, when it is not on this server. */
+export function stackLabel(queryClient: QueryClient, name: string): string {
+	const box = (
+		queryClient
+			.getQueryData<Stack[]>(stacksKey)
+			?.find((s) => s.name === name) ??
+		queryClient.getQueryData<StackDetail>(stackDetailKey(name))
+	)?.box;
+	if (!box) return name;
+	const known = queryClient
+		.getQueryData<BoxView[]>(boxesKey)
+		?.find((b) => b.id === box);
+	return `${name} on ${known?.name ?? "another computer"}`;
+}
+
 /**
  * `stacks.action` (design rules 3, 5, 6): the stack is busy at once, the job is followed to its end, and the end is a toast that
  * names the stack ("jellyfin stopped" / "Could not stop jellyfin" with the reason). A second call on a busy stack is ignored.
@@ -177,7 +199,8 @@ export function useStackAction() {
 	return useCallback(
 		async (name: StackName, action: StackActionName, service?: string) => {
 			const words = ACTION_WORDS[action];
-			const what = service ? `${service} of ${name}` : name;
+			const label = stackLabel(queryClient, name);
+			const what = service ? `${service} of ${label}` : label;
 			const current = queryClient
 				.getQueryData<Stack[]>(stacksKey)
 				?.find((s) => s.name === name);

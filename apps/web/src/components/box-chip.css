@@ -187,3 +187,65 @@ html[data-theme="light"] [data-colour] {
 	align-self: flex-start;
 	margin-top: 4px;
 }
+
+/* "Not backed up": dashed, as nothing is wrong with the app itself */
+.bx-nb {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 18px;
+	padding: 0 7px;
+	border-radius: 999px;
+	border: 1px dashed var(--line-2);
+	font-size: 11px;
+	font-weight: 500;
+	color: var(--fg-2);
+	white-space: nowrap;
+	line-height: 1;
+}
+.bx-nb .i {
+	width: 11px;
+	height: 11px;
+}
+.bx-note {
+	display: flex;
+	gap: 10px;
+	align-items: flex-start;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+	font-size: 13px;
+	color: var(--fg-2);
+	line-height: 1.5;
+}
+.bx-note > .i {
+	width: 16px;
+	height: 16px;
+	margin-top: 2px;
+	flex: none;
+	color: var(--fg-3);
+}
+.bx-note > span {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.bx-note b {
+	color: var(--fg);
+	font-weight: 600;
+}
+/* a phone card of a stack whose box is away */
+.dkr-card.is-off {
+	background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+.dkr-card.is-off .dkr-card-h > :not(.status):not(button),
+.dkr-card.is-off .dkr-card-b,
+.dkr-card.is-off .dkr-card-f {
+	opacity: 0.6;
+}
+.bx-tbl tr[data-off] .dkr-nm,
+.bx-tbl tr[data-off] .dkr-urls,
+.bx-tbl tr[data-off] .dkr-cc,
+.bx-tbl tr[data-off] .dkr-ld {
+	opacity: 0.55;
+}

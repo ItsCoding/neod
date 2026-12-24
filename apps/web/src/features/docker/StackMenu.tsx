@@ -7,7 +7,9 @@ import { stackHref } from "@/features/docker/format";
 import { DeleteStackDialog } from "@/features/docker/stack/DeleteStackDialog";
 import { DeployDialog } from "@/features/docker/stack/DeployDialog";
 import { DuplicateDialog } from "@/features/docker/stack/DuplicateDialog";
+import { stackBox } from "@/features/docker/stack-box";
 import { useStackAction } from "@/features/docker/useStacks";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
 
 /** The address a stack opens: its first public name, else the internal one. */
@@ -47,6 +49,7 @@ export function useStackMenu(): {
 	const act = useStackAction();
 	const toast = useToast();
 	const go = useGo();
+	const boxes = useMachineBoxes();
 	const [redeploy, setRedeploy] = useState<string | null>(null);
 	const [removing, setRemoving] = useState<Stack | null>(null);
 	const [copying, setCopying] = useState<Stack | null>(null);
@@ -68,7 +71,10 @@ export function useStackMenu(): {
 		(stack: Stack): MenuItem[] => {
 			const up = stack.state !== "stopped";
 			const url = openUrlOf(stack);
+			const far = stackBox(stack, boxes);
+			const away = far?.away !== undefined;
 			return [
+				...(far?.away ? [{ heading: far.away }] : []),
 				{
 					label: "Open stack",
 					icon: "arrow-up-right",
@@ -94,26 +100,26 @@ export function useStackMenu(): {
 				{
 					label: stack.busy?.op === "restart" ? "Restarting…" : "Restart",
 					icon: "restart",
-					disabled: !up || stack.busy !== null,
+					disabled: away || !up || stack.busy !== null,
 					onSelect: () => void act(stack.name, "restart"),
 				},
 				{
 					label: "Redeploy…",
 					icon: "rocket",
-					disabled: stack.busy !== null,
+					disabled: away || stack.busy !== null,
 					onSelect: () => setRedeploy(stack.name),
 				},
 				up
 					? {
 							label: "Stop stack",
 							icon: "stop",
-							disabled: stack.busy !== null,
+							disabled: away || stack.busy !== null,
 							onSelect: () => void act(stack.name, "down"),
 						}
 					: {
 							label: "Start stack",
 							icon: "play",
-							disabled: stack.busy !== null,
+							disabled: away || stack.busy !== null,
 							onSelect: () => void act(stack.name, "up"),
 						},
 				{ divider: true },
@@ -122,6 +128,7 @@ export function useStackMenu(): {
 							{
 								label: "Duplicate…",
 								icon: "copy" as const,
+								disabled: away,
 								onSelect: () => setCopying(stack),
 							},
 						]
@@ -135,11 +142,13 @@ export function useStackMenu(): {
 					label: "Delete…",
 					icon: "trash",
 					danger: true,
+					// a removed computer can be asked nothing: the delete only forgets what neod keeps
+					disabled: away && !far?.removed,
 					onSelect: () => setRemoving(stack),
 				},
 			];
 		},
-		[act, exportCompose],
+		[act, exportCompose, boxes],
 	);
 
 	const dialogs = (
@@ -155,6 +164,7 @@ export function useStackMenu(): {
 				<DeleteStackDialog
 					name={removing.name}
 					source={removing.source}
+					far={stackBox(removing, boxes)}
 					ownFolder={removing.ownFolder}
 					open
 					onOpenChange={(open) => !open && setRemoving(null)}
@@ -168,6 +178,7 @@ export function useStackMenu(): {
 			{copying ? (
 				<DuplicateDialog
 					stack={copying}
+					onBox={stackBox(copying, boxes)?.name}
 					open
 					onOpenChange={(open) => !open && setCopying(null)}
 				/>
