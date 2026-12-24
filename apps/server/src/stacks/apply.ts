@@ -350,6 +350,8 @@ async function applyRemove(
 		{
 			name: input.name,
 			directory: r.composeDir,
+			root: r.projectDir,
+			reads: [r.neoDir],
 			files: [],
 			envFiles: [join(r.composeDir, ".env"), ...variables],
 		},
@@ -360,6 +362,8 @@ async function applyRemove(
 	const project: ComposeProject = {
 		name: input.name,
 		directory: r.composeDir,
+		root: r.projectDir,
+		reads: [r.neoDir],
 		files: [unsafe ? frozen : r.composeFile, override].filter((f) =>
 			existsSync(f),
 		),
@@ -470,6 +474,8 @@ async function applyDeploy(
 		const merged = await compose.mergedText({
 			name: input.name,
 			directory: l.composeDir,
+			root: l.projectDir,
+			reads: [l.neoDir],
 			files: [l.composeFile, l.overrideNext],
 			envFiles: [l.frozenEnvNext, l.stackEnv, l.secretsEnv],
 		});

@@ -331,6 +331,9 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	const checkProject = {
 		name: row.name,
 		directory: layout.composeDir,
+		root: layout.projectDir,
+		// the job's private folder holds the env files of this check: each is named, and so given
+		reads: [layout.neoDir],
 		files: [layout.composeFile],
 		envFiles: [layout.frozenEnvNext, probe.stackEnv, probe.secretsEnv],
 	};

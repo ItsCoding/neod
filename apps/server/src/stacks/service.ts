@@ -1610,6 +1610,9 @@ export class StackService {
 			const project: ComposeProject = {
 				name: row?.name ?? input.name ?? "validate",
 				directory,
+				// a stack that exists: its folder and its state folder; a new one has only the private folder of this check
+				...(projectRoot ? { root: projectRoot } : {}),
+				reads: row ? [this.layoutOf(row).neoDir] : [work],
 				files: [file],
 				envFiles: withProjectEnv(directory, envFiles, existsSync),
 			};
