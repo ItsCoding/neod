@@ -958,6 +958,23 @@ describe("usedFolders", () => {
 			expect(await read()).toEqual(["no", "no"]);
 		});
 
+		// The backup of the app on the folder around it copies all below, also what another app uses there.
+		test("a folder inside one that an app with a backup uses is not said to be in no backup", async () => {
+			neod(false);
+			await addFolderBackup(db, "Data", ["/srv/data"], ["appdata"]);
+			seedStack("web", "aaaaaaaaaaaa", "volumes:\n  - /srv/data/appdata:/d\n");
+			db.update(stack).set({ deployedRev: 1 }).run();
+			seedStack(
+				"off",
+				"bbbbbbbbbbbb",
+				"volumes:\n  - /srv/data/appdata/sub:/d\n",
+			);
+			repository(true);
+			expect(await held("/srv/data/appdata/sub")).toBe("unknown");
+			repository(false);
+			expect(await held("/srv/data/appdata/sub")).toBe("no");
+		});
+
 		test("a folder backup that leaves something out holds a part", async () => {
 			repository();
 			connectICloud(db, {

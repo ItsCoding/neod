@@ -1224,7 +1224,7 @@ export async function usedFolders(deps: WhereDeps): Promise<UsedFolder[]> {
 						? "A folder a backup copies"
 						: "A folder neod uses"),
 			users,
-			backedUp: cover(e.path, e.fixed, users),
+			backedUp: cover(e.path, e.fixed, users, stacksAround(e.path, entries)),
 			sizeBytes: sizes.get(e.path)?.size ?? null,
 			sizeAt: sizes.get(e.path)?.at ?? null,
 			fixed: e.fixed,
@@ -1288,6 +1288,20 @@ async function sizesOf(
 	return out;
 }
 
+/** The apps that use a folder around `path`: their backup copies all that lies below what they use. */
+function stacksAround(
+	path: string,
+	entries: ReadonlyMap<
+		string,
+		{ path: string; users: ReadonlyMap<string, UsedFolder["users"][number]> }
+	>,
+): UsedFolder["users"] {
+	return [...entries.values()]
+		.filter((e) => e.path !== path && inside(e.path, path))
+		.flatMap((e) => [...e.users.values()])
+		.filter((u) => u.type === "stack");
+}
+
 /**
  * Whether a backup that is switched on holds a folder. "yes" only when nothing at or below it is left out, judged by what the
  * jobs copy:
@@ -1297,12 +1311,18 @@ async function sizesOf(
  *   - the backup of a stack copies its project folder, one of those below `/srv/stacks` unless it was made from a folder;
  *   - the backup of a machine copies its disks and definition, not the other files below `/var/lib/libvirt`.
  * Without a repository only machines are backed up. A folder that only holds backups is in none; anything else is not known,
- * and so is a folder that a folder backup leaves out while a stack or a machine uses it whose own backup runs: it may hold it.
+ * and so is a folder that a folder backup leaves out while a stack or a machine uses it (a stack also a folder around it)
+ * whose own backup runs: it may hold it.
  */
 function coverageOf(
 	deps: WhereDeps,
 	machines: ReadonlyMap<string, string> | null,
-): (path: string, fixed: boolean, users: UsedFolder["users"]) => BackedUp {
+): (
+	path: string,
+	fixed: boolean,
+	users: UsedFolder["users"],
+	around: UsedFolder["users"],
+) => BackedUp {
 	const { db } = deps;
 	const stacksRoot = normal(deps.env.stacksRoot);
 	const ownFolderBelow = (s: typeof stack.$inferSelect): boolean => {
@@ -1402,7 +1422,7 @@ function coverageOf(
 		}
 		return "no";
 	};
-	return (path, fixed, users) => {
+	return (path, fixed, users, around) => {
 		const held = copied(path);
 		if (held === "yes") return held;
 		if (fixed) {
@@ -1410,7 +1430,8 @@ function coverageOf(
 			return own === "no" ? (held ?? "no") : own;
 		}
 		// the backup of the app or the machine that uses it may hold what a folder backup leaves out
-		if (held === "no" && users.some(ownBackupOn)) return "unknown";
+		if (held === "no" && [...users, ...around].some(ownBackupOn))
+			return "unknown";
 		if (held) return held;
 		if (users.length > 0 && users.every((u) => u.type === "backup"))
 			return "no";
