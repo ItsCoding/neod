@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { createHost } from "@neo/host";
 import type { FilesHome, MountName, NfsMountState } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -123,6 +124,8 @@ interface Options {
 	/** The stacks' folders lie on disk below the test's folder, so their compose files can be written and read. */
 	diskStacks?: boolean;
 	machines?: WhereDeps["machines"];
+	/** The helper stays behind after its answer (caught in a share that hangs): what follows the header never ends. */
+	lingering?: boolean;
 }
 
 async function setup(options: Options = {}) {
@@ -132,6 +135,7 @@ async function setup(options: Options = {}) {
 		drives = [],
 		shareRoot = "/mnt/neo",
 		diskStacks = false,
+		lingering = false,
 		machines = {
 			list: async () => [
 				{ name: "web", disks: ["/srv/vm-disks/web/disk.qcow2"] },
@@ -167,7 +171,11 @@ async function setup(options: Options = {}) {
 	const executor: FilesExecutor = {
 		async start(request) {
 			starts.push(request.op);
-			const call = await local.start(request);
+			const started = await local.start(request);
+			const call =
+				lingering && (request.op === "list" || request.op === "resolve")
+					? { ...started, body: new PassThrough(), abort: () => {} }
+					: started;
 			// The mock helper's home is `/`; a real host's is the login user's folder.
 			if (request.op !== "home") return call;
 			return {
@@ -978,6 +986,15 @@ describe("marks and placeInfo", () => {
 		},
 		10_000,
 	);
+});
+
+test("a listing and `resolve` are answered by their header, also while the helper stays behind", async () => {
+	const t = await setup({ lingering: true });
+	const home = await t.home();
+	expect(place(home, `${HOME}/Documents`, "favorites").available).toBe(true);
+	expect(
+		(await t.caller.files.list({ path: HOME })).entries.map((e) => e.name),
+	).toContain("Documents");
 });
 
 describe("how many helper calls", () => {
