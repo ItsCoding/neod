@@ -77,6 +77,8 @@ export interface NotesService {
 	events: NotesEvents;
 	/** The kept versions of pages. Absent where a test only needs the tree. */
 	versions?: import("./versions.js").NoteVersions;
+	/** Notes databases. Absent where a test only needs the tree. */
+	databases?: import("./databases.js").NoteDatabases;
 	/** The server-side editor of open pages; present once the sync socket is registered (feature on). */
 	live?: NotesLive;
 	/**
