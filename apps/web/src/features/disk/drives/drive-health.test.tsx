@@ -824,3 +824,29 @@ describe("a drive's sheet, to the rating and to who writes", () => {
 		).toBeNull();
 	});
 });
+
+describe("leaving a drive's sheet on the phone", () => {
+	it.each([
+		["See which apps write", view()],
+		[
+			"Back it up now",
+			view({ health: "failing", text: "This drive is failing: 152 errors." }),
+		],
+	] as const)("%s leaves no sheet over the next app", async (name, of) => {
+		const user = userEvent.setup();
+		answer([of], boxes(false));
+		renderNative(`/disk/drives/local/${of.key}`, {
+			device: "phone",
+			features: [...FEATURES, "activity"],
+		});
+		const sheet = await screen.findByRole("dialog", { name: "NVMe SSD 1 TB" });
+		await user.click(
+			within(sheet).getByRole("link", { name: new RegExp(name) }),
+		);
+		await waitFor(() =>
+			expect(
+				screen.queryByRole("dialog", { name: "NVMe SSD 1 TB" }),
+			).toBeNull(),
+		);
+	});
+});

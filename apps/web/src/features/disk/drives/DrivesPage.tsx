@@ -224,6 +224,12 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 		else router?.history.replace("/disk/drives");
 		openedHere.current = false;
 	};
+	// before a link of the sheet leads to another app: on the phone this page stays mounted behind it, and its sheet would
+	// stay on top
+	const leave = () => {
+		router?.history.replace("/disk/drives");
+		openedHere.current = false;
+	};
 	const ask = (view: DriveHealthView) => {
 		fromButton();
 		setRating({ box: view.box, key: view.key });
@@ -309,6 +315,7 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 					box={openedBox}
 					onClose={close}
 					onRating={() => ask(opened)}
+					onLeave={leave}
 				/>
 			) : null}
 			{rated ? (

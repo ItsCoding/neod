@@ -50,9 +50,13 @@ export function HealthChip({
 }
 
 /** To Backups: neod does not copy a whole drive itself. */
-export function BackUpLink() {
+export function BackUpLink({ onClick }: { onClick?: () => void }) {
 	return (
-		<NavLink className="btn btn-secondary btn-sm" href="/backups">
+		<NavLink
+			className="btn btn-secondary btn-sm"
+			href="/backups"
+			onClick={onClick}
+		>
 			Back it up now
 		</NavLink>
 	);

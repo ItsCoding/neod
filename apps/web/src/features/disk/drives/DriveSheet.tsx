@@ -81,11 +81,14 @@ export function DriveSheet({
 	box,
 	onClose,
 	onRating,
+	onLeave,
 }: {
 	view: DriveHealthView;
 	box: HealthBox;
 	onClose: () => void;
 	onRating: () => void;
+	/** A link of the sheet leads to another app. */
+	onLeave: () => void;
 }) {
 	const toast = useToast();
 	const features = useFeatures();
@@ -135,7 +138,7 @@ export function DriveSheet({
 					<Banner
 						kind="error"
 						title="Copy your files off this drive now"
-						action={<BackUpLink />}
+						action={<BackUpLink onClick={onLeave} />}
 					>
 						It can stop at any time. Then replace it.
 					</Banner>
@@ -149,7 +152,11 @@ export function DriveSheet({
 				<WhyLine view={view} box={box} onRating={onRating} change />
 				<DayBars days={view.days} away={away} />
 				{features?.includes("activity") ? (
-					<NavLink className="drv-go" href={diskUseHref(view.box, "30")}>
+					<NavLink
+						className="drv-go"
+						href={diskUseHref(view.box, "30")}
+						onClick={onLeave}
+					>
 						<Icon name="activity" size="sm" />
 						<span>
 							<b>See which apps write</b>
