@@ -3,7 +3,8 @@ import {
 	type GatewayRoute,
 	type LoginPolicy,
 	NeoError,
-	type RouteAuth,
+	openings,
+	type Reach,
 	type RouteOwner,
 	type SignInSet,
 	type SignInSettings,
@@ -16,48 +17,6 @@ import { directPorts } from "./ports.js";
 import { publicForAnyone } from "./public-rules.js";
 
 // What an address's sign-in may be set to, and what a change opens.
-
-/** Who gets in: the value of the address and, with `login`, the rules of its sign-in. */
-export interface Reach {
-	auth: RouteAuth;
-	policy: LoginPolicy | null;
-}
-
-/** Whether the rules `open` already let `path` through. */
-const covered = (path: string, open: readonly string[]) =>
-	open.some(
-		(rule) =>
-			rule === path ||
-			(rule.endsWith("/*") && path.startsWith(rule.slice(0, -1))),
-	);
-
-/** In which ways `after` lets more in than `before`; empty: in none. */
-export function openings(before: Reach, after: Reach): string[] {
-	if (after.auth === "none")
-		return before.auth === "none"
-			? []
-			: ["anyone who reaches the address gets in without a sign-in"];
-	// an open address cannot be opened more
-	if (before.auth === "none") return [];
-	if (after.auth === "neo")
-		return before.auth === "login"
-			? ["the neod desktop is enough, without the rules of this sign-in"]
-			: [];
-	const was =
-		before.auth === "login"
-			? (before.policy ?? DEFAULT_LOGIN_POLICY)
-			: DEFAULT_LOGIN_POLICY;
-	const will = after.policy ?? DEFAULT_LOGIN_POLICY;
-	const found: string[] = [];
-	if (was.require === "passkey" && will.require === "session")
-		found.push("a passkey is no longer asked for");
-	if (will.skipLan && !was.skipLan)
-		found.push("visitors from the home network get in without a sign-in");
-	const paths = will.openPaths.filter((p) => !covered(p, was.openPaths));
-	if (paths.length > 0)
-		found.push(`these paths get in without a sign-in: ${paths.join(", ")}`);
-	return found;
-}
 
 /** Why an app that should be told who signed in is not: null when nothing stands against telling it. */
 export type Held =

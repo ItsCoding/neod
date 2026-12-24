@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { GatewayLabel, RouteAuth } from "./gateway.js";
+import { GatewayLabel, RouteAuth, RouteOwner } from "./gateway.js";
 import { hasUnsafeNameChar } from "./passkeys.js";
 
 // Sign in to apps with neod (feature `app-login`): what server and web share.
@@ -44,6 +44,59 @@ export const LoginPolicy = z
 export type LoginPolicy = z.infer<typeof LoginPolicy>;
 
 export const DEFAULT_LOGIN_POLICY: LoginPolicy = LoginPolicy.parse({});
+
+/** Who gets in: the value of the address and, with `login`, the rules of its sign-in. */
+export interface Reach {
+	auth: RouteAuth;
+	policy: LoginPolicy | null;
+}
+
+/** Whether the rules `open` already let `path` through. */
+const covered = (path: string, open: readonly string[]) =>
+	open.some(
+		(rule) =>
+			rule === path ||
+			(rule.endsWith("/*") && path.startsWith(rule.slice(0, -1))),
+	);
+
+/** In which ways `after` lets more in than `before`; empty: in none. The server asks `widen` by this, the web too. */
+export function openings(before: Reach, after: Reach): string[] {
+	if (after.auth === "none")
+		return before.auth === "none"
+			? []
+			: ["anyone who reaches the address gets in without a sign-in"];
+	// an open address cannot be opened more
+	if (before.auth === "none") return [];
+	if (after.auth === "neo")
+		return before.auth === "login"
+			? ["the neod desktop is enough, without the rules of this sign-in"]
+			: [];
+	const was =
+		before.auth === "login"
+			? (before.policy ?? DEFAULT_LOGIN_POLICY)
+			: DEFAULT_LOGIN_POLICY;
+	const will = after.policy ?? DEFAULT_LOGIN_POLICY;
+	const found: string[] = [];
+	if (was.require === "passkey" && will.require === "session")
+		found.push("a passkey is no longer asked for");
+	if (will.skipLan && !was.skipLan)
+		found.push("visitors from the home network get in without a sign-in");
+	const paths = will.openPaths.filter((p) => !covered(p, was.openPaths));
+	if (paths.length > 0)
+		found.push(`these paths get in without a sign-in: ${paths.join(", ")}`);
+	return found;
+}
+
+/** The open paths the apps of two phone apps need, offered as presets. */
+export const PHONE_PATHS = {
+	immich: ["/api/*"],
+	nextcloud: [
+		"/remote.php/*",
+		"/status.php",
+		"/index.php/login/v2",
+		"/index.php/login/v2/*",
+	],
+} as const;
 
 /** The one owner, or a guest: a guest signs in to apps and never to neod. */
 export const PersonKind = z.enum(["owner", "guest"]);
@@ -110,6 +163,36 @@ export const SignInSettings = z.strictObject({
 	identity: z.enum(["off", "told", "held-direct-port", "held-unconfirmed"]),
 });
 export type SignInSettings = z.infer<typeof SignInSettings>;
+
+/** An address as the screens show it (`network.gateway.route.get` and `.list`). */
+export const SignInAddress = SignInSettings.extend({
+	host: z.string().max(253),
+	owner: RouteOwner,
+	/** False: the gateway runs another `auth` than the stored one; `runs` says which. */
+	live: z.boolean(),
+	/** Of the last configuration the gateway took; null: that one does not serve the address, or none was taken yet. */
+	runs: RouteAuth.nullable(),
+	/** The app's id in the pass; null until the address asked for sign-in once. */
+	clientId: z.string().nullable(),
+});
+export type SignInAddress = z.infer<typeof SignInAddress>;
+
+/** `network.gateway.route.list`: every address but the panel's and VS Code's. */
+export const SignInList = z.strictObject({
+	/** Where an app fetches the pass keys; null while the gateway is not set up. */
+	keysUrl: z.string().nullable(),
+	addresses: z.array(SignInAddress),
+});
+export type SignInList = z.infer<typeof SignInList>;
+
+/** What one path of an address answered one of this server's own addresses. */
+export const VisitorProbe = z.strictObject({
+	from: z.enum(["lan", "tailscale"]),
+	path: z.string().max(200),
+	status: z.number().int().nullable(),
+	outcome: z.enum(["sign-in", "app", "refused", "down"]),
+});
+export type VisitorProbe = z.infer<typeof VisitorProbe>;
 
 // ---- guests: what the owner's calls (`guests.*`) take and answer ---------------------------------------------------------
 
@@ -400,7 +483,9 @@ export const VisitorCheck = z.strictObject({
 	status: z.number().int().nullable(),
 	/** Where it sends the visitor, without the query. */
 	to: z.string().max(300).nullable(),
-	outcome: z.enum(["sign-in", "app", "refused", "down"]),
+	outcome: VisitorProbe.shape.outcome,
 	message: z.string().max(300),
+	/** `/` and every open path, from each address; the fields above are those of the first. */
+	probes: z.array(VisitorProbe),
 });
 export type VisitorCheck = z.infer<typeof VisitorCheck>;

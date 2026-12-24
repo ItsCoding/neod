@@ -11,10 +11,17 @@ import {
 	GuestView,
 	LOGIN_LABEL,
 	LoginPolicy,
+	openings,
 	PersonEmail,
 	PersonShortName,
 	PersonView,
+	PHONE_PATHS,
 	RESERVED_SHORT_NAMES,
+	type Reach,
+	SignInAddress,
+	SignInList,
+	VisitorCheck,
+	VisitorProbe,
 } from "./app-login.js";
 import { ServiceSetAuthInput } from "./desktop.js";
 import { DesktopAppRouteInput } from "./desktop-apps.js";
@@ -233,5 +240,134 @@ describe("the ground of the feature", () => {
 			auth: "none",
 		});
 		expect(asked.widen).toBeUndefined();
+	});
+});
+
+const login = (change: Partial<LoginPolicy> = {}): Reach => ({
+	auth: "login",
+	policy: { ...DEFAULT_LOGIN_POLICY, ...change },
+});
+const open: Reach = { auth: "none", policy: null };
+const desktop: Reach = { auth: "neo", policy: null };
+
+describe("openings say what gets in more", () => {
+	test.each([
+		["off the sign-in to everyone", login(), open],
+		["off the sign-in to desktop-only", login(), desktop],
+		["desktop-only to everyone", desktop, open],
+		["a passkey no longer asked", login({ require: "passkey" }), login()],
+		["the home network passes", login(), login({ skipLan: true })],
+		["a new open path", login(), login({ openPaths: ["/api/*"] })],
+		[
+			"a wider open path",
+			login({ openPaths: ["/api/x"] }),
+			login({ openPaths: ["/api/*"] }),
+		],
+		[
+			"another open path for one that goes",
+			login({ openPaths: ["/a"] }),
+			login({ openPaths: ["/b"] }),
+		],
+		[
+			"desktop-only to a sign-in the home network skips",
+			desktop,
+			login({ skipLan: true }),
+		],
+		[
+			"desktop-only to a sign-in with an open path",
+			desktop,
+			login({ openPaths: ["/api/*"] }),
+		],
+	] as [string, Reach, Reach][])("%s", (_name, before, after) => {
+		expect(openings(before, after)).not.toEqual([]);
+	});
+
+	test.each([
+		["open to the sign-in, however lenient", open, login({ skipLan: true })],
+		["desktop-only to the plain sign-in", desktop, login()],
+		["a passkey asked", login(), login({ require: "passkey" })],
+		["the home network asked again", login({ skipLan: true }), login()],
+		[
+			"an open path under one that stays",
+			login({ openPaths: ["/api/*"] }),
+			login({ openPaths: ["/api/x", "/api/v2/*"] }),
+		],
+		[
+			"fewer open paths",
+			login({ openPaths: ["/a", "/b"] }),
+			login({ openPaths: ["/a"] }),
+		],
+		["telling the app", login(), login({ tellApp: true })],
+		["open staying open", open, open],
+		["open to desktop-only", open, desktop],
+		["the sign-in unchanged", login(), login()],
+	] as [string, Reach, Reach][])("not: %s", (_name, before, after) => {
+		expect(openings(before, after)).toEqual([]);
+	});
+});
+
+describe("the presets for apps on phones", () => {
+	test("the phone presets are valid paths", () => {
+		for (const [name, paths] of Object.entries(PHONE_PATHS)) {
+			for (const path of paths)
+				expect(BypassPath.safeParse(path).success, `${name} ${path}`).toBe(
+					true,
+				);
+			expect(LoginPolicy.safeParse({ openPaths: [...paths] }).success).toBe(
+				true,
+			);
+		}
+	});
+});
+
+describe("an address as the screens show it", () => {
+	const address = {
+		id: "aaaaaaaaaaaa",
+		label: "nas",
+		auth: "none",
+		policy: null,
+		ports: { seen: false, direct: [] },
+		portsConfirmed: false,
+		identity: "off",
+		host: "nas.lab.example.com",
+		owner: { kind: "app", id: "nasappnasapp" },
+		live: true,
+		runs: "none",
+		clientId: null,
+	};
+
+	test("is the settings of the address and how the gateway runs it", () => {
+		expect(SignInAddress.parse(address)).toEqual(address);
+		expect(
+			SignInList.parse({ keysUrl: null, addresses: [address] }),
+		).toBeDefined();
+		expect(SignInAddress.safeParse({ ...address, secret: "x" }).success).toBe(
+			false,
+		);
+		const { live: _, ...less } = address;
+		expect(SignInAddress.safeParse(less).success).toBe(false);
+	});
+
+	test("a check says what each path got from each address", () => {
+		const probe = {
+			from: "tailscale",
+			path: "/api/",
+			status: 200,
+			outcome: "app",
+		};
+		expect(VisitorProbe.parse(probe)).toEqual(probe);
+		expect(VisitorProbe.safeParse({ ...probe, from: "wan" }).success).toBe(
+			false,
+		);
+		expect(
+			VisitorCheck.safeParse({
+				at: 1,
+				status: 200,
+				to: null,
+				outcome: "app",
+				message: "m",
+				probes: [probe],
+			}).success,
+		).toBe(true);
 	});
 });

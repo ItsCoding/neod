@@ -85,5 +85,5 @@ export function visitorAnswer(
 								"app",
 								"Asked from this server, a visitor reaches the app without a sign-in with neod",
 							] as const);
-	return { at, status, to, outcome, message };
+	return { at, status, to, outcome, message, probes: [] };
 }

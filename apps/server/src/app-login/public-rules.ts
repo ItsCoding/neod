@@ -1,4 +1,10 @@
-import { DEFAULT_LOGIN_POLICY, type GatewayRoute, NeoError } from "@neo/shared";
+import {
+	DEFAULT_LOGIN_POLICY,
+	type GatewayRoute,
+	NeoError,
+	openings,
+	type Reach,
+} from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { publicHostname, stackExposure } from "../db/schema.js";
@@ -8,7 +14,6 @@ import {
 	assertOpeningAllowed,
 } from "../gateway/routes.js";
 import { publicName } from "./public-names.js";
-import { openings, type Reach } from "./settings.js";
 
 // What may stand beside what, between the public names of an app and its sign-in with neod. "The same app": the same
 // service of a stack, or the same machine. A name that tells the app who signed in holds to it by port.
