@@ -43,10 +43,10 @@ A version is always the page as it was **before** a change:
 
 - while you edit, before the first change and then once every 10 minutes (a page whose content is longer than 8 MiB: at most once an hour);
 - before a large deletion: a quarter of the page's text (at least 200 characters), 2000 characters, or 10 blocks;
-- before the Assistant changes the page;
+- before the Assistant removes or replaces something; what it only adds counts as an ordinary edit;
 - before a restore.
 
-A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing.
+A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing. (Opening a page that does not end with a paragraph adds one, as before, and that is an edit like any other.)
 
 ### In the history
 
@@ -65,7 +65,8 @@ What another device had already sent when the restore happens is part of the pag
 - in a line rewritten so much that its words no longer show which one it was, where lines were also added, removed or moved around it;
 - in one of several lines that read the same, when the restored version has fewer of them;
 - in a link that the restored version does not have;
-- in the caption of a picture or in an equation that the restore changes.
+- in the caption of a picture or in an equation that the restore changes;
+- in a paragraph of more than 500,000 characters that the restore changes.
 
 ### How long they stay
 
@@ -102,7 +103,7 @@ The backup is for keeping safe (the NAS has its own snapshots and backups) and f
 
 ## Between versions of neod
 
-A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database.
+A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. Its "delete forever" also still removes pictures and files that other pages or versions use.
 
 ## What it does not do
 
