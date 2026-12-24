@@ -453,14 +453,48 @@ describe("run.sh", () => {
 			expect(r.stdout).toContain("could not be rebuilt");
 		});
 
-		test("is not rebuilt for a release that was undone", () => {
+		/** The stand-in's calls, without their times of day: the hold first, then the build. */
+		const preboot = () => calls().filter((c) => c.startsWith("neo-preboot"));
+		const HOLD = `neo-preboot build-failed neod was rolled back to ${OLD}: the initramfs images are being built again`;
+
+		// the installer of the undone release can have had apt build an image: it carries that release's node and unlock program
+		test("is built again, with the release that runs again, after an update that was undone", () => {
 			oldHost();
 			encryptedHost();
 			staged(switchTo());
 			answers("9.9.9");
 			sh("run.sh", [RUN], paths());
 			expect(status().state).toBe("rolled-back");
-			expect(calls().some((c) => c.startsWith("neo-preboot"))).toBe(false);
+			expect(preboot()).toEqual([HOLD, "neo-preboot refresh --now"]);
+		});
+
+		test("a rollback holds the reboot back and rebuilds the images", () => {
+			releases();
+			encryptedHost();
+			writeFileSync(p("neo-answers"), "");
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(preboot()).toEqual([HOLD, "neo-preboot refresh --now"]);
+			expect(status().state).toBe("succeeded");
+		});
+
+		test("a rollback after which neod does not answer leaves the hold and builds nothing with that release", () => {
+			releases();
+			encryptedHost();
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status).toBe(5);
+			expect(preboot()).toEqual([HOLD]);
+		});
+
+		test("a rollback at boot holds the reboot and starts the build without waiting for it", () => {
+			releases();
+			encryptedHost();
+			const r = sh("rollback.sh", [RUN, OLD, "no-db", "--boot"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(preboot()).toEqual([HOLD]);
+			expect(calls()).toContain(
+				"systemctl start --no-block neo-preboot-refresh.service",
+			);
 		});
 
 		test("a host that is not encrypted never calls it", () => {

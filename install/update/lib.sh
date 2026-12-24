@@ -40,6 +40,15 @@ update_preboot_refresh() {
 	return 0
 }
 
+# update_preboot_hold <release>: after a rollback the images may carry the node and unlock program of the release that was left, which can be the reason
+# for the rollback. The hold keeps the reboot button back and makes the next refresh build every image; it ends when each one was built and passed.
+update_preboot_hold() {
+	[ -f "$NEO_UPDATE_PREBOOT_CONF" ] || return 0
+	"$NEO_UPDATE_PREBOOT_BIN" build-failed "neod was rolled back to $1: the initramfs images are being built again" ||
+		update_say "the reboot could not be held back; look at the Encryption card before a reboot (sudo neo-preboot refresh --now)"
+	return 0
+}
+
 # update_json_text <text>: the text with what would break a JSON string taken out (quotes, backslashes, control characters).
 update_json_text() {
 	# tr, not ${text//...}: the pattern syntax for a backslash differs between bash 3 and 5

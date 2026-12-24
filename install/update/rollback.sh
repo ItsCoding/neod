@@ -181,7 +181,10 @@ main() {
 	systemctl stop neo-helper.service 2>/dev/null || true
 	# The newest modification time marks the release activated last (stage 40 keeps the newest ones).
 	touch "$target"
+	update_preboot_hold "$RELEASE"
 	if [ "$BOOT" -eq 1 ]; then
+		# not waited for: neo.service starts after this unit, and a build takes minutes
+		[ ! -f "$NEO_UPDATE_PREBOOT_CONF" ] || systemctl start --no-block neo-preboot-refresh.service 2>/dev/null || true
 		# neo.service starts after the unit that runs this (Before=neo.service); starting it from here would wait for ourselves
 		update_say "current points at releases/$RELEASE; neo.service starts after this unit"
 		return 0
@@ -191,6 +194,7 @@ main() {
 
 	if wait_for_neo; then
 		update_say "neod answers"
+		update_preboot_refresh "$RELEASE"
 		if [ "$AUTO" -eq 0 ]; then update_status "$RUN_ID" rollback succeeded 0 "$RELEASE" -; fi
 		return 0
 	fi
