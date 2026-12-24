@@ -304,8 +304,10 @@ function TellBlock({
 	const app = address.label;
 	const ports = address.ports.seen ? address.ports.direct : [];
 	const byPort = ports.length > 0;
+	// another neod is told no name, whatever the address was set to before
+	const neod = address.otherNeod === true;
 	// switching it off is always possible; on only where the app could be told the truth
-	const locked = !draft.tell && (byPort || draft.skipLan);
+	const locked = !draft.tell && (neod || byPort || draft.skipLan);
 	const held =
 		draft.tell && address.identity.startsWith("held-")
 			? ` Until then neod refuses ${app} to whoever signs in.`
@@ -333,7 +335,11 @@ function TellBlock({
 					onChange={(e) => set({ tell: e.target.checked })}
 				/>
 			</div>
-			{byPort ? (
+			{neod ? (
+				<p className="al-note al-gap">
+					{`${app} is marked as another neod, which is told no name. It is unmarked on the server: sudo neo gateway other-neod ${app} off`}
+				</p>
+			) : byPort ? (
 				<div className="al-gap-l">
 					<Banner
 						kind="error"
@@ -359,7 +365,7 @@ function TellBlock({
 					the app could not know who it is talking to.
 				</p>
 			) : null}
-			{draft.tell && !byPort ? (
+			{draft.tell && !byPort && !neod ? (
 				<>
 					<div className="al-box al-gap-l">
 						<div>

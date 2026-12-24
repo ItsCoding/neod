@@ -30,6 +30,7 @@ import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { appPerson, audit, publicHostname, stack } from "../db/schema.js";
+import { markOtherNeod } from "../gateway/other-neod.js";
 import { Gateway } from "../gateway/service.js";
 import { appRouter } from "./index.js";
 
@@ -284,6 +285,18 @@ describe("to sign-in with neod", () => {
 		expect(error?.message).toMatch(/could not load its configuration/);
 		expect(error?.message).not.toMatch(/still open/);
 		expect(lines()).toBe(before + 1);
+	});
+
+	test("an address marked as another neod says so, and is told no name", async () => {
+		const id = await addressOf("app", "nas");
+		await expect(api().get({ id })).resolves.not.toHaveProperty("otherNeod");
+		const route = gateway.routes().find((r) => r.id === id) as GatewayRoute;
+		markOtherNeod(db, T0, route.owner, "neo.lab2.example.com");
+		await expect(api().get({ id })).resolves.toMatchObject({ otherNeod: true });
+		await expect(
+			api().set({ id, auth: "login", policy: policy({ tellApp: true }) }),
+		).rejects.toThrow(/marked as another neod, which is told no name/);
+		expect(authOf(id)).toBe("none");
 	});
 
 	test("without the feature nothing is set to it", async () => {

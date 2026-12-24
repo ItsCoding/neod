@@ -198,6 +198,8 @@ export const SignInAddress = SignInSettings.extend({
 	clientId: z.string().nullable(),
 	/** The guests who were given the address: every guest but removed ones. */
 	guests: z.array(PersonId),
+	/** Set for an address marked on the server as another neod: that one is told no name. */
+	otherNeod: z.literal(true).optional(),
 });
 export type SignInAddress = z.infer<typeof SignInAddress>;
 

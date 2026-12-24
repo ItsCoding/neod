@@ -20,6 +20,7 @@ import {
 } from "../app-login/settings.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { otherNeodsOf } from "../gateway/other-neod.js";
 import type { GatewayService } from "../gateway/service.js";
 import {
 	authedProcedure,
@@ -167,6 +168,9 @@ function signInAddress(
 		runs,
 		clientId: storedClient(ctx.deps.db, route.owner)?.id ?? null,
 		guests: guestsOf(ctx.deps.db, route.owner),
+		...(otherNeodsOf(ctx.deps.db, [route]).size > 0 && {
+			otherNeod: true as const,
+		}),
 	};
 }
 

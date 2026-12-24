@@ -352,6 +352,34 @@ describe("SignInDialog", () => {
 		});
 	});
 
+	it("refuses telling another neod and says why", async () => {
+		stored = address({ otherNeod: true });
+		open();
+		await dialog();
+		expect(
+			await screen.findByText(
+				"spotify is marked as another neod, which is told no name.",
+				{ exact: false },
+			),
+		).toBeTruthy();
+		expect(toggle("Tell the app who signed in").disabled).toBe(true);
+	});
+
+	it("lets telling be switched off for an address marked afterwards", async () => {
+		stored = address({
+			otherNeod: true,
+			policy: policy({ tellApp: true }),
+		});
+		const { user } = open();
+		await dialog();
+		const tell = toggle("Tell the app who signed in");
+		expect(tell.disabled).toBe(false);
+		// nothing is told, so no example of what would be
+		expect(screen.queryByText("What the app gets, for example:")).toBeNull();
+		await user.click(tell);
+		expect(tell.disabled).toBe(true);
+	});
+
 	it("shows the pass details only when both are known", async () => {
 		stored = address({ clientId: null });
 		const { user } = open();
