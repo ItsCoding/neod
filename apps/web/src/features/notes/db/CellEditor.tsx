@@ -408,19 +408,23 @@ const instant = (day: string, time: string): number =>
 function TimeInput({
 	label,
 	value,
+	typed,
+	onType,
 	save,
 }: {
 	label: string;
 	value: string;
-	save(value: string): void;
+	/** Typed here and not saved; undefined: nothing. */
+	typed: string | undefined;
+	onType(value: string | undefined): void;
+	save(): void;
 }) {
-	const [draft, setDraft] = useState<string | null>(null);
 	const [used, setUsed] = useState(false);
 	/** What the field showed when it was taken up. */
 	const [before, setBefore] = useState(value);
 	const commit = () => {
-		if (draft !== null && draft !== before) save(draft);
-		setDraft(null);
+		if (typed === before) onType(undefined);
+		else save();
 	};
 	return (
 		<input
@@ -430,7 +434,7 @@ function TimeInput({
 				commit();
 				setUsed(false);
 			}}
-			onChange={(e) => setDraft(e.target.value)}
+			onChange={(e) => onType(e.target.value)}
 			onFocus={() => {
 				setBefore(value);
 				setUsed(true);
@@ -439,12 +443,24 @@ function TimeInput({
 				if (e.key === "Enter") commit();
 			}}
 			type="time"
-			value={draft ?? (used ? before : value)}
+			value={typed ?? (used ? before : value)}
 		/>
 	);
 }
 
-function DateEditor({ entry, column, today, save, close }: EditorProps) {
+const END_BEFORE = "The end is before the start.";
+
+type Times = { start?: string; end?: string };
+
+function DateEditor({
+	entry,
+	column,
+	today,
+	save,
+	close,
+	leave,
+	blocked,
+}: EditorProps) {
 	const date = asDate(rawCell(entry, column));
 	const [target, setTarget] = useState<"start" | "end">("start");
 	const dayOf = (v: string | number | undefined) =>
@@ -456,7 +472,12 @@ function DateEditor({ entry, column, today, save, close }: EditorProps) {
 		return typeof v === "number" ? timeOfInstant(v) : "09:00";
 	};
 
-	/** Puts days and times together; an end before the start moves the other side along. */
+	/** Typed times that are not saved. At once, not with the next draw: leaving a field and the popup both save. */
+	const typed = useRef<Times>({});
+	const [, redraw] = useState(0);
+	const [problem, setProblem] = useState<string | null>(null);
+
+	/** Puts days and times together; an end before the start (the start was moved past it) moves along. */
 	const build = (
 		days: { start: string; end?: string },
 		times: { start: string; end: string } | null,
@@ -485,19 +506,72 @@ function DateEditor({ entry, column, today, save, close }: EditorProps) {
 		let to = end;
 		if (target === "end" && to !== undefined) {
 			to = day;
-			if (day < from) from = day;
+			if (
+				times
+					? instant(day, times.end) < instant(from, times.start)
+					: day < from
+			) {
+				setProblem(END_BEFORE);
+				return;
+			}
 		} else {
 			from = day;
 			if (to !== undefined && to < day) to = day;
 		}
+		setProblem(null);
 		const more = times !== null || to !== undefined;
 		if (save(build({ start: from, end: to }, times)) && !more) close();
 	};
 
-	const setTime = (which: "start" | "end", value: string) => {
-		if (!start || !times || !/^\d\d:\d\d$/.test(value)) return;
-		save(build({ start, end }, { ...times, [which]: value }));
+	const onType = (which: keyof Times, value: string | undefined) => {
+		typed.current = { ...typed.current, [which]: value };
+		setProblem(null);
+		redraw((n) => n + 1);
 	};
+	const discard = () => {
+		typed.current = {};
+	};
+	/** Saves what was typed into the times. False when it cannot be, which is said. */
+	const commit = (): boolean => {
+		if (!start || !times) return true;
+		const read = (which: keyof Times) => {
+			const value = typed.current[which];
+			return value && /^\d\d:\d\d$/.test(value) ? value : undefined;
+		};
+		const next = {
+			start: read("start") ?? times.start,
+			end: read("end") ?? times.end,
+		};
+		if (next.start === times.start && next.end === times.end) {
+			discard();
+			return true;
+		}
+		if (
+			read("end") &&
+			end !== undefined &&
+			instant(end, next.end) < instant(start, next.start)
+		) {
+			setProblem(END_BEFORE);
+			return false;
+		}
+		if (blocked || !save(build({ start, end }, next))) return false;
+		discard();
+		return true;
+	};
+	leave.current = {
+		save: commit,
+		discard,
+		focus: () => {},
+	};
+	useUnsaved(() =>
+		(["start", "end"] as const).some((which) => {
+			const value = typed.current[which];
+			return value !== undefined && value !== times?.[which];
+		}),
+	);
+	useOnGone(() => {
+		commit();
+	});
 
 	return (
 		<>
@@ -524,18 +598,39 @@ function DateEditor({ entry, column, today, save, close }: EditorProps) {
 				today={today}
 				value={target === "end" && end !== undefined ? end : start}
 			/>
+			{problem ? (
+				typed.current.end === undefined ? (
+					<p className="err db-note" role="alert">
+						{problem}
+					</p>
+				) : (
+					<div className="db-edit">
+						<Refused
+							onDiscard={() => {
+								discard();
+								close();
+							}}
+							problem={problem}
+						/>
+					</div>
+				)
+			) : null}
 			<div className="menu-sep" />
 			{date?.time ? (
 				<div className="db-times">
 					<TimeInput
 						label="Start time"
-						save={(value) => setTime("start", value)}
+						onType={(value) => onType("start", value)}
+						save={commit}
+						typed={typed.current.start}
 						value={timeOf("start")}
 					/>
 					{end !== undefined ? (
 						<TimeInput
 							label="End time"
-							save={(value) => setTime("end", value)}
+							onType={(value) => onType("end", value)}
+							save={commit}
+							typed={typed.current.end}
 							value={timeOf("end")}
 						/>
 					) : null}

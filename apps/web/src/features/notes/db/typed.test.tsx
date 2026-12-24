@@ -535,3 +535,73 @@ describe("a name that is not accepted", () => {
 		expect(api.called("change")).toEqual([]);
 	});
 });
+
+describe("an end before the start", () => {
+	const WHEN = "whenaaaaaaaa";
+	const stored = () => api.entryList()[0]?.values[WHEN];
+	beforeEach(() => {
+		entries[0] = {
+			...(entries[0] as DbEntry),
+			values: {
+				[WHEN]: { time: false, start: "2026-12-20", end: "2026-12-22" },
+			},
+		};
+		api = new FakeNotesDbApi(
+			{ ...schema, columns: [{ id: WHEN, name: "When", type: "date" }] },
+			entries,
+		);
+		notes.db = api;
+	});
+
+	it("is said for a day, and nothing changes", async () => {
+		await mount();
+		await userEvent.click(cell(WHEN));
+		await userEvent.click(screen.getByRole("button", { name: "End" }));
+		await userEvent.click(
+			screen.getByRole("button", { name: "15 December 2026" }),
+		);
+		expect(escapeSays()).toBe("The end is before the start.");
+		expect(api.called("change")).toEqual([]);
+		await userEvent.click(
+			screen.getByRole("button", { name: "24 December 2026" }),
+		);
+		await waitFor(() =>
+			expect(stored()).toMatchObject({
+				start: "2026-12-20",
+				end: "2026-12-24",
+			}),
+		);
+		expect(escapeSays()).toBeUndefined();
+	});
+
+	it("is said for a typed time, which stays until it is put right or given up", async () => {
+		const at = (hour: number) => new Date(2026, 11, 20, hour).getTime();
+		api.remote([
+			{
+				op: "entry.set",
+				entry: first().id,
+				column: WHEN,
+				value: { time: true, start: at(14), end: at(15) },
+			},
+		]);
+		await mount();
+		await userEvent.click(cell(WHEN));
+		const end = screen.getByLabelText<HTMLInputElement>("End time");
+		act(() => end.focus());
+		fireEvent.change(end, { target: { value: "09:00" } });
+		await elsewhere();
+		expect(screen.getByLabelText<HTMLInputElement>("End time").value).toBe(
+			"09:00",
+		);
+		expect(escapeSays()).toBe(
+			"The end is before the start. Escape to discard.",
+		);
+		expect(api.called("change")).toEqual([]);
+		fireEvent.change(end, { target: { value: "16:00" } });
+		await elsewhere();
+		await waitFor(() =>
+			expect(stored()).toMatchObject({ start: at(14), end: at(16) }),
+		);
+		expect(api.called("change")).toHaveLength(1);
+	});
+});
