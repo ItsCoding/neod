@@ -488,7 +488,7 @@ describe("the discard and the zero fill", () => {
 		expect(bytes).toEqual([4 * MIB, 8 * MIB, 10 * MIB]);
 		expect(out.note).toMatch(/zeros only: remapped blocks may keep old data/);
 		expect(out.note).toMatch(
-			/tried before without success: secure discard of every block \(exit 1\); zeroing by the drive/i,
+			/tried before without success: secure discard of every block \(exit 1\); a discard with zeros/i,
 		);
 	});
 

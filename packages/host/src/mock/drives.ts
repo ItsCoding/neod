@@ -677,7 +677,7 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 			const d = eraseCheck(args);
 			const report = (step: string, bytes: number): void =>
 				ctx?.onProgress?.({ step, bytes, total: d.sizeBytes });
-			report("Trying: zeroing by the drive (discard with zeroes)", 0);
+			report("Trying: a discard with zeros: remapped blocks may keep old data", 0);
 			for (let i = 1; i <= 3; i += 1) {
 				await new Promise((resolve) =>
 					setTimeout(resolve, opts.eraseStepMs ?? 400),
@@ -711,7 +711,7 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 			return {
 				ok: true,
 				method: "blkdiscard-zero",
-				note: "Erased with zeroing by the drive (discard with zeroes).",
+				note: "Erased with a discard with zeros: remapped blocks may keep old data.",
 			};
 		},
 		partition({ driveId, expect, parts }) {

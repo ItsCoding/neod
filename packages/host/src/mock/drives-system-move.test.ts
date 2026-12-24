@@ -133,7 +133,7 @@ describe("target-kept-due", () => {
 			method: "blkdiscard-zero",
 		});
 		expect(seen[0]).toBe(
-			"Trying: zeroing by the drive (discard with zeroes):0",
+			"Trying: a discard with zeros: remapped blocks may keep old data:0",
 		);
 		expect(seen.length).toBe(4);
 		const after = h.list(2);

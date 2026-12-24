@@ -90,7 +90,8 @@ export const ERASE_METHOD_TEXT: Record<EraseMethod, string> = {
 	"nvme-format-crypto": "NVMe format with cryptographic erase",
 	"nvme-format-user": "NVMe format with user-data erase",
 	"blkdiscard-secure": "secure discard of every block",
-	"blkdiscard-zero": "zeroing by the drive (discard with zeroes)",
+	// `blkdiscard -z`: the drive's own command where it has one, else the kernel writes the zeros itself. Neither reaches spare blocks.
+	"blkdiscard-zero": "a discard with zeros: remapped blocks may keep old data",
 	"zero-fill": "zeros only: remapped blocks may keep old data",
 };
 
