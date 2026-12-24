@@ -176,7 +176,8 @@ export function withFreshIds(content: readonly unknown[]): {
 /** The content without the ids of its blocks: what goes to the clipboard. */
 export function withoutIds(content: readonly unknown[]): ViewNode[] {
 	return content.filter(isNode).map((node) => {
-		const { id: _, ...rest } = node;
+		// `_id` is what a paste leaves in a stored page.
+		const { id: _, _id: __, ...rest } = node;
 		return Array.isArray(rest.children)
 			? { ...rest, children: withoutIds(rest.children) }
 			: rest;
