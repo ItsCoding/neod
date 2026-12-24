@@ -1,11 +1,56 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { neoCode } from "@/lib/errors";
-import { markLoggedOut, meQueryKey, setCsrfToken } from "@/lib/session";
+import {
+	isLoggedOut,
+	markLoggedOut,
+	meQueryKey,
+	setCsrfToken,
+} from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
+
+/**
+ * When the owner last logged out: in `localStorage` for the other tabs, in `sessionStorage` for this tab after a reload. The
+ * sign-in page asks for no passkey by itself then (`justLoggedOut`): that would ask the owner straight back in.
+ */
+export const LOGGED_OUT_KEY = "neo-logged-out";
+
+function rememberLogOut(): void {
+	try {
+		const at = String(Date.now());
+		localStorage.setItem(LOGGED_OUT_KEY, at);
+		sessionStorage.setItem(LOGGED_OUT_KEY, at);
+	} catch {
+		// No storage: the flag in memory (`isLoggedOut`) still covers this page until it is reloaded.
+	}
+}
+
+/** True after a log out in this tab (also once it was reloaded), or in another tab since this page was opened. */
+export function justLoggedOut(): boolean {
+	if (isLoggedOut()) return true;
+	try {
+		return (
+			sessionStorage.getItem(LOGGED_OUT_KEY) !== null ||
+			Number(localStorage.getItem(LOGGED_OUT_KEY)) >= performance.timeOrigin
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** There is a session again: a log out before it says nothing about the next time the session ends. */
+export function forgetLogOut(): void {
+	try {
+		localStorage.removeItem(LOGGED_OUT_KEY);
+		sessionStorage.removeItem(LOGGED_OUT_KEY);
+	} catch {
+		// As above.
+	}
+}
 
 function forget(queryClient: QueryClient): void {
 	setCsrfToken(null);
 	markLoggedOut();
+	rememberLogOut();
 	queryClient.setQueryData(meQueryKey, null);
 }
 
