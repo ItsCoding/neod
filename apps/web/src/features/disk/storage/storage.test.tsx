@@ -660,6 +660,8 @@ describe("reachability rows", () => {
 	it("the hook other features append to is called storageRows, with the NAS row first", () => {
 		expect(storageRows.map((row) => [row.id, row.feature])).toEqual([
 			["nas", "settings.storage"],
+			// Disk > Drives is always there
+			["drives", undefined],
 		]);
 	});
 

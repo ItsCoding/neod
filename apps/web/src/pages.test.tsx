@@ -320,6 +320,7 @@ describe("the page table", () => {
 				"/disk/nas",
 				"/disk/where",
 				"/disk/drives",
+				"/disk/drives/$box/$key",
 				"/disk/mounts",
 				"/disk/reserve",
 				"/drop",
@@ -446,6 +447,7 @@ describe("the page table, split per app (native UI U1a.2)", () => {
 			"/disk/nas",
 			"/disk/where",
 			"/disk/drives",
+			"/disk/drives/$box/$key",
 			"/disk/mounts",
 			"/disk/reserve",
 			"/drop",
@@ -826,7 +828,7 @@ describe("buildPageRoutes", () => {
 		).toEqual({ mounts: 1, unmounts: 0 });
 	});
 
-	it("only the Assistant rows and the Maintenance tab rows opt in to sharing a mounted page", () => {
+	it("only the Drives rows, the Assistant rows and the Maintenance tab rows opt in to sharing a mounted page", () => {
 		const keyed = PAGES.filter((def) => def.mountKey !== undefined);
 		expect(keyed.map((def) => [def.path, def.mountKey])).toEqual([
 			// a finding, an auto-update item or a report opens on its tab without starting the tab over (its filters, its scan log)
@@ -840,6 +842,9 @@ describe("buildPageRoutes", () => {
 			["/assistant/rules", "assistant"],
 			["/assistant/settings", "assistant"],
 			["/assistant/$chatId", "assistant"],
+			// a drive's sheet opens over the list without starting it over
+			["/disk/drives", "disk-drives"],
+			["/disk/drives/$box/$key", "disk-drives"],
 		]);
 	});
 });
