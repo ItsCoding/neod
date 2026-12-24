@@ -27,6 +27,7 @@ import { serviceTitleOf } from "@/features/services/titles";
 import type { Leaving } from "@/lib/window";
 import { AppFrame } from "./AppFrame";
 import { type AppHost, type AppId, useImmersive } from "./app-host";
+import { useLeaveQuestion } from "./leave-question";
 import { appKeyOf, parentHref } from "./nav-model";
 import { PhoneChrome } from "./PhoneChrome";
 import {
@@ -95,9 +96,17 @@ function PageApp({
 	href,
 	onNavigated,
 	openOther,
-}: Pick<PhoneAppHostProps, "href" | "onNavigated" | "openOther">) {
+	losing,
+}: Pick<PhoneAppHostProps, "href" | "onNavigated" | "openOther"> & {
+	/** The screen holds work that leaving it would lose. */
+	losing(): boolean;
+}) {
 	const openRef = useRef(openOther);
 	openRef.current = openOther;
+	// Kept: the shell may have asked for another address (a link from another app) and has to hear where the app still is.
+	const { stay, question } = useLeaveQuestion(losing, () =>
+		onNavigatedRef.current(router.state.location.href),
+	);
 	const [handle] = useState(() =>
 		createWindowRouter(
 			href,
@@ -107,7 +116,7 @@ function PageApp({
 					return true;
 				},
 			},
-			{ keyOf: phoneKeyOf, frame: PhoneFrame },
+			{ keyOf: phoneKeyOf, frame: PhoneFrame, stay },
 		),
 	);
 	const { router } = handle;
@@ -153,6 +162,7 @@ function PageApp({
 			<div className="nx-router" onClick={onClick}>
 				<RouterProvider router={router} />
 			</div>
+			{question}
 		</GoOverrideContext.Provider>
 	);
 }
@@ -281,6 +291,7 @@ export function PhoneAppHost({
 						href={href}
 						onNavigated={onNavigated}
 						openOther={openOther}
+						losing={() => losing.current > 0}
 					/>
 				)}
 			</div>

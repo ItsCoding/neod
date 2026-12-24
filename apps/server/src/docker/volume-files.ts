@@ -168,9 +168,14 @@ export class VolumeFiles {
 					};
 				}
 				if (buffered.length > HEADER_MAX) throw this.#startError(stderr);
-				const next = await iterator.next();
+				// a client that outlives its kill has its output closed under the read: the time limit, not an abort, is what happened
+				const next = await iterator.next().catch((error: unknown) => {
+					if (killed) return { done: true as const, value: undefined };
+					throw error;
+				});
 				if (next.done) {
-					await done;
+					// after a kill nothing depends on the exit, which a stuck client may never give
+					if (!killed) await done;
 					throw killed
 						? new NeoError("UNAVAILABLE", "Reading the volume took too long")
 						: this.#startError(stderr);

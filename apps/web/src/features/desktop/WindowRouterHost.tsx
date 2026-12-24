@@ -1,7 +1,9 @@
 import { RouterProvider } from "@tanstack/react-router";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { GoOverrideContext } from "@/components/shell/nav";
+import { useLeaveQuestion } from "@/features/native/leave-question";
 import { appKeyOf } from "@/features/native/nav-model";
+import { windowLoses } from "@/lib/window";
 import { titleOf } from "@/pages";
 import { useController, useOpenHref } from "./context";
 import { linkClickTarget } from "./link-catcher";
@@ -26,13 +28,22 @@ export function WindowRouterHost({ id, href }: { id: WinId; href: string }) {
 	const openRef = useRef(openHref);
 	openRef.current = openHref;
 
+	// Kept: the store may hold the address that was asked for (a link in another window) and has to hear where the window is.
+	const { stay, question } = useLeaveQuestion(
+		() => windowLoses(id),
+		() => {
+			const next = router.state.location.href;
+			const key = appKeyOf(next, "desktop");
+			if (key) store.dispatch({ type: "navigate", id, href: next, key });
+		},
+	);
 	const [handle] = useState(() =>
 		createWindowRouter(
 			href,
 			{
 				open: (next) => openRef.current(next) !== null,
 			},
-			{ frame: WindowAppFrame },
+			{ frame: WindowAppFrame, stay },
 		),
 	);
 	const { router } = handle;
@@ -85,6 +96,7 @@ export function WindowRouterHost({ id, href }: { id: WinId; href: string }) {
 			<div className="wm-router" onClick={onClick}>
 				<RouterProvider router={router} />
 			</div>
+			{question}
 		</GoOverrideContext.Provider>
 	);
 }

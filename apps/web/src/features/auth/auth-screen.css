@@ -567,6 +567,12 @@
 	outline: none;
 }
 
+/* A dialog that was open under the cover keeps its password field in the page: invisible, so no password manager offers to
+   fill it over the sign-in. */
+body:has(.auth-overlay) input[type="password"]:not(.auth-overlay input) {
+	visibility: hidden;
+}
+
 .auth-overlay .auth-screen {
 	background: none;
 }

@@ -1,6 +1,6 @@
 import { useRouter } from "@tanstack/react-router";
 import { useCallback } from "react";
-import { useGo } from "@/components/shell/nav";
+import { type GoState, useGo } from "@/components/shell/nav";
 import { useAppHost } from "@/features/native/app-host";
 
 /**
@@ -28,14 +28,15 @@ export function useMachinesChrome(): {
  * Goes to `href` and takes the place of the current screen when the app has one stack of screens of its own (a wizard that
  * is done, a machine that is gone: nothing steps back to it). Outside the native shell it is a plain `go`.
  */
-export function useReplace(): (href: string) => void {
+export function useReplace(): (href: string, state?: GoState) => void {
 	const go = useGo();
 	const router = useRouter({ warn: false });
 	const native = useAppHost() !== null;
 	return useCallback(
-		(href: string) => {
-			if (native && router) router.history.replace(href);
-			else go(href);
+		(href: string, state?: GoState) => {
+			if (!(native && router)) go(href, state);
+			else if (state) router.history.replace(href, state);
+			else router.history.replace(href);
 		},
 		[native, router, go],
 	);

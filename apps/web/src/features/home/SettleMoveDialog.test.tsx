@@ -165,6 +165,32 @@ describe("SettleMoveDialog", () => {
 		expect(await screen.findByText("kept on box 2")).toBeTruthy();
 	});
 
+	it("two ways for one machine are not told as two boxes", async () => {
+		mocks.plan.mockResolvedValue(
+			plan({
+				choices: [
+					{
+						id: "define-original",
+						label: "Define it on box 1",
+						will: "Settling defines it there again.",
+					},
+					{
+						id: "forget",
+						label: "Forget the move",
+						will: "For a machine you deleted on purpose.",
+					},
+				],
+			}),
+		);
+		show();
+		const group = await screen.findByRole("group", { name: "What to do" });
+		expect(
+			[...group.querySelectorAll("button")].map((b) => b.textContent),
+		).toEqual(["Define it on box 1", "Forget the move"]);
+		expect(screen.getByText("Settle the move of mv-1")).toBeTruthy();
+		expect(screen.queryByText(/on two boxes/)).toBeNull();
+	});
+
 	it("a plan that changed since it was read is refused, and the dialog reads the plan again", async () => {
 		const user = userEvent.setup();
 		mocks.plan.mockResolvedValue(plan());

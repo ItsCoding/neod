@@ -20,6 +20,7 @@ const green = {
 	UNIT: "success",
 	WEB: "success",
 	STATE_LOCK: "success",
+	TAKEOUT: "success",
 	RELEASE: "success",
 	REAL_HOST: "success",
 	E2E: "success",
@@ -30,7 +31,7 @@ describe("scripts/ci-heavy-summary.sh", () => {
 		const r = run(green);
 		expect(r.status).toBe(0);
 		expect(r.out).toContain(
-			"All unit, web, state-lock, real-host and e2e jobs succeeded",
+			"All unit, web, state-lock, Python worker, real-host and e2e jobs succeeded",
 		);
 	});
 
@@ -38,6 +39,7 @@ describe("scripts/ci-heavy-summary.sh", () => {
 		["UNIT", "unit and contract shards"],
 		["WEB", "web shards"],
 		["STATE_LOCK", "state-lock tests"],
+		["TAKEOUT", "Python worker tests"],
 		["RELEASE", "release build"],
 		["REAL_HOST", "real-host shards"],
 		["E2E", "e2e jobs"],
@@ -64,6 +66,7 @@ describe("scripts/ci-heavy-summary.sh", () => {
 			UNIT: "skipped",
 			WEB: "skipped",
 			STATE_LOCK: "skipped",
+			TAKEOUT: "skipped",
 			RELEASE: "skipped",
 			REAL_HOST: "skipped",
 			E2E: "skipped",

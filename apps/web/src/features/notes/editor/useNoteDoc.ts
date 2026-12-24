@@ -49,6 +49,8 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	 * note starts from it, so text typed while the first connection hung is not lost. The server merges it on the next sync.
 	 */
 	const carry = useRef<{ noteId: string; update: Uint8Array } | null>(null);
+	/** Something was changed here since the last sync. */
+	const [edited, setEdited] = useState(false);
 	const { createSocket, backoff, url } = options;
 	const label = options.label ?? getDeviceLabel();
 
@@ -58,7 +60,12 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 		const ydoc = new Y.Doc();
 		if (carry.current?.noteId === noteId)
 			Y.applyUpdate(ydoc, carry.current.update);
+		else setEdited(false);
 		carry.current = null;
+		// an edit of this page, not what came from the server or from the document before
+		ydoc.on("update", (_update, _origin, _doc, transaction) => {
+			if (transaction.local) setEdited(true);
+		});
 		const awareness = new Awareness(ydoc);
 		setState("connecting");
 		setDoc({
@@ -71,7 +78,10 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 				type: "notes",
 				options: {
 					url: url ?? notesSocketUrl(noteId),
-					onState: setState,
+					onState: (next: CollabState) => {
+						setState(next);
+						if (next === "synced") setEdited(false);
+					},
 					createSocket,
 					backoff,
 				},
@@ -97,7 +107,7 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	}, [state, attempt]);
 
 	// Without a synced connection, what was typed exists only in this document.
-	useKeepMounted(state !== "synced");
+	useKeepMounted(edited && state !== "synced");
 
 	const retry = useCallback(() => {
 		setTimedOut(false);

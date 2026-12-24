@@ -1,9 +1,15 @@
 import { CONFIRM_MESSAGE } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { getCsrfToken, setCsrfToken } from "@/lib/session";
 import { confirmRequiredError } from "@/test/errors";
 import {
@@ -581,6 +587,34 @@ describe("confirm dialog: what it confirms and where the focus is", () => {
 		await user.click(screen.getByRole("button", { name: "Ask with summary" }));
 		const button = await screen.findByRole("button", { name: "Use a passkey" });
 		await waitFor(() => expect(document.activeElement).toBe(button));
+	});
+
+	it("shows no password field until the status has said what confirms here", async () => {
+		let answer!: (value: unknown) => void;
+		api.auth.status.query.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		const user = renderWith(["x"]);
+		await user.click(screen.getByRole("button", { name: "Ask with summary" }));
+		expect(screen.queryByLabelText("Password")).toBeNull();
+		answer(statusOf(undefined));
+		const password = await screen.findByLabelText("Password");
+		expect(document.activeElement).toBe(password);
+	});
+
+	it("shows the password field after a while when the status call hangs", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		onTestFinished(() => {
+			vi.useRealTimers();
+		});
+		api.auth.status.query.mockReturnValue(new Promise(() => {}));
+		const user = renderWith(["x"]);
+		await user.click(screen.getByRole("button", { name: "Ask with summary" }));
+		expect(screen.queryByLabelText("Password")).toBeNull();
+		await act(() => vi.advanceTimersByTimeAsync(3000));
+		expect(screen.getByLabelText("Password")).toBeTruthy();
 	});
 
 	it("with a passkey and a password the password field keeps the focus", async () => {

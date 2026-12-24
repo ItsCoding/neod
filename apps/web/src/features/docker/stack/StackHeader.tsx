@@ -2,7 +2,7 @@ import type { DeployResult, StackDetail } from "@neo/shared";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { NotBackedUp } from "@/components/NotBackedUp";
-import { useGo } from "@/components/shell/nav";
+import { DONE, useGo } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { MenuItem } from "@/components/ui/menu";
@@ -289,7 +289,7 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 					far={far}
 					open
 					onOpenChange={(open) => !open && setDialog(null)}
-					onDeleted={() => replace("/docker")}
+					onDeleted={() => replace("/docker", DONE)}
 				/>
 			) : null}
 			{dialog === "duplicate" ? (

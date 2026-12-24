@@ -166,6 +166,7 @@ export const spawnStream: SpawnStream = (file, args, opts) => {
 			opts?.stderr ? "pipe" : "ignore",
 		],
 		...(opts?.env ? { env: opts.env } : {}),
+		...(opts?.group ? { detached: true } : {}),
 	}) as ChildProcessByStdio<Writable | null, Readable, Readable | null>;
 	let exited = false;
 	const listeners: ((code: number | null) => void)[] = [];
@@ -182,7 +183,13 @@ export const spawnStream: SpawnStream = (file, args, opts) => {
 		...(opts?.stderr && child.stderr ? { stderr: child.stderr } : {}),
 		...(opts?.stdin && child.stdin ? { stdin: child.stdin } : {}),
 		kill: () => {
-			child.kill("SIGTERM");
+			if (!opts?.group || child.pid === undefined) child.kill("SIGTERM");
+			else if (!exited)
+				try {
+					process.kill(-child.pid, "SIGTERM");
+				} catch {
+					// the last of the group has just ended
+				}
 		},
 		onExit: (cb) => {
 			if (exited) queueMicrotask(() => cb(null));

@@ -23,10 +23,13 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ComponentType, Fragment, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { AskingRouter } from "@/test/asking-router";
 import { confirmRequiredError, trpcError } from "@/test/errors";
+import { keptApp } from "@/test/kept-app";
 import { mockViewport } from "@/test/media";
 import {
 	bastion,
@@ -112,11 +115,16 @@ function Page() {
 	return <ServersPage selected={search.server} add={search.add === true} />;
 }
 
-function renderPage(at = "/terminal/servers") {
+function renderPage(
+	at = "/terminal/servers",
+	Around: ComponentType<{ children: ReactNode }> = Fragment,
+) {
 	const root = createRootRoute({
 		component: () => (
 			<ToastProvider>
-				<Page />
+				<Around>
+					<Page />
+				</Around>
 			</ToastProvider>
 		),
 	});
@@ -352,6 +360,76 @@ describe("the list", () => {
 });
 
 describe("Add a server", () => {
+	// what was typed is stored at that moment, although the sheet still holds it
+	it("saves a new server without asking about what was typed for it", async () => {
+		mocks.add.mockResolvedValue(server());
+		let at = () => "";
+		queryClient = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={queryClient}>
+				<ConfirmProvider>
+					<ToastProvider>
+						<AskingRouter
+							at="/terminal/servers?add=true"
+							page={<ServersPage add />}
+							onRouter={(href) => {
+								at = href;
+							}}
+						/>
+					</ToastProvider>
+				</ConfirmProvider>
+			</QueryClientProvider>,
+		);
+		await toSignIn();
+		await click("Save");
+		await waitFor(() => expect(at()).toBe("/terminal/servers"));
+		expect(screen.queryByText("Discard unsaved changes?")).toBeNull();
+	});
+
+	it("holds its screen for what is typed for a new server", async () => {
+		const { Kept, held } = keptApp();
+		renderPage("/terminal/servers?add=true", Kept);
+		await screen.findByRole("dialog", { name: "Add a server" });
+		expect(held()).toBe(false);
+		await type("Name", "web-02");
+		expect(held()).toBe(true);
+		await userEvent.clear(screen.getByLabelText("Name"));
+		expect(held()).toBe(false);
+	});
+
+	it("removes a server with a changed form without asking about the form", async () => {
+		const saved = server();
+		mocks.list.mockResolvedValue([saved]);
+		mocks.remove.mockResolvedValue({ message: null });
+		let at = () => "";
+		queryClient = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={queryClient}>
+				<ConfirmProvider>
+					<ToastProvider>
+						<AskingRouter
+							at={`/terminal/servers?server=${saved.id}`}
+							page={<ServersPage selected={saved.id} />}
+							onRouter={(href) => {
+								at = href;
+							}}
+						/>
+					</ToastProvider>
+				</ConfirmProvider>
+			</QueryClientProvider>,
+		);
+		await screen.findByRole("dialog", { name: saved.name });
+		await type("Name", "-changed");
+		await click("Remove…");
+		await click("Remove server");
+		await waitFor(() => expect(at()).toBe("/terminal/servers"));
+		expect(screen.queryByText("Discard unsaved changes?")).toBeNull();
+	});
+
 	it("checks, shows the host key, sets up neod's key and offers a session", async () => {
 		const saved = server();
 		mocks.add.mockRejectedValueOnce(confirmRequiredError());
@@ -664,6 +742,16 @@ describe("a server's details", () => {
 		await screen.findByRole("dialog", { name: servers[0]?.name });
 		return router;
 	};
+
+	it("holds its screen while a change is not saved", async () => {
+		const { Kept, held } = keptApp();
+		mocks.list.mockResolvedValue([server()]);
+		renderPage(`/terminal/servers?server=${server().id}`, Kept);
+		await screen.findByRole("dialog", { name: server().name });
+		expect(held()).toBe(false);
+		await type(/^Group/, "home");
+		expect(held()).toBe(true);
+	});
 
 	it("changes the saved password, and keeps it nowhere", async () => {
 		const view = server({ signIn: passwordSignIn() });

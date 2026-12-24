@@ -2,7 +2,7 @@ import type { Machine, MachineDetail } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { createContext, type ReactNode, useContext, useState } from "react";
-import { NavLink } from "@/components/shell/nav";
+import { DONE, NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -235,7 +235,7 @@ function DetailView({
 						)?.name
 					}
 					onClose={() => setDialog(null)}
-					onDeleted={() => replace("/machines")}
+					onDeleted={() => replace("/machines", DONE)}
 				/>
 			) : null}
 		</DetailActions.Provider>

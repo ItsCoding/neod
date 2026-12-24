@@ -14,6 +14,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { ColourField } from "@/components/ColourField";
+import { DONE, type GoState } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -21,6 +22,7 @@ import { Field, Input, Select } from "@/components/ui/fields";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { HostKeyCard } from "./HostKeyCard";
 import { useRefreshServers } from "./queries";
 import {
@@ -81,7 +83,8 @@ export function AddServerSheet({
 	onOpenSession,
 }: {
 	servers: readonly SshServerView[];
-	onClose: () => void;
+	/** With `DONE` once what was typed is saved. */
+	onClose: (state?: GoState) => void;
 	onOpenSession: (server: SshServerView) => void;
 }) {
 	const retry = useRetryAfterConfirm();
@@ -101,6 +104,11 @@ export function AddServerSheet({
 	const [busy, setBusy] = useState(false);
 	const [backups, setBackups] =
 		useState<{ name: string; address: string; port: number; user: string }[]>();
+	// what was typed is in this sheet only, until the server is saved
+	useKeepMounted(
+		password !== "" ||
+			(!saved && JSON.stringify(fields) !== JSON.stringify(EMPTY)),
+	);
 	const vaultKeys = useQuery({
 		queryKey: ["vault", "keys"],
 		queryFn: () => trpcClient.sshKeys.list.query(),
@@ -282,7 +290,7 @@ export function AddServerSheet({
 			phone="full"
 			footer={
 				<>
-					<Button variant="ghost" onClick={onClose}>
+					<Button variant="ghost" onClick={() => onClose()}>
 						{saved ? (step === 3 ? "Done" : "Close") : "Cancel"}
 					</Button>
 					{/* a saved server keeps its address and host key: those are changed in its details */}
@@ -297,7 +305,7 @@ export function AddServerSheet({
 							onClick={() =>
 								void run(async () => {
 									await addWithKey();
-									onClose();
+									onClose(DONE);
 								})
 							}
 						>

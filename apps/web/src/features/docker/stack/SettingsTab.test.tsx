@@ -11,9 +11,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import { AskingRouter } from "@/test/asking-router";
 import { confirmRequiredError } from "@/test/errors";
 import { keptApp } from "@/test/kept-app";
 import { mockViewport } from "@/test/media";
@@ -582,7 +584,59 @@ describe("SettingsTab", () => {
 		);
 		await user.type(screen.getByLabelText(/Type/), "tracker");
 		await user.click(screen.getByRole("button", { name: "Delete stack" }));
-		await waitFor(() => expect(replace).toHaveBeenCalledWith("/docker"));
+		await waitFor(() => expect(replace).toHaveBeenCalledWith("/docker", DONE));
+	});
+
+	// the changed field goes with the stack: there is nothing left to keep it for
+	it("a stack deleted with a changed form is left without the leave question", async () => {
+		const user = userEvent.setup();
+		mocks.features.mockResolvedValue(["docker"]);
+		mocks.del.mockResolvedValue({ jobId: "job-1" });
+		mocks.jobWatch.mockImplementation(
+			(_input: unknown, handlers: { onData(view: unknown): void }) => {
+				handlers.onData({
+					id: "job-1",
+					kind: "stack.delete",
+					state: "succeeded",
+					progress: 100,
+					message: "",
+					steps: [],
+					target: "tracker",
+					createdAt: 1,
+					updatedAt: 2,
+					result: null,
+				});
+				return { unsubscribe: () => {} };
+			},
+		);
+		let at = () => "";
+		render(
+			<QueryClientProvider
+				client={
+					new QueryClient({ defaultOptions: { queries: { retry: false } } })
+				}
+			>
+				<AppHostContext.Provider value={DOCKER_WINDOW}>
+					<ToastProvider>
+						<ConfirmProvider>
+							<AskingRouter
+								at="/docker/tracker"
+								page={<SettingsTab stack={GIT} />}
+								onRouter={(href) => {
+									at = href;
+								}}
+							/>
+						</ConfirmProvider>
+					</ToastProvider>
+				</AppHostContext.Provider>
+			</QueryClientProvider>,
+		);
+		await user.type(await screen.findByLabelText(/Description/), " changed");
+		await user.click(screen.getByRole("button", { name: "Delete stack…" }));
+		await user.type(screen.getByLabelText(/Type/), "tracker");
+		await user.click(screen.getByRole("button", { name: "Delete stack" }));
+		await waitFor(() => expect(at()).toBe("/docker"));
+		expect(screen.queryByText("Discard unsaved changes?")).toBeNull();
 	});
 
 	it("has no accessibility violations", async () => {

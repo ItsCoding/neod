@@ -14,6 +14,7 @@ import {
 	type ReactNode,
 	useCallback,
 	useContext,
+	useEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -24,6 +25,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
 import { isConfirmRequired } from "@/lib/errors";
+import { LIMIT_MS } from "@/lib/first-run";
 import { setCsrfToken, totpStatusQueryKey } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
 import {
@@ -36,7 +38,7 @@ import {
 /** A longer list of changes is cut here: the dialog stays a confirmation, not a report. */
 const MAX_SUMMARY = 8;
 
-/** Where a passkey is the only way to confirm, the control that starts it takes the focus when it appears (the status arrives after the dialog opened). */
+/** The control that starts the confirmation takes the focus when it appears: the status arrives after the dialog opened. */
 const focusOnMount = (element: HTMLElement | null) => element?.focus();
 
 /** Rejects `requestConfirm()` when the user cancels the dialog. */
@@ -147,6 +149,12 @@ function ConfirmForm({
 		queryKey: ["auth", "status"],
 		queryFn: () => trpcClient.auth.status.query(),
 	});
+	// A status call that hangs must not leave the dialog with no way to confirm: after a while the password field shows.
+	const [waited, setWaited] = useState(false);
+	useEffect(() => {
+		const timer = setTimeout(() => setWaited(true), LIMIT_MS);
+		return () => clearTimeout(timer);
+	}, []);
 	const passkeys = auth.data?.passkeys;
 	const passkeyHere = passkeyWorksHere(passkeys);
 	// Password and code are off on the session's network: only a passkey confirms (D4).
@@ -291,7 +299,8 @@ function ConfirmForm({
 					or
 				</p>
 			) : null}
-			{passwordOff ? null : (
+			{/* Not before the status says it: where only a passkey confirms, a password field is an offer for a password manager. */}
+			{passwordOff || (auth.isPending && !waited) ? null : (
 				<form
 					id="confirm-form"
 					className="flex flex-col gap-4"
@@ -302,8 +311,9 @@ function ConfirmForm({
 							id="confirm-password"
 							type="password"
 							autoComplete="current-password"
-							// The first thing a password confirm asks for.
+							// The first thing a password confirm asks for. The field arrives after the dialog opened.
 							data-autofocus
+							ref={focusOnMount}
 							value={password}
 							onChange={(event) => setPassword(event.target.value)}
 						/>
