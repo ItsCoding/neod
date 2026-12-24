@@ -33,8 +33,10 @@ import {
 	passkey,
 	session,
 	sshKey,
+	stackExposure,
 	totpRecoveryCode,
 } from "../db/schema.js";
+import { RouteStore } from "../gateway/routes.js";
 import { decrypt, encrypt } from "../secrets/cipher.js";
 import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
 import { unwrapWithRecovery } from "../secrets/recovery.js";
@@ -948,5 +950,122 @@ describe("neod passkey", () => {
 			.all()
 			.find((r) => r.action === "passkey.code-off");
 		expect(row?.detail).toEqual({ by: "cli" });
+	});
+});
+
+describe("neo gateway route-auth", () => {
+	async function routed() {
+		const made = await fixture();
+		const routes = new RouteStore(made.db, () => T);
+		const put = (
+			owner: Parameters<RouteStore["put"]>[0]["owner"],
+			label: string,
+		) =>
+			routes.put({
+				owner,
+				label,
+				upstream: {
+					host: "172.30.1.2",
+					port: 80,
+					scheme: "http",
+					tlsInsecure: false,
+				},
+				access: { kind: "any" },
+				auth: "login",
+			});
+		const name = (id: string, label: string, enabled: boolean) =>
+			made.db
+				.insert(stackExposure)
+				.values({
+					id,
+					stackId: "paperless",
+					label,
+					service: "web",
+					port: 80,
+					enabled,
+					access: { kind: "any" },
+					auth: "login",
+					updatedAt: T,
+				})
+				.run();
+		const stored = (id: string) =>
+			made.db
+				.select()
+				.from(stackExposure)
+				.all()
+				.find((r) => r.id === id)?.auth;
+		return { ...made, routes, put, name, stored };
+	}
+
+	test("the way out: an address is opened, the old value printed, and it is audited", async () => {
+		const { db, routes, put, name, stored, run, out } = await routed();
+		name("slota", "paperless", true);
+		put({ kind: "stack", id: "paperless", slot: "slota" }, "paperless");
+		expect(await run("gateway", "route-auth", "paperless", "none")).toBe(
+			EXIT.done,
+		);
+		expect(routes.list()).toMatchObject([{ auth: "none" }]);
+		// the stack's own row too, or the next deploy would close it again
+		expect(stored("slota")).toBe("none");
+		expect(out.join("\n")).toContain("paperless: was login, now none");
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.find((r) => r.action.startsWith("gateway.route.auth")),
+		).toMatchObject({
+			actor: "cli",
+			action: "gateway.route.auth none (was login)",
+			target: "paperless",
+		});
+	});
+
+	test("a name that is switched off has no route and is changed in its stack", async () => {
+		const { name, stored, run } = await routed();
+		name("slota", "paperless", false);
+		expect(await run("gateway", "route-auth", "paperless", "none")).toBe(
+			EXIT.done,
+		);
+		expect(stored("slota")).toBe("none");
+	});
+
+	test("an address of a machine or a device", async () => {
+		const { routes, put, run } = await routed();
+		put({ kind: "app", id: "nasappnasapp" }, "nas");
+		expect(await run("gateway", "route-auth", "nas", "none")).toBe(EXIT.done);
+		expect(routes.list()).toMatchObject([{ auth: "none" }]);
+	});
+
+	test("an unknown name, VS Code or another value change nothing", async () => {
+		const { routes, put, run, err } = await routed();
+		put({ kind: "app", id: "nasappnasapp" }, "nas");
+		routes.put({
+			owner: { kind: "vscode", id: "host" },
+			label: "code",
+			upstream: {
+				kind: "unix",
+				path: "/var/lib/neo-gateway/vscode/host.sock",
+				scheme: "http",
+			},
+			access: { kind: "any" },
+		});
+		expect(await run("gateway", "route-auth", "nothing", "none")).toBe(
+			EXIT.failed,
+		);
+		expect(err.join("\n")).toContain("no address named nothing");
+		expect(await run("gateway", "route-auth", "code", "none")).toBe(
+			EXIT.failed,
+		);
+		for (const value of ["neo", "login"])
+			expect(await run("gateway", "route-auth", "nas", value)).not.toBe(
+				EXIT.done,
+			);
+		expect(
+			routes
+				.list()
+				.map((r) => r.auth)
+				.sort(),
+		).toEqual(["login", "neo"]);
 	});
 });

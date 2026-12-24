@@ -28,7 +28,8 @@ fi
 if [ "$(id -u)" -eq 0 ]; then
 	# `neo gateway unlock` changes the setting as neo, then neo.service restarts to listen on its plain address again
 	# (the service user may not restart itself: only root does).
-	if [ "${1:-}" = gateway ] && [ "${2:-}" = unlock ]; then
+	# `neo gateway route-auth` opens an address; the restart puts it in place at the gateway.
+	if [ "${1:-}" = gateway ] && { [ "${2:-}" = unlock ] || [ "${2:-}" = route-auth ]; }; then
 		runuser -u neo -- "$0" "$@"
 		systemctl restart neo.service
 		exit 0
