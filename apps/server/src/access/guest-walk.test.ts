@@ -263,6 +263,7 @@ const SIGN_IN_ROUTES = new Map<string, "same" | "own">([
 	["GET /.well-known/jwks.json", "same"],
 	// the guests' part: what it does with a guest's own cookie is in `app-login/guest-host.test.ts`
 	["GET /", "own"],
+	["GET /signout", "own"],
 	["GET /invite", "same"],
 	["GET /guest.js", "same"],
 	["POST /guest/invite/open", "own"],

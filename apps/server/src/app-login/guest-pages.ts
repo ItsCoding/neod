@@ -46,6 +46,21 @@ export const invitePage = (): Page => ({
 	].join(""),
 });
 
+/** Where an app's sign-out leads a guest who wants out of neod's sign-in too. */
+export const signOutOfAllPage = (): Page => ({
+	status: 200,
+	title: "Sign out?",
+	lines: [
+		"Everywhere signs out every device and every app. Here ends only this browser and its apps. Your passkeys stay.",
+	],
+	script: true,
+	extra: [
+		button(`data-signout="everywhere"`, "Sign out everywhere"),
+		button(`data-signout="here"`, "Sign out here"),
+		`<a href="/" style="${BUTTON_STYLE}">Your apps</a>`,
+	].join(""),
+});
+
 export function ownPage(of: OwnPage): Page {
 	const apps = of.apps.length
 		? of.apps

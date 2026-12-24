@@ -484,6 +484,29 @@ describe("a guest's own page", () => {
 		expect(keysOf(w, kim.id)).toHaveLength(1);
 	});
 
+	test("sign out of one app says that the sign-in stays, and leads to signing out of all", async () => {
+		const w = await world();
+		const { browser } = await joined(w);
+		await browser.go(appUrl());
+		const out = await browser.request(
+			appUrl(APP, "/.well-known/neo-login/logout"),
+		);
+		expect(out.body).toContain("You are signed out of Immich");
+		expect(out.body).toContain(`You are still signed in at ${LOGIN}`);
+		expect(browser.link(out, "Sign out everywhere")).toBe(at("/signout"));
+		// it is so: the app opens again, without the passkey
+		expect((await browser.go(appUrl())).app).toBeDefined();
+
+		const asks = await browser.request(at("/signout"));
+		expect(asks.body).toContain('data-signout="everywhere"');
+		expect(asks.body).toContain('data-signout="here"');
+		await browser.post(at("/guest/signout"), { everywhere: true });
+		expect((await browser.request(appUrl())).app).toBeUndefined();
+		expect((await browser.request(at("/signout"))).body).toContain(
+			"Sign in with passkey",
+		);
+	});
+
 	test("sign out here ends this browser's apps, everywhere ends all of them", async () => {
 		const w = await world();
 		const { id, browser, authenticator } = await joined(w);

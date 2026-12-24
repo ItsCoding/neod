@@ -86,6 +86,10 @@ to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out
 - **At home and over Tailscale only.** neod refuses a guest from the Internet. A sign-in lasts 12 hours, and another network
   asks for the passkey again.
 - **What an app is told:** the guest's short name, e-mail and name, and the group `guest`.
+- **Signing out of one app** ends that app only. The guest stays signed in at `login.<zone>`, so the same browser opens the
+  app again without the passkey; the page says so and leads to "Sign out everywhere".
+- **At a public address** behind Cloudflare Access, Cloudflare decides who gets in, not the apps you gave. neod tells the
+  app a guest as `external`, and refuses one who is switched off or removed.
 - **Taking away works at the next request:** an app taken, a guest switched off or removed, a passkey removed. A connection
   that is already open (a websocket, a download) goes on until it ends, and a signed pass an app was given stays good for up
   to five minutes.

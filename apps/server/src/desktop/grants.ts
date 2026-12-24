@@ -405,9 +405,12 @@ export class ServiceGrants {
 	}
 
 	/** Sign out of one app: the grant of this cookie, on its own host only. */
-	revoke(cookie: string, host: string): void {
+	revoke(cookie: string, host: string): GrantHolder | null {
 		const key = hashOf(cookie);
-		if (this.grants.get(key)?.host === host) this.grants.delete(key);
+		const grant = this.grants.get(key);
+		if (!grant || grant.host !== host) return null;
+		this.grants.delete(key);
+		return grant.holder;
 	}
 
 	/** Logout and `neo sessions revoke` call this; `check` would deny anyway (it asks `isLive` on every request). */

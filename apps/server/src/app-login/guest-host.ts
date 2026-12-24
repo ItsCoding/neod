@@ -8,7 +8,12 @@ import { writeAudit } from "../auth/audit.js";
 import { RateLimiter } from "../auth/ratelimit.js";
 import { clientOf } from "./clients.js";
 import { accessOf } from "./guest-access.js";
-import { invitePage, ownPage, signInPage } from "./guest-pages.js";
+import {
+	invitePage,
+	ownPage,
+	signInPage,
+	signOutOfAllPage,
+} from "./guest-pages.js";
 import { GUEST_SCRIPT } from "./guest-script.js";
 import { GUEST_COOKIE, GUEST_SESSION_MS } from "./guest-sessions.js";
 import { type Page, renderPage } from "./pages.js";
@@ -128,6 +133,10 @@ export function registerGuestRoutes(
 			passkeys: state.guestPasskeys.list(person.id),
 		});
 	});
+	// a page that only asks: signing out stays a button of this host's own script
+	page("/signout", (request) =>
+		signedIn(request) ? signOutOfAllPage() : signInPage(),
+	);
 	page("/invite", () => invitePage());
 
 	app.get("/guest.js", async (request, reply) => {

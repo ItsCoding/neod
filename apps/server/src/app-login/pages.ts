@@ -246,6 +246,26 @@ export const signedOutPage = (app: string, host: string): Page => ({
 	actions: [{ label: "Sign in again", href: `https://${host}/` }],
 });
 
+/** For a guest: their sign-in on the sign-in host goes on, and it opens this app again. */
+export const guestSignedOutPage = (
+	app: string,
+	host: string,
+	login: string,
+): Page => {
+	const page = signedOutPage(app, host);
+	return {
+		...page,
+		lines: [
+			`You are still signed in at ${login}, so this browser can open ${app} again without your passkey.`,
+			...page.lines,
+		],
+		actions: [
+			...(page.actions ?? []),
+			{ label: "Sign out everywhere", href: `https://${login}/signout` },
+		],
+	};
+};
+
 export const oldBrowserPage = (app: string, host: string): Page => ({
 	status: 403,
 	title: `This browser cannot open ${app}`,

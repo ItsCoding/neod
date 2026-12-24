@@ -8,6 +8,7 @@ import { mayOpen } from "./guest-access.js";
 import { headersOf, type PassPerson, personOf } from "./identity.js";
 import {
 	expiredPage,
+	guestSignedOutPage,
 	heldPage,
 	loopPage,
 	noAccessPage,
@@ -420,11 +421,15 @@ export function createGate(state: AppLoginState): LoginGate {
 			if (site !== undefined && site !== "same-origin" && site !== "none")
 				return page(signOutPage(name, request.host));
 			const grant = cookieOf(request.headers, SVC_COOKIE);
-			if (grant !== null) state.grants.revoke(grant, request.host);
-			return page(signedOutPage(name, request.host), [
-				clearCookie(SVC_COOKIE),
-				clearCookie(ROUND_COOKIE),
-			]);
+			const holder =
+				grant === null ? null : state.grants.revoke(grant, request.host);
+			const login = state.loginHost();
+			return page(
+				holder === "guest" && login
+					? guestSignedOutPage(name, request.host, login)
+					: signedOutPage(name, request.host),
+				[clearCookie(SVC_COOKIE), clearCookie(ROUND_COOKIE)],
+			);
 		},
 	};
 }
