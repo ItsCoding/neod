@@ -17,6 +17,8 @@ export interface LoginClient {
 	id: string;
 	name: string;
 	policy: LoginPolicy;
+	/** The owner's word that ports neod cannot see do not matter here. */
+	portsConfirmed: boolean;
 }
 
 const ofOwner = (owner: RouteOwner) =>
@@ -26,14 +28,31 @@ const ofOwner = (owner: RouteOwner) =>
 		eq(appClient.ownerSlot, ownerSlotOf(owner)),
 	);
 
-/** The sign-in rules of the address this owner has; null: none, switched off or unreadable (the address stays closed). */
-export function clientOf(db: Db, owner: RouteOwner): LoginClient | null {
+/** What is stored for this owner, switched on or off; null: nothing, or unreadable. */
+export function storedClient(
+	db: Db,
+	owner: RouteOwner,
+): (LoginClient & { enabled: boolean }) | null {
 	const row = db.select().from(appClient).where(ofOwner(owner)).get();
-	if (!row?.enabled) return null;
+	if (!row) return null;
 	const policy = LoginPolicy.safeParse(row.policy);
 	return policy.success
-		? { id: row.id, name: row.name, policy: policy.data }
+		? {
+				id: row.id,
+				name: row.name,
+				policy: policy.data,
+				enabled: row.enabled,
+				portsConfirmed: row.portsConfirmed,
+			}
 		: null;
+}
+
+/** The sign-in rules of the address this owner has; null: none, switched off or unreadable (the address stays closed). */
+export function clientOf(db: Db, owner: RouteOwner): LoginClient | null {
+	const stored = storedClient(db, owner);
+	if (!stored?.enabled) return null;
+	const { enabled: _, ...client } = stored;
+	return client;
 }
 
 /** Stores the sign-in rules of an address; its id stays the same for as long as the owner of the route does. */
@@ -41,13 +60,22 @@ export function saveClient(
 	db: Db,
 	now: number,
 	owner: RouteOwner,
-	input: { name: string; policy: LoginPolicy; enabled: boolean },
+	input: {
+		name: string;
+		policy: LoginPolicy;
+		enabled: boolean;
+		/** Omitted: what is stored stays. */
+		portsConfirmed?: boolean;
+	},
 ): string {
 	const values = {
 		name: input.name,
 		policy: LoginPolicy.parse(input.policy),
 		enabled: input.enabled,
 		updatedAt: now,
+		...(input.portsConfirmed === undefined
+			? {}
+			: { portsConfirmed: input.portsConfirmed }),
 	};
 	const found = db
 		.select({ id: appClient.id })

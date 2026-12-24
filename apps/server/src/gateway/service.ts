@@ -15,6 +15,7 @@ import {
 	type GatewayStatus,
 	internalHost,
 	isUnixUpstream,
+	LOGIN_LABEL,
 	NeoError,
 	ownerRefOf,
 	ownerSlotOf,
@@ -26,6 +27,7 @@ import {
 	type RouteCheck,
 	RouteOwner,
 	RouteUpstream,
+	type VisitorCheck,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
@@ -60,6 +62,7 @@ import {
 	type UpstreamCheck,
 	UpstreamPolicies,
 } from "./upstream-policy.js";
+import { visitorAnswer, visitorRequest } from "./visitor.js";
 
 const SETTINGS_KEY = "gateway";
 const TUNNEL_KEY = "gateway.tunnel";
@@ -104,6 +107,8 @@ export interface GatewayService {
 	removeRoute(owner: RouteOwner): Promise<void>;
 	/** Removes every route of one stack or machine, whatever its slot; returns how many (0 when none, then nothing is applied). */
 	removeOwnerRoutes(kind: "stack" | "machine", ref: string): Promise<number>;
+	/** What a visitor who is not signed in gets for the route's name, asked through the gateway. */
+	checkVisitor(id: string): Promise<VisitorCheck>;
 	/** Throws NeoError INVALID when the route's stored upstream would be refused by the policy now (the frame probe dials it). */
 	assertRouteUpstream(route: GatewayRoute): void;
 	/** The same check for an upstream that is not stored (yet): the policies of the owner's kind. Throws NeoError INVALID. */
@@ -177,6 +182,11 @@ export interface GatewayDeps {
 	cloudflare?: { api?: string; fetch?: typeof fetch };
 	/** Default `probeCertificate` (node:tls). */
 	probe?: (address: string, servername: string) => Promise<CertProbe | null>;
+	/** Default: a page view through the gateway itself, without a cookie (`visitorCheck`). */
+	visitorRequest?: (
+		address: string,
+		host: string,
+	) => Promise<{ status: number; location: string | null } | null>;
 	/** Default: a request through the gateway itself. */
 	gatewayRequest?: (
 		address: string,
@@ -559,6 +569,21 @@ export class Gateway implements GatewayService {
 						? `The app answered ${gateway.status}`
 						: "The name works";
 		return { at, upstream, gateway, certificate, message };
+	}
+
+	async checkVisitor(id: string): Promise<VisitorCheck> {
+		const route = this.store.byId(id);
+		const names = this.names();
+		if (!route || !names) throw new NeoError("NOT_FOUND", "No such route");
+		const at = this.clock();
+		const address = this.applied?.lan ?? this.applied?.tailscale ?? null;
+		const answer = address
+			? await (this.deps.visitorRequest ?? visitorRequest)(
+					address,
+					internalHost(route.label, names),
+				)
+			: null;
+		return visitorAnswer(at, answer, internalHost(LOGIN_LABEL, names));
 	}
 
 	async setTunnel(input: CaddyTunnelInput | null): Promise<void> {

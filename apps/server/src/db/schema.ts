@@ -2539,6 +2539,10 @@ export const appClient = sqliteTable(
 		/** `LoginPolicy`, parsed again by whoever reads it. */
 		policy: text("policy", { mode: "json" }).notNull().$type<unknown>(),
 		enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+		/** The owner's word that ports neod cannot see do not matter here (a machine, a device). */
+		portsConfirmed: integer("ports_confirmed", { mode: "boolean" })
+			.notNull()
+			.default(false),
 		createdAt: integer("created_at").notNull(),
 		updatedAt: integer("updated_at").notNull(),
 	},

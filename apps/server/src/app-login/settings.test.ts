@@ -1,0 +1,165 @@
+import { DEFAULT_LOGIN_POLICY, type LoginPolicy } from "@neo/shared";
+import { afterEach, describe, expect, test } from "vitest";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+import { stack, stackRevision } from "../db/schema.js";
+import { directPorts } from "./ports.js";
+import { openings, type Reach } from "./settings.js";
+
+const cleanup: Array<() => void> = [];
+afterEach(() => {
+	for (const fn of cleanup.splice(0)) fn();
+});
+
+const login = (change: Partial<LoginPolicy> = {}): Reach => ({
+	auth: "login",
+	policy: { ...DEFAULT_LOGIN_POLICY, ...change },
+});
+const open: Reach = { auth: "none", policy: null };
+const desktop: Reach = { auth: "neo", policy: null };
+
+describe("what opens an address to more", () => {
+	test.each([
+		["off the sign-in to everyone", login(), open],
+		["off the sign-in to desktop-only", login(), desktop],
+		["desktop-only to everyone", desktop, open],
+		["a passkey no longer asked", login({ require: "passkey" }), login()],
+		["the home network passes", login(), login({ skipLan: true })],
+		["a new open path", login(), login({ openPaths: ["/api/*"] })],
+		[
+			"a wider open path",
+			login({ openPaths: ["/api/x"] }),
+			login({ openPaths: ["/api/*"] }),
+		],
+		[
+			"another open path for one that goes",
+			login({ openPaths: ["/a"] }),
+			login({ openPaths: ["/b"] }),
+		],
+		[
+			"desktop-only to a sign-in the home network skips",
+			desktop,
+			login({ skipLan: true }),
+		],
+		[
+			"desktop-only to a sign-in with an open path",
+			desktop,
+			login({ openPaths: ["/api/*"] }),
+		],
+	] as [string, Reach, Reach][])("%s", (_name, before, after) => {
+		expect(openings(before, after)).not.toEqual([]);
+	});
+
+	test.each([
+		["open to the sign-in, however lenient", open, login({ skipLan: true })],
+		["desktop-only to the plain sign-in", desktop, login()],
+		["a passkey asked", login(), login({ require: "passkey" })],
+		["the home network asked again", login({ skipLan: true }), login()],
+		[
+			"an open path under one that stays",
+			login({ openPaths: ["/api/*"] }),
+			login({ openPaths: ["/api/x", "/api/v2/*"] }),
+		],
+		[
+			"fewer open paths",
+			login({ openPaths: ["/a", "/b"] }),
+			login({ openPaths: ["/a"] }),
+		],
+		["telling the app", login(), login({ tellApp: true })],
+		["open staying open", open, open],
+		["open to desktop-only", open, desktop],
+		["the sign-in unchanged", login(), login()],
+	] as [string, Reach, Reach][])("not: %s", (_name, before, after) => {
+		expect(openings(before, after)).toEqual([]);
+	});
+});
+
+describe("the ports that reach an app past the gateway", () => {
+	const PORT = { service: "web", containerPort: 8000, hostPort: 8000 };
+	function db() {
+		const made = openDb(":memory:");
+		cleanup.push(() => made.$client.close());
+		runMigrations(made);
+		return made;
+	}
+	function addStack(
+		to: ReturnType<typeof db>,
+		change: Partial<typeof stack.$inferInsert> = {},
+	) {
+		to.insert(stack)
+			.values({
+				id: "s1",
+				name: "paperless",
+				sourceKind: "inline",
+				source: { kind: "inline" },
+				tags: [],
+				autoDeploy: {},
+				restartPolicy: "unless-stopped",
+				hooks: {},
+				limits: {},
+				createdAt: 1,
+				updatedAt: 1,
+				...change,
+			} as typeof stack.$inferInsert)
+			.run();
+	}
+	function deploy(to: ReturnType<typeof db>, overrideText: string) {
+		to.insert(stackRevision)
+			.values({
+				stackId: "s1",
+				rev: 3,
+				at: 1,
+				trigger: "deploy",
+				composeText: "",
+				composeSha256: "",
+				envPlain: {},
+				secretKeys: [],
+				overrideText,
+				images: [],
+				risks: [],
+				result: "ok",
+			} as typeof stackRevision.$inferInsert)
+			.run();
+	}
+	const owner = { kind: "stack", id: "s1" } as const;
+	const RESET = "services:\n  web:\n    ports: !reset []\n";
+	const PUBLISHED =
+		'services:\n  web:\n    ports: !override\n      - "192.168.1.10:8000:8000"\n';
+
+	test("a stack without a direct port has none", () => {
+		const d = db();
+		addStack(d, { deployedRev: 3 });
+		deploy(d, RESET);
+		expect(directPorts(d, owner)).toEqual({ seen: true, ports: [] });
+	});
+
+	test("a direct port that is only planned counts", () => {
+		const d = db();
+		addStack(d, { direct: PORT });
+		expect(directPorts(d, owner)).toEqual({ seen: true, ports: [8000] });
+	});
+
+	test("one that was removed counts until the deploy that closes it", () => {
+		const d = db();
+		addStack(d, { direct: null, deployedRev: 3 });
+		deploy(d, PUBLISHED);
+		expect(directPorts(d, owner)).toEqual({ seen: true, ports: [8000] });
+	});
+
+	test("a deployed file neod cannot read is no sign of a closed port", () => {
+		const d = db();
+		addStack(d, { deployedRev: 3 });
+		deploy(d, "services: [unclosed");
+		expect(directPorts(d, owner)).toEqual({ seen: false });
+	});
+
+	test("a machine's and a device's ports are not to be seen, nor those of a stack that is gone", () => {
+		const d = db();
+		for (const other of [
+			{ kind: "machine", uuid: "00000000-0000-4000-8000-000000000001" },
+			{ kind: "app", id: "a1" },
+			{ kind: "stack", id: "gone" },
+		] as const)
+			expect(directPorts(d, other), other.kind).toEqual({ seen: false });
+	});
+});

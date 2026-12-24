@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GatewayLabel, RouteAuth } from "./gateway.js";
 
 // Sign in to apps with neod (feature `app-login`): what server and web share.
 
@@ -74,3 +75,48 @@ export const PersonView = z.strictObject({
 	state: PersonState,
 });
 export type PersonView = z.infer<typeof PersonView>;
+
+const RouteId = z.string().regex(/^[a-z0-9]{12}$/);
+
+/**
+ * Who may open one address and, with `login`, what its sign-in asks (`network.gateway.route.set`). `policy` omitted: what is
+ * stored stays. `widen`: the caller knows this opens the address to more, and the owner's password is asked. `confirmUnknown`:
+ * the owner's word that the app may be told who signed in although neod cannot see its ports (a machine, a device).
+ */
+export const SignInSet = z.strictObject({
+	id: RouteId,
+	auth: RouteAuth,
+	policy: LoginPolicy.optional(),
+	widen: z.boolean().optional(),
+	confirmUnknown: z.boolean().optional(),
+});
+export type SignInSet = z.infer<typeof SignInSet>;
+
+/** One address as its sign-in settings show it (`network.gateway.route.get`). */
+export const SignInSettings = z.strictObject({
+	id: RouteId,
+	label: GatewayLabel,
+	auth: RouteAuth,
+	/** Null unless the address is `login`. */
+	policy: LoginPolicy.nullable(),
+	/** `seen` false: a machine or a device, whose ports neod cannot know. `direct`: ports that are reached past the gateway. */
+	ports: z.strictObject({
+		seen: z.boolean(),
+		direct: z.array(z.number().int()),
+	}),
+	portsConfirmed: z.boolean(),
+	/** `held-*`: "Tell the app" is on and the app is refused to whoever signs in, until that is put right. */
+	identity: z.enum(["off", "told", "held-direct-port", "held-unconfirmed"]),
+});
+export type SignInSettings = z.infer<typeof SignInSettings>;
+
+/** What a visitor who is not signed in gets for an address, asked through Caddy (`network.gateway.route.check`). */
+export const VisitorCheck = z.strictObject({
+	at: z.number().int(),
+	status: z.number().int().nullable(),
+	/** Where it sends the visitor, without the query. */
+	to: z.string().max(300).nullable(),
+	outcome: z.enum(["sign-in", "app", "refused", "down"]),
+	message: z.string().max(300),
+});
+export type VisitorCheck = z.infer<typeof VisitorCheck>;

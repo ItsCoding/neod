@@ -575,6 +575,13 @@
 			"when": 1793500121000,
 			"tag": "0121_session_passkey_at",
 			"breakpoints": true
+		},
+		{
+			"idx": 82,
+			"version": "6",
+			"when": 1793500122000,
+			"tag": "0122_app_client_ports",
+			"breakpoints": true
 		}
 	]
 }
