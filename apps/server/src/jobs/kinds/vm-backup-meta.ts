@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { headOf, POOL_DIRS, type VmDriver } from "@neo/host";
+import { firmwareElsewhere, headOf, POOL_DIRS, type VmDriver } from "@neo/host";
 import {
 	type BackupManifest,
 	type FirmwareReadResult,
@@ -211,6 +211,16 @@ export async function writeBackupMeta(opts: {
 	);
 	if (tpmSkipped.length > 0)
 		opts.log(`not copied from the TPM directory: ${tpmSkipped.join(", ")}`);
+	// the helper reads at libvirt's usual places only: state the definition keeps elsewhere is not in here
+	const elsewhere = firmwareElsewhere(opts.domainXml, [
+		manifestBase.machine.name,
+	]);
+	if (elsewhere.length > 0) {
+		const where = [...new Set(elsewhere.map((f) => f.text))].join(" and ");
+		opts.log(
+			`not in this backup: ${where}. neod does not reach that state, so a restore starts with a fresh one (docs/vm-backups.md)`,
+		);
+	}
 
 	await put(join(dir, "domain.xml"), opts.domainXml);
 	const domainSha = await sha256File(join(dir, "domain.xml"));
