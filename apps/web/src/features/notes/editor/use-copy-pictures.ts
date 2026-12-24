@@ -7,6 +7,7 @@ import { KEYS } from "platejs";
 import { useEditorSelector, usePluginOption } from "platejs/react";
 import type * as React from "react";
 import { useEffect, useState } from "react";
+import { rememberCopy } from "@/lib/copied-pictures";
 import { useNoteEditorEnv } from "./context";
 import { buildCopy, type CopyNode, hasOwnPicture } from "./copy-pictures";
 import { isOwnFileUrl } from "./embed";
@@ -86,6 +87,8 @@ export function useCopyPictures() {
 		});
 		data.setData("text/html", made.html);
 		data.setData("text/plain", made.text);
+		// for a terminal's Ctrl+Shift+V, which gets the text alone
+		rememberCopy(made.text, made.html);
 		if (made.tooMany + made.notLoaded > 0)
 			notify(leftOutMessage(made.tooMany, made.notLoaded), "info");
 	};

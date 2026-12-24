@@ -17,7 +17,7 @@ describe("notePaste", () => {
 		const found = notePaste(
 			`<div>${img("1")}${img("4", "data:image/jpeg;base64,/9j/")}</div>`,
 		);
-		expect(found?.leftOut).toBe(0);
+		expect(found?.leftOut).toEqual({ kind: 0, limit: 0 });
 		expect(found?.pictures.map((p) => [p.line, p.file.name])).toEqual([
 			[1, "picture-1.png"],
 			[4, "picture-2.jpg"],
@@ -42,7 +42,7 @@ describe("notePaste", () => {
 			].join(""),
 		);
 		expect(found?.pictures.map((p) => p.line)).toEqual([5]);
-		expect(found?.leftOut).toBe(7);
+		expect(found?.leftOut).toEqual({ kind: 7, limit: 0 });
 	});
 
 	it("keeps to 10 pictures and 20 MB", () => {
@@ -50,11 +50,13 @@ describe("notePaste", () => {
 			Array.from({ length: 11 }, (_, i) => img(String(i))).join(""),
 		);
 		expect(eleven?.pictures).toHaveLength(NOTE_COPY.MAX_IMAGES);
-		expect(eleven?.leftOut).toBe(1);
+		expect(eleven?.leftOut).toEqual({ kind: 0, limit: 1 });
 		const huge = `data:image/png;base64,${"A".repeat(Math.ceil((NOTE_COPY.MAX_BYTES * 4) / 3) + 8)}`;
 		const big = notePaste(img("0", huge) + img("1"));
 		expect(big?.pictures.map((p) => p.line)).toEqual([1]);
-		expect(big?.leftOut).toBe(1);
+		expect(big?.leftOut).toEqual({ kind: 0, limit: 1 });
+		const icon = notePaste(img("0", "data:image/x-icon;base64,AAAB"));
+		expect(icon?.leftOut).toEqual({ kind: 1, limit: 0 });
 	});
 
 	it("runs nothing of the HTML", () => {

@@ -12,7 +12,7 @@ import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { DONE, NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
-import { useToast } from "@/components/ui/toast";
+import { type ToastOptions, useToast } from "@/components/ui/toast";
 import { accessMineKey } from "@/features/access/keys";
 import { useAccess } from "@/features/access/useAccess";
 import { ClaudeChatView } from "@/features/claude-view/ClaudeChatView";
@@ -410,6 +410,8 @@ function Overlay({
 	return <div className={clsx("trm-ov", card && "has-card")}>{content}</div>;
 }
 
+const picturesOf = (n: number) => `${n} ${n === 1 ? "picture" : "pictures"}`;
+
 /**
  * One session: tab strip, toolbar, the terminal, status bar. The socket and the xterm instance live as long as this
  * component; the page keys it by session id.
@@ -457,6 +459,7 @@ export function Workspace({
 	modsRef.current = mods;
 	// Files pasted or dropped on the terminal; the handler below is current on every render.
 	const onFilesRef = useRef<(files: File[]) => void>(() => {});
+	const onPlainPicturesRef = useRef<() => void>(() => {});
 	const onPicturesRef = useRef<NonNullable<XtermOptions["onPictures"]>>(
 		() => {},
 	);
@@ -495,6 +498,7 @@ export function Workspace({
 			},
 			onFiles: (files) => onFilesRef.current(files),
 			onPictures: (note, text) => onPicturesRef.current(note, text),
+			onPlainPictures: () => onPlainPicturesRef.current(),
 		});
 		termRef.current = term;
 		setSize(term.size());
@@ -833,15 +837,13 @@ export function Workspace({
 	// Files pasted, dropped or chosen, and pictures pasted with a note's text: each is uploaded to the machine the session
 	// runs on, then the paths are typed into the session (bracketed paste, no Enter) in one go. The terminal stays usable
 	// meanwhile; every file has its toast.
+	const uploadFile = (file: File) =>
+		uploadPasteFile({ sessionId, device: device.id, file });
 	const uploadOne = async (file: File): Promise<string | undefined> => {
 		const label = labelOf(file);
 		const busy = toast(`Uploading ${label}…`, { kind: "busy" });
 		try {
-			const { path } = await uploadPasteFile({
-				sessionId,
-				device: device.id,
-				file,
-			});
+			const { path } = await uploadFile(file);
 			busy.update(`Pasted as ${path}`, {
 				kind: "success",
 				sub: label === "file" ? undefined : label,
@@ -912,36 +914,109 @@ export function Workspace({
 			if (paths.length > 0) typeInto(target, pastePaths(paths), paths);
 		})();
 	};
-	onPicturesRef.current = ({ pictures, leftOut }, text) => {
-		const target = termRef.current;
-		// No upload where this device only watches, or into a container's shell: the text alone.
-		const refused = !interactiveRef.current
+	// Why pictures cannot go into this session at all: only the text can.
+	const noPictures = () =>
+		!interactiveRef.current
 			? "This device only watches the session. Take it over first."
 			: targets.data?.find((t) => t.id === sessionTarget)?.kind === "container"
 				? "Pictures cannot be uploaded into a container's shell."
 				: null;
+	onPlainPicturesRef.current = () => {
+		if (noPictures()) return;
+		toast("To paste the pictures too, press Shift+Insert.", { duration: 8000 });
+	};
+	// A paste from a note: the pictures are uploaded one after the other, then the text is typed with their paths, and one
+	// message says what became of all of them.
+	onPicturesRef.current = ({ pictures, leftOut }, text) => {
+		const target = termRef.current;
+		const refused = noPictures();
 		if (refused) {
-			toast("The pictures were not taken", { kind: "warn", sub: refused });
-			target?.paste(withPaths(text, []));
+			// A device that only watches types nothing at all.
+			const typed = interactiveRef.current;
+			if (typed) target?.paste(withPaths(text, []));
+			toast(typed ? "The pictures were not taken" : "The text was not pasted", {
+				kind: "warn",
+				sub: typed ? `${refused} The text was pasted without them.` : refused,
+			});
 			return;
 		}
-		if (leftOut > 0) {
-			toast(
-				`${leftOut} ${leftOut === 1 ? "picture was" : "pictures were"} not taken`,
-				{ kind: "warn", sub: "At most 10 pictures and 20 MB per paste." },
-			);
-		}
+		const count = pictures.length + leftOut.kind + leftOut.limit;
+		const busy =
+			pictures.length > 0
+				? toast(`Uploading ${picturesOf(pictures.length)}…`, { kind: "busy" })
+				: null;
 		void (async () => {
-			const paths: { line: number; path: string }[] = [];
+			const uploaded: { line: number; path: string }[] = [];
+			const reasons = new Set<string>();
+			if (leftOut.limit > 0)
+				reasons.add("At most 10 pictures and 20 MB per paste.");
+			if (leftOut.kind > 0)
+				reasons.add("Only PNG, JPEG, GIF and WebP pictures can be pasted.");
 			for (const { line, file } of pictures) {
-				const path = await uploadOne(file);
-				if (path) paths.push({ line, path });
+				try {
+					uploaded.push({ line, path: (await uploadFile(file)).path });
+				} catch (error) {
+					const why =
+						error instanceof PasteError ? error.message : "The upload failed";
+					reasons.add(`${why.replace(/\.$/, "")}.`);
+				}
 			}
-			typeInto(
-				target,
-				withPaths(text, paths),
-				paths.map((p) => p.path),
-			);
+			const paths = uploaded.map((p) => p.path);
+			const report = (message: string, options: ToastOptions) =>
+				busy
+					? busy.update(message, { duration: undefined, ...options })
+					: toast(message, options);
+			const copy = {
+				label: paths.length === 1 ? "Copy path" : "Copy paths",
+				onClick: () => {
+					copyText(paths.join(" ")).catch(() =>
+						toast("The browser did not allow copying", { kind: "error" }),
+					);
+				},
+			};
+			// Gone while it uploaded: the terminal is another one, or closed, or another device has control.
+			const gone =
+				target === null || termRef.current !== target
+					? "The terminal was closed."
+					: !interactiveRef.current
+						? "Control of the session moved."
+						: null;
+			if (gone || target === null) {
+				report("The text was not pasted", {
+					kind: "warn",
+					sub:
+						paths.length > 0
+							? `${gone} Uploaded: ${paths.join(" ")}`
+							: (gone ?? ""),
+					action: paths.length > 0 ? copy : undefined,
+				});
+				return;
+			}
+			target.paste(withPaths(text, uploaded));
+			if (!chatShownRef.current) target.focus();
+			const missing = count - paths.length;
+			if (missing === 0) {
+				report(
+					`${picturesOf(count)} pasted as ${count === 1 ? "a path" : "paths"}`,
+					{ kind: "success", duration: 8000, action: copy },
+				);
+				return;
+			}
+			const why = [...reasons].join(" ");
+			if (paths.length === 0)
+				report(
+					`${picturesOf(missing)} ${missing === 1 ? "was" : "were"} not pasted`,
+					{
+						kind: "warn",
+						sub: `${why} The text was pasted without ${missing === 1 ? "it" : "them"}.`,
+					},
+				);
+			else
+				report(`${paths.length} of ${count} pictures pasted as paths`, {
+					kind: "warn",
+					sub: why,
+					action: copy,
+				});
 		})();
 	};
 

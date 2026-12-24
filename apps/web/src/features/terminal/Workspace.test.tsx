@@ -3073,7 +3073,7 @@ describe("pasting files", () => {
 			line,
 			file: file(`picture-${line}.png`),
 		})),
-		leftOut: 0,
+		leftOut: { kind: 0, limit: 0 },
 	});
 
 	it("text with pictures: uploads them and pastes the text with each path on its line", async () => {
@@ -3094,29 +3094,144 @@ describe("pasting files", () => {
 		expect(socket.stdin).toEqual([]);
 	});
 
-	it("text with pictures: a failed upload keeps its line and says so", async () => {
+	const paste = (value: ReturnType<typeof note>, text: string) =>
+		act(() => screen_.options?.onPictures?.(value, text));
+
+	it("text with pictures: one message for all of them, with the paths to copy", async () => {
+		fetchMock
+			.mockResolvedValueOnce(answer("/h/a.png"))
+			.mockResolvedValueOnce(answer("/h/b.png"));
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+		renderWorkspace();
+		await live();
+		paste(note(0, 1), "[Image: a]\n[Image: b]");
+		expect(await screen.findByText("2 pictures pasted as paths")).toBeTruthy();
+		expect(screen.queryByText(/^Pasted as /)).toBeNull();
+		expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+		await userEvent.click(screen.getByRole("button", { name: "Copy paths" }));
+		expect(writeText).toHaveBeenCalledWith("/h/a.png /h/b.png");
+	});
+
+	it("text with pictures: a failed upload keeps its line, and the one message says why", async () => {
 		fetchMock
 			.mockResolvedValueOnce(refusal(507, "The disk is full"))
 			.mockResolvedValueOnce(answer("/h/b.png"));
 		renderWorkspace();
 		await live();
-		act(() =>
-			screen_.options?.onPictures?.(note(0, 1), "[Image: a]\n[Image: b]"),
-		);
-		await waitFor(() =>
-			expect(screen_.pasted).toEqual(["[Image: a]\n/h/b.png"]),
-		);
-		expect(screen.getByText("picture-0.png was not pasted")).toBeTruthy();
+		paste(note(0, 1), "[Image: a]\n[Image: b]");
+		expect(
+			await screen.findByText("1 of 2 pictures pasted as paths"),
+		).toBeTruthy();
+		expect(screen.getByText("The disk is full.")).toBeTruthy();
+		expect(screen_.pasted).toEqual(["[Image: a]\n/h/b.png"]);
 	});
 
-	it("text with pictures: says how many the paste could not take", async () => {
+	it("text with pictures: the message names why some were not taken", async () => {
 		renderWorkspace();
 		await live();
-		act(() =>
-			screen_.options?.onPictures?.({ ...note(0), leftOut: 2 }, "[Image: a]"),
+		paste({ ...note(0), leftOut: { kind: 1, limit: 2 } }, "[Image: a]");
+		expect(
+			await screen.findByText("1 of 4 pictures pasted as paths"),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"At most 10 pictures and 20 MB per paste. Only PNG, JPEG, GIF and WebP pictures can be pasted.",
+			),
+		).toBeTruthy();
+	});
+
+	it("text with pictures: a picture of another kind is not blamed on the limit", async () => {
+		renderWorkspace();
+		await live();
+		paste({ pictures: [], leftOut: { kind: 1, limit: 0 } }, "[Image: a]");
+		expect(await screen.findByText("1 picture was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Only PNG, JPEG, GIF and WebP pictures can be pasted. The text was pasted without it.",
+			),
+		).toBeTruthy();
+		expect(screen_.pasted).toEqual(["[Image: a]"]);
+	});
+
+	it("text with pictures: when every upload fails the text is pasted as it is, and said so", async () => {
+		fetchMock
+			.mockResolvedValueOnce(refusal(507, "The disk is full"))
+			.mockResolvedValueOnce(refusal(507, "The disk is full"));
+		renderWorkspace();
+		await live();
+		paste(note(0, 1), "[Image: a]\n[Image: b]");
+		expect(await screen.findByText("2 pictures were not pasted")).toBeTruthy();
+		expect(
+			screen.getByText("The disk is full. The text was pasted without them."),
+		).toBeTruthy();
+		expect(screen_.pasted).toEqual(["[Image: a]\n[Image: b]"]);
+	});
+
+	it("text with pictures: control that moves while they upload is said, and nothing is typed", async () => {
+		let finish: (value: Response) => void = () => {};
+		fetchMock.mockImplementationOnce(
+			() => new Promise<Response>((resolve) => (finish = resolve)),
 		);
-		expect(await screen.findByText("2 pictures were not taken")).toBeTruthy();
-		await waitFor(() => expect(screen_.pasted).toEqual([STORED]));
+		renderWorkspace();
+		const socket = await live();
+		paste(note(0), "[Image: a]");
+		act(() =>
+			socket.serverSend({ t: "role", role: "mirror", session: session() }),
+		);
+		await act(async () => finish(refusal(403, "Another device controls it")));
+		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
+		expect(screen.getByText("Control of the session moved.")).toBeTruthy();
+		expect(screen_.pasted).toEqual([]);
+	});
+
+	it("text with pictures: a device that only watches uploads and pastes nothing", async () => {
+		renderWorkspace();
+		await live("mirror");
+		paste(note(0), "[Image: a]");
+		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"This device only watches the session. Take it over first.",
+			),
+		).toBeTruthy();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(screen_.pasted).toEqual([]);
+	});
+
+	it("text with pictures: a container's shell gets the text alone", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST_TARGET,
+			{ id: "web-1", label: "web-1", kind: "container" },
+		]);
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", target: "web-1" }),
+		]);
+		renderWorkspace();
+		await live();
+		await waitFor(() => expect(mocks.targets).toHaveBeenCalled());
+		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+		paste(note(0), "[Image: a]");
+		expect(await screen.findByText("The pictures were not taken")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Pictures cannot be uploaded into a container's shell. The text was pasted without them.",
+			),
+		).toBeTruthy();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(screen_.pasted).toEqual(["[Image: a]"]);
+		// and no word about Shift+Insert there
+		act(() => screen_.options?.onPlainPictures?.());
+		expect(screen.queryByText(/press Shift\+Insert/)).toBeNull();
+	});
+
+	it("says how to paste the pictures of another tab", async () => {
+		renderWorkspace();
+		await live();
+		act(() => screen_.options?.onPlainPictures?.());
+		expect(
+			await screen.findByText("To paste the pictures too, press Shift+Insert."),
+		).toBeTruthy();
 	});
 
 	it("an error toast says why, and nothing is typed", async () => {

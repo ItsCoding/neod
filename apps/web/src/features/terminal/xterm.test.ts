@@ -101,6 +101,7 @@ vi.mock("@xterm/addon-fit", () => ({
 	},
 }));
 
+import { forgetCopy, rememberCopy } from "@/lib/copied-pictures";
 import type { RendererMode } from "./renderer";
 import {
 	createXterm,
@@ -456,7 +457,11 @@ describe("files pasted and dropped on the terminal", () => {
 
 	const png = () => new File([new Uint8Array([1, 2, 3])], "image.png");
 
-	function setup(withFiles = true, onPictures?: XtermOptions["onPictures"]) {
+	function setup(
+		withFiles = true,
+		onPictures?: XtermOptions["onPictures"],
+		onPlainPictures?: () => void,
+	) {
 		const onFiles = vi.fn();
 		const host = document.createElement("div");
 		// xterm's own paste handler lives on a textarea inside the host.
@@ -474,6 +479,7 @@ describe("files pasted and dropped on the terminal", () => {
 			onResize: vi.fn(),
 			...(withFiles ? { onFiles } : {}),
 			...(onPictures ? { onPictures } : {}),
+			...(onPlainPictures ? { onPlainPictures } : {}),
 		});
 		return {
 			handle,
@@ -560,6 +566,44 @@ describe("files pasted and dropped on the terminal", () => {
 		expect(event.defaultPrevented).toBe(false);
 		expect(own).toHaveBeenCalledTimes(1);
 		expect(onPictures).not.toHaveBeenCalled();
+	});
+
+	const MARKED =
+		'<img data-neo-image-line="1" src="data:image/png;base64,iVBORw0KGgo=">';
+
+	it("plain text that is the copy this tab remembers is pasted with its pictures", () => {
+		const onPictures = vi.fn();
+		const hint = vi.fn();
+		const { textarea, own } = setup(true, onPictures, hint);
+		rememberCopy("a\n[Image: x]", MARKED);
+		// what Ctrl+Shift+V gives: the text alone, with the line endings of the system
+		const { event } = transfer("paste", { text: "a\r\n[Image: x]" });
+		textarea.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(true);
+		expect(own).not.toHaveBeenCalled();
+		expect(onPictures.mock.calls[0]?.[0].pictures).toHaveLength(1);
+		expect(hint).not.toHaveBeenCalled();
+		forgetCopy();
+	});
+
+	it("picture lines without a remembered copy are pasted as ever, with a word about Shift+Insert", () => {
+		const onPictures = vi.fn();
+		const hint = vi.fn();
+		const { textarea, own } = setup(true, onPictures, hint);
+		rememberCopy("something else\n[Image: y]", MARKED);
+		const { event } = transfer("paste", { text: "a\r\n[Image: x]\r\nb" });
+		textarea.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(false);
+		expect(own).toHaveBeenCalledTimes(1);
+		expect(onPictures).not.toHaveBeenCalled();
+		expect(hint).toHaveBeenCalledTimes(1);
+		// no word for other text, nor for a paste that brought HTML (Shift+Insert would give the same)
+		textarea.dispatchEvent(transfer("paste", { text: "[Image]: x" }).event);
+		textarea.dispatchEvent(
+			transfer("paste", { text: "[Image: x]", html: "<p>x</p>" }).event,
+		);
+		expect(hint).toHaveBeenCalledTimes(1);
+		forgetCopy();
 	});
 
 	const picture = (name = "image.png") =>

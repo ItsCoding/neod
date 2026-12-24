@@ -21,31 +21,39 @@ function decoded(base64: string): Uint8Array<ArrayBuffer> | null {
 	}
 }
 
+/** What a paste could not take: pictures of another kind than the four, and those over 10 pictures or 20 MB. */
+export type LeftOut = { kind: number; limit: number };
+
 /** The marked pictures of pasted HTML, or null when it has none (the paste is then like any other). */
 export function notePaste(
 	html: string,
-): { pictures: NotePicture[]; leftOut: number } | null {
+): { pictures: NotePicture[]; leftOut: LeftOut } | null {
 	if (!html.includes(NOTE_COPY.LINE_ATTRIBUTE)) return null;
 	const doc = new DOMParser().parseFromString(html, "text/html");
 	const marked = doc.querySelectorAll(`img[${NOTE_COPY.LINE_ATTRIBUTE}]`);
 	if (marked.length === 0) return null;
 	const pictures: NotePicture[] = [];
 	let size = 0;
-	let leftOut = 0;
+	const leftOut: LeftOut = { kind: 0, limit: 0 };
 	for (const img of marked) {
 		const line = img.getAttribute(NOTE_COPY.LINE_ATTRIBUTE) ?? "";
 		const [, type, base64] = SOURCE.exec(img.getAttribute("src") ?? "") ?? [];
 		// the size is known before anything is decoded
 		const bytes = base64 ? Math.floor((base64.length * 3) / 4) : 0;
-		const data =
-			/^\d{1,6}$/.test(line) &&
-			base64 &&
-			pictures.length < NOTE_COPY.MAX_IMAGES &&
-			size + bytes <= NOTE_COPY.MAX_BYTES
-				? decoded(base64)
-				: null;
+		if (!/^\d{1,6}$/.test(line) || !base64) {
+			leftOut.kind++;
+			continue;
+		}
+		if (
+			pictures.length >= NOTE_COPY.MAX_IMAGES ||
+			size + bytes > NOTE_COPY.MAX_BYTES
+		) {
+			leftOut.limit++;
+			continue;
+		}
+		const data = decoded(base64);
 		if (!data) {
-			leftOut++;
+			leftOut.kind++;
 			continue;
 		}
 		size += data.length;
@@ -62,7 +70,8 @@ export function notePaste(
 
 /**
  * The plain text with each picture's line replaced by its path. A line that is not an `[Image: ...]` line stays, and the
- * path goes to the end. No newline at the end: nothing is entered for the owner.
+ * path goes to the end of the last line, after a space: in a shell without bracketed paste a new line would run what
+ * stands before it. No newline at the end: nothing is entered for the owner.
  */
 export function withPaths(
 	text: string,

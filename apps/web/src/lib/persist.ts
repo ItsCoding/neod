@@ -6,6 +6,7 @@ import {
 	type QueryClient,
 } from "@tanstack/react-query";
 import { meQueryKey } from "@/lib/session";
+import { forgetCopy } from "./copied-pictures";
 
 /**
  * Read-mostly queries survive a reload (design rule 4). A query opts in with `meta: { persist: true }`; its data is kept in
@@ -160,6 +161,8 @@ export function persistQueries(
 	/** `auth.me` answered: `next` is the signed-in session, or null for none. */
 	const setIdentity = (next: string | null) => {
 		if (next === identity && (next !== null || stored === null)) return;
+		// Signed out, or another session: what was copied with pictures belonged to the one before.
+		if (next === null || (identity !== null && identity !== next)) forgetCopy();
 		if (next === null) {
 			// Signed out: nothing of this person stays in the browser.
 			dropStored(stored);

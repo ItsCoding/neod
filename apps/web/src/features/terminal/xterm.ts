@@ -5,6 +5,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import "./fonts.css";
+import { recallCopy } from "@/lib/copied-pictures";
 import type { Theme } from "@/lib/theme";
 import { dragHasFiles, filesOf, namesFile } from "./paste-files";
 import { notePaste } from "./paste-note";
@@ -145,6 +146,9 @@ export const resolveScheme = (id: SchemeId, theme: Theme): Scheme =>
 export const FONT_MIN = 11;
 export const FONT_MAX = 20;
 
+/** A line that stands for a picture in text copied from a note. */
+const PICTURE_LINE = /^\[Image: [^[\]\r\n]*\]\r?$/m;
+
 export type XtermOptions = {
 	fontSize: number;
 	scrollback: number;
@@ -164,6 +168,8 @@ export type XtermOptions = {
 		note: NonNullable<ReturnType<typeof notePaste>>,
 		text: string,
 	) => void;
+	/** Plain text with `[Image: ...]` lines was pasted, and this tab has no pictures for it. The paste goes on as ever. */
+	onPlainPictures?: () => void;
 };
 
 export type XtermHandle = {
@@ -270,17 +276,20 @@ export function createXterm(
 	// Capture phase on the host, so this runs before xterm's own paste handler on its textarea. A paste with files
 	// uploads them; its text (if any) is pasted as it would have been. A paste without files is left alone entirely.
 	const onPaste = (event: ClipboardEvent) => {
-		const note = options.onPictures
-			? notePaste(event.clipboardData?.getData("text/html") ?? "")
-			: null;
-		if (note) {
-			event.preventDefault();
-			event.stopPropagation();
-			options.onPictures?.(
-				note,
-				event.clipboardData?.getData("text/plain") ?? "",
-			);
-			return;
+		if (options.onPictures) {
+			const html = event.clipboardData?.getData("text/html") ?? "";
+			const pasted = event.clipboardData?.getData("text/plain") ?? "";
+			// Ctrl+Shift+V brings the text alone: the pictures of a copy made in this tab are remembered.
+			const kept = recallCopy(pasted);
+			const note = notePaste(html) ?? notePaste(kept ?? "");
+			if (note) {
+				event.preventDefault();
+				event.stopPropagation();
+				options.onPictures(note, pasted);
+				return;
+			}
+			if (html === "" && kept === null && PICTURE_LINE.test(pasted))
+				options.onPlainPictures?.();
 		}
 		const files = filesOf(event.clipboardData);
 		if (files.length === 0 || !options.onFiles) return;
