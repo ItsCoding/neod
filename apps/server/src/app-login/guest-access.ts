@@ -110,6 +110,27 @@ export function takeAccess(
 	});
 }
 
+/**
+ * An address that now leads somewhere else is taken from every guest, whatever their state: they were given what it led to
+ * before. Without `slot`, every address of the owner. Only `renewClient` calls this, in its own transaction.
+ */
+export function endAccess(
+	db: Db,
+	kind: RouteOwner["kind"],
+	ref: string,
+	slot?: string,
+): void {
+	db.delete(appAccess)
+		.where(
+			and(
+				eq(appAccess.ownerKind, kind),
+				eq(appAccess.ownerRef, ref),
+				...(slot === undefined ? [] : [eq(appAccess.ownerSlot, slot)]),
+			),
+		)
+		.run();
+}
+
 /** Read at every call: the person is an active guest and has this address. */
 export function mayOpen(db: Db, personId: string, owner: RouteOwner): boolean {
 	return (

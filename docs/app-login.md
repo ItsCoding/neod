@@ -119,8 +119,9 @@ issuer, the header, the address of the keys, and the audience of every address w
 
 **The audience changes when the address leads somewhere else:** another service or port behind a stack's name, another port
 of a machine, another origin of an app of your own, or an address taken away and added again. The sign-ins of that address
-end with it. Put the new audience into the app's setting. Renaming an address keeps it, and so does a machine that only got
-another IP address.
+end with it, and every guest who was given the address loses it: give it to them again if the new place is meant for them.
+Put the new audience into the app's setting. Renaming an address keeps both, and so does a machine that only got another IP
+address.
 
 ### The example
 

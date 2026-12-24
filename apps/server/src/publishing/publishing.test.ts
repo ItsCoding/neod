@@ -10,6 +10,7 @@ import {
 } from "@neo/host";
 import {
 	DEFAULT_LOGIN_POLICY,
+	type GatewayRoute,
 	NeoError,
 	ownerSlotOf,
 	type TcpUpstream,
@@ -21,9 +22,15 @@ import {
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { saveClient, storedClient } from "../app-login/clients.js";
+import { giveAccess, mayOpen } from "../app-login/guest-access.js";
 import { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
-import { appPublic, publicHostname, stackExposure } from "../db/schema.js";
+import {
+	appPerson,
+	appPublic,
+	publicHostname,
+	stackExposure,
+} from "../db/schema.js";
 import { reserveLabel } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
 import { machineUpstreamCheck } from "../machines/web-address.js";
@@ -1745,6 +1752,52 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 		expect((await publishing.get("blog")).internal[0]?.port).toBe(8080);
 		expect(w.id()).toBe(first);
 		expect(stackRoutes()).toHaveLength(1);
+	});
+
+	test("a name that leads elsewhere is taken from its guests, a renamed one is not", async () => {
+		await make("blog");
+		await addName("blog", { label: "docs" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		h.db
+			.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const route = () => stackRoutes()[0] as GatewayRoute;
+		const owner = route().owner;
+		const give = () => giveAccess(h.db, h.now.value, "guest", route(), {});
+		const has = () => mayOpen(h.db, "guest", owner);
+		give();
+		await editName("blog", { label: "papers" });
+		await editName("blog", { service: "web", port: 8080 });
+		expect(has()).toBe(true);
+		await editName("blog", { port: 8081 });
+		expect(has()).toBe(false);
+		await waitFor(() => stackRoutes().length === 1, "the route again");
+		give();
+		await editName("blog", { service: "api" });
+		expect(has()).toBe(false);
+
+		// with rules of a sign-in the old route goes in the same step, and the guests with it
+		await editName("blog", { service: "web" });
+		await waitFor(() => stackRoutes().length === 1, "the route back");
+		saveClient(h.db, h.now.value, owner, {
+			name: "papers",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		give();
+		await editName("blog", { port: 8082 });
+		expect(has()).toBe(false);
 	});
 
 	test("a direct port is stored, needs a deploy, conflicts with another stack and cannot be neod's own", async () => {

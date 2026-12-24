@@ -8,7 +8,12 @@ import {
 	createMockUnits,
 	type MockCaddy,
 } from "@neo/host";
-import { DEFAULT_LOGIN_POLICY, NeoError, type TcpUpstream } from "@neo/shared";
+import {
+	DEFAULT_LOGIN_POLICY,
+	type GatewayRoute,
+	NeoError,
+	type TcpUpstream,
+} from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
@@ -16,10 +21,12 @@ import {
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { clientOf, saveClient, storedClient } from "../app-login/clients.js";
+import { giveAccess, mayOpen } from "../app-login/guest-access.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import {
+	appPerson,
 	audit,
 	desktopApp,
 	publicHostname,
@@ -27,6 +34,7 @@ import {
 } from "../db/schema.js";
 import { AppTargets, disabledAppAttention } from "../desktop/app-target.js";
 import { DesktopApps } from "../desktop/apps.js";
+import { RouteStore } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
 import { appRouter } from "./index.js";
 
@@ -303,6 +311,63 @@ describe("desktop.apps: the id an address's passes are made for", () => {
 		confirm();
 		await c.desktop.apps.update({ id, route: null });
 		expect(client()).not.toBe(second);
+	});
+});
+
+describe("desktop.apps: what a guest was given", () => {
+	test("is lost for another origin or a removed address, and kept for another path or name", async () => {
+		const c = caller();
+		const address = {
+			label: "nas",
+			auth: "neo" as const,
+			access: { kind: "any" as const },
+			tlsInsecure: false,
+		};
+		const confirm = () => {
+			confirmed = true;
+		};
+		db.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		confirm();
+		const { id } = await c.desktop.apps.create({
+			title: "NAS",
+			url: "http://192.168.1.50:5000",
+			route: address,
+		});
+		const owner = { kind: "app", id } as const;
+		const give = () => {
+			const route = new RouteStore(db, () => 1)
+				.list()
+				.find((r) => r.owner.kind === "app") as GatewayRoute;
+			giveAccess(db, 1, "guest", route, {});
+		};
+		const has = () => mayOpen(db, "guest", owner);
+		give();
+		confirm();
+		await c.desktop.apps.update({ id, url: "http://192.168.1.50:5000/docs" });
+		confirm();
+		await c.desktop.apps.update({ id, route: { ...address, label: "disk" } });
+		expect(has()).toBe(true);
+		confirm();
+		await c.desktop.apps.update({ id, url: "http://192.168.1.50:5001" });
+		expect(has()).toBe(false);
+		give();
+		confirm();
+		await c.desktop.apps.update({ id, route: null });
+		expect(has()).toBe(false);
+		confirm();
+		await c.desktop.apps.update({ id, route: address });
+		expect(has()).toBe(false);
 	});
 });
 

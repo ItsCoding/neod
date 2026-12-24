@@ -767,8 +767,10 @@ export class Publishing {
 				.where(eq(stackExposure.id, previous.id))
 				.run();
 			// here and not where the route is put: a stack's upstream is its container's address, which a deploy changes too
-			if (!moved || !storedClient(this.d.db, owner)) return;
+			if (!moved) return;
+			// guests lose the address in the same step, also one without rules of a sign-in
 			oldId = renewClient(this.d.db, "stack", row.id, previous.id);
+			if (!storedClient(this.d.db, owner)) return;
 			const its = and(
 				eq(gatewayRoute.ownerKind, "stack"),
 				eq(gatewayRoute.ownerRef, row.id),
