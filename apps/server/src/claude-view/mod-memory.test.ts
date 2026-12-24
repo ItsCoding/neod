@@ -582,10 +582,7 @@ describe("older sessions after a change of the answer", () => {
 		await claude.command();
 		await pass(pc, 120_000);
 		expect(pc.logs.join("\n")).toContain("Sending 2 older sessions");
-		expect(found(neod, ["OLD-ONE", "OLD-TWO"])).toEqual([
-			"OLD-ONE",
-			"OLD-TWO",
-		]);
+		expect(found(neod, ["OLD-ONE", "OLD-TWO"])).toEqual(["OLD-ONE", "OLD-TWO"]);
 	});
 });
 

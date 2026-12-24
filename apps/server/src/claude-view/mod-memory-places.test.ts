@@ -1,5 +1,6 @@
 // The table of commands: what each may send, on Linux and on macOS, with a home that is not the test runner's. The rule it
 // holds: what is not known to stay inside a folder with a Yes, or in the few system places, gives the program's name only.
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell commands as they are typed, not templates
 
 import type { MemoryRow } from "@neo/shared";
 import { describe, expect, it } from "vitest";
