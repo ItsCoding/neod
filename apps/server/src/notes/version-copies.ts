@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, rename, rmdir, unlink } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import type { NotesBackupStatus } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { loginDevice, noteVersion, noteVersionRemoved } from "../db/schema.js";
 import {
@@ -21,6 +22,7 @@ import {
 	joinInside,
 	type NotesRoot,
 } from "./storage.js";
+import { noteNamed } from "./version-copy-names.js";
 import { canonicalContent, type NoteVersions } from "./versions.js";
 
 // The kept versions of pages, copied into the Notes storage: `.versions/<page id>/<time>-<version id>.json.gz`, each what a
@@ -84,6 +86,8 @@ interface Entry {
 	sig: string;
 	/** Of the file's bytes. */
 	hash: string;
+	/** While the file is being written: of the bytes it replaces. */
+	was?: string;
 }
 type List = Record<string, Entry>;
 
@@ -116,7 +120,13 @@ function parseList(text: string): List | null {
 			typeof e.sig === "string" &&
 			typeof e.hash === "string"
 		)
-			list[id] = { page: e.page, name: e.name, sig: e.sig, hash: e.hash };
+			list[id] = {
+				page: e.page,
+				name: e.name,
+				sig: e.sig,
+				hash: e.hash,
+				...(typeof e.was === "string" ? { was: e.was } : {}),
+			};
 	}
 	return list;
 }
@@ -157,6 +167,12 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			.from(noteVersion)
 			.all();
 	type Version = ReturnType<typeof rows>[number];
+	const exists = (id: string) =>
+		db
+			.select({ id: noteVersion.id })
+			.from(noteVersion)
+			.where(eq(noteVersion.id, id))
+			.get() !== undefined;
 	const signature = (row: Version) =>
 		sha256(JSON.stringify([row.at, row.reason, row.name]));
 	const state = () =>
@@ -255,6 +271,17 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		await io(ensureDirChain(root, [FOLDER]));
 
 		let list: List = {};
+		const note = (keep: boolean) =>
+			noteNamed(
+				db,
+				key,
+				{
+					pages: Object.values(list).map((entry) => entry.page),
+					versions: Object.keys(list),
+				},
+				deps.clock(),
+				keep,
+			);
 		try {
 			const read = parseList(await io(readFile(listPath, "utf8")));
 			if (read === null)
@@ -262,6 +289,7 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 					`The list of copied versions (${FOLDER}/${LIST}) is damaged or of another version of neod; move it away to start a new one`,
 				);
 			list = read;
+			note(false);
 		} catch (error) {
 			if (codeOf(error) !== "ENOENT") throw error;
 		}
@@ -271,16 +299,22 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 					if (error instanceof Unanswered) throw error;
 				});
 
+		/** Whether the file with this hash is what the list says neod wrote. */
+		const ours = (hash: string, entry: Entry | undefined) =>
+			hash === entry?.hash || hash === entry?.was;
 		let dirty = 0;
 		const save = async () => {
 			if (dirty === 0) return;
 			await stillHere();
+			// Before the list names it, so that nothing it names is forgotten; after, only what it names is kept.
+			note(true);
 			await write(
 				folder,
 				folder,
 				LIST,
 				Buffer.from(`${JSON.stringify({ version: 1, files: list })}\n`),
 			);
+			note(false);
 			dirty = 0;
 		};
 
@@ -303,7 +337,8 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			if (info?.isDirectory()) {
 				const file = joinInside(dir, entry.name);
 				// one that was changed by hand is not ours to remove
-				if ((await hashAt(file)) === entry.hash) await io(unlink(file));
+				const found = await hashAt(file);
+				if (found !== null && ours(found, entry)) await io(unlink(file));
 				emptied.add(dir);
 			}
 			delete list[id];
@@ -317,6 +352,39 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		// -- what is missing or has changed --
 		const lookFor = !checked.has(key);
 		let skipped: string | null = null;
+		/** Named in the list, not yet written. */
+		let batch: {
+			id: string;
+			dir: string;
+			sig: string;
+			entry: Entry;
+			bytes: Buffer;
+		}[] = [];
+		// The list is saved before the files are written: a process that ends in between leaves no file the list does not
+		// know, and knows both what a file held and what it was about to hold.
+		const writeBatch = async () => {
+			await save();
+			for (const { id, dir, sig, entry, bytes } of batch) {
+				await stillHere();
+				const target = joinInside(dir, entry.name);
+				const old = await hashAt(target);
+				if (old !== null && !ours(old, entry))
+					await io(
+						rename(
+							target,
+							joinInside(
+								dir,
+								`${entry.name}.other-${randomBytes(4).toString("hex")}`,
+							),
+						),
+					);
+				await write(folder, dir, entry.name, bytes);
+				const { was: _, ...written } = entry;
+				list[id] = { ...written, sig };
+				dirty += 1;
+			}
+			batch = [];
+		};
 		for (const row of wanted) {
 			const node = deps.tree.get(row.noteId);
 			if (!node) continue;
@@ -331,6 +399,8 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			try {
 				bytes = compose(row, node);
 			} catch (error) {
+				// thinned or deleted since this pass began
+				if (!exists(row.id)) continue;
 				// this version alone cannot be copied
 				deps.onError?.("a page version cannot be copied", error);
 				skipped = `A version of "${node.title}" cannot be copied`;
@@ -340,25 +410,24 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			const dir = await io(ensureDirChain(root, [FOLDER, row.noteId]));
 			const name = entry?.name ?? `${stampOf(row.at)}-${row.id}.json.gz`;
 			const hash = sha256(bytes);
-			const target = joinInside(dir, name);
-			const old = await hashAt(target);
-			if (old !== hash) {
-				if (old !== null && old !== entry?.hash)
-					await io(
-						rename(
-							target,
-							joinInside(
-								dir,
-								`${name}.other-${randomBytes(4).toString("hex")}`,
-							),
-						),
-					);
-				await write(folder, dir, name, bytes);
-			}
-			list[row.id] = { page: row.noteId, name, sig, hash };
+			const old = await hashAt(joinInside(dir, name));
+			const planned = { page: row.noteId, name, hash };
 			dirty += 1;
-			if (dirty >= SAVE_EVERY) await save();
+			if (old === hash) {
+				list[row.id] = { ...planned, sig };
+				continue;
+			}
+			// no signature until it is written: the next pass writes it
+			const next = {
+				...planned,
+				sig: "",
+				...(old !== null && ours(old, entry) ? { was: old } : {}),
+			};
+			list[row.id] = next;
+			batch.push({ id: row.id, dir, sig, entry: next, bytes });
+			if (batch.length >= SAVE_EVERY) await writeBatch();
 		}
+		await writeBatch();
 		await save();
 		checked.add(key);
 		return skipped;

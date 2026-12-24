@@ -43,10 +43,10 @@ A version is always the page as it was **before** a change:
 
 - while you edit, before the first change and then once every 10 minutes (a page whose content is longer than 8 MiB: at most once an hour);
 - before a large deletion: a quarter of the page's text (at least 200 characters), 2000 characters, or 10 blocks;
-- before the Assistant changes the page;
+- before the Assistant removes or replaces something; what it only adds counts as an ordinary edit;
 - before a restore.
 
-A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing.
+A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing. (Opening a page that does not end with a paragraph adds one, as before, and that is an edit like any other.)
 
 ### In the history
 
@@ -58,10 +58,15 @@ The list is grouped into Today, Yesterday, the ones you kept by a name, and olde
 
 What another device had already sent when the restore happens is part of the page at that moment: it goes back with the rest, and is in the "Before a restore" version. What is typed into ordinary text (paragraphs, headings, lists, links in them) and arrives afterwards stays on the page, also from a device that was offline, though it may stand at an odd spot where the restore changed the words around it. What is typed at that moment, or offline before it arrives, can be lost only here:
 
-- in a table, a code block, columns, or a quote of several paragraphs that the restore changes;
-- in a block that the restored version does not have, has in another place, or has as another kind of block (a picture or a table instead of text);
+- in a table, a code block, columns, or a quote of several paragraphs that the restore changes or removes;
+- in a line or block that the restored version does not have (one added since, also an empty line you start to write on), or has as another kind of block (a picture or a table instead of text);
+- in a line that the restored version has in another place: one that was moved, or that another block was moved past;
+- in one of two lines that the restored version has as one (a line split since);
+- in a line rewritten so much that its words no longer show which one it was, where lines were also added, removed or moved around it;
+- in one of several lines that read the same, when the restored version has fewer of them;
 - in a link that the restored version does not have;
-- in the caption of a picture or in an equation that the restore changes.
+- in the caption of a picture or in an equation that the restore changes;
+- in a paragraph of more than 500,000 characters that the restore changes.
 
 ### How long they stay
 
@@ -109,7 +114,7 @@ A database in the Trash keeps its files, marked as trashed; deleting it for good
 
 ## Between versions of neod
 
-A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. A neod without databases shows one as an empty page and leaves `.databases/` alone: the files stay as they were until the newer neod runs again.
+A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. Its "delete forever" also still removes pictures and files that other pages or versions use. A neod without databases shows one as an empty page and leaves `.databases/` alone: the files stay as they were until the newer neod runs again.
 
 ## What it does not do
 
