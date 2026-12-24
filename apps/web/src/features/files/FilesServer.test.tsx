@@ -801,6 +801,35 @@ describe("every way out of a place asks first", () => {
 		expect((await banner(frame)).textContent).toContain("web-02");
 	});
 
+	it("the phone's Files item keeps a running upload, to a server and to the host", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref(), "phone");
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		const signal = await runningUpload(frame, user);
+		// the root is another place: the page holds back and says so
+		await user.click(await dock("Files"));
+		expect(await screen.findByText(BUSY)).toBeTruthy();
+		expect(signal.aborted).toBe(false);
+		expect((await banner(frame)).textContent).toContain("web-02");
+	});
+
+	// the host's places are the same browser: the upload runs on behind them, and nothing needs to be asked
+	it("the phone's Files item leaves the host's files for the places while an upload runs on", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open("/files", "phone");
+		const home = async () =>
+			within(
+				await within(frame).findByRole("list", { name: "Places" }),
+			).findByRole("link", { name: /^Home/ });
+		await user.click(await home());
+		await within(frame).findByRole("row", { name: "notes.txt" });
+		const signal = await runningUpload(frame, user);
+		await user.click(await dock("Files"));
+		await user.click(await home());
+		await waitFor(() => expect(frame.textContent).toContain("1 uploading"));
+		expect(signal.aborted).toBe(false);
+	});
+
 	// the same place: the browser itself asks, as its editor closes on the way to the places
 	it("the phone's Files item and Back ask before they drop unsaved text of the host's file", async () => {
 		const user = userEvent.setup();
