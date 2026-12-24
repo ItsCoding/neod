@@ -28,6 +28,7 @@ import {
 	writeProgress,
 	writeStatus,
 } from "./files.js";
+import { createVmRestoreJob } from "./kinds/vm-restore.js";
 import {
 	defineJob,
 	type JobImpl,
@@ -702,6 +703,27 @@ describe("JobService with a runner", () => {
 			"libvirt-guests.service",
 		]);
 		expect(runner.started[1]).not.toHaveProperty("after");
+	});
+
+	// a stopped restore puts the machine back through libvirt and neod's helper: both have to be there at a shutdown
+	test("a restore is stopped before what its undo needs at a shutdown, and its programs are told to stop too", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register(createVmRestoreJob() as JobImpl<unknown>);
+		await service.start("vm.restore", {
+			backupId: "abcdefabcdef",
+			dir: "/mnt/neo/nas/neo-backups/vms/web/abcdefabcdef",
+			mode: "new",
+			name: "web",
+			uuid: "00000000-0000-4000-8000-000000000001",
+		});
+		expect(runner.started[0]?.after).toEqual([
+			"polkit.service",
+			"libvirtd.service",
+			"libvirt-guests.service",
+			"neo-helper.service",
+		]);
+		expect(runner.started[0]).not.toHaveProperty("signalMainOnly");
 	});
 
 	test("a stop timeout and the step delay are handed to the runner", async () => {

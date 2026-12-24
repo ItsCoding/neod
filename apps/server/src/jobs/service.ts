@@ -85,6 +85,8 @@ export interface JobImpl<P> {
 	stopTimeoutSec?: number;
 	/** A cancel signals the job itself only: it has children that change something and must end on their own. */
 	signalMainOnly?(params: P): boolean;
+	/** Services a stop of this job still needs for what it undoes: at a shutdown its unit is stopped before them. */
+	stopAfter?: readonly string[];
 	// biome-ignore lint/suspicious/noConfusingVoidType: a job that has no result simply returns nothing
 	run(ctx: JobContext<P>): Promise<Record<string, unknown> | void>;
 }
@@ -667,6 +669,7 @@ export class JobService {
 				...(impl?.stopTimeoutSec
 					? { stopTimeoutSec: impl.stopTimeoutSec }
 					: {}),
+				...(impl?.stopAfter ? { after: [...impl.stopAfter] } : {}),
 				// such a job merges a machine's disks when it is stopped, also by a shutdown
 				...(impl?.signalMainOnly?.(params)
 					? { signalMainOnly: true, after: [...LIBVIRT_STOP_ORDER] }

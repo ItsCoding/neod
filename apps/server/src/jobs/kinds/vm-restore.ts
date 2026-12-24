@@ -48,6 +48,7 @@ import {
 } from "../firmware-pending.js";
 import { writeOldDisksNote } from "../old-disks.js";
 import { defineJob, type JobContext } from "../service.js";
+import { LIBVIRT_STOP_ORDER } from "../systemd-runner.js";
 import {
 	assertSelfContained,
 	defaultRunTool,
@@ -944,6 +945,8 @@ export function createVmRestoreJob(
 		target: (p) => p.name,
 		offline: true,
 		stopTimeoutSec: 300,
+		// a stopped restore puts the machine back through libvirt (which asks polkit) and the UEFI and TPM state through the helper
+		stopAfter: [...LIBVIRT_STOP_ORDER, "neo-helper.service"],
 		boxes: (p) => boxesOf(p),
 		async run(ctx: JobContext<VmRestoreParams>) {
 			const p = ctx.params;
