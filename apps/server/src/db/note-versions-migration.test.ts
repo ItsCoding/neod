@@ -89,6 +89,12 @@ describe("0141 note versions", () => {
 			"note_version_removed",
 		])
 			expect(has(name), name).toBe(true);
+		expect(
+			db.$client
+				.prepare("select name from pragma_table_info('note_version')")
+				.pluck()
+				.all(),
+		).toContain("unnamed_at");
 
 		const run = (sql: string) => db.$client.prepare(sql).run();
 		run(

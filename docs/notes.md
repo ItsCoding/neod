@@ -65,7 +65,7 @@ What another device had already sent when the restore happens is part of the pag
 
 ### How long they stay
 
-Once an hour neod thins the versions out: all of the last 24 hours stay, then the newest of each day for 30 days, then the newest of each week for 52 more weeks. A version with a name is never thinned. Deleting a page for good removes its versions, named ones too; the question says how many.
+Once an hour neod thins the versions out: all of the last 24 hours stay, then the newest of each day for 30 days, then the newest of each week for 52 more weeks. Some stay longer than that: the page as it was before a day's first change stays as long as that day's newest version, a state that had stood unchanged for more than a day stays through the days and the weeks, and one kept before a large deletion, an AI change or a restore stays for all of the 30 days. A version with a name is never thinned; one whose name you take away stays for at least another 24 hours. Deleting a page for good removes its versions, named ones too; the question says how many.
 
 Notes settings (the gear) > Versions sets the four numbers (how often while you edit, and the three spans) and shows how much space the versions use. Lowering one removes older versions within the hour.
 

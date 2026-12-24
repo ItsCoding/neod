@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS `note_version` (
 	`device` text NOT NULL DEFAULT '',
 	`reason` text NOT NULL,
 	`name` text,
+	-- when its name was taken away: from then thinning leaves it as long as a new one
+	`unnamed_at` integer,
 	`content` blob NOT NULL,
 	`sha256` text NOT NULL,
 	`size` integer NOT NULL,

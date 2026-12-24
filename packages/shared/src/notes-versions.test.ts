@@ -269,3 +269,126 @@ describe("after a clock that jumped", () => {
 		expect(gone).toEqual(["a", "c"]);
 	});
 });
+
+describe("what else thinning keeps", () => {
+	const kept = (
+		id: string,
+		keptAt: string,
+		more: Partial<VersionStamp> = {},
+	): VersionStamp => ({ ...v(id, keptAt), ...more });
+
+	it("keeps a state that had stood for more than a day, through the days and the weeks", () => {
+		// untouched for a year, then edited at 08:00 and 08:10
+		const list = [
+			kept("year-old", "2026-06-15T08:00:00Z", {
+				changedAt: at("2025-06-01T10:00:00Z"),
+			}),
+			kept("10min", "2026-06-15T08:10:00Z", {
+				changedAt: at("2026-06-15T08:05:00Z"),
+			}),
+		];
+		for (const now of ["2026-06-17T12:00:00Z", "2026-12-01T12:00:00Z"])
+			expect(thin(list, now), now).toEqual([]);
+		expect(thin(list, "2029-01-01T12:00:00Z")).toEqual(["10min", "year-old"]);
+	});
+
+	it("keeps the state from before a day's first edit as long as that day's newest", () => {
+		const list = [
+			// last changed the evening before, so it had not stood for a day
+			kept("before", "2026-06-10T08:00:00Z", {
+				changedAt: at("2026-06-09T20:00:00Z"),
+			}),
+			kept("between", "2026-06-10T08:10:00Z", {
+				changedAt: at("2026-06-10T08:05:00Z"),
+			}),
+			kept("newest", "2026-06-10T18:00:00Z", {
+				changedAt: at("2026-06-10T17:00:00Z"),
+			}),
+		];
+		for (const now of ["2026-06-15T12:00:00Z", "2026-09-01T12:00:00Z"])
+			expect(thin(list, now), now).toEqual(["between"]);
+	});
+
+	it.each(["deletion", "ai", "restore"] as const)(
+		"keeps one from before a %s through the days, then treats it like the others",
+		(reason) => {
+			const list = [
+				kept("safety", "2026-06-10T09:00:00Z", { reason }),
+				kept("newest", "2026-06-10T18:00:00Z", { reason: "edit" }),
+			];
+			expect(thin(list, "2026-06-15T12:00:00Z")).toEqual([]);
+			expect(thin(list, "2026-09-01T12:00:00Z")).toEqual(["safety"]);
+		},
+	);
+
+	it("keeps one that lost its name for as long as a new one, and no other in its place", () => {
+		const list = [
+			kept("real", "2026-06-10T18:00:00Z"),
+			kept("unnamed", "2026-06-10T09:00:00Z", {
+				unnamedAt: at("2026-09-01T11:00:00Z"),
+			}),
+		];
+		expect(thin(list, "2026-09-01T12:00:00Z")).toEqual([]);
+		expect(thin(list, "2026-09-03T12:00:00Z")).toEqual(["unnamed"]);
+	});
+
+	it("on random pages keeps the state from before a day's first edit while the day's newest is there", () => {
+		let seed = 7;
+		const random = () => {
+			seed = (seed * 48_271) % 2_147_483_647;
+			return seed / 2_147_483_647;
+		};
+		const day = (t: number) => Math.floor(t / DAY);
+		for (let page = 0; page < 40; page += 1) {
+			let time = at("2026-01-01T00:00:00Z");
+			let list: VersionStamp[] = [];
+			const first = new Map<number, string>();
+			const newest = new Map<number, string>();
+			for (let i = 0; i < 300; i += 1) {
+				const changedAt = time;
+				time += Math.ceil(random() ** 4 * 40 * HOUR);
+				const id = String(i).padStart(4, "0");
+				list.push({ id, at: time, changedAt, name: null, reason: "edit" });
+				if (day(changedAt) < day(time)) first.set(day(time), id);
+				newest.set(day(time), id);
+			}
+			for (let now = time; now < time + 500 * DAY; now += 9 * DAY) {
+				const gone = new Set(
+					thinVersions(list, {
+						settings: NOTES_VERSIONS_DEFAULTS,
+						now,
+						timeZone: "UTC",
+					}),
+				);
+				list = list.filter((x) => !gone.has(x.id));
+				const there = new Set(list.map((x) => x.id));
+				for (const [d, id] of first)
+					if (there.has(newest.get(d) as string))
+						expect(there.has(id), `page ${page} day ${d}`).toBe(true);
+			}
+		}
+	});
+});
+
+describe("a moment left far in the past by a wrong clock", () => {
+	const now = at("2026-06-15T12:00:00Z");
+	const stalled = at("1970-01-02T00:00:00Z");
+
+	it("jumps forward to the oldest version, as a first run does", () => {
+		expect(thinningClock(stalled, now, now - 90 * DAY, now - HOUR)).toBe(
+			now - 89 * DAY,
+		);
+	});
+
+	it("moves a day per run when it is not that far behind", () => {
+		expect(thinningClock(now - 300 * DAY, now, now - 400 * DAY, now)).toBe(
+			now - 299 * DAY,
+		);
+	});
+
+	it("does not jump ahead with a version from a clock far ahead", () => {
+		expect(thinningClock(now, now + 900 * DAY, now - DAY, now + 900 * DAY)).toBe(
+			now + DAY,
+		);
+	});
+});

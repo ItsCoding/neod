@@ -21,10 +21,16 @@ export const NOTES_VERSIONS_DEFAULTS: NotesVersionsSettings =
 /** What the rule needs to know of one version. */
 export interface VersionStamp {
 	id: string;
-	/** Epoch milliseconds. */
+	/** When it was kept, epoch milliseconds: what the rule goes by. */
 	at: number;
 	/** A version with a name (not null) is never thinned. */
 	name: string | null;
+	/** When its content was last changed: says how long that content had stood. */
+	changedAt?: number;
+	/** Why it was kept. */
+	reason?: NoteVersionReason;
+	/** When its name was taken away: from then it stays as long as a new one. */
+	unnamedAt?: number | null;
 }
 
 export interface ThinOptions {
@@ -37,21 +43,29 @@ export interface ThinOptions {
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+const STALLED = 400 * DAY;
+/** Kept before something that takes text away. */
+const BEFORE_A_LOSS = new Set(["deletion", "ai", "restore"]);
 
 /**
  * The "now" that thinning goes by, so that a clock that jumped far ahead cannot wipe the versions at once: it moves on from
  * the one of the last run by at most a day (the runs are hourly), and a real clock that is earlier wins. Without a last run it
- * starts no later than a day after `oldest`, the oldest version there is.
+ * starts no later than a day after `oldest`, the oldest version there is. A last run left more than `STALLED` behind
+ * `newest` (the clock was far in the past then) starts from `oldest` again, so that thinning does not stand still for years.
  */
 export function thinningClock(
 	previous: number | null,
 	now: number,
 	oldest?: number | null,
+	newest?: number | null,
 ): number {
-	const from =
+	let from =
 		previous !== null && Number.isFinite(previous)
 			? previous
 			: (oldest ?? null);
+	// Never past the oldest one, so that a `newest` from a clock far ahead moves nothing.
+	if (from !== null && newest != null && newest - from > STALLED)
+		from = Math.max(from, oldest ?? from);
 	return from === null ? now : Math.min(now, from + DAY);
 }
 
@@ -81,8 +95,10 @@ function localDays(timeZone: string): (at: number) => number {
 }
 
 /**
- * The ids of the versions of ONE page that are to be removed: all of the last `keepAllHours` stay, then the newest per local
- * day for `dailyDays`, then the newest per week (from Monday) for `weeklyWeeks`, then none. Named ones always stay.
+ * The ids of the versions of ONE page that are to be removed. All of the last `keepAllHours` stay (also one that just lost
+ * its name), then for `dailyDays` the newest per local day, then for `weeklyWeeks` the newest per week (from Monday), then
+ * none. Beside these newest ones stay: the state from before a day's first edit, as long as that day's newest; a state that
+ * had stood for more than a day, through days and weeks; one kept before a loss, through the days. Named ones always stay.
  */
 export function thinVersions(
 	versions: readonly VersionStamp[],
@@ -96,25 +112,39 @@ export function thinVersions(
 	rows.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
 	const dayOf = localDays(timeZone);
 	const today = dayOf(now);
+	// Day 0 was a Thursday.
+	const weekOf = (day: number) => Math.floor((day + 3) / 7);
 	const days = new Set<number>();
-	const weeks = new Set<number>();
+	/** The day of each week's newest one. */
+	const weeks = new Map<number, number>();
 	const gone: string[] = [];
+	const recent = settings.keepAllHours * HOUR;
 	for (const version of rows) {
 		const day = dayOf(version.at);
-		// Day 0 was a Thursday.
-		const week = Math.floor((day + 3) / 7);
+		const week = weekOf(day);
 		const newestOfDay = !days.has(day);
 		const newestOfWeek = !weeks.has(week);
 		days.add(day);
-		weeks.add(week);
+		if (newestOfWeek) weeks.set(week, day);
+		const { changedAt } = version;
+		const known = changedAt !== undefined && Number.isFinite(changedAt);
+		const stood = known && version.at - changedAt > DAY;
+		const beforeTheDay = known && dayOf(Math.min(changedAt, version.at)) < day;
 		const age = today - day;
-		const stays =
-			now - version.at <= settings.keepAllHours * HOUR ||
-			(age <= settings.dailyDays && newestOfDay) ||
-			(age > settings.dailyDays &&
-				age <= settings.dailyDays + 7 * settings.weeklyWeeks &&
-				newestOfWeek);
-		if (!stays) gone.push(version.id);
+		const daily =
+			age <= settings.dailyDays &&
+			(newestOfDay ||
+				stood ||
+				beforeTheDay ||
+				BEFORE_A_LOSS.has(version.reason ?? ""));
+		const weekly =
+			age > settings.dailyDays &&
+			age <= settings.dailyDays + 7 * settings.weeklyWeeks &&
+			(newestOfWeek || stood || (beforeTheDay && weeks.get(week) === day));
+		const unnamed =
+			version.unnamedAt != null && now - version.unnamedAt <= recent;
+		if (!(now - version.at <= recent || unnamed || daily || weekly))
+			gone.push(version.id);
 	}
 	return gone;
 }

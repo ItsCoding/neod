@@ -981,6 +981,7 @@ export const noteVersion = sqliteTable(
 			enum: ["edit", "deletion", "restore", "ai"],
 		}).notNull(),
 		name: text("name"),
+		unnamedAt: integer("unnamed_at"),
 		content: blob("content", { mode: "buffer" }).notNull(),
 		sha256: text("sha256").notNull(),
 		size: integer("size").notNull(),

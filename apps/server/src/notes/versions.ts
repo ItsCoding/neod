@@ -9,7 +9,7 @@ import {
 	thinningClock,
 	thinVersions,
 } from "@neo/shared";
-import { asc, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	noteLastEdit,
@@ -26,6 +26,8 @@ const SETTING_KEY = "notes.versions";
 /** The "now" the last thinning went by (see `thinningClock`). */
 const THINNED_KEY = "notes.versions.thinnedAt";
 const MAX_DEPTH = 128;
+/** No version is older than this: an earlier time comes from a clock that was wrong, and thinning does not start there. */
+const FIRST_VERSIONS = Date.UTC(2026, 0, 1);
 /** How long it is remembered that a version was thinned, for the copy of it in the storage. */
 const REMEMBER_REMOVED_MS = 90 * 24 * 3_600_000;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -163,14 +165,19 @@ export function createNoteVersions(deps: {
 
 	const thinNow = async (): Promise<number> => {
 		const previous = readSetting(THINNED_KEY);
-		const oldest = db
-			.select({ at: sql<number | null>`min(${noteVersion.keptAt})` })
+		const kept = db
+			.select({
+				oldest: sql<number | null>`min(${noteVersion.keptAt})`,
+				newest: sql<number | null>`max(${noteVersion.keptAt})`,
+			})
 			.from(noteVersion)
-			.get()?.at;
+			.where(gte(noteVersion.keptAt, FIRST_VERSIONS))
+			.get();
 		const now = thinningClock(
 			typeof previous === "number" ? previous : null,
 			clock(),
-			oldest,
+			kept?.oldest,
+			kept?.newest,
 		);
 		writeSetting(THINNED_KEY, now);
 		db.delete(noteVersionRemoved)
@@ -187,6 +194,9 @@ export function createNoteVersions(deps: {
 					id: noteVersion.id,
 					at: noteVersion.keptAt,
 					name: noteVersion.name,
+					changedAt: noteVersion.at,
+					reason: noteVersion.reason,
+					unnamedAt: noteVersion.unnamedAt,
 				})
 				.from(noteVersion)
 				.where(eq(noteVersion.noteId, noteId))
@@ -283,6 +293,7 @@ export function createNoteVersions(deps: {
 					id: noteVersion.id,
 					sha256: noteVersion.sha256,
 					name: noteVersion.name,
+					reason: noteVersion.reason,
 				})
 				.from(noteVersion)
 				.where(eq(noteVersion.noteId, input.noteId))
@@ -294,7 +305,12 @@ export function createNoteVersions(deps: {
 				(input.name === undefined || newest.name === null)
 			) {
 				db.update(noteVersion)
-					.set({ keptAt, ...(input.name ? { name: input.name } : {}) })
+					.set({
+						keptAt,
+						// The one that stands for it is kept as long as the copy asked for now would be.
+						...(newest.reason === "edit" ? { reason: input.reason } : {}),
+						...(input.name ? { name: input.name } : {}),
+					})
 					.where(eq(noteVersion.id, newest.id))
 					.run();
 				return newest.id;
@@ -320,8 +336,8 @@ export function createNoteVersions(deps: {
 
 		setName(id, name) {
 			db.update(noteVersion)
-				// A version that loses its name starts again as a young one, not as one that is due at once.
-				.set({ name, ...(name === null ? { keptAt: clock() } : {}) })
+				// Its place in time stays; thinning leaves one that just lost its name for a while.
+				.set({ name, unnamedAt: name === null ? clock() : null })
 				.where(eq(noteVersion.id, id))
 				.run();
 		},

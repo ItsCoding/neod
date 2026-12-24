@@ -525,7 +525,17 @@ describe("a page without visible content", () => {
 		});
 		const { keptId } = await env.caller.notes.versions.restore({ id: kept });
 		expect(await env.stored(fresh)).toEqual([p("full")]);
-		await env.caller.notes.versions.restore({ id: keptId });
+		// a page with nothing on it is not kept, so there is nothing to undo with
+		expect(keptId).toBeNull();
+		await env.caller.notes.versions.restore({
+			id: env.versions.save({
+				noteId: fresh,
+				at: NOW,
+				device: "",
+				reason: "edit",
+				json: canonicalContent([{ text: "" }]),
+			}),
+		});
 		await typable(env, fresh);
 		expect(texts(await env.stored(fresh))).toEqual(["typed after"]);
 	});
@@ -822,5 +832,86 @@ describe("thinning", () => {
 		const after = env.versions.list(id).length;
 		expect(before - after).toBeLessThanOrEqual(2);
 		expect(after).toBeGreaterThan(8);
+	});
+
+	const keep = (env: Env, noteId: string, text: string, more = {}) =>
+		env.versions.save({
+			noteId,
+			at: env.app.clock.now,
+			device: "",
+			reason: "edit",
+			json: canonicalContent([p(text)]),
+			...more,
+		});
+	const texts1 = (env: Env, id: string) =>
+		env.versions.list(id).map((v) => texts(env.versions.content(v.id))[0]);
+
+	/** The hourly runs until thinning has caught up with the clock (it moves on by a day per run). */
+	const thinAll = async (env: Env) => {
+		for (let run = 0; run < 30; run += 1) await env.versions.thin();
+	};
+
+	test("a version that loses its name keeps its place in time and is not removed at once", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		const named = keep(env, id, "morning", { name: "n" });
+		env.later(60);
+		keep(env, id, "evening");
+		env.app.clock.now += 5 * DAY;
+		env.versions.setName(named, null);
+		await thinAll(env);
+		expect(texts1(env, id).sort()).toEqual(["evening", "morning"]);
+		env.app.clock.now += 2 * DAY;
+		await thinAll(env);
+		expect(texts1(env, id)).toEqual(["evening"]);
+	});
+
+	test("the newest version is still the newest after an older one lost its name", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		const named = keep(env, id, "morning", { name: "n" });
+		env.later(60);
+		keep(env, id, "evening");
+		env.later(60);
+		env.versions.setName(named, null);
+		keep(env, id, "evening");
+		expect(env.versions.list(id)).toHaveLength(2);
+	});
+
+	test("a copy from before a restore that is already kept counts as one from before a restore", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		keep(env, id, "same");
+		keep(env, id, "same", { reason: "restore" });
+		expect(env.versions.list(id)).toMatchObject([{ reason: "restore" }]);
+		keep(env, id, "same");
+		expect(env.versions.list(id)).toMatchObject([{ reason: "restore" }]);
+	});
+
+	test("keeps the state from before today's edits of a page long untouched", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		keep(env, id, "a year old", { at: env.app.clock.now - 365 * DAY });
+		env.later(10);
+		keep(env, id, "ten past");
+		env.app.clock.now += 3 * DAY;
+		await thinAll(env);
+		expect(texts1(env, id).sort()).toEqual(["a year old", "ten past"]);
+	});
+
+	test("goes on after a run with a clock far in the past", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		const real = env.app.clock.now;
+		keep(env, id, "one");
+		env.later(60);
+		keep(env, id, "two");
+		env.app.clock.now = 1000;
+		await env.versions.thin();
+		env.app.clock.now = real + 500 * DAY;
+		// a version of today, then the hourly runs
+		keep(env, id, "three");
+		for (let run = 0; run < 30; run += 1) await env.versions.thin();
+		expect(texts1(env, id).sort()).toEqual(["three", "two"]);
 	});
 });
