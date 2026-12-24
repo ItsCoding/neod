@@ -352,22 +352,27 @@ export function createPending(deps: PendingDeps): Pending {
 		},
 
 		removeFor(what) {
+			const where =
+				"forget" in what
+					? eq(memoryPending.projectId, what.forget)
+					: what.by === "project"
+						? and(
+								eq(memoryPending.projectId, what.project),
+								what.devices && inArray(memoryPending.deviceId, what.devices),
+							)
+						: what.by === "device"
+							? eq(memoryPending.deviceId, what.device)
+							: what.by === "age"
+								? lt(memoryPending.lastAt, monthsBefore(clock(), what.months))
+								: undefined;
+			const remove = () =>
+				db.delete(memoryPending).where(where).returning().all();
+			// the rows go now, not when the files are free: a drawing that is under way finds nothing and stores nothing
+			const going = remove();
 			return alone(async () => {
-				const where =
-					"forget" in what
-						? eq(memoryPending.projectId, what.forget)
-						: what.by === "project"
-							? and(
-									eq(memoryPending.projectId, what.project),
-									what.devices && inArray(memoryPending.deviceId, what.devices),
-								)
-							: what.by === "device"
-								? eq(memoryPending.deviceId, what.device)
-								: what.by === "age"
-									? lt(memoryPending.lastAt, monthsBefore(clock(), what.months))
-									: undefined;
-				for (const s of db.select().from(memoryPending).where(where).all())
-					await discard(s.id, "deleted");
+				// again: an append that was under way may have put one back
+				for (const s of [...going, ...remove()])
+					await rm(pathOf(s), { force: true });
 			});
 		},
 

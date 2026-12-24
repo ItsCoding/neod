@@ -1,14 +1,18 @@
 import { rm, writeFile } from "node:fs/promises";
+import { MemoryDrawSettings, memoryFactKeyName } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
 import {
 	memoryAnswer,
 	memoryDevice,
+	memoryFact,
 	memoryGrant,
+	memoryPending,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
+import { writeDrawSettings } from "./draw/settings.js";
 import {
 	filesBelow,
 	makeStorage,
@@ -67,7 +71,7 @@ async function stored(projectId: string, deviceId = "dev1", daysOld = 0) {
 const answer = (
 	projectId: string,
 	deviceId: string,
-	value: "yes" | "no" = "yes",
+	value: "yes" | "no" | "facts" = "yes",
 	keepPending = false,
 ) =>
 	h.db
@@ -120,6 +124,7 @@ describe("deleting conversations", () => {
 		expect(memory.removal.size({ by: "project", project: "p1" })).toEqual({
 			sessions: 0,
 			bytes: 0,
+			facts: 0,
 		});
 	});
 
@@ -263,6 +268,236 @@ describe("forgetting a project", () => {
 			code: "NOT_FOUND",
 		});
 	});
+});
+
+/** A drawn fact of a session, or with `app` one the owner wrote. */
+function fact(
+	project: string,
+	text: string,
+	options: {
+		session?: string;
+		device?: string;
+		daysOld?: number;
+		app?: boolean;
+		stored?: boolean;
+	} = {},
+) {
+	const made = memory.facts.add({
+		project,
+		kind: "decision",
+		text,
+		level: options.app ? "owner" : "said",
+		origin: options.app ? "app" : "session",
+		source: options.app
+			? { type: "none" }
+			: {
+					type: "session",
+					session: options.session ?? "sess-gone",
+					number: 1,
+					device: options.device ?? "dev1",
+					stored: options.stored ?? true,
+				},
+		happenedAt: NOW - (options.daysOld ?? 0) * DAY,
+	});
+	return made.fact?.id as string;
+}
+const factIds = () =>
+	h.db
+		.select()
+		.from(memoryFact)
+		.all()
+		.map((f) => f.id)
+		.sort();
+const project = (id: string) =>
+	h.db.insert(memoryProject).values({ id, name: "demo", createdAt: NOW }).run();
+const factKey = (id: string) => h.secrets.get(memoryFactKeyName(id));
+const wait = (project: string, device = "dev1", external = "ext-wait") =>
+	memory.pending.append({ project, device, external, interactive: true }, [
+		row("p1", "waiting text"),
+	]);
+
+describe("deleting what was drawn", () => {
+	test("a project that only sent facts is emptied by Delete data", async () => {
+		project("p3");
+		fact("p3", "the gate code changes monthly", { stored: false });
+		await wait("p3");
+		expect(factKey("p3")).toBeTruthy();
+		const what = { by: "project", project: "p3" } as const;
+		expect(memory.removal.size(what)).toEqual({
+			sessions: 0,
+			bytes: 0,
+			facts: 1,
+		});
+		expect((await memory.removal.delete(what)).facts).toBe(1);
+		expect(factIds()).toEqual([]);
+		expect(memory.pending.list()).toEqual([]);
+		expect(await filesBelow(memory.dirs.pending)).toEqual([]);
+		expect(factKey("p3")).toBeFalsy();
+		// the project stays, as with stored conversations
+		expect(h.db.select().from(memoryProject).all()).toHaveLength(1);
+	});
+
+	test("by computer and by age remove drawn facts and keep what the owner wrote in the app", async () => {
+		const old = await stored("p1", "dev1", 400);
+		const fresh = await stored("p1", "dev2");
+		const ofOld = fact("p1", "drawn from the old session", {
+			session: old.id,
+			daysOld: 1,
+		});
+		const ofFresh = fact("p1", "drawn from the new session", {
+			session: fresh.id,
+			device: "dev2",
+			daysOld: 400,
+		});
+		const oldWithout = fact("p1", "drawn long ago, nothing kept of it", {
+			device: "dev2",
+			daysOld: 400,
+			stored: false,
+		});
+		const written = fact("p1", "the owner wrote this", {
+			app: true,
+			daysOld: 400,
+		});
+		await memory.removal.delete({ by: "age", months: 6 });
+		expect(factIds()).toEqual([ofFresh, written].sort());
+		expect(factIds()).not.toContain(ofOld);
+		expect(factIds()).not.toContain(oldWithout);
+
+		await wait("p1", "dev2");
+		await memory.removal.delete({ by: "device", device: "dev2" });
+		expect(factIds()).toEqual([written]);
+		expect(memory.pending.list()).toEqual([]);
+		expect(
+			memory.decisions.read().decisions.filter((d) => d.kind === "fact"),
+		).toHaveLength(3);
+	});
+
+	test("the keep time leaves facts", async () => {
+		const old = await stored("p1", "dev1", 400);
+		const drawn = fact("p1", "still true after the session went", {
+			session: old.id,
+			daysOld: 400,
+		});
+		expect(memory.removal.sizeBefore(NOW - 100 * DAY).facts).toBe(0);
+		await memory.removal.deleteBefore(NOW - 100 * DAY);
+		expect(sessions()).toEqual([]);
+		expect(factIds()).toEqual([drawn]);
+		memory.stop();
+		memory = start();
+		await memory.removal.finish();
+		expect(factIds()).toEqual([drawn]);
+	});
+
+	test("forgetting takes the facts, what waits and the fact key; a restart keeps them gone", async () => {
+		await stored("p1");
+		fact("p1", "one");
+		fact("p1", "written", { app: true });
+		await wait("p1");
+		await memory.removal.forget("p1");
+		expect(factIds()).toEqual([]);
+		expect(memory.pending.list()).toEqual([]);
+		expect(factKey("p1")).toBeFalsy();
+		memory.stop();
+		memory = start();
+		await memory.removal.finish();
+		expect(factIds()).toEqual([]);
+	});
+
+	test("waiting text goes before the first await of a deletion", async () => {
+		project("p3");
+		await wait("p3");
+		const deleting = memory.removal.delete({ by: "project", project: "p3" });
+		await Promise.resolve();
+		expect(memory.pending.list()).toEqual([]);
+		await deleting;
+	});
+});
+
+describe("a deletion with the queue in that very session", () => {
+	/** Memory with drawing on, and a model that answers when the test says so. */
+	function drawing() {
+		let answer = () => {};
+		let asked = 0;
+		memory.stop();
+		memory = createMemory({
+			db: h.db,
+			secrets: h.secrets,
+			tokens: createTokenService(h.db, h.clock),
+			clock: h.clock,
+			dir: h.disk,
+			nas: h.nas,
+			hostname: () => "neo-host",
+			draw: {
+				apiKey: () => "key",
+				usage: {
+					recordMemory: () => ({ costMicros: 0 }),
+					sourceMonthMicros: () => 0,
+				},
+				model: {
+					ready: () => "ready",
+					keyed: () => true,
+					affords: () => true,
+					draw: (call) =>
+						new Promise((resolve) => {
+							asked += 1;
+							answer = () =>
+								resolve({
+									ok: true,
+									facts: call.rows.map((r) => ({
+										kind: "decision" as const,
+										text: r.text,
+										quote: r.text,
+										row: r.number,
+										replaces: null,
+									})),
+								});
+						}),
+				},
+			},
+		});
+		memory.decisions.begin(NOW);
+		writeDrawSettings(
+			h.db,
+			MemoryDrawSettings.parse({ on: true }),
+			NOW - 2 * DAY,
+		);
+		return { answer: () => answer(), asked: () => asked };
+	}
+
+	test.each(["yes", "facts"] as const)(
+		"the answer that comes later stores nothing (%s folder)",
+		async (kind) => {
+			const model = drawing();
+			if (kind === "yes") {
+				await stored("p1", "dev1", 1);
+				answer("p1", "dev1");
+			} else {
+				project("p1");
+				h.db
+					.insert(memoryDevice)
+					.values({
+						id: "dev1",
+						name: "dev1",
+						platform: "linux",
+						tokenId: "token-dev1",
+						createdAt: NOW,
+					})
+					.run();
+				answer("p1", "dev1", "facts");
+				await wait("p1");
+				h.db
+					.update(memoryPending)
+					.set({ lastAt: NOW - DAY / 2, firstAt: NOW - DAY / 2 })
+					.run();
+			}
+			const round = memory.draw.queue.tick();
+			await expect.poll(model.asked).toBe(1);
+			await memory.removal.delete({ by: "project", project: "p1" });
+			model.answer();
+			await round;
+			expect(factIds()).toEqual([]);
+		},
+	);
 });
 
 describe("a deletion that was interrupted", () => {

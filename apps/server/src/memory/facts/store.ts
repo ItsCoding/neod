@@ -109,6 +109,8 @@ export interface Facts {
 	/** The facts a deletion takes with it. */
 	matching(what: FactRemoval): string[];
 	count(what: FactRemoval): number;
+	/** The projects these facts are of. */
+	projectsOf(ids: string[]): string[];
 	/** Deletes what the caller has noted already. */
 	drop(ids: string[]): void;
 	/** The keys of projects whose facts are all gone. */
@@ -768,6 +770,14 @@ export function createFacts(deps: FactsDeps): Facts {
 
 		matching,
 		count: (what) => matching(what).length,
+		projectsOf: (ids) => [
+			...new Set(
+				ids.flatMap((id) => {
+					const project = rowOf(id)?.projectId;
+					return project ? [project] : [];
+				}),
+			),
+		],
 		drop: dropRows,
 		dropKeys,
 

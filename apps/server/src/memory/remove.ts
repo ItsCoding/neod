@@ -28,6 +28,25 @@ export interface Removing {
 
 export type RemovalListener = (going: Removing) => Promise<void> | void;
 
+export type Deletion = MemoryDelete | { forget: string };
+
+/** What was made of conversations: the facts, what still waits to be drawn, and copies of both. */
+export interface Drawn {
+	/** The facts `what` would delete. */
+	matching(what: Deletion): string[];
+	/**
+	 * Deletes the noted `facts` and what belongs to `what` besides. `whole`: the projects whose data goes as a whole;
+	 * `touched`: the others that lose something. All that is in the database is gone before the first await.
+	 */
+	remove(
+		what: Deletion,
+		facts: string[],
+		projects: { whole: string[]; touched: string[] },
+	): Promise<void>;
+	/** What noted deletions left, after a restart or a restore. */
+	finish(noted: { facts: string[]; projects: string[] }): Promise<void>;
+}
+
 export interface Removal {
 	/** How much a `MemoryDelete` would delete. */
 	size(what: MemoryDelete): MemoryDeleteSize;
@@ -58,8 +77,10 @@ export function createRemoval(deps: {
 	raw: Pick<RawStore, "erase" | "purge">;
 	decisions: Pick<DecisionLog, "record" | "read">;
 	clock: () => number;
+	/** Called by `delete` and `forget`, never for the keep time: that one leaves facts. */
+	drawn?: Drawn;
 }): Removal {
-	const { db, raw, decisions, clock } = deps;
+	const { db, raw, decisions, clock, drawn } = deps;
 	const listeners = new Set<RemovalListener>();
 	let missed = false;
 	/** Listeners have not yet heard of what was noted before this process. */
@@ -84,9 +105,10 @@ export function createRemoval(deps: {
 			.where(where)
 			.all();
 	type Found = ReturnType<typeof found>;
-	const sizeOf = (list: Found): MemoryDeleteSize => ({
+	const sizeOf = (list: Found, facts = 0): MemoryDeleteSize => ({
 		sessions: list.filter((s) => s.rows > 0).length,
 		bytes: list.reduce((sum, s) => sum + s.bytes, 0),
+		facts,
 	});
 
 	const endedBefore = (before: number) => lt(memorySession.lastAt, before);
@@ -215,18 +237,38 @@ export function createRemoval(deps: {
 		if (whole.size) await tell({ projects: [...whole], sessions: [] });
 	}
 
-	async function deleteFound(list: Found, whole?: Set<string>, facts?: "kept") {
-		note(
-			list.map((s) => ({
-				kind: "session",
-				project: s.projectId,
-				id: s.id,
-				at: clock(),
-				facts,
-			})),
-		);
-		await remove(list, whole);
+	const sessionRecords = (list: Found, facts?: "kept"): Decision[] =>
+		list.map((s) => ({
+			kind: "session",
+			project: s.projectId,
+			id: s.id,
+			at: clock(),
+			facts,
+		}));
+	const factRecords = (ids: string[]): Decision[] =>
+		ids.map((id) => ({ kind: "fact", id, at: clock() }));
+
+	/** What the keep time deletes: conversations only. */
+	async function deleteOld(list: Found) {
+		note(sessionRecords(list, "kept"));
+		await remove(list);
 		return sizeOf(list);
+	}
+
+	/** What the owner deletes: conversations, and what was made of them. */
+	async function deleteByOwner(what: MemoryDelete) {
+		const list = matching(what);
+		const whole = wholeFolders(what);
+		// looked up now: by age, a fact goes with its conversation
+		const facts = drawn?.matching(what) ?? [];
+		note([...sessionRecords(list), ...factRecords(facts)]);
+		// first: a conversation that goes takes with it what its facts are found by
+		await drawn?.remove(what, facts, {
+			whole: [...whole],
+			touched: [...new Set(list.map((s) => s.projectId))],
+		});
+		await remove(list, whole);
+		return sizeOf(list, facts.length);
 	}
 
 	const projectOf = (id: string) =>
@@ -253,10 +295,13 @@ export function createRemoval(deps: {
 		const projects = new Set<string>();
 		/** Session id to its project. */
 		const sessions = new Map<string, string>();
+		const facts: string[] = [];
 		for (const d of decisions.read().decisions) {
 			if (d.kind === "project") projects.add(d.id);
 			else if (d.kind === "session") sessions.set(d.id, d.project);
+			else if (d.kind === "fact") facts.push(d.id);
 		}
+		if (untold) await drawn?.finish({ facts, projects: [...projects] });
 		if (projects.size === 0 && sessions.size === 0) return;
 		for (const id of projects) if (projectOf(id)) await drop(id);
 		const present = found(undefined).filter((s) => sessions.has(s.id));
@@ -281,17 +326,22 @@ export function createRemoval(deps: {
 	}
 
 	return {
-		size: (what) => sizeOf(matching(what)),
-		delete: (what) =>
-			alone(() => deleteFound(matching(what), wholeFolders(what))),
+		size: (what) => sizeOf(matching(what), drawn?.matching(what).length ?? 0),
+		delete: (what) => alone(() => deleteByOwner(what)),
 		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
 		deleteBefore: (before) =>
-			alone(() => deleteFound(found(endedBefore(before)), undefined, "kept")),
+			alone(() => deleteOld(found(endedBefore(before)))),
 		forget: (projectId) =>
 			alone(async () => {
 				if (!projectOf(projectId))
 					throw new NeoError("NOT_FOUND", "No such project");
-				note([{ kind: "project", id: projectId, at: clock() }]);
+				const what = { forget: projectId };
+				const facts = drawn?.matching(what) ?? [];
+				note([
+					{ kind: "project", id: projectId, at: clock() },
+					...factRecords(facts),
+				]);
+				await drawn?.remove(what, facts, { whole: [projectId], touched: [] });
 				await drop(projectId);
 			}),
 		finish: () => alone(finishNow),

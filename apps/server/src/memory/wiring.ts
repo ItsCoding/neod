@@ -8,6 +8,7 @@ import {
 } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
+import { scrubMemory } from "../assistant/scrub-memory.js";
 import type { Usage } from "../assistant/usage.js";
 import type { Db } from "../db/open.js";
 import type { JobService } from "../jobs/service.js";
@@ -58,7 +59,7 @@ import {
 	type RawStore,
 	type RawStoreDeps,
 } from "./raw-store.js";
-import { createRemoval, type Removal } from "./remove.js";
+import { createRemoval, type Drawn, type Removal } from "./remove.js";
 import {
 	type MemoryLimits,
 	type MemoryRouteDeps,
@@ -294,7 +295,35 @@ export function createMemory(deps: MemoryDeps): Memory {
 			projects,
 			devices,
 		});
-	const removal = createRemoval({ db, raw, decisions, clock });
+	const pending = createPending({
+		db,
+		keys: createFactKeys(deps.secrets),
+		dir: dirs.pending,
+		clock,
+		log,
+	});
+	/** What a deletion takes besides the conversations. */
+	const drawn: Drawn = {
+		matching: facts.matching,
+		async remove(what, noted, { whole, touched }) {
+			const of = facts.projectsOf(noted);
+			facts.drop(noted);
+			const waiting = pending.removeFor(what);
+			scrubMemory(db, [...new Set([...whole, ...touched, ...of])]);
+			await waiting;
+			// what was drawn while the waiting text went
+			facts.removeFor(what);
+			facts.dropKeys(whole);
+		},
+		async finish({ facts: noted, projects }) {
+			facts.drop(noted);
+			const waiting = projects.map((id) => pending.removeFor({ forget: id }));
+			scrubMemory(db, projects);
+			await Promise.all(waiting);
+			facts.dropKeys(projects);
+		},
+	};
+	const removal = createRemoval({ db, raw, decisions, clock, drawn });
 	restore.follow(removal);
 	const model = deps.fetch
 		? createModel({
@@ -418,13 +447,6 @@ export function createMemory(deps: MemoryDeps): Memory {
 				fetch: drawing.fetch,
 				log,
 			}));
-	const pending = createPending({
-		db,
-		keys: createFactKeys(deps.secrets),
-		dir: dirs.pending,
-		clock,
-		log,
-	});
 	const queue = createDrawQueue({
 		db,
 		raw,
