@@ -513,12 +513,13 @@ export function missingUnit(
 		newestAt > memory.copiedAt;
 	const copied = memory.copied && stale ? [] : memory.copied;
 	// A picked folder is held by the copy of a folder around it, unless files are left out, by the item now or by the backup
-	// that made the copy: a pattern may match the inner one. A volume and a bind mount are held by their own name.
+	// that made the copy: a pattern may match the inner one. A record that does not say counts as made with patterns. A volume
+	// and a bind mount are held by their own name.
 	const { excludes } = config as { excludes?: string[] };
 	const nested =
 		folderPaths(config).length > 0 &&
 		!excludes?.length &&
-		!memory.copiedExcluding;
+		memory.copiedExcluding === false;
 	const held = (key: string) =>
 		!copied ||
 		copied.some((c) => c === key || (nested && key.startsWith(`${c}/`)));
