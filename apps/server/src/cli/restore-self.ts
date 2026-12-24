@@ -23,6 +23,7 @@ import {
 	StorageLayout,
 } from "@neo/shared";
 import Database from "better-sqlite3";
+import { signEverybodyOut } from "../auth/sign-outs.js";
 import {
 	type ResticSetup,
 	resticFailure,
@@ -335,23 +336,6 @@ async function findRepoFolder(
 	return { folder: found[0] ?? legacy };
 }
 
-/**
- * Sign-ins to apps are not taken over from a backup: the restored neod starts without any. Done on the staged database,
- * before it is put in place. False: they could not be taken out; a database without them (an older neod's) is fine.
- */
-export function endAppSignIns(database: string): boolean {
-	let client: Database.Database | null = null;
-	try {
-		client = new Database(database, { fileMustExist: true });
-		client.prepare("delete from app_grant").run();
-		return true;
-	} catch (error) {
-		return /no such table/i.test(String(error));
-	} finally {
-		client?.close();
-	}
-}
-
 export async function restoreSelf(
 	args: string[],
 	env: Record<string, string | undefined>,
@@ -590,18 +574,28 @@ export async function restoreSelf(
 			mounted = null;
 		}
 
+		// Before the database is put in place, everybody is signed out of it. A backup without one is refused by the swap.
 		const database = SELF_MOUNTS.find((m) => m.swap === "database");
+		const stagedDb = database && join(restoredPathOf(staged, database), "neo.db");
 		if (
-			database &&
-			!endAppSignIns(join(restoredPathOf(staged, database), "neo.db"))
-		)
+			stagedDb &&
+			existsSync(stagedDb) &&
+			!signEverybodyOut(stagedDb, deps.now())
+		) {
+			await rm(staged, { recursive: true, force: true });
 			io.err(
-				"The sign-ins to apps in the backup could not be ended; each ends by itself within 12 hours.",
+				"The database of this backup could not be prepared; nothing was changed.",
 			);
+			return X.failed;
+		}
 		const result = await swapIn(stagingId, { ...swapDeps, settleMs: 0 });
 		io.out(result.message);
 		if (result.keptAside)
 			io.out(`What was replaced is kept in ${result.keptAside}`);
+		if (result.ok)
+			io.out(
+				"Everybody is signed out; each browser is approved again (the power button, or sudo neo device approve).",
+			);
 		if (result.ok && result.healthy) {
 			io.out(
 				"neod is restored. Open it in the browser and sign in with your own password (the backup's owner).",
