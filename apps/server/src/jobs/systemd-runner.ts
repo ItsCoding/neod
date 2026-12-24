@@ -143,8 +143,12 @@ export class SystemdRunner implements JobRunner {
 			throw new NeoError("INVALID", "invalid job command line");
 		// ProtectSystem=strict: a jobs root outside the state directory must be writable too, or progress and status fail.
 		const paths = [
-			STATE_DIR,
-			...(this.root.startsWith(`${STATE_DIR}/`) ? [] : [this.root]),
+			...(spec.stateReadOnly
+				? []
+				: [
+						STATE_DIR,
+						...(this.root.startsWith(`${STATE_DIR}/`) ? [] : [this.root]),
+					]),
 			...(spec.readWritePaths ?? []).map(readWritePath),
 		];
 		const setenv = Object.entries(spec.env ?? {}).map(([name, value]) => {

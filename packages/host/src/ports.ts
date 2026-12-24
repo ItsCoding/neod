@@ -1137,6 +1137,8 @@ export interface JobSpec {
 	stopTimeoutSec?: number;
 	/** A stop signals the job's own process only: its children must not be cut off in the middle (`KillMode=mixed`). */
 	signalMainOnly?: boolean;
+	/** neod's state folder is read-only too: the unit writes only into `readWritePaths` (which then name its job folder). */
+	stateReadOnly?: boolean;
 }
 
 export interface JobSnapshot {
