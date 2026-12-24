@@ -95,6 +95,7 @@ describe("the tree reader", () => {
 				title: "F",
 				trashedAt: 5,
 				tags: [],
+				fullWidth: false,
 			},
 			{
 				id: "bbbbbbbbbbbb",
@@ -103,6 +104,7 @@ describe("the tree reader", () => {
 				title: "P",
 				trashedAt: null,
 				tags: [],
+				fullWidth: false,
 			},
 		] as const;
 		const tree = createNoteTreeReader({

@@ -4,6 +4,7 @@ import type {
 	NoteNode,
 	NoteSearchInput,
 	NoteSetTagsInput,
+	NoteSetWidthInput,
 	NotesShares,
 	NotesStatus,
 } from "@neo/shared";
@@ -17,6 +18,7 @@ import { createContext, useContext } from "react";
 import { useOptimisticMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
+import { type NoteVersionsApi, trpcVersionsApi } from "./versions/api";
 
 /** What `notes.status` answers: where the files and the JSON backup go, how full that is, and how the copy is doing. */
 export type StatusView = NotesStatus;
@@ -31,12 +33,15 @@ export type NotesApi = {
 	restore(input: { id: string }): Promise<unknown>;
 	deleteForever(input: { id: string }): Promise<unknown>;
 	setTags(input: NoteSetTagsInput): Promise<NoteNode>;
+	setWidth(input: NoteSetWidthInput): Promise<NoteNode>;
 	search(input: NoteSearchInput): Promise<NoteNode[]>;
 	status(): Promise<StatusView>;
 	/** The NAS shares the notes may be kept on, and the one chosen now. */
 	shares(): Promise<NotesShares>;
 	/** Chooses the share (null: this machine's data directory). Needs a signed-in session. */
 	chooseShare(input: { share: string | null }): Promise<StatusView>;
+	/** The kept versions of pages. */
+	versions: NoteVersionsApi;
 };
 
 export const trpcNotesApi: NotesApi = {
@@ -48,10 +53,12 @@ export const trpcNotesApi: NotesApi = {
 	restore: (input) => trpcClient.notes.restore.mutate(input),
 	deleteForever: (input) => trpcClient.notes.deleteForever.mutate(input),
 	setTags: (input) => trpcClient.notes.setTags.mutate(input),
+	setWidth: (input) => trpcClient.notes.setWidth.mutate(input),
 	search: (input) => trpcClient.notes.search.query(input),
 	status: () => trpcClient.notes.status.query(),
 	shares: () => trpcClient.notes.shares.query(),
 	chooseShare: (input) => trpcClient.notes.chooseShare.mutate(input),
+	versions: trpcVersionsApi,
 };
 
 export const NotesApiContext = createContext<NotesApi>(trpcNotesApi);
@@ -240,6 +247,18 @@ export function useNotesMutations() {
 		deleteForever: useMutation({
 			mutationFn: (id: string) => api.deleteForever({ id }),
 			...options,
+		}),
+		setWidth: useOptimisticMutation<NoteNode, NoteSetWidthInput>({
+			mutationFn: (input) => api.setWidth(input),
+			updates: [
+				{
+					queryKey: treeKey,
+					updater: (nodes: NoteNode[], { id, fullWidth }) =>
+						nodes.map((n) => (n.id === id ? { ...n, fullWidth } : n)),
+				},
+			],
+			invalidate: everything,
+			errorTitle: ({ id }) => `Could not change the width of "${titleOf(id)}"`,
 		}),
 		setTags: useMutation({
 			mutationFn: (input: NoteSetTagsInput) => api.setTags(input),

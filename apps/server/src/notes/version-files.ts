@@ -1,7 +1,13 @@
 import { NeoError } from "@neo/shared";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, max } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { noteEntry, noteFile, noteVersion } from "../db/schema.js";
+import {
+	noteEntry,
+	noteFile,
+	noteSnapshot,
+	noteUpdate,
+	noteVersion,
+} from "../db/schema.js";
 import { attachmentIdsOf } from "./backup-format.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
@@ -22,6 +28,24 @@ function fileIdsOf(values: unknown): string[] {
 	};
 	walk(values, 0);
 	return found;
+}
+
+/** The number of the last change of every document: it only grows, also over a compaction. */
+function lastSeqs(db: Db): Map<string, number> {
+	const seqs = new Map(
+		db
+			.select({ id: noteSnapshot.noteId, seq: noteSnapshot.upToSeq })
+			.from(noteSnapshot)
+			.all()
+			.map((row) => [row.id, row.seq]),
+	);
+	for (const row of db
+		.select({ id: noteUpdate.noteId, seq: max(noteUpdate.seq) })
+		.from(noteUpdate)
+		.groupBy(noteUpdate.noteId)
+		.all())
+		seqs.set(row.id, Math.max(row.seq ?? 0, seqs.get(row.id) ?? 0));
+	return seqs;
 }
 
 /**
@@ -56,14 +80,33 @@ export async function keepSharedFiles(
 		}
 	};
 	const content = createNoteContentSource(store);
-	const pages = store
-		.tree()
-		.filter((node) => node.kind === "page" && !going.has(node.id))
-		.sort(
-			(a, b) => Number(a.trashedAt !== null) - Number(b.trashedAt !== null),
-		);
-	for (const page of pages)
-		uses(page.id, attachmentIdsOf(await content.slateJson(page.id)));
+	const others = () =>
+		store
+			.tree()
+			.filter((node) => node.kind === "page" && !going.has(node.id))
+			.sort(
+				(a, b) => Number(a.trashedAt !== null) - Number(b.trashedAt !== null),
+			);
+	/** What each page looked at uses, and how far its document was then. */
+	const seen = new Map<string, { seq: number; files: string[] }>();
+	const look = async (id: string, seq: number) => {
+		seen.set(id, {
+			seq,
+			files: attachmentIdsOf(await content.slateJson(id)),
+		});
+	};
+	// Reading a page takes a while: the server does other things in between, and a page may change meanwhile.
+	for (const page of others()) {
+		await look(page.id, lastSeqs(db).get(page.id) ?? 0);
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	// What changed meanwhile is looked at again, and from here to the moves nothing else runs.
+	const seqs = lastSeqs(db);
+	for (const page of others()) {
+		const seq = seqs.get(page.id) ?? 0;
+		if (seen.get(page.id)?.seq !== seq) await look(page.id, seq);
+		uses(page.id, seen.get(page.id)?.files ?? []);
+	}
 	for (const row of db
 		.select({ databaseId: noteEntry.databaseId, data: noteEntry.data })
 		.from(noteEntry)

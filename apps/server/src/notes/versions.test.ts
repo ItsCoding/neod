@@ -4,7 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { NOTES_VERSIONS_DEFAULTS, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
+import {
+	isTooDeepForVersion,
+	NOTES_VERSIONS_DEFAULTS,
+	NOTES_YJS_CONTENT_KEY,
+} from "@neo/shared";
 import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
@@ -25,6 +29,7 @@ import { createAttachments } from "./attachments.js";
 import { serializeBackup } from "./backup-format.js";
 import type { NotesLive } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
+import { keepSharedFiles } from "./version-files.js";
 import { canonicalContent, createNoteVersions } from "./versions.js";
 
 const MINUTE = 60_000;
@@ -354,10 +359,10 @@ describe("restore", () => {
 		expect(await env.stored(id)).toEqual(want);
 		await vi.waitFor(() => expect(shown(desk)).toEqual(want));
 		expect(
-			(await env.caller.notes.versions.get({ id: keptId })).content,
+			(await env.caller.notes.versions.get({ id: keptId as string })).content,
 		).toEqual(before);
 
-		await env.caller.notes.versions.restore({ id: keptId });
+		await env.caller.notes.versions.restore({ id: keptId as string });
 		expect(await env.stored(id)).toEqual(before);
 		await vi.waitFor(() => expect(shown(desk)).toEqual(before));
 	});
@@ -398,7 +403,17 @@ describe("restore", () => {
 			expect(texts(shown(phone))).toEqual(want);
 			expect(texts(shown(desk))).toEqual(want);
 		});
-		expect(env.versions.content(keptId).length).toBe(4);
+		expect(env.versions.content(keptId as string).length).toBe(4);
+	});
+
+	// A restore is the owner's own doing, from this very screen: nobody else came into the page.
+	test("shows nobody in the open page, unlike a change by the Assistant", async () => {
+		const { env, id, old, desk } = await changed();
+		await env.caller.notes.versions.restore({ id: old });
+		await vi.waitFor(() => expect(texts(shown(desk))[1]).toBe("middle, old"));
+		env.live.edit(id, AUTHOR, (c) => append(c, [p("added")]));
+		await vi.waitFor(() => expect(desk.seen).toContain("Assistant"));
+		expect(desk.seen).not.toContain("Restore");
 	});
 
 	test("does not happen when the safety copy cannot be saved", async () => {
@@ -436,6 +451,120 @@ describe("restore", () => {
 	});
 });
 
+/** What a page without anything to see can consist of. */
+const NOTHING = [
+	["never written on", []],
+	["an empty paragraph", [p("")]],
+	[
+		"only spaces and empty lines",
+		[p("  "), p(""), { type: "h2", children: [{ text: "" }] }],
+	],
+] as const;
+
+describe("a page without visible content", () => {
+	test.each(NOTHING)("is no version: %s", async (_name, blocks) => {
+		const env = await setup();
+		const id = env.seed([...blocks]);
+		await expect(
+			env.caller.notes.versions.keepNow({ noteId: id, name: "x" }),
+		).rejects.toThrow("nothing on this page");
+		const device = await env.app.open(id);
+		env.later(100);
+		append(device.content, [p("first words")]);
+		await env.until(id, (c) => expect(texts(c)).toContain("first words"));
+		expect(await env.list(id)).toEqual([]);
+	});
+
+	test.each([
+		["a divider", { type: "hr", children: [{ text: "" }] }],
+		[
+			"an empty table",
+			{
+				type: "table",
+				children: [
+					{ type: "tr", children: [{ type: "td", children: [p("")] }] },
+				],
+			},
+		],
+		[
+			"an empty to-do",
+			{ type: "p", indent: 1, listStyleType: "todo", children: [{ text: "" }] },
+		],
+	])("but %s is something to see", async (_name, element) => {
+		const env = await setup();
+		const id = env.seed([element]);
+		const device = await env.app.open(id);
+		env.later(100);
+		append(device.content, [p("words")]);
+		await env.until(id, (c) => expect(texts(c)).toContain("words"));
+		expect(await env.list(id)).toHaveLength(1);
+	});
+
+	/** The page takes text in its first block, as the editor types it. */
+	async function typable(env: Env, id: string) {
+		const device = await env.app.open(id);
+		expect(shown(device)).toMatchObject([{ type: "p" }]);
+		await type(env, id, device, "typed after");
+		return device;
+	}
+
+	test("a restore onto an empty page, and the undo of it, leave a page to type in", async () => {
+		const env = await setup();
+		const full = env.seed([p("full")]);
+		const { id: version } = await env.caller.notes.versions.keepNow({
+			noteId: full,
+			name: "full",
+		});
+		const fresh = env.app.store.create({
+			parentId: null,
+			kind: "page",
+			title: "Fresh",
+		}).id;
+		// The same content, kept for the empty page, as a restore of it would find it.
+		const kept = env.versions.save({
+			noteId: fresh,
+			at: NOW,
+			device: "",
+			reason: "edit",
+			json: canonicalContent(env.versions.content(version)),
+		});
+		const { keptId } = await env.caller.notes.versions.restore({ id: kept });
+		expect(await env.stored(fresh)).toEqual([p("full")]);
+		// a page with nothing on it is not kept, so there is nothing to undo with
+		expect(keptId).toBeNull();
+		await env.caller.notes.versions.restore({
+			id: env.versions.save({
+				noteId: fresh,
+				at: NOW,
+				device: "",
+				reason: "edit",
+				json: canonicalContent([{ text: "" }]),
+			}),
+		});
+		await typable(env, fresh);
+		expect(texts(await env.stored(fresh))).toEqual(["typed after"]);
+	});
+
+	test.each(NOTHING)(
+		"restoring a version that holds %s gives a page to type in",
+		async (_name, blocks) => {
+			const env = await setup();
+			const id = env.seed([p("something")]);
+			const version = env.versions.save({
+				noteId: id,
+				at: NOW,
+				device: "",
+				reason: "edit",
+				json: canonicalContent(blocks.length > 0 ? blocks : [{ text: "" }]),
+			});
+			await env.caller.notes.versions.restore({ id: version });
+			const device = await env.app.open(id);
+			expect(shown(device)[0]).toHaveProperty("type");
+			await type(env, id, device, "typed");
+		},
+	);
+});
+
 describe("the router", () => {
 	test("name, unname, keep now, count and settings", async () => {
 		const env = await setup();
@@ -460,6 +589,7 @@ describe("the router", () => {
 		]);
 		expect(await env.caller.notes.versions.count({ noteId: folder })).toEqual({
 			count: 2,
+			named: 2,
 		});
 
 		await env.caller.notes.versions.unname({ id: kept.id });
@@ -587,6 +717,20 @@ describe("the router", () => {
 	});
 });
 
+test("what is too deep to keep is what the web says it is", () => {
+	for (let levels = 60; levels < 70; levels += 1) {
+		let node: unknown = { text: "deep" };
+		for (let i = 0; i < levels; i += 1) node = { type: "p", children: [node] };
+		let refused = false;
+		try {
+			canonicalContent([node]);
+		} catch {
+			refused = true;
+		}
+		expect(isTooDeepForVersion([node]), `${levels}`).toBe(refused);
+	}
+});
+
 describe("a picture that two pages use", () => {
 	const PNG = Buffer.concat([
 		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -677,6 +821,54 @@ describe("a picture that two pages use", () => {
 		expect(t.ownerOf(info.fileId)).toBeUndefined();
 	});
 
+	test("lets the server do other things between the pages it looks through", async () => {
+		const t = await withFiles();
+		const { id } = await t.owner();
+		t.env.seed([p("one")]);
+		t.env.seed([p("two")]);
+		let between = false;
+		setImmediate(() => {
+			between = true;
+		});
+		await keepSharedFiles(
+			{ db: t.env.db, store: t.env.app.store },
+			new Set([id]),
+			new Set([id]),
+		);
+		expect(between).toBe(true);
+	});
+
+	test("sees a picture that came into a page after that page was looked through", async () => {
+		const t = await withFiles();
+		const { id, info } = await t.owner();
+		const early = t.env.seed([p("one")]);
+		const late = t.env.seed([p("two")]);
+		const { store } = t.env.app;
+		let pasted = false;
+		await keepSharedFiles(
+			{
+				db: t.env.db,
+				store: {
+					...store,
+					loadDoc: (page) => {
+						if (page === late && !pasted) {
+							pasted = true;
+							setImmediate(() =>
+								t.env.live.edit(early, AUTHOR, (c) =>
+									append(c, [picture(info.url)]),
+								),
+							);
+						}
+						return store.loadDoc(page);
+					},
+				},
+			},
+			new Set([id]),
+			new Set([id]),
+		);
+		expect(t.ownerOf(info.fileId)).toBe(early);
+	});
+
 	test("stays, and the page too, when another page cannot be checked", async () => {
 		const t = await withFiles();
 		const { id, info } = await t.owner();
@@ -708,5 +900,86 @@ describe("thinning", () => {
 		const after = env.versions.list(id).length;
 		expect(before - after).toBeLessThanOrEqual(2);
 		expect(after).toBeGreaterThan(8);
+	});
+
+	const keep = (env: Env, noteId: string, text: string, more = {}) =>
+		env.versions.save({
+			noteId,
+			at: env.app.clock.now,
+			device: "",
+			reason: "edit",
+			json: canonicalContent([p(text)]),
+			...more,
+		});
+	const texts1 = (env: Env, id: string) =>
+		env.versions.list(id).map((v) => texts(env.versions.content(v.id))[0]);
+
+	/** The hourly runs until thinning has caught up with the clock (it moves on by a day per run). */
+	const thinAll = async (env: Env) => {
+		for (let run = 0; run < 30; run += 1) await env.versions.thin();
+	};
+
+	test("a version that loses its name keeps its place in time and is not removed at once", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		const named = keep(env, id, "morning", { name: "n" });
+		env.later(60);
+		keep(env, id, "evening");
+		env.app.clock.now += 5 * DAY;
+		env.versions.setName(named, null);
+		await thinAll(env);
+		expect(texts1(env, id).sort()).toEqual(["evening", "morning"]);
+		env.app.clock.now += 2 * DAY;
+		await thinAll(env);
+		expect(texts1(env, id)).toEqual(["evening"]);
+	});
+
+	test("the newest version is still the newest after an older one lost its name", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		const named = keep(env, id, "morning", { name: "n" });
+		env.later(60);
+		keep(env, id, "evening");
+		env.later(60);
+		env.versions.setName(named, null);
+		keep(env, id, "evening");
+		expect(env.versions.list(id)).toHaveLength(2);
+	});
+
+	test("a copy from before a restore that is already kept counts as one from before a restore", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		keep(env, id, "same");
+		keep(env, id, "same", { reason: "restore" });
+		expect(env.versions.list(id)).toMatchObject([{ reason: "restore" }]);
+		keep(env, id, "same");
+		expect(env.versions.list(id)).toMatchObject([{ reason: "restore" }]);
+	});
+
+	test("keeps the state from before today's edits of a page long untouched", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		keep(env, id, "a year old", { at: env.app.clock.now - 365 * DAY });
+		env.later(10);
+		keep(env, id, "ten past");
+		env.app.clock.now += 3 * DAY;
+		await thinAll(env);
+		expect(texts1(env, id).sort()).toEqual(["a year old", "ten past"]);
+	});
+
+	test("goes on after a run with a clock far in the past", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		const real = env.app.clock.now;
+		keep(env, id, "one");
+		env.later(60);
+		keep(env, id, "two");
+		env.app.clock.now = 1000;
+		await env.versions.thin();
+		env.app.clock.now = real + 500 * DAY;
+		// a version of today, then the hourly runs
+		keep(env, id, "three");
+		for (let run = 0; run < 30; run += 1) await env.versions.thin();
+		expect(texts1(env, id).sort()).toEqual(["three", "two"]);
 	});
 });

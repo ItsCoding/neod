@@ -8,6 +8,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { setting } from "../db/schema.js";
+import { FIRST_VERSIONS } from "./versions.js";
 
 // The list of changes of each entry (`note_entry_change`): which field, from what, to what, when and by which device.
 
@@ -133,14 +134,19 @@ export function createDbChanges(deps: {
 				.from(setting)
 				.where(eq(setting.key, PRUNED_KEY))
 				.get()?.value;
-			const oldest = client
-				.prepare("select min(at) from note_entry_change")
-				.pluck()
-				.get() as number | null;
+			const kept = client
+				.prepare(
+					"select min(at) as oldest, max(at) as newest from note_entry_change where at >= ?",
+				)
+				.get(FIRST_VERSIONS) as {
+				oldest: number | null;
+				newest: number | null;
+			};
 			const now = thinningClock(
 				typeof previous === "number" ? previous : null,
 				clock(),
-				oldest,
+				kept.oldest,
+				kept.newest,
 			);
 			db.insert(setting)
 				.values({ key: PRUNED_KEY, value: now, updatedAt: clock() })

@@ -50,12 +50,13 @@ export interface NotesAuthor {
 export interface NotesLive {
 	/**
 	 * Runs `change` on the shared type `content` of a live page (not trashed, not a folder) in one transaction. The page is saved,
-	 * the open editors are told, the search text is brought up to date, and `author` shows as a present peer for a few seconds.
+	 * the open editors are told, the search text is brought up to date, and `author` (if any) shows as a present peer for a
+	 * few seconds.
 	 * Throws NeoError NOT_FOUND for a page that is not live (or when the feature is off) and INVALID for a page too big to change.
 	 */
 	edit(
 		id: string,
-		author: NotesAuthor,
+		author: NotesAuthor | null,
 		change: (content: import("yjs").XmlText) => void,
 		/**
 		 * Set for the restore of a version by the device `device`: `before` gets the page as it is, with when and by whom it was

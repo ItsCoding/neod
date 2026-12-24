@@ -65,3 +65,15 @@ export const NotesEditorKit = [
 
 	...LaterLastKit,
 ];
+
+/** What writes or offers to write; the rest only draws. */
+const WRITING = new Set<string>([
+	"fixed-toolbar",
+	"floating-toolbar",
+	TrailingBlockPlugin.key,
+]);
+
+/** The kit of a page that is only looked at (a kept version). */
+export const NotesViewKit = NotesEditorKit.filter(
+	(plugin) => !WRITING.has(plugin.key),
+);

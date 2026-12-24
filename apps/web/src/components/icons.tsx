@@ -68,6 +68,7 @@ import {
 	Moon,
 	MoreHorizontal,
 	MoreVertical,
+	MoveHorizontal,
 	Network,
 	NotebookText,
 	Package,
@@ -94,6 +95,7 @@ import {
 	Smartphone,
 	Sparkles,
 	Square,
+	Star,
 	Sun,
 	Tag,
 	Terminal,
@@ -223,6 +225,7 @@ const ICONS = {
 	minus: Minus,
 	monitor: Monitor,
 	moon: Moon,
+	"move-horizontal": MoveHorizontal,
 	"more-horizontal": MoreHorizontal,
 	"more-vertical": MoreVertical,
 	network: Network,
@@ -257,6 +260,7 @@ const ICONS = {
 	"share-2": Share2,
 	"shield-alert": ShieldAlert,
 	wifi: Wifi,
+	star: Star,
 } satisfies Record<string, ComponentType<SVGProps<SVGSVGElement>>>;
 
 export type IconName = keyof typeof ICONS;

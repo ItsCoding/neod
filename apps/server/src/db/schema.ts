@@ -889,6 +889,14 @@ export const note = sqliteTable(
 	(table) => [index("note_parent_idx").on(table.parentId)],
 );
 
+/** How a page is shown (0140). No row: normal width. */
+export const noteView = sqliteTable("note_view", {
+	noteId: text("note_id")
+		.primaryKey()
+		.references(() => note.id, { onDelete: "cascade" }),
+	fullWidth: integer("full_width", { mode: "boolean" }).notNull(),
+});
+
 export const noteTag = sqliteTable(
 	"note_tag",
 	{
@@ -973,6 +981,7 @@ export const noteVersion = sqliteTable(
 			enum: ["edit", "deletion", "restore", "ai"],
 		}).notNull(),
 		name: text("name"),
+		unnamedAt: integer("unnamed_at"),
 		content: blob("content", { mode: "buffer" }).notNull(),
 		sha256: text("sha256").notNull(),
 		size: integer("size").notNull(),

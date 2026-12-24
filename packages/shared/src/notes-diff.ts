@@ -217,6 +217,8 @@ function read(input: unknown, ids: Map<string, number>): Page {
 		for (const name of Object.keys(raw).sort()) {
 			if (RESERVED.has(name) || raw[name] === undefined) continue;
 			if (name === (isText ? "text" : "children")) continue;
+			// Left in the stored page by a paste (Plate's carrier for an id to take over); nothing shows it.
+			if (name === "_id") continue;
 			const { copy, json } = copyValue(raw[name], left);
 			node.attrs[name] = copy;
 			if (name !== "id") node.keys.set(name, json);

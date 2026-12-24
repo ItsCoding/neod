@@ -1164,8 +1164,8 @@ describe("migration 0023_notes", () => {
 
 		runMigrations(db);
 		runMigrations(db);
-		// 0023 makes the four note tables, 0024 (Notes N2) adds note_file, 0025 the tombstones, 0141 the page versions,
-		// 0142 the databases.
+		// 0023 makes the four note tables, 0024 (Notes N2) adds note_file, 0025 the tombstones, 0140 note_view, 0141 the page
+		// versions, 0142 the databases.
 		expect(tables()).toEqual([
 			"note",
 			"note_database",
@@ -1181,6 +1181,7 @@ describe("migration 0023_notes", () => {
 			"note_update",
 			"note_version",
 			"note_version_removed",
+			"note_view",
 		]);
 
 		const run = (sql: string) => db.$client.prepare(sql).run();

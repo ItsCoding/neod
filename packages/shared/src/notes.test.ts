@@ -109,6 +109,7 @@ describe("NoteNode", () => {
 		createdAt: 1,
 		updatedAt: 2,
 		trashedAt: null,
+		fullWidth: false,
 	};
 
 	test("parses a full node", () => {

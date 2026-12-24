@@ -14,8 +14,13 @@ export function TitleDialog({
 	submitLabel,
 	onSubmit,
 	onClose,
+	label = "Title",
+	maxLength = 200,
 }: {
 	title: string;
+	/** The field's label. */
+	label?: string;
+	maxLength?: number;
 	initial?: string;
 	submitLabel: string;
 	onSubmit: (title: string) => Promise<unknown>;
@@ -76,7 +81,7 @@ export function TitleDialog({
 		>
 			<form id="nt-title-form" onSubmit={submit}>
 				<Field
-					label="Title"
+					label={label}
 					htmlFor="nt-title-input"
 					error={error ?? (value === "" ? undefined : (problem ?? undefined))}
 				>
@@ -85,7 +90,7 @@ export function TitleDialog({
 						id="nt-title-input"
 						ref={input}
 						value={value}
-						maxLength={200}
+						maxLength={maxLength}
 						onChange={(event) => setValue(event.target.value)}
 						invalid={Boolean(error)}
 					/>

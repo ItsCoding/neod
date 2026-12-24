@@ -144,6 +144,8 @@ export interface Device {
 	sendUpdate(update: Uint8Array): void;
 	/** Drops the socket; the document keeps what is typed meanwhile. */
 	cut(): Promise<void>;
+	/** The name of every presence the server announced to this device. */
+	seen: string[];
 }
 
 /** The whole app over `db` (mock host), signed in, with a way to open a page as a device does. */
@@ -194,6 +196,7 @@ export async function startApp(db: Db, storeOptions: NotesStoreOptions = {}) {
 		});
 		ws.binaryType = "nodebuffer";
 		sockets.push(ws);
+		const seen: string[] = [];
 		const send = (write: (encoder: encoding.Encoder) => void) => {
 			const encoder = encoding.createEncoder();
 			encoding.writeVarUint(encoder, MESSAGE_SYNC);
@@ -213,7 +216,20 @@ export async function startApp(db: Db, storeOptions: NotesStoreOptions = {}) {
 			);
 			ws.on("message", (data: Buffer) => {
 				const decoder = decoding.createDecoder(new Uint8Array(data));
-				if (decoding.readVarUint(decoder) !== MESSAGE_SYNC) return;
+				const kind = decoding.readVarUint(decoder);
+				// 1 is awareness: a list of (client, clock, state as JSON).
+				if (kind === 1) {
+					const states = decoding.createDecoder(
+						decoding.readVarUint8Array(decoder),
+					);
+					for (let n = decoding.readVarUint(states); n > 0; n -= 1) {
+						decoding.readVarUint(states);
+						decoding.readVarUint(states);
+						const state = JSON.parse(decoding.readVarString(states));
+						if (state?.data) seen.push(String(state.data.name));
+					}
+				}
+				if (kind !== MESSAGE_SYNC) return;
 				const reply = encoding.createEncoder();
 				encoding.writeVarUint(reply, MESSAGE_SYNC);
 				const type = syncProtocol.readSyncMessage(decoder, reply, doc, ws);
@@ -223,6 +239,7 @@ export async function startApp(db: Db, storeOptions: NotesStoreOptions = {}) {
 		});
 		return {
 			doc,
+			seen,
 			content,
 			sendUpdate: (update) =>
 				send((encoder) => syncProtocol.writeUpdate(encoder, update)),

@@ -2,7 +2,11 @@ import { NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import { yTextToSlateElement } from "@slate-yjs/core";
 import * as Y from "yjs";
 import type { NotesStore } from "./store.js";
-import { canonicalContent, type NoteVersions } from "./versions.js";
+import {
+	canonicalContent,
+	isBlankPage,
+	type NoteVersions,
+} from "./versions.js";
 
 // When a version is kept: what is about to be changed is kept BEFORE the change. The sync says what is coming (`before`), and
 // reports what was changed (`changed`, before it saves the update). Neither ever throws: keeping a version never stops an
@@ -192,7 +196,7 @@ export function createVersionKeeper(deps: {
 					let failed = false;
 					try {
 						// An empty page has nothing to lose.
-						if (copy && cause.kind !== "restore" && copy.blocks.length > 0) {
+						if (copy && cause.kind !== "restore" && !isBlankPage(copy.blocks)) {
 							const reason =
 								cause.kind === "ai" &&
 								Y.decodeUpdate(update).ds.clients.size > 0

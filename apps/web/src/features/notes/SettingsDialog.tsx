@@ -18,6 +18,7 @@ import {
 	setDeviceLabel,
 } from "./device";
 import { useNotesApi, useNotesShares } from "./queries";
+import { VersionSettings } from "./versions/VersionSettings";
 
 const LOCAL = "";
 
@@ -25,7 +26,10 @@ const LOCAL = "";
 export function SettingsDialog({
 	onClose,
 	onLabel,
+	readOnly = false,
 }: {
+	/** The person may only view Notes. */
+	readOnly?: boolean;
 	onClose: () => void;
 	/** Told when the device name was saved, so the open page can introduce itself under the new name. */
 	onLabel: (label: string) => void;
@@ -41,6 +45,7 @@ export function SettingsDialog({
 			<div className="stack-16">
 				<DeviceName onLabel={onLabel} />
 				<StorageChoice />
+				<VersionSettings readOnly={readOnly} />
 			</div>
 		</Dialog>
 	);

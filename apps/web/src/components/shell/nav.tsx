@@ -23,7 +23,7 @@ export const hostLabel = (info?: {
 export const hostName = (info?: { name?: string; hostname: string }) =>
 	info ? panelName(info) : location.hostname;
 
-const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
+export const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 /** The command-menu modifier as shown to the user. */
 export const modKey = () => (isMac() ? "⌘" : "Ctrl");
 
