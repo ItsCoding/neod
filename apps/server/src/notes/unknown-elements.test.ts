@@ -55,6 +55,7 @@ const read = () =>
 		get: () => ({ kind: "page" }) as never,
 		loadDoc: () => ({
 			snapshot: Y.encodeStateAsUpdate(page()),
+			upToSeq: 0,
 			updates: [],
 		}),
 	}).slateJson("page00000001");
