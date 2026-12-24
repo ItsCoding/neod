@@ -492,6 +492,44 @@ describe("PrebootHost", () => {
 	});
 });
 
+describe("the poll on a host where nothing is configured or armed (review m7)", () => {
+	test("reads every ten minutes; every minute once something is under way", async () => {
+		let now = 0;
+		let answer: EncryptionStatus = NOT_CONFIGURED;
+		const calls: string[] = [];
+		const timers: (() => void)[] = [];
+		const host = new PrebootHost({
+			helper: {
+				call: (async (op: string) => {
+					calls.push(op);
+					return answer;
+				}) as never,
+			},
+			enabled: false,
+			watch: true,
+			now: () => now,
+			setRepeat: (fn) => {
+				timers.push(fn);
+				return timers.length;
+			},
+		});
+		const minute = async () => {
+			now += 60_000;
+			timers[0]?.();
+			await new Promise((r) => setTimeout(r, 5));
+		};
+		host.start();
+		await new Promise((r) => setTimeout(r, 5));
+		for (let i = 0; i < 9; i += 1) await minute();
+		expect(calls).toHaveLength(1);
+		answer = { ...NOT_CONFIGURED, inplaceStep: "encrypt-requested" };
+		await minute();
+		expect(calls).toHaveLength(2);
+		await minute();
+		expect(calls).toHaveLength(3);
+	});
+});
+
 describe("a failed build of the unlock environment on Home (E9)", () => {
 	const failed = bad("unlock-build", ["an authorized ssh key"]);
 

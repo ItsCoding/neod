@@ -60,6 +60,8 @@ export function systemMoveAttention(list: DriveList | null): AttentionItem[] {
 export interface SystemMoveWatchDeps {
 	helper: Helper;
 	onError: (what: string, error: unknown) => void;
+	/** Whether there is a record of a move at all; without one there is nothing to tell and the drives are left alone. Absent: always read. */
+	hasRecord?: () => boolean;
 	/** How often the drives are read for the items (default 10 minutes). */
 	refreshMs?: number;
 }
@@ -77,6 +79,10 @@ export class SystemMoveWatch {
 
 	/** A failure keeps what was known. */
 	async refresh(): Promise<void> {
+		if (this.deps.hasRecord && !this.deps.hasRecord()) {
+			this.items = [];
+			return;
+		}
 		try {
 			this.items = systemMoveAttention(await listDrives(this.deps.helper));
 		} catch (error) {

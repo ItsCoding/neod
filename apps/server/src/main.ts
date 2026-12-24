@@ -38,6 +38,7 @@ import { SystemdRunner } from "./jobs/systemd-runner.js";
 import { mockGatewayNet, mockIconGet, mockQueryA } from "./mock-net.js";
 import { NetflowsTestEnv } from "./netflows/test-env.js";
 import { hasPowerButton } from "./power/button.js";
+import { SYSTEM_MOVE_RECORD } from "./helper/paths.js";
 import { isEncryptedHost, prebootConfPresent } from "./preboot-host/config.js";
 import { PrebootHost } from "./preboot-host/service.js";
 import { loadKeyFile } from "./secrets/keyfile.js";
@@ -472,6 +473,10 @@ const hasButton =
 const app = await createApp({
 	db,
 	powerButton: () => hasButton,
+	// the record is written by the move tool; the same one-lstat rule as for preboot.conf
+	...(realHost
+		? { systemMoveRecord: () => prebootConfPresent(SYSTEM_MOVE_RECORD) }
+		: {}),
 	services: { statelock: unlockLog, preboot },
 	// What neo missed while it was down (and, with the state lock, while it was locked) runs once, two minutes after the start and a
 	// minute apart; the mock host (dev, e2e) does not wait.

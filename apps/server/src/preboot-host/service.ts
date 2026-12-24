@@ -48,6 +48,8 @@ export interface PrebootHostOptions {
 	ttlMs?: number;
 	/** How often the status is read for Home. */
 	pollMs?: number;
+	/** How often while the host is not encrypted and nothing is armed or half done (default 10 minutes). */
+	idlePollMs?: number;
 	setRepeat?: (fn: () => void, ms: number) => unknown;
 	clearRepeat?: (t: unknown) => void;
 }
@@ -133,15 +135,32 @@ export class PrebootHost {
 		return parsed.data.text;
 	}
 
+	/**
+	 * Nothing to watch closely, and read not long ago: the host is not encrypted and nothing is armed or half done. Each read is a line in
+	 * the helper's journal and keeps the helper from going idle. The card reads for itself, and the guard before an automatic reboot reads
+	 * afresh, so a request that neo-preboot arms is not missed there.
+	 */
+	private idle(): boolean {
+		const last = this.last;
+		if (!last || this.enabled) return false;
+		const s = last.status;
+		if (s.configured || s.broken !== null || s.inplaceStep !== null)
+			return false;
+		if (inplacePending(s).splitUnfinished) return false;
+		return this.o.now() - last.at < (this.o.idlePollMs ?? 10 * 60_000);
+	}
+
 	/** Reads the status now and then, so Home hears of an incomplete image or a finished pass without anyone opening the card. */
 	start(): void {
 		if (!this.asks || this.timer !== null) return;
 		const repeat =
 			this.o.setRepeat ?? ((fn, ms) => setInterval(fn, ms).unref());
-		const tick = () =>
+		const tick = () => {
+			if (this.idle()) return;
 			void this.status({ fresh: true }).catch(() =>
 				this.o.log?.warn({}, "the encryption status could not be read"),
 			);
+		};
 		tick();
 		this.timer = repeat(tick, this.o.pollMs ?? 60_000);
 	}

@@ -112,6 +112,26 @@ describe("SystemMoveWatch", () => {
 		expect(onError).toHaveBeenCalledTimes(1);
 	});
 
+	// review m7: reading the drives wakes a sleeping disk on a host with LVM
+	test("without a record of a move the drives are never read", async () => {
+		const helper = helperOf([list(info({ canErase: true }))]);
+		let record = false;
+		const watch = new SystemMoveWatch({
+			helper: helper as never,
+			onError: () => {},
+			hasRecord: () => record,
+		});
+		await watch.refresh();
+		expect(helper.call).not.toHaveBeenCalled();
+		record = true;
+		await watch.refresh();
+		expect(watch.attention().map((i) => i.id)).toEqual(["system-move-erase"]);
+		record = false;
+		await watch.refresh();
+		expect(watch.attention()).toEqual([]);
+		expect(helper.call).toHaveBeenCalledTimes(1);
+	});
+
 	test("start reads at once and then on the interval; stop ends it", async () => {
 		vi.useFakeTimers();
 		try {

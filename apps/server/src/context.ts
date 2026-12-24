@@ -345,6 +345,11 @@ export interface AppDeps {
 	 * provides it). Absent reads as no button: Settings then says to approve new devices with `sudo neo device approve`.
 	 */
 	powerButton?: () => boolean;
+	/**
+	 * Whether a record of a system move is there (one `lstat`; the real host). While it is not, the drives are never read for Home: on a
+	 * host with LVM that read reaches every block device and wakes a sleeping disk. Absent: read them (tests, the mock host).
+	 */
+	systemMoveRecord?: () => boolean;
 	/** Replaces parts of the VM services, for tests. */
 	services?: Partial<AppServices>;
 	/** Defaults to in-process jobs in a temporary directory. */

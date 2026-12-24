@@ -3044,6 +3044,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// A move of the system to another disk: "finish the move", "the old disk can be erased", a record that cannot be read.
 	const systemMove = new SystemMoveWatch({
 		helper: deps.host.helper,
+		hasRecord: deps.systemMoveRecord,
 		onError: (what, error) => failed(what)(error),
 	});
 	attentionSources.push(() => systemMove.attention());
