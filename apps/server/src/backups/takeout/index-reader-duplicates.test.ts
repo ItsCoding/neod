@@ -46,7 +46,7 @@ INSERT INTO dupe_member VALUES (1, 0, 'google', 'IMG_1.jpg', 'Photos from 2019',
  (3, 0, 'icloud', 'IMG_9.HEIC', NULL, 'k1', NULL, 3, 1), (3, 1, 'icloud', 'IMG_9 copy.HEIC', NULL, 'k2', NULL, 2, 2),
  (4, 0, 'icloud', 'IMG_3.HEIC', NULL, 'k3', NULL, 3, 1), (4, 1, 'google', 'IMG_3.jpg', 'Photos from 2020', NULL, NULL, NULL, NULL);
 INSERT INTO dupe_meta VALUES ('built_at', '5000'), ('immich.checked_at', '6000'), ('immich.files', '10'), ('immich.have', '7'), ('immich.neo', '4'), ('immich.other', '2'), ('immich.unclassified', '1'), ('immich.duplicateGroups', '3'), ('immich.duplicateAssets', '');
-INSERT INTO stack_run VALUES ('${"1".repeat(20)}', 7000, 8000, 'done', 0, '{"groups":2,"stacked":2,"assets":4}'), ('${"2".repeat(20)}', 9000, NULL, 'running', 0, '{}');`;
+INSERT INTO stack_run VALUES ('${"1".repeat(20)}', 7000, 8000, 'done', 0, '{"groups":2,"stacked":2,"assets":4}'), ('${"2".repeat(20)}', 9000, NULL, 'running', 0, '{}'), ('${"3".repeat(20)}', 6000, 6500, 'damaged', 0, '{"groups":1,"stacked":1,"assets":2}');`;
 
 describe("the duplicate tables", () => {
 	it("count the groups and the extra files of each list, and say when they were made", () => {
@@ -70,7 +70,12 @@ describe("the duplicate tables", () => {
 			duplicateAssets: null,
 		});
 		// newest run first
-		expect(found.runs.map((r) => r.state)).toEqual(["running", "done"]);
+		// a run whose record is damaged is listed like any other, not dropped
+		expect(found.runs.map((r) => r.state)).toEqual([
+			"running",
+			"done",
+			"damaged",
+		]);
 		expect(found.runs[1]?.counts).toEqual({ groups: 2, stacked: 2, assets: 4 });
 		index.close();
 	});

@@ -238,11 +238,16 @@ def stack(conn, cfg, spec, state, stop, now, api):
                 # Immich refused this one (an asset in a stack it did not say, a type it does not stack): the others go on. A definite
                 # refusal (a 4xx) is recorded: a stack the owner makes of these photos afterwards is the owner's, and a take-apart
                 # leaves it alone. A failure that may have come after Immich made the stack (a 5xx, an answer that cannot be read) is
-                # not: the take-apart then finds the stack by its cover
-                if isinstance(error.status, int) and 400 <= error.status < 500:
-                    log.append([{"op": "stack_refused", "assets": ids}])
-                counts["refused"] += 1
-                continue
+                # asked about at once, while a stack with this cover can only be neo's: one is recorded as made, none as refused,
+                # and with no answer nothing is recorded (the take-apart then looks for the cover)
+                definite = isinstance(error.status, int) and 400 <= error.status < 500
+                covers = [] if definite else _covers(api, ids[0])
+                if covers is None or len(covers) != 1:
+                    if covers == []:
+                        log.append([{"op": "stack_refused", "assets": ids}])
+                    counts["refused"] += 1
+                    continue
+                made = {"id": covers[0]}
             if not isinstance(made, dict) or not is_uuid(made.get("id")):
                 raise Fail("immich_failed", "The answer is not Immich's")
             log.append([{"op": "stack", "id": made["id"], "assets": ids}])

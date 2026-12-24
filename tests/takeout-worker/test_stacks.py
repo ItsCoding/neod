@@ -278,7 +278,7 @@ class Unstack(WithStacks):
     def test_a_stack_that_was_taken_apart_by_the_owner_is_counted_not_an_error(self):
         a, b = self.stacked()
         for i in (a, b):
-            self.fake.assets[i].pop("stack", None)
+            self.fake.assets[i]["stack"] = None
         self.fake.stacks.clear()
         result = self.run_action("unstack", runId=RUN)
         self.assertEqual((result["already"], result["unstacked"]), (1, 0))
@@ -374,6 +374,45 @@ class Review(WithStacks):
         self.assertEqual(self.writes(), [])
         self.assertEqual(self.run_row(), ("undone", 1))
 
+    def failing_after(self, made):
+        """POST /stacks ends in a 502, after Immich made the stack (`made`) or before."""
+        real = immich.Immich.request
+
+        def failing(self_, method, path, *args, **kw):
+            if method == "POST" and path == "/stacks":
+                if made:
+                    real(self_, method, path, *args, **kw)
+                raise errors.Fail("immich_failed", "Immich answered HTTP 502 on /stacks", 502)
+            return real(self_, method, path, *args, **kw)
+
+        return mock.patch.object(immich.Immich, "request", failing)
+
+    def records(self):
+        return [r["op"] for r in journal.Reading(journal.path_of(str(self.state), RUN))]
+
+    # m-I
+    def test_a_stack_the_owner_made_after_neos_request_failed_is_the_owners(self):
+        a, b = self.two()
+        with self.failing_after(False):
+            result = self.run_action("stack", runId=RUN, builtAt=self.built())
+        self.assertEqual((result["stacked"], result["refused"]), (0, 1))
+        self.assertEqual(self.records(), ["immich_owner", "stack_intent", "stack_refused"])
+        theirs = new_id()
+        self.fake.stacks[theirs] = {"id": theirs, "primaryAssetId": a, "assetIds": [a, b]}
+        for i in (a, b):
+            self.fake.assets[i]["stack"] = {"id": theirs, "primaryAssetId": a, "assetCount": 2}
+        result = self.run_action("unstack", runId=RUN)
+        self.assertEqual((result["unstacked"], result["already"]), (0, 1))
+        self.assertIn(theirs, self.fake.stacks)
+
+    def test_a_failed_request_that_immich_cannot_be_asked_about_is_left_unrecorded(self):
+        self.two()
+        self.fake.stacks_search = False
+        with self.failing_after(False):
+            result = self.run_action("stack", runId=RUN, builtAt=self.built())
+        self.assertEqual(result["refused"], 1)
+        self.assertEqual(self.records(), ["immich_owner", "stack_intent"])
+
     # m-1
     def test_a_stack_whose_cover_the_owner_changed_is_the_owners_now(self):
         a, b = self.two()
@@ -403,6 +442,8 @@ class Review(WithStacks):
         c = self.fake.asset(self.library, f"{ICLOUD_PATH}/c.JPG")
         theirs = new_id()
         # the owner's stack has A as its cover; the asset's own answer leaves the field out
+        for i in (a, b, c):
+            self.fake.assets[i].pop("stack", None)
         self.fake.stacks[theirs] = {"id": theirs, "primaryAssetId": a, "assetIds": [a, c]}
         self.fake.calls.clear()
         result = self.run_action("stack", runId=RUN, builtAt=self.built())
@@ -470,7 +511,7 @@ class Review(WithStacks):
         self.run_action("stack", runId=RUN, builtAt=self.built())
         first, second = list(self.fake.stacks)
         for asset_id in self.fake.stacks[first]["assetIds"]:
-            self.fake.assets[asset_id].pop("stack", None)
+            self.fake.assets[asset_id]["stack"] = None
         del self.fake.stacks[first]
         result = self.run_action("unstack", runId=RUN)
         self.assertEqual((result["unstacked"], result["already"]), (1, 1))
@@ -501,9 +542,9 @@ class Review(WithStacks):
 
         with mock.patch.object(immich.Immich, "request", lost):
             result = self.run_action("stack", runId=RUN, builtAt=self.built())
-        self.assertEqual(result["refused"], 1)
-        records = [r["op"] for r in journal.Reading(journal.path_of(str(self.state), RUN))]
-        self.assertEqual(records, ["immich_owner", "stack_intent"])
+        # Immich is asked at once which stack has the cover, and the one that is there is recorded as made
+        self.assertEqual((result["stacked"], result["assets"], result["refused"]), (1, 2, 0))
+        self.assertEqual(self.records(), ["immich_owner", "stack_intent", "stack"])
         self.assertEqual(len(self.fake.stacks), 1)
         undone = self.run_action("unstack", runId=RUN)
         self.assertEqual(undone["unstacked"], 1)
@@ -523,7 +564,8 @@ class Review(WithStacks):
 
     # m-D
     def test_with_no_field_and_no_answer_about_covers_nothing_is_stacked_and_the_group_is_counted_undecided(self):
-        self.two()
+        for i in self.two():
+            self.fake.assets[i].pop("stack", None)
         self.fake.stacks_search = False
         self.fake.calls.clear()
         result = self.run_action("stack", runId=RUN, builtAt=self.built())
