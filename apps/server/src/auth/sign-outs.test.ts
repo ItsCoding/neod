@@ -69,7 +69,31 @@ const read = (path: string, sql: string): unknown[] => {
 	}
 };
 
+/** For each table of which a restore ends something: how many of its rows still sign somebody in. */
+const STILL_GOOD: Record<string, string> = {
+	app_grant: "select count(*) as n from app_grant",
+	app_pass_key: "select count(*) as n from app_pass_key",
+	login_approval: "select count(*) as n from login_approval",
+	login_device:
+		"select count(*) as n from login_device where revoked_at is null",
+	sealed_secret:
+		"select count(*) as n from sealed_secret where name like 'app-login/pass-key/%'",
+	session: "select count(*) as n from session where revoked_at is null",
+	signin_failure: "select count(*) as n from signin_failure",
+};
+
 describe("signEverybodyOut", () => {
+	// A table put on the list without its statement, or without its row here, fails.
+	test("each table on the ended list had something before and has nothing after", () => {
+		expect(Object.keys(STILL_GOOD).sort()).toEqual([...ENDED_TABLES].sort());
+		const path = seeded();
+		for (const [table, sql] of Object.entries(STILL_GOOD))
+			expect(read(path, sql), table).not.toEqual([{ n: 0 }]);
+		expect(signEverybodyOut(path, NOW)).toBeNull();
+		for (const [table, sql] of Object.entries(STILL_GOOD))
+			expect(read(path, sql), table).toEqual([{ n: 0 }]);
+	});
+
 	test("everybody is signed out", () => {
 		const path = seeded();
 		expect(signEverybodyOut(path, NOW)).toBeNull();
