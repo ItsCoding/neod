@@ -54,6 +54,7 @@ import { EntryPanel } from "./EntryPanel";
 import { focusSoon } from "./focus-soon";
 import { HistoryDialog, type HistoryView } from "./HistoryDialog";
 import { newDbId } from "./ids";
+import { OwnText } from "./OwnText";
 import {
 	dayOfInstant,
 	OFFERED_TYPES,
@@ -1264,6 +1265,15 @@ export function DatabasePage({
 					</div>
 				) : null}
 			</div>
+			{place ? null : (
+				<OwnText
+					createSocket={createSocket}
+					hasText={db.hasText}
+					id={id}
+					notify={(message, kind) => toast(message, { kind })}
+					readOnly={readOnly}
+				/>
+			)}
 			{editing && anchor && entry && column ? (
 				<CellPopup
 					anchor={anchor.isConnected ? anchor : (root.current ?? anchor)}
