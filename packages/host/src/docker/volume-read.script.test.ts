@@ -5,7 +5,9 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +20,7 @@ import {
 } from "./volume-read.js";
 
 // The real script, run by `sh` against a temporary folder. Linux only: the script uses `stat -c` (macOS has no such option).
-// The same script runs in the restic image's busybox on a dev target (tests/integration-real/files-v2.test.ts); here it is
+// The same script runs in the restic image's busybox on a dev target (tests/integration-real/volume-read.test.ts); here it is
 // GNU coreutils, which catches mistakes in the script's own logic (quoting, names, links, the entry limit).
 
 const run = (op: string, path: string, max = 2000) => {
@@ -33,6 +35,14 @@ const run = (op: string, path: string, max = 2000) => {
 };
 const text = (out: Buffer) => out.toString("utf8");
 const hex = (name: string) => Buffer.from(name, "utf8").toString("hex");
+// What a file header says of the file's version: modification time and change time (whole seconds) and inode. The
+// modification time is set far back first, so that it cannot pass for the change time.
+const MTIME = 1_000_000_000;
+const versionOf = (path: string) => {
+	utimesSync(path, MTIME, MTIME);
+	const s = statSync(path, { bigint: true });
+	return [MTIME, s.ctimeNs / 1_000_000_000n, s.ino].map(String);
+};
 
 describe.skipIf(process.platform !== "linux")(
 	"VOLUME_READ_SCRIPT, run by sh",
@@ -132,21 +142,30 @@ describe.skipIf(process.platform !== "linux")(
 		});
 
 		it("reads a file: its size, then exactly its bytes (binary and empty files too)", () => {
-			const bin = run("read", join(top, "sub", "inner.bin")).out;
+			const inner = join(top, "sub", "inner.bin");
+			const version = versionOf(inner);
+			const bin = run("read", inner).out;
 			const at = bin.indexOf(0x0a);
-			expect(parseVolumeHeader(bin.subarray(0, at).toString("utf8"))).toEqual({
+			const header = bin.subarray(0, at).toString("utf8");
+			expect(header).toBe(`NEOVOL1 FILE 5 ${version.join(" ")}`);
+			expect(parseVolumeHeader(header)).toEqual({
 				kind: "file",
 				size: 5,
+				version: version.join("."),
 			});
 			expect([...bin.subarray(at + 1)]).toEqual([0, 1, 2, 3, 4]);
 			writeFileSync(join(top, "empty"), "");
+			const emptied = versionOf(join(top, "empty"));
 			const empty = text(run("read", join(top, "empty")).out);
-			expect(empty).toBe("NEOVOL1 FILE 0\n");
+			expect(empty).toBe(`NEOVOL1 FILE 0 ${emptied.join(" ")}\n`);
 		});
 
 		it("a name that looks like an option or a command is only a name", () => {
+			const version = versionOf(join(top, "-rf"));
 			const dash = run("read", join(top, "-rf")).out;
-			expect(dash.toString("utf8")).toBe("NEOVOL1 FILE 4\ndash");
+			expect(dash.toString("utf8")).toBe(
+				`NEOVOL1 FILE 4 ${version.join(" ")}\ndash`,
+			);
 		});
 	},
 );
