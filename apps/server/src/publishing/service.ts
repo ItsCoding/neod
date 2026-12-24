@@ -326,11 +326,12 @@ export class Publishing {
 		const directPending =
 			isElsewhere(row) &&
 			row.direct !== null &&
-			this.d.db
-				.select()
-				.from(stackPendingChange)
-				.where(eq(stackPendingChange.stackId, row.id))
-				.get() !== undefined;
+			(row.deployedRev === null ||
+				this.d.db
+					.select()
+					.from(stackPendingChange)
+					.where(eq(stackPendingChange.stackId, row.id))
+					.get() !== undefined);
 		// Decision: the stack list shows one address chip, so `internalUrl` stays a single value: the first enabled name in
 		// creation order (the stack's main address). The whole list is on `get()`.
 		const first = this.routes.exposures(row.id).find((e) => e.enabled);

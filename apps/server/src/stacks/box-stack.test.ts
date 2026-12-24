@@ -658,10 +658,19 @@ describe("the direct port of an app on another box", () => {
 		await service().create(boxInput("web", { direct: wanted(8080) }));
 		expect(rowOf().direct).toEqual(wanted(8080));
 		expect(await listed("web")).toMatchObject({ directPort: "8080" });
-		expect((await listed("web"))?.directPending).toBeUndefined();
+		// nothing was deployed yet, so nothing listens there
+		expect((await listed("web"))?.directPending).toBe(true);
 		t.stacks.listening.add(8080);
 		const busy = await deploy();
 		expect(busy.revision?.note).toContain("8080");
+		// a first deploy that failed opened nothing either: the port may be another app's
+		expect((await listed("web"))?.directPending).toBe(true);
+		t.stacks.listening.delete(8080);
+		await deploy();
+		await waitFor(
+			async () => (await listed("web"))?.directPending === undefined,
+			"the port is said to be open",
+		);
 	});
 
 	test("is refused with the stack where it cannot be had, and nothing stays", async () => {
