@@ -444,6 +444,25 @@ const copyIdentity = COPIED_HEADERS.map((name) => {
 	};
 });
 
+/**
+ * Caddy's `reverse_proxy` takes off a request whatever its `Connection` header lists, also what `copyIdentity` has just
+ * set on it. So no name neod writes stays listed there. A whole entry goes that holds one: taking out only the name could
+ * leave another one behind.
+ */
+const keepCopiedNames = {
+	handler: "headers",
+	request: {
+		replace: {
+			Connection: [
+				{
+					search_regexp: `(?i)[^,]*(${COPIED_HEADERS.join("|")})[^,]*`,
+					replace: "",
+				},
+			],
+		},
+	},
+};
+
 /** The encoder of Caddy's default log: a line about a request keeps the method, the host, the status and what went wrong. */
 const LOG_FILTER = {
 	format: "filter",
@@ -557,6 +576,7 @@ function desktopOnlyRoute(
 		],
 		handle: [
 			stripIdentity(),
+			...(login ? [keepCopiedNames] : []),
 			{
 				handler: "subroute",
 				routes: [

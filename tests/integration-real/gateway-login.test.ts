@@ -275,11 +275,11 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 		});
 	}
 
-	it("a Connection header naming them gives the visitor no name of his own", () => {
+	it("what neod says arrives whole, whatever the visitor lists in Connection", () => {
 		const trick = `Connection: ${COPIED_HEADERS.join(", ")}`;
 		const got = visit("full", [...FORGED, trick], "--http1.1");
 		expect(got.status).toBe(200);
-		for (const line of identityIn(got.body)) expect(WHO).toContain(line);
+		expect(identityIn(got.body)).toEqual(WHO);
 		const silent = visit("silent", [...FORGED, trick], "--http1.1");
 		expect(identityIn(silent.body)).toEqual([]);
 	});

@@ -1,5 +1,6 @@
 import { GatewayNames, type GatewayRoute, type RouteAuth } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { COPIED_HEADERS } from "../app-login/identity.js";
 import { buildCaddyConfig, type CaddyInput } from "./caddy-config.js";
 import {
 	assertNoPlaceholders,
@@ -90,6 +91,39 @@ const appProxy = (host: string) =>
 
 describe("a login address", () => {
 	const host = "immich.lab.example.net";
+
+	// Caddy's `reverse_proxy` takes off a request whatever its `Connection` header lists, also what was set on it just before
+	test("leaves none of the names neod writes listed in the visitor's Connection header", () => {
+		const rules = (name: string) =>
+			(routeFor(name).handle as Json[]).flatMap(
+				(h) => (h.request?.replace?.Connection ?? []) as Json[],
+			);
+		/** Go's `ReplaceAllString`; its leading `(?i)` is the flag `i` here. */
+		const after = (value: string) =>
+			rules(host).reduce(
+				(v, r) =>
+					v.replace(
+						new RegExp(r.search_regexp.replace("(?i)", ""), "gi"),
+						r.replace,
+					),
+				value,
+			);
+		/** What Caddy makes of the value: the entries, trimmed, the empty ones skipped. */
+		const listed = (value: string) =>
+			after(value)
+				.split(",")
+				.map((v) => v.trim())
+				.filter((v) => v !== "");
+		expect(listed(COPIED_HEADERS.join(", "))).toEqual([]);
+		expect(listed("keep-alive, remote-GROUPS,x-neo-jwt-assertion")).toEqual([
+			"keep-alive",
+		]);
+		expect(listed("Upgrade")).toEqual(["Upgrade"]);
+		// nothing is left that becomes such a name once its middle is taken out
+		expect(listed("Remote-Remote-UserUser, X-Other")).toEqual(["X-Other"]);
+		// only where neod writes names onto the request
+		expect(rules("grafana.lab.example.net")).toEqual([]);
+	});
 
 	test("sends neod's own paths to neod, the desktop's and those of the sign-in", () => {
 		expect((appRoutes(host)[0] as Json).match).toEqual([
