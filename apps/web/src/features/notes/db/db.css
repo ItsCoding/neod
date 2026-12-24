@@ -890,3 +890,16 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 		bottom: calc(12px + var(--safe-b));
 	}
 }
+
+/* ---- long tables and long texts ----------------------------------------------------------------------------------- */
+/* The room of the rows that are not drawn. */
+.db-table td.db-gap,
+.db-table td.db-gap:first-child {
+	position: static;
+	border: 0;
+	padding: 0;
+}
+.db-table td[role="gridcell"] {
+	/* A cell reached by keys comes out from under the header and the sums. */
+	scroll-margin: 34px 0;
+}

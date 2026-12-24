@@ -990,6 +990,13 @@ export function DatabasePage({
 				schema={schema}
 				sorts={sorts ?? []}
 			/>
+			{full && !locked ? (
+				<div className="db-offline">
+					<Banner kind="warn" title="This database is full: 10,000 entries">
+						Reading and changing work. For new entries, delete old ones first.
+					</Banner>
+				</div>
+			) : null}
 			{view && view.kind !== "table" ? (
 				<p className="db-kind">This view is shown here as a table.</p>
 			) : null}
@@ -1041,6 +1048,7 @@ export function DatabasePage({
 					columns={columns}
 					context={context}
 					foot={foot}
+					keep={[editing?.entry, panel?.entry].filter((e): e is string => !!e)}
 					onFoot={
 						locked
 							? undefined
@@ -1123,6 +1131,7 @@ export function DatabasePage({
 						>
 							{`Load ${PART} more`}
 						</Button>
+						<span>Search looks through all of them.</span>
 					</div>
 				) : null}
 			</div>

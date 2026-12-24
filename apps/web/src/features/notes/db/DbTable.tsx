@@ -21,6 +21,7 @@ import {
 	sumLabel,
 	typeInfo,
 } from "./model";
+import { useRowWindow } from "./useRowWindow";
 
 export type CellRef = { entry: string; column: string };
 
@@ -53,7 +54,10 @@ export function DbTable({
 	onColumn,
 	onWidth,
 	addColumn,
+	keep,
 }: {
+	/** Entries that are drawn also when scrolled far away: the one being typed in, the one in the panel. */
+	keep?: readonly string[];
 	name: string;
 	columns: readonly ShownColumn[];
 	rows: readonly DbEntry[];
@@ -97,9 +101,11 @@ export function DbTable({
 		drag?.column === column.id ? drag.width : column.width;
 	const focusOn = (ref: CellRef) => {
 		setFocus(ref);
-		grid.current
-			?.querySelector<HTMLElement>(`[data-cell="${cellKey(ref)}"]`)
-			?.focus();
+		const cell = grid.current?.querySelector<HTMLElement>(
+			`[data-cell="${cellKey(ref)}"]`,
+		);
+		if (cell) cell.focus();
+		else wanted.current = cellKey(ref);
 	};
 	/** A row being dragged, and where it would go. */
 	const [dragged, setDragged] = useState<{ entry: string; to: number } | null>(
@@ -122,6 +128,22 @@ export function DbTable({
 				: !readOnly && columns[0]
 					? { entry: HEAD, column: columns[0].id }
 					: null;
+
+	const kept = [current?.entry, dragged?.entry, ...(keep ?? [])].flatMap(
+		(id) => (id ? rows.findIndex((r) => r.id === id) : []),
+	);
+	const drawn = useRowWindow(grid, rows.length, kept);
+	/** A cell that was asked for before its row was drawn. */
+	const wanted = useRef<string | null>(null);
+	useLayoutEffect(() => {
+		if (!wanted.current) return;
+		const cell = grid.current?.querySelector<HTMLElement>(
+			`[data-cell="${wanted.current}"]`,
+		);
+		if (!cell) return;
+		wanted.current = null;
+		cell.focus();
+	});
 
 	// A focused cell whose row moved or left loses the focus without saying so: give it to the same entry, or to the
 	// one that is now in its place.
@@ -283,7 +305,7 @@ export function DbTable({
 			role="grid"
 		>
 			<thead>
-				<tr>
+				<tr aria-rowindex={1}>
 					{columns.map((column, col) => {
 						const label = (
 							<>
@@ -375,108 +397,127 @@ export function DbTable({
 				</tr>
 			</thead>
 			<tbody>
-				{rows.map((entry, row) => (
-					<tr
-						className={clsx(
-							dragged?.entry === entry.id && "is-dragged",
-							dragged && dragged.to === row && "is-drop",
-						)}
-						data-row={row}
-						key={entry.id}
-					>
-						{columns.map((column, col) => {
-							const ref = { entry: entry.id, column: column.id };
-							const tab =
-								current?.entry === ref.entry && current.column === ref.column;
-							return (
+				{drawn.parts.map((part) => {
+					if (!("row" in part))
+						return (
+							// biome-ignore lint/a11y/noAriaHiddenOnFocusable: only room, nothing to reach
+							<tr aria-hidden="true" key={`gap-${part.after}`}>
 								<td
-									aria-readonly={
-										readOnly || !isEditableType(column.type) || undefined
-									}
-									className={clsx(
-										column.isTitle && "db-title",
-										column.type === "number" && "db-num",
-									)}
-									data-cell={cellKey(ref)}
-									key={column.id}
-									onClick={(event) => onClick(event, ref, column)}
-									onFocus={() => setFocus(ref)}
-									onKeyDown={(event) => onKeyDown(event, row, col, ref, column)}
-									role="gridcell"
-									tabIndex={tab ? 0 : -1}
-								>
-									<div className="db-cell" style={{ width: widthOf(column) }}>
-										{column.id === TITLE_COLUMN && onRow ? (
-											<button
-												aria-haspopup="dialog"
-												aria-label={`Move ${entry.title}`}
-												className="db-move"
-												onClick={(event) => {
-													event.stopPropagation();
-													// The end of a drag is no click.
-													if (press.current?.moved) return;
-													onRow(entry.id, event.currentTarget);
-												}}
-												onPointerCancel={() => setDragged(null)}
-												onPointerDown={(event) => {
-													if (event.button !== 0) return;
-													press.current = {
-														x: event.clientX,
-														y: event.clientY,
-														moved: false,
-													};
-													event.currentTarget.setPointerCapture?.(
-														event.pointerId,
-													);
-												}}
-												onPointerMove={(event) => {
-													const from = press.current;
-													if (!from || event.buttons === 0 || !onMove) return;
-													from.moved ||=
-														Math.abs(event.clientY - from.y) > 4 ||
-														Math.abs(event.clientX - from.x) > 4;
-													if (!from.moved) return;
-													const to = rowAt(event.clientX, event.clientY);
-													if (to !== null) setDragged({ entry: entry.id, to });
-												}}
-												onPointerUp={() => {
-													if (dragged && press.current?.moved)
-														onMove?.(dragged.entry, dragged.to);
-													setDragged(null);
-												}}
-												tabIndex={-1}
-												type="button"
-											>
-												<Icon name="more-vertical" size="xs" />
-											</button>
-										) : null}
-										<CellValue
-											column={column}
-											context={context}
-											entry={entry}
-										/>
-										{column.id === TITLE_COLUMN ? (
-											<button
-												aria-haspopup="dialog"
-												aria-keyshortcuts="Shift+Enter"
-												aria-label={`Open ${entry.title}`}
-												className="db-open"
-												onClick={(event) => {
-													event.stopPropagation();
-													setFocus(ref);
-													onOpen(ref);
-												}}
-												tabIndex={-1}
-												type="button"
+									className="db-gap"
+									colSpan={columns.length + 1}
+									style={{ height: part.gap * drawn.height }}
+								/>
+							</tr>
+						);
+					const row = part.row;
+					const entry = rows[row] as DbEntry;
+					return (
+						<tr
+							aria-rowindex={row + 2}
+							className={clsx(
+								dragged?.entry === entry.id && "is-dragged",
+								dragged && dragged.to === row && "is-drop",
+							)}
+							data-row={row}
+							key={entry.id}
+						>
+							{columns.map((column, col) => {
+								const ref = { entry: entry.id, column: column.id };
+								const tab =
+									current?.entry === ref.entry && current.column === ref.column;
+								return (
+									<td
+										aria-readonly={
+											readOnly || !isEditableType(column.type) || undefined
+										}
+										className={clsx(
+											column.isTitle && "db-title",
+											column.type === "number" && "db-num",
+										)}
+										data-cell={cellKey(ref)}
+										key={column.id}
+										onClick={(event) => onClick(event, ref, column)}
+										onFocus={() => setFocus(ref)}
+										onKeyDown={(event) =>
+											onKeyDown(event, row, col, ref, column)
+										}
+										role="gridcell"
+										tabIndex={tab ? 0 : -1}
+									>
+										<div className="db-cell" style={{ width: widthOf(column) }}>
+											{column.id === TITLE_COLUMN && onRow ? (
+												<button
+													aria-haspopup="dialog"
+													aria-label={`Move ${entry.title}`}
+													className="db-move"
+													onClick={(event) => {
+														event.stopPropagation();
+														// The end of a drag is no click.
+														if (press.current?.moved) return;
+														onRow(entry.id, event.currentTarget);
+													}}
+													onPointerCancel={() => setDragged(null)}
+													onPointerDown={(event) => {
+														if (event.button !== 0) return;
+														press.current = {
+															x: event.clientX,
+															y: event.clientY,
+															moved: false,
+														};
+														event.currentTarget.setPointerCapture?.(
+															event.pointerId,
+														);
+													}}
+													onPointerMove={(event) => {
+														const from = press.current;
+														if (!from || event.buttons === 0 || !onMove) return;
+														from.moved ||=
+															Math.abs(event.clientY - from.y) > 4 ||
+															Math.abs(event.clientX - from.x) > 4;
+														if (!from.moved) return;
+														const to = rowAt(event.clientX, event.clientY);
+														if (to !== null)
+															setDragged({ entry: entry.id, to });
+													}}
+													onPointerUp={() => {
+														if (dragged && press.current?.moved)
+															onMove?.(dragged.entry, dragged.to);
+														setDragged(null);
+													}}
+													tabIndex={-1}
+													type="button"
+												>
+													<Icon name="more-vertical" size="xs" />
+												</button>
+											) : null}
+											<CellValue
+												column={column}
+												context={context}
+												entry={entry}
 											/>
-										) : null}
-									</div>
-								</td>
-							);
-						})}
-						<td aria-hidden="true" className="db-fill" />
-					</tr>
-				))}
+											{column.id === TITLE_COLUMN ? (
+												<button
+													aria-haspopup="dialog"
+													aria-keyshortcuts="Shift+Enter"
+													aria-label={`Open ${entry.title}`}
+													className="db-open"
+													onClick={(event) => {
+														event.stopPropagation();
+														setFocus(ref);
+														onOpen(ref);
+													}}
+													tabIndex={-1}
+													type="button"
+												/>
+											) : null}
+										</div>
+									</td>
+								);
+							})}
+							<td aria-hidden="true" className="db-fill" />
+						</tr>
+					);
+				})}
 				{addRow ? (
 					<tr className="db-add">
 						<td colSpan={columns.length + 1}>{addRow}</td>
