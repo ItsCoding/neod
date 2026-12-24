@@ -6,7 +6,7 @@ import {
 } from "@platejs/media/react";
 import { cva } from "class-variance-authority";
 import { Link, Trash2Icon } from "lucide-react";
-import { KEYS, type WithRequiredKey } from "platejs";
+import { KEYS, type TImageElement, type WithRequiredKey } from "platejs";
 import {
 	useEditorRef,
 	useEditorSelector,
@@ -18,6 +18,8 @@ import {
 } from "platejs/react";
 import * as React from "react";
 
+import { isOwnFileUrl } from "@/features/notes/editor/embed";
+import { useImageActions } from "@/features/notes/editor/image-actions";
 import { Button, buttonVariants } from "@/features/notes/editor/ui/button";
 import {
 	Popover,
@@ -64,6 +66,11 @@ export function MediaToolbar({
 	}, [open]);
 
 	const element = useElement();
+	const imageActions = useImageActions();
+	const image =
+		plugin.key === KEYS.img && isOwnFileUrl((element as TImageElement).url)
+			? (element as TImageElement)
+			: null;
 	const { props: buttonProps } = useRemoveNodeButton({ element });
 
 	return (
@@ -98,13 +105,33 @@ export function MediaToolbar({
 							</FloatingMediaPrimitive.EditButton>
 						) : null}
 
+						{image
+							? imageActions(image).map(({ label, icon: Icon, run }) => (
+									<Button
+										aria-label={label}
+										key={label}
+										onClick={run}
+										size="sm"
+										title={label}
+										variant="ghost"
+									>
+										<Icon />
+									</Button>
+								))
+							: null}
+
 						<CaptionButton size="sm" variant="ghost">
 							Caption
 						</CaptionButton>
 
 						<Separator className="mx-1 h-6" orientation="vertical" />
 
-						<Button size="sm" variant="ghost" {...buttonProps}>
+						<Button
+							aria-label="Delete"
+							size="sm"
+							variant="ghost"
+							{...buttonProps}
+						>
 							<Trash2Icon />
 						</Button>
 					</div>
