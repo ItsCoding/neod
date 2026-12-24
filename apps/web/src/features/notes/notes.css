@@ -591,11 +591,22 @@
 /* A finger needs 40 px: the header of a page, its tag field and the button that hides a hint. */
 @media (max-width: 719.98px) {
 	.nt-head .btn-icon,
-	.nt-status .btn-icon {
+	.nt-status .btn-icon,
+	.nt-unsent .btn {
 		min-width: 40px;
 		min-height: 40px;
 	}
 	.nt-tag-input {
 		min-height: 40px;
+	}
+}
+
+/* On the phone the unsent text has the whole width, and its buttons lie below it. */
+@media (max-width: 719.98px) {
+	.nt-unsent .banner {
+		flex-wrap: wrap;
+	}
+	.nt-unsent .banner .bt {
+		flex-basis: 220px;
 	}
 }

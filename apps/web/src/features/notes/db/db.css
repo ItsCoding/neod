@@ -1060,3 +1060,30 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 .db-views :focus-visible {
 	outline-offset: -2px;
 }
+
+/* A finger needs 40 px in the panel of an entry and in the history too. */
+@media (max-width: 719.98px) {
+	.db-entry .btn-icon,
+	.db-history .btn-icon {
+		min-width: 40px;
+		min-height: 40px;
+	}
+	.db-entry button,
+	.db-history button:not(.db-log-more, .db-field-v) {
+		min-height: 40px;
+	}
+	.db-log-more {
+		min-height: 40px;
+		text-align: left;
+	}
+}
+
+/* A condition of a filter and its remove button stay on one line; "Load more" is a finger's size. */
+@media (max-width: 719.98px) {
+	.db-cond .control {
+		flex-basis: 76px;
+	}
+	.db-more .btn {
+		min-height: 40px;
+	}
+}
