@@ -221,7 +221,7 @@ describe("vm.layer.begin", () => {
 			signalMainOnly: true,
 			stopTimeoutSec: 900,
 			// stopped before libvirt at a shutdown, so that the merge of the stop still has it
-			after: ["libvirtd.service"],
+			after: ["libvirtd.service", "libvirt-guests.service"],
 		});
 	});
 
