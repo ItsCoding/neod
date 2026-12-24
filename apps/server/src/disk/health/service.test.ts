@@ -143,6 +143,7 @@ function make(opts: { boxes?: boolean } = {}) {
 							{
 								id: "local" as const,
 								name: "neo-host",
+								color: "blue" as const,
 								link: "online" as const,
 							},
 							...(link.there
@@ -150,6 +151,7 @@ function make(opts: { boxes?: boolean } = {}) {
 										{
 											id: "box-0123abcd" as never,
 											name: "box-2",
+											color: "teal" as const,
 											link: link.value,
 										},
 									]
@@ -671,8 +673,20 @@ describe("box-2", () => {
 		expect(t.healthCalls().map((c) => c.box)).toEqual(["box-0123abcd"]);
 		const read = t.clock.now;
 		expect(t.service.list().boxes).toEqual([
-			{ box: "local", away: null, noTool: false },
-			{ box: "box-0123abcd", away: null, noTool: false },
+			{
+				box: "local",
+				name: "neo-host",
+				color: "blue",
+				away: null,
+				noTool: false,
+			},
+			{
+				box: "box-0123abcd",
+				name: "box-2",
+				color: "teal",
+				away: null,
+				noTool: false,
+			},
 		]);
 
 		t.link.value = "offline";
@@ -681,6 +695,8 @@ describe("box-2", () => {
 		const away = DriveHealthList.parse(t.service.list());
 		expect(away.boxes[1]).toEqual({
 			box: "box-0123abcd",
+			name: "box-2",
+			color: "teal",
 			away: { why: "offline", lastAt: read },
 			noTool: false,
 		});

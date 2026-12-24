@@ -69,7 +69,7 @@ const USB_GIVEN_UP =
 
 /** The boxes as this service sees them (the `BoxService` fits). */
 export interface HealthBoxes {
-	list(): Array<Pick<BoxView, "id" | "name" | "link">>;
+	list(): Array<Pick<BoxView, "id" | "name" | "color" | "link">>;
 	connection(id: string): Pick<BoxConnection, "call">;
 	onChange(callback: () => void): () => void;
 }
@@ -94,6 +94,7 @@ export interface DriveHealthDeps {
 interface Place {
 	id: BoxId;
 	name: string;
+	color: BoxView["color"] | null;
 	/** Null: it answers. */
 	why: "offline" | "updating" | null;
 }
@@ -557,7 +558,12 @@ export class DriveHealthService {
 		const boxes = this.d.boxes?.list() ?? [];
 		const local = boxes.find((b) => b.id === "local");
 		return [
-			{ id: "local", name: local?.name ?? this.d.serverName(), why: null },
+			{
+				id: "local",
+				name: local?.name ?? this.d.serverName(),
+				color: local?.color ?? null,
+				why: null,
+			},
 			...boxes
 				.filter((b) => b.id !== "local")
 				.map((b): Place => {
@@ -567,7 +573,7 @@ export class DriveHealthService {
 							: b.link === "mismatch"
 								? "updating"
 								: "offline";
-					return { id: b.id, name: b.name, why };
+					return { id: b.id, name: b.name, color: b.color, why };
 				}),
 		];
 	}
@@ -702,6 +708,8 @@ export class DriveHealthService {
 		return {
 			boxes: all.map(({ place, drives }) => ({
 				box: place.id,
+				name: place.name.slice(0, 253),
+				color: place.color,
 				away:
 					place.why === null
 						? null

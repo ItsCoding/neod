@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { formatWritten } from "./bytes.js";
+import { BoxColor } from "./colors.js";
 import { BoxAway, DiskDayKey, DriveKey } from "./disk-use.js";
 import { DriveBus, DriveId } from "./drives.js";
 import { BoxId } from "./ids.js";
@@ -376,6 +377,9 @@ export const DriveHealthList = z.strictObject({
 	boxes: z.array(
 		z.strictObject({
 			box: BoxId,
+			/** As the owner names this computer, and its colour: the page heads each box's drives with them. */
+			name: z.string().max(253),
+			color: BoxColor.nullable(),
 			away: BoxAway.nullable(),
 			/** smartmontools is not installed there. */
 			noTool: z.boolean(),
