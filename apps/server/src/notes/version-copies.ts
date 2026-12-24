@@ -1,13 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
-import {
-	lstat,
-	open,
-	readdir,
-	readFile,
-	rename,
-	rmdir,
-	unlink,
-} from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readdir, readFile, rename, rmdir, unlink } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import type { NotesBackupStatus } from "@neo/shared";
 import type { Db } from "../db/open.js";
@@ -19,6 +11,7 @@ import {
 	serializeBackup,
 } from "./backup-format.js";
 import { createUnanswered, Unanswered } from "./backup-unanswered.js";
+import { codeOf, createCopyFiles, sha256, TEMPORARY } from "./copy-files.js";
 import type { NoteTreeNode, NoteTreeReader } from "./ports.js";
 import {
 	ensureDirChain,
@@ -43,7 +36,6 @@ const FOLDER = ".versions";
 const LIST = ".neo-versions.json";
 const PAGE_ID = /^[a-z0-9]{12}$/;
 const FILE_NAME = /^\d{4}-\d{2}-\d{2} \d{4}-[a-z0-9]{12}\.json\.gz$/;
-const TEMPORARY = /^\.tmp-[0-9a-f]{20}$/;
 /** A larger file is not one of ours. */
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 /** The list is saved after this many files, so that a run that ends early has not lost them all. */
@@ -95,17 +87,12 @@ interface Entry {
 }
 type List = Record<string, Entry>;
 
-const sha256 = (data: Uint8Array | string) =>
-	createHash("sha256").update(data).digest("hex");
-
 const two = (n: number) => String(n).padStart(2, "0");
 /** `YYYY-MM-DD HHMM` in the server's time, for a person who looks at the folder. */
 const stampOf = (at: number): string => {
 	const d = new Date(at);
 	return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}${two(d.getMinutes())}`;
 };
-
-const codeOf = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 
 /** Null: not a list of this kind. Lines that could name anything else than a version file are dropped. */
 function parseList(text: string): List | null {
@@ -181,50 +168,7 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			]),
 		);
 
-	const present = (path: string) =>
-		io(lstat(path)).then(
-			(info) => info,
-			(error) => {
-				if (codeOf(error) === "ENOENT") return null;
-				throw error;
-			},
-		);
-
-	/** The hash of the file at `path`; "" for something that is not a file of ours, null for nothing. */
-	const hashAt = async (path: string): Promise<string | null> => {
-		const info = await present(path);
-		if (info === null) return null;
-		if (!info.isFile() || info.size > MAX_FILE_BYTES) return "";
-		return sha256(await io(readFile(path)));
-	};
-
-	async function write(root: string, dir: string, name: string, bytes: Buffer) {
-		const tmp = joinInside(
-			root,
-			FOLDER,
-			`.tmp-${randomBytes(10).toString("hex")}`,
-		);
-		const handle = await calls.ioLate(open(tmp, "wx", 0o600), (late) =>
-			late.close(),
-		);
-		try {
-			await io(handle.writeFile(bytes));
-			// on disk before it is renamed into place
-			await io(handle.sync());
-			await io(handle.close());
-			await io(rename(tmp, joinInside(dir, name)));
-		} catch (error) {
-			const tidy = async () => {
-				// always closed: a handle that is collected while open ends the process
-				await handle.close().catch(() => {});
-				await unlink(tmp).catch(() => {});
-			};
-			// Behind a call that did not answer, only once it is back: a hung share gets no more calls.
-			if (error instanceof Unanswered) void error.back.then(tidy);
-			else await io(tidy()).catch(() => {});
-			throw error;
-		}
-	}
+	const { present, hashAt, write } = createCopyFiles(calls, MAX_FILE_BYTES);
 
 	/** The file of one version. */
 	function compose(row: Version, node: NoteTreeNode): Buffer {
@@ -332,7 +276,7 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			if (dirty === 0) return;
 			await stillHere();
 			await write(
-				root,
+				folder,
 				folder,
 				LIST,
 				Buffer.from(`${JSON.stringify({ version: 1, files: list })}\n`),
@@ -409,7 +353,7 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 							),
 						),
 					);
-				await write(root, dir, name, bytes);
+				await write(folder, dir, name, bytes);
 			}
 			list[row.id] = { page: row.noteId, name, sig, hash };
 			dirty += 1;
