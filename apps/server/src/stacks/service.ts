@@ -2437,7 +2437,11 @@ export class StackService {
 				(job?.box && params?.stackId !== row.id)
 			)
 				continue;
-			if (view.state === "succeeded") await this.finalizeDelete(row.name);
+			if (view.state === "succeeded")
+				// the row stays for the next start; what else the start settles goes on
+				await this.finalizeDelete(row.name).catch((error) =>
+					this.opts.onError?.(error),
+				);
 			else if (
 				job?.box &&
 				(view.state === "running" || view.state === "queued")
