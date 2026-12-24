@@ -443,9 +443,7 @@ export class VolumeFiles {
 				const next = await opened.iterator.next();
 				if (next.done) break;
 				const chunk =
-					typeof next.value === "string"
-						? Buffer.from(next.value)
-						: next.value;
+					typeof next.value === "string" ? Buffer.from(next.value) : next.value;
 				const part = chunk.subarray(0, size - sent);
 				sent += part.length;
 				yield part;
@@ -547,9 +545,21 @@ export class VolumeFiles {
 	 */
 	async copyOut(
 		input: VolumeCopyOutInput,
-		into: Pick<FilesService, "upload" | "maxUploadBytes">,
+		into: Pick<FilesService, "upload" | "stat" | "maxUploadBytes">,
 		signal?: AbortSignal,
 	): Promise<VolumeCopyOutResult> {
+		// Looked at before anything is read: a name that is taken, or a folder that is not reached, starts no container. The
+		// helper refuses a taken name itself too, should one appear in between.
+		const to = `${input.dir === "/" ? "" : input.dir}/${input.name}`;
+		const taken = await into.stat(to).then(
+			() => true,
+			(error: unknown) => {
+				if (error instanceof NeoError && error.code === "NOT_FOUND")
+					return false;
+				throw error;
+			},
+		);
+		if (taken) throw new NeoError("CONFLICT", "Already exists");
 		const source = await this.download(input.volume, input.path, signal);
 		// an upload that is refused never reads it, and a stream nobody listens to must not be able to end the process
 		source.body.on("error", () => {});
