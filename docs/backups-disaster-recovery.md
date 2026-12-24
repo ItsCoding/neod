@@ -143,6 +143,9 @@ database of the backup, the restore stops and nothing changes.
   Drop > Settings and put it into the Shortcut ([drop.md](drop.md#the-iphone-shortcut)).
 - Password, second factor, recovery codes, passkeys, share links and the browsers that get notifications are those of the
   backup. What you changed or removed since then, change or remove once more.
+- The same holds for what neod keeps for other things: the tokens of machines for the Claude view, webhook secrets, the keys for
+  other boxes, open box adoptions and Drop rooms are those of the backup. Remove once more what you had removed, and give a
+  machine or a webhook changed since then its new value again.
 - If the backup asks for a passkey only (or is passwordless) and you have no passkey it knows, `sudo neo passkey only-off` turns
   password and code on. If you have changed your authenticator since the backup, `sudo neo disable-2fa` removes the second
   factor and you set it up anew.
