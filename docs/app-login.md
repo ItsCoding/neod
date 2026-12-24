@@ -86,7 +86,8 @@ The gateway removes whatever a visitor sends under these names, and under those 
   neod's own record says a Cloudflare Access policy protects the name: if you delete the Access application in
   Cloudflare's dashboard, change or remove the public name in neod too.
 - **Restores.** After a restore of neod, addresses are as they were when the backup was made: one set to sign-in since then
-  is open or desktop-only again. `neo backups restore-self` also ends all sign-ins to apps.
+  is open or desktop-only again. A restore of neod, from the command line or from the Backups app, starts with everybody signed
+  out, of the panel and of the apps ([backups-disaster-recovery.md](backups-disaster-recovery.md#signing-in-after-a-restore)).
 - **The browser keeps to https for a day.** With sign-in to apps, `neo.<zone>`, `login.<zone>` and the panel's public name
   tell a browser to use only https for that name for one day (`Strict-Transport-Security`, this name only, no subdomains).
   During that day `http://neo.<zone>` with another port than 80 (the plain panel address, a direct port of an app opened by

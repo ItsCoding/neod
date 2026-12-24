@@ -60,8 +60,9 @@ Nothing else is needed: not the old host, not the old disk.
 3. **What it does:** restores the backup into neod's staging folder, stops neod, puts the database, the vault key and the folders
    in place, starts neod and checks that it answers. If neod does not answer with the restored data, it puts everything back as it
    was and says so.
-4. **Sign in** in the browser with your own password. Settings, shares, stacks, notes and the backup settings are as they were
-   when the backup was made. neod mounts your NAS shares again by itself within a minute.
+4. **Sign in** in the browser with your own password and approve the browser ([Signing in after a restore](#signing-in-after-a-restore)).
+   Settings, shares, stacks, notes and the backup settings are as they were when the backup was made. neod mounts your NAS shares
+   again by itself within a minute.
 
 ### What is kept, and what is not touched
 
@@ -109,8 +110,9 @@ Backups › neod › Restore:
 - **In place** replaces neod's database, vault key and folders with those of the backup. Type `neo` to confirm. First neod takes a
   copy of the current database (`/var/lib/neo/restored/neo-before-<date>/pre-restore.db`, named in the sheet and the result),
   then restores the backup into staging; then the root helper stops neod, swaps the data in (the replaced data is kept in the same
-  `neo-before-<date>` folder), starts neod and checks that it answers. The page reconnects after the restart; the result shows in
-  Backups › Timeline. It refuses while other jobs are running, because neod stops for a moment.
+  `neo-before-<date>` folder), starts neod and checks that it answers. The page reconnects after the restart and asks you to sign
+  in ([Signing in after a restore](#signing-in-after-a-restore)); the result shows in Backups › Timeline. It refuses while other
+  jobs are running, because neod stops for a moment.
 
 The swap replaces the project folders of the stacks, which their containers use directly, so neod stops every running stack before
 the swap and starts them again (`up`, from the folders that are there then) once neod is back, also when the swap was undone. A
@@ -125,6 +127,19 @@ Once neod is stopped, the staged restore is moved into a folder of root's own (m
 folder, removed at the end), so that nothing of neod can change it while the swap runs. The folder is inside the staging folder on
 purpose: on a host with encrypted state `/var/lib/neo` is a bind mount, a rename into any other folder fails with EXDEV, and a copy
 of the database and the vault key on the unencrypted root file system would defeat the encryption. There is no setting for it.
+
+## Signing in after a restore
+
+A restore in place, from the command line or from the Backups app, starts neod with everybody signed out: sessions and sign-ins
+to apps end, and approved browsers are forgotten. If neod cannot sign everybody out in the database of the backup, the restore
+stops and nothing changes.
+
+- Sign in with your password and code, or with a passkey, and approve the browser: press the power button once at home, or run
+  `sudo neo device approve` on the server (over SSH works too).
+- On a network that takes no new devices (Settings > Access) no browser can be approved. Before you restore from afar, make
+  sure you have one where it can: your home network, or one whose new devices you approve over SSH.
+- Password, second factor, recovery codes, passkeys, share links and API tokens are those of the backup. What you changed or
+  removed since then, change or remove once more.
 
 ## Restoring without neod
 
