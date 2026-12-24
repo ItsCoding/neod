@@ -387,3 +387,37 @@ describe("a delete that is asked again after its answer was lost", () => {
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 	});
 });
+
+describe("a machine's colour and a move", () => {
+	const colour = () =>
+		m.rig.machines.list().find((x) => x.id === m.uuid)?.color;
+
+	test("stays through the move, going back, and deleting the original", async () => {
+		m = await moveRig();
+		m.rig.machines.setColor(m.uuid, "#a1b2c3");
+		const moved = await m.move();
+		expect((await finished(m.rig.jobs, moved.jobId)).state).toBe("succeeded");
+		await m.rig.machines.refresh();
+		expect(colour()).toBe("#a1b2c3");
+		// while a move keeps an original, the machine can come back: its colour is kept
+		m.rig.machines.forgetColor(m.uuid);
+		expect(colour()).toBe("#a1b2c3");
+		await startOriginalDelete(m.startDeps, { uuid: m.uuid });
+		await m.rig.machines.refresh();
+		expect(colour()).toBe("#a1b2c3");
+		// no original is left: a delete of the machine takes the colour
+		m.rig.machines.forgetColor(m.uuid);
+		expect(colour()).toBeNull();
+	});
+
+	test("comes back with the machine when the move is taken back", async () => {
+		m = await moveRig();
+		m.rig.machines.setColor(m.uuid, "sand");
+		const moved = await m.move();
+		await finished(m.rig.jobs, moved.jobId);
+		const back = await m.moveBack();
+		expect((await finished(m.rig.jobs, back.jobId)).state).toBe("succeeded");
+		await m.rig.machines.refresh();
+		expect(colour()).toBe("sand");
+	});
+});

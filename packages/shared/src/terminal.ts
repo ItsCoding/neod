@@ -291,7 +291,11 @@ export const TerminalTarget = z.object({
 	app: z.enum(["hostTerminal", "shells"]).optional(),
 	/** Container targets only: "This container can reach the host (why)". Information; it decides nothing. */
 	warning: z.string().min(1).optional(),
-	/** Server targets only: the colour the owner gave it. */
+	/**
+	 * The colour of the target's tab. A saved server: the one the owner gave it, always there. Every other kind: there once there is
+	 * something to tell apart (a second box, or a colour picked for this server or a machine). This server and a box: their own; a
+	 * machine: its own, else its box's; a container: its box's.
+	 */
 	colour: BoxColor.optional(),
 	/** Server targets only: the name of the jump host neod goes through. */
 	via: z.string().min(1).optional(),

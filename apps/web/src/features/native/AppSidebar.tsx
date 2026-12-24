@@ -1,3 +1,4 @@
+import type { Color } from "@neo/shared";
 import clsx from "clsx";
 import {
 	Fragment,
@@ -7,6 +8,8 @@ import {
 	useId,
 	useRef,
 } from "react";
+import { ColourDot } from "@/components/ColourDot";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { isPlainClick } from "@/components/shell/nav";
 import { StatusDot, type StatusKind } from "@/components/ui/status-dot";
@@ -94,13 +97,16 @@ export function SidebarHeading({
 	title,
 	id,
 	action,
+	colour,
 }: {
 	title: string;
 	id?: string;
 	action?: ReactNode;
+	colour?: Color | undefined;
 }) {
 	return (
 		<div className="nv-h">
+			<ColourDot color={colour} />
 			<span className="nv-title" id={id}>
 				{title}
 			</span>
@@ -163,6 +169,7 @@ export function AppSidebar({
 		const drawn = (
 			<SidebarHeading
 				title={title}
+				colour={section.colour}
 				id={`${uid}-${section.id}`}
 				action={
 					section.action ? (
@@ -222,6 +229,7 @@ export function AppSidebar({
 							const drawn =
 								it.href !== undefined ? (
 									<a
+										{...colourMark(it.colour)}
 										className={className}
 										href={it.href}
 										aria-current={on ? "page" : undefined}
@@ -233,6 +241,7 @@ export function AppSidebar({
 									</a>
 								) : (
 									<button
+										{...colourMark(it.colour)}
 										type="button"
 										className={className}
 										aria-current={on ? "page" : undefined}

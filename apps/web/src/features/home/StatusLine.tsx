@@ -7,7 +7,7 @@ import { Status } from "@/components/ui/status-dot";
 import { formatUptime } from "@/features/machines/format";
 import { reconnectHint } from "@/lib/connection";
 import { copyText } from "@/lib/hooks";
-import { useHostInfo } from "@/lib/host";
+import { panelName, useHostInfo } from "@/lib/host";
 import { useCover } from "@/lib/signed-out";
 import { AttentionPills } from "./AttentionCard";
 import { AttentionList } from "./AttentionList";
@@ -91,7 +91,7 @@ export function StatusLine({
 					{needs && !cover ? <AttentionPills items={attention} /> : null}
 					{host ? (
 						<span className="hm-host">
-							{host.hostname}
+							{panelName(host)}
 							{uptime ? ` · up ${uptime}` : ""}
 						</span>
 					) : null}

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Color } from "./colors.js";
 import { BoxId, ResourceName } from "./ids.js";
 import {
 	CONTROL_MESSAGE,
@@ -229,8 +230,17 @@ export const Machine = z.object({
 	box: BoxId.default("local"),
 	/** The box it lives on is away: every field is what was known last, and every action is refused. */
 	offline: z.boolean().default(false),
+	/** The colour the owner gave this machine; null: none, it is shown like its box. neod's own list sets it, a driver does not. */
+	color: Color.nullable().optional(),
 });
 export type Machine = z.infer<typeof Machine>;
+
+/** Input of `machines.colour.set`: the machine by its UUID (a rename or a move keeps it); null: like its box again. */
+export const MachineColorSetInput = z.strictObject({
+	id: MachineUuid,
+	color: Color.nullable(),
+});
+export type MachineColorSetInput = z.infer<typeof MachineColorSetInput>;
 
 export const Disk = z.object({
 	target: z.string(),

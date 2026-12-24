@@ -1,13 +1,14 @@
 import {
-	BOX_COLORS,
 	type BoxAddStartResult,
 	type BoxAdoptionState,
 	BoxName,
 	type BoxView,
+	type Color,
 } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { BoxChip } from "@/components/BoxChip";
+import { ColourField } from "@/components/ColourField";
 import { Icon, type IconName } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -22,19 +23,7 @@ import { countdown, minutesLeft } from "./labels";
 import { boxesKey } from "./queries";
 
 const POLL_MS = 2000;
-const COLOR_NAMES: Record<(typeof BOX_COLORS)[number], string> = {
-	blue: "Blue",
-	green: "Green",
-	amber: "Amber",
-	red: "Red",
-	violet: "Violet",
-	teal: "Teal",
-	pink: "Pink",
-	gray: "Gray",
-};
 const STEPS = ["Name and colour", "Run the command", "Connected"] as const;
-
-type Color = (typeof BOX_COLORS)[number];
 
 /** What the dialog shows, from what the server says about the adoption (before the command exists: the name step). */
 type Phase =
@@ -244,24 +233,11 @@ export function AddBoxDialog({
 					/>
 				</Field>
 				<div className="field mt16">
-					<span className="label" id="bx-col-l">
-						Colour
-					</span>
-					<div className="bx-sw" role="radiogroup" aria-labelledby="bx-col-l">
-						{BOX_COLORS.map((c) => (
-							<label key={c} data-c={c} title={COLOR_NAMES[c]}>
-								<input
-									type="radio"
-									name="bx-color"
-									value={c}
-									aria-label={COLOR_NAMES[c]}
-									checked={color === c}
-									onChange={() => setColor(c)}
-								/>
-								<Icon name="check" size="sm" />
-							</label>
-						))}
-					</div>
+					<ColourField
+						value={color}
+						onChange={setColor}
+						sample={name.trim() || "box-2"}
+					/>
 					<p className="help">The colour marks this box on every list.</p>
 				</div>
 				<div className="field mt16">

@@ -1,3 +1,5 @@
+import type { Color } from "@neo/shared";
+import { ColourDot } from "@/components/ColourDot";
 import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
@@ -22,7 +24,10 @@ export function RemoteBanner({
 	onBack,
 	server,
 	problem,
+	colour,
 }: {
+	/** The machine's colour, when it has one. */
+	colour?: Color | undefined;
 	/** The machine's or the server's name. */
 	target: string;
 	/** Where the machine is on the network, when known. */
@@ -59,7 +64,10 @@ export function RemoteBanner({
 				server ? (
 					<i className="bx-dot" data-c={server.colour} />
 				) : (
-					<Icon name="monitor" size="sm" className="fb-remote-ico" />
+					<>
+						<ColourDot color={colour} />
+						<Icon name="monitor" size="sm" className="fb-remote-ico" />
+					</>
 				)
 			}
 			name={target}

@@ -9,6 +9,7 @@ import { createAgentOps, hashMachineId, readBoxInfo } from "../agent/ops.js";
 import { runAgentSession } from "../agent/session.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { LookStore } from "../look/store.js";
 import { SecretStore } from "../secrets/store.js";
 import { ADOPTION_VALID_MS } from "./adoption.js";
 import {
@@ -571,11 +572,144 @@ describe("rename", () => {
 		).toThrowError(expect.objectContaining({ code: "CONFLICT" }));
 		r.service.rename("box-0000000a", { name: "garage", color: "blue" });
 		expect(() =>
-			r.service.rename("local", { name: "x", color: "red" }),
-		).toThrowError(expect.objectContaining({ code: "INVALID" }));
-		expect(() =>
 			r.service.rename("box-000000ff", { name: "x", color: "red" }),
 		).toThrowError(expect.objectContaining({ code: "NOT_FOUND" }));
+	});
+});
+
+describe("this server's name and colour", () => {
+	/** A service whose first row is stored, the way `createBoxes` wires it. */
+	function named(hostName = "neo-host") {
+		const db = openDb(":memory:");
+		cleanup.push(() => {
+			db.$client.close();
+		});
+		runMigrations(db);
+		const look = new LookStore(db);
+		const r = rig({
+			local: () => ({
+				address: "192.168.1.10",
+				...look.local(),
+				name: look.local().name ?? hostName,
+			}),
+			renameLocal: (input) => look.renameLocal(input, hostName),
+		});
+		return { ...r, look, own: () => r.service.list()[0] };
+	}
+	const conflict = expect.objectContaining({
+		code: "CONFLICT",
+		message: "That name is already in use",
+	});
+
+	test("is the host name and blue until the owner changes it", () => {
+		const r = named();
+		expect(r.own()).toMatchObject({
+			id: "local",
+			name: "neo-host",
+			color: "blue",
+		});
+		expect(r.own()).not.toHaveProperty("colorPicked");
+		const seen: number[] = [];
+		r.service.onChange(() => seen.push(1));
+		r.service.rename("local", { name: "Big one", color: "#aa3300" });
+		expect(seen).toHaveLength(1);
+		expect(r.own()).toMatchObject({
+			name: "Big one",
+			color: "#aa3300",
+			colorPicked: true,
+		});
+	});
+
+	test("a name is used once, across this server and the boxes, both ways", () => {
+		const r = named();
+		seed(r, "box-0000000a", { name: "kitchen" });
+		expect(() =>
+			r.service.rename("local", { name: "Kitchen", color: "red" }),
+		).toThrowError(conflict);
+		expect(() =>
+			r.service.rename("box-0000000a", { name: "NEO-HOST", color: "red" }),
+		).toThrowError(conflict);
+		r.service.rename("local", { name: "Attic", color: "red" });
+		expect(() =>
+			r.service.rename("box-0000000a", { name: "attic", color: "red" }),
+		).toThrowError(conflict);
+		// the host name is free once this server is called something else, and taking it back then needs it free
+		r.service.rename("box-0000000a", { name: "neo-host", color: "red" });
+		expect(() =>
+			r.service.rename("local", { name: "neo-host", color: "red" }),
+		).toThrowError(conflict);
+	});
+
+	test("the colour alone changes, also while the host name is longer than a name may be", () => {
+		const long = `neo-host-${"x".repeat(45)}`;
+		const r = named(long);
+		seed(r, "box-0000000a", { name: "box-2" });
+		r.service.rename("local", { color: "teal" });
+		expect(r.own()).toMatchObject({ name: long, color: "teal" });
+		// the name was not sent, so none is stored: it still follows the host name
+		expect(r.look.local()).toEqual({ color: "teal" });
+		r.service.rename("box-0000000a", { color: "sand" });
+		expect(r.store.get("box-0000000a")).toMatchObject({
+			name: "box-2",
+			color: "sand",
+		});
+		expect(() =>
+			r.service.rename("local", { name: `${long}y`, color: "teal" }),
+		).toThrow();
+		// only this server can be without a colour
+		expect(() =>
+			r.service.rename("box-0000000a", { color: null }),
+		).toThrowError(expect.objectContaining({ code: "INVALID" }));
+		expect(r.store.get("box-0000000a")).toMatchObject({ color: "sand" });
+		r.service.rename("local", { color: null });
+		expect(r.own()).not.toHaveProperty("colorPicked");
+	});
+
+	test("a new colour is not refused for a name both had before", () => {
+		const r = named();
+		seed(r, "box-0000000a", { name: "neo-host" });
+		r.service.rename("local", { name: "neo-host", color: "red" });
+		r.service.rename("box-0000000a", { name: "neo-host", color: "sand" });
+		expect(r.store.get("box-0000000a")?.color).toBe("sand");
+		expect(r.own()?.color).toBe("red");
+	});
+
+	test("no box is added under this server's name, also when it was taken meanwhile", async () => {
+		const r = named();
+		await expect(
+			r.service.startAdoption(
+				{ name: "Neo-Host", color: "teal" },
+				"https://192.168.1.10",
+			),
+		).rejects.toThrowError(conflict);
+		const start = await r.service.startAdoption(
+			{ name: "Attic", color: "teal" },
+			"https://192.168.1.10",
+		);
+		r.service.rename("local", { name: "attic", color: "blue" });
+		const secret = start.command.split(" ").pop() ?? "";
+		const body = { machineId: MACHINE_ID, port: 22, hostKey: HOST_KEY };
+		await expect(
+			r.service.adoption.ready(
+				start.id,
+				{ ...body, hmac: readyHmac(hashSecret(secret), body) },
+				"192.168.1.20",
+			),
+		).rejects.toThrowError("The name was taken in the meantime");
+		expect(r.store.list()).toEqual([]);
+	});
+
+	test("the other actions of a box still refuse this server", async () => {
+		const r = named();
+		const invalid = expect.objectContaining({ code: "INVALID" });
+		await expect(r.service.remove("local", { forget: true })).rejects.toEqual(
+			invalid,
+		);
+		await expect(r.service.wake("local")).rejects.toEqual(invalid);
+		await expect(r.service.reboot("local")).rejects.toThrowError();
+		await expect(r.service.shutdown("local")).rejects.toThrowError();
+		await expect(r.service.setTerminal("local", false)).rejects.toThrowError();
+		expect(() => r.service.retryUpdate("local")).toThrowError(invalid);
 	});
 });
 

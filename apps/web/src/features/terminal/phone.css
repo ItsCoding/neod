@@ -55,6 +55,9 @@
 	border-radius: 12px;
 	text-align: left;
 }
+.trm-switch-i[data-colour] {
+	box-shadow: inset 3px 0 0 var(--bx);
+}
 .trm-switch-i:active {
 	background: var(--surface-2);
 }
@@ -130,6 +133,18 @@
 	}
 	.trm-ph-sw:active {
 		background: var(--surface-2);
+	}
+	/* the colour of the session's target goes round its name, as round a tab */
+	.trm-ph-sw[data-colour] {
+		border-radius: 10px;
+		box-shadow: inset 0 0 0 2px var(--bx);
+		background: color-mix(in srgb, var(--bx) 10%, transparent);
+	}
+	.trm-pstat-t {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		flex: 0 1 auto;
 	}
 	.trm-ph-n {
 		display: flex;

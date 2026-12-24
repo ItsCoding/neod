@@ -138,6 +138,20 @@
 	color: var(--fg);
 	font-weight: 500;
 }
+/* a row of something the owner gave a colour (`colourMark`) */
+.nv-i[data-colour] {
+	position: relative;
+}
+.nv-i[data-colour]::before {
+	content: "";
+	position: absolute;
+	left: 0;
+	top: 5px;
+	bottom: 5px;
+	width: 3px;
+	border-radius: 2px;
+	background: var(--bx);
+}
 /* the rows below a row (the items of a server): one level, indented under the parent's icon */
 .nv-kids {
 	display: flex;

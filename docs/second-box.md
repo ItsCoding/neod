@@ -63,6 +63,33 @@ For another box:
 
 A button that cannot be used says why (for example "box-2 is offline").
 
+## Names and colours
+
+**Edit…** on a box card, this server's too, changes the name and colour neod shows for that computer. Only what neod shows
+changes: the computer's network name and its backup folders stay as they are. A name is used once across the boxes.
+
+This server can also have **No colour**, which is how it starts, and the way back after you picked one. It is then drawn blue
+only where it has to be told apart: beside another computer, or once a machine has a colour of its own.
+
+The colour field (the same for a box, a machine and a saved ssh server) has twenty named colours, **Your colours** and
+**Custom…**, a colour picker with a field for the code. A colour you make is kept under Your colours until you take it off with
+**Remove colours**; whatever uses it keeps it. Colours mark dots, tiles and borders, never text. An own colour that would be
+hard to see is drawn a little lighter in dark mode or darker in light mode.
+
+A virtual machine shows the colour of its box, or one of its own: pick it under **Colour** on the machine's Overview (on a phone
+with **Change…**). It colours the machine's tile in the Machines list and on its page. With one box and no colour picked
+anywhere, machines are not marked at all.
+
+The colour shows wherever these are named: Terminal (see `terminal.md`), the machine lists, Home's Machines tile, Activity,
+Backups, the job list, the machine's files. A new name for this server also shows in the menu bar and on Home; the network
+keeps the computer's own name.
+
+**Before you go back to an earlier release** (v0.1.0-beta.2 or older, which knows eight colours only): give every box and saved
+ssh server one of blue, green, amber, red, violet, teal, pink or gray. With another colour, or one of your own, the list of
+computers, the list of saved servers and the terminal's list of targets can fail there. If you are back already and a list
+fails, update again, pick one of the eight, then go back. Machine colours and this server's name and colour do no harm: the
+earlier release does not read them.
+
 ## A terminal on the second box
 
 The Terminal app lists the second box under "Other computers", next to this host. A session there is a shell, in its own tmux,
@@ -722,7 +749,8 @@ The screens use the quick disk test only. The full test, which takes hours, is n
 
 ### With two boxes in the other apps
 
-Nothing changes while there is one box, or where Settings is not allowed (the boxes are not read there).
+Apart from the colours above, nothing changes while there is one box, or where Settings is not allowed (the boxes are not read
+there).
 
 - **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
   each box, with counts) sits beside the status filter. The sidebar names the box under each machine and, in place of the host

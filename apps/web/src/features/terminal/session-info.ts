@@ -16,13 +16,13 @@ import {
 	serverState,
 } from "./servers/server-state";
 
-/** The targets, asked for only when a session is not on the host: the host's label is known without them. */
+/** The targets, asked for once there is a session: this server's label is the name the owner gave it. */
 const useTargets = (sessions: readonly TerminalSession[] | undefined) =>
 	useQuery({
 		queryKey: targetsKey,
 		queryFn: () => trpcClient.terminal.targets.list.query(),
 		staleTime: 15_000,
-		enabled: !!sessions?.some((s) => s.target !== "host"),
+		enabled: !!sessions?.length,
 	}).data;
 
 export const labelFrom =

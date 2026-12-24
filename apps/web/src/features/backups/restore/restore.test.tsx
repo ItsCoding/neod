@@ -478,6 +478,28 @@ describe("the box a new machine is shown and sent with", () => {
 		expect(madeOn("box-00000b02", undefined, boxes)).toBe(" on Box 2");
 		// Settings is hidden here: no name is known
 		expect(madeOn("box-00000b02", undefined, [])).toBe(" on the other box");
+		expect(madeOn("local", undefined, boxes, "Attic")).toBe(" on Attic");
+		expect(madeOn("local", on("local"), [], "Attic")).toBe("");
+	});
+
+	it("is this server's own name in the choice and the summary, once it has one", () => {
+		const draft = initialDraft(machine, { pointId: "p" });
+		const ctx = ctxOf({ boxes, serverName: "Attic" });
+		render(
+			<>
+				<WhereStep item={machine} draft={draft} update={() => {}} ctx={ctx} />
+				<ConfirmStep
+					item={machine}
+					draft={{ ...draft, box: "local" }}
+					update={() => {}}
+					ctx={ctx}
+				/>
+			</>,
+		);
+		const select = screen.getByLabelText("Which box") as HTMLSelectElement;
+		expect([...select.options].map((o) => o.text)).toEqual(["Attic", "Box 2"]);
+		expect(screen.getAllByText("Attic")).toHaveLength(2);
+		expect(screen.queryByText("This server")).toBeNull();
 	});
 });
 

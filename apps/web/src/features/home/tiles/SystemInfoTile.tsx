@@ -2,7 +2,7 @@ import type { TileSize } from "@neo/shared";
 import { useHardwareFacts } from "@/features/activity/hardware/useHardware";
 import { useFeatures } from "@/lib/features";
 import { formatBytes } from "@/lib/format";
-import { useHostInfo } from "@/lib/host";
+import { panelName, useHostInfo } from "@/lib/host";
 import { useHomeData } from "./home-data";
 import { TileHead, TileLoading } from "./parts";
 import type { TileDef } from "./registry";
@@ -30,7 +30,7 @@ function SystemInfoBody({ size }: { size: TileSize }) {
 	];
 	return (
 		<div className="hm-body">
-			<TileHead icon="info" title="System info" aside={h.hostname} />
+			<TileHead icon="info" title="System info" aside={panelName(h)} />
 			{size === "1x1" ? (
 				<>
 					<div className="hm-big">

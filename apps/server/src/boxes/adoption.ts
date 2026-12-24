@@ -4,8 +4,8 @@ import {
 	type BoxAddStartResult,
 	type BoxAdoptionState,
 	type BoxCheck,
-	type BoxColor,
 	type BoxReady,
+	Color,
 	NeoError,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
@@ -86,7 +86,7 @@ export const ADOPTION_REFUSALS: readonly string[] = [
 export interface Candidate {
 	id: string;
 	name: string;
-	color: BoxColor;
+	color: Color;
 	address: string;
 	port: number;
 	hostKey: string;
@@ -107,6 +107,8 @@ export interface AdoptionDeps {
 	release(): Promise<PackedRelease | null>;
 	/** What identifies this host: a new box that is this host is refused. */
 	self(): { machineId: string | null; addresses: string[] };
+	/** What this server is called in the panel: no box may be called the same. */
+	localName?(): string;
 	/** Connects to the box, checks that it is the host that was set up, and stores it. Throws a NeoError whose message is fit for the owner. */
 	admit(candidate: Candidate): Promise<void>;
 	/** Called whenever an adoption changes state. */
@@ -141,6 +143,13 @@ export class AdoptionService {
 
 	constructor(private readonly d: AdoptionDeps) {}
 
+	private nameTaken(name: string): boolean {
+		return (
+			this.d.localName?.().toLowerCase() === name.toLowerCase() ||
+			this.d.store.nameTaken(name)
+		);
+	}
+
 	/** Offers a command for one new box. The secret is in the command and nowhere else. */
 	async start(
 		input: BoxAddStartInput,
@@ -148,7 +157,7 @@ export class AdoptionService {
 	): Promise<BoxAddStartResult> {
 		const now = this.d.clock();
 		this.sweep();
-		if (this.d.store.nameTaken(input.name))
+		if (this.nameTaken(input.name))
 			throw new NeoError("CONFLICT", "That name is already in use");
 		const pending = this.d.store.adoptions().filter((a) => open(a, now));
 		if (pending.length >= MAX_OPEN_ADOPTIONS)
@@ -357,7 +366,7 @@ export class AdoptionService {
 				this.fail(id, REFUSED_SAME_MACHINE_ID);
 			if (this.d.store.byMachineId(body.machineId))
 				this.fail(id, REFUSALS.alreadyBox);
-			if (this.d.store.nameTaken(a.name)) this.fail(id, REFUSALS.nameTaken);
+			if (this.nameTaken(a.name)) this.fail(id, REFUSALS.nameTaken);
 			if (
 				!/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/.test(
 					body.hostKey,
@@ -368,7 +377,7 @@ export class AdoptionService {
 				await this.d.admit({
 					id,
 					name: a.name,
-					color: a.color as BoxColor,
+					color: Color.catch("gray").parse(a.color),
 					address: address as string,
 					port: body.port,
 					hostKey: body.hostKey,

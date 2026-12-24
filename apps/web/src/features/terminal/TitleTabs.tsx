@@ -4,7 +4,7 @@ import { useGo } from "@/components/shell/nav";
 import { trpcClient } from "@/lib/trpc";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { killFailure } from "./close-ask";
-import { useServerColours } from "./servers/queries";
+import { useTargetColours } from "./servers/queries";
 import { useSessionActions } from "./session-actions";
 import { useSessionTitles } from "./session-info";
 import { TabStrip } from "./TabStrip";
@@ -46,7 +46,7 @@ export function useTitleTabs({
 	const moves = useTabMoves(sessions);
 	const titleOf = useSessionTitles(sessions, tabs);
 	const actions = useSessionActions(sessions);
-	const colourOf = useServerColours(sessions);
+	const colourOf = useTargetColours(sessions);
 	const [ask, setAsk] = useState<Ask | null>(null);
 	// Closing the window from this screen asks about the same tabs.
 	const windowClose = useWindowClose({ sessions, device, busy: ask !== null });
