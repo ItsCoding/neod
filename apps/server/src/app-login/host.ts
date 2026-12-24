@@ -12,6 +12,7 @@ import {
 	noAccessPage,
 	notSharedPage,
 	PAGE_HEADERS,
+	type Page,
 	passkeyPage,
 } from "./pages.js";
 import { pendingCookie, TOKEN } from "./pending.js";
@@ -54,6 +55,9 @@ export async function createSignInApp(
 		exposeHeadRoutes: false,
 		...headerLimit([WAY_COOKIE, GUEST_COOKIE]),
 	});
+
+	const send = (reply: FastifyReply, page: Page) =>
+		sendPage(reply, page, state.version);
 
 	app.addHook("onRequest", async (request, reply) => {
 		if (request.headers["x-neo-listener"] !== APP_LOGIN_LISTENER)
@@ -116,16 +120,16 @@ export async function createSignInApp(
 
 	page("/start", (query, headers, reply) => {
 		const found = pendingOf(query);
-		if (!found) return sendPage(reply, expiredPage(null, null));
+		if (!found) return send(reply, expiredPage(null, null));
 		const { id, signIn, client, route } = found;
 		const on = `/continue?app=${id}`;
 		const ip = header(headers, "x-forwarded-for");
 		const network = state.network(headers, ip);
 		const passkey = guestNetwork(network) && state.anyGuestPasskey();
 		const ask = () =>
-			sendPage(reply, askPage(client.name, signIn.host, on, passkey));
+			send(reply, askPage(client.name, signIn.host, on, passkey));
 		const moved = () =>
-			sendPage(reply, networkPage(client.name, signIn.host, on, passkey));
+			send(reply, networkPage(client.name, signIn.host, on, passkey));
 		// "Not the owner?" on the panel: forget which way this browser used and ask again
 		if (one(query, "choose") === "1") {
 			reply.header("set-cookie", clearCookie(WAY_COOKIE));
@@ -136,7 +140,8 @@ export async function createSignInApp(
 			if (guest.network !== network) return moved();
 			if (!mayOpen(state.db, guest.personId, route.owner)) {
 				state.refuse("not-shared", ip ?? "unknown", client.id);
-				return sendPage(reply, notSharedPage(client.name, on));
+				const email = state.guests.get(guest.personId)?.email;
+				return send(reply, notSharedPage(client.name, on, email));
 			}
 			const code = state.appCodes.issue({
 				state: id,
@@ -163,7 +168,7 @@ export async function createSignInApp(
 		const found = pendingOf(query);
 		return found
 			? toPanel(reply, found.id, found.signIn, headers)
-			: sendPage(reply, expiredPage(null, null));
+			: send(reply, expiredPage(null, null));
 	});
 
 	page("/back", (query, headers, reply) => {
@@ -171,7 +176,7 @@ export async function createSignInApp(
 		const from = ip ?? "unknown";
 		const hopId = one(query, "hop");
 		const hop = TOKEN.test(hopId) ? state.hops.get(hopId) : null;
-		if (!hop) return sendPage(reply, expiredPage(null, null));
+		if (!hop) return send(reply, expiredPage(null, null));
 		const cookie = pendingCookie(HOP_COOKIE, hopId);
 		const own = state.hops.heldBy(hopId, cookieOf(headers, cookie));
 		// Used up whatever happens next: an address shown in another browser is worth nothing afterwards.
@@ -182,7 +187,7 @@ export async function createSignInApp(
 		const again = signIn ? `https://${signIn.host}/` : null;
 		const fail = (why: string) => {
 			state.refuse(why, from, signIn?.clientId);
-			return sendPage(reply, expiredPage(null, again));
+			return send(reply, expiredPage(null, again));
 		};
 		if (!own) return fail("other-browser");
 		if (!value || value.hop !== hopId) return fail("bad-code");
@@ -191,7 +196,7 @@ export async function createSignInApp(
 		if (!found) return fail("address-changed");
 		const { client } = found;
 		if (state.network(headers, ip) !== value.network)
-			return sendPage(
+			return send(
 				reply,
 				networkPage(client.name, signIn.host, `/continue?app=${hop.state}`),
 			);
@@ -200,12 +205,15 @@ export async function createSignInApp(
 			client.policy.require === "passkey" &&
 			!state.passkeyProven(value.sessionId)
 		)
-			return sendPage(
+			return send(
 				reply,
 				passkeyPage(client.name, signIn.host, `https://${state.panelHost()}/`),
 			);
 		if (!state.ownerIsActive())
-			return sendPage(reply, noAccessPage(client.name));
+			return send(
+				reply,
+				noAccessPage(client.name, { email: null, apps: null, out: null }),
+			);
 		const code = state.appCodes.issue({
 			state: hop.state,
 			network: value.network,
@@ -228,7 +236,7 @@ export async function createSignInApp(
 	registerGuestRoutes(app, state);
 
 	app.setNotFoundHandler((_request, reply) =>
-		sendPage(reply, {
+		send(reply, {
 			status: 404,
 			title: "Not found",
 			lines: ["neod has nothing at this address."],

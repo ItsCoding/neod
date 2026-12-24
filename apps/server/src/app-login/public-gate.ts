@@ -34,6 +34,8 @@ export interface PublicGateDeps {
 	db: Db;
 	clock: () => number;
 	passKeys: PassKeys;
+	/** The running version, for the link to its source on the pages. */
+	version?: string;
 	routes: () => GatewayRoute[];
 	/** The sign-in host: the issuer of a pass, at home and at a public address alike. */
 	loginHost: () => string | null;
@@ -62,6 +64,7 @@ export function createPublicGate(deps: PublicGateDeps): PublicGate {
 	const unsigned = new Map<string, number>();
 
 	const refuse = (
+		host: string,
 		page: Page,
 		reason: string,
 		ip: string,
@@ -75,7 +78,7 @@ export function createPublicGate(deps: PublicGateDeps): PublicGate {
 		return {
 			status: page.status,
 			headers: { "content-type": "text/html; charset=utf-8" },
-			body: renderPage(page),
+			body: renderPage(page, { host, version: deps.version }),
 		};
 	};
 
@@ -115,9 +118,10 @@ export function createPublicGate(deps: PublicGateDeps): PublicGate {
 	return {
 		async check({ headers, host, ip }) {
 			const row = nameAt(host);
-			if (!row) return refuse(publicPage("closed", host), "public-unknown", ip);
+			if (!row)
+				return refuse(host, publicPage("closed", host), "public-unknown", ip);
 			const no = (kind: Parameters<typeof publicPage>[0], reason: string) =>
-				refuse(publicPage(kind, host), reason, ip, row.id);
+				refuse(host, publicPage(kind, host), reason, ip, row.id);
 			// The route that asks says what it was built for. A route built for anything but what is at this host now lets
 			// nobody in: nobody is named to whatever it leads to.
 			const upstream = deps.upstreamOf(row);

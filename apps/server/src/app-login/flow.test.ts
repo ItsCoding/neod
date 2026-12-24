@@ -6,6 +6,7 @@ import { appGrant, appPerson, audit, session } from "../db/schema.js";
 import { CHECK_PATH } from "../gateway/caddy-config.js";
 import { CODE_TTL_MS } from "./codes.js";
 import { PASS_TYPE } from "./pass.js";
+import { PAGE_STYLE, STYLE_SOURCE } from "./style.js";
 import {
 	APP,
 	APP2,
@@ -817,6 +818,46 @@ describe("what is not a page view", () => {
 		expect(answer.status).toBe(401);
 		expect(answer.headers.location).toBeUndefined();
 		expect(answer.body).toContain('type:"neo-svc-auth"');
+		// the panel is a sibling of the app: its frame is not a foreign one
+		const desktop = await w.browser().request(appUrl("/x"), {
+			headers: { "sec-fetch-dest": "iframe" },
+			site: "same-site",
+		});
+		expect(desktop.body).toContain('type:"neo-svc-auth"');
+		expect(String(desktop.headers["content-security-policy"])).not.toContain(
+			"frame-ancestors *",
+		);
+	});
+
+	test("a foreign frame gets a page with a link out of it, and no cookie", async () => {
+		const w = await world();
+		const answer = await w.browser().request(appUrl("/x?a=1"), {
+			headers: { "sec-fetch-dest": "iframe" },
+			site: "cross-site",
+		});
+		expect(answer.status).toBe(403);
+		expect(answer.body).toContain("You are not signed in");
+		expect(answer.body).toContain(
+			`href="https://${APP}/x?a=1" target="_blank"`,
+		);
+		expect(answer.body.match(/<a /g)).toHaveLength(1);
+		expect(answer.body).not.toContain("<script");
+		expect(answer.headers["set-cookie"]).toBeUndefined();
+		expect(answer.headers["content-security-policy"]).toBe(
+			`default-src 'none'; style-src ${STYLE_SOURCE}; style-src-attr 'unsafe-inline'; frame-ancestors *`,
+		);
+	});
+
+	test("a page of an app's host may carry the one stylesheet", async () => {
+		const w = await world();
+		const stranger = w.browser({ signedIn: false });
+		await stranger.go(appUrl());
+		const out = await stranger.request(appUrl("/.well-known/neo-login/logout"));
+		expect(out.body).toContain(`<style>${PAGE_STYLE}</style>`);
+		expect(String(out.headers["content-security-policy"])).toContain(
+			`style-src ${STYLE_SOURCE};`,
+		);
+		expect(out.body).toContain(`<span>${APP}</span>`);
 	});
 });
 

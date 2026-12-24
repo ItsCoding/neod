@@ -27,14 +27,16 @@ import {
 	WAY_COOKIE,
 } from "./request.js";
 import type { AppLoginState } from "./state.js";
+import { STYLE_SOURCE } from "./style.js";
 
 // What a guest does on the sign-in host: accept an invitation, sign in with a passkey, look at their own page. Guests are
 // people of their own with sessions of their own; nothing here reads or makes a sign-in of the owner. It works at home and
 // over Tailscale only. Every change is a JSON post of the host's own page, so no page of another origin can make one.
 
-/** The policy of a page with the guests' script: its own file and its own host, nothing else. */
-export const GUEST_CSP =
-	"default-src 'none'; script-src 'self'; connect-src 'self'; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/** The policy of a page with the guests' script: its own file and its own host, the one stylesheet, nothing else. */
+export const GUEST_CSP = `default-src 'none'; script-src 'self'; connect-src 'self'; style-src ${STYLE_SOURCE}; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+/** A page with pictures of apps, which it carries itself: nothing is fetched for them. */
+export const GUEST_PICTURES_CSP = `${GUEST_CSP}; img-src data:`;
 export const GUEST_FAILURES = 10;
 export const GUEST_BODY_LIMIT = 16 * 1024;
 
@@ -60,18 +62,22 @@ interface Ceremony {
 export const guestNetwork = (network: Network): boolean =>
 	network === "lan" || network === "tailscale";
 
-export function sendPage(reply: FastifyReply, page: Page) {
+export function sendPage(reply: FastifyReply, page: Page, version?: string) {
 	if (page.passkey || page.script)
-		reply.header("content-security-policy", GUEST_CSP);
+		reply.header(
+			"content-security-policy",
+			page.pictures ? GUEST_PICTURES_CSP : GUEST_CSP,
+		);
 	return reply
 		.code(page.status)
 		.type("text/html; charset=utf-8")
-		.send(renderPage(page));
+		.send(renderPage(page, { host: reply.request.headers.host, version }));
 }
 
 const AWAY: Page = {
 	status: 403,
 	title: "Not from here",
+	mark: "ban",
 	lines: ["Guests sign in from the home network or over Tailscale."],
 };
 
@@ -107,6 +113,7 @@ export function registerGuestRoutes(
 			return sendPage(
 				reply,
 				guestNetwork(networkOf(request)) ? answer(request) : AWAY,
+				state.version,
 			);
 		});
 

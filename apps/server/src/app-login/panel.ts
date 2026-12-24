@@ -47,7 +47,7 @@ export function registerPanelHop(
 			reply
 				.code(page.status)
 				.type("text/html; charset=utf-8")
-				.send(renderPage(page));
+				.send(renderPage(page, { host: panel, version: state.version }));
 		const hop = one(request.query, "hop");
 		if (!TOKEN.test(hop) || !state.hops.get(hop))
 			return send(expiredPage(null, null));

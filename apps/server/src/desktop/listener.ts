@@ -10,6 +10,7 @@ import fastify, {
 } from "fastify";
 import type { GateAnswer, LoginGate } from "../app-login/gate.js";
 import type { PublicGate } from "../app-login/public-gate.js";
+import { STYLE_SOURCE } from "../app-login/style.js";
 import {
 	CHECK_PATH,
 	LOGIN_WELL_KNOWN,
@@ -58,15 +59,22 @@ const sha256 = (text: string) =>
 function policyHeaders(
 	origins: readonly string[],
 	withScript: boolean,
+	/** A page of signing in: it carries the one stylesheet, and may be a page for any frame. */
+	signIn?: { anyFrame: boolean },
 ): Record<string, string> {
-	const ancestors = origins.length > 0 ? origins.join(" ") : "'none'";
+	const ancestors = signIn?.anyFrame
+		? "*"
+		: origins.length > 0
+			? origins.join(" ")
+			: "'none'";
+	const style = signIn ? `style-src ${STYLE_SOURCE}; ` : "";
 	const script = withScript
 		? `script-src 'sha256-${sha256(denyScript(origins))}'; `
 		: "";
 	return {
 		"cache-control": "no-store",
 		// style-src-attr: the pages of pages.ts are styled by style attributes only (no <style> block, no script of theirs)
-		"content-security-policy": `default-src 'none'; ${script}style-src-attr 'unsafe-inline'; frame-ancestors ${ancestors}`,
+		"content-security-policy": `default-src 'none'; ${script}${style}style-src-attr 'unsafe-inline'; frame-ancestors ${ancestors}`,
 		"x-content-type-options": "nosniff",
 		"referrer-policy": "no-referrer",
 	};
@@ -102,6 +110,9 @@ export async function createServiceAuthApp(
 		routerOptions: { maxParamLength: 200 },
 	});
 
+	/** The answers that are pages of signing in (`app-login/pages.ts`), made by a gate. */
+	const signInPages = new WeakMap<FastifyReply, { anyFrame: boolean }>();
+
 	app.addHook("onRequest", async (request, reply) => {
 		if (request.headers["x-neo-listener"] !== SVC_AUTH_LISTENER)
 			return reply.code(403).send({ error: "Forbidden" });
@@ -116,7 +127,7 @@ export async function createServiceAuthApp(
 		);
 		const withScript = reply.statusCode === 401 && page;
 		for (const [name, value] of Object.entries(
-			policyHeaders(deps.panelOrigins(), withScript),
+			policyHeaders(deps.panelOrigins(), withScript, signInPages.get(reply)),
 		))
 			reply.header(name, value);
 		return payload;
@@ -166,8 +177,11 @@ export async function createServiceAuthApp(
 			.send(page.plain);
 	};
 
-	const passOn = (reply: FastifyReply, answer: GateAnswer) =>
-		reply.code(answer.status).headers(answer.headers).send(answer.body);
+	const passOn = (reply: FastifyReply, answer: GateAnswer) => {
+		if (String(answer.headers["content-type"]).startsWith("text/html"))
+			signInPages.set(reply, { anyFrame: answer.anyFrame === true });
+		return reply.code(answer.status).headers(answer.headers).send(answer.body);
+	};
 
 	const check = async (
 		request: FastifyRequest,

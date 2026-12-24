@@ -9,6 +9,7 @@ import { mayOpen } from "./guest-access.js";
 import { headersOf, type PassPerson, personOf } from "./identity.js";
 import {
 	expiredPage,
+	framePage,
 	guestSignedOutPage,
 	heldPage,
 	loopPage,
@@ -62,6 +63,8 @@ export interface GateAnswer {
 	status: number;
 	headers: Record<string, string | string[]>;
 	body?: string;
+	/** A page that may show inside any frame: it holds one link and nothing else. */
+	anyFrame?: boolean;
 }
 
 /** Refused inside a frame: the listener answers with its page that asks the neod desktop for a ticket. */
@@ -113,15 +116,6 @@ const text = (
 	body,
 });
 
-const page = (p: Page, cookies: string[] = []): GateAnswer => ({
-	status: p.status,
-	headers: {
-		"content-type": "text/html; charset=utf-8",
-		...(cookies.length > 0 ? { "set-cookie": cookies } : {}),
-	},
-	body: renderPage(p),
-});
-
 const redirect = (
 	status: 302 | 303,
 	location: string,
@@ -133,6 +127,18 @@ const redirect = (
 
 export function createGate(state: AppLoginState): LoginGate {
 	const panel = () => `https://${state.panelHost() ?? ""}/`;
+
+	/** A page as the app's host answers it: its footer names that host. */
+	const pageAt =
+		(host: string) =>
+		(p: Page, cookies: string[] = []): GateAnswer => ({
+			status: p.status,
+			headers: {
+				"content-type": "text/html; charset=utf-8",
+				...(cookies.length > 0 ? { "set-cookie": cookies } : {}),
+			},
+			body: renderPage(p, { host, version: state.version }),
+		});
 
 	/** The rules of the address on top of the grant's own. */
 	const ruleBroken = (
@@ -168,13 +174,13 @@ export function createGate(state: AppLoginState): LoginGate {
 		isOpenPath(policy.openPaths, request.uri);
 
 	/** For a guest who was not given this app: their own page, and the end of this one app's sign-in. */
-	const notTheirs = (app: string, host: string): Page => {
+	const notTheirs = (app: string, host: string, personId: string): Page => {
 		const login = state.loginHost();
-		return noAccessPage(
-			app,
-			`https://${host}/.well-known/neo-login/logout`,
-			login ? `https://${login}/` : undefined,
-		);
+		return noAccessPage(app, {
+			email: state.guests.get(personId)?.email ?? null,
+			apps: login ? `https://${login}/` : null,
+			out: `https://${host}/.well-known/neo-login/logout`,
+		});
 	};
 
 	const allow = (identity: Record<string, string> = {}): GateAnswer => ({
@@ -217,6 +223,7 @@ export function createGate(state: AppLoginState): LoginGate {
 			if (!address) return null;
 			const { client, route } = address;
 			const { headers } = request;
+			const page = pageAt(request.host);
 			if (!client) return text(403, "Refused by neod");
 			const neod = otherNeodsOf(state.db, [route]).get(route.id);
 			// The route that asks says what it was built for. A route built for anything but what is at this host now lets
@@ -254,7 +261,7 @@ export function createGate(state: AppLoginState): LoginGate {
 						state.refuse("not-shared", request.ip, client.id);
 						// no redirect, and the grant stays: given the app again, it opens without a new sign-in
 						return isPageView(request.method, headers)
-							? page(notTheirs(client.name, request.host))
+							? page(notTheirs(client.name, request.host, grant.personId ?? ""))
 							: text(403, "Refused by neod");
 					}
 					// another neod is told no name, whatever the rules say (`gateway/other-neod.ts`)
@@ -273,7 +280,7 @@ export function createGate(state: AppLoginState): LoginGate {
 						// which ports are open is the owner's business
 						return page(
 							grant.holder === "owner"
-								? heldPage(client.name, request.host, held)
+								? heldPage(client.name, request.host, held, route.owner.kind)
 								: notOpenedPage(client.name, request.host),
 						);
 					}
@@ -290,12 +297,24 @@ export function createGate(state: AppLoginState): LoginGate {
 			if (reason.startsWith("fetch-metadata") || reason === "bad-request")
 				return text(403, "Refused by neod");
 			if (isInFrame(headers)) {
+				// a frame of another site never gets the cookie, so no ticket would help there: a link leads out of it
+				if (!result.ok && header(headers, "sec-fetch-site") === "cross-site")
+					return {
+						...page(
+							framePage(
+								client.name,
+								`https://${request.host}${returnPath(request.uri)}`,
+							),
+						),
+						anyFrame: true,
+					};
 				// a new ticket would not help where the passkey is what is missing: the frame says so and asks for none
 				if (reason === "passkey-needed")
 					return page({
 						...passkeyPage(client.name, request.host, panel()),
 						// the panel does not open inside its own frame
 						actions: [],
+						bare: true,
 					});
 				return { frame: true, reason, clearCookie: clear };
 			}
@@ -344,6 +363,7 @@ export function createGate(state: AppLoginState): LoginGate {
 			const address = state.addressAt(request.host);
 			if (!address) return null;
 			const { headers, host, ip } = request;
+			const page = pageAt(host);
 			if (!isPageView("GET", headers)) return text(401, SIGN_IN_AGAIN);
 			const id = one(query, "state");
 			const code = one(query, "code");
@@ -394,7 +414,7 @@ export function createGate(state: AppLoginState): LoginGate {
 					return fail("session-ended", again);
 				if (!mayOpen(state.db, who.personId, found.route.owner))
 					return page(
-						notTheirs(found.client.name, host),
+						notTheirs(found.client.name, host, who.personId),
 						own ? [clearCookie(cookie)] : [],
 					);
 				personId = who.personId;
@@ -425,6 +445,7 @@ export function createGate(state: AppLoginState): LoginGate {
 			if (!isPageView("GET", request.headers))
 				return text(403, "Refused by neod");
 			const name = address.client?.name ?? "the app";
+			const page = pageAt(request.host);
 			// a link somewhere else signs nobody out either: it leads to a page that asks
 			const site = header(request.headers, "sec-fetch-site");
 			if (site !== undefined && site !== "same-origin" && site !== "none")
@@ -436,7 +457,7 @@ export function createGate(state: AppLoginState): LoginGate {
 			return page(
 				holder === "guest" && login
 					? guestSignedOutPage(name, request.host, login)
-					: signedOutPage(name, request.host),
+					: signedOutPage(name, request.host, null),
 				[clearCookie(SVC_COOKIE), clearCookie(ROUND_COOKIE)],
 			);
 		},

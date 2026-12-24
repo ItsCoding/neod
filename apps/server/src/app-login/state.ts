@@ -50,6 +50,8 @@ export interface AppLoginDeps {
 	network: (headers: IncomingHttpHeaders, ip: string | undefined) => Network;
 	/** The keys that sign the pass an app is told who signed in with. */
 	passKeys: PassKeys;
+	/** The running version, for the link to its source on the pages. */
+	version?: string;
 }
 
 /** A sign-in that an app's host started; its id is the `state` of the way. */

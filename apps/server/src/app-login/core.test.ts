@@ -16,6 +16,7 @@ import {
 	pendingCookie,
 	TOKEN,
 } from "./pending.js";
+import { PAGE_STYLE } from "./style.js";
 
 // The small parts of signing in to apps: pending sign-ins, codes, the rules of an address, the identity headers, pages.
 
@@ -315,7 +316,7 @@ describe("the identity headers", () => {
 });
 
 describe("pages", () => {
-	test("every value is escaped, and there is no script and no style element", () => {
+	test("every value is escaped, and there is no script and no style of its own", () => {
 		const html = renderPage(
 			askPage(
 				'<script>alert(1)</script>"',
@@ -324,7 +325,10 @@ describe("pages", () => {
 			),
 		);
 		expect(html).not.toContain("<script");
-		expect(html).not.toContain("<style");
+		// the one stylesheet every page carries, and no other
+		expect(html.replace(`<style>${PAGE_STYLE}</style>`, "")).not.toContain(
+			"<style",
+		);
 		expect(html).not.toContain("<i>");
 		expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;&quot;");
 		expect(html).toContain("a&amp;b&#39;&lt;i&gt;");

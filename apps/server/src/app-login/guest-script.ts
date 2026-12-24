@@ -90,7 +90,7 @@ export const GUEST_SCRIPT = `"use strict";
 					response,
 					...(app ? { app } : {}),
 				});
-				if (done.state === "off") say("Your access is switched off. Ask the person who invited you.");
+				if (done.state === "off") byId("ask").replaceChildren(byId("off").content.cloneNode(true));
 				else location.assign(done.next);
 			} catch (error) {
 				stopped(error);

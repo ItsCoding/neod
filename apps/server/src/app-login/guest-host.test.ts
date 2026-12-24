@@ -404,6 +404,9 @@ describe("the way into an app", () => {
 		const refused = await browser.go(appUrl(APP2));
 		expect(refused.status).toBe(403);
 		expect(refused.body).toContain("You can’t open Grafana");
+		expect(refused.body).toContain(
+			"You are signed in as robin@example.com. This app is not shared with you.",
+		);
 		expect(refused.body).toContain("Continue as owner with neod");
 		expect(grantsOf(w, id)).toEqual([]);
 		const owner = await browser.go(
@@ -429,7 +432,7 @@ describe("the way into an app", () => {
 		browser.ip = TAILNET_IP;
 		const asked = await browser.go(appUrl());
 		expect(asked.body).toContain("You are on a different network");
-		expect(asked.body).toContain("Sign in with passkey");
+		expect(asked.body).toContain("Use your passkey");
 		expect((await browser.request(at("/"))).body).toContain(
 			"Sign in with passkey",
 		);

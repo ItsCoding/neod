@@ -2376,6 +2376,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					session: (cookie, network) => deps.auth.validate(cookie, network),
 					network: networkOfHeaders,
 					passKeys,
+					version: config.version,
 					accessFor: async (id) => (await cloudflareRef?.accessFor(id)) ?? null,
 					upstreamOf: (row) => publishing?.publicUpstream(row) ?? null,
 				})
