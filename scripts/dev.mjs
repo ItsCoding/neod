@@ -97,6 +97,7 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		NEO_CLOUDFLARED_TOKEN_FILE: join(dir, "cloudflared", "tunnel.token"),
 		NEO_CLOUDFLARED_LOG: join(dir, "cloudflared", "cloudflared.log"),
 		NEO_SVC_AUTH_SOCKET: join(dir, "svc.sock"),
+		NEO_APP_LOGIN_SOCKET: join(dir, "login.sock"),
 		// The file browser works on this folder as its root (seeded with a few sample files); the mock NFS shares live in another.
 		NEO_MOCK_FILES_DIR: join(dir, "files"),
 		NEO_MOCK_NAS_DIR: join(dir, "nas"),

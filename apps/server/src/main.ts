@@ -122,6 +122,11 @@ const Env = z.object({
 		.string()
 		.regex(/^\/[A-Za-z0-9._/-]{1,200}\.sock$/)
 		.default("/run/neo/svc-auth.sock"),
+	// The sign-in host of `app-login` (`login.<zone>`): a Unix socket of its own, for the same reason.
+	NEO_APP_LOGIN_SOCKET: z
+		.string()
+		.regex(/^\/[A-Za-z0-9._/-]{1,200}\.sock$/)
+		.default("/run/neo/app-login.sock"),
 	// The Desktop view's custom wallpaper (one WebP named by its SHA-256). Created 0700 by the service user on first upload.
 	NEO_WALLPAPER_DIR: z.string().default("/var/lib/neo/desktop/wallpaper"),
 	// The apps' own icons found at their upstreams (milestone AI): a cache, so it may be emptied at any time.
@@ -577,6 +582,7 @@ const app = await createApp({
 					learningMs: env.NEO_NETFLOWS_LEARNING_MS,
 				}
 			: undefined,
+	appLogin: { socket: env.NEO_APP_LOGIN_SOCKET },
 	// The listener Caddy asks about every request of a desktop-only app; the gateway's configuration dials the same socket.
 	desktop: {
 		svcAuth: { socket: env.NEO_SVC_AUTH_SOCKET },

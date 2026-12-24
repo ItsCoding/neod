@@ -1,0 +1,274 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHost, type MockCaddy } from "@neo/host";
+import { DEFAULT_GATEWAY_SETTINGS } from "@neo/shared";
+import type { FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { sessionOn } from "../test/signin.js";
+import { createApp } from "./app.js";
+import { saveClient } from "./app-login/clients.js";
+import { createAuth } from "./auth/sessions.js";
+import { runMigrations } from "./db/migrate.js";
+import { openDb } from "./db/open.js";
+import { owner, setting } from "./db/schema.js";
+import { RouteStore } from "./gateway/routes.js";
+
+// `createApp` with the feature `app-login` and without the desktop: the two sockets, the panel's side of the hop, the
+// gateway's route of the sign-in host, and one sign-in through all of them.
+
+const T0 = 1_800_000_000_000;
+const APP = "immich.lab.example.test";
+const LOGIN = "login.lab.example.test";
+const PANEL = "neo.lab.example.test";
+
+let dir: string;
+let check: string;
+let signIn: string;
+let app: FastifyInstance | undefined;
+let db: ReturnType<typeof openDb>;
+let host: ReturnType<typeof createHost>;
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "neo-al-"));
+	check = join(dir, "svc.sock");
+	signIn = join(dir, "login.sock");
+	db = openDb(":memory:");
+	runMigrations(db);
+	host = createHost({ NEO_HOST: "mock" });
+});
+afterEach(async () => {
+	await app?.close();
+	app = undefined;
+	db.$client.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+async function start(features: string[]) {
+	db.insert(setting)
+		.values({
+			key: "gateway",
+			value: {
+				...DEFAULT_GATEWAY_SETTINGS,
+				names: { base: "example.test", sub: "lab" },
+				issuer: "internal",
+			},
+			updatedAt: T0,
+		})
+		.run();
+	db.insert(owner)
+		.values({ id: "owner", passwordHash: "x", createdAt: T0 })
+		.run();
+	new RouteStore(db, () => T0).put({
+		owner: { kind: "stack", id: "immich" },
+		label: "immich",
+		upstream: {
+			host: "172.30.1.2",
+			port: 80,
+			scheme: "http",
+			tlsInsecure: false,
+		},
+		access: { kind: "any" },
+		auth: "login",
+	});
+	saveClient(
+		db,
+		T0,
+		{ kind: "stack", id: "immich" },
+		{
+			name: "Immich",
+			policy: {
+				require: "session",
+				tellApp: true,
+				skipLan: false,
+				openPaths: [],
+			},
+			enabled: true,
+		},
+	);
+	app = await createApp({
+		db,
+		auth: createAuth(db, { now: () => T0 }),
+		host,
+		clock: () => T0,
+		config: {
+			port: 8080,
+			origins: ["http://127.0.0.1:8080"],
+			features: features as never,
+			version: "9.9.9",
+			cookieSecure: "auto",
+		},
+		gateway: {
+			issuer: "internal",
+			tokenFile: join(dir, "token"),
+			debounceMs: 1,
+			probe: async () => null,
+		},
+		desktop: { svcAuth: { socket: check } },
+		appLogin: { socket: signIn },
+	});
+	await app.ready();
+}
+
+interface Answer {
+	status: number;
+	headers: Record<string, any>;
+	body: string;
+}
+
+function via(
+	socketPath: string,
+	path: string,
+	headers: Record<string, string>,
+): Promise<Answer> {
+	return new Promise((resolve, reject) => {
+		const req = request({ socketPath, path, headers }, (res) => {
+			let body = "";
+			res.on("data", (c) => {
+				body += c;
+			});
+			res.on("end", () =>
+				resolve({ status: res.statusCode ?? 0, headers: res.headers, body }),
+			);
+		});
+		req.on("error", reject);
+		req.end();
+	});
+}
+
+const NAVIGATE = {
+	"sec-fetch-mode": "navigate",
+	"sec-fetch-dest": "document",
+	"x-forwarded-for": "192.168.1.50",
+};
+const atCheck = (cookie?: string, path = "/check") =>
+	via(check, path, {
+		...NAVIGATE,
+		"x-neo-listener": "svc-auth",
+		"x-forwarded-host": APP,
+		"x-forwarded-method": "GET",
+		"x-forwarded-upgrade": "",
+		"x-forwarded-uri": "/albums?x=1",
+		...(cookie ? { cookie } : {}),
+	});
+const atSignIn = (path: string, cookie?: string) =>
+	via(signIn, path, {
+		...NAVIGATE,
+		host: LOGIN,
+		"x-neo-listener": "app-login",
+		...(cookie ? { cookie } : {}),
+	});
+
+const cookiesOf = (answer: Answer): string =>
+	[answer.headers["set-cookie"] ?? []]
+		.flat()
+		.filter((line: string) => !/Max-Age=0/.test(line))
+		.map((line: string) => line.split(";")[0])
+		.join("; ");
+const pathOf = (answer: Answer) => {
+	const url = new URL(String(answer.headers.location));
+	return `${url.pathname}${url.search}`;
+};
+
+const loadedRoutes = async () => {
+	const caddy = host.caddy as MockCaddy;
+	for (let i = 0; i < 200; i++) {
+		const config = (await caddy.config()) as any;
+		const routes = config?.apps?.http?.servers?.internal?.routes;
+		if (routes) return routes as any[];
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	throw new Error("the gateway loaded no configuration");
+};
+
+describe("with the feature app-login and no desktop", () => {
+	test("one sign-in goes through both sockets and the panel, and the app is told who it was", async () => {
+		await start(["home", "gateway", "app-login"]);
+		const session = sessionOn(db, "lan", T0);
+
+		const first = await atCheck();
+		expect(first.status).toBe(302);
+		expect(String(first.headers.location)).toMatch(
+			new RegExp(`^https://${LOGIN}/start\\?app=`),
+		);
+		const binding = cookiesOf(first);
+		const asked = await atSignIn(pathOf(first));
+		expect(asked.status).toBe(200);
+		expect(asked.body).toContain("Sign in to open Immich");
+
+		const state = new URL(String(first.headers.location)).searchParams.get(
+			"app",
+		);
+		const hop = await atSignIn(`/continue?app=${state}`);
+		expect(String(hop.headers.location)).toMatch(
+			new RegExp(`^https://${PANEL}/app-login/confirm\\?hop=`),
+		);
+		const confirmed = await (app as FastifyInstance).inject({
+			url: pathOf(hop),
+			remoteAddress: "127.0.0.1",
+			headers: {
+				...NAVIGATE,
+				host: PANEL,
+				"x-forwarded-proto": "https",
+				// over https only the `__Host-` name counts
+				cookie: `__Host-${session.cookie}`,
+			},
+		});
+		expect(confirmed.statusCode, confirmed.body).toBe(303);
+		const back = new URL(String(confirmed.headers.location));
+		const returned = await atSignIn(
+			`${back.pathname}${back.search}`,
+			cookiesOf(hop),
+		);
+		expect(returned.status, returned.body).toBe(303);
+		const done = await via(check, pathOf(returned), {
+			...NAVIGATE,
+			"x-neo-listener": "svc-auth",
+			"x-forwarded-host": APP,
+			cookie: binding,
+		});
+		expect(done.status, done.body).toBe(303);
+		expect(done.headers.location).toBe("/albums?x=1");
+
+		const passed = await atCheck(cookiesOf(done));
+		expect(passed.status).toBe(204);
+		expect(passed.headers["remote-user"]).toBe("owner");
+		expect(passed.headers["remote-groups"]).toBe("owner");
+	}, 30_000);
+
+	test("the gateway serves the sign-in host and guards the app", async () => {
+		await start(["home", "gateway", "app-login"]);
+		const routes = await loadedRoutes();
+		const byHost = (name: string) =>
+			routes.find((r) => r.match?.[0]?.host?.[0] === name);
+		expect(JSON.stringify(byHost(LOGIN))).toContain(`unix/${signIn}`);
+		expect(JSON.stringify(byHost(APP))).toContain("X-Forwarded-Uri");
+	}, 30_000);
+
+	test("/oidc is a 404", async () => {
+		await start(["home", "gateway", "app-login"]);
+		const answer = await (app as FastifyInstance).inject({
+			url: "/oidc/authorize",
+			headers: { host: "127.0.0.1:8080" },
+		});
+		expect(answer.statusCode).toBe(404);
+	}, 30_000);
+});
+
+describe("without the feature app-login", () => {
+	test("no sign-in socket, no route of a sign-in host, no hop, and a login address stays closed", async () => {
+		await start(["home", "gateway", "desktop", "desktop.services"]);
+		expect(existsSync(signIn)).toBe(false);
+		const routes = await loadedRoutes();
+		expect(JSON.stringify(routes)).not.toContain(LOGIN);
+		const answer = await atCheck();
+		expect(answer.status).toBe(401);
+		expect(answer.headers.location).toBeUndefined();
+		const hop = await (app as FastifyInstance).inject({
+			url: "/app-login/confirm?hop=x",
+			headers: { host: "127.0.0.1:8080" },
+		});
+		expect(hop.statusCode).toBe(404);
+	}, 30_000);
+});

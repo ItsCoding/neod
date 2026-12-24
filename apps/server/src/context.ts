@@ -424,6 +424,8 @@ export interface AppDeps {
 	metrics?: MetricsService;
 	/** The gateway's environment (issuer, token file, Cloudflare API); the defaults are production's. */
 	gateway?: GatewayOptions;
+	/** `NEO_APP_LOGIN_SOCKET`: the socket of the sign-in host (feature `app-login`); without it none is started. */
+	appLogin?: { socket: string };
 	/** The Desktop view: the service-auth listener Caddy asks for every request of a desktop-only app, and test seams. */
 	desktop?: {
 		/** `NEO_SVC_AUTH_SOCKET`; without it no listener is started (tests call the service directly). */
