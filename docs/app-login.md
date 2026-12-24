@@ -57,6 +57,8 @@ The gateway removes whatever a visitor sends under these names himself, in every
   nothing else reaches them.
 - **Other containers.** Containers on this server that share the proxy network with an app reach it without passing neod, and
   could send these headers themselves. Tell an app who signed in only if you trust what runs next to it.
+- **Public names are their own door.** A public name of the same app does not ask for this sign-in; who may use it is set
+  where the public name is.
 - **neod must be running.** While it is down, addresses with sign-in are closed.
 - **Many cookies.** Apps on neighbouring names can set cookies for the whole zone. On your home network and Tailscale the
   panel and the sign-in address take up to 64 KiB of request headers; past that they answer with a page that removes neod's
