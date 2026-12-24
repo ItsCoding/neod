@@ -6,6 +6,7 @@ import {
 	boxRefusalStatus,
 	boxRefusalText,
 	boxStackRules,
+	boxWrittenRules,
 } from "./box-rules.js";
 
 // What a stack on another box may use (D8 as the owner answered it): everything box 1 allows that stays in the stack's own folder
@@ -206,6 +207,25 @@ describe("boxStackRules", () => {
 		expect(boxRefusalFrom("refused:everything:app")).toBeNull();
 		expect(boxRefusalFrom("refused:build:a b\nc")).toBeNull();
 		expect(boxRefusalFrom("something else")).toBeNull();
+	});
+});
+
+// (neod's own reading of the file refuses these with its sentence; reading them here would keep the server busy)
+describe("a text neod does not read as YAML is not read for the rules either", () => {
+	const include = "include: [a.yaml]\n";
+
+	test("an include in an ordinary text is found", () => {
+		expect(boxWrittenRules(DIR, include).map((r) => r.code)).toHaveLength(1);
+	});
+
+	test.each([
+		["larger than neod reads", `${include}# ${"x".repeat(512 * 1024)}\n`],
+		[
+			"one that merges stand for too much in",
+			`${include}x-a: &a\n${Array.from({ length: 3000 }, (_, i) => `  k${i}: 1\n`).join("")}x-b:\n${Array.from({ length: 90 }, (_, i) => `  s${i}: {<<: *a}\n`).join("")}`,
+		],
+	])("%s", (_what, text) => {
+		expect(boxWrittenRules(DIR, text)).toEqual([]);
 	});
 });
 

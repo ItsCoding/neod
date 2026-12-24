@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { ComposeModel } from "@neo/host";
 import { isLocalImageRef } from "@neo/shared";
-import { parse as parseYaml } from "yaml";
+import { composeYaml, MAX_YAML } from "./compose-yaml.js";
 import { isInside } from "./layout.js";
 
 // What a stack on another box may use (second-box phase 3, D8, as the owner answered question 1 on 2026-12-23): everything this
@@ -81,18 +81,12 @@ function fileSources(model: Obj): string[] {
 }
 
 function written(text: string | undefined): Obj {
-	if (text === undefined) return {};
-	try {
-		// `<<` merge keys as Compose reads them; a duplicate key is Compose's to refuse (the check is quadratic)
-		const doc = parseYaml(text, {
-			merge: true,
-			uniqueKeys: false,
-			prettyErrors: false,
-		});
-		return isObj(doc) ? doc : {};
-	} catch {
-		return {};
-	}
+	// (what neod does not read as YAML its own walk of the file refuses; reading it here would keep the server busy)
+	if (text === undefined || text.length > MAX_YAML) return {};
+	const read = composeYaml(text);
+	if ("why" in read || read.docs.length !== 1) return {};
+	const [doc] = read.docs;
+	return isObj(doc) ? doc : {};
 }
 
 /**
