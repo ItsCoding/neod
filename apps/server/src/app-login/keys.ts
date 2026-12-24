@@ -16,6 +16,8 @@ import type { SecretStore } from "../secrets/store.js";
 // private half is sealed in the secret store. Which key signs is read from the table at every call, because the command line
 // changes keys in the same database; only an opened key is kept in memory, by its id.
 
+/** Where the sign-in host lists the public keys. */
+export const KEYS_PATH = "/.well-known/jwks.json";
 export const PASS_KEY_PREFIX = "app-login/pass-key/";
 /** A new key is listed this long before it signs, so that apps have fetched it by then. */
 export const PASS_KEY_OVERLAP_MS = 60 * 60_000;

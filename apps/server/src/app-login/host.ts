@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 import fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { headerLimit } from "../header-limit.js";
+import { KEYS_PATH } from "./keys.js";
 import {
 	askPage,
 	expiredPage,
@@ -44,8 +45,8 @@ const redirect = (reply: FastifyReply, location: string, cookies: string[]) =>
 		.send();
 
 /**
- * The sign-in host, `login.<zone>`: an application of its own on a Unix socket of its own, with `/start`, `/continue` and
- * `/back` and nothing else. Nothing of the panel is registered here. It keeps no sign-in of the owner: whoever the owner is,
+ * The sign-in host, `login.<zone>`: an application of its own on a Unix socket of its own, with `/start`, `/continue`,
+ * `/back` and the public keys of the pass, and nothing else. Nothing of the panel is registered here. It keeps no sign-in of the owner: whoever the owner is,
  * is asked at the panel every time.
  */
 export async function createSignInApp(
@@ -181,6 +182,13 @@ export async function createSignInApp(
 			`https://${signIn.host}/.well-known/neo-login/callback?state=${hop.state}&code=${code}`,
 			own ? [clearCookie(cookie)] : [],
 		);
+	});
+
+	// What an app checks the pass with: public keys, for whoever asks. An app fetches it, so no navigation is asked for.
+	app.get(KEYS_PATH, async (_request, reply) => {
+		// so that a fetch before the first sign-in finds a key already
+		await state.passKeys.signing();
+		return reply.type("application/json").send(state.passKeys.published());
 	});
 
 	app.setNotFoundHandler((_request, reply) =>

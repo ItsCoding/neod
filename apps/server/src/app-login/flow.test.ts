@@ -1075,3 +1075,45 @@ describe("what is written down", () => {
 		).toHaveLength(1);
 	});
 });
+
+describe("the public keys", () => {
+	const JWKS = "/.well-known/jwks.json";
+
+	test("are served on the sign-in host to anyone who asks, as public keys only", async () => {
+		const w = await world();
+		const answer = await w
+			.browser({ signedIn: false })
+			.request(`https://${LOGIN}${JWKS}`);
+		expect(answer.status).toBe(200);
+		expect(String(answer.headers["content-type"])).toMatch(
+			/^application\/json/,
+		);
+		expect(answer.headers["set-cookie"]).toBeUndefined();
+		const { keys } = JSON.parse(answer.body);
+		expect(keys).toHaveLength(1);
+		expect(keys[0]).not.toHaveProperty("d");
+		expect(keys).toEqual(w.passKeys.published().keys);
+	});
+
+	test("are served nowhere else", async () => {
+		const w = await world();
+		const browser = w.browser();
+		const panel = await browser.request(`https://${PANEL}${JWKS}`);
+		expect(panel.status === 200 && panel.body.includes('"keys"')).toBe(false);
+		const app = await browser.request(appUrl(JWKS));
+		expect(app.body).not.toContain('"keys"');
+		expect(app.status).toBe(302);
+	});
+
+	test("need the sign-in host's name", async () => {
+		const w = await world();
+		const answer = await w.doors.signIn.inject({
+			url: JWKS,
+			headers: {
+				host: "other.lab.example.net",
+				"x-neo-listener": "app-login",
+			},
+		});
+		expect(answer.statusCode).toBe(421);
+	});
+});

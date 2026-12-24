@@ -64,6 +64,7 @@ import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
 import { appLoginAttention } from "./app-login/attention.js";
+import { createPassKeys } from "./app-login/keys.js";
 import { createAppLogin } from "./app-login/wiring.js";
 import { startIdleSweep } from "./apps/idle.js";
 import { createAppOffload, startOffloadSweep } from "./apps/offload.js";
@@ -2304,7 +2305,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			headers: IncomingHttpHeaders,
 			ip: string | undefined,
 		) => forceNetwork?.(headers) ?? accessService.classify(ip, "main");
-		const appLogin = appLoginOn
+		const passKeys = appLoginOn
+			? createPassKeys(deps.db, secrets, deps.clock)
+			: undefined;
+		const appLogin = passKeys
 			? createAppLogin({
 					db: deps.db,
 					clock: deps.clock,
@@ -2314,6 +2318,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					isLive: (id) => deps.auth.isActive(id),
 					session: (cookie, network) => deps.auth.validate(cookie, network),
 					network: networkOfHeaders,
+					passKeys,
 				})
 			: undefined;
 		if (appLogin) {

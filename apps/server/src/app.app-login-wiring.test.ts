@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -13,7 +14,7 @@ import { addStack } from "./app-login/test-harness.js";
 import { createAuth } from "./auth/sessions.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
-import { owner, setting } from "./db/schema.js";
+import { appPassKey, owner, setting } from "./db/schema.js";
 import { RouteStore } from "./gateway/routes.js";
 
 // `createApp` with the feature `app-login` and without the desktop: the two sockets, the panel's side of the hop, the
@@ -94,6 +95,7 @@ async function start(features: string[]) {
 		auth: createAuth(db, { now: () => T0 }),
 		host,
 		clock: () => T0,
+		dataKey: randomBytes(32),
 		config: {
 			port: 8080,
 			origins: ["http://127.0.0.1:8080"],
@@ -272,5 +274,18 @@ describe("without the feature app-login", () => {
 			headers: { host: "127.0.0.1:8080" },
 		});
 		expect(hop.statusCode).toBe(404);
+	}, 30_000);
+
+	test("without the feature there are no keys and none are made", async () => {
+		await start(["home", "gateway", "desktop", "desktop.services"]);
+		await atCheck();
+		const panel = await (app as FastifyInstance).inject({
+			url: "/.well-known/jwks.json",
+			headers: { host: "127.0.0.1:8080" },
+		});
+		expect(panel.statusCode === 200 && panel.body.includes('"keys"')).toBe(
+			false,
+		);
+		expect(db.select().from(appPassKey).all()).toEqual([]);
 	}, 30_000);
 });

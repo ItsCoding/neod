@@ -15,6 +15,7 @@ import type { ServiceGrants } from "../desktop/grants.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { clientOf, type LoginClient } from "./clients.js";
 import { Codes } from "./codes.js";
+import type { PassKeys } from "./keys.js";
 import { Pending } from "./pending.js";
 
 // What the three doors of a sign-in share: the pending sign-ins, the codes, and the few questions they ask the database.
@@ -38,6 +39,8 @@ export interface AppLoginDeps {
 	) => { id: string; tokenId?: string } | null;
 	/** The network a request that came through Caddy was made from. */
 	network: (headers: IncomingHttpHeaders, ip: string | undefined) => Network;
+	/** The keys that sign the pass an app is told who signed in with. */
+	passKeys: PassKeys;
 }
 
 /** A sign-in that an app's host started; its id is the `state` of the way. */

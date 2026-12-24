@@ -16,7 +16,9 @@ import { appPerson, loginDevice, owner, session, stack } from "../db/schema.js";
 import { ServiceGrants } from "../desktop/grants.js";
 import { createServiceAuthApp } from "../desktop/listener.js";
 import { CHECK_PATH } from "../gateway/caddy-config.js";
+import { SecretStore } from "../secrets/store.js";
 import { saveClient } from "./clients.js";
+import { createPassKeys } from "./keys.js";
 import { createAppLogin } from "./wiring.js";
 
 // A small world for the sign-in to apps: the three doors Caddy leads to (the check and the app host's own paths, the
@@ -123,7 +125,11 @@ export function addStack(db: Db, id: string): void {
 		.run();
 }
 
-export async function createWorld(cleanup: Array<() => unknown>) {
+/** `vaultKey: false`: a server without `secret.key`. */
+export async function createWorld(
+	cleanup: Array<() => unknown>,
+	options: { vaultKey?: boolean } = {},
+) {
 	const db: Db = openDb(":memory:");
 	cleanup.push(() => db.$client.close());
 	runMigrations(db);
@@ -160,6 +166,13 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 		}),
 	};
 
+	const secrets = new SecretStore(
+		db,
+		options.vaultKey === false ? undefined : randomBytes(32),
+		() => clock.now,
+	);
+	const passKeys = createPassKeys(db, secrets, () => clock.now);
+
 	const network = (
 		_headers: IncomingHttpHeaders,
 		ip: string | undefined,
@@ -189,6 +202,7 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 			isLive: (id) => auth.isActive(id),
 			session: (cookie, at) => auth.validate(cookie, at),
 			network,
+			passKeys,
 		});
 		const listener = await createServiceAuthApp({
 			grants,
@@ -214,6 +228,7 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 		clock,
 		auth,
 		clients,
+		passKeys,
 		get doors() {
 			return doors;
 		},
