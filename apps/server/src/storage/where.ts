@@ -81,7 +81,8 @@ export interface WhereDeps {
 		hostname?: () => string;
 	};
 	machines?: {
-		list(): Promise<({ name: string } & MachinePaths)[]>;
+		/** `uuid`: what a backup schedule is kept under. Without it, no schedule is taken for one of a deleted machine. */
+		list(): Promise<({ name: string; uuid?: string } & MachinePaths)[]>;
 	};
 	/** The containers of this server and of the second computer (`folderUses` only); absent without Docker. */
 	containers?: {
@@ -282,7 +283,13 @@ const inside = (root: string, path: string): boolean =>
 /** Every place a path is written, with whose it is. */
 async function collect(
 	deps: WhereDeps,
-	{ stackFiles = true } = {},
+	{
+		stackFiles = true,
+		onMachines,
+	}: {
+		stackFiles?: boolean;
+		onMachines?: (list: { uuid?: string }[]) => void;
+	} = {},
 ): Promise<Found[]> {
 	const found: Found[] = [];
 	const configured = new Set<string>(
@@ -698,6 +705,17 @@ async function collect(
 			["compose", layout.composeFile, "compose.yaml"],
 			["env", layout.dotEnv, ".env"],
 		] as const) {
+			// Looked at first, one link after the other: the read below is synchronous, and a link into a share that went
+			// silent would hold up the whole server.
+			const at = await walk(file, {
+				disk: (path) => path,
+				avoid: deps.avoid ?? [],
+				ms: LOOK_MS,
+			});
+			if (at.type === "silent" || at.type === "avoided") {
+				broken(user, where, s.name, field);
+				continue;
+			}
 			let text: string | null;
 			try {
 				text = readStackFile(file, {
@@ -722,9 +740,10 @@ async function collect(
 
 	// ---- libvirt disks ----
 	if (deps.machines) {
-		let list: ({ name: string } & MachinePaths)[] | null = null;
+		let list: ({ name: string; uuid?: string } & MachinePaths)[] | null = null;
 		try {
 			list = await deps.machines.list();
+			onMachines?.(list);
 		} catch {
 			broken(
 				{ type: "machine", name: "Machines" },
@@ -1116,7 +1135,15 @@ export async function usedFolders(deps: WhereDeps): Promise<UsedFolder[]> {
 		});
 
 	// everything that is written somewhere
-	for (const found of await collect(deps)) {
+	/** The machines of this server that exist, when that can be told. */
+	let machines: Set<string> | null = null;
+	const written = await collect(deps, {
+		onMachines: (list) => {
+			if (list.every((m) => m.uuid))
+				machines = new Set(list.map((m) => m.uuid as string));
+		},
+	});
+	for (const found of written) {
 		if (found.ref.unreadable) continue;
 		// a share's own mount point is not a folder somebody uses
 		if (found.ref.where === "table" && found.ref.key.startsWith("nas_mount:"))
@@ -1133,7 +1160,7 @@ export async function usedFolders(deps: WhereDeps): Promise<UsedFolder[]> {
 
 	const disk = deps.disk ?? new DiskStore(deps.db);
 	const sizes = await sizesOf(disk, [...entries.keys()]);
-	const cover = coverageOf(deps, env.stacksRoot);
+	const cover = coverageOf(deps, machines);
 
 	const out: UsedFolder[] = [];
 	for (const e of entries.values()) {
@@ -1233,15 +1260,28 @@ async function sizesOf(
  *   - a folder backup copies what it lists, without its excludes, neod's own folders, Docker's data and mounted shares and
  *     drives (`folders/jobs.ts`). A drive the owner mounted below a listed folder by hand is not seen here;
  *   - the backup of neod copies all of `/srv/stacks` and parts of `/var/lib/neo` and `/etc/neo` (`neo-self/paths.ts`);
- *   - the backup of a stack copies its project folder, one of those below `/srv/stacks`;
+ *   - the backup of a stack copies its project folder, one of those below `/srv/stacks` unless it was made from a folder;
  *   - the backup of a machine copies its disks and definition, not the other files below `/var/lib/libvirt`.
- * Without a repository only machines are backed up. A folder that only holds backups is in none; anything else is not known.
+ * Without a repository only machines are backed up. A folder that only holds backups is in none; anything else is not known,
+ * and so is a folder that a folder backup leaves out while a stack or a machine uses it: their own backups may hold it.
  */
 function coverageOf(
 	deps: WhereDeps,
-	stacksRoot: string,
+	machines: ReadonlySet<string> | null,
 ): (path: string, fixed: boolean, users: UsedFolder["users"]) => BackedUp {
 	const { db } = deps;
+	const stacksRoot = normal(deps.env.stacksRoot);
+	const ownFolderBelow = (s: typeof stack.$inferSelect): boolean => {
+		try {
+			const { projectDir } = stackLayout(
+				{ projects: deps.env.stacksRoot, state: deps.env.stacksState },
+				{ id: s.id, name: s.name, source: StackSource.parse(s.source) },
+			);
+			return inside(stacksRoot, normal(projectDir));
+		} catch {
+			return false;
+		}
+	};
 	const docker = readDockerBackup(db);
 	const items =
 		docker.target && docker.initialised
@@ -1291,6 +1331,7 @@ function coverageOf(
 					(s) =>
 						s.box === "local" &&
 						s.deployedRev !== null &&
+						ownFolderBelow(s) &&
 						stackBackupOn(docker, new ItemStore(db).overlay(s.id)) &&
 						stackBackupProjectDir(configs.get(s.id) ?? null),
 				);
@@ -1299,13 +1340,17 @@ function coverageOf(
 	const fixedHeld = (path: string): BackedUp => {
 		if (path === "/var/lib/neo" || path === "/etc/neo")
 			return neoOn ? "partly" : "no";
-		if (path === normal(stacksRoot)) return stacksHeld();
+		if (path === stacksRoot) return stacksHeld();
 		if (path === "/var/lib/libvirt") {
 			// a machine of the second computer has its disks there
 			const away = db.select().from(boxMachine).all();
 			return new BackupStore(db)
 				.enabledSchedules()
-				.some((m) => !away.some((box) => box.machines.includes(m.uuid)))
+				.some(
+					(m) =>
+						machines?.has(m.uuid) !== false &&
+						!away.some((box) => box.machines.includes(m.uuid)),
+				)
 				? "partly"
 				: "no";
 		}
@@ -1318,6 +1363,12 @@ function coverageOf(
 			const own = fixedHeld(path);
 			return own === "no" ? (held ?? "no") : own;
 		}
+		// the backup of the app or the machine that uses it may hold what a folder backup leaves out
+		if (
+			held === "no" &&
+			users.some((u) => u.type === "stack" || u.type === "machine")
+		)
+			return "unknown";
 		if (held) return held;
 		if (users.length > 0 && users.every((u) => u.type === "backup"))
 			return "no";

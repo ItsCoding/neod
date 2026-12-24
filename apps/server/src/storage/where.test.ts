@@ -3,6 +3,7 @@ import {
 	mkdtempSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -515,6 +516,26 @@ describe("pathRefs", () => {
 		]);
 	});
 
+	// A read through such a link holds the whole server when the share behind it went silent: it is looked at first.
+	test("a compose file that leads into a folder to be left alone is not opened", async () => {
+		const away = join(base, "home", "away");
+		mkdirSync(away, { recursive: true });
+		writeFileSync(join(away, "compose.yaml"), "x: /srv/data/behind\n");
+		seedStack("web", "aaaaaaaaaaaa");
+		symlinkSync(
+			join(away, "compose.yaml"),
+			join(base, "stacks", "web", "compose.yaml"),
+		);
+		const env = { ...deps().env, loginHome: join(base, "home") };
+		const read = await pathRefs(deps({ env }));
+		expect(read.map((r) => r.value)).toContain("/srv/data/behind");
+		const left = await pathRefs(deps({ env, avoid: [realpathSync(away)] }));
+		expect(left.map((r) => r.value)).not.toContain("/srv/data/behind");
+		expect(left.filter((r) => r.unreadable)).toEqual([
+			expect.objectContaining({ where: "compose", field: "compose.yaml" }),
+		]);
+	});
+
 	test("a machine list that fails is one unreadable reference", async () => {
 		const refs = await pathRefs(
 			deps({
@@ -838,6 +859,71 @@ describe("usedFolders", () => {
 			db.delete(boxMachine).run();
 			save(false);
 			expect(await held("/var/lib/libvirt")).toBe("no");
+		});
+
+		// A row of a schedule outlives its machine.
+		test("the schedule of a machine that was deleted holds nothing of the libvirt folder", async () => {
+			new BackupStore(db).saveSchedule(
+				"uuid-gone",
+				{
+					enabled: true,
+					at: "03:00",
+					days: [],
+					target: { mount: "nas", folder: "vms" },
+					encryptFirmware: false,
+					excludeDisks: [],
+				} as Parameters<BackupStore["saveSchedule"]>[1],
+				DEFAULT_DOCKER_BACKUP.retention,
+				1,
+			);
+			const libvirt = async (uuid: string) =>
+				(
+					await usedFolders(
+						deps({
+							machines: { list: async () => [{ uuid, name: "a", disks: [] }] },
+						}),
+					)
+				).find((f) => f.path === "/var/lib/libvirt")?.backedUp;
+			expect(await libvirt("uuid-gone")).toBe("partly");
+			expect(await libvirt("uuid-other")).toBe("no");
+		});
+
+		test("a stack made from a folder elsewhere holds nothing of the stacks folder", async () => {
+			repository(true);
+			neod(false);
+			deployed("web", "aaaaaaaaaaaa");
+			db.update(stack)
+				.set({
+					sourceKind: "directory",
+					source: {
+						kind: "directory",
+						path: "/srv/elsewhere/web",
+						composeFile: "compose.yaml",
+					},
+				})
+				.run();
+			expect(await held(join(base, "stacks"))).toBe("no");
+		});
+
+		// The backup of the app or the machine may hold what the folder backup leaves out.
+		test("a folder left out by its name is not said to be in no backup while an app or a machine uses it", async () => {
+			repository(true);
+			neod(false);
+			await addFolderBackup(db, "Home", ["/home/user"], ["appdata", "vms"]);
+			seedStack("web", "aaaaaaaaaaaa", "volumes:\n  - /home/user/appdata:/d\n");
+			const folders = await usedFolders(
+				deps({
+					machines: {
+						list: async () => [
+							{ name: "vm1", disks: ["/home/user/vms/a.qcow2"] },
+						],
+					},
+				}),
+			);
+			const of = (path: string) =>
+				folders.find((f) => f.path === path)?.backedUp;
+			expect(of("/home/user/appdata")).toBe("unknown");
+			expect(of("/home/user/vms")).toBe("unknown");
 		});
 
 		test("a folder backup that leaves something out holds a part", async () => {
