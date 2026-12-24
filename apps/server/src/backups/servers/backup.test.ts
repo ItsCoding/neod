@@ -1578,11 +1578,11 @@ describe("a backup of your own and the schedule", () => {
 });
 
 describe("a Folders item says when its newest backup does not hold a picked folder", () => {
-	const set = (item: string, paths: string[]) =>
+	const set = (item: string, paths: string[], excludes: string[] = []) =>
 		t.items.setConfig(item, {
 			kind: "server-folders",
 			paths,
-			excludes: [],
+			excludes,
 		} as never);
 
 	test("a folder added after the last backup, until the next one; one inside a held folder is held", async () => {
@@ -1595,6 +1595,16 @@ describe("a Folders item says when its newest backup does not hold a picked fold
 		});
 		await t.backup(item);
 		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("with excludes nothing around holds a folder: a pattern may have left it out", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await t.backup(item);
+		await set(item, ["/data/coolify", "/data/coolify/inside"], ["inside"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify/inside"],
+		});
 	});
 
 	test("after a backup by a neod that does not keep the list, nothing is claimed", async () => {
