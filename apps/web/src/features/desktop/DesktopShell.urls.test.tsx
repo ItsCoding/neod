@@ -1,5 +1,6 @@
 import { defaultDesktopPrefs } from "@neo/shared";
 import {
+	act,
 	cleanup,
 	fireEvent,
 	screen,
@@ -403,5 +404,41 @@ describe("DesktopShell: onLocationChange", () => {
 		await waitFor(() =>
 			expect(onLocationChange).toHaveBeenLastCalledWith("/home?range=24h"),
 		);
+	});
+});
+
+describe("DesktopShell: the address and several desktops", () => {
+	const two = () => {
+		const controller = testController({ pins: [] });
+		controller.open({
+			app: "home",
+			key: "home",
+			href: "/home",
+			title: "Overview",
+		});
+		controller.store.dispatch({ type: "addDesk", go: true });
+		return controller;
+	};
+
+	it("opening the start app never moves the view to the desktop that has it", async () => {
+		const controller = two();
+		renderShell({}, controller);
+		await waitFor(() => expect(windows(controller)).toHaveLength(1));
+		expect(controller.store.getState().desk).toBe(2);
+		expect(controller.store.getState().focused).toBeNull();
+	});
+
+	it("names no page of another desktop, so a reload stays where the owner is", async () => {
+		const onLocationChange = vi.fn();
+		const controller = two();
+		controller.store.dispatch({ type: "gotoDesk", desk: 1 });
+		renderShell({ onLocationChange, initialOpen: "/home" }, controller);
+		await waitFor(() =>
+			expect(onLocationChange).toHaveBeenLastCalledWith("/home"),
+		);
+		act(() => controller.store.dispatch({ type: "gotoDesk", desk: 2 }));
+		expect(onLocationChange).toHaveBeenLastCalledWith("/");
+		act(() => controller.store.dispatch({ type: "gotoDesk", desk: 1 }));
+		expect(onLocationChange).toHaveBeenLastCalledWith("/home");
 	});
 });

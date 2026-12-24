@@ -9,10 +9,12 @@ import { focusedWindow } from "./actions";
 import { Clock } from "./Clock";
 import { useController, useOpenHref, useWindowTitles } from "./context";
 import { DesktopMenu } from "./DesktopMenu";
+import { deskNumber } from "./desk-model";
 import { openApp } from "./dock-model";
 import { type ProjectLinkId, projectLinks } from "./project-links";
 import type { AppDef } from "./registry";
-import { chordLabel, modLabel } from "./shortcut-labels";
+import { chordLabel, modifiers, modLabel } from "./shortcut-labels";
+import { halveWindow } from "./snap-actions";
 import { useChromeState } from "./store";
 import type { WinId } from "./types";
 
@@ -82,8 +84,11 @@ export function MenuBar({
 			if (!(await controller.requestClose(id))) return;
 		}
 	};
+	// "Close others" and "Close all" mean the windows in sight, not those of other desktops.
+	const here = windows.filter((win) => win.desk === state.desk);
+	const onThis = state.desks.length > 1 ? " on this desktop" : "";
 	const others = current
-		? windows.filter((win) => win.id !== current.id).map((win) => win.id)
+		? here.filter((win) => win.id !== current.id).map((win) => win.id)
 		: [];
 
 	const neoItems: MenuItem[] = [
@@ -139,20 +144,16 @@ export function MenuBar({
 				current && store.dispatch({ type: "toggleMaximize", id: current.id }),
 		},
 		{
-			label: "Tile left",
+			label: "Left half",
 			kbd: chordLabel("←"),
 			disabled: !current,
-			onSelect: () =>
-				current &&
-				store.dispatch({ type: "tile", id: current.id, zone: "left" }),
+			onSelect: () => current && halveWindow(controller, current.id, "left"),
 		},
 		{
-			label: "Tile right",
+			label: "Right half",
 			kbd: chordLabel("→"),
 			disabled: !current,
-			onSelect: () =>
-				current &&
-				store.dispatch({ type: "tile", id: current.id, zone: "right" }),
+			onSelect: () => current && halveWindow(controller, current.id, "right"),
 		},
 		{
 			label: current?.chromeless ? "Exit fill" : "Fill window",
@@ -172,21 +173,33 @@ export function MenuBar({
 		},
 		{ divider: true as const },
 		{
-			label: "Close others",
+			label: `Close others${onThis}`,
 			disabled: others.length === 0,
 			onSelect: () => void closeAll(others),
 		},
 		{
-			label: "Close all",
-			disabled: windows.length === 0,
-			onSelect: () => void closeAll(windows.map((win) => win.id)),
+			label: `Close all${onThis}`,
+			disabled: here.length === 0,
+			onSelect: () => void closeAll(here.map((win) => win.id)),
+		},
+		{ divider: true as const },
+		{
+			label: "All desktops",
+			icon: "grid",
+			kbd: `${modifiers().alt} ↑`,
+			onSelect: () => controller.overview.set(true),
 		},
 		...(windows.length > 0
 			? [
 					{ divider: true as const },
 					...windows.map((win) => ({
 						label: titles.title(win),
-						right: win.state === "minimized" ? "minimized" : undefined,
+						right:
+							win.desk !== state.desk
+								? `Desktop ${deskNumber(state, win.desk)}`
+								: win.state === "minimized"
+									? "minimized"
+									: undefined,
 						checked: state.focused === win.id,
 						onSelect: () => store.dispatch({ type: "focus", id: win.id }),
 					})),

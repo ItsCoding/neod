@@ -4,7 +4,7 @@ import {
 	clampRect,
 	pickUpRect,
 	resizeRect,
-	zoneAt,
+	snapAt,
 	zoneRect,
 } from "./geometry";
 import type { Rect } from "./types";
@@ -132,47 +132,58 @@ describe("zoneRect", () => {
 	});
 });
 
-describe("zoneAt", () => {
+describe("snapAt", () => {
+	const quarter = (index: number) => ({
+		kind: "place",
+		layout: "quarters",
+		index,
+	});
+	const half = (index: number) => ({ kind: "place", layout: "halves", index });
+
 	it("returns null away from the edges", () => {
-		expect(zoneAt({ x: 600, y: 300 }, area)).toBeNull();
-		expect(zoneAt({ x: 9, y: 300 }, area)).toBeNull();
+		expect(snapAt({ x: 600, y: 300 }, area)).toBeNull();
+		expect(snapAt({ x: 9, y: 300 }, area)).toBeNull();
 	});
 
 	it("maps the side edges to halves", () => {
-		expect(zoneAt({ x: 0, y: 300 }, area)).toBe("left");
-		expect(zoneAt({ x: 1199, y: 300 }, area)).toBe("right");
-		expect(zoneAt({ x: 8, y: 300 }, area)).toBe("left");
+		expect(snapAt({ x: 0, y: 300 }, area)).toEqual(half(0));
+		expect(snapAt({ x: 1199, y: 300 }, area)).toEqual(half(1));
+		expect(snapAt({ x: 8, y: 300 }, area)).toEqual(half(0));
 	});
 
 	it("maps the top edge to maximize", () => {
-		expect(zoneAt({ x: 600, y: 0 }, area)).toBe("max");
-		expect(zoneAt({ x: 600, y: 8 }, area)).toBe("max");
+		expect(snapAt({ x: 600, y: 0 }, area)).toEqual({ kind: "max" });
+		expect(snapAt({ x: 600, y: 8 }, area)).toEqual({ kind: "max" });
 	});
 
 	it("maps the corners to quarters", () => {
-		expect(zoneAt({ x: 0, y: 10 }, area)).toBe("tl");
-		expect(zoneAt({ x: 1199, y: 10 }, area)).toBe("tr");
-		expect(zoneAt({ x: 5, y: 699 }, area)).toBe("bl");
-		expect(zoneAt({ x: 1195, y: 699 }, area)).toBe("br");
-		expect(zoneAt({ x: 20, y: 0 }, area)).toBe("tl");
+		expect(snapAt({ x: 0, y: 10 }, area)).toEqual(quarter(0));
+		expect(snapAt({ x: 1199, y: 10 }, area)).toEqual(quarter(1));
+		expect(snapAt({ x: 5, y: 699 }, area)).toEqual(quarter(2));
+		expect(snapAt({ x: 1195, y: 699 }, area)).toEqual(quarter(3));
+		expect(snapAt({ x: 20, y: 0 }, area)).toEqual(quarter(0));
 	});
 
-	it("ignores the bottom edge away from the corners", () => {
-		expect(zoneAt({ x: 600, y: 699 }, area)).toBeNull();
+	it("ignores the bottom edge where a third would be too narrow", () => {
+		expect(snapAt({ x: 600, y: 699 }, area)).toBeNull();
 	});
 
-	it("turns quarters into halves when they are off", () => {
-		expect(zoneAt({ x: 0, y: 10 }, area, { quarters: false })).toBe("left");
-		expect(zoneAt({ x: 20, y: 0 }, area, { quarters: false })).toBe("max");
-	});
-
-	it("uses the given threshold", () => {
-		expect(zoneAt({ x: 20, y: 300 }, area, { threshold: 24 })).toBe("left");
-		expect(zoneAt({ x: 20, y: 300 }, area, { threshold: 4 })).toBeNull();
+	it("gives a third along the bottom of a wide desktop", () => {
+		const wide: Rect = { x: 0, y: 0, w: 1800, h: 900 };
+		for (const [x, index] of [
+			[300, 0],
+			[900, 1],
+			[1500, 2],
+		] as const)
+			expect(snapAt({ x, y: 899 }, wide)).toEqual({
+				kind: "place",
+				layout: "thirds",
+				index,
+			});
 	});
 
 	it("counts the pointer outside the area as touching the edge", () => {
-		expect(zoneAt({ x: -30, y: 300 }, area)).toBe("left");
+		expect(snapAt({ x: -30, y: 300 }, area)).toEqual(half(0));
 	});
 });
 

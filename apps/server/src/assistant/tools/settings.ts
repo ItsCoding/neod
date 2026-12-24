@@ -347,7 +347,21 @@ const DesktopPrefsPatch = z.strictObject({
 		),
 	accent: AccentId.optional(),
 	animations: z.enum(["full", "reduced", "off"]).optional(),
-	snapping: SnappingPrefs.partial().optional(),
+	// The stored preferences still hold two retired settings (see `SnappingPrefs`); the tool must not say it saved one.
+	snapping: z
+		.strictObject(
+			{ enabled: SnappingPrefs.shape.enabled.optional() },
+			{
+				error: (issue) =>
+					issue.code === "unrecognized_keys"
+						? "Only enabled can be set. The quarters switch and the snap distance are gone: quarters are always offered."
+						: undefined,
+			},
+		)
+		.optional()
+		.describe(
+			"Window snapping on or off. There is no quarters switch and no snap distance any more.",
+		),
 	startApp: z
 		.enum(["home", "last"])
 		.optional()

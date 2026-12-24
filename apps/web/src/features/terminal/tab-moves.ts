@@ -3,6 +3,7 @@ import { useToast } from "@/components/ui/toast";
 import { useOptionalController } from "@/features/desktop/context";
 import { newInstance } from "@/features/desktop/dock-model";
 import { pickUpRect } from "@/features/desktop/geometry";
+import { samePlace, ZONES } from "@/features/desktop/layouts";
 import type { Rect, TileZone, WinId } from "@/features/desktop/types";
 import { terminalHref } from "./href";
 import { useSessionTitles } from "./session-info";
@@ -125,7 +126,10 @@ export function useTabMoves(
 			if (opened === null) return false;
 			if (tiled) {
 				const mine = myId && controller.store.getState().windows[myId];
-				if (mine && !(mine.state === "tiled" && mine.tile === "left"))
+				if (
+					mine &&
+					!(mine.state === "tiled" && samePlace(mine.tile, ZONES.left))
+				)
 					tile(mine.id, "left");
 				tile(opened, "right");
 			}

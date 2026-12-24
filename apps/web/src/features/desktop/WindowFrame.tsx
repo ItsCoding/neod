@@ -25,13 +25,20 @@ import { sidebarShown } from "@/features/native/sidebar-model";
 import { coverUp } from "@/lib/signed-out";
 import { type WindowApi, WindowContext } from "@/lib/window";
 import { AppIcon } from "./AppIcon";
+import { FOCUS_EVENT } from "./arrow-focus";
 import { useController, useServiceIcon, useWindowTitles } from "./context";
 import { DesktopMenu } from "./DesktopMenu";
+import { moveItems } from "./desk-actions";
+import { deskOffset } from "./desk-model";
 import { toggleFrameFullscreen } from "./fullscreen";
+import { GreenButton } from "./GreenButton";
 import { type Edge, growRect } from "./geometry";
+import { isTyping } from "./keyboard";
+import { byKeys } from "./keyboard-home";
 import { KEY_STEP, KEY_STEP_BIG } from "./limits";
 import { startMove, startResize } from "./pointer";
 import { chordLabel } from "./shortcut-labels";
+import { halveWindow, openPicker } from "./snap-actions";
 import { useSignal, useStoreSelector } from "./store";
 import type { WinId } from "./types";
 import { WINDOW_BORDER } from "./WindowAppFrame";
@@ -73,13 +80,24 @@ export function WindowFrame({
 	const win = useStoreSelector(store, (s) => s.windows[id]);
 	const focused = useStoreSelector(store, (s) => s.focused === id);
 	const z = useStoreSelector(store, (s) => s.order.indexOf(id) + 1);
+	// How many desktops the window is from the shown one: 0 is on screen.
+	const away = useStoreSelector(store, (s) => {
+		const own = s.windows[id];
+		return own ? deskOffset(s, own) : 0;
+	});
 	const pageVisible = usePageVisible();
 	const titleId = useId();
 
 	const frameRef = useRef<HTMLElement | null>(null);
 	const bodyRef = useRef<HTMLDivElement | null>(null);
 	const lastFocus = useRef<HTMLElement | null>(null);
+	/** The title bar's button that has, or had, the keyboard for someone who uses the keys. */
+	const barFocus = useRef<HTMLElement | null>(null);
 	const focusBodyAfterMenu = useRef(false);
+	/** "Layouts…" of the window menu: the picker opens once the menu is closed, so the menu cannot take the focus back. */
+	const layoutsAfterMenu = useRef(false);
+	/** Alt+Space while typing: where the keyboard goes back to when the menu closes. */
+	const menuFrom = useRef<HTMLElement | null>(null);
 	const layerRef = useRef<HTMLElement | null>(null);
 	const guardMessage = useRef<string | null>(null);
 	const [closeAsk, setCloseAsk] = useState<{
@@ -91,7 +109,8 @@ export function WindowFrame({
 	const [keyMode, setKeyMode] = useState<KeyMode>(null);
 
 	const minimized = win?.state === "minimized";
-	const visible = !minimized && pageVisible;
+	// A window on another desktop stays mounted and pauses what a minimized one pauses.
+	const visible = !minimized && away === 0 && pageVisible;
 
 	// The window's overlay layer (M1b): dialogs, menus and tooltips of the page render into it and are modal to
 	// this window only. `ready` gates the content, `dialogOpen` makes the body inert.
@@ -193,13 +212,12 @@ export function WindowFrame({
 		});
 	};
 
-	// Focusing a window restores the element that had focus in it last. With a dialog open that is inside the
-	// dialog (the body is inert); otherwise a fresh window gets its body.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs on focus changes only; a dialog that opens in the focused window takes focus itself
-	useEffect(() => {
+	// Puts the keyboard into the window: the element that had it last. With a dialog open that is inside the dialog (the
+	// body is inert); a window that never had it gets its terminal, so it can be typed into at once, else its body.
+	const restoreFocus = () => {
 		const frame = frameRef.current;
-		if (!focused || !frame || frame.contains(document.activeElement)) return;
-		const last = lastFocus.current;
+		if (!frame) return;
+		const last = (byKeys() && barFocus.current) || lastFocus.current;
 		let target: HTMLElement | null | undefined =
 			last?.isConnected && frame.contains(last) ? last : null;
 		if (dialogOpen && !(target && layerRef.current?.contains(target))) {
@@ -210,13 +228,43 @@ export function WindowFrame({
 					"input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])",
 				) ?? dialog;
 		}
-		(target ?? bodyRef.current)?.focus({ preventScroll: true });
-		// Re-run on focus changes only: a dialog opening in the focused window is focused by the dialog itself.
+		target ??= frame.querySelector<HTMLElement>(".xterm-helper-textarea");
+		target?.focus({ preventScroll: true });
+		// A terminal behind its chat view takes no focus.
+		if (!frame.contains(document.activeElement))
+			bodyRef.current?.focus({ preventScroll: true });
+	};
+	const restoreFocusRef = useRef(restoreFocus);
+	restoreFocusRef.current = restoreFocus;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs on focus changes only; a dialog that opens in the focused window takes focus itself
+	useEffect(() => {
+		const frame = frameRef.current;
+		if (!focused || !frame || frame.contains(document.activeElement)) return;
+		// Switched by keyboard with the desktop numbers in the Dock: the keyboard stays there.
+		if (document.activeElement?.closest("[data-desk-switch]")) return;
+		restoreFocus();
 	}, [focused]);
+	// Whatever closes on top of the desktop (the overview, the offer) hands the keyboard back with this event.
+	useEffect(() => {
+		const frame = frameRef.current;
+		const restore = () => restoreFocusRef.current();
+		frame?.addEventListener(FOCUS_EVENT, restore);
+		return () => frame?.removeEventListener(FOCUS_EVENT, restore);
+	}, []);
 
 	const raise = () => {
-		if (store.getState().focused !== id) store.dispatch({ type: "focus", id });
+		const state = store.getState();
+		// A window out of sight never pulls the view to its desktop by itself.
+		if (state.windows[id]?.desk !== state.desk) return;
+		if (state.focused !== id) store.dispatch({ type: "focus", id });
 	};
+
+	// Move and Resize, and the window menu, end when the window leaves the screen: no key may act on it from elsewhere.
+	useEffect(() => {
+		if (away === 0) return;
+		setKeyMode(null);
+		setMenuOpen(false);
+	}, [away]);
 
 	const startKeyMode = (mode: Exclude<KeyMode, null>) => {
 		focusBodyAfterMenu.current = true;
@@ -276,6 +324,8 @@ export function WindowFrame({
 		// Alt+Space opens the window menu where the browser allows it.
 		if (event.altKey && event.code === "Space") {
 			event.preventDefault();
+			const target = event.target as HTMLElement;
+			menuFrom.current = isTyping(target) ? target : null;
 			setMenuOpen(true);
 		}
 	};
@@ -320,24 +370,36 @@ export function WindowFrame({
 							maximized && "is-max",
 							win.state === "tiled" && "is-tiled",
 							win.chromeless && "is-chromeless",
+							away !== 0 && "is-away",
 						)}
 						data-wm-id={id}
 						data-app={win.app}
 						data-state={win.state}
 						aria-labelledby={titleId}
 						hidden={minimized}
+						// Not reachable by keyboard or screen reader while another desktop is shown.
+						inert={away !== 0}
 						style={{
 							left: bounds.x,
 							top: bounds.y,
 							width: bounds.w,
 							height: bounds.h,
 							zIndex: z,
+							// Only a window that is away is translated: a translated frame would hold the fixed dialogs of its page.
+							translate: away ? `calc(${away} * (100vw + 24px)) 0` : undefined,
 						}}
 						onPointerDownCapture={raise}
 						onFocusCapture={(event) => {
 							raise();
 							const target = event.target as HTMLElement;
-							lastFocus.current = target === bodyRef.current ? null : target;
+							// Menus and the layouts are portalled (React still brings their focus here).
+							if (!event.currentTarget.contains(target)) return;
+							// Nobody types on a button of the title bar: it does not replace where they did. Reached by keys it is
+							// still the place of someone who goes on with the keys.
+							const button = target.closest(".wm-bar") && !isTyping(target);
+							barFocus.current = button && byKeys() ? target : null;
+							if (!button)
+								lastFocus.current = target === bodyRef.current ? null : target;
 						}}
 						onKeyDown={onKeyDown}
 					>
@@ -373,16 +435,7 @@ export function WindowFrame({
 									>
 										<Icon name="minus" />
 									</button>
-									<button
-										type="button"
-										className="wm-tl wm-tl-g"
-										aria-label={zoomLabel}
-										onClick={() =>
-											store.dispatch({ type: "toggleMaximize", id })
-										}
-									>
-										<Icon name={maximized ? "minimize" : "maximize"} />
-									</button>
+									<GreenButton id={id} maximized={maximized} />
 								</div>
 								{sidebarApp ? (
 									<button
@@ -440,6 +493,19 @@ export function WindowFrame({
 									align="end"
 									label="Window menu"
 									onCloseAutoFocus={(event) => {
+										const from = menuFrom.current;
+										menuFrom.current = null;
+										// (Move and Resize take the keyboard into the window instead.)
+										if (from?.isConnected && !focusBodyAfterMenu.current) {
+											event.preventDefault();
+											from.focus({ preventScroll: true });
+										}
+										if (layoutsAfterMenu.current) {
+											layoutsAfterMenu.current = false;
+											event.preventDefault();
+											openPicker(controller, id);
+											return;
+										}
 										// Move and Resize take the keyboard: focus goes into the window, not back to the menu button.
 										if (!focusBodyAfterMenu.current) return;
 										focusBodyAfterMenu.current = false;
@@ -468,29 +534,38 @@ export function WindowFrame({
 										},
 										{ divider: true },
 										{
+											label: "Layouts…",
+											icon: "grid",
+											kbd: chordLabel("S"),
+											onSelect: () => {
+												layoutsAfterMenu.current = true;
+											},
+										},
+										{
+											label: "Left half",
+											kbd: chordLabel("←"),
+											onSelect: () => halveWindow(controller, id, "left"),
+										},
+										{
+											label: "Right half",
+											kbd: chordLabel("→"),
+											onSelect: () => halveWindow(controller, id, "right"),
+										},
+										{
+											label: zoomLabel,
+											icon: maximized ? "minimize" : "maximize",
+											kbd: chordLabel("↑"),
+											onSelect: () =>
+												store.dispatch({ type: "toggleMaximize", id }),
+										},
+										{
 											label: "Minimize",
 											icon: "minus",
 											kbd: chordLabel("M"),
 											onSelect: () => store.dispatch({ type: "minimize", id }),
 										},
-										{
-											label: zoomLabel,
-											icon: maximized ? "minimize" : "maximize",
-											onSelect: () =>
-												store.dispatch({ type: "toggleMaximize", id }),
-										},
-										{
-											label: "Tile left",
-											kbd: chordLabel("←"),
-											onSelect: () =>
-												store.dispatch({ type: "tile", id, zone: "left" }),
-										},
-										{
-											label: "Tile right",
-											kbd: chordLabel("→"),
-											onSelect: () =>
-												store.dispatch({ type: "tile", id, zone: "right" }),
-										},
+										{ divider: true },
+										...(menuOpen ? moveItems(controller, [id]) : []),
 										{ divider: true },
 										{
 											label: "Close",
