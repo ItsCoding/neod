@@ -15,7 +15,11 @@ import type { Context } from "../context.js";
 import type { NotesService } from "../notes/events.js";
 import { createNoteContentSource } from "../notes/readers.js";
 import { restoreVersion } from "../notes/version-restore.js";
-import { canonicalContent, type StoredVersion } from "../notes/versions.js";
+import {
+	canonicalContent,
+	isBlankPage,
+	type StoredVersion,
+} from "../notes/versions.js";
 import { authedProcedure, router } from "../trpc.js";
 import { Ok } from "./stub.js";
 
@@ -132,6 +136,11 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 				const { store, versions } = of(ctx);
 				const node = livePage(ctx, input.noteId);
 				const content = await createNoteContentSource(store).slateJson(node.id);
+				if (isBlankPage(content ?? []))
+					throw new NeoError(
+						"INVALID",
+						"There is nothing on this page to keep",
+					);
 				const id = versions.save({
 					noteId: node.id,
 					at: node.updatedAt,

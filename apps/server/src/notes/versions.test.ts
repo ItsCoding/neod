@@ -446,6 +446,110 @@ describe("restore", () => {
 	});
 });
 
+/** What a page without anything to see can consist of. */
+const NOTHING = [
+	["never written on", []],
+	["an empty paragraph", [p("")]],
+	[
+		"only spaces and empty lines",
+		[p("  "), p(""), { type: "h2", children: [{ text: "" }] }],
+	],
+] as const;
+
+describe("a page without visible content", () => {
+	test.each(NOTHING)("is no version: %s", async (_name, blocks) => {
+		const env = await setup();
+		const id = env.seed([...blocks]);
+		await expect(
+			env.caller.notes.versions.keepNow({ noteId: id, name: "x" }),
+		).rejects.toThrow("nothing on this page");
+		const device = await env.app.open(id);
+		env.later(100);
+		append(device.content, [p("first words")]);
+		await env.until(id, (c) => expect(texts(c)).toContain("first words"));
+		expect(await env.list(id)).toEqual([]);
+	});
+
+	test.each([
+		["a divider", { type: "hr", children: [{ text: "" }] }],
+		[
+			"an empty table",
+			{
+				type: "table",
+				children: [
+					{ type: "tr", children: [{ type: "td", children: [p("")] }] },
+				],
+			},
+		],
+		[
+			"an empty to-do",
+			{ type: "p", indent: 1, listStyleType: "todo", children: [{ text: "" }] },
+		],
+	])("but %s is something to see", async (_name, element) => {
+		const env = await setup();
+		const id = env.seed([element]);
+		const device = await env.app.open(id);
+		env.later(100);
+		append(device.content, [p("words")]);
+		await env.until(id, (c) => expect(texts(c)).toContain("words"));
+		expect(await env.list(id)).toHaveLength(1);
+	});
+
+	/** The page takes text in its first block, as the editor types it. */
+	async function typable(env: Env, id: string) {
+		const device = await env.app.open(id);
+		expect(shown(device)).toMatchObject([{ type: "p" }]);
+		await type(env, id, device, "typed after");
+		return device;
+	}
+
+	test("a restore onto an empty page, and the undo of it, leave a page to type in", async () => {
+		const env = await setup();
+		const full = env.seed([p("full")]);
+		const { id: version } = await env.caller.notes.versions.keepNow({
+			noteId: full,
+			name: "full",
+		});
+		const fresh = env.app.store.create({
+			parentId: null,
+			kind: "page",
+			title: "Fresh",
+		}).id;
+		// The same content, kept for the empty page, as a restore of it would find it.
+		const kept = env.versions.save({
+			noteId: fresh,
+			at: NOW,
+			device: "",
+			reason: "edit",
+			json: canonicalContent(env.versions.content(version)),
+		});
+		const { keptId } = await env.caller.notes.versions.restore({ id: kept });
+		expect(await env.stored(fresh)).toEqual([p("full")]);
+		await env.caller.notes.versions.restore({ id: keptId });
+		await typable(env, fresh);
+		expect(texts(await env.stored(fresh))).toEqual(["typed after"]);
+	});
+
+	test.each(NOTHING)(
+		"restoring a version that holds %s gives a page to type in",
+		async (_name, blocks) => {
+			const env = await setup();
+			const id = env.seed([p("something")]);
+			const version = env.versions.save({
+				noteId: id,
+				at: NOW,
+				device: "",
+				reason: "edit",
+				json: canonicalContent(blocks.length > 0 ? blocks : [{ text: "" }]),
+			});
+			await env.caller.notes.versions.restore({ id: version });
+			const device = await env.app.open(id);
+			expect(shown(device)[0]).toHaveProperty("type");
+			await type(env, id, device, "typed");
+		},
+	);
+});
+
 describe("the router", () => {
 	test("name, unname, keep now, count and settings", async () => {
 		const env = await setup();

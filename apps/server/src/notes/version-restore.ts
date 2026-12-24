@@ -299,7 +299,8 @@ function applyBlocks(
 	const types = (content.toDelta() as { insert: Y.XmlText }[]).map(
 		(op) => op.insert,
 	);
-	const current = blocksOf(content) as Node[];
+	// Read from a type with nothing in it, there is one bare text that is not there.
+	const current = types.length > 0 ? (blocksOf(content) as Node[]) : [];
 	const kept = common(
 		current.map(canonicalContent),
 		blocks.map(canonicalContent),
@@ -390,7 +391,12 @@ export function restoreVersion(
 	noteId: string,
 	device: string,
 ): { keptId: string } {
-	const blocks = versions.content(id);
+	// An editor can only type into a block: a version with nothing in it becomes one empty paragraph.
+	const elements = versions
+		.content(id)
+		.filter((node) => Array.isArray((node as Node).children));
+	const blocks =
+		elements.length > 0 ? elements : [{ type: "p", children: [{ text: "" }] }];
 	let keptId = "";
 	live.edit(
 		noteId,
