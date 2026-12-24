@@ -17,7 +17,9 @@ import {
 	type Browser,
 	type BrowserContext,
 	chromium,
+	firefox,
 	type Page,
+	webkit,
 } from "@playwright/test";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
@@ -45,6 +47,12 @@ import { addStack } from "./test-harness.js";
 //
 // Needs `socat` and `ip` in the target. Caddy is taken from the release, or from NEO_TEST_CADDY (a Linux binary of the
 // target's architecture).
+
+// Chromium by default. `NEO_TEST_BROWSER=firefox` or `webkit` runs the same ways in that engine, which has to be
+// installed first (`pnpm exec playwright install <engine>`).
+const ENGINES = { chromium, firefox, webkit };
+const ENGINE = (process.env.NEO_TEST_BROWSER ||
+	"chromium") as keyof typeof ENGINES;
 
 const DIR = "/var/tmp/neo-app-login-browser";
 const ZONE = "lab.example.test";
@@ -347,7 +355,7 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 			child.stdout.pipe(client);
 		});
 		await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
-		browser = await chromium.launch({
+		browser = await ENGINES[ENGINE].launch({
 			proxy: { server: `http://127.0.0.1:${portOf(proxy)}` },
 		});
 	}, 240_000);
