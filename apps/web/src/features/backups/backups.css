@@ -862,6 +862,10 @@
 	font-size: 12px;
 	color: var(--fg-3);
 }
+/* the 64 characters of a volume Docker named itself */
+.bk-ir .r-main i.mono {
+	overflow-wrap: anywhere;
+}
 .bk-ir .r-main i.bad-t {
 	color: var(--bad);
 }

@@ -193,6 +193,19 @@
 	margin-top: 20px;
 }
 
+/* The first step keeps one height, so the title stays put while `auth.status` is on its way and when the way in is switched.
+   (The phone's pane starts at the top: nothing above moves there.) */
+.auth-first {
+	/* The margin of its first child stays inside, so the height is the same also while it is empty. */
+	display: flow-root;
+	min-height: 420px;
+}
+
+/* The first line of the block while neod has not answered: as far under the sentence above as the stacks are. */
+.auth-hint.auth-late {
+	margin-top: 28px;
+}
+
 .auth-label {
 	display: block;
 	margin: 0 0 6px;
@@ -599,6 +612,10 @@
 	.auth-pane {
 		align-items: flex-start;
 		padding: 26px 20px 40px;
+	}
+
+	.auth-first {
+		min-height: 0;
 	}
 
 	.auth-in h1 {
