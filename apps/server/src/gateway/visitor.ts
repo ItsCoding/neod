@@ -1,7 +1,8 @@
 import { request as httpsRequest } from "node:https";
 import type { VisitorCheck } from "@neo/shared";
 
-// What a visitor who is not signed in gets for an address: a page view through the gateway, without a cookie.
+// What a visitor who is not signed in gets for an address: a page view through the gateway, without a cookie. Asked from
+// this server's own address, so rules that go by where a visitor is answer for that one place, and the messages say so.
 
 export interface VisitorReply {
 	status: number;
@@ -64,16 +65,22 @@ export function visitorAnswer(
 	const to = bare(reply?.location ?? null);
 	const [outcome, message] =
 		reply === null
-			? (["down", "The gateway did not answer for this name"] as const)
+			? (["down", "The gateway did not answer this server for this name"] as const)
 			: reply.status >= 500
-				? (["down", `The name answers ${reply.status}`] as const)
+				? (["down", `The name answers this server ${reply.status}`] as const)
 				: to?.startsWith(`https://${signInHost}/`)
-					? (["sign-in", "A visitor is sent to sign in first"] as const)
+					? ([
+							"sign-in",
+							"Asked from this server, a visitor is sent to sign in first",
+						] as const)
 					: reply.status === 401 || reply.status === 403
-						? (["refused", `A visitor is refused (${reply.status})`] as const)
+						? ([
+								"refused",
+								`Asked from this server, a visitor is refused (${reply.status})`,
+							] as const)
 						: ([
 								"app",
-								"A visitor reaches the app without a sign-in with neod",
+								"Asked from this server, a visitor reaches the app without a sign-in with neod",
 							] as const);
 	return { at, status, to, outcome, message };
 }
