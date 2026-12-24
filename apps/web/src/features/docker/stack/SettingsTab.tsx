@@ -245,6 +245,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 			await retry(() =>
 				trpcClient.stacks.settings.update.mutate({
 					name: stack.name,
+					id: stack.id,
 					patch,
 				}),
 			);

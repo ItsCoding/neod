@@ -13,7 +13,7 @@ import {
 	stacksKey,
 } from "@/features/docker/queries";
 import { type Approved, DeployWaiting } from "@/features/docker/stack/Approval";
-import { messageOf } from "@/features/docker/useStacks";
+import { messageOf, useStackIdsAtOpen } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 
 type Status =
@@ -59,6 +59,8 @@ export function RedeployStacksDialog({
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
+	// the stacks as they are now: one made again under the same name before its turn is not deployed
+	const opened = useStackIdsAtOpen("redeploy");
 	const [status, setStatus] = useState<Record<string, Status>>(() =>
 		Object.fromEntries(stacks.map((s) => [s, "waiting" as Status])),
 	);
@@ -124,6 +126,7 @@ export function RedeployStacksDialog({
 			try {
 				const result = await trpcClient.stacks.deploy.mutate({
 					name: stack,
+					...opened.idOf(stack),
 					opId: crypto.randomUUID(),
 					acknowledge: [],
 				});
@@ -158,7 +161,12 @@ export function RedeployStacksDialog({
 				) : (
 					<>
 						<Button onClick={onClose}>Cancel</Button>
-						<Button variant="primary" icon="rocket" onClick={() => void run()}>
+						<Button
+							variant="primary"
+							icon="rocket"
+							disabled={opened.reading}
+							onClick={() => void run()}
+						>
 							Redeploy
 						</Button>
 					</>

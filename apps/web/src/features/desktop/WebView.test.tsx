@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 	probe: vi.fn(),
 	action: vi.fn(),
 	wait: vi.fn(),
+	list: vi.fn(),
 }));
 vi.mock("@/features/docker/wait-for-job", () => ({
 	waitForJob: mocks.wait,
@@ -21,7 +22,10 @@ vi.mock("@/features/docker/wait-for-job", () => ({
 }));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
-		stacks: { action: { mutate: mocks.action } },
+		stacks: {
+			action: { mutate: mocks.action },
+			list: { query: mocks.list },
+		},
 		desktop: {
 			services: {
 				open: { mutate: mocks.open },
@@ -100,6 +104,7 @@ beforeEach(() => {
 	});
 	mocks.probe.mockReset().mockResolvedValue({});
 	mocks.action.mockReset().mockResolvedValue({ jobId: "j1" });
+	mocks.list.mockReset().mockResolvedValue([]);
 	mocks.wait.mockReset().mockResolvedValue({ state: "succeeded" });
 	vi.useFakeTimers({
 		toFake: ["setTimeout", "clearTimeout"],
@@ -642,6 +647,25 @@ describe("WebView: the app's stack is not running", () => {
 		await framed();
 		expect(frame()).not.toBeNull();
 		expect(mocks.open).toHaveBeenCalledTimes(1);
+	});
+
+	it("Start stack names the stack the note was about, not one made again under its name", async () => {
+		mocks.list.mockResolvedValue([{ name: "gluetun", id: "gluetun00001" }]);
+		const { queryClient } = view({ service: STOPPED });
+		await flush();
+		// the list's answer reaches the screen a timer later
+		await act(() => vi.advanceTimersByTimeAsync(10));
+		act(() => {
+			queryClient.setQueryData(
+				["stacks", "list"],
+				[{ name: "gluetun", id: "gluetun00002" }],
+			);
+		});
+		click(/Start stack/);
+		await flush();
+		expect(mocks.action).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "gluetun00001" }),
+		);
 	});
 
 	it("shows Starting while the job runs", async () => {

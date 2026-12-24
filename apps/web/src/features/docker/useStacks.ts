@@ -53,32 +53,40 @@ export function applyStacksEvent(
 }
 
 /**
- * The list fields of a stack, merged into an open detail so it follows the stack without a refetch. When the stack of that
- * name is another one, is on another computer, or its box went away or came back, the rest of the detail (services,
- * containers, revisions) says nothing about it any more: it is read again.
+ * The list fields of a stack, merged into an open detail so it follows the stack without a refetch. When it is on another
+ * computer, or its box went away or came back, the rest of the detail (services, containers, revisions) says nothing
+ * about it any more: it is read again. A name that is another stack's now keeps nothing at all, so that no form of the
+ * old one is filled or saved on the new one.
  */
 function mergeDetail(queryClient: QueryClient, stack: Stack) {
 	const key = stackDetailKey(stack.name);
 	const detail = queryClient.getQueryData<StackDetail>(key);
 	if (!detail) return;
-	// these fields are absent when they do not apply: a spread alone would keep what the last answer said
-	const { box, notBackedUp, offlineSince, directPending, sleep, ...rest } =
-		detail;
-	queryClient.setQueryData<StackDetail>(key, { ...rest, ...stack });
-	const other = detail.id !== stack.id;
-	const moved =
-		other ||
-		box !== stack.box ||
-		(offlineSince === undefined) !== (stack.offlineSince === undefined);
-	if (!moved) return;
-	for (const stale of [
+	const stale = [
 		key,
 		revisionsKey(stack.name),
 		deploymentsKey(stack.name),
 		publishingKey(stack.name),
-		...(other ? [envKey(stack.name), composeKey(stack.name)] : []),
-	])
-		void queryClient.invalidateQueries({ queryKey: stale });
+	];
+	if (detail.id !== stack.id) {
+		for (const queryKey of [
+			...stale,
+			envKey(stack.name),
+			composeKey(stack.name),
+		])
+			void queryClient.resetQueries({ queryKey });
+		return;
+	}
+	// these fields are absent when they do not apply: a spread alone would keep what the last answer said
+	const { box, notBackedUp, offlineSince, directPending, sleep, ...rest } =
+		detail;
+	queryClient.setQueryData<StackDetail>(key, { ...rest, ...stack });
+	const moved =
+		box !== stack.box ||
+		(offlineSince === undefined) !== (stack.offlineSince === undefined);
+	if (!moved) return;
+	for (const queryKey of stale)
+		void queryClient.invalidateQueries({ queryKey });
 }
 
 /**
@@ -206,15 +214,21 @@ function markBusy(queryClient: QueryClient, name: string, op: StackActionName) {
 	};
 }
 
-/** The id of the stack that is on screen under this name, from the lists already read. */
+/** The id of the stack that is on screen under this name: of its page where one is open, else from the list. */
 function stackIdOf(queryClient: QueryClient, name: string) {
-	return (
-		queryClient
-			.getQueryData<Stack[]>(stacksKey)
-			?.find((s) => s.name === name) ??
-		queryClient.getQueryData<StackDetail>(stackDetailKey(name))
-	)?.id;
+	const page = queryClient
+		.getQueryCache()
+		.find<StackDetail>({ queryKey: stackDetailKey(name) });
+	const listed = queryClient
+		.getQueryData<Stack[]>(stacksKey)
+		?.find((s) => s.name === name);
+	const shown = page?.getObserversCount() ? page.state.data : undefined;
+	return (shown ?? listed ?? page?.state.data)?.id;
 }
+
+/** Whether a CONFLICT of `stacks.create` is about the name: "box-2 is offline." is one too, and is not. */
+export const isNameConflict = (message: string) =>
+	/name|already exists/i.test(message);
 
 /**
  * The id a dialog sends with what it does: of the stack that had this name when it was opened. The server refuses when the
@@ -226,6 +240,31 @@ export function useShownStackId(name: string, open: boolean) {
 	if (!open) shown.current = undefined;
 	else shown.current ??= stackIdOf(queryClient, name);
 	return () => (shown.current ? { id: shown.current } : {});
+}
+
+/**
+ * The ids of the stacks as first read while `open`, for a screen that names stacks without showing their page. `of` says
+ * what the screen is about: another one reads them anew. `reading` until the list has answered.
+ */
+export function useStackIdsAtOpen(of: string, open = true) {
+	const list = useQuery({
+		queryKey: stacksKey,
+		queryFn: () => trpcClient.stacks.list.query(),
+		enabled: open,
+	});
+	const held = useRef<{ of: string; ids: ReadonlyMap<string, string> }>(
+		undefined,
+	);
+	if (open && list.isFetchedAfterMount && list.data && held.current?.of !== of)
+		held.current = { of, ids: new Map(list.data.map((s) => [s.name, s.id])) };
+	const ids = held.current?.of === of ? held.current.ids : undefined;
+	return {
+		idOf: (name: string): { id?: string } => {
+			const id = ids?.get(name);
+			return id ? { id } : {};
+		},
+		reading: open && !list.isFetchedAfterMount,
+	};
 }
 
 /** A stack's name as a toast says it: with its box, from the lists already read, when it is not on this server. */

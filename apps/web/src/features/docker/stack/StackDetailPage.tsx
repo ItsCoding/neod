@@ -170,7 +170,12 @@ export function StackDetailPage({
 					}))}
 				/>
 			</div>
-			<div className={`dkr-body dkr-t-${current.id}`} data-tab={current.id}>
+			{/* keyed by the stack, not its name: what was typed for one stack is never saved on another */}
+			<div
+				key={stack.id}
+				className={`dkr-body dkr-t-${current.id}`}
+				data-tab={current.id}
+			>
 				{current.render(stack, { jobId })}
 			</div>
 		</>

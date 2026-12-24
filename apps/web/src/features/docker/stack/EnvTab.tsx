@@ -138,6 +138,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 		await retry(() =>
 			trpcClient.stacks.env.set.mutate({
 				name: stack.name,
+				id: stack.id,
 				key,
 				kind,
 				value,
@@ -149,7 +150,11 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 	const remove = async (keys: string[]) => {
 		for (const key of keys)
 			await retry(() =>
-				trpcClient.stacks.env.delete.mutate({ name: stack.name, key }),
+				trpcClient.stacks.env.delete.mutate({
+					name: stack.name,
+					id: stack.id,
+					key,
+				}),
 			);
 		refresh();
 		applied(
@@ -160,6 +165,7 @@ export function EnvTab({ stack }: { stack: StackDetail }) {
 		const result = await retry(() =>
 			trpcClient.stacks.env.import.mutate({
 				name: stack.name,
+				id: stack.id,
 				text,
 				secretsByName,
 			}),

@@ -13,6 +13,7 @@ import { Empty } from "@/components/ui/empty";
 import { useHiddenFor } from "@/features/activity/useVisible";
 import { stackHref } from "@/features/docker/format";
 import { stacksKey } from "@/features/docker/queries";
+import { useStackIdsAtOpen } from "@/features/docker/useStacks";
 import { jobDidNotSucceed, waitForJob } from "@/features/docker/wait-for-job";
 import { servicesKey } from "@/features/services/queries";
 import { errorText } from "@/lib/errors";
@@ -142,6 +143,8 @@ export function WebView({
 		};
 	}, []);
 	const ownerDown = !believedUp && ownerIsDown(service);
+	// the stack the note is about: "Start stack" must not start one made again under its name meanwhile
+	const shownStack = useStackIdsAtOpen(routeId, ownerDown);
 
 	// Whether the app answers, for an app nobody asked yet: probe once, after the ticket is in hand (a probe of a dead
 	// upstream takes seconds, and a mutation sent in the same tick would be batched with the ticket request and hold the
@@ -297,6 +300,7 @@ export function WebView({
 		try {
 			const result = await trpcClient.stacks.action.mutate({
 				name: service.owner.name,
+				...shownStack.idOf(service.owner.name),
 				action: "up",
 				opId: crypto.randomUUID(),
 			});
