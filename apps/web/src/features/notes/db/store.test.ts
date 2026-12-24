@@ -1,4 +1,4 @@
-import type { DbEntry, DbSchema } from "@neo/shared";
+import { type DbEntry, type DbSchema, orderBetween } from "@neo/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DB_ID, FakeNotesDbApi, fakeEntry } from "./fake-db-api";
 import { DbStore } from "./store";
@@ -236,5 +236,75 @@ describe("the store of a database", () => {
 			api.calls.map((c) => c.name).indexOf("openPage"),
 		);
 		expect(store.getSnapshot().entry(id)?.pageId).toBe(pageId);
+	});
+});
+
+describe("undo after the own order got new keys", () => {
+	it("takes back and repeats every step, on this device and on another", async () => {
+		const long = (end: string) => `b${"0".repeat(97)}${end}`;
+		const entries = [
+			fakeEntry("A", {}, "a1"),
+			fakeEntry("B", {}, long("1")),
+			fakeEntry("C", {}, long("2")),
+			fakeEntry("D", {}, "d1"),
+			fakeEntry("E", {}, "e1"),
+			fakeEntry("F", {}, "f1"),
+		];
+		const [, b, c, d, e, f] = entries.map((x) => x.id) as string[];
+		const { api, store, messages } = await setup(entries);
+		const second = new DbStore(api, DB_ID, {
+			onMessage: (m) => messages.push(m),
+		});
+		stores.push(second);
+		second.start();
+		await vi.waitFor(() => expect(second.getSnapshot().status).toBe("ready"));
+		const sortOf = (id: string) => api.state.entries.get(id)?.sort as string;
+		const order = (of: DbStore) =>
+			of
+				.getSnapshot()
+				.rows.map((r) => r.title)
+				.join("");
+		const move = async (of: DbStore, id: string, lo: string, hi: string) => {
+			const sort = orderBetween(sortOf(lo), sortOf(hi));
+			of.send([{ op: "entry.move", entry: id, sort }]);
+			await settled(of);
+			await vi.waitFor(() => expect(of.getSnapshot().rev).toBe(api.rev));
+		};
+		const b0 = b as string;
+
+		// The other device puts E between B and C.
+		await move(second, e as string, b0, c as string);
+		const seen = [order(second)];
+		await vi.waitFor(() => expect(order(store)).toBe(seen[0]));
+		// This one puts entries right behind B until neod gives new keys.
+		let next = e as string;
+		for (let i = 0; sortOf(b0) === long("1"); i++) {
+			expect(i).toBeLessThan(20);
+			const moving = (i % 2 ? f : d) as string;
+			await move(store, moving, b0, next);
+			next = moving;
+			seen.push(order(store));
+		}
+		expect(seen.length).toBeGreaterThan(3);
+
+		for (let i = seen.length - 2; i >= 0; i--) {
+			store.undo();
+			await settled(store);
+			expect(order(store)).toBe(seen[i]);
+		}
+		for (let i = 1; i < seen.length; i++) {
+			store.redo();
+			await settled(store);
+			expect(order(store)).toBe(seen[i]);
+		}
+		for (let i = seen.length - 2; i >= 0; i--) {
+			store.undo();
+			await settled(store);
+		}
+		await vi.waitFor(() => expect(order(second)).toBe(seen[0]));
+		second.undo();
+		await settled(second);
+		expect(order(second)).toBe("ABCDEF");
+		expect(messages).toEqual([]);
 	});
 });

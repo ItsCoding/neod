@@ -7,6 +7,7 @@ import {
 	type DbSchema,
 	type DbState,
 	dbState,
+	LONG_SORT_KEY,
 	type NoteNode,
 	type NotesDbApplied,
 	type NotesDbApplyInput,
@@ -34,6 +35,7 @@ import {
 	orderBetween,
 	planTypeChange,
 	queryEntries,
+	shortenSorts,
 	sumColumn,
 } from "@neo/shared";
 import type { NotesDbApi, NotesDbWatcher } from "./api";
@@ -344,22 +346,37 @@ export class FakeNotesDbApi implements NotesDbApi {
 		)
 			this.keep("deletion");
 		this.state = result.state;
+		let { inverses } = result;
+		let renumbered: NotesDbApplied["renumbered"];
+		// New keys for an own order whose keys grew too long, as the server gives them.
+		const grown = result.touched.entries.some(
+			(id) => (this.state.entries.get(id)?.sort.length ?? 0) > LONG_SORT_KEY,
+		);
+		if (grown) {
+			const short = shortenSorts(this.state.entries.values(), inverses);
+			for (const entry of short.moved) {
+				this.state = { ...this.state, entries: this.state.entries.set(entry) };
+				result.touched.entries.push(entry.id);
+			}
+			({ inverses, renumbered } = short);
+		}
 		this.rev += 1;
 		this.note(result.touched.changes, "This device");
 		const entries: DbEntry[] = [];
 		const gone: string[] = [];
-		for (const id of result.touched.entries) {
+		for (const id of new Set(result.touched.entries)) {
 			const entry = this.state.entries.get(id);
 			if (entry) entries.push(entry);
 			else gone.push(id);
 		}
 		const applied: NotesDbApplied = {
 			rev: this.rev,
-			inverses: result.inverses,
+			inverses,
 			skipped: result.skipped,
 			entries,
 			gone,
 			...(result.touched.schema ? { schema: this.state.schema } : {}),
+			...(renumbered ? { renumbered } : {}),
 		};
 		this.seen.set(input.commandId, applied);
 		this.emit({
@@ -369,6 +386,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 			schema: applied.schema,
 			entries,
 			gone,
+			renumbered,
 		});
 		return applied;
 	}

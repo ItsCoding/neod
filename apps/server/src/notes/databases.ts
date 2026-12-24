@@ -6,6 +6,7 @@ import {
 	type DbCommand,
 	type DbContext,
 	type DbEntry,
+	type DbRenumbered,
 	type DbSchema,
 	type DbState,
 	type DbStats,
@@ -829,6 +830,7 @@ export function createNoteDatabases(deps: {
 			);
 		let { state, inverses } = done;
 		const { touched } = done;
+		let renumbered: DbRenumbered | undefined;
 		// A key of the own order that grew too long: the entries around it get short ones, as part of this change.
 		const grown = touched.entries.some((entryId) => {
 			const sort = state.entries.get(entryId)?.sort;
@@ -855,6 +857,7 @@ export function createNoteDatabases(deps: {
 			state = { ...state, entries };
 			touched.entries = [...ids];
 			inverses = short.inverses;
+			renumbered = short.renumbered;
 		}
 		const changed = touched.schema || touched.entries.length > 0;
 		const rev = changed ? loaded.rev + 1 : loaded.rev;
@@ -881,6 +884,7 @@ export function createNoteDatabases(deps: {
 			gone,
 			...(touched.schema ? { schema: state.schema } : {}),
 			...(tooMany ? { reload: true as const } : {}),
+			...(renumbered ? { renumbered } : {}),
 		};
 
 		const skipped = new Set(done.skipped.map((x) => x.index));
@@ -1040,6 +1044,7 @@ export function createNoteDatabases(deps: {
 							...(touched.schema ? { schema: state.schema } : {}),
 							entries,
 							gone,
+							...(renumbered ? { renumbered } : {}),
 						},
 			);
 		for (const change of pages.emit) events.emit(change);

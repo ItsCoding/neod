@@ -20,6 +20,7 @@ import {
 	type NotesDbPlanTypeInput,
 	type NotesDbRestored,
 	queryEntries,
+	renumberCommands,
 	sumColumn,
 	TITLE_COLUMN,
 } from "@neo/shared";
@@ -695,8 +696,22 @@ export class DbStore {
 		schema?: DbSchema;
 		entries: DbEntry[];
 		gone: string[];
+		renumbered?: NotesDbApplied["renumbered"];
 	}) {
 		if (!this.info) return;
+		const { renumbered } = news;
+		if (renumbered) {
+			// The own order got new keys: what is kept to be sent names the new ones.
+			const kept = [...this.undoStack, ...this.redoStack];
+			const lists = renumberCommands(
+				[...kept, ...this.queue.map((job) => job.commands)],
+				renumbered,
+			);
+			this.undoStack = lists.slice(0, this.undoStack.length);
+			this.redoStack = lists.slice(this.undoStack.length, kept.length);
+			for (const [i, job] of this.queue.entries())
+				job.commands = lists[kept.length + i] as DbCommand[];
+		}
 		this.info = {
 			...this.info,
 			rev: Math.max(this.info.rev, news.rev),

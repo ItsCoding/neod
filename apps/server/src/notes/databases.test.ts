@@ -11,7 +11,9 @@ import {
 	NOTES_DB_LIMITS,
 	NoteNode,
 	type NotesDbEvent,
+	orderBetween,
 	parseDbCommands,
+	renumberCommands,
 } from "@neo/shared";
 import { describe, expect, test, vi } from "vitest";
 import WebSocket from "ws";
@@ -1373,5 +1375,58 @@ describe("watching through the router", () => {
 		await t.notes.deleteForever({ id });
 		expect((await events.next()).value).toEqual({ reset: true });
 		expect((await events.next()).done).toBe(true);
+	});
+});
+
+describe("new keys for the own order", () => {
+	test("are told to the device that moved and to the others, and older undo steps work with them", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const long = (end: string) => `b${"0".repeat(98)}${end}`;
+		await t.add(id, "A", { sort: "a1" });
+		const b = await t.add(id, "B", { sort: long("1") });
+		await t.add(id, "C", { sort: long("2") });
+		const d = await t.add(id, "D", { sort: "d1" });
+		const order = async () =>
+			(await t.list(id)).entries.map((e) => e.title).join("");
+		const sortOf = async (entryId: string) => (await t.read(id, entryId)).sort;
+		const events: NotesDbEvent[] = [];
+		const { rev } = await t.dbs.get({ id });
+		cleanup.push(t.databases.watch(id, rev, (e) => events.push(e)).stop);
+
+		const first = await t.apply(id, {
+			op: "entry.move",
+			entry: d,
+			sort: orderBetween("a1", await sortOf(b)),
+		});
+		expect(first.renumbered).toBeUndefined();
+		expect(await order()).toBe("ADBC");
+		// A second move of the same entry, to a key that is too long.
+		const second = await t.apply(id, {
+			op: "entry.move",
+			entry: d,
+			sort: orderBetween(await sortOf(b), long("2")),
+		});
+		expect(await order()).toBe("ABDC");
+		const renumbered = second.renumbered as NonNullable<
+			typeof second.renumbered
+		>;
+		expect(renumbered).toBeDefined();
+		expect(events.at(-1)).toMatchObject({ renumbered });
+
+		const [older] = renumberCommands([first.inverses], renumbered);
+		for (const [commands, expected] of [
+			[second.inverses, "ADBC"],
+			[older as DbCommand[], "ABCD"],
+		] as const) {
+			const done = await t.dbs.change({
+				id,
+				commandId: cid(),
+				commands,
+				undo: true,
+			});
+			expect(done.skipped).toEqual([]);
+			expect(await order()).toBe(expected);
+		}
 	});
 });
