@@ -229,6 +229,7 @@ export type {
 	ActivityDriver,
 	AttachOptions,
 	BackupSnapshot,
+	BoxLayerKeeper,
 	CaddyAdmin,
 	ComposeModel,
 	ComposeProject,

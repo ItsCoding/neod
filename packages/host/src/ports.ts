@@ -19,6 +19,9 @@ import type {
 	ImageRef,
 	InputEvent,
 	Keymap,
+	LayerCause,
+	LayerEndWire,
+	LayerPhase,
 	Machine,
 	MachineDetail,
 	NasPoolName,
@@ -779,7 +782,57 @@ export interface BackupSnapshot {
 	}[];
 }
 
+/**
+ * The keeper of a machine's backup layer on another box (`vm.layer.*`): a unit of that box makes the layer, watches the room,
+ * and merges it back, also when nobody asks. The driver of a box has it; box 1's own driver has not (its backup job does all
+ * of that itself). A backup job uses it instead of `beginBackupSnapshot` and `endBackupSnapshot`, because only it says who
+ * started the merge. `id` is the backup job's.
+ */
+export interface BoxLayerKeeper {
+	/** Asked again with the same id it answers the same. `busy`: the refusal passes, ask again later with the same id. */
+	begin(
+		input: {
+			id: string;
+			name: string;
+			uuid: string;
+			targets: string[];
+			floorBytes: number;
+		},
+		opts?: { signal?: AbortSignal },
+	): Promise<
+		| {
+				ok: true;
+				disks: { target: string; base: string; overlay: string }[];
+		  }
+		| { ok: false; reason: string; busy?: boolean }
+	>;
+	/** Renews the lease and says how the layer stands. The phase is no proof that the disks are whole: only `end` decides. */
+	keep(id: string): Promise<{
+		phase: LayerPhase;
+		cause: LayerCause | null;
+		overlayBytes: number;
+		freeBytes: number;
+	}>;
+	/**
+	 * Asks for the merge and waits for it; may be asked again and gives the same answer. A backup is good only with
+	 * `result: "merged"` and `cause: "asked"`.
+	 */
+	end(id: string): Promise<LayerEndWire>;
+	/** Every backup layer of the box; `held`: a unit works on it now. Nothing for a box that does not know the operations. */
+	list(): Promise<{
+		layers: {
+			id: string;
+			volume: string | null;
+			machine: string | null;
+			held: boolean;
+		}[];
+		unread: string[];
+	}>;
+}
+
 export interface VmDriver {
+	/** Only the driver of another box (see `BoxLayerKeeper`). */
+	layers?: BoxLayerKeeper;
 	capabilities(): Promise<VmCapabilities>;
 	list(): Promise<Machine[]>;
 	get(name: string): Promise<MachineDetail | null>;

@@ -60,6 +60,8 @@ export interface CompositeVm extends BoxedVmDriver {
 	detach(box: BoxId): void;
 	/** The boxes that are attached (not box 1). */
 	boxes(): BoxId[];
+	/** The name the owner gave a box, when it is attached. */
+	nameOf(box: BoxId): string | undefined;
 	/** The machines a box had when it was last asked (empty for a box that is not attached): what a removal checks. */
 	known(box: BoxId): Machine[];
 	/**
@@ -608,13 +610,13 @@ export function createCompositeVm(o: {
 			byName(name, (d) => d.backupSnapshotSupport(name, targets)),
 		beginBackupSnapshot: (name, id, targets) =>
 			byName(name, (d) => d.beginBackupSnapshot(name, id, targets)),
-		// the layer is box 1's (see below): merging by the name would ask the other box where both define the machine, which
+		// by name alone these are box 1's: merging by the name would ask the other box where both define the machine, which
 		// answers "nothing", and box 1's layer would stay
 		endBackupSnapshot: (name, id, targets) =>
 			local.endBackupSnapshot(name, id, targets),
 		backupOverlayBytes: (name, id) =>
 			byName(name, (d) => d.backupOverlayBytes(name, id)),
-		// layers of a backup are only ever made on this server
+		// this server's layers; those of a box are asked of its own driver (`on(box)`, its `layers`)
 		backupOverlays: () => local.backupOverlays(),
 		removeBackupLayer: (volume, opts) => local.removeBackupLayer(volume, opts),
 		snapshots: (name) => byName(name, (d) => d.snapshots(name)),
@@ -696,6 +698,7 @@ export function createCompositeVm(o: {
 			offline?.forget(box);
 		},
 		boxes: () => [...attached.keys()],
+		nameOf: (box) => attached.get(box)?.link.name,
 		known: (box) => attached.get(box)?.last ?? [],
 		forgetKnown(box, machine) {
 			// The caller checks that the box is offline (the connection's word); a list that the box gives later is the truth again.

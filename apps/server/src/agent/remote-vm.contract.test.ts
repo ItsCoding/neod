@@ -1,12 +1,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createMockVm } from "@neo/host";
 import { afterAll } from "vitest";
 import {
 	minimalSpec,
 	runVmContract,
 	type VmContractFixture,
 } from "../../../../packages/host/src/contract/vm.contract.js";
+import { testLayers } from "./layers-rig.js";
 import { startTestBox } from "./test-rig.js";
 
 // The whole VmDriver contract (the one the mock and the libvirt driver pass) against box 1's RemoteVmDriver: every call crosses the
@@ -18,10 +20,18 @@ afterAll(() => {
 	for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
-async function remoteFixture(): Promise<VmContractFixture> {
+async function remoteFixture(
+	opts: { layers?: boolean } = {},
+): Promise<VmContractFixture> {
 	const consoleDir = mkdtempSync(join(tmpdir(), "neo-rvm-"));
 	dirs.push(consoleDir);
-	const box = await startTestBox({ consoleDir });
+	// with layer units, run in this process over the box's VM (`layers-rig.ts`); without, a box that offers no direct backups
+	const vm = opts.layers ? createMockVm() : undefined;
+	const rig = vm ? testLayers(vm) : undefined;
+	const box = await startTestBox({
+		consoleDir,
+		...(vm && rig ? { vm, layers: rig.deps, volumeLocks: rig.locks } : {}),
+	});
 	const driver = box.driver;
 	return {
 		driver,
@@ -39,6 +49,7 @@ async function remoteFixture(): Promise<VmContractFixture> {
 			if (opts.running) await driver.power(name, "start");
 		},
 		async cleanup() {
+			rig?.stop();
 			box.vm.reset();
 			await box.stop();
 		},
@@ -57,3 +68,10 @@ runVmContract("remote over the agent (mock host)", () => remoteFixture(), [
 	"guest",
 	"guest-scripted",
 ]);
+
+// a box that keeps backup layers in units of its own reads disks in place like box 1
+runVmContract(
+	"remote over the agent, with layer units (mock host)",
+	() => remoteFixture({ layers: true }),
+	["backup"],
+);
