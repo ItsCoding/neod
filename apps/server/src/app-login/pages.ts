@@ -1,6 +1,6 @@
-// The pages of signing in to apps, until the screens of a later milestone: plain HTML made by the server, without script,
-// without any asset, in the words of the approved mock. Every value is escaped. Styled by style attributes only, so that
-// the content policy allows no style or script element at all.
+// The pages of signing in to apps, until the screens of a later milestone: plain HTML made by the server, without any
+// asset, in the words of the approved mock. Every value is escaped. Styled by style attributes only, so that the content
+// policy allows no style element at all; the only script is the guests' own file (`/guest.js`).
 
 import type { Held } from "./settings.js";
 
@@ -12,9 +12,15 @@ export interface Page {
 	lines: string[];
 	/** Links; the first is the one to take. */
 	actions?: Array<{ label: string; href: string }>;
+	/** Offers the passkey sign-in of guests under the links. */
+	passkey?: boolean;
+	/** The page has buttons that `/guest.js` moves. */
+	script?: boolean;
+	/** HTML that `guest-pages.ts` made, its values escaped there. */
+	extra?: string;
 }
 
-const safe = (text: string) =>
+export const escapeHtml = (text: string) =>
 	text
 		.replaceAll("&", "&amp;")
 		.replaceAll("<", "&lt;")
@@ -38,55 +44,75 @@ const dark = (prop: string, lightValue: string, darkValue: string) =>
 	`${prop}:${darkValue};${prop}:light-dark(${lightValue},${darkValue})`;
 const FG = dark("color", "#0a0a0a", "#ededed");
 const MUTED = dark("color", "#575757", "#a1a1a1");
+export const MUTED_STYLE = MUTED;
 const LINE = dark("border-color", "#e6e6e8", "#242424");
 const BUTTON = `display:block;margin-top:10px;padding:11px 14px;border:1px solid;border-radius:8px;text-align:center;text-decoration:none;font-weight:600;${LINE};${FG}`;
+export const BUTTON_STYLE = BUTTON;
 
 export function renderPage(page: Page): string {
 	const host =
 		page.host === undefined
 			? ""
-			: `<p style="margin:0 0 14px;font-family:ui-monospace,monospace;font-size:13px;word-break:break-all;${MUTED}">${safe(page.host)}</p>`;
+			: `<p style="margin:0 0 14px;font-family:ui-monospace,monospace;font-size:13px;word-break:break-all;${MUTED}">${escapeHtml(page.host)}</p>`;
 	const lines = page.lines
-		.map((line) => `<p style="margin:0 0 12px;${MUTED}">${safe(line)}</p>`)
+		.map(
+			(line) => `<p style="margin:0 0 12px;${MUTED}">${escapeHtml(line)}</p>`,
+		)
 		.join("");
 	const actions = (page.actions ?? [])
 		.map(
-			(a) => `<a href="${safe(a.href)}" style="${BUTTON}">${safe(a.label)}</a>`,
+			(a) =>
+				`<a href="${escapeHtml(a.href)}" style="${BUTTON}">${escapeHtml(a.label)}</a>`,
 		)
 		.join("");
 	return [
 		`<!doctype html><html lang="en" style="color-scheme:dark;color-scheme:light dark">`,
-		`<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${safe(page.title)}</title></head>`,
+		`<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(page.title)}</title></head>`,
 		`<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font:15px/1.5 ui-sans-serif,system-ui,sans-serif;${dark("background", "#fafafa", "#000")};${FG}">`,
 		`<main style="width:100%;max-width:420px;text-align:center">`,
-		`<h1 style="margin:0 0 10px;font-size:21px;line-height:1.3;font-weight:600">${safe(page.title)}</h1>`,
+		`<h1 style="margin:0 0 10px;font-size:21px;line-height:1.3;font-weight:600">${escapeHtml(page.title)}</h1>`,
 		host,
 		lines,
 		actions,
+		page.passkey
+			? `<button type="button" id="signin" style="${BUTTON};width:100%;background:none;font:inherit;font-weight:600;cursor:pointer">Sign in with passkey</button>`
+			: "",
+		page.extra ?? "",
+		page.passkey || page.script
+			? `<p id="note" role="alert" style="margin:12px 0 0;${MUTED}"></p><script src="/guest.js"></script>`
+			: "",
 		"</main></body></html>",
 	].join("");
 }
 
 // ---- the pages -----------------------------------------------------------------------------------------------------
 
-export const askPage = (app: string, host: string, owner: string): Page => ({
+export const askPage = (
+	app: string,
+	host: string,
+	owner: string,
+	passkey = false,
+): Page => ({
 	status: 200,
 	title: `Sign in to open ${app}`,
 	host,
 	lines: [],
 	actions: [{ label: "Continue as owner with neod", href: owner }],
+	...(passkey ? { passkey } : {}),
 });
 
 export const networkPage = (
 	app: string,
 	host: string,
 	owner: string,
+	passkey = false,
 ): Page => ({
 	status: 200,
 	title: `Sign in again to open ${app}`,
 	host,
 	lines: ["You are on a different network than when you signed in."],
 	actions: [{ label: "Continue as owner with neod", href: owner }],
+	...(passkey ? { passkey } : {}),
 });
 
 /**
@@ -143,6 +169,12 @@ export const noAccessPage = (app: string, signOut?: string): Page => ({
 		"If you need it, ask the person who invited you.",
 	],
 	...(signOut ? { actions: [{ label: "Sign out", href: signOut }] } : {}),
+});
+
+/** For a signed-in guest on the sign-in host: not theirs; whoever is the owner can go on as that. */
+export const notSharedPage = (app: string, owner: string): Page => ({
+	...noAccessPage(app),
+	actions: [{ label: "Continue as owner with neod", href: owner }],
 });
 
 /** For a guest: the app is not opened, and why is the owner's business. */
@@ -235,7 +267,12 @@ export const loopPage = (app: string, host: string): Page => ({
 });
 
 /** On the panel: the hop needs the owner's sign-in there. */
-export const panelSignInPage = (panel: string, again: string): Page => ({
+export const panelSignInPage = (
+	panel: string,
+	again: string,
+	/** Where the passkey button is, once a guest has a passkey. */
+	guest: string | null = null,
+): Page => ({
 	status: 200,
 	title: "Sign in to neod first",
 	lines: [
@@ -245,5 +282,8 @@ export const panelSignInPage = (panel: string, again: string): Page => ({
 	actions: [
 		{ label: "Continue", href: again },
 		{ label: "Open neod", href: panel },
+		...(guest === null
+			? []
+			: [{ label: "Not the owner? Use a passkey", href: guest }]),
 	],
 });

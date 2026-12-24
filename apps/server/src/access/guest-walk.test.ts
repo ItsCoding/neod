@@ -1,12 +1,20 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { createHost } from "@neo/host";
 import {
 	DEFAULT_GATEWAY_SETTINGS,
 	FeatureId,
+	type GatewayRoute,
 	type RouteAuth,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
@@ -18,21 +26,21 @@ import {
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { sessionOn } from "../../test/signin.js";
+import { createSoftAuthenticator } from "../../test/webauthn.js";
 import { createApp } from "../app.js";
 import { saveClient } from "../app-login/clients.js";
-import { createPassKeys } from "../app-login/keys.js";
-import { signPass } from "../app-login/pass.js";
+import { giveAccess } from "../app-login/guest-access.js";
+import { createGuests } from "../app-login/guests.js";
 import { addStack } from "../app-login/test-harness.js";
 import { createAuth } from "../auth/sessions.js";
 import { createJwtVerifier } from "../cloudflare/access-jwt.js";
 import { createCsrf } from "../csrf.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { appGrant, appPerson, owner, setting } from "../db/schema.js";
+import { appPerson, owner, setting } from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
 import { createIngressApp } from "../ingress/app.js";
 import { appRouter } from "../routers/index.js";
-import { SecretStore } from "../secrets/store.js";
 import {
 	type Credential,
 	compare,
@@ -224,6 +232,8 @@ const OPEN_ROUTES = new Map<string, number>([
 	...answers("sign-in", 400, "GET", "/start", "/continue", "/back"),
 	// the public keys an app checks the pass with
 	...answers("sign-in", 200, "GET", "/.well-known/jwks.json"),
+	// the invitation page, whose secret only its script reads, and that script
+	...answers("sign-in", 200, "GET", "/invite", "/guest.js"),
 	...answers("sign-in", 404, "GET POST", "/no-such-address"),
 ]);
 
@@ -242,6 +252,17 @@ const SIGN_IN_ROUTES = new Map<string, "same" | "own">([
 	["GET /continue", "same"],
 	["GET /back", "same"],
 	["GET /.well-known/jwks.json", "same"],
+	// the guests' part: what it does with a guest's own cookie is in `app-login/guest-host.test.ts`
+	["GET /", "own"],
+	["GET /invite", "same"],
+	["GET /guest.js", "same"],
+	["POST /guest/invite/open", "own"],
+	["POST /guest/invite/options", "own"],
+	["POST /guest/invite/register", "own"],
+	["POST /guest/signin/options", "own"],
+	["POST /guest/signin", "own"],
+	["POST /guest/signout", "own"],
+	["POST /guest/passkey/remove", "own"],
 ]);
 
 const cleanup: Array<() => unknown> = [];
@@ -253,70 +274,107 @@ let doors: Record<Door, { app: FastifyInstance; routes: SeenRoute[] }>;
 let built: Array<{ app: FastifyInstance; routes: SeenRoute[] }>;
 let credentials: Credential[];
 let ids: { route: string };
+/** What the real guest holds. */
+let guest: Held;
 let fake: FakeCloudflare;
 
-const sha256 = (text: string) =>
-	createHash("sha256").update(text).digest("hex");
 const token = () => randomBytes(32).toString("base64url");
 
-/** A stand-in for a guest and all they could hold, until the real sign-in of a guest makes them. */
-async function standIns(
-	routeId: string,
-	clientId: string,
-	dataKey: Buffer,
-): Promise<Credential[]> {
-	const guestId = randomBytes(16).toString("hex");
-	db.insert(appPerson)
-		.values({
-			id: guestId,
-			kind: "guest",
-			shortName: "robin",
-			email: "robin@example.com",
-			displayName: "Robin",
-			state: "active",
-			createdAt: T0,
-			updatedAt: T0,
-		})
-		.run();
-	const session = token();
-	const grant = token();
-	db.insert(appGrant)
-		.values({
-			id: randomUUID(),
-			tokenHash: sha256(grant),
-			kind: "login",
-			personId: guestId,
-			sessionId: null,
-			routeId,
-			clientId,
-			host: APP,
-			subject: guestId,
-			network: "lan",
-			createdAt: T0,
-			expiresAt: T0 + 3_600_000,
-			lastSeenAt: T0,
-		})
-		.run();
-	const key = await createPassKeys(
-		db,
-		new SecretStore(db, dataKey, () => T0),
-		() => T0,
-	).signing();
-	if (!key) throw new Error("no key for the pass");
-	const pass = await signPass(key, {
-		person: {
-			id: guestId,
-			shortName: "robin",
-			email: "robin@example.com",
-			name: "Robin",
-			groups: ["guest"],
-		},
-		issuer: `https://${LOGIN}`,
-		audience: clientId,
-		now: T0,
-	});
-	return paired({ session, grant, pass });
+/** `name=value` of the one cookie of an answer whose name starts so. */
+function cookiePair(
+	answer: { headers: Record<string, unknown> },
+	start: string,
+): string {
+	const line = [answer.headers["set-cookie"] ?? []]
+		.flat()
+		.map(String)
+		.find((c) => c.startsWith(start));
+	const pair = line?.split(";")[0] ?? "";
+	if (!pair.split("=")[1]) throw new Error(`no cookie ${start}`);
+	return pair;
 }
+
+/**
+ * A guest as the owner makes one, given the address of `immich`: they accept the invitation with a passkey on the sign-in
+ * host, and open the app from there. What they then hold is real: their cookie, the app's grant and its signed pass.
+ */
+async function realGuest(route: GatewayRoute): Promise<Held> {
+	const guests = createGuests(db, () => T0);
+	const { id, secret } = guests.add(
+		{ name: "Robin", email: "robin@example.com", shortName: "robin" },
+		{},
+	);
+	giveAccess(db, T0, id, route, {});
+	const authenticator = createSoftAuthenticator();
+	const post = (url: string, payload: object, cookie?: string) =>
+		doors["sign-in"].app.inject({
+			method: "POST",
+			url,
+			headers: {
+				...signInHeaders(null),
+				origin: `https://${LOGIN}`,
+				"sec-fetch-mode": "cors",
+				"sec-fetch-dest": "empty",
+				"sec-fetch-site": "same-origin",
+				...(cookie ? { cookie } : {}),
+			},
+			payload,
+		});
+	const options = await post("/guest/invite/options", { secret });
+	const made = options.json();
+	const registered = await post(
+		"/guest/invite/register",
+		{
+			secret,
+			ceremony: made.ceremony,
+			name: "Phone",
+			response: authenticator.register(made.options, {
+				origin: `https://${LOGIN}`,
+			}),
+		},
+		cookiePair(options, "__Host-neo_gcer_"),
+	);
+	expect(registered.statusCode, registered.body).toBe(200);
+	const session = cookiePair(registered, "__Host-neo_guest=");
+
+	// the way into the app: its host, the sign-in host, back to its host
+	const asked = await doors.check.app.inject({
+		method: "GET",
+		url: "/check/address",
+		headers: asCaddy(APP, "GET", true),
+	});
+	const start = new URL(String(asked.headers.location));
+	const started = await doors["sign-in"].app.inject({
+		method: "GET",
+		url: `${start.pathname}${start.search}`,
+		headers: { ...signInHeaders(null), cookie: session },
+	});
+	const callback = new URL(String(started.headers.location));
+	const back = await doors.check.app.inject({
+		method: "GET",
+		url: `${callback.pathname}${callback.search}`,
+		headers: {
+			...asCaddy(callback.host, "GET", true),
+			cookie: cookiePair(asked, "__Host-neo_login"),
+		},
+	});
+	const grant = cookiePair(back, "__Host-neo_svc=");
+	const checked = await doors.check.app.inject({
+		method: "GET",
+		url: "/check/address",
+		headers: { ...asCaddy(APP, "GET", true), cookie: grant },
+	});
+	expect(checked.statusCode, checked.body).toBe(204);
+	const pass = String(checked.headers["x-neo-jwt-assertion"] ?? "");
+	expect(pass).not.toBe("");
+	const value = (pair: string) => pair.slice(pair.indexOf("=") + 1);
+	return { session: value(session), grant: value(grant), pass };
+}
+
+/** Whether these headers carry the app's grant as the app's host reads it. */
+const holdsGrant = (credential: Credential | null): boolean =>
+	credential?.headers.cookie?.includes(`__Host-neo_svc=${guest.grant}`) ??
+	false;
 
 /** Each way of holding a sign-in, next to the same way with values nobody was given. */
 function paired(real: Held): Credential[] {
@@ -448,7 +506,7 @@ beforeAll(async () => {
 			// neod cannot see a machine's ports: the owner's word stands for them
 			{ name, policy, enabled: true, portsConfirmed: true },
 		);
-	const client = clientOfMachine(1, "Immich");
+	clientOfMachine(1, "Immich");
 	clientOfMachine(2, "Grafana");
 	ids = { route: immich.id };
 
@@ -491,7 +549,8 @@ beforeAll(async () => {
 			built.find((s) => s.routes.some((r) => r.url === mark)),
 		]),
 	) as typeof doors;
-	credentials = await standIns(immich.id, client, dataKey);
+	guest = await realGuest(immich);
+	credentials = paired(guest);
 	fake = await startFakeCloudflare({ tokens: { x: {} } });
 	cleanup.push(() => fake.close());
 }, 120_000);
@@ -724,6 +783,15 @@ const signInHeaders = (credential: Credential | null) => ({
 	"sec-fetch-dest": "document",
 	...credential?.headers,
 });
+
+const sourceFiles = (dir: string): string[] =>
+	readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+		const path = join(dir, entry.name);
+		if (entry.isDirectory()) return sourceFiles(path);
+		return entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")
+			? [path]
+			: [];
+	});
 
 describe("the walk's own tools", () => {
 	const toys: Array<() => unknown> = [];
@@ -961,6 +1029,8 @@ describe("a guest is never the owner", () => {
 					};
 					const stranger = await ask(null);
 					for (const credential of [null, ...credentials]) {
+						// the app they were given, held with its grant, is theirs: the next test asks that
+						if (host === APP && holdsGrant(credential)) continue;
 						const { answer, given } = await ask(credential);
 						const where = `check ${method} ${url} on ${host}${page ? " (page)" : ""}: ${credential?.name ?? "a stranger"}`;
 						// never a yes of the check itself; the host's sign-out page is a page of neod for anybody
@@ -977,6 +1047,58 @@ describe("a guest is never the owner", () => {
 				}
 		expect(findings).toEqual([]);
 	}, 600_000);
+
+	test("what a guest really holds opens their app and nothing else", async () => {
+		const holding = credentials.filter(holdsGrant);
+		expect(holding.map((c) => c.name)).toEqual([
+			"the app grant",
+			"everything at once",
+		]);
+		for (const credential of holding)
+			for (const [host, opens] of [
+				[APP, true],
+				[OTHER, false],
+				[DESKTOP, false],
+				[PANEL, false],
+			] as const) {
+				const answer = await doors.check.app.inject({
+					method: "GET",
+					url: "/check/address",
+					headers: { ...asCaddy(host, "GET", true), ...credential.headers },
+				});
+				const where = `${credential.name} on ${host}`;
+				if (!opens) {
+					expect(answer.statusCode, where).toBeGreaterThanOrEqual(300);
+					expect(answer.headers["remote-user"], where).toBeUndefined();
+					continue;
+				}
+				expect(answer.statusCode, where).toBe(204);
+				expect(answer.headers["remote-user"], where).toBe("robin");
+				expect(answer.headers["remote-groups"], where).toBe("guest");
+			}
+	});
+
+	test("only app-login reads a guest's cookie", () => {
+		const names = /\bGUEST_COOKIE\b|__Host-neo_guest/;
+		const table = /\bappSession\b/;
+		const found: string[] = [];
+		for (const file of sourceFiles(join(REPO, "apps/server/src"))) {
+			const at = relative(join(REPO, "apps/server/src"), file);
+			if (at.startsWith("app-login/") || at.startsWith("access/guest-walk"))
+				continue;
+			const text = readFileSync(file, "utf8");
+			if (names.test(text)) found.push(`${at}: the cookie`);
+			// the tables, the end of all sign-ins, and the grants, which ask whether a guest's sign-in still lives
+			if (
+				table.test(text) &&
+				!at.startsWith("db/") &&
+				at !== "auth/sign-outs.ts" &&
+				at !== "desktop/grant-store.ts"
+			)
+				found.push(`${at}: the sessions`);
+		}
+		expect(found).toEqual([]);
+	});
 
 	test("the tunnel's published panel takes no pass of a guest", async () => {
 		const audience = "p".repeat(64);

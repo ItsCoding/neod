@@ -7,15 +7,17 @@ import {
 	type Network,
 	panelHost,
 } from "@neo/shared";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
-import { appPerson, appSession, session } from "../db/schema.js";
+import { appPasskey, appPerson, appSession, session } from "../db/schema.js";
 import type { ServiceGrants } from "../desktop/grants.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { clientOf, type LoginClient } from "./clients.js";
 import { Codes } from "./codes.js";
+import { createGuestPasskeys } from "./guest-passkeys.js";
 import { createGuestSessions } from "./guest-sessions.js";
+import { createGuests } from "./guests.js";
 import type { PassKeys } from "./keys.js";
 import { Pending } from "./pending.js";
 
@@ -109,6 +111,31 @@ export function createState(deps: AppLoginDeps) {
 		...deps,
 		/** The sign-ins of guests; the owner's are the panel's and are asked through `isLive` and `session`. */
 		guestSessions: createGuestSessions(db, clock),
+		/** For the invitation a guest opens and for "sign out everywhere"; the owner manages guests elsewhere. */
+		guests: createGuests(db, clock),
+		guestPasskeys: createGuestPasskeys(db, {
+			now: clock,
+			rpId: () => deps.names()?.base ?? null,
+			origin: () => {
+				const host = zoneHost(LOGIN_LABEL);
+				return host ? `https://${host}` : null;
+			},
+		}),
+		/** Whether some guest could use the passkey button; without one the pages are as they were without guests. */
+		anyGuestPasskey: (): boolean =>
+			db
+				.select({ id: appPasskey.id })
+				.from(appPasskey)
+				.innerJoin(
+					appPerson,
+					and(
+						eq(appPerson.id, appPasskey.personId),
+						eq(appPerson.kind, "guest"),
+						ne(appPerson.state, "removed"),
+					),
+				)
+				.limit(1)
+				.get() !== undefined,
 		appSignIns: new Pending<AppSignIn>(clock),
 		/** The id of the app's sign-in that a hop belongs to. */
 		hops: new Pending<{ state: string }>(clock),

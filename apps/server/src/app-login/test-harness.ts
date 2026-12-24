@@ -7,6 +7,12 @@ import type {
 	RouteAuth,
 	RouteOwner,
 } from "@neo/shared";
+import type {
+	AuthenticationResponseJSON,
+	PublicKeyCredentialCreationOptionsJSON,
+	PublicKeyCredentialRequestOptionsJSON,
+	RegistrationResponseJSON,
+} from "@simplewebauthn/server";
 import { eq } from "drizzle-orm";
 import fastify, { type FastifyInstance } from "fastify";
 import { createAuth } from "../auth/sessions.js";
@@ -409,6 +415,16 @@ export async function createWorld(
 			browser.set(label === "immich" ? APP : APP2, SVC_COOKIE, result.grant);
 			return result.grant;
 		},
+		/** A guest as the owner adds one, with these apps; `secret` is the one of the invitation's link. */
+		invite(name: string, apps: ReadonlyArray<"immich" | "grafana"> = []) {
+			const { id, secret } = guests.add(
+				{ name, email: `${name}@example.com`, shortName: name },
+				{},
+			);
+			for (const label of apps)
+				giveAccess(db, clock.now, id, routeOf(label), {});
+			return { id, secret };
+		},
 		give(guest: { id: string }, label: "immich" | "grafana") {
 			giveAccess(db, clock.now, guest.id, routeOf(label), {});
 		},
@@ -529,6 +545,8 @@ export class Browser {
 			method?: string;
 			headers?: Record<string, string>;
 			site?: string;
+			/** For the sign-in host. */
+			body?: string;
 		} = {},
 	): Promise<Answer> {
 		const { host, pathname, search } = new URL(url);
@@ -565,6 +583,7 @@ export class Browser {
 				await signIn.inject({
 					method,
 					url: path,
+					...(options.body === undefined ? {} : { payload: options.body }),
 					headers: {
 						...headers,
 						...forwarded,
@@ -631,6 +650,27 @@ export class Browser {
 		};
 	}
 
+	/** What the sign-in host's script sends: JSON, from that host's own page. */
+	post(
+		url: string,
+		body: unknown,
+		headers: Record<string, string> = {},
+	): Promise<Answer> {
+		return this.request(url, {
+			method: "POST",
+			body: typeof body === "string" ? body : JSON.stringify(body),
+			headers: {
+				"content-type": "application/json",
+				origin: `https://${new URL(url).host}`,
+				"sec-fetch-site": "same-origin",
+				"sec-fetch-mode": "cors",
+				"sec-fetch-dest": "empty",
+				accept: "*/*",
+				...headers,
+			},
+		});
+	}
+
 	/** A navigation: redirects followed, at most 20; the trail says where it went. */
 	async go(url: string): Promise<Answer & { trail: string[] }> {
 		const trail = [url];
@@ -657,4 +697,55 @@ export class Browser {
 		return new URL((found[1] as string).replaceAll("&amp;", "&"), answer.url)
 			.href;
 	}
+}
+
+export const at = (path: string) => `https://${LOGIN}${path}`;
+
+/** What a test's authenticator does; `test/webauthn.ts` makes one (which the build cannot import). */
+export interface Authenticator {
+	register(
+		options: PublicKeyCredentialCreationOptionsJSON,
+		opts: { origin: string },
+	): RegistrationResponseJSON;
+	assert(
+		options: PublicKeyCredentialRequestOptionsJSON,
+		opts: { origin: string },
+	): AuthenticationResponseJSON;
+}
+
+/** The invitation page's ceremony: the link is opened, a passkey is made and sent. Answers the last answer. */
+export async function acceptInvitation(
+	browser: Browser,
+	secret: string,
+	authenticator: Authenticator,
+): Promise<Answer> {
+	const options = await browser.post(at("/guest/invite/options"), { secret });
+	if (options.status !== 200) return options;
+	const made = JSON.parse(options.body);
+	return browser.post(at("/guest/invite/register"), {
+		secret,
+		ceremony: made.ceremony,
+		name: "Phone",
+		response: authenticator.register(made.options, {
+			origin: `https://${LOGIN}`,
+		}),
+	});
+}
+
+/** The passkey button of the sign-in host; `app`: the sign-in under way that the page was opened for. */
+export async function passkeySignIn(
+	browser: Browser,
+	authenticator: Authenticator,
+	app?: string,
+): Promise<Answer> {
+	const options = await browser.post(at("/guest/signin/options"), {});
+	if (options.status !== 200) return options;
+	const made = JSON.parse(options.body);
+	return browser.post(at("/guest/signin"), {
+		ceremony: made.ceremony,
+		response: authenticator.assert(made.options, {
+			origin: `https://${LOGIN}`,
+		}),
+		...(app === undefined ? {} : { app }),
+	});
 }

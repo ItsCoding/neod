@@ -835,11 +835,12 @@ describe("the sign-in host", () => {
 			},
 		});
 
-	test("has its three addresses and nothing else", async () => {
+	test("has its own addresses and nothing else", async () => {
 		const w = await world();
 		for (const url of [
-			"/",
 			"/logout",
+			"/guest",
+			"/guest/invite/open",
 			"/authorize",
 			"/oidc/authorize",
 			"/trpc/auth.login",

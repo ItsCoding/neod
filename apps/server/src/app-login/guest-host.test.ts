@@ -1,0 +1,557 @@
+import { and, eq } from "drizzle-orm";
+import { afterEach, describe, expect, test } from "vitest";
+import { createSoftAuthenticator } from "../../test/webauthn.js";
+import { appGrant, appPasskey, appSession, audit } from "../db/schema.js";
+import { GUEST_CSP } from "./guest-host.js";
+import { GUEST_SCRIPT } from "./guest-script.js";
+import { GUEST_COOKIE } from "./guest-sessions.js";
+import { GUEST_INVITE_TTL_MS } from "./guests.js";
+import { PAGE_CSP } from "./pages.js";
+import {
+	type Answer,
+	APP,
+	APP2,
+	acceptInvitation,
+	at,
+	type Browser,
+	createWorld,
+	LOGIN,
+	PANEL,
+	passkeySignIn,
+	TAILNET_IP,
+} from "./test-harness.js";
+
+// The sign-in host as a guest meets it: the invitation, the passkey, their own page and the way into an app.
+
+const cleanup: Array<() => unknown> = [];
+afterEach(async () => {
+	for (const fn of cleanup.splice(0).reverse()) await fn();
+});
+
+const INTERNET = "203.0.113.5";
+const appUrl = (host = APP, path = "/") => `https://${host}${path}`;
+const UNKNOWN = "x".repeat(43);
+
+const world = () => createWorld(cleanup);
+type World = Awaited<ReturnType<typeof world>>;
+
+/** A guest who accepted the invitation in this browser, and is signed in there. */
+async function joined(
+	w: World,
+	apps: ReadonlyArray<"immich" | "grafana"> = ["immich"],
+	name = "robin",
+	browser: Browser = w.browser({ signedIn: false }),
+) {
+	const invited = w.invite(name, apps);
+	const authenticator = createSoftAuthenticator();
+	const answer = await acceptInvitation(browser, invited.secret, authenticator);
+	expect(answer.status, answer.body).toBe(200);
+	return { ...invited, browser, authenticator };
+}
+
+const sessionsOf = (w: World, personId: string) =>
+	w.db.select().from(appSession).where(eq(appSession.personId, personId)).all();
+const keysOf = (w: World, personId: string) =>
+	w.db.select().from(appPasskey).where(eq(appPasskey.personId, personId)).all();
+const grantsOf = (w: World, personId: string) =>
+	w.db.select().from(appGrant).where(eq(appGrant.personId, personId)).all();
+const audits = (w: World, action: string) =>
+	w.db
+		.select()
+		.from(audit)
+		.where(and(eq(audit.action, action)))
+		.all();
+
+/** The id of the sign-in under way, as the page that asks has it in its address. */
+const pendingOf = (asked: Answer) =>
+	new URL(asked.url).searchParams.get("app") ?? "";
+
+/** Every request a page or its script can make of the guests' part, with a body that would do something. */
+const posts = (secret: string) => [
+	["/guest/invite/open", { secret }],
+	["/guest/invite/options", { secret }],
+	["/guest/invite/register", { secret, ceremony: UNKNOWN, name: "Phone" }],
+	["/guest/signin/options", {}],
+	["/guest/signin", { ceremony: UNKNOWN, response: {} }],
+	["/guest/signout", { everywhere: true }],
+	["/guest/passkey/remove", { id: "none" }],
+];
+
+describe("an invitation", () => {
+	test("ends on the guest's page with their apps", async () => {
+		const w = await world();
+		const { id, secret } = w.invite("robin", ["immich"]);
+		const browser = w.browser({ signedIn: false });
+		const page = await browser.request(at("/invite"));
+		expect(page.status).toBe(200);
+		expect(page.body).not.toContain(secret);
+
+		const opened = await browser.post(at("/guest/invite/open"), { secret });
+		expect(JSON.parse(opened.body)).toEqual({
+			name: "robin",
+			apps: [{ name: "Immich", host: APP }],
+		});
+		const done = await acceptInvitation(
+			browser,
+			secret,
+			createSoftAuthenticator(),
+		);
+		expect(JSON.parse(done.body)).toEqual({ ok: true });
+		expect(browser.setCookies.map((c) => c.line)).toContainEqual(
+			expect.stringMatching(
+				new RegExp(
+					`^${GUEST_COOKIE}=[A-Za-z0-9_-]{43}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=43200$`,
+				),
+			),
+		);
+		expect(browser.cookies(LOGIN)["__Host-neo_way"]).toBe("guest");
+
+		const own = await browser.request(at("/"));
+		expect(own.status).toBe(200);
+		for (const text of [
+			"robin",
+			"robin@example.com",
+			`href="https://${APP}/"`,
+			"Phone",
+			"Sign out everywhere",
+		])
+			expect(own.body).toContain(text);
+		expect(own.body).not.toContain(APP2);
+		expect(keysOf(w, id)).toHaveLength(1);
+		expect(sessionsOf(w, id)).toHaveLength(1);
+	});
+
+	test("the secret is never in an address, an answer or an audit row", async () => {
+		const w = await world();
+		const { id, secret, browser } = await joined(w);
+		expect(JSON.stringify(browser.setCookies)).not.toContain(secret);
+		const rows = w.db.select().from(audit).all();
+		expect(JSON.stringify(rows)).not.toContain(secret);
+		expect(audits(w, "guest.link.used").map((r) => r.target)).toEqual([id]);
+		expect(audits(w, "guest.signed-in").map((r) => r.target)).toEqual([id]);
+		for (const row of rows.filter((r) => r.action.startsWith("guest.")))
+			expect(JSON.stringify(row)).not.toMatch(/robin/);
+	});
+
+	test("a used link says so, an old one too, an unknown one reads as expired", async () => {
+		const w = await world();
+		const { secret } = await joined(w);
+		const browser = w.browser({ signedIn: false });
+		const open = async (value: string) =>
+			JSON.parse(
+				(await browser.post(at("/guest/invite/open"), { secret: value })).body,
+			);
+		expect(await open(secret)).toEqual({ closed: "used" });
+		expect(await open(UNKNOWN)).toEqual({ closed: "expired" });
+		const late = w.invite("kim");
+		w.clock.now += GUEST_INVITE_TTL_MS;
+		expect(await open(late.secret)).toEqual({ closed: "expired" });
+		for (const value of [secret, late.secret, UNKNOWN, ""]) {
+			const refused = await browser.post(at("/guest/invite/options"), {
+				secret: value,
+			});
+			expect(refused.status).toBe(403);
+			expect(refused.headers["set-cookie"]).toBeUndefined();
+		}
+	});
+
+	test("works once, also for two that send it at the same time", async () => {
+		const w = await world();
+		const { id, secret } = w.invite("robin");
+		const both = await Promise.all(
+			[w.browser({ signedIn: false }), w.browser({ signedIn: false })].map(
+				(browser) =>
+					acceptInvitation(browser, secret, createSoftAuthenticator()),
+			),
+		);
+		expect(both.map((a) => a.status).sort()).toEqual([200, 403]);
+		expect(keysOf(w, id)).toHaveLength(1);
+		expect(sessionsOf(w, id)).toHaveLength(1);
+	});
+
+	test("a ceremony works once, for its own purpose and in the browser that asked", async () => {
+		const w = await world();
+		const { secret } = w.invite("robin");
+		const browser = w.browser({ signedIn: false });
+		const other = w.browser({ signedIn: false });
+		const authenticator = createSoftAuthenticator();
+		const made = JSON.parse(
+			(await browser.post(at("/guest/invite/options"), { secret })).body,
+		);
+		const body = {
+			secret,
+			ceremony: made.ceremony,
+			name: "Phone",
+			response: authenticator.register(made.options, {
+				origin: `https://${LOGIN}`,
+			}),
+		};
+		expect((await other.post(at("/guest/invite/register"), body)).status).toBe(
+			403,
+		);
+		expect(
+			(
+				await browser.post(at("/guest/signin"), {
+					ceremony: made.ceremony,
+					response: {},
+				})
+			).status,
+		).toBe(403);
+		const kept = browser.cookies(LOGIN);
+		const first = await browser.post(at("/guest/invite/register"), body);
+		expect(first.status, first.body).toBe(200);
+		// the same ceremony and cookie again
+		for (const [name, value] of Object.entries(kept))
+			browser.set(LOGIN, name, value);
+		expect(
+			(await browser.post(at("/guest/invite/register"), body)).status,
+		).toBe(403);
+	});
+
+	test("a signed-in guest cannot add a passkey without a link", async () => {
+		const w = await world();
+		const { id, secret, browser } = await joined(w);
+		for (const value of [secret, "", UNKNOWN]) {
+			const options = await browser.post(at("/guest/invite/options"), {
+				secret: value,
+			});
+			expect(options.status).toBe(403);
+		}
+		expect(keysOf(w, id)).toHaveLength(1);
+	});
+});
+
+describe("a post to the sign-in host", () => {
+	test("from an app beside neod is refused and changes nothing", async () => {
+		const w = await world();
+		const open = w.invite("kim");
+		const { id, browser } = await joined(w);
+		const sessions = sessionsOf(w, id);
+		for (const headers of [
+			{ origin: `https://${APP}`, "sec-fetch-site": "same-site" },
+			{ origin: `https://${APP}` },
+			{ "sec-fetch-site": "same-site" },
+			{ "sec-fetch-site": "cross-site" },
+			{ "sec-fetch-site": "none" },
+			{ origin: "" },
+			{ origin: "null" },
+			{ origin: `http://${LOGIN}` },
+		] as Array<Record<string, string>>)
+			for (const [path, body] of posts(open.secret)) {
+				const refused = await browser.post(at(path as string), body, headers);
+				expect(refused.status, `${path} ${JSON.stringify(headers)}`).toBe(403);
+				expect(refused.headers["set-cookie"]).toBeUndefined();
+			}
+		expect(sessionsOf(w, id)).toEqual(sessions);
+		expect(keysOf(w, id)).toHaveLength(1);
+		// and none of it counted against this address
+		expect(
+			(await browser.post(at("/guest/invite/open"), { secret: open.secret }))
+				.status,
+		).toBe(200);
+	});
+
+	test("that is not JSON is refused", async () => {
+		const w = await world();
+		const { id, browser } = await joined(w);
+		for (const type of [
+			"text/plain",
+			"application/x-www-form-urlencoded",
+			"multipart/form-data; boundary=x",
+			"",
+		]) {
+			const refused = await browser.post(
+				at("/guest/signout"),
+				'{"everywhere":true}',
+				{ "content-type": type },
+			);
+			expect(refused.status, type).toBe(415);
+		}
+		expect((await browser.post(at("/guest/signout"), "not json")).status).toBe(
+			400,
+		);
+		expect(
+			(await browser.post(at("/guest/signout"), { x: "y".repeat(17_000) }))
+				.status,
+		).toBe(413);
+		expect(sessionsOf(w, id)).toHaveLength(1);
+	});
+
+	test("from the Internet nothing of a guest works", async () => {
+		const w = await world();
+		const open = w.invite("kim");
+		const { id, browser, authenticator } = await joined(w);
+		browser.ip = INTERNET;
+		for (const path of ["/", "/invite", "/guest.js"])
+			expect((await browser.request(at(path))).status, path).toBe(403);
+		for (const [path, body] of posts(open.secret)) {
+			const refused = await browser.post(at(path as string), body);
+			expect(refused.status, path as string).toBe(403);
+		}
+		expect((await passkeySignIn(browser, authenticator)).status).toBe(403);
+		expect(sessionsOf(w, id)).toHaveLength(1);
+		expect(keysOf(w, id)).toHaveLength(1);
+	});
+
+	test("after ten wrong tries the address waits, another one is answered", async () => {
+		const w = await world();
+		const { secret } = w.invite("robin");
+		const browser = w.browser({ signedIn: false });
+		const open = (value: string, b = browser) =>
+			b.post(at("/guest/invite/open"), { secret: value });
+		// what is right does not count
+		for (let i = 0; i < 20; i++) expect((await open(secret)).status).toBe(200);
+		for (let i = 0; i < 9; i++) expect((await open(UNKNOWN)).status).toBe(200);
+		const wrong = await passkeySignIn(browser, createSoftAuthenticator());
+		expect(wrong.status).toBe(403);
+		expect((await open(UNKNOWN)).status).toBe(429);
+		expect((await open(secret)).status).toBe(429);
+		expect((await browser.post(at("/guest/signin/options"), {})).status).toBe(
+			429,
+		);
+		const other = w.browser({ signedIn: false, ip: "192.168.1.77" });
+		expect((await open(secret, other)).status).toBe(200);
+		w.clock.now += 15 * 60_000 + 1;
+		expect((await open(secret)).status).toBe(200);
+	});
+});
+
+describe("the way into an app", () => {
+	/** A guest whose browser is new again: the passkey is there, no sign-in and no way are remembered. */
+	async function returning(
+		w: World,
+		apps?: ReadonlyArray<"immich" | "grafana">,
+	) {
+		const guest = await joined(w, apps);
+		guest.browser.forgetAll(LOGIN);
+		return guest;
+	}
+
+	test("signing in on the way to an app ends in the app", async () => {
+		const w = await world();
+		const { id, browser, authenticator } = await returning(w, [
+			"immich",
+			"grafana",
+		]);
+		const asked = await browser.go(appUrl(APP, "/albums/7?x=1"));
+		expect(asked.body).toContain("Sign in with passkey");
+		expect(asked.body).toContain("Continue as owner with neod");
+		const signedIn = await passkeySignIn(
+			browser,
+			authenticator,
+			pendingOf(asked),
+		);
+		const { next } = JSON.parse(signedIn.body);
+		expect(next).toBe(`/start?app=${pendingOf(asked)}`);
+		const done = await browser.go(at(next));
+		expect(done.url).toBe(appUrl(APP, "/albums/7?x=1"));
+		expect(done.app).toEqual({
+			"remote-user": "robin",
+			"remote-email": "robin@example.com",
+			"remote-name": "robin",
+			"remote-groups": "guest",
+		});
+		// the other app of theirs needs no click
+		const second = await browser.go(appUrl(APP2));
+		expect(second.app?.["remote-user"]).toBe("robin");
+		expect(second.trail.some((url) => url.includes(PANEL))).toBe(false);
+		expect(grantsOf(w, id)).toHaveLength(2);
+	});
+
+	test("an app that is not theirs says so, and offers the owner's way", async () => {
+		const w = await world();
+		const { id, browser } = await joined(w);
+		const refused = await browser.go(appUrl(APP2));
+		expect(refused.status).toBe(403);
+		expect(refused.body).toContain("You can’t open Grafana");
+		expect(refused.body).toContain("Continue as owner with neod");
+		expect(grantsOf(w, id)).toEqual([]);
+		const owner = await browser.go(
+			browser.link(refused, "Continue as owner with neod"),
+		);
+		expect(owner.trail.some((url) => url.includes(PANEL))).toBe(true);
+	});
+
+	test("a sign-in another browser started brings nothing", async () => {
+		const w = await world();
+		const stranger = w.browser({ signedIn: false });
+		const asked = await stranger.go(appUrl());
+		const { id, browser } = await joined(w);
+		const done = await browser.go(at(`/start?app=${pendingOf(asked)}`));
+		expect(done.app).toBeUndefined();
+		expect(grantsOf(w, id)).toEqual([]);
+		expect(stranger.cookies(APP)["__Host-neo_svc"]).toBeUndefined();
+	});
+
+	test("on another network the passkey is asked for again", async () => {
+		const w = await world();
+		const { id, browser, authenticator } = await joined(w);
+		browser.ip = TAILNET_IP;
+		const asked = await browser.go(appUrl());
+		expect(asked.body).toContain("You are on a different network");
+		expect(asked.body).toContain("Sign in with passkey");
+		expect((await browser.request(at("/"))).body).toContain(
+			"Sign in with passkey",
+		);
+		const signedIn = await passkeySignIn(
+			browser,
+			authenticator,
+			pendingOf(asked),
+		);
+		const done = await browser.go(at(JSON.parse(signedIn.body).next));
+		expect(done.app?.["remote-user"]).toBe("robin");
+		// the sign-in of the other network went with it
+		expect(sessionsOf(w, id).map((s) => s.network)).toEqual(["tailscale"]);
+	});
+
+	test("a guest who is switched off or removed gets no sign-in", async () => {
+		const w = await world();
+		const { id, browser, authenticator } = await returning(w);
+		w.setState({ id }, "off");
+		const off = await passkeySignIn(browser, authenticator);
+		expect(off.status).toBe(200);
+		expect(JSON.parse(off.body)).toEqual({ state: "off" });
+		expect(browser.cookies(LOGIN)[GUEST_COOKIE]).toBeUndefined();
+		w.setState({ id }, "removed");
+		expect((await passkeySignIn(browser, authenticator)).status).toBe(403);
+		expect(browser.cookies(LOGIN)[GUEST_COOKIE]).toBeUndefined();
+		expect(sessionsOf(w, id).length).toBeLessThanOrEqual(1);
+	});
+
+	test("the panel's sign-in page leads back to the passkey button", async () => {
+		const w = await world();
+		await joined(w);
+		const browser = w.browser({ signedIn: false });
+		const asked = await browser.go(appUrl());
+		const panel = await browser.go(
+			browser.link(asked, "Continue as owner with neod"),
+		);
+		expect(new URL(panel.url).host).toBe(PANEL);
+		const back = await browser.go(
+			browser.link(panel, "Not the owner? Use a passkey"),
+		);
+		expect(new URL(back.url).host).toBe(LOGIN);
+		expect(back.body).toContain("Sign in with passkey");
+		expect(browser.cookies(LOGIN)["__Host-neo_way"]).toBeUndefined();
+	});
+});
+
+describe("a guest's own page", () => {
+	test("keeps the only passkey; a second one can go", async () => {
+		const w = await world();
+		const { id, browser } = await joined(w);
+		const only = keysOf(w, id)[0]?.id as string;
+		const refused = await browser.post(at("/guest/passkey/remove"), {
+			id: only,
+		});
+		expect(refused.status).toBe(403);
+		expect(keysOf(w, id)).toHaveLength(1);
+
+		const link = w.guests.newLink(id, {});
+		const second = createSoftAuthenticator();
+		expect((await acceptInvitation(browser, link.secret, second)).status).toBe(
+			200,
+		);
+		expect(keysOf(w, id)).toHaveLength(2);
+		const removed = await browser.post(at("/guest/passkey/remove"), {
+			id: only,
+		});
+		expect(JSON.parse(removed.body)).toEqual({ ok: true });
+		expect(keysOf(w, id)).toHaveLength(1);
+		// and nobody else's
+		const kim = await joined(w, ["immich"], "kim");
+		const theirs = keysOf(w, kim.id)[0]?.id as string;
+		expect(
+			(await browser.post(at("/guest/passkey/remove"), { id: theirs })).status,
+		).toBe(404);
+		expect(keysOf(w, kim.id)).toHaveLength(1);
+	});
+
+	test("sign out here ends this browser's apps, everywhere ends all of them", async () => {
+		const w = await world();
+		const { id, browser, authenticator } = await joined(w);
+		const phone = w.browser({ signedIn: false, ip: "192.168.1.61" });
+		await passkeySignIn(phone, authenticator);
+		expect((await browser.go(appUrl())).app).toBeDefined();
+		expect((await phone.go(appUrl())).app).toBeDefined();
+		expect(sessionsOf(w, id)).toHaveLength(2);
+
+		const here = await browser.post(at("/guest/signout"), {
+			everywhere: false,
+		});
+		expect(JSON.parse(here.body)).toEqual({ ok: true });
+		expect(browser.cookies(LOGIN)[GUEST_COOKIE]).toBeUndefined();
+		expect((await browser.request(appUrl())).app).toBeUndefined();
+		expect((await phone.request(appUrl())).app).toBeDefined();
+
+		await phone.post(at("/guest/signout"), { everywhere: true });
+		expect(sessionsOf(w, id)).toEqual([]);
+		expect(grantsOf(w, id)).toEqual([]);
+		expect((await phone.request(appUrl())).app).toBeUndefined();
+		expect((await phone.request(at("/"))).body).toContain(
+			"Sign in with passkey",
+		);
+	});
+
+	test("lists only the addresses that still ask for a sign-in", async () => {
+		const w = await world();
+		const { browser } = await joined(w, ["immich", "grafana"]);
+		w.setAuth("grafana", "neo");
+		const own = await browser.request(at("/"));
+		expect(own.body).toContain(`href="https://${APP}/"`);
+		expect(own.body).not.toContain(APP2);
+	});
+});
+
+describe("the pages", () => {
+	test("without a guest with a passkey the ask page is as before", async () => {
+		const w = await world();
+		const before = await w.browser({ signedIn: false }).go(appUrl());
+		w.invite("kim");
+		const after = await w.browser({ signedIn: false }).go(appUrl());
+		for (const asked of [before, after]) {
+			expect(asked.body).not.toMatch(/passkey|<script|<button/i);
+			expect(asked.headers["content-security-policy"]).toBe(PAGE_CSP);
+		}
+		const browser = w.browser({ signedIn: false });
+		const panel = await browser.go(
+			browser.link(await browser.go(appUrl()), "Continue as owner with neod"),
+		);
+		expect(panel.body).not.toContain("passkey");
+
+		await joined(w);
+		const asked = await w.browser({ signedIn: false }).go(appUrl());
+		expect(asked.body).toContain("Sign in with passkey");
+		const away = await w
+			.browser({ signedIn: false, ip: INTERNET })
+			.go(appUrl());
+		expect(away.body).not.toContain("passkey");
+	});
+
+	test("run their script from the sign-in host only", async () => {
+		const w = await world();
+		const { browser } = await joined(w);
+		const fresh = w.browser({ signedIn: false });
+		const pages = [
+			await browser.request(at("/")),
+			await fresh.request(at("/")),
+			await fresh.request(at("/invite")),
+			await fresh.go(appUrl()),
+		];
+		for (const page of pages) {
+			expect(page.headers["content-security-policy"]).toBe(GUEST_CSP);
+			expect(page.headers["cache-control"]).toBe("no-store");
+			const scripts = page.body.match(/<script[\s\S]*?<\/script>/g) ?? [];
+			expect(scripts).toEqual(['<script src="/guest.js"></script>']);
+			expect(page.body).not.toMatch(/ on[a-z]+="/);
+		}
+		const script = await fresh.request(at("/guest.js"));
+		expect(script.status).toBe(200);
+		expect(script.headers["content-type"]).toBe(
+			"text/javascript; charset=utf-8",
+		);
+		expect(script.body).toBe(GUEST_SCRIPT);
+		expect(GUEST_SCRIPT).not.toMatch(/innerHTML|insertAdjacentHTML|\beval\b/);
+		expect(() => new Function(GUEST_SCRIPT)).not.toThrow();
+	});
+});

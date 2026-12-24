@@ -59,6 +59,9 @@ export function registerPanelHop(
 				panelSignInPage(
 					`https://${panel}/`,
 					`https://${panel}/app-login/confirm?hop=${hop}`,
+					state.anyGuestPasskey()
+						? `https://${login}/start?app=${state.hops.get(hop)?.state ?? ""}&choose=1`
+						: null,
 				),
 			);
 		const code = state.hopCodes.issue({ hop, sessionId: session.id, network });
