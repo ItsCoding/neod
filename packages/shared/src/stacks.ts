@@ -5,7 +5,7 @@ import { NeoError } from "./errors.js";
 import { FILES } from "./files.js";
 import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
-import { HostnameSpec, Port } from "./publishing.js";
+import { HostnameSpec, Port, SetDirectInput } from "./publishing.js";
 import { StackSleepBadge } from "./sleep.js";
 import { EnvVarInput } from "./stack-env.js";
 import {
@@ -415,6 +415,8 @@ export const Stack = z.object({
 	internalUrl: z.string().nullable(),
 	publicHostnames: z.array(z.string()),
 	directPort: z.string().nullable(),
+	/** A stack on another box whose direct port is not open yet: it opens with the next deploy. */
+	directPending: z.boolean().optional(),
 	images: z.array(z.string()),
 	hasNas: z.boolean(),
 	pendingApproval: z.boolean(),
@@ -602,6 +604,18 @@ export const CreateStackInput = z
 		/** The computer the stack runs on (absent: this server). Fixed once the stack is made. */
 		box: BoxId.optional(),
 		/**
+		 * A stack on another box: the one port opened on that box's LAN address with its first deploy (it is how the app is
+		 * reached there). Refused for a stack of this server, which has its Publishing tab and internal name.
+		 */
+		direct: z
+			.object({
+				service: ServiceName,
+				containerPort: Port,
+				hostPort: SetDirectInput.shape.hostPort,
+			})
+			.nullable()
+			.optional(),
+		/**
 		 * The wizard's Review step, for the first deploy of a pasted compose file (other sources ignore it): what the owner
 		 * ticked, and the flags (`code|service|detail`, the compose check's `riskKeys`) that were shown with the ticks. A tick
 		 * counts for those flags only; a file that asks for more waits for the owner. Only the panel sends it.
@@ -672,8 +686,15 @@ export const ComposeValidateInput = z.object({
 });
 export type ComposeValidateInput = z.infer<typeof ComposeValidateInput>;
 
+/**
+ * The id of the stack the caller was looking at (the panel sends it): a name can be deleted and made again, on this
+ * server or another computer, and a button of the old page must not act on the new stack. Absent: the name alone.
+ */
+const ShownStackId = StackId.optional();
+
 export const DeployInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	opId: OpId,
 	acknowledge: z.array(RiskCode).max(20),
 	/**
@@ -690,6 +711,7 @@ export type DeployResultView = z.infer<typeof DeployResultView>;
 
 export const RollbackInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	rev: z.number().int().nonnegative(),
 	opId: OpId,
 });
@@ -697,6 +719,7 @@ export type RollbackInput = z.infer<typeof RollbackInput>;
 
 export const StackActionInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	action: z.enum(["up", "down", "restart", "stop", "start"]),
 	service: ServiceName.optional(),
 	opId: OpId,
@@ -705,6 +728,7 @@ export type StackActionInput = z.infer<typeof StackActionInput>;
 
 export const DeleteStackInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	confirm: z.string().max(100),
 	removeVolumes: z.boolean(),
 	removeProjectDir: z.boolean(),

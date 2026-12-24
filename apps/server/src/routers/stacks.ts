@@ -268,9 +268,9 @@ export const stacksRouter = router({
 			auditStack(
 				ctx,
 				"stack.create",
-				ticked.length > 0
-					? `${input.name} acknowledged ${ticked.join(",")}`
-					: input.name,
+				`${input.name}${ticked.length > 0 ? ` acknowledged ${ticked.join(",")}` : ""}${
+					input.direct ? ` direct port ${input.direct.hostPort}` : ""
+				}`,
 			);
 			return result;
 		}),

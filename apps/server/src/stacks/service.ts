@@ -701,10 +701,16 @@ export class StackService {
 		return (deployed?.riskKeys.length ?? 0) > 0;
 	}
 
-	private require(name: string): StackRow {
+	/** `id`: the stack the caller was looking at, when it says; the name may be another stack's by now. */
+	private require(name: string, id?: string): StackRow {
 		const row = this.store.byName(name);
 		if (!row)
 			throw new NeoError("NOT_FOUND", `The stack ${name} does not exist`);
+		if (id !== undefined && row.id !== id)
+			throw new NeoError(
+				"CONFLICT",
+				`${name} was deleted and made again since this page was read. Reload the page and look at it first.`,
+			);
 		return row;
 	}
 
@@ -1067,6 +1073,7 @@ export class StackService {
 
 	/** Publishing (3.8) adds the internal address and the public names to the summary of a stack. */
 	summaryExtras?: (row: StackRow) => {
+		directPending?: boolean;
 		internalUrl: string | null;
 		publicHostnames: string[];
 	};
@@ -1125,6 +1132,11 @@ export class StackService {
 					);
 				const box = input.box && input.box !== "local" ? input.box : null;
 				if (box) await this.checkBoxCreate(box, input, seeds !== undefined);
+				else if (input.direct)
+					throw new NeoError(
+						"INVALID",
+						"A direct port is chosen with a new stack only on another computer. Turn it on on the stack's Publishing tab.",
+					);
 				// a name of this server is taken for an app of a box too: its logs and its disk use are told apart by it
 				if ((await this.containersByProject()).has(input.name))
 					throw new NeoError(
@@ -1236,7 +1248,14 @@ export class StackService {
 	): Promise<void> {
 		if (input.env.length > 0) this.env.setMany(row.name, input.env);
 		await this.createSteps?.(row, input);
+		if (input.direct) await this.createDirect?.(row, input.direct);
 	}
+
+	/** Publishing stores the direct port of a new stack, with the checks of its own switch; it refuses by throwing. */
+	createDirect?: (
+		row: StackRow,
+		direct: NonNullable<CreateStackInput["direct"]>,
+	) => Promise<void>;
 
 	/** Later cards add their steps of `create` here (3.7: the fixed address of the published service). */
 	createSteps?: (
@@ -1941,7 +1960,7 @@ export class StackService {
 			input.opId,
 			"delete",
 			async () => {
-				const row = this.require(input.name);
+				const row = this.require(input.name, input.id);
 				// an app on another box is removed there: its box has to be at hand
 				// a removed one can be asked nothing: the delete only forgets what is kept here
 				const gone =
@@ -2074,7 +2093,7 @@ export class StackService {
 			input.opId,
 			"deploy",
 			async () => {
-				const row = this.require(input.name);
+				const row = this.require(input.name, input.id);
 				return this.deployer.start(row, {
 					trigger: "manual",
 					acknowledge: input.acknowledge,
@@ -2096,7 +2115,7 @@ export class StackService {
 			input.opId,
 			"rollback",
 			async () => {
-				const row = this.require(input.name);
+				const row = this.require(input.name, input.id);
 				const target = this.store.revision(row.id, input.rev);
 				if (!target)
 					throw new NeoError(
@@ -2162,7 +2181,7 @@ export class StackService {
 			input.opId,
 			input.action,
 			async () => {
-				const row = this.require(input.name);
+				const row = this.require(input.name, input.id);
 				const started = await this.deployer.action(row, {
 					action: input.action,
 					...(input.service ? { service: input.service } : {}),
