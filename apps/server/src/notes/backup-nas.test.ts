@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -33,7 +34,7 @@ const MANIFEST = ".neo-backup-manifest.json";
 
 let dir = "";
 let root = "";
-let kind: "nas" | "local" = "nas";
+let kind: "nas" | "local" | "down" = "nas";
 let shareName = "nas1";
 let nodes: NoteTreeNode[] = [];
 let bodies = new Map<string, string>();
@@ -429,6 +430,108 @@ describe("files that were being moved", () => {
 		expect(moved).toBe(0);
 		expect(read("Page 1.json")).toBe("edited by hand");
 		expect(w.status().pending).toBe(1);
+	});
+});
+
+describe("the storage changes or goes away during a run", () => {
+	/** The mount goes away: the folder it was bound to is there, and empty. Returns how to bring the share back. */
+	const unmount = () => {
+		const away = join(dir, "away");
+		renameSync(root, away);
+		mkdirSync(root);
+		kind = "down";
+		return () => {
+			rmSync(root, { recursive: true });
+			renameSync(away, root);
+			kind = "nas";
+		};
+	};
+	const listed = () => Object.keys(JSON.parse(manifest()).notes).sort();
+
+	test("another share is chosen mid-run: its list is not written over by the run's", async () => {
+		nodes = [page(1), page(2), page(9)];
+		const w = await backedUp();
+		// deleted for good while the owner had another share chosen: the copy on the first one still has to go
+		const listOfA = manifest();
+		remove(9);
+		const shareA = join(dir, "a");
+		renameSync(root, shareA);
+		mkdirSync(root);
+		shareName = "nas2";
+		let back = false;
+		share.fault = (call) => {
+			if (back || call.op !== "rename" || !call.to?.endsWith("Page 1.json"))
+				return undefined;
+			back = true;
+			// the write lands on the second share, then the first one is chosen again
+			return call.run().then((value) => {
+				renameSync(root, join(dir, "b"));
+				renameSync(shareA, root);
+				shareName = "nas1";
+				return value;
+			});
+		};
+		ask(w, 1, 2);
+		await run(w);
+		expect(manifest()).toBe(listOfA);
+		expect(w.status().lastError).toBe(
+			"The notes storage changed during the backup; neod runs it again",
+		);
+		await run(w);
+		expect(live()).toEqual(["Page 1.json", "Page 2.json"]);
+		expect(listed()).toEqual([id(1), id(2)]);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
+	test.each([
+		["deleted for good", () => remove(1), ["Page 2.json"]],
+		["renamed", () => rename(1, "Renamed"), ["Page 2.json", "Renamed.json"]],
+	])(
+		"a page that is %s while the mount is away keeps its line, and is done when the share is back",
+		async (_what, change, expected) => {
+			nodes = [page(1), page(2)];
+			const w = await backedUp();
+			change();
+			let restore: (() => void) | undefined;
+			share.fault = (call) => {
+				if (
+					!restore &&
+					call.op === "lstat" &&
+					call.path.endsWith("Page 1.json")
+				)
+					restore = unmount();
+				return undefined;
+			};
+			ask(w, 1);
+			await run(w);
+			expect(w.status().pending).toBe(1);
+			share.fault = null;
+			restore?.();
+			await run(w);
+			expect(live().sort()).toEqual(expected);
+			expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+		},
+	);
+
+	test("a list not found because the mount went away is not an empty list", async () => {
+		nodes = [page(1), page(2)];
+		await backedUp();
+		// after a restart of neod
+		const w = make();
+		let restore: (() => void) | undefined;
+		share.fault = (call) => {
+			if (!restore && call.op === "readFile" && call.path.endsWith(MANIFEST))
+				restore = unmount();
+			return undefined;
+		};
+		ask(w, 1);
+		await run(w);
+		share.fault = null;
+		restore?.();
+		bodies.set(id(1), "edited");
+		await run(w);
+		expect(listed()).toEqual([id(1), id(2)]);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
 	});
 });
 

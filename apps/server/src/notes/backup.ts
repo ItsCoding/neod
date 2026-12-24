@@ -34,6 +34,7 @@ import {
 	ensureDirs,
 	FILES_DIR,
 	freeBytes,
+	isSameStorage,
 	joinInside,
 	type NotesRoot,
 	ORPHANED,
@@ -205,6 +206,9 @@ export function exportPaths(nodes: NoteTreeNode[]): Map<string, string[]> {
 
 /** A page whose content cannot be a backup (not a failure of the share or the stores: it is not retried by the backoff). */
 class Unbackupable extends Error {}
+
+/** The storage a run began on is not the one there now. */
+class StorageChanged extends Error {}
 
 // ---- the manifest ----
 
@@ -662,6 +666,9 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 
 	// -- one export run --
 
+	const sameStorage = async (began: NotesRoot): Promise<boolean> =>
+		isSameStorage(began, await deps.root().catch(() => null));
+
 	async function runBatch(ids: string[]): Promise<Map<string, string>> {
 		const errors = new Map<string, string>();
 		const resolved = await deps.root();
@@ -687,6 +694,36 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		await keepParked(root, stamp);
 		const loaded = await loadManifest(root, resolved);
 		const data = loaded.data;
+		/**
+		 * Ends the run when the storage is no longer the one it began on (another share was chosen, or the mount went away).
+		 * Every share is bound onto the same path: its list must never reach another one, and "not found" then says nothing
+		 * about the files of this one. What the run changed in the list is forgotten, and everything is looked at again.
+		 */
+		const stillHere = async () => {
+			if (await sameStorage(resolved)) return;
+			manifest = null;
+			reconcile = true;
+			throw new StorageChanged(
+				"The notes storage changed during the backup; neod runs it again",
+			);
+		};
+		// the list just read may be another storage's, or "none yet" only because the mount went away
+		await stillHere();
+		/** Takes a page out of the list. */
+		const drop = async (id: string) => {
+			await stillHere();
+			delete data.notes[id];
+			loaded.dirty = true;
+		};
+		/** Notes in the list where a page's file now is. */
+		const record = async (
+			id: string,
+			entry: Manifest["notes"][string],
+		): Promise<void> => {
+			await stillHere();
+			data.notes[id] = entry;
+			loaded.dirty = true;
+		};
 		if (reconcile) {
 			reconcile = false;
 			// After a start: copies of notes the tree no longer has are retired too. A copy of an id the database recorded as
@@ -727,6 +764,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		};
 		/** A page failed. When a call did not answer, the run goes on only if the storage does and few calls are out. */
 		const failed = async (id: string, error: unknown) => {
+			if (error instanceof StorageChanged) throw error;
 			errors.set(id, messageOf(error));
 			if (!(error instanceof Unanswered)) return;
 			late.add(id);
@@ -772,13 +810,11 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 								prunes.push(dirs);
 							}
 						}
-						delete data.notes[id];
-						loaded.dirty = true;
+						await drop(id);
 					} catch (error) {
-						if (error instanceof Error && /path segment/.test(error.message)) {
-							delete data.notes[id]; // a manifest line that does not describe a file of ours
-							loaded.dirty = true;
-						} else await failed(id, error);
+						if (error instanceof Error && /path segment/.test(error.message))
+							await drop(id); // a manifest line that does not describe a file of ours
+						else await failed(id, error);
 					}
 				}
 			}
@@ -814,8 +850,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 						throw Object.assign(new Error("gone"), { code: "ENOENT" });
 					if (proof === "no") {
 						// Somebody changed it (or swapped it): it is no longer ours to move. The note is written at its new place.
-						delete data.notes[id];
-						loaded.dirty = true;
+						await drop(id);
 						toWrite.add(id);
 						continue;
 					}
@@ -826,8 +861,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 						(error as NodeJS.ErrnoException).code === "ENOENT" ||
 						/path segment/.test(messageOf(error))
 					) {
-						delete data.notes[id]; // the old file is gone: write the note afresh
-						loaded.dirty = true;
+						await drop(id); // the old file is gone: write the note afresh
 						toWrite.add(id);
 					} else await failed(id, error);
 				}
@@ -841,11 +875,12 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 					if (await exists(target))
 						throw new Error("Another file is already where this note belongs");
 					await io(rename(move.tmp, target));
-					(data.notes[move.id] as { path: string }).path = move.to.join("/");
-					loaded.dirty = true;
+					const { hash } = data.notes[move.id] as { hash: string };
+					await record(move.id, { path: move.to.join("/"), hash });
 					prunes.push(move.from.split("/").slice(0, -1));
 					toWrite.add(move.id);
 				} catch (error) {
+					if (error instanceof StorageChanged) throw error;
 					let why = error;
 					// Put the file back where it was, if nothing is there by now and nothing is still on its way there (another
 					// move of this run that did not answer). Otherwise, and behind a call of its own that did not answer, it stays
@@ -939,9 +974,8 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 							stamp,
 							prunes,
 						);
-					data.notes[id] = { path: pathText, hash };
+					await record(id, { path: pathText, hash });
 					baseline.delete(id);
-					loaded.dirty = true;
 				} catch (error) {
 					await failed(id, error);
 				}
@@ -958,6 +992,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			// an earlier write of the list that is still out could land on top of this one
 			if (calls.holds([MANIFEST]))
 				throw new Error("Still waiting for the list of backed-up pages");
+			await stillHere();
 			await atomicWrite(root, [], MANIFEST, `${JSON.stringify(data)}\n`);
 			loaded.dirty = false;
 		}

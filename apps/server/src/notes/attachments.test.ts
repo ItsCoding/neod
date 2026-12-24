@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -719,6 +720,34 @@ describe("the sweep", () => {
 		rootState = { kind: "local", root };
 		expect(await att.sweep()).toMatchObject({ rows: 1 });
 	});
+
+	test.each(["the sweep", "deleting the page for good"])(
+		"%s keeps the rows when the mount goes away under it: a file not found is not a file deleted",
+		async (what) => {
+			await put(PNG, { noteId: "gonenote1234" });
+			if (what === "the sweep")
+				db.delete(note).where(eq(note.id, "gonenote1234")).run();
+			// there when it was asked first; then the mount is gone and only the empty folder under it is left
+			const mounted: NotesRoot = { kind: "nas", root, share: "nas" };
+			let asked = 0;
+			const stored = join(root, "files", filesOnDisk()[0] as string);
+			const other = createAttachments({
+				db,
+				clock: () => now,
+				root: async () => {
+					if (++asked === 1) {
+						renameSync(stored, join(dir, "away"));
+						return mounted;
+					}
+					return { kind: "down", warning: "down" };
+				},
+			});
+			const work =
+				what === "the sweep" ? other.sweep() : other.purgeNote("gonenote1234");
+			expect((await failure(work)).status).toBe(409);
+			expect(db.select().from(noteFile).all()).toHaveLength(1);
+		},
+	);
 
 	test("on a share, age is the share's own clock: a neod clock far ahead does not make fresh files look old", async () => {
 		mkdirSync(root, { recursive: true });

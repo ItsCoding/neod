@@ -196,6 +196,22 @@ export function notesShareUser(db: Db): InUseCheck {
 	};
 }
 
+/**
+ * Whether `now` (the root resolved again) is still the storage `began` was resolved on. Every share is bound onto the same
+ * path, so the share's name is part of it. Work that found a file missing, or wrote one, only knows that about `began`.
+ */
+export function isSameStorage(
+	began: NotesRoot,
+	now: NotesRoot | null,
+): boolean {
+	return (
+		now !== null &&
+		now.kind === began.kind &&
+		now.root === began.root &&
+		now.share === began.share
+	);
+}
+
 const down = (share: string | undefined, why: string): NotesRoot => ({
 	kind: "down",
 	...(share === undefined ? {} : { share }),

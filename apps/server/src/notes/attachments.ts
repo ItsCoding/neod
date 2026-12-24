@@ -27,6 +27,7 @@ import {
 	ensureDirChain,
 	ensureDirs,
 	FILES_DIR,
+	isSameStorage,
 	joinInside,
 	type NotesRoot,
 	ORPHANED,
@@ -321,6 +322,28 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			.run();
 	};
 
+	/**
+	 * Deletes the file of a row. False when it is not there; "not there" lets the row go only when the storage is still the
+	 * one that was asked (a mount that goes away leaves an empty folder).
+	 */
+	const removeStored = async (
+		storage: NotesRoot & { root: string },
+		storedName: string,
+	): Promise<boolean> => {
+		try {
+			await io(() => unlink(joinInside(storage.root, FILES_DIR, storedName)));
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") mapFsError(error);
+			if (!isSameStorage(storage, await deps.root().catch(() => null)))
+				throw new AttachmentFailure(
+					409,
+					"The notes storage changed; try again",
+				);
+			return false;
+		}
+	};
+
 	/** Moves `files/<name>` to `.orphaned/<stamp>/files/<name>`. False, and nothing moved, when something is there already. */
 	const setAside = async (
 		root: string,
@@ -460,13 +483,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			renamedTo = finalPath;
 			// The upload may have taken minutes. Before the row exists, the storage must still be the one written to, and the note
 			// must still be a live page; with no foreign key, a row for a note that is gone would never be cleaned up.
-			const again = await deps.root().catch(() => null);
-			if (
-				again === null ||
-				again.kind !== resolved.kind ||
-				again.root !== root ||
-				again.share !== resolved.share
-			)
+			if (!isSameStorage(resolved, await deps.root().catch(() => null)))
 				throw new AttachmentFailure(
 					409,
 					"The notes storage changed during the upload; try again",
@@ -613,14 +630,9 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 				.where(eq(noteFile.noteId, noteId))
 				.all();
 			if (rows.length === 0) return 0;
-			const { root } = await usableRoot();
+			const storage = await usableRoot();
 			for (const row of rows) {
-				try {
-					await io(() => unlink(joinInside(root, FILES_DIR, row.storedName)));
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-						mapFsError(error);
-				}
+				await removeStored(storage, row.storedName);
 				deps.db.delete(noteFile).where(eq(noteFile.id, row.id)).run();
 			}
 			return rows.length;
@@ -659,17 +671,12 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			const look = active === 0 && leftoverLookDue(at);
 			// With nothing to do the share is not touched at all: the sweep runs every hour, and a NAS would never rest.
 			if (orphans.length === 0 && !look) return { rows: 0, files: 0 };
-			const { root, kind } = await usableRoot();
+			const storage = await usableRoot();
+			const { root, kind } = storage;
 			let rows = 0;
 			let files = 0;
 			for (const row of orphans) {
-				try {
-					await io(() => unlink(joinInside(root, FILES_DIR, row.storedName)));
-					files++;
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-						mapFsError(error);
-				}
+				if (await removeStored(storage, row.storedName)) files++;
 				deps.db.delete(noteFile).where(eq(noteFile.id, row.id)).run();
 				rows++;
 			}
