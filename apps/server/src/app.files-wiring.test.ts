@@ -81,7 +81,41 @@ test("the question names what Docker binds and what a machine shares, from this 
 	const root = mkdtempSync(join(tmpdir(), "neo-question-"));
 	mkdirSync(join(root, "srv/films"), { recursive: true });
 	const host = createHost({ NEO_HOST: "mock" });
+	// two volumes that are folders: a NAS share's and a bind. Docker says of a mount of one only the volume's `_data`
+	await host.docker.createVolume({
+		name: "films",
+		driver: "local",
+		options: {
+			type: "nfs",
+			o: "addr=192.168.1.10",
+			device: ":/volume1/media/Films",
+		},
+		labels: { "dev.neo.nas": "media" },
+	});
+	await host.docker.createVolume({
+		name: "books",
+		driver: "local",
+		options: { type: "none", o: "bind", device: "/srv/books" },
+		labels: {},
+	});
+	const mounted = (name: string, labels: Record<string, string> = {}) =>
+		({
+			name,
+			project: null,
+			box: "local",
+			labels,
+			mounts: ["films", "books"].map((volume) => ({
+				type: "volume",
+				source: `/var/lib/docker/volumes/${volume}/_data`,
+				target: `/${volume}`,
+				rw: true,
+				volume,
+			})),
+		}) as never;
 	host.dockers.containers = async () => [
+		mounted("kodi"),
+		// the volume reader of Docker > Volumes is no user of the folder
+		mounted("neo-volread-0a1b", { "dev.neo.volume-browser": "1" }),
 		{
 			name: "plex",
 			project: null,
@@ -124,7 +158,13 @@ test("the question names what Docker binds and what a machine shares, from this 
 		}),
 		services: {
 			storage: {
-				known: () => [],
+				known: () => [
+					{
+						spec: { name: "media", export: "/volume1/media" },
+						purposes: [],
+						status: { name: "media", state: "mounted" },
+					},
+				],
 				shareNames: () => [],
 				attention: () => [],
 				list: async () => [],
@@ -165,13 +205,17 @@ test("the question names what Docker binds and what a machine shares, from this 
 		});
 		return (
 			answer.json().result.data.users as { type: string; name: string }[]
-		).map((u) => u.type);
+		).map((u) => `${u.type} ${u.name}`);
 	};
 	try {
-		expect(await users("/srv/films")).toEqual(["container"]);
+		expect(await users("/srv/films")).toEqual(["container plex"]);
+		for (const path of ["/mnt/neo/media/Films", "/srv/books"])
+			expect(await users(path), path).toEqual(["container kodi"]);
 		// the machines are read from libvirt after the start
 		await vi.waitFor(async () =>
-			expect(await users("/srv/guest")).toContain("machine"),
+			expect(await users("/srv/guest")).toContainEqual(
+				expect.stringMatching(/^machine /),
+			),
 		);
 	} finally {
 		rmSync(root, { recursive: true, force: true });

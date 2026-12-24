@@ -799,7 +799,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 									"NOT_FOUND",
 									`external volume "${name}" not found`,
 								);
-							addVolume(
+							const made = addVolume(
 								name,
 								key
 									? {
@@ -813,6 +813,13 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 											"com.docker.compose.volume": key,
 										}
 									: { "com.docker.volume.anonymous": "" },
+							);
+							// Docker keeps `driver_opts` as the volume's options (a bind, an NFS folder)
+							made.options = Object.fromEntries(
+								Object.entries(objectOf(def.driver_opts)).map(([k, x]) => [
+									k,
+									String(x),
+								]),
 							);
 						}
 						volumeNames.add(name);

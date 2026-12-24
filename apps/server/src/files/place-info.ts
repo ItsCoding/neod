@@ -49,7 +49,7 @@ export async function placeInfo(
 	let backups: ReturnType<typeof folderBackups> = [];
 	if (o.where) {
 		const deps = await o.where(home);
-		const { machines, containers } = deps;
+		const { machines, containers, volumes } = deps;
 		const answered = async <T>(answer: Promise<T>): Promise<T> => {
 			const got = await inTime<T | null>(answer, ANSWER_MS, () => null);
 			if (got === null) throw new Error("no answer in time");
@@ -61,6 +61,10 @@ export async function placeInfo(
 				avoid: o.service.avoided(),
 				machines: machines && { list: () => answered(machines.list()) },
 				containers: containers && { list: () => answered(containers.list()) },
+				volumes: volumes && {
+					...volumes,
+					list: () => answered(volumes.list()),
+				},
 			},
 			home,
 			o.areas,

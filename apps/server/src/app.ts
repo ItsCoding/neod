@@ -176,6 +176,7 @@ import {
 	webIconSource,
 	wireStackIcons,
 } from "./docker/stack-icons.js";
+import { folderVolumes } from "./docker/volume-places.js";
 import { registerVolumeFileRoute } from "./docker/volume-route.js";
 import { FILES_UNIT } from "./drop/files/target.js";
 import { DROP_INBOX_PATH, registerDropInbox } from "./drop/inbox.js";
@@ -3219,6 +3220,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							? {
 									list: () => deps.host.dockers.containers({ all: true }),
 								}
+							: undefined,
+					// this server's volumes that are a folder (a share, a bind): a mount of one is a use of that folder
+					volumes:
+						o?.definitions && config.features.includes("docker")
+							? folderVolumes(deps.host.docker, () =>
+									storage.known().map(({ spec }) => spec),
+								)
 							: undefined,
 				})
 			: undefined);

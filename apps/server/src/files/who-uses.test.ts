@@ -26,12 +26,15 @@ import {
 	type ImageHarness,
 	imageHarness,
 } from "../docker/image-projects/test-support.js";
+import { folderVolumes } from "../docker/volume-places.js";
+import { VolumeService } from "../docker/volumes.js";
 import { NasService } from "../iso/nas.js";
 import { chooseNotesShare } from "../notes/storage.js";
 import { writeDropSettings } from "../settings/drop.js";
 import { boxHarness, boxInput } from "../stacks/box-test-support.js";
 import { StackMounts } from "../stacks/mounts.js";
-import { inlineInput } from "../stacks/test-support.js";
+import { nfsVolumeSpec } from "../stacks/nas.js";
+import { inlineInput, opId, shownBy, waitFor } from "../stacks/test-support.js";
 import { StorageService } from "../storage/service.js";
 import { machinePaths, type WhereDeps } from "../storage/where.js";
 import { createLocalExecutor } from "./executor.js";
@@ -103,7 +106,7 @@ afterEach(async () => {
 	for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-type More = Partial<Pick<WhereDeps, "machines" | "containers">> & {
+type More = Partial<Pick<WhereDeps, "machines" | "containers" | "volumes">> & {
 	db?: Db;
 	storage?: StorageService;
 	projects?: string;
@@ -130,6 +133,7 @@ function ask(path: string, more: More = {}) {
 			},
 			machines: more.machines,
 			containers: more.containers,
+			volumes: more.volumes,
 		}),
 	});
 }
@@ -538,4 +542,139 @@ test("a machine, from its definition in libvirt: its disk, a volume of a pool, a
 	expect(disks.length).toBeGreaterThan(0);
 	for (const disk of disks)
 		expect(await users(join(disk, ".."), more)).toContain(`machine ${name}`);
+});
+
+// A named volume with a folder behind it: Docker says of a container's mount only the volume's `_data`. The volume is made
+// by the code that makes it in the app (or by Compose from the stack's file), the containers are the driver's own.
+describe("a folder behind a volume", () => {
+	const FILMS = "/mnt/neo/media/Films";
+	const volumes = () =>
+		new VolumeService({
+			docker: h.host.docker,
+			clock: () => 1,
+			nfsVolume: (name, nfs) => nfsVolumeSpec(name, nfs, storage),
+		});
+	const nasVolume = (name = "films") =>
+		volumes().create({
+			name,
+			driver: "nfs",
+			nfs: { mount: "media", subdir: "Films" },
+		});
+	const running = () => ({
+		containers: {
+			list: async () =>
+				(await h.host.docker.containers({ all: true })).map((c) => ({
+					...c,
+					box: "local",
+				})),
+		},
+		volumes: folderVolumes(h.host.docker, () =>
+			storage.known().map(({ spec }) => spec),
+		),
+	});
+	const compose = (volume: string, top: string) =>
+		`services:\n  web:\n    image: busybox:1.36\n    volumes:\n      - ${volume}:/films\nvolumes:\n  ${volume}:\n${top}`;
+	const run = async (name: string, action: "up" | "down") => {
+		const { jobId } = await h.service.action({ name, action, opId: opId() });
+		await h.jobs.ended(jobId);
+		await waitFor(
+			() => !h.service.busyByName().has(name),
+			"the stack to be idle",
+		);
+	};
+	const stackWith = async (name: string, text: string) => {
+		await h.service.create(inlineInput(name, { compose: text }));
+		const { jobId } = await h.service.deploy({
+			name,
+			opId: opId(),
+			acknowledge: ["volume_mount", "unreviewed_option"],
+			shown: await shownBy(h.service, name),
+		});
+		await h.jobs.ended(jobId);
+		await waitFor(
+			() => !h.service.busyByName().has(name),
+			"the stack to be idle",
+		);
+		expect(h.jobs.get(jobId)?.state).toBe("succeeded");
+	};
+
+	test("a NAS volume of a stack: the stack is named for the folder, one above it and one below", async () => {
+		await nasVolume();
+		await stackWith("cinema", compose("films", "    external: true\n"));
+		for (const path of ["/mnt/neo/media", FILMS, `${FILMS}/old`])
+			expect(await users(path, running()), path).toEqual(["stack cinema"]);
+		expect(await users("/mnt/neo/media/Series", running())).toEqual([]);
+	});
+
+	test("a stopped stack has no container and is still named for its own volume", async () => {
+		await stackWith(
+			"shelf",
+			compose(
+				"books",
+				'    driver_opts:\n      type: nfs\n      o: "addr=192.168.1.10"\n      device: ":/volume1/media/Books"\n    labels:\n      dev.neo.nas: media\n',
+			),
+		);
+		await run("shelf", "down");
+		expect(
+			await h.host.docker.containers({ all: true, project: "shelf" }),
+		).toEqual([]);
+		expect(await users("/mnt/neo/media/Books", running())).toEqual([
+			"stack shelf",
+		]);
+	});
+
+	test("a single container", async () => {
+		await nasVolume();
+		const answer = await users(FILMS, {
+			...running(),
+			containers: {
+				list: async () =>
+					parseInspectContainers(
+						JSON.stringify([
+							{
+								Id: "c".repeat(64),
+								Name: "/kodi",
+								Config: { Image: "kodi:21", Labels: {} },
+								State: { Status: "running", Running: true },
+								// what `docker inspect` says of a named volume, a NAS one too
+								Mounts: [
+									{
+										Type: "volume",
+										Name: "films",
+										Source: "/var/lib/docker/volumes/films/_data",
+										Destination: "/films",
+										Driver: "local",
+										RW: true,
+									},
+								],
+							},
+						]),
+					).map((c) => ({ ...c, box: "local" })),
+			},
+		});
+		expect(answer).toEqual(["container kodi"]);
+	});
+
+	test("volumes that cannot be listed: could not check, never nobody", async () => {
+		await nasVolume();
+		const answer = await ask(FILMS, {
+			...running(),
+			volumes: {
+				helper: () => false,
+				list: async () => {
+					throw new Error("Docker does not answer");
+				},
+			},
+		});
+		expect(answer.unchecked).toBe(true);
+	});
+
+	test("a plain volume names no folder", async () => {
+		await volumes().create({ name: "plain", driver: "local" });
+		await stackWith("app", compose("plain", "    external: true\n"));
+		expect(await users(FILMS, running())).toEqual([]);
+		expect(
+			await users("/var/lib/docker/volumes/plain/_data", running()),
+		).toEqual([]);
+	});
 });

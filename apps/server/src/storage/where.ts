@@ -86,8 +86,19 @@ export interface WhereDeps {
 	/** The containers of this server and of the second computer (`folderUses` only); absent without Docker. */
 	containers?: {
 		list(): Promise<
-			(Pick<ContainerRecord, "name" | "project" | "mounts"> & { box: string })[]
+			(Pick<ContainerRecord, "name" | "project" | "mounts"> & {
+				box: string;
+				labels?: Record<string, string>;
+			})[]
 		>;
+	};
+	/** This server's volumes (`folderUses` only): the folder behind a share or bind volume, and its compose project. */
+	volumes?: {
+		list(): Promise<
+			{ name: string; folder: string | null; project: string | null }[]
+		>;
+		/** One of neod's own throwaway containers (a backup, the volume reader): it is no user of the folder. */
+		helper(labels: Record<string, string>): boolean;
 	};
 	/** The folders of shares that do not answer (`silentFolders`): no stack file is read from one. */
 	avoid?: readonly string[];
@@ -906,6 +917,7 @@ export async function folderUses(
 ): Promise<FolderUseRef[]> {
 	// asked first: Docker answers while the rest is read
 	const listed = deps.containers?.list().catch(() => null);
+	const listedVolumes = deps.volumes?.list().catch(() => null);
 	const stacks = deps.db.select().from(stack).all();
 	const boxOf = new Map<string | null, string>(
 		stacks.map((s) => [s.name, s.box]),
@@ -955,15 +967,37 @@ export async function folderUses(
 	// what is bound right now, whoever wrote it: also containers neod did not start
 	const containers = await listed;
 	if (containers === null) unread();
+	// a named volume can be a folder (a NAS share, a bind): Docker says of its mount only the volume's own `_data`
+	const volumes = await listedVolumes;
+	if (volumes === null) unread();
+	const folders = new Map<string, string>();
+	for (const v of volumes ?? []) {
+		if (!v.folder || !BOUND.test(v.folder)) continue;
+		folders.set(v.name, normal(v.folder));
+		// a stopped stack ran `compose down`: its volume has no container and is still its own
+		if (v.project !== null && boxOf.get(v.project) === "local")
+			add({
+				path: normal(v.folder),
+				type: "stack",
+				name: v.project,
+				field: "container",
+			});
+	}
 	for (const c of containers ?? []) {
 		// a stack's containers are on the computer the stack is on; elsewhere the project only has the same name
 		const owner =
 			c.project !== null && boxOf.get(c.project) === c.box
 				? ({ type: "stack", name: c.project } as const)
 				: ({ type: "container", name: c.name } as const);
-		for (const m of c.mounts ?? [])
-			if (m.type === "bind" && BOUND.test(m.source))
-				add({ path: normal(m.source), ...owner, field: "container" }, c.box);
+		const helper = deps.volumes?.helper(c.labels ?? {}) === true;
+		for (const m of c.mounts ?? []) {
+			const path =
+				m.type === "bind"
+					? BOUND.test(m.source) && normal(m.source)
+					: // a volume of the same name on the second computer is another volume
+						c.box === "local" && !helper && folders.get(m.volume ?? "");
+			if (path) add({ path, ...owner, field: "container" }, c.box);
+		}
 	}
 	return uses;
 }
