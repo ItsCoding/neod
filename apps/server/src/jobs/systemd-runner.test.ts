@@ -202,6 +202,20 @@ describe("SystemdRunner.start", () => {
 		expect(calls[1]?.args.join(" ")).not.toContain("KillMode");
 	});
 
+	// a unit ordered after a service is stopped before it: at a shutdown it still has it
+	test("a unit can be ordered after a service", async () => {
+		const { exec, calls } = fakeExec();
+		const runner = new SystemdRunner({ root, exec });
+		await runner.start({
+			id: ID,
+			argv: ["true"],
+			after: ["libvirtd.service"],
+		});
+		expect(calls[0]?.args).toContain("--property=After=libvirtd.service");
+		await runner.start({ id: ID, argv: ["true"] });
+		expect(calls[1]?.args.join(" ")).not.toContain("After=");
+	});
+
 	test("a stop timeout is passed on, and a hostile one is refused", async () => {
 		const { exec, calls } = fakeExec();
 		const runner = new SystemdRunner({ root, exec });

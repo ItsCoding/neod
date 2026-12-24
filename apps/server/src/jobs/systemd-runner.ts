@@ -13,6 +13,7 @@ import {
 
 const STATE_DIR = "/var/lib/neo";
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SERVICE_NAME = /^[a-z][a-z0-9-]*\.service$/;
 /**
  * A plain, quote-free alphabet: the paths are joined with spaces into one property, and systemd-run unquotes that
  * value (a `"`, `'` or `\` would make the path the unit gets differ from the path that was checked).
@@ -165,6 +166,9 @@ export class SystemdRunner implements JobRunner {
 			!(Number.isInteger(stop) && stop >= 1 && stop <= 3600)
 		)
 			throw new NeoError("INVALID", "invalid job stop timeout");
+		const after = spec.after ?? [];
+		if (after.some((service) => !SERVICE_NAME.test(service)))
+			throw new NeoError("INVALID", "invalid service to start a job after");
 		const r = await this.exec("systemd-run", [
 			"--system",
 			"--no-ask-password",
@@ -175,6 +179,7 @@ export class SystemdRunner implements JobRunner {
 			"--gid=neo",
 			`--working-directory=${STATE_DIR}`,
 			...jobUnitProperties(spec.id, paths, stop),
+			...after.map((service) => `--property=After=${service}`),
 			// SIGTERM to the job's own process only: what it started (a virsh that changes a machine) ends by itself, and the job
 			// ends it or waits for it. SIGKILL still reaches everything when the stop time is over.
 			...(spec.signalMainOnly ? ["--property=KillMode=mixed"] : []),

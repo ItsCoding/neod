@@ -1148,6 +1148,8 @@ export interface JobSpec {
 	signalMainOnly?: boolean;
 	/** neod's state folder is read-only too: the unit writes only into `readWritePaths` (which then name its job folder). */
 	stateReadOnly?: boolean;
+	/** Services the unit is ordered after: at a shutdown it is stopped before them, so its stop still has them. */
+	after?: string[];
 }
 
 export interface JobSnapshot {
