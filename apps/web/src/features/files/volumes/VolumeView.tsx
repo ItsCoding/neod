@@ -6,7 +6,7 @@ import {
 	type VolumePlace,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { type MouseEvent, useEffect, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
@@ -15,6 +15,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Kebab } from "@/components/ui/menu";
 import { useAccess } from "@/features/access/useAccess";
 import { formatVolumeSize } from "@/features/docker/format";
+import { volumePlacesKey } from "@/features/docker/queries";
 import { errorText } from "@/features/settings/format";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { useHostInfo } from "@/lib/host";
@@ -23,7 +24,7 @@ import { FolderState } from "../parts/FolderState";
 import { PlaceBanner } from "../parts/PlaceBanner";
 import { parentOf, sortEntries } from "../paths";
 import { SortHead, useSort, VolumeFrame } from "./frame";
-import { useVolumeSizes, volumePlacesKey } from "./queries";
+import { currentVolumePlaces, useVolumeSizes } from "./queries";
 import {
 	joinPath,
 	ListingNotes,
@@ -62,15 +63,21 @@ export function VolumeView({
 	const { busy, download } = useVolumeDownload(place.name);
 	const { sort, by } = useSort<"name" | "size" | "mtime">("name");
 	/** The file a running database is writing next to, while the question is open. */
-	const [asking, setAsking] = useState<string | null>(null);
-	const writer = place.usedBy.find((u) => u.database)?.container;
+	const [asking, setAsking] = useState<{
+		name: string;
+		path: string;
+		writer: string;
+	} | null>(null);
+	/** A click is waiting for the list of who uses the volume. */
+	const checking = useRef(false);
 
+	const readPlaces = () =>
+		void queryClient.invalidateQueries({ queryKey: volumePlacesKey });
 	// gone with its volume: the list of volumes says so, where it was not only this folder
 	const { error, errorUpdatedAt } = listing;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once for each failure
 	useEffect(() => {
-		if (error)
-			void queryClient.invalidateQueries({ queryKey: volumePlacesKey });
+		if (error) readPlaces();
 	}, [errorUpdatedAt]);
 
 	const size = sizes.get(place.name) ?? null;
@@ -87,14 +94,22 @@ export function VolumeView({
 				? "A database is writing here. Look and download only."
 				: "Look and download only.";
 
-	const fetchFile = (name: string) => {
-		if (writer) setAsking(name);
-		else void download(joinPath(path, name));
+	const fetchFile = async (name: string) => {
+		if (checking.current) return;
+		checking.current = true;
+		const file = joinPath(path, name);
+		// the question goes by who writes now, not by the list the page was opened with
+		const known = await currentVolumePlaces(queryClient);
+		checking.current = false;
+		const now = known?.find((p) => p.name === place.name) ?? place;
+		const writer = now.usedBy.find((u) => u.database)?.container;
+		if (writer) setAsking({ name, path: file, writer });
+		else void download(file);
 	};
 	const act = (entry: VolumeFileEntry) => {
 		if (entry.type === "dir") onOpen(joinPath(path, entry.name));
 		else if (entry.type === "file" && !viewOnly && busy === null)
-			fetchFile(entry.name);
+			void fetchFile(entry.name);
 	};
 	// The menu of a row is drawn outside the table and its clicks still come here: only what is in the row counts, and not
 	// its menu's button.
@@ -241,7 +256,7 @@ export function VolumeView({
 														label: "Download",
 														icon: "download",
 														disabled: busy !== null,
-														onSelect: () => fetchFile(entry.name),
+														onSelect: () => void fetchFile(entry.name),
 													},
 												]}
 											/>
@@ -283,7 +298,10 @@ export function VolumeView({
 				onOpen,
 			}}
 			up={path === "/" ? onGroup : () => onOpen(parentOf(path))}
-			onRefresh={() => void listing.refetch()}
+			onRefresh={() => {
+				void listing.refetch();
+				readPlaces();
+			}}
 			badge={
 				<Badge kind="outline" sq className="fg-kind">
 					App
@@ -298,8 +316,8 @@ export function VolumeView({
 				<Dialog
 					open
 					onOpenChange={(open) => !open && setAsking(null)}
-					title={`Download “${asking}”?`}
-					subtitle={`${place.label}${joinPath(path, asking)}`}
+					title={`Download “${asking.name}”?`}
+					subtitle={`${place.label}${asking.path}`}
 					icon="download"
 					footer={
 						<>
@@ -307,7 +325,7 @@ export function VolumeView({
 							<Button
 								variant="primary"
 								onClick={() => {
-									void download(joinPath(path, asking));
+									void download(asking.path);
 									setAsking(null);
 								}}
 							>
@@ -317,9 +335,9 @@ export function VolumeView({
 					}
 				>
 					<Banner kind="warn">
-						{writer} is running and writing to these files. A file copied now
-						may be broken or out of date. To save a database, use the stack's
-						backup.
+						{asking.writer} is running and writing to these files. A file copied
+						now may be broken or out of date. To save a database, use the
+						stack's backup.
 					</Banner>
 				</Dialog>
 			) : null}

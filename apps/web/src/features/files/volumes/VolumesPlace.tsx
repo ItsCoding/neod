@@ -3,13 +3,13 @@ import {
 	type VolumePlace,
 	volumeGroupId,
 } from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { type ReactNode, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
-import { errorText } from "@/features/settings/format";
 import { useWindow } from "@/lib/window";
 import { useOpenGroups } from "../groups";
 import { type FilesView, filesAddress } from "../href";
@@ -17,7 +17,12 @@ import { FolderState } from "../parts/FolderState";
 import { baseName } from "../paths";
 import { OwnPlacesNav, ServersNav } from "../places";
 import { useFilesSidebarSlot } from "../sidebar-slot";
-import { useVolumePlaces, useVolumesOn } from "./queries";
+import {
+	placesTrouble,
+	readOldVolumePlaces,
+	useVolumePlaces,
+	useVolumesOn,
+} from "./queries";
 import { VolumeGroupView } from "./VolumeGroupView";
 import { VolumeView } from "./VolumeView";
 
@@ -35,6 +40,12 @@ export function VolumesPlace({ view }: { view: FilesView }) {
 	const on = useVolumesOn();
 	const places = useVolumePlaces();
 	const groups = useOpenGroups();
+	const queryClient = useQueryClient();
+	// another group or volume is a look at the list again
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once for each of them
+	useEffect(() => {
+		if (on) readOldVolumePlaces(queryClient);
+	}, [view.volumes, view.volume]);
 
 	const go = (to: Omit<FilesView, "instance">) =>
 		router.history.replace(filesAddress({ instance: view.instance, ...to }));
@@ -94,18 +105,17 @@ export function VolumesPlace({ view }: { view: FilesView }) {
 					Back to your files
 				</Button>,
 			);
-		if (!places.data)
-			return places.isError ? (
-				state(
-					"Docker does not answer",
-					errorText(places.error),
-					<Button size="sm" onClick={() => void places.refetch()}>
-						Try again
-					</Button>,
-				)
-			) : (
-				<FolderState state="loading" />
+		if (!places.data) {
+			if (!places.isError) return <FolderState state="loading" />;
+			const trouble = placesTrouble(places.error);
+			return state(
+				trouble.title,
+				trouble.text,
+				<Button size="sm" onClick={() => void places.refetch()}>
+					Try again
+				</Button>,
 			);
+		}
 		if (view.volume !== undefined) {
 			if (!place || !group)
 				return state("This volume is gone", undefined, toVolumesButton);

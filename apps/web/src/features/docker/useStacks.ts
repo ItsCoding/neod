@@ -17,6 +17,7 @@ import {
 	containersKey,
 	deploymentsKey,
 	envKey,
+	refreshVolumes,
 	revisionsKey,
 	stackDetailKey,
 	stacksKey,
@@ -291,6 +292,7 @@ export function useStackAction() {
 					queryKey: stackDetailKey(name),
 				});
 				void queryClient.invalidateQueries({ queryKey: containersKey });
+				refreshVolumes(queryClient);
 				if (jobId && !job)
 					// The link to the job broke: its end is not known, so no success is claimed.
 					toast(`${what}: ${words.verb} was sent`, {

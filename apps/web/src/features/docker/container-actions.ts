@@ -3,7 +3,11 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { type ToastFn, useToast } from "@/components/ui/toast";
 import { keyOf, onBox, onItsBox } from "@/features/docker/boxes";
-import { containersKey, stackDetailKey } from "@/features/docker/queries";
+import {
+	containersKey,
+	refreshVolumes,
+	stackDetailKey,
+} from "@/features/docker/queries";
 import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
 
@@ -205,6 +209,7 @@ export function useContainerActions() {
 				options.onProgress,
 			);
 			void queryClient.invalidateQueries({ queryKey: containersKey });
+			refreshVolumes(queryClient);
 			const stacks = new Set(
 				todo.map((c) => c.stack).filter((s): s is string => Boolean(s)),
 			);

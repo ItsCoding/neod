@@ -1,4 +1,5 @@
 import {
+	refusalMessage,
 	VOLUME_IMAGE_MISSING,
 	type VolumeFileEntry,
 	type VolumePlace,
@@ -359,7 +360,7 @@ describe("a group", () => {
 		const { frame, me } = await open(groupHref("project:jellyfin"));
 		const closed = await rowOf(frame, "jellyfin_music");
 		expect(closed.textContent).toContain("The NAS does not answer");
-		expect(closed.textContent).toContain("NAS does not answer");
+		expect(within(closed).getByText("On the NAS")).toBeTruthy();
 		await me.click(closed);
 		expect(await banner(frame, "Project jellyfin")).toBeTruthy();
 		const nas = await rowOf(frame, "jellyfin_media");
@@ -652,5 +653,166 @@ describe("getting there and back", () => {
 		expect(within(frame).queryByRole("region", { name: "Stack immich" })).toBe(
 			null,
 		);
+	});
+});
+
+/** From here on it is `ms` later for whatever asks the clock: that is how the age of the list is told. */
+const clock = Date.now.bind(Date);
+const later = (ms: number) => {
+	vi.spyOn(Date, "now").mockImplementation(() => clock() + ms);
+};
+
+const changed = (name: string, over: Partial<VolumePlace>) =>
+	PLACES.map((p) => (p.name === name ? { ...p, ...over } : p));
+const withWriter = changed("immich_model-cache", {
+	database: true,
+	usedBy: [
+		user("immich_ml", "/cache"),
+		user("model_db", "/var/lib/mysql", true),
+	],
+});
+
+describe("a window that is left open while the list changes", () => {
+	it("reads the list again at Refresh on a volume page, not only the folder", async () => {
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		await rowOf(frame, "PG_VERSION");
+		api.places.mockResolvedValue(withWriter);
+		await me.click(within(frame).getByRole("button", { name: "Refresh" }));
+		const head = await banner(frame, "immich_model-cache");
+		await waitFor(() =>
+			expect(head.textContent).toContain("used by immich_ml, model_db"),
+		);
+		expect(api.volumeList).toHaveBeenCalledTimes(2);
+	});
+
+	it("asks before a download about a database that started after the list was read", async () => {
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		const file = await rowOf(frame, "PG_VERSION");
+		api.places.mockResolvedValue(withWriter);
+		later(10_000);
+		await me.click(file);
+		const question = await screen.findByRole("dialog", {
+			name: "Download “PG_VERSION”?",
+		});
+		expect(question.textContent).toContain("model_db is running and writing");
+		expect(api.prepare).not.toHaveBeenCalled();
+	});
+
+	it("goes by the list it has where Docker does not answer at a download", async () => {
+		const plain = await open(volumeHref("stack:immich", "immich_model-cache"));
+		const file = await rowOf(plain.frame, "PG_VERSION");
+		api.places.mockRejectedValue(
+			trpcError("Docker does not answer", "UNAVAILABLE"),
+		);
+		later(10_000);
+		await plain.me.click(file);
+		await waitFor(() => expect(clicked).toHaveLength(1));
+		expect(screen.queryByRole("dialog", { name: /Download/ })).toBeNull();
+		plain.unmount();
+
+		api.places.mockResolvedValue(PLACES);
+		const db = await open(volumeHref("stack:immich", "immich_pgdata"));
+		const row = await rowOf(db.frame, "PG_VERSION");
+		api.places.mockRejectedValue(
+			trpcError("Docker does not answer", "UNAVAILABLE"),
+		);
+		later(20_000);
+		await db.me.click(row);
+		await screen.findByRole("dialog", { name: "Download “PG_VERSION”?" });
+	});
+
+	it("reads a list that has grown old again on the way to another group", async () => {
+		const { frame, me } = await open(groupHref("stack:immich"));
+		await rowOf(frame, "immich_pgdata");
+		const nav = await places(frame);
+		await me.click(await volumesHead(nav));
+		api.places.mockResolvedValue([
+			...PLACES,
+			place({ name: "jellyfin_new", owner: jellyfin }),
+		]);
+		later(61_000);
+		await me.click(within(nav).getByRole("button", { name: /jellyfin/ }));
+		await rowOf(frame, "jellyfin_new");
+	});
+
+	it("reads a list that has grown old again when the group of the sidebar is unfolded", async () => {
+		const { frame, me } = await open();
+		const nav = await places(frame);
+		const head = await volumesHead(nav);
+		api.places.mockResolvedValue([...PLACES, place({ name: "another" })]);
+		later(61_000);
+		await me.click(head);
+		await waitFor(() => expect(head.parentElement?.textContent).toContain("8"));
+	});
+});
+
+describe("what a row says", () => {
+	it("names who uses a volume of a stopped stack while a container of another app runs on it", async () => {
+		api.places.mockResolvedValue(
+			changed("shelf_books", {
+				usedBy: [
+					{ ...user("shelf_web", "/books"), running: false },
+					user("backup-tool", "/data"),
+				],
+			}),
+		);
+		const { frame } = await open(groupHref("stack:shelf"));
+		const row = await rowOf(frame, "shelf_books");
+		expect(row.textContent).toContain("backup-tool · /data");
+		expect(row.textContent).not.toContain("Not running");
+	});
+
+	it("marks a NAS volume as on the NAS, whatever it is closed for", async () => {
+		api.places.mockResolvedValue(
+			changed("jellyfin_music", { closed: "Disconnected" }),
+		);
+		const { frame } = await open(groupHref("project:jellyfin"));
+		const row = await rowOf(frame, "jellyfin_music");
+		expect(within(row).getByText("On the NAS")).toBeTruthy();
+		expect(row.textContent).toContain("Disconnected");
+		expect(row.textContent).not.toContain("NAS does not answer");
+	});
+
+	it("says a refusal of this network as it is, on the page as in the sidebar", async () => {
+		const sentence = refusalMessage("docker", "tailscale", "view");
+		api.places.mockRejectedValue(trpcError(sentence, "FORBIDDEN"));
+		const { frame } = await open(groupHref("stack:immich"));
+		await within(frame).findByText(sentence);
+		expect(frame.textContent).not.toContain("Docker does not answer");
+	});
+});
+
+describe("a name the address could garble", () => {
+	it.each(["2024", "1e5", "true", "null"])(
+		"opens the volume named %s",
+		async (name) => {
+			api.places.mockResolvedValue([
+				place({ name, owner: immich, usedBy: [user("immich_ml", "/x")] }),
+			]);
+			const { frame, me } = await open(groupHref("stack:immich"));
+			await me.click(
+				within(await rowOf(frame, name)).getByRole("button", { name }),
+			);
+			await rowOf(frame, "PG_VERSION");
+			expect(api.volumeList).toHaveBeenCalledWith(
+				{ volume: name, path: "/" },
+				expect.anything(),
+			);
+		},
+	);
+
+	it("opens the group of a project whose label was written by hand", async () => {
+		const owner = { kind: "project", name: "My films (old) & more" } as const;
+		api.places.mockResolvedValue([place({ name: "films", owner })]);
+		const { frame, me } = await open();
+		const nav = await places(frame);
+		await me.click(await volumesHead(nav));
+		await me.click(within(nav).getByRole("button", { name: /My films/ }));
+		await banner(frame, "Project My films (old) & more");
+		await rowOf(frame, "films");
 	});
 });

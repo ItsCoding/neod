@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { useHiddenFor } from "@/features/activity/useVisible";
 import { stackHref } from "@/features/docker/format";
-import { stacksKey } from "@/features/docker/queries";
+import { refreshVolumes, stacksKey } from "@/features/docker/queries";
 import { jobDidNotSucceed, waitForJob } from "@/features/docker/wait-for-job";
 import { servicesKey } from "@/features/services/queries";
 import { errorText } from "@/lib/errors";
@@ -304,6 +304,7 @@ export function WebView({
 			const jobId = (result as { jobId?: string } | undefined)?.jobId;
 			const job = jobId ? await waitForJob(jobId) : null;
 			void queryClient.invalidateQueries({ queryKey: stacksKey });
+			refreshVolumes(queryClient);
 			if (job && jobDidNotSucceed(job)) {
 				if (live())
 					setStarting({

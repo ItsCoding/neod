@@ -33,6 +33,7 @@ import { UsedBy } from "@/features/docker/lists/StackChip";
 import { Stat } from "@/features/docker/lists/Stat";
 import { VolumeBrowserDialog } from "@/features/docker/lists/VolumeBrowserDialog";
 import {
+	refreshVolumes,
 	useContainers,
 	useDockerFeatures,
 	useVolumes,
@@ -189,7 +190,10 @@ export function VolumesPage() {
 		errorTitle: (v) => `Could not delete ${named(v)}`,
 		// The confirm dialog waits for the answer and shows a refusal inline.
 		toastOnError: false,
-		onSuccess: (_data, v) => toast(`${named(v)} deleted`, { kind: "success" }),
+		onSuccess: (_data, v) => {
+			refreshVolumes(queryClient);
+			toast(`${named(v)} deleted`, { kind: "success" });
+		},
 	});
 	/**
 	 * Deletes the volumes together and waits for every answer, so the dialog stays open with its progress. The rows leave the list as
@@ -218,7 +222,7 @@ export function VolumesPage() {
 				(cached) =>
 					cached?.filter((v) => !gone.some((g) => keyOf(g) === keyOf(v))),
 			);
-		void queryClient.invalidateQueries({ queryKey: volumesKey });
+		refreshVolumes(queryClient);
 		if (failed.length) {
 			// the dialog stays for another try, with what is left to delete
 			setPruning(failed.map((f) => f.v));

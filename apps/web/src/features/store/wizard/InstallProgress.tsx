@@ -10,7 +10,11 @@ import {
 	useJob,
 	waitsForApproval,
 } from "@/features/docker/JobLog";
-import { stacksKey } from "@/features/docker/queries";
+import {
+	stacksKey,
+	volumePlacesKey,
+	volumesKey,
+} from "@/features/docker/queries";
 import { catalogKey } from "../queries";
 import { InstalledScreen } from "./InstalledScreen";
 import type { Installed } from "./StepReview";
@@ -31,7 +35,7 @@ export function InstallProgress({
 }) {
 	const go = useGo();
 	const { job, linkError } = useJob(installed.jobId, {
-		invalidate: [catalogKey, stacksKey],
+		invalidate: [catalogKey, stacksKey, volumesKey, volumePlacesKey],
 	});
 	const warnings = installed.warnings.map((warning) => (
 		<Banner key={warning} kind="warn" title="Check this">

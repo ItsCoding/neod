@@ -1,15 +1,49 @@
-import type { VolumePlace } from "@neo/shared";
-import { useQuery } from "@tanstack/react-query";
+import { parseRefusal, type VolumePlace } from "@neo/shared";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { useAccess } from "@/features/access/useAccess";
-import { volumesKey } from "@/features/docker/queries";
+import { volumePlacesKey, volumesKey } from "@/features/docker/queries";
+import { errorText } from "@/features/settings/format";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 
-// apart from `volumesKey`: what is under that one is rewritten as a list of Docker volumes
-export const volumePlacesKey = ["docker", "volume-places"] as const;
-
 // sent alone: a batch answers when its last call does, and only a call of its own is closed by an abort
 const ALONE = { context: { skipBatch: true } };
+
+/** How old the list may be where only rows are drawn from it, and where it decides about a download. */
+const SHOWN_MS = 60_000;
+const DECIDING_MS = 5_000;
+
+const places = {
+	queryKey: volumePlacesKey,
+	queryFn: (): Promise<VolumePlace[]> =>
+		trpcClient.docker.volumes.places.query(undefined, ALONE),
+};
+
+const read = (client: QueryClient, maxAge: number) =>
+	// "always": a browser that is offline gets an error at once, not a read that waits for the network
+	client.fetchQuery({ ...places, staleTime: maxAge, networkMode: "always" });
+
+/** Reads the list again where it has grown old: a window that is left open keeps it for as long as it likes. */
+export const readOldVolumePlaces = (client: QueryClient) =>
+	// what goes wrong is shown by whoever draws the list
+	void read(client, SHOWN_MS).catch(() => {});
+
+/** The list as it is now, a few seconds old at most; the one already known where it cannot be read. */
+export const currentVolumePlaces = (client: QueryClient) =>
+	read(client, DECIDING_MS).catch(() =>
+		client.getQueryData<VolumePlace[]>(volumePlacesKey),
+	);
+
+/** What stands where there is no list: a refusal of this network is said as it is, anything else is Docker not answering. */
+export function placesTrouble(error: unknown): {
+	title: string;
+	text?: string;
+} {
+	const text = errorText(error);
+	return parseRefusal(text)
+		? { title: text }
+		: { title: "Docker does not answer", text };
+}
 
 /** Docker is on and this network may at least see it; undefined while the server has not said. */
 export function useVolumesOn(): boolean | undefined {
@@ -21,13 +55,11 @@ export function useVolumesOn(): boolean | undefined {
 
 /** This server's volumes by owner. No polling. */
 export function useVolumePlaces() {
-	return useQuery<VolumePlace[]>({
-		queryKey: volumePlacesKey,
-		queryFn: () => trpcClient.docker.volumes.places.query(undefined, ALONE),
+	return useQuery({
+		...places,
 		enabled: useVolumesOn() === true,
-		staleTime: 60_000,
+		staleTime: SHOWN_MS,
 		retry: false,
-		refetchOnWindowFocus: false,
 	});
 }
 

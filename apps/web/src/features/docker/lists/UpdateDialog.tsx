@@ -11,7 +11,11 @@ import {
 	JobLog,
 	useJob,
 } from "@/features/docker/JobLog";
-import { imagesKey, stacksKey } from "@/features/docker/queries";
+import {
+	imagesKey,
+	stacksKey,
+	volumePlacesKey,
+} from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
 import { maintenanceRefreshKeys } from "@/features/maintenance/keys";
 import { trpcClient } from "@/lib/trpc";
@@ -31,7 +35,12 @@ export function UpdateDialog({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const { job } = useJob(jobId, {
-		invalidate: [imagesKey, stacksKey, ...maintenanceRefreshKeys],
+		invalidate: [
+			imagesKey,
+			stacksKey,
+			volumePlacesKey,
+			...maintenanceRefreshKeys,
+		],
 	});
 	const failed = isJobFailure(job);
 	const done = job?.state === "succeeded";

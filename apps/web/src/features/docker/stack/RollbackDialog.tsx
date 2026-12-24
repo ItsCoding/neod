@@ -20,6 +20,8 @@ import {
 	revisionsKey,
 	stackDetailKey,
 	stacksKey,
+	volumePlacesKey,
+	volumesKey,
 } from "@/features/docker/queries";
 import { DeployWaiting } from "@/features/docker/stack/Approval";
 import { DiffView } from "@/features/docker/stack/DiffView";
@@ -99,6 +101,8 @@ export function RollbackDialog({
 			revisionsKey(name),
 			composeKey(name),
 			filesStatusKey(name),
+			volumesKey,
+			volumePlacesKey,
 		])
 			void queryClient.invalidateQueries({ queryKey: key });
 	}

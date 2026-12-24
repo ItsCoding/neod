@@ -1,13 +1,18 @@
-import { groupVolumePlaces, parseRefusal, type VolumeGroup } from "@neo/shared";
+import { groupVolumePlaces, type VolumeGroup } from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { useContext } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { errorText } from "@/features/settings/format";
 import { GroupHead } from "../GroupHead";
 import { useOpenGroups } from "../groups";
 import { VolumesPlaceContext } from "./context";
-import { useVolumePlaces, useVolumesOn } from "./queries";
+import {
+	placesTrouble,
+	readOldVolumePlaces,
+	useVolumePlaces,
+	useVolumesOn,
+} from "./queries";
 
 export const GROUP_ICONS: Record<VolumeGroup["kind"], IconName> = {
 	stack: "layers",
@@ -28,6 +33,7 @@ export function VolumesNav({ screen = false }: { screen?: boolean }) {
 	const on = useVolumesOn();
 	const places = useVolumePlaces();
 	const groups = useOpenGroups();
+	const queryClient = useQueryClient();
 	if (!where || !on) return null;
 	const list = groupVolumePlaces(places.data ?? []);
 	const failed = places.isError && !places.data;
@@ -39,7 +45,10 @@ export function VolumesNav({ screen = false }: { screen?: boolean }) {
 				id="volumes"
 				title="Volumes"
 				open={open}
-				onToggle={groups.set}
+				onToggle={(id, on) => {
+					groups.set(id, on);
+					if (on) readOldVolumePlaces(queryClient);
+				}}
 			/>
 			{places.data ? (
 				<span className="fg-count">{places.data.length}</span>
@@ -48,11 +57,7 @@ export function VolumesNav({ screen = false }: { screen?: boolean }) {
 	);
 	const trouble = failed ? (
 		<div className="fg-trouble">
-			<p>
-				{parseRefusal(errorText(places.error))
-					? errorText(places.error)
-					: "Docker does not answer"}
-			</p>
+			<p>{placesTrouble(places.error).title}</p>
 			<Button size="sm" onClick={() => void places.refetch()}>
 				Try again
 			</Button>

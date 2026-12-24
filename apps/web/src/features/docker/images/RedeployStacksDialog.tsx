@@ -10,6 +10,7 @@ import { JOB_FAILURES, waitsForApproval } from "@/features/docker/JobLog";
 import {
 	imageProjectsKey,
 	imagesKey,
+	refreshVolumes,
 	stacksKey,
 } from "@/features/docker/queries";
 import { type Approved, DeployWaiting } from "@/features/docker/stack/Approval";
@@ -93,6 +94,7 @@ export function RedeployStacksDialog({
 	};
 
 	const refresh = () => {
+		refreshVolumes(queryClient);
 		void queryClient.invalidateQueries({ queryKey: stacksKey });
 		void queryClient.invalidateQueries({ queryKey: imagesKey });
 		void queryClient.invalidateQueries({ queryKey: imageProjectsKey });

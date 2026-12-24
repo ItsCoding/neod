@@ -17,7 +17,11 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Progress } from "@/components/ui/progress";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { deploymentsHref, stackHref } from "@/features/docker/format";
-import { stacksKey, useDockerFeatures } from "@/features/docker/queries";
+import {
+	refreshVolumes,
+	stacksKey,
+	useDockerFeatures,
+} from "@/features/docker/queries";
 import { serviceTargets, targetValue } from "@/features/docker/targets";
 import { usePublicHostnames } from "@/features/docker/tunnel";
 import {
@@ -321,6 +325,7 @@ export function NewStackWizard() {
 				trpcClient.stacks.create.mutate(input),
 			);
 			void queryClient.invalidateQueries({ queryKey: stacksKey });
+			refreshVolumes(queryClient);
 			if (s.src === "git") {
 				// The auto-deploy mode is a setting of the stack (create takes none): apply it right away.
 				await trpcClient.stacks.settings.update

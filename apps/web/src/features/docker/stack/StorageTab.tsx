@@ -24,9 +24,9 @@ import {
 } from "@/features/docker/format";
 import { VolumeBrowserDialog } from "@/features/docker/lists/VolumeBrowserDialog";
 import {
+	refreshVolumes,
 	stackDetailKey,
 	useDockerFeatures,
-	volumesKey,
 } from "@/features/docker/queries";
 import { AddMountDialog } from "@/features/docker/stack/AddMountDialog";
 import { DeployDialog } from "@/features/docker/stack/DeployDialog";
@@ -130,7 +130,7 @@ export function StorageTab({ stack }: { stack: StackDetail }) {
 		void queryClient.invalidateQueries({
 			queryKey: stackDetailKey(stack.name),
 		});
-		void queryClient.invalidateQueries({ queryKey: volumesKey });
+		refreshVolumes(queryClient);
 	};
 	const remove = async (m: MountView) => {
 		try {
