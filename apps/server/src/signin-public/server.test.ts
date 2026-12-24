@@ -324,12 +324,16 @@ describe("the public sign-in", () => {
 		const answer = await agent.get(page);
 		expect(answer.status).toBe(200);
 		expect(answer.headers["content-security-policy"]).toBe(
-			"default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+			"default-src 'none'; script-src 'self'; style-src-attr 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 		);
 		expect(answer.headers["cache-control"]).toBe("no-store");
 		expect(answer.headers["referrer-policy"]).toBe("no-referrer");
 		expect(answer.headers["strict-transport-security"]).toMatch(/max-age=/);
 		expect(answer.body).not.toMatch(/<script(?![^>]*\bsrc=)|\son[a-z]+=|<form/);
+		// styled by attributes only, which is all the policy allows
+		expect(answer.body).not.toMatch(/<style|<link/);
+		expect(answer.body).toContain('name="viewport"');
+		expect(answer.body).toContain("light-dark(");
 		const script = await agent.get("/signin.js");
 		expect(script.status).toBe(200);
 		expect(script.headers["content-type"]).toContain("text/javascript");

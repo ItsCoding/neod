@@ -29,9 +29,15 @@ export const SIGNIN_SCRIPT = String.raw`"use strict";
 	const LATER = "Too many tries. Wait a while and try again.";
 	const FAILED = "Signing in did not work. Try again, or start again from the app.";
 
+	// a button that is busy looks it
+	const busy = (control, is) => {
+		control.disabled = is;
+		control.style.opacity = is ? "0.5" : "";
+	};
+
 	const button = document.getElementById("signin");
 	const signIn = async () => {
-		button.disabled = true;
+		busy(button, true);
 		say("Waiting for your passkey.");
 		try {
 			const here = location.pathname;
@@ -68,7 +74,7 @@ export const SIGNIN_SCRIPT = String.raw`"use strict";
 		} catch {
 			say(FAILED);
 		} finally {
-			button.disabled = false;
+			busy(button, false);
 		}
 	};
 	if (button) button.addEventListener("click", signIn);
@@ -76,7 +82,7 @@ export const SIGNIN_SCRIPT = String.raw`"use strict";
 	const out = document.getElementById("signout");
 	if (out)
 		out.addEventListener("click", async () => {
-			out.disabled = true;
+			busy(out, true);
 			try {
 				const done = await post("/signout", {});
 				if (done.ok) return location.reload();
@@ -84,7 +90,7 @@ export const SIGNIN_SCRIPT = String.raw`"use strict";
 			} catch {
 				say("Signing out did not work. Try again.");
 			}
-			out.disabled = false;
+			busy(out, false);
 		});
 })();
 `;

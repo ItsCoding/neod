@@ -30,6 +30,7 @@ function page(
 	const status = { textContent: "" };
 	const element = (id: string) => ({
 		disabled: false,
+		style: {},
 		addEventListener: (_: string, run: () => Promise<void>) =>
 			clicks.set(id, run),
 	});
