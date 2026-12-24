@@ -66,6 +66,8 @@ export function pageOfGroups(
 	groups: readonly DbGroup[],
 	ask: {
 		perGroup?: number;
+		/** Groups that are counted, and none of whose entries are sent. */
+		closed?: readonly string[];
 		groupKey?: string | null;
 		cursor?: string;
 		limit?: number;
@@ -81,6 +83,8 @@ export function pageOfGroups(
 			count: group.entries.length,
 		};
 		if (one && group.key !== ask.groupKey) return { ...info, shown: 0 };
+		if (!one && group.key !== null && ask.closed?.includes(group.key))
+			return { ...info, shown: 0, next: null };
 		const page = pageOfList(
 			group.entries.map((entry) => ({ entry, key: entry.id })),
 			one ? ask.cursor : undefined,

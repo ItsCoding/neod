@@ -57,8 +57,7 @@ export const NOTES_DB_TEMPLATES: readonly {
 ];
 
 /**
- * The columns, views and roles of a new database. `newId` gives a fresh id at every call. The to-do view comes with a later
- * change: until then that one is a table.
+ * The columns, views and roles of a new database. `newId` gives a fresh id at every call.
  */
 export function notesDbTemplate(
 	template: NotesDbTemplate,
@@ -92,16 +91,7 @@ export function notesDbTemplate(
 			return {
 				titleName: "Name",
 				columns: [done, due],
-				views: [
-					table("To do", {
-						filter: {
-							match: "all",
-							conditions: [{ column: done.id, op: "is", value: false }],
-						},
-						sorts: [{ column: due.id, dir: "asc" }],
-					}),
-					table("All"),
-				],
+				views: [{ ...table("To do"), kind: "todo" }, table("All")],
 				roles: { done: { column: done.id }, due: { column: due.id } },
 			};
 		}
@@ -196,6 +186,8 @@ export const NotesDbEntriesInput = z.object({
 	 * With a grouping: this many entries of every group, and a cursor per group, instead of one list cut into pages.
 	 */
 	perGroup: z.number().int().min(1).max(100).optional(),
+	/** With `perGroup`: these groups are counted, and none of their entries are sent (a folded "Done"). */
+	closed: z.array(z.string().max(20)).max(10).optional(),
 	/** With a grouping: only this group (`NotesDbGroupInfo.key`), from `cursor`, `limit` at a time. */
 	groupKey: z.string().max(NOTES_DB_LIMITS.textChars).nullable().optional(),
 	/** `next` of the page before, or of the group. */
@@ -396,6 +388,8 @@ export interface NotesDbPage {
 	/** Only with `group: "due"`: the day that counts as today, and the server's time zone that says so. */
 	day?: string;
 	timeZone?: string;
+	/** Only with `group: "due"`: the server's present moment (epoch milliseconds), by which the groups were made. */
+	now?: number;
 }
 
 /** `notes.db.range` */

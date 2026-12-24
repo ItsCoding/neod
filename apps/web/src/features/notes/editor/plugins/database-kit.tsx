@@ -64,7 +64,9 @@ export const DatabasePlugin = createPlatePlugin({
 			if (event.key === "Enter") {
 				const cell = editor.api
 					.toDOMNode(element)
-					?.querySelector<HTMLElement>('.db-table [tabindex="0"]');
+					?.querySelector<HTMLElement>(
+						'.db-table [tabindex="0"], .db-todo [data-row-main][tabindex="0"]',
+					);
 				if (!cell) return;
 				event.preventDefault();
 				cell.focus();

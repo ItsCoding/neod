@@ -5,17 +5,20 @@ import {
 	applyCommand,
 	compareOwnOrder,
 	type DbCommand,
+	type DbDueGroup,
 	type DbEntry,
 	type DbFilter,
 	type DbSchema,
 	type DbSort,
 	type DbState,
 	type DbStats,
+	dbDone,
 	dbState,
 	type NotesDbApplied,
 	type NotesDbEvent,
 	type NotesDbGroupInfo,
 	type NotesDbInfo,
+	type NotesDbPage,
 	type NotesDbPlanTypeInput,
 	type NotesDbRestored,
 	queryEntries,
@@ -35,6 +38,13 @@ import {
 	readBoard,
 	showsBoard,
 } from "./views/board-read";
+import {
+	type DueServer,
+	type DueView,
+	dueView,
+	isDueList,
+	membershipOf,
+} from "./views/todo-model";
 
 export const PART = 100;
 const UNDO_STEPS = 50;
@@ -44,6 +54,8 @@ const LIGHT_FROM = 500;
 const RESEND_MS = 50 * 60_000;
 const RETRY_MS = 1_000;
 const RETRY_MAX_MS = 15_000;
+/** How long a line just ticked stays where it was, so that a slip can be taken back. */
+export const LINGER_MS = 3_000;
 
 /** No answer of neod: whether it has the change is not known, so the same request is sent again. */
 function lost(error: unknown): boolean {
@@ -81,6 +93,8 @@ export type DbSnapshot = {
 	board: BoardRead | undefined;
 	/** The groups of a board whose next cards are on their way. */
 	loadingGroups: ReadonlySet<BoardKey>;
+	/** The groups of a to-do list; null for any other view. */
+	due: DueView | null;
 	/** The entries asked for cannot be read without a connection. */
 	unread: boolean;
 	/** False while another view's entries are on their way. */
@@ -106,6 +120,8 @@ type Job = {
 	/** When it was first sent. */
 	sentAt?: number;
 	ifRev?: number;
+	/** A tick: the server decides what "done" means, `commands` only shows it meanwhile. */
+	tick?: { entryId: string; done: boolean };
 	/** Who waits to hear how it went; a refusal is then theirs to say. */
 	done?: (result: DbSent) => void;
 };
@@ -183,6 +199,17 @@ export class DbStore {
 	private loadingGroups: ReadonlySet<BoardKey> = new Set();
 	private status: DbSnapshot["status"] = "loading";
 	private error: string | null = null;
+	/** A to-do list: what the server said about its groups. */
+	private server: DueServer | null = null;
+	private doneOpen = false;
+	/** The server's time zone and how far its clock is ahead: kept for answers worked out without it. */
+	private zone: string | undefined;
+	private skew = 0;
+	private fresh = new Set<string>();
+	private lingering = new Map<
+		string,
+		{ group: DbDueGroup; timer: ReturnType<typeof setTimeout> }
+	>();
 	private listeners = new Set<() => void>();
 	private snapshot: DbSnapshot | null = null;
 	/** Counts reads, so that an older answer does not replace a newer one. */
@@ -221,6 +248,7 @@ export class DbStore {
 
 	private end() {
 		this.stopped = true;
+		this.stopLingering();
 		clearTimeout(this.timer);
 		clearTimeout(this.retry);
 		window.removeEventListener("online", this.onNetwork);
@@ -336,7 +364,15 @@ export class DbStore {
 		this.list = answer?.list ?? [];
 		this.page = answer?.page ?? { total: 0, next: null, sums: {} };
 		this.sumsFor = answer?.sumsFor ?? {};
-		this.complete = answer !== null && answer.page.next === null;
+		// An answer worked out here has all entries: its groups are counted here too.
+		this.server = answer
+			? this.dueServer({
+					entries: answer.list,
+					...answer.page,
+				})
+			: null;
+		this.complete =
+			answer !== null && answer.page.next === null && !answer.page.groups;
 	}
 
 	/** Reads the columns and as many entries as are shown now. */
@@ -357,23 +393,29 @@ export class DbStore {
 			const sumsFor = info.schema.views.find((v) => v.id === viewId)?.sums;
 			const want = this.list.length;
 			const board = showsBoard(info.schema, viewId);
+			const view = info.schema.views.find((v) => v.id === viewId);
 			const light =
 				!board &&
 				!full &&
 				this.status === "ready" &&
+				view?.kind !== "todo" &&
 				want > (this.options.lightFrom ?? LIGHT_FROM) &&
 				this.sameQuestion(info.schema, viewId) &&
 				!this.needsPageTitles(info.schema, viewId);
-			let part: BoardPage & { entries: DbEntry[] } = board
-				? await readBoard(
-						this.api,
-						this.entriesInput(viewId),
-						board,
-						this.page.board,
-					)
-				: await this.api.entries(this.entriesInput(viewId));
+			const grouped = isDueList(info.schema, view);
+			let part: BoardPage & { entries: DbEntry[] } = grouped
+				? await this.readGroups(viewId)
+				: board
+					? await readBoard(
+							this.api,
+							this.entriesInput(viewId),
+							board,
+							this.page.board,
+						)
+					: await this.api.entries(this.entriesInput(viewId));
 			let entries = [...part.entries];
-			while (!light && entries.length < want && part.next) {
+			const server = grouped ? this.dueServer(part) : null;
+			while (!light && !grouped && entries.length < want && part.next) {
 				part = await this.api.entries(this.entriesInput(viewId, part.next));
 				entries.push(...part.entries);
 			}
@@ -402,6 +444,8 @@ export class DbStore {
 			if (read !== this.reads || this.stopped) return;
 			this.sayViewGone(info.schema);
 			this.info = info;
+			this.server = server;
+			this.fresh.clear();
 			this.query = { ...this.query, viewId };
 			this.setList(entries, kept);
 			this.sumsFor = sumsFor ?? {};
@@ -411,9 +455,13 @@ export class DbStore {
 				sums: part.sums,
 				groups: part.groups,
 				board: part.board,
+				day: part.day,
+				timeZone: part.timeZone,
 			};
 			this.complete =
-				part.next === null && !part.board?.groups.some((g) => g.next !== null);
+				!grouped &&
+				part.next === null &&
+				!part.board?.groups.some((g) => g.next !== null);
 			this.asked = questionKey(this.question(viewId));
 			this.unread = false;
 			this.answers.remember(
@@ -437,6 +485,116 @@ export class DbStore {
 		}
 		this.changed();
 	};
+
+	/**
+	 * A to-do list: the first entries of every group, as many of each as were shown before; of "Done" only while it is
+	 * open.
+	 */
+	private async readGroups(viewId: string | null): Promise<NotesDbPage> {
+		const first = await this.api.entries({
+			...this.entriesInput(viewId),
+			group: "due",
+			perGroup: PART,
+			closed: this.doneOpen ? undefined : ["done"],
+		});
+		const entries: DbEntry[] = [];
+		const groups: NotesDbGroupInfo[] = [];
+		let at = 0;
+		for (const group of first.groups ?? []) {
+			const end = at + (group.shown ?? 0);
+			const list = first.entries.slice(at, end);
+			at = end;
+			const had = this.server
+				? [...this.server.membership.values()].filter((k) => k === group.key)
+						.length
+				: 0;
+			let next = group.next ?? null;
+			while (next && list.length < had) {
+				const more = await this.readGroup(viewId, group.key, next);
+				list.push(...more.entries);
+				next = more.next;
+			}
+			entries.push(...list);
+			groups.push({ ...group, shown: list.length, next });
+		}
+		return { ...first, entries, groups };
+	}
+
+	private async readGroup(
+		viewId: string | null,
+		key: string | null,
+		cursor: string,
+	) {
+		const page = await this.api.entries({
+			...this.entriesInput(viewId, cursor),
+			group: "due",
+			groupKey: key,
+		});
+		return {
+			entries: page.entries,
+			next: page.groups?.find((g) => g.key === key)?.next ?? null,
+		};
+	}
+
+	private dueServer(page: Omit<NotesDbPage, "rev">): DueServer | null {
+		if (!page.groups || !page.day || !page.timeZone) return null;
+		this.zone = page.timeZone;
+		if (page.now !== undefined) this.skew = page.now - this.now();
+		return {
+			membership: membershipOf(page.entries, page.groups),
+			groups: page.groups,
+			day: page.day,
+			timeZone: page.timeZone,
+			skew: this.skew,
+		};
+	}
+
+	/** Reads more of one group of a to-do list. */
+	loadDueGroup = async (key: DbDueGroup): Promise<void> => {
+		const info = this.server?.groups.find((g) => g.key === key);
+		if (!info?.next || this.loadingMore) return;
+		this.loadingMore = true;
+		this.changed();
+		const read = this.reads;
+		try {
+			const more = await this.readGroup(this.query.viewId, key, info.next);
+			if (read === this.reads && this.server) {
+				const have = new Set(this.list.map((e) => e.id));
+				this.list = [
+					...this.list,
+					...more.entries.filter((e) => !have.has(e.id)),
+				];
+				for (const entry of more.entries)
+					this.server.membership.set(entry.id, key);
+				info.next = more.next;
+			}
+		} catch (error) {
+			this.say(errorMessage(error));
+		}
+		this.loadingMore = false;
+		this.changed();
+	};
+
+	/** "Done" is read only while it is open. */
+	setDoneOpen(open: boolean) {
+		if (this.doneOpen === open) return;
+		this.doneOpen = open;
+		this.changed();
+		if (open) this.refreshSoon();
+	}
+
+	/** Time passes: a time of today is over, or it is another day, whose counts the server has to say. */
+	clockTick() {
+		const before = this.snapshot?.due;
+		if (!before) return;
+		this.snapshot = null;
+		const after = this.getSnapshot().due;
+		const words = (due: DueView | null) =>
+			due && JSON.stringify([due.day, due.groups.map((g) => g.entries)]);
+		if (words(before) === words(after)) return;
+		if (before.day !== after?.day) this.refreshSoon(true);
+		for (const listener of this.listeners) listener();
+	}
 
 	/** One entry; one that neod says is not there is remembered as deleted for good. */
 	private async readEntry(id: string): Promise<DbEntry | undefined> {
@@ -636,6 +794,9 @@ export class DbStore {
 			this.list = [];
 			this.pinned = null;
 			this.page = { ...this.page, board: undefined };
+			this.server = null;
+			this.doneOpen = false;
+			this.stopLingering();
 		}
 		this.newQuery();
 		if (!this.online) this.answerHere();
@@ -664,6 +825,7 @@ export class DbStore {
 	/** What was read for the old filter or order counts no longer. */
 	private newQuery() {
 		this.held.clear();
+		this.stopLingering();
 		this.full = true;
 		this.complete = false;
 		this.reads++;
@@ -931,6 +1093,8 @@ export class DbStore {
 			return false;
 		}
 		if (!this.allowed(commands)) return false;
+		for (const c of commands)
+			if (c.op === "entry.add") this.fresh.add(c.entry.id);
 		this.redoStack = [];
 		if (commands.some(changesWhatIsShown)) this.newQuery();
 		this.enqueue({ kind: "change", commandId: this.commandId(), commands });
@@ -960,8 +1124,74 @@ export class DbStore {
 		return this.options.newCommandId?.() ?? crypto.randomUUID();
 	}
 
+	/**
+	 * Ticks or unticks an entry of a to-do list. Returns what is shown meanwhile (to hang words for the toast on), or
+	 * null when it is not done.
+	 */
+	tick(entryId: string, done: boolean): DbCommand[] | null {
+		if (this.readOnly) return null;
+		if (!this.online) {
+			this.say("Not saved: you are offline.");
+			return null;
+		}
+		const now = this.overlay();
+		if (!now) return null;
+		const means = dbDone(now.state.schema);
+		if (!means.ok) {
+			this.say(means.message);
+			return null;
+		}
+		const entry = now.state.entries.get(entryId);
+		const commands: DbCommand[] = [
+			{
+				op: "entry.set",
+				entry: entryId,
+				column: means.column.id,
+				value: means.option === undefined ? done : done ? means.option : null,
+			},
+		];
+		const group = this.build().due?.groups.find((g) =>
+			g.entries.some((e) => e.id === entryId),
+		)?.key;
+		this.unlinger(entryId);
+		if (done && entry && group && group !== "done") {
+			// Also when the view's filter does not want it once it is done.
+			this.held.add(entryId);
+			this.lingering.set(entryId, {
+				group,
+				timer: setTimeout(() => {
+					this.unlinger(entryId);
+					this.changed();
+					this.refreshSoon();
+				}, LINGER_MS),
+			});
+		}
+		this.redoStack = [];
+		this.enqueue({
+			kind: "change",
+			commandId: this.commandId(),
+			commands,
+			tick: { entryId, done },
+		});
+		return commands;
+	}
+
+	private unlinger(entryId: string) {
+		const waiting = this.lingering.get(entryId);
+		if (!waiting) return;
+		clearTimeout(waiting.timer);
+		this.lingering.delete(entryId);
+		this.held.delete(entryId);
+	}
+
+	private stopLingering() {
+		for (const id of [...this.lingering.keys()]) this.unlinger(id);
+	}
+
 	undo() {
 		if (this.readOnly || !this.online) return;
+		// What is taken back goes back at once, not after its moment.
+		this.stopLingering();
 		this.enqueue({ kind: "undo", commandId: this.commandId(), commands: [] });
 	}
 
@@ -1024,19 +1254,26 @@ export class DbStore {
 			this.mine.add(job.commandId);
 			let applied: NotesDbApplied;
 			try {
-				applied = await this.api.change({
-					id: this.id,
-					commandId: job.commandId,
-					commands: job.commands,
-					undo: job.kind === "change" ? undefined : true,
-					ifRev: job.ifRev,
-				});
+				applied = job.tick
+					? await this.api.tick({
+							id: this.id,
+							commandId: job.commandId,
+							...job.tick,
+						})
+					: await this.api.change({
+							id: this.id,
+							commandId: job.commandId,
+							commands: job.commands,
+							undo: job.kind === "change" ? undefined : true,
+							ifRev: job.ifRev,
+						});
 			} catch (error) {
 				if (lost(error)) {
 					this.wait();
 					break;
 				}
 				this.unreachable = false;
+				if (job.tick) this.unlinger(job.tick.entryId);
 				this.drop(job, errorMessage(error));
 				this.changed();
 				this.refreshSoon();
@@ -1059,7 +1296,9 @@ export class DbStore {
 			// Optional: an older server does not send it.
 			const hidden = (applied as { hidden?: number }).hidden ?? 0;
 			if (job.kind !== "change" && hidden > 0) this.options.onHidden?.(hidden);
-			if (job.kind === "change") this.options.onSaved?.(job.commands);
+			// A tick that another device made first changed nothing: there is nothing to take back.
+			if (job.kind === "change" && !(job.tick && !applied.inverses.length))
+				this.options.onSaved?.(job.commands);
 			job.done?.({ ok: true });
 			this.changed();
 			this.refreshSoon(applied.reload === true || back);
@@ -1124,7 +1363,29 @@ export class DbStore {
 			const entry = now?.state.entries.get(id);
 			if (entry) extras.set(id, entry);
 		}
-		const rows = now?.list ?? [];
+		const all = now?.list ?? [];
+		const viewId = schema ? this.viewId(schema) : null;
+		const due =
+			schema &&
+			isDueList(
+				schema,
+				schema.views.find((v) => v.id === viewId),
+			)
+				? dueView({
+						schema,
+						rows: all,
+						server: this.server,
+						fresh: this.fresh,
+						lingering: new Map(
+							[...this.lingering].map(([id, l]) => [id, l.group]),
+						),
+						doneOpen: this.doneOpen,
+						now: this.now() + (this.server ? 0 : this.skew),
+						timeZone: this.zone ?? this.options.timeZone ?? deviceTimeZone(),
+					})
+				: null;
+		// As they stand on the screen, for next and previous.
+		const rows = due ? due.groups.flatMap((g) => g.entries) : all;
 		const here =
 			this.complete &&
 			schema &&
@@ -1141,17 +1402,18 @@ export class DbStore {
 			gone: (id) => this.purged.has(id),
 			settled: this.settled,
 			unread: this.unread,
-			viewId: schema ? this.viewId(schema) : null,
+			viewId,
+			due,
 			query: this.query,
 			rows,
 			total: here?.total ?? this.page.total,
-			hasMore: this.page.next !== null,
+			hasMore: due ? false : this.page.next !== null,
 			loadingMore: this.loadingMore,
 			sums: here?.sums ?? this.sums(schema),
 			groups: this.page.groups,
 			board: this.page.board,
 			loadingGroups: this.loadingGroups,
-			entry: (id) => rows.find((e) => e.id === id) ?? extras.get(id),
+			entry: (id) => all.find((e) => e.id === id) ?? extras.get(id),
 			online: this.online,
 			saving: this.queue.length > 0,
 			canUndo: this.undoStack.length > 0,

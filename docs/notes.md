@@ -87,7 +87,7 @@ Press the arrow beside "New page", choose "New database", type a name and pick w
 | Start with | What you get |
 |---|---|
 | Empty table | One column, "Name". |
-| To-do list | "Done" (a checkbox) and "Due" (a date). The view "To do" shows what is not ticked, soonest due first; "All" shows everything. |
+| To-do list | "Done" (a checkbox) and "Due" (a date). The view "To do" is a to-do list (see below); "All" is a table of everything. |
 | Project board | "Status", "Area" and "Due". It opens as a board by status ("By status"); "Table" shows the same entries as lines. |
 | Reading list | "Title", "Author", "Status", "Link" and "Rating" (a number). |
 
@@ -171,6 +171,19 @@ A board shows the entries as cards, in groups by one column: a choice, several c
 - **Without dragging**: "⋯" on a card has "Move to" every group, Up, Down and Open. With the keyboard the arrows go from card to card, Enter opens, Alt with the arrows moves the card, and the menu key (or Shift+F10) opens "⋯".
 
 If another device moves or deletes a card while you drag it, or deletes its column or choice, the drag ends with a message. If the column a board is grouped by is deleted or changes to a kind that cannot group, the board says so and asks for another; no entry changes.
+
+### A to-do list
+
+A view of this kind shows the entries to tick off, in groups by when they are due: **Overdue**, **Today**, **Next 7 days**, **Later**, **No date** and **Done**. Empty groups are not shown; each heading has its count. "Done" is folded, and its entries are read only when you open it. Inside a group the entries are ordered by when they are due, then by your own order. A date with an end is due at its end. "Today" is the day in the time zone of the server, also for a device somewhere else, and the list moves on by itself at midnight.
+
+- **Adding**: type a title in the line on top, pick a date with the calendar button if you like, and press Enter; the cursor stays in the line. Words such as "tomorrow" are not read, they stay part of the title. A new entry is filled in to fit the view's filter.
+- **Ticking** ticks the checkbox, or sets the choice that means done. The line stays for a few seconds, so that a slip can be taken back, then moves to Done. "Undo" in the message and Ctrl+Z take it back too. Unticking puts back the choice the entry had before (empty if neod does not know it).
+- **A line** shows the title, the date (red when it has passed, with how many days) and the other columns the view shows. Click it to open the entry. Click the date to change it. "⋯" has "Change the date", "Move up", "Move down" and "Delete".
+- **Your own order** counts only among entries due at the same time (for example all of one day, or all without a date): drag such a line by its title with the mouse, or press Alt+Up and Alt+Down.
+- **Keyboard**: up and down move between lines, Space ticks, Enter opens, Delete deletes (with "Undo"), N goes to the line on top.
+- **Which column is "done", which "due"**: the template sets both. When one of them is deleted or changed, the view says so and asks again, with a guess, or offers to add a column. Choosing changes no entry.
+
+A to-do list has no "Sort": the date decides. Filter, search and the columns of the view work as in a table. A long group shows 100 entries at a time. In a database inside a note, "+ Add a to-do" opens the line. There are no reminders and no repeats.
 
 ### Entries and their pages
 

@@ -21,6 +21,7 @@ import type {
 	NotesDbPlanTypeInput,
 	NotesDbRestored,
 	NotesDbRestoreVersionInput,
+	NotesDbTickInput,
 	NotesDbTypePlan,
 	NotesDbVersionContent,
 	NotesDbVersionInfo,
@@ -56,6 +57,8 @@ export type NotesDbApi = {
 	/** Which entry a page belongs to. */
 	entryByPage(input: NotesDbByPageInput): Promise<NotesDbEntryOfPage>;
 	change(input: NotesDbApplyInput): Promise<NotesDbApplied>;
+	/** Ticks or unticks an entry of a to-do list; answered as `change`. */
+	tick(input: NotesDbTickInput): Promise<NotesDbApplied>;
 	planType(input: NotesDbPlanTypeInput): Promise<NotesDbTypePlan>;
 	/** The entry's page, made if it has none. */
 	openPage(input: NotesDbEntryInput): Promise<{ pageId: string }>;
@@ -89,6 +92,8 @@ export const trpcNotesDbApi: NotesDbApi = {
 		trpcClient.notes.db.change.mutate(input, {
 			context: { skipBatch: true },
 		}) as Promise<NotesDbApplied>,
+	tick: (input) =>
+		trpcClient.notes.db.tick.mutate(input) as Promise<NotesDbApplied>,
 	planType: (input) => trpcClient.notes.db.planType.query(input),
 	entryByPage: (input) => trpcClient.notes.db.entryByPage.query(input),
 	openPage: (input) => trpcClient.notes.db.openPage.mutate(input),

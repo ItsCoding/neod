@@ -7,7 +7,9 @@ import {
 	type DbFileRef,
 	type DbSchema,
 	type DbState,
+	dbDone,
 	dbState,
+	groupDue,
 	groupEntries,
 	LONG_SORT_KEY,
 	type NoteNode,
@@ -28,6 +30,7 @@ import {
 	type NotesDbPlanTypeInput,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
+	type NotesDbTickInput,
 	type NotesDbTypePlan,
 	type NotesDbVersionContent,
 	type NotesDbVersionInput,
@@ -77,6 +80,8 @@ export class FakeNotesDbApi implements NotesDbApi {
 	holding: Promise<void> | null = null;
 	watchers = new Set<NotesDbWatcher>();
 	pageSize = 100;
+	/** The server's time zone, by which a to-do list counts its days. */
+	zone = "UTC";
 	hasText = false;
 	/** The database that `entryByPage` names; by default the one that was read. */
 	databaseId = "";
@@ -282,6 +287,41 @@ export class FakeNotesDbApi implements NotesDbApi {
 			},
 			{ timeZone: input.timeZone, now: Date.now() },
 		);
+		if (
+			input.group === "due" ||
+			(input.group === undefined && view?.kind === "todo")
+		) {
+			const now = Date.now();
+			const day = new Intl.DateTimeFormat("sv-SE", {
+				timeZone: this.zone,
+			}).format(now);
+			return {
+				rev: this.rev,
+				total: all.length,
+				next: null,
+				sums: {},
+				day,
+				timeZone: this.zone,
+				now,
+				...pageOfGroups(
+					groupDue(this.schema, all, {
+						timeZone: this.zone,
+						today: day,
+						now,
+					}),
+					{
+						perGroup:
+							input.groupKey === undefined
+								? Math.min(input.perGroup ?? 100, this.pageSize)
+								: undefined,
+						closed: input.closed,
+						groupKey: input.groupKey,
+						cursor: input.cursor,
+						limit: Math.min(input.limit ?? 100, this.pageSize),
+					},
+				),
+			};
+		}
 		const from = Number(input.cursor ?? 0);
 		const limit = Math.min(input.limit ?? 100, this.pageSize);
 		const sums: Record<string, number> = {};
@@ -415,6 +455,41 @@ export class FakeNotesDbApi implements NotesDbApi {
 			renumbered,
 		});
 		return applied;
+	}
+
+	/** As the server: done means the tick or the choice; unticking puts the choice before back. */
+	private before = new Map<string, unknown>();
+	async tick(input: NotesDbTickInput): Promise<NotesDbApplied> {
+		await this.holding;
+		this.record("tick", input);
+		const done = dbDone(this.schema);
+		if (!done.ok) throw new Error(done.message);
+		const entry = this.state.entries.get(input.entryId);
+		if (!entry) throw new Error("This entry is not there any more.");
+		if (entry.deletedAt !== null) throw new Error("This entry was deleted.");
+		const is = entry.values[done.column.id] === (done.option ?? true);
+		if (is === input.done)
+			return {
+				rev: this.rev,
+				inverses: [],
+				skipped: [],
+				entries: [entry],
+				gone: [],
+			};
+		if (input.done)
+			this.before.set(entry.id, entry.values[done.column.id] ?? null);
+		const value = input.done
+			? (done.option ?? true)
+			: done.option === undefined
+				? false
+				: (this.before.get(entry.id) ?? null);
+		return this.change({
+			id: input.id,
+			commandId: input.commandId,
+			commands: [
+				{ op: "entry.set", entry: entry.id, column: done.column.id, value },
+			],
+		});
 	}
 
 	/** A change as another device makes it. */

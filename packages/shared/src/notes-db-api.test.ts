@@ -14,7 +14,7 @@ describe("database templates", () => {
 			const schema = notesDbTemplate(template, ids());
 			expect(parseDbSchema(schema)).toEqual({ ok: true, value: schema });
 			expect(schema.views[0]?.kind).toBe(
-				template === "board" ? "board" : "table",
+				template === "board" || template === "todo" ? template : "table",
 			);
 			for (const role of Object.values(schema.roles))
 				expect(schema.columns.map((c) => c.id)).toContain(
@@ -22,6 +22,14 @@ describe("database templates", () => {
 				);
 		},
 	);
+
+	test("the to-do list opens as a list that leaves nothing out, and All stays a table", () => {
+		const { views } = notesDbTemplate("todo", ids());
+		expect(views.map((v) => [v.name, v.kind, v.filter, v.sorts])).toEqual([
+			["To do", "todo", undefined, undefined],
+			["All", "table", undefined, undefined],
+		]);
+	});
 
 	test("the board's done role is its Done choice", () => {
 		const schema = notesDbTemplate("board", ids());
