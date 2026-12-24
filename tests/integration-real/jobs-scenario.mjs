@@ -20,8 +20,9 @@ const { createHost } = await import(
 );
 
 const root = "/var/lib/neo/jobs";
+const db = openDb("/var/lib/neo/neo.db");
 const service = new JobService({
-	db: openDb("/var/lib/neo/neo.db"),
+	db,
 	root,
 	clock: Date.now,
 	mode: "runner",
@@ -29,5 +30,11 @@ const service = new JobService({
 	host: createHost({ NEO_HOST: "real" }, {}),
 });
 for (const impl of enabledJobKinds()) service.register(impl);
+// The server polls this database every second and calls an active job without a unit "interrupted". It knows which jobs it is
+// starting itself, not which ones this process is: so the row is written in a transaction that ends only when `systemd-run` is
+// through. The server then first sees a row whose unit exists, or has already written its result. (The job itself does not use
+// the database, and in the product only the server starts jobs.)
+db.$client.exec("BEGIN IMMEDIATE");
 const job = await service.start("test.sleep", JSON.parse(paramsJson));
+db.$client.exec("COMMIT");
 console.log(`JOB ${job.id}`);
