@@ -1,0 +1,230 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type MemoryProjectSummary, memoryKeyName } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import {
+	type MemoryApp,
+	message,
+	startMemoryApp,
+} from "../../test/memory-app.js";
+import { sealedSecret } from "../db/schema.js";
+import { memoryDirs } from "./location.js";
+import { bytesBelow, filesBelow } from "./test-support.js";
+
+// THE PROOF: what is deleted is nowhere any more. Marker texts go in through the real receiving route, the owner deletes
+// through the app's calls, and then every table of the database file, the file's bytes (free pages and write-ahead log),
+// every file below Memory's folders, the secret store, the logs and the audit lines are searched.
+//
+// Whatever later keeps something of a conversation (the search index, facts, pages) is added to `places` below, unless it
+// is in the database or below one of Memory's folders, which are searched as a whole.
+
+/** One marker per way a text comes in. Each is long and plain, so it would be found even in pieces of it. */
+const CONTENT = {
+	message: "MARKERmessage7qzheron",
+	answer: "MARKERanswer7qzplover",
+	command: "MARKERcommand7qzstork",
+	output: "MARKERoutput7qzcurlew",
+	change: "MARKERchange7qzsnipe",
+	file: "MARKERfile7qzdunlin",
+	title: "MARKERtitle7qzavocet",
+};
+/** What names the project: it goes only with the project itself. */
+const NAMES = {
+	name: "MARKERname7qzbittern",
+	folder: "MARKERfolder7qzgrebe",
+	repository: "MARKERrepo7qzpetrel",
+};
+
+interface Place {
+	name: string;
+	read(): Promise<Buffer | string>;
+}
+
+let dir: string;
+let dbPath: string;
+let logs: string[];
+let app: MemoryApp;
+
+beforeEach(async () => {
+	dir = mkdtempSync(join(tmpdir(), "neo-memory-proof-"));
+	dbPath = join(dir, "neo.db");
+	logs = [];
+	app = await startMemoryApp(join(dir, "memory"), { dbPath, logs });
+});
+afterEach(async () => {
+	await app.h.close();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+/** Every row of every table. */
+function tables(): string {
+	const client = app.h.db.$client;
+	const names = client
+		.prepare("select name from sqlite_master where type = 'table'")
+		.pluck()
+		.all() as string[];
+	expect(names).toContain("memory_session");
+	expect(names).toContain("audit");
+	return names
+		.map((name) => {
+			const rows = client.prepare(`select * from "${name}"`).all();
+			return `${name} ${JSON.stringify(rows, (_, value) =>
+				value?.type === "Buffer"
+					? Buffer.from(value.data).toString("latin1")
+					: value,
+			)}`;
+		})
+		.join("\n");
+}
+
+function places(extra: Place[] = []): Place[] {
+	const folders = memoryDirs(join(dir, "memory"));
+	const file = (name: string, path: string): Place => ({
+		name,
+		read: async () => (existsSync(path) ? readFile(path) : ""),
+	});
+	return [
+		{ name: "the tables", read: async () => tables() },
+		file("the database file", dbPath),
+		file("the write-ahead log", `${dbPath}-wal`),
+		file("the shared memory file", `${dbPath}-shm`),
+		...Object.entries(folders).map(([kind, path]) => ({
+			name: `the ${kind} folder`,
+			read: () => bytesBelow(path),
+		})),
+		...Object.entries(folders).map(([kind, path]) => ({
+			name: `the file names of the ${kind} folder`,
+			read: async () => (await filesBelow(path)).join("\n"),
+		})),
+		{ name: "the logs", read: async () => logs.join("\n") },
+		...extra,
+	];
+}
+
+/** "<marker> in <place>" for every one that is found. */
+async function found(markers: Record<string, string>, extra: Place[] = []) {
+	const hits: string[] = [];
+	for (const place of places(extra)) {
+		const content = await place.read();
+		for (const [what, marker] of Object.entries(markers))
+			if (content.includes(marker)) hits.push(`${what} in ${place.name}`);
+	}
+	return hits;
+}
+
+/** The project with every marker, sent by two computers, and one project that stays. */
+async function send() {
+	const laptop = await app.computer("laptop");
+	const tower = await app.computer("tower");
+	const repository = `https://git.example.com/user/${NAMES.repository}`;
+	const rows = [
+		message("u1", CONTENT.message),
+		{ ...message("u2", CONTENT.answer), kind: "answer" as const },
+		{
+			...message("u3", CONTENT.command),
+			kind: "command" as const,
+			output: CONTENT.output,
+		},
+		{
+			...message("u4", CONTENT.change),
+			kind: "change" as const,
+			file: `src/${CONTENT.file}.ts`,
+		},
+	];
+	for (const [computer, session] of [
+		[laptop, "ext-1"],
+		[tower, "ext-9"],
+	] as const) {
+		const folder = computer.folder(NAMES.name);
+		const answered = await folder.answer("yes", {
+			repository,
+			folder: `~/code/${NAMES.folder}`,
+		});
+		expect(answered.statusCode).toBe(200);
+		// two deliveries, the second with a new title, as a session goes on
+		await folder.send(session, rows.slice(0, 2), CONTENT.title);
+		const sent = await folder.send(session, rows, `${CONTENT.title} again`);
+		expect(sent.statusCode).toBe(200);
+	}
+	const other = laptop.folder("keeps");
+	await other.answer("yes");
+	await other.send("ext-2", [message("k1", "a row that stays")], "stays");
+	const list = await app.get<MemoryProjectSummary[]>("memory.projects.list");
+	const project = list.find((p) => p.name === NAMES.name)?.id as string;
+	const kept = list.find((p) => p.name === "keeps")?.id as string;
+	return { project, kept, laptop };
+}
+
+/** The sealed key of a project as the database holds it. */
+const sealedKey = (project: string) =>
+	app.h.db
+		.select()
+		.from(sealedSecret)
+		.where(eq(sealedSecret.name, memoryKeyName(project)))
+		.get();
+test("deleting a project's conversations leaves no text of them anywhere; forgetting it leaves nothing at all", async () => {
+	const { project, kept } = await send();
+	// read and searched as the owner would, so that a logged query or answer would show
+	const [newest] = (
+		await app.get<{ latest: { id: string }[] }>("memory.projects.get", {
+			project,
+		})
+	).latest;
+	await app.get("memory.conversations.get", { session: newest?.id });
+	await app.session.mutate("memory.search", { q: CONTENT.message });
+	const raw = join(dir, "memory");
+	expect(
+		(await filesBelow(raw)).filter((f) => f.startsWith(project)),
+	).toHaveLength(2);
+	/** The sealed key, as the database holds it. */
+	const key = sealedKey(project)?.blob as string;
+	expect(key.length).toBeGreaterThan(40);
+	// the search does find what is there: names and the title are readable in the database
+	expect(await found({ title: CONTENT.title, ...NAMES })).toEqual(
+		expect.arrayContaining([
+			"title in the tables",
+			"name in the tables",
+			"folder in the tables",
+			"repository in the tables",
+		]),
+	);
+
+	await app.confirm();
+	await app.run("memory.storage.delete", { by: "project", project });
+
+	expect(await found(CONTENT)).toEqual([]);
+	expect((await filesBelow(raw)).filter((f) => f.startsWith(project))).toEqual(
+		[],
+	);
+	expect(sealedKey(project)).toBeUndefined();
+	const database = Buffer.concat(
+		await Promise.all(
+			[dbPath, `${dbPath}-wal`].map(async (path) =>
+				existsSync(path) ? readFile(path) : Buffer.alloc(0),
+			),
+		),
+	);
+	// not only the row: the sealed key is not in a free page or the log either
+	expect(database.includes(key)).toBe(false);
+	expect(database.includes(memoryKeyName(project))).toBe(false);
+	// the project and its Yes stay, with their names
+	const after = await app.get<MemoryProjectSummary[]>("memory.projects.list");
+	expect(after.find((p) => p.id === project)).toMatchObject({
+		name: NAMES.name,
+		sessions: 0,
+		computers: [{ answer: "yes" }, { answer: "yes" }],
+	});
+
+	await app.confirm();
+	await app.run("memory.projects.forget", { project });
+
+	expect(await found({ ...CONTENT, ...NAMES })).toEqual([]);
+	// what was not deleted is still there
+	expect(sealedKey(kept)).toBeDefined();
+	expect(
+		(await filesBelow(raw)).filter((f) => f.startsWith(kept)),
+	).toHaveLength(1);
+}, 60_000);
