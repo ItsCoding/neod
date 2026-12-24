@@ -4,7 +4,7 @@ import {
 	driveLayoutDigest,
 	type SystemMoveInfo,
 } from "@neo/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { confirmRequiredError } from "@/test/errors";
@@ -329,6 +329,27 @@ describe.each(["desktop", "phone"] as const)(
 				"sdd",
 			);
 			expect((erase as HTMLButtonElement).disabled).toBe(false);
+		});
+
+		it("says that the firmware erase was never tried on a real drive, only where one is on the list", async () => {
+			const { dialog } = await openDialog();
+			expect(
+				await within(dialog).findByText(
+					/has not tried the firmware erase on a real drive/,
+				),
+			).toBeTruthy();
+			cleanup();
+			api.disk.systemMove.plan.query.mockResolvedValue({
+				...PLAN,
+				methods: ["blkdiscard-secure", "zero-fill"],
+			});
+			const plain = await openDialog();
+			await within(plain.dialog).findByRole("list", {
+				name: "Methods that will be tried",
+			});
+			expect(
+				within(plain.dialog).queryByText(/has not tried the firmware erase/),
+			).toBeNull();
 		});
 
 		it("sends the names, the digest and the typed name after the sign-in, then follows the job to the method that worked", async () => {

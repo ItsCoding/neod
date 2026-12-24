@@ -27,6 +27,10 @@ import { DRIVES_KEY } from "./queries";
 const sentence = (text: string): string =>
 	`${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 
+/** The methods the drive's own firmware carries out. */
+const isFirmwareErase = (method: EraseMethod): boolean =>
+	method.startsWith("nvme-") || method.startsWith("ata-");
+
 /**
  * Erases the old system disk after a system move. It says what goes (model, size, serial), that the way back ends, the methods that
  * will be tried in order (the helper's plan: a firmware erase where the drive offers one, zeros as the last resort, and why a
@@ -172,6 +176,13 @@ export function EraseOldDiskDialog({
 								</ol>
 								{plan.data.note ? (
 									<p className="dim t12 mt8">{plan.data.note}</p>
+								) : null}
+								{plan.data.methods.some(isFirmwareErase) ? (
+									<p className="dim t12 mt8">
+										neod has not tried the firmware erase on a real drive yet.
+										If it does not work, neod goes on with the next method and
+										names the one that worked.
+									</p>
 								) : null}
 								<p className="dim t12 mt8">
 									Zeros alone leave what an SSD has set aside (remapped blocks)
