@@ -9,6 +9,7 @@ import {
 	type ContainerRecord,
 	type DockerDriver,
 	type DockerEvent,
+	isWallError,
 	withProjectEnv,
 } from "@neo/host";
 import {
@@ -1699,16 +1700,21 @@ export class StackService {
 				projectDir: reads.projectDir,
 				...stackReader(reads),
 			};
-			const unsafe = [
-				...rawRefIssues(raw, refs.variables, judged),
-				...(await variableRefIssues({
-					...judged,
-					variables: refs.variables,
-					compose,
-					project,
-					work,
-				})),
-			];
+			let unsafe: ComposeIssue[];
+			try {
+				unsafe = [
+					...rawRefIssues(raw, refs.variables, judged),
+					...(await variableRefIssues({
+						...judged,
+						variables: refs.variables,
+						compose,
+						project,
+						work,
+					})),
+				];
+			} catch (error) {
+				return unreadable(error);
+			}
 			if (unsafe.length > 0) return refusedCheck(unsafe);
 			let interpolated: Awaited<ReturnType<typeof compose.config>>;
 			try {
@@ -2614,14 +2620,18 @@ function failedCheck(error: unknown): ComposeCheck {
 	const first =
 		raw.split("\n").find((l) => l.trim() !== "") ?? "invalid compose file";
 	const line = /\bline (\d+)\b/.exec(first)?.[1];
+	// a sentence of the limit on what Compose may open is shown whole: its end says what to do
+	const refused = isWallError(error);
 	const issue: ComposeIssue = {
 		severity: "error",
-		code: /required variable|variable is missing|is not set/i.test(first)
-			? "variable"
-			: "syntax",
+		code: refused
+			? "refused-path"
+			: /required variable|variable is missing|is not set/i.test(first)
+				? "variable"
+				: "syntax",
 		service: null,
-		message: first.slice(0, 300),
-		line: line ? Number(line) : null,
+		message: refused ? first : first.slice(0, 300),
+		line: line && !refused ? Number(line) : null,
 	};
 	return { ok: false, issues: [issue], services: [], variables: [], risks: [] };
 }

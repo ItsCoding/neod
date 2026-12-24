@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	type ComposeModel,
 	type ComposeProject,
 	type DockerDriver,
+	isWallError,
+	type WallState,
 	withProjectEnv,
 } from "@neo/host";
 import {
@@ -16,6 +18,7 @@ import {
 import { unpausePaused } from "../jobs/kinds/unpause.js";
 import { ValueRedactor } from "../jobs/redact.js";
 import { commitSet, type KillPoint } from "./apply-journal.js";
+import { buildReads } from "./build-reads.js";
 import { writeFileAtomic } from "./compose-file.js";
 import { writeEnvFile } from "./envfile.js";
 import type { StackFiles } from "./files-snapshot.js";
@@ -24,6 +27,7 @@ import { composeProjectOf, isInside, type StackLayout } from "./layout.js";
 import { PROXY_NETWORK } from "./override.js";
 import { markStarting, notedCommits } from "./rollback-files.js";
 import { composeReads, readsProblem } from "./stack-file.js";
+import { wallReason } from "./wall-text.js";
 
 /** The steps of a deploy job, in order. Plan runs the first two and the first part of the third; apply the rest. */
 export const DEPLOY_STEPS = [
@@ -269,6 +273,33 @@ async function actOnContainers(
 	}
 }
 
+/** The line of a deploy log about the limit on what Compose may open. */
+const wallLine = (wall: WallState): string =>
+	wall.on
+		? "Compose may open only this stack's own folder and what it needs to run"
+		: `Compose runs without its second protection: ${wallReason(wall.why)}`;
+
+/** What an `up` may have to build with: Compose builds a missing image by itself, from the model it is given. */
+async function upBuilds(
+	layout: StackLayout,
+	compose: ApplyEnv["docker"]["compose"],
+	project: ComposeProject,
+) {
+	try {
+		const model = existsSync(layout.frozen)
+			? (JSON.parse(await readFile(layout.frozen, "utf8")) as ComposeModel)
+			: (await compose.config(project, { interpolate: true })).model;
+		return buildReads(model, {
+			root: layout.projectDir,
+			base: layout.composeDir,
+		});
+	} catch (error) {
+		if (isWallError(error)) throw error;
+		// a model that cannot be read: the `up` has its own word about it
+		return undefined;
+	}
+}
+
 /** `up`, `down`, `restart`, `stop`, `start`, `pause` or `unpause` of a stack that was deployed before. */
 async function applyAction(
 	input: StackApplyInput,
@@ -304,7 +335,9 @@ async function applyAction(
 				signal: env.signal,
 			});
 		} else if (action === "up") {
+			const builds = await upBuilds(layout, compose, project);
 			await compose.up(project, {
+				...(builds ? { builds } : {}),
 				pull: "never",
 				build: false,
 				wait: true,
@@ -321,7 +354,9 @@ async function applyAction(
 		}
 	} catch (error) {
 		// The message is stored in the job row and shown in the Deployments tab: no secret value in it.
-		throw new Error(redactor.apply(messageOf(error)).slice(0, 500));
+		const text = redactor.apply(messageOf(error));
+		// (a sentence of the limit on Compose is not cut: its end says what to do)
+		throw new Error(isWallError(error) ? text : text.slice(0, 500));
 	}
 	return emptyResult(env, action);
 }
@@ -437,6 +472,9 @@ async function applyDeploy(
 	const rev = input.revision ?? 0;
 	const git = input.sourceKind === "git";
 	let project = nextProjectOf(input.name, l);
+	// whether this deploy's Compose is limited, said once; a driver without a Docker of its own has no answer
+	const wall = await docker.wall?.().catch(() => null);
+	if (wall) log(wallLine(wall));
 
 	// ---- 3. write files (the second part: plan has decided what they hold) ----
 	// The variables the files of Compose and the override read, in the state folder (0600, atomic). Both the old and the new set
@@ -539,7 +577,7 @@ async function applyDeploy(
 			});
 		}
 	} catch (error) {
-		if (env.signal.aborted || !hasBuild) throw error;
+		if (env.signal.aborted || !hasBuild || isWallError(error)) throw error;
 		log(
 			`the pull failed, a service here is built instead: ${messageOf(error)}`,
 		);
@@ -635,6 +673,15 @@ async function applyDeploy(
 		await compose.up(project, {
 			pull: "never",
 			build: hasBuild,
+			// the build inputs of the model that was approved, for this one `up`
+			...(hasBuild
+				? {
+						builds: buildReads(model, {
+							root: l.projectDir,
+							base: l.composeDir,
+						}),
+					}
+				: {}),
 			wait: true,
 			waitTimeoutS: 300,
 			onLine: (line) => {
@@ -656,7 +703,8 @@ async function applyDeploy(
 		if (env.signal.aborted) throw error;
 		await logTails(docker, input.name, log);
 		// Compose reports a failure as the first line of its output ("Network ... Creating"); the reason is a later one.
-		const reason = whyItFailed(recent);
+		// What the limit on Compose refused already says all of it.
+		const reason = isWallError(error) ? null : whyItFailed(recent);
 		throw reason ? new Error(reason) : error;
 	}
 	// `up` has worked: this model and override are the deployed ones now.
