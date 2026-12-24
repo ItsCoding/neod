@@ -864,6 +864,8 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 		// the recovery removes a layer no machine uses only when it was never written into: told from the file libvirt made
 		it("a layer libvirt made is seen as empty until something is written into it", async () => {
 			const { driver } = await realFixture();
+			// the layer is made behind neod's back: a resync or the hourly round would merge it away in between
+			sh("systemctl stop neo.service");
 			try {
 				await machine("sv-c", 1);
 				expect(rootVirsh(["start", "sv-c"]).status).toBe(0);
@@ -887,6 +889,8 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				rootVirsh(["undefine", "--domain", "sv-c", "--nvram"]);
 				sh(`rm -f ${POOL}/sv-c-*`);
 				rootVirsh(["pool-refresh", "--pool", "neo-vms"]);
+				sh("systemctl start neo.service");
+				await api().waitHealthy();
 			}
 		});
 
