@@ -50,7 +50,14 @@ function secretFiles(model: ComposeModel, service: Obj): string[] {
 }
 
 /** What the `build` sections name outside the stack's folder, by name only: nothing is looked at. */
-export function namedOutside(
+export const namedOutside = (
+	model: ComposeModel,
+	dirs: { root: string; base: string },
+): string[] =>
+	namedPaths(model, dirs).filter((path) => !isInside(dirs.root, path));
+
+/** All that the `build` sections name, inside the folder and outside it, by name only. */
+export function namedPaths(
 	model: ComposeModel,
 	dirs: { root: string; base: string },
 ): string[] {
@@ -62,7 +69,7 @@ export function namedOutside(
 			...secretFiles(model, service),
 		].map((raw) => resolve(dirs.base, raw));
 	});
-	return [...new Set(paths)].filter((path) => !isInside(dirs.root, path));
+	return [...new Set(paths)];
 }
 
 export function buildReads(

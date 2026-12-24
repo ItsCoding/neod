@@ -177,6 +177,24 @@ describe("whether the limit would stop a stack", () => {
 		);
 	});
 
+	test("an additional context that is a link leading out: found before a deploy would build it empty", async () => {
+		const l = onDisk();
+		mkdirSync(join(base, "data"));
+		symlinkSync(join(base, "data"), join(l.projectDir, "common"));
+		const found = await checkStack(
+			compose(() =>
+				model({
+					build: {
+						context: ".",
+						additional_contexts: { more: join(l.projectDir, "common") },
+					},
+				}),
+			).deps,
+			stack,
+		);
+		expect(found.problem).toContain("common leads to");
+	});
+
 	test("a build section that names a path of neod's", async () => {
 		onDisk();
 		const found = await checkStack(

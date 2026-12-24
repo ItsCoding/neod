@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
-import { readdir, readlink, stat } from "node:fs/promises";
+import { constants, readFileSync } from "node:fs";
+import { open, readdir, readlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { BUILD_ANSWER_MS, counted } from "@neo/host";
 import { isInside } from "./layout.js";
 
 // Whether a folder answers at all, asked before anything looks at it in a way that would hold up neod: a share whose server
@@ -18,15 +19,50 @@ export interface Asking {
 	mounts?: readonly string[];
 }
 
+/**
+ * The first of `paths` that a build needs and that does not answer. A sleeping NAS may need 10 to 20 s to wake its disks, so
+ * the wait is 30 s, and the log says so.
+ */
+export async function silentForBuild(
+	paths: readonly string[],
+	log: (line: string) => void,
+	o: Asking & { patientMs?: number } = {},
+): Promise<string | null> {
+	const slow = await firstSilent(paths, o);
+	if (slow === null) return null;
+	log(
+		`${slow} does not answer yet (a sleeping disk needs a moment): waiting up to 30 seconds`,
+	);
+	return firstSilent(paths, {
+		...o,
+		silent: undefined,
+		answerMs: o.patientMs ?? BUILD_ANSWER_MS,
+	});
+}
+
+/** Looks that have not ended, by mount: a share whose server is gone holds one of neod's file threads, not one per question. */
+const pending = new Map<string, Promise<void>>();
+
+/** Opening asks the server of a share again, where looking alone may be answered from what the kernel remembers. */
+async function openOnce(path: string): Promise<void> {
+	const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	await handle.close();
+}
+
 /** Whether the file system answers about `path` at all; that nothing is there is an answer. */
-function answers(path: string, o: Asking): Promise<boolean> {
+function answers(key: string, path: string, o: Asking): Promise<boolean> {
+	let look = pending.get(key);
+	if (!look) {
+		const ended = () => void pending.delete(key);
+		look = counted((o.stat ?? openOnce)(path)).then(ended, ended);
+		pending.set(key, look);
+	}
 	return new Promise((done) => {
 		const timer = setTimeout(() => done(false), o.answerMs ?? ANSWER_MS);
-		const answered = () => {
+		look.then(() => {
 			clearTimeout(timer);
 			done(true);
-		};
-		(o.stat ?? stat)(path).then(answered, answered);
+		});
 	});
 }
 
@@ -54,7 +90,7 @@ export async function firstSilent(
 			.sort((a, b) => b.length - a.length);
 		const key = mount ?? path;
 		if (o.silent?.has(key)) return path;
-		if (!(await answers(path, o))) {
+		if (!(await answers(key, path, o))) {
 			o.silent?.add(key);
 			return path;
 		}
@@ -94,7 +130,7 @@ export function linksOut(
 	};
 	return new Promise((done) => {
 		const timer = setTimeout(() => done(null), o.answerMs ?? ANSWER_MS);
-		void walk().then((out) => {
+		void counted(walk()).then((out) => {
 			clearTimeout(timer);
 			done(out);
 		});

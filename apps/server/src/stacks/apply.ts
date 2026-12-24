@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
+	type ComposeBuilds,
 	type ComposeModel,
 	type ComposeProject,
 	type DockerDriver,
@@ -17,9 +18,9 @@ import {
 } from "@neo/shared";
 import { unpausePaused } from "../jobs/kinds/unpause.js";
 import { ValueRedactor } from "../jobs/redact.js";
-import { firstSilent } from "./answers.js";
+import { type Asking, silentForBuild } from "./answers.js";
 import { commitSet, type KillPoint } from "./apply-journal.js";
-import { buildReads, namedOutside, refusedBuildText } from "./build-reads.js";
+import { buildReads, namedPaths, refusedBuildText } from "./build-reads.js";
 import { writeFileAtomic } from "./compose-file.js";
 import { writeEnvFile } from "./envfile.js";
 import type { StackFiles } from "./files-snapshot.js";
@@ -94,6 +95,8 @@ export interface ApplyEnv extends StepSink {
 	files?: StackFiles;
 	/** Tests only: the cap of a snapshot, in bytes. */
 	filesMaxBytes?: number;
+	/** Tests only: how long a build waits for a folder, and how it is asked. */
+	asking?: Asking & { patientMs?: number };
 	/**
 	 * The files of the revision as soon as they were saved (or could not be): the revision keeps them even when the deploy
 	 * fails later or the job is cut off.
@@ -280,41 +283,78 @@ const wallLine = (wall: WallState): string =>
 		? "Compose may open only this stack's own folder and what it needs to run"
 		: `Compose runs without its second protection: ${wallReason(wall.why)}`;
 
-/** What an `up` may have to build with: Compose builds a missing image by itself, from the model it is given. */
+/**
+ * What an `up` may have to build with (Compose builds a missing image by itself, from the model it is given); `closed`: why it
+ * must not build one now. An image that is there starts either way.
+ */
 async function upBuilds(
+	env: ApplyEnv,
 	layout: StackLayout,
-	compose: ApplyEnv["docker"]["compose"],
 	project: ComposeProject,
-) {
+	log: (line: string) => void,
+): Promise<{ builds?: ComposeBuilds; closed?: string }> {
+	const compose = env.docker.compose;
 	try {
 		const model = existsSync(layout.frozen)
 			? (JSON.parse(await readFile(layout.frozen, "utf8")) as ComposeModel)
 			: (await compose.config(project, { interpolate: true })).model;
+		if (
+			!Object.values(model.services).some(
+				(s) => (s as Record<string, unknown>).build,
+			)
+		)
+			return {};
 		const dirs = { root: layout.projectDir, base: layout.composeDir };
-		// a build input on a share that is gone is not looked at: a build that needs it fails by itself
-		if ((await firstSilent(namedOutside(model, dirs))) !== null)
-			return undefined;
-		return buildReads(model, dirs);
+		const silent = await silentForBuild(
+			[dirs.root, ...namedPaths(model, dirs)],
+			log,
+			env.asking,
+		);
+		if (silent !== null)
+			return {
+				closed: `${silent}, which a build of this stack needs, did not answer within 30 seconds.`,
+			};
+		const builds = buildReads(model, dirs);
+		const [refused] = builds.refused;
+		if (refused !== undefined) return { closed: refusedBuildText(refused) };
+		const closed = await compose.closedBuildInput(project, builds, {
+			signal: env.signal,
+		});
+		return closed ? { closed: closed.message } : { builds };
 	} catch (error) {
 		if (isWallError(error)) throw error;
 		// a model that cannot be read: the `up` has its own word about it
-		return undefined;
+		return {};
 	}
 }
 
-/** What the `up` of a deploy may build with; throws where a build input does not answer or may not be opened. */
+/**
+ * What the `up` of a deploy may build with. Throws where a build input does not answer, may not be opened or would be closed
+ * by the limit on Compose: the builder sends such a folder as empty, and the deploy would succeed without its files.
+ */
 async function deployBuilds(
+	env: ApplyEnv,
+	project: ComposeProject,
 	model: ComposeModel,
 	dirs: { root: string; base: string },
+	log: (line: string) => void,
 ) {
-	const silent = await firstSilent(namedOutside(model, dirs));
+	const silent = await silentForBuild(
+		[dirs.root, ...namedPaths(model, dirs)],
+		log,
+		env.asking,
+	);
 	if (silent !== null)
 		throw new Error(
-			`The build section names ${silent}, which does not answer (is the server of that share reachable?). Nothing was started. Bring it back, then deploy.`,
+			`${silent}, which this build needs, did not answer within 30 seconds (is the server of that share reachable?). Nothing was started. Try again.`,
 		);
 	const builds = buildReads(model, dirs);
 	const [refused] = builds.refused;
 	if (refused !== undefined) throw new Error(refusedBuildText(refused));
+	const closed = await env.docker.compose.closedBuildInput(project, builds, {
+		signal: env.signal,
+	});
+	if (closed) throw closed;
 	return builds;
 }
 
@@ -355,17 +395,24 @@ async function applyAction(
 		} else if (action === "up") {
 			const wall = await env.docker.wall?.().catch(() => null);
 			if (wall && !wall.on) log(wallLine(wall));
-			const builds = await upBuilds(layout, compose, project);
-			await compose.up(project, {
-				...(builds ? { builds } : {}),
-				pull: "never",
-				build: false,
-				wait: true,
-				waitTimeoutS: 300,
-				...(services ? { services } : {}),
-				onLine: log,
-				signal: env.signal,
-			});
+			const { builds, closed } = await upBuilds(env, layout, project, log);
+			if (closed) log(`${closed} A missing image is not built.`);
+			try {
+				await compose.up(project, {
+					...(builds ? { builds } : {}),
+					...(closed ? { noBuild: true } : {}),
+					pull: "never",
+					build: false,
+					wait: true,
+					waitTimeoutS: 300,
+					...(services ? { services } : {}),
+					onLine: log,
+					signal: env.signal,
+				});
+			} catch (error) {
+				if (!closed || env.signal.aborted) throw error;
+				throw new Error(`${closed} ${messageOf(error)}`);
+			}
 		} else {
 			await compose.action(project, action, {
 				...(services ? { services } : {}),
@@ -673,7 +720,13 @@ async function applyDeploy(
 	steps.begin(BUILD, hasBuild ? "Building images" : "Nothing to build");
 	// the build inputs of the model that was approved, for this one `up`: judged before anything is taken down
 	const builds = hasBuild
-		? await deployBuilds(model, { root: l.projectDir, base: l.composeDir })
+		? await deployBuilds(
+				env,
+				project,
+				model,
+				{ root: l.projectDir, base: l.composeDir },
+				log,
+			)
 		: null;
 	if (hasBuild)
 		log("images with a build section are built as the stack starts");

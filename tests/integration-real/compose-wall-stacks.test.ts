@@ -377,6 +377,27 @@ describe.skipIf(skipRealHost)("stacks under the limit on Compose", () => {
 	);
 
 	test(
+		"an additional context that is a link out of the stack: not built at all, never built empty",
+		async () => {
+			put(`${CLOSED}/more.txt`, "closed");
+			const s = stack(
+				"morelink",
+				built("morelink", {
+					context: "./app",
+					additional_contexts: { more: "./common" },
+				}),
+				{ "app/Dockerfile": `FROM ${BUSYBOX}\nCOPY --from=more . /in\n` },
+			);
+			swap(`${s.layout.projectDir}/common`, CLOSED);
+			await expect(
+				up(s, { build: true, builds: await buildsOf(s) }),
+			).rejects.toThrow(/common leads to/);
+			expect(hasImage("morelink")).toBe(false);
+		},
+		10 * MINUTES,
+	);
+
+	test(
 		"a build folder that leads out of the stack after it was looked at is not read",
 		async () => {
 			put(`${CLOSED}/Dockerfile`, `FROM ${BUSYBOX}\nCOPY . /in\n`);

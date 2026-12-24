@@ -7,6 +7,7 @@ import {
 	isWallError,
 	nodeWallPaths,
 	projectGrant,
+	upGrant,
 	type WallDenial,
 	type WallPaths,
 	wallDeniedError,
@@ -123,12 +124,8 @@ async function refusedPath(
 	// the rules of each are made once, however many paths are asked
 	const build = wallJudge(
 		{},
-		{
-			...grant,
-			read: [...grant.read, ...builds.read],
-			write: [...grant.write, ...builds.write],
-			build: "stack",
-		},
+		// the grant of the `up` itself
+		{ ...upGrant(project, builds), build: "stack" },
 		paths,
 		places,
 	);
