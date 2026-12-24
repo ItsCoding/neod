@@ -43,8 +43,11 @@ function cleanRow(row: MemoryRow, now: number): MemoryRow {
 		text = SECRET_FILE;
 		output = undefined;
 	}
-	if (kind === "command" && (secretFile || namesSecretFile(text)))
-		output = undefined;
+	// decided here, not by the computer: it may not have dropped the output, or not said that it did
+	const leftOut =
+		kind === "command" &&
+		(row.outputLeftOut === true || secretFile || namesSecretFile(text));
+	if (leftOut) output = undefined;
 	const cleaned = removeSecrets(text).text;
 	const cleanedOutput =
 		output === undefined ? undefined : removeSecrets(output).text;
@@ -60,6 +63,7 @@ function cleanRow(row: MemoryRow, now: number): MemoryRow {
 		...(cleanedOutput === undefined
 			? {}
 			: { output: clip(cleanedOutput, MEMORY_TEXT_MAX) }),
+		...(leftOut ? { outputLeftOut: true as const } : {}),
 		...(file === undefined ? {} : { file: clean(file, MEMORY_FILE_MAX) }),
 		...(cut ? { cut: true as const } : {}),
 		...(lane === undefined ? {} : { lane: clean(lane, LANE_MAX) }),

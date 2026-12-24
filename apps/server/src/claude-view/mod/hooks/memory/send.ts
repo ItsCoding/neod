@@ -102,6 +102,8 @@ export function sendable(row: MemoryRow): boolean {
 		text(row.text, 64_000) &&
 		(row.kind === "read" ? row.output === undefined : row.text !== "") &&
 		(row.output === undefined || text(row.output, 64_000)) &&
+		(row.outputLeftOut === undefined ||
+			(row.outputLeftOut === true && row.kind === "command")) &&
 		(row.file === undefined || (text(row.file, 4096) && row.file !== "")) &&
 		(row.lane === undefined || (text(row.lane, 100) && row.lane !== ""))
 	);
@@ -113,6 +115,7 @@ const rowOf = (row: MemoryRow): MemoryRow => ({
 	kind: row.kind,
 	text: row.text,
 	...(row.output === undefined ? {} : { output: row.output }),
+	...(row.outputLeftOut ? { outputLeftOut: true } : {}),
 	...(row.file === undefined ? {} : { file: row.file }),
 	...(row.cut ? { cut: true } : {}),
 	...(row.lane === undefined ? {} : { lane: row.lane }),

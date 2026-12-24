@@ -166,7 +166,11 @@ function Row({
 							{row.output ? (
 								rich(row.output)
 							) : (
-								<span className="dim">No output</span>
+								<span className="dim">
+									{row.outputLeftOut
+										? "Output left out: the command names a secret file"
+										: "No output"}
+								</span>
 							)}
 						</pre>
 						{row.cut ? <Cut /> : null}

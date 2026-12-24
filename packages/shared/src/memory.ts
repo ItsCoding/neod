@@ -177,6 +177,8 @@ const rowShape = {
 	text: z.string().max(MEMORY_TEXT_MAX),
 	/** What a command printed. */
 	output: z.string().max(MEMORY_TEXT_MAX).optional(),
+	/** A command that names a secret file: what it printed is not kept. Nothing about what that was. */
+	outputLeftOut: z.literal(true).optional(),
 	/** The file changed or read. */
 	file: z.string().min(1).max(MEMORY_FILE_MAX).optional(),
 	/** The computer left out part of a too long text. */
@@ -186,7 +188,12 @@ const rowShape = {
 };
 
 const checkRow = (
-	row: { kind: MemoryKind; text: string; output?: string },
+	row: {
+		kind: MemoryKind;
+		text: string;
+		output?: string;
+		outputLeftOut?: true;
+	},
 	ctx: z.RefinementCtx,
 ) => {
 	if (row.kind !== "read" && row.text === "")
@@ -200,6 +207,12 @@ const checkRow = (
 			code: "custom",
 			path: ["output"],
 			message: "A read has no output",
+		});
+	if (row.kind !== "command" && row.outputLeftOut)
+		ctx.addIssue({
+			code: "custom",
+			path: ["outputLeftOut"],
+			message: "Only a command has output",
 		});
 };
 

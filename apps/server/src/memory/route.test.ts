@@ -677,6 +677,31 @@ describe("receiving", () => {
 	});
 });
 
+describe("output that is not kept", () => {
+	test("is marked in what is stored, also from a plugin that sends no mark", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		const command = (uuid: string, text: string, output?: string) => ({
+			uuid,
+			at: h.now.value,
+			kind: "command",
+			text,
+			...(output === undefined ? {} : { output }),
+		});
+		await rows(c, localId, [
+			command("u1", "cat .env", "KEY=plainvalue"),
+			command("u2", "cat .env"),
+			command("u3", "ls", "a.txt"),
+		]);
+		const have = await stored();
+		expect(have.map((row) => [row.output, row.outputLeftOut])).toEqual([
+			[undefined, true],
+			[undefined, true],
+			["a.txt", undefined],
+		]);
+	});
+});
+
 describe("how much at once", () => {
 	test("too much from one computer is 'later' with the time to wait, not an error that counts", async () => {
 		await app.close();

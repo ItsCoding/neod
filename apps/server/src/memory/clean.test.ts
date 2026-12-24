@@ -93,6 +93,46 @@ describe("the second pass over what a computer sends", () => {
 		expect(JSON.stringify([change, read, command])).not.toContain("plainvalue");
 	});
 
+	test("output dropped for a secret file is marked, whatever the computer did", async () => {
+		// the computer sent the output all the same
+		const sent = await one(
+			base({ kind: "command", text: "cat .env", output: "KEY=plainvalue" }),
+		);
+		expect(sent.outputLeftOut).toBe(true);
+		// a plugin that drops it without saying so
+		const silent = await one(base({ kind: "command", text: "cat .env" }));
+		expect(silent.outputLeftOut).toBe(true);
+		const byFile = await one(
+			base({ kind: "command", text: "show", file: "/x/.env", output: "K=v" }),
+		);
+		expect(byFile.outputLeftOut).toBe(true);
+		expect(byFile.output).toBeUndefined();
+	});
+
+	test("the computer's mark holds, and nothing printed is kept beside it", async () => {
+		const row = await one(
+			base({
+				kind: "command",
+				text: "cat settings",
+				outputLeftOut: true,
+				output: "plainvalue",
+			}),
+		);
+		expect(row.outputLeftOut).toBe(true);
+		expect(row.output).toBeUndefined();
+	});
+
+	test("other rows carry no such mark", async () => {
+		for (const row of [
+			base({ kind: "command", text: "ls", output: "a.txt" }),
+			base({ kind: "command", text: "true" }),
+			base({ kind: "message", text: "open .env please" }),
+			base({ kind: "change", file: "/x/.env", text: "K=v" }),
+			base({ kind: "read", file: "/x/.env", text: "" }),
+		])
+			expect(await one(row)).not.toHaveProperty("outputLeftOut");
+	});
+
 	test("a read keeps its name and target, never a content", async () => {
 		const row = await one(
 			base({ kind: "read", file: "a.txt", text: "line\n".repeat(5000) }),

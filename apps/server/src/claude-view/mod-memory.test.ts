@@ -349,9 +349,16 @@ describe("what leaves the computer", () => {
 		expect(rows.find((r) => r.file?.includes("OK-CAT-NAME"))).toMatchObject({
 			kind: "read",
 		});
-		expect(
-			rows.find((r) => r.text.includes(". ./.env"))?.output,
-		).toBeUndefined();
+		const fromEnv = rows.find((r) => r.text.includes(". ./.env"));
+		expect(fromEnv?.output).toBeUndefined();
+		// the row says that something was left out, and that reaches neod
+		expect(fromEnv?.outputLeftOut).toBe(true);
+		expect(rows.find((r) => r.text.startsWith("cat > .env"))).toMatchObject({
+			outputLeftOut: true,
+		});
+		expect(rows.find((r) => r.text === "echo OK-COMMAND")).not.toHaveProperty(
+			"outputLeftOut",
+		);
 		const first = neod.sent.find((s) => s.url.endsWith("/rows"));
 		expect(JSON.parse(first?.body ?? "{}").title).toBe("OK-MESSAGE please");
 		const answered = neod.sent.find((s) => s.url.endsWith("/answer"));
@@ -786,7 +793,12 @@ describe("when neod says later, no, or that it cannot read a delivery", () => {
 	it("leaves out a row neod would refuse before it is sent", () => {
 		const good = { uuid: "u.1", at: 1, kind: "answer" as const, text: "a" };
 		const read = { uuid: "u", at: 1, kind: "read" as const, text: "" };
-		for (const row of [good, read, { ...good, output: "o", file: "f" }]) {
+		const left = {
+			...good,
+			kind: "command" as const,
+			outputLeftOut: true as const,
+		};
+		for (const row of [good, read, { ...good, output: "o", file: "f" }, left]) {
 			expect(sendable(row)).toBe(true);
 			expect(MemoryRow.safeParse(row).success).toBe(true);
 		}
@@ -804,6 +816,8 @@ describe("when neod says later, no, or that it cannot read a delivery", () => {
 			{ lane: "" },
 			{ lane: "x".repeat(101) },
 			{ kind: "read", output: "o" },
+			{ outputLeftOut: true },
+			{ kind: "command", outputLeftOut: false },
 		]) {
 			const row = { ...good, ...change } as never;
 			expect(sendable(row), JSON.stringify(change).slice(0, 60)).toBe(false);

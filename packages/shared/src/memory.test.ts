@@ -24,6 +24,7 @@ import {
 	MemorySearchRequest,
 	MemorySettings,
 	MemoryStorage,
+	MemoryViewRow,
 	memoryKeyName,
 	Passage,
 	parseAddress,
@@ -82,6 +83,15 @@ describe("MemoryRow", () => {
 		expect(
 			ok(MemoryRow, { ...row, kind: "read", text: "", file: "src/a.ts" }),
 		).toBe(true);
+	});
+
+	test("only a command can say that its output was left out", () => {
+		const left = { ...row, kind: "command", outputLeftOut: true };
+		expect(ok(MemoryRow, left)).toBe(true);
+		expect(ok(MemoryViewRow, { ...left, number: 1 })).toBe(true);
+		expect(ok(MemoryRow, { ...left, outputLeftOut: false })).toBe(false);
+		for (const kind of ["message", "answer", "change", "read"])
+			expect(ok(MemoryRow, { ...left, kind }), kind).toBe(false);
 	});
 
 	test("a read carries no output", () => {

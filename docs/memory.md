@@ -48,7 +48,8 @@ Only from projects with a Yes:
 ## What is never sent
 
 - Claude's thinking, pictures, the contents of attached files.
-- The contents of `.env` files, key files and other files that hold secrets by their name.
+- The contents of `.env` files, key files and other files that hold secrets by their name. A command that names such a file
+  is kept without what it printed, and the conversation says "Output left out: the command names a secret file".
 - Anything from a folder without a Yes. A command that reaches outside the project sends only the program's name.
 - Rows of a kind the plugin does not know.
 

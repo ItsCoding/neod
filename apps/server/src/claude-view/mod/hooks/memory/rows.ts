@@ -396,7 +396,8 @@ async function finish(
 	}
 	// what it printed may be from elsewhere
 	if (reached === "line") output = undefined;
-	if (row.kind === "command" && namesSecretFile(text)) {
+	const secret = row.kind === "command" && namesSecretFile(text);
+	if (secret) {
 		output = undefined;
 		// a heredoc or here-string writes into such a file what follows the first line
 		if (/<<|@["']/.test(text)) text = `${text.split("\n")[0]}\n[left out]`;
@@ -416,6 +417,7 @@ async function finish(
 		...rest,
 		text,
 		...(output?.trim() ? { output } : {}),
+		...(secret ? { outputLeftOut: true } : {}),
 		...(file && file.length <= 4096 ? { file } : {}),
 	});
 }

@@ -10,6 +10,7 @@ export interface MemoryRow {
 	kind: MemoryKind;
 	text: string;
 	output?: string;
+	outputLeftOut?: true;
 	file?: string;
 	cut?: true;
 	lane?: string;

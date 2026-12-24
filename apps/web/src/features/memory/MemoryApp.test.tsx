@@ -277,6 +277,26 @@ describe("a conversation", () => {
 		);
 	});
 
+	test("a command whose output was left out says so, another one says it had none", async () => {
+		api.memory.conversations.get.query.mockResolvedValue(
+			conversation([
+				row(1, { kind: "command", text: "cat .env", outputLeftOut: true }),
+				row(2, { kind: "command", text: "mkdir dist" }),
+			]),
+		);
+		const user = userEvent.setup();
+		const { container } = renderMemory("/memory/c/s-pdf");
+		await user.click(await screen.findByText("cat .env"));
+		await user.click(screen.getByText("mkdir dist"));
+		const [left, none] = container.querySelectorAll("details");
+		expect(left?.textContent).toContain(
+			"Output left out: the command names a secret file",
+		);
+		expect(left?.textContent).not.toContain("No output");
+		expect(none?.textContent).toContain("No output");
+		expect(none?.textContent).not.toContain("left out");
+	});
+
 	test("opens at the found place and shows each kind", async () => {
 		const user = userEvent.setup();
 		const { container } = renderMemory("/memory/c/s-pdf/43");
