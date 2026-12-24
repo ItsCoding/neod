@@ -9,12 +9,13 @@ import {
 	type JWK,
 } from "jose";
 import type { Db } from "../db/open.js";
-import { appPassKey } from "../db/schema.js";
+import { appPassKey, type oidcKey } from "../db/schema.js";
 import type { SecretStore } from "../secrets/store.js";
 
-// The keys that sign the pass (`pass.ts`), used for nothing else. The public half of each is a row of `app_pass_key`, the
-// private half is sealed in the secret store. Which key signs is read from the table at every call, because the command line
-// changes keys in the same database; only an opened key is kept in memory, by its id.
+// The keys that sign what neod says about who signed in: of the pass (`pass.ts`) and, apart from it, of the sign-in from
+// outside (`public/keys.ts`). Each use has a list of its own: the public half of a key is a row of its table, the private half
+// is sealed in the secret store under its prefix. Which key signs is read from the table at every call, because the command
+// line changes keys in the same database; only an opened key is kept in memory, by its id.
 
 /** Where the sign-in host lists the public keys. */
 export const KEYS_PATH = "/.well-known/jwks.json";
@@ -27,6 +28,18 @@ export const PASS_KEY_TAIL_MS = 6 * 60_000;
 export interface SigningKey {
 	kid: string;
 	key: CryptoKey;
+}
+
+/** One list of keys. */
+export interface SigningKeyOptions {
+	table: typeof appPassKey | typeof oidcKey;
+	/** Where a private half is sealed: `<prefix><kid>`. */
+	prefix: string;
+	alg: "ES256" | "RS256";
+	/** A new key is listed this long before it signs. */
+	overlapMs: number;
+	/** The old key stays listed this long after the new one took over. */
+	tailMs: number;
 }
 
 export interface PassKeys {
@@ -67,19 +80,32 @@ function signer(rows: Row[], now: number): Row | undefined {
 	return due.at(-1) ?? good[0];
 }
 
+/** What a public key of each kind is made of. */
+const PUBLIC_MEMBERS = {
+	ES256: ["kty", "crv", "x", "y"],
+	RS256: ["kty", "n", "e"],
+} as const;
+
 /** Only these members are ever told, whatever the row holds. */
-function publicOf(row: Row): JWK | null {
+function publicOf(row: Row, alg: SigningKeyOptions["alg"]): JWK | null {
 	try {
-		const { kty, crv, x, y } = JSON.parse(row.publicJwk) as JWK;
-		if (!kty || !crv || !x || !y) return null;
-		return { kty, crv, x, y, kid: row.id, use: "sig", alg: "ES256" };
+		const stored = JSON.parse(row.publicJwk) as Record<string, unknown>;
+		const told: Record<string, unknown> = {};
+		for (const member of PUBLIC_MEMBERS[alg]) {
+			if (!stored[member]) return null;
+			told[member] = stored[member];
+		}
+		return { ...(told as unknown as JWK), kid: row.id, use: "sig", alg };
 	} catch {
 		return null;
 	}
 }
 
-async function generate() {
-	const pair = await generateKeyPair("ES256", { extractable: true });
+async function generate(alg: SigningKeyOptions["alg"]) {
+	const pair = await generateKeyPair(alg, {
+		extractable: true,
+		modulusLength: 2048,
+	});
 	const shown = await exportJWK(pair.publicKey);
 	return {
 		kid: await calculateJwkThumbprint(shown),
@@ -88,18 +114,38 @@ async function generate() {
 	};
 }
 
-export function createPassKeys(
+export const createPassKeys = (
 	db: Db,
 	secrets: SecretStore,
 	clock: () => number,
-): PassKeys {
+): PassKeys =>
+	createSigningKeys(db, secrets, clock, {
+		table: appPassKey,
+		prefix: PASS_KEY_PREFIX,
+		alg: "ES256",
+		overlapMs: PASS_KEY_OVERLAP_MS,
+		tailMs: PASS_KEY_TAIL_MS,
+	});
+
+export function createSigningKeys(
+	db: Db,
+	secrets: SecretStore,
+	clock: () => number,
+	options: SigningKeyOptions,
+): PassKeys & {
+	/** The private keys, the one that signs first, then every other one listed. Null: there is none that signs. */
+	privateJwks(): Promise<JWK[] | null>;
+} {
+	const { prefix, alg, overlapMs, tailMs } = options;
+	// the tables of the lists have the same columns
+	const table = options.table as typeof appPassKey;
 	const opened = new Map<string, CryptoKey>();
 
-	const rows = () => db.select().from(appPassKey).orderBy(sql`rowid`).all();
+	const rows = () => db.select().from(table).orderBy(sql`rowid`).all();
 
 	/** Throws when what is stored does not open under this server's key. */
 	const sealed = (kid: string): JWK | null => {
-		const secret = secrets.get(PASS_KEY_PREFIX + kid);
+		const secret = secrets.get(prefix + kid);
 		return secret ? (JSON.parse(secret.reveal()) as JWK) : null;
 	};
 
@@ -108,8 +154,8 @@ export function createPassKeys(
 		now: number,
 		signsFrom: number,
 	) => {
-		secrets.put(PASS_KEY_PREFIX + made.kid, made.privateJwk);
-		db.insert(appPassKey)
+		secrets.put(prefix + made.kid, made.privateJwk);
+		db.insert(table)
 			.values({
 				id: made.kid,
 				publicJwk: made.publicJwk,
@@ -120,8 +166,8 @@ export function createPassKeys(
 	};
 
 	const drop = (kid: string) => {
-		db.delete(appPassKey).where(eq(appPassKey.id, kid)).run();
-		secrets.delete(PASS_KEY_PREFIX + kid);
+		db.delete(table).where(eq(table.id, kid)).run();
+		secrets.delete(prefix + kid);
 		opened.delete(kid);
 	};
 
@@ -141,7 +187,7 @@ export function createPassKeys(
 
 	/** The first key. Whoever else made one meanwhile wins: the table is looked at again before anything is written. */
 	const first = async () => {
-		const made = await generate();
+		const made = await generate(alg);
 		db.$client
 			.transaction(() => {
 				const now = clock();
@@ -150,7 +196,7 @@ export function createPassKeys(
 			.immediate();
 	};
 
-	return {
+	const keys: PassKeys = {
 		async signing() {
 			if (!secrets.available) return null;
 			try {
@@ -169,7 +215,7 @@ export function createPassKeys(
 				if (!key) {
 					const jwk = sealed(row.id);
 					if (!jwk) return null;
-					const imported = await importJWK(jwk, "ES256");
+					const imported = await importJWK(jwk, alg);
 					if (imported instanceof Uint8Array) return null;
 					key = imported;
 					opened.set(row.id, key);
@@ -186,7 +232,7 @@ export function createPassKeys(
 			return {
 				keys: rows()
 					.filter((r) => !isRetired(r, now))
-					.flatMap((r) => publicOf(r) ?? []),
+					.flatMap((r) => publicOf(r, alg) ?? []),
 			};
 		},
 
@@ -213,7 +259,7 @@ export function createPassKeys(
 		async rotate(immediately, record) {
 			if (!secrets.available)
 				throw new NeoError("UNAVAILABLE", "the secret key is not loaded");
-			const made = await generate();
+			const made = await generate(alg);
 			return db.$client
 				.transaction(() => {
 					const now = clock();
@@ -227,14 +273,13 @@ export function createPassKeys(
 							(r.id !== current?.id && r.signsFrom > now),
 					);
 					for (const row of gone) drop(row.id);
-					const signsFrom =
-						immediately || !current ? now : now + PASS_KEY_OVERLAP_MS;
+					const signsFrom = immediately || !current ? now : now + overlapMs;
 					for (const row of all) {
 						if (gone.includes(row)) continue;
 						if (row.id !== current?.id && row.retiredAt !== null) continue;
-						db.update(appPassKey)
-							.set({ retiredAt: signsFrom + PASS_KEY_TAIL_MS })
-							.where(eq(appPassKey.id, row.id))
+						db.update(table)
+							.set({ retiredAt: signsFrom + tailMs })
+							.where(eq(table.id, row.id))
 							.run();
 					}
 					insert(made, now, signsFrom);
@@ -242,6 +287,31 @@ export function createPassKeys(
 					return { kid: made.kid, signsFrom };
 				})
 				.immediate();
+		},
+	};
+
+	return {
+		...keys,
+		async privateJwks() {
+			// makes the first key, takes away what has left the list, and says whether the signing one opens
+			const first = await keys.signing();
+			if (!first) return null;
+			const now = clock();
+			const listed = rows()
+				.filter((r) => !isRetired(r, now))
+				.sort(
+					(a, b) => Number(b.id === first.kid) - Number(a.id === first.kid),
+				);
+			const found: JWK[] = [];
+			for (const row of listed) {
+				try {
+					const jwk = sealed(row.id);
+					if (jwk) found.push({ ...jwk, kid: row.id, use: "sig", alg });
+				} catch {
+					// one that does not open is not given out
+				}
+			}
+			return found;
 		},
 	};
 }
