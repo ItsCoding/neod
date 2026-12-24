@@ -124,8 +124,11 @@ describe("changes from elsewhere", () => {
 			{ op: "entry.set", entry: last.id, column: COST, value: 100 },
 			{ op: "entry.delete", entry: (entries[3] as DbEntry).id, at: 1 },
 		]);
-		await vi.waitFor(() => expect(store.getSnapshot().sums[COST]).toBe(348));
-		expect(api.called("entries").length).toBe(before + 1);
+		// the sums follow at once; the first part is read again after
+		expect(store.getSnapshot().sums[COST]).toBe(348);
+		await vi.waitFor(() =>
+			expect(api.called("entries").length).toBe(before + 1),
+		);
 		expect(store.getSnapshot().rows).toHaveLength(249);
 		expect(store.getSnapshot().entry(last.id)?.values[COST]).toBe(100);
 	});

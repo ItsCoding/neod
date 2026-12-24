@@ -20,6 +20,7 @@ import {
 	type NotesDbPlanTypeInput,
 	type NotesDbRestored,
 	queryEntries,
+	sumColumn,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import { TRPCClientError } from "@trpc/client";
@@ -137,6 +138,8 @@ export class DbStore {
 	/** What the sums at hand were worked out as, by column. */
 	private sumsFor: Record<string, string> = {};
 	private settled = false;
+	/** Every matching entry has been read: count and sums can be worked out here. */
+	private complete = false;
 	private readOnly = false;
 	/** The live connection, the browser's own word, and a change that could not be sent. */
 	private link = true;
@@ -336,6 +339,7 @@ export class DbStore {
 				sums: part.sums,
 				groups: part.groups,
 			};
+			this.complete = part.next === null;
 			this.status = "ready";
 			this.settled = true;
 			this.error = null;
@@ -475,6 +479,7 @@ export class DbStore {
 					...part.entries.filter((e) => !have.has(e.id)),
 				];
 				this.page = { ...this.page, next: part.next, total: part.total };
+				this.complete = part.next === null;
 			}
 		} catch (error) {
 			this.say(errorMessage(error));
@@ -503,6 +508,7 @@ export class DbStore {
 	private newQuery() {
 		this.held.clear();
 		this.full = true;
+		this.complete = false;
 		this.reads++;
 		this.page = { ...this.page, next: null };
 	}
@@ -889,6 +895,32 @@ export class DbStore {
 		);
 	}
 
+	/**
+	 * Count and sums of what is here, by the server's own functions: they follow a change at once, also one from another
+	 * device after which there is no connection to read them again.
+	 */
+	private counted(schema: DbSchema, rows: readonly DbEntry[]) {
+		const view = schema.views.find((v) => v.id === this.viewId(schema));
+		const matching = queryEntries(
+			schema,
+			rows.filter((e) => e.deletedAt === null),
+			{
+				filter: this.query.filter ?? view?.filter,
+				search: this.query.search.trim() || undefined,
+			},
+			{
+				timeZone: this.options.timeZone ?? deviceTimeZone(),
+				now: this.now(),
+			},
+		);
+		const sums: Record<string, number> = {};
+		for (const [column, fn] of Object.entries(view?.sums ?? {})) {
+			const value = sumColumn(schema, matching, column, fn);
+			if (value !== null) sums[column] = value;
+		}
+		return { total: matching.length, sums };
+	}
+
 	private build(): DbSnapshot {
 		const now = this.overlay();
 		const schema = now?.state.schema ?? null;
@@ -898,6 +930,7 @@ export class DbStore {
 			if (entry) extras.set(id, entry);
 		}
 		const rows = now?.list ?? [];
+		const here = this.complete && schema ? this.counted(schema, rows) : null;
 		return {
 			status: this.status,
 			error: this.error,
@@ -910,10 +943,10 @@ export class DbStore {
 			viewId: schema ? this.viewId(schema) : null,
 			query: this.query,
 			rows,
-			total: this.page.total,
+			total: here?.total ?? this.page.total,
 			hasMore: this.page.next !== null,
 			loadingMore: this.loadingMore,
-			sums: this.sums(schema),
+			sums: here?.sums ?? this.sums(schema),
 			groups: this.page.groups,
 			entry: (id) => rows.find((e) => e.id === id) ?? extras.get(id),
 			online: this.online,
