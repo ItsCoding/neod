@@ -858,9 +858,6 @@ a.dsk-owner:hover {
 	gap: 14px;
 	container: app / inline-size;
 }
-.dlg-b > .drv-sheet > * {
-	flex: none;
-}
 .drv-sheet .drv-tiles {
 	grid-template-columns: repeat(3, minmax(0, 1fr));
 }
