@@ -605,3 +605,35 @@ describe("an end before the start", () => {
 		expect(api.called("change")).toHaveLength(1);
 	});
 });
+
+describe("the focus around the choices of a cell", () => {
+	it("goes into the choices and back to what led there", async () => {
+		api = new FakeNotesDbApi(
+			{
+				...schema,
+				columns: [
+					{
+						id: TEXT,
+						name: "Room",
+						type: "choice",
+						options: [{ id: "hallaaaaaaaa", name: "Hall", colour: "gray" }],
+					},
+				],
+			},
+			entries,
+		);
+		notes.db = api;
+		await mount();
+		await userEvent.click(cell(TEXT));
+		const edit = () =>
+			screen.getByRole("button", { name: "Edit choices and colours" });
+		await userEvent.click(edit());
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				screen.getByRole("button", { name: "Add a choice" }),
+			),
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Done" }));
+		await waitFor(() => expect(document.activeElement).toBe(edit()));
+	});
+});

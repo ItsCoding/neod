@@ -52,8 +52,14 @@ export function ChoicesPanel({
 
 	// The buttons that had the focus are gone with the step before.
 	useEffect(() => {
-		if (mode === "list") return;
-		root.current?.querySelector<HTMLElement>("[data-step]")?.focus();
+		const box = root.current;
+		if (!box) return;
+		if (mode !== "list") box.querySelector<HTMLElement>("[data-step]")?.focus();
+		else if (!box.contains(document.activeElement))
+			(
+				box.querySelector<HTMLElement>("[data-autofocus]") ??
+				box.querySelector<HTMLElement>("button")
+			)?.focus();
 	}, [mode]);
 
 	const go = (next: Mode, text = "") => {

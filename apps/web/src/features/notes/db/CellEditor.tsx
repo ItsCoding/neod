@@ -243,6 +243,14 @@ function ChoiceEditor(props: EditorProps) {
 	/** The panel of the choices saves its own typed names. */
 	const inPanel = useRef<(() => unknown) | null>(null);
 	const several = column.type === "choices";
+	const editButton = useRef<HTMLButtonElement>(null);
+	const back = useRef(false);
+	// The panel of the choices is gone with the focus it had: back to what led there.
+	useEffect(() => {
+		if (editing || !back.current) return;
+		back.current = false;
+		editButton.current?.focus();
+	}, [editing]);
 	const value = rawCell(entry, column);
 	const chosen: unknown[] = Array.isArray(value) ? value : [value];
 	const options = column.options ?? [];
@@ -310,6 +318,7 @@ function ChoiceEditor(props: EditorProps) {
 				typedRef={panelTyped}
 				onDone={() => {
 					inPanel.current = null;
+					back.current = true;
 					setEditing(false);
 				}}
 				start={chosen[0]}
@@ -388,6 +397,7 @@ function ChoiceEditor(props: EditorProps) {
 			<button
 				className="menu-item"
 				onClick={() => setEditing(true)}
+				ref={editButton}
 				type="button"
 			>
 				<Icon name="tag" />
