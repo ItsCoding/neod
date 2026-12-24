@@ -1518,7 +1518,7 @@ export class ServersService {
 		// a thing that has an item is never made again: its item keeps its settings (commands, stop, unticked volumes)
 		const free = (entry: ScanEntry) =>
 			!(entry.kind === "project" ? has.projects : has.containers).has(
-				entry.name,
+				entryName(entry),
 			);
 		const picked = (entry: ScanEntry) =>
 			named(entry) &&

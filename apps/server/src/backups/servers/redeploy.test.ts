@@ -693,3 +693,34 @@ describe("a container that Coolify recreates under a new name", () => {
 		expect(stored(item).container).toBe(OLD);
 	});
 });
+
+describe("back up all found", () => {
+	test("leaves the settings of a container that has an item, under its Coolify name too", async () => {
+		const name = `${APP}-101010000001`;
+		const data = anon("12");
+		fill(data, "data 1");
+		// the server is added before the container is there, so it is on no ignored list
+		const server = (await t.addServer()).id;
+		otherLines = standaloneLine(name, [{ volume: data, at: "/data" }]);
+		const first = await t.servers.backUpFound({
+			id: server,
+			names: [{ kind: "container", name: name as never }],
+		});
+		const item = first.made[0] as string;
+		await t.items.setConfig(item, {
+			kind: "server-container",
+			...stored(item),
+			volumes: [{ name: data, enabled: false }],
+			stopDuringBackup: true,
+			commands: { before: "true" },
+		} as never);
+		const before = stored(item);
+
+		seed();
+		composeLines = BEFORE();
+		const done = await t.servers.backUpFound({ id: server });
+		expect(done.made).toHaveLength(1);
+		expect(done.made).not.toContain(item);
+		expect(stored(item)).toEqual(before);
+	});
+});
