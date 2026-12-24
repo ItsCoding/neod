@@ -139,6 +139,12 @@ export function createNoteVersions(deps: {
 
 	const thinNow = async (): Promise<number> => {
 		const previous = readSetting(THINNED_KEY);
+		// Kept while the clock was far in the past: it counts as kept now, from the first time thinning sees it.
+		if (clock() >= FIRST_VERSIONS)
+			db.update(noteVersion)
+				.set({ keptAt: clock() })
+				.where(lt(noteVersion.keptAt, FIRST_VERSIONS))
+				.run();
 		const kept = db
 			.select({
 				oldest: sql<number | null>`min(${noteVersion.keptAt})`,

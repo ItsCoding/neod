@@ -175,6 +175,24 @@ describe("what is kept", () => {
 		expect(await env.contentsOf(id)).toEqual([[p("as it was")]]);
 	});
 
+	test("a version kept while the clock was far in the past stays when it is right again", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		const right = env.app.clock.now;
+		env.app.clock.now = Date.UTC(1971, 0, 1);
+		const version = env.versions.save({
+			noteId: id,
+			at: env.app.clock.now,
+			device: "",
+			reason: "edit",
+			json: canonicalContent([p("kept then")]),
+		});
+		env.app.clock.now = right;
+		await env.versions.thin();
+		await env.versions.thin();
+		expect(env.versions.get(version)).toBeDefined();
+	});
+
 	test("'last changed' is the content's time also after a rename and a restart", async () => {
 		const env = await setup();
 		const id = env.seed([p("a")]);
