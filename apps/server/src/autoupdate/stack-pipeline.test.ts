@@ -2,6 +2,7 @@ import {
 	type AutoUpdateOverrides,
 	DEFAULT_AUTO_UPDATE,
 	type HeldPart,
+	NeoError,
 	type RunStep,
 	resolveSettings,
 	type SafetyRef,
@@ -71,6 +72,8 @@ interface Opts {
 	oneShots?: string[];
 	/** How the rollback's revision ends. */
 	rollbackResult?: string;
+	/** These volumes have no place to be restored into until the previous revision is deployed. */
+	placedAfterRollback?: string[];
 }
 
 function rig(o: Opts = {}) {
@@ -181,6 +184,12 @@ function rig(o: Opts = {}) {
 				return { jobId: "jbackup00001" };
 			},
 			restore: async (input) => {
+				if (
+					input.item.kind === "volume" &&
+					o.placedAfterRollback?.includes(input.item.name) &&
+					!calls.includes("rollback 3")
+				)
+					throw new NeoError("NOT_FOUND", "web has no volume at /data now");
 				calls.push(
 					`restore ${input.snapshotId} ${input.item.kind === "volume" ? `volume:${input.item.name}` : "projectDir"} ${input.target}`,
 				);
@@ -543,6 +552,82 @@ describe("stack pipeline", () => {
 			"watch",
 		]);
 		expect(r.calls).not.toContain("forget");
+	});
+
+	const RANDOM = "a".repeat(64);
+	const UNNAMED: Mounts = [
+		{
+			id: "volume:unnamed-0123456789abcdef",
+			label: "web · /data",
+			backupable: true,
+			inSelection: true,
+			volumes: [RANDOM],
+		},
+	];
+
+	test("an unnamed volume: the safety copy names the volume of today, the run says its place", async () => {
+		const r = rig({
+			mounts: UNNAMED,
+			watches: [
+				{ healthy: false, reason: "web-1 restarted" },
+				{ healthy: true, reason: null },
+			],
+		});
+		await r.run();
+		expect(r.calls).toContain("backup volume:unnamed-0123456789abcdef");
+		expect(r.safety[0]).toMatchObject({
+			items: [{ kind: "volume", name: RANDOM }],
+		});
+		expect(stepNames(r)).toContain(
+			"Rollback: restore the volume web · /data:done",
+		);
+	});
+
+	test("an unnamed volume the app no longer has is named by its place as not backed up", async () => {
+		const gone = (inSelection: boolean): Mounts => [
+			...VOLUME_MOUNTS,
+			{
+				id: "volume:unnamed-0123456789abcdef",
+				label: "web · /data",
+				backupable: false,
+				inSelection,
+				volumes: [],
+			},
+		];
+		const r = rig({ mounts: gone(true) });
+		await r.run();
+		expect(r.safety[0]).toMatchObject({ notBackedUp: ["web · /data"] });
+		const chosen = rig({
+			mounts: VOLUME_MOUNTS,
+			overrides: {
+				backupMounts: ["volume:data", "volume:unnamed-fedcba9876543210"],
+			},
+		});
+		await chosen.run();
+		expect(chosen.safety[0]).toMatchObject({
+			notBackedUp: ["an unnamed volume the app no longer has"],
+		});
+	});
+
+	test("a rollback whose new version has no volume at that path restores it after the previous revision is back", async () => {
+		const r = rig({
+			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+			placedAfterRollback: [RANDOM],
+			watches: [
+				{ healthy: false, reason: "web-1 restarted" },
+				{ healthy: true, reason: null },
+			],
+		});
+		const out = await r.run();
+		expect(out.outcome).toBe("rolled-back");
+		expect(r.calls.slice(r.calls.indexOf("action stop"))).toEqual([
+			"action stop",
+			"restore snapnew projectDir in-place",
+			"restore snapnew volume:data in-place",
+			"rollback 3",
+			`restore snapnew volume:${RANDOM} in-place`,
+			"watch",
+		]);
 	});
 
 	test("a rollback that waits for the owner's approval did not roll back", async () => {
