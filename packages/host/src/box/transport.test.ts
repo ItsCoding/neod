@@ -4,6 +4,7 @@ import {
 	readdirSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import { LineReader } from "./lines.js";
 import {
+	type BoxSession,
 	cleanBoxKeyLeftovers,
 	localTransport,
 	sshTransport,
@@ -34,6 +36,15 @@ afterEach(() => {
 	for (const dir of dirs.splice(0))
 		rmSync(dir, { recursive: true, force: true });
 });
+
+/** A program that writes without end, whatever its arguments. */
+const FLOOD =
+	"const chunk = Buffer.alloc(65536); const more = () => { while (process.stdout.write(chunk)); }; process.stdout.on('drain', more); more();\n";
+/** Until the session holds back: its buffer is full and it has stopped taking from the process. */
+const full = async (session: BoxSession): Promise<void> => {
+	while (session.stream.readableLength < session.stream.readableHighWaterMark)
+		await new Promise((done) => setTimeout(done, 10));
+};
 
 describe("localTransport", () => {
 	test("runs the entry as a child process whose stdin and stdout are the stream", async () => {
@@ -74,6 +85,25 @@ describe("localTransport", () => {
 		b.stream.destroy();
 		expect((await b.done).code).toBeNull();
 	});
+
+	// A download nobody takes anything of any more (a cancelled backup, say): its output stands in the pipe, so `done` never
+	// came although the process was gone, and whoever waited for it (dispose, neod's shutdown) hung.
+	test.each([
+		["destroying the stream", (s: BoxSession) => void s.stream.destroy()],
+		["kill", (s: BoxSession) => s.kill()],
+	])(
+		"a session whose output nobody takes is over after %s",
+		async (_label, end) => {
+			const entry = join(tmp(), "flood.mjs");
+			writeFileSync(entry, FLOOD);
+			const session = localTransport({ entry, env: {} }).open();
+			session.stream.on("error", () => {});
+			await full(session);
+			end(session);
+			expect((await session.done).code).toBeNull();
+		},
+		10_000,
+	);
 
 	test("an entry that does not exist is a session that ended", async () => {
 		const transport = localTransport({
@@ -157,6 +187,23 @@ describe("sshTransport", () => {
 		expect(readdirSync(base)).toEqual([]);
 		expect(() => transport.open()).toThrow(/closed/);
 	});
+
+	// what neod's shutdown waits for
+	test("dispose ends a session whose output nobody takes", async () => {
+		const base = tmp();
+		const flood = join(tmp(), "flood.mjs");
+		writeFileSync(flood, FLOOD);
+		const transport = sshTransport({
+			...options(base),
+			ssh: { command: process.execPath, args: [flood] },
+		});
+		const session = transport.open();
+		session.stream.on("error", () => {});
+		await full(session);
+		await transport.dispose();
+		expect((await session.done).code).toBeNull();
+		expect(readdirSync(base)).toEqual([]);
+	}, 10_000);
 
 	test("a port other than 22 goes into the known_hosts line and the options", async () => {
 		const base = tmp();
