@@ -1,5 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { DEVICE_UNKNOWN, NEED_2FA, type Network, SIGNIN_OFF } from "@neo/shared";
+import {
+	DEVICE_UNKNOWN,
+	NEED_2FA,
+	type Network,
+	SIGNIN_OFF,
+} from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import {
 	knownDevice,
