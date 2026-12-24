@@ -947,8 +947,8 @@ export class Publishing {
 		slot: string,
 		auth: RouteAuth,
 		/**
-		 * `widen`: the caller may take the name off `login` (it has had the owner's password step). `allow`: that step, for a
-		 * sign-in that lets more in (`Gateway.confirmSignIn`).
+		 * `widen`: the caller may take the name off `login`, or has said that the guests get in with it (it has had the
+		 * owner's password step). `allow`: that step, for a sign-in that lets more in (`Gateway.confirmSignIn`).
 		 */
 		options: { widen?: boolean; allow?: AllowOpening } = {},
 	): Promise<void> {
@@ -966,7 +966,7 @@ export class Publishing {
 		if (auth === "login") {
 			await gateway.assertLoginOffered(route.auth);
 			if (route.auth !== "login")
-				gateway.confirmSignIn(route, route.auth, options.allow);
+				gateway.confirmSignIn(route, route.auth, options.allow, options.widen);
 		}
 		this.d.db
 			.update(stackExposure)

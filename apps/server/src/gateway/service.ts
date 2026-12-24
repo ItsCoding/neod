@@ -176,14 +176,17 @@ export interface GatewayService {
 		route: Pick<GatewayRoute, "owner" | "label">,
 		previous: RouteAuth | undefined,
 		allow?: AllowOpening,
+		/** The call had the owner's word on the guests getting in already (`widen`). */
+		guestsSaid?: boolean,
 	): void;
 	/** Changes only who may open a route (`none` or `neo`). NOT_FOUND: no such route. UNAVAILABLE: not configured. */
 	setRouteAuth(
 		id: string,
 		auth: RouteAuth,
 		/**
-		 * `widen`: the caller may take the address off `login` (it has had the owner's password step). `allow`: that step,
-		 * for a sign-in that lets more in (`confirmSignIn`). `confirmed`: the caller took it already.
+		 * `widen`: the caller may take the address off `login`, or has said that the guests get in with it (it has had the
+		 * owner's password step). `allow`: that step, for a sign-in that lets more in (`confirmSignIn`). `confirmed`: the
+		 * caller took it already.
 		 */
 		options?: { widen?: boolean; allow?: AllowOpening; confirmed?: boolean },
 	): Promise<GatewayRoute>;
@@ -653,6 +656,7 @@ export class Gateway implements GatewayService {
 		route: Pick<GatewayRoute, "owner" | "label">,
 		previous: RouteAuth | undefined,
 		allow?: AllowOpening,
+		guestsSaid = false,
 	): void {
 		const openings: Opening[] = [];
 		const host = publicForAnyone(this.db, route);
@@ -670,7 +674,9 @@ export class Gateway implements GatewayService {
 					"remove that public address or put it behind Cloudflare Access first",
 			});
 		}
-		const guests = guestsOpening(this.db, route, previous, "login");
+		const guests = guestsSaid
+			? null
+			: guestsOpening(this.db, route, previous, "login");
 		if (guests) {
 			if (!allow)
 				assertNoGuestsLetIn(this.db, route.owner, previous ?? "", "login");
@@ -750,7 +756,7 @@ export class Gateway implements GatewayService {
 		if (parsed.data === "login") {
 			await this.assertLoginOffered(previous);
 			if (found && previous !== "login" && !options.confirmed)
-				this.confirmSignIn(found, previous, options.allow);
+				this.confirmSignIn(found, previous, options.allow, options.widen);
 		}
 		const route = this.store.setAuth(id, parsed.data, {
 			widen: options.widen,
