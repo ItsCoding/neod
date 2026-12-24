@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { buildCaddyConfig } from "../gateway/caddy-config.js";
 import { APP, APP2, createWorld } from "./test-harness.js";
 
 // An address is open only through a route that was built for what is at that host now. Caddy may hold an older
@@ -118,14 +119,36 @@ describe("an address Caddy holds an older route for", () => {
 		expect(await reach(after, APP)).toEqual(ALL_IN);
 	});
 
-	test("a visitor cannot say it for the route", async () => {
-		const browser = await inside();
-		world.holdCaddy();
-		world.move("immich", { port: 3001 });
-		const forged = await browser.request(page(APP), {
-			headers: { "x-neo-leads-to": "whatever" },
-		});
-		expect(forged.status).toBe(503);
+	test("what a visitor writes for the route is gone before the route writes its own", async () => {
+		await inside();
+		/** The route of the app as Caddy is given it, in the order it works. */
+		const route = (audienceOf: () => string | null) =>
+			JSON.stringify(
+				(
+					buildCaddyConfig({
+						names: { base: "example.net", sub: "lab" },
+						listen: { lan: "192.168.1.20", tailscale: null },
+						panelPort: 8080,
+						routes: world.routes(),
+						issuer: "internal",
+						acmeCa: "staging",
+						tokenFile: "/var/lib/neo-gateway/caddy/cf-dns-token",
+						adminSocket: "unix//run/neo-caddy/admin.sock|0660",
+						storageRoot: "/var/lib/neo-caddy/data",
+						svcAuthSocket: "/run/neo/svc-auth.sock",
+						appLogin: { socket: "/run/neo/app-login.sock" },
+						audienceOf,
+					}) as any
+				).apps.http.servers.internal.routes.find(
+					(r: any) => r.match?.[0]?.host?.[0] === APP,
+				),
+			);
+		const said = route(() => "an-id");
+		const removed = said.indexOf('"X-Neo-*"');
+		expect(removed).toBeGreaterThan(-1);
+		expect(said.indexOf('"X-Neo-Leads-To":["an-id.')).toBeGreaterThan(removed);
+		// with nothing to say, the name is still taken off the question
+		expect(route(() => null)).toContain('"delete":["X-Neo-Leads-To"]');
 	});
 
 	test("after a start of neod a right configuration still works, without a new load", async () => {
