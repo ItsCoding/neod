@@ -350,6 +350,9 @@ describe("a rollback restores the files", () => {
 			expect(text(row, "added-later.txt")).toBe("only in r2");
 			expect(text(row, "compose.yaml")).toBe(R2);
 		};
+		/** A put-back writes one file after the other: wait until all of them are there. */
+		const filesBack = (row: StackRow) =>
+			vi.waitFor(() => asBefore(row), { timeout: 10_000, interval: 20 });
 
 		/** A folder where the restore took a file away: the file cannot come back. */
 		const inTheWay = (row: StackRow) =>
@@ -486,11 +489,7 @@ describe("a rollback restores the files", () => {
 			);
 			(h.runner as unknown as { kill(id: string): void }).kill(back.jobId);
 			await over(back.jobId);
-			await waitFor(
-				() => text(row, "app.txt") === "version two, longer",
-				"the files to be put back",
-			);
-			asBefore(row);
+			await filesBack(row);
 		});
 
 		test("keeps them when its job was killed after containers were made", async () => {
@@ -575,7 +574,6 @@ describe("a rollback restores the files", () => {
 			expect(text(row, "app.txt")).toBe("version one");
 			await restarted();
 			await filesBack(row);
-			asBefore(row);
 			expect(text(row, "data/live.db")).toBe("live at r2");
 		});
 
@@ -586,11 +584,6 @@ describe("a rollback restores the files", () => {
 			await h.service.start();
 			await h.service.settleDeploys();
 		}
-		const filesBack = (row: StackRow) =>
-			waitFor(
-				() => text(row, "app.txt") === "version two, longer",
-				"the files to be put back",
-			);
 		const noteOf = (row: StackRow, rev: number) =>
 			revision(row, rev)?.note ?? "";
 		/** The note says Compose was about to make containers: only Docker can say whether it did. */
@@ -662,7 +655,6 @@ describe("a rollback restores the files", () => {
 			expect(text(row, "app.txt")).toBe("version one");
 			h.host.docker.containers = containers;
 			await filesBack(row);
-			asBefore(row);
 		}, 30_000);
 
 		const noteFile = (row: StackRow) =>
