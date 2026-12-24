@@ -1,4 +1,8 @@
-import { NavLink } from "@/components/shell/nav";
+import { type Drive, type DriveHealthView, driveHref } from "@neo/shared";
+import { useRouter } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import { colourMark } from "@/components/colour";
+import { NavLink, useGo } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Card } from "@/components/ui/card";
@@ -7,11 +11,19 @@ import { SectionHead } from "@/components/ui/page-header";
 import { Progress } from "@/components/ui/progress";
 import { errorText } from "@/features/settings/format";
 import { useFeatures } from "@/lib/features";
+import { useHostInfo } from "@/lib/host";
 import { DiskPage } from "../DiskPage";
 import { formatSize, usageKind } from "../format";
 import { useFilesystems } from "../queries";
+import { BoxDriveCard } from "./BoxDriveCard";
 import { DriveCard } from "./DriveCard";
+import { DriveSheet } from "./DriveSheet";
+import { deviceName } from "./format";
+import { whenText } from "./health-format";
+import type { HealthBox } from "./health-parts";
+import { useDriveHealth } from "./health-queries";
 import { useDrives } from "./queries";
+import { RatingDialog } from "./RatingDialog";
 
 /** The NAS shares that are mounted now, with their space; adding and removing them is on the NAS shares page. */
 function NasShares() {
@@ -68,65 +80,244 @@ function NasShares() {
 	);
 }
 
+/** The heading of a computer's drives: its colour, its name and how many. Only where there is more than one computer. */
+function BoxHead({ box, count }: { box: HealthBox; count: number }) {
+	return (
+		<div className="sh">
+			<h2>
+				<span
+					className="bx-dot"
+					aria-hidden="true"
+					{...colourMark(box.color)}
+				/>
+				{box.name}
+				<span className="count">{count}</span>
+				{box.box === "local" ? <small>This box</small> : null}
+			</h2>
+		</div>
+	);
+}
+
+/** The drive an address names (`/disk/drives/<box>/<key>`). */
+export interface OpenDrive {
+	box: string;
+	key: string;
+}
+
+interface Opening {
+	onDetails: (view: DriveHealthView) => void;
+	onRating: (view: DriveHealthView) => void;
+}
+
+/** Another computer's drives: what it said last, with a note while it does not answer or cannot read health. */
+function BoxSection({
+	box,
+	views,
+	onDetails,
+	onRating,
+}: {
+	box: HealthBox;
+	views: DriveHealthView[];
+} & Opening) {
+	const timeZone = useHostInfo().data?.timeZone;
+	const away = box.away;
+	return (
+		<section aria-label={`Drives on ${box.name}`}>
+			<BoxHead box={box} count={views.length} />
+			{away ? (
+				<Banner
+					kind="warn"
+					title={`${box.name} is ${away.why === "offline" ? "offline" : "being updated"}`}
+				>
+					{away.lastAt === null
+						? "neod has not heard from it yet."
+						: `These are its values from ${whenText(away.lastAt, timeZone).replace(/^on /, "")}. They update when it answers again.`}
+				</Banner>
+			) : null}
+			{box.noTool ? (
+				<Banner kind="warn" title={`${box.name} cannot read drive health`}>
+					{`The tool for it (smartmontools) is not installed there. Run the neod installer on ${box.name} again. neod still counts what is written.`}
+				</Banner>
+			) : null}
+			{views.length === 0 ? (
+				<EmptyLine>neod has not read its drives yet.</EmptyLine>
+			) : (
+				<ul className="dsk-fs" aria-label={`${box.name}'s drives`}>
+					{views.map((view) => (
+						<li key={view.key}>
+							<BoxDriveCard
+								view={view}
+								box={box}
+								onDetails={() => onDetails(view)}
+								onRating={() => onRating(view)}
+							/>
+						</li>
+					))}
+				</ul>
+			)}
+		</section>
+	);
+}
+
 /**
- * Disk > Drives (read only): one card per physical drive, the removable ones in a group of their own that shows while one is
- * plugged in, the NAS shares below. Mount, format and the other changes come with the drive operations.
+ * A dialog of a window has no trigger element to give the focus back to: the button that opened it is remembered and gets it
+ * once the dialog is gone (and the window's content is no longer inert).
  */
-export function DrivesPage() {
+function useFocusReturn(open: boolean) {
+	const opener = useRef<HTMLElement | null>(null);
+	const was = useRef(open);
+	useEffect(() => {
+		if (was.current && !open) {
+			const element = opener.current;
+			opener.current = null;
+			if (element) setTimeout(() => element.isConnected && element.focus(), 0);
+		}
+		was.current = open;
+	}, [open]);
+	/** Call while the button that opens has the focus. */
+	return () => {
+		opener.current =
+			document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
+	};
+}
+
+/**
+ * Disk > Drives: the drives of every computer, one card each with its health and what is on it, then the NAS shares. This
+ * box's cards come from the drive list (and change drives); the health, and the other boxes, from `disk.health`. Either can
+ * fail without hiding the other.
+ */
+export function DrivesPage({ open }: { open?: OpenDrive }) {
 	const drives = useDrives();
-	const internal = drives.data?.drives.filter((d) => !d.removable) ?? [];
-	const removable = drives.data?.drives.filter((d) => d.removable) ?? [];
+	const health = useDriveHealth();
+	const go = useGo();
+	const router = useRouter({ warn: false });
+	/** The sheet was opened from this page: closing it goes back, so "back" does not open it again. */
+	const openedHere = useRef(false);
+	const [rating, setRating] = useState<OpenDrive | null>(null);
+
+	const boxes = health.data?.boxes ?? [];
+	const views = health.data?.drives ?? [];
+	const local = boxes.find((b) => b.box === "local");
+	const others = boxes.filter((b) => b.box !== "local");
+	const several = others.length > 0;
+
+	const findView = (of: OpenDrive | null | undefined) =>
+		of ? views.find((v) => v.box === of.box && v.key === of.key) : undefined;
+	const boxOf = (view: DriveHealthView) =>
+		boxes.find((b) => b.box === view.box);
+
+	const opened = findView(open);
+	const openedBox = opened ? boxOf(opened) : undefined;
+	const rated = findView(rating);
+
+	const fromCard = useFocusReturn(Boolean(opened));
+	const fromButton = useFocusReturn(Boolean(rated));
+	const details = (view: DriveHealthView) => {
+		fromCard();
+		openedHere.current = true;
+		go(driveHref(view.box, view.key));
+	};
+	const close = () => {
+		if (openedHere.current) router?.history.back();
+		else router?.history.replace("/disk/drives");
+		openedHere.current = false;
+	};
+	const ask = (view: DriveHealthView) => {
+		fromButton();
+		setRating({ box: view.box, key: view.key });
+	};
+
+	const cardHealth = (drive: Drive) => {
+		const view = views.find(
+			(v) => v.box === "local" && v.device === deviceName(drive.path),
+		);
+		return view && local
+			? {
+					view,
+					box: local,
+					onDetails: () => details(view),
+					onRating: () => ask(view),
+				}
+			: undefined;
+	};
+
 	return (
 		<DiskPage current="drives">
 			<div className="dsk-sections">
-				{drives.isPending ? (
-					<Skeleton kind="rows" lines={3} />
-				) : drives.isError ? (
-					<Banner kind="error" title="Could not read the drives">
-						{errorText(drives.error)}
+				{health.isError && !health.data ? (
+					<Banner kind="warn" title="Could not read the drive health">
+						{errorText(health.error)}
 					</Banner>
-				) : drives.data.drives.length === 0 ? (
-					<Empty
-						icon="hard-drive"
-						title="No drive found"
-						text="neod could not list the drives of this host."
+				) : null}
+				{open && health.data && !opened ? (
+					<Banner kind="info">That drive is not there any more.</Banner>
+				) : null}
+				<section
+					aria-label={several && local ? `Drives on ${local.name}` : "Drives"}
+				>
+					{several && local ? (
+						<BoxHead box={local} count={drives.data?.drives.length ?? 0} />
+					) : null}
+					{drives.isPending ? (
+						<Skeleton kind="rows" lines={3} />
+					) : drives.isError ? (
+						<Banner kind="error" title="Could not read the drives">
+							{errorText(drives.error)}
+						</Banner>
+					) : drives.data.drives.length === 0 ? (
+						<Empty
+							icon="hard-drive"
+							title="No drive found"
+							text="neod could not list the drives of this host."
+						/>
+					) : (
+						<ul
+							className="dsk-fs"
+							aria-label={
+								several && local ? `${local.name}'s drives` : "Drives"
+							}
+						>
+							{drives.data.drives.map((drive) => (
+								<li key={drive.id}>
+									<DriveCard
+										drive={drive}
+										formats={drives.data.formats}
+										health={cardHealth(drive)}
+									/>
+								</li>
+							))}
+						</ul>
+					)}
+				</section>
+				{others.map((box) => (
+					<BoxSection
+						key={box.box}
+						box={box}
+						views={views.filter((v) => v.box === box.box)}
+						onDetails={details}
+						onRating={ask}
 					/>
-				) : (
-					<>
-						<section aria-label="Drives">
-							<SectionHead title="Drives" count={internal.length} />
-							{internal.length === 0 ? (
-								<EmptyLine>No internal drive found.</EmptyLine>
-							) : (
-								<ul className="dsk-fs" aria-label="Internal drives">
-									{internal.map((drive) => (
-										<li key={drive.id}>
-											<DriveCard drive={drive} formats={drives.data?.formats} />
-										</li>
-									))}
-								</ul>
-							)}
-						</section>
-						{removable.length > 0 ? (
-							<section aria-label="Removable">
-								<SectionHead
-									title="Removable"
-									count={removable.length}
-									desc="USB sticks, disks and cards that are plugged in now."
-								/>
-								<ul className="dsk-fs" aria-label="Removable drives">
-									{removable.map((drive) => (
-										<li key={drive.id}>
-											<DriveCard drive={drive} formats={drives.data?.formats} />
-										</li>
-									))}
-								</ul>
-							</section>
-						) : null}
-					</>
-				)}
+				))}
 				<NasShares />
 			</div>
+			{opened && openedBox ? (
+				<DriveSheet
+					key={`${opened.box}/${opened.key}`}
+					view={opened}
+					box={openedBox}
+					onClose={close}
+					onRating={() => ask(opened)}
+				/>
+			) : null}
+			{rated ? (
+				<RatingDialog
+					view={rated}
+					boxName={boxOf(rated)?.name ?? ""}
+					onClose={() => setRating(null)}
+				/>
+			) : null}
 		</DiskPage>
 	);
 }

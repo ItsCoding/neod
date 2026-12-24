@@ -43,7 +43,28 @@ export const diskPages: AnyPageDef[] = [
 	),
 	row("/disk/nas", () => <NasSharesPage />, "Disk", "/disk"),
 	row("/disk/where", () => <WherePage />, "Disk", "/disk"),
-	row("/disk/drives", () => <DrivesPage />, "Disk", "/disk"),
+	// A drive's sheet has an address of its own (Home items link to it). Both rows share a `mountKey`, so opening and closing it
+	// keeps the list where it is.
+	definePage({
+		path: "/disk/drives",
+		app: "disk",
+		windowKey: () => "disk",
+		title: () => "Disk",
+		parent: () => "/disk",
+		mountKey: "disk-drives",
+		render: () => <DrivesPage />,
+	}),
+	definePage({
+		path: "/disk/drives/$box/$key",
+		app: "disk",
+		windowKey: () => "disk",
+		title: () => "Disk",
+		parent: () => "/disk/drives",
+		mountKey: "disk-drives",
+		render: ({ params }) => (
+			<DrivesPage open={{ box: params.box, key: params.key }} />
+		),
+	}),
 	// Mounts became Drives: the old address (a saved link, layout or Home item) still resolves.
 	row(
 		"/disk/mounts",
