@@ -61,6 +61,7 @@ import {
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
+import { appLoginAttention } from "./app-login/attention.js";
 import { createAppLogin } from "./app-login/wiring.js";
 import { startIdleSweep } from "./apps/idle.js";
 import { createAppOffload, startOffloadSweep } from "./apps/offload.js";
@@ -2261,6 +2262,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				})
 			: undefined;
 		if (appLogin) {
+			attentionSources.push(() => appLoginAttention(deps.db, gateway.routes()));
 			appLogin.panel(app, (request) => networkOfRequest(request));
 			if (deps.appLogin) {
 				const signIn = await appLogin.signIn();

@@ -5,6 +5,7 @@ import type { LoginClient } from "./clients.js";
 import { identityHeaders } from "./identity.js";
 import {
 	expiredPage,
+	heldPage,
 	loopPage,
 	type Page,
 	passkeyPage,
@@ -25,6 +26,7 @@ import {
 	returnPath,
 	setCookie,
 } from "./request.js";
+import { identityHeld } from "./settings.js";
 import type { AppLoginState } from "./state.js";
 
 // The app's side of signing in, behind neod's service-auth listener (`desktop/listener.ts`): the decision for every
@@ -154,7 +156,14 @@ export function createGate(state: AppLoginState): LoginGate {
 					const identity = result.grant?.personId
 						? identityHeaders(state.db, result.grant.personId)
 						: null;
-					return identity ? allow(identity) : text(403, "Refused by neod");
+					if (!identity) return text(403, "Refused by neod");
+					// an app that is reached past neod too could be told anything by anybody: whoever signed in hears why
+					const held = identityHeld(state.db, route.owner, client);
+					if (held) {
+						state.refuse("identity-held", request.ip, client.id);
+						return page(heldPage(client.name, request.host, held));
+					}
+					return allow(identity);
 				}
 				reason = broken;
 			} else reason = result.reason;

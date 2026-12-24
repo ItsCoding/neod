@@ -2,6 +2,8 @@
 // without any asset, in the words of the approved mock. Every value is escaped. Styled by style attributes only, so that
 // the content policy allows no style or script element at all.
 
+import type { Held } from "./settings.js";
+
 export interface Page {
 	status: number;
 	title: string;
@@ -124,6 +126,23 @@ export const passkeyPage = (
 		{ label: "Open neod", href: panel },
 		{ label: `Open ${app} again`, href: `https://${host}/` },
 	],
+});
+
+/** For the signed-in owner only: why an app that neod is to tell who signed in is not opened. */
+export const heldPage = (app: string, host: string, held: Held): Page => ({
+	status: 403,
+	title: `${app} was not opened`,
+	host,
+	lines:
+		held.reason === "direct-port"
+			? [
+					`neod is set to tell this app who you are, but the app also has a direct port (${held.ports.join(", ")}). Anyone on your network can send it the same headers there, so neod holds them back.`,
+					"Remove the direct port, or stop telling the app who signed in.",
+				]
+			: [
+					"neod is set to tell this app who you are, but it cannot see which ports this device answers on, and nobody has confirmed that only neod reaches it.",
+					"Confirm that in the sign-in settings of the address, or stop telling the app who signed in.",
+				],
 });
 
 export const signedOutPage = (app: string, host: string): Page => ({

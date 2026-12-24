@@ -12,7 +12,7 @@ import fastify, { type FastifyInstance } from "fastify";
 import { createAuth } from "../auth/sessions.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { appPerson, loginDevice, owner, session } from "../db/schema.js";
+import { appPerson, loginDevice, owner, session, stack } from "../db/schema.js";
 import { ServiceGrants } from "../desktop/grants.js";
 import { createServiceAuthApp } from "../desktop/listener.js";
 import { saveClient } from "./clients.js";
@@ -103,10 +103,31 @@ function panelSession(db: Db, network: Network, now: number) {
 	return { id, token };
 }
 
+/** A stack with no direct port, as the owner of a route: neod sees what such an app publishes. */
+export function addStack(db: Db, id: string): void {
+	db.insert(stack)
+		.values({
+			id,
+			name: id,
+			sourceKind: "inline",
+			source: { kind: "inline" },
+			tags: [],
+			autoDeploy: {},
+			restartPolicy: "unless-stopped",
+			hooks: {},
+			limits: {},
+			createdAt: 1,
+			updatedAt: 1,
+		} as unknown as typeof stack.$inferInsert)
+		.run();
+}
+
 export async function createWorld(cleanup: Array<() => unknown>) {
 	const db: Db = openDb(":memory:");
 	cleanup.push(() => db.$client.close());
 	runMigrations(db);
+	addStack(db, "immich");
+	addStack(db, "grafana");
 	const clock = { now: 1_800_000_000_000 };
 	db.insert(owner)
 		.values({ id: "owner", passwordHash: "x", createdAt: clock.now })
@@ -210,6 +231,13 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 				policy: { ...POLICY, ...change },
 				enabled: true,
 			});
+		},
+		/** A direct port for the app's stack, as the owner adds one. */
+		addPort(label: "immich" | "grafana") {
+			db.update(stack)
+				.set({ direct: { service: "web", containerPort: 80, hostPort: 8000 } })
+				.where(eq(stack.id, label))
+				.run();
 		},
 		/** The app's sign-in switched off or on, its rules as at the start. */
 		setEnabled(label: "immich" | "grafana", enabled: boolean) {

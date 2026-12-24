@@ -3,6 +3,8 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { stack, stackRevision } from "../db/schema.js";
+import { appLoginAttention } from "./attention.js";
+import { saveClient } from "./clients.js";
 import { directPorts } from "./ports.js";
 import { openings, type Reach } from "./settings.js";
 
@@ -151,6 +153,28 @@ describe("the ports that reach an app past the gateway", () => {
 		addStack(d, { deployedRev: 3 });
 		deploy(d, "services: [unclosed");
 		expect(directPorts(d, owner)).toEqual({ seen: false });
+	});
+
+	test("the overview names an app that is held back, and no other", () => {
+		const d = db();
+		addStack(d, { direct: PORT });
+		const route = (auth: "login" | "none") =>
+			({ id: "aaaaaaaaaaaa", label: "paperless", owner, auth }) as never;
+		saveClient(d, 1, owner, {
+			name: "Paperless",
+			policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+			enabled: true,
+		});
+		expect(appLoginAttention(d, [route("none")])).toEqual([]);
+		expect(appLoginAttention(d, [route("login")])).toEqual([
+			expect.objectContaining({
+				id: "app-login-held:aaaaaaaaaaaa",
+				detail: expect.stringContaining("direct port (8000)"),
+				href: "/docker/paperless/publishing",
+			}),
+		]);
+		d.update(stack).set({ direct: null }).run();
+		expect(appLoginAttention(d, [route("login")])).toEqual([]);
 	});
 
 	test("a machine's and a device's ports are not to be seen, nor those of a stack that is gone", () => {

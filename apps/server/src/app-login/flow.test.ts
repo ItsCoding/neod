@@ -593,6 +593,24 @@ describe("who passes, and what the app is told", () => {
 		expect((await signInTo(w.browser())).app).toEqual({});
 	});
 
+	test("a direct port added later: the signed-in owner is told why, and the app is not reached", async () => {
+		const w = await world();
+		const browser = w.browser();
+		expect((await signInTo(browser)).app).toEqual(WHO);
+		w.addPort("immich");
+		const refused = await browser.request(appUrl());
+		expect(refused.status).toBe(403);
+		expect(refused.app).toBeUndefined();
+		expect(refused.body).toContain("Immich was not opened");
+		expect(refused.body).toContain("direct port (8000)");
+		// whoever is not signed in learns nothing of it
+		const other = await w.browser({ signedIn: false }).go(appUrl());
+		expect(other.body).not.toContain("direct port");
+		// nothing is named any more, so the app opens again
+		w.setPolicy("immich", { tellApp: false });
+		expect((await browser.request(appUrl())).app).toEqual({});
+	});
+
 	test("no sign-in from home: passes without a name on the LAN only", async () => {
 		const w = await world();
 		w.setPolicy("immich", { tellApp: false, skipLan: true });

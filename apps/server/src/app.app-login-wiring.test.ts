@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { sessionOn } from "../test/signin.js";
 import { createApp } from "./app.js";
 import { saveClient } from "./app-login/clients.js";
+import { addStack } from "./app-login/test-harness.js";
 import { createAuth } from "./auth/sessions.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
@@ -60,6 +61,7 @@ async function start(features: string[]) {
 	db.insert(owner)
 		.values({ id: "owner", passwordHash: "x", createdAt: T0 })
 		.run();
+	addStack(db, "immich");
 	new RouteStore(db, () => T0).put({
 		owner: { kind: "stack", id: "immich" },
 		label: "immich",
