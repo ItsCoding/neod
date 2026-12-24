@@ -1,13 +1,14 @@
 import { lstatSync } from "node:fs";
 import Database from "better-sqlite3";
 
-// A database of neod that was restored from a backup is signed out before it is used: no session, approved browser or app
-// sign-in of it counts. The password, the second factor, recovery codes, passkeys and share links stay as they are in the
-// backup. Both ways of restoring neod call this on the staged file (`cli/restore-self.ts`, `backups/neo-self/restore.ts`).
-// Plain SQL, each step only where its table is there: the backup may be older than this neod.
+// A database of neod that was restored from a backup is signed out before it is used: no session, approved browser, app
+// sign-in or API token of it counts. The password, the second factor, recovery codes, passkeys and share links stay as they
+// are in the backup. Both ways of restoring neod call this on the staged file (`cli/restore-self.ts`,
+// `backups/neo-self/restore.ts`). Plain SQL, each step only where its table is there: the backup may be older than this neod.
 
 /** Tables of which a restore ends or removes what signs somebody in (of `sealed_secret` only the pass keys). */
 export const ENDED_TABLES: readonly string[] = [
+	"api_token",
 	"app_grant",
 	"app_pass_key",
 	"login_approval",
@@ -19,7 +20,6 @@ export const ENDED_TABLES: readonly string[] = [
 
 /** Tables with such names that stay as they are in the backup. */
 export const KEPT_TABLES: readonly string[] = [
-	"api_token",
 	"api_token_call",
 	"app_client",
 	"app_person",
@@ -80,6 +80,12 @@ export function signEverybodyOut(database: string, now: number): string | null {
 				open
 					.prepare(
 						"update login_device set revoked_at = ? where revoked_at is null",
+					)
+					.run(now);
+			if (has("api_token"))
+				open
+					.prepare(
+						"update api_token set revoked_at = ? where revoked_at is null",
 					)
 					.run(now);
 			if (has("audit"))

@@ -42,6 +42,9 @@ function seeded(): string {
 		insert into login_device (id, token_hash, name, created_at, approved_at, approved_via, revoked_at) values
 			('d1', 'h1', 'Laptop', 1, 1, 'cli', null),
 			('d2', 'h2', 'Phone', 1, 1, 'cli', 7);
+		insert into api_token (id, name, hash, prefix, ceiling, created_at, kind, revoked_at) values
+			('a1', 'Laptop', 'h1', 'p1', 'read', 1, 'mcp', null),
+			('a2', 'Phone', 'h2', 'p2', 'read', 1, 'drop-upload', 8);
 		insert into login_approval (id, challenge_hash, ip_hash, device_name, network, via, created_at, expires_at)
 			values (1, 'c', 'i', 'Tablet', 'lan', 'button', 1, 2);
 		insert into app_grant (id, token_hash, kind, person_id, session_id, route_id, host, subject, network, created_at, expires_at, last_seen_at)
@@ -71,6 +74,7 @@ const read = (path: string, sql: string): unknown[] => {
 
 /** For each table of which a restore ends something: how many of its rows still sign somebody in. */
 const STILL_GOOD: Record<string, string> = {
+	api_token: "select count(*) as n from api_token where revoked_at is null",
 	app_grant: "select count(*) as n from app_grant",
 	app_pass_key: "select count(*) as n from app_pass_key",
 	login_approval: "select count(*) as n from login_approval",
@@ -119,6 +123,12 @@ describe("signEverybodyOut", () => {
 		).toEqual([
 			{ id: "d1", revoked_at: NOW },
 			{ id: "d2", revoked_at: 7 },
+		]);
+		expect(
+			read(path, "select id, revoked_at from api_token order by id"),
+		).toEqual([
+			{ id: "a1", revoked_at: NOW },
+			{ id: "a2", revoked_at: 8 },
 		]);
 		expect(read(path, "select password_hash from owner")).toEqual([
 			{ password_hash: "the hash" },
