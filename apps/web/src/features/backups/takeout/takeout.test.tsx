@@ -18,12 +18,14 @@ import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { LOCAL } from "@/features/settings/boxes/hardware/test-fixtures";
 import { keptApp } from "@/test/kept-app";
 import { renderNative } from "@/test/render-native";
 import { summary } from "../test-fixtures";
 import { ImmichConnect } from "./ImmichConnect";
 
 const api = vi.hoisted(() => ({
+	boxes: { list: { query: vi.fn() }, watch: { subscribe: vi.fn() } },
 	stacks: { list: { query: vi.fn() } },
 	auth: { confirm: { mutate: vi.fn() } },
 	totp: { status: { query: vi.fn() } },
@@ -187,6 +189,8 @@ beforeEach(() => {
 	api.storage.mounts.list.query.mockResolvedValue([]);
 	api.jobs.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
 	api.jobs.logTail.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.list.query.mockResolvedValue([LOCAL]);
 	api.backups.destination.query.mockResolvedValue({ kind: "repository" });
 	api.backups.defaults.get.query.mockResolvedValue({
 		at: "03:30",

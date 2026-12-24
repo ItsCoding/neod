@@ -2,7 +2,8 @@
 
 For web apps you visit now and then. The whole Compose stack is stopped (or paused) while nobody uses it, and the next
 visit to one of its URLs starts it again. Everything in the stack sleeps, its workers and databases too: keep shared
-databases, backup tools, schedulers and anything with background work in a stack that stays awake. VMs are not covered.
+databases, backup tools, schedulers and anything with background work in a stack that stays awake. VMs are not covered,
+and neither are apps on a second box (`second-box.md`): they have no web address yet.
 
 ## Switching it on
 

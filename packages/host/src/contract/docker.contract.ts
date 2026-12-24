@@ -721,6 +721,18 @@ volumes:
 					expect(image?.repoTags).not.toContain(b1);
 				});
 
+				test("removeImage of an image with two names is CONFLICT and keeps both", async () => {
+					const name = contractProject("img");
+					const [b1, latest] = refs(name, 1) as [string, string];
+					const { imageId } = await build(await project("b9", "one"), [
+						b1,
+						latest,
+					]);
+					await expectCode(driver.removeImage(imageId), "CONFLICT");
+					const kept = (await driver.images()).find((i) => i.id === imageId);
+					expect(kept?.repoTags).toEqual(expect.arrayContaining([b1, latest]));
+				});
+
 				test("removeImageTag of the last tag removes the image", async () => {
 					const name = contractProject("img");
 					const tags = refs(name, 1);

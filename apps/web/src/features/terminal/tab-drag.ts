@@ -102,7 +102,15 @@ export function readDragScene(
 		const win = state.windows[id];
 		const element = layer.querySelector(`[data-wm-id="${id}"]`);
 		const bar = element?.querySelector(".wm-bar");
-		if (!win || !element || !bar || win.state === "minimized") return [];
+		if (
+			!win ||
+			!element ||
+			!bar ||
+			win.state === "minimized" ||
+			// A window of another desktop takes no tab: it is not on screen.
+			win.desk !== state.desk
+		)
+			return [];
 		return [
 			{
 				terminal: win.app === "terminal" ? windowNameOf(win.key) : null,

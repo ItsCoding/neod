@@ -3,6 +3,7 @@ import { navOf } from "@/features/native/app-navs";
 import { appKeyOf } from "@/features/native/nav-model";
 import { titleOf } from "@/pages";
 import { requestBrowserTab } from "./browser-launch";
+import { deskNumber } from "./desk-model";
 import { type AppDef, refOfApp } from "./registry";
 import type { DesktopController } from "./store";
 import type { DesktopState, Win, WinId } from "./types";
@@ -14,6 +15,10 @@ export type DockApp = {
 	pinned: boolean;
 	/** Windows of this app in opening order (minimized ones included). */
 	windows: Win[];
+	/** Its windows on the shown desktop (minimized ones included). */
+	here: Win[];
+	/** With windows only elsewhere: the number of the desktop its top window is on; else null. */
+	away: number | null;
 	/** One of its windows is the focused one. */
 	focused: boolean;
 	/** Sum of the window badges and the app's own count (0 when none). */
@@ -84,10 +89,16 @@ export function buildDockModel(
 	}
 	const entry = (app: AppDef, pinned: boolean): DockApp => {
 		const windows = byApp.get(app.id) ?? [];
+		const here = windows.filter((win) => win.desk === state.desk);
+		const top = [...windows].sort(
+			(a, b) => state.order.indexOf(b.id) - state.order.indexOf(a.id),
+		)[0];
 		return {
 			app,
 			pinned,
 			windows,
+			here,
+			away: top && here.length === 0 ? deskNumber(state, top.desk) : null,
 			focused: windows.some((win) => win.id === state.focused),
 			badge:
 				windows.reduce((sum, win) => sum + (win.badge ?? 0), 0) +
@@ -127,23 +138,26 @@ export type DockClick =
  * What clicking an app's Dock icon does: open it when it has no window; minimize its only window when that one
  * has the focus; otherwise bring its top-most window forward (restoring it when minimized). A page app with several windows
  * (Files) opens a new window on every click: its windows are reached from the Dock menu, which lists them.
+ *
+ * Only the windows of the shown desktop count; an app whose windows are all elsewhere is gone to, never opened twice.
  */
 export function dockClickAction(
 	state: DesktopState,
 	entry: DockApp,
 ): DockClick {
+	const here = entry.windows.filter((win) => win.desk === state.desk);
 	if (
 		entry.windows.length === 0 ||
-		(!entry.app.single && entry.app.launchHref !== undefined)
+		(!entry.app.single && entry.app.launchHref !== undefined && here.length > 0)
 	)
 		return { type: "open" };
 	// Z-order decides which window is "top-most"; shown windows win over minimized ones.
-	const ranked = [...entry.windows].sort(
+	const ranked = [...(here.length > 0 ? here : entry.windows)].sort(
 		(a, b) => state.order.indexOf(b.id) - state.order.indexOf(a.id),
 	);
 	const top =
 		ranked.find((win) => win.state !== "minimized") ?? (ranked[0] as Win);
-	const shown = entry.windows.filter((win) => win.state !== "minimized");
+	const shown = here.filter((win) => win.state !== "minimized");
 	if (
 		shown.length === 1 &&
 		state.focused === top.id &&
@@ -196,9 +210,13 @@ export function openApp(
 		// One Dock entry, several windows (Terminal): a launch brings the top window forward, "New window" adds one.
 		if (navOf(app.id)?.severalWindows && extra.href === undefined) {
 			const state = controller.store.getState();
-			const top = state.order.findLast(
-				(id) => state.windows[id]?.app === app.id,
-			);
+			// A window here before one on another desktop (which is then gone to).
+			const top =
+				state.order.findLast(
+					(id) =>
+						state.windows[id]?.app === app.id &&
+						state.windows[id]?.desk === state.desk,
+				) ?? state.order.findLast((id) => state.windows[id]?.app === app.id);
 			if (top !== undefined && !extra.forceNew) {
 				controller.store.dispatch({ type: "focus", id: top });
 				return top;

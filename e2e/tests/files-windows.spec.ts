@@ -67,6 +67,11 @@ test("two Files windows: a row dragged from one into the other moves, with Alt i
 
 	// Side by side: the newest window (in front) takes the right half, the first one the left.
 	await page.keyboard.press("Alt+Shift+ArrowRight");
+	// The other window is offered for the free half; Escape, the second window is placed by hand.
+	const offer = page.getByRole("dialog", { name: /^Choose a window/ });
+	await expect(offer).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(offer).toHaveCount(0);
 	await filesWindows(page)
 		.first()
 		.getByRole("toolbar", { name: /window controls/ })

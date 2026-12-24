@@ -3,6 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	LOCAL,
+	SECOND,
+} from "@/features/settings/boxes/hardware/test-fixtures";
 import { dockerNav } from "./app-nav";
 import {
 	IMMICH,
@@ -24,11 +28,16 @@ const mocks = vi.hoisted(() => ({
 	projects: vi.fn(),
 	tunnel: vi.fn(),
 	hostnames: vi.fn(),
+	boxesList: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
+		boxes: {
+			list: { query: mocks.boxesList },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 		stacks: {
 			list: { query: mocks.list },
 			watch: { subscribe: mocks.watch },
@@ -99,6 +108,7 @@ beforeEach(() => {
 		.mockReset()
 		.mockResolvedValue({ tunnel: { name: "neo", state: "healthy" } });
 	mocks.hostnames.mockReset().mockResolvedValue([]);
+	mocks.boxesList.mockReset().mockResolvedValue([LOCAL]);
 });
 
 describe("dockerNav", () => {
@@ -309,5 +319,61 @@ describe("dockerNav stack icons", () => {
 		expect(immich?.icon).toBe("layers");
 		const { container } = render(<div>{jellyfin?.lead}</div>);
 		expect(container.querySelector("img")?.getAttribute("src")).toBe(url);
+	});
+});
+
+describe("dockerNav with a second box", () => {
+	const two = [
+		stack({ name: "media" }),
+		stack({ name: "notes", box: SECOND.id, offlineSince: 1, state: "stopped" }),
+	];
+	const rows = async () => {
+		const { result } = renderHook(useSidebar, { wrapper });
+		await waitFor(() => {
+			const items = result.current.find((s) => s.id === "stacks")?.items;
+			expect(items).toHaveLength(2);
+			expect(items?.[0]?.sub ?? "").toBe("neo-host");
+		});
+		return result.current.find((s) => s.id === "stacks")?.items;
+	};
+
+	it("says each stack's box under its name, and dims one that is away", async () => {
+		mocks.features.mockResolvedValue(["docker", "settings"]);
+		mocks.boxesList.mockResolvedValue([LOCAL, { ...SECOND, link: "offline" }]);
+		mocks.list.mockResolvedValue(two);
+		expect(await rows()).toMatchObject([
+			{ label: "media", sub: "neo-host", colour: "blue", dot: "running" },
+			{
+				label: "notes",
+				sub: "box-2 · offline",
+				colour: "green",
+				dot: "neutral",
+				off: true,
+			},
+		]);
+	});
+
+	it("says what a box that is not there is doing, also in words for the dot", async () => {
+		mocks.features.mockResolvedValue(["docker", "settings"]);
+		mocks.boxesList.mockResolvedValue([
+			LOCAL,
+			{ ...SECOND, link: "mismatch", update: { step: "sending" } },
+		]);
+		mocks.list.mockResolvedValue(two);
+		expect((await rows())?.[1]).toMatchObject({
+			sub: "box-2 · being updated",
+			dotText: "Being updated",
+		});
+	});
+
+	it("says nothing of a box with one box", async () => {
+		mocks.features.mockResolvedValue(["docker", "settings"]);
+		mocks.list.mockResolvedValue([two[0]]);
+		const { result } = renderHook(useSidebar, { wrapper });
+		await waitFor(() => expect(mocks.boxesList).toHaveBeenCalled());
+		await act(async () => {});
+		const item = result.current.find((s) => s.id === "stacks")?.items[0];
+		expect(item?.sub).toBeUndefined();
+		expect(item?.colour).toBeUndefined();
 	});
 });

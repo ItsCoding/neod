@@ -3,11 +3,13 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LOCAL } from "@/features/settings/boxes/hardware/test-fixtures";
 import "@/test/locale-en-gb";
 import { renderNative } from "@/test/render-native";
 import { item, strip, summary } from "../test-fixtures";
 
 const api = vi.hoisted(() => ({
+	boxes: { list: { query: vi.fn() }, watch: { subscribe: vi.fn() } },
 	auth: { confirm: { mutate: vi.fn() } },
 	totp: { status: { query: vi.fn() } },
 	host: { info: { query: vi.fn() } },
@@ -115,6 +117,8 @@ beforeEach(() => {
 	api.storage.mounts.list.query.mockResolvedValue([]);
 	api.jobs.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
 	api.jobs.logTail.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.list.query.mockResolvedValue([LOCAL]);
 	api.backups.destination.query.mockResolvedValue({ kind: "repository" });
 	const schedule = {
 		at: "03:30",

@@ -21,7 +21,11 @@ export type SidebarItem = {
 	trailLabel?: string;
 	/** A state dot (trailing); the item names its state in text for assistive technology. */
 	dot?: StatusKind;
+	/** What the dot says in text, where its kind's own word would be wrong ("Offline", not "Idle"). */
+	dotText?: string;
 	sub?: string;
+	/** Drawn faded: what the row names cannot be reached now. */
+	off?: boolean;
 	/** The leading icon of every row (design rule 1); the map is next to the icon registry in `components/icons.tsx`. */
 	icon?: IconName;
 	/** An avatar, a tile or an OS mark instead of the icon. */

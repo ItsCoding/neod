@@ -1,5 +1,7 @@
 import type { AppRef } from "@neo/shared";
 import { useRef, useSyncExternalStore } from "react";
+import type { SnapTarget } from "./geometry";
+import type { LayoutId } from "./layouts";
 import { DEFAULT_PREFS, type DesktopPrefs, savePrefs } from "./prefs";
 import {
 	type Action,
@@ -8,7 +10,12 @@ import {
 	type OpenInput,
 	reduce,
 } from "./reducer";
-import type { DesktopState, Rect, Win, WinId } from "./types";
+import type { DeskId, DesktopState, Rect, Win, WinId } from "./types";
+import {
+	DEFAULT_WINDOW_OPTIONS,
+	saveWindowOptions,
+	type WindowOptions,
+} from "./window-options";
 
 /** A tiny external store (spec 3.1): read with `useSyncExternalStore` and per-window selectors. */
 export type Store<S, A> = {
@@ -70,13 +77,55 @@ export function createSignal<T>(initial: T): Signal<T> {
 /** Return false to keep the window open (unsaved work); async guards may show a confirm first. */
 export type CloseGuard = () => boolean | Promise<boolean>;
 
-export type DragUi = { dragging: boolean; snap: Rect | null };
+export type DragUi = {
+	dragging: boolean;
+	snap: Rect | null;
+	/** The bar of layouts while a window is moved: open or a closed pill, and the place under the pointer. */
+	bar?: { open: boolean; hit: SnapTarget | null } | null;
+	/** A window or a Dock icon is carried: the Dock shows itself, and `over` is the desktop number under the pointer. */
+	moving?: boolean;
+	over?: DeskId | null;
+};
+
+/** The layout picker of one window; `focus` moves the keyboard into it (opened by key or menu, not by pointing). */
+export type PickerUi = {
+	id: WinId;
+	focus: boolean;
+	hover: boolean;
+	/** What had the keyboard when it opened: someone who was typing there gets it back with the choice. */
+	from: Element | null;
+	/** Opened by keys: Escape goes back to the green button. Right click, holding: into the window. */
+	byKeys: boolean;
+};
+
+/** "Which window goes here?": the layout just used, and the windows that have their place. */
+export type Assist = {
+	layout: LayoutId;
+	placed: readonly WinId[];
+	/** Started by keys: the first card takes the focus. */
+	keyboard: boolean;
+	/** The windows there were; any change of the set ends the offer. */
+	windows: string;
+};
 
 /** Everything the window manager UI needs: the reducer store, transient UI signals and the actions with side effects. */
 export type DesktopController = {
 	store: DesktopStore;
 	/** A drag or resize is running (iframes ignore the pointer) and the snap preview, if any. */
 	drag: Signal<DragUi>;
+	/** The open layout picker, or null. */
+	picker: Signal<PickerUi | null>;
+	/** The running offer of other windows, or null. */
+	assist: Signal<Assist | null>;
+	/** The overview of all desktops is open. */
+	overview: Signal<boolean>;
+	/** A short message of the desktop (a window moved, a desktop closed), shown by the shell. */
+	notify(text: string, action?: { label: string; onClick: () => void }): void;
+	/** Who shows them; the shell sets it. */
+	onNotify?: DesktopController["notify"];
+	/** The window switches kept in this browser. */
+	options: Signal<WindowOptions>;
+	setOptions(next: WindowOptions): void;
 	/** The window that captures the keyboard (every key goes to it, window manager chords included), or null. */
 	capture: Signal<WinId | null>;
 	/** Pinned app refs in Dock order (`builtin:docker`, `svc:<routeId>`, `app:<id>`): the server's `placement.dock`. */
@@ -108,6 +157,7 @@ export function createController(options: {
 	store?: DesktopStore;
 	pins?: readonly string[];
 	prefs?: DesktopPrefs;
+	windowOptions?: WindowOptions;
 	/** Where `setPrefs` persists; none in tests that do not care. */
 	storage?: Pick<Storage, "setItem">;
 	/** Called with every change made through `setPrefs` (not with values that arrive from the server). */
@@ -119,6 +169,17 @@ export function createController(options: {
 	const controller: DesktopController = {
 		store,
 		drag: createSignal<DragUi>({ dragging: false, snap: null }),
+		picker: createSignal<PickerUi | null>(null),
+		assist: createSignal<Assist | null>(null),
+		overview: createSignal(false),
+		notify(text, action) {
+			controller.onNotify?.(text, action);
+		},
+		options: createSignal(options.windowOptions ?? DEFAULT_WINDOW_OPTIONS),
+		setOptions(next) {
+			controller.options.set(next);
+			if (options.storage) saveWindowOptions(options.storage, next);
+		},
 		capture: createSignal<WinId | null>(null),
 		pins: createSignal<readonly string[]>(options.pins ?? []),
 		prefs: createSignal<DesktopPrefs>(options.prefs ?? DEFAULT_PREFS),
@@ -231,7 +292,7 @@ export function useSignal<T>(signal: Signal<T>): T {
 }
 
 const chromeSignature = (win: Win) =>
-	`${win.id}|${win.app}|${win.title}|${win.href ?? ""}|${win.state}|${win.badge ?? ""}|${win.chromeless}`;
+	`${win.id}|${win.desk}|${win.app}|${win.title}|${win.href ?? ""}|${win.state}|${win.badge ?? ""}|${win.chromeless}`;
 
 /**
  * The state as the Dock and the menu bar see it. It changes when windows open, close, minimize, retitle, change page (a
@@ -246,6 +307,8 @@ export function useChromeState(
 		(s) => s,
 		(a, b) =>
 			a.focused === b.focused &&
+			a.desk === b.desk &&
+			sameList(a.desks, b.desks) &&
 			sameList(a.order, b.order) &&
 			sameList(
 				Object.values(a.windows).map(chromeSignature),

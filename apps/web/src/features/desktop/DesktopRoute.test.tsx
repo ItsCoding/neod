@@ -199,6 +199,7 @@ describe("the /desktop route", () => {
 			"Overview",
 			"App Drawer",
 			"Search",
+			"All desktops",
 		]);
 	});
 
@@ -209,7 +210,13 @@ describe("the /desktop route", () => {
 		const names = within(await dock())
 			.getAllByRole("button")
 			.map((b) => b.getAttribute("aria-label"));
-		expect(names).toEqual(["Machines", "Overview", "App Drawer", "Search"]);
+		expect(names).toEqual([
+			"Machines",
+			"Overview",
+			"App Drawer",
+			"Search",
+			"All desktops",
+		]);
 	});
 
 	it("opens the app's start page in a window from the Dock", async () => {
@@ -280,7 +287,13 @@ describe("the /desktop route", () => {
 		const names = within(await dock())
 			.getAllByRole("button")
 			.map((b) => b.getAttribute("aria-label"));
-		expect(names).toEqual(["Machines", "Overview", "App Drawer", "Search"]);
+		expect(names).toEqual([
+			"Machines",
+			"Overview",
+			"App Drawer",
+			"Search",
+			"All desktops",
+		]);
 		await waitFor(() => expect(router.state.location.pathname).toBe("/home"));
 	});
 
@@ -810,6 +823,7 @@ describe("network access", () => {
 			"Overview",
 			"App Drawer",
 			"Search",
+			"All desktops",
 		]);
 	});
 

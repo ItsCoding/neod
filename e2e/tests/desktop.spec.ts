@@ -34,7 +34,7 @@ async function openDesktop(
 		await closeStartWindow(page);
 		await expect
 			.poll(() =>
-				page.evaluate(() => localStorage.getItem("neo-desktop:v1") ?? ""),
+				page.evaluate(() => localStorage.getItem("neo-desktop:v2") ?? ""),
 			)
 			.not.toContain('"app":"home"');
 	}
@@ -145,6 +145,8 @@ test("the desktop shows the menu bar, the Dock with the built-in apps and the st
 		"Overview",
 		"App Drawer",
 		"Search",
+		// with one desktop the switcher is just this button
+		"All desktops",
 	]);
 	// Open at start: the Overview, in one window (the only one).
 	await expect(win(page, "Overview")).toBeVisible();
@@ -532,7 +534,7 @@ test("the menu bar's Window menu lists windows and tiles the focused one", async
 	await openDesktop(page, server);
 	await openApp(page, "Settings");
 	await page.getByRole("button", { name: "Window", exact: true }).click();
-	await page.getByRole("menuitem", { name: /^Tile left/ }).click();
+	await page.getByRole("menuitem", { name: /^Left half/ }).click();
 	await expect(win(page, "Settings")).toHaveAttribute("data-state", "tiled");
 });
 
@@ -687,6 +689,11 @@ test("reload restores the layout: positions, tile, minimized windows and pins", 
 	await expect(win(page, "Settings")).toHaveAttribute("data-state", "tiled");
 	const tiled = await box(win(page, "Settings"));
 	expect(tiled.x).not.toBe(moved.x);
+	// The other windows are offered for the free half; Escape leaves it empty.
+	const offer = page.getByRole("dialog", { name: /^Choose a window/ });
+	await expect(offer).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(offer).toHaveCount(0);
 	await win(page, "Docker").getByRole("button", { name: "Minimize" }).click();
 	await dockItem(page, "Settings").click({ button: "right" });
 	await page.keyboard.press("Escape");
@@ -715,7 +722,7 @@ test("a layout that does not validate is ignored: the desktop starts with the st
 	await firstRunSetup(page, server);
 	await page.evaluate(() =>
 		localStorage.setItem(
-			"neo-desktop:v1",
+			"neo-desktop:v2",
 			'{"v":1,"windows":[{"app":"machines","state":"floating"}]}',
 		),
 	);
@@ -748,7 +755,7 @@ test("keyboard move: the window menu starts Move, the arrow keys move it, Enter 
 	const settings = await openApp(page, "Settings");
 	const before = await box(settings);
 	await settings.getByRole("button", { name: "Window menu" }).click();
-	await page.getByRole("menuitem", { name: "Move" }).click();
+	await page.getByRole("menuitem", { name: "Move", exact: true }).click();
 	await page.keyboard.press("ArrowRight");
 	await page.keyboard.press("Shift+ArrowDown");
 	await page.keyboard.press("Enter");
@@ -1263,11 +1270,9 @@ test("turning snapping off lets a window rest at the edge", async ({
 }) => {
 	await openDesktop(page, server);
 	const settings = await openDesktopSettings(page);
-	await settings
-		.getByRole("switch", { name: "Snap windows to the screen edges" })
-		.press("Space");
+	await settings.getByRole("switch", { name: "Snap windows" }).press("Space");
 	await expect(
-		settings.getByRole("switch", { name: "Snap windows to the screen edges" }),
+		settings.getByRole("switch", { name: "Snap windows" }),
 	).not.toBeChecked();
 
 	const area = await workArea(page);

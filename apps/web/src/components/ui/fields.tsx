@@ -148,7 +148,7 @@ export function Switch({
 	...props
 }: Omit<ComponentProps<"input">, "type" | "role"> & {
 	label?: string;
-	desc?: string;
+	desc?: ReactNode;
 }) {
 	const sw = (
 		<label className={clsx("switch", className)}>
