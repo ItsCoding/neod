@@ -366,6 +366,14 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	let manifest: { key: string; data: Manifest; dirty: boolean } | null = null;
 	/** Pages whose last attempt did not answer in time: they go after all others in the next run. */
 	const late = new Set<string>();
+	/**
+	 * What a run was putting where for a page, until the list says so. A write or a move that did not answer can land after
+	 * its run ended: without this no list would name that file, and a later delete or rename would leave it behind.
+	 */
+	const unsure = new Map<
+		string,
+		{ storage: string; path: string; hash: string }
+	>();
 	/** Pages whose content cannot be written as a backup (too deep, too large): reported by `status`, not retried by the backoff. */
 	const skipped = new Map<string, string>();
 	/**
@@ -756,6 +764,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		): Promise<void> => {
 			await stillHere();
 			data.notes[id] = entry;
+			unsure.delete(id);
 			loaded.dirty = true;
 		};
 		if (reconcile) {
@@ -779,7 +788,11 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		const keysOf = (id: string): string[] => {
 			// by path too: a late rename or unlink must not hit the file of another page that took the name
 			const keys = [id];
-			for (const path of [data.notes[id]?.path, paths.get(id)?.join("/")])
+			for (const path of [
+				data.notes[id]?.path,
+				paths.get(id)?.join("/"),
+				unsure.get(id)?.path,
+			])
 				if (path !== undefined) keys.push(path.toLowerCase());
 			return keys;
 		};
@@ -829,6 +842,36 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		/** One pass over the pages `member` picks: first those that are gone, then the moved ones, then the writes. */
 		async function pass(member: (id: string) => boolean) {
 			const toWrite = new Set<string>();
+
+			// what an earlier run was putting in place when it failed: where it did arrive, the list takes it, so it counts as ours
+			for (const [id, { storage, path, hash }] of unsure) {
+				if (storage !== loaded.key || !member(id) || !begin(id)) continue;
+				try {
+					const segs = path.split("/");
+					const dirs = segs.slice(0, -1);
+					const name = segs[segs.length - 1] as string;
+					const dir = await existingDir(root, dirs);
+					if (
+						dir === null ||
+						(await holds(joinInside(dir, name), hash)) !== "yes"
+					) {
+						unsure.delete(id);
+						continue;
+					}
+					const old = data.notes[id];
+					if (old && isLegacy(old.path))
+						await retireLegacy(
+							root,
+							old,
+							{ dirs, name, hash },
+							stamp,
+							prunes,
+						);
+					await record(id, { path, hash });
+				} catch (error) {
+					await failed(id, error);
+				}
+			}
 
 			// notes that are gone: remove the file the manifest names (and only that)
 			for (const id of ids.filter(member)) {
@@ -928,9 +971,11 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 					const target = joinInside(dir, move.to[move.to.length - 1] as string);
 					if (await exists(target))
 						throw new Error("Another file is already where this note belongs");
-					await io(rename(move.tmp, target));
 					const { hash } = data.notes[move.id] as { hash: string };
-					await record(move.id, { path: move.to.join("/"), hash });
+					const to = move.to.join("/");
+					unsure.set(move.id, { storage: loaded.key, path: to, hash });
+					await io(rename(move.tmp, target));
+					await record(move.id, { path: to, hash });
 					prunes.push(move.from.split("/").slice(0, -1));
 					toWrite.add(move.id);
 				} catch (error) {
@@ -1018,6 +1063,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 							else await moveAside(root, dirs, name, stamp);
 						}
 					}
+					unsure.set(id, { storage: loaded.key, path: pathText, hash });
 					if (!skipWrite) await atomicWrite(root, dirs, name, text);
 					// The copy of an older build goes only once the JSON exists; if that fails the manifest keeps naming it and the next run retries.
 					if (entry && isLegacy(entry.path))

@@ -375,6 +375,73 @@ describe("a page that did not answer", () => {
 	});
 });
 
+describe("a write that lands after its run ended", () => {
+	const firstWrite = async () => {
+		nodes = [page(1), page(2)];
+		return make();
+	};
+	const changedPage = async () => {
+		nodes = [page(1), page(2)];
+		const w = await backedUp();
+		bodies.set(id(1), "edited");
+		return w;
+	};
+	const movedPage = async () => {
+		nodes = [page(1), page(2)];
+		const w = await backedUp();
+		rename(1, "Moved");
+		return w;
+	};
+
+	describe.each([
+		["a first write", firstWrite, "Page 1.json"],
+		["a write over the old copy", changedPage, "Page 1.json"],
+		["the last step of a move", movedPage, "Moved.json"],
+	])("%s", (_what, setup, file) => {
+		/** The rename that puts `file` in place is held back until the run is over. */
+		async function late() {
+			const w = await setup();
+			let out: (() => Promise<void>) | undefined;
+			share.fault = (call) => {
+				if (out || call.op !== "rename" || call.to !== join(root, file))
+					return undefined;
+				const h = held(call);
+				out = h.release;
+				return h.promise;
+			};
+			ask(w, 1);
+			await run(w);
+			expect(w.status().pending).toBe(1);
+			return { w, land: async () => await out?.() };
+		}
+
+		test("the page is deleted for good: the file goes with it", async () => {
+			const { w, land } = await late();
+			remove(1);
+			ask(w, 1);
+			// still out: waited for, not forgotten
+			await run(w);
+			expect(w.status().pending).toBe(1);
+			await land();
+			await run(w);
+			expect(live()).not.toContain(file);
+			expect(manifest()).not.toContain(id(1));
+			expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+		});
+
+		test("the page is renamed: only the new name stays", async () => {
+			const { w, land } = await late();
+			rename(1, "Last");
+			ask(w, 1);
+			await land();
+			await run(w);
+			expect(live().filter((f) => f !== "Page 2.json")).toEqual(["Last.json"]);
+			expect(files().filter((f) => f.startsWith(".orphaned/"))).toEqual([]);
+			expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+		});
+	});
+});
+
 describe("the message names the page", () => {
 	test("a call that did not answer, and then waiting for it: the title is in front, with what helps", async () => {
 		nodes = [page(1, "Shopping"), page(2)];
