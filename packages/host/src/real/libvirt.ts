@@ -4,7 +4,11 @@ import { DisplayName, NeoError, type Preset } from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
 import { execFileResult, spawnStream } from "../exec.js";
 import { createBackup } from "../libvirt/backup.js";
-import { LAYER_HEAD_BYTES } from "../libvirt/backup-layer.js";
+import {
+	LAYER_HEAD_BYTES,
+	onBackupLayer,
+	retireOnLayer,
+} from "../libvirt/backup-layer.js";
 import { createBackupSnapshot } from "../libvirt/backup-snapshot.js";
 import { createConsole } from "../libvirt/console.js";
 import { createDomains, domainRef, toDetail } from "../libvirt/domains.js";
@@ -371,6 +375,10 @@ export function createRealVm(
 						`${name} has snapshots; delete them first`,
 					);
 				const xml = await virsh.run(["dumpxml", "--domain", ref, "--inactive"]);
+				// A layer is named by this definition alone: without it the machine would be put back on its disks as they were
+				// before the backup, and nobody would merge what was written since.
+				if (onBackupLayer(parseDomainXml(xml).disks))
+					throw new NeoError("CONFLICT", retireOnLayer(name));
 				// What libvirt keeps with the definition stays: the UEFI variables and the TPM state (and the disks, which undefine never
 				// touches). Defining the XML again finds them where the definition says.
 				await virsh.run([

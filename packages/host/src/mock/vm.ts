@@ -30,7 +30,7 @@ import {
 	SnapshotName,
 	type SnapshotSupport,
 } from "@neo/shared";
-import { keptOnLayer } from "../libvirt/backup-layer.js";
+import { keptOnLayer, retireOnLayer } from "../libvirt/backup-layer.js";
 import {
 	firmwareHoldersOf,
 	holdersIn,
@@ -1488,6 +1488,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw conflict(`${name} must be shut down before it is taken over`);
 			if (r.snapshots.length > 0)
 				throw conflict(`${name} has snapshots; delete them first`);
+			if (r.backup) throw conflict(retireOnLayer(name));
 			const xml = xmlOf(r);
 			// like the real driver: the definition goes, the disks stay (and so would the UEFI variables and the TPM state)
 			machines.delete(name);

@@ -2096,7 +2096,7 @@ export function runVmContract(
 					);
 				}, 300_000);
 
-				test("a machine on a layer keeps it: it is not removed, and not deleted with its disks kept", async () => {
+				test("a machine on a layer keeps it: it is not removed, not deleted with its disks kept, and not retired", async () => {
 					const n = contractName("bkkeep");
 					await fx.scratch(n, { running: true });
 					const made = await driver.beginBackupSnapshot(n, ID, ["vda"]);
@@ -2110,6 +2110,9 @@ export function runVmContract(
 						driver.deleteMachine(n, { deleteDisks: false }),
 						"CONFLICT",
 					);
+					// nor taken out of libvirt: its definition is the only one that names the layer
+					await rejectsWith(driver.retire(n), "CONFLICT");
+					expect(await driver.get(n)).not.toBeNull();
 					expect(await layersOf(n)).toEqual([layer]);
 					expect(await driver.endBackupSnapshot(n, ID)).toBe("merged");
 				}, 300_000);

@@ -12,7 +12,7 @@ import {
 import { XMLParser } from "fast-xml-parser";
 import { spawnStream } from "../exec.js";
 import type { PoolInfo, SpawnStream, VmDriver, VolumeInfo } from "../ports.js";
-import { keptOnLayer } from "./backup-layer.js";
+import { keptOnLayer, onBackupLayer } from "./backup-layer.js";
 import { type Domains, domainRef } from "./domains.js";
 import { virshError } from "./errors.js";
 import { POOL_DIRS, parseDomainXml } from "./parse.js";
@@ -786,12 +786,8 @@ export function createStorage(
 						? []
 						: parseDomainXml(await virsh.run(["dumpxml", "--domain", ref]))
 								.disks;
-				const onLayer = [...live, ...inactive.disks].some((d) =>
-					[d.path, d.volume ?? "", ...d.backing].some((file) =>
-						file.includes(".neo-bk-"),
-					),
-				);
-				if (onLayer) throw new NeoError("CONFLICT", keptOnLayer(name));
+				if (onBackupLayer([...live, ...inactive.disks]))
+					throw new NeoError("CONFLICT", keptOnLayer(name));
 			}
 			if (state !== "stopped") await virsh.run(["destroy", "--domain", ref]);
 			// L5: the real delete takes the NVRAM, the vTPM, the snapshot metadata and a managed save with it.

@@ -34,6 +34,20 @@ export const MERGE_URI = "urn:neod:backup-merge";
 export const keptOnLayer = (name: string): string =>
 	`${name} still runs on the working layer of a backup, so its disks are not complete without it. neod merges it first: try again in a few minutes, or delete the machine together with its disks`;
 
+/** Why the definition of a machine that sits on a layer is not removed: nothing else names the layer. */
+export const retireOnLayer = (name: string): string =>
+	`${name} still runs on the working layer of a backup, so its definition is not removed. neod merges it first: try again in a few minutes`;
+
+/** Whether one of these disks of a definition is a backup's layer, or leans on one. */
+export const onBackupLayer = (
+	disks: { path: string; volume: string | null; backing: string[] }[],
+): boolean =>
+	disks.some((d) =>
+		[d.path, d.volume ?? "", ...d.backing].some((file) =>
+			file.includes(".neo-bk-"),
+		),
+	);
+
 /** How much of a layer is read to see whether anything was written into it (the L1 table of a layer lies near its start). */
 export const LAYER_HEAD_BYTES = 4 * 1024 * 1024;
 
