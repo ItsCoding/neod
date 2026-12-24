@@ -708,6 +708,26 @@ describe("public hostnames", () => {
 		});
 		expect(await svc.test(view.id)).toMatchObject({ ok: false, status: null });
 	});
+
+	test.each([
+		["https://team.cloudflareaccess.com/cdn-cgi/access/login/x", true],
+		["https://team.cloudflareaccess.com.example.com/login", false],
+		["http://team.cloudflareaccess.com/cdn-cgi/access/login/x", false],
+		["/login", false],
+	])(
+		"test() says whether the answer %s sends the visitor to Cloudflare's sign-in",
+		async (location, signIn) => {
+			const view = await svc.addHostname("blog", spec("blog"));
+			svc = build({
+				fetch: (async () =>
+					new Response(null, {
+						status: 302,
+						headers: { location },
+					})) as typeof fetch,
+			});
+			expect((await svc.test(view.id)).accessSignIn === true).toBe(signIn);
+		},
+	);
 });
 
 describe("public names of machines", () => {

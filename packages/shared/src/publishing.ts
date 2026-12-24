@@ -103,6 +103,8 @@ export const PublicHostname = HostnameSpec.extend({
 	enabled: z.boolean(),
 	/** Set (to true) for a name behind Cloudflare Access whose app is told who signed in. */
 	tellApp: z.boolean().optional(),
+	/** With `tellApp`: the audience of the passes for this name (`aud`), which the app is set up with. */
+	clientId: z.string().optional(),
 	/** With `tellApp`: why the app is not opened at this name for now. */
 	held: z.enum(["direct-port", "unconfirmed"]).optional(),
 	dns: z.enum(["ok", "missing", "conflict", "pending", "error"]),
@@ -298,5 +300,7 @@ export const HostnameTestResult = z.object({
 	status: z.number().int().nullable(),
 	ms: z.number().int().nullable(),
 	error: z.string().nullable(),
+	/** Set (to true) when the answer sends the visitor to Cloudflare's sign-in. */
+	accessSignIn: z.boolean().optional(),
 });
 export type HostnameTestResult = z.infer<typeof HostnameTestResult>;

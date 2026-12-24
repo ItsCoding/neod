@@ -24,6 +24,7 @@ import {
 import { and, eq } from "drizzle-orm";
 import {
 	createAccessAudiences,
+	publicAudience,
 	publicName,
 } from "../app-login/public-names.js";
 import {
@@ -1129,7 +1130,18 @@ export class CloudflareService {
 		row: HostRow,
 		extra: Parameters<typeof rowView>[1],
 	): PublicHostname {
-		return { ...rowView(row, extra), ...toldFields(this.o.db, row) };
+		const told = toldFields(this.o.db, row);
+		const clientId = told.tellApp
+			? publicAudience(this.o.db, this.o.gateway?.routes?.() ?? [], {
+					...stateOfRow(this.o.db, row),
+					id: row.id,
+				})
+			: null;
+		return {
+			...rowView(row, extra),
+			...told,
+			...(clientId ? { clientId } : {}),
+		};
 	}
 
 	/** What may stand beside what (`app-login/public-rules.ts`), before anything is written. */
@@ -1658,6 +1670,7 @@ export class CloudflareService {
 		const started = this.o.clock();
 		let status: number | null = null;
 		let error: string | null = null;
+		let accessSignIn = false;
 		try {
 			const response = await (this.o.fetch ?? fetch)(
 				`https://${row.hostname}/`,
@@ -1668,6 +1681,7 @@ export class CloudflareService {
 				},
 			);
 			status = response.status;
+			accessSignIn = isAccessSignIn(status, response.headers.get("location"));
 			await response.body?.cancel();
 		} catch (e) {
 			error =
@@ -1681,7 +1695,13 @@ export class CloudflareService {
 		this.setRow(id, {
 			lastCheck: { at: this.o.clock(), status, ms, ok, error },
 		});
-		return { ok, status, ms, error };
+		return {
+			ok,
+			status,
+			ms,
+			error,
+			...(accessSignIn ? { accessSignIn } : {}),
+		};
 	}
 
 	// ---- hooks hostname (owner decision 3) ----
@@ -2595,6 +2615,15 @@ async function undoApp(
 	appId: string | null,
 ): Promise<void> {
 	if (appId) await access.removeApp(d.access, appId);
+}
+
+/** A redirect to a team's Cloudflare Access: what a visitor who is not signed in gets at a name behind it. */
+function isAccessSignIn(status: number, location: string | null): boolean {
+	if (status < 300 || status > 399 || !location) return false;
+	const to = URL.parse(location);
+	return (
+		to?.protocol === "https:" && to.hostname.endsWith(".cloudflareaccess.com")
+	);
 }
 
 /**

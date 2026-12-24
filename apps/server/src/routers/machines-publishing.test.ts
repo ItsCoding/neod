@@ -282,6 +282,20 @@ describe("machines.hostnames", () => {
 		expect(db.select().from(publicHostname).all()).toEqual([]);
 	});
 
+	test("a name that tells the app is listed with the audience of its passes, another is not", async () => {
+		const [added] = await caller().machines.hostnames.add(ADD);
+		const id = added?.id ?? "";
+		const list = () => caller().machines.hostnames.list({ name: "ha" });
+		expect((await list())[0]).not.toHaveProperty("clientId");
+		db.insert(appPublic)
+			.values({ hostnameId: id, tellApp: true, passAudience: "a".repeat(32) })
+			.run();
+		expect((await list())[0]).toMatchObject({
+			tellApp: true,
+			clientId: "a".repeat(32),
+		});
+	});
+
 	test("add needs no web address: the name is saved with its own target, pinned to the machine's address", async () => {
 		const names = await caller().machines.hostnames.add(ADD);
 		expect(names).toHaveLength(1);
