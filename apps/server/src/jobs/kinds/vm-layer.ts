@@ -71,7 +71,7 @@ const MERGE_AGAIN_MS = 30_000;
 const STOP_GRACE_MS = 60_000;
 const MARKER = ".neo-bk-";
 const POOL_BUSY =
-	"Another copy runs in the machine storage of this computer, so no layer was made. Try again when it is done";
+	"The machine storage of this computer could not be refreshed (is another copy running?), so no layer was made. Try again when it is done";
 
 const UNSIZED =
 	"The room in the machine storage could not be looked at on this computer; no layer was made";
@@ -255,12 +255,21 @@ export async function keepLayer(
 	 */
 	let wholly: boolean | null = null;
 
+	/**
+	 * The bases and layers this unit made, known from the snapshot on: a layer the pool does not list and that was never written
+	 * down (merged back at once) is still locked with its base by every try to merge it.
+	 */
+	let made: string[] = [];
+	/** A stop gives up the wait for the pool too: the merge is done by then, only the file of the layer stays. */
+	const giveUp = () => tooLate(clock.now());
+
 	/** Merges this run's layers, with the layers locked too: nothing removes or writes one meanwhile. */
 	const merge = (waitMs: number) =>
 		withMachine(waitMs, async (claim, acts) => {
 			await sameMachine();
 			const listed = await vm.backupLayerVolumes().catch(() => []);
 			await claim([
+				...made,
 				...(state.disks?.flatMap((d) => [d.base, d.overlay]) ?? []),
 				...listed
 					.map((v) => v.volume)
@@ -275,6 +284,7 @@ export async function keepLayer(
 					judged: (whole) => {
 						wholly ??= whole;
 					},
+					giveUp,
 				},
 			);
 		});
@@ -361,7 +371,10 @@ export async function keepLayer(
 					}),
 				);
 				// a layer made while the pool cannot be refreshed would be a file it does not know
-				await vm.volumes("neo-vms").catch(() => {
+				await vm.volumes("neo-vms").catch((error: unknown) => {
+					say(
+						`the machine storage could not be refreshed: ${error instanceof Error ? error.message : "?"}`,
+					);
 					throw new NeoError("CONFLICT", POOL_BUSY);
 				});
 				const free = await deps.freeBytes();
@@ -379,20 +392,30 @@ export async function keepLayer(
 					throw new NeoError("CONFLICT", "The layer's unit was stopped");
 				asked = true;
 				acts();
-				const made = await vm.beginBackupSnapshot(name, run, targets);
-				const listed = await vm.backupLayerVolumes().catch(() => []);
+				const snapshot = await vm.beginBackupSnapshot(name, run, targets);
+				made = snapshot.disks.flatMap((d) => [d.base, d.overlay]);
+				const listed = await vm
+					.backupLayerVolumes()
+					.catch((error: unknown) => {
+						say(
+							`the layers could not be listed: ${error instanceof Error ? error.message : "?"}`,
+						);
+						return [];
+					});
 				// a copy started just now, so the pool does not know the file: nobody would hold its base. Merged here, under the locks
 				if (
-					made.disks.some((d) => !listed.some((v) => v.volume === d.overlay))
+					snapshot.disks.some(
+						(d) => !listed.some((v) => v.volume === d.overlay),
+					)
 				) {
-					await vm.endBackupSnapshot(name, run, targets);
+					await vm.endBackupSnapshot(name, run, targets, { giveUp });
 					asked = false;
 					throw new NeoError("CONFLICT", POOL_BUSY);
 				}
 				await deps.point?.("snapshot");
 				return save({
 					phase: "held",
-					disks: made.disks.map(({ target, base, overlay }) => ({
+					disks: snapshot.disks.map(({ target, base, overlay }) => ({
 						target,
 						base,
 						overlay,

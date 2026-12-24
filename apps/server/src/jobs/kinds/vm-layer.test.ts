@@ -14,7 +14,11 @@ import {
 	writeLayerState,
 } from "../../agent/layer-files.js";
 import { addMachine, emptyMockVm } from "../../agent/test-rig.js";
-import { memoryLocks, type VolumeLocks } from "../../agent/volume-locks.js";
+import {
+	memoryLocks,
+	type VolumeLocks,
+	volumeKey,
+} from "../../agent/volume-locks.js";
 import {
 	keepLayer,
 	LEASE_MS,
@@ -366,6 +370,68 @@ describe("how a held layer ends", () => {
 			expect(await onDisk()).toBe(BASE);
 			expect(await volumes()).toEqual([BASE]);
 		});
+
+		// the pool does not list the layer and nothing is written down yet: only the unit knows which two files hold the machine
+		test("a merge of such a layer that fails is tried again with base and layer locked", async () => {
+			const d = deps();
+			const claimed: string[] = [];
+			let tries = 0;
+			await keep({
+				...d,
+				locks: {
+					hold: (keys, work) =>
+						locks.hold(keys, (take) =>
+							work((more) => {
+								claimed.push(...more);
+								return take(more);
+							}),
+						),
+				},
+				vm: {
+					...d.vm,
+					backupLayerVolumes: async () => [],
+					endBackupSnapshot: async (...args) => {
+						tries += 1;
+						if (tries > 1) return await vm.endBackupSnapshot(...args);
+						claimed.length = 0;
+						throw new NeoError("INTERNAL", "libvirtd is restarting");
+					},
+				},
+			});
+			expect(tries).toBe(2);
+			expect(claimed).toEqual(
+				expect.arrayContaining([
+					volumeKey("neo-vms", BASE),
+					volumeKey("neo-vms", LAYER),
+				]),
+			);
+		});
+
+		test("the cause of a listing that failed is written to the log, and the words do not claim to know it", async () => {
+			const state = await keep(busy(() => true));
+			expect(state.message).toMatch(/could not be refreshed/);
+			expect(state.message).toMatch(/is another copy running\?/i);
+			expect(log.join("\n")).toContain("asynchronous jobs running");
+		});
+	});
+
+	test("after a stop the wait for the pool to learn of a merged file is given up", async () => {
+		let giveUp: (() => boolean) | undefined;
+		const d = deps();
+		clock.at(3_000, () => stop.abort());
+		await keep({
+			...d,
+			vm: {
+				...d.vm,
+				endBackupSnapshot: async (name, id, targets, opts) => {
+					giveUp = opts?.giveUp;
+					return await vm.endBackupSnapshot(name, id, targets, opts);
+				},
+			},
+		});
+		expect(giveUp?.()).toBe(false);
+		await clock.sleep(61_000);
+		expect(giveUp?.()).toBe(true);
 	});
 
 	describe("only a try that can work is repeated", () => {
