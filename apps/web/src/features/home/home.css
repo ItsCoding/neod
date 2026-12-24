@@ -1122,3 +1122,9 @@
 	font-weight: 500;
 	color: var(--fg);
 }
+/* the other box a stack is on, after its name */
+.hm-rbox {
+	color: var(--fg-3);
+	font-size: 11px;
+	white-space: nowrap;
+}

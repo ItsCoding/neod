@@ -2,6 +2,11 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { stack } from "@/features/docker/test-fixtures";
+import {
+	LOCAL,
+	SECOND,
+} from "@/features/settings/boxes/hardware/test-fixtures";
 import { renderNative } from "@/test/render-native";
 import { item, NOW, point, run, strip, summary } from "./test-fixtures";
 
@@ -11,6 +16,8 @@ const api = vi.hoisted(() => ({
 	host: { info: { query: vi.fn() } },
 	storage: { mounts: { list: { query: vi.fn() } } },
 	machines: { get: { query: vi.fn() } },
+	boxes: { list: { query: vi.fn() }, watch: { subscribe: vi.fn() } },
+	stacks: { list: { query: vi.fn() }, watch: { subscribe: vi.fn() } },
 	jobs: { watch: { subscribe: vi.fn() }, logTail: { subscribe: vi.fn() } },
 	backups: {
 		icloud: { view: { query: vi.fn() } },
@@ -84,6 +91,10 @@ beforeEach(() => {
 	});
 	api.storage.mounts.list.query.mockResolvedValue([]);
 	api.jobs.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.stacks.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.list.query.mockResolvedValue([LOCAL]);
+	api.stacks.list.query.mockResolvedValue([]);
 	api.backups.items.list.query.mockResolvedValue(ITEMS);
 	api.backups.items.get.query.mockImplementation(
 		async ({ id }: { id: string }) => ITEMS.find((i) => i.id === id),
@@ -1238,5 +1249,44 @@ describe("a note on a single backup", () => {
 		expect(
 			await screen.findByRole("button", { name: "Add note…" }),
 		).toBeTruthy();
+	});
+});
+
+describe("apps on another box", () => {
+	const features = [...FEATURES, "docker"] as const;
+	const stacks = [
+		stack({ name: "media" }),
+		stack({ name: "notes", box: SECOND.id, notBackedUp: true }),
+	];
+	const open = async () => {
+		renderNative("/backups", { device: "desktop", features });
+		const win = await screen.findByRole("region", { name: "Backups" });
+		await within(win).findByRole("region", { name: "Protected" });
+		return win;
+	};
+
+	it("are listed as not covered yet, without attention", async () => {
+		api.boxes.list.query.mockResolvedValue([LOCAL, SECOND]);
+		api.stacks.list.query.mockResolvedValue(stacks);
+		const win = await open();
+		const section = await within(win).findByRole("region", {
+			name: "Not covered yet",
+		});
+		expect(section.textContent).toContain(
+			"Apps on box-2 are not backed up yet. Their settings are kept on neo-host; the data in their volumes is not.",
+		);
+		expect(within(section).getByRole("link", { name: "notes" })).toBeTruthy();
+		expect(within(section).queryByText("media")).toBeNull();
+		expect(
+			rowNames(within(win).getByRole("region", { name: "Needs attention" })),
+		).toEqual(["neo", "vm-1", "stack-s2"]);
+	});
+
+	it("are not asked for with one box", async () => {
+		const win = await open();
+		await waitFor(() => expect(api.boxes.list.query).toHaveBeenCalled());
+		expect(
+			within(win).queryByRole("region", { name: "Not covered yet" }),
+		).toBeNull();
 	});
 });
