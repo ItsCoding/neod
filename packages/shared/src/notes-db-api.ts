@@ -308,6 +308,11 @@ export interface NotesDbApplied {
 	schema?: DbSchema;
 	/** Too many entries changed to send them: `entries` is empty, read anew. */
 	reload?: true;
+	/**
+	 * Only with `undo` or a restore: so many values of entries are not shown any more (their column or choice went). The
+	 * history keeps the columns as they were, and restoring those shows them again.
+	 */
+	hidden?: number;
 }
 
 /**

@@ -209,6 +209,104 @@ describe("kept columns and views", () => {
 		expect(await t.dbs.get({ id })).toEqual(before);
 	});
 
+	test("an undo says how many values it put away, and the version kept first brings them back", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const undo = (commands: DbCommand[]) =>
+			t.dbs.change({ id, commandId: cid(), commands, undo: true });
+		const back = async () => {
+			const [newest] = await list(t, id);
+			expect(newest).toMatchObject({ reason: "deletion" });
+			await t.dbs.history.restoreVersion({
+				id,
+				versionId: newest?.id as string,
+				commandId: cid(),
+			});
+		};
+
+		// a column that was added, and typed into since
+		const def = { id: nid(), name: "New", type: "text" };
+		const added = await t.apply(id, { op: "column.add", column: def });
+		const one = await t.add(id, "One", { values: { [def.id]: "typed" } });
+		const two = await t.add(id, "Two", { values: { [def.id]: "too" } });
+		await t.add(id, "Three");
+		await t.apply(id, { op: "entry.delete", entry: two, at: 0 });
+		t.app.clock.now += MINUTE;
+		const undone = await undo(added.inverses);
+		// a deleted entry is not on the screen
+		expect(undone.hidden).toBe(1);
+		await back();
+		expect((await t.read(id, one)).values).toEqual({ [def.id]: "typed" });
+
+		// a change of type: what still says the same is not put away
+		const plan = await t.dbs.planType({
+			id,
+			columnId: def.id,
+			to: { type: "choice" },
+		});
+		const changed = await t.apply(id, {
+			op: "column.changeType",
+			column: def.id,
+			to: plan.to,
+		});
+		expect(changed.hidden).toBeUndefined();
+		const plain = await undo(changed.inverses);
+		expect(plain.hidden).toBeUndefined();
+		const redone = await undo(plain.inverses);
+		expect(redone.hidden).toBeUndefined();
+		const other = plan.to.options?.find((o) => o.name === "too")?.id as string;
+		await t.apply(id, {
+			op: "entry.set",
+			entry: one,
+			column: plan.to.id,
+			value: other,
+		});
+		t.app.clock.now += MINUTE;
+		expect((await undo(redone.inverses)).hidden).toBe(1);
+		await back();
+		expect((await t.read(id, one)).values[plan.to.id]).toBe(other);
+
+		// a choice that was added, and picked since
+		const green = { id: nid(), name: "Green", colour: "green" as const };
+		const option = await t.apply(id, {
+			op: "option.add",
+			column: plan.to.id,
+			option: green,
+		});
+		await t.apply(id, {
+			op: "entry.set",
+			entry: one,
+			column: plan.to.id,
+			value: green.id,
+		});
+		t.app.clock.now += MINUTE;
+		expect((await undo(option.inverses)).hidden).toBe(1);
+		await back();
+		expect((await t.schemaOf(id)).columns[0]?.options).toContainEqual(green);
+
+		// deleting on purpose is asked about before, and says nothing
+		const deleted = await t.apply(id, {
+			op: "column.delete",
+			column: plan.to.id,
+		});
+		expect(deleted.hidden).toBeUndefined();
+	});
+
+	test("restoring a version says how many values it put away", async () => {
+		const t = await setup();
+		const id = await t.make();
+		await t.column(id, "text", "a");
+		const before = await t.dbs.history.keepVersion({ id, name: "Before" });
+		const b = await t.column(id, "text", "b");
+		await t.add(id, "One", { values: { [b]: "x" } });
+		const restored = await t.dbs.history.restoreVersion({
+			id,
+			versionId: before.id,
+			commandId: cid(),
+		});
+		expect(restored.hidden).toBe(1);
+	});
+
 	test("are kept at most once per interval for other changes, also after a restart", async () => {
 		const t = await setup();
 		const id = await t.make();

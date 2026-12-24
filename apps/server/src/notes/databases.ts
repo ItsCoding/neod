@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	applyAll,
+	convertValue,
 	type DbCommand,
 	type DbContext,
 	type DbEntry,
@@ -36,6 +37,7 @@ import {
 	parseDbCommands,
 	planTypeChange,
 	queryEntries,
+	sameJson,
 	searchable,
 	sumColumn,
 	valueText,
@@ -191,6 +193,55 @@ function takesAway(before: DbSchema, after: DbSchema): boolean {
 			);
 		})
 	);
+}
+
+/**
+ * How many values that could be seen in entries under `before` cannot be seen under `after`: those of a column or a choice
+ * that is gone, unless a column that came in its place says the same.
+ */
+function hiddenValues(
+	before: DbSchema,
+	after: DbSchema,
+	entries: Iterable<DbEntry>,
+): number {
+	const now = new Map(after.columns.map((c) => [c.id, c]));
+	const had = new Set(before.columns.map((c) => c.id));
+	const added = after.columns.filter((c) => !had.has(c.id));
+	const removed = before.columns.filter((c) => !now.has(c.id));
+	const dropped = before.columns.flatMap((column) => {
+		const next = now.get(column.id);
+		if (!next) return [];
+		const kept = new Set((next.options ?? []).map((o) => o.id));
+		const ids = (column.options ?? [])
+			.map((o) => o.id)
+			.filter((id) => !kept.has(id));
+		return ids.length
+			? [{ column: column.id, ids: new Set<unknown>(ids) }]
+			: [];
+	});
+	let hidden = 0;
+	for (const entry of entries) {
+		if (entry.deletedAt !== null) continue;
+		for (const column of removed) {
+			const value = entry.values[column.id];
+			if (value === undefined) continue;
+			const carried = added.some((to) => {
+				const same = convertValue(column, to, value);
+				return (
+					!same.lost &&
+					same.value !== undefined &&
+					sameJson(entry.values[to.id], same.value)
+				);
+			});
+			if (!carried) hidden++;
+		}
+		for (const { column, ids } of dropped) {
+			const value = entry.values[column];
+			if ((Array.isArray(value) ? value : [value]).some((id) => ids.has(id)))
+				hidden++;
+		}
+	}
+	return hidden;
 }
 
 /** A database as it is in the tables. */
@@ -767,6 +818,15 @@ export function createNoteDatabases(deps: {
 					device,
 				)
 			: undefined;
+		// An undo or a restore can put away what was typed since; the version just kept brings it back.
+		if ((undo || restore) && touched.schema) {
+			const hidden = hiddenValues(
+				loaded.schema,
+				state.schema,
+				[...loaded.entries.values()].map((e) => state.entries.get(e.id) ?? e),
+			);
+			if (hidden > 0) answer = { ...answer, hidden };
+		}
 		if (restore)
 			// Undone by restoring `keptId`: the columns do not travel back and forth.
 			answer = {
