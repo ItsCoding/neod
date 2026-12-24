@@ -343,6 +343,8 @@ the change. A change made with the command line is loaded within a minute.
 Such an app may take a request without a name for its owner's. So these take your password too, as `tell off` does, and
 an API token or the Assistant cannot make them: removing a told name or pointing it at another service, port or machine,
 and adding, switching on or pointing beside it a name that is not told (in the calls: `widen: true`).
+"Beside" means the same service and port. A service that also answers on a second port can be given a name there that
+does not tell the app, behind Access or, where no address asks for sign-in at that port, for anyone, and nothing is asked.
 
 With the feature switched off, names that do not tell the app behave as before. A name that does is closed until you switch
 the feature on again or end it with `tell off`.
