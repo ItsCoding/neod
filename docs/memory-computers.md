@@ -28,6 +28,17 @@ and an access of the machine's own while Memory is on.
 
 The plugin a computer gets from this command only holds the memory part: it has no hooks for events or approvals.
 
+## What Claude Code gets from neod
+
+In a project with a Yes (or Only facts), the plugin also gives Claude Code:
+
+- at a session's start, up to 4,000 characters of what you said or wrote about the project,
+- the tools `memory_search`, `memory_read`, `memory_remember` and `memory_project`,
+- the command `/neo-remember <text>`, which keeps one thing for the project.
+
+A computer sees what it sent itself. What other computers sent to the same project it sees only after you allowed it under
+Computers ([Computers](memory.md#computers)).
+
 ## Newer versions
 
 Claude Code does not update plugins of other sources by itself. Either switch updates on (`/plugin`, Marketplaces, `neo-os`),

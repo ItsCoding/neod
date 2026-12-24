@@ -3,12 +3,15 @@ import {
 	type MemoryViewRow,
 	NeoError,
 } from "@neo/shared";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, gte, sql } from "drizzle-orm";
 import { costMicros } from "../../assistant/usage.js";
 import type { Db } from "../../db/open.js";
 import {
+	assistantChat,
 	memoryAnswer,
+	memoryChatDraw,
 	memoryDraw,
+	memoryGrant,
 	memoryPending,
 	memoryProject,
 	memorySession,
@@ -16,7 +19,9 @@ import {
 import { MemoryLater } from "../errors.js";
 import type { Facts } from "../facts/store.js";
 import type { RawStore } from "../raw-store.js";
+import { othersIn } from "../search.js";
 import { type Accepted, acceptDrawn } from "./accept.js";
+import { chatRows } from "./chats.js";
 import { drawCalls } from "./input.js";
 import { charsOf, type DrawModel, worstCaseMicros } from "./model.js";
 import type { Pending, PendingSession } from "./pending.js";
@@ -32,7 +37,7 @@ export const QUIET_MS = 20 * 60_000;
 const ROUND_MS = 60_000;
 /** After the first, second and third failure; after the fourth the session is set aside. */
 const RETRY_MS = [5 * 60_000, 60 * 60_000, 6 * 60 * 60_000];
-const SET_ASIDE = RETRY_MS.length + 1;
+export const SET_ASIDE = RETRY_MS.length + 1;
 /** So many failures in a row, over all sessions, stop all drawing for a while. */
 const FAILURES = 3;
 const PAUSE_MS = 60 * 60_000;
@@ -53,7 +58,17 @@ export interface DrawStatus {
 	/** "Only facts" sessions whose text went without facts. */
 	lost: number;
 	failing: boolean;
+	/** Since when calls fail; null while they do not. */
+	failingSince: number | null;
 	lastAt: number | null;
+}
+
+export interface Older {
+	project: string;
+	/** Sessions from before the switch that are not drawn. */
+	sessions: number;
+	/** How many of them wait to be drawn. */
+	queued: number;
 }
 
 export interface SetAside {
@@ -92,6 +107,10 @@ export interface DrawQueue {
 	setAside(): SetAside[];
 	/** Takes a session that was set aside again. */
 	retry(session: string): void;
+	/** Takes all of them again, and ends a pause after failures. */
+	retryAll(): void;
+	/** By project; nothing while drawing is off. */
+	olderList(): Older[];
 	/** The "Only facts" sessions whose text waits. */
 	pendingList(): WaitingText[];
 	/** Draws a waiting one now. Throws `NeoError` with the reason when it cannot. */
@@ -113,6 +132,15 @@ export interface DrawQueueDeps {
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 	quietMs?: number;
 }
+
+/** Where a chat stands: the time up to which its messages were drawn, and what failed. */
+const chatColumns = {
+	id: assistantChat.id,
+	updatedAt: assistantChat.updatedAt,
+	upto: sql<number>`coalesce(${memoryChatDraw.uptoAt}, 0)`,
+	attempts: sql<number>`coalesce(${memoryChatDraw.attempts}, 0)`,
+	nextAt: memoryChatDraw.nextAt,
+};
 
 const columns = {
 	id: memorySession.id,
@@ -143,6 +171,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	let stop = new AbortController();
 	let failures = 0;
 	let pausedUntil = 0;
+	let failingSince: number | null = null;
 	let lastAt: number | null = null;
 	/** One session at a time, a round or one asked for by the owner. */
 	let tail: Promise<unknown> = Promise.resolve();
@@ -154,12 +183,29 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	// ------------------------------------------------------------------------------------------------ both kinds
 
-	const knownOf = (project: string): Known =>
-		facts
+	// A computer writes what is read here, so the call names it only what that computer may see: otherwise its own
+	// session could have the model repeat what others sent.
+	const knownOf = (project: string | null, device?: string): Known => {
+		const given =
+			device === undefined ||
+			project === null ||
+			!othersIn(db, project, device) ||
+			db
+				.select({ id: memoryGrant.projectId })
+				.from(memoryGrant)
+				.where(
+					and(
+						eq(memoryGrant.projectId, project),
+						eq(memoryGrant.deviceId, device),
+					),
+				)
+				.get() !== undefined;
+		return facts
 			.list({
-				projects: [project],
-				everywhere: false,
+				projects: project === null ? [] : [project],
+				everywhere: project === null,
 				state: "current",
+				device: given ? undefined : device,
 				limit: KNOWN_MAX,
 			})
 			.facts.map((fact, i) => ({
@@ -168,6 +214,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				kind: fact.kind,
 				text: fact.text,
 			}));
+	};
 
 	const callsOf = (rows: MemoryViewRow[], known: Known, interactive: boolean) =>
 		drawCalls(
@@ -220,6 +267,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		if (++failures >= FAILURES) {
 			failures = 0;
 			pausedUntil = clock() + PAUSE_MS;
+			failingSince ??= clock();
 		}
 		log?.("memory: a session could not be drawn", {
 			session: id,
@@ -231,7 +279,15 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	function succeeded() {
 		failures = 0;
+		failingSince = null;
 		lastAt = clock();
+	}
+
+	/** The owner asked: what failed before is forgotten. */
+	function fresh() {
+		failures = 0;
+		pausedUntil = 0;
+		failingSince = null;
 	}
 
 	// ------------------------------------------------------------------------------------------------ stored sessions
@@ -304,7 +360,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const known = knownOf(s.projectId);
+		const known = knownOf(s.projectId, s.deviceId);
 		const asked = await ask(callsOf(rows, known, !!s.interactive));
 		if ("stop" in asked) return false;
 		if ("failed" in asked) {
@@ -401,7 +457,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const known = knownOf(p.projectId);
+		const known = knownOf(p.projectId, p.deviceId);
 		const asked = await ask(callsOf(rows, known, p.interactive));
 		if ("stop" in asked) return false;
 		if ("failed" in asked) {
@@ -432,6 +488,89 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		return true;
 	}
 
+	// ------------------------------------------------------------------------------------------------ Assistant chats
+
+	/** The chats with something new, while they are read at all; newest first. */
+	function chats(id?: string) {
+		const { on, since, chats: also } = readDrawSettings(db);
+		if (!on || !also || since === null) return [];
+		return db
+			.select(chatColumns)
+			.from(assistantChat)
+			.leftJoin(memoryChatDraw, eq(memoryChatDraw.chatId, assistantChat.id))
+			.where(
+				and(
+					sql`${assistantChat.updatedAt} > max(${since}, coalesce(${memoryChatDraw.uptoAt}, 0))`,
+					id === undefined ? undefined : eq(assistantChat.id, id),
+				),
+			)
+			.orderBy(desc(assistantChat.updatedAt), desc(assistantChat.id))
+			.all()
+			.map((c) => ({ ...c, since: Math.max(since, c.upto) }));
+	}
+	type Chat = ReturnType<typeof chats>[number];
+
+	function markChat(
+		chat: string,
+		values: Partial<typeof memoryChatDraw.$inferInsert>,
+	) {
+		db.insert(memoryChatDraw)
+			.values({ chatId: chat, ...values })
+			.onConflictDoUpdate({ target: memoryChatDraw.chatId, set: values })
+			.run();
+	}
+
+	const failedChat = (c: Chat, code: string) =>
+		markChat(c.id, failure(c.id, c.attempts, code));
+
+	/** One chat. False: nothing can be drawn now. */
+	async function drawChat(c: Chat): Promise<boolean> {
+		const rows = chatRows(db, c.id, c.since);
+		const last = rows.at(-1);
+		// quiet from its last message: a chat that was only renamed is not new
+		if (last && last.at > clock() - quietMs) return true;
+		const known = knownOf(null);
+		const asked = await ask(callsOf(rows, known, true));
+		if ("stop" in asked) return false;
+		if ("failed" in asked) {
+			failedChat(c, asked.failed);
+			return true;
+		}
+		try {
+			db.transaction(() => {
+				// deleted or switched off meanwhile
+				if (chats(c.id).length === 0) return;
+				for (const fact of asked.found) {
+					const row = rows.find((r) => r.number === fact.row);
+					if (!row) continue;
+					facts.add({
+						project: null,
+						kind: fact.kind,
+						text: fact.text,
+						quote: fact.quote,
+						level: fact.level,
+						origin: "chat",
+						source: { type: "chat", chat: c.id, message: row.uuid },
+						happenedAt: row.at,
+						replaces:
+							fact.replaces === null ? null : known[fact.replaces - 1]?.id,
+					});
+				}
+				markChat(c.id, { uptoAt: c.updatedAt, attempts: 0, nextAt: null });
+			});
+		} catch (error) {
+			failedChat(c, (error as Error).name);
+			return true;
+		}
+		if (rows.length > 0) succeeded();
+		return true;
+	}
+
+	const dueChat = (c: Chat, now: number) =>
+		c.attempts < SET_ASIDE &&
+		(c.nextAt ?? 0) <= now &&
+		c.updatedAt <= now - quietMs;
+
 	// ------------------------------------------------------------------------------------------------ rounds
 
 	const ready = () =>
@@ -459,9 +598,15 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 					(s.nextAt ?? 0) <= now &&
 					s.lastAt <= now - quietMs,
 			);
-			if (!next) return;
-			seen.add(next.id);
-			if (!(await draw(next))) return;
+			if (next) {
+				seen.add(next.id);
+				if (!(await draw(next))) return;
+				continue;
+			}
+			const chat = chats().find((c) => !seen.has(c.id) && dueChat(c, now));
+			if (!chat) return;
+			seen.add(chat.id);
+			if (!(await drawChat(chat))) return;
 		}
 	}
 
@@ -483,7 +628,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	const usd = (micros: number) => Math.ceil(micros / 10_000) / 100;
 
-	const unfinished = () => [...waiting(), ...(pending?.list() ?? [])];
+	const unfinished = () => [
+		...waiting(),
+		...(pending?.list() ?? []),
+		...chats(),
+	];
 
 	return {
 		delivered(session, interactive) {
@@ -521,6 +670,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		async estimate(project) {
 			const known = knownOf(project);
 			const { model: name } = readDrawSettings(db);
+			// an estimate only: nothing of it is sent
 			let [sessions, guessed, worst] = [0, 0, 0];
 			for (const s of olderOf(project)) {
 				let calls: DrawCall[];
@@ -556,6 +706,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				setAside: list.filter((s) => s.attempts >= SET_ASIDE).length,
 				lost: pending?.lost() ?? 0,
 				failing: clock() < pausedUntil,
+				failingSince: clock() < pausedUntil ? failingSince : null,
 				lastAt,
 			};
 		},
@@ -572,8 +723,33 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		retry(session) {
 			mark(session, { attempts: 0, nextAt: null });
 			// asked by the owner: the pause after failures ends too
-			failures = 0;
-			pausedUntil = 0;
+			fresh();
+		},
+		retryAll() {
+			for (const s of waiting())
+				if (s.attempts >= SET_ASIDE) mark(s.id, { attempts: 0, nextAt: null });
+			db.update(memoryPending)
+				.set({ attempts: 0, nextAt: null })
+				.where(gte(memoryPending.attempts, SET_ASIDE))
+				.run();
+			db.update(memoryChatDraw)
+				.set({ attempts: 0, nextAt: null })
+				.where(gte(memoryChatDraw.attempts, SET_ASIDE))
+				.run();
+			fresh();
+		},
+		olderList() {
+			const { on, since, older } = readDrawSettings(db);
+			if (!on || since === null) return [];
+			const counts = new Map<string, number>();
+			for (const s of open())
+				if (s.lastAt < since)
+					counts.set(s.projectId, (counts.get(s.projectId) ?? 0) + 1);
+			return [...counts].map(([project, sessions]) => ({
+				project,
+				sessions,
+				queued: older.includes(project) ? sessions : 0,
+			}));
 		},
 		pendingList: () =>
 			(pending?.list() ?? []).map((p) => ({
@@ -602,8 +778,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 					await pending.drop([id], "lost");
 					return;
 				}
-				failures = 0;
-				pausedUntil = 0;
+				fresh();
 				if (!(await drawPending({ ...found, attempts: 0 })))
 					throw new NeoError("CONFLICT", limit);
 			});

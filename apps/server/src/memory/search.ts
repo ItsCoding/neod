@@ -5,9 +5,14 @@ import {
 	NeoError,
 	type Passage,
 } from "@neo/shared";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { memoryProject, memorySession } from "../db/schema.js";
+import {
+	memoryAnswer,
+	memoryGrant,
+	memoryProject,
+	memorySession,
+} from "../db/schema.js";
 import { type IndexClient, IndexDown } from "./index/client.js";
 import { passageOf } from "./index/join.js";
 import type { Hit } from "./index/store.js";
@@ -24,9 +29,68 @@ const MORE = 50;
 /** The projects a search may see. Null: every one, which is the owner's. */
 export interface SearchScope {
 	projects: string[] | null;
+	/** A computer's: in these of the projects it sees only what it sent itself. */
+	own?: { device: string; projects: string[] };
 }
 
-/** What a computer may search: what it sends and what it was given, and nothing that is closed to all computers. */
+/** Whether the scope shows what `device` sent into `project`; no device: what no computer sent. */
+export const showsFrom = (
+	scope: SearchScope,
+	project: string,
+	device: string | undefined,
+) =>
+	(scope.projects === null || scope.projects.includes(project)) &&
+	(!scope.own?.projects.includes(project) || device === scope.own.device);
+
+/**
+ * Whether another computer has a folder in the project or content in it. Only then is there something that may be
+ * closed to `device`.
+ */
+export function othersIn(db: Db, project: string, device: string): boolean {
+	const answer = db
+		.select({ device: memoryAnswer.deviceId })
+		.from(memoryAnswer)
+		.where(
+			and(
+				eq(memoryAnswer.projectId, project),
+				ne(memoryAnswer.deviceId, device),
+			),
+		)
+		.limit(1)
+		.get();
+	const session = db
+		.select({ device: memorySession.deviceId })
+		.from(memorySession)
+		.where(
+			and(
+				eq(memorySession.projectId, project),
+				ne(memorySession.deviceId, device),
+			),
+		)
+		.limit(1)
+		.get();
+	return answer !== undefined || session !== undefined;
+}
+
+/**
+ * The name of a project as the scope may know it: a project that other computers share carries the name one of them gave
+ * it.
+ */
+export function shownName(
+	scope: SearchScope,
+	project: { id: string; name: string },
+): string {
+	// narrowed to what it sent: others are in it, and one of them may have named it
+	return scope.own?.projects.includes(project.id)
+		? "shared project"
+		: project.name;
+}
+
+/**
+ * What a computer may search: what it sends and what it was given, and nothing that is closed to all computers. Of a
+ * project that others are in and it was not given, it sees only what it sent: that it sends to it says nothing, since
+ * anyone with a connected computer can claim a repository's address.
+ */
 export function deviceScope(
 	db: Db,
 	projects: Pick<Projects, "visible">,
@@ -40,16 +104,44 @@ export function deviceScope(
 			.all()
 			.map((p) => p.id),
 	);
+	const visible = projects.visible(deviceId).filter((id) => !closed.has(id));
+	const given = new Set(
+		db
+			.select({ id: memoryGrant.projectId })
+			.from(memoryGrant)
+			.where(eq(memoryGrant.deviceId, deviceId))
+			.all()
+			.map((g) => g.id),
+	);
 	return {
-		projects: projects.visible(deviceId).filter((id) => !closed.has(id)),
+		projects: visible,
+		own: {
+			device: deviceId,
+			projects: visible.filter(
+				(id) => !given.has(id) && othersIn(db, id, deviceId),
+			),
+		},
 	};
 }
 
 /** The scope narrowed to the project that is asked for. */
-const narrowed = ({ projects }: SearchScope, one: string | undefined) => {
-	if (one === undefined) return projects;
-	return projects === null || projects.includes(one) ? [one] : [];
+const narrowed = (scope: SearchScope, one: string | undefined): SearchScope => {
+	const { projects } = scope;
+	if (one === undefined) return scope;
+	return {
+		...scope,
+		projects: projects === null || projects.includes(one) ? [one] : [],
+	};
 };
+
+/** One ranking after the other, by place: the scores of two answers cannot be compared. */
+function interleave<T>(lists: T[][]): T[] {
+	const merged: T[] = [];
+	const longest = Math.max(0, ...lists.map((list) => list.length));
+	for (let at = 0; at < longest; at++)
+		for (const list of lists) if (at < list.length) merged.push(list[at] as T);
+	return merged;
+}
 
 function offsetOf(cursor: string | undefined) {
 	if (cursor === undefined) return 0;
@@ -85,7 +177,7 @@ export function createSearch(deps: {
 	/** The hits that may be shown now, each with its session as the database has it, one for each row. */
 	function allowed(
 		hits: Hit[],
-		projects: string[] | null,
+		scope: SearchScope,
 		device: string | undefined,
 	) {
 		const ids = [...new Set(hits.map((hit) => hit.session))];
@@ -114,7 +206,7 @@ export function createSearch(deps: {
 				!session ||
 				going.has(session.id) ||
 				hit.number > session.rows ||
-				(projects !== null && !projects.includes(session.projectId)) ||
+				!showsFrom(scope, session.projectId, session.deviceId) ||
 				(device !== undefined && session.deviceId !== device) ||
 				rows.has(row)
 			)
@@ -132,19 +224,38 @@ export function createSearch(deps: {
 			const { q, also, project, device, since, until, kind } = request;
 			const empty = { conversations: [], rebuilding: deps.rebuilding() };
 			const before = narrowed(scope(), project);
-			if (before?.length === 0) return empty;
-			const reply = await client.call({
-				op: "search",
-				q,
-				also,
-				filter: { projects: before, device, since, until, kind },
-			});
+			if (before.projects?.length === 0) return empty;
+			// what only its own sender sees is asked for apart, so that the others' matches do not crowd it out
+			const own = before.own;
+			const mine = before.projects?.filter((id) => own?.projects.includes(id));
+			const open =
+				before.projects === null
+					? null
+					: before.projects.filter((id) => !mine?.includes(id));
+			const ask = (projects: string[] | null, of: string | undefined) =>
+				client.call({
+					op: "search",
+					q,
+					also,
+					filter: { projects, device: of, since, until, kind },
+				});
+			const replies = [];
+			if (open === null || open.length > 0)
+				replies.push(await ask(open, device));
+			if (
+				own &&
+				mine?.length &&
+				(device === undefined || device === own.device)
+			)
+				replies.push(await ask(mine, own.device));
+			const reply = {
+				hits: interleave(replies.map((r) => r.hits ?? [])),
+				meaning:
+					replies.find((r) => r.meaning && r.meaning !== "on")?.meaning ??
+					replies[0]?.meaning,
+			};
 			// again, as things are at the moment of the answer
-			const found = allowed(
-				reply.hits ?? [],
-				narrowed(scope(), project),
-				device,
-			);
+			const found = allowed(reply.hits, narrowed(scope(), project), device);
 			const meaning = reply.meaning === "on" ? undefined : reply.meaning;
 			const words = [
 				...new Set(

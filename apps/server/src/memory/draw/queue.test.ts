@@ -671,3 +671,46 @@ describe("failures", () => {
 		expect(JSON.stringify(s.logged)).not.toContain("make release");
 	});
 });
+
+describe("what a call is told is already known", () => {
+	test("in a project two computers are in: only what the sending one may see", async () => {
+		const s = setup();
+		const made = await s.session("p1", [row("u1", "the gate is green")]);
+		h.db
+			.insert(memoryDevice)
+			.values({
+				id: "dev2",
+				name: "tower",
+				platform: "linux",
+				tokenId: "tok2",
+				createdAt: NOW,
+			})
+			.onConflictDoNothing()
+			.run();
+		h.db
+			.insert(memoryAnswer)
+			.values({
+				projectId: "p1",
+				deviceId: "dev2",
+				localId: "claimed",
+				answer: "yes",
+			})
+			.run();
+		const fact = (text: string, device: string) =>
+			s.facts.add({
+				project: "p1",
+				kind: "decision",
+				text,
+				level: "said",
+				origin: "command",
+				source: { type: "none", device },
+				happenedAt: NOW,
+			});
+		fact("the tower's own note", "dev2");
+		const sender = h.db.select().from(memorySession).get()?.deviceId as string;
+		expect(made.id).toBeTruthy();
+		await s.quiet();
+		expect(sender).toBe("dev1");
+		expect(s.calls[0]?.known).toEqual([]);
+	});
+});

@@ -4,7 +4,10 @@ import {
 	MemoryConversation,
 	MemoryDelete,
 	MemoryDeleteSize,
+	MemoryDrawSettings,
 	MemoryExportLink,
+	MemoryFactKind,
+	MemoryFactState,
 	MemoryId,
 	MemoryInvite,
 	MemoryKeepMonths,
@@ -286,6 +289,127 @@ const storage = router({
 		}),
 });
 
+const Fact = z.strictObject({ id: MemoryId });
+const FactIds = z.strictObject({ ids: z.array(MemoryId).min(1).max(200) });
+const FactFilter = z.strictObject({
+	project: MemoryId.nullable().optional(),
+	kind: MemoryFactKind.optional(),
+	how: z.enum(["said", "seen", "guess"]).optional(),
+	state: MemoryFactState.optional(),
+	doubt: z.boolean().optional(),
+	since: z.number().int().nonnegative().optional(),
+	session: MemoryId.optional(),
+	cursor: z.string().max(200).optional(),
+	limit: z.number().int().min(1).max(200).optional(),
+});
+/** Longer than a fact may be, so that the store says what is wrong. */
+const FactText = z.string().max(20_000);
+
+// A fact's text is in no audit entry and in no address that is logged: the entries name ids.
+const facts = router({
+	list: panelOnly
+		.input(FactFilter)
+		.query(({ ctx, input }) => memoryOf(ctx).factsApp.list(input)),
+	get: panelOnly
+		.input(Fact)
+		.query(({ ctx, input }) => memoryOf(ctx).factsApp.get(input.id)),
+	add: panelOnly
+		.input(
+			z.strictObject({
+				project: MemoryId.nullable(),
+				kind: MemoryFactKind,
+				text: FactText,
+			}),
+		)
+		.mutation(({ ctx, input }) => {
+			const fact = memoryOf(ctx).factsApp.add(input);
+			audit(ctx, "memory.fact.add", fact.id);
+			return fact;
+		}),
+	correct: panelOnly
+		.input(z.strictObject({ id: MemoryId, text: FactText }))
+		.mutation(({ ctx, input }) => {
+			const memory = memoryOf(ctx);
+			const fact = memory.factsApp.row(
+				memory.facts.correct(input.id, input.text),
+			);
+			audit(ctx, "memory.fact.correct", fact.id);
+			return fact;
+		}),
+	/** "Not true": what it had replaced is current again. */
+	wrong: panelOnly.input(FactIds).mutation(({ ctx, input }) => {
+		memoryOf(ctx).facts.markWrong(input.ids);
+	}),
+	restore: panelOnly.input(Fact).mutation(({ ctx, input }) => {
+		memoryOf(ctx).facts.restore(input.id);
+	}),
+	replace: panelOnly
+		.input(z.strictObject({ old: MemoryId, by: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).facts.replace(input.old, input.by);
+			audit(ctx, "memory.fact.replace", input.by);
+		}),
+	pin: panelOnly
+		.input(z.strictObject({ id: MemoryId, on: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).facts.pin(input.id, input.on);
+		}),
+	delete: panelOnly.input(FactIds).mutation(({ ctx, input }) => {
+		memoryOf(ctx).facts.delete(input.ids);
+		for (const id of input.ids) audit(ctx, "memory.fact.delete", id);
+	}),
+	/** "It is true": the owner takes it as theirs. */
+	confirm: panelOnly.input(Fact).mutation(({ ctx, input }) => {
+		memoryOf(ctx).facts.confirm(input.id);
+		audit(ctx, "memory.fact.confirm", input.id);
+	}),
+	told: panelOnly
+		.input(Project)
+		.query(({ ctx, input }) => memoryOf(ctx).factsApp.told(input.project)),
+});
+
+const draw = router({
+	status: panelOnly.query(({ ctx }) => memoryOf(ctx).factsApp.status()),
+	// what sends more to Anthropic asks for the password: switching on, and a higher limit
+	set: panelOnly.input(MemoryDrawSettings).mutation(({ ctx, input }) => {
+		const { factsApp } = memoryOf(ctx);
+		const have = factsApp.settings();
+		if ((input.on && !have.on) || input.limitUsd > have.limitUsd)
+			consumeConfirmation(ctx);
+		const status = factsApp.setDraw(input);
+		audit(ctx, "memory.draw.set", input.on ? "on" : "off");
+		return status;
+	}),
+	/** How many older sessions a project has and what drawing them would cost. Nothing is sent. */
+	estimate: panelOnly
+		.input(Project)
+		.query(({ ctx, input }) =>
+			reaching(() => memoryOf(ctx).draw.queue.estimate(input.project)),
+		),
+	older: panelOnly.input(Project).mutation(({ ctx, input }) => {
+		const sessions = memoryOf(ctx).draw.queue.older(input.project);
+		audit(ctx, "memory.draw.older", input.project);
+		return { sessions };
+	}),
+	/** Tries the sessions again that were set aside. */
+	retry: panelOnly.mutation(({ ctx }) => {
+		memoryOf(ctx).draw.queue.retryAll();
+	}),
+	project: panelOnly
+		.input(Project)
+		.query(({ ctx, input }) => memoryOf(ctx).factsApp.project(input.project)),
+	tryNow: panelOnly
+		.input(Project)
+		.mutation(({ ctx, input }) => memoryOf(ctx).factsApp.tryNow(input.project)),
+	dropText: panelOnly.input(Project).mutation(async ({ ctx, input }) => {
+		await memoryOf(ctx).factsApp.dropText(input.project);
+		audit(ctx, "memory.draw.drop", input.project);
+	}),
+	understood: panelOnly.input(Project).mutation(({ ctx, input }) => {
+		memoryOf(ctx).factsApp.understood(input.project);
+	}),
+});
+
 export const memoryRouter = router({
 	overview: panelOnly
 		.output(MemoryOverview)
@@ -293,6 +417,8 @@ export const memoryRouter = router({
 	projects,
 	computers,
 	storage,
+	facts,
+	draw,
 	conversations: router({
 		/** A part of one conversation, from row `from` on. */
 		get: panelOnly

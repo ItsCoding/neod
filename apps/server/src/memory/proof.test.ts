@@ -312,6 +312,9 @@ const DRAWN = {
 	older: "MARKERolder7qzwhimbrel",
 	waiting: "MARKERwaiting7qzruff",
 	tool: "MARKERtool7qzgodwit",
+	command: "MARKERcommand7qzdunlin",
+	asked: "MARKERasked7qzplover",
+	own: "MARKERown7qzcurlew",
 };
 
 /** Puts one of each into the project, as drawing and the memory tools would. */
@@ -351,6 +354,22 @@ async function draw(project: string, device: string) {
 		quote: DRAWN.quote,
 		happenedAt: AT - 1,
 		replaces: older.fact?.id,
+	});
+	// what the owner asked neod to remember in that conversation, and what they wrote in the app
+	facts.add({
+		...fact,
+		origin: "command",
+		text: DRAWN.command,
+		quote: DRAWN.asked,
+		happenedAt: AT - 1,
+	});
+	facts.add({
+		...fact,
+		level: "owner",
+		origin: "app",
+		source: { type: "none" },
+		text: DRAWN.own,
+		happenedAt: AT,
 	});
 	await createPending({
 		db: app.h.db,
@@ -405,7 +424,8 @@ test.each(["delete its data", "forget it"] as const)(
 		await draw(project, laptop.device);
 		const waiting = memoryDirs(join(dir, "memory")).pending;
 		// all of it is there before: sealed where it is kept, readable in the chat
-		expect(factsOf(project)).toHaveLength(2);
+		expect(factsOf(project)).toHaveLength(4);
+		const sealed = factsOf(project).map((f) => f.sealed);
 		expect(factKey(project)).toBeDefined();
 		expect(await filesBelow(waiting)).toHaveLength(1);
 		expect(await found(DRAWN)).toEqual(
@@ -430,6 +450,60 @@ test.each(["delete its data", "forget it"] as const)(
 			),
 		);
 		expect(database.includes(key)).toBe(false);
+		for (const bytes of sealed) expect(database.includes(bytes)).toBe(false);
 	},
 	60_000,
 );
+
+const databaseBytes = async () =>
+	Buffer.concat(
+		await Promise.all(
+			[dbPath, `${dbPath}-wal`].map(async (path) =>
+				existsSync(path) ? readFile(path) : Buffer.alloc(0),
+			),
+		),
+	);
+
+test("a computer's deletion keeps what was asked for, without its link and its quote", async () => {
+	const { project, laptop } = await send();
+	await draw(project, laptop.device);
+	const before = factsOf(project);
+	const sealed = new Map(before.map((f) => [f.id, f.sealed]));
+	expect((await databaseBytes()).includes(before[0]?.sealed as Buffer)).toBe(
+		true,
+	);
+
+	await app.confirm();
+	await app.run("memory.storage.delete", {
+		by: "device",
+		device: laptop.device,
+	});
+
+	const left = factsOf(project);
+	expect(left.map((f) => f.origin).sort()).toEqual(["app", "command"]);
+	for (const fact of left)
+		expect(fact).toMatchObject({
+			sessionId: null,
+			number: null,
+			deviceId: null,
+		});
+	expect(factKey(project)).toBeDefined();
+	// the texts that stay can be read; no quote is left in them
+	const list = await app.get<{
+		facts: { text: string; quote: string | null }[];
+	}>("memory.facts.list", { project });
+	expect(list.facts.map((f) => [f.text, f.quote]).sort()).toEqual([
+		[DRAWN.command, null],
+		[DRAWN.own, null],
+	]);
+	const database = await databaseBytes();
+	// what was drawn is gone, and so is the sealed form that still held the quote
+	const command = left.find((f) => f.origin === "command");
+	expect(database.includes(sealed.get(command?.id as string) as Buffer)).toBe(
+		false,
+	);
+	for (const fact of before)
+		if (!left.some((f) => f.id === fact.id))
+			expect(database.includes(fact.sealed)).toBe(false);
+	expect(await found(DRAWN)).toEqual([]);
+}, 60_000);

@@ -30,6 +30,7 @@ import {
 	isNull,
 	lt,
 	ne,
+	not,
 	notInArray,
 	or,
 	type SQL,
@@ -98,7 +99,7 @@ export interface Facts {
 	/** Newest first. */
 	list(filter: FactFilter): { facts: MemoryFact[]; cursor?: string };
 	/** The owner's text: a new `owner` fact, the old one `replaced`. */
-	correct(id: string, text: string): MemoryFact;
+	correct(id: string, text: string, kind?: MemoryFactKind): MemoryFact;
 	/** What a wrong fact had replaced is current again. */
 	markWrong(ids: string[]): void;
 	restore(id: string): MemoryFact;
@@ -106,6 +107,8 @@ export interface Facts {
 	replace(old: string, by: string): void;
 	/** `replaced` without a successor. */
 	end(id: string): void;
+	/** "It is true": it becomes the owner's, and what it spoke against gives way. */
+	confirm(id: string): MemoryFact;
 	pin(id: string, on: boolean): void;
 	/** Deletes for good; noted first. */
 	delete(ids: string[]): void;
@@ -118,7 +121,18 @@ export interface Facts {
 	drop(ids: string[]): void;
 	/** The keys of projects whose facts are all gone. */
 	dropKeys(projects: string[]): void;
-	/** `matching`, `delete` and, for a whole project, its key. Returns what went. */
+	/**
+	 * The facts the owner asked for that outlive what `what` deletes lose what points into it: the link, the quote and, for a
+	 * computer's deletion, the computer.
+	 */
+	unlink(what: FactRemoval): void;
+	/** The same for facts that point into these sessions; for a deletion that is applied again. */
+	unlinkSessions(sessions: string[]): void;
+	/**
+	 * The keep time takes these sessions: facts stay, and those nobody asked for lose the sentence they quoted from them.
+	 */
+	unquote(sessions: string[]): void;
+	/** `matching`, `delete`, `unlink` and, for a whole project, its key. Returns what went. */
 	removeFor(what: FactRemoval): string[];
 	/** Told the ids of what changed. */
 	onChange(listener: (ids: string[]) => void): () => void;
@@ -138,6 +152,28 @@ export interface FactsDeps {
 type Row = typeof memoryFact.$inferSelect;
 
 const RANK: Record<MemoryFactLevel, number> = { guess: 0, said: 1, owner: 2 };
+/**
+ * A fact the owner wrote in neod or asked it to remember: with the `/neo-remember` command, or in typed words that a
+ * memory tool took down (a tool's fact without them is a guess). It outlives the conversations it came from.
+ */
+const askedFor = (fact: { origin: MemoryFactOrigin; level: MemoryFactLevel }) =>
+	fact.origin === "app" ||
+	fact.origin === "command" ||
+	(fact.origin === "assistant" && fact.level !== "guess");
+/** `askedFor` as a condition on the rows. A moved note stays too: it is the owner's list. */
+export const factAskedFor = () =>
+	or(
+		inArray(memoryFact.origin, ["app", "command", "note"]),
+		and(eq(memoryFact.origin, "assistant"), ne(memoryFact.level, "guess")),
+	) as SQL;
+/** Facts that neod drew itself, from a session or a chat. */
+const DRAWN = new Set<MemoryFactOrigin>(["session", "chat"]);
+/**
+ * A fact of no project that somebody wrote (the owner, or the Assistant on request) is in the Assistant's list: a drawing
+ * neither changes nor replaces it.
+ */
+const written = (project: string | null, origin: MemoryFactOrigin) =>
+	project === null && !DRAWN.has(origin);
 /** Who writes a fact that also belongs in the old list: a person or the Assistant, never a drawing. */
 const MIRRORED = new Set<MemoryFactOrigin>([
 	"note",
@@ -210,6 +246,10 @@ function sourceOf(row: Row): MemoryFactSource {
 		return { type: "chat", chat: row.chatId, message: row.messageId };
 	return { type: "none", ...(row.deviceId ? { device: row.deviceId } : {}) };
 }
+
+/** The computer a fact came from; none: the owner's, or a chat's. */
+export const factDevice = (fact: MemoryFact): string | undefined =>
+	fact.source.type === "chat" ? undefined : fact.source.device;
 
 const inProject = (project: string | null) =>
 	project === null
@@ -375,13 +415,19 @@ export function createFacts(deps: FactsDeps): Facts {
 			.from(memoryFact)
 			.where(and(inProject(input.project), eq(memoryFact.hash, hash)))
 			.all();
+		// what one computer sends is its own fact: it neither takes over nor hides behind another's
+		const device =
+			input.source.type === "chat" ? undefined : input.source.device;
 		const known = input.noteId
 			? undefined
 			: same.find(
 					(row) =>
 						row.state === "current" &&
+						(device === undefined || row.deviceId === device) &&
 						(!input.apart ||
-							(row.id === input.replaces && toFact(row)?.text === text)),
+							(row.id === input.replaces &&
+								row.kind === input.kind &&
+								toFact(row)?.text === text)),
 				);
 		if (!known && !input.noteId && input.level !== "owner")
 			if (same.some((row) => row.state === "wrong"))
@@ -396,14 +442,20 @@ export function createFacts(deps: FactsDeps): Facts {
 				: undefined;
 		const may =
 			!!target &&
+			!(DRAWN.has(input.origin) && written(input.project, target.origin)) &&
 			RANK[input.level] >= RANK[target.level] &&
 			input.happenedAt >= target.happenedAt;
 
 		const id = known?.id ?? newId();
 		if (known) {
-			if (RANK[input.level] > RANK[known.level]) {
+			// trusted more now, or asked for now what was only noticed before
+			const asked = askedFor(input) && !askedFor(known);
+			const keeps =
+				DRAWN.has(input.origin) && written(input.project, known.origin);
+			if (!keeps && (RANK[input.level] > RANK[known.level] || asked)) {
 				set(id, {
-					level: input.level,
+					level:
+						RANK[input.level] > RANK[known.level] ? input.level : known.level,
 					origin: input.origin,
 					...columnsOf(input.source),
 					sealed: seal(key, id, { text, quote }),
@@ -470,31 +522,24 @@ export function createFacts(deps: FactsDeps): Facts {
 		db.$client.pragma("wal_checkpoint(TRUNCATE)");
 	}
 
-	function removalWhere(what: FactRemoval): SQL | undefined {
+	/** Every fact that stands on what `what` deletes, whoever wrote it. */
+	function reached(what: FactRemoval): SQL | undefined {
 		if ("forget" in what) return eq(memoryFact.projectId, what.forget);
-		if ("chat" in what)
-			return and(
-				eq(memoryFact.chatId, what.chat),
-				eq(memoryFact.origin, "chat"),
-			);
-		// what the owner wrote in the app stays, unless the whole project's data goes
-		const notFromApp = ne(memoryFact.origin, "app");
+		if ("chat" in what) return eq(memoryFact.chatId, what.chat);
 		switch (what.by) {
 			case "project":
 				return and(
 					eq(memoryFact.projectId, what.project),
-					what.devices &&
-						and(inArray(memoryFact.deviceId, what.devices), notFromApp),
+					what.devices && inArray(memoryFact.deviceId, what.devices),
 				);
 			case "device":
-				return and(eq(memoryFact.deviceId, what.device), notFromApp);
+				return eq(memoryFact.deviceId, what.device);
 			case "age": {
 				const before = monthsBefore(clock(), what.months);
 				const ids = () =>
 					db.select({ id: memorySession.id }).from(memorySession);
 				return and(
 					isNotNull(memoryFact.deviceId),
-					notFromApp,
 					or(
 						inArray(
 							memoryFact.sessionId,
@@ -514,6 +559,74 @@ export function createFacts(deps: FactsDeps): Facts {
 			case "everything":
 				return isNotNull(memoryFact.projectId);
 		}
+	}
+
+	/** A project's deletion takes everything of it; every other one leaves what the owner asked for. */
+	const takesAll = (what: FactRemoval) =>
+		"forget" in what ||
+		(!("chat" in what) && what.by === "project" && !what.devices);
+
+	const removalWhere = (what: FactRemoval): SQL | undefined =>
+		takesAll(what) ? reached(what) : and(reached(what), not(factAskedFor()));
+
+	/** The row's content sealed anew without its quote; nothing when there is none or it cannot be read. */
+	function withoutQuote(row: Row): Buffer | undefined {
+		const key = keys.get(row.projectId);
+		const fact = key && toFact(row);
+		return key && fact && fact.quote !== null
+			? seal(key, row.id, { text: fact.text, quote: null })
+			: undefined;
+	}
+
+	/** The log of the database holds the old pages until here; inside a caller's transaction it cannot be emptied yet. */
+	function checkpoint() {
+		if (!db.$client.inTransaction)
+			db.$client.pragma("wal_checkpoint(TRUNCATE)");
+	}
+
+	/** Takes the link and the quote from these rows; with `device` the computer too. */
+	function strip(rows: Row[], device: (row: Row) => boolean) {
+		if (rows.length === 0) return;
+		change((touched) => {
+			for (const row of rows) {
+				const gone = device(row) && row.deviceId !== null;
+				if (!row.sessionId && !row.chatId && !gone) continue;
+				const sealed = withoutQuote(row);
+				set(row.id, {
+					sessionId: null,
+					number: null,
+					stored: null,
+					chatId: null,
+					messageId: null,
+					...(gone && { deviceId: null }),
+					...(sealed && { sealed }),
+				});
+				touched.add(row.id);
+			}
+		});
+		checkpoint();
+	}
+
+	function unlink(what: FactRemoval) {
+		if (takesAll(what) || "forget" in what) return;
+		const rows = db
+			.select()
+			.from(memoryFact)
+			.where(
+				and(
+					reached(what),
+					factAskedFor(),
+					// "everything" leaves the chats, so a link into one stays
+					!("chat" in what) && what.by === "everything"
+						? isNotNull(memoryFact.sessionId)
+						: undefined,
+				),
+			)
+			.all();
+		const ofComputer =
+			!("chat" in what) &&
+			(what.by === "device" || (what.by === "project" && !!what.devices));
+		strip(rows, () => ofComputer);
 	}
 
 	const matching = (what: FactRemoval) =>
@@ -539,7 +652,16 @@ export function createFacts(deps: FactsDeps): Facts {
 	}
 
 	const dropKeys = (projects: string[]) => {
-		for (const project of projects) keys.remove(project);
+		for (const project of projects) {
+			const left = db
+				.select({ id: memoryFact.id })
+				.from(memoryFact)
+				.where(eq(memoryFact.projectId, project))
+				.limit(1)
+				.get();
+			// what stays is sealed with it
+			if (!left) keys.remove(project);
+		}
 	};
 
 	return {
@@ -637,7 +759,7 @@ export function createFacts(deps: FactsDeps): Facts {
 			};
 		},
 
-		correct(id, text) {
+		correct(id, text, kind) {
 			return change((touched) => {
 				const old = must(id);
 				if (old.state !== "current")
@@ -645,7 +767,7 @@ export function createFacts(deps: FactsDeps): Facts {
 				const done = insert(
 					{
 						project: old.projectId,
-						kind: old.kind,
+						kind: kind ?? old.kind,
 						text,
 						level: "owner",
 						origin: "app",
@@ -766,6 +888,28 @@ export function createFacts(deps: FactsDeps): Facts {
 			});
 		},
 
+		confirm(id) {
+			return change((touched) => {
+				const row = must(id);
+				if (row.state !== "current")
+					throw new NeoError("CONFLICT", "This fact is not current any more.");
+				const against = row.contradicts ? rowOf(row.contradicts) : undefined;
+				const gives = against?.state === "current" ? against : undefined;
+				set(id, {
+					level: "owner",
+					contradicts: null,
+					...(gives && { replaces: gives.id }),
+				});
+				if (gives) {
+					supersede(gives.id, id, clock());
+					touched.add(gives.id);
+				}
+				reflect(id);
+				touched.add(id);
+				return factOf(id);
+			});
+		},
+
 		pin(id, on) {
 			change((touched) => {
 				must(id);
@@ -792,12 +936,44 @@ export function createFacts(deps: FactsDeps): Facts {
 		],
 		drop: dropRows,
 		dropKeys,
+		unlink,
+		unquote(sessions) {
+			if (sessions.length === 0) return;
+			change((touched) => {
+				const rows = db
+					.select()
+					.from(memoryFact)
+					.where(
+						and(inArray(memoryFact.sessionId, sessions), not(factAskedFor())),
+					)
+					.all();
+				for (const row of rows) {
+					const sealed = withoutQuote(row);
+					if (!sealed) continue;
+					set(row.id, { sealed });
+					touched.add(row.id);
+				}
+			});
+			checkpoint();
+		},
+		unlinkSessions(sessions) {
+			if (sessions.length === 0) return;
+			strip(
+				db
+					.select()
+					.from(memoryFact)
+					.where(and(inArray(memoryFact.sessionId, sessions), factAskedFor()))
+					.all(),
+				() => false,
+			);
+		},
 
 		removeFor(what) {
 			const projects = wholeProjects(what);
 			const ids = matching(what);
 			record(ids);
 			dropRows(ids);
+			unlink(what);
 			dropKeys(projects);
 			return ids;
 		},

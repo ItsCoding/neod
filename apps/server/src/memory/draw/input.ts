@@ -1,8 +1,9 @@
 import { type MemoryViewRow, removeSecrets } from "@neo/shared";
+import { cleanRow } from "../clean.js";
 import type { DrawCall, DrawRow, KnownFact } from "./types.js";
 
-// What of a session goes into the calls that draw its facts. Secrets are taken out once more here; files that were only
-// read do not go at all. `who` is set from how a row arrived: nothing a row says about itself changes it.
+// What of a session goes into the calls that draw its facts. Every row goes through the server's second pass once more
+// right before (what was stored may be older than the cleaning is now); files that were only read do not go at all. `who` is set from how a row arrived: nothing a row says about itself changes it.
 
 export const DRAW_CHARS = 120_000;
 export const DRAW_CALLS = 4;
@@ -25,8 +26,10 @@ function clip(text: string, max: number): string {
 	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
 }
 
-function itemOf(row: MemoryViewRow, interactive: boolean): Item | null {
-	const { number, kind } = row;
+function itemOf(stored: MemoryViewRow, interactive: boolean): Item | null {
+	const { number, ...values } = stored;
+	const row = cleanRow(values, values.at);
+	const { kind } = row;
 	switch (kind) {
 		case "read":
 			return null;

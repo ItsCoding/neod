@@ -168,6 +168,22 @@ describe("what a call gets", () => {
 		expect(out).not.toContain("ghp_a1B2");
 	});
 
+	test("what a .env holds is in no call, however it arrived", () => {
+		const diff = "@@ -1 +1,2 @@\n SHED=1\n+DOOR_CODE=zzhinge-4471";
+		const list = [
+			// as if the first two passes had let it through
+			row("change", diff, { file: "/home/user/shed/.env" }),
+			row("command", "cat .env", { output: "DOOR_CODE=zzhinge-4471" }),
+			row("command", "git diff --stat config/prod.env", {
+				output: "DOOR_CODE=zzhinge-4471",
+			}),
+		];
+		const calls = drawCalls(list, [], { interactive: true });
+		expect(JSON.stringify(calls)).not.toContain("zzhinge");
+		// that the file changed is still known
+		expect(rows(calls)[0]?.text).toContain(".env");
+	});
+
 	test("nothing to draw makes no call", () => {
 		expect(drawCalls([], known, { interactive: true })).toEqual([]);
 		expect(

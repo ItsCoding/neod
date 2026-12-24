@@ -255,6 +255,16 @@ const approvalFields = {
 	 * `chats.get` need the session) and is stored in the message's tool part anyway.
 	 */
 	input: z.unknown(),
+	/**
+	 * What the server says about the call, composed from what it has stored, never from the model's words. A card with it
+	 * shows these lines instead of the input.
+	 */
+	card: z
+		.object({
+			title: z.string(),
+			lines: z.array(z.object({ label: z.string(), text: z.string() })),
+		})
+		.optional(),
 };
 
 /** One open approval of a chat: the watch's `approval` event without its `type`, and the entries of `chats.get`'s `approvals`. */

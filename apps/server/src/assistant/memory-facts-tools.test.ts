@@ -52,7 +52,7 @@ async function turn(text: string, ...script: unknown[]) {
 describe("with Memory on", () => {
 	beforeEach(() => start(["memory", "assistant"]));
 
-	test("there are the four tools and forgetting; what the owner said is kept as said", async () => {
+	test("there are the four tools, forgetting and the two that ask; what the owner said is kept as said", async () => {
 		const chat = await turn(
 			"Note this: the shed key hangs behind the door.",
 			use("memory_remember", {
@@ -63,6 +63,8 @@ describe("with Memory on", () => {
 			say("done"),
 		);
 		expect(memoryTools()).toEqual([
+			"memory_correct",
+			"memory_delete",
 			"memory_forget",
 			"memory_project",
 			"memory_read",

@@ -15,10 +15,15 @@ import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
 import { memoryProject, memorySession } from "../db/schema.js";
-import type { FactOutcome, Facts } from "./facts/store.js";
+import { type FactOutcome, type Facts, factDevice } from "./facts/store.js";
 import { IndexDown } from "./index/client.js";
 import { wordsForSearch } from "./index/words.js";
-import type { Search } from "./search.js";
+import {
+	type Search,
+	type SearchScope,
+	shownName,
+	showsFrom,
+} from "./search.js";
 import type { MemoryViews } from "./views.js";
 
 // What the four memory tools answer, for the Assistant and for connected computers. The caller says what is in reach; what
@@ -35,9 +40,8 @@ const PASSAGE_CHARS = 300;
 /** A conversation that was read ends early above this. */
 const READ_CHARS = 16_000;
 
-/** What a tool may see. `projects` null: every project, which is the owner's. `everywhere`: the facts of no project too. */
-export interface ToolScope {
-	projects: string[] | null;
+/** What a tool may see: a search's scope, and `everywhere`: the facts of no project too. */
+export interface ToolScope extends SearchScope {
 	everywhere: boolean;
 	device?: string;
 }
@@ -137,7 +141,7 @@ export function rememberedText(
 	project: string | undefined,
 ): string {
 	const line = {
-		added: `Remembered (fact ${result.id}).`,
+		added: result.id ? `Remembered (fact ${result.id}).` : "Remembered.",
 		known: `neod knew that already (fact ${result.id}).`,
 		contradiction: `Kept (fact ${result.id}), beside a fact it speaks against and cannot replace.`,
 		"refused-wrong": "Not stored: the owner marked this as wrong.",
@@ -154,6 +158,16 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			? scope.everywhere
 			: scope.projects === null || scope.projects.includes(project);
 
+	/** A fact of a project in reach; where the scope shows only its computer's, only what that one sent. */
+	const sees = (scope: ToolScope, fact: MemoryFact) =>
+		fact.project === null
+			? scope.everywhere
+			: showsFrom(scope, fact.project, factDevice(fact));
+	const seenFact = (scope: ToolScope, id: string) => {
+		const found = facts.get(id);
+		return found && sees(scope, found.fact) ? found : null;
+	};
+
 	/** The projects in reach, or the one asked for; `everywhere` only when no project is asked for. */
 	const narrowed = (scope: ToolScope, one: string | undefined): ToolScope =>
 		one === undefined
@@ -164,14 +178,14 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 					everywhere: false,
 				};
 
-	const namesOf = (ids: string[] | null) =>
+	const namesOf = (scope: ToolScope, ids: string[] | null = scope.projects) =>
 		new Map(
 			db
 				.select({ id: memoryProject.id, name: memoryProject.name })
 				.from(memoryProject)
 				.where(ids === null ? undefined : inArray(memoryProject.id, ids))
 				.all()
-				.map((p) => [p.id, p.name]),
+				.map((p) => [p.id, shownName(scope, p)]),
 		);
 	const named = (names: Map<string, string>, id: string) =>
 		`project "${names.get(id) ?? ""}" (${id})`;
@@ -188,7 +202,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				cursor,
 				limit: 200,
 			});
-			all.push(...page.facts);
+			all.push(...page.facts.filter((fact) => sees(scope, fact)));
 			cursor = page.cursor;
 		} while (cursor);
 		return all;
@@ -221,7 +235,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		try {
 			const reply = await search.search(
 				{ q: input.query, also: input.also },
-				() => ({ projects: scope.projects }),
+				() => ({ projects: scope.projects, own: scope.own }),
 			);
 			if (reply.conversations.length === 0) return ["No conversation matches."];
 			return [
@@ -240,11 +254,16 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 	/** A stored session the scope reaches. */
 	function sessionIn(id: string, scope: ToolScope) {
 		const found = db
-			.select({ project: memorySession.projectId, title: memorySession.title })
+			.select({
+				project: memorySession.projectId,
+				title: memorySession.title,
+				device: memorySession.deviceId,
+			})
 			.from(memorySession)
 			.where(eq(memorySession.id, id))
 			.get();
-		if (!found || !reaches(scope, found.project)) throw notFound();
+		if (!found || !showsFrom(scope, found.project, found.device))
+			throw notFound();
 		return found;
 	}
 
@@ -274,7 +293,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			shown += 1;
 		}
 		const next = page.rows[shown]?.number ?? page.next;
-		const names = namesOf([session.project]);
+		const names = namesOf(scope, [session.project]);
 		return fence(
 			[session.project],
 			[
@@ -286,10 +305,11 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 	}
 
 	function readFact(id: string, scope: ToolScope): string {
-		const found = facts.get(id);
-		if (!found || !reaches(scope, found.fact.project)) throw notFound();
-		const { fact, history } = found;
-		const names = namesOf(fact.project ? [fact.project] : []);
+		const found = seenFact(scope, id);
+		if (!found) throw notFound();
+		const { fact } = found;
+		const history = found.history.filter((f) => sees(scope, f));
+		const names = namesOf(scope, fact.project ? [fact.project] : []);
 		const { source } = fact;
 		const address =
 			source.type === "session" &&
@@ -307,7 +327,9 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			factLine(fact, state(fact)),
 			...(fact.quote ? [`In these words: "${fact.quote}"`] : []),
 			...(address ? [`From the conversation at ${address}`] : []),
-			...(fact.contradicts ? [`Speaks against fact ${fact.contradicts}`] : []),
+			...(fact.contradicts && seenFact(scope, fact.contradicts)
+				? [`Speaks against fact ${fact.contradicts}`]
+				: []),
 			...(history.length > 0
 				? ["Its history:", ...history.map((f) => factLine(f, state(f)))]
 				: []),
@@ -325,11 +347,11 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				),
 			];
 			const found = matching(words, within);
-			const names = namesOf(within.projects);
+			const names = namesOf(within);
 			const used = new Set<string>();
 			const talks = await conversations(input, within, used, names);
 			// asked again: a search takes time, and what was deleted meanwhile does not go out
-			const still = found.filter((fact) => facts.get(fact.id));
+			const still = found.filter((fact) => seenFact(within, fact.id));
 			for (const fact of still) if (fact.project) used.add(fact.project);
 			return fence(used, [
 				...(still.length > 0
@@ -360,7 +382,8 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		remember(input, scope, by) {
 			const project = input.project ?? null;
 			if (!reaches(scope, project)) throw notFound();
-			if (project !== null && namesOf([project]).size === 0) throw notFound();
+			if (project !== null && namesOf(scope, [project]).size === 0)
+				throw notFound();
 			const quote = input.quote ?? null;
 			const level = levelFromQuote({
 				fact: input.text,
@@ -378,14 +401,21 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				origin: by.origin,
 				source: by.source,
 				happenedAt: clock(),
-				replaces: input.replaces,
+				// what it cannot see it cannot replace
+				replaces:
+					input.replaces && seenFact(scope, input.replaces)
+						? input.replaces
+						: undefined,
 			});
+			// a fact this computer may not see is not named to it
+			if (made.fact && !sees(scope, made.fact))
+				return { id: null, outcome: "added" };
 			return { id: made.fact?.id ?? null, outcome: made.outcome };
 		},
 
 		project(input, scope) {
 			if (input.project === undefined) {
-				const names = namesOf(scope.projects);
+				const names = namesOf(scope);
 				if (names.size === 0) return fence([], ["No project has notes yet."]);
 				const count = new Map<string, number>();
 				for (const fact of current({ ...scope, everywhere: false }))
@@ -398,7 +428,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 					),
 				]);
 			}
-			const names = namesOf([input.project]);
+			const names = namesOf(scope, [input.project]);
 			if (!reaches(scope, input.project) || names.size === 0) throw notFound();
 			const within = narrowed(scope, input.project);
 			const sections = (

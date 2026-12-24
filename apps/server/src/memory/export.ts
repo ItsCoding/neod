@@ -1,6 +1,6 @@
 import { Readable } from "node:stream";
 import { setImmediate as breathe } from "node:timers/promises";
-import type { MemoryKeepMonths } from "@neo/shared";
+import type { MemoryFact, MemoryKeepMonths } from "@neo/shared";
 import { asc, gt } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { writeAudit } from "../auth/audit.js";
@@ -16,6 +16,7 @@ import {
 import { type FilesGateDeps, gate } from "../files/gate.js";
 import { Tickets } from "../files/tickets.js";
 import { MemoryLater } from "./errors.js";
+import type { Facts } from "./facts/store.js";
 import type { MemoryLocations } from "./location.js";
 import type { RawStore } from "./raw-store.js";
 
@@ -50,6 +51,8 @@ export function createExport(deps: {
 	places: Pick<MemoryLocations, "state" | "root">;
 	clock: () => number;
 	keepMonths: () => MemoryKeepMonths;
+	/** The facts with their history; what waits of "Only facts" sessions is no part of an export. */
+	facts?: Pick<Facts, "list">;
 }): MemoryExport {
 	const { db, raw, places, clock } = deps;
 	const tickets = new Tickets<true>({ clock });
@@ -122,6 +125,23 @@ export function createExport(deps: {
 		return { index, sessions, file };
 	}
 
+	/** Every fact in every state: what replaced what stands in them. */
+	function everyFact(facts: Pick<Facts, "list">): MemoryFact[] {
+		const all: MemoryFact[] = [];
+		let cursor: string | undefined;
+		do {
+			const page = facts.list({
+				projects: null,
+				everywhere: true,
+				cursor,
+				limit: 200,
+			});
+			all.push(...page.facts);
+			cursor = page.cursor;
+		} while (cursor);
+		return all;
+	}
+
 	async function* lines(
 		session: { id: string; projectId: string; rows: number },
 		progress: { done: number },
@@ -158,6 +178,12 @@ export function createExport(deps: {
 			const now = clock();
 			async function* items(): AsyncGenerator<ZipItem> {
 				yield { name: "memory/index.json", mtime: now, body: json(index) };
+				if (deps.facts)
+					yield {
+						name: "memory/facts.json",
+						mtime: now,
+						body: json({ version: 1, facts: everyFact(deps.facts) }),
+					};
 				for (const session of sessions)
 					yield {
 						name: `memory/${file(session)}`,

@@ -16,6 +16,7 @@ import {
 	toModelMessages,
 } from "./messages.js";
 import {
+	type ApprovalCardData,
 	errorDetail,
 	type Logger,
 	type MachineRun,
@@ -60,6 +61,8 @@ export interface ApprovalRequest {
 	machine?: string;
 	/** The input the model gave, parsed. Shown on the card exactly. */
 	input: unknown;
+	/** What the server says about the call, for a tool that composes its card (`ToolDef.card`). */
+	card?: ApprovalCardData;
 }
 
 /**
@@ -396,6 +399,7 @@ export async function startTurn(
 					return def.execute(parsed, {
 						chatId,
 						runId: run.id,
+						callId: callOptions.toolCallId,
 						signal,
 						caller: deps.caller({ chatId, signal }),
 						access: (apps, kind) => deps.access(chatId, apps, kind),
@@ -472,6 +476,22 @@ export async function startTurn(
 				});
 				return "deny";
 			}
+			let card: ApprovalCardData | undefined;
+			if (def.card) {
+				const checked = def.input.safeParse(call.input);
+				if (!checked.success) return "deny";
+				try {
+					card = def.card(checked.data, call.toolCallId);
+				} catch (error) {
+					if (error instanceof NeoError || error instanceof ToolFailure)
+						return { deny: error.message };
+					log("a tool could not compose its card", {
+						tool: call.toolName,
+						...errorDetail(error),
+					});
+					return "deny";
+				}
+			}
 			state("waiting");
 			try {
 				const answer = await deps.askOwner(
@@ -484,6 +504,7 @@ export async function startTurn(
 						risk,
 						...(machine !== undefined && { machine }),
 						input: call.input,
+						...(card && { card }),
 					},
 					signal,
 				);

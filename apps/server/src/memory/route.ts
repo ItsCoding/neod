@@ -26,9 +26,10 @@ import { cleanFolder, cleanName, cleanRows, cleanTitle } from "./clean.js";
 import type { DeviceRow, Devices } from "./devices.js";
 import type { Pending } from "./draw/pending.js";
 import { MemoryLater, MemoryStopped } from "./errors.js";
-import type { Facts } from "./facts/store.js";
+import { type Facts, factDevice } from "./facts/store.js";
 import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
+import { deviceScope, shownName, showsFrom } from "./search.js";
 import { summaryFor } from "./summary.js";
 
 // The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,summary,remember,mcp}`. Like `/mcp` it is served on the panel's own
@@ -242,8 +243,14 @@ export function registerMemoryRoute(
 		if (!request.success) return refuse(reply, 400, "invalid");
 		const found = projects.approved(device.id, request.data.localId);
 		if (!found) return reply.send({ text: "" } satisfies SummaryReply);
+		const scope = deviceScope(db, projects, device.id);
 		return reply.send({
-			text: summaryFor(deps.facts, found, randomBytes(6).toString("hex")),
+			text: summaryFor(
+				deps.facts,
+				{ id: found.id, name: shownName(scope, found) },
+				randomBytes(6).toString("hex"),
+				(fact) => showsFrom(scope, found.id, factDevice(fact)),
+			),
 			project: found.id,
 		} satisfies SummaryReply);
 	}
@@ -293,10 +300,22 @@ export function registerMemoryRoute(
 					: { type: "none", device: device.id },
 			happenedAt: clock(),
 		});
+		// a fact this computer may not see is not named to it
+		const hidden =
+			made.fact !== null &&
+			!showsFrom(
+				deviceScope(db, projects, device.id),
+				found.id,
+				factDevice(made.fact),
+			);
 		return reply.send({
-			id: made.fact?.id ?? null,
+			id: hidden ? null : (made.fact?.id ?? null),
 			// what the owner marked as wrong does not come back: to the computer it is known
-			outcome: made.outcome === "refused-wrong" ? "known" : made.outcome,
+			outcome: hidden
+				? "added"
+				: made.outcome === "refused-wrong"
+					? "known"
+					: made.outcome,
 		} satisfies RememberReply);
 	}
 

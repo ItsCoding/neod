@@ -26,6 +26,8 @@ export interface ToolResult {
 export interface ToolCtx {
 	chatId: string;
 	runId: string;
+	/** The id of this call, in a turn of the Assistant. */
+	callId?: string;
 	/** Fires when the run stops; a tool must end when it does. */
 	signal: AbortSignal;
 	/** The owner's session, through the existing routers: every guard (session, transport rule) applies. */
@@ -94,6 +96,12 @@ export interface ToolPolicy {
 	kind: Kind;
 }
 
+/** The lines of an approval card that the server composed. */
+export interface ApprovalCardData {
+	title: string;
+	lines: { label: string; text: string }[];
+}
+
 /** A tool as the registry takes it. `I` is the parsed input. */
 export interface ToolDef<I> {
 	name: string;
@@ -114,6 +122,11 @@ export interface ToolDef<I> {
 	 */
 	machine?(input: I, run: MachineRun): string | undefined;
 	execute(input: I, ctx: ToolCtx): Promise<ToolResult>;
+	/**
+	 * What the card of a call that asks shows beside the tool's name, composed by the server from what it has stored. A
+	 * `ToolFailure` or `NeoError` means there is nothing to ask: the model gets the reason and no card is shown.
+	 */
+	card?(input: I, call: string): ApprovalCardData;
 	/**
 	 * True for a tool whose result can carry screenshots (`ToolResult.shotIds`). Only these results are cleared when they get old
 	 * (`screenshotClearing` in `messages.ts`); every other tool's results are kept for good. A tool that returns pictures and

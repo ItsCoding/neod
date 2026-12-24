@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { MemoryId } from "@neo/shared";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, not } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
 import {
@@ -23,7 +23,7 @@ import {
 } from "../db/schema.js";
 import type { Devices } from "./devices.js";
 import { MemoryLater } from "./errors.js";
-import { dropFactRows } from "./facts/store.js";
+import { dropFactRows, factAskedFor } from "./facts/store.js";
 import type { Projects } from "./projects.js";
 import type { RawStore } from "./raw-store.js";
 
@@ -66,6 +66,13 @@ export const Decision = z.discriminatedUnion("kind", [
 		at: At,
 	}),
 	z.object({ kind: z.literal("unblocked"), project: MemoryId, at: At }),
+	/** The owner's OK for a computer to see a project, given or taken back. */
+	z.object({
+		kind: z.enum(["granted", "ungranted"]),
+		project: MemoryId,
+		device: MemoryId,
+		at: At,
+	}),
 	/** A computer's access was removed. */
 	z.object({ kind: z.literal("removed"), device: MemoryId, at: At }),
 ]);
@@ -200,6 +207,10 @@ export function applyDecisions(deps: {
 	decisions: Decision[];
 	projects: Pick<Projects, "enforce">;
 	devices: Pick<Devices, "enforce">;
+	/** Takes from the facts that stay what points into these sessions. */
+	unlink?: (sessions: string[]) => void;
+	/** Takes the quoted words from what was drawn from sessions the keep time took. */
+	unquote?: (sessions: string[]) => void;
 }): Promise<boolean> {
 	const projects: string[] = [];
 	const sessions: { id: string; projectId: string }[] = [];
@@ -207,21 +218,22 @@ export function applyDecisions(deps: {
 		const facts: string[] = [];
 		for (const decision of deps.decisions)
 			if (decision.kind === "fact") facts.push(decision.id);
+			else if (decision.kind === "session" && decision.facts === "kept")
+				deps.unquote?.([decision.id]);
 			// also what was drawn from a deleted session while its deletion ran
-			else if (decision.kind === "session" && decision.facts !== "kept")
+			else if (decision.kind === "session" && decision.facts !== "kept") {
+				deps.unlink?.([decision.id]);
 				facts.push(
 					...deps.db
 						.select({ id: memoryFact.id })
 						.from(memoryFact)
 						.where(
-							and(
-								eq(memoryFact.sessionId, decision.id),
-								ne(memoryFact.origin, "app"),
-							),
+							and(eq(memoryFact.sessionId, decision.id), not(factAskedFor())),
 						)
 						.all()
 						.map((fact) => fact.id),
 				);
+			}
 		// before the projects: a note goes with its fact
 		dropFactRows(deps.db, facts, (noteId) =>
 			deps.db

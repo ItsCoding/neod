@@ -43,8 +43,17 @@ export interface Drawn {
 		facts: string[],
 		projects: { whole: string[]; touched: string[] },
 	): Promise<void>;
+	/** The keep time takes these sessions: what was made of them stays, without their words. */
+	aged(sessions: string[]): void;
 	/** What noted deletions left, after a restart or a restore. */
-	finish(noted: { facts: string[]; projects: string[] }): Promise<void>;
+	finish(noted: {
+		facts: string[];
+		projects: string[];
+		/** Deleted sessions, without those the keep time took. */
+		sessions: string[];
+		/** Those the keep time took. */
+		aged: string[];
+	}): Promise<void>;
 }
 
 export interface Removal {
@@ -77,7 +86,7 @@ export function createRemoval(deps: {
 	raw: Pick<RawStore, "erase" | "purge">;
 	decisions: Pick<DecisionLog, "record" | "read">;
 	clock: () => number;
-	/** Called by `delete` and `forget`, never for the keep time: that one leaves facts. */
+	/** Facts and what waits. The keep time leaves facts and only says which conversations it took. */
 	drawn?: Drawn;
 }): Removal {
 	const { db, raw, decisions, clock, drawn } = deps;
@@ -251,6 +260,7 @@ export function createRemoval(deps: {
 	/** What the keep time deletes: conversations only. */
 	async function deleteOld(list: Found) {
 		note(sessionRecords(list, "kept"));
+		drawn?.aged(list.map((s) => s.id));
 		await remove(list);
 		return sizeOf(list);
 	}
@@ -295,13 +305,25 @@ export function createRemoval(deps: {
 		const projects = new Set<string>();
 		/** Session id to its project. */
 		const sessions = new Map<string, string>();
+		/** Sessions the keep time took: what was drawn from them stays as it is. */
+		const aged = new Set<string>();
 		const facts: string[] = [];
 		for (const d of decisions.read().decisions) {
 			if (d.kind === "project") projects.add(d.id);
-			else if (d.kind === "session") sessions.set(d.id, d.project);
-			else if (d.kind === "fact") facts.push(d.id);
+			else if (d.kind === "session") {
+				sessions.set(d.id, d.project);
+				if (d.facts === "kept") aged.add(d.id);
+			} else if (d.kind === "fact") facts.push(d.id);
 		}
-		if (untold) await drawn?.finish({ facts, projects: [...projects] });
+		if (untold)
+			await drawn?.finish({
+				facts,
+				projects: [...projects],
+				sessions: [...sessions]
+					.filter(([id]) => !aged.has(id))
+					.map(([id]) => id),
+				aged: [...aged],
+			});
 		if (projects.size === 0 && sessions.size === 0) return;
 		for (const id of projects) if (projectOf(id)) await drop(id);
 		const present = found(undefined).filter((s) => sessions.has(s.id));

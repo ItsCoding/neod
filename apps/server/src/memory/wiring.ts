@@ -19,6 +19,7 @@ import {
 	createAfterRestore,
 	createKeptRecord,
 } from "./after-restore.js";
+import { createMemoryChanges, type MemoryChanges } from "./changes.js";
 import {
 	applyDecisions,
 	createDecisionLog,
@@ -31,6 +32,7 @@ import { createDrawQueue, type DrawQueue } from "./draw/queue.js";
 import { readDrawSettings } from "./draw/settings.js";
 import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
+import { createFactsApp, type FactsApp } from "./facts/app.js";
 import {
 	createNoteMirror,
 	createNotes,
@@ -169,6 +171,10 @@ export interface Memory {
 	tools: MemoryTools;
 	/** Drawing facts from sessions: the model and what waits for it. */
 	draw: { model: DrawModel; queue: DrawQueue };
+	/** The Assistant's corrections and deletions, each after a click. */
+	changes: MemoryChanges;
+	/** What the screens ask about facts and drawing. */
+	factsApp: FactsApp;
 	/** The rows of "Only facts" sessions that wait for their facts. */
 	pending: Pending;
 	places: MemoryLocations;
@@ -323,6 +329,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 			decisions: decisions.read().decisions,
 			projects,
 			devices,
+			unlink: facts.unlinkSessions,
+			unquote: facts.unquote,
 		});
 	const pending = createPending({
 		db,
@@ -337,6 +345,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		async remove(what, noted, { whole, touched }) {
 			const of = facts.projectsOf(noted);
 			facts.drop(noted);
+			// now, while the conversations are still there to say what points into them
+			facts.unlink(what);
 			const waiting = pending.removeFor(what);
 			scrubMemory(db, [...new Set([...whole, ...touched, ...of])]);
 			await waiting;
@@ -344,8 +354,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 			facts.removeFor(what);
 			facts.dropKeys(whole);
 		},
-		async finish({ facts: noted, projects }) {
+		aged: facts.unquote,
+		async finish({ facts: noted, projects, sessions, aged }) {
 			facts.drop(noted);
+			facts.unlinkSessions(sessions);
+			facts.unquote(aged);
 			const waiting = projects.map((id) => pending.removeFor({ forget: id }));
 			scrubMemory(db, projects);
 			await Promise.all(waiting);
@@ -408,6 +421,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		places,
 		clock,
 		keepMonths: keep.months,
+		facts,
 	});
 	const views = createViews({
 		db,
@@ -577,6 +591,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 				})
 			: undefined;
 	const tools = createMemoryTools({ db, facts, views, search, clock });
+	const changes = createMemoryChanges({ db, facts });
 	return {
 		devices,
 		machines: createMemoryMachines({
@@ -590,6 +605,16 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		notes,
 		draw: { model: drawModel, queue },
+		changes,
+		factsApp: createFactsApp({
+			db,
+			facts,
+			queue,
+			pending,
+			model: drawModel,
+			monthMicros: () => drawing?.usage.sourceMonthMicros("memory") ?? 0,
+			clock,
+		}),
 		pending,
 		places,
 		dirs,

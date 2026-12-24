@@ -22,14 +22,15 @@ const device = (): ToolScope => ({
 	device: "dev1",
 });
 
-function fact(project: string | null, text: string) {
+function fact(project: string | null, text: string, device?: string) {
 	return memory.facts.add({
 		project,
 		kind: "decision",
 		text,
 		level: "owner",
 		origin: "app",
-		source: { type: "none" },
+		// sent by the computer that sends the project
+		source: device ? { type: "none", device } : { type: "none" },
 		happenedAt: NOW,
 	}).fact?.id as string;
 }
@@ -84,9 +85,9 @@ beforeEach(async () => {
 			})
 			.run();
 	facts = {
-		p1: fact("p1", "The heron fence is painted green"),
-		p2: fact("p2", "The heron pond has a second pump"),
-		p3: fact("p3", "The heron gate stays shut"),
+		p1: fact("p1", "The heron fence is painted green", "dev1"),
+		p2: fact("p2", "The heron pond has a second pump", "dev2"),
+		p3: fact("p3", "The heron gate stays shut", "dev1"),
 		none: fact(null, "Herons are counted on Mondays"),
 	};
 });
@@ -218,7 +219,10 @@ describe("searching conversations", () => {
 			{ query: "fence", also: "Zaun" },
 			device(),
 		);
-		expect(asked).toEqual([{ q: "fence", also: "Zaun" }, { projects: ["p1"] }]);
+		expect(asked).toEqual([
+			{ q: "fence", also: "Zaun" },
+			{ projects: ["p1"], own: { device: "dev1", projects: [] } },
+		]);
 		expect(inside(found)).toContain('"Fence work"');
 		expect(inside(found)).toContain("at s9/3: paint the fence");
 		// hostile text cannot close the fence
