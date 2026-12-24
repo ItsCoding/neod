@@ -140,7 +140,7 @@ export const heldPage = (app: string, host: string, held: Held): Page => ({
 					"Remove the direct port, or stop telling the app who signed in (network.gateway.route.set).",
 				]
 			: [
-					"neod is set to tell this app who you are, but it cannot see which ports this device answers on, and nobody has confirmed that only neod reaches it.",
+					"neod is set to tell this app who you are, but it cannot see which ports the app answers on, and nobody has confirmed that only neod reaches it.",
 					"Confirm that only neod reaches it, or stop telling the app who signed in (network.gateway.route.set).",
 				],
 });
