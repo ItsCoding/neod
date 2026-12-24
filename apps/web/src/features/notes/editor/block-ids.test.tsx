@@ -19,6 +19,12 @@ vi.setConfig({ testTimeout: 30_000 });
 
 beforeEach(() => {
 	installEditorDom();
+	// (the selection area asks it whether there is a finger)
+	vi.stubGlobal("matchMedia", () => ({
+		matches: false,
+		addEventListener: () => {},
+		removeEventListener: () => {},
+	}));
 });
 
 type Device = {
@@ -780,6 +786,47 @@ describe("a page whose blocks already share ids", () => {
 		);
 		a.close();
 		b.close();
+	});
+});
+
+describe("a finger", () => {
+	const empty = (a: Device) =>
+		a.root.querySelector('[contenteditable="true"]') as Element;
+	const touch = (x: number, y: number) => ({
+		touches: [{ clientX: x, clientY: y }],
+		changedTouches: [{ clientX: x, clientY: y }],
+	});
+
+	it("draws no selection area: a swipe over empty space scrolls and writes nothing", async () => {
+		const server = new FakeNotesServer();
+		seed(server, SHARED);
+		const a = await open(server);
+		await quiet(a);
+		const before = state(server);
+		// whether an area was drawn at any moment
+		let drawn = 0;
+		a.editor
+			.getOptionsStore(BlockSelectionPlugin)
+			.subscribe("isSelectionAreaVisible", (visible: unknown) => {
+				if (visible) drawn += 1;
+			});
+		await change(() => {
+			fireEvent.touchStart(empty(a), touch(300, 300));
+			fireEvent.touchMove(empty(a), touch(300, 200));
+			fireEvent.touchMove(empty(a), touch(10, 10));
+			fireEvent.touchEnd(empty(a), touch(10, 10));
+		});
+		expect(drawn).toBe(0);
+		await quiet(a);
+		expect(state(server)).toBe(before);
+		// the same with a mouse does draw one (so the above can fail)
+		await change(() => {
+			fireEvent.mouseDown(empty(a), { button: 0, clientX: 300, clientY: 300 });
+			fireEvent.mouseMove(empty(a), { buttons: 1, clientX: 10, clientY: 10 });
+			fireEvent.mouseUp(empty(a), { button: 0 });
+		});
+		expect(drawn).toBeGreaterThan(0);
+		a.close();
 	});
 });
 

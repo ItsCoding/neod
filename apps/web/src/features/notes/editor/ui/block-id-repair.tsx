@@ -50,7 +50,8 @@ export function BlockIdRepair() {
 		const onPointerEnd = () => {
 			armed = null;
 		};
-		// also the menu key and a long press
+		// Also the menu key, and a finger held on a picture or on text (Android sends this for it): a menu goes by id, so
+		// this may write on a long press too.
 		const onContextMenu = (event: Event) => {
 			if (inPage(event.target)) repair();
 		};
