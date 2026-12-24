@@ -14,6 +14,7 @@ import { partOf } from "../files/ops.js";
 import {
 	cutWhenIdle,
 	fetchDestAllowed,
+	type PreviewSlot,
 	PreviewSlots,
 	parseRange,
 	previewHeaders,
@@ -209,7 +210,7 @@ export function registerVolumeFileRoute(
 				left.signal,
 			);
 		} catch (error) {
-			slot.release();
+			release();
 			if (!left.signal.aborted && !held.failed) {
 				held.failed = true;
 				audit(session, ip, "volume.files.open.failed", held);

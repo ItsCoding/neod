@@ -973,6 +973,8 @@ describe("how many readers run, and for how long", () => {
 	const moment = () => new Promise((done) => setTimeout(done, 100));
 
 	test("a player whose dropped readers are still ending waits for a place, and gets the first that is free", async () => {
+		// longer than the test may take: only the place coming free can answer
+		placeWaitMs = 60_000;
 		const { ticket, held } = await dropped();
 		readVolume = undefined;
 		const before = reads();
