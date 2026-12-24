@@ -619,7 +619,8 @@ describe("buildCaddyConfig", () => {
 					"headers",
 					"reverse_proxy",
 				]);
-				expect(r.handle[2].headers.request.replace).toBeUndefined();
+				// an open address keeps neod's cookies from its app too
+				expect(r.handle[2].headers.request.replace.Cookie).toHaveLength(2);
 			}
 			expect(buildCaddyConfig({ ...base, routes: [route("a")] })).toEqual(
 				buildCaddyConfig({ ...base, routes: [route("a", { auth: "none" })] }),

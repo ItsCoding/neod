@@ -280,7 +280,8 @@ const NEOD_COOKIE_STRIP = [
 
 function reverseProxy(
 	upstream: RouteUpstream,
-	app?: { desktopOnly: boolean },
+	/** The upstream is an app, not neod: none of neod's cookies reaches it, and neod says who may frame it. */
+	app = false,
 ): Record<string, unknown> {
 	const requestHeaders: Record<string, unknown> = {
 		set: {
@@ -289,8 +290,8 @@ function reverseProxy(
 		},
 	};
 	const headers: Record<string, unknown> = { request: requestHeaders };
-	// The grant never reaches the app: stripped from every `Cookie` line (spike 4.4).
-	if (app?.desktopOnly) requestHeaders.replace = { Cookie: NEOD_COOKIE_STRIP };
+	// Stripped from every `Cookie` line (spike 4.4), also on an open address: its app may have had grants before.
+	if (app) requestHeaders.replace = { Cookie: NEOD_COOKIE_STRIP };
 	if (app) {
 		// The app's own framing policy goes (an internal app is framed by the panel, FA): `X-Frame-Options` is removed and
 		// `frame-ancestors` is cut out of its Content-Security-Policy lines, every other directive stays. neo's own
@@ -391,7 +392,7 @@ function appRoute(
 			stripIdentity(),
 			frameAncestorsHeader(frameAncestors),
 			...sleep,
-			reverseProxy(upstream, { desktopOnly: false }),
+			reverseProxy(upstream, true),
 		],
 		terminal: true,
 	};
@@ -537,7 +538,7 @@ function desktopOnlyRoute(
 							frameAncestorsHeader(frameAncestors),
 							// Only after the grant check: whoever may not use the app cannot wake it either.
 							...sleep,
-							reverseProxy(upstream, { desktopOnly: true }),
+							reverseProxy(upstream, true),
 						],
 						terminal: true,
 					},

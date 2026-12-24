@@ -278,6 +278,35 @@ describe("RouteStore and an address that asks for sign-in with neod", () => {
 		expect(clientOf(db, stack("wiki"))).toBeNull();
 	});
 
+	test("opened, an address keeps no grant at all; narrowed to the desktop it keeps those of the desktop", () => {
+		const routes = store();
+		const { id } = put(routes, { auth: "neo" });
+		const kinds = () =>
+			db
+				.select()
+				.from(appGrant)
+				.all()
+				.map((g) => g.kind);
+		const desktop = () => {
+			db.delete(appGrant).run();
+			grantRow(id);
+			db.update(appGrant).set({ kind: "desktop" }).run();
+		};
+		desktop();
+		routes.setAuth(id, "login");
+		routes.setAuth(id, "neo", { widen: true });
+		expect(kinds()).toEqual(["desktop"]);
+		for (const open of [
+			() => routes.setAuth(id, "none"),
+			() => put(routes, { auth: "none" }),
+		]) {
+			routes.setAuth(id, "neo");
+			desktop();
+			open();
+			expect(kinds()).toEqual([]);
+		}
+	});
+
 	test("taken off `login`, its open paths and the home network's pass are gone, and so are its sign-ins", () => {
 		const routes = store();
 		const { id } = put(routes, { auth: "login" });

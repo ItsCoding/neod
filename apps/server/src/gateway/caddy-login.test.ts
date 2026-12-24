@@ -137,6 +137,13 @@ describe("a login address", () => {
 		).toBe(1);
 	});
 
+	test("an open address hands its app none of neod's cookies either", () => {
+		const open = routeFor("wiki.lab.example.net").handle as Json[];
+		expect((open.at(-1) as Json).headers.request.replace).toEqual(
+			appProxy("grafana.lab.example.net").headers.request.replace,
+		);
+	});
+
 	test.each(["immich.lab.example.net", "grafana.lab.example.net"])(
 		"keeps every cookie of neod from the app of %s",
 		(name) => {
