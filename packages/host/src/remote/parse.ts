@@ -16,6 +16,8 @@ import type {
 	RemoteListing,
 	RemoteProject,
 	RemoteStandalone,
+	RemoteVolume,
+	RemoteVolumeMount,
 } from "./types.js";
 
 // What the scripts of `templates.ts` print, read back. The text comes from a server that is trusted to be the owner's but is not
@@ -225,13 +227,8 @@ export function parseProjects(stdout: string): RemoteProject[] {
 		if (project.containers.length < MAX_PER_PROJECT)
 			project.containers.push(container);
 		for (const m of mountsOf(raw.mounts)) {
-			if (m.kind === "volume") {
-				if (
-					project.volumes.length < MAX_PER_PROJECT &&
-					!project.volumes.some((v) => v.name === m.name)
-				)
-					project.volumes.push({ name: m.name, mountpoint: m.mountpoint });
-			} else if (
+			if (m.kind === "volume") addVolume(project.volumes, m, service);
+			else if (
 				project.bindMounts.length < MAX_PER_PROJECT &&
 				!project.bindMounts.some((b) => b.source === m.source)
 			)
@@ -243,11 +240,40 @@ export function parseProjects(stdout: string): RemoteProject[] {
 	);
 }
 
+/** A volume mounted at most this often is told apart by no more places. */
+const MAX_MOUNTS = 20;
+
+/** Adds a mount to the volume of the list with that name, which is made when it is new (the list is cut at MAX_PER_PROJECT). */
+function addVolume(
+	volumes: RemoteVolume[],
+	m: { name: string; mountpoint: string | null; path: string | null },
+	service: string | null,
+): void {
+	let volume = volumes.find((v) => v.name === m.name);
+	if (!volume) {
+		if (volumes.length >= MAX_PER_PROJECT) return;
+		volume = { name: m.name, mountpoint: m.mountpoint };
+		volumes.push(volume);
+	}
+	if (m.path === null) return;
+	const mount: RemoteVolumeMount = { service, path: m.path };
+	const mounts = volume.mounts ?? [];
+	if (
+		mounts.length < MAX_MOUNTS &&
+		!mounts.some((x) => x.service === service && x.path === mount.path)
+	)
+		volume.mounts = [...mounts, mount];
+}
+
 /** The named volumes and bind mounts among a container's mounts, each checked (a name or path the panel would refuse is left out). */
-function mountsOf(
-	mounts: unknown,
-): (
-	| { kind: "volume"; name: string; mountpoint: string | null }
+function mountsOf(mounts: unknown): (
+	| {
+			kind: "volume";
+			name: string;
+			mountpoint: string | null;
+			/** The path inside the container. */
+			path: string | null;
+	  }
 	| { kind: "bind"; source: string }
 )[] {
 	if (!Array.isArray(mounts)) return [];
@@ -256,6 +282,7 @@ function mountsOf(
 		Type?: unknown;
 		Name?: unknown;
 		Source?: unknown;
+		Destination?: unknown;
 	}[]) {
 		if (m === null || typeof m !== "object") continue;
 		const source = asString(m.Source);
@@ -267,6 +294,7 @@ function mountsOf(
 					kind: "volume",
 					name: volume,
 					mountpoint: valid ? source : null,
+					path: RemotePath.safeParse(m.Destination).data ?? null,
 				});
 		} else if (m.Type === "bind" && valid) out.push({ kind: "bind", source });
 	}
@@ -296,13 +324,8 @@ export function parseStandalone(stdout: string): RemoteStandalone[] {
 		const volumes: RemoteStandalone["volumes"] = [];
 		const bindMounts: RemoteStandalone["bindMounts"] = [];
 		for (const m of mountsOf(raw.mounts)) {
-			if (m.kind === "volume") {
-				if (
-					volumes.length < MAX_PER_PROJECT &&
-					!volumes.some((v) => v.name === m.name)
-				)
-					volumes.push({ name: m.name, mountpoint: m.mountpoint });
-			} else if (
+			if (m.kind === "volume") addVolume(volumes, m, null);
+			else if (
 				bindMounts.length < MAX_PER_PROJECT &&
 				!bindMounts.some((b) => b.source === m.source)
 			)

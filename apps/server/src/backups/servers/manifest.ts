@@ -3,6 +3,7 @@ import {
 	RemoteBackupPath,
 	RemoteContainerName,
 	RemoteVolumeName,
+	VolumeMount,
 } from "@neo/shared";
 import { z } from "zod";
 
@@ -11,6 +12,27 @@ import { z } from "zod";
 // itself only has the mirror's `/mirror/<server path>`), and which of them are volumes or the project's folder.
 
 export const MANIFEST_FILE = ".neo-server.json";
+/**
+ * Where each volume of the snapshot was mounted, in a file of its own beside the manifest: a restore matches an unnamed volume
+ * by it after a redeploy gave it another name. Not part of the manifest, which the release before reads strictly.
+ */
+export const VOLUMES_FILE = ".neo-volumes.json";
+export const VolumePlaces = z.strictObject({
+	v: z.literal(1),
+	volumes: z.record(RemoteVolumeName, z.array(VolumeMount).max(20)),
+});
+export type VolumePlaces = z.infer<typeof VolumePlaces>;
+
+/** Parses the text of that file; no place is known when it is not one of ours. */
+export function parsePlaces(text: string): VolumePlaces["volumes"] {
+	try {
+		const parsed = VolumePlaces.safeParse(JSON.parse(text));
+		return parsed.success ? parsed.data.volumes : {};
+	} catch {
+		return {};
+	}
+}
+
 /** Where the staged folder (dumps and manifest) and the mirror are inside the restic container and in every snapshot. */
 export const MIRROR_MOUNT = "/mirror";
 export const STAGE_MOUNT = "/dumps";

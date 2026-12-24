@@ -91,7 +91,9 @@ export function NewestCell({ item }: { item: BackupItemView }) {
 			<>
 				<b className="warn-t">{when}</b>
 				<span>
-					Part not backed up yet
+					{item.missingGone?.length
+						? "Part cannot be copied"
+						: "Part not backed up yet"}
 					{item.missing?.length ? `: ${item.missing.join(", ")}` : ""} ·{" "}
 					{formatBytes(newest.bytes)}
 				</span>

@@ -58,6 +58,13 @@ On the row you can give either of them a note and its own time, for example "Unt
 
 Backups made before this version of neod are never removed earlier than the old rule would have removed them.
 
+## Volumes whose names change
+
+Docker gives a volume without a name a new one at every redeploy. For an app on another server neod follows it by the service and
+the path inside the container; older backups keep the old names and stay restorable. A named volume that is gone leaves the backup
+**Incomplete** instead of stopping it. The details, and how a restore picks the volume, are in
+`docs/backups-other-servers.md`.
+
 ## Notes
 
 Every single backup of a machine, a stack, a folder, another server or neod can carry one note: one line of at most 120

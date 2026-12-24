@@ -161,6 +161,42 @@ describe("the included tab of a container", () => {
 		expect("projectDir" in sent.config).toBe(false);
 	});
 
+	it("shows an unnamed volume by what it is, with the long name small, and what neod changed", async () => {
+		const name = "a1".repeat(32);
+		api.backups.items.config.query.mockResolvedValue({
+			...config,
+			volumes: [
+				{
+					name,
+					enabled: true,
+					mounts: [{ service: null, path: "/var/cache/notes" }],
+					isNew: true,
+				},
+				{ name: "notes_pg", enabled: true, gone: true },
+			],
+			changes: {
+				at: Date.UTC(2026, 11, 24, 2, 30),
+				lines: ["New and included: unnamed volume at /var/cache/notes"],
+			},
+		});
+		await open();
+		expect(
+			await screen.findByText("Unnamed volume at /var/cache/notes"),
+		).toBeTruthy();
+		expect(screen.getByText(name)).toBeTruthy();
+		expect(
+			screen.getByRole("switch", {
+				name: "Back up volume Unnamed volume at /var/cache/notes",
+			}),
+		).toBeTruthy();
+		expect(screen.getByText(/New: found on the server/)).toBeTruthy();
+		expect(screen.getByText(/Cannot be copied now/)).toBeTruthy();
+		expect(screen.getByText(/Changed by neod, last on/)).toBeTruthy();
+		expect(
+			screen.getByText("New and included: unnamed volume at /var/cache/notes."),
+		).toBeTruthy();
+	});
+
 	it("a container without a database says so", async () => {
 		api.backups.items.config.query.mockResolvedValue({ ...config, dumps: [] });
 		await open();

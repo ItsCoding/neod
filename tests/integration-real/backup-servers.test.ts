@@ -24,6 +24,7 @@ const remote = `/var/tmp/neo-backup-servers-${process.pid}`;
 const MINUTES = 60_000;
 const RESTIC = TEST_IMAGES.restic?.tag ?? "restic/restic:0.18.1";
 const POSTGRES = TEST_IMAGES.postgres?.tag ?? "postgres:16-alpine";
+const BUSYBOX = TEST_IMAGES.busybox?.tag ?? "busybox:1.37";
 const PROJECT = "neo-t-srv";
 const PROJECT_DIR = `/srv/${PROJECT}`;
 const BOX = "neo-t-box";
@@ -66,6 +67,19 @@ const compose = `services:
       - pgdata:/var/lib/postgresql/data
 volumes:
   pgdata: {}
+`;
+
+// an app with a compose volume without a name, which Docker names itself; not a database image, so nothing is dumped
+const ANON = "neo-t-anon";
+const ANON_DIR = `/srv/${ANON}`;
+const anonCompose = `services:
+  web:
+    image: ${BUSYBOX}
+    entrypoint: ["sleep", "3600"]
+    init: true
+    stop_grace_period: 1s
+    volumes:
+      - /data
 `;
 
 interface ItemView {
@@ -240,7 +254,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 		beforeAll(async () => {
 			cleanupInnerDocker();
 			sh(
-				`rm -rf /srv/stacks/neo-t-* ${PROJECT_DIR} /var/lib/neo/restored /var/lib/neo/backups/mirror`,
+				`rm -rf /srv/stacks/neo-t-* ${PROJECT_DIR} ${ANON_DIR} /var/lib/neo/restored /var/lib/neo/backups/mirror`,
 			);
 			sh("umount -l /mnt/neo/nas 2>/dev/null; true");
 			const share = startNfsServer().address;
@@ -319,11 +333,12 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			thawNfsServer();
 			if (process.env.NEO_TEST_KEEP === "1") return;
 			run(["docker", "compose", "-p", PROJECT, "down", "-v"]);
+			run(["docker", "compose", "-p", ANON, "down", "-v"]);
 			sh(
 				`docker rm -f ${BOX} ${BOX}-renamed >/dev/null 2>&1; docker volume rm ${BOX}_data >/dev/null 2>&1; true`,
 			);
 			sh(
-				`userdel -r ${USER} 2>/dev/null; rm -f /etc/sudoers.d/${USER}; rm -rf ${PROJECT_DIR} ${PROJECT_DIR}.neo-* ${FETCHED} /var/lib/neo/restored /var/lib/neo/backups/mirror; true`,
+				`userdel -r ${USER} 2>/dev/null; rm -f /etc/sudoers.d/${USER}; rm -rf ${PROJECT_DIR} ${PROJECT_DIR}.neo-* ${ANON_DIR} ${FETCHED} /var/lib/neo/restored /var/lib/neo/backups/mirror; true`,
 			);
 			cleanupInnerDocker();
 			if (host) removeNeoHost(host);
@@ -836,6 +851,73 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			);
 			sh(`docker rename ${BOX}-renamed ${BOX}`);
 			expect(sql("select v from notes")).toBe("one");
+		});
+
+		it("an app with unnamed volumes that is deployed again is followed by the next backup, and an older backup restores into the new volume", async () => {
+			sh(
+				`mkdir -p ${ANON_DIR} && printf '%s' '${anonCompose}' > ${ANON_DIR}/compose.yaml`,
+			);
+			// what a redeploy does (Coolify makes new containers): new unnamed volumes, under new names
+			const deploy = () =>
+				sh(
+					`cd ${ANON_DIR} && docker compose -p ${ANON} up -d --force-recreate --renew-anon-volumes`,
+				);
+			const inApp = (script: string) =>
+				sh(
+					`cd ${ANON_DIR} && docker compose -p ${ANON} exec -T web sh -c '${script}'`,
+				).trim();
+			deploy();
+			inApp("echo one > /data/f.txt");
+
+			const added = host.api.do<{ made: string[] }>(
+				"backups.servers.backUpFound",
+				{ id: project.server, names: [{ kind: "project", name: ANON }] },
+				120,
+			);
+			const item = added.made[0] as string;
+			const volumes = () =>
+				host.api.query<{
+					volumes: {
+						name: string;
+						enabled: boolean;
+						mounts?: { service: string | null; path: string }[];
+					}[];
+				}>("backups.items.config", { id: item }).volumes;
+			const dataVolume = () =>
+				volumes().find((v) => v.mounts?.[0]?.path === "/data")?.name as string;
+			// the real `docker inspect` template says where each volume is mounted
+			expect(volumes().map((v) => v.mounts?.[0])).toContainEqual({
+				service: "web",
+				path: "/data",
+			});
+			const before = dataVolume();
+			expect(before).toMatch(/^[0-9a-f]{64}$/);
+			const first = await backup(item);
+			expect(first.state, first.message).toBe("succeeded");
+			const [old] = points(item);
+
+			deploy();
+			inApp("echo two > /data/f.txt");
+			const second = await backup(item);
+			expect(second.state, second.message).toBe("succeeded");
+			expect(dataVolume()).not.toBe(before);
+			expect(dataVolume()).toMatch(/^[0-9a-f]{64}$/);
+			const [run] = host.api.query<{ error: string | null }[]>(
+				"backups.items.runs",
+				{ itemId: item, limit: 1 },
+			);
+			expect(run?.error).toContain("unnamed volume of web, /data");
+
+			const placed = host.api.do<{ jobId: string }>("backups.items.restore", {
+				itemId: item,
+				pointId: old?.pointId,
+				what: { kind: "volume", name: dataVolume() },
+				where: "in-place",
+				confirm: `this-host › ${ANON}`,
+			});
+			const done = await finish(placed.jobId, 15);
+			expect(done.state, done.message).toBe("succeeded");
+			expect(inApp("cat /data/f.txt")).toBe("one");
 		});
 
 		it("removing a server keeps its items and their backups; deleting an item needs its name and forgets its backups", () => {

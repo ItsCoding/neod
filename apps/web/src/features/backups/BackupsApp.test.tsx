@@ -179,6 +179,43 @@ describe("the Backups app on the desktop", () => {
 		expect(row.textContent).not.toContain("did not happen");
 	});
 
+	const lacking = item({
+		id: "srv-1-p1",
+		kind: "server-project",
+		name: "box › notes",
+		group: "server:srv-1",
+		state: "incomplete",
+		missing: ["volume old_db", "volume new_logs"],
+		missingGone: ["volume old_db"],
+	});
+
+	it("does not call a part of a server's app 'not backed up yet' when it cannot be copied", async () => {
+		api.backups.items.list.query.mockResolvedValue([...ITEMS, lacking]);
+		renderNative("/backups?filter=incomplete", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const win = await screen.findByRole("region", { name: "Backups" });
+		await within(win).findByRole("region", { name: "Incomplete" });
+		expect(within(win).getByTestId("bk-row").textContent).toContain(
+			"Part cannot be copied: volume old_db, volume new_logs",
+		);
+	});
+
+	it("tells on the item's page what cannot be copied from what waits for the next backup", async () => {
+		api.backups.items.get.query.mockResolvedValue(lacking);
+		renderNative("/backups/item/srv-1-p1", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const win = await screen.findByRole("region", { name: "Backups" });
+		expect(
+			await within(win).findByText(
+				/Cannot be copied: volume old_db · Waiting for the next backup: volume new_logs/,
+			),
+		).toBeTruthy();
+	});
+
 	it("filters by a state from the address (?filter=never)", async () => {
 		renderNative("/backups?filter=never", {
 			device: "desktop",

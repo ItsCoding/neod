@@ -96,7 +96,7 @@ const text = (value: unknown): string | null =>
 	typeof value === "string" && value.length > 0 ? value : null;
 
 /** What the result says and where it leads, by kind and choice. `result` is what the (last) job of the restore reported. */
-function Result({
+export function Result({
 	item,
 	draft,
 	result,
@@ -153,6 +153,30 @@ function Result({
 				: [];
 		const landed = list(result?.restoredToAll);
 		const aside = list(result?.keptAside);
+		// what neod could not place on the server again is on this host, and only there
+		const here = list(result?.restoredHere);
+		if (copy && here.length > 0)
+			return (
+				<>
+					<Banner
+						kind="success"
+						title={
+							landed.length > 0
+								? "The copy is on the server and on this host"
+								: "The copy is on this host"
+						}
+					>
+						The originals were not touched.{" "}
+						{landed.length > 0 ? `On the server: ${landed.join(", ")}. ` : ""}
+						On this host, not on the server: {here.join(", ")}. neod cannot tell
+						which volume of the app this belongs to now. The files there belong
+						to neod, not to their owners on the server.
+					</Banner>
+					<div className="bk-links">
+						{filesLink(text(result?.restoredHereDir))}
+					</div>
+				</>
+			);
 		return copy ? (
 			<Banner kind="success" title="The copy is on the server">
 				The originals were not touched.{" "}
