@@ -31,6 +31,7 @@ import {
 } from "./files.js";
 import { redact } from "./redact.js";
 import { isFinal, JobStore, toView } from "./store.js";
+import { LIBVIRT_STOP_ORDER } from "./systemd-runner.js";
 
 export type JobContext<P> = {
 	id: string;
@@ -666,7 +667,10 @@ export class JobService {
 				...(impl?.stopTimeoutSec
 					? { stopTimeoutSec: impl.stopTimeoutSec }
 					: {}),
-				...(impl?.signalMainOnly?.(params) ? { signalMainOnly: true } : {}),
+				// such a job merges a machine's disks when it is stopped, also by a shutdown
+				...(impl?.signalMainOnly?.(params)
+					? { signalMainOnly: true, after: [...LIBVIRT_STOP_ORDER] }
+					: {}),
 				env: {
 					NEO_HOST: "real",
 					...this.opts.env,
