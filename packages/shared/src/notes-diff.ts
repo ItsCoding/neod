@@ -76,7 +76,8 @@ const RESERVED = new Set([
 	DIFF_ATTRIBUTES_KEY,
 	DIFF_WAS_KEY,
 ]);
-const INLINE_TYPES = new Set([
+/** The elements inside a line that neod knows; a later one says so itself with `neoInline`. */
+export const NOTES_INLINE_TYPES: ReadonlySet<string> = new Set([
 	"a",
 	"date",
 	"footnoteReference",
@@ -222,7 +223,7 @@ function read(input: unknown, ids: Map<string, number>): Page {
 		}
 		if (!isText)
 			node.inline =
-				raw.neoInline === true || INLINE_TYPES.has(raw.type as string);
+				raw.neoInline === true || NOTES_INLINE_TYPES.has(raw.type as string);
 		into.push(node);
 		order.push(node);
 		page.nodes++;
