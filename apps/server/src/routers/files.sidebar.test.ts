@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -1312,6 +1313,94 @@ describe("who uses a folder: nothing is silently left out", () => {
 		expect(await users(t, "/mnt/neo/private/music")).toEqual(["stack media"]);
 	});
 
+	// biome-ignore-start lint/suspicious/noTemplateCurlyInString: Compose variables
+	test.each([
+		["a time", "@daily"],
+		["a cron line", "*/15 * * * *"],
+		["a password", "%Xy7q|>-"],
+		["a list mark", "- x"],
+	])(
+		"%s in the .env that YAML would read as its own does not hide the stack's binds",
+		async (_what, value) => {
+			const t = await setup({ diskStacks: true });
+			addStack(t, "cron", "cccccccccccc");
+			t.dir("/projects/cron");
+			writeFileSync(
+				join(t.root, "projects/cron/compose.yaml"),
+				[
+					"services:",
+					"  app:",
+					"    environment:",
+					"      SCHEDULE: ${VALUE}",
+					"    volumes:",
+					"      - ${DATA}/short:/a",
+					"      - type: bind",
+					"        source: ${LINKED}/long",
+					"        target: /b",
+					"",
+				].join("\n"),
+			);
+			writeFileSync(
+				join(t.root, "projects/cron/.env"),
+				`VALUE=${value}\nDATA=/mnt/neo/movies\nLINKED=./linked\n`,
+			);
+			t.dir("/srv/stacks/cron");
+			t.dir("/mnt/neo/private/far/long");
+			symlinkSync(
+				"../../../mnt/neo/private/far",
+				join(t.root, "srv/stacks/cron/linked"),
+			);
+			const answer = await ask(t, "/mnt/neo/movies/short");
+			expect(answer.unchecked).toBe(false);
+			expect(answer.users).toContainEqual({
+				type: "stack",
+				name: "cron",
+				path: "/mnt/neo/movies/short",
+			});
+			// a relative bind is only known from the parsed file
+			expect(await users(t, "/mnt/neo/private/far/long")).toEqual([
+				"stack cron",
+			]);
+		},
+	);
+
+	test("a compose file that is not YAML leaves the answer unchecked", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "media", "cccccccccccc");
+		t.dir("/projects/media");
+		writeFileSync(
+			join(t.root, "projects/media/compose.yaml"),
+			"services: [unclosed\n",
+		);
+		expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(true);
+	});
+
+	test("a value that grows with every line of the .env is not followed to its end", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "grows", "cccccccccccc");
+		compose(t, "projects/grows", "$V10:/v", "/srv/www:/www");
+		const lines = ["V0=0123456789"];
+		for (let i = 1; i <= 10; i++)
+			lines.push(`V${i}=${`$V${i - 1}`.repeat(10)}`);
+		writeFileSync(join(t.root, "projects/grows/.env"), lines.join("\n"));
+		expect(await ask(t, "/srv/www")).toMatchObject({
+			users: [{ type: "stack", name: "grows" }],
+			unchecked: false,
+		});
+	});
+
+	test("a file with more variables than can be filled in leaves the answer unchecked", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "wide", "cccccccccccc");
+		compose(t, "projects/wide", "/srv/www:/www");
+		writeFileSync(
+			join(t.root, "projects/wide/.env"),
+			`A=${"x".repeat(4000)}\n${"B=$A\n".repeat(1000)}`,
+		);
+		expect((await ask(t, "/srv/www")).unchecked).toBe(true);
+	});
+	// biome-ignore-end lint/suspicious/noTemplateCurlyInString: Compose variables
+
 	test("a relative bind that is a link into a share is read", async () => {
 		const t = await setup({ diskStacks: true });
 		addStack(t, "media", "cccccccccccc");
@@ -1381,6 +1470,68 @@ describe("who uses a folder: nothing is silently left out", () => {
 		expect(await users(t, "/srv/far")).toEqual([]);
 	});
 
+	test("a container started here whose project is called as a stack of the second computer is one of this server", async () => {
+		const t = await setup({
+			containers: {
+				list: async () => [
+					container("far-app-1", ["/srv/films"], { project: "far" }),
+				],
+			},
+		});
+		addStack(t, "far", "eeeeeeeeeeee", { box: "box-0a1b2c3d" });
+		expect(await users(t, "/srv/films")).toEqual(["container far-app-1"]);
+	});
+
+	test("a container of the second computer whose project is called as a stack of this server is one of that computer", async () => {
+		const t = await setup({
+			containers: {
+				list: async () => [
+					container(
+						"immich-server-1",
+						["/srv/photos", "/mnt/neo/private/photos"],
+						{ project: "immich", box: "box-0a1b2c3d" },
+					),
+				],
+			},
+		});
+		addStack(t, "immich", "aaaaaaaaaaaa");
+		expect(await users(t, "/srv/photos")).toEqual([]);
+		expect((await ask(t, "/mnt/neo/private/photos")).users).toEqual([
+			{
+				type: "container",
+				name: "immich-server-1",
+				path: "/mnt/neo/private/photos",
+				second: true,
+			},
+		]);
+	});
+
+	test("a second computer that takes a few seconds to list its containers is waited for", async () => {
+		const t = await setup({
+			containers: {
+				list: async () => {
+					await new Promise((done) => setTimeout(done, 3500));
+					return [container("plex", ["/srv/films"])];
+				},
+			},
+		});
+		expect(await ask(t, "/srv/films")).toMatchObject({
+			users: [{ type: "container", name: "plex" }],
+			unchecked: false,
+		});
+	}, 10_000);
+
+	test("a use that is no path of a file does not spoil the answer for the others", async () => {
+		const t = await setup({
+			machines: {
+				list: async () => [
+					{ name: "web", disks: [], paths: ["host-share", "/srv/odd\nname"] },
+				],
+			},
+		});
+		expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(false);
+	});
+
 	test.each([
 		["fails", () => Promise.reject(new Error("docker is away"))],
 		["never answers", () => new Promise<never>(() => {})],
@@ -1437,15 +1588,56 @@ describe("who uses a folder: nothing is silently left out", () => {
 		expect(await users(t, "/srv/data")).toEqual(["stack site"]);
 	});
 
-	test("a folder in use that cannot be looked at leaves the answer unchecked", async () => {
+	test("a folder in use on a share that is off leaves only questions about that share unchecked", async () => {
 		const t = await setup({
-			shares: { silent: "stalled" },
+			shares: { silent: "stalled", movies: "mounted" },
 			layout: false,
 			containers: {
 				list: async () => [container("plex", ["/mnt/neo/silent/films"])],
 			},
 		});
-		expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(true);
+		const unchecked = async (path: string) => (await ask(t, path)).unchecked;
+		for (const path of ["/mnt/neo/silent", "/mnt/neo/silent/x", "/mnt/neo"])
+			expect(await unchecked(path), path).toBe(true);
+		for (const path of [
+			`${HOME}/Documents`,
+			"/mnt/neo/movies/Films",
+			"/srv/stacks/web",
+		])
+			expect(await unchecked(path), path).toBe(false);
+	});
+
+	test("a share that just stopped answering counts as a whole, also where a folder of it still answers", async () => {
+		const t = await setup({
+			shares: { movies: "mounted" },
+			layout: false,
+			containers: {
+				list: async () => [container("plex", ["/mnt/neo/movies/films/new"])],
+			},
+		});
+		t.dir("/mnt/neo/movies/films/new");
+		t.dir("/mnt/neo/movies/other");
+		hang.under = join(realpathSync(t.root), "mnt/neo/movies/films");
+		expect((await ask(t, "/mnt/neo/movies/other/x")).unchecked).toBe(true);
+		expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(false);
+	});
+
+	test("a folder in use the login user may not look into counts only where it can lie", async () => {
+		const t = await setup({
+			containers: {
+				list: async () => [container("db", [`${HOME}/apps/db/data`])],
+			},
+		});
+		t.dir(`${HOME}/apps/db/data`);
+		const closed = join(t.root, HOME, "apps/db");
+		chmodSync(closed, 0o000);
+		cleanup.push(() => chmodSync(closed, 0o700));
+		const unchecked = async (path: string) => (await ask(t, path)).unchecked;
+		expect(await unchecked(`${HOME}/apps`)).toBe(true);
+		expect(await unchecked(`${HOME}/apps/db/data`)).toBe(true);
+		expect(await unchecked(`${HOME}/apps/db/other/x`)).toBe(true);
+		expect(await unchecked(`${HOME}/apps/web`)).toBe(false);
+		expect(await unchecked(`${HOME}/Documents`)).toBe(false);
 	});
 
 	test("a stored backup target that cannot be read leaves the answer unchecked; a share that is gone does not", async () => {

@@ -164,11 +164,12 @@ const isHostPath = (source: string): boolean =>
 /**
  * The bind mounts a compose file asks for, relative sources resolved against the project folder. Named volumes, tmpfs and any
  * source with a `$` (a variable that is not resolved here) are left out. Null when the text is not YAML; an empty list when it
- * has no services.
+ * has no services. `fill` fills in the variables of a source before it is judged.
  */
 export function plannedBinds(
 	text: string,
 	projectDir: string,
+	fill: (written: string) => string = (written) => written,
 ): PlannedBind[] | null {
 	let doc: unknown;
 	try {
@@ -193,14 +194,15 @@ export function plannedBinds(
 			let target: string | undefined;
 			let rw = true;
 			if (typeof raw === "string") {
-				const [src, dst, mode] = raw.split(":");
+				const [src, dst, mode] = fill(raw).split(":");
 				source = src;
 				target = dst;
 				rw = !(mode ?? "").split(",").includes("ro");
 			} else if (typeof raw === "object" && raw !== null) {
 				const long = raw as Record<string, unknown>;
 				if (long.type !== "bind") continue;
-				source = typeof long.source === "string" ? long.source : undefined;
+				source =
+					typeof long.source === "string" ? fill(long.source) : undefined;
 				target = typeof long.target === "string" ? long.target : undefined;
 				rw = long.read_only !== true;
 			}

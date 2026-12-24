@@ -779,65 +779,76 @@ async function stackText(
 // `${NAME}`, `${NAME:-default}` and `$NAME`; `$$` is a dollar and stays
 const VARIABLE =
 	/\$\$|\$\{([A-Za-z_]\w*)(?::?[-?][^${}]*)?\}|\$([A-Za-z_]\w*)/g;
-// a value that can be a part of a path and cannot change what the text around it says
-const PATH_PART = /^[^\r\n"'`{}[\]#:]+$/;
-
-/** `text` with the variables that have such a value filled in, as Compose does it; the rest stays as written. */
-const filled = (text: string, values: ReadonlyMap<string, string>): string =>
-	text.replace(VARIABLE, (all, braced?: string, bare?: string) => {
-		const value = values.get(braced ?? bare ?? "");
-		return value !== undefined && PATH_PART.test(value) ? value : all;
-	});
+// a value that can be a part of a path (none is longer) and cannot change what the text around it says
+const PATH_PART = /^[^\r\n"'`{}[\]#:]{1,4096}$/;
 
 /**
- * What the compose file and `.env` of every stack name, more generously than `pathRefs`: a path with blanks counts, and so
- * does a folder of a USB drive, a relative bind and a bind made of variables (the `.env` and the plain variables neod
- * keeps; never a secret).
+ * Fills in the variables of one stack that have such a value, as Compose does it; the rest stays as written. A stack whose
+ * variables add more than a stack file may hold throws.
  */
-async function stackFileUses(
+function filler(values: ReadonlyMap<string, string>): (text: string) => string {
+	let room = STACK_TEXT_BYTES;
+	return (text) =>
+		text.replace(VARIABLE, (all, braced?: string, bare?: string) => {
+			const value = values.get(braced ?? bare ?? "");
+			if (value === undefined || !PATH_PART.test(value)) return all;
+			room -= value.length;
+			if (room < 0) throw new Error("too much to fill in");
+			return value;
+		});
+}
+
+/**
+ * What one stack uses: its project folder, and what its compose file and `.env` name, more generously than `pathRefs`: a
+ * path with blanks counts, and so does a folder of a USB drive, a relative bind and a bind made of variables (the `.env`
+ * and the plain variables neod keeps; never a secret).
+ */
+async function stackUses(
 	deps: WhereDeps,
+	s: typeof stack.$inferSelect,
 	unread: () => void,
 ): Promise<FolderUseRef[]> {
 	const uses: FolderUseRef[] = [];
-	for (const s of deps.db.select().from(stack).all()) {
-		try {
-			const layout = stackLayout(
-				{ projects: deps.env.stacksRoot, state: deps.env.stacksState },
-				{ id: s.id, name: s.name, source: StackSource.parse(s.source) },
-			);
-			const text = async (file: string) =>
-				(await stackText(layout.projectDir, file, deps.avoid ?? [])) ?? "";
-			const compose = await text(layout.composeFile);
-			const env = await text(layout.dotEnv);
+	const add = (path: string, field: string) =>
+		uses.push({ path: normal(path), type: "stack", name: s.name, field });
+	try {
+		const layout = stackLayout(
+			{ projects: deps.env.stacksRoot, state: deps.env.stacksState },
+			{ id: s.id, name: s.name, source: StackSource.parse(s.source) },
+		);
+		add(layout.projectDir, "project");
+		const text = async (file: string) =>
+			(await stackText(layout.projectDir, file, deps.avoid ?? [])) ?? "";
+		const compose = await text(layout.composeFile);
+		const env = await text(layout.dotEnv);
 
-			const values = new Map<string, string>();
-			for (const { key, value } of parseDotenv(env).entries)
-				values.set(key, filled(value, values));
-			for (const row of deps.db
-				.select()
-				.from(stackEnv)
-				.where(eq(stackEnv.stackId, s.id))
-				.all())
-				if (row.kind === "plain" && row.valuePlain !== null)
-					values.set(row.key, row.valuePlain);
+		const values = new Map<string, string>();
+		const filled = filler(values);
+		for (const { key, value } of parseDotenv(env).entries)
+			values.set(key, filled(value));
+		for (const row of deps.db
+			.select()
+			.from(stackEnv)
+			.where(eq(stackEnv.stackId, s.id))
+			.all())
+			if (row.kind === "plain" && row.valuePlain !== null)
+				values.set(row.key, row.valuePlain);
 
-			const model = filled(compose, values);
-			const binds = plannedBinds(model, layout.composeDir);
-			// not YAML: the lines below still count, but what it binds is not known
-			if (binds === null) unread();
-			const paths = [
-				...composePaths(model, PATH_WITH_BLANKS),
-				...envPaths(filled(env, values), PATH_WITH_BLANKS),
-				// a relative bind stays listed: a link in the stack's folder may lead anywhere
-				...(binds ?? [])
-					.map((b) => b.source)
-					.filter((p) => BOUND.test(p) || isIn(layout.projectDir, p)),
-			];
-			for (const path of new Set(paths.map(normal)))
-				uses.push({ path, type: "stack", name: s.name, field: "compose" });
-		} catch {
-			unread();
-		}
+		// parsed as written and filled in afterwards, as Compose does it: a value may be anything but YAML
+		const binds = plannedBinds(compose, layout.composeDir, filled);
+		// not YAML: the lines below still count, but what it binds is not known
+		if (binds === null) unread();
+		const paths = [
+			...composePaths(filled(compose), PATH_WITH_BLANKS),
+			...envPaths(filled(env), PATH_WITH_BLANKS),
+			// a relative bind stays listed: a link in the stack's folder may lead anywhere
+			...(binds ?? [])
+				.map((b) => b.source)
+				.filter((p) => BOUND.test(p) || isIn(layout.projectDir, p)),
+		];
+		for (const path of new Set(paths)) add(path, "compose");
+	} catch {
+		unread();
 	}
 	return uses;
 }
@@ -848,9 +859,8 @@ const ONLY_READ = /^config\.(paths|bindMounts)\b/;
 /**
  * The folders neod fills or an app uses, one entry per use: what the Files sidebar marks and asks about. Unlike
  * `usedFolders` nothing is grouped or measured, a stack on this server also uses its own project folder, and a folder that
- * a backup only reads is not listed (the backup does not manage it). Of the second computer only what a stack or a
- * container uses of a share counts: its other paths are folders of that computer. `unread` is told when the list may be
- * short.
+ * a backup only reads is not listed (the backup does not manage it). `unread` is told when something that
+ * may name any folder could not be read.
  */
 export async function folderUses(
 	deps: WhereDeps,
@@ -858,7 +868,24 @@ export async function folderUses(
 ): Promise<FolderUseRef[]> {
 	// asked first: Docker answers while the rest is read
 	const listed = deps.containers?.list().catch(() => null);
+	const stacks = deps.db.select().from(stack).all();
+	const boxOf = new Map<string | null, string>(
+		stacks.map((s) => [s.name, s.box]),
+	);
+	const shares = deps.db
+		.select({ name: nasMount.name })
+		.from(nasMount)
+		.all()
+		.map(({ name }) => deps.storage.pathOf(name as MountName));
+
 	const uses: FolderUseRef[] = [];
+	/** Of the second computer only what it uses of a share counts: its other paths are folders of that computer. */
+	const add = (use: FolderUseRef, box = "local"): void => {
+		if (box === "local") uses.push(use);
+		else if (shares.some((share) => inside(share, use.path)))
+			uses.push({ ...use, second: true });
+	};
+
 	for (const { ref, user, gone } of await collect(deps, {
 		stackFiles: false,
 	})) {
@@ -867,75 +894,36 @@ export async function folderUses(
 			continue;
 		}
 		if (ref.key.startsWith("nas_mount:") || ONLY_READ.test(ref.field)) continue;
-		uses.push({
-			path:
-				ref.where === "libvirt" && ref.field === "disk"
-					? dirname(ref.value)
-					: ref.value,
-			type: user.type,
-			name: user.name,
-			field: ref.field,
-		});
+		add(
+			{
+				path:
+					ref.where === "libvirt" && ref.field === "disk"
+						? dirname(ref.value)
+						: ref.value,
+				type: user.type,
+				name: user.name,
+				field: ref.field,
+			},
+			user.type === "stack" ? boxOf.get(user.name) : undefined,
+		);
 	}
-	uses.push(...(await stackFileUses(deps, unread)));
-
-	const stacks = deps.db.select().from(stack).all();
-	for (const s of stacks) {
-		if (s.box !== "local") continue;
-		try {
-			const { projectDir } = stackLayout(
-				{ projects: deps.env.stacksRoot, state: deps.env.stacksState },
-				{ id: s.id, name: s.name, source: StackSource.parse(s.source) },
-			);
-			uses.push({
-				path: normal(projectDir),
-				type: "stack",
-				name: s.name,
-				field: "project",
-			});
-		} catch {
-			// a row that names no folder: `stackFileUses` said so
-		}
-	}
-
-	const shares = deps.db
-		.select({ name: nasMount.name })
-		.from(nasMount)
-		.all()
-		.map(({ name }) => deps.storage.pathOf(name as MountName));
-	const onShare = (path: string) => shares.some((share) => inside(share, path));
+	for (const s of stacks)
+		for (const use of await stackUses(deps, s, unread)) add(use, s.box);
 
 	// what is bound right now, whoever wrote it: also containers neod did not start
 	const containers = await listed;
 	if (containers === null) unread();
-	const names = new Set(stacks.map((s) => s.name));
 	for (const c of containers ?? []) {
+		// a stack's containers are on the computer the stack is on; elsewhere the project only has the same name
 		const owner =
-			c.project !== null && names.has(c.project)
+			c.project !== null && boxOf.get(c.project) === c.box
 				? ({ type: "stack", name: c.project } as const)
 				: ({ type: "container", name: c.name } as const);
-		for (const m of c.mounts ?? []) {
-			if (m.type !== "bind" || !BOUND.test(m.source)) continue;
-			const path = normal(m.source);
-			const second = c.box !== "local" && owner.type === "container";
-			if (second && !onShare(path)) continue;
-			uses.push({
-				path,
-				...owner,
-				field: "container",
-				...(second ? { second } : {}),
-			});
-		}
+		for (const m of c.mounts ?? [])
+			if (m.type === "bind" && BOUND.test(m.source))
+				add({ path: normal(m.source), ...owner, field: "container" }, c.box);
 	}
-
-	// names are unique across this server and the second computer
-	const away = new Set(
-		stacks.filter((s) => s.box !== "local").map((s) => s.name),
-	);
-	return uses.flatMap((use) => {
-		if (use.type !== "stack" || !away.has(use.name)) return [use];
-		return onShare(use.path) ? [{ ...use, second: true as const }] : [];
-	});
+	return uses;
 }
 
 /** Every place a share path, a `/srv` path or a home path is written. A place that cannot be read is there with `unreadable: true`. */
