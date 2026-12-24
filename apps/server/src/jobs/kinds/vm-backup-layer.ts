@@ -155,7 +155,7 @@ function refusalOf(
 	if (end.cause === "room")
 		return new NeoError(
 			"CONFLICT",
-			`On ${box}: ${message}; neod stopped the backup and ${box} merged the machine's disks again. Free up space on ${box}, or back it up while it is shut down`,
+			`On ${box}: ${message}; neod stopped the backup and ${box} merged the machine's disks again. ${NOT_KEPT}. Free up space on ${box}, or back it up while it is shut down`,
 		);
 	if (end.cause === "stopped")
 		return new NeoError(

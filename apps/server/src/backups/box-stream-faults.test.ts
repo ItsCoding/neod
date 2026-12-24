@@ -387,7 +387,7 @@ describe("box 2 merges by itself while every byte still arrives", () => {
 		if (sentence) expect(made.message).toBe(sentence);
 		else
 			expect(made.message).toMatch(
-				/^On box 2: The disk that holds the VM pool got too full .*; neod stopped the backup and box 2 merged the machine's disks again\. Free up space on box 2, or back it up while it is shut down$/,
+				/^On box 2: The disk that holds the VM pool got too full .*; neod stopped the backup and box 2 merged the machine's disks again\. This backup was not kept\. The next one starts from the beginning\. Free up space on box 2, or back it up while it is shut down$/,
 			);
 		expect(await s.left()).toBe(0);
 		see();
