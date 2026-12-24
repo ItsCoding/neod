@@ -8,13 +8,18 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { ThemeProvider } from "@/lib/theme";
 import type { FeatureId } from "@/lib/trpc";
+import { matchPage } from "@/pages";
 import { mockViewport } from "@/test/media";
 import { AboutPage } from "./about/AboutPage";
 import { KeysPage } from "./KeysPage";
 import { NamesPage } from "./network/NamesPage";
 import { TailscalePage } from "./network/TailscalePage";
 import { SignInPage } from "./SecurityKeysPage";
+import { SETTINGS_SECTIONS } from "./sections";
 import { TerminalSettingsPage } from "./terminal/TerminalSettingsPage";
 
 // Which card sits on which page. The cards themselves have their own tests: here each one is only a name.
@@ -22,7 +27,10 @@ const card = vi.hoisted(() => (name: string) => () => (
 	<p data-testid="card">{name}</p>
 ));
 vi.mock("./TotpCard", () => ({ TotpCard: card("two-factor") }));
-vi.mock("./PasskeysCard", () => ({ PasskeysCard: card("passkeys") }));
+vi.mock("./PasskeysCard", () => ({
+	PasskeysCard: card("passkeys"),
+	PASSKEYS_QUERY_KEY: ["passkeys", "list"],
+}));
 vi.mock("./DevicesCard", () => ({ DevicesCard: card("devices") }));
 vi.mock("./UnlockLogCard", () => ({ UnlockLogCard: card("unlock-log") }));
 vi.mock("./KeyTable", () => ({
@@ -65,7 +73,24 @@ const api = vi.hoisted(() => ({
 		dns: { status: { query: vi.fn() } },
 	},
 }));
-vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+// Whatever the other pages ask for never answers: they stay as they are drawn first.
+const client = vi.hoisted(() => {
+	// (a subscription is unsubscribed when its page goes)
+	const pending = () =>
+		Object.assign(new Promise(() => {}), { unsubscribe: () => {} });
+	const deep = (known: unknown): unknown =>
+		new Proxy(pending, {
+			get: (_, key) => {
+				const value = (known as Record<PropertyKey, unknown> | undefined)?.[
+					key
+				];
+				if (typeof value === "function") return value;
+				return key === "then" ? undefined : deep(value);
+			},
+		});
+	return { deep };
+});
+vi.mock("@/lib/trpc", () => ({ trpcClient: client.deep(api) }));
 
 const ALL: FeatureId[] = [
 	"settings",
@@ -74,6 +99,11 @@ const ALL: FeatureId[] = [
 	"gateway.lan-dns",
 	"terminal",
 	"vscode",
+	"desktop",
+	"docker",
+	"docker.tunnel",
+	"updates",
+	"settings.backups",
 ];
 
 const PAGES = {
@@ -108,12 +138,18 @@ function renderPage(component: () => React.ReactNode) {
 		]),
 		history: createMemoryHistory({ initialEntries: ["/page"] }),
 	});
-	const client = new QueryClient({
+	const queries = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
 	return render(
-		<QueryClientProvider client={client}>
-			<RouterProvider router={router} />
+		<QueryClientProvider client={queries}>
+			<ThemeProvider>
+				<ToastProvider>
+					<ConfirmProvider>
+						<RouterProvider router={router} />
+					</ConfirmProvider>
+				</ToastProvider>
+			</ThemeProvider>
 		</QueryClientProvider>,
 	);
 }
@@ -144,9 +180,34 @@ beforeEach(() => {
 });
 
 describe("the cards of the pages that changed", () => {
-	it("each card is on exactly one page", () => {
-		const all = Object.values(PAGES).flatMap((p) => [...p.cards]);
-		expect(new Set(all).size).toBe(all.length);
+	it("each card is on exactly one of all the pages of Settings", async () => {
+		// Every row of the list that is a page, drawn by its row of the page table.
+		const seen: string[] = [];
+		for (const section of SETTINGS_SECTIONS.filter((s) => !s.opens)) {
+			const page = matchPage(section.href)?.page;
+			if (!page) throw new Error(`no page at ${section.href}`);
+			const expected =
+				Object.entries(PAGES).find(([t]) => t === section.label)?.[1].cards
+					.length ?? 0;
+			const view = renderPage(() => page.render({ params: {}, search: {} }));
+			expect(
+				await screen.findByRole("heading", {
+					level: 1,
+					name: section.label,
+				}),
+			).toBeTruthy();
+			await waitFor(() =>
+				expect(cards().length).toBeGreaterThanOrEqual(expected),
+			);
+			seen.push(...(cards() as string[]));
+			view.unmount();
+		}
+		expect([...seen].sort()).toEqual(
+			Object.values(PAGES)
+				.flatMap((p) => [...p.cards])
+				.sort(),
+		);
+		expect(new Set(seen).size).toBe(seen.length);
 	});
 
 	it.each(Object.entries(PAGES))(
