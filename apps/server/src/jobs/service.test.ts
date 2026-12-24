@@ -28,6 +28,8 @@ import {
 	writeProgress,
 	writeStatus,
 } from "./files.js";
+import { createDiskExportJob } from "./kinds/disk-export.js";
+import { createMachineCreateJob } from "./kinds/machine-create.js";
 import { createVmRestoreJob } from "./kinds/vm-restore.js";
 import {
 	defineJob,
@@ -725,6 +727,25 @@ describe("JobService with a runner", () => {
 		]);
 		expect(runner.started[0]).not.toHaveProperty("signalMainOnly");
 	});
+
+	// an undo on another box goes through that box's libvirt: this server's guests are not held up while it waits for the box
+	test.each([
+		["vm.restore", createVmRestoreJob],
+		["machine.create", createMachineCreateJob],
+		["disk.export", createDiskExportJob],
+	])(
+		"%s is stopped before what its undo needs, on this server only",
+		(_kind, create) => {
+			const job = create() as JobImpl<unknown>;
+			expect(job.stopAfter?.({})).toEqual([
+				"polkit.service",
+				"libvirtd.service",
+				"libvirt-guests.service",
+				"neo-helper.service",
+			]);
+			expect(job.stopAfter?.({ box: "box-00000b02" })).toEqual([]);
+		},
+	);
 
 	test("a stop timeout and the step delay are handed to the runner", async () => {
 		vi.stubEnv("NEO_JOB_STEP_DELAY_MS", "15000");
