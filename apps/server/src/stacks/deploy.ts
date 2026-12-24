@@ -391,19 +391,18 @@ export class Deployer {
 	 */
 	async settle(): Promise<void> {
 		const { store, jobs } = this.host;
-		for (const changed of settleRunningRevisions(
-			store,
-			jobs,
-			this.host.clock(),
-		)) {
-			this.host.touch(changed.stack.name);
-			await this.announce(changed.stack.name, changed.rev);
-		}
+		const ended = settleRunningRevisions(store, jobs, this.host.clock());
 		for (const row of store.list()) this.prune(row.name);
+		// All of the above before anything is waited for (the hooks ask Docker, and neod's start does not wait for a silent one):
+		// a deploy asked for in the meantime watches its own job and must not be found here too.
 		for (const active of jobs.activeParams("stack.deploy")) {
 			const p = active.params as { stack?: string; rev?: number };
 			if (typeof p.stack === "string" && typeof p.rev === "number")
 				this.watch(p.stack, active.id, p.rev);
+		}
+		for (const changed of ended) {
+			this.host.touch(changed.stack.name);
+			await this.announce(changed.stack.name, changed.rev);
 		}
 	}
 }

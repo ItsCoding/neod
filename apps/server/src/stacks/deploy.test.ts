@@ -1366,6 +1366,34 @@ describe("settle", () => {
 		expect(h.service.store.byName("lost")?.deployedRev).toBeNull();
 	});
 
+	// the start no longer waits for hooks that ask a silent Docker, so a deploy asked for meanwhile watches its own job; taken
+	// into this list too, it would be ended twice
+	test("at a start the deploys that still run are taken before anything is waited for", async () => {
+		const row = await make("slowhooks");
+		await deploy("slowhooks");
+		h.service.store.updateRevision(row.id, 1, { result: "running" });
+		let asked = 0;
+		const active = h.jobs.activeParams.bind(h.jobs);
+		h.jobs.activeParams = (kind) => {
+			if (kind === "stack.deploy") asked++;
+			return active(kind);
+		};
+		let release = () => {};
+		let waiting = false;
+		h.service.onDeployed(
+			() =>
+				new Promise<void>((resolve) => {
+					waiting = true;
+					release = resolve;
+				}),
+		);
+		const settled = h.service.settleDeploys();
+		await waitFor(() => waiting, "the hook");
+		expect(asked).toBe(1);
+		release();
+		await settled;
+	});
+
 	test("the onDeployed hooks run after a succeeded deploy and not after a failed one", async () => {
 		const row = await make("announce");
 		const seen: number[] = [];
