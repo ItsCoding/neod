@@ -55,11 +55,33 @@ export const hostKeyChangedText = (who: string): string =>
 	`${who} ${HOST_KEY_CHANGED_WORDS}. neod did not connect. If the server was reinstalled or its keys were changed, compare the new fingerprint and trust it in Servers › ${who}. Otherwise someone may be between neod and the server.`;
 
 /**
+ * Whether one line of `text` (in any case) has one of `starts` and, after it, `end`; both are given in lower case. Plain string
+ * work, not a pattern: the other side chooses much of what ssh prints, and a pattern with `.*` takes minutes on a long line
+ * that repeats its start.
+ */
+export const oneLineHas = (
+	text: string,
+	starts: readonly string[],
+	end: string,
+): boolean =>
+	text.split(/[\n\r\u2028\u2029]/).some((line) => {
+		const lower = line.toLowerCase();
+		return starts.some((start) => {
+			const at = lower.indexOf(start);
+			return at >= 0 && lower.includes(end, at + start.length);
+		});
+	});
+
+/**
  * ssh's lines for a reset of a connection that was in use; a drop before that reads otherwise (`kex_exchange_identification`,
  * `Connection reset by <address> port 22`).
  */
-export const SSH_RESET_IN_USE =
-	/(read from remote host|client_loop:).*connection reset/i;
+export const sshResetInUse = (said: string): boolean =>
+	oneLineHas(
+		said,
+		["read from remote host", "client_loop:"],
+		"connection reset",
+	);
 
 /** What ssh says for each kind of trouble (the first that fits), and what neod says and advises instead. */
 const SSH_TROUBLES = [
@@ -98,7 +120,7 @@ const SSH_TROUBLES = [
 		advice: "Check that it is on and that no firewall drops the connection.",
 	},
 	{
-		said: SSH_RESET_IN_USE,
+		said: { test: sshResetInUse },
 		reason: "the connection was reset while in use",
 		advice:
 			"Try again. If it happens again, check the network and the server's ssh log.",

@@ -710,6 +710,18 @@ describe("ssh failures are told apart", () => {
 		expect(classifySshFailure(text).kind).toBe(kind);
 	});
 
+	// long enough that a pattern which tries every start against the rest of the line does not end within the test's limit
+	test("a long line made to hold up a pattern is read to its end", () => {
+		const keys = "host key for ".repeat(80_000);
+		expect(classifySshFailure(keys).kind).toBe("failed");
+		expect(classifySshFailure(`${keys} has changed`).kind).toBe(
+			"host-key-changed",
+		);
+		const ats = "a@".repeat(200_000);
+		expect(classifySshFailure(ats).message).toBe(ats.slice(0, 200));
+		expect(classifySshFailure(`backup@${ats}x: odd`).message).toBe("odd");
+	});
+
 	test("the auth message is the one the owner is told", () => {
 		expect(
 			classifySshFailure("x: Permission denied (publickey).").message,

@@ -8,7 +8,7 @@ import {
 	NeoError,
 	type PasswordRefusal,
 	passwordRefusalText,
-	SSH_RESET_IN_USE,
+	sshResetInUse,
 	sshTrouble,
 } from "@neo/shared";
 import { remoteCommand } from "../quote.js";
@@ -872,7 +872,7 @@ function ownWords({ kind, message }: RemoteError): string {
 	}
 	if (kind !== "unreachable" && kind !== "failed") return NOT_SHOWN;
 	// kept in neod's words: without it, a reset of a connection in use reads as a drop at the first line
-	if (SSH_RESET_IN_USE.test(message)) return "client_loop: Connection reset";
+	if (sshResetInUse(message)) return "client_loop: Connection reset";
 	const said = message.toLowerCase();
 	return (
 		SSH_PHRASES.find((phrase) => said.includes(phrase.toLowerCase())) ??
