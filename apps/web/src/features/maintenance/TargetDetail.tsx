@@ -1,4 +1,9 @@
-import type { ImageUpdateView, JobView, OverviewRow } from "@neo/shared";
+import {
+	type ImageUpdateView,
+	type JobView,
+	kernelHoldText,
+	type OverviewRow,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { NavLink } from "@/components/shell/nav";
@@ -112,7 +117,18 @@ function HostDetail({
 			actions: null,
 			after: null,
 		});
-	const { running, lastCheck, reboot, available } = data;
+	const { running, lastCheck, reboot, available, kernelHold } = data;
+	const hold = kernelHold ? kernelHoldText(kernelHold) : null;
+	const rebootButton = (
+		<Button
+			size="sm"
+			icon="power"
+			disabled={running !== null}
+			onClick={() => setRebooting(true)}
+		>
+			Reboot…
+		</Button>
+	);
 	const packages = lastCheck?.packages ?? [];
 	const hostSource: LogSource | null = running
 		? {
@@ -143,21 +159,17 @@ function HostDetail({
 					{data.lastCheckError}
 				</Banner>
 			) : null}
-			{reboot.required ? (
+			{hold ? (
+				// no request to reboot; the button stays for the owner who decides to, and its question says the danger
 				<Banner
-					kind="warn"
-					title="A reboot is waiting"
-					action={
-						<Button
-							size="sm"
-							icon="power"
-							disabled={running !== null}
-							onClick={() => setRebooting(true)}
-						>
-							Reboot…
-						</Button>
-					}
+					kind={kernelHold?.why === "incomplete" ? "error" : "warn"}
+					title={hold.title}
+					action={rebootButton}
 				>
+					{hold.detail}
+				</Banner>
+			) : reboot.required ? (
+				<Banner kind="warn" title="A reboot is waiting" action={rebootButton}>
 					Installed updates take effect after a reboot
 					{reboot.packages.length > 0
 						? ` (${reboot.packages.slice(0, 3).join(", ")}${reboot.packages.length > 3 ? ", …" : ""})`

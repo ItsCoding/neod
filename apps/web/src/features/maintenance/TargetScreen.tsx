@@ -99,7 +99,13 @@ function HostHero({
 				{ label: "Security", value: packages.filter((p) => p.security).length },
 				{
 					label: "Reboot",
-					value: apt.data?.reboot.required ? "waiting" : "none",
+					value: apt.data?.kernelHold
+						? apt.data.kernelHold.why === "incomplete"
+							? "do not reboot"
+							: "held"
+						: apt.data?.reboot.required
+							? "waiting"
+							: "none",
 				},
 				{
 					label: "Checked",
