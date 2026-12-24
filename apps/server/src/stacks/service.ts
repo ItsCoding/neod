@@ -174,6 +174,9 @@ export interface StackServiceOptions {
 	onError?: (error: unknown) => void;
 	/** The stack files' snapshots (default: the repositories under `roots.state`). */
 	files?: StackFiles;
+	/** How long a put-back waits for Docker, and when it is first tried again (default 15 s and 30 s). */
+	dockerWaitMs?: number;
+	rollbackRetryMs?: number;
 }
 
 /** What the NAS storage of 3.18 gives the stack engine (set with `attachNas`, because the watch needs the engine too). */
@@ -299,6 +302,10 @@ export class StackService {
 	readonly store: StackStore;
 	readonly env: StackEnv;
 	readonly queue: OpQueue<StackOp>;
+	/** Put-backs that run now, by stack: a deploy, an action or a delete of it waits for them. */
+	private readonly putting = new Map<string, Promise<void>>();
+	private retry: NodeJS.Timeout | undefined;
+	private retryAfter = 0;
 	readonly deployer: Deployer;
 	readonly roots: StackRoots;
 	/** The snapshots of the inline stacks' files (`files-snapshot.ts`). */
@@ -345,6 +352,7 @@ export class StackService {
 		});
 		this.events.setMaxListeners(100);
 		this.deployer = new Deployer({
+			putBackDone: (name) => this.putting.get(name),
 			store: this.store,
 			env: this.env,
 			jobs: opts.jobs,
@@ -546,20 +554,54 @@ export class StackService {
 
 	/**
 	 * I-8: a rollback whose job ended before its containers were made leaves nothing of it in the folder. The job does
-	 * this itself; this is for the one that was killed, or cut off by a restart. A stack with a job running is its job's.
+	 * this itself; this is for the one that was killed, or cut off by a restart, and for one whose job could not. A stack
+	 * with a job or another operation is left alone and looked at later.
 	 */
-	async putBackRollback(row: StackRow): Promise<void> {
+	putBackRollback(row: StackRow): Promise<void> {
+		const running = this.putting.get(row.name);
+		if (running) return running;
+		const run = this.putBack(row).finally(() => this.putting.delete(row.name));
+		this.putting.set(row.name, run);
+		return run;
+	}
+
+	/** Every put-back that is still open. Never waited for by the start: Docker may be slow or hung. */
+	async putBackRollbacks(): Promise<void> {
 		try {
-			if (
-				row.source.kind !== "inline" ||
-				isElsewhere(row) ||
-				this.busyByName().has(row.name)
-			)
-				return;
+			for (const row of this.store.list()) await this.putBackRollback(row);
+			if (!this.retry) this.retryAfter = 0;
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
+	}
+
+	/** A put-back that did not work is tried again later, further apart each time. */
+	private retryLater(): void {
+		if (this.retry || this.stopped) return;
+		const wait = this.retryAfter || (this.opts.rollbackRetryMs ?? 30_000);
+		this.retryAfter = Math.min(wait * 2, 3_600_000);
+		this.retry = setTimeout(() => {
+			this.retry = undefined;
+			void this.putBackRollbacks();
+		}, wait);
+		this.retry.unref?.();
+	}
+
+	private async putBack(row: StackRow): Promise<void> {
+		try {
+			if (row.source.kind !== "inline" || isElsewhere(row)) return;
 			const layout = this.layoutOf(row);
 			const rev = borrowedBy(layout);
 			if (rev === null) return;
+			if (
+				this.queue.busy(`stack:${row.name}`) ||
+				this.busyByName().has(row.name)
+			) {
+				this.retryLater();
+				return;
+			}
 			const told = await undoRollback({
+				waitMs: this.opts.dockerWaitMs,
 				files: this.files,
 				id: row.id,
 				name: row.name,
@@ -568,13 +610,15 @@ export class StackService {
 				log: () => {},
 			});
 			if (told === null) return;
-			this.opts.onError?.(new Error(`${row.name}: ${told}`));
+			this.retryLater();
 			// where the owner looks: at the rollback itself, once however often it was tried
 			const note = this.store.revision(row.id, rev)?.note ?? "";
-			if (!note.includes(NOT_BACK))
+			if (!note.includes(NOT_BACK)) {
+				this.opts.onError?.(new Error(`${row.name}: ${told}`));
 				this.store.updateRevision(row.id, rev, {
 					note: note === "" ? told : withNotBack(note, told, 500),
 				});
+			}
 		} catch (error) {
 			this.opts.onError?.(error);
 		}
@@ -584,7 +628,6 @@ export class StackService {
 		this.stopped = false;
 		this.store.scrubStoredKeys();
 		this.recoverStates();
-		for (const row of this.store.list()) await this.putBackRollback(row);
 		if (this.opts.seedMock && seedMockStacks(this))
 			await stopSeededStoppedStacks(this.opts.docker);
 		this.unwatch = this.opts.docker.watch((event) => this.onDockerEvent(event));
@@ -608,6 +651,8 @@ export class StackService {
 		this.unwatchBoxes = undefined;
 		for (const timer of this.timers.values()) clearTimeout(timer);
 		this.timers.clear();
+		clearTimeout(this.retry);
+		this.retry = undefined;
 	}
 
 	private readonly settingsHooks: Array<
@@ -1941,6 +1986,7 @@ export class StackService {
 			input.opId,
 			"delete",
 			async () => {
+				await this.putting.get(input.name);
 				const row = this.require(input.name);
 				// an app on another box is removed there: its box has to be at hand
 				// a removed one can be asked nothing: the delete only forgets what is kept here
@@ -2262,6 +2308,8 @@ export class StackService {
 	/** Startup, after `jobs.startup()`: settles the revisions of jobs that ended and watches the ones that still run. */
 	async settleDeploys(): Promise<void> {
 		await this.deployer.settle();
+		// after the revisions are settled (settling writes their note anew), and not waited for
+		void this.putBackRollbacks();
 	}
 
 	/** The settings of a stack. They apply to the next deploy; nothing running is touched. */

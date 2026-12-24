@@ -79,11 +79,16 @@ paths. A restore that fails stops the rollback before the compose file is writte
 **Until the old revision runs, the folder only borrows its files.** A rollback that waits for an approval, fails or is
 cancelled before its containers were made puts the content of the files and of `compose.yaml` back. What was there is noted in the
 stack's state folder (`rollback.json`) before the first change, with the containers the stack had. So a job that was killed or a
-restart does it too: the server when the job ends or when neod starts, and the next deploy of the stack (on a second server, only
-the next deploy or action there, also after a power cut). Details:
+restart does it too: the server when the job ends or after neod has started, and the next deploy of the stack (on a second server,
+only the next deploy or action there, also after a power cut). neod's start never waits for it: the server waits 15 s for Docker,
+leaves the files when it does not answer, and tries again later (30 s, then further apart, at most an hour). Details:
 
-- Once Docker has a container of the stack that was not there before the rollback, its files stay, also when the job was cut off
-  while the containers were still starting. When Docker does not answer, nothing is put back yet.
+- Docker is asked about containers only when the rollback had come to the point where they can be made (a pre-deploy hook or
+  `up`). Once it has a container of the stack that was not there before, its files stay, also when the job was cut off while the
+  containers were still starting. A `docker compose run` container does not count. Once Docker has said that the rollback made
+  none, containers made later do not count either.
+- A second rollback while the files of one could not be put back keeps what was there before the first: that is what a put-back
+  brings back.
 - A file that was changed after the rollback wrote it is left as it is.
 - Content only: a file that is put back, like one that is restored, belongs to neod and has the modes above, whatever its owner and
   mode were before. An app that needs its own (a key file it keeps at 0600, say) has to set them again, or bind the file, which a
@@ -91,8 +96,8 @@ the next deploy or action there, also after a power cut). Details:
 - `compose.yaml` is noted only when it is a plain file. A link or a pipe in its place is replaced by the rollback and not put back;
   the job log says so. The next deploy writes the file again in any case.
 - When the files cannot be put back (a folder in the way, no space left), the rollback's entry under Deployments says so, and so
-  does the approval that waits. neod tries again at the next deploy; a deploy that succeeds ends it, and its files stay. For a
-  cancelled rollback on a second server only the job log says it.
+  does the approval that waits. neod tries again later and at the next deploy; a deploy that succeeds ends it, and its files stay.
+  For a cancelled rollback on a second server only the job log says it.
 
 **What a rollback never touches** (`stacks/files-protect.ts`, the same set for the job and for the dry run). The paths
 that a container may have bind-mounted right now, whether or not a snapshot says so. It is the union of

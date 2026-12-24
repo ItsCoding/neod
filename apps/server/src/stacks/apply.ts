@@ -22,6 +22,7 @@ import type { StackFiles } from "./files-snapshot.js";
 import { runHook } from "./hooks.js";
 import { composeProjectOf, isInside, type StackLayout } from "./layout.js";
 import { PROXY_NETWORK } from "./override.js";
+import { markStarting } from "./rollback-files.js";
 
 /** The steps of a deploy job, in order. Plan runs the first two and the first part of the third; apply the rest. */
 export const DEPLOY_STEPS = [
@@ -424,6 +425,8 @@ async function applyDeploy(
 	kill("wrote:deployedNext");
 	const pre = input.hooks.pre.trim();
 	if (pre !== "") {
+		// a hook may make containers of the stack
+		markStarting(l);
 		log("running the pre-deploy hook");
 		const hook = await runHook(input.hooks.pre, {
 			cwd: l.projectDir,
@@ -561,6 +564,7 @@ async function applyDeploy(
 	const before = git ? await containerIds(docker, input.name) : null;
 	try {
 		await unpausePaused(compose, project, log);
+		markStarting(l);
 		await compose.up(project, {
 			pull: "never",
 			build: hasBuild,

@@ -30,6 +30,8 @@ export interface DeployHost {
 	layoutOf(row: StackRow): StackLayout;
 	/** Takes back the files of a rollback whose job ended without making its containers. */
 	putBackRollback(row: StackRow): Promise<void>;
+	/** The put-back of a stack that runs now: two must not write its folder at once. */
+	putBackDone(name: string): Promise<void> | undefined;
 	composeText(row: StackRow): Promise<string | null>;
 	busy(name: string): Busy | undefined;
 	nasMounts(): Promise<
@@ -109,6 +111,7 @@ export class Deployer {
 	): Promise<{ jobId: string; rev: number }> {
 		// first: while a stack's box is away, that is why nothing starts (not the deploy that waits for it)
 		const box = this.host.box?.(row);
+		await this.host.putBackDone(row.name);
 		this.ensureIdle(row.name);
 		await this.host.gate?.(row);
 		const { store } = this.host;
@@ -265,6 +268,7 @@ export class Deployer {
 	): Promise<{ jobId: string }> {
 		// first: while a stack's box is away, that is why nothing starts (not what waits for it)
 		const box = this.host.box?.(row);
+		await this.host.putBackDone(row.name);
 		this.ensureIdle(row.name);
 		if (
 			input.action === "up" ||

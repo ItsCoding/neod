@@ -15,8 +15,8 @@ import type { StackLayout } from "./layout.js";
 
 // A rollback changes the stack's folder before anybody knows whether the old revision may or can run. Until its containers
 // are made, the change is only borrowed: what was there is noted first, and put back when the deploy waits for the owner,
-// fails or is cut off. The note is a file in the state folder, so a restart finds it, and it names the containers there
-// were: whether new ones were made is asked of Docker when it matters, not remembered by a job that may be gone.
+// fails or is cut off. The note is a file in the state folder, so a restart finds it. It names the containers there were
+// and whether Compose was asked to make any: only then is Docker asked which there are now.
 //
 // The app may write in its folder, so what stands there under a name is only read when it is a plain file.
 
@@ -26,17 +26,39 @@ const Note = z.object({
 	rev: z.number().int(),
 	/** The ids of the project's containers ahead of the rollback. */
 	containers: z.array(z.string()),
-	/** `written` is the hash of the compose text the rollback writes; `before` what was in the file. */
+	/**
+	 * Whether Compose may have made containers for this rollback: false until the job is about to let it, and again once
+	 * Docker has said that it made none.
+	 */
+	up: z.boolean().default(true),
+	/**
+	 * `written` is the hash of the compose text the rollback writes, `before` what was in the file. `earlier`: the hashes
+	 * that rollbacks wrote which could not be taken back, ahead of this one.
+	 */
 	compose: z
-		.object({ written: z.string(), before: z.string().nullable() })
+		.object({
+			written: z.string(),
+			before: z.string().nullable(),
+			earlier: z.array(z.string()).default([]),
+		})
 		.optional(),
-	/** The commit saved ahead of the restore, and the commit that is restored. */
-	files: z.object({ before: z.string(), after: z.string() }).optional(),
+	/** The commit saved ahead of the restore, and the commit that is restored; `earlier` as above. */
+	files: z
+		.object({
+			before: z.string(),
+			after: z.string(),
+			earlier: z.array(z.string()).default([]),
+		})
+		.optional(),
 });
 type Note = z.infer<typeof Note>;
 
 const MAX_COMPOSE = 8 * 1024 * 1024;
 const MAX_REASON = 200;
+/** How long Docker may take to say which containers there are before the files are left for a later try. */
+const DOCKER_WAIT_MS = 15_000;
+/** A `docker compose run` container: somebody's command, not one of the stack's services. */
+const ONE_OFF = "com.docker.compose.oneoff";
 /** In every sentence about files that are not as they were. */
 export const NOT_BACK = "could not be put back";
 
@@ -60,11 +82,32 @@ function write(layout: StackLayout, note: Note): void {
 }
 
 const containerIds = async (docker: DockerDriver, project: string) =>
-	(await docker.containers({ project, all: true })).map((c) => c.id);
+	(await docker.containers({ project, all: true }))
+		.filter((c) => c.labels?.[ONE_OFF] !== "True")
+		.map((c) => c.id);
+
+/** `asked`, or a failure once it has taken `ms`. */
+async function within<T>(asked: Promise<T>, ms: number): Promise<T> {
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		return await Promise.race([
+			asked,
+			new Promise<never>((_resolve, reject) => {
+				timer = setTimeout(
+					() => reject(new Error("Docker does not answer")),
+					ms,
+				);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 /**
  * Notes what is there, before the first change of a rollback. The function it returns adds the commits of the files, once
- * the restore knows them and before it changes one.
+ * the restore knows them and before it changes one. A note that is still open (a rollback that could not be taken back)
+ * keeps what was there before that one: it is what the owner had.
  */
 export async function noteRollback(o: {
 	layout: StackLayout;
@@ -74,8 +117,9 @@ export async function noteRollback(o: {
 	/** The compose text the rollback is about to write. */
 	composeText: string;
 	log(line: string): void;
-}): Promise<(files: NonNullable<Note["files"]>) => void> {
+}): Promise<(files: { before: string; after: string }) => void> {
 	const { layout } = o;
+	const open = read(layout);
 	const missing = entryAt(layout.composeFile) === null;
 	const before = missing
 		? null
@@ -84,15 +128,40 @@ export async function noteRollback(o: {
 		v: 1,
 		rev: o.rev,
 		containers: await containerIds(o.docker, o.name),
+		up: false,
+		...(open?.files ? { files: open.files } : {}),
 	};
-	if (missing || before !== null)
-		note.compose = { written: sha256Hex(o.composeText), before };
-	else
+	const written = sha256Hex(o.composeText);
+	if (open?.compose)
+		note.compose = {
+			written,
+			before: open.compose.before,
+			earlier: [open.compose.written, ...open.compose.earlier],
+		};
+	else if (!open && (missing || before !== null))
+		note.compose = { written, before, earlier: [] };
+	if (!missing && before === null)
 		o.log(
 			"compose.yaml in the stack's folder is not a plain file: the rollback replaces it and cannot put it back",
 		);
 	write(layout, note);
-	return (files) => write(layout, { ...note, files });
+	return (files) =>
+		write(layout, {
+			...note,
+			files: open?.files
+				? {
+						before: open.files.before,
+						after: files.after,
+						earlier: [open.files.after, ...open.files.earlier],
+					}
+				: { ...files, earlier: [] },
+		});
+}
+
+/** The rollback is about to let containers be made (`up`, or a hook that may): from here on Docker is asked. */
+export function markStarting(layout: StackLayout): void {
+	const note = read(layout);
+	if (note && !note.up) write(layout, { ...note, up: true });
 }
 
 /** The revision of the rollback whose files are only borrowed; null when there is nothing to put back. */
@@ -116,24 +185,43 @@ export async function undoRollback(o: {
 	layout: StackLayout;
 	docker: DockerDriver;
 	log(line: string): void;
+	/** How long Docker may take to answer (`DOCKER_WAIT_MS`). */
+	waitMs?: number | undefined;
 }): Promise<string | null> {
 	const { layout } = o;
 	const note = read(layout);
 	if (!note) return null;
 	try {
-		const there = new Set(note.containers);
-		if ((await containerIds(o.docker, o.name)).some((id) => !there.has(id))) {
-			keepRollback(layout);
-			o.log(
-				"Containers were already made by the rollback: its files stay in the stack's folder",
+		if (note.up) {
+			const there = new Set(note.containers);
+			const now = await within(
+				containerIds(o.docker, o.name),
+				o.waitMs ?? DOCKER_WAIT_MS,
 			);
-			return null;
+			if (now.some((id) => !there.has(id))) {
+				keepRollback(layout);
+				o.log(
+					"Containers were already made by the rollback: its files stay in the stack's folder",
+				);
+				return null;
+			}
+			// it made none: what is made from here on is not the rollback's, however late the files get back
+			write(layout, { ...note, up: false });
 		}
-		if (note.files)
-			await o.files.undo({ id: o.id, dir: layout.projectDir, ...note.files });
+		const { files } = note;
+		if (files)
+			// each takes back what still holds what that restore wrote
+			for (const after of [files.after, ...files.earlier])
+				await o.files.undo({
+					id: o.id,
+					dir: layout.projectDir,
+					before: files.before,
+					after,
+				});
 		if (note.compose) {
 			const now = await readCapped(layout.composeFile, MAX_COMPOSE);
-			if (now !== null && sha256Hex(now) === note.compose.written) {
+			const wrote = [note.compose.written, ...note.compose.earlier];
+			if (now !== null && wrote.includes(sha256Hex(now))) {
 				if (note.compose.before === null)
 					rmSync(layout.composeFile, { force: true });
 				else writeComposeFile(layout.composeFile, note.compose.before);
@@ -144,7 +232,7 @@ export async function undoRollback(o: {
 		return null;
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);
-		const told = `The files in the stack's folder ${NOT_BACK} as they were before the rollback r${note.rev} (${reason.slice(0, MAX_REASON)}). neod tries again at the next deploy.`;
+		const told = `The files in the stack's folder ${NOT_BACK} as they were before the rollback r${note.rev} (${reason.slice(0, MAX_REASON)}). neod tries again, at the latest at the next deploy.`;
 		o.log(told);
 		return told;
 	}
