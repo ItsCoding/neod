@@ -1035,6 +1035,8 @@ describe("a held security kernel on Home", () => {
 		await checked(r);
 		expect(r.apt.waiting()).toBe(1);
 		expect(r.apt.attention()[0]?.title).toBe("1 security update waiting");
+		// auto-update holds a kernel package back unless it may reboot: no promise for it
+		expect(r.apt.attention()[0]?.detail).toBe("Install them in Maintenance.");
 	});
 
 	test("a long reason is cut in the run's summary, so the history can still be read", async () => {

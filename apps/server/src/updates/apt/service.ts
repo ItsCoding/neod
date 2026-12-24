@@ -761,8 +761,13 @@ export class AptService {
 			const held = check.result.kernels?.find((k) => k.held !== null)?.held;
 			const kernelTitle = held ? SECURITY_KERNEL_HELD : SECURITY_KERNEL_WAITS;
 			const how = held ?? SECURITY_KERNEL_HOW;
-			const packages =
-				"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).";
+			// a kernel updated in place is one of the packages, and auto-update may well leave that one
+			const inPlace = check.result.kernels?.some((k) =>
+				check.result?.packages.some((p) => p.name === k.meta),
+			);
+			const packages = inPlace
+				? "Install them in Maintenance."
+				: "Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).";
 			items.push({
 				id: "apt-security-updates",
 				level: "warn",
