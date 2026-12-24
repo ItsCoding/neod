@@ -1,5 +1,5 @@
 import type { ComposeCheck } from "@neo/shared";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { BoxNote } from "@/components/BoxNote";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -22,6 +22,7 @@ function BoxPublishingStep({
 	direct,
 	checking,
 	error,
+	checkAgain,
 	patch,
 }: {
 	box: { name: string; address: string };
@@ -30,6 +31,7 @@ function BoxPublishingStep({
 	checking: boolean;
 	/** It could not be checked at all. */
 	error: string | null;
+	checkAgain: ReactNode;
 	patch: (p: Partial<WizardState["direct"]>) => void;
 }) {
 	return (
@@ -43,7 +45,11 @@ function BoxPublishingStep({
 			</BoxNote>
 			{direct.options.length === 0 ? (
 				error ? (
-					<Banner kind="warn" title="The compose file was not checked">
+					<Banner
+						kind="warn"
+						title="The compose file was not checked"
+						action={checkAgain}
+					>
 						{error}
 					</Banner>
 				) : checking ? (
@@ -112,6 +118,7 @@ export function StepPublishing({
 	box,
 	direct,
 	checkError,
+	checkAgain,
 	s,
 	patch,
 	check,
@@ -123,6 +130,8 @@ export function StepPublishing({
 	direct?: BoxDirect | undefined;
 	/** Why the file could not be checked, when it could not. */
 	checkError?: string | null | undefined;
+	/** The button that asks for the check once more. */
+	checkAgain?: ReactNode;
 	s: WizardState;
 	patch: (p: Partial<WizardState>) => void;
 	check: ComposeCheck | null;
@@ -177,6 +186,7 @@ export function StepPublishing({
 				direct={direct}
 				checking={check === null && !checkError}
 				error={check === null ? (checkError ?? null) : null}
+				checkAgain={checkAgain}
 				patch={(p) => patch({ direct: { ...s.direct, ...p } })}
 			/>
 		);

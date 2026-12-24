@@ -433,6 +433,35 @@ describe("NewStackWizard when the picked box goes away", () => {
 		expect(mocks.create).not.toHaveBeenCalled();
 	});
 
+	it.each(["publishing", "review"] as const)(
+		"asks the box again after a check that failed, on %s",
+		async (at) => {
+			let answers = false;
+			mocks.validate.mockImplementation(async (input: { box?: string }) => {
+				if (input.box && !answers)
+					throw new Error("The box did not answer the check.");
+				return composeCheck();
+			});
+			const user = userEvent.setup();
+			await forBox(user, at);
+			const again = await screen.findByRole("button", { name: "Check again" });
+			answers = true;
+			await user.click(again);
+			await waitFor(() =>
+				expect(
+					screen.queryByRole("button", { name: "Check again" }),
+				).toBeNull(),
+			);
+			expect(page()).not.toContain("The box did not answer the check.");
+			if (at === "publishing") await next(user);
+			await deploy(user);
+			await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+			expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+				box: SECOND.id,
+			});
+		},
+	);
+
 	it("frames what it says of the computer once", async () => {
 		const user = userEvent.setup();
 		const queryClient = await forBox(user, "review");

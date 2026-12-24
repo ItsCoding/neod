@@ -10,7 +10,7 @@ const DEBOUNCE_MS = 450;
  * `stacks.compose.validate` for the wizard's source, 450 ms after the last change. An inline stack sends its text; a
  * directory or git stack sends the source (the server reads the file; the text is empty). `box`: the other box it is
  * asked for, which takes less than this server. While that box is away (`hold`) nothing is asked, and its last answer
- * stays. An answer of one box is never given for another.
+ * stays. An answer of one box is never given for another. `again` asks once more, after a check that failed.
  */
 export function useComposeCheck(
 	s: WizardState,
@@ -19,6 +19,7 @@ export function useComposeCheck(
 	check: ComposeCheck | null;
 	checking: boolean;
 	error: string | null;
+	again: () => void;
 } {
 	const [answer, setAnswer] = useState<{
 		box: string | undefined;
@@ -26,6 +27,7 @@ export function useComposeCheck(
 	} | null>(null);
 	const [checking, setChecking] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [asked, setAsked] = useState(0);
 	const generation = useRef(0);
 
 	const source = sourceOf(s);
@@ -39,7 +41,7 @@ export function useComposeCheck(
 	const text = s.src === "inline" ? s.text : "";
 	const sourceJson = JSON.stringify(source);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `sourceJson` stands for `source`
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `sourceJson` stands for `source`, `asked` asks again
 	useEffect(() => {
 		const mine = ++generation.current;
 		if (!ready || !source) {
@@ -71,11 +73,12 @@ export function useComposeCheck(
 				});
 		}, DEBOUNCE_MS);
 		return () => clearTimeout(timer);
-	}, [ready, text, sourceJson, box, hold]);
+	}, [ready, text, sourceJson, box, hold, asked]);
 
 	return {
 		check: answer && answer.box === box ? answer.check : null,
 		checking,
 		error,
+		again: () => setAsked((n) => n + 1),
 	};
 }

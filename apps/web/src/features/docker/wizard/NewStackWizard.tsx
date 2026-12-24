@@ -198,6 +198,7 @@ export function NewStackWizard() {
 		check,
 		checking,
 		error: checkError,
+		again: checkAgain,
 	} = useComposeCheck(s, {
 		box: checkFor,
 		hold: checkFor !== undefined && held !== undefined,
@@ -217,6 +218,11 @@ export function NewStackWizard() {
 			: stepId === "review" && unchecked
 				? (checkError ?? undefined)
 				: undefined;
+	const checkAgainButton = (
+		<Button size="sm" loading={checking} onClick={checkAgain}>
+			Check again
+		</Button>
+	);
 	useEffect(() => {
 		if (message || holding)
 			errorRef.current?.scrollIntoView?.({ block: "center" });
@@ -457,6 +463,7 @@ export function NewStackWizard() {
 								}
 								direct={direct}
 								checkError={checkError}
+								checkAgain={checkAgainButton}
 								s={s}
 								patch={patch}
 								check={check}
@@ -487,7 +494,10 @@ export function NewStackWizard() {
 					{holding || message ? (
 						// the note about the computer is framed by its own banner
 						<div className={holding ? "mt16" : "dkr-wizerr"} ref={errorRef}>
-							<Banner kind={holding ? "warn" : "error"}>
+							<Banner
+								kind={holding ? "warn" : "error"}
+								action={holding && !held ? checkAgainButton : undefined}
+							>
 								{holding ?? message}
 							</Banner>
 						</div>
