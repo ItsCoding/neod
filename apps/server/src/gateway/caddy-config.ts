@@ -444,6 +444,33 @@ const copyIdentity = COPIED_HEADERS.map((name) => {
 	};
 });
 
+/**
+ * The encoder of Caddy's default log: a line about a request keeps the method, the host, the status and what went wrong. It holds
+ * no request headers, no response headers (`resp_headers`, `headers`) and not the address (path and query).
+ */
+const LOG_FILTER = {
+	format: "filter",
+	wrap: { format: "json" },
+	fields: Object.fromEntries(
+		["request>headers", "request>uri", "resp_headers", "headers"].map(
+			(field) => [field, { filter: "delete" }],
+		),
+	),
+};
+
+/** Caddy's `logging`: the default log's encoder, and stack sleep's access log. */
+function caddyLogging(sleep: SleepInput | undefined): {
+	logging: Record<string, unknown>;
+} {
+	const logging = sleep ? sleepLogging(sleep.logPort) : undefined;
+	const logs = (logging?.logs ?? {}) as Record<string, object>;
+	return {
+		logging: {
+			logs: { ...logs, default: { ...logs.default, encoder: LOG_FILTER } },
+		},
+	};
+}
+
 /** A request to neo's service-auth listener: same loopback proxy shape for the well-known path and the auth subrequest. */
 function svcAuthProxy(
 	socket: string,
@@ -977,7 +1004,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 			config: { persist: true },
 		},
 		storage: { module: "file_system", root: input.storageRoot },
-		...(sleep ? { logging: sleepLogging(sleep.logPort) } : {}),
+		...caddyLogging(sleep),
 		apps,
 	};
 }
