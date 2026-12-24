@@ -1273,8 +1273,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					return row?.box ? null : row;
 				},
 				layoutOf: (row) => stacks.layoutOf(row),
-				services: async (name) =>
-					(await stacks.knownServices(name)).map((s) => ({
+				services: async (name, o) =>
+					(await stacks.knownServices(name, o)).map((s) => ({
 						name: s.name,
 						image: s.image,
 						mounts: s.mounts,

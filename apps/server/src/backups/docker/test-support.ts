@@ -159,8 +159,8 @@ export async function dockerBackupRig(
 			byName: (name) => h.service.store.byName(name),
 			byId: (id) => h.service.store.byId(id),
 			layoutOf: (row) => h.service.layoutOf(row),
-			services: async (name) =>
-				(await h.service.knownServices(name)).map((s) => ({
+			services: async (name, o) =>
+				(await h.service.knownServices(name, o)).map((s) => ({
 					name: s.name,
 					image: s.image,
 					mounts: s.mounts,
