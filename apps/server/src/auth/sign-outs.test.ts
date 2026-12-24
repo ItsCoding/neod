@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
 	copyFileSync,
 	existsSync,
@@ -11,8 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, test } from "vitest";
+import { createPassKeys } from "../app-login/keys.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { SecretStore } from "../secrets/store.js";
 import { ENDED_TABLES, KEPT_TABLES, signEverybodyOut } from "./sign-outs.js";
 
 const NOW = 1_800_000_000_000;
@@ -97,6 +100,33 @@ describe("signEverybodyOut", () => {
 		expect(signEverybodyOut(path, NOW)).toBeNull();
 		for (const [table, sql] of Object.entries(STILL_GOOD))
 			expect(read(path, sql), table).toEqual([{ n: 0 }]);
+	});
+
+	test("the key that signs passes for apps ends, and neod makes a new one", async () => {
+		const path = join(folder(), "neo.db");
+		const vault = randomBytes(32);
+		const open = () => {
+			const db = openDb(path);
+			runMigrations(db);
+			const keys = createPassKeys(
+				db,
+				new SecretStore(db, vault, () => NOW),
+				() => NOW,
+			);
+			return { db, keys };
+		};
+		const before = open();
+		const old = (await before.keys.signing())?.kid;
+		expect(old).toEqual(expect.any(String));
+		before.db.$client.close();
+		expect(signEverybodyOut(path, NOW)).toBeNull();
+		const after = open();
+		cleanup.push(() => after.db.$client.close());
+		expect(after.keys.published().keys).toEqual([]);
+		const next = (await after.keys.signing())?.kid;
+		expect(next).toEqual(expect.any(String));
+		expect(next).not.toBe(old);
+		expect(after.keys.published().keys.map((k) => k.kid)).toEqual([next]);
 	});
 
 	test("everybody is signed out", () => {

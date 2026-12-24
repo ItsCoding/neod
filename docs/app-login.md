@@ -231,6 +231,8 @@ key with `rotate-key --now` only if the notice stays.
 - **Restores.** After a restore of neod, addresses are as they were when the backup was made: one set to sign-in since then
   is open or desktop-only again. A restore of neod, from the command line or from the Backups app, starts with everybody signed
   out, of the panel and of the apps ([backups-disaster-recovery.md](backups-disaster-recovery.md#signing-in-after-a-restore)).
+  The key that signs the pass ends with it: neod makes a new one when an app is next opened, and an app with a copied list
+  needs the new list (`sudo neo app-login show --keys`).
 - **The browser keeps to https for a day.** With sign-in to apps, `neo.<zone>`, `login.<zone>` and the panel's public name
   tell a browser to use only https for that name for one day (`Strict-Transport-Security`, this name only, no subdomains).
   During that day `http://neo.<zone>` with another port than 80 (the plain panel address, a direct port of an app opened by

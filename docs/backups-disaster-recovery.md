@@ -138,6 +138,8 @@ database of the backup, the restore stops and nothing changes.
   `sudo neo device approve` on the server (over SSH works too).
 - On a network that takes no new devices (Settings > Access) no browser can be approved. Before you restore from afar, make
   sure you have one where it can: your home network, or one whose new devices you approve over SSH.
+- With [sign-in to apps](app-login.md), neod makes a new key for the signed pass. Give an app with a copied list of keys
+  the new one (`sudo neo app-login show --keys`).
 - **Connect Claude Code and the iPhone upload again**, and every other tool that used an API token. For Claude Code make a new
   token in Settings > API tokens ([api-tokens.md](api-tokens.md)); for the iPhone Shortcut make a new upload token in
   Drop > Settings and put it into the Shortcut ([drop.md](drop.md#the-iphone-shortcut)).
