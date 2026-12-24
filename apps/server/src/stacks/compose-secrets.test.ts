@@ -131,6 +131,7 @@ describe("the time it takes grows with the text only", () => {
 		["references behind shares", fill("device=$ ")],
 		["references behind log addresses", fill("x-url=$ ")],
 		["quoted references behind names", fill('{TOKEN: "$\\"')],
+		["many aliases", `x-a: &a 1\nx-b:\n${"  - *a\n".repeat(20_000)}`],
 		// a broken file has a mistake at every step
 		["a mistake at every step", fill("o: } ")],
 		[
