@@ -96,6 +96,13 @@ export function sideOf(
 ): FilePlace["as"] {
 	// the folder of the shares is no place of its own when each share is one
 	if (path === MOUNT_ROOT) return "neo";
+	// everything below the shares and the drives is the neo user's, also a folder that is no place; a machine and a saved
+	// server have no places of that side
+	if (
+		(path.startsWith(`${MOUNT_ROOT}/`) || path.startsWith("/media/neo/")) &&
+		places.some((place) => place.as === "neo")
+	)
+		return "neo";
 	let best: FilePlace | undefined;
 	for (const place of places) {
 		const inside =

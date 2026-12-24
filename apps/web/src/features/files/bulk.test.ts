@@ -126,6 +126,17 @@ describe("sideOf", () => {
 		expect(sideOf("/mnt/neo2", PLACES)).toBe("login");
 		expect(sideOf("/srv/stacks-old", PLACES)).toBe("login");
 	});
+	it("counts everything below the shares and the drives as the neo user's side", () => {
+		// a folder below /mnt/neo that is no configured share, and a drive that is no place any more
+		const places = [
+			place("home", "/home/user", "login"),
+			place("host", "/", "login"),
+			place("share:nas", "/mnt/neo/nas", "neo"),
+		];
+		expect(sideOf("/mnt/neo/old/x", places)).toBe("neo");
+		expect(sideOf("/media/neo/stick", places)).toBe("neo");
+		expect(sideOf("/media/other", places)).toBe("login");
+	});
 	it("treats everything as the login user's when no place is the neo user's (a machine)", () => {
 		expect(sideOf("/mnt/neo/x", [place("host", "/", "login")])).toBe("login");
 		expect(sideOf("/x", [])).toBe("login");

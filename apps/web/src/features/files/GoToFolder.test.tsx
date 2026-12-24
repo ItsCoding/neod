@@ -1,6 +1,6 @@
 import type { FileEntry } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { trpcError } from "@/test/errors";
@@ -63,6 +63,45 @@ function open(
 const options = () => screen.queryAllByRole("option").map((o) => o.textContent);
 
 describe("GoToFolder", () => {
+	it("goes nowhere when it was closed while the folder was still looked at", async () => {
+		let answer: () => void = () => {};
+		const list = vi.fn(
+			(path: string) =>
+				new Promise<{ path: string; entries: []; truncated: false }>(
+					(resolve) => {
+						answer = () => resolve({ path, entries: [], truncated: false });
+					},
+				),
+		);
+		const onGo = vi.fn();
+		const view = render(
+			<QueryClientProvider client={new QueryClient()}>
+				<GoToFolder
+					current="/home/user"
+					home="/home/user"
+					showHidden={false}
+					api={
+						{
+							list,
+							listKey: (path: string) => ["list", path],
+							down: () => true,
+						} as unknown as FilesApi
+					}
+					why={() => undefined}
+					onGo={onGo}
+					onClose={vi.fn()}
+				/>
+			</QueryClientProvider>,
+		);
+		const user = userEvent.setup();
+		await user.clear(screen.getByRole("combobox", { name: "Go to folder" }));
+		await user.keyboard("/home/user/Documents{Enter}");
+		await waitFor(() => expect(list).toHaveBeenCalled());
+		view.unmount();
+		await act(async () => answer());
+		expect(onGo).not.toHaveBeenCalled();
+	});
+
 	it("starts at the folder shown and offers its folders, hidden ones only when asked for", async () => {
 		const { field, user } = open();
 		expect((field as HTMLInputElement).value).toBe("/home/user/");

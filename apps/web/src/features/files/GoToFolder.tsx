@@ -1,6 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { type FormEvent, type KeyboardEvent, useId, useState } from "react";
+import {
+	type FormEvent,
+	type KeyboardEvent,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { Icon } from "@/components/icons";
 import { Input } from "@/components/ui/fields";
 import { neoCode } from "@/lib/errors";
@@ -77,6 +84,14 @@ export function GoToFolder({
 					.sort((a, b) => a.localeCompare(b))
 					.slice(0, SHOWN);
 	const chosen = pick >= 0 ? options[pick] : undefined;
+	// an answer that arrives after the field was closed moves nobody
+	const open = useRef(true);
+	useEffect(() => {
+		open.current = true;
+		return () => {
+			open.current = false;
+		};
+	}, []);
 
 	const go = async (typed: string) => {
 		const path = resolveTyped(typed, current, home);
@@ -89,6 +104,7 @@ export function GoToFolder({
 		try {
 			await api.list(path);
 		} catch (failure) {
+			if (!open.current) return;
 			const code = neoCode(failure);
 			// anything else (no access, no answer) is the folder's own screen to say
 			if (code === "NOT_FOUND" || code === "INVALID") {
@@ -96,7 +112,7 @@ export function GoToFolder({
 				return setError(`There is no folder at ${typed.trim()}.`);
 			}
 		}
-		onGo(path);
+		if (open.current) onGo(path);
 	};
 	const submit = (event: FormEvent) => {
 		event.preventDefault();
