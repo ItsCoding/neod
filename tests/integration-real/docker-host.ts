@@ -1,8 +1,19 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	WALL_FIXED,
+	type WallPaths,
+} from "../../packages/host/src/docker/wall.js";
 import { execFileResult, spawnStream } from "../../packages/host/src/exec.js";
-import type { HostExec, SpawnStream } from "../../packages/host/src/ports.js";
+import type {
+	DockerDriver,
+	HostExec,
+	RealDockerOptions,
+	SpawnStream,
+} from "../../packages/host/src/ports.js";
+import { createRealDocker } from "../../packages/host/src/real/docker.js";
 import {
 	dockerIsInstalled,
 	installWith,
@@ -79,36 +90,50 @@ const envWords = (env: Record<string, string> | undefined): string[] =>
 const DEFAULT_CONFIG = "/var/lib/neo/docker";
 
 /**
- * Test shim only. The driver runs on the Mac and makes a per-call `DOCKER_CONFIG` directory there (registry
- * credentials, D4); docker runs inside the target. The directory is copied to the same path inside the target for the
- * call and removed afterwards (on a real host the driver and docker share one file system). Synchronous, so that
- * `dockerSpawn` can use it too.
+ * Test shim only. The driver runs on the Mac and makes folders of one call there: a `DOCKER_CONFIG` with registry
+ * credentials (D4) and the `TMPDIR` of an `up` or a build. Docker runs inside the target, so they are copied to the same
+ * paths inside it for the call and removed afterwards (on a real host the driver and docker share one file system).
+ * Synchronous, so that `dockerSpawn` can use it too.
  */
-function putConfig(env: Record<string, string> | undefined): string | null {
-	const config = env?.DOCKER_CONFIG;
-	if (config === undefined || config === DEFAULT_CONFIG) return null;
-	execFileSync("docker", ["exec", container, "mkdir", "-p", config]);
-	copyDirInto(config, config);
-	execFileSync("docker", ["exec", container, "chown", "-R", "neo:neo", config]);
-	return config;
+function putFolders(env: Record<string, string> | undefined): string[] {
+	const folders = [env?.DOCKER_CONFIG, env?.TMPDIR].filter(
+		(path): path is string => path !== undefined && path !== DEFAULT_CONFIG,
+	);
+	for (const folder of folders) {
+		execFileSync("docker", ["exec", container, "mkdir", "-p", folder]);
+		copyDirInto(folder, folder);
+		execFileSync("docker", [
+			"exec",
+			container,
+			"chown",
+			"-R",
+			"neo:neo",
+			folder,
+		]);
+	}
+	return folders;
 }
 
-function dropConfig(config: string | null): void {
-	if (config)
-		spawnSync("docker", ["exec", container, "rm", "-rf", config], {
+function dropFolders(folders: string[]): void {
+	for (const folder of folders)
+		spawnSync("docker", ["exec", container, "rm", "-rf", folder], {
 			stdio: "ignore",
 		});
 }
 
+/** neod starts Compose from its own folder; here too, so that relative paths and what buildx allows by itself match. */
+const WORKING_DIR = ["-w", "/var/lib/neo"];
+
 /** Runs a program inside the dev target as the `neo` user with exactly the environment given. */
 export const dockerExec: HostExec = async (file, args, opts) => {
-	const config = putConfig(opts?.env);
+	const folders = putFolders(opts?.env);
 	try {
 		return await execFileResult(
 			"docker",
 			[
 				"exec",
 				"-i",
+				...WORKING_DIR,
 				"-u",
 				"neo",
 				container,
@@ -123,18 +148,19 @@ export const dockerExec: HostExec = async (file, args, opts) => {
 			},
 		);
 	} finally {
-		dropConfig(config);
+		dropFolders(folders);
 	}
 };
 
 export const dockerSpawn: SpawnStream = (file, args, opts) => {
-	const config = putConfig(opts?.env);
+	const folders = putFolders(opts?.env);
 	const child = spawnStream(
 		"docker",
 		[
 			"exec",
 			// a program that reads its standard input: docker keeps it open only with -i
 			...(opts?.stdin ? ["-i"] : []),
+			...WORKING_DIR,
 			"-u",
 			"neo",
 			container,
@@ -144,9 +170,94 @@ export const dockerSpawn: SpawnStream = (file, args, opts) => {
 		],
 		{ stderr: opts?.stderr === true, stdin: opts?.stdin === true },
 	);
-	child.onExit(() => dropConfig(config));
+	child.onExit(() => dropFolders(folders));
 	return child;
 };
+
+// ---- the limit on what Compose may open (docker/wall.ts): its paths are looked at where Compose runs ----
+
+const asNeo = (args: string[]) =>
+	execFileResult("docker", ["exec", "-u", "neo", container, ...args]);
+
+/** A folder of one call, made by the driver on this machine: it has to be in the target before a rule can name it. */
+function carry(path: string): void {
+	if (!path.startsWith(join(tmpdir(), "neo-docker-")) || !existsSync(path))
+		return;
+	execFileSync("docker", ["exec", container, "mkdir", "-p", path]);
+	execFileSync("docker", ["exec", container, "chown", "neo:neo", path]);
+}
+
+/** The paths the driver asks about for every call, which no test changes: asked once, a call would take seconds otherwise. */
+const UNCHANGING = new Set([
+	...WALL_FIXED.map((rule) => rule.path),
+	"/",
+	"/etc",
+	"/var",
+	"/var/lib",
+	"/var/lib/neo",
+	"/var/lib/neo/stacks",
+	"/srv",
+	"/srv/stacks",
+	"/mnt",
+	"/opt",
+	"/home",
+	"/root",
+	"/run",
+	"/tmp",
+]);
+const known = new Map<string, ReturnType<WallPaths["real"]>>();
+
+async function lookAt(path: string): ReturnType<WallPaths["real"]> {
+	carry(path);
+	const r = await asNeo([
+		"sh",
+		"-c",
+		'p=$(readlink -e -- "$1") || exit 3; if [ -d "$p" ]; then echo d; else echo f; fi; printf %s "$p"',
+		"sh",
+		path,
+	]);
+	if (r.code !== 0) return null;
+	const [kind, ...real] = r.stdout.split("\n");
+	return { path: real.join("\n"), dir: kind === "d" };
+}
+
+export const targetWallPaths: WallPaths = {
+	real(path) {
+		if (!UNCHANGING.has(path)) return lookAt(path);
+		let found = known.get(path);
+		if (!found) {
+			found = lookAt(path);
+			known.set(path, found);
+		}
+		return found;
+	},
+	readable: async (path) => (await asNeo(["test", "-r", path])).code === 0,
+	make: async (path) => {
+		await asNeo(["mkdir", "-p", "-m", "700", "--", path]);
+	},
+};
+
+/** The real driver as the server has it, with `docker` run inside the target: limited unless `extra` says otherwise. */
+export const targetDocker = (extra: RealDockerOptions = {}): DockerDriver =>
+	createRealDocker({
+		exec: dockerExec,
+		spawn: dockerSpawn,
+		tmpDir: tmpdir(),
+		wallPaths: targetWallPaths,
+		...extra,
+	});
+
+/**
+ * The tests of the limit prove nothing where it is off: they fail then, they never skip. (The dev target takes the kernel
+ * of the machine under it.)
+ */
+export async function expectWallOn(): Promise<void> {
+	const state = await targetDocker().wall?.();
+	if (!state?.on)
+		throw new Error(
+			`Compose is not limited in the dev target: ${JSON.stringify(state)}`,
+		);
+}
 
 /** Killing the `docker exec` client does not stop the program inside; the event and log followers are stopped here. */
 export function stopInnerFollowers(): void {

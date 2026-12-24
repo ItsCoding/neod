@@ -3,13 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DockerContractFixture } from "../../packages/host/src/contract/docker.contract.js";
-import { createRealDocker } from "../../packages/host/src/real/docker.js";
 import {
 	cleanupInnerDocker,
-	dockerExec,
-	dockerSpawn,
+	expectWallOn,
 	innerDocker,
 	TEST_IMAGES,
+	targetDocker,
 } from "./docker-host.js";
 import { container, run } from "./helpers.js";
 
@@ -73,12 +72,9 @@ function pushTag(busybox: string, tag: string): void {
 export async function realDockerFixture(): Promise<DockerContractFixture> {
 	const busybox = TEST_IMAGES.busybox?.tag ?? "busybox:1.37";
 	ensureRegistry();
-	const driver = createRealDocker({
-		exec: dockerExec,
-		spawn: dockerSpawn,
-		// the shim of docker-host.ts copies a per-call config directory into the target
-		tmpDir: tmpdir(),
-	});
+	// limited as on a server: the contract holds with Compose and builds started under their rules
+	await expectWallOn();
+	const driver = targetDocker();
 	const scratch: string[] = [];
 	return {
 		driver,
