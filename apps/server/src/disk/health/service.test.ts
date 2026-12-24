@@ -456,6 +456,33 @@ describe("warnings", () => {
 		).toBe(false);
 	});
 
+	test("a drive past the rating is warned about without a time", async () => {
+		const t = make();
+		t.counts.rate = { fullDays: 30, bytesPerDay: 1e9 };
+		const written = { bytes: 10e12, raw: null };
+		t.local.answers.set("sda", good({ wearPercent: null, written }));
+		await t.refresh();
+		t.service.setRating("local", t.key("sda"), 11);
+		expect(t.view().shortLife).toBe(false);
+		t.local.answers.set(
+			"sda",
+			good({ wearPercent: null, written: { bytes: 12e12, raw: null } }),
+		);
+		await t.refresh();
+		expect(t.view()).toMatchObject({
+			health: "warning",
+			shortLife: true,
+			text: "This drive is past the maker's figure. Keep your backups current and plan a new drive.",
+			estimate: { kind: "past", days: null },
+		});
+		expect(t.service.attention()).toMatchObject([
+			{
+				title: "SATA SSD 512 GB (neo-host) is past the maker's figure",
+				detail: t.view().estimate.basis,
+			},
+		]);
+	});
+
 	test("a temperature warns after two readings in a row", async () => {
 		const t = make();
 		t.local.answers.set("sda", good({ temperatureC: 75 }));

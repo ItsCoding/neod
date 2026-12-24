@@ -63,6 +63,8 @@ const ASLEEP_TEXT = "The drive is asleep. neod does not wake it.";
 const NOT_READ_TEXT = "neod has not read the health of this drive yet.";
 export const SHORT_LIFE_TEXT =
 	"At this rate this drive lasts less than a year. Keep your backups current and plan a new drive.";
+const PAST_FIGURE_TEXT =
+	"This drive is past the maker's figure. Keep your backups current and plan a new drive.";
 const CHECKED_JUST_NOW = "This drive was just checked. Try again in a minute";
 const USB_GIVEN_UP =
 	"The USB adapter did not answer twice. Unplug the drive and plug it in again";
@@ -189,6 +191,7 @@ export function summaryOf(drive: Drive, rotational: boolean | null) {
 
 /** The warning "lasts less than a year" after this estimate (`was`: whether it is up now). */
 export function shortLifeAfter(was: boolean, estimate: LifeEstimate): boolean {
+	if (estimate.kind === "past") return true;
 	if (estimate.days !== null)
 		return was
 			? estimate.days <= LIFE_SHORT_CLEAR_DAYS
@@ -659,7 +662,8 @@ export class DriveHealthService {
 		}
 		if (shortLife && health !== "warning" && health !== "failing") {
 			health = "warning";
-			text = SHORT_LIFE_TEXT;
+			text =
+				estimate.kind === "past" ? PAST_FIGURE_TEXT : SHORT_LIFE_TEXT;
 		}
 
 		let facts: DriveHealthView["facts"] = null;

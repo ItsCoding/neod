@@ -134,6 +134,8 @@ export const LifeEstimateKind = z.enum([
 	"failing",
 	"no-health",
 	"hard-disk",
+	// more wear or more written than the maker's figure: there is no time to give
+	"past",
 	"not-yet",
 	"idle",
 	"wear",
@@ -202,6 +204,22 @@ export function estimateLife(input: LifeInput): LifeEstimate {
 		);
 	if (input.rotational === true)
 		return none("hard-disk", "A hard disk does not wear out from writing.");
+	if (wearPercent !== null && wearPercent >= 100)
+		return none(
+			"past",
+			`This drive says ${wearPercent} % of its expected life is used. It is past the maker's figure.`,
+		);
+	// a wear figure below `LIFE_COARSE_WEAR` is too coarse to say that a passed rating is wrong
+	if (
+		ratingTb !== null &&
+		totalBytes !== null &&
+		totalBytes >= ratingTb * 1e12 &&
+		!(wearPercent !== null && wearPercent >= LIFE_COARSE_WEAR)
+	)
+		return none(
+			"past",
+			`More was written to this drive than the maker's rating you typed in (${ratingTb} TB). It is past the maker's figure.`,
+		);
 	if (fullDays < LIFE_MIN_FULL_DAYS)
 		return none(
 			"not-yet",
@@ -212,33 +230,42 @@ export function estimateLife(input: LifeInput): LifeEstimate {
 			"idle",
 			`Almost nothing was written to this drive in the last ${days(fullDays)}.`,
 		);
+	let coarse = false;
 	if (wearPercent !== null && wearPercent >= 2 && totalBytes !== null) {
-		const left =
-			(totalBytes * Math.max(0, 100 - wearPercent)) / wearPercent / rate;
-		if (wearPercent < LIFE_COARSE_WEAR && left < LIFE_COARSE_DAYS)
-			return none(
-				"coarse",
-				"The wear figure is still too coarse for a number.",
-			);
-		return {
-			kind: "wear",
-			days: left,
-			basis: `Based on the drive's own wear figure (${wearPercent} % used after ${formatWritten(totalBytes)}) and ${rateWords(fullDays, rate)}.`,
-			ask: false,
-		};
+		const left = (totalBytes * (100 - wearPercent)) / wearPercent / rate;
+		coarse = wearPercent < LIFE_COARSE_WEAR && left < LIFE_COARSE_DAYS;
+		if (!coarse)
+			return {
+				kind: "wear",
+				days: left,
+				basis: `Based on the drive's own wear figure (${wearPercent} % used after ${formatWritten(totalBytes)}) and ${rateWords(fullDays, rate)}.`,
+				ask: false,
+			};
 	}
 	if (ratingTb !== null && totalBytes !== null)
 		return {
 			kind: "rating",
-			days: Math.max(0, ratingTb * 1e12 - totalBytes) / rate,
+			days: (ratingTb * 1e12 - totalBytes) / rate,
 			basis: `Based on the maker's rating you typed in (${ratingTb} TB) and ${rateWords(fullDays, rate)}.`,
 			ask: false,
 		};
+	if (coarse)
+		return none(
+			"coarse",
+			"The wear figure is still too coarse for a number.",
+			true,
+		);
 	if (wearPercent !== null && wearPercent < 2)
 		return none(
 			"low-wear",
 			`The drive still says ${wearPercent} % worn, too little to work from.`,
 			totalBytes !== null,
+		);
+	// the tile beside this sentence shows the wear: only the total is missing
+	if (wearPercent !== null && totalBytes === null)
+		return none(
+			"nothing",
+			`This drive says ${wearPercent} % worn, but not (yet) how much was written to it.`,
 		);
 	if (totalBytes !== null)
 		return none(

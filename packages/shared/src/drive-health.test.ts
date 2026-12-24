@@ -96,9 +96,42 @@ describe("estimateLife", () => {
 		expect(lifeValue(e)).toBe("about 3 months");
 	});
 
-	test("a drive used up has no time left", () => {
-		for (const wearPercent of [100, 140])
-			expect(estimateLife(input({ wearPercent })).days).toBe(0);
+	test("a drive past its maker's wear figure is said so, without a time", () => {
+		for (const wearPercent of [100, 140]) {
+			const e = estimateLife(input({ wearPercent }));
+			expect(e).toEqual(
+				none(
+					"past",
+					`This drive says ${wearPercent} % of its expected life is used. It is past the maker's figure.`,
+				),
+			);
+			expect(lifeValue(e)).toBe("No estimate");
+		}
+		// also before a rate is known, and without a total
+		expect(
+			estimateLife(
+				input({ wearPercent: 100, totalBytes: null, fullDays: 0 }),
+			).kind,
+		).toBe("past");
+		expect(estimateLife(input({ wearPercent: 100, bytesPerDay: 0 })).kind).toBe(
+			"past",
+		);
+	});
+
+	test("a rating that is already passed is said so, without a time", () => {
+		const past = none(
+			"past",
+			"More was written to this drive than the maker's rating you typed in (30 TB). It is past the maker's figure.",
+		);
+		for (const wearPercent of [null, 1, 4])
+			expect(estimateLife(input({ wearPercent, ratingTb: 30 }))).toEqual(past);
+		expect(
+			estimateLife(input({ wearPercent: null, ratingTb: 30, fullDays: 0 })),
+		).toEqual(past);
+		// a wear figure that is fine enough for a number is the drive's own word
+		expect(estimateLife(input({ wearPercent: 71, ratingTb: 30 })).kind).toBe(
+			"wear",
+		);
 	});
 
 	test("a rating does not replace the drive's own wear figure", () => {
@@ -108,8 +141,15 @@ describe("estimateLife", () => {
 	test("at 2 % wear a result under 2 years is not shown", () => {
 		// 1 TB at 2 %: 49 TB left, 245 days
 		expect(estimateLife(input({ wearPercent: 2, totalBytes: 1e12 }))).toEqual(
-			none("coarse", "The wear figure is still too coarse for a number."),
+			none("coarse", "The wear figure is still too coarse for a number.", true),
 		);
+		// a typed-in rating is used instead, as it was at 1 %
+		for (const wearPercent of [1, 2, 4])
+			expect(
+				estimateLife(
+					input({ wearPercent, totalBytes: 1e12, ratingTb: 300 }),
+				),
+			).toMatchObject({ kind: "rating", days: (300e12 - 1e12) / 200e9 });
 		// 10 TB at 2 %: 490 TB left, 2450 days
 		const long = estimateLife(input({ wearPercent: 2, totalBytes: 10e12 }));
 		expect(long).toMatchObject({ kind: "wear", days: 2450 });
@@ -137,12 +177,6 @@ describe("estimateLife", () => {
 		}
 	});
 
-	test("a rating below what is written leaves no time, never less", () => {
-		expect(estimateLife(input({ wearPercent: null, ratingTb: 30 })).days).toBe(
-			0,
-		);
-	});
-
 	test("wear 1 % is too little to work from and asks for the rating", () => {
 		expect(estimateLife(input({ wearPercent: 1 }))).toEqual(
 			none(
@@ -168,15 +202,47 @@ describe("estimateLife", () => {
 	});
 
 	test("with neither there is nothing to say", () => {
-		for (const wearPercent of [null, 50])
-			expect(
-				estimateLife(input({ wearPercent, totalBytes: null, ratingTb: 300 })),
-			).toEqual(
-				none(
-					"nothing",
-					"This drive does not say how worn it is or how much was written to it.",
-				),
-			);
+		expect(
+			estimateLife(
+				input({ wearPercent: null, totalBytes: null, ratingTb: 300 }),
+			),
+		).toEqual(
+			none(
+				"nothing",
+				"This drive does not say how worn it is or how much was written to it.",
+			),
+		);
+	});
+
+	// the sentence stands under the tiles "Wear" and "Total written": it must agree with both
+	test("never says that a drive does not tell its wear next to its wear", () => {
+		for (const wearPercent of [null, 0, 1, 2, 6, 99])
+			for (const totalBytes of [null, 1e12])
+				for (const ratingTb of [null, 300])
+					for (const fullDays of [0, 30])
+						for (const bytesPerDay of [null, 0, 200e9]) {
+							const given = {
+								wearPercent,
+								totalBytes,
+								ratingTb,
+								fullDays,
+								bytesPerDay,
+							};
+							const { basis } = estimateLife(input(given));
+							const about = JSON.stringify(given);
+							if (wearPercent !== null)
+								expect(basis, about).not.toContain("does not say how worn");
+							if (totalBytes !== null)
+								expect(basis, about).not.toContain("how much was written");
+						}
+		expect(
+			estimateLife(input({ wearPercent: 6, totalBytes: null })),
+		).toEqual(
+			none(
+				"nothing",
+				"This drive says 6 % worn, but not (yet) how much was written to it.",
+			),
+		);
 	});
 });
 
