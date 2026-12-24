@@ -1,4 +1,4 @@
-import { type Drive, type DriveHealthView, driveHref } from "@neo/shared";
+import { type DriveHealthView, driveHref, type ListedDrive } from "@neo/shared";
 import { useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { colourMark } from "@/components/colour";
@@ -208,7 +208,14 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 	const boxOf = (view: DriveHealthView) =>
 		boxes.find((b) => b.box === view.box);
 
-	const opened = findView(open);
+	const found = findView(open);
+	// the health keeps the device name of its last round; the drive list knows the one of now
+	const live =
+		found?.box === "local"
+			? drives.data?.drives.find((d) => d.key === found.key)
+			: undefined;
+	const opened =
+		found && live ? { ...found, device: deviceName(live.path) } : found;
 	const openedBox = opened ? boxOf(opened) : undefined;
 	const rated = findView(rating);
 
@@ -229,10 +236,9 @@ export function DrivesPage({ open }: { open?: OpenDrive }) {
 		setRating({ box: view.box, key: view.key });
 	};
 
-	const cardHealth = (drive: Drive) => {
-		const view = views.find(
-			(v) => v.box === "local" && v.device === deviceName(drive.path),
-		);
+	// by key, never by device name: two drives may have swapped theirs since the health was read
+	const cardHealth = (drive: ListedDrive) => {
+		const view = views.find((v) => v.box === "local" && v.key === drive.key);
 		return view && local
 			? {
 					view,

@@ -2,7 +2,13 @@ import { z } from "zod";
 import { formatWritten } from "./bytes.js";
 import { BoxColor } from "./colors.js";
 import { BoxAway, DiskDayKey, DriveKey } from "./disk-use.js";
-import { DriveBus, DriveId } from "./drives.js";
+import {
+	Drive,
+	DriveBus,
+	DriveId,
+	DriveList,
+	DRIVES_MAX,
+} from "./drives.js";
 import { BoxId } from "./ids.js";
 
 // The health of a drive (Disk > Drives). The root helper's `drive.health` asks the drive with smartctl and answers a `DriveReading`:
@@ -398,6 +404,15 @@ export const DriveHealthView = z.strictObject({
 	estimate: LifeEstimate,
 });
 export type DriveHealthView = z.infer<typeof DriveHealthView>;
+
+/** A drive of `disk.drives` as the page gets it: with its key, by which the page joins a drive to its health. */
+export const ListedDrive = Drive.extend({ key: DriveKey });
+export type ListedDrive = z.infer<typeof ListedDrive>;
+
+export const ListedDriveList = DriveList.extend({
+	drives: z.array(ListedDrive).max(DRIVES_MAX),
+});
+export type ListedDriveList = z.infer<typeof ListedDriveList>;
 
 // The router is `disk.health`: `list` answers `DriveHealthList`, `values` (`DriveKeyInput`) `DriveValues`, `check`
 // (`DriveKeyInput`) and `setRating` (`DriveRatingInput`) the drive's `DriveHealthView` as it is afterwards.

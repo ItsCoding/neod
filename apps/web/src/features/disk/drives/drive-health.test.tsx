@@ -1,8 +1,8 @@
 import {
-	type Drive,
 	type DriveHealthList,
 	type DriveHealthView,
 	estimateLife,
+	type ListedDrive,
 	NeoError,
 } from "@neo/shared";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -66,8 +66,14 @@ function at(back: number, hour: number, minute: number): number {
 	return d.getTime();
 }
 
-const drive = (over: Partial<Drive> & Pick<Drive, "path">): Drive => ({
+/** The key the health of a drive of this box is under, as `view` makes it for the drive of that name. */
+const keyOf = (path: string) => "a".repeat(15) + path.slice(-1);
+
+const drive = (
+	over: Partial<ListedDrive> & Pick<ListedDrive, "path">,
+): ListedDrive => ({
 	id: `id-SERIALLOCAL-${over.path}`,
+	key: keyOf(over.path),
 	model: "Example Model X",
 	vendor: null,
 	serial: "SERIALLOCAL",
@@ -228,7 +234,7 @@ const boxes = (
 function answer(
 	drives: DriveHealthView[],
 	list: DriveHealthList["boxes"] = boxes(),
-	local: Drive[] = [drive({ path: "/dev/nvme0n1" })],
+	local: ListedDrive[] = [drive({ path: "/dev/nvme0n1" })],
 ) {
 	api.disk.drives.query.mockResolvedValue({ drives: local, at: 1 });
 	api.disk.health.list.query.mockResolvedValue({
@@ -458,6 +464,54 @@ describe("Disk > Drives, health", () => {
 				"neod has counted for 2 days. It says how long a drive lasts after 7 days.",
 			),
 		).toBeTruthy();
+	});
+
+	it("keeps the health with its drive when two drives swap names", async () => {
+		// the health was stored while A was sda and B was sdb; now they are the other way round
+		answer(
+			[
+				view({
+					device: "sda",
+					wear: 38,
+					health: "failing",
+					text: "This drive is failing: the drive itself says so.",
+				}),
+				view({ device: "sdb" }),
+			],
+			boxes(false),
+			[
+				drive({ path: "/dev/sda", model: "Model B", key: keyOf("/dev/sdb") }),
+				drive({ path: "/dev/sdb", model: "Model A", key: keyOf("/dev/sda") }),
+			],
+		);
+		const { frame } = await open();
+		const here = await cardOf(frame, "Drives");
+		const [first, second] = within(here).getAllByRole("listitem");
+		expect(first?.textContent).toContain("Model B");
+		expect(first?.textContent).toContain("Healthy");
+		expect(second?.textContent).toContain("Model A");
+		expect(second?.textContent).toContain("This drive is failing");
+		// its sheet names the device the drive has now
+		await userEvent.click(
+			within(second as HTMLElement).getByRole("button", {
+				name: "Health details",
+			}),
+		);
+		const sheet = await screen.findByRole("dialog", { name: "NVMe SSD 1 TB" });
+		expect(sheet.textContent).toContain("sdb · NVMe · neo-host");
+	});
+
+	it("a drive the health does not know has none, whatever its name", async () => {
+		answer([view({ device: "sda" })], boxes(false), [
+			drive({ path: "/dev/sda", key: "c".repeat(16) }),
+		]);
+		const { frame } = await open();
+		const here = await within(frame).findByRole("region", { name: "Drives" });
+		await within(here).findByText(/sda ·/);
+		await waitFor(() => expect(api.disk.health.list.query).toHaveBeenCalled());
+		await act(async () => {});
+		expect(within(here).queryByText("Healthy")).toBeNull();
+		expect(within(here).queryByText("Wear")).toBeNull();
 	});
 
 	it("a box that is away keeps its values, marked as old", async () => {
