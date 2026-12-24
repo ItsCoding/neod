@@ -31,8 +31,9 @@ import { SVC_AUTH_LISTENER } from "../gateway/caddy-config.js";
 import { publicLeadsTo } from "../gateway/leads-to.js";
 import { SecretStore } from "../secrets/store.js";
 import { saveClient } from "./clients.js";
+import { createGuests } from "./guests.js";
 import { createPassKeys, type PassKeys } from "./keys.js";
-import { PASS_TYPE } from "./pass.js";
+import { PASS_TYPE, signPass } from "./pass.js";
 import { createPublicGate } from "./public-gate.js";
 import { publicRouteId } from "./public-names.js";
 
@@ -327,6 +328,49 @@ describe("what is refused", () => {
 			await refused(await ask(asGuest()), "public-blocked");
 		},
 	);
+
+	// one list of people: the accounts the guests' calls write are what is asked here
+	test("a guest is known by e-mail, and refused by it once switched off or removed", async () => {
+		tell();
+		const guests = createGuests(db, () => now);
+		const { id } = guests.add(
+			{ name: "Robin", email: "Robin@Example.com", shortName: "robin" },
+			{},
+		);
+		const asRobin = () => ask(withPass({ email: "ROBIN@example.com" }));
+		const known = await asRobin();
+		expect(known.headers).toMatchObject({
+			"remote-user": "robin",
+			"remote-groups": "external",
+		});
+		guests.switchOff(id, {});
+		await refused(await asRobin(), "public-blocked");
+		guests.switchOn(id, {});
+		expect((await asRobin()).status).toBe(204);
+		guests.remove(id, {});
+		await refused(await asRobin(), "public-blocked");
+	});
+
+	test("the pass neod signed for a guest does not stand in for Cloudflare's", async () => {
+		const key = await keys.signing();
+		if (!key) throw new Error("no key");
+		const own = await signPass(key, {
+			person: {
+				id: "c".repeat(32),
+				shortName: "robin",
+				email: "robin@example.com",
+				name: "Robin",
+				groups: ["guest"],
+			},
+			issuer: `https://login.lab.${BASE}`,
+			audience: aud,
+			now,
+		});
+		await refused(
+			await ask({ "cf-access-jwt-assertion": own }),
+			"public-pass-bad_algorithm",
+		);
+	});
 
 	test("no line holds an e-mail address or a pass", async () => {
 		guest("off");
