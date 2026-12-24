@@ -14,6 +14,7 @@ import {
 	entryBytes,
 	groupEntries,
 	type JsonValue,
+	LONG_SORT_KEY,
 	NeoError,
 	type NoteNode,
 	type NotesDbApplied,
@@ -39,6 +40,7 @@ import {
 	queryEntries,
 	sameJson,
 	searchable,
+	shortenSorts,
 	sumColumn,
 	valueText,
 } from "@neo/shared";
@@ -762,7 +764,35 @@ export function createNoteDatabases(deps: {
 					: "CONFLICT",
 				done.message,
 			);
-		const { state, touched } = done;
+		let { state, inverses } = done;
+		const { touched } = done;
+		// A key of the own order that grew too long: the entries around it get short ones, as part of this change.
+		const grown = touched.entries.some((entryId) => {
+			const sort = state.entries.get(entryId)?.sort;
+			return (
+				sort !== undefined &&
+				sort.length > LONG_SORT_KEY &&
+				sort !== loaded.entries.get(entryId)?.sort
+			);
+		});
+		if (grown) {
+			const all = new Map(loaded.entries);
+			for (const entryId of touched.entries) {
+				const entry = state.entries.get(entryId);
+				if (entry) all.set(entryId, entry);
+				else all.delete(entryId);
+			}
+			const short = shortenSorts(all.values(), inverses);
+			let entries = state.entries;
+			const ids = new Set(touched.entries);
+			for (const entry of short.moved) {
+				entries = entries.set(entry);
+				ids.add(entry.id);
+			}
+			state = { ...state, entries };
+			touched.entries = [...ids];
+			inverses = short.inverses;
+		}
 		const changed = touched.schema || touched.entries.length > 0;
 		const rev = changed ? loaded.rev + 1 : loaded.rev;
 
@@ -782,7 +812,7 @@ export function createNoteDatabases(deps: {
 			}
 		let answer: NotesDbApplied = {
 			rev,
-			inverses: done.inverses,
+			inverses,
 			skipped: done.skipped,
 			entries,
 			gone,

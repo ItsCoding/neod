@@ -337,6 +337,53 @@ describe("what is refused", () => {
 	});
 });
 
+describe("the own order", () => {
+	test("gives new keys in the same change when one got too long, and undo stays right", async () => {
+		const t = await setup();
+		const id = await t.make();
+		await t.add(id, "One", { sort: "a1" });
+		const two = await t.add(id, "Two", { sort: "a2" });
+		const three = await t.add(id, "Three", { sort: "a3" });
+		await t.apply(id, { op: "entry.delete", entry: two, at: 0 });
+		const titles = async () =>
+			(await t.list(id)).entries.map((e) => (e as { title: string }).title);
+		const keys = () =>
+			t.db.$client
+				.prepare("select length(sort) from note_entry")
+				.pluck()
+				.all() as number[];
+		const { rev } = await t.dbs.get({ id });
+		const moved = await t.apply(id, {
+			op: "entry.move",
+			entry: three,
+			sort: `a1${"0".repeat(120)}1`,
+		});
+		expect(moved.rev).toBe(rev + 1);
+		expect(Math.max(...keys())).toBeLessThanOrEqual(100);
+		expect(await titles()).toEqual(["One", "Three"]);
+		expect(moved.entries.map((e) => (e as { id: string }).id)).toContain(three);
+		// the deleted one keeps its place
+		await t.apply(id, { op: "entry.restore", entry: two });
+		expect(await titles()).toEqual(["One", "Three", "Two"]);
+		const undone = await t.dbs.change({
+			id,
+			commandId: cid(),
+			commands: moved.inverses,
+			undo: true,
+		});
+		expect(undone.skipped).toEqual([]);
+		expect(await titles()).toEqual(["One", "Two", "Three"]);
+		const redone = await t.dbs.change({
+			id,
+			commandId: cid(),
+			commands: undone.inverses,
+			undo: true,
+		});
+		expect(redone.skipped).toEqual([]);
+		expect(await titles()).toEqual(["One", "Three", "Two"]);
+	});
+});
+
 describe("text in a database's own page", () => {
 	test("is said to be there", async () => {
 		const t = await setup();
