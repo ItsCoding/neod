@@ -533,3 +533,158 @@ button.db-th:focus-visible {
 		min-width: 40px;
 	}
 }
+
+/* ---- the bar, filters, sorts, search, views and the own order --------------------------------------------------- */
+.db-bar {
+	flex-wrap: wrap;
+}
+.db-tabs {
+	display: flex;
+	flex: 1 1 200px;
+	align-items: center;
+	min-width: 0;
+}
+.db-tabs .db-views {
+	flex: 0 1 auto;
+}
+.db-viewbtn {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 6px;
+	color: var(--fg-3);
+}
+.db-viewbtn:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.db-tools {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 0;
+}
+.db-tools .db-on {
+	border-color: var(--accent-line);
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+.db-chips,
+.db-search {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 7px 12px;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface-2);
+	font-size: 12.5px;
+	color: var(--fg-3);
+}
+.db-chips .chip {
+	max-width: 100%;
+	height: 24px;
+	color: var(--fg);
+}
+.db-search .control {
+	flex: 1;
+	min-width: 0;
+}
+.db-kind {
+	flex: none;
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--line);
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.db-pop:has(.db-filter) {
+	width: 320px;
+}
+.db-cond {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 6px;
+}
+.db-cond .control {
+	flex: 1 1 110px;
+	min-width: 0;
+}
+button.db-sum {
+	display: block;
+	width: 100%;
+	height: 32px;
+	cursor: pointer;
+}
+button.db-sum:hover {
+	background: var(--hover);
+}
+.db-move {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 20px;
+	height: 28px;
+	margin-left: -8px;
+	border-radius: 5px;
+	color: var(--fg-3);
+	cursor: grab;
+	touch-action: none;
+}
+.db-move:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+@media (hover: hover) {
+	.db-move {
+		opacity: 0;
+	}
+	.db-table tr:hover .db-move,
+	.db-table tr:focus-within .db-move,
+	.db-move[aria-expanded="true"] {
+		opacity: 1;
+	}
+}
+.db-table tr.is-dragged {
+	opacity: 0.5;
+}
+.db-table tr.is-drop td {
+	box-shadow: inset 0 2px 0 var(--accent);
+}
+
+@media (max-width: 719.98px) {
+	.db-bar {
+		padding: 0 8px;
+	}
+	.db-tabs {
+		flex-basis: 100%;
+	}
+	.db-tools {
+		width: 100%;
+		border-top: 1px solid var(--line);
+		padding: 6px 0;
+	}
+	.db-tools .btn-primary {
+		margin-left: auto;
+	}
+	.db-viewbtn {
+		width: 40px;
+		height: 40px;
+	}
+	.db-move {
+		width: 40px;
+		height: 40px;
+		margin-left: -10px;
+	}
+	.db-chips .chip {
+		height: 40px;
+	}
+	button.db-sum {
+		height: 40px;
+	}
+}

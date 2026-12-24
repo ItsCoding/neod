@@ -1,11 +1,12 @@
 // biome-ignore-all lint/a11y/noNoninteractiveElementToInteractiveRole: the ARIA grid pattern on a real table
 // The table as an ARIA grid: one tab stop, the arrows move, Enter or F2 edits, Space ticks, Delete empties a cell.
-import type { DbEntry } from "@neo/shared";
+import { type DbEntry, TITLE_COLUMN } from "@neo/shared";
 import clsx from "clsx";
 import {
 	type KeyboardEvent,
 	type MouseEvent,
 	type ReactNode,
+	useLayoutEffect,
 	useRef,
 	useState,
 } from "react";
@@ -17,10 +18,14 @@ import {
 	MIN_WIDTH,
 	moveCell,
 	type ShownColumn,
+	sumLabel,
 	typeInfo,
 } from "./model";
 
 export type CellRef = { entry: string; column: string };
+
+/** What stands below one column. */
+export type Foot = { fn: string; value: number | undefined };
 
 /** The "entry" of a header: no entry has an empty id. */
 const HEAD = "";
@@ -38,7 +43,10 @@ export function DbTable({
 	onToggle,
 	onClear,
 	addRow,
-	count,
+	foot,
+	onFoot,
+	onMove,
+	onRow,
 	openColumn,
 	onColumn,
 	onWidth,
@@ -56,7 +64,14 @@ export function DbTable({
 	onClear(cell: CellRef): void;
 	/** The "New entry" line below the last row. */
 	addRow: ReactNode;
-	count: number;
+	/** By column reference. */
+	foot: Record<string, Foot>;
+	/** A click below a column; without it there is nothing to choose. */
+	onFoot?: (column: string, anchor: HTMLElement) => void;
+	/** Moves an entry to another place of the ones shown; without it there is no moving. */
+	onMove?: (entry: string, to: number) => void;
+	/** The menu of an entry's place. */
+	onRow?: (entry: string, anchor: HTMLElement) => void;
 	/** The column whose popup is open. */
 	openColumn?: string;
 	/** Opens a column's popup. */
@@ -80,6 +95,14 @@ export function DbTable({
 			?.querySelector<HTMLElement>(`[data-cell="${cellKey(ref)}"]`)
 			?.focus();
 	};
+	/** A row being dragged, and where it would go. */
+	const [dragged, setDragged] = useState<{ entry: string; to: number } | null>(
+		null,
+	);
+	const press = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+	/** The focused cell or header, to give the focus back when rows move or leave. */
+	const focused = useRef<{ element: HTMLElement; row: number } | null>(null);
+	const movedByKey = useRef(false);
 	// By id, so that rows another device adds or moves do not shift the focus to another cell.
 	const current: CellRef | null =
 		focus &&
@@ -94,6 +117,36 @@ export function DbTable({
 					? { entry: HEAD, column: columns[0].id }
 					: null;
 
+	// A focused cell whose row moved or left loses the focus without saying so: give it to the same entry, or to the
+	// one that is now in its place.
+	useLayoutEffect(() => {
+		const at = focused.current;
+		const byKey = movedByKey.current;
+		movedByKey.current = false;
+		if (!at || document.activeElement !== document.body) return;
+		if (at.element.isConnected && !byKey) return;
+		const column = at.element.dataset.cell?.split(":")[1];
+		const same = grid.current?.querySelector<HTMLElement>(
+			`[data-cell="${at.element.dataset.cell}"]`,
+		);
+		const row = rows[Math.min(at.row, rows.length - 1)];
+		const next =
+			same ??
+			(row &&
+				grid.current?.querySelector<HTMLElement>(
+					`[data-cell="${cellKey({ entry: row.id, column: column ?? "" })}"]`,
+				));
+		next?.focus();
+	}, [rows]);
+
+	/** The row under the pointer. */
+	const rowAt = (x: number, y: number): number | null => {
+		const row = document
+			.elementFromPoint?.(x, y)
+			?.closest<HTMLElement>("tr[data-row]");
+		return row && grid.current?.contains(row) ? Number(row.dataset.row) : null;
+	};
+
 	const activate = (ref: CellRef, column: ShownColumn) => {
 		if (readOnly || !isEditableType(column.type)) return;
 		if (column.type === "checkbox") onToggle(ref);
@@ -107,7 +160,16 @@ export function DbTable({
 		ref: CellRef,
 		column: ShownColumn,
 	) => {
-		if (event.altKey) return;
+		// A button inside the cell has keys of its own.
+		if (event.target !== event.currentTarget) return;
+		if (event.altKey) {
+			if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+			if (!onMove) return;
+			event.preventDefault();
+			movedByKey.current = true;
+			onMove(ref.entry, row + (event.key === "ArrowUp" ? -1 : 1));
+			return;
+		}
 		if (event.key === "ArrowUp" && row === 0 && !readOnly) {
 			event.preventDefault();
 			focusOn({ entry: HEAD, column: ref.column });
@@ -176,6 +238,19 @@ export function DbTable({
 
 	return (
 		<table
+			onBlur={(event) => {
+				const to = event.relatedTarget as Node | null;
+				if (to && !event.currentTarget.contains(to)) focused.current = null;
+			}}
+			onFocus={(event) => {
+				const element = (event.target as Element).closest<HTMLElement>(
+					"td[data-cell]",
+				);
+				focused.current = element && {
+					element,
+					row: Number(element.parentElement?.dataset.row ?? 0),
+				};
+			}}
 			aria-label={name}
 			aria-readonly={readOnly || undefined}
 			aria-rowcount={total + 1}
@@ -277,7 +352,14 @@ export function DbTable({
 			</thead>
 			<tbody>
 				{rows.map((entry, row) => (
-					<tr key={entry.id}>
+					<tr
+						className={clsx(
+							dragged?.entry === entry.id && "is-dragged",
+							dragged && dragged.to === row && "is-drop",
+						)}
+						data-row={row}
+						key={entry.id}
+					>
 						{columns.map((column, col) => {
 							const ref = { entry: entry.id, column: column.id };
 							const tab =
@@ -300,6 +382,50 @@ export function DbTable({
 									tabIndex={tab ? 0 : -1}
 								>
 									<div className="db-cell" style={{ width: widthOf(column) }}>
+										{column.id === TITLE_COLUMN && onRow ? (
+											<button
+												aria-haspopup="dialog"
+												aria-label={`Move ${entry.title}`}
+												className="db-move"
+												onClick={(event) => {
+													event.stopPropagation();
+													// The end of a drag is no click.
+													if (press.current?.moved) return;
+													onRow(entry.id, event.currentTarget);
+												}}
+												onPointerCancel={() => setDragged(null)}
+												onPointerDown={(event) => {
+													if (event.button !== 0) return;
+													press.current = {
+														x: event.clientX,
+														y: event.clientY,
+														moved: false,
+													};
+													event.currentTarget.setPointerCapture?.(
+														event.pointerId,
+													);
+												}}
+												onPointerMove={(event) => {
+													const from = press.current;
+													if (!from || event.buttons === 0 || !onMove) return;
+													from.moved ||=
+														Math.abs(event.clientY - from.y) > 4 ||
+														Math.abs(event.clientX - from.x) > 4;
+													if (!from.moved) return;
+													const to = rowAt(event.clientX, event.clientY);
+													if (to !== null) setDragged({ entry: entry.id, to });
+												}}
+												onPointerUp={() => {
+													if (dragged && press.current?.moved)
+														onMove?.(dragged.entry, dragged.to);
+													setDragged(null);
+												}}
+												tabIndex={-1}
+												type="button"
+											>
+												<Icon name="more-vertical" size="xs" />
+											</button>
+										) : null}
 										<CellValue
 											column={column}
 											context={context}
@@ -321,12 +447,35 @@ export function DbTable({
 			{rows.length === 0 ? null : (
 				<tfoot>
 					<tr>
-						<td>
-							<div className="db-sum">
-								Count <b>{count.toLocaleString("en-GB")}</b>
-							</div>
-						</td>
-						<td colSpan={columns.length} />
+						{columns.map((column) => {
+							const at = foot[column.id];
+							const sum =
+								at?.value === undefined ? null : sumLabel(at.fn, at.value);
+							const text = sum && (
+								<>
+									{sum.label} <b>{sum.value}</b>
+								</>
+							);
+							return (
+								<td key={column.id}>
+									{!sum ? null : onFoot ? (
+										<button
+											aria-label={`Below ${column.name}: ${sum.label} ${sum.value}`}
+											className="db-sum"
+											onClick={(event) =>
+												onFoot(column.id, event.currentTarget)
+											}
+											type="button"
+										>
+											{text}
+										</button>
+									) : (
+										<div className="db-sum">{text}</div>
+									)}
+								</td>
+							);
+						})}
+						<td />
 					</tr>
 				</tfoot>
 			)}

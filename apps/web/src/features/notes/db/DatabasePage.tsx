@@ -2,7 +2,10 @@
 import {
 	type DbColumn,
 	type DbCommand,
+	type DbFilter,
 	type DbSchema,
+	type DbSort,
+	type DbView,
 	type NoteNode,
 	orderBetween,
 	TITLE_COLUMN,
@@ -38,19 +41,23 @@ import {
 	movePatch,
 	widthPatch,
 } from "./columns";
-import { type CellRef, cellKey, DbTable } from "./DbTable";
+import { type CellRef, cellKey, DbTable, type Foot } from "./DbTable";
 import { newDbId } from "./ids";
 import {
 	dayOfInstant,
 	OFFERED_TYPES,
 	orderedColumns,
+	sumChoices,
 	titleColumn,
 	typeInfo,
 	viewColumns,
 } from "./model";
+import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
+import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
 import { PART } from "./store";
 import { TypeChangeDialog } from "./TypeChangeDialog";
 import { useDbStore } from "./useDbStore";
+import { ViewPanel } from "./ViewPanel";
 import "./db.css";
 
 const NEW_TITLE = "New entry";
@@ -67,6 +74,15 @@ const VIEW_ICONS: Record<string, IconName> = {
 
 /** What is open for a column, with the columns as they were when it was opened. */
 type ColumnRefTo = { column: string; before: DbSchema };
+
+/** One of the other popups, at the button that opened it. */
+type Popup = { anchor: HTMLElement } & (
+	| { kind: "filter"; view: string; start?: string }
+	| { kind: "sort"; view: string }
+	| { kind: "view"; view: DbView; mode: "menu" | "rename" }
+	| { kind: "row"; entry: string; title: string }
+	| { kind: "sum"; column: string; before: DbSchema }
+);
 
 /** The column, or what it was before another device took it away. */
 function lastSeen(schema: DbSchema, at: ColumnRefTo): DbColumn | undefined {
@@ -116,6 +132,12 @@ export function DatabasePage({
 		null,
 	);
 	const menuLeave = useRef<(() => void) | null>(null);
+	const [popup, setPopup] = useState<Popup | null>(null);
+	const popupLeave = useRef<(() => void) | null>(null);
+	const [searching, setSearching] = useState(false);
+	const [deletingView, setDeletingView] = useState<DbView | null>(null);
+	const filterButton = useRef<HTMLButtonElement>(null);
+	const viewButton = useRef<HTMLButtonElement>(null);
 	const locked = readOnly || !db.online;
 	store.setReadOnly(readOnly);
 
@@ -236,6 +258,89 @@ export function DatabasePage({
 		if (column && refocus) toHead(column);
 	};
 
+	const filter = db.query.filter ?? view?.filter;
+	const sorts = db.query.sorts ?? view?.sorts;
+
+	/** Saved with the view by who may change it; otherwise one's own, on this device only. */
+	const setFilter = (next: DbFilter | undefined) => {
+		if (readOnly)
+			store.setQuery({ filter: next ?? { match: "all", conditions: [] } });
+		else changeView({ filter: next ?? null });
+	};
+	const setSorts = (next: DbSort[] | undefined) => {
+		if (readOnly) store.setQuery({ sorts: next ?? [] });
+		else changeView({ sorts: next ?? null });
+	};
+
+	const sumOf = (column: string) =>
+		view?.sums?.[column] ?? (column === TITLE_COLUMN ? "count" : "none");
+	const setSum = (column: string, fn: string) => {
+		const sums = { ...view?.sums };
+		if (fn === "none" && column !== TITLE_COLUMN) delete sums[column];
+		else sums[column] = fn;
+		changeView({ sums: Object.keys(sums).length ? sums : null });
+	};
+
+	const openPopup = (next: Popup) => {
+		popupLeave.current = null;
+		setPopup(next);
+	};
+	const closePopup = () => {
+		const anchor = popup?.anchor;
+		popupLeave.current = null;
+		setPopup(null);
+		setTimeout(() => {
+			if (anchor?.isConnected) anchor.focus();
+			else root.current?.focus();
+		}, 0);
+	};
+
+	const openFilter = (start?: string) => {
+		const anchor = filterButton.current;
+		if (anchor && view)
+			openPopup({ kind: "filter", anchor, view: view.id, start });
+	};
+
+	const showView = (id: string) => {
+		setSearching(false);
+		store.setQuery({ viewId: id });
+	};
+	const addView = () => {
+		if (!db.schema) return;
+		const id = newDbId();
+		const added: DbView = {
+			id,
+			name: newViewName(db.schema.views, "Table"),
+			kind: "table",
+		};
+		if (!change([{ op: "view.add", view: added }], "View added")) return;
+		showView(id);
+		setTimeout(() => {
+			const anchor = viewButton.current;
+			if (anchor)
+				openPopup({ kind: "view", anchor, view: added, mode: "rename" });
+		}, 0);
+	};
+
+	const moveEntry = (id: string, to: number) => {
+		const now = store.getSnapshot();
+		const blocked = db.schema && moveBlocked(db.schema, view, sorts);
+		if (blocked) {
+			toast(blocked, { kind: "warn" });
+			return;
+		}
+		const sort = moveSort(now.rows, id, to, now.hasMore);
+		if (sort === null) {
+			if (now.hasMore && to === now.rows.length - 1)
+				toast("Load more entries first to move it further.", { kind: "info" });
+			return;
+		}
+		if (change([{ op: "entry.move", entry: id, sort }]))
+			setSaid(
+				`${now.entry(id)?.title} is now ${to + 1} of ${now.total.toLocaleString("en-GB")}.`,
+			);
+	};
+
 	const newColumn = (type: string) => {
 		if (!db.schema) return;
 		const column = addColumn(db.schema, type, newDbId);
@@ -287,18 +392,21 @@ export function DatabasePage({
 				entry: {
 					id: entryId,
 					title: NEW_TITLE,
-					values: {},
-					// With entries not read yet the last key is not known: one by the clock comes after all of them.
-					sort: db.hasMore
-						? `y${now().toString(36).padStart(9, "0")}1`
-						: orderBetween(last, null),
+					values: db.schema ? prefill(db.schema, filter, today) : {},
+					// With entries not read yet, or filtered out, the last key is not known: one by the clock comes after all.
+					sort:
+						db.hasMore || filter?.conditions.length || db.query.search
+							? `y${now().toString(36).padStart(9, "0")}1`
+							: orderBetween(last, null),
 					createdAt: now(),
 					deletedAt: null,
 					pageId: null,
 				},
 			},
 		]);
-		if (added) open({ entry: entryId, column: TITLE_COLUMN });
+		if (!added) return;
+		store.hold(entryId);
+		open({ entry: entryId, column: TITLE_COLUMN });
 	};
 
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -355,76 +463,323 @@ export function DatabasePage({
 	const removed = removing && lastSeen(schema, removing);
 	const retyped = retype && lastSeen(schema, retype);
 	const shownIds = columns.map((c) => c.id);
+	const views = schema.views;
+	const foot: Record<string, Foot> = {};
+	for (const c of columns) {
+		const fn = sumOf(c.id);
+		if (fn === "none") continue;
+		foot[c.id] = {
+			fn,
+			// The count of what is shown comes with the entries.
+			value: c.isTitle && fn === "count" ? db.total : db.sums[c.id],
+		};
+	}
+	const searchOpen = searching || db.query.search !== "";
+	const closeSearch = () => {
+		setSearching(false);
+		store.setQuery({ search: "" });
+	};
 	// The entry as it was last seen is good enough to keep typing into, should another device delete it now.
-	const empty =
-		db.rows.length === 0 && !db.query.search && (db.stats?.live ?? 0) === 0;
+	const none = db.rows.length === 0 && db.settled;
+	const empty = none && !db.query.search && (db.stats?.live ?? 0) === 0;
+	const filtered = (filter?.conditions.length ?? 0) > 0;
+	const nothing = none && !empty && (filtered || db.query.search !== "");
 	const full = (db.stats?.live ?? 0) >= 10_000;
+
+	const popupContent = () => {
+		if (!popup) return null;
+		const offline = db.online ? null : OFFLINE;
+		if (popup.kind === "filter" || popup.kind === "sort") {
+			const gone = views.some((v) => v.id === popup.view)
+				? null
+				: "This view was deleted meanwhile.";
+			return popup.kind === "filter" ? (
+				<FilterPanel
+					blocked={gone ?? offline}
+					change={setFilter}
+					filter={filter}
+					leave={popupLeave}
+					schema={schema}
+					start={popup.start}
+				/>
+			) : (
+				<SortPanel
+					blocked={gone ?? offline}
+					change={setSorts}
+					schema={schema}
+					sorts={sorts ?? []}
+				/>
+			);
+		}
+		if (popup.kind === "view") {
+			const at = views.findIndex((v) => v.id === popup.view.id);
+			const seenView = views[at] ?? popup.view;
+			return (
+				<ViewPanel
+					at={at}
+					blocked={at < 0 ? "This view was deleted meanwhile." : offline}
+					close={closePopup}
+					copy={() => {
+						const copy = copyView(views, seenView, newDbId());
+						closePopup();
+						if (
+							change(
+								[{ op: "view.add", view: copy, index: at + 1 }],
+								"View copied",
+							)
+						)
+							showView(copy.id);
+					}}
+					initial={popup.mode}
+					leave={popupLeave}
+					move={(step) => {
+						if (
+							change([{ op: "view.move", view: seenView.id, index: at + step }])
+						)
+							setSaid(
+								`${seenView.name} is now view ${at + step + 1} of ${views.length}.`,
+							);
+					}}
+					of={views.length}
+					remove={() => {
+						setPopup(null);
+						setDeletingView(seenView);
+					}}
+					rename={(name) =>
+						change([{ op: "view.change", view: seenView.id, patch: { name } }])
+					}
+					view={seenView}
+				/>
+			);
+		}
+		if (popup.kind === "row") {
+			const at = db.rows.findIndex((e) => e.id === popup.entry);
+			return (
+				<RowPanel
+					at={at}
+					blocked={
+						at < 0
+							? "This entry is not shown any more."
+							: (offline ?? moveBlocked(schema, view, sorts))
+					}
+					move={(to) => moveEntry(popup.entry, to)}
+					of={db.rows.length}
+					title={popup.title}
+				/>
+			);
+		}
+		const column = lastSeen(schema, popup);
+		if (!column) return null;
+		const gone = goneMessage(popup.before, schema, popup.column);
+		return (
+			<>
+				<div className="menu-h">Show below the column</div>
+				{gone || offline ? (
+					<p className="err db-note" role="alert">
+						{gone ?? offline}
+					</p>
+				) : (
+					[{ fn: "none", label: "Nothing" }, ...sumChoices(column.type)].map(
+						({ fn, label }) => (
+							<button
+								aria-current={fn === sumOf(popup.column) || undefined}
+								className="menu-item"
+								data-autofocus={fn === sumOf(popup.column) || undefined}
+								key={fn}
+								onClick={() => {
+									closePopup();
+									setSum(popup.column, fn);
+								}}
+								type="button"
+							>
+								<span>{label}</span>
+							</button>
+						),
+					)
+				)}
+			</>
+		);
+	};
 
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: undo and redo from anywhere inside the database
 		<div className="db" onKeyDown={onKeyDown} ref={root} tabIndex={-1}>
 			<div className="db-bar">
-				<div aria-label="Views" className="db-views" role="tablist">
-					{db.schema.views.map((v) => (
-						<button
-							aria-selected={v.id === db.viewId}
-							className={v.id === db.viewId ? "tab is-active" : "tab"}
-							key={v.id}
-							onClick={() => store.setQuery({ viewId: v.id })}
-							role="tab"
-							type="button"
-						>
-							<Icon name={VIEW_ICONS[v.kind] ?? "table"} />
-							{v.name}
-						</button>
-					))}
+				<div className="db-tabs">
+					<div aria-label="Views" className="db-views" role="tablist">
+						{views.map((v) => (
+							<button
+								aria-selected={v.id === db.viewId}
+								className={v.id === db.viewId ? "tab is-active" : "tab"}
+								key={v.id}
+								onClick={() => showView(v.id)}
+								role="tab"
+								type="button"
+							>
+								<Icon name={VIEW_ICONS[v.kind] ?? "table"} />
+								{v.name}
+							</button>
+						))}
+					</div>
+					{locked || !view ? null : (
+						<>
+							<button
+								aria-haspopup="dialog"
+								aria-label={`View options: ${view.name}`}
+								className="db-viewbtn"
+								onClick={(event) =>
+									openPopup({
+										kind: "view",
+										anchor: event.currentTarget,
+										view,
+										mode: "menu",
+									})
+								}
+								ref={viewButton}
+								type="button"
+							>
+								<Icon name="more-horizontal" size="sm" />
+							</button>
+							<button
+								aria-label="Add a view"
+								className="db-viewbtn"
+								disabled={views.length >= 20}
+								onClick={addView}
+								type="button"
+							>
+								<Icon name="plus" size="sm" />
+							</button>
+						</>
+					)}
 				</div>
-				{locked || !view ? null : (
-					<Menu
-						align="end"
-						items={[
-							{ heading: "Columns in this view" },
-							...orderedColumns(schema, view).map((c) => ({
-								label: c.name,
-								icon:
-									c.id === TITLE_COLUMN
-										? ("type" as const)
-										: typeInfo(c.type).icon,
-								toggle: true,
-								checked: c.id === TITLE_COLUMN || shownIds.includes(c.id),
-								disabled: c.id === TITLE_COLUMN,
-								onSelect: () => {
-									const hide = shownIds.includes(c.id);
-									changeView(
-										hiddenPatch(view, c.id, hide),
-										hide ? `“${c.name}” is hidden in this view` : undefined,
-									);
-								},
-							})),
-						]}
-						label="Columns in this view"
-						trigger={
-							<Button
-								aria-label="Columns in this view"
-								icon="sliders"
-								iconOnly
-								size="sm"
-							/>
-						}
-					/>
-				)}
-				{locked ? null : (
+				<div className="db-tools">
 					<Button
-						disabled={full}
-						icon="plus"
-						onClick={addEntry}
+						aria-label="Search in this database"
+						aria-pressed={searchOpen}
+						disabled={!db.online}
+						icon="search"
+						iconOnly
+						onClick={() => (searchOpen ? closeSearch() : setSearching(true))}
 						size="sm"
-						variant="primary"
+					/>
+					<Button
+						aria-haspopup="dialog"
+						className={filtered ? "db-on" : undefined}
+						disabled={!db.online || !view}
+						icon="filter"
+						onClick={() => openFilter()}
+						ref={filterButton}
+						size="sm"
 					>
-						{desktop ? "New entry" : "New"}
+						Filter
 					</Button>
-				)}
+					<Button
+						aria-haspopup="dialog"
+						className={sorts?.length ? "db-on" : undefined}
+						disabled={!db.online || !view}
+						icon="arrows-up-down"
+						onClick={(event) =>
+							view &&
+							openPopup({
+								kind: "sort",
+								anchor: event.currentTarget,
+								view: view.id,
+							})
+						}
+						size="sm"
+					>
+						Sort
+					</Button>
+					{locked || !view ? null : (
+						<Menu
+							align="end"
+							items={[
+								{ heading: "Columns in this view" },
+								...orderedColumns(schema, view).map((c) => ({
+									label: c.name,
+									icon:
+										c.id === TITLE_COLUMN
+											? ("type" as const)
+											: typeInfo(c.type).icon,
+									toggle: true,
+									checked: c.id === TITLE_COLUMN || shownIds.includes(c.id),
+									disabled: c.id === TITLE_COLUMN,
+									onSelect: () => {
+										const hide = shownIds.includes(c.id);
+										changeView(
+											hiddenPatch(view, c.id, hide),
+											hide ? `“${c.name}” is hidden in this view` : undefined,
+										);
+									},
+								})),
+							]}
+							label="Columns in this view"
+							trigger={
+								<Button
+									aria-label="Columns in this view"
+									icon="sliders"
+									iconOnly
+									size="sm"
+								/>
+							}
+						/>
+					)}
+					{locked ? null : (
+						<Button
+							disabled={full}
+							icon="plus"
+							onClick={addEntry}
+							size="sm"
+							variant="primary"
+						>
+							{desktop ? "New entry" : "New"}
+						</Button>
+					)}
+				</div>
 			</div>
+			{searchOpen ? (
+				<div className="db-search">
+					<input
+						aria-label="Search in this database"
+						// biome-ignore lint/a11y/noAutofocus: asked for by the button that shows it
+						autoFocus
+						className="control"
+						maxLength={200}
+						onChange={(event) => store.setQuery({ search: event.target.value })}
+						onKeyDown={(event) => {
+							if (event.key !== "Escape") return;
+							event.stopPropagation();
+							closeSearch();
+						}}
+						placeholder="Search in this database"
+						type="search"
+						value={db.query.search}
+					/>
+					<Button
+						aria-label="Close the search"
+						icon="x"
+						iconOnly
+						onClick={closeSearch}
+						size="sm"
+						variant="ghost"
+					/>
+				</div>
+			) : null}
+			<Chips
+				filter={filter}
+				note={
+					db.query.filter || db.query.sorts
+						? "Only for you, not saved"
+						: "Saved with this view"
+				}
+				onFilter={db.online ? setFilter : undefined}
+				onSorts={db.online ? setSorts : undefined}
+				schema={schema}
+				sorts={sorts ?? []}
+			/>
+			{view && view.kind !== "table" ? (
+				<p className="db-kind">This view is shown here as a table.</p>
+			) : null}
 			<div className="db-scroll scroll-thin">
 				<DbTable
 					addColumn={
@@ -472,7 +827,25 @@ export function DatabasePage({
 					}
 					columns={columns}
 					context={context}
-					count={db.total}
+					foot={foot}
+					onFoot={
+						locked
+							? undefined
+							: (column, anchor) =>
+									openPopup({ kind: "sum", anchor, column, before: schema })
+					}
+					onMove={locked ? undefined : moveEntry}
+					onRow={
+						locked
+							? undefined
+							: (id, anchor) =>
+									openPopup({
+										kind: "row",
+										anchor,
+										entry: id,
+										title: db.entry(id)?.title ?? "",
+									})
+					}
 					name={name}
 					onClear={(ref) => set(ref, undefined)}
 					onEdit={open}
@@ -498,6 +871,30 @@ export function DatabasePage({
 						title="No entries yet"
 					/>
 				) : null}
+				{nothing ? (
+					<Empty
+						actions={
+							<>
+								{filtered ? (
+									<Button
+										disabled={!db.online}
+										onClick={() => setFilter(undefined)}
+									>
+										Clear the filter
+									</Button>
+								) : null}
+								{db.query.search ? (
+									<Button onClick={closeSearch}>Clear the search</Button>
+								) : null}
+							</>
+						}
+						icon="search"
+						title="Nothing matches"
+					/>
+				) : null}
+				<p className="sr-only" role="status">
+					{popup?.kind === "row" || !menu ? said : ""}
+				</p>
 				{db.hasMore ? (
 					<div className="db-more">
 						<span>
@@ -613,7 +1010,20 @@ export function DatabasePage({
 								if (to !== menuColumn.type) setRetype({ ...menu, to });
 							},
 							close: () => closeColumn(true),
+							sort: () => {
+								closeColumn(true);
+								setSorts([{ column: menu.column, dir: "asc" }]);
+							},
+							filter: () => {
+								closeColumn(false);
+								openFilter(menu.column);
+							},
+							sum: (fn) => {
+								closeColumn(true);
+								setSum(menu.column, fn);
+							},
 						}}
+						sum={sumOf(menu.column)}
 						canLeft={movePatch(schema, view, menu.column, -1) !== null}
 						canRight={movePatch(schema, view, menu.column, 1) !== null}
 						column={menuColumn}
@@ -626,6 +1036,67 @@ export function DatabasePage({
 						said={said}
 					/>
 				</CellPopup>
+			) : null}
+			{popup ? (
+				<CellPopup
+					anchor={
+						popup.anchor.isConnected
+							? popup.anchor
+							: (root.current as HTMLElement)
+					}
+					key={`${popup.kind}:${"view" in popup ? (typeof popup.view === "string" ? popup.view : popup.view.id) : ""}`}
+					label={
+						popup.kind === "filter"
+							? "Filter"
+							: popup.kind === "sort"
+								? "Sort"
+								: popup.kind === "view"
+									? `View ${popup.view.name}`
+									: popup.kind === "row"
+										? `Move ${popup.title}`
+										: "Below the column"
+					}
+					onDismiss={(reason) => {
+						if (reason === "outside") popupLeave.current?.();
+						if (reason === "escape") closePopup();
+						else setPopup(null);
+					}}
+				>
+					{popupContent()}
+				</CellPopup>
+			) : null}
+			{deletingView ? (
+				<ConfirmDialog
+					confirmDisabled={
+						locked || !views.some((v) => v.id === deletingView.id)
+					}
+					confirmLabel="Delete view"
+					danger
+					message={
+						views.some((v) => v.id === deletingView.id)
+							? "Its filter, order and columns as set here go with it. The entries stay. Undo brings the view back."
+							: "This view was deleted meanwhile."
+					}
+					onConfirm={() => {
+						const other = views.find((v) => v.id !== deletingView.id);
+						if (
+							change(
+								[{ op: "view.delete", view: deletingView.id }],
+								`Deleted the view “${deletingView.name}”`,
+							) &&
+							other
+						)
+							showView(other.id);
+					}}
+					onOpenChange={(open) => {
+						if (!open) {
+							setDeletingView(null);
+							setTimeout(() => root.current?.focus(), 0);
+						}
+					}}
+					open
+					title={`Delete the view “${deletingView.name}”?`}
+				/>
 			) : null}
 			{removing && removed ? (
 				<ConfirmDialog

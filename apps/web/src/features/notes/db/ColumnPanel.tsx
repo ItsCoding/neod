@@ -11,9 +11,9 @@ import {
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { ChoicesPanel } from "./ChoicesPanel";
-import { isEditableType, OFFERED_TYPES, typeInfo } from "./model";
+import { isEditableType, OFFERED_TYPES, sumChoices, typeInfo } from "./model";
 
-export type ColumnMode = "menu" | "rename" | "types" | "choices";
+export type ColumnMode = "menu" | "rename" | "types" | "choices" | "sums";
 
 export type ColumnActions = {
 	change(commands: DbCommand[]): boolean;
@@ -25,6 +25,10 @@ export type ColumnActions = {
 	remove(): void;
 	changeType(type: string): void;
 	close(): void;
+	sort(): void;
+	filter(): void;
+	/** What stands below the column; "none" for nothing. */
+	sum(fn: string): void;
 };
 
 /** Arrow keys walk through the items; Tab works as usual. */
@@ -89,8 +93,11 @@ export function ColumnPanel({
 	canRight,
 	said,
 	leave,
+	sum,
 	actions,
 }: {
+	/** What stands below it now. */
+	sum: string;
 	/** As it was last seen. */
 	column: DbColumn;
 	isTitle: boolean;
@@ -211,6 +218,29 @@ export function ColumnPanel({
 				/>
 			) : blocked ? (
 				<Item first icon="x" label="Close" onClick={actions.close} />
+			) : mode === "sums" ? (
+				<>
+					<div className="menu-h">Show below the column</div>
+					{[{ fn: "none", label: "Nothing" }, ...sumChoices(column.type)].map(
+						({ fn, label }) => (
+							<button
+								aria-current={fn === sum || undefined}
+								className="menu-item"
+								data-autofocus={fn === sum || undefined}
+								key={fn}
+								onClick={() => actions.sum(fn)}
+								type="button"
+							>
+								<span>{label}</span>
+								{fn === sum ? (
+									<span className="menu-check">
+										<Icon name="check" size="sm" />
+									</span>
+								) : null}
+							</button>
+						),
+					)}
+				</>
 			) : mode === "types" ? (
 				<>
 					<div className="menu-h">Change the type of “{column.name}”</div>
@@ -258,6 +288,22 @@ export function ColumnPanel({
 							onClick={() => setMode("choices")}
 						/>
 					) : null}
+					<Item
+						icon="arrows-up-down"
+						label="Sort first to last"
+						onClick={actions.sort}
+					/>
+					<Item
+						icon="filter"
+						label="Filter by this column"
+						onClick={actions.filter}
+					/>
+					<Item
+						icon="list"
+						label="Below the column"
+						onClick={() => setMode("sums")}
+						right="›"
+					/>
 					{isTitle ? null : (
 						<>
 							<Item
