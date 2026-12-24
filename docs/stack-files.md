@@ -124,7 +124,8 @@ cancelled before its containers were made puts the content of the files and of `
 stack's state folder (`rollback.json`) before the first change, with the containers the stack had. So a job that was killed or a
 restart does it too: the server when the job ends or after neod has started, and the next deploy of the stack (on a second server,
 only the next deploy or action there, also after a power cut). neod's start never waits for it: the server waits 15 s for Docker,
-leaves the files when it does not answer, and tries again later (30 s, then further apart, at most an hour). Details:
+leaves the files when it does not answer, and tries again later (30 s after a stack first fails, then further apart, at most an
+hour). Details:
 
 - Docker is asked about containers only when the rollback had come to the point where they can be made (a pre-deploy hook or
   `up`). Once it has a container of the stack that was not there before, its files stay, also when the job was cut off while the
@@ -138,6 +139,8 @@ leaves the files when it does not answer, and tries again later (30 s, then furt
   rollback never touches.
 - `compose.yaml` is noted only when it is a plain file. A link or a pipe in its place is replaced by the rollback and not put back;
   the job log says so. The next deploy writes the file again in any case.
+- What neod saved for the put-back is kept until it is done, however old it gets. Should it be gone all the same, the entry says
+  so, `compose.yaml` is put back and no more tries are made.
 - When the files cannot be put back (a folder in the way, no space left), the rollback's entry under Deployments says so, and so
   does the approval that waits. neod tries again later and at the next deploy; a deploy that succeeds ends it, and its files stay.
   For a cancelled rollback on a second server only the job log says it.

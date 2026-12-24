@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { STACK_FILES } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { audit, stackMount } from "../db/schema.js";
 import { StackFiles } from "./files-snapshot.js";
 import { noteRollback } from "./rollback-files.js";
@@ -648,7 +648,8 @@ describe("a rollback restores the files", () => {
 
 		test("does not let a Docker that does not answer hold the start, and puts the files back later", async () => {
 			await h.close();
-			h = stackHarness({ dockerWaitMs: 100, rollbackRetryMs: 100 });
+			// (long: a start that waited for the put-back would take that long)
+			h = stackHarness({ dockerWaitMs: 5000, rollbackRetryMs: 100 });
 			const row = await twoModels("hung");
 			await cutOff(row);
 			askDocker(row);
@@ -662,7 +663,91 @@ describe("a rollback restores the files", () => {
 			h.host.docker.containers = containers;
 			await filesBack(row);
 			asBefore(row);
-		}, 20_000);
+		}, 30_000);
+
+		const noteFile = (row: StackRow) =>
+			join(h.service.layoutOf(row).neoDir, "rollback.json");
+
+		test("keeps what it saved for a put-back that is still open, however old that gets", async () => {
+			const row = await twoModels("kept");
+			h.host.docker.compose.up = async () => {
+				inTheWay(row);
+				throw new Error("no");
+			};
+			await rollback("kept", 1);
+			const saved = JSON.parse(readFileSync(noteFile(row), "utf8")).files;
+			h.now.value += STACK_FILES.PRE_ROLLBACK_KEEP_MS + 1000;
+			await deploy("kept");
+			expect(await h.service.files.has(row.id, saved.before)).toBe(true);
+			expect(await h.service.files.has(row.id, saved.after)).toBe(true);
+		}, 30_000);
+
+		test("says that what it saved is gone, puts compose.yaml back and tries no more", async () => {
+			const row = await twoModels("lost");
+			await cutOff(row);
+			const note = JSON.parse(readFileSync(noteFile(row), "utf8"));
+			writeFileSync(noteFile(row), JSON.stringify({ ...note, rev: 3 }));
+			rmSync(join(h.dirs.state, row.id, "files.git"), {
+				recursive: true,
+				force: true,
+			});
+			await h.service.putBackRollback(row);
+			expect(existsSync(noteFile(row))).toBe(false);
+			expect(text(row, "compose.yaml")).toBe(R2);
+			expect(noteOf(row, 3)).toContain("neod no longer holds what was saved");
+		}, 30_000);
+
+		test("goes on to no further stack once neod stops", async () => {
+			const rows = [await twoModels("stop-a"), await twoModels("stop-b")];
+			for (const row of rows) {
+				await cutOff(row);
+				askDocker(row);
+			}
+			const containers = h.host.docker.containers.bind(h.host.docker);
+			h.host.docker.containers = (o) => {
+				h.service.stop();
+				return containers(o);
+			};
+			await h.service.putBackRollbacks();
+			expect(
+				rows.filter((row) => text(row, "compose.yaml") === R2),
+			).toHaveLength(1);
+		}, 30_000);
+
+		test("tries a stack that fails for the first time again soon, however long others have failed", async () => {
+			await h.close();
+			h = stackHarness({ rollbackRetryMs: 20 });
+			const rows = [await twoModels("late-a"), await twoModels("late-b")];
+			const [first, second] = rows as [StackRow, StackRow];
+			await cutOff(first);
+			inTheWay(first);
+			const timers = vi.spyOn(globalThis, "setTimeout");
+			const delays = () => timers.mock.calls.map((call) => call[1]);
+			try {
+				await h.service.putBackRollback(first);
+				await waitFor(() => delays().includes(160), "the delay to grow");
+				await cutOff(second);
+				inTheWay(second);
+				timers.mockClear();
+				await h.service.putBackRollback(second);
+				expect(delays()).toContain(20);
+			} finally {
+				timers.mockRestore();
+				h.service.stop();
+			}
+		}, 30_000);
+
+		test("starts no put-back while a deploy of the stack is being started", async () => {
+			const row = await twoModels("queued");
+			await cutOff(row);
+			const started = h.service.requestAutoDeploy("queued", "image-update");
+			await h.service.putBackRollback(row);
+			expect(text(row, "compose.yaml")).toBe(WITH_DATA);
+			await started;
+			await over(
+				h.jobs.list().find((job) => job.target === "queued")?.id as string,
+			);
+		}, 30_000);
 
 		test("keeps what was there before the first one when a second rollback fails too", async () => {
 			const row = await twoModels("twice");

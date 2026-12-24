@@ -131,6 +131,7 @@ import {
 import {
 	borrowedBy,
 	NOT_BACK,
+	SAVED_GONE,
 	undoRollback,
 	withNotBack,
 } from "./rollback-files.js";
@@ -315,6 +316,8 @@ export class StackService {
 	private readonly putting = new Map<string, Promise<void>>();
 	private retry: NodeJS.Timeout | undefined;
 	private retryAfter = 0;
+	/** The stacks whose put-back did not work the last time. */
+	private readonly failing = new Set<string>();
 	readonly deployer: Deployer;
 	readonly roots: StackRoots;
 	/** The snapshots of the inline stacks' files (`files-snapshot.ts`). */
@@ -581,16 +584,29 @@ export class StackService {
 	/** Every put-back that is still open. Never waited for by the start: Docker may be slow or hung. */
 	async putBackRollbacks(): Promise<void> {
 		try {
-			for (const row of this.store.list()) await this.putBackRollback(row);
+			for (const row of this.store.list()) {
+				if (this.stopped) return;
+				await this.putBackRollback(row);
+			}
 			if (!this.retry) this.retryAfter = 0;
 		} catch (error) {
 			this.opts.onError?.(error);
 		}
 	}
 
-	/** A put-back that did not work is tried again later, further apart each time. */
-	private retryLater(): void {
-		if (this.retry || this.stopped) return;
+	/**
+	 * A put-back that did not work is tried again later, further apart each time. A stack's first failure starts that over:
+	 * it does not wait as long as the others have come to.
+	 */
+	private retryLater(name: string): void {
+		if (this.stopped) return;
+		if (!this.failing.has(name)) {
+			this.failing.add(name);
+			this.retryAfter = 0;
+			clearTimeout(this.retry);
+			this.retry = undefined;
+		}
+		if (this.retry) return;
 		const wait = this.retryAfter || (this.opts.rollbackRetryMs ?? 30_000);
 		this.retryAfter = Math.min(wait * 2, 3_600_000);
 		this.retry = setTimeout(() => {
@@ -605,12 +621,16 @@ export class StackService {
 			if (row.source.kind !== "inline" || isElsewhere(row)) return;
 			const layout = this.layoutOf(row);
 			const rev = borrowedBy(layout);
-			if (rev === null) return;
+			if (rev === null || this.stopped) {
+				this.failing.delete(row.name);
+				return;
+			}
 			if (
 				this.queue.busy(`stack:${row.name}`) ||
+				this.deployer.isStarting(row.name) ||
 				this.busyByName().has(row.name)
 			) {
-				this.retryLater();
+				this.retryLater(row.name);
 				return;
 			}
 			const told = await undoRollback({
@@ -622,11 +642,15 @@ export class StackService {
 				docker: this.opts.docker,
 				log: () => {},
 			});
-			if (told === null) return;
-			this.retryLater();
+			if (told === null) {
+				this.failing.delete(row.name);
+				return;
+			}
+			const gone = told.includes(SAVED_GONE);
+			if (!gone) this.retryLater(row.name);
 			// where the owner looks: at the rollback itself, once however often it was tried
 			const note = this.store.revision(row.id, rev)?.note ?? "";
-			if (!note.includes(NOT_BACK)) {
+			if (!note.includes(gone ? SAVED_GONE : NOT_BACK)) {
 				this.opts.onError?.(new Error(`${row.name}: ${told}`));
 				this.store.updateRevision(row.id, rev, {
 					note: note === "" ? told : withNotBack(note, told, 500),

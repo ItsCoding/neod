@@ -61,6 +61,8 @@ const DOCKER_WAIT_MS = 15_000;
 const ONE_OFF = "com.docker.compose.oneoff";
 /** In every sentence about files that are not as they were. */
 export const NOT_BACK = "could not be put back";
+/** In the sentence about files that never will be. */
+export const SAVED_GONE = "neod no longer holds what was saved";
 
 const pathOf = (layout: StackLayout) => join(layout.neoDir, "rollback.json");
 
@@ -168,6 +170,12 @@ export function markStarting(layout: StackLayout): void {
 export const borrowedBy = (layout: StackLayout): number | null =>
 	read(layout)?.rev ?? null;
 
+/** The commits an open note needs: retention leaves them as long as it is open. */
+export function notedCommits(layout: StackLayout): string[] {
+	const files = read(layout)?.files;
+	return files ? [files.before, files.after, ...files.earlier] : [];
+}
+
 /** What is in the folder now stays: it is what runs. */
 export function keepRollback(layout: StackLayout): void {
 	rmSync(pathOf(layout), { force: true });
@@ -209,15 +217,23 @@ export async function undoRollback(o: {
 			write(layout, { ...note, up: false });
 		}
 		const { files } = note;
-		if (files)
+		let gone = false;
+		if (files) {
+			// (a repository that cannot be read throws here and is tried again; one without the commit never will have it)
+			await o.files.list(o.id, "refs/neo/");
+			const before = await o.files.has(o.id, files.before);
+			gone = !before;
 			// each takes back what still holds what that restore wrote
-			for (const after of [files.after, ...files.earlier])
-				await o.files.undo({
-					id: o.id,
-					dir: layout.projectDir,
-					before: files.before,
-					after,
-				});
+			for (const after of before ? [files.after, ...files.earlier] : [])
+				if (await o.files.has(o.id, after))
+					await o.files.undo({
+						id: o.id,
+						dir: layout.projectDir,
+						before: files.before,
+						after,
+					});
+				else gone = true;
+		}
 		if (note.compose) {
 			const now = await readCapped(layout.composeFile, MAX_COMPOSE);
 			const wrote = [note.compose.written, ...note.compose.earlier];
@@ -228,6 +244,11 @@ export async function undoRollback(o: {
 			}
 		}
 		keepRollback(layout);
+		if (gone) {
+			const told = `The files in the stack's folder ${NOT_BACK} as they were before the rollback r${note.rev}: ${SAVED_GONE} of them. compose.yaml is as it was.`;
+			o.log(told);
+			return told;
+		}
 		o.log("The files in the stack's folder are put back as they were");
 		return null;
 	} catch (error) {

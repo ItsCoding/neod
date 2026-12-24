@@ -104,8 +104,28 @@ export class Deployer {
 			);
 	}
 
+	/** The stacks whose deploy is on its way to a job: nothing else may begin on their folders. */
+	private readonly starting = new Set<string>();
+
+	isStarting(name: string): boolean {
+		return this.starting.has(name);
+	}
+
 	/** Creates the revision and starts the job. A stack deploys one revision at a time. */
 	async start(
+		row: StackRow,
+		input: StartDeployInput,
+	): Promise<{ jobId: string; rev: number }> {
+		const first = !this.starting.has(row.name);
+		this.starting.add(row.name);
+		try {
+			return await this.startJob(row, input);
+		} finally {
+			if (first) this.starting.delete(row.name);
+		}
+	}
+
+	private async startJob(
 		row: StackRow,
 		input: StartDeployInput,
 	): Promise<{ jobId: string; rev: number }> {

@@ -22,8 +22,8 @@ import type { StackFiles } from "./files-snapshot.js";
 import { runHook } from "./hooks.js";
 import { composeProjectOf, isInside, type StackLayout } from "./layout.js";
 import { PROXY_NETWORK } from "./override.js";
-import { markStarting } from "./rollback-files.js";
-import { composeReads } from "./stack-file.js";
+import { markStarting, notedCommits } from "./rollback-files.js";
+import { composeReads, readsProblem } from "./stack-file.js";
 
 /** The steps of a deploy job, in order. Plan runs the first two and the first part of the third; apply the rest. */
 export const DEPLOY_STEPS = [
@@ -557,7 +557,11 @@ async function applyDeploy(
 		try {
 			// refs of revisions that were pruned at the end of the last deploy go now
 			await files
-				.prune({ id: input.stackId, keepRevs: snapshot.keepRevs })
+				.prune({
+					id: input.stackId,
+					keepRevs: snapshot.keepRevs,
+					keep: notedCommits(l),
+				})
 				.catch((error) =>
 					log(
 						`Stack files: old snapshots could not be dropped: ${messageOf(error)}`,
