@@ -98,6 +98,11 @@ It is a JWT signed with ES256, with `typ` `neod-app+jwt` and the id of the key (
 An app checks the signature, `typ`, `iss`, `aud` and `exp`. `sudo neo app-login show` prints what it needs for that: the
 issuer, the header, the address of the keys, and the audience of every address with sign-in.
 
+**The audience changes when the address leads somewhere else:** another service or port behind a stack's name, another port
+of a machine, another origin of an app of your own, or an address taken away and added again. The sign-ins of that address
+end with it. Put the new audience into the app's setting. Renaming an address keeps it, and so does a machine that only got
+another IP address.
+
 ### The example
 
 For Node with the `jose` package (`apps/server/examples/app-login/check-pass.mjs`):

@@ -15,7 +15,7 @@ import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
-import { clientOf } from "../app-login/clients.js";
+import { clientOf, saveClient, storedClient } from "../app-login/clients.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
@@ -222,6 +222,57 @@ describe("desktop.apps while Caddy does not load", () => {
 			expect.stringContaining("desktop.app.create routed nas"),
 			expect.stringContaining("desktop.app.update routed disk"),
 		]);
+	});
+});
+
+describe("desktop.apps: the id an address's passes are made for", () => {
+	test("is new for another origin or a removed address, and stays for another path, name or a new look", async () => {
+		const c = caller();
+		const address = {
+			label: "nas",
+			auth: "neo" as const,
+			access: { kind: "any" as const },
+			tlsInsecure: false,
+		};
+		const confirm = () => {
+			confirmed = true;
+		};
+		confirm();
+		const { id } = await c.desktop.apps.create({
+			title: "NAS",
+			url: "http://192.168.1.50:5000",
+			route: address,
+		});
+		const owner = { kind: "app", id } as const;
+		saveClient(db, 1, owner, {
+			name: "nas",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		const client = () => storedClient(db, owner)?.id;
+		const first = client();
+		confirm();
+		await c.desktop.apps.update({ id, url: "http://192.168.1.50:5000/docs" });
+		confirm();
+		await c.desktop.apps.update({ id, route: { ...address, label: "disk" } });
+		confirm();
+		await c.desktop.apps.recheck({ id });
+		expect(client()).toBe(first);
+
+		// refused: an address of this host is no app, and nothing moved
+		confirm();
+		await expect(
+			c.desktop.apps.update({ id, url: "http://192.168.1.2:9000" }),
+		).rejects.toBeDefined();
+		expect(client()).toBe(first);
+
+		confirm();
+		await c.desktop.apps.update({ id, url: "http://192.168.1.50:5001" });
+		const second = client();
+		expect(second).not.toBe(first);
+		confirm();
+		await c.desktop.apps.update({ id, route: null });
+		expect(client()).not.toBe(second);
 	});
 });
 

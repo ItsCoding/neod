@@ -15,6 +15,7 @@ import {
 	ensureClient,
 	forgetPortsWord,
 	nameClient,
+	renewClient,
 } from "../app-login/clients.js";
 import type { Db } from "../db/open.js";
 import { appGrant, gatewayRoute, stackExposure } from "../db/schema.js";
@@ -247,6 +248,8 @@ export class RouteStore {
 		upstream: RouteUpstream;
 		access: RouteAccess;
 		auth?: RouteAuth;
+		/** The caller knows that the address leads to something else now (a custom app given another origin). */
+		elsewhere?: boolean;
 	}): GatewayRoute {
 		const ref = ownerRefOf(input.owner);
 		const slot = ownerSlotOf(input.owner);
@@ -288,6 +291,16 @@ export class RouteStore {
 			const was = RouteUpstream.safeParse(existing.upstream);
 			if (!was.success || placeOf(was.data) !== placeOf(input.upstream))
 				forgetPortsWord(this.db, input.owner.kind, ref, slot);
+			// A machine that only got another address is the same app; on another port it is another one. A stack's
+			// upstream is its container's address, so its moves are seen where its names are changed.
+			const otherPort =
+				input.owner.kind === "machine" &&
+				(!was.success ||
+					!("port" in was.data) ||
+					!("port" in input.upstream) ||
+					was.data.port !== input.upstream.port);
+			if (input.elsewhere || otherPort)
+				renewClient(this.db, input.owner.kind, ref, slot);
 			if (existing.label !== input.label)
 				nameClient(this.db, input.owner, input.label);
 			this.db
@@ -383,6 +396,9 @@ export class RouteStore {
 	/** Removes exactly the route of this owner and slot (no slot is the slot `""`). */
 	remove(owner: RouteOwner): boolean {
 		forgetPortsWord(this.db, owner.kind, ownerRefOf(owner), ownerSlotOf(owner));
+		// What comes under this owner next is another address. A stack's route also goes while its name is switched off.
+		if (owner.kind === "machine" || owner.kind === "app")
+			renewClient(this.db, owner.kind, ownerRefOf(owner), ownerSlotOf(owner));
 		const result = this.db
 			.delete(gatewayRoute)
 			.where(
@@ -399,6 +415,7 @@ export class RouteStore {
 	/** Removes every route of one owner, whatever its slot; returns how many. */
 	removeAll(kind: RouteOwner["kind"], ref: string): number {
 		forgetPortsWord(this.db, kind, ref);
+		if (kind === "machine") renewClient(this.db, kind, ref);
 		return this.db
 			.delete(gatewayRoute)
 			.where(

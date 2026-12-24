@@ -2,8 +2,8 @@ import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { appClient, appPerson } from "../db/schema.js";
-import { clientOf, saveClient } from "./clients.js";
+import { appClient, appGrant, appPerson } from "../db/schema.js";
+import { clientOf, renewClient, saveClient } from "./clients.js";
 import { CODE_TTL_MS, Codes } from "./codes.js";
 import { headerValue, identityHeaders } from "./identity.js";
 import { askPage, renderPage } from "./pages.js";
@@ -170,6 +170,55 @@ describe("the sign-in rules of an address", () => {
 		});
 		expect(clientOf(db, { ...owner, slot: "b" })).toBeNull();
 		expect(clientOf(db, { kind: "app", id: "immich" })).toBeNull();
+	});
+
+	test("an address that leads elsewhere gets a new id, its sign-ins end, and the old id can be put back", () => {
+		const db = memoryDb();
+		const id = saveClient(db, 1, owner, input);
+		const other = saveClient(db, 1, { ...owner, slot: "b" }, input);
+		const person = db.select().from(appPerson).get();
+		const grant = (clientId: string) =>
+			db
+				.insert(appGrant)
+				.values({
+					id: `g-${clientId}`,
+					tokenHash: `h-${clientId}`,
+					kind: "login",
+					personId: person?.id as string,
+					routeId: "r",
+					clientId,
+					host: "immich.lab.example.net",
+					subject: "s",
+					network: "lan",
+					createdAt: 1,
+					expiresAt: 2,
+					lastSeenAt: 1,
+				} as typeof appGrant.$inferInsert)
+				.run();
+		grant(id);
+		grant(other);
+
+		const undo = renewClient(db, "stack", "immich", "");
+		const renewed = clientOf(db, owner);
+		expect(renewed?.id).not.toBe(id);
+		expect(renewed).toMatchObject({ name: "Immich", policy });
+		// only this address, its grants with it
+		expect(clientOf(db, { ...owner, slot: "b" })?.id).toBe(other);
+		expect(
+			db
+				.select()
+				.from(appGrant)
+				.all()
+				.map((g) => g.clientId),
+		).toEqual([other]);
+
+		undo();
+		expect(clientOf(db, owner)?.id).toBe(id);
+
+		// without a slot, every address of the owner
+		renewClient(db, "stack", "immich");
+		expect(clientOf(db, owner)?.id).not.toBe(id);
+		expect(clientOf(db, { ...owner, slot: "b" })?.id).not.toBe(other);
 	});
 
 	test("switched off or unreadable: none", () => {

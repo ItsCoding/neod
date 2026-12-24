@@ -21,7 +21,7 @@ import {
 	type StackName,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
-import { forgetPortsWord } from "../app-login/clients.js";
+import { forgetPortsWord, renewClient } from "../app-login/clients.js";
 import type { Db } from "../db/open.js";
 import {
 	publicHostname,
@@ -687,6 +687,11 @@ export class Publishing {
 			})
 			.where(eq(stackExposure.id, previous.id))
 			.run();
+		// here and not where the route is put: a stack's upstream is its container's address, which a deploy changes too
+		const oldId =
+			next.service === previous.service && next.port === previous.port
+				? null
+				: renewClient(this.d.db, "stack", row.id, previous.id);
 		const refused = await this.syncSlot(row.id, previous.id);
 		if (refused && !(refused.error instanceof NotLiveError)) {
 			// a refused route leaves the name as it was: every column the update changed. Auth is compare-and-set: it goes back
@@ -712,6 +717,7 @@ export class Publishing {
 					})
 					.where(eq(stackExposure.id, previous.id))
 					.run();
+				oldId?.();
 			} catch (restoreError) {
 				// the freed label was taken meanwhile (unique index): report it, the refusal below stays the answer
 				this.d.onError(restoreError);

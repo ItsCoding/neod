@@ -141,6 +141,8 @@ export interface GatewayService {
 		access?: RouteAccess;
 		/** Omitted: the route keeps its choice (`none` for a new route), so moving an upstream never widens a desktop-only route. */
 		auth?: RouteAuth;
+		/** The address leads to something else now: its passes are made for a new id. */
+		elsewhere?: boolean;
 	}): Promise<GatewayRoute>;
 	/** Changes only who may open a route (`none` or `neo`). NOT_FOUND: no such route. UNAVAILABLE: not configured. */
 	setRouteAuth(
@@ -410,6 +412,7 @@ export class Gateway implements GatewayService {
 		upstream: RouteUpstream;
 		access?: RouteAccess;
 		auth?: RouteAuth;
+		elsewhere?: boolean;
 	}): Promise<GatewayRoute> {
 		if (!this.names())
 			throw new NeoError(
@@ -471,6 +474,7 @@ export class Gateway implements GatewayService {
 			label: label.data,
 			upstream: upstream.data,
 			access: access.data,
+			...(input.elsewhere ? { elsewhere: true } : {}),
 			...(input.owner.kind === "vscode"
 				? { auth: "neo" as const }
 				: auth?.success

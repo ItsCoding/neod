@@ -472,6 +472,8 @@ export class DesktopApps {
 		request: RequestContext,
 		keepAuth: boolean,
 		allow?: AllowOpening,
+		/** The app was given another origin: what its address leads to is another app. */
+		elsewhere = false,
 	): Promise<GatewayRoute> {
 		const { gateway, targets } = this.requireGateway();
 		const cls = this.classify(url, request);
@@ -495,6 +497,7 @@ export class DesktopApps {
 			access: route.access,
 			// A route that exists keeps its choice here; a change goes through `setRouteAuth` (narrowing must be applied).
 			...(keepAuth ? {} : { auth: route.auth }),
+			...(elsewhere ? { elsewhere: true } : {}),
 		});
 	}
 
@@ -604,15 +607,13 @@ export class DesktopApps {
 		const url = input.url ?? existing.url;
 		const urlChanged = url !== existing.url;
 		if (urlChanged) this.classify(url, request);
+		const elsewhere =
+			urlChanged && new URL(url).origin !== new URL(existing.url).origin;
 		// Before anything is stored: the route's access is applied last, and its refusal must not leave half a save.
 		if (input.route && existing.route)
 			assertStaysProtected(existing.route.auth, input.route.auth);
 		// Taking the address away, or to another place, leaves what it protected to whoever adds an address next.
-		if (
-			existing.route?.auth === "login" &&
-			(input.route === null ||
-				(urlChanged && new URL(url).origin !== new URL(existing.url).origin))
-		)
+		if (existing.route?.auth === "login" && (input.route === null || elsewhere))
 			assertOpeningAllowed(
 				{
 					what: `${existing.route.label} asks for sign-in with neod, and an address made after this change would be open`,
@@ -636,7 +637,15 @@ export class DesktopApps {
 					(existing.route.auth === "none" && input.route.auth === "neo"));
 			const keepAuth = existing.route !== null && !narrowing;
 			const put = await this.kept(
-				this.putRoute(existing.id, url, input.route, request, keepAuth, allow),
+				this.putRoute(
+					existing.id,
+					url,
+					input.route,
+					request,
+					keepAuth,
+					allow,
+					elsewhere,
+				),
 			);
 			notLive = put.notLive;
 			routeId = put.route.id;
@@ -657,6 +666,7 @@ export class DesktopApps {
 					request,
 					true,
 					allow,
+					elsewhere,
 				),
 			);
 			notLive = put.notLive;

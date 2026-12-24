@@ -143,6 +143,40 @@ export function forgetPortsWord(
 		.run();
 }
 
+/**
+ * A new id, and with it a new audience, for an address that now leads somewhere else: an app's pass is good for its id, so
+ * what was made for the old place counts for nothing at the new one. Its sign-ins end. Without `slot`, every address of
+ * the owner. Returns what puts the old ids back, for a change that is taken back.
+ */
+export function renewClient(
+	db: Db,
+	kind: RouteOwner["kind"],
+	ref: string,
+	slot?: string,
+): () => void {
+	const rows = db
+		.select({ id: appClient.id })
+		.from(appClient)
+		.where(
+			and(
+				eq(appClient.ownerKind, kind),
+				eq(appClient.ownerRef, ref),
+				...(slot === undefined ? [] : [eq(appClient.ownerSlot, slot)]),
+			),
+		)
+		.all();
+	const rename = (from: string, to: string) =>
+		db.transaction((tx) => {
+			tx.delete(appGrant).where(eq(appGrant.clientId, from)).run();
+			tx.update(appClient).set({ id: to }).where(eq(appClient.id, from)).run();
+		});
+	const made = rows.map(({ id }) => ({ id, next: randomUUID() }));
+	for (const { id, next } of made) rename(id, next);
+	return () => {
+		for (const { id, next } of made) rename(next, id);
+	};
+}
+
 /** The sign-in pages call an address by its name: one that got another is called by the new one. */
 export function nameClient(db: Db, owner: RouteOwner, name: string): void {
 	db.update(appClient).set({ name }).where(ofOwner(owner)).run();

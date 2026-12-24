@@ -1455,6 +1455,48 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 		expect(storedClient(h.db, owner)?.portsConfirmed).toBe(false);
 	});
 
+	test("a name that leads elsewhere gets a new id for its passes; a rename and a refused change keep it", async () => {
+		await make("blog");
+		await addName("blog", { label: "docs" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const owner = {
+			kind: "stack",
+			id: h.service.store.byName("blog")?.id ?? "",
+			slot: await nameId("blog"),
+		} as const;
+		saveClient(h.db, h.now.value, owner, {
+			name: "docs",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		const id = () => storedClient(h.db, owner)?.id;
+		const first = id();
+		await editName("blog", { label: "papers" });
+		await editName("blog", { service: "web", port: 8080 });
+		expect(id()).toBe(first);
+		await editName("blog", { port: 8081 });
+		const second = id();
+		expect(second).not.toBe(first);
+
+		// refused: the name stays where it was, and so does its id
+		const put = gateway.putRoute.bind(gateway);
+		let refuse = true;
+		gateway.putRoute = async (input) => {
+			if (!refuse) return put(input);
+			refuse = false;
+			throw new NeoError("CONFLICT", "refused by the gateway");
+		};
+		await expect(editName("blog", { port: 9000 })).rejects.toThrow(
+			"refused by the gateway",
+		);
+		gateway.putRoute = put;
+		expect(id()).toBe(second);
+
+		await editName("blog", { service: "api" });
+		expect(id()).not.toBe(second);
+	});
+
 	test("a direct port is stored, needs a deploy, conflicts with another stack and cannot be neod's own", async () => {
 		await make("one");
 		await make("two");

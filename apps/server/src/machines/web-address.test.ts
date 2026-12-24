@@ -8,6 +8,7 @@ import {
 	type MockCaddy,
 } from "@neo/host";
 import {
+	DEFAULT_LOGIN_POLICY,
 	MAX_WEB_ADDRESSES,
 	type Machine,
 	NeoError,
@@ -19,6 +20,7 @@ import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
+import { saveClient, storedClient } from "../app-login/clients.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit } from "../db/schema.js";
@@ -194,6 +196,27 @@ describe("web address of a machine", () => {
 				["dev-vm", "dev"],
 				["dev-vm", "grafana"],
 			]);
+		});
+
+		test("another port, or the address taken away, gives a new id for its passes; another name keeps it", async () => {
+			const m = machine();
+			const { web, db } = await setup([m]);
+			const a = await web.set(input(), WHO);
+			const owner = { kind: "machine", uuid: m.id, slot: a.slot } as const;
+			saveClient(db, 1, owner, {
+				name: "dev",
+				policy: DEFAULT_LOGIN_POLICY,
+				enabled: true,
+			});
+			const id = () => storedClient(db, owner)?.id;
+			const first = id();
+			await web.set(input({ slot: a.slot, label: "code" }), WHO);
+			expect(id()).toBe(first);
+			await web.set(input({ slot: a.slot, label: "code", port: 4000 }), WHO);
+			const second = id();
+			expect(second).not.toBe(first);
+			await web.remove({ name: "dev-vm", slot: a.slot, opId: OP }, WHO);
+			expect(id()).not.toBe(second);
 		});
 
 		test("a slot that is not the machine's is NOT_FOUND, also the slot of another machine, and nothing is created", async () => {
