@@ -1,3 +1,4 @@
+import type { SignInAddress } from "@neo/shared";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
@@ -16,7 +17,6 @@ import {
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import {
-	type Address,
 	checkReport,
 	findDirectPort,
 	guestsReturn,
@@ -126,7 +126,7 @@ export function SignInPanel({
 				name={`al-auth-${name}`}
 				label="Sign-in"
 				value={draft.auth}
-				onValueChange={(value) => set({ auth: value as Address["auth"] })}
+				onValueChange={(value) => set({ auth: value as SignInAddress["auth"] })}
 				options={CHOICES}
 			/>
 			{opensByChoice && lines.length > 0 ? (
@@ -168,7 +168,7 @@ export function SignInPanel({
 								asks for your password.
 							</p>
 						) : null}
-						{address.guests ? <Guests sign={sign} onClose={onClose} /> : null}
+						<Guests sign={sign} onClose={onClose} />
 					</div>
 					<TellBlock
 						address={address}
@@ -249,7 +249,13 @@ function Guests({ sign, onClose }: { sign: SignInDraft; onClose: () => void }) {
 	);
 }
 
-function NotLive({ address, sign }: { address: Address; sign: SignInDraft }) {
+function NotLive({
+	address,
+	sign,
+}: {
+	address: SignInAddress;
+	sign: SignInDraft;
+}) {
 	return (
 		<div className="al-first">
 			<Banner
@@ -287,7 +293,7 @@ function TellBlock({
 	root,
 	onClose,
 }: {
-	address: Address;
+	address: SignInAddress;
 	sign: SignInDraft;
 	root: { current: HTMLDivElement | null };
 	onClose: () => void;
@@ -419,7 +425,13 @@ function TellBlock({
 	);
 }
 
-function HomeBlock({ address, sign }: { address: Address; sign: SignInDraft }) {
+function HomeBlock({
+	address,
+	sign,
+}: {
+	address: SignInAddress;
+	sign: SignInDraft;
+}) {
 	const { draft, set } = sign;
 	const locked = draft.tell && !draft.skipLan;
 	return (
@@ -545,7 +557,7 @@ function CheckBlock({
 	address,
 	sign,
 }: {
-	address: Address;
+	address: SignInAddress;
 	sign: SignInDraft;
 }) {
 	const check = useMutation({

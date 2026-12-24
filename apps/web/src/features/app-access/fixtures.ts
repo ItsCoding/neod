@@ -1,12 +1,16 @@
-import type { LoginPolicy, SignInList, VisitorCheck } from "@neo/shared";
+import type {
+	LoginPolicy,
+	SignInAddress,
+	SignInList,
+	VisitorCheck,
+} from "@neo/shared";
 import { DEFAULT_LOGIN_POLICY } from "@neo/shared";
-import type { Address } from "./model";
 
 export const ROUTE = "aaaaaaaaaaaa";
 export const KEYS_URL = "https://login.lab.example.com/.well-known/jwks.json";
 
 /** A stack's address that asks for sign-in with neod, live and without a direct port. */
-export function address(over: Partial<Address> = {}): Address {
+export function address(over: Partial<SignInAddress> = {}): SignInAddress {
 	return {
 		id: ROUTE,
 		label: "spotify",
@@ -30,7 +34,7 @@ export const policy = (over: Partial<LoginPolicy> = {}): LoginPolicy => ({
 	...over,
 });
 
-export const list = (...addresses: Address[]): SignInList => ({
+export const list = (...addresses: SignInAddress[]): SignInList => ({
 	keysUrl: KEYS_URL,
 	addresses,
 });

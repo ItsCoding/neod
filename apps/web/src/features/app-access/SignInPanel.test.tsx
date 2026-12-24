@@ -1,4 +1,4 @@
-import type { SignInSet, VisitorCheck } from "@neo/shared";
+import type { SignInAddress, SignInSet, VisitorCheck } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,7 +10,6 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { guest } from "@/features/settings/guests/fixtures";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { address, list, policy, ROUTE, visitorCheck } from "./fixtures";
-import type { Address } from "./model";
 import { SignInDialog } from "./SignInDialog";
 
 const mocks = vi.hoisted(() => ({
@@ -49,7 +48,7 @@ vi.mock("@/lib/trpc", () => ({
 }));
 
 /** What the server stores for the address. */
-let stored: Address;
+let stored: SignInAddress;
 
 /** A server that asks for the password before it takes a `widen`. */
 function serverTakes(body: SignInSet) {
@@ -485,7 +484,7 @@ describe("SignInDialog", () => {
 	const ROBIN = "a".repeat(32);
 	const KIM = "b".repeat(32);
 
-	/** An address whose guests the server names (fake answers: the server part is not built yet). */
+	/** An address with guests, on a server that takes them with the sign-in. */
 	function withGuests(ids: string[]) {
 		stored = address({ guests: ids });
 		mocks.guests.mockResolvedValue([
@@ -552,14 +551,9 @@ describe("SignInDialog", () => {
 		});
 	});
 
-	it("says that guests come back with the sign-in, and asks before it sends", async () => {
-		// a server that takes anything: what keeps this safe is the panel asking first
+	it("says that guests come back with the sign-in, and sends widen", async () => {
 		withGuests([ROBIN]);
 		stored = { ...stored, auth: "neo", policy: null, runs: "neo" };
-		mocks.set.mockImplementation(async (body) => {
-			stored = { ...stored, auth: body.auth, policy: body.policy ?? null };
-			return stored;
-		});
 		const { user, onOpenChange } = open();
 		await user.click(await choice("Sign in with neod"));
 		const line = "The guests of this app can then open it here too.";
@@ -567,11 +561,9 @@ describe("SignInDialog", () => {
 		await user.click(save());
 		const confirm = await confirmDialog();
 		expect(within(confirm).getByText(line)).toBeTruthy();
-		expect(mocks.set).not.toHaveBeenCalled();
 		await confirmWithPassword(user);
 		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
-		expect(mocks.set).toHaveBeenCalledTimes(1);
-		expect(mocks.set).toHaveBeenCalledWith({
+		expect(mocks.set).toHaveBeenLastCalledWith({
 			id: ROUTE,
 			auth: "login",
 			policy: policy(),
@@ -589,13 +581,6 @@ describe("SignInDialog", () => {
 		expect(
 			screen.getByRole("button", { name: "Settings, Guests" }),
 		).toBeTruthy();
-	});
-
-	it("offers no choice of guests while the server does not say who has the address", async () => {
-		open();
-		await screen.findByText("Who gets in");
-		expect(screen.queryByText("Guests you choose")).toBeNull();
-		expect(mocks.guests).not.toHaveBeenCalled();
 	});
 
 	it("passes axe", async () => {

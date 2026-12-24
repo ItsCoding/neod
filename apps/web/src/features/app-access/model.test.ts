@@ -1,8 +1,12 @@
-import { openings, PHONE_PATHS, type RouteAuth } from "@neo/shared";
+import {
+	openings,
+	PHONE_PATHS,
+	type RouteAuth,
+	type SignInAddress,
+} from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { address, policy, visitorCheck } from "./fixtures";
 import {
-	type Address,
 	badgesOf,
 	checkReport,
 	type Draft,
@@ -15,14 +19,14 @@ import {
 } from "./model";
 
 const NAMES = { app: "spotify", guests: new Map<string, string>() };
-const change = (a: Address, patch: Partial<Draft>) =>
+const change = (a: SignInAddress, patch: Partial<Draft>) =>
 	signInChange(a, { ...draftOf(a), ...patch });
-const lines = (a: Address, patch: Partial<Draft>) =>
+const lines = (a: SignInAddress, patch: Partial<Draft>) =>
 	openingLines(a, { ...draftOf(a), ...patch }, NAMES);
 
 describe("signInChange", () => {
 	it("a draft that changes nothing gives no change", () => {
-		const stored: Address[] = [
+		const stored: SignInAddress[] = [
 			address(),
 			address({ auth: "none", runs: "none", policy: null }),
 			address({ auth: "neo", runs: "neo", policy: null }),
@@ -104,7 +108,7 @@ describe("signInChange", () => {
 	});
 
 	it("widens exactly where the server sees an opening", () => {
-		const befores: Address[] = [
+		const befores: SignInAddress[] = [
 			address({ auth: "none", policy: null }),
 			address({ auth: "neo", policy: null }),
 			address({ policy: policy() }),
@@ -229,7 +233,7 @@ describe("paths for phone apps", () => {
 });
 
 describe("badgesOf", () => {
-	const texts = (a: Address) => badgesOf(a).map((b) => b.text);
+	const texts = (a: SignInAddress) => badgesOf(a).map((b) => b.text);
 
 	it("says what each state is", () => {
 		expect(texts(address({ guests: [] }))).toEqual([
@@ -244,8 +248,6 @@ describe("badgesOf", () => {
 			"Sign in with neod",
 			"1 guest",
 		]);
-		// not told who the guests are: nothing is claimed
-		expect(texts(address())).toEqual(["Sign in with neod"]);
 		expect(texts(address({ auth: "neo", policy: null }))).toEqual([
 			"Only in the neod desktop",
 		]);
@@ -262,6 +264,7 @@ describe("badgesOf", () => {
 			),
 		).toEqual([
 			"Sign in with neod",
+			"Only you",
 			"App learns who",
 			"Paths for phone apps",
 			"Not live yet",
@@ -289,7 +292,7 @@ describe("checkReport", () => {
 		outcome: "sign-in" | "app" | "refused" | "down",
 		path = "/",
 	) => ({ from, path, status: 200, outcome });
-	const report = (a: Address, ...probes: ReturnType<typeof probe>[]) =>
+	const report = (a: SignInAddress, ...probes: ReturnType<typeof probe>[]) =>
 		checkReport(a, visitorCheck(probes), "spotify");
 
 	it("is good only when every probe got the sign-in page", () => {

@@ -12,15 +12,6 @@ import {
 	type VisitorProbe,
 } from "@neo/shared";
 
-/** An address as its sign-in settings show it. `guests` is absent while the server does not say who they are. */
-export type Address = SignInAddress & { guests?: string[] };
-
-/**
- * What a save sends. TO BE REPLACED by `SignInSet` alone once the server takes `guests` with it (and says who they are
- * in `Address`); until then they are never in an answer, so never sent.
- */
-export type Change = SignInSet & { guests?: string[] };
-
 export type Phones = "none" | "immich" | "nextcloud" | "custom";
 
 export type Draft = {
@@ -59,14 +50,14 @@ const samePolicy = (a: LoginPolicy, b: LoginPolicy) =>
 	sameSet(a.openPaths, b.openPaths);
 
 /** Whether both say the same about who gets in: what a save compares with what the screen started from. */
-export function sameStored(a: Address, b: Address): boolean {
+export function sameStored(a: SignInAddress, b: SignInAddress): boolean {
 	if (a.auth !== b.auth) return false;
-	if (!sameSet(a.guests ?? [], b.guests ?? [])) return false;
+	if (!sameSet(a.guests, b.guests)) return false;
 	if (!a.policy || !b.policy) return a.policy === b.policy;
 	return samePolicy(a.policy, b.policy);
 }
 
-export function draftOf(a: Address): Draft {
+export function draftOf(a: SignInAddress): Draft {
 	const stored = a.policy ?? DEFAULT_LOGIN_POLICY;
 	const preset = (["immich", "nextcloud"] as const).find((name) =>
 		sameSet(stored.openPaths, PHONE_PATHS[name]),
@@ -80,7 +71,7 @@ export function draftOf(a: Address): Draft {
 		skipLan: stored.skipLan,
 		phones,
 		paths: phones === "custom" ? stored.openPaths.join(", ") : "",
-		guests: [...(a.guests ?? [])],
+		guests: [...a.guests],
 		vmOk: a.portsConfirmed,
 	};
 }
@@ -113,42 +104,43 @@ export function policyOf(d: Draft): LoginPolicy {
 	};
 }
 
-const before = (a: Address): Reach => ({ auth: a.auth, policy: a.policy });
+const before = (a: SignInAddress): Reach => ({
+	auth: a.auth,
+	policy: a.policy,
+});
 const after = (d: Draft): Reach => ({
 	auth: d.auth,
 	policy: d.auth === "login" ? policyOf(d) : null,
 });
 
 /** The guests the draft gives the address that do not have it yet. */
-const newGuests = (a: Address, d: Draft) =>
-	d.auth === "login" && a.guests
-		? d.guests.filter((id) => !a.guests?.includes(id))
-		: [];
+const newGuests = (a: SignInAddress, d: Draft) =>
+	d.auth === "login" ? d.guests.filter((id) => !a.guests.includes(id)) : [];
 
 /**
  * Guests an address kept while it was desktop only get in again with the sign-in. `openings()` does not know guests, so this
- * one is counted and said here, and the save asks first.
+ * one is counted and said here.
  */
-export const guestsReturn = (a: Address, d: Draft) =>
+export const guestsReturn = (a: SignInAddress, d: Draft) =>
 	a.auth === "neo" &&
 	d.auth === "login" &&
-	d.guests.some((id) => a.guests?.includes(id));
+	d.guests.some((id) => a.guests.includes(id));
 
 /** The owner's word about ports neod cannot see is part of this save. */
-const confirms = (a: Address, d: Draft) =>
+const confirms = (a: SignInAddress, d: Draft) =>
 	d.auth === "login" && d.tell && !a.ports.seen && !a.portsConfirmed && d.vmOk;
 
 /** "Tell the app" for ports neod cannot see is not saved without the tick. */
-export const needsTick = (a: Address, d: Draft) =>
+export const needsTick = (a: SignInAddress, d: Draft) =>
 	d.auth === "login" && d.tell && !a.ports.seen && !a.portsConfirmed && !d.vmOk;
 
 /** The draft asks for something that is not stored. */
-export function isDirty(a: Address, d: Draft): boolean {
+export function isDirty(a: SignInAddress, d: Draft): boolean {
 	if (d.auth !== a.auth) return true;
 	if (d.auth !== "login") return false;
 	return (
 		!samePolicy(policyOf(d), a.policy ?? DEFAULT_LOGIN_POLICY) ||
-		(a.guests !== undefined && !sameSet(d.guests, a.guests)) ||
+		!sameSet(d.guests, a.guests) ||
 		confirms(a, d)
 	);
 }
@@ -158,7 +150,7 @@ export function isDirty(a: Address, d: Draft): boolean {
  * with it, so that a rule kept from an earlier time, which no screen shows, never comes back. `widen` is set only when
  * something on the screen lets more people in.
  */
-export function signInChange(a: Address, d: Draft): Change | null {
+export function signInChange(a: SignInAddress, d: Draft): SignInSet | null {
 	if (!isDirty(a, d) && a.live) return null;
 	const widen =
 		openings(before(a), after(d)).length > 0 ||
@@ -169,7 +161,7 @@ export function signInChange(a: Address, d: Draft): Change | null {
 		auth: d.auth,
 		...(d.auth === "login" ? { policy: policyOf(d) } : {}),
 		// the whole set, and only when it differs: left out, the guests stay
-		...(d.auth === "login" && a.guests && !sameSet(d.guests, a.guests)
+		...(d.auth === "login" && !sameSet(d.guests, a.guests)
 			? { guests: d.guests }
 			: {}),
 		...(widen ? { widen: true } : {}),
@@ -180,7 +172,11 @@ export function signInChange(a: Address, d: Draft): Change | null {
 export type Names = { app: string; guests: ReadonlyMap<string, string> };
 
 /** What lets more people in with this draft, one sentence each: the lines of the password step. */
-export function openingLines(a: Address, d: Draft, names: Names): string[] {
+export function openingLines(
+	a: SignInAddress,
+	d: Draft,
+	names: Names,
+): string[] {
 	const opened = openings(before(a), after(d));
 	const added = newGuests(a, d);
 	const back = guestsReturn(a, d);
@@ -197,7 +193,7 @@ export function openingLines(a: Address, d: Draft, names: Names): string[] {
 		lines.push(
 			`${app} becomes open to anyone who can reach ${a.host}: every device on your home network and on Tailscale. No sign-in at neod.`,
 		);
-		const guests = (a.auth === "login" ? (a.guests ?? []) : []).map(
+		const guests = (a.auth === "login" ? a.guests : []).map(
 			(id) => names.guests.get(id) ?? "a guest",
 		);
 		if (guests.length > 0)
@@ -241,18 +237,16 @@ export function openingLines(a: Address, d: Draft, names: Names): string[] {
 
 export type BadgeKind = "info" | "neutral" | "outline" | "warn";
 
-export function badgesOf(a: Address): { kind: BadgeKind; text: string }[] {
+export function badgesOf(
+	a: SignInAddress,
+): { kind: BadgeKind; text: string }[] {
 	const out: { kind: BadgeKind; text: string }[] = [];
 	const add = (kind: BadgeKind, text: string) => out.push({ kind, text });
 	const rules = a.auth === "login" ? a.policy : null;
 	if (a.auth === "login") {
 		add("info", "Sign in with neod");
-		const n = a.guests?.length;
-		if (n !== undefined)
-			add(
-				"neutral",
-				n === 0 ? "Only you" : n === 1 ? "1 guest" : `${n} guests`,
-			);
+		const n = a.guests.length;
+		add("neutral", n === 0 ? "Only you" : n === 1 ? "1 guest" : `${n} guests`);
 	} else if (a.auth === "neo") add("neutral", "Only in the neod desktop");
 	else add("outline", "No sign-in at neod");
 	// only while it is really told: a held app is refused to whoever signs in
@@ -288,7 +282,11 @@ const covered = (path: string, rules: readonly string[]) =>
 			(rule.endsWith("/*") && path.startsWith(rule.slice(0, -1))),
 	);
 
-function probeRow(a: Address, probe: VisitorProbe, app: string): CheckRow {
+function probeRow(
+	a: SignInAddress,
+	probe: VisitorProbe,
+	app: string,
+): CheckRow {
 	const from =
 		probe.path === "/"
 			? FROM[probe.from]
@@ -315,7 +313,7 @@ function probeRow(a: Address, probe: VisitorProbe, app: string): CheckRow {
 
 /** What a check of the saved settings shows: only what neod asked, and the direct port it knows of. */
 export function checkReport(
-	a: Address,
+	a: SignInAddress,
 	check: VisitorCheck,
 	app: string,
 ): CheckReport {

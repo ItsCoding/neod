@@ -1,3 +1,4 @@
+import type { SignInAddress } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,7 +8,6 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { trpcError } from "@/test/errors";
 import { AddressBadges } from "./AddressBadges";
 import { address, list, policy, ROUTE } from "./fixtures";
-import type { Address } from "./model";
 
 const mocks = vi.hoisted(() => ({
 	features: vi.fn(),
@@ -28,7 +28,7 @@ vi.mock("@/lib/trpc", () => ({
 	},
 }));
 
-let stored: Address;
+let stored: SignInAddress;
 
 beforeEach(() => {
 	stored = address({ guests: [] });
@@ -55,7 +55,7 @@ function show(routeId = ROUTE) {
 const texts = () => screen.queryAllByRole("button").map((b) => b.textContent);
 
 describe("AddressBadges", () => {
-	it.each<[string, Partial<Address>, string[]]>([
+	it.each<[string, Partial<SignInAddress>, string[]]>([
 		["only you", { guests: [] }, ["Sign in with neod", "Only you"]],
 		["guests", { guests: ["a", "b"] }, ["Sign in with neod", "2 guests"]],
 		["desktop", { auth: "neo", policy: null }, ["Only in the neod desktop"]],
