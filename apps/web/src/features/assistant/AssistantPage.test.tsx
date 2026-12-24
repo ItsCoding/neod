@@ -963,3 +963,36 @@ describe("the composer on the phone", () => {
 		expect(held()).toBe(false);
 	});
 });
+
+describe("drafts that are gone do not keep the phone app", () => {
+	const openRow = (user: ReturnType<typeof userEvent.setup>, title: RegExp) =>
+		user.click(screen.getByRole("button", { name: title }));
+	async function mountKept() {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		const server = new FakeAssistantServer();
+		render(<Harness server={server} start="c1" />, { wrapper: Kept });
+		await field();
+		await screen.findByRole("button", { name: /^Actions for Win11 setup/ });
+		return { user, held };
+	}
+
+	it("a draft that was taken back into the box and deleted", async () => {
+		const { user, held } = await mountKept();
+		await user.type(await field(), "half a question");
+		await openRow(user, /^Win11 setup/);
+		expect(held()).toBe(true);
+		await openRow(user, /^Install Debian 13 on web01/);
+		await user.clear(await field());
+		expect(held()).toBe(false);
+	});
+
+	it("the draft of a chat that was deleted", async () => {
+		const { user, held } = await mountKept();
+		await user.type(await field(), "half a question");
+		await openRow(user, /^Actions for Install Debian 13 on web01/);
+		await user.click(await screen.findByRole("menuitem", { name: /Delete/ }));
+		await user.click(screen.getByRole("button", { name: "Delete chat" }));
+		await waitFor(() => expect(held()).toBe(false));
+	});
+});

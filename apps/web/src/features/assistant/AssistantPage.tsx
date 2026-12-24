@@ -350,12 +350,19 @@ function AssistantView(
 		config.attachments,
 	);
 	const [sending, setSending] = useState(false);
-	// Words and files that wait, in this chat or one the owner left: they live in this page only.
+	// Words and files that wait, in this chat or one the owner left: they live in this page only. Those of a chat that was
+	// deleted (here or on another device) can no longer be reached, so they keep nothing.
+	const reachable = (key: string) =>
+		key === NEW || !watch.ready || key in watch.chats;
 	useKeepMounted(
 		text.trim() !== "" ||
 			files.list.length > 0 ||
-			[...drafts.current.values()].some((draft) => draft.trim() !== "") ||
-			[...fileDrafts.current.values()].some((list) => list.length > 0),
+			[...drafts.current].some(
+				([key, draft]) => reachable(key) && draft.trim() !== "",
+			) ||
+			[...fileDrafts.current].some(
+				([key, list]) => reachable(key) && list.length > 0,
+			),
 	);
 
 	// Another chat has its own words and its own files. The one exception: the chat this page made for a new chat's first file or
@@ -372,6 +379,7 @@ function AssistantView(
 			setText(drafts.current.get(draftKey) ?? "");
 			files.restore(fileDrafts.current.get(draftKey) ?? []);
 			fileDrafts.current.delete(draftKey);
+			drafts.current.delete(draftKey);
 		}
 		lastKey.current = draftKey;
 		clearPane();
