@@ -41,8 +41,12 @@ describe("the mounts whose server can go away", () => {
 	test("shares and automounts, not neod's own bind of the stacks folder", () => {
 		expect(shareMounts(table(90))).toEqual([
 			{ at: "/mnt/neo/nas", place: "88:/mnt/neo/nas" },
-			{ at: "/mnt/neo/nas", place: "90:/mnt/neo/nas" },
-			{ at: "/mnt/neo/my files", place: "91:/mnt/neo/my files" },
+			{ at: "/mnt/neo/nas", place: "90:/mnt/neo/nas", server: "192.168.1.20" },
+			{
+				at: "/mnt/neo/my files",
+				place: "91:/mnt/neo/my files",
+				server: "192.168.1.20",
+			},
 		]);
 	});
 
@@ -154,6 +158,25 @@ describe("a dead NAS and the rest of the server", () => {
 		expect(asked.filter((p) => p.includes("/gone")).length).toBeLessThanOrEqual(
 			8,
 		);
+	});
+
+	test("five dead shares of one server leave room for the shares of another", async () => {
+		const nas = (name: string, server: string) => ({
+			at: `/mnt/neo/${name}`,
+			place: name,
+			server,
+		});
+		const dead = ["a", "b", "c", "d", "e"];
+		const mounts = [
+			...dead.map((name) => nas(name, "192.168.1.20")),
+			nas("other", "192.168.1.21"),
+		];
+		for (const name of dead)
+			for (const n of [1, 2, 3, 4])
+				await firstSilent([`/mnt/neo/${name}/gone${n}`], { ...look, mounts });
+		expect(
+			await firstSilent(["/mnt/neo/other/there"], { ...look, mounts }),
+		).toBeNull();
 	});
 
 	test("stack folders that are links into one share are on that share", async () => {

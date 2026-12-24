@@ -23,6 +23,8 @@ export interface Asking {
 export interface Mount {
 	at: string;
 	place: string;
+	/** Where its server is known: looks at the shares of one server are counted together. */
+	server?: string;
 }
 
 /**
@@ -46,18 +48,28 @@ export async function silentForBuild(
 	});
 }
 
+/** Where a look goes: a share (with its server, where that is known) or one path of a local disk. */
+interface Place {
+	place: string;
+	share: boolean;
+	server: string | undefined;
+}
+
 /** A look that has not ended: it holds one of neod's file threads until it does. */
 interface Look {
 	place: string;
 	share: boolean;
+	server: string | undefined;
 	done: Promise<void>;
 }
 
 /**
- * Looks that may be under way at one share (or one path of a local disk), at all shares together, and in all: neod has 16
+ * Looks that may be under way at one share (or one path of a local disk), at the shares of one server, at all shares together
+ * (so that one dead server leaves room for another), and in all: neod has 16
  * file threads, and what is left to the local disk is never taken by shares.
  */
 const PER_PLACE = 4;
+const PER_SERVER = 6;
 const MAX_SHARES = 8;
 const MAX_OPEN = 12;
 
@@ -75,8 +87,8 @@ const newest = new Map<string, Look>();
  */
 const askOnce = (path: string): Promise<unknown> => statfs(path);
 
-function start(path: string, place: string, share: boolean, o: Asking): void {
-	const look = { place, share } as Look;
+function start(path: string, at: Place, o: Asking): void {
+	const look = { ...at } as Look;
 	const ended = () => {
 		open.delete(look);
 		if (newest.get(path) === look) newest.delete(path);
@@ -87,7 +99,7 @@ function start(path: string, place: string, share: boolean, o: Asking): void {
 }
 
 /** The looks of which one has to end before another starts at `place`, else null. */
-function inTheWay(place: string, share: boolean): Look[] | null {
+function inTheWay({ place, share, server }: Place): Look[] | null {
 	const here = [...open].filter((look) => look.place === place);
 	if (here.length >= PER_PLACE) return here;
 	if (share) {
@@ -96,17 +108,16 @@ function inTheWay(place: string, share: boolean): Look[] | null {
 		// shares must not take what the others need
 		if (here.length > 0 && shares.length >= PER_PLACE) return here;
 		if (shares.length >= MAX_SHARES) return shares;
+		if (server !== undefined) {
+			const there = shares.filter((look) => look.server === server);
+			if (there.length >= PER_SERVER) return there;
+		}
 	}
 	return open.size >= MAX_OPEN ? [...open] : null;
 }
 
 /** Whether the file system answers about `path` at all; that nothing is there is an answer. */
-async function answers(
-	path: string,
-	place: string,
-	share: boolean,
-	o: Asking,
-): Promise<boolean> {
+async function answers(path: string, at: Place, o: Asking): Promise<boolean> {
 	let timer: NodeJS.Timeout | undefined;
 	const late = new Promise<false>((done) => {
 		timer = setTimeout(() => done(false), o.answerMs ?? ANSWER_MS);
@@ -117,9 +128,9 @@ async function answers(
 	try {
 		for (;;) {
 			const known = newest.get(path);
-			if (known?.place === place) return await one([known]);
-			const full = inTheWay(place, share);
-			if (!full) start(path, place, share, o);
+			if (known?.place === at.place) return await one([known]);
+			const full = inTheWay(at);
+			if (!full) start(path, at, o);
 			// no further look until one of these has ended
 			else if (!(await one(full))) return false;
 		}
@@ -138,8 +149,12 @@ export function shareMounts(table: string): Mount[] {
 		const fields = line.split(" ");
 		const at = fields[4]?.replaceAll("\\040", " ");
 		const type = fields[fields.indexOf("-") + 1] ?? "";
+		// `host:/path` or `//host/share`; an automount that is not mounted yet names no server
+		const source = fields[fields.indexOf("-") + 2] ?? "";
+		const server = (/^\/\/([^/]+)/.exec(source) ??
+			/^(.+?):\//.exec(source))?.[1];
 		return at && at !== "/" && /^(nfs|cifs|smb|autofs|fuse|9p|ceph)/.test(type)
-			? [{ at, place: `${fields[0]}:${at}` }]
+			? [{ at, place: `${fields[0]}:${at}`, ...(server ? { server } : {}) }]
 			: [];
 	});
 }
@@ -206,7 +221,8 @@ export async function firstSilent(
 				mount = m;
 		const place = mount?.place ?? path;
 		if (o.silent?.has(place)) return path;
-		if (!(await answers(path, place, mount !== undefined, o))) {
+		const at = { place, share: mount !== undefined, server: mount?.server };
+		if (!(await answers(path, at, o))) {
 			o.silent?.add(place);
 			return path;
 		}
