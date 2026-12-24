@@ -19,6 +19,7 @@ import {
 	setting,
 } from "../db/schema.js";
 import { attachmentIdsOf } from "./backup-format.js";
+import { namedInCopies } from "./version-copy-names.js";
 
 // The kept versions of pages in the database: each is a full copy of its own (compaction deletes old Yjs updates). Nothing
 // here ever touches a page. When a version is taken is in `version-keeper.ts`.
@@ -57,35 +58,6 @@ function sorted(value: unknown, depth = 0): unknown {
 export const canonicalContent = (content: unknown): string =>
 	JSON.stringify(sorted(content));
 
-/** Blocks of text: with nothing written in them there is nothing to see. */
-const PLAIN = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
-
-/**
- * Whether a page has no visible content: nothing, or only empty paragraphs and headings (a page nothing was written on is
- * a bare text outside any block). A list item, a divider, a picture or an empty table can be seen.
- */
-export function isBlankPage(blocks: readonly unknown[]): boolean {
-	const stack = [...blocks];
-	while (stack.length > 0) {
-		const node = stack.pop() as {
-			type?: unknown;
-			text?: unknown;
-			children?: unknown;
-			listStyleType?: unknown;
-		};
-		if (typeof node?.text === "string") {
-			if (node.text.trim() !== "") return false;
-		} else if (
-			!PLAIN.has(node?.type as string) ||
-			node.listStyleType !== undefined ||
-			!Array.isArray(node.children)
-		)
-			return false;
-		else stack.push(...node.children);
-	}
-	return true;
-}
-
 export interface VersionInput {
 	noteId: string;
 	/** When this content was last changed. */
@@ -120,8 +92,9 @@ export interface NoteVersions {
 	save(input: VersionInput): string;
 	setName(id: string, name: string | null): void;
 	count(noteIds: readonly string[]): { count: number; named: number };
-	lastDevice(noteId: string): string;
-	setLastDevice(noteId: string, device: string): void;
+	/** When the content of a page was changed last, and by which device; undefined when neod has not seen a change. */
+	lastEdit(noteId: string): { at: number; device: string } | undefined;
+	setLastEdit(noteId: string, edit: { at: number; device: string }): void;
 	/** Removes what the settings no longer keep, one page per turn of the event loop. Returns how many went. */
 	thin(): Promise<number>;
 }
@@ -166,6 +139,12 @@ export function createNoteVersions(deps: {
 
 	const thinNow = async (): Promise<number> => {
 		const previous = readSetting(THINNED_KEY);
+		// Kept while the clock was far in the past: it counts as kept now, from the first time thinning sees it.
+		if (clock() >= FIRST_VERSIONS)
+			db.update(noteVersion)
+				.set({ keptAt: clock() })
+				.where(lt(noteVersion.keptAt, FIRST_VERSIONS))
+				.run();
 		const kept = db
 			.select({
 				oldest: sql<number | null>`min(${noteVersion.keptAt})`,
@@ -181,9 +160,19 @@ export function createNoteVersions(deps: {
 			kept?.newest,
 		);
 		writeSetting(THINNED_KEY, now);
-		db.delete(noteVersionRemoved)
+		// Not one whose copy a storage still lists (a share that has been away).
+		const listed = namedInCopies(db).versions;
+		const forgotten = db
+			.select({ id: noteVersionRemoved.id })
+			.from(noteVersionRemoved)
 			.where(lt(noteVersionRemoved.removedAt, now - REMEMBER_REMOVED_MS))
-			.run();
+			.all()
+			.map((row) => row.id)
+			.filter((id) => !listed.has(id));
+		for (let i = 0; i < forgotten.length; i += 400)
+			db.delete(noteVersionRemoved)
+				.where(inArray(noteVersionRemoved.id, forgotten.slice(i, i + 400)))
+				.run();
 		const pages = db
 			.selectDistinct({ noteId: noteVersion.noteId })
 			.from(noteVersion)
@@ -360,20 +349,18 @@ export function createNoteVersions(deps: {
 			return total;
 		},
 
-		lastDevice(noteId) {
-			return (
-				db
-					.select({ device: noteLastEdit.device })
-					.from(noteLastEdit)
-					.where(eq(noteLastEdit.noteId, noteId))
-					.get()?.device ?? ""
-			);
+		lastEdit(noteId) {
+			return db
+				.select({ at: noteLastEdit.at, device: noteLastEdit.device })
+				.from(noteLastEdit)
+				.where(eq(noteLastEdit.noteId, noteId))
+				.get();
 		},
 
-		setLastDevice(noteId, device) {
+		setLastEdit(noteId, edit) {
 			db.insert(noteLastEdit)
-				.values({ noteId, device })
-				.onConflictDoUpdate({ target: noteLastEdit.noteId, set: { device } })
+				.values({ noteId, ...edit })
+				.onConflictDoUpdate({ target: noteLastEdit.noteId, set: edit })
 				.run();
 		},
 

@@ -30,6 +30,7 @@ import { serializeBackup } from "./backup-format.js";
 import type { NotesLive } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import { keepSharedFiles } from "./version-files.js";
+import { createVersionKeeper } from "./version-keeper.js";
 import { canonicalContent, createNoteVersions } from "./versions.js";
 
 const MINUTE = 60_000;
@@ -172,6 +173,51 @@ describe("what is kept", () => {
 		expect(rest).toEqual([]);
 		expect(version).toMatchObject({ reason: "edit", name: null, at: before });
 		expect(await env.contentsOf(id)).toEqual([[p("as it was")]]);
+	});
+
+	test("a version kept while the clock was far in the past stays when it is right again", async () => {
+		const env = await setup();
+		const id = env.seed([p("x")]);
+		const right = env.app.clock.now;
+		env.app.clock.now = Date.UTC(1971, 0, 1);
+		const version = env.versions.save({
+			noteId: id,
+			at: env.app.clock.now,
+			device: "",
+			reason: "edit",
+			json: canonicalContent([p("kept then")]),
+		});
+		env.app.clock.now = right;
+		await env.versions.thin();
+		await env.versions.thin();
+		expect(env.versions.get(version)).toBeDefined();
+	});
+
+	test("'last changed' is the content's time also after a rename and a restart", async () => {
+		const env = await setup();
+		const id = env.seed([p("a")]);
+		const device = await env.app.open(id);
+		await type(env, id, device, "b");
+		const changedAt = env.app.clock.now;
+		env.later(100);
+		await env.caller.notes.rename({ id, title: "Renamed" });
+		const kept = await env.caller.notes.versions.keepNow({
+			noteId: id,
+			name: "now",
+		});
+		expect(kept.at).toBe(changedAt);
+		// As the server after a restart: it remembers nothing of the page.
+		const keeper = createVersionKeeper({
+			versions: createNoteVersions({
+				db: env.db,
+				clock: () => env.app.clock.now,
+			}),
+			store: env.app.store,
+			onError: () => {},
+		});
+		const last = keeper.page(id, new Y.Doc()).last();
+		expect(last.at).toBe(changedAt);
+		expect(last.device).not.toBe("");
 	});
 
 	test("opening a page keeps nothing", async () => {
@@ -836,6 +882,25 @@ describe("a picture that two pages use", () => {
 			new Set([id]),
 		);
 		expect(between).toBe(true);
+	});
+
+	test("asks for the changes of one page at a time, not of all pages", async () => {
+		const t = await withFiles();
+		const { id } = await t.owner();
+		t.env.seed([p("one")]);
+		t.env.seed([p("two")]);
+		const asked = vi.spyOn(t.env.db.$client, "prepare");
+		await keepSharedFiles(
+			{ db: t.env.db, store: t.env.app.store },
+			new Set([id]),
+			new Set([id]),
+		);
+		const numbers = asked.mock.calls
+			.map(([sql]) => sql)
+			.filter((sql) => /from "note_(update|snapshot)"/.test(sql));
+		expect(numbers.length).toBeGreaterThan(0);
+		expect(numbers.filter((sql) => !sql.includes("where"))).toEqual([]);
+		asked.mockRestore();
 	});
 
 	test("sees a picture that came into a page after that page was looked through", async () => {

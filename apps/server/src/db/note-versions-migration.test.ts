@@ -104,7 +104,7 @@ describe("0141 note versions", () => {
 			"insert into note_version (id, note_id, at, kept_at, device, reason, content, sha256, size, file_ids) values ('v', 'aaaaaaaaaaaa', 1, 1, '', 'edit', x'00', 'x', 1, '[]')",
 		);
 		run(
-			"insert into note_last_edit (note_id, device) values ('aaaaaaaaaaaa', 'd')",
+			"insert into note_last_edit (note_id, device, at) values ('aaaaaaaaaaaa', 'd', 1)",
 		);
 		// an older neod only knows the note tables: its delete for good still takes the versions along
 		run("delete from note where id = 'aaaaaaaaaaaa'");

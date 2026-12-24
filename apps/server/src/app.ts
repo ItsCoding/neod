@@ -2493,6 +2493,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		// Page versions follow the page backup into the storage.
 		app.addHook("onReady", async () => notesFiles.copies?.start());
 		app.addHook("onClose", async () => notesFiles.copies?.stop());
+		// Databases have their own copy in the same storage.
+		app.addHook("onReady", async () => notesFiles.databaseCopies?.start());
+		app.addHook("onClose", async () => notesFiles.databaseCopies?.stop());
 		const sweeper = startSweeper(notesFiles.attachments, {
 			onError: (what, error) => failed(what)(error),
 			// the records of deleted notes are kept 30 days

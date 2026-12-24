@@ -6,6 +6,10 @@ import {
 	createBackupWriter,
 } from "./backup.js";
 import {
+	createDatabaseCopies,
+	type DatabaseCopies,
+} from "./database-copies.js";
+import {
 	freeBytes,
 	type NotesRoot,
 	type NotesStorageDeps,
@@ -19,6 +23,8 @@ export interface NotesStatusDeps extends NotesStorageDeps {
 	backup: Pick<BackupWriter, "status">;
 	/** The copies of page versions: their failure shows as one of the backup's. */
 	copies?: Pick<VersionCopies, "lastError">;
+	/** The copies of databases, the same way. */
+	databaseCopies?: Pick<DatabaseCopies, "lastError">;
 }
 
 /** What the `status` procedure of the notes router returns (spec N2.4). Never throws. */
@@ -34,7 +40,11 @@ export async function notesStatus(deps: NotesStatusDeps): Promise<NotesStatus> {
 		},
 		backup: {
 			...backup,
-			lastError: backup.lastError ?? deps.copies?.lastError() ?? null,
+			lastError:
+				backup.lastError ??
+				deps.copies?.lastError() ??
+				deps.databaseCopies?.lastError() ??
+				null,
 		},
 		filesBytes: deps.attachments.filesBytes(),
 	};
@@ -55,6 +65,8 @@ export interface NotesFilesService {
 	backup: BackupWriter;
 	/** The kept versions of pages, copied into the same storage (`start` and `stop` are the app's). */
 	copies: VersionCopies;
+	/** The copies of databases in the same storage (`start` and `stop` are the app's). */
+	databaseCopies: DatabaseCopies;
 	status(): Promise<NotesStatus>;
 }
 
@@ -92,11 +104,23 @@ export function createNotesFilesService(
 		clock: deps.clock,
 		onError: deps.backup?.onError,
 	});
+	const databaseCopies = createDatabaseCopies({
+		db: deps.db,
+		tree: deps.tree,
+		files: attachments,
+		deleted: deps.backup?.deleted ?? { has: () => false },
+		root: resolveRoot,
+		backup,
+		clock: deps.clock,
+		onError: deps.backup?.onError,
+	});
 	return {
 		resolveRoot,
 		attachments,
 		backup,
 		copies,
-		status: () => notesStatus({ ...deps, attachments, backup, copies }),
+		databaseCopies,
+		status: () =>
+			notesStatus({ ...deps, attachments, backup, copies, databaseCopies }),
 	};
 }

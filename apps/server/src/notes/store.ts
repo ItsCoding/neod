@@ -32,6 +32,7 @@ import {
 	noteView,
 	setting,
 } from "../db/schema.js";
+import { namedInCopies } from "./version-copy-names.js";
 
 /** Folders inside folders: a note at the top level is level 1. */
 export const MAX_DEPTH = 32;
@@ -532,10 +533,20 @@ export function createNotesStore(
 		},
 
 		pruneDeleted(before) {
-			return db
-				.delete(noteDeleted)
+			// Not a page whose versions a storage still lists (a share that has been away).
+			const listed = namedInCopies(db).pages;
+			const forgotten = db
+				.select({ id: noteDeleted.id })
+				.from(noteDeleted)
 				.where(lt(noteDeleted.deletedAt, before))
-				.run().changes;
+				.all()
+				.map((row) => row.id)
+				.filter((id) => !listed.has(id));
+			for (let i = 0; i < forgotten.length; i += 400)
+				db.delete(noteDeleted)
+					.where(inArray(noteDeleted.id, forgotten.slice(i, i + 400)))
+					.run();
+			return forgotten.length;
 		},
 
 		setTags(id, tags) {

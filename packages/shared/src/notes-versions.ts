@@ -152,6 +152,10 @@ export function thinVersions(
 /** A page nested deeper than this cannot be kept as a version; the same limit as the page backup's. */
 export const NOTES_VERSION_MAX_DEPTH = 128;
 
+/** What a person is told about such a page. */
+export const NOTES_TOO_DEEP =
+	"This page is nested too deeply, so no version of it can be kept.";
+
 /** Whether the content of a page is nested too deeply to be kept. */
 export function isTooDeepForVersion(content: unknown): boolean {
 	const stack: [unknown, number][] = [[content, 0]];
@@ -162,6 +166,35 @@ export function isTooDeepForVersion(content: unknown): boolean {
 			for (const item of Object.values(value)) stack.push([item, depth + 1]);
 	}
 	return false;
+}
+
+/** Blocks of text: with nothing written in them there is nothing to see. */
+const PLAIN = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
+
+/**
+ * Whether a page has no visible content: nothing, or only empty paragraphs and headings (a page nothing was written on is
+ * a bare text outside any block). A list item, a divider, a picture or an empty table can be seen.
+ */
+export function isBlankPage(blocks: readonly unknown[]): boolean {
+	const stack = [...blocks];
+	while (stack.length > 0) {
+		const node = stack.pop() as {
+			type?: unknown;
+			text?: unknown;
+			children?: unknown;
+			listStyleType?: unknown;
+		};
+		if (typeof node?.text === "string") {
+			if (node.text.trim() !== "") return false;
+		} else if (
+			!PLAIN.has(node?.type as string) ||
+			node.listStyleType !== undefined ||
+			!Array.isArray(node.children)
+		)
+			return false;
+		else stack.push(...node.children);
+	}
+	return true;
 }
 
 /** The most characters of the name the owner gives a version. */

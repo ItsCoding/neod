@@ -1,12 +1,8 @@
-import { NOTES_YJS_CONTENT_KEY } from "@neo/shared";
+import { isBlankPage, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import { yTextToSlateElement } from "@slate-yjs/core";
 import * as Y from "yjs";
 import type { NotesStore } from "./store.js";
-import {
-	canonicalContent,
-	isBlankPage,
-	type NoteVersions,
-} from "./versions.js";
+import { canonicalContent, type NoteVersions } from "./versions.js";
 
 // When a version is kept: what is about to be changed is kept BEFORE the change. The sync says what is coming (`before`), and
 // reports what was changed (`changed`, before it saves the update). Neither ever throws: keeping a version never stops an
@@ -161,10 +157,20 @@ export function createVersionKeeper(deps: {
 					known.big ? HOUR : 0,
 				);
 
-			const last = () => ({
-				at: known.changedAt ?? store.get(id)?.updatedAt ?? versions.clock(),
-				device: known.device ?? versions.lastDevice(id),
-			});
+			const last = () => {
+				if (known.changedAt !== undefined && known.device !== undefined)
+					return { at: known.changedAt, device: known.device };
+				// The page's own `updatedAt` is moved by a rename too: it only stands in for a page neod has no change of.
+				const noted = versions.lastEdit(id);
+				return {
+					at:
+						known.changedAt ??
+						noted?.at ??
+						store.get(id)?.updatedAt ??
+						versions.clock(),
+					device: known.device ?? noted?.device ?? "",
+				};
+			};
 
 			return {
 				last,
@@ -229,13 +235,11 @@ export function createVersionKeeper(deps: {
 					copy = undefined;
 					due = much = false;
 					known.changedAt = now;
-					if (cause.device !== known.device) {
-						try {
-							versions.setLastDevice(id, cause.device);
-							known.device = cause.device;
-						} catch (error) {
-							onError("notes device not noted", error);
-						}
+					known.device = cause.device;
+					try {
+						versions.setLastEdit(id, { at: now, device: cause.device });
+					} catch (error) {
+						onError("notes change not noted", error);
 					}
 				},
 			};
