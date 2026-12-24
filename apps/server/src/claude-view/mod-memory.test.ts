@@ -569,6 +569,24 @@ describe("older sessions after a change of the answer", () => {
 		expect(pc.asked).toHaveLength(6);
 		expect(pc.asked.at(-1)?.question).toContain("Send the older sessions too?");
 	});
+
+	it("are sent when chosen before this computer heard of a Yes given anew in the app", async () => {
+		const { pc, neod, claude } = await run(YES_NEW);
+		expect(found(neod, ["OLD-ONE", "OLD-TWO"])).toEqual([]);
+		pc.now += 3_600_000;
+		neod.decide("no");
+		pc.now += 3_600_000;
+		neod.decide("yes");
+		pc.now += 1_000;
+		pc.replies = [...YES_ALL];
+		await claude.command();
+		await pass(pc, 120_000);
+		expect(pc.logs.join("\n")).toContain("Sending 2 older sessions");
+		expect(found(neod, ["OLD-ONE", "OLD-TWO"])).toEqual([
+			"OLD-ONE",
+			"OLD-TWO",
+		]);
+	});
 });
 
 describe("what else must hold", () => {
