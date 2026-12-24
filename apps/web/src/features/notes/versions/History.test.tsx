@@ -427,6 +427,18 @@ describe("keeping and restoring", () => {
 		expect(await screen.findByText("Restore undone")).toBeTruthy();
 	});
 
+	it("does not promise an undo when nothing is on the page", async () => {
+		live.value = [p("")];
+		mount();
+		await openOld();
+		await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("The page goes back to today, ");
+		expect(dialog.textContent).toContain("Your other devices get the change");
+		expect(dialog.textContent).not.toContain("undo");
+		expect(dialog.textContent).not.toContain("is kept as a version first");
+	});
+
 	it("keeps the question open and says why when the restore fails", async () => {
 		mount();
 		await openOld();

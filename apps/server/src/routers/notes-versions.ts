@@ -1,5 +1,8 @@
 import {
+	isBlankPage,
+	isTooDeepForVersion,
 	NeoError,
+	NOTES_TOO_DEEP,
 	NotesVersionsSettings,
 	NotesVersionsState,
 	NoteVersionContent,
@@ -15,11 +18,7 @@ import type { Context } from "../context.js";
 import type { NotesService } from "../notes/events.js";
 import { createNoteContentSource } from "../notes/readers.js";
 import { restoreVersion } from "../notes/version-restore.js";
-import {
-	canonicalContent,
-	isBlankPage,
-	type StoredVersion,
-} from "../notes/versions.js";
+import { canonicalContent, type StoredVersion } from "../notes/versions.js";
 import { authedProcedure, router } from "../trpc.js";
 import { Ok } from "./stub.js";
 
@@ -141,10 +140,13 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 						"INVALID",
 						"There is nothing on this page to keep",
 					);
+				if (isTooDeepForVersion(content))
+					throw new NeoError("INVALID", NOTES_TOO_DEEP);
+				const last = versions.lastEdit(node.id);
 				const id = versions.save({
 					noteId: node.id,
-					at: node.updatedAt,
-					device: versions.lastDevice(node.id),
+					at: last?.at ?? node.updatedAt,
+					device: last?.device ?? "",
 					reason: "edit",
 					name: input.name,
 					json: canonicalContent(content ?? []),

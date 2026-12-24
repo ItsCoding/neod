@@ -63,6 +63,7 @@ export * from "./notes-db-apply.js";
 export * from "./notes-db-convert.js";
 export * from "./notes-db-map.js";
 export * from "./notes-db-query.js";
+export * from "./notes-db-renumber.js";
 export * from "./notes-db-types.js";
 export * from "./notes-db-value.js";
 export * from "./notes-diff.js";

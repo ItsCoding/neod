@@ -1,10 +1,16 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost } from "@neo/host";
 import { type FeatureId, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import { slateNodesToInsertDelta } from "@slate-yjs/core";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { signIn } from "../../test/signin.js";
 import { createApp } from "../app.js";
@@ -36,7 +42,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-async function boot(features: FeatureId[]) {
+async function boot(features: FeatureId[], clock: () => number = () => T0) {
 	const db = openDb(":memory:");
 	runMigrations(db);
 	const auth = createAuth(db, { now: () => T0 });
@@ -52,7 +58,7 @@ async function boot(features: FeatureId[]) {
 		db,
 		auth,
 		host: createHost({ NEO_HOST: "mock" }),
-		clock: () => T0,
+		clock,
 		services: { notes: service },
 		notes: { dir: notesDir },
 		config: {
@@ -84,7 +90,7 @@ async function boot(features: FeatureId[]) {
 			url,
 			headers: { cookie, "sec-fetch-site": "same-origin" },
 		});
-	return { db, app, store, events, upload, download };
+	return { db, app, store, events, upload, download, cookie, csrf };
 }
 
 describe("the notes files and the JSON backup, as the app wires them", () => {
@@ -132,6 +138,66 @@ describe("the notes files and the JSON backup, as the app wires them", () => {
 		expect(copy).toContain("Pack the bags");
 		t.db.$client.close();
 	});
+
+	test("feature on: a backup that has not got through for half an hour is on the attention list", async () => {
+		// a file where the folder has to be: every run fails
+		writeFileSync(notesDir, "not a folder");
+		let now = T0;
+		const t = await boot(["home", "notes"], () => now);
+		const list = async () => {
+			const res = await t.app.inject({
+				method: "GET",
+				url: "/trpc/attention.list",
+				headers: { cookie: t.cookie },
+			});
+			return res.json().result.data as { id: string }[];
+		};
+		try {
+			const page = t.store.create({
+				parentId: null,
+				kind: "page",
+				title: "Trip",
+			});
+			t.events.emit({ kind: "content", ids: [page.id] });
+			// the run after the debounce (5 s) fails
+			await new Promise((done) => setTimeout(done, 5500));
+			expect((await list()).map((i) => i.id)).not.toContain(
+				"notes-backup-failed",
+			);
+			now += 31 * 60_000;
+			expect((await list()).map((i) => i.id)).toContain("notes-backup-failed");
+		} finally {
+			await t.app.close();
+		}
+		t.db.$client.close();
+	}, 20_000);
+
+	test("feature on: a database is copied by the app's own timer", async () => {
+		const t = await boot(["home", "notes"]);
+		try {
+			const res = await t.app.inject({
+				method: "POST",
+				url: "/trpc/notes.db.create",
+				headers: {
+					cookie: t.cookie,
+					origin: ORIGIN,
+					"x-neo-csrf": t.csrf,
+					"content-type": "application/json",
+				},
+				payload: { parentId: null, title: "Jobs", template: "empty" },
+			});
+			const { id } = res.json().result.data as { id: string };
+			const file = join(notesDir, ".databases", `${id}.json`);
+			// nothing asks for a pass: the writer's timer looks every five seconds
+			await vi.waitFor(() => expect(existsSync(file)).toBe(true), {
+				timeout: 30_000,
+				interval: 100,
+			});
+		} finally {
+			await t.app.close();
+		}
+		t.db.$client.close();
+	}, 40_000);
 
 	test("feature off: no file routes, no copy, whatever the caller sends", async () => {
 		const t = await boot(["home"]);

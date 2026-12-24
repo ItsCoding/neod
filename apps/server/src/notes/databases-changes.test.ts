@@ -4,6 +4,7 @@ import type { DbCommand } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { cid, entry, MINUTE, nid, setup } from "../../test/notes-databases.js";
 import { appOfProcedure, kindOfProcedure } from "../access/map.js";
+import { createDbChanges } from "./db-changes.js";
 
 const DAY = 24 * 60 * MINUTE;
 
@@ -115,6 +116,64 @@ describe("the changes of an entry", () => {
 		}
 		expect(t.count("note_entry_change")).toBe(200);
 		expect((await t.lines()).at(-1)).toEqual([t.note, "v208", "v209"]);
+	});
+
+	test("of one entry hold at most 256 KB of values, the oldest going first", async () => {
+		const t = await one();
+		const long = (c: string) => c.repeat(20_000);
+		const size = () =>
+			t.db.$client
+				.prepare(
+					"select sum(length(cast(what as blob))) from note_entry_change",
+				)
+				.pluck()
+				.get() as number;
+		for (let i = 0; i < 20; i++) {
+			t.app.clock.now += 11 * MINUTE;
+			await t.set(long(String.fromCharCode(97 + i)));
+		}
+		expect(size()).toBeLessThanOrEqual(256 * 1024);
+		// a line holds the value before and after: six of them fit
+		const lines = await t.lines();
+		expect(lines).toHaveLength(6);
+		expect(lines.at(-1)).toEqual([t.note, long("s"), long("t")]);
+		expect(lines[0]).toEqual([t.note, long("n"), long("o")]);
+	});
+
+	test("keep the newest line, however large it is", async () => {
+		const t = await one();
+		// more than a device can send; a later limit, or a longer value, must not empty the list
+		const lists = createDbChanges({ db: t.db, clock: () => t.app.clock.now });
+		const write = (after: string) =>
+			lists.record(
+				t.id,
+				[{ entry: t.entryId, field: t.note, before: null, after }],
+				"",
+				false,
+			);
+		write("small");
+		write("z".repeat(300_000));
+		expect(t.count("note_entry_change")).toBe(1);
+		expect(lists.list(t.id, t.entryId)[0]?.after).toHaveLength(300_000);
+		write("after");
+		expect(lists.list(t.id, t.entryId).map((l) => l.after)).toEqual(["after"]);
+	});
+
+	test("also when typing makes one line grow", async () => {
+		const t = await one();
+		for (let i = 0; i < 7; i++) {
+			t.app.clock.now += 11 * MINUTE;
+			await t.set(String.fromCharCode(97 + i).repeat(20_000));
+		}
+		t.app.clock.now += 11 * MINUTE;
+		await t.set("x");
+		await t.set("\u20ac".repeat(20_000));
+		const bytes = t.db.$client
+			.prepare("select sum(length(cast(what as blob))) from note_entry_change")
+			.pluck()
+			.get() as number;
+		expect(bytes).toBeLessThanOrEqual(256 * 1024);
+		expect((await t.lines()).at(-1)?.[2]).toBe("\u20ac".repeat(20_000));
 	});
 
 	test("go after a year, and not at once when the clock jumps", async () => {

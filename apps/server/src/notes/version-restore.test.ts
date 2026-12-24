@@ -9,6 +9,7 @@ import { startApp } from "../../test/notes-today.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import type { NotesLive } from "./events.js";
+import { matchBlocks } from "./version-match.js";
 import { replaceBlocks, restoreVersion } from "./version-restore.js";
 import { canonicalContent, createNoteVersions } from "./versions.js";
 
@@ -316,6 +317,113 @@ describe("text typed during a restore stays", () => {
 			"typed call a plumber for that sink",
 		]);
 	});
+
+	test("an id that many blocks have says nothing about which is which", () => {
+		const same = (text: string) => p(text, { id: "one" });
+		const version = [
+			same("Groceries"),
+			same("milk and eggs"),
+			same("call the plumber"),
+			same("end"),
+		];
+		const page = pageWith([
+			same("Groceries"),
+			same("a line added since"),
+			same("milk and oat eggs"),
+			same("call the plumber today"),
+			same("end"),
+		]);
+		at(page.device, 3).insert(0, "typed ");
+		page.restore(version);
+		page.merge();
+		expect(texts(page.server)[2]).toBe("typed call the plumber");
+	});
+
+	test("an id does not put a block onto an empty line that has it too", () => {
+		const page = pageWith([
+			p("", { id: "a" }),
+			p("milk and fresh eggs", { id: "b" }),
+		]);
+		at(page.device, 1).insert(0, "typed ");
+		page.restore([p("milk and eggs", { id: "a" })]);
+		page.merge();
+		expect(texts(page.server)).toEqual(["typed milk and eggs"]);
+	});
+
+	test("a link the version has keeps its text when a link before it goes", () => {
+		const a = link("https://example.com/a", "first");
+		const b = link("https://example.com/b", "second");
+		const page = pageWith([el("p", [t("see "), a, t(" and "), b])]);
+		at(page.device, 0, 1).insert(3, "typed");
+		page.restore([el("p", [t("only "), b, t(" now")])]);
+		page.merge();
+		expect(texts(page.server)[0]).toContain("typed");
+	});
+
+	test.each([
+		[
+			"2,100 blocks, with 200 added at the top and one at the end",
+			2100,
+			(now: Node[]) => [
+				...Array.from({ length: 200 }, (_, i) => p(`added at the top ${i}`)),
+				...now,
+				p("added at the end"),
+			],
+		],
+		[
+			"300 reworded and 500 added lines",
+			300,
+			(now: Node[]) => [
+				...Array.from({ length: 500 }, (_, i) => p(`fresh${i} new${i}`)),
+				...now.map((_, i) => p(`line${i} about thing${i} once more`)),
+			],
+		],
+	])("%s", (_name, count, edit) => {
+		const version = Array.from({ length: count }, (_, i) =>
+			p(`line${i} about thing${i}`),
+		);
+		const now = edit(version);
+		const page = pageWith(now);
+		const added = now.length - count;
+		const types = (
+			contentOf(page.device).toDelta() as { insert: Y.XmlText }[]
+		).map((op) => op.insert);
+		// every line the version has, where it is on the page now
+		const first = texts(page.device).findIndex((x) => x.startsWith("line0 "));
+		expect(first).toBeLessThanOrEqual(added);
+		page.device.transact(() => {
+			for (let i = 0; i < count; i += 1)
+				types[first + i]?.insert(0, `typed${i} `);
+		});
+		page.restore(version);
+		page.merge();
+		expect(texts(page.server)).toEqual(
+			version.map((block, i) => `typed${i} ${textOf(block)}`),
+		);
+	});
+});
+
+describe("a very long block", () => {
+	test("is put in anew, not compared character by character", () => {
+		const long = (end: string) => p(`${"some words ".repeat(50_000)}${end}`);
+		const page = pageWith([long("new"), p("short, new")]);
+		const [first, second] = [at(page.server, 0), at(page.server, 1)];
+		page.restore([long("old"), p("short, old")]);
+		page.merge();
+		expect(at(page.server, 0)).not.toBe(first);
+		expect(at(page.server, 1)).toBe(second);
+		expect(texts(page.server)).toEqual([textOf(long("old")), "short, old"]);
+	});
+
+	test("500 long paragraphs that start the same are matched soon", () => {
+		const start = "the same words at the start of every paragraph ".repeat(85);
+		const list = (end: string) =>
+			Array.from({ length: 500 }, (_, i) => p(`${start}${end}${i}`));
+		const [now, then] = [list("new"), list("old")];
+		const began = performance.now();
+		matchBlocks(now, then);
+		expect(performance.now() - began).toBeLessThan(3000);
+	}, 60_000);
 });
 
 describe("a restore on the app", () => {
@@ -347,7 +455,17 @@ describe("a restore on the app", () => {
 				reason: "edit",
 				json: canonicalContent(blocks),
 			});
-		return { versions, live, noteId, keep };
+		/** The page as the store has it. */
+		const stored = () => {
+			const doc = new Y.Doc();
+			const saved = running.store.loadDoc(noteId);
+			if (saved.snapshot) Y.applyUpdate(doc, saved.snapshot);
+			for (const update of saved.updates) Y.applyUpdate(doc, update.bytes);
+			return doc;
+		};
+		const clients = () =>
+			Y.decodeStateVector(Y.encodeStateVector(stored())).size;
+		return { versions, live, noteId, keep, stored, clients, running };
 	}
 
 	test("the change is made once, also when its size is checked", async () => {
@@ -360,6 +478,57 @@ describe("a restore on the app", () => {
 			);
 		});
 		expect(made).toBe(1);
+	});
+
+	test("restores add one writer to the page, not one each", async () => {
+		const env = await app();
+		const one = env.keep([p("one")]);
+		const two = env.keep([p("two")]);
+		for (const id of [one, two, one, two, one])
+			restoreVersion(env.versions, env.live, id, env.noteId, "");
+		expect(env.clients()).toBe(1);
+		expect(texts(env.stored())).toEqual(["one"]);
+	});
+
+	test("after a change that could not be saved the next one is made right", async () => {
+		const env = await app();
+		const one = env.keep([p("one")]);
+		const two = env.keep([p("two, longer")]);
+		restoreVersion(env.versions, env.live, one, env.noteId, "");
+		const save = vi
+			.spyOn(env.running.store, "appendUpdate")
+			.mockImplementationOnce(() => {
+				throw new Error("disk full");
+			});
+		expect(() =>
+			restoreVersion(env.versions, env.live, two, env.noteId, ""),
+		).toThrow();
+		save.mockRestore();
+		restoreVersion(env.versions, env.live, two, env.noteId, "");
+		expect(texts(env.stored())).toEqual(["two, longer"]);
+		expect(env.clients()).toBe(1);
+	});
+
+	test("onto a page nested too deeply says so and changes nothing", async () => {
+		const env = await app();
+		const id = env.keep([p("back again")]);
+		let node: Node = t("deep");
+		for (let i = 0; i < 140; i += 1) node = el("p", [node]);
+		env.live.edit(env.noteId, null, (content) =>
+			content.applyDelta(slateNodesToInsertDelta([node] as never) as never),
+		);
+		const state = () => Y.encodeStateVector(env.stored());
+		const before = state();
+		expect(() =>
+			restoreVersion(env.versions, env.live, id, env.noteId, ""),
+		).toThrow(
+			expect.objectContaining({
+				code: "INVALID",
+				message:
+					"This page is nested too deeply, so no version of it can be kept.",
+			}),
+		);
+		expect(state()).toEqual(before);
 	});
 
 	test("onto an empty page keeps no blank version and offers no undo", async () => {

@@ -335,10 +335,13 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			return true;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") mapFsError(error);
-			if (!isSameStorage(storage, await deps.root().catch(() => null)))
+			const now = await deps.root().catch(() => null);
+			if (!isSameStorage(storage, now))
 				throw new AttachmentFailure(
 					409,
-					"The notes storage changed; try again",
+					// a storage that is only away says so itself
+					(now?.kind === "down" && now.warning) ||
+						"The notes storage changed; try again",
 				);
 			return false;
 		}

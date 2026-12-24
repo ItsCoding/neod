@@ -7,6 +7,7 @@ import {
 	versionWhen,
 	versionWhenInText,
 	withFreshIds,
+	withoutIds,
 } from "./model";
 
 const at = (day: number, hour: number, minute = 0, month = 11) =>
@@ -162,5 +163,16 @@ describe("a version's time inside a sentence", () => {
 		expect(versionWhenInText(at(24, 13, 40), NOW)).toMatch(/^today, \d/);
 		expect(versionWhenInText(at(23, 13, 40), NOW)).toMatch(/^yesterday, \d/);
 		expect(versionWhenInText(at(3, 9), NOW)).toMatch(/3.*, \d/);
+	});
+});
+
+describe("withoutIds", () => {
+	it("leaves out every id, also the one a paste left behind", () => {
+		const block = (ids: object) => ({
+			type: "p",
+			...ids,
+			children: [{ type: "a", ...ids, children: [{ text: "x" }] }],
+		});
+		expect(withoutIds([block({ id: "a", _id: "b" })])).toEqual([block({})]);
 	});
 });

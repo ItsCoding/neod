@@ -43,10 +43,10 @@ A version is always the page as it was **before** a change:
 
 - while you edit, before the first change and then once every 10 minutes (a page whose content is longer than 8 MiB: at most once an hour);
 - before a large deletion: a quarter of the page's text (at least 200 characters), 2000 characters, or 10 blocks;
-- before the Assistant changes the page;
+- before the Assistant removes or replaces something; what it only adds counts as an ordinary edit;
 - before a restore.
 
-A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing.
+A page with nothing on it is no version, and a state that is already the newest version is not kept twice. Opening or reading a page keeps nothing. (Opening a page that does not end with a paragraph adds one, as before, and that is an edit like any other.)
 
 ### In the history
 
@@ -58,10 +58,15 @@ The list is grouped into Today, Yesterday, the ones you kept by a name, and olde
 
 What another device had already sent when the restore happens is part of the page at that moment: it goes back with the rest, and is in the "Before a restore" version. What is typed into ordinary text (paragraphs, headings, lists, links in them) and arrives afterwards stays on the page, also from a device that was offline, though it may stand at an odd spot where the restore changed the words around it. What is typed at that moment, or offline before it arrives, can be lost only here:
 
-- in a table, a code block, columns, or a quote of several paragraphs that the restore changes;
-- in a block that the restored version does not have, has in another place, or has as another kind of block (a picture or a table instead of text);
+- in a table, a code block, columns, or a quote of several paragraphs that the restore changes or removes;
+- in a line or block that the restored version does not have (one added since, also an empty line you start to write on), or has as another kind of block (a picture or a table instead of text);
+- in a line that the restored version has in another place: one that was moved, or that another block was moved past;
+- in one of two lines that the restored version has as one (a line split since);
+- in a line rewritten so much that its words no longer show which one it was, where lines were also added, removed or moved around it;
+- in one of several lines that read the same, when the restored version has fewer of them;
 - in a link that the restored version does not have;
-- in the caption of a picture or in an equation that the restore changes.
+- in the caption of a picture or in an equation that the restore changes;
+- in a paragraph of more than 500,000 characters that the restore changes.
 
 ### How long they stay
 
@@ -77,6 +82,7 @@ Notes settings (the gear) > Versions sets the four numbers (how often while you 
 | Attachments | `<storage>/files/<random>.<ext>` |
 | Versions of pages | neod's database on the host, with copies in `<storage>/.versions/` |
 | A lossless backup of every page | `<storage>/<folders>/<title>.json`, one way (database to files) |
+| Databases | neod's database on the host, with a copy of each in `<storage>/.databases/` |
 
 `<storage>` is `<NAS share>/neo-notes` when you have chosen a share, otherwise the host's `/var/lib/neo/notes` (`NEO_NOTES_DIR`), and the status line under the page says which, with a warning for the local disk.
 
@@ -84,11 +90,11 @@ Versions are also copied to `.versions/` in the Notes folder, one compressed JSO
 
 **Choosing the NAS share:** Notes settings (the gear) > Storage. The list holds the shares that are set up for Docker in Disk > NAS shares and writable; "This machine's data directory" is the other choice. It needs your password (a recent login). Attachments already stored are **not** moved: the choice is refused while any page has an attachment, so choose the share before you attach files (or delete the attachments first). The backup needs no move, it is written anew to the new place. A chosen share that is not mounted never turns into a folder on the host's disk: uploads fail with the reason and the copies wait until the share is back.
 
-So that a NAS can sleep, the backup leaves the share alone while no note or attachment waits to be written or deleted, apart from one look at every page after neod starts and the daily look below. While Notes is in front, its status line asks the share for its free space every 30 seconds. The attachments of a page deleted for good are deleted with it; if they cannot be deleted, the page stays in the Trash. Once a day neod looks for files in `files/` that its database does not know (left over by a crash, or written before the database was lost or restored from an older copy): it moves them to `.orphaned/<timestamp>/files/` and never deletes them. What an interrupted upload or write left in `.tmp/` is deleted (a whole copy of a page the database does not know is moved to `.orphaned/` instead). An attachment you only remove from the text of a page is kept until the page is deleted for good.
+So that a NAS can sleep, the backup leaves the share alone while no note or attachment waits to be written or deleted, apart from one look at every page after neod starts and the daily look below. While Notes is in front, its status line asks the share for its free space every 30 seconds. The attachments of a page deleted for good are deleted with it; if they cannot be deleted, the page stays in the Trash. Once a day neod looks for files in `files/` that its database does not know (left over by a crash, or written before the database was lost or restored from an older copy): it moves them to `.orphaned/<timestamp>/files/` and never deletes them. What an interrupted upload or write left in `.tmp/` is deleted (a whole copy that may be the only one of its kind is moved to `.orphaned/` instead: newer than the database has, of a page it does not know, or written by a newer neod). An attachment you only remove from the text of a page is kept until the page is deleted for good.
 
 ### The backup (JSON)
 
-Every page is written to a `.json` file about five seconds after the last edit (at most a minute after the first), and everything is looked at again after neod starts. Folders become folders, the file is the page title. The file holds the page exactly as the editor has it (the Plate node tree: colours, highlight, font size, alignment, callouts, toggles, columns, tables, code blocks, links, pictures and anything the editor learns later, nothing is converted or dropped), plus the title, the folders above the page, the tags, the dates, and the list of attachments it links to (id, name, stored name under `files/`). It is plain JSON (`"format": "neo-notes-page"`, `"version": 1`), so it can be read, searched and processed with any tool. Trashed pages are moved under `.trash/`. Titles that collide get ` (2)`; a top-level folder called `files` is written as `files (notes)`. The file `.neo-backup-manifest.json` in the same folder remembers which file belongs to which page: leave it alone, apart from its own unfinished files in `.tmp/` neod deletes only files it lists. If that file is there but cannot be read (a share that answers badly), or is damaged or half-written, the backup stops and writes nothing until it can be read; only a missing file counts as an empty list. If it stays that way, move the file away: neod then writes a new list and deletes nothing. On a share, rename it in Files (it is in the share's `neo-notes` folder; turn on "Show hidden files"). Without a share the folder is `/var/lib/neo/notes`, which Files does not open: in a root shell on the machine, `mv /var/lib/neo/notes/.neo-backup-manifest.json /var/lib/neo/notes/manifest.damaged`. A file at the place of a page that differs from the page goes to `.orphaned/`, and copies of pages deleted or moved before stay where they are until you remove them. The status line shows when the backup last worked or what is failing.
+Every page is written to a `.json` file about five seconds after the last edit (at most a minute after the first), and everything is looked at again after neod starts. Folders become folders, the file is the page title. The file holds the page exactly as the editor has it (the Plate node tree: colours, highlight, font size, alignment, callouts, toggles, columns, tables, code blocks, links, pictures and anything the editor learns later, nothing is converted or dropped), plus the title, the folders above the page, the tags, the dates, and the list of attachments it links to (id, name, stored name under `files/`). It is plain JSON (`"format": "neo-notes-page"`, `"version": 1`), so it can be read, searched and processed with any tool. Trashed pages are moved under `.trash/`. Titles that collide get ` (2)`; a top-level folder called `files` is written as `files (notes)`. The file `.neo-backup-manifest.json` in the same folder remembers which file belongs to which page: leave it alone, apart from its own unfinished files in `.tmp/` neod deletes only files it lists. If that file is there but cannot be read (a share that answers badly), or is damaged or half-written, the backup stops and writes nothing until it can be read; only a missing file counts as an empty list. If it stays that way, move the file away: neod then writes a new list and deletes nothing. On a share, rename it in Files (it is in the share's `neo-notes` folder; turn on "Show hidden files"). Without a share the folder is `/var/lib/neo/notes`, which Files does not open: in a root shell on the machine, `mv /var/lib/neo/notes/.neo-backup-manifest.json /var/lib/neo/notes/manifest.damaged`. A file at the place of a page that differs from the page goes to `.orphaned/`, and copies of pages deleted or moved before stay where they are until you remove them. The status line shows when the backup last worked or what is failing. When it has not got through for 30 minutes, Home lists it too, until a run works again.
 
 **A share that hangs.** Every file call of the backup has a time limit. When one passes it, neod asks the share once whether it still answers. If not, the run ends ("The NAS share is not answering"; without a share it says the disk with the notes) and the pages wait for a later run. If it does, only that page failed: the others go on, and it goes after them next time. A call that has not come back holds its page and files until it does, and at three such calls the backup waits until one is back, so a hung share cannot stall the rest of neod. A page file that was being moved when this happened is set aside in `.orphaned/<timestamp>/` by a later run, never deleted.
 
@@ -96,9 +102,19 @@ The backup is for keeping safe (the NAS has its own snapshots and backups) and f
 
 **Restoring from the backup** (the database lost, or a page deleted for good): the text is in the `content` array of the `.json` file; there is no import button yet. The file is valid JSON and every other field is described above, so a script can recreate pages from it, and the attachments are the files named in the `files` list: in `files/`, or in `.orphaned/<timestamp>/files/` if neod has set them aside since.
 
+### The copy of each database
+
+A database is written to `<storage>/.databases/<database id>.json` (plain JSON, `"format": "neo-notes-database"`, `"version": 1`): title, folders above it, tags, dates, whether it is in the Trash, the columns and views, every entry with its values (also deleted entries, with the date of deletion, and values of columns deleted since), the id of each entry's page and the list of files in cells (stored under `files/`). Columns that were kept in the database's history go to `<database id>.history.json.gz` beside it. The name is the id, so renaming or moving a database never moves a file. It is written about five seconds after a change (at most a minute after the first), looked at once after neod starts, and the storage is left alone while nothing changes. The status line says when it fails.
+
+The pages of entries are ordinary pages and are in the page backup, in a folder named after the database. The `.json` of the database's own page is empty.
+
+**Not in these files:** the list of changes of single entries (it is only in neod's own backup). **There is no import yet:** neod cannot read these files back into a database.
+
+A database in the Trash keeps its files, marked as trashed; deleting it for good removes both. neod only writes over or removes a file it knows it wrote. Anything else there (changed by hand, from another database, or newer than a database restored from an older copy) is moved to `.orphaned/<timestamp>/.databases/`.
+
 ## Between versions of neod
 
-A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database.
+A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. Its "delete forever" also still removes pictures and files that other pages or versions use. A neod without databases shows one as an empty page and leaves `.databases/` alone: the files stay as they were until the newer neod runs again.
 
 ## What it does not do
 

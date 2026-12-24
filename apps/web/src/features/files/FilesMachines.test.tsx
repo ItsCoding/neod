@@ -44,7 +44,7 @@ import { exportRefusal } from "./machines/MachineDiskPlace";
 import { focusRowNext, takeRowFocus } from "./machines/queries";
 import { machineQuestion } from "./outside";
 import { downloadUrl, previewUrl } from "./paths";
-import { isRefusal } from "./server-heard";
+import { type Heard, noteAnswered, noteRefusal } from "./server-heard";
 import { FilesTargetProvider } from "./target";
 import { registerTerminalCd } from "./terminal-bridge";
 import { createFakeFs } from "./test-fixtures";
@@ -1614,9 +1614,228 @@ describe("what the review of the screens asked for", () => {
 		expect(web.textContent?.includes("Not responding")).toBe(marked);
 	});
 
-	it("an upload refused by neod itself is no silence either", () => {
-		expect(isRefusal(new UploadError("vault off", 503, "NEOD"))).toBe(false);
-		expect(isRefusal(new UploadError("no answer", 503))).toBe(true);
+	it("an upload refused by neod itself holds the queue, and is no silence", () => {
+		const heard: Heard = { refusals: 0, message: "", down: false };
+		noteRefusal(heard, new UploadError("vault off", 503, "NEOD"), "seen");
+		expect([heard.refusals, heard.at]).toEqual([1, undefined]);
+		noteRefusal(heard, new UploadError("no answer", 503), "seen");
+		expect([heard.refusals, heard.at]).toEqual([2, "seen"]);
+		// a silence that was answered since does not come back with neod's next word
+		noteAnswered(heard);
+		noteRefusal(heard, new UploadError("vault off", 503, "NEOD"), "seen");
+		expect(heard.at).toBeUndefined();
+	});
+
+	it("a machine neod refuses by itself holds the upload queue: one try for all, and no mark", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openMachine();
+		api.stat.mockRejectedValue(unavailable(true));
+		await user.upload(
+			within(frame).getByTestId("fb-picker"),
+			Array.from({ length: 6 }, (_, i) => new File(["x"], `up-${i}.txt`)),
+		);
+		const tray = await within(frame).findByRole("region", { name: "Uploads" });
+		await waitFor(() =>
+			expect(within(tray).getAllByText(/cannot be listed now/)).not.toEqual([]),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		// the two that were on their way
+		expect(api.stat).toHaveBeenCalledTimes(2);
+		expect(
+			within(await group(frame)).getByRole("button", { name: /^vm-web/ })
+				.textContent,
+		).not.toContain("Not responding");
+	});
+
+	it("'Refresh' reads the unfolded folders of the tree again too", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openMachine();
+		const tree = within(frame).getByRole("tree", { name: "Folders" });
+		await user.click(within(tree).getByRole("button", { name: "Expand /" }));
+		await within(tree).findByRole("treeitem", { name: /etc/ });
+		const paths = () =>
+			[
+				...new Set(
+					api.list.mock.calls.map(([i]) => (i as { path: string }).path),
+				),
+			].sort();
+		await waitFor(() => expect(paths()).toEqual(["/", "/home", DEV]));
+		const list = api.list.getMockImplementation() as NonNullable<
+			ReturnType<typeof api.list.getMockImplementation>
+		>;
+		// a machine takes so many calls at once and refuses the rest: here one
+		let running = 0;
+		const answered = new Set<string>();
+		api.list.mockImplementation(async (input: { path: string } & Where) => {
+			if (running > 0)
+				throw trpcError("vm-web is busy; try again in a moment", "UNAVAILABLE");
+			running += 1;
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			running -= 1;
+			answered.add(input.path);
+			return list(input);
+		});
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await waitFor(
+			() => expect([...answered].sort()).toEqual(["/", "/home", DEV]),
+			{ timeout: 4000 },
+		);
+		expect(within(frame).queryByText(/is busy/)).toBeNull();
+	});
+
+	/** A machine's files with the tree unfolded from `/` to the folder on screen. */
+	const unfolded = async () => {
+		const user = userEvent.setup();
+		const opened = await openMachine();
+		const tree = within(opened.frame).getByRole("tree", { name: "Folders" });
+		await user.click(within(tree).getByRole("button", { name: "Expand /" }));
+		await within(tree).findByRole("treeitem", { name: /etc/ });
+		await waitFor(() =>
+			expect(
+				new Set(api.list.mock.calls.map(([i]) => (i as { path: string }).path)),
+			).toEqual(new Set(["/", "/home", DEV])),
+		);
+		api.list.mockClear();
+		return { ...opened, user };
+	};
+	const pause = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
+
+	it("'Refresh' of a machine that refuses asks it once, however many folders are unfolded", async () => {
+		const { frame, user } = await unfolded();
+		api.list.mockRejectedValue(unavailable(true));
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await waitFor(() => expect(api.list).toHaveBeenCalled());
+		await pause();
+		expect(api.list).toHaveBeenCalledTimes(1);
+	});
+
+	it("a folder neod was too busy to list is not asked again once the machine refused", async () => {
+		const { frame, user } = await unfolded();
+		const list = api.list.getMockImplementation() as NonNullable<
+			ReturnType<typeof api.list.getMockImplementation>
+		>;
+		api.list.mockImplementation(async (input: { path: string } & Where) => {
+			if (input.path === "/")
+				throw trpcError("vm-web is busy; try again in a moment", "UNAVAILABLE");
+			if (input.path === "/home") {
+				await pause(20);
+				throw unavailable(true);
+			}
+			return list(input);
+		});
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await pause(1300);
+		expect(
+			api.list.mock.calls.filter(([i]) => (i as { path: string }).path === "/"),
+		).toHaveLength(1);
+	});
+
+	it("a folder unfolded while the machine refuses says that it was not read", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openMachine();
+		const tree = within(frame).getByRole("tree", { name: "Folders" });
+		api.list.mockRejectedValue(unavailable(true));
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await within(frame).findAllByText(/cannot be listed now/);
+		await user.click(within(tree).getByRole("button", { name: "Expand /" }));
+		expect(await within(tree).findByText("Not read yet")).toBeTruthy();
+	});
+
+	it("'Refresh' goes no further when a busy listing gave up because the machine is down", async () => {
+		// with the tree unfolded there are other folders that could be asked
+		const { frame, user } = await unfolded();
+		// an upload that is refused: the machine is down, the folder on screen is not asked by it
+		api.stat.mockRejectedValue(unavailable(true));
+		await user.upload(
+			within(frame).getByTestId("fb-picker"),
+			new File(["x"], "up.txt"),
+		);
+		await within(frame).findAllByText(/cannot be listed now/);
+		api.list.mockClear();
+		api.list.mockRejectedValue(
+			trpcError("vm-web is busy; try again in a moment", "UNAVAILABLE"),
+		);
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		// longer than the wait between two tries of a busy call
+		await pause(1300);
+		expect(
+			new Set(api.list.mock.calls.map(([i]) => (i as { path: string }).path)),
+		).toEqual(new Set([DEV]));
+	});
+
+	it("another account seen when the tab comes back: one folder is asked first", async () => {
+		await unfolded();
+		api.list.mockRejectedValue(unavailable(true));
+		api.access.mockResolvedValue({ enrolled: true, user: "ops", tmux: true });
+		act(() => {
+			focusManager.setFocused(false);
+			focusManager.setFocused(true);
+		});
+		await waitFor(() => expect(api.list).toHaveBeenCalled());
+		await pause();
+		expect(api.list).toHaveBeenCalledTimes(1);
+	});
+
+	it("the page of a machine that cannot be reached says what kind of failure it was", async () => {
+		api.machine.mockResolvedValue(
+			view({
+				state: "unreachable",
+				text: "Connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
+			}),
+		);
+		const { frame } = await open();
+		await within(frame).findByText(/^Connection refused\. Check that/);
+	});
+
+	it("access set up anew with another account while files are open: Home is read as that account", async () => {
+		const { frame, queryClient } = await openMachine();
+		const before = api.home.getMockImplementation() as NonNullable<
+			ReturnType<typeof api.home.getMockImplementation>
+		>;
+		fake.nodes.set("/home/ops", { type: "dir" });
+		api.home.mockImplementation(async (where?: Where) => ({
+			...(await before(where)),
+			home: "/home/ops",
+			user: "ops",
+		}));
+		act(() => {
+			queryClient.setQueryData(["machines", "terminal", "vm-web"], {
+				enrolled: true,
+				user: "ops",
+				tmux: true,
+			});
+		});
+		await waitFor(() =>
+			expect(
+				api.list.mock.calls.map(([i]) => (i as { path: string }).path),
+			).toContain("/home/ops"),
+		);
+		expect((await banner(frame)).textContent).toContain("ops@");
+		// the machine was not asked for its state again
+		expect(api.machine).toHaveBeenCalledTimes(1);
+	});
+
+	it("access set up on another device is seen within the app's 30 s of stale time too", async () => {
+		api.access.mockResolvedValue({ enrolled: false, user: null, tmux: null });
+		api.machine.mockResolvedValue(view({ state: "setup" }));
+		const rendered = renderNative("/files?target=vm-web", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		// as the app has it (main.tsx)
+		rendered.queryClient.setDefaultOptions({
+			queries: { retry: false, staleTime: 30_000 },
+		});
+		const frame = await frameOf();
+		await within(frame).findByRole("heading", { level: 3 });
+		await waitFor(() => expect(api.access).toHaveBeenCalled());
+		api.access.mockResolvedValue({ enrolled: true, user: "dev", tmux: true });
+		api.machine.mockResolvedValue(view());
+		act(() => {
+			focusManager.setFocused(false);
+			focusManager.setFocused(true);
+		});
+		await within(frame).findByRole("row", { name: "deploy.sh" });
 	});
 
 	it("the focus kept for a row is for one window, and dropped where the list is folded", async () => {

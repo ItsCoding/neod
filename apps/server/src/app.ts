@@ -243,6 +243,7 @@ import { createMedia } from "./media/wiring.js";
 import { MetricsService } from "./metrics/service.js";
 import { createNetflows } from "./netflows/wiring.js";
 import { registerNotesFiles } from "./notes/attachments-route.js";
+import { notesBackupAttention } from "./notes/attention.js";
 import { createNotesBindControl } from "./notes/bind.js";
 import { createNoteDatabases } from "./notes/databases.js";
 import {
@@ -288,7 +289,7 @@ import {
 	ProxyIpam,
 	releaseAddressesOnDelete,
 } from "./stacks/ipam.js";
-import { StackMounts } from "./stacks/mounts.js";
+import { composeViewOf, StackMounts } from "./stacks/mounts.js";
 import { createNasGate, type NasStorage, nfsVolumeSpec } from "./stacks/nas.js";
 import { NasWanted, NasWatch } from "./stacks/nas-watch.js";
 import { policyFrom } from "./stacks/risk.js";
@@ -1143,15 +1144,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			docker: deps.host.docker,
 			storage: nasStorage,
 			volumes: () => docker.volumes.list(),
-			composeView: async (name) => {
-				const detail = await stacks.get(name);
-				return detail
-					? {
-							services: detail.services.map((s) => s.name),
-							mounts: detail.services.flatMap((s) => s.mounts),
-						}
-					: null;
-			},
+			composeView: composeViewOf(stacks),
 			composeText: (row) => stacks.composeText(row),
 			projectsRoot: stacks.roots.projects,
 			overrideText: (row) => {
@@ -1167,7 +1160,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const gates = new StorageGates();
 		gates.register("nas", createNasGate(nasStorage));
 		stackStorageGate = async (row) => {
-			const wanted = gates.depsOf(await mounts.pathsOf(row));
+			const wanted = await mounts.depsOf(row, gates);
 			return (await gates.firstNotReady(wanted))?.message ?? null;
 		};
 		// 2c's Disk > NAS shares refuses unmount and remove while a running stack uses the share
@@ -1187,7 +1180,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						.map((s) => ({ id: s.id, name: s.name })),
 				depsOf: async (id) => {
 					const row = stacks.store.byId(id);
-					return row ? gates.depsOf(await mounts.pathsOf(row)) : [];
+					return row ? mounts.depsOf(row, gates) : [];
 				},
 				containers: async (name) => {
 					const mine = (
@@ -1211,15 +1204,14 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		stacks.attachNas({
 			gates,
-			pathsOf: (row) => mounts.pathsOf(row),
+			depsOf: (row) => mounts.depsOf(row, gates),
 			refused: (row, message) => watch.refused(row.id, message),
 			stopped: (row) => wanted.clear(row.id),
 			waiting: (row) => watch.isWaiting(row.id),
 		});
 		// a deploy that succeeded is the owner asking for the stack to run
 		stacks.onDeployed(async (row) => {
-			if (gates.depsOf(await mounts.pathsOf(row)).length > 0)
-				wanted.mark(row.id);
+			if ((await mounts.depsOf(row, gates)).length > 0) wanted.mark(row.id);
 		});
 		stacks.onDeleted((row) => {
 			wanted.clear(row.id);
@@ -1275,12 +1267,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					return row?.box ? null : row;
 				},
 				layoutOf: (row) => stacks.layoutOf(row),
-				services: async (name) =>
-					(await stacks.get(name))?.services.map((s) => ({
+				services: async (name, o) =>
+					(await stacks.knownServices(name, o)).map((s) => ({
 						name: s.name,
 						image: s.image,
 						mounts: s.mounts,
-					})) ?? [],
+					})),
 				busy: (name) => stacks.busyByName().has(name),
 			},
 			volumes: () => docker.volumes.list(),
@@ -1907,7 +1899,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			caddyPort: deps.cloudflare?.caddyPort ?? tunnelPort,
 			stacks: stacks.store,
 			services: async (name) =>
-				(await stacks.get(name))?.services.map((s) => s.name) ?? [],
+				(await stacks.knownServices(name)).map((s) => s.name),
 			// the public names of machines own their target; its checks are the web address's (`assertMachineUpstream`)
 			machines:
 				machines && webAddress
@@ -2489,10 +2481,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		}
 		// Everything is looked at once after a start: unchanged notes are skipped by their hash, files that went missing come back.
 		app.addHook("onReady", async () => notesFiles.backup.scheduleAll());
+		// a backup that has not got through for a while is on Home, like the other failing backups
+		attentionSources.push(() =>
+			notesBackupAttention(notesFiles.backup, deps.clock()),
+		);
 		// The last changes are written before the storage service stops (hooks run in reverse order, this one is added later).
 		// Page versions follow the page backup into the storage.
 		app.addHook("onReady", async () => notesFiles.copies?.start());
 		app.addHook("onClose", async () => notesFiles.copies?.stop());
+		// Databases have their own copy in the same storage.
+		app.addHook("onReady", async () => notesFiles.databaseCopies?.start());
+		app.addHook("onClose", async () => notesFiles.databaseCopies?.stop());
 		const sweeper = startSweeper(notesFiles.attachments, {
 			onError: (what, error) => failed(what)(error),
 			// the records of deleted notes are kept 30 days

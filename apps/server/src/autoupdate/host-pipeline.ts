@@ -3,10 +3,13 @@ import {
 	type AptKernelUpdate,
 	type AptPackage,
 	type AptRun,
+	type KernelHold,
 	type KernelLines,
 	kernelFlavour,
+	kernelHoldText,
 	kernelReleaseOf,
 	type MachineState,
+	newerKernelNote,
 	parseKernelLines,
 	type RunStep,
 } from "@neo/shared";
@@ -81,14 +84,10 @@ export interface HostPipelineDeps {
 	/** `uname -r` of the running kernel. */
 	kernelRelease?(): string;
 	/**
-	 * A kernel in `/boot` newer than the running one that the last start did not use, or that has no initramfs
-	 * (`AptService.kernelHold`): the run then never reboots by itself, whatever asked for the reboot.
+	 * A newer kernel in `/boot` that the last start did not use or that has no initramfs, or a `/boot` that cannot be read
+	 * (`AptService.kernelHold`): the run then never reboots by itself, whatever asked for the reboot, and asks nobody to.
 	 */
-	kernelHold(): {
-		running: string;
-		newest: string;
-		incomplete: boolean;
-	} | null;
+	kernelHold(): KernelHold | null;
 	audit(action: string, target: string): void;
 }
 
@@ -140,8 +139,19 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			check.packages,
 			check.kernels,
 		);
+		// a newer kernel of the main archive is never installed here, only named
+		const newer = newerKernelNote(check.manualKernels);
 		if (total === 0)
-			return { outcome: "nothing", summary: "No updates are waiting" };
+			return {
+				outcome: "nothing",
+				summary: newer
+					? `No updates are waiting, but ${newer}`
+					: "No updates are waiting",
+			};
+		// A kernel the root side holds, said in every summary of this run with its sentence.
+		let heldKernel = kernels.find((k) => k.held !== null)?.held ?? null;
+		const heldNote = (): string =>
+			heldKernel ? `. A security kernel is held: ${heldKernel}` : "";
 
 		const classes = classifyHost(packages, {
 			scope,
@@ -157,7 +167,14 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		// installed, so no half of an update lies waiting on the disk.
 		const kernelsNow: AptKernelUpdate[] = [];
 		for (const kernel of kernels) {
-			if (!settings.allowReboot)
+			// A held one first: no permission would bring it.
+			if (kernel.held !== null)
+				waiting.push({
+					what: kernel.meta,
+					reason: "other",
+					detail: cut(kernel.held, 500),
+				});
+			else if (!settings.allowReboot)
 				waiting.push({
 					what: kernel.meta,
 					reason: "reboot",
@@ -165,12 +182,6 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 						`A security kernel (${kernelReleaseOf(kernel.image)}) waits. It runs only after a reboot and auto-update may not reboot this host, so it was not installed.`,
 						500,
 					),
-				});
-			else if (kernel.held !== null)
-				waiting.push({
-					what: kernel.meta,
-					reason: "other",
-					detail: cut(kernel.held, 500),
 				});
 			else kernelsNow.push(kernel);
 		}
@@ -188,15 +199,15 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 					),
 				};
 			// A kernel the root side refuses (no room, a hold, ...) is not a question of permission: its sentence says what it is.
-			const blocked = waiting.find((h) => h.reason === "other");
+			const asks = waiting.filter((h) => h.reason !== "other");
 			return {
 				outcome: "held",
 				summary: cut(
-					blocked && waiting.every((h) => h.reason === "other")
-						? `Nothing was installed. ${blocked.detail}`
-						: `${plural(waiting.length, "update")} wait for your permission: ${waiting
+					asks.length === 0
+						? `Nothing was installed. ${waiting[0]?.detail}`
+						: `${plural(asks.length, "update")} ${asks.length === 1 ? "waits" : "wait"} for your permission: ${asks
 								.map((h) => h.what)
-								.join(", ")}`,
+								.join(", ")}${heldNote()}`,
 				),
 			};
 		}
@@ -283,11 +294,15 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 					// What the root script found when it looked again, at the moment of the install.
 					for (const kernel of kernelsNow) {
 						if (kernelsInstalled.some((k) => k.meta === kernel.meta)) continue;
+						const why = kernelLines.held.find(
+							(h) => h.meta === kernel.meta,
+						)?.reason;
+						heldKernel ??= why ?? null;
 						rec.held({
 							what: kernel.meta,
 							reason: "other",
 							detail: cut(
-								kernelLines.held.find((h) => h.meta === kernel.meta)?.reason ??
+								why ??
 									"The security kernel was not installed: apt no longer offered it. The next run looks again.",
 								500,
 							),
@@ -347,7 +362,7 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			return {
 				outcome: "held",
 				summary: cut(
-					`Nothing was installed: ${plural(count, "update")} ${count === 1 ? "was" : "were"} held back`,
+					`Nothing was installed: ${plural(count, "update")} ${count === 1 ? "was" : "were"} held back${heldNote()}`,
 				),
 			};
 		}
@@ -372,7 +387,7 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		const installed = (extra = ""): string =>
 			unreadKernel
 				? `Whether the security kernel was installed was not read${serviceNote}${extra}`
-				: `${what} installed${scopeNote}${backNote}${logNote}${serviceNote}${extra}`;
+				: `${what} installed${scopeNote}${backNote}${logNote}${serviceNote}${extra}${heldNote()}`;
 		const installedButFailed = (
 			what: string,
 			error: unknown,
@@ -507,6 +522,36 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			kernelPending ||
 			kernelsInstalled.length > 0;
 		if (!needed) return { outcome: "updated", summary: cut(installed()) };
+
+		/** The run ends without a reboot and without asking for one: why, and what happened to the machines. */
+		const holds = (hold: KernelHold, note = ""): PipelineResult => {
+			const { why, newest } = hold;
+			rec.held({
+				what: "Kernel",
+				reason: "other",
+				detail: cut(
+					`${kernelHoldText(hold).detail}${note ? ` ${note}` : ""}`,
+					500,
+				),
+			});
+			const because =
+				why === "unreadable"
+					? "no reboot: /boot cannot be read"
+					: why === "incomplete"
+						? `do not reboot: kernel ${newest} has no initramfs`
+						: `no reboot: the last start did not use kernel ${newest}`;
+			return {
+				outcome: "updated",
+				summary: cut(installed(`, ${because}${note ? `. ${note}` : ""}`)),
+				level: "warn",
+			};
+		};
+		// Before every way out that asks for a reboot: whatever wants one (a library, needrestart, the flag, a kernel of this
+		// run), it would start the first kernel of the boot menu. One that the last start did not use may be why the owner had to
+		// choose the older one, and one without its initramfs does not start at all. Not by itself, and nobody is asked to.
+		const hold = d.kernelHold();
+		if (hold) return holds(hold);
+
 		if (!settings.allowReboot) {
 			rec.held({
 				what: "Reboot",
@@ -543,33 +588,6 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 				summary: cut(
 					installed(", a reboot is waiting for you (unlock needed)"),
 				),
-				rebootWaiting: true,
-			};
-		}
-
-		// Whatever asked for the reboot (a library, needrestart, the flag, a kernel of this run), it would start the newest kernel
-		// in `/boot`. One that the last start did not use may be why the owner had to choose the older one: not by itself again.
-		const hold = d.kernelHold();
-		if (hold) {
-			const { running, newest, incomplete } = hold;
-			rec.held({
-				what: "Reboot",
-				reason: "other",
-				detail: cut(
-					incomplete
-						? `This computer runs kernel ${running} and the installed ${newest} has no initramfs, so it would not start and auto-update does not reboot; run sudo dpkg --configure -a or sudo update-initramfs -c -k ${newest} first.`
-						: `This computer runs kernel ${running} although ${newest} was installed before the last start, so auto-update does not reboot; try it with Reboot while you can reach the boot menu, or stay on this one until a newer kernel arrives.`,
-					500,
-				),
-			});
-			return {
-				outcome: "updated",
-				summary: cut(
-					installed(
-						`, no reboot: kernel ${newest} ${incomplete ? "is not complete" : "did not start last time"}`,
-					),
-				),
-				level: "warn",
 				rebootWaiting: true,
 			};
 		}
@@ -722,6 +740,9 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		// The machines took up to three minutes to stop: a backup or a build may have started meanwhile, and would be cut off.
 		const blockerNow = await d.rebootBlocker();
 		if (signal.aborted) return await cancelled();
+		// so may a kernel installed by hand, half done perhaps: the hold is asked again too
+		const holdNow = d.kernelHold();
+		if (holdNow) return holds(holdNow, await startAgain());
 		if (blockerNow !== null) return rebootWaits(blockerNow, await startAgain());
 
 		d.audit("autoupdate.host.reboot", "host");

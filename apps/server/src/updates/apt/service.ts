@@ -11,16 +11,23 @@ import {
 	type AptStatusView,
 	type AptUnit,
 	type AptUnitView,
+	type KernelHold,
+	kernelHoldText,
 	kernelReleaseOf,
+	kernelsBeside,
 	NeoError,
 	parseKernelLines,
 	type RebootImpact,
+	SECURITY_KERNEL_HELD,
+	SECURITY_KERNEL_HOW,
+	SECURITY_KERNEL_WAITS,
+	securityKernelNote,
 } from "@neo/shared";
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { aptRun } from "../../db/schema.js";
 import { type AptFiles, lastUnattendedRun, realAptFiles } from "./files.js";
-import { parseCheckLog, summaryOfCheck } from "./parse.js";
+import { cutText, parseCheckLog, summaryOfCheck } from "./parse.js";
 
 const KEEP_RUNS = 200;
 const MAX_LOG_CHARS = 256 * 1024;
@@ -40,6 +47,13 @@ const UNIT_OF: Record<AptRunKind, AptUnit> = {
 	"upgrade-list": "upgrade-list",
 	needrestart: "needrestart",
 	"restart-services": "restart-services",
+};
+
+/** The Home line of each reason for a kernel hold. */
+const HOLD_ITEM: Record<KernelHold["why"], string> = {
+	"not-used": "apt-old-kernel",
+	incomplete: "apt-kernel-incomplete",
+	unreadable: "apt-boot-unreadable",
 };
 
 type Row = typeof aptRun.$inferSelect;
@@ -308,7 +322,8 @@ export class AptService {
 				state: patch.state,
 				endedAt: patch.endedAt,
 				exitStatus: patch.exitStatus ?? null,
-				summary: patch.summary,
+				// `AptRun.summary` takes 200: one longer row would fail the whole history
+				summary: cutText(patch.summary, 200),
 				...(patch.log !== undefined ? { log: patch.log } : {}),
 				...(patch.result ? { result: patch.result } : {}),
 			})
@@ -369,7 +384,10 @@ export class AptService {
 	/** How many packages the last successful check listed, or null when there was none. */
 	waiting(): number | null {
 		const check = this.lastCheck();
-		return check ? check.result.packages.length : null;
+		if (!check) return null;
+		// a security kernel is only kept back by `upgrade`: it is in none of the packages
+		const { packages, kernels } = check.result;
+		return packages.length + kernelsBeside(packages, kernels).length;
 	}
 
 	// ---- operations ----
@@ -400,6 +418,7 @@ export class AptService {
 			lastCheck: check?.result ?? null,
 			lastCheckError: failedAfter,
 			reboot: this.files.rebootRequired(),
+			kernelHold: this.kernelHold(),
 			securityUpdates: {
 				...this.files.securityState(),
 				installed: this.files.unattendedInstalled(),
@@ -495,20 +514,20 @@ export class AptService {
 	}
 
 	/**
-	 * Why the host must not reboot by itself because of a kernel in `/boot` newer than the running one, or null. It was there
-	 * before this start and does not run (the last start did not use it: a reboot could start it again, and it may be the one
-	 * that does not come up), or it has no initramfs. A kernel installed since the start has not had its chance yet.
+	 * Why the host must not reboot by itself because of what is in `/boot`, or null. A newer kernel was there before this start
+	 * and does not run (the last start did not use it: a reboot could start it again, and it may be the one that does not come
+	 * up), or it has no initramfs, or `/boot` cannot be read. A kernel installed since the start has not had its chance yet.
 	 */
-	kernelHold(): {
-		running: string;
-		newest: string;
-		incomplete: boolean;
-	} | null {
+	kernelHold(): KernelHold | null {
 		const kernel = this.files.newerKernel?.() ?? null;
 		if (!kernel) return null;
-		if (kernel.complete && kernel.installedAt >= this.bootedAt()) return null;
-		const { running, newest, complete } = kernel;
-		return { running, newest, incomplete: !complete };
+		if (kernel === "unreadable")
+			return { why: "unreadable", running: this.kernelRelease(), newest: null };
+		const { running, newest } = kernel;
+		if (!kernel.complete) return { why: "incomplete", running, newest };
+		return kernel.installedAt >= this.bootedAt()
+			? null
+			: { why: "not-used", running, newest };
 	}
 
 	/**
@@ -698,7 +717,17 @@ export class AptService {
 			href: string;
 		}[] = [];
 		const reboot = this.files.rebootRequired();
-		if (reboot.required)
+		const hold = this.kernelHold();
+		const kernel = this.files.newerKernel?.() ?? null;
+		// While a reboot would be wrong (or cannot be judged) nothing here asks for one, whatever else wants it.
+		if (hold)
+			items.push({
+				id: HOLD_ITEM[hold.why],
+				level: "warn",
+				...kernelHoldText(hold),
+				href: "/settings/updates",
+			});
+		else if (reboot.required)
 			items.push({
 				id: "apt-reboot-required",
 				level: "warn",
@@ -706,19 +735,8 @@ export class AptService {
 				detail: `Updates were installed that take effect after a reboot${reboot.packages.length > 0 ? ` (${reboot.packages.slice(0, 3).join(", ")})` : ""}. Running machines and containers stop during it.`,
 				href: "/settings/updates",
 			});
-		// A newer kernel than the running one: the last start did not use it (said also beside the reboot flag: the owner should
-		// know before pressing Reboot), or it waits for its first reboot. One without its initramfs is neither.
-		const kernel = this.files.newerKernel?.() ?? null;
-		const hold = this.kernelHold();
-		if (hold && !hold.incomplete)
-			items.push({
-				id: "apt-old-kernel",
-				level: "warn",
-				title: "The old kernel is still running",
-				detail: `This computer runs kernel ${hold.running}. The newer ${hold.newest} is installed, but the last start did not use it.`,
-				href: "/settings/updates",
-			});
-		else if (kernel?.complete && !reboot.required)
+		else if (kernel && kernel !== "unreadable")
+			// a complete kernel installed since the start: it waits for its first reboot
 			items.push({
 				id: "apt-reboot-required",
 				level: "warn",
@@ -729,15 +747,43 @@ export class AptService {
 		const check = this.lastCheck();
 		const security =
 			check?.result.packages.filter((p) => p.security).length ?? 0;
-		if (check && this.o.clock() - check.at <= 7 * 86_400_000 && security > 0)
+		const securityKernel = check
+			? securityKernelNote(check.result.packages, check.result.kernels)
+			: null;
+		if (
+			check &&
+			this.o.clock() - check.at <= 7 * 86_400_000 &&
+			(security > 0 || securityKernel)
+		) {
+			const count = `${security} security update${security === 1 ? "" : "s"} waiting`;
+			// A held one is told with the script's sentence alone. Else Maintenance's Install button keeps a new kernel back,
+			// so the line says how this one gets in.
+			const held = check.result.kernels?.find((k) => k.held !== null)?.held;
+			const kernelTitle = held ? SECURITY_KERNEL_HELD : SECURITY_KERNEL_WAITS;
+			const how = held ?? SECURITY_KERNEL_HOW;
+			// a kernel updated in place is one of the packages, and auto-update may well leave that one
+			const inPlace = check.result.kernels?.some((k) =>
+				check.result?.packages.some((p) => p.name === k.meta),
+			);
+			const packages = inPlace
+				? "Install them in Maintenance."
+				: "Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).";
 			items.push({
 				id: "apt-security-updates",
 				level: "warn",
-				title: `${security} security update${security === 1 ? "" : "s"} waiting`,
-				detail:
-					"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).",
+				title: securityKernel
+					? security > 0
+						? `${count} · ${kernelTitle}`
+						: `A${kernelTitle.slice(1)}`
+					: count,
+				detail: securityKernel
+					? security > 0
+						? `${packages} ${how}`
+						: how
+					: packages,
 				href: "/maintenance",
 			});
+		}
 		return items;
 	}
 }

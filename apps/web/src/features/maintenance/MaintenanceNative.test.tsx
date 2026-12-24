@@ -1,8 +1,10 @@
 import { DEFAULT_AUTO_UPDATE } from "@neo/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { aptStatusKey } from "@/features/settings/updates/queries";
 import { renderNative } from "@/test/render-native";
+import { statusKey } from "./keys";
 import {
 	api,
 	ENROL_ROW,
@@ -35,6 +37,14 @@ async function frameOf(): Promise<HTMLElement> {
 		expect(frames).toHaveLength(1);
 		return frames[0] as HTMLElement;
 	});
+}
+/** Renders with the app's 30 s of freshness: what is cached is shown and not asked again because another part mounts. */
+function renderFresh(href: string) {
+	const view = renderNative(href, { device: "desktop", features: FEATURES });
+	view.queryClient.setDefaultOptions({
+		queries: { staleTime: 30_000, retry: false },
+	});
+	return view;
 }
 const hero = (frame: HTMLElement) =>
 	frame.querySelector<HTMLElement>("section.hero") as HTMLElement;
@@ -122,6 +132,162 @@ describe("Maintenance in a desktop window", () => {
 		// still the one Maintenance window, and the Overview is not under the screen
 		expect(document.querySelectorAll(".wm-win")).toHaveLength(1);
 		expect(within(frame).queryByTestId("mx-row-host:host")).toBeNull();
+	});
+
+	it("a security kernel, which is in none of the packages, counts in the facts and is said under them", async () => {
+		api.updates.apt.status.query.mockResolvedValue({
+			...status(),
+			lastCheck: {
+				checkedAt: Date.now(),
+				packages: [],
+				keptBack: ["linux-image-amd64"],
+				downloadBytes: 0,
+				kernels: [
+					{
+						meta: "linux-image-amd64",
+						from: "6.12.41-1",
+						to: "6.12.43-1",
+						image: "linux-image-6.12.43+deb13-amd64",
+						held: null,
+					},
+				],
+			},
+		});
+		renderNative(`/maintenance/targets/${encodeURIComponent("host:host")}`, {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		expect(
+			await within(frame).findByText(
+				"A security kernel waits (linux-image-amd64). Auto-update installs a security kernel only when the host is set to update by itself and may reboot; otherwise sudo apt upgrade installs it, and it runs after the next reboot.",
+			),
+		).toBeTruthy();
+		// it is not also said to be held back for new dependencies
+		expect(within(frame).queryByText(/held back/)).toBeNull();
+		const card = hero(frame);
+		for (const fact of ["Updates", "Security"])
+			expect(within(card).getByText(fact).parentElement?.textContent).toContain(
+				"1",
+			);
+	});
+
+	it("a held security kernel says the root script's reason and promises nothing", async () => {
+		api.updates.apt.status.query.mockResolvedValue({
+			...status(),
+			lastCheck: {
+				checkedAt: Date.now(),
+				packages: [],
+				keptBack: ["linux-image-amd64"],
+				downloadBytes: 0,
+				kernels: [
+					{
+						meta: "linux-image-amd64",
+						from: "6.12.41-1",
+						to: "6.12.43-1",
+						image: "linux-image-6.12.43+deb13-amd64",
+						held: "/boot has 20 MB free. Make room first.",
+					},
+				],
+			},
+		});
+		renderNative(`/maintenance/targets/${encodeURIComponent("host:host")}`, {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		const note = await within(frame).findByText(/A security kernel is held/);
+		expect(note.textContent).toBe(
+			"A security kernel is held (linux-image-amd64): /boot has 20 MB free. Make room first. ",
+		);
+		expect(within(frame).queryByText(/auto-update installs/i)).toBeNull();
+	});
+
+	it("a newer kernel of the main archive is not said a second time as a held-back package", async () => {
+		api.updates.apt.status.query.mockResolvedValue({
+			...status(),
+			lastCheck: {
+				checkedAt: Date.now(),
+				packages: [],
+				keptBack: ["linux-image-amd64", "mesa-vulkan-drivers"],
+				downloadBytes: 0,
+				manualKernels: [
+					{ meta: "linux-image-amd64", from: "6.12.41-1", to: "6.12.57-1" },
+				],
+			},
+		});
+		renderNative(`/maintenance/targets/${encodeURIComponent("host:host")}`, {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		const note = await within(frame).findByText(/held back/);
+		expect(note.textContent).toContain("1 package is held back");
+		expect(note.textContent).not.toContain("linux-image-amd64");
+	});
+
+	it("a Check all pressed while the first apt status is still on its way shows the finished check, not that old answer", async () => {
+		let answerFirst: (view: unknown) => void = () => {};
+		api.updates.apt.status.query.mockReturnValueOnce(
+			new Promise((resolve) => {
+				answerFirst = resolve;
+			}),
+		);
+		api.maintenance.checkAll.mutate.mockResolvedValue({ started: true });
+		const user = userEvent.setup();
+		renderFresh("/maintenance");
+		const frame = await frameOf();
+		await within(frame).findByTestId("mx-row-host:host");
+		await user.click(screen.getByRole("button", { name: "Check all" }));
+		await waitFor(() =>
+			expect(api.maintenance.status.query).toHaveBeenCalledTimes(2),
+		);
+		// asked before the check, so it knows nothing of it
+		await act(async () => answerFirst(status({ lastCheck: null })));
+		await user.click(within(frame).getByTestId("mx-row-host:host"));
+		expect(await within(frame).findByText("libssl3t64")).toBeTruthy();
+	});
+
+	it("the host's screen on its own reads the apt status again when a check has ended", async () => {
+		api.updates.apt.status.query.mockResolvedValueOnce(
+			status({ lastCheck: null }),
+		);
+		api.maintenance.status.query.mockResolvedValueOnce({
+			checking: true,
+			checkedAt: null,
+		});
+		const { queryClient } = renderFresh(
+			`/maintenance/targets/${encodeURIComponent("host:host")}`,
+		);
+		const frame = await frameOf();
+		await waitFor(() => {
+			expect(queryClient.getQueryData(aptStatusKey)).toBeDefined();
+			expect(queryClient.getQueryData(statusKey)).toBeDefined();
+		});
+		expect(within(hero(frame)).getByText("never")).toBeTruthy();
+		// the next look at the maintenance status (every 2.5 s while checking), not the apt status' idle 30 s
+		await act(() => queryClient.invalidateQueries({ queryKey: statusKey }));
+		expect(await within(frame).findByText("libssl3t64")).toBeTruthy();
+		expect(within(hero(frame)).queryByText("never")).toBeNull();
+	});
+
+	it("the Overview reads the apt status again when a check started elsewhere has ended", async () => {
+		api.maintenance.status.query.mockResolvedValueOnce({
+			checking: true,
+			checkedAt: null,
+		});
+		const { queryClient } = renderFresh("/maintenance");
+		const frame = await frameOf();
+		await within(frame).findByTestId("mx-row-host:host");
+		await waitFor(() => {
+			expect(queryClient.getQueryData(aptStatusKey)).toBeDefined();
+			expect(queryClient.getQueryData(statusKey)).toBeDefined();
+		});
+		expect(api.updates.apt.status.query).toHaveBeenCalledTimes(1);
+		await act(() => queryClient.invalidateQueries({ queryKey: statusKey }));
+		await waitFor(() =>
+			expect(api.updates.apt.status.query).toHaveBeenCalledTimes(2),
+		);
 	});
 
 	it("the hero's back link goes up to the Overview", async () => {

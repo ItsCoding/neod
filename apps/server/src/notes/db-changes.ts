@@ -15,6 +15,8 @@ import { FIRST_VERSIONS } from "./versions.js";
 /** Typing in one field by one device is one line for this long. */
 const ONE_LINE_MS = 10 * 60_000;
 const PER_ENTRY = 200;
+/** What the lines of one entry may hold together; the newest line stays also when it alone holds more. */
+const PER_ENTRY_BYTES = 256 * 1024;
 const KEPT_MS = 365 * 24 * 3_600_000;
 /** The "now" the last pruning went by (see `thinningClock`). */
 const PRUNED_KEY = "notes.db.changes.prunedAt";
@@ -66,9 +68,13 @@ export function createDbChanges(deps: {
 		"insert into note_entry_change (database_id, entry_id, at, device, what) values (?, ?, ?, ?, ?)",
 	);
 	const cap = client.prepare(
-		`delete from note_entry_change where database_id = @databaseId and entry_id = @entryId and seq <=
-			(select seq from note_entry_change where database_id = @databaseId and entry_id = @entryId
-				order by seq desc limit 1 offset ${PER_ENTRY})`,
+		// Newest first, the line just written before all others.
+		`delete from note_entry_change where seq in (
+			select seq from (
+				select seq, row_number() over newest as n, sum(length(cast(what as blob))) over newest as bytes
+					from note_entry_change where database_id = @databaseId and entry_id = @entryId
+					window newest as (order by seq = @written desc, seq desc rows unbounded preceding)
+			) where n > ${PER_ENTRY} or (n > 1 and bytes > ${PER_ENTRY_BYTES}))`,
 	);
 	const forget = client.prepare(
 		"delete from note_entry_change where database_id = ? and entry_id = ?",
@@ -96,13 +102,20 @@ export function createDbChanges(deps: {
 						!sameJson(what.before, after)
 					) {
 						merge.run(now, JSON.stringify({ ...what, after }), last.seq);
+						cap.run({ databaseId, entryId: entry, written: last.seq });
 						continue;
 					}
 				}
 				// A line that is not from typing never takes more typing into itself.
 				const what: What = { field, before, after, since: typing ? now : 0 };
-				add.run(databaseId, entry, now, device, JSON.stringify(what));
-				cap.run({ databaseId, entryId: entry });
+				const { lastInsertRowid } = add.run(
+					databaseId,
+					entry,
+					now,
+					device,
+					JSON.stringify(what),
+				);
+				cap.run({ databaseId, entryId: entry, written: lastInsertRowid });
 			}
 		},
 

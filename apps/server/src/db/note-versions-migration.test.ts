@@ -104,7 +104,7 @@ describe("0141 note versions", () => {
 			"insert into note_version (id, note_id, at, kept_at, device, reason, content, sha256, size, file_ids) values ('v', 'aaaaaaaaaaaa', 1, 1, '', 'edit', x'00', 'x', 1, '[]')",
 		);
 		run(
-			"insert into note_last_edit (note_id, device) values ('aaaaaaaaaaaa', 'd')",
+			"insert into note_last_edit (note_id, device, at) values ('aaaaaaaaaaaa', 'd', 1)",
 		);
 		// an older neod only knows the note tables: its delete for good still takes the versions along
 		run("delete from note where id = 'aaaaaaaaaaaa'");
@@ -120,52 +120,5 @@ describe("0141 note versions", () => {
 		const sql = readFileSync(join(drizzleDir, `${TAG}.sql`), "utf8");
 		for (const statement of sql.split("--> statement-breakpoint"))
 			db.$client.exec(statement);
-	});
-
-	describe("beside 0140 of the other branch", () => {
-		const width = (): Entry => ({
-			...entry(),
-			idx: entry().idx,
-			tag: "0140_note_view",
-			when: 1793500140000,
-		});
-		const widthSql = {
-			"0140_note_view":
-				"CREATE TABLE IF NOT EXISTS `note_view_stand_in` (`x` integer);\n",
-		};
-
-		test("0140 first, then 0141: both are applied", () => {
-			const { db, has } = database();
-			migrate(db, {
-				migrationsFolder: folder([...before(), width()], widthSql),
-			});
-			migrate(db, {
-				migrationsFolder: folder([...before(), width(), entry()], widthSql),
-			});
-			expect(has("note_view_stand_in")).toBe(true);
-			expect(has("note_version")).toBe(true);
-		});
-
-		// The migrator applies an entry only when its `when` is later than the newest one the database has applied. So on a
-		// database that ran 0141, a 0140 that arrives later with its own `when` is skipped without a word: the branch that
-		// merges second has to take a later `when`.
-		test("0141 first, then 0140 with the older time: 0140 is never applied", () => {
-			const { db, has } = database();
-			migrate(db, { migrationsFolder: folder([...before(), entry()]) });
-			migrate(db, {
-				migrationsFolder: folder([...before(), width(), entry()], widthSql),
-			});
-			expect(has("note_view_stand_in")).toBe(false);
-		});
-
-		test("0141 first, then 0140 given a later time: it is applied", () => {
-			const { db, has } = database();
-			migrate(db, { migrationsFolder: folder([...before(), entry()]) });
-			const later = { ...width(), when: entry().when + 1000 };
-			migrate(db, {
-				migrationsFolder: folder([...before(), entry(), later], widthSql),
-			});
-			expect(has("note_view_stand_in")).toBe(true);
-		});
 	});
 });

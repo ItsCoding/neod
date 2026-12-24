@@ -18,6 +18,7 @@ import {
 	SshServerUpdateInput,
 	SshServerUser,
 	serverFailureKind,
+	sshTrouble,
 	unreachableReason,
 } from "./ssh-servers.js";
 import { TerminalTarget } from "./terminal.js";
@@ -324,6 +325,15 @@ describe("the reason of a server that was not reached", () => {
 			"not reachable from the jump host",
 		],
 		["web-02 (fd00::12:22) cannot be reached: no route.", "no route"],
+		// the advice after the reason is not part of it
+		[
+			"web-02 (192.168.1.50:22) cannot be reached: connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
+			"connection refused",
+		],
+		[
+			"The jump host bastion cannot be reached: name not found. Check the address.",
+			"the jump host bastion: name not found",
+		],
 		["web-02 did not answer in time", "did not answer in time"],
 		// a name that holds the words: the last ones end a jump host's name, the first ones a server's
 		[
@@ -357,5 +367,27 @@ describe("the reason of a server that was not reached", () => {
 		const from = performance.now();
 		expect(unreachableReason(text)).toBeNull();
 		expect(performance.now() - from).toBeLessThan(500);
+	});
+});
+
+describe("the advice of ssh trouble", () => {
+	test("a host key type that is gone is not called a cipher problem", () => {
+		expect(
+			sshTrouble(
+				"Unable to negotiate with 192.168.1.50 port 22: no matching host key type found. Their offer: ssh-rsa",
+			),
+		).toMatchObject({
+			reason: "no matching host key type",
+			advice: expect.stringMatching(/host keys may have been changed/),
+		});
+	});
+
+	test("a refused connection names a ban list too, and no port that the sentence may not name", () => {
+		const advice = sshTrouble("connect: Connection refused")?.advice;
+		expect(advice).toContain("ban list (such as fail2ban)");
+		expect(advice).not.toContain("that port");
+		expect(sshTrouble("No route to host")?.advice).not.toContain(
+			"same network",
+		);
 	});
 });
