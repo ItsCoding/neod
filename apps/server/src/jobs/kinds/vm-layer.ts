@@ -350,7 +350,9 @@ export async function keepLayer(
 			let { result } = done;
 			if (wholly === true && lookedBefore) result = "merged";
 			else if (wholly === false && result === "merged") result = "part";
-			// whichever try saw it: when the other merge began cannot be told, and a doubtful copy is no backup
+			// whichever try saw it: when the other merge began cannot be told, and a doubtful copy is no backup.
+			// Only a collision with neod's own commit is seen: a merge finished between two tries reads as "merged". What was read is
+			// whole all the same, since the end is asked for after every disk is read.
 			if (overtaken) result = "part";
 			save({
 				phase: "ended",
