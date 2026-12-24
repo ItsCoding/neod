@@ -271,7 +271,7 @@ export class VolumeFiles {
 		if (this.#lists >= LISTS_AT_ONCE)
 			throw new NeoError(
 				"UNAVAILABLE",
-				"Several folders are being read already; try again in a moment",
+				"Several files or folders are being read already; try again in a moment",
 			);
 		this.#lists += 1;
 		try {
@@ -399,7 +399,7 @@ export class VolumeFiles {
 		if (this.#lists >= LISTS_AT_ONCE)
 			throw new NeoError(
 				"UNAVAILABLE",
-				"Several folders are being read already; try again in a moment",
+				"Several files or folders are being read already; try again in a moment",
 			);
 		this.#lists += 1;
 		let header: VolumeHeader;
