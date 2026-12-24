@@ -3,6 +3,7 @@ import {
 	NoteNode,
 	NotesDbApplyInput,
 	NotesDbCreateInput,
+	NotesDbDeletedInput,
 	NotesDbEntriesInput,
 	NotesDbEntryInput,
 	type NotesDbEvent,
@@ -61,6 +62,16 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 		named(ctx, [row])[0] as NotesDbVersionInfo;
 
 	const historyRouter = router({
+		entry: authedProcedure
+			.input(NotesDbEntryInput)
+			.query(({ ctx, input }) =>
+				named(ctx, history(ctx).entry(input.id, input.entryId)),
+			),
+
+		deleted: authedProcedure
+			.input(NotesDbDeletedInput)
+			.query(({ ctx, input }) => history(ctx).deleted(input)),
+
 		versions: authedProcedure
 			.input(NotesDbIdInput)
 			.query(({ ctx, input }) => named(ctx, history(ctx).versions(input.id))),
