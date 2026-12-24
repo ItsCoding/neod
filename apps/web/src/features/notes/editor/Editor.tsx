@@ -101,8 +101,10 @@ function CollabPlate({
 	env,
 	autoFocus,
 	onPage,
+	onEditorReady,
 }: {
 	onPage?: (page: PageNow | null) => void;
+	onEditorReady?: (editor: PlateEditor) => void;
 	doc: NoteDoc;
 	readOnly: boolean;
 	env: NoteEditorEnv;
@@ -115,6 +117,8 @@ function CollabPlate({
 	const listeners = useRef(new Set<() => void>());
 	const tellPage = useRef(onPage);
 	tellPage.current = onPage;
+	const tellEditor = useRef(onEditorReady);
+	tellEditor.current = onEditorReady;
 	const editor = usePlateEditor(
 		{
 			plugins: [
@@ -160,11 +164,13 @@ function CollabPlate({
 								return () => listeners.current.delete(listener);
 							},
 						});
-						if (focusWhenReady.current)
-							// Plate draws its editable on the render that setReady asks for: focus on the frame after it.
-							requestAnimationFrame(() => {
-								if (!disposed) editor.tf.focus({ edge: "startEditor" });
-							});
+						// Plate draws its editable on the render that setReady asks for: focus on the frame after it.
+						requestAnimationFrame(() => {
+							if (disposed) return;
+							if (focusWhenReady.current)
+								editor.tf.focus({ edge: "startEditor" });
+							tellEditor.current?.(editor);
+						});
 					},
 				})
 				.catch((error: unknown) => {
@@ -211,9 +217,12 @@ export function NoteEditor({
 	onState,
 	onPeers,
 	onPage,
+	onEditorReady,
 	autoFocus,
 	...options
 }: {
+	/** Told once, when the page is in sync and can be typed into. */
+	onEditorReady?: (editor: PlateEditor) => void;
 	/** Told how to read the page as it is now (its version history compares with it). */
 	onPage?: (page: PageNow | null) => void;
 	noteId: string;
@@ -264,6 +273,7 @@ export function NoteEditor({
 					doc={doc}
 					env={env}
 					key={doc.ydoc.guid}
+					onEditorReady={onEditorReady}
 					onPage={onPage}
 					readOnly={FINAL.includes(state)}
 				/>

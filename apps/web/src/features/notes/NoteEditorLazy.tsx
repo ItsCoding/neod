@@ -21,6 +21,8 @@ export type LazyNoteEditorProps = {
 	label?: string;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
+	/** Told once, when the page is in sync and can be typed into. */
+	onEditorReady?: (editor: import("platejs/react").PlateEditor) => void;
 	/** Tests hand in a fake socket factory. */
 	createSocket?: (url: string) => import("./editor/collab").SocketLike;
 };
