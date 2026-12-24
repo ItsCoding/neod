@@ -3,7 +3,7 @@ import { isLoggedOut } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
 
 /** A guard holds the page blank while it waits, sign-in button included: a call that hangs counts as one that failed. */
-const LIMIT_MS = 3000;
+export const LIMIT_MS = 3000;
 
 function inTime<T>(call: Promise<T>): Promise<T> {
 	return new Promise((resolve, reject) => {

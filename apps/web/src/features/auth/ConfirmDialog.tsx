@@ -14,6 +14,7 @@ import {
 	type ReactNode,
 	useCallback,
 	useContext,
+	useEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -24,6 +25,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
 import { isConfirmRequired } from "@/lib/errors";
+import { LIMIT_MS } from "@/lib/first-run";
 import { setCsrfToken, totpStatusQueryKey } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
 import {
@@ -147,6 +149,12 @@ function ConfirmForm({
 		queryKey: ["auth", "status"],
 		queryFn: () => trpcClient.auth.status.query(),
 	});
+	// A status call that hangs must not leave the dialog with no way to confirm: after a while the password field shows.
+	const [waited, setWaited] = useState(false);
+	useEffect(() => {
+		const timer = setTimeout(() => setWaited(true), LIMIT_MS);
+		return () => clearTimeout(timer);
+	}, []);
 	const passkeys = auth.data?.passkeys;
 	const passkeyHere = passkeyWorksHere(passkeys);
 	// Password and code are off on the session's network: only a passkey confirms (D4).
@@ -292,7 +300,7 @@ function ConfirmForm({
 				</p>
 			) : null}
 			{/* Not before the status says it: where only a passkey confirms, a password field is an offer for a password manager. */}
-			{passwordOff || auth.isPending ? null : (
+			{passwordOff || (auth.isPending && !waited) ? null : (
 				<form
 					id="confirm-form"
 					className="flex flex-col gap-4"
