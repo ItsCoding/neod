@@ -789,6 +789,16 @@ describe("what a build reads or writes, judged before it starts", () => {
 		},
 	);
 
+	test.each([
+		["a stack of that name is its own", "/srv/stacks/backups", true],
+		["a stack of another name is not", "/srv/stacks/blog", false],
+	])("a folder `backups` below a share's docker folder: %s", async (_w, folder, given) => {
+		const target = "/mnt/neo/nas/docker/backups";
+		const paths = host({ [`${target}/`]: null, [folder]: target });
+		const { rules } = await commandFor(paths, { write: [folder], read: [] });
+		expect(rules.join("\n").includes(target)).toBe(given);
+	});
+
 	test("a long line of a build step is not Compose's refusal, also in its second half", async () => {
 		const paths = host({ "/srv/x.env": null });
 		const wall = createComposeWall({ exec: noExec, paths });
