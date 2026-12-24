@@ -318,7 +318,9 @@ describe("storage and settings", () => {
 			sessions: 3,
 			projects: 2,
 			bytes: expect.any(Number),
-			indexBytes: 0,
+			indexBytes: expect.any(Number),
+			// filled in the background; `index-wiring.test.ts` has what it says
+			index: expect.objectContaining({ paused: null, setAside: 0 }),
 			freeBytes: expect.any(Number),
 			nasFolder: null,
 			settings: { keepMonths: 12, location: "disk" },

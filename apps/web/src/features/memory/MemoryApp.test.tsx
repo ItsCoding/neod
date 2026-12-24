@@ -112,6 +112,15 @@ const storage = (over = {}) => ({
 	settings: { keepMonths: 12, location: "disk" as const },
 	move: null,
 	rebuildPercent: null,
+	index: {
+		model: { state: "ready" as const, doneBytes: 0, totalBytes: 0 },
+		rowsLeft: 0,
+		meaningLeft: 0,
+		meaningTotal: 0,
+		secondsLeft: null,
+		paused: null,
+		setAside: 0,
+	},
 	exportPercent: null,
 	...over,
 });

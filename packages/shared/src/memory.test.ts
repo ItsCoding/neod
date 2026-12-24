@@ -15,6 +15,7 @@ import {
 	MemoryComputer,
 	MemoryConversation,
 	MemoryDelete,
+	MemoryIndexStatus,
 	MemoryKind,
 	MemoryName,
 	MemoryProjectDetail,
@@ -594,8 +595,23 @@ describe("the app's views", () => {
 	});
 
 	test("the storage overview", () => {
+		const index = {
+			model: { state: "downloading", doneBytes: 1, totalBytes: 2 },
+			rowsLeft: 3,
+			meaningLeft: 4,
+			meaningTotal: 9,
+			secondsLeft: null,
+			paused: "disk-full",
+			setAside: 0,
+		};
+		for (const paused of [null, "hardware-check", "unavailable"])
+			expect(ok(MemoryIndexStatus, { ...index, paused })).toBe(true);
+		expect(ok(MemoryIndexStatus, { ...index, paused: "tired" })).toBe(false);
+		expect(ok(MemoryIndexStatus, { ...index, secondsLeft: -1 })).toBe(false);
+		expect(ok(MemoryIndexStatus, { ...index, session: "s" })).toBe(false);
 		expect(
 			ok(MemoryStorage, {
+				index,
 				sessions: 1,
 				projects: 1,
 				bytes: 10,

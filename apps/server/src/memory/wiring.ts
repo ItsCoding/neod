@@ -1,3 +1,4 @@
+import { statfs } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import {
 	type MemoryInvite,
@@ -24,6 +25,10 @@ import {
 import { createDevices, type Devices } from "./devices.js";
 import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
+import { createIndexClient } from "./index/client.js";
+import { createIndexer, type Indexer } from "./index/indexer.js";
+import { createModel, type ModelState } from "./index/model.js";
+import type { Transport } from "./index/transport.js";
 import { createKeep, type Keep } from "./keep.js";
 import { createProjectKeys } from "./keys.js";
 import {
@@ -93,7 +98,28 @@ export interface MemoryDeps {
 	statfs?: LocationDeps["statfs"];
 	/** How often a restore that could not be finished is tried again (a minute; tests shorten it). */
 	restoreRetryMs?: number;
+	/** How the search index is reached; absent: this server has none, and nothing is searched. */
+	index?: { transport: Transport };
+	/** A hardware check runs: the index takes nothing in meanwhile. */
+	holds?: () => boolean;
+	/**
+	 * Fetches the search model. Absent: nothing is downloaded, and the index has what it needs (the mock host's stand-in).
+	 */
+	fetch?: typeof fetch;
 }
+
+/** The free bytes of the disk `path` is on. */
+const freeOn = async (path: string) => {
+	const found = await statfs(path);
+	return found.bavail * found.bsize;
+};
+
+/** What stands in for the model where none is downloaded. */
+const NO_DOWNLOAD = {
+	state: (): ModelState => ({ state: "ready", doneBytes: 0, totalBytes: 0 }),
+	ensure: async () => {},
+	stop() {},
+};
 
 export interface Memory {
 	devices: Devices;
@@ -220,6 +246,41 @@ export function createMemory(deps: MemoryDeps): Memory {
 		});
 	const removal = createRemoval({ db, raw, decisions, clock });
 	restore.follow(removal);
+	const model = deps.fetch
+		? createModel({
+				dir: dirs.model,
+				fetch: deps.fetch,
+				clock,
+				free: freeOn,
+				log,
+			})
+		: NO_DOWNLOAD;
+	const client =
+		deps.index &&
+		createIndexClient({
+			transport: deps.index.transport,
+			dir: dirs.index,
+			clock,
+			log,
+		});
+	// made here, before any route answers: it notes how far every session is now
+	const indexer: Indexer | undefined =
+		client &&
+		createIndexer({
+			db,
+			raw,
+			client,
+			places,
+			dirs,
+			model,
+			holds: deps.holds,
+			restoring: () => restore.pending(),
+			free: freeOn,
+			clock,
+			log,
+		});
+	// what is deleted leaves the index before its files and rows go
+	if (indexer) removal.onRemove(indexer.remove);
 	const keep = createKeep({
 		db,
 		clock,
@@ -245,6 +306,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keep,
 		exporter,
 		dirs,
+		index:
+			indexer &&
+			(() => ({
+				index: indexer.status(),
+				rebuildPercent: indexer.rebuildPercent(),
+			})),
 	});
 	const { jobs } = deps;
 	jobs?.register(createMoveJob(raw) as Parameters<JobService["register"]>[0]);
@@ -407,12 +474,20 @@ export function createMemory(deps: MemoryDeps): Memory {
 		start() {
 			stopped = false;
 			started = true;
+			if (indexer) {
+				void model.ensure();
+				listeners.add(indexer.stored);
+				indexer.start();
+			}
 			void deleted.then(goOn).catch(failed("memory: a move could not go on"));
 		},
 		stop() {
 			stopped = true;
 			clearTimeout(retry);
 			keep.stop();
+			indexer?.stop();
+			model.stop();
+			client?.close();
 		},
 		route: {
 			db,

@@ -48,6 +48,19 @@ export interface MemoryViews {
 	storage(): Promise<MemoryStorage>;
 }
 
+const NO_INDEX: Pick<MemoryStorage, "index" | "rebuildPercent"> = {
+	rebuildPercent: null,
+	index: {
+		model: { state: "missing", doneBytes: 0, totalBytes: 0 },
+		rowsLeft: 0,
+		meaningLeft: 0,
+		meaningTotal: 0,
+		secondsLeft: null,
+		paused: "unavailable",
+		setAside: 0,
+	},
+};
+
 export function createViews(deps: {
 	db: Db;
 	raw: Pick<RawStore, "read" | "moveProgress">;
@@ -56,6 +69,8 @@ export function createViews(deps: {
 	exporter: Pick<MemoryExport, "percent">;
 	/** The raw folder on neod's disk and the index's. */
 	dirs: { raw: string; index: string };
+	/** What the indexer says; absent where this server has no search index. */
+	index?: () => Pick<MemoryStorage, "index" | "rebuildPercent">;
 }): MemoryViews {
 	const { db, raw, places } = deps;
 
@@ -360,7 +375,7 @@ export function createViews(deps: {
 								running: false,
 							}
 						: null,
-				rebuildPercent: null,
+				...(deps.index?.() ?? NO_INDEX),
 				exportPercent: deps.exporter.percent(),
 			};
 		},

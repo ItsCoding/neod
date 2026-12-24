@@ -348,7 +348,15 @@ export interface AppDeps {
 	services?: Partial<AppServices>;
 	/** Memory's folder (`NEO_MEMORY_DIR`). Absent: no Memory, whatever the features say. */
 	/** `nasBind`: the NAS folder is reached through the root helper's bind (the real host). */
-	memory?: { dir: string; nasBind?: boolean };
+	memory?: {
+		dir: string;
+		nasBind?: boolean;
+		/**
+		 * The index process's socket; the search model is then downloaded too. Absent (the mock host, tests): the index runs in
+		 * this process, with a stand-in for the model.
+		 */
+		socket?: string;
+	};
 	/** Defaults to in-process jobs in a temporary directory. */
 	jobs?: JobsConfig;
 	/** Where exports are kept and staged (`NEO_EXPORTS_DIR`, `NEO_STAGING_DIR`); default to temporary directories. */

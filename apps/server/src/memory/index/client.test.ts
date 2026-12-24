@@ -231,6 +231,19 @@ describe("the index client", () => {
 		expect(tries).toBe(2);
 	});
 
+	it("closes the worker in this process with itself", async () => {
+		const close = vi.fn(async () => {});
+		const calls = client({
+			transport: inProcessTransport(() => ({
+				handle: async () => OK(),
+				close,
+			})),
+		});
+		await calls.call(wake);
+		calls.close();
+		expect(close).toHaveBeenCalled();
+	});
+
 	it("passes on what the worker refuses", async () => {
 		await listen(({ id }, socket) =>
 			socket.write(reply(id, { ok: false, code: "no-space" })),

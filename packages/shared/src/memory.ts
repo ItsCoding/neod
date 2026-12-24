@@ -549,6 +549,26 @@ export type MemorySettings = z.infer<typeof MemorySettings>;
 const Percent = z.number().min(0).max(100);
 
 /** "Storage and settings". */
+/** How the search index is doing. */
+export const MemoryIndexStatus = z.strictObject({
+	model: z.strictObject({
+		state: z.enum(["missing", "downloading", "ready", "failed"]),
+		doneBytes: Count,
+		totalBytes: Count,
+	}),
+	/** Stored rows that are not findable by words yet. */
+	rowsLeft: Count,
+	/** Pieces that wait for their vector, of those that get one. */
+	meaningLeft: Count,
+	meaningTotal: Count,
+	/** Null: nothing to estimate it from. */
+	secondsLeft: Count.nullable(),
+	paused: z.enum(["disk-full", "hardware-check", "unavailable"]).nullable(),
+	/** Conversations left out after they failed, until neod starts again. */
+	setAside: Count,
+});
+export type MemoryIndexStatus = z.infer<typeof MemoryIndexStatus>;
+
 export const MemoryStorage = z.strictObject({
 	sessions: Count,
 	/** Projects with something stored. */
@@ -577,6 +597,7 @@ export const MemoryStorage = z.strictObject({
 	/** Files the last move left on the old place because neod does not know them; absent: none. Numbers only. */
 	left: z.strictObject({ files: Count, bytes: Count }).optional(),
 	rebuildPercent: Percent.nullable(),
+	index: MemoryIndexStatus,
 	/** How far the export that is being downloaded is; null: none. */
 	exportPercent: Percent.nullable(),
 });

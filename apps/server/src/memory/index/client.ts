@@ -277,6 +277,7 @@ export function createIndexClient(deps: {
 		close() {
 			letGo();
 			closed = true;
+			deps.transport.close?.();
 		},
 	};
 }

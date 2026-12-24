@@ -232,6 +232,9 @@ import { createMaintenance, type Maintenance } from "./maintenance/wiring.js";
 import { MCP_PATH, registerMcpRoute } from "./mcp/route.js";
 import { createMedia } from "./media/wiring.js";
 import { registerMemoryExport } from "./memory/export.js";
+import { inProcessIndex } from "./memory/index/mock.js";
+import { socketTransport } from "./memory/index/transport.js";
+import { memoryDirs } from "./memory/location.js";
 import { createMemoryNasBind } from "./memory/nas-bind.js";
 import { isMemoryDevicePath } from "./memory/route.js";
 import { registerMemory, wireMemory } from "./memory/wiring.js";
@@ -361,6 +364,21 @@ export const CONTENT_SECURITY_POLICY = contentSecurityPolicy(null);
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /** The routes are registered; the caller listens (or injects). */
+/** Memory's search index: a process of its own behind a socket, or without one in this process. */
+function memoryIndexOf({ memory, clock }: AppDeps) {
+	if (!memory?.dir) return {};
+	return memory.socket
+		? {
+				index: { transport: socketTransport(memory.socket) },
+				fetch: globalThis.fetch,
+			}
+		: {
+				index: {
+					transport: inProcessIndex(memoryDirs(memory.dir).index, clock),
+				},
+			};
+}
+
 export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const { config } = deps;
 	const csrf = createCsrf(deps.db, deps.clock());
@@ -3078,6 +3096,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				? createMemoryNasBind(deps.host.helper)
 				: undefined,
 			log: (message, detail) => app.log.warn(detail ?? {}, message),
+			...memoryIndexOf(deps),
+			holds: hwcheckHolds,
 		},
 	);
 	// The unlock log of the encrypted state (main.ts makes the service when the state lock is configured): Home hears of failed tries.

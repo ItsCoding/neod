@@ -13,10 +13,13 @@ export interface Connection {
 
 export interface Transport {
 	open(): Promise<Connection>;
+	/** Ends what the transport itself holds: a worker in this process. */
+	close?(): void;
 }
 
 interface Handler {
 	handle(request: WorkerRequest): Promise<WorkerReply>;
+	close?(): Promise<void>;
 }
 
 export function encodeFrame(payload: Buffer): Buffer {
@@ -136,6 +139,10 @@ export function serveConnection(
 export function inProcessTransport(worker: () => Handler): Transport {
 	let running: Handler | undefined;
 	return {
+		close() {
+			void running?.close?.().catch(() => {});
+			running = undefined;
+		},
 		async open() {
 			running ??= worker();
 			const mine = running;
