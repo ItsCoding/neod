@@ -76,9 +76,8 @@ export function withPaths(
 		else rest.push(pathWord(path));
 	}
 	if (rest.length > 0) {
-		const end = rest.join(" ");
-		if (lines.length === 1 && lines[0] === "") lines[0] = end;
-		else lines.push(end);
+		const last = lines.length - 1;
+		lines[last] = [lines[last], ...rest].filter(Boolean).join(" ");
 	}
 	return lines.join("\n");
 }

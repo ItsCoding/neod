@@ -84,14 +84,17 @@ describe("withPaths", () => {
 		);
 	});
 
-	it("appends a path whose line is not a picture's line, so no other text is lost", () => {
+	it("appends a path whose line is not a picture's line to the last line: a new line would run what stands before it", () => {
 		expect(
 			withPaths("rm -rf\r\n[Image: a]", [
 				{ line: 0, path: "/p/x.png" },
 				{ line: 9, path: "/p/y.png" },
 				{ line: 1, path: "/p/a.png" },
 			]),
-		).toBe("rm -rf\n/p/a.png\n/p/x.png /p/y.png");
+		).toBe("rm -rf\n/p/a.png /p/x.png /p/y.png");
+		expect(withPaths("rm -rf", [{ line: 7, path: "/p/x.png" }])).toBe(
+			"rm -rf /p/x.png",
+		);
 		expect(withPaths("", [{ line: 0, path: "/p/x.png" }])).toBe("/p/x.png");
 	});
 });
