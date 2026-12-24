@@ -254,6 +254,15 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 			};
 			const bindStep = (key: string) => () =>
 				one({ kind: "bind", key }, bindHere(key) ? "in-place" : "copy");
+			// every volume must have somewhere to go before the first step stops or moves anything
+			if (target === "in-place")
+				await d.docker.checkVolumeRestores(
+					row.name,
+					listed.id,
+					listed.tags
+						.filter((t) => t.startsWith("volume:"))
+						.map((t) => t.slice(7)),
+				);
 			// the bind mounts that come back as a copy (all of them for a copy, the ones the stack cannot take back for in place) are
 			// written into neo's restore area: together they must fit beside the reserve before the first step stops or moves anything
 			const copied = binds.filter((key) => !bindHere(key));

@@ -1,9 +1,18 @@
-import type { StackBackupConfig } from "@neo/shared";
+import type { StackBackupConfig, StackVolumePlace } from "@neo/shared";
 
 /** A Docker volume of a stack as the backup rule needs it: its name, and whether it lives on a NAS share. */
 export interface LiveStackVolume {
 	name: string;
 	nfs: boolean;
+	/** A volume without a name of its own: where the stack's containers have it now (`unnamed.ts`). */
+	mounts?: readonly StackVolumePlace[];
+	/** What such a volume is called on screen. */
+	label?: string;
+}
+
+/** The switch of a place that has an unnamed volume. */
+export interface PlaceSwitch extends StackVolumePlace {
+	enabled: boolean;
 }
 
 /**
@@ -11,17 +20,25 @@ export interface LiveStackVolume {
  * (`neo-unlock conversion-exempt`, review 11 I2). It starts from the stack's live volumes, not from the stored settings:
  *   - a volume on a NAS share is never backed up (it is already there);
  *   - a volume the stored settings do not name is backed up (a volume added by a compose edit is on until switched off);
+ *   - an unnamed volume goes by the switch of its place, not by its name, which a redeploy changes;
  *   - settings that cannot be read (`stored` null) mean all the defaults: everything on.
  */
 export function stackBackupVolumes(
 	stored: StackBackupConfig | null,
 	live: readonly LiveStackVolume[],
+	places: readonly PlaceSwitch[] = [],
 ): StackBackupConfig["volumes"] {
+	const at = (m: StackVolumePlace) =>
+		places.find((p) => p.service === m.service && p.path === m.path)?.enabled ??
+		true;
 	return live.map((v) => ({
 		name: v.name,
 		enabled: v.nfs
 			? false
-			: (stored?.volumes.find((x) => x.name === v.name)?.enabled ?? true),
+			: v.mounts
+				? // a volume two services share is left out only when every place of it is switched off
+					v.mounts.some(at)
+				: (stored?.volumes.find((x) => x.name === v.name)?.enabled ?? true),
 		nfs: v.nfs,
 	}));
 }
@@ -42,9 +59,10 @@ export function stackBackupProjectDir(
 export function nothingToBackUp(
 	stored: StackBackupConfig | null,
 	live: readonly LiveStackVolume[],
+	places: readonly PlaceSwitch[] = [],
 ): boolean {
 	return (
 		!stackBackupProjectDir(stored) &&
-		stackBackupVolumes(stored, live).every((v) => !v.enabled)
+		stackBackupVolumes(stored, live, places).every((v) => !v.enabled)
 	);
 }

@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import type { DockerDriver } from "@neo/host";
 import {
+	ANONYMOUS_VOLUME,
 	type BackupItemView,
 	type BrowseInput,
 	type BrowseResult,
@@ -89,6 +90,7 @@ export interface BrowseDeps {
 		| "mountsOf"
 		| "bindsOf"
 		| "bindEnv"
+		| "volumePlan"
 	>;
 	/** For the streams of downloads. */
 	docker: Pick<DockerDriver, "runOnceStream">;
@@ -901,16 +903,27 @@ export class BrowseService {
 				}
 			} else if (path.startsWith(`${STACK_TREE}/`)) {
 				const name = path.slice(STACK_TREE.length + 1);
-				if (mine.some((m) => m.id === `volume:${name}` && m.backupable))
+				// an unnamed volume is compared with the one the service has at its path now
+				const plan = row
+					? await this.d.restic
+							.volumePlan(row, newest.id, name, true)
+							.catch(() => null)
+					: null;
+				const source = plan?.place
+					? plan.into
+					: mine.some((m) => m.id === `volume:${name}` && m.backupable)
+						? name
+						: null;
+				if (source)
 					mounts.push({
-						source: name,
+						source,
 						target: path,
 						readOnly: true,
 						type: "volume",
 					});
 				else
 					notes.push(
-						`The volume ${name} is not there now, so it is left out of the comparison.`,
+						`${ANONYMOUS_VOLUME.test(name) ? "An unnamed volume" : `The volume ${name}`} is not there now, so it is left out of the comparison.`,
 					);
 			}
 		}

@@ -57,6 +57,13 @@ export const VolumeRestoreParams = z.object({
 		z.object({ kind: z.literal("bind"), key: BindKey }),
 	]),
 	target: z.enum(["in-place", "copy"]),
+	/**
+	 * An unnamed volume: its name inside the snapshot, where that is another one than `item.name`, the volume it goes into now.
+	 * `copyName` is the name of its copy (the random one is too long, and says nothing), `label` what it is called.
+	 */
+	from: VolumeName.optional(),
+	copyName: VolumeName.optional(),
+	label: z.string().max(4400).optional(),
 	/** The stack's project folder (the item `projectDir`); null for a volume. */
 	projectDir: NormalisedAbsolutePath.nullable(),
 	stamp: z.string().regex(STAMP),
@@ -123,8 +130,16 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 			const wanted = bind
 				? bindSnapshotPath(bind.key)
 				: p.item.kind === "volume"
-					? `/data/${p.item.name}`
+					? `/data/${p.from ?? p.item.name}`
 					: "/data/_project";
+			// Docker would make a volume that is gone anew: an unnamed one must be there before anything is restored into it
+			if (p.item.kind === "volume" && p.from && inPlace) {
+				const name = p.item.name;
+				if (!(await ctx.host.docker.volumes()).some((v) => v.name === name))
+					throw new Error(
+						`the unnamed volume ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
+					);
+			}
 			if (p.item.kind === "projectDir") {
 				if (!p.projectDir) throw new Error("the stack has no project folder");
 				if (isNeoState(p.projectDir))
@@ -240,7 +255,9 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 				if (!inPlace) await mkdir(source, { recursive: true, mode: 0o700 });
 			} else if (p.item.kind === "volume") {
 				type = "volume";
-				source = inPlace ? p.item.name : `${p.item.name}-restored-${p.stamp}`;
+				source = inPlace
+					? p.item.name
+					: (p.copyName ?? `${p.item.name}-restored-${p.stamp}`);
 				made = source;
 				if (!inPlace) {
 					if (source.length > 64)
@@ -251,7 +268,7 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 						options: {},
 						labels: {
 							"dev.neo.managed": "1",
-							"dev.neo.restored-from": p.item.name,
+							"dev.neo.restored-from": p.from ?? p.item.name,
 						},
 					});
 				}

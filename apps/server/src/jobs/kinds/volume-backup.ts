@@ -13,6 +13,7 @@ import {
 	ServiceName,
 	StackId,
 	StackName,
+	StackVolumePlace,
 	VolumeName,
 } from "@neo/shared";
 import { z } from "zod";
@@ -30,6 +31,11 @@ import {
 	resticRun,
 	stackTag,
 } from "../../backups/docker/restic.js";
+import {
+	goneSentence,
+	placeKey,
+	placeTag,
+} from "../../backups/docker/unnamed.js";
 import {
 	DUMP_TIMEOUT_MS,
 	type DumpDone,
@@ -63,6 +69,24 @@ export const VolumeBackupParams = z.object({
 	volumes: z.array(VolumeName).max(200),
 	/** Volumes on the NAS: not backed up, named in the log. */
 	skipped: z.array(VolumeName).max(200).default([]),
+	/**
+	 * Which of `volumes` have no name of their own, and where each of the service's containers has them: the snapshot records it,
+	 * so that a restore finds them again after their names changed.
+	 */
+	unnamed: z
+		.array(
+			z.strictObject({
+				name: VolumeName,
+				service: z.string().min(1).max(100),
+				path: z.string().min(1).max(4096),
+				number: z.number().int().positive().max(999_999),
+				label: z.string().max(4400),
+			}),
+		)
+		.max(400)
+		.default([]),
+	/** Places that are switched on where the service has no volume now: said, not backed up. */
+	gone: z.array(StackVolumePlace).max(200).default([]),
 	/** `pre-update`: the safety copy of an auto-update run (no retention of its own, see `PRE_UPDATE_TAG`). */
 	trigger: z.enum(["manual", "scheduled", "pre-update"]).default("manual"),
 	/** After a successful backup the services stay stopped (the update that follows recreates them); a failure starts them again. */
@@ -198,6 +222,14 @@ const partsOf = (p: VolumeBackupParams) => ({
 	volumes: p.volumes,
 	project: p.projectDir !== null,
 	binds: p.binds.map((b) => b.key),
+	places: [
+		...new Map(
+			p.unnamed.map(({ name, service, path }) => [
+				placeKey({ service, path }),
+				{ name, service, path },
+			]),
+		).values(),
+	],
 });
 
 /** The steps of a run, in order: the database dumps come right after the check and before the stack is stopped. */
@@ -286,6 +318,20 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 				ctx.log(`skipping ${v}: a volume on the NAS is already there`);
 			for (const f of p.failedBinds)
 				ctx.log(`skipping the bind mount ${f.source}: ${f.message}`);
+			for (const v of p.unnamed)
+				ctx.log(`the unnamed volume ${v.label} is ${v.name}`);
+			for (const place of p.gone) ctx.log(goneSentence(place));
+			if (p.unnamed.length > 0) {
+				// Docker would make a volume that is gone anew, empty, for the copy: an empty one must not stand in for the data
+				const there = new Set(
+					(await ctx.host.docker.volumes()).map((v) => v.name),
+				);
+				const lost = p.unnamed.find((v) => !there.has(v.name));
+				if (lost)
+					throw new Error(
+						`The unnamed volume ${lost.label} changed while the backup was starting. Run the backup again.`,
+					);
+			}
 			const probe = await resticRun(setup, ["cat", "config"], {
 				readOnlyRepo: true,
 				signal: ctx.signal,
@@ -440,6 +486,7 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 						"--tag",
 						runTag(p.runId),
 						...p.volumes.flatMap((v) => ["--tag", `volume:${v}`]),
+						...p.unnamed.flatMap((v) => ["--tag", placeTag(v.name, v)]),
 						...(p.projectDir ? ["--tag", "project"] : []),
 						...binds.flatMap((b) => ["--tag", bindTag(b.key)]),
 						...p.extraTags.flatMap((t) => ["--tag", t]),
@@ -599,6 +646,9 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 			}
 			ctx.step(idx.retention, "done");
 			if (dumpError) throw dumpError;
+			// what a run could not take because it is not there is said with the run, not only in its log
+			const said = [...p.gone.map(goneSentence), ...(note ? [note] : [])];
+			note = said.length > 0 ? said.join("; ").slice(0, 500) : null;
 			return {
 				stack: p.stack,
 				runId: p.runId,
