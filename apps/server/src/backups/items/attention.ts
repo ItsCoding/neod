@@ -94,6 +94,21 @@ export function itemsAttention(input: ItemsAttentionInput): AttentionItem[] {
 				detail: "It was due more than two hours ago and has not started.",
 				href: itemHref(item.id),
 			});
+		} else if (
+			item.state === "incomplete" &&
+			(item.kind === "server-project" || item.kind === "server-container")
+		) {
+			// a part of another server that is not there: no next backup will take it
+			out.push({
+				id: `backup-incomplete:${item.id}`,
+				level: "warn",
+				title: `Part of the backup of ${item.name} is missing`,
+				detail: clip(
+					`Not on the server any more, so not in the newest backup: ${(item.missing ?? []).join("; ")}. Switch it off under What is included if it is meant to be gone.`,
+					500,
+				),
+				href: itemHref(item.id),
+			});
 		} else if (item.state === "incomplete") {
 			// not late and not failed: a part that was switched on is not in the newest backup. A calm warning on Home, never a reminder.
 			out.push({

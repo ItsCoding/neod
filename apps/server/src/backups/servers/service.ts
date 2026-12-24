@@ -42,11 +42,22 @@ import {
 	type ServerView,
 	serverItemGroup,
 } from "@neo/shared";
+import type { Db } from "../../db/open.js";
 import { type DetectedDatabase, detectDatabases } from "../dumps/detect.js";
 import type { ItemStore } from "../items/store.js";
 import type { BackupKeys } from "./keys.js";
 import type { ScanScheduler } from "./scan.js";
 import type { HostKeyRecord, ServerRecord, ServerStore } from "./store.js";
+import {
+	followContainer,
+	liveUnit,
+	readMemory,
+	refreshUnit,
+	remember,
+	stableName,
+	storedUnit,
+	writeMemory,
+} from "./volumes.js";
 
 // Other servers over SSH (B6): the servers, their keys and what the owner does in the Add a server sheet (test, trust the host key,
 // browse folders, find compose projects). The items themselves (folders, projects) are `backup_item` rows with the server's id as
@@ -87,6 +98,8 @@ export function failureText(error: unknown, user: string): string {
 }
 
 export interface ServersDeps {
+	/** Where what is learned about an item's volumes is kept. */
+	db: Db;
 	keys: BackupKeys;
 	servers: ServerStore;
 	items: ItemStore;
@@ -157,7 +170,10 @@ export function viewOf(p: RemoteProject): RemoteProjectView {
 		project: p.project as never,
 		workingDir: p.workingDir as never,
 		services: [...services.values()] as never,
-		volumes: p.volumes as never,
+		volumes: p.volumes.map(({ name, mountpoint }) => ({
+			name,
+			mountpoint,
+		})) as never,
 		bindMounts: p.bindMounts.map((b) => ({
 			source: b.source,
 			service: b.service,
@@ -200,7 +216,10 @@ export function containerViewOf(c: RemoteStandalone): RemoteContainerView {
 		name: c.name as never,
 		image: c.image,
 		running: c.running,
-		volumes: c.volumes as never,
+		volumes: c.volumes.map(({ name, mountpoint }) => ({
+			name,
+			mountpoint,
+		})) as never,
 		bindMounts: c.bindMounts as never,
 		databases: databasesOfContainer(c).map((db) => ({
 			service: db.service,
@@ -266,8 +285,11 @@ export function newThings(fresh: readonly ScanFound[]): string {
 	return `${n} new ${what} ${n === 1 ? "is" : "are"}`;
 }
 
+/** A container Coolify deployed again under a new name is the same entry. */
+const entryName = (e: ScanEntry): string =>
+	e.kind === "container" ? stableName(e.name) : e.name;
 const sameEntry = (a: ScanEntry, b: ScanEntry): boolean =>
-	a.kind === b.kind && a.name === b.name;
+	a.kind === b.kind && entryName(a) === entryName(b);
 
 const clip = (text: string, max: number): string =>
 	text.length <= max ? text : `${text.slice(0, max - 1)}…`;
@@ -351,7 +373,9 @@ export class ServersService {
 			);
 		return {
 			projects: names("server-project", "project"),
-			containers: names("server-container", "container"),
+			containers: new Set(
+				[...names("server-container", "container")].map(stableName),
+			),
 		};
 	}
 
@@ -360,7 +384,7 @@ export class ServersService {
 		if (!record.scan) return null;
 		const has = this.backedUp(record.id);
 		const isBackedUp = (e: ScanEntry) =>
-			(e.kind === "project" ? has.projects : has.containers).has(e.name);
+			(e.kind === "project" ? has.projects : has.containers).has(entryName(e));
 		const isIgnored = (e: ScanEntry) =>
 			record.ignored.some((i) => sameEntry(i, e));
 		const found = record.scan.found;
@@ -931,9 +955,10 @@ export class ServersService {
 					(r.config as { project?: string }).project === config.project,
 			);
 		const dumps = await this.normaliseDumps(server, config, [], look);
-		const stored = { ...config, dumps };
+		const stored = storedUnit({ ...config, dumps });
 		if (same) {
 			this.d.items.update(same.id, { config: stored }, this.d.clock());
+			this.rememberUnit(same.id, seen);
 			return same.id;
 		}
 		const id = this.newItemId(server.id);
@@ -949,7 +974,18 @@ export class ServersService {
 			config: stored,
 			now: this.d.clock(),
 		});
+		this.rememberUnit(id, seen);
 		return id;
+	}
+
+	/** Where the volumes of an item are, as the look it was made from shows them; a change of their names is followed with it. */
+	private rememberUnit(
+		itemId: string,
+		seen: RemoteProject | RemoteStandalone | undefined,
+	): void {
+		if (!seen) return;
+		const memory = remember(readMemory(this.d.db, itemId), liveUnit(seen));
+		writeMemory(this.d.db, itemId, { ...memory, new: [] }, this.d.clock());
 	}
 
 	/**
@@ -967,12 +1003,14 @@ export class ServersService {
 			.find(
 				(r) =>
 					r.ref === server.id &&
-					(r.config as { container?: string }).container === config.container,
+					stableName((r.config as { container?: string }).container ?? "") ===
+						stableName(config.container),
 			);
 		const dumps = await this.normaliseDumps(server, config, [], look);
-		const stored = { ...config, dumps };
+		const stored = storedUnit({ ...config, dumps });
 		if (same) {
 			this.d.items.update(same.id, { config: stored }, this.d.clock());
+			this.rememberUnit(same.id, seen);
 			return same.id;
 		}
 		const id = this.newItemId(server.id, "c");
@@ -988,6 +1026,7 @@ export class ServersService {
 			config: stored,
 			now: this.d.clock(),
 		});
+		this.rememberUnit(id, seen);
 		return id;
 	}
 
@@ -1310,7 +1349,10 @@ export class ServersService {
 		} catch (cause) {
 			error = clip(failureText(cause, server.user), 500);
 		}
-		if (seen) this.repointDeployFolders(server, seen.projects);
+		if (seen) {
+			this.repointDeployFolders(server, seen.projects);
+			this.refreshItems(server, seen);
+		}
 		this.keepScan(server, seen, error);
 		// the server answered: its disks are read with the scan (never more than once a minute, and never a reason to fail)
 		if (error === null) await this.stats(id).catch(() => undefined);
@@ -1372,6 +1414,30 @@ export class ServersService {
 				},
 				now,
 			);
+		}
+	}
+
+	/**
+	 * Brings the items of a server up to what a scan saw: volumes and containers that have new names since a redeploy, and volumes
+	 * and bind mounts an app got since. An app docker could not read in full, or that is not there, keeps what it has; so does an
+	 * item with a backup or restore running (the backup does this itself).
+	 */
+	private refreshItems(server: ServerRecord, seen: ServerLook): void {
+		for (const itemId of this.itemsOf(server.id)) {
+			const row = this.d.items.get(itemId);
+			if (!row || row.kind === "server-folders" || this.d.busy(itemId))
+				continue;
+			const config = row.config as { project?: string; container?: string };
+			const found =
+				row.kind === "server-project"
+					? seen.projects.find((p) => p.project === config.project)
+					: followContainer(seen.containers, config.container ?? "").found;
+			if (!found) continue;
+			const partial =
+				"containers" in found
+					? found.containers.some((c) => c.partial)
+					: found.partial;
+			if (!partial) refreshUnit(this.d.db, itemId, found, this.d.clock());
 		}
 	}
 

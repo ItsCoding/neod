@@ -536,20 +536,25 @@ describe("backing up a compose project", () => {
 		expect(lastRun(item)?.error).toContain("cannot use docker");
 	});
 
-	test("a volume the server does not show is a failure, not a silent gap", async () => {
+	test("a volume the server does not show is not a silent gap: the rest is copied and the item is incomplete", async () => {
 		const { item } = await project({
 			volumes: [{ name: "gone_volume", enabled: true }],
 		});
 		await t.backup(item);
+		expect(lastRun(item)).toMatchObject({ result: "succeeded" });
 		expect(lastRun(item)?.error).toContain(
-			"the volume gone_volume was not found",
+			"Not on the server any more, so not copied: volume gone_volume",
 		);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["volume gone_volume"],
+		});
 	});
 
 	test("nothing switched on: nothing to copy", async () => {
 		const { item } = await project({
-			volumes: [],
-			bindMounts: [],
+			volumes: [{ name: "authentik_db", enabled: false }],
+			bindMounts: [{ source: "/srv/media", enabled: false }],
 			projectDir: null,
 		});
 		await t.backup(item);
@@ -558,8 +563,11 @@ describe("backing up a compose project", () => {
 
 	test("a path inside another path is copied once", async () => {
 		const { item } = await project({
-			bindMounts: [{ source: "/opt/authentik/data", enabled: true }],
-			volumes: [],
+			bindMounts: [
+				{ source: "/opt/authentik/data", enabled: true },
+				{ source: "/srv/media", enabled: false },
+			],
+			volumes: [{ name: "authentik_db", enabled: false }],
 		});
 		put("/opt/authentik/data/x.txt", "x");
 		await t.backup(item);

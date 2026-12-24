@@ -1,7 +1,15 @@
 import { statSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+	cp,
+	mkdir,
+	mkdtemp,
+	rename,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	describeRsyncFailure,
 	type RemoteConn,
@@ -11,6 +19,7 @@ import {
 	type RemoteStandalone,
 } from "@neo/host";
 import {
+	ANONYMOUS_VOLUME,
 	BackupItemId,
 	DumpEngine,
 	itemTag,
@@ -24,6 +33,8 @@ import {
 	ServerProjectConfig,
 	ServiceName,
 	serverInPlaceProblem,
+	type VolumeMount,
+	volumeWords,
 } from "@neo/shared";
 import { z } from "zod";
 import { defineJob, type JobContext } from "../../jobs/service.js";
@@ -64,9 +75,13 @@ import {
 	MIRROR_MOUNT,
 	NO_PROJECT_DIR_TAG,
 	parseManifest,
+	parsePlaces,
+	rootOf,
 	type ServerManifest,
 	STAGE_MOUNT,
 	snapshotPathOf,
+	VOLUMES_FILE,
+	type VolumePlaces,
 } from "./manifest.js";
 import {
 	folderBytes,
@@ -86,6 +101,18 @@ import {
 import { databasesIn, databasesOfContainer } from "./service.js";
 import { ServerStore } from "./store.js";
 import { sshDumpTransport } from "./transport.js";
+import {
+	followContainer,
+	type LiveUnit,
+	liveUnit,
+	readMemory,
+	refreshUnit,
+	samePlace,
+	stableName,
+	type UnitMemory,
+	volumePath,
+	writeMemory,
+} from "./volumes.js";
 
 // Backup and restore of other servers (B6). A backup is: connect, the "before" command, the database dumps (the databases run), stop
 // the project, rsync into the mirror, start the project again whatever happened, a restic snapshot of the mirror and the staged
@@ -139,6 +166,8 @@ export const ServerRestoreParams = z.object({
 	stamp: z.string().regex(STAMP),
 	/** What is stopped meanwhile and what the steps call it: a compose project (jobs made before containers) or a container. */
 	subject: z.enum(["project", "container"]).default("project"),
+	/** A copy of a volume that neod cannot place on the server any more goes into this folder of the restore area. */
+	restoreDir: NormalisedAbsolutePath.nullable().optional(),
 	what: z.discriminatedUnion("kind", [
 		z.strictObject({ kind: z.literal("whole") }),
 		z.strictObject({
@@ -294,6 +323,8 @@ async function assertRoomForCopy(
 	p: ServerBackupParams,
 	spec: { paths: string[]; excludes: string[]; elevate: boolean },
 	mirror: string,
+	/** Server paths the mirror still holds that this copy does not cover (volumes that were replaced or are gone). */
+	beside: readonly string[] = [],
 ): Promise<number> {
 	await privateDir(p.mirrorRoot, mirror);
 	const tail: string[] = [];
@@ -321,8 +352,11 @@ async function assertRoomForCopy(
 			"rsync did not say how big the copy is, so the room for it cannot be checked",
 		);
 	}
-	const now = (await folderBytes(mirror)) ?? 0;
-	const growth = Math.max(0, total - now);
+	let now = (await folderBytes(mirror)) ?? 0;
+	// what is kept beside the copy is not what the copy is written over: it does not count as room for it
+	for (const path of beside)
+		now -= (await folderBytes(join(mirror, path))) ?? 0;
+	const growth = Math.max(0, total - Math.max(0, now));
 	const problem = await roomProblem(spaceDepsOf(deps), p.mirrorRoot, growth);
 	if (problem)
 		throw new Error(
@@ -393,15 +427,24 @@ const labelsOf = (p: ServerBackupParams): string[] => {
 	];
 };
 
+/** A volume that is switched on and not on the server: not copied, its last copy stays. */
+interface GoneVolume {
+	name: string;
+	path: string;
+	words: string;
+}
+
 /**
  * The paths of a project's or container's item that are copied: its folder (a project's), bind mounts and volumes' mount points, as
- * the server shows them now.
+ * the server shows them now. A volume that is not there is told in `gone`, and the rest is copied all the same.
  */
 export function projectRoots(
 	config: ServerProjectConfig | ServerContainerConfig,
-	found: Pick<RemoteProject, "volumes"> | undefined,
-): ServerManifest["roots"] {
+	found: RemoteProject | RemoteStandalone,
+	memory: UnitMemory,
+): { roots: ServerManifest["roots"]; gone: GoneVolume[] } {
 	const roots: ServerManifest["roots"] = [];
+	const gone: GoneVolume[] = [];
 	const add = (
 		path: string,
 		what: ServerManifest["roots"][number]["what"],
@@ -420,21 +463,39 @@ export function projectRoots(
 		if (bind.enabled) add(bind.source, "bind", null);
 	for (const volume of config.volumes) {
 		if (!volume.enabled) continue;
-		const mount = found?.volumes.find(
-			(v) => v.name === volume.name,
-		)?.mountpoint;
-		if (!mount)
-			throw new Error(
-				`the volume ${volume.name} was not found on the server (it has no container any more)`,
-			);
-		add(mount, "volume", volume.name);
+		const mount = found.volumes.find((v) => v.name === volume.name)?.mountpoint;
+		if (mount) add(mount, "volume", volume.name);
+		else
+			gone.push({
+				name: volume.name,
+				path: volumePath(volume.name, memory, liveUnit(found)),
+				words: volumeWords({
+					name: volume.name,
+					mounts: memory.volumes[volume.name]?.mounts,
+				}),
+			});
 	}
 	const keep = new Set(withoutNested(roots.map((r) => r.path)));
-	return roots.filter(
-		(r, i) =>
-			keep.has(r.path) && roots.findIndex((x) => x.path === r.path) === i,
-	);
+	return {
+		roots: roots.filter(
+			(r, i) =>
+				keep.has(r.path) && roots.findIndex((x) => x.path === r.path) === i,
+		),
+		gone,
+	};
 }
+
+/** What the run says about volumes that are not there; empty when all are. */
+const goneSentence = (gone: readonly GoneVolume[]): string | null =>
+	gone.length === 0
+		? null
+		: `Not on the server any more, so not copied: ${gone
+				.map((v) => v.words)
+				.join("; ")
+				.slice(
+					0,
+					400,
+				)}. Switch it off under What is included if it is meant to be gone`;
 
 /**
  * Stops or starts what an item covers: its compose project, or its one container (`docker stop` / `docker start` of that
@@ -528,8 +589,10 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 			const mirror = mirrorDirOf(p.mirrorRoot, p.itemId);
 			const stage = stageDirOf(p.mirrorRoot, p.itemId);
 			// a compose project or a container Compose did not start: both have volumes, binds, commands, dumps and may be stopped
-			const project = p.config.kind === "server-folders" ? null : p.config;
-			const containerName =
+			let project = p.config.kind === "server-folders" ? null : p.config;
+			/** What this run changed in the item by itself (the run's note says it). */
+			let changes: string[] = [];
+			let containerName =
 				p.config.kind === "server-container" ? p.config.container : null;
 			const what = containerName !== null ? "container" : "project";
 			const stopLabel = `Stop the ${what}`;
@@ -560,27 +623,37 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 					throw new Error(
 						"The SSH user cannot use docker on the server (add it to the docker group, or allow passwordless sudo)",
 					);
-				if (
-					!rights.root &&
-					!rights.sudo &&
-					(project.volumes.some((v) => v.enabled) || project.stopDuringBackup)
-				)
-					throw new Error(
-						`Volumes and stopping the ${what} need root or passwordless sudo on the server (see the connection test)`,
-					);
+				const stops = project.stopDuringBackup;
+				const needsRoot = (volumes: readonly { enabled: boolean }[]) => {
+					if (
+						!rights.root &&
+						!rights.sudo &&
+						(volumes.some((v) => v.enabled) || stops)
+					)
+						throw new Error(
+							`Volumes and stopping the ${what} need root or passwordless sudo on the server (see the connection test)`,
+						);
+				};
+				needsRoot(project.volumes);
 				if (containerName !== null) {
 					const all = await remote.standalone(conn, dockerSudo, ctx.signal);
-					foundContainer = all.find((x) => x.name === containerName);
+					const followed = followContainer(all, containerName);
+					foundContainer = followed.found;
+					if (followed.ambiguous > 0)
+						throw new Error(
+							`${followed.ambiguous} containers of this app are on the server (it is being deployed), so neod cannot tell which to back up; the next backup tries again`,
+						);
 					if (!foundContainer)
 						throw new Error(
 							`The container ${containerName} was not found on the server (it was renamed or removed)`,
 						);
 				} else if ("project" in project) {
+					const name = project.project;
 					const all = await remote.projects(conn, dockerSudo, ctx.signal);
-					found = all.find((x) => x.project === project.project);
+					found = all.find((x) => x.project === name);
 					if (!found)
 						throw new Error(
-							`The compose project ${project.project} was not found on the server`,
+							`The compose project ${name} was not found on the server`,
 						);
 				}
 				// docker would not inspect it: its volumes and binds are unknown, and a copy without them must not pass as a backup
@@ -593,19 +666,59 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 					throw new Error(
 						`Docker on the server could not read ${unread.join(", ")} in full, so what to copy is not known (look at it with docker inspect on the server)`,
 					);
+				// names that changed with a redeploy are followed, and what the app got since is added, before anything is copied
+				const seen = foundContainer ?? found;
+				const refreshed = seen
+					? refreshUnit(deps.stack.db, p.itemId, seen, clock())
+					: null;
+				if (refreshed) {
+					const { volumes, bindMounts, dumps, container } = refreshed.config;
+					project = {
+						...project,
+						volumes,
+						bindMounts,
+						...(dumps !== undefined ? { dumps } : {}),
+						...(container !== undefined ? { container } : {}),
+					};
+					if (container !== undefined) containerName = container;
+					// with what a scan saw since the last run
+					changes = refreshed.memory.untold;
+					for (const line of changes) log(cleanRemote(line));
+					needsRoot(volumes);
+				}
 			}
-			const roots: ServerManifest["roots"] =
+			const learned = project ? readMemory(deps.stack.db, p.itemId) : undefined;
+			const unit = foundContainer ?? found;
+			const planned =
 				p.config.kind === "server-folders"
-					? withoutNested(p.config.paths).map((path) => ({
-							path: RemoteBackupPath.parse(path),
-							what: "folder" as const,
-							name: null,
-						}))
-					: projectRoots(p.config, found ?? foundContainer);
+					? {
+							roots: withoutNested(p.config.paths).map((path) => ({
+								path: RemoteBackupPath.parse(path),
+								what: "folder" as const,
+								name: null,
+							})),
+							gone: [] as GoneVolume[],
+						}
+					: projectRoots(
+							project as ServerProjectConfig | ServerContainerConfig,
+							unit as RemoteProject | RemoteStandalone,
+							learned as UnitMemory,
+						);
+			const roots: ServerManifest["roots"] = planned.roots;
+			const goneVolumes = goneSentence(planned.gone);
+			if (goneVolumes) log(cleanRemote(goneVolumes));
 			if (roots.length === 0)
 				throw new Error(
-					"There is nothing to copy: no folder, volume or bind mount is switched on",
+					`There is nothing to copy: no folder, volume or bind mount that is switched on is there${goneVolumes ? `. ${goneVolumes}` : ""}`,
 				);
+			// the last copy of what is gone stays in the mirror and in the backups, as long as it is switched on
+			const kept: GoneVolume[] = [];
+			for (const volume of planned.gone)
+				if (await stat(join(mirror, volume.path)).catch(() => null))
+					kept.push(volume);
+			// replaced volumes: their copy stays until a backup of the new state is in the repository
+			const retired = learned?.retired ?? [];
+			const beside = [...kept.map((v) => v.path), ...retired];
 			log(
 				`copying ${roots.length === 1 ? "1 path" : `${roots.length} paths`}: ${roots
 					.map((r) =>
@@ -638,6 +751,7 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 					elevate,
 				},
 				mirror,
+				beside,
 			);
 			log(
 				`room check: the copy adds about ${bytesWords(pullGrowth)} to the mirror on this host`,
@@ -706,7 +820,10 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 							? databasesIn(found)
 							: [];
 					for (const wanted of (project.dumps ?? []).filter((d) => d.enabled)) {
-						const db = detected.find((d) => d.service === wanted.service);
+						// a service Coolify names after the deployment is the same one under its new name
+						const db = detected.find(
+							(d) => stableName(d.service) === stableName(wanted.service),
+						);
 						if (!db?.container)
 							dumpFailed.push({
 								service: wanted.service,
@@ -738,10 +855,7 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 
 				// ---- stop, copy, start ----
 				await privateDir(p.mirrorRoot, mirror);
-				await pruneMirror(
-					mirror,
-					roots.map((r) => r.path),
-				);
+				await pruneMirror(mirror, [...roots.map((r) => r.path), ...beside]);
 				let copyError: unknown = null;
 				// rsync code 24 (files vanished during the copy) or a bind mount that is gone is a good backup, but the run says so
 				let vanished: string | null = null;
@@ -864,18 +978,36 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 				const absent = new Set<string>();
 				for (const path of gone)
 					await stat(join(mirror, path)).catch(() => absent.add(path));
+				const held: ServerManifest["roots"] = [
+					...roots.filter((r) => !absent.has(r.path)),
+					// a volume that is gone keeps its last copy in the backups, as a bind mount that is gone does
+					...kept.map((v) => ({
+						path: v.path,
+						what: "volume" as const,
+						name: v.name,
+					})),
+				];
 				const manifest: ServerManifest = {
 					v: 1,
 					kind: p.config.kind,
 					project: project && "project" in project ? project.project : null,
 					// only a container snapshot has the key: the release before containers reads a manifest strictly
 					...(containerName !== null ? { container: containerName } : {}),
-					roots: roots.filter((r) => !absent.has(r.path)),
+					roots: held,
 					stopped: project?.stopDuringBackup === true,
 				};
 				await writeFile(join(stage, MANIFEST_FILE), JSON.stringify(manifest), {
 					mode: 0o600,
 				});
+				// where each volume of this backup was, for a restore after its name has changed
+				const places = placesFile(held, learned);
+				if (places)
+					await writeFile(join(stage, VOLUMES_FILE), places, { mode: 0o600 });
+				// replaced volumes' old copies are still in the mirror: they are not part of this backup
+				const leftOut: string[] = [];
+				for (const path of retired)
+					if (await stat(join(mirror, path)).catch(() => null))
+						leftOut.push(`--exclude=${resticPattern(snapshotPathOf(path))}`);
 				const out = await resticRun(
 					setup,
 					[
@@ -895,6 +1027,7 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 						!manifest.roots.some((r) => r.what === "project-dir")
 							? ["--tag", NO_PROJECT_DIR_TAG]
 							: []),
+						...leftOut,
 						MIRROR_MOUNT,
 						STAGE_MOUNT,
 					],
@@ -935,11 +1068,48 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 					`snapshot ${summary.snapshotId ? summary.snapshotId.slice(0, 8) : "(no id)"} saved, ${summary.bytesAdded === null ? "unknown size" : bytesWords(summary.bytesAdded)} added${bytes === null ? "" : ` (${bytesWords(bytes)} looked at)`}`,
 				);
 				step(at("Snapshot"), "done");
+				// the new state is in the repository: the copies of replaced volumes go
+				if (project) {
+					if (retired.length > 0)
+						await pruneMirror(mirror, [
+							...roots.map((r) => r.path),
+							...kept.map((v) => v.path),
+						]).catch((error) =>
+							log(`an old copy was not removed: ${said(error)}`),
+						);
+					const memory = readMemory(deps.stack.db, p.itemId);
+					const volumeNames = new Set(project.volumes.map((v) => v.name));
+					writeMemory(
+						deps.stack.db,
+						p.itemId,
+						{
+							...memory,
+							retired: memory.retired.filter((x) => !retired.includes(x)),
+							untold: memory.untold.filter((x) => !changes.includes(x)),
+							gone: [
+								...new Set([
+									...memory.gone.filter((n) => volumeNames.has(n)),
+									...planned.gone.map((v) => v.name),
+									// what the copy found gone among the bind mounts
+									...project.bindMounts
+										.map((b) => b.source)
+										.filter((source) => gone.includes(source)),
+								]),
+							],
+						},
+						clock(),
+					);
+				}
 
 				// ---- retention ----
 				step(at("Retention"), "running");
 				ctx.progress(null, "Retention");
-				let note: string | null = vanished;
+				// what is not there first, then what the run changed by itself
+				const remarks = [goneVolumes, vanished, ...changes].filter(
+					(x): x is string => x !== null,
+				);
+				let note: string | null =
+					remarks.length > 0 ? remarks.join("; ") : null;
 				try {
 					const counts = await cleanUpItemSnapshots({
 						setup,
@@ -958,7 +1128,7 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 				} catch (error) {
 					// the backup itself succeeded: an old snapshot that stays is reported, not a failed backup
 					const retentionNote = `retention did not finish: ${said(error)}`;
-					note = vanished ? `${vanished}; ${retentionNote}` : retentionNote;
+					note = note ? `${note}; ${retentionNote}` : retentionNote;
 					ctx.log(retentionNote);
 				}
 				step(at("Retention"), "done");
@@ -1002,6 +1172,22 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 			}
 		},
 	});
+}
+
+/** The text of the snapshot's file that says where its volumes were; null when it holds no volume. */
+function placesFile(
+	roots: ServerManifest["roots"],
+	memory: UnitMemory | undefined,
+): string | null {
+	const volumes: VolumePlaces["volumes"] = {};
+	for (const root of roots) {
+		if (root.what !== "volume" || root.name === null) continue;
+		const mounts = memory?.volumes[root.name]?.mounts;
+		if (mounts?.length) volumes[root.name] = mounts;
+	}
+	return Object.keys(volumes).length > 0
+		? JSON.stringify({ v: 1, volumes } satisfies VolumePlaces)
+		: null;
 }
 
 // ---- restore ----
@@ -1081,20 +1267,32 @@ export function createServerRestoreJob(getDeps: () => BackupJobDeps) {
 	});
 }
 
+/** Where a volume was or is mounted, when anything knows. */
+type Places = (volume: string) => readonly VolumeMount[] | undefined;
+
 /** Which of the snapshot's roots, and which server paths below them, a request asks for. */
 export function restoreTargets(
 	manifest: ServerManifest,
 	what: ServerRestoreParams["what"],
+	places: Places = () => undefined,
 ): string[] {
 	switch (what.kind) {
 		case "whole":
 			return manifest.roots.map((r) => r.path);
 		case "volume": {
-			const root = manifest.roots.find(
-				(r) => r.what === "volume" && r.name === what.name,
+			const volumes = manifest.roots.filter((r) => r.what === "volume");
+			const root = volumes.find((r) => r.name === what.name);
+			if (root) return [root.path];
+			// an older backup has it under the name it had then: the one at the same place
+			const there = volumes.filter(
+				(r) => r.name && samePlace(places(r.name), places(what.name)),
 			);
-			if (!root) throw new Error(`the backup holds no volume ${what.name}`);
-			return [root.path];
+			if (there.length > 1)
+				throw new Error(
+					"the backup holds more than one volume of that place, so neod cannot tell which one is meant; restore everything as a copy, or pick the files in Browse",
+				);
+			if (!there[0]) throw new Error(`the backup holds no volume ${what.name}`);
+			return [there[0].path];
 		}
 		case "project-dir": {
 			const root = manifest.roots.find((r) => r.what === "project-dir");
@@ -1114,6 +1312,72 @@ export function restoreTargets(
 		case "dump":
 			throw new Error("a dump is not restored as files");
 	}
+}
+
+/** A path of the backup and where it goes on the server; `to` is null when neod cannot tell (then `why` says why). */
+export interface Placed {
+	path: string;
+	to: string | null;
+	root: ServerManifest["roots"][number] | undefined;
+	why?: string;
+}
+
+/**
+ * Where each wanted path of a backup goes now. A volume Docker named itself goes to the volume that has its service and path now,
+ * never into a folder no volume of the app uses; two volumes of the backup never go into one. Everything else keeps its path.
+ */
+export function restorePlaces(
+	manifest: ServerManifest,
+	paths: readonly string[],
+	live: LiveUnit,
+	places: Places,
+): Placed[] {
+	const into = new Map<string, Set<string>>();
+	const taken = (volume: string, from: string) =>
+		into.set(volume, (into.get(volume) ?? new Set()).add(from));
+	const unnamed = (root: Placed["root"]) =>
+		root?.what === "volume" && ANONYMOUS_VOLUME.test(root.name ?? "");
+	const placed = paths.map((path): Placed & { volume?: string } => {
+		const root = rootOf(manifest, path);
+		if (!root || !unnamed(root)) {
+			if (root?.what === "volume" && root.name) taken(root.name, root.name);
+			return { path, root, to: path };
+		}
+		const name = root.name as string;
+		const at = places(name);
+		const same = live.volumes.find((v) => v.name === name);
+		const here = same
+			? [same]
+			: live.volumes.filter((v) => samePlace(v.mounts, at));
+		const [found] = here;
+		if (here.length !== 1 || !found?.mountpoint)
+			return {
+				path,
+				root,
+				to: null,
+				why: !at?.length
+					? "nothing says where the app had it"
+					: here.length > 1
+						? "more than one volume is at that place now"
+						: "the app has no volume at that place now",
+			};
+		taken(found.name, name);
+		return {
+			path,
+			root,
+			to: `${found.mountpoint}${path.slice(root.path.length)}`,
+			volume: found.name,
+		};
+	});
+	return placed.map(({ volume, ...p }) =>
+		volume && volume !== p.root?.name && (into.get(volume)?.size ?? 0) > 1
+			? {
+					...p,
+					to: null,
+					why: "two volumes of the backup would go into one",
+				}
+			: p,
+	);
 }
 
 /** The steps of restoring files: the project or container is stopped around an in-place restore. */
@@ -1143,18 +1407,30 @@ async function restoreFiles(
 	const stopLabel = `Stop the ${what}`;
 	const startLabel = `Start the ${what}`;
 	const at = (label: string) => labels.indexOf(label);
-	const paths = restoreTargets(manifest, p.what);
-	for (const path of paths) {
+	// where the volumes were when the backup was made, else what neod learned since
+	const memory = readMemory(deps.stack.db, p.itemId);
+	let then: VolumePlaces["volumes"] = {};
+	if (
+		manifest.roots.some(
+			(r) => r.what === "volume" && ANONYMOUS_VOLUME.test(r.name ?? ""),
+		)
+	) {
+		const file = await resticRun(
+			setup,
+			["dump", p.snapshotId, `${STAGE_MOUNT}/${VOLUMES_FILE}`],
+			{
+				readOnlyRepo: true,
+				raw: { maxBytes: 256 * 1024 },
+				signal: ctx.signal,
+			},
+		);
+		if (file.code === 0) then = parsePlaces(file.text ?? "");
+	}
+	const places: Places = (name) => then[name] ?? memory.volumes[name]?.mounts;
+	const paths = restoreTargets(manifest, p.what, places);
+	for (const path of paths)
 		if (!RemoteBackupPath.safeParse(path).success)
 			throw new Error(`${path} is not a path neod restores`);
-		if (inPlace) {
-			const problem = serverInPlaceProblem(path);
-			if (problem) throw new Error(`${path}: ${problem}`);
-		}
-		const name = inPlace ? aside(path, p.stamp) : copied(path, p.stamp);
-		if (name.length > 1024)
-			throw new Error(`${path} is too long to restore next to itself`);
-	}
 
 	ctx.step(at("Connect"), "running");
 	ctx.progress(null, "Connect");
@@ -1170,16 +1446,75 @@ async function restoreFiles(
 	const sudo = elevate;
 	if (p.subject === "container" && !manifest.container)
 		throw new Error("the backup does not say which container it holds");
+	let container =
+		p.subject === "container" ? (manifest.container ?? null) : null;
+	// a container that was deployed again has another name, and unnamed volumes other names: the server says which
+	const unnamed = paths.some((path) => {
+		const root = rootOf(manifest, path);
+		return root?.what === "volume" && ANONYMOUS_VOLUME.test(root.name ?? "");
+	});
+	let live: LiveUnit = { volumes: [], binds: [] };
+	if (unnamed || (inPlace && container)) {
+		if (!facts.rights.docker)
+			throw new Error("The SSH user cannot use docker on the server");
+		let found: RemoteProject | RemoteStandalone | undefined;
+		if (container) {
+			const followed = followContainer(
+				await remote.standalone(conn, facts.rights.dockerSudo, ctx.signal),
+				container,
+			);
+			if (followed.ambiguous > 0)
+				throw new Error(
+					`${followed.ambiguous} containers of this app are on the server (it is being deployed), so nothing was changed; try again`,
+				);
+			found = followed.found;
+			container = found?.name ?? container;
+		} else
+			found = (
+				await remote.projects(conn, facts.rights.dockerSudo, ctx.signal)
+			).find((x) => x.project === manifest.project);
+		if (
+			found &&
+			("containers" in found
+				? found.containers.some((c) => c.partial)
+				: found.partial)
+		)
+			throw new Error(
+				"Docker on the server could not read the app in full, so neod cannot tell where its volumes are; nothing was changed",
+			);
+		if (found) live = liveUnit(found);
+	}
+	const placed = restorePlaces(manifest, paths, live, places);
+	const wordsOf = (name: string | null | undefined) =>
+		volumeWords({ name: name ?? "", mounts: places(name ?? "") });
+	const unplaced = placed.filter((x) => x.to === null);
+	if (inPlace && unplaced.length > 0)
+		throw new Error(
+			`${unplaced.map((x) => `${wordsOf(x.root?.name)} (${x.why})`).join("; ")}: neod cannot tell which volume of the app this belongs to now, so nothing was changed. Restore it as a copy, or restore the other parts one at a time`,
+		);
+	if (unplaced.length > 0 && !p.restoreDir)
+		throw new Error("there is no folder for the copy; start the restore again");
+	for (const { to } of placed) {
+		if (to === null) continue;
+		if (inPlace) {
+			const problem = serverInPlaceProblem(to);
+			if (problem) throw new Error(`${to}: ${problem}`);
+		}
+		const name = inPlace ? aside(to, p.stamp) : copied(to, p.stamp);
+		if (name.length > 1024)
+			throw new Error(`${to} is too long to restore next to itself`);
+	}
 	// what is stopped around an in-place restore: the compose project, or the one container
 	const unit: { project: string } | { container: string } | null =
 		p.subject === "container"
-			? manifest.container
-				? { container: manifest.container }
+			? container
+				? { container }
 				: null
 			: manifest.project
 				? { project: manifest.project }
 				: null;
 	ctx.step(at("Connect"), "done");
+	const targets = placed.flatMap((x) => (x.to === null ? [] : [x.to]));
 
 	// the picked parts of the snapshot are restored into a folder of this host first: they must fit beside the reserve
 	let wanted = 0;
@@ -1284,7 +1619,7 @@ async function restoreFiles(
 		if (inPlace) {
 			ctx.step(at("Move the current content aside"), "running");
 			ctx.progress(null, "Move the current content aside");
-			for (const path of paths) {
+			for (const path of targets) {
 				await remote.moveAside(
 					conn,
 					{ from: path, to: aside(path, p.stamp), sudo },
@@ -1298,11 +1633,26 @@ async function restoreFiles(
 		ctx.step(at("Copy to the server"), "running");
 		ctx.progress(null, "Copy to the server");
 		const restoredTo: string[] = [];
-		for (const path of paths) {
+		for (const { path, to, root } of placed) {
 			const local = join(staging, snapshotPathOf(path));
 			const info = await stat(local).catch(() => null);
 			if (!info) throw new Error(`the backup does not hold ${path}`);
-			const target = inPlace ? path : copied(path, p.stamp);
+			if (to === null) {
+				// no volume of the app to copy it beside: a folder on this host, never a folder of the server that nothing uses
+				const dest = join(
+					p.restoreDir as string,
+					`volume-${(root?.name ?? "").slice(0, 12)}`,
+					path.slice(root?.path.length ?? 0),
+				);
+				await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
+				await cp(local, dest, { recursive: true, verbatimSymlinks: true });
+				ctx.log(
+					`${wordsOf(root?.name)}: neod cannot tell which volume of the app this belongs to now, so it is copied to ${dest} on this host`,
+				);
+				restoredTo.push(dest);
+				continue;
+			}
+			const target = inPlace ? to : copied(to, p.stamp);
 			const tail: string[] = [];
 			const pushed = await remote.push(
 				conn,
@@ -1327,7 +1677,7 @@ async function restoreFiles(
 			snapshotId: p.snapshotId,
 			restoredTo: restoredTo[0] ?? null,
 			restoredToAll: restoredTo,
-			keptAside: inPlace ? paths.map((x) => aside(x, p.stamp)) : [],
+			keptAside: inPlace ? targets.map((x) => aside(x, p.stamp)) : [],
 		};
 	} catch (error) {
 		failure = error;
@@ -1443,6 +1793,14 @@ async function loadDumpOnServer(
 	if (!facts.rights.docker)
 		throw new Error("The SSH user cannot use docker on the server");
 	const sudo = facts.rights.dockerSudo;
+	// the container this backup is of may have been deployed again since, under a new name
+	const target = isContainer
+		? (followContainer(await remote.standalone(conn, sudo, ctx.signal), project)
+				.found?.name ?? project)
+		: project;
+	const service = stableName(what.service);
+	const isService = (name: string | null) =>
+		name !== null && stableName(name) === service;
 	ctx.step(0, "done");
 	const staging = await mkdtemp(join(setup.scratchDir, "dump-load-"));
 	let stoppedServices: string[] = [];
@@ -1453,18 +1811,20 @@ async function loadDumpOnServer(
 	const containersOf = async (): Promise<{ id: string; running: boolean }[]> =>
 		isContainer
 			? (await remote.standalone(conn, sudo, ctx.signal)).filter(
-					(c) => c.name === project,
+					(c) => c.name === target,
 				)
 			: ((await remote.projects(conn, sudo, ctx.signal))
 					.find((x) => x.project === project)
-					?.containers.filter((c) => c.service === what.service) ?? []);
+					?.containers.filter((c) => isService(c.service)) ?? []);
+	/** The name compose knows the service by now. */
+	let composeService: string = what.service;
 	/** Starts or stops what holds the database: the service in its project, or the container. */
 	const switchTarget = (action: "start" | "stop", signal: AbortSignal) =>
 		isContainer
-			? remote.container(conn, { name: project, action, sudo }, signal)
+			? remote.container(conn, { name: target, action, sudo }, signal)
 			: remote.compose(
 					conn,
-					{ project, action, sudo, services: [what.service] },
+					{ project, action, sudo, services: [composeService] },
 					signal,
 				);
 	try {
@@ -1498,7 +1858,7 @@ async function loadDumpOnServer(
 		if (mine.length === 0)
 			throw new Error(
 				isContainer
-					? `The container ${project} is not on the server (it was renamed or removed); start it again under that name, then load the dump`
+					? `The container ${target} is not on the server (it was renamed or removed); start it again under that name, then load the dump`
 					: `${what.service} has no container on the server; deploy the project there, then load the dump`,
 			);
 
@@ -1513,10 +1873,13 @@ async function loadDumpOnServer(
 			: (await remote.projects(conn, sudo, ctx.signal)).find(
 					(x) => x.project === project,
 				);
+		composeService =
+			all?.containers.find((c) => isService(c.service))?.service ??
+			what.service;
 		stoppedServices = [
 			...new Set(
 				(all?.containers ?? [])
-					.filter((c) => c.running && c.service && c.service !== what.service)
+					.filter((c) => c.running && c.service && !isService(c.service))
 					.map((c) => c.service as string),
 			),
 		];
@@ -1545,11 +1908,11 @@ async function loadDumpOnServer(
 
 		ctx.step(3, "running");
 		ctx.progress(null, "Load the dump");
-		const target = mine.find((c) => c.running);
-		if (!target) throw new Error(`${what.service} is not running`);
+		const running = mine.find((c) => c.running);
+		if (!running) throw new Error(`${what.service} is not running`);
 		const done = await loadDump(
 			sshDumpTransport(remote, conn, sudo),
-			{ service: what.service, container: target.id, engine: what.engine },
+			{ service: what.service, container: running.id, engine: what.engine },
 			file,
 			ctx.signal,
 		);

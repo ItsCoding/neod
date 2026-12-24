@@ -65,6 +65,7 @@ export function wireBackupServers(
 	};
 	void localRsync();
 	const service = new ServersService({
+		db: w.db,
 		keys,
 		servers,
 		items: items.store,
@@ -85,6 +86,7 @@ export function wireBackupServers(
 	});
 	if (w.dockerBackups) {
 		const common = {
+			db: w.db,
 			clock: w.clock,
 			zone: w.zone,
 			jobs: w.jobs,
