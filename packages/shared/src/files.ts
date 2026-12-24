@@ -233,8 +233,8 @@ export const FilesMachineInput = z.strictObject({ name: DomainName });
 export type FilesMachineInput = z.infer<typeof FilesMachineInput>;
 
 /**
- * Whether the files of a machine can be opened, in the order it is decided. Only `node`, `hostkey`, `unreachable` and
- * `ready` come from asking the machine.
+ * Whether the files of a machine can be opened, in the order it is decided. Only `notstarted`, `node`, `hostkey`,
+ * `unreachable` and `ready` come from trying to reach the machine.
  */
 export const FilesMachineState = z.enum([
 	/** The second server is away. */
@@ -245,6 +245,8 @@ export const FilesMachineState = z.enum([
 	"setup",
 	/** Running, no address yet. */
 	"starting",
+	/** neod could not start the connection, for a reason of its own (the ssh key, the vault); `text` says it. */
+	"notstarted",
 	/** No Node.js that can be used. */
 	"node",
 	/** Another host key than the one neod knows. */

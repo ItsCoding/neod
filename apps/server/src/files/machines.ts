@@ -218,6 +218,8 @@ export class MachineFiles {
 			probe = await held.probe();
 		} catch (error) {
 			if (!(error instanceof HelperUnavailable)) throw error;
+			// the connection never started: that is neod's to say, not the machine's silence
+			if (error.own !== undefined) return view("notstarted", error.own);
 			const { cause } = error;
 			// neod's own sentence about a changed key; ssh's words about anything else are not shown
 			return cause instanceof NeoError && cause.code === "CONFLICT"
@@ -385,9 +387,8 @@ export class MachineFiles {
 					now &&
 					now.find((m) => m.name === name)?.id !== id
 				) {
-					throw new HelperUnavailable(
-						`${name} is not the machine whose files were opened any more`,
-					);
+					const gone = `${name} is not the machine whose files were opened any more`;
+					throw new HelperUnavailable(gone, { own: gone });
 				}
 				return this.#o.driver();
 			},

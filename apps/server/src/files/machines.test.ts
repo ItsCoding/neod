@@ -643,12 +643,63 @@ describe("whether a machine's files can be opened", () => {
 			text: sentence,
 		});
 		vm.options.node = "ssh-down";
-		expect(await state()).toMatchObject({ state: "unreachable", text: null });
+		vm.options.stderr = "words that the machine chose";
+		const silent = await state();
+		expect(silent).toMatchObject({ state: "unreachable", text: null });
+		expect(JSON.stringify(silent)).not.toContain("words");
 	});
 
-	test("a machine the driver refuses is unreachable, never another host key", async () => {
-		vm.options.refuse = new NeoError("CONFLICT", "vm1 is not running");
-		expect(await state()).toMatchObject({ state: "unreachable", text: null });
+	test("neod's own refusal is told with its sentence, never as silence or another host key", async () => {
+		for (const [code, sentence] of [
+			["UNAVAILABLE", "The vault has no default SSH key"],
+			["CONFLICT", "vm1 is not running"],
+		] as const) {
+			vm.options.refuse = new NeoError(code, sentence);
+			expect(await state()).toMatchObject({
+				state: "notstarted",
+				text: sentence,
+			});
+		}
+	});
+
+	test("a problem of neod's that has no sentence of its own shows no path and nothing of the error", async () => {
+		vm.options.refuse = new Error(
+			"EACCES: permission denied, open '/run/neo/neo-ssh-x1/id'",
+		);
+		const refused = await state();
+		expect(refused).toMatchObject({
+			state: "notstarted",
+			text: expect.stringContaining("Security & keys"),
+		});
+		expect(refused.text).not.toMatch(/EACCES|neo-ssh|\/run/);
+		// ssh itself that could not be started: there is no exit code
+		const unstarted = new MachineFiles({
+			host: () => hostService,
+			registry: { get: (id) => sessions.get(id) },
+			driver: () => ({
+				spawnRemote: async (options) => {
+					vm.options.refuse = undefined;
+					const remote = await vm.driver.spawnRemote(options);
+					return {
+						...remote,
+						exited: Promise.resolve({
+							code: null,
+							stderr: "",
+							failure: new NeoError(
+								"UNAVAILABLE",
+								"Could not start ssh: spawn /usr/bin/ssh ENOENT",
+							),
+						}),
+					};
+				},
+			}),
+			vmsEnabled: () => true,
+			machines: () => listed,
+			enrolmentOf: (id) => enrolled.get(id),
+		});
+		const answer = await unstarted.state("vm1", { allow: allowed });
+		expect(answer.state).toBe("notstarted");
+		expect(answer.text).not.toMatch(/ENOENT|usr/);
 	});
 
 	test("it asks the machine again every time, and two questions at once ask once", async () => {
