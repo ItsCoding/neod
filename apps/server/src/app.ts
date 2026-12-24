@@ -815,6 +815,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				void maintenanceRef?.vmCollector
 					.collect(m.id)
 					.catch((error) => failed("vm collection after enrolment")(error)),
+			pretend:
+				deps.host.terminal.runsHere === true &&
+				deps.terminalAccess?.spawnPty === undefined,
 			...deps.terminalAccess,
 		});
 	}

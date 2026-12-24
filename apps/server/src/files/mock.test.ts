@@ -14,6 +14,17 @@ import { TerminalTargets } from "../terminal/targets.js";
 import { MachineFiles } from "./machines.js";
 import { enrolMockMachines, mockMachineFiles } from "./mock.js";
 
+// what would start a real ssh, stood in for: a mock machine's address may be a real device's
+const realSsh = vi.hoisted(() => ({ enrol: vi.fn(), install: vi.fn() }));
+vi.mock("../vault/enrol.js", async (original) => ({
+	...(await original<typeof import("../vault/enrol.js")>()),
+	enrolVm: realSsh.enrol,
+}));
+vi.mock("../vault/install-tmux.js", async (original) => ({
+	...(await original<typeof import("../vault/install-tmux.js")>()),
+	installTmux: realSsh.install,
+}));
+
 const DEV = "6f1d1c52-0f0b-4c35-8f0e-4d7d2f6a0a01";
 const MEDIA = "6f1d1c52-0f0b-4c35-8f0e-4d7d2f6a0b01";
 const listed = [
@@ -189,6 +200,26 @@ describe("the panel on the mock host", () => {
 			list.result.data.entries.map((e: { name: string }) => e.name),
 		).toContain("README.md");
 		expect(t.spawn).not.toHaveBeenCalled();
+		await t.close();
+	});
+
+	test("no ssh is started for a mock machine: neither setting up access nor installing tmux", async () => {
+		const t = await panel(true);
+		for (const [path, input] of [
+			[
+				"machines.terminal.installTmux",
+				{ name: "dev-debian-01", password: "x" },
+			],
+			[
+				"machines.terminal.enroll",
+				{ name: "win11-desktop", user: "user", password: "x" },
+			],
+		] as const) {
+			const answer = (await t.mutate(path, input)).json();
+			expect(answer.error.message, path).toContain("mock host");
+		}
+		expect(realSsh.install).not.toHaveBeenCalled();
+		expect(realSsh.enrol).not.toHaveBeenCalled();
 		await t.close();
 	});
 
