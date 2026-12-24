@@ -66,8 +66,9 @@ With a neod's share and a folder for the box:
 `apps/server/src/storage/where.ts` answers "who uses which folder, and where is that path written":
 
 - `pathRefs` reads every place a share path, a `/srv` path or a home path is stored: the settings `backups.docker`,
-  `backup.defaults`, `nas` (ISO folders), `notes.storage`, `apps.root`, `apps.offload`, `backups.takeout`; the tables `nas_mount`,
-  `backup_schedule`, `vm_backup`, `backup_item` (iCloud, machine, host folders, stack binds), `stack_mount`, `image_project`;
+  `backup.defaults`, `nas` (ISO folders), `notes.storage`, `apps.root`, `apps.offload`, `backups.takeout`,
+  `drop.settings`; the tables `nas_mount`, `backup_schedule`, `vm_backup`, `backup_item` (iCloud, host folders; the kind is the
+  column of the row, the config does not hold it), `stack_mount`, `image_project`;
   the compose file and `.env` of every inline stack; the disks of the machines. A place that cannot be read or understood is
   reported with `unreadable: true`, never skipped.
 - `usedFolders` groups them by folder with the users of each, adds the fixed system folders (`fixed: true`), the legacy
