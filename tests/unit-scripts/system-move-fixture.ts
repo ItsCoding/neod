@@ -303,6 +303,7 @@ export function moveHost(): Move {
 			} else {
 				h.set("findmnt/SOURCE_", "/dev/nvme0n1p3");
 			}
+			h.set("findmnt/SOURCE_boot_efi", "/dev/nvme0n1p1");
 			h.set("active", "docker.service\nneo.service\n");
 		},
 		call(body, stdin = [], env = {}) {

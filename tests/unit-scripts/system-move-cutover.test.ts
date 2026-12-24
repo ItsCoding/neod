@@ -158,6 +158,24 @@ describe("cutover, refusals before anything is stopped", () => {
 		nothingStopped(before);
 	});
 
+	// review m2: the question can stay open for long, neod runs meanwhile, and a job is a unit of its own that stopping neod does not stop
+	test("a job that started while the question was open refuses after the stop, and the services are started again", () => {
+		ready();
+		m.h.set(
+			"jobs-after-stop",
+			"neo-job-7.service loaded active running x\n",
+		);
+		const before = m.h.calls().length;
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("neo-job-7.service");
+		expect(
+			callsAfter(before).filter((c) => c.startsWith("rsync")),
+		).toEqual([]);
+		expect(callsAfter(before)).toContain("systemctl start -- neo.service");
+		expect(m.record("state")).toBe("copied");
+	});
+
 	test("before a finished copy: copy first", () => {
 		m = moveHost();
 		m.prepare("plain");

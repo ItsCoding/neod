@@ -147,6 +147,9 @@ The script does not reboot by itself."
 	conv_stop_units $units
 	# a run of the timer that is under way (a one-shot notifier: nothing starts it again, its timer does)
 	systemctl stop -- apt-listchanges.service >/dev/null 2>&1 || true
+	# again: neod ran while the question was open and while the VMs shut down, and a job is a unit of its own that stopping neod does not stop
+	jobs="$(conv_running_jobs)"
+	[ -z "$jobs" ] || conv_die "these jobs started in the meantime: $(printf '%s' "$jobs" | tr '\n' ' '). The services are started again; wait for the jobs (or cancel them in neod) and run cutover again. Nothing on the old disk was changed."
 	conv_say "step 3: the final copy (rsync --delete), services stopped"
 	move_mount_target
 	root="$(move_root_mnt)"
@@ -188,9 +191,12 @@ The script does not reboot by itself."
 
 # steps 7 and 8, also when the cut-over is run again after a cut between the records and the boot entries
 move_cutover_resume() { # record
+	local esp
 	conv_say "the cut-over was done (the old system is held back). Finishing the boot entries and the recovery key."
 	move_load_layout
-	move_efi_entries "$L_ESP_PART"
+	# not layout.env's /dev name: a restart may lie between
+	esp="$(move_new_esp "$1")" || exit 1
+	move_efi_entries "$esp"
 	move_cutover_done
 }
 

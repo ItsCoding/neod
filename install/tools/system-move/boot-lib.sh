@@ -296,16 +296,32 @@ move_boot_chain() { # newroot
 }
 
 # ---- the firmware entries ----
-# the id (0001) of the entry with exactly this label, or nothing
-move_efi_id() { # label
+# A label alone never decides anything: an entry of an earlier prepare or move keeps its label and points at a partition that is gone, or at another
+# disk. An entry counts only when the partition id in its HD(n,GPT,<id>,...) is the one of a partition that is there now and that it has to point at.
+
+# "<boot id> <partition id in lower case, or ->" for every entry with exactly this label
+move_efi_list() { # label
 	efibootmgr -v 2>/dev/null | awk -v want="$1" '
 		/^Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/ {
 			id = substr($1, 5, 4)
 			name = $0
 			sub(/^Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]\*? +/, "", name)
 			sub(/\t.*/, "", name)
-			if (name == want) { print id; exit }
+			if (name != want) next
+			guid = "-"
+			# the HD() node of the device path, wherever it stands: a firmware may write the full path (PciRoot(..)/../HD(..)/File(..))
+			path = index($0, "\t") ? tolower(substr($0, index($0, "\t") + 1)) : ""
+			if ((at = index(path, "hd("))) {
+				path = substr(path, at)
+				sub(/\).*/, "", path)
+				if ((at = index(path, ",gpt,"))) { guid = substr(path, at + 5); sub(/,.*/, "", guid) }
+			}
+			print id, guid
 		}'
+}
+# the first entry with this label that points at exactly this partition, or nothing
+move_efi_id_on() { # label partition-id
+	move_efi_list "$1" | awk -v want="$2" '$2 == want && !found { print $1; found = 1 }'
 }
 move_efi_order() { efibootmgr -v 2>/dev/null | sed -n 's/^BootOrder: *//p' | head -n 1 | tr -d ' '; }
 # efibootmgr must answer before anything is written: the lookups are assignments, and under set -e a failing one ends the tool without a word.
@@ -321,12 +337,64 @@ move_efi_part() { # partition device -> "disk number"
 	[[ "$num" =~ ^[0-9]+$ ]] || conv_die "cannot read the partition number of $dev."
 	printf '%s %s' "$disk" "$num"
 }
+move_efi_partuuid() { # partition device
+	local id
+	id="$(conv_lsfield PARTUUID "$1" | tr 'A-F' 'a-f')"
+	[ -n "$id" ] || conv_die "lsblk reports no partition id for $1: no boot entry for it can be checked."
+	printf '%s' "$id"
+}
+
+# `neod old disk` as the new disk sees it: the entry that points at a partition of the recorded old disk that is there now, or nothing
+move_efi_old_id() { # record
+	local parts present id guid
+	parts=",$(move_record_get "$1" source.partUuids | tr 'A-F' 'a-f' || true),"
+	present="$(lsblk -nro PARTUUID 2>/dev/null | tr 'A-F' 'a-f' || true)"
+	while read -r id guid; do
+		[ -n "$guid" ] || continue
+		case "$parts" in *",$guid,"*) ;; *) continue ;; esac
+		grep -qxF -- "$guid" <<<"$present" || continue
+		printf '%s' "$id"
+		return 0
+	done <<<"$(move_efi_list "$MOVE_EFI_OLD")"
+}
+
+# move_efi_ensure <label> <partition> <loader>: the entry with this label on this partition, made when there is none, its id in MOVE_EFI_ID. Entries with
+# the same label that point anywhere else are deleted, and only after the right one was read back: there is never a moment with less to boot from.
+move_efi_ensure() {
+	local label="$1" esp="$2" loader="$3" want id other guid part disk num
+	# assigned first: a refusal inside $(...) ends only the substitution, and inside `<<<` nothing sees that
+	want="$(move_efi_partuuid "$esp")" || exit 1
+	id="$(move_efi_id_on "$label" "$want")"
+	if [ -z "$id" ]; then
+		part="$(move_efi_part "$esp")" || exit 1
+		read -r disk num <<<"$part"
+		efibootmgr -c -d "$disk" -p "$num" -L "$label" -l "$loader" >/dev/null || conv_die "the boot entry '$label' could not be made."
+		id="$(move_efi_id_on "$label" "$want")"
+		[ -n "$id" ] || conv_die "the boot entry '$label' does not read back with the partition id of $esp ($want). No entry was deleted."
+	fi
+	while read -r other guid; do
+		[ -n "$other" ] && [ "$guid" != "$want" ] || continue
+		efibootmgr -b "$other" -B >/dev/null </dev/null || conv_die "the stale boot entry '$label' (Boot$other) could not be deleted."
+		MOVE_EFI_GONE="$MOVE_EFI_GONE,$other"
+		conv_note "deleted the boot entry '$label' (Boot$other) of an earlier move: it does not point at $esp"
+	done <<<"$(move_efi_list "$label")"
+	MOVE_EFI_ID="$id"
+}
+
+# every entry with this label (the trial entry, once it has done its work)
+move_efi_delete_all() { # label
+	local id guid
+	while read -r id guid; do
+		[ -n "$id" ] || continue
+		efibootmgr -b "$id" -B >/dev/null </dev/null || return 1
+	done <<<"$(move_efi_list "$1")"
+}
 
 # move_efi_entries <new ESP partition>: `neod old disk` (the loader of the entry that booted this system) and `neod new disk` (the new ESP), both
-# appended to BootOrder without reordering, then BootNext = the new disk. Idempotent; an existing entry is never made twice. The Windows entry is left
+# appended to BootOrder without reordering, then BootNext = the new disk. Idempotent; a right entry is never made twice. The Windows entry is left
 # alone.
 move_efi_entries() {
-	local new_esp="$1" old_esp out cur loader order old_id new_id disk num part
+	local new_esp="$1" old_esp out cur loader order old_id new_id
 	old_esp="$(findmnt -no SOURCE /boot/efi | head -n 1 | tr -d '[:space:]')"
 	[ -n "$old_esp" ] || conv_die "cannot tell which partition is the ESP of this system."
 	out="$(efibootmgr -v)" || conv_die "efibootmgr does not work here."
@@ -334,25 +402,17 @@ move_efi_entries() {
 	loader="$(printf '%s\n' "$out" | grep -E "^Boot${cur}[* ]" | sed -n 's/.*File(\([^)]*\)).*/\1/p' | head -n 1)"
 	[ -n "$loader" ] || conv_die "efibootmgr names no loader for the entry that booted this system (Boot$cur)."
 	order="$(move_efi_order)"
-	old_id="$(move_efi_id "$MOVE_EFI_OLD")"
-	if [ -z "$old_id" ]; then
-		# assigned first: a refusal inside $(...) ends only the substitution, and inside `<<<` nothing sees that
-		part="$(move_efi_part "$old_esp")" || exit 1
-		read -r disk num <<<"$part"
-		efibootmgr -c -d "$disk" -p "$num" -L "$MOVE_EFI_OLD" -l "$loader" >/dev/null || conv_die "the boot entry '$MOVE_EFI_OLD' could not be made."
-		old_id="$(move_efi_id "$MOVE_EFI_OLD")"
-	fi
-	new_id="$(move_efi_id "$MOVE_EFI_NEW")"
-	if [ -z "$new_id" ]; then
-		# assigned first: a refusal inside $(...) ends only the substitution, and inside `<<<` nothing sees that
-		part="$(move_efi_part "$new_esp")" || exit 1
-		read -r disk num <<<"$part"
-		efibootmgr -c -d "$disk" -p "$num" -L "$MOVE_EFI_NEW" -l '\EFI\debian\shimx64.efi' >/dev/null || conv_die "the boot entry '$MOVE_EFI_NEW' could not be made."
-		new_id="$(move_efi_id "$MOVE_EFI_NEW")"
-	fi
-	[ -n "$old_id" ] && [ -n "$new_id" ] || conv_die "the boot entries could not be read back."
-	# a created entry goes first in BootOrder: put the order back as it was and append ours
-	local want="$order" id
+	MOVE_EFI_GONE=""
+	move_efi_ensure "$MOVE_EFI_OLD" "$old_esp" "$loader"
+	old_id="$MOVE_EFI_ID"
+	move_efi_ensure "$MOVE_EFI_NEW" "$new_esp" '\EFI\debian\shimx64.efi'
+	new_id="$MOVE_EFI_ID"
+	# a created entry goes first in BootOrder: put the order back as it was, without what was deleted, and append ours
+	local want="" id
+	for id in $(printf '%s' "$order" | tr ',' ' '); do
+		case "$MOVE_EFI_GONE," in *",$id,"*) continue ;; esac
+		want="$want${want:+,}$id"
+	done
 	for id in "$old_id" "$new_id"; do
 		case ",$want," in *",$id,"*) ;; *) want="$want${want:+,}$id" ;; esac
 	done
@@ -363,19 +423,22 @@ move_efi_entries() {
 
 # On the new system: the permanent entry, the removable fallback, the trial entry gone, and the order: debian (now on the new ESP), the old disk,
 # the rest in their old order.
-move_efi_finish() {
-	local deb old new order rest="" id want
+move_efi_finish() { # record
+	local esp old deb order rest="" id want
 	move_efi_need
+	esp="$(move_record_get "$1" target.partUuids | awk -F, '{ print tolower($1) }')"
+	[ -n "$esp" ] || conv_die "the record names no partition id for the new ESP. Nothing was changed."
 	grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian || conv_die "grub-install (with the firmware entry) failed."
 	grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian --removable --no-nvram || conv_die "grub-install --removable failed."
-	old="$(move_efi_id "$MOVE_EFI_OLD")"
-	new="$(move_efi_id "$MOVE_EFI_NEW")"
-	if [ -n "$new" ]; then efibootmgr -b "$new" -B >/dev/null || conv_die "the entry '$MOVE_EFI_NEW' could not be deleted."; fi
-	deb="$(move_efi_id debian)"
-	[ -n "$deb" ] || conv_die "there is no 'debian' boot entry after grub-install."
+	deb="$(move_efi_id_on debian "$esp")"
+	[ -n "$deb" ] || conv_die "there is no 'debian' boot entry that points at the new ESP after grub-install. The entry '$MOVE_EFI_NEW' stays; fix it and run finish again."
+	# only now: the permanent entry is proven, the trial one can go
+	move_efi_delete_all "$MOVE_EFI_NEW" || conv_die "the entry '$MOVE_EFI_NEW' could not be deleted."
+	old="$(move_efi_old_id "$1")"
+	[ -n "$old" ] || conv_warn "there is no boot entry '$MOVE_EFI_OLD' that points at the old disk: to go back, choose the old disk in the firmware boot menu."
 	order="$(move_efi_order)"
 	for id in $(printf '%s' "$order" | tr ',' ' '); do
-		[ "$id" != "$deb" ] && [ "$id" != "$old" ] && [ "$id" != "$new" ] || continue
+		[ "$id" != "$deb" ] && [ "$id" != "$old" ] || continue
 		rest="$rest${rest:+,}$id"
 	done
 	want="$deb${old:+,$old}${rest:+,$rest}"
@@ -384,11 +447,11 @@ move_efi_finish() {
 	conv_note "BootOrder: $want (debian on the new ESP, then the old disk)"
 }
 
-move_efi_bootnext_old() {
+move_efi_bootnext_old() { # record
 	local old
 	move_efi_need
-	old="$(move_efi_id "$MOVE_EFI_OLD")"
-	[ -n "$old" ] || conv_die "there is no boot entry '$MOVE_EFI_OLD': choose the old disk in the firmware boot menu."
+	old="$(move_efi_old_id "$1")"
+	[ -n "$old" ] || conv_die "there is no boot entry '$MOVE_EFI_OLD' that points at the old disk of this move: choose the old disk in the firmware boot menu. Nothing was changed."
 	efibootmgr -n "$old" >/dev/null || conv_die "BootNext could not be set to the old disk."
 }
 

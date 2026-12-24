@@ -23,6 +23,20 @@ next() { # name -> number
 	printf '%s' "$n"
 }
 setfx() { mkdir -p "$(dirname "$FX/$1")"; printf '%s\n' "$2" >"$FX/$1"; }
+grub_entry() {
+	local efi="$FX/efi" esp puuid order="" id num=0
+	esp="$(cat "$FX/findmnt/SOURCE_boot_efi")"
+	puuid="$(cat "$FX/lsblk/$(basename "$esp").PARTUUID")"
+	for id in $(sed -n 's/^BootOrder: //p' "$efi" | tr ',' ' '); do
+		grep -q "^Boot${id}[*] debian[[:blank:]]" "$efi" || order="$order${order:+,}$id"
+	done
+	grep -v "^Boot[0-9A-F]*[*] debian[[:blank:]]" "$efi" >"$efi.new"
+	while grep -q "^Boot$(printf '%04X' "$num")[* ]" "$efi.new"; do num=$((num + 1)); done
+	id="$(printf '%04X' "$num")"
+	awk -v o="$id${order:+,$order}" '/^BootOrder: / { print "BootOrder: " o; next } { print }' "$efi.new" >"$efi"
+	printf 'Boot%s* debian\tHD(1,GPT,%s,0x800,0x100000)/File(%cEFI%cdebian%cshimx64.efi)\n' "$id" "$puuid" 92 92 92 >>"$efi"
+	rm -f "$efi.new"
+}
 
 # A power cut: fx/kill-on-<command> kills the script that called the stand-in (SIGKILL: no trap runs) at the first call whose arguments contain the
 # text in the file (any call when it is empty). fx/kill-on-<command>-n: only the nth matching call (default: the first).
@@ -167,6 +181,14 @@ lsblk)
 			done
 			;;
 		NAME) for n in $names; do echo "$n"; done ;;
+		PARTUUID)
+			# without a device: the ids of every partition there is
+			if [ "$d" = PARTUUID ]; then
+				cat "$FX"/lsblk/*.PARTUUID 2>/dev/null
+			else
+				for n in $names; do cat "$FX/lsblk/$n.PARTUUID" 2>/dev/null || echo; done
+			fi
+			;;
 		*)
 			# fx/mounted-late: the disk is mounted after it was looked at once (someone mounts it while the questions are open)
 			if [ "$field" = MOUNTPOINT ] && [ -f "$FX/mounted-late" ] && [ "$d" = "$(cat "$FX/mounted-late")" ]; then
@@ -564,7 +586,13 @@ systemctl)
 		mv -f "$FX/active.new" "$FX/active"
 		;;
 	start) echo "$last" >>"$FX/active" ;;
-	list-units) case "$*" in *--type=timer\ *) fx timers ;; *) fx jobs ;; esac ;;
+	list-units)
+		case "$*" in
+		*--type=timer\ *) fx timers ;;
+		# fx/jobs-after-stop: a job that started while the question was open: it is there once neod is stopped
+		*) if [ -f "$FX/jobs-after-stop" ] && ! grep -qx neo.service "$FX/active"; then cat "$FX/jobs-after-stop"; else fx jobs; fi ;;
+		esac
+		;;
 	get-default) fx default-target || echo multi-user.target ;;
 	is-enabled) echo enabled ;;
 	cat | list-unit-files)
@@ -674,6 +702,12 @@ grub-install)
 	# shellcheck disable=SC2016
 	printf 'search.fs_uuid %s root hd0,gpt2\nset prefix=($root)/grub\nconfigfile $prefix/grub.cfg\n' "$bootuuid" >"$root/boot/efi/EFI/debian/grub.cfg"
 	case " $* " in *" --removable "*) mkdir -p "$root/boot/efi/EFI/BOOT"; echo shim >"$root/boot/efi/EFI/BOOT/BOOTX64.EFI" ;; esac
+	# Without --no-nvram the real tool replaces the firmware entry `debian` with one for the mounted ESP, first in BootOrder.
+	# fx/grub-no-entry: a firmware that keeps what it has
+	case " $* " in
+	*" --no-nvram "*) ;;
+	*) [ ! -f "$FX/efi" ] || [ -f "$FX/grub-no-entry" ] || grub_entry ;;
+	esac
 	;;
 update-grub)
 	root="${STUB_CHROOT:-$R}"

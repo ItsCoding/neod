@@ -1,7 +1,16 @@
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { type Move, moveHost, PW } from "./system-move-fixture.js";
+import {
+	type Move,
+	moveHost,
+	NEW,
+	NEW_PARTUUID,
+	NEW_SERIAL,
+	OLD,
+	OLD_ESP_PARTUUID,
+	PW,
+} from "./system-move-fixture.js";
 
 // install/tools/system-move/after.sh: boot-new, finish and way-back, and what a power cut leaves in each.
 
@@ -380,5 +389,131 @@ describe("way-back", () => {
 		const r = m.run(["way-back", "--confirm"], [BACK_OLD]);
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("nothing to go back from");
+	});
+});
+
+// Review I1: the entries were found by their label only, so one of an earlier prepare or move was used again although it pointed nowhere, or at
+// another disk.
+describe("firmware entries of an earlier move", () => {
+	const GONE = "99999999-0000-4000-8000-000000000009";
+	const setEfi = (text: string) => m.h.set("efi", text.trimEnd());
+	/** an entry with this label on a partition that is not one of this move, last in BootOrder */
+	const stale = (label: string, boot: string) =>
+		setEfi(
+			`${m.efi().replace(/BootOrder: (.*)/, `BootOrder: $1,${boot}`)}Boot${boot}* ${label}\tHD(1,GPT,${GONE},0x800,0x100000)/File(loader.efi)`,
+		);
+	/** the entry `neod old disk` points somewhere else from here on */
+	const loseOld = () =>
+		setEfi(
+			m
+				.efi()
+				.replace(/(neod old disk\tHD\(1,GPT,)[0-9a-f-]+/, `$1${GONE}`),
+		);
+	const guidOf = (label: string) =>
+		new RegExp(`\\* ${label}\\tHD\\(1,GPT,([0-9a-f-]+),`).exec(m.efi())?.[1];
+	const nextBoot = () => /BootNext: (.*)/.exec(m.efi())?.[1];
+
+	test("a cut-over replaces both with entries on the partitions that are there now", () => {
+		m = moveHost();
+		m.prepare("plain");
+		expect(m.run(["copy"]).status).toBe(0);
+		stale("neod old disk", "0005");
+		stale("neod new disk", "0006");
+		const r = m.run(["cutover"], [PHRASE]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.efi()).not.toContain(GONE);
+		expect(m.efi().match(/neod old disk/g)).toHaveLength(1);
+		expect(m.efi().match(/neod new disk/g)).toHaveLength(1);
+		expect(guidOf("neod old disk")).toBe(OLD_ESP_PARTUUID);
+		expect(guidOf("neod new disk")).toBe(NEW_PARTUUID(1, 1));
+		expect(nextBoot()).toBe(id("neod new disk"));
+		// every id in BootOrder has its entry
+		for (const n of order()) expect(m.efi()).toContain(`Boot${n}*`);
+	});
+
+	test("way-back, prepare --redo, copy, cut-over: the trial boots the partition of the second prepare", () => {
+		cutOver();
+		bootOld();
+		expect(m.run(["way-back", "--confirm"], [BACK_OLD]).status).toBe(0);
+		expect(m.efi()).not.toContain("neod new disk");
+		const redo = m.run(
+			["prepare", "--from", OLD, "--to", NEW, "--plain", "--redo"],
+			[NEW_SERIAL, "erase the earlier move copy"],
+		);
+		expect(redo.status, redo.stdout + redo.stderr).toBe(0);
+		expect(m.run(["copy"]).status).toBe(0);
+		const r = m.run(["cutover"], [PHRASE]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(guidOf("neod new disk")).toBe(NEW_PARTUUID(2, 1));
+		expect(nextBoot()).toBe(id("neod new disk"));
+	});
+
+	test.each([
+		["of another disk", () => loseOld()],
+		[
+			"whose old disk is not there",
+			() => rmSync(join(m.h.fx, "lsblk/sda1.PARTUUID")),
+		],
+	])("way-back on the new disk refuses an entry %s", (_what, break_) => {
+		cutOver();
+		m.asNewDisk("plain");
+		break_();
+		const r = m.run(["way-back"], [BACK_NEW]);
+		expect(r.status, r.stdout + r.stderr).toBe(1);
+		expect(r.stderr).toContain("points at the old disk of this move");
+		expect(nextBoot()).not.toBe(id("neod old disk"));
+	});
+
+	test("finish does not put an entry of another disk second, and says so", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		loseOld();
+		const r = m.run(["finish"], [FINISH]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout + r.stderr).toContain("firmware boot menu");
+		expect(order()[1]).not.toBe(id("neod old disk"));
+	});
+
+	test("finish keeps the trial entry when there is no 'debian' entry on the new ESP", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		m.h.set("grub-no-entry", "1");
+		const r = m.run(["finish"], [FINISH]);
+		expect(r.status, r.stdout + r.stderr).toBe(1);
+		expect(r.stderr).toContain("points at the new ESP");
+		expect(m.efi()).toContain("neod new disk");
+		expect(m.record("state")).toBe("trial");
+	});
+
+	test("way-back --confirm does not put an entry of another disk first", () => {
+		cutOver();
+		bootOld();
+		loseOld();
+		const r = m.run(["way-back", "--confirm"], [BACK_OLD]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout + r.stderr).toContain("firmware boot menu");
+		expect(order()[0]).not.toBe(id("neod old disk"));
+		expect(m.efi()).not.toContain("neod new disk");
+	});
+
+	// review m1: after a restart two NVMe drives may have swapped their names; layout.env still says the old one
+	test("finishing a cut cut-over checks which disk it writes the entry for", () => {
+		m = moveHost();
+		m.h.set("kill-on-efibootmgr", "-n 0");
+		m.prepare("plain");
+		expect(m.run(["copy"]).status).toBe(0);
+		expect(m.run(["cutover"], [PHRASE]).status).not.toBe(0);
+		bootOld();
+		m.h.set("kill-on-efibootmgr", "never-matches-this");
+		m.h.set("lsblk/nvme0n1.PTUUID", "00000000");
+		const before = calls().length;
+		const r = m.run(["cutover"], []);
+		expect(r.status, r.stdout + r.stderr).toBe(1);
+		expect(r.stderr).toContain("not the new disk of the record");
+		expect(
+			calls()
+				.slice(before)
+				.filter((c) => /^efibootmgr -[cnoB]/.test(c)),
+		).toHaveLength(0);
 	});
 });

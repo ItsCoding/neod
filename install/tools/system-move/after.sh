@@ -43,18 +43,25 @@ move_need_new_disk() { # record
 		conv_die "the partition that / is on (${part:-unknown}) is not the root partition the record names for the new disk. Nothing was changed."
 }
 
+# the ESP of the new disk of the record, checked: a /dev name of an earlier boot may belong to another disk now (two NVMe drives can swap theirs)
+move_new_esp() { # record
+	local to esp
+	to="$(move_record_get "$1" target.path)"
+	conv_block_device "$to" "the new disk"
+	move_disk_matches "$to" "$1" target ||
+		conv_die "$to is not the new disk of the record (serial $(move_record_get "$1" target.serial)). It may carry another name now: move.sh devices lists the disks. Nothing was changed."
+	esp="$(move_partdev "$to" 1)"
+	[ "$(conv_lsfield PARTLABEL "$esp")" = neo-efi ] || conv_die "$esp is not the ESP of the new disk (label neo-efi). Nothing was changed."
+	printf '%s' "$esp"
+}
+
 # ---- boot-new ----
 cmd_boot_new() {
-	local to esp
+	local esp
 	move_after_record
 	[ "$AFTER_ROLE" = source ] || conv_die "boot-new runs on the old disk; this system is on the $AFTER_ROLE side (move.sh status)."
 	[ "$AFTER_STATE" = superseded ] || conv_die "the record says the state is $AFTER_STATE: boot-new needs a finished cut-over (move.sh status says which step is next)."
-	to="$(move_record_get "$AFTER_REC" target.path)"
-	conv_block_device "$to" "the new disk"
-	move_disk_matches "$to" "$AFTER_REC" target ||
-		conv_die "$to is not the new disk of the record (serial $(move_record_get "$AFTER_REC" target.serial)). It may carry another name now: move.sh devices lists the disks. Nothing was changed."
-	esp="$(move_partdev "$to" 1)"
-	[ "$(conv_lsfield PARTLABEL "$esp")" = neo-efi ] || conv_die "$esp is not the ESP of the new disk (label neo-efi). Nothing was changed."
+	esp="$(move_new_esp "$AFTER_REC")" || exit 1
 	move_efi_entries "$esp"
 	conv_say "the next boot (once) is the new disk. Reboot now: sudo reboot"
 	if [ "$AFTER_MODE" = encrypted ]; then
@@ -122,7 +129,7 @@ cmd_finish() {
 $(move_record_get "$AFTER_REC" source.path || true) (serial $(move_record_get "$AFTER_REC" source.serial || true)) stays as the way back for $MOVE_KEEP_DAYS days.
 Way back: move.sh way-back."
 	conv_say "step 4: the boot entries"
-	move_efi_finish
+	move_efi_finish "$AFTER_REC"
 	cut="$(move_record_get "$AFTER_REC" cutoverAt || true)"
 	fin="$(move_epoch_ms)"
 	keep=$((fin + MOVE_KEEP_DAYS * 86400 * 1000))
@@ -133,24 +140,27 @@ Way back: move.sh way-back."
 }
 
 # ---- way-back ----
-# BootOrder with the old disk first, the rest as it was (the trial's BootNext is cleared)
+# On the old disk: BootOrder with the old disk first, the rest as it was; the trial's BootNext and its entry `neod new disk` are gone (a later move makes
+# its own, and this one would only ever name a partition that the next prepare replaces).
 move_efi_old_first() {
-	local old order want="" id
+	local old esp order want="" id
 	# the old disk is already in use again here: a firmware that does not answer must not stop its units from starting
 	if ! efibootmgr -v >/dev/null 2>&1; then
 		conv_warn "efibootmgr does not work here: BootOrder is as it was. Choose the old disk in the firmware boot menu at the next boot."
 		return 0
 	fi
-	old="$(move_efi_id "$MOVE_EFI_OLD")"
+	efibootmgr -N >/dev/null 2>&1 || true
+	move_efi_delete_all "$MOVE_EFI_NEW" || conv_warn "the boot entry '$MOVE_EFI_NEW' could not be deleted"
+	esp="$(conv_lsfield PARTUUID "$(findmnt -no SOURCE /boot/efi | head -n 1 | tr -d '[:space:]')" | tr 'A-F' 'a-f')"
+	old="$(move_efi_id_on "$MOVE_EFI_OLD" "${esp:-unknown}")"
 	if [ -z "$old" ]; then
-		conv_warn "there is no boot entry '$MOVE_EFI_OLD': choose the old disk in the firmware boot menu"
+		conv_warn "there is no boot entry '$MOVE_EFI_OLD' that points at this disk: choose this disk in the firmware boot menu if the next boot is another one"
 		return 0
 	fi
 	order="$(move_efi_order)"
 	for id in $(printf '%s' "$order" | tr ',' ' '); do
 		[ "$id" = "$old" ] || want="$want,$id"
 	done
-	efibootmgr -N >/dev/null 2>&1 || true
 	efibootmgr -o "$old$want" >/dev/null || conv_die "BootOrder could not be set."
 	conv_note "BootOrder: $old$want (the old disk first)"
 }
@@ -186,7 +196,7 @@ cmd_way_back() {
 		conv_confirm "go back to the old disk" "Next: the next boot (once) is the old disk $from (serial $(move_record_get "$AFTER_REC" source.serial)). This new disk $to (serial $(move_record_get "$AFTER_REC" target.serial)) stays as it is.
 What changed on this system since the cut-over is NOT on the old disk: the old disk has the state of the cut-over.
 On the old disk run: move.sh way-back --confirm"
-		move_efi_bootnext_old
+		move_efi_bootnext_old "$AFTER_REC"
 		conv_say "the next boot (once) is the old disk. Reboot now: sudo reboot"
 		;;
 	source/superseded | source/way-back)
