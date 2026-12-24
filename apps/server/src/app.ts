@@ -242,8 +242,8 @@ import { MCP_PATH, registerMcpRoute } from "./mcp/route.js";
 import { createMedia } from "./media/wiring.js";
 import { MetricsService } from "./metrics/service.js";
 import { createNetflows } from "./netflows/wiring.js";
-import { notesBackupAttention } from "./notes/attention.js";
 import { registerNotesFiles } from "./notes/attachments-route.js";
+import { notesBackupAttention } from "./notes/attention.js";
 import { createNotesBindControl } from "./notes/bind.js";
 import {
 	createNotesEvents,

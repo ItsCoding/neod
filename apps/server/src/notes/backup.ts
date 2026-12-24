@@ -1112,8 +1112,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 							(await holds(file, entry.hash)) === "yes";
 						// The manifest vouches for the file, but a database restored from an older copy has the older state of the
 						// page: a file from a later state is kept in .orphaned/, not replaced.
-						if (mine && (await mayBeLater(file, node)))
-							mine = false;
+						if (mine && (await mayBeLater(file, node))) mine = false;
 						if (!mine) {
 							// Not a file this writer put there (or changed since): never overwritten. When it is exactly what would be
 							// written, nothing to do; otherwise it is set aside (a newer or foreign copy stays recoverable).

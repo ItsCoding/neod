@@ -528,7 +528,8 @@ describe("reconcile", () => {
 		const asked = () =>
 			s.calls.filter(
 				(c) =>
-					c.op === "mount.status" && (c.args as { name: string }).name === "old",
+					c.op === "mount.status" &&
+					(c.args as { name: string }).name === "old",
 			).length;
 		clock += 20_000;
 		s.calls.length = 0;

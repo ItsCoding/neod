@@ -850,11 +850,7 @@ describe("the storage changes or goes away during a run", () => {
 		remove(1);
 		let restore: (() => void) | undefined;
 		share.fault = (call) => {
-			if (
-				!restore &&
-				call.op === "lstat" &&
-				call.path.endsWith("Page 1.json")
-			)
+			if (!restore && call.op === "lstat" && call.path.endsWith("Page 1.json"))
 				restore = unmount();
 			return undefined;
 		};
