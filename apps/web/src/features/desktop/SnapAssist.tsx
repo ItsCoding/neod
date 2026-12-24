@@ -79,9 +79,10 @@ export function SnapAssist({ apps }: { apps: readonly AppDef[] }) {
 				controller.assist.set(null);
 		};
 		const onKey = (event: KeyboardEvent) => {
-			// A key of the desktop itself was taken before it came here.
-			if (event.defaultPrevented) return;
 			if (event.key !== "Escape") {
+				// A key of the desktop itself was taken before it came here. Not asked of Escape: a dialog of a window marks
+				// that one as taken before anyone has acted on it, and the offer closes first.
+				if (event.defaultPrevented) return;
 				// Whoever goes on typing where they were is done with the offer; the key goes there.
 				if (types(event) && isTyping(event.composedPath()[0] ?? null))
 					controller.assist.set(null);

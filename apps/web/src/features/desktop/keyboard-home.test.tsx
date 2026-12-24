@@ -362,3 +362,29 @@ describe("the layout picker opened by key from a terminal", () => {
 		expect(d.frame("list").contains(document.activeElement)).toBe(true);
 	});
 });
+
+describe("Escape on the offer while the window has a dialog open", () => {
+	it("closes the offer only: the dialog and what was typed stay", async () => {
+		const d = setup();
+		d.click(d.button("list", "New session"));
+		const field = screen.getByRole("textbox", {
+			name: "Session name",
+		}) as HTMLInputElement;
+		act(() => field.focus());
+		fireEvent.change(field, { target: { value: "build" } });
+		d.key("ArrowLeft", { altKey: true, shiftKey: true });
+		const offer = () =>
+			screen.queryByRole("dialog", { name: /^Choose a window for:/ });
+		expect(offer()).not.toBeNull();
+		d.key("Escape");
+		await wait();
+		expect(offer()).toBeNull();
+		expect(screen.getByRole("textbox", { name: "Session name" })).toBe(field);
+		expect(field.value).toBe("build");
+		expect(document.activeElement).toBe(field);
+		// The next Escape is the dialog's again.
+		d.key("Escape");
+		await wait();
+		expect(screen.queryByRole("textbox", { name: "Session name" })).toBeNull();
+	});
+});
