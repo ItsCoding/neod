@@ -121,11 +121,10 @@ describe("the refusals before the password", () => {
 			});
 		// Six refusals later the same browser at that address still has all five password tries.
 		const browser = knownDevice(auth, "Mine", true);
-		const guess = () => login(auth, "wrong", IP, undefined, true, "lan", browser);
+		const guess = () =>
+			login(auth, "wrong", IP, undefined, true, "lan", browser);
 		for (let i = 0; i < 5; i++)
-			expect((await fail(guess())).code).toBe(
-				"UNAUTHENTICATED",
-			);
+			expect((await fail(guess())).code).toBe("UNAUTHENTICATED");
 		expect((await fail(guess())).code).toBe("FORBIDDEN");
 	});
 

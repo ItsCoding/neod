@@ -594,9 +594,7 @@ describe("challenges", () => {
 	/** Whether the options asked first from `over` still verify. */
 	const stillOpen = async (
 		setup: Awaited<ReturnType<typeof registered>>,
-		options: Awaited<
-			ReturnType<typeof setup.t.pk.authenticationOptions>
-		>,
+		options: Awaited<ReturnType<typeof setup.t.pk.authenticationOptions>>,
 		over: Parameters<typeof setup.t.b>[0],
 	) =>
 		(
@@ -654,7 +652,6 @@ describe("challenges", () => {
 		expect(await stillOpen(setup, single, { ip: "10.3.0.2" })).toBe(true);
 		expect(await stillOpen(setup, approved, known)).toBe(true);
 	}, 60_000);
-
 
 	test("expired challenges are swept when new options are issued", async () => {
 		const { t, auth } = await registered();

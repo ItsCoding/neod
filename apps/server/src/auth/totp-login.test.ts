@@ -288,9 +288,7 @@ describe("rate limit shared with the password step", () => {
 		expect(
 			(await fail(() => browser.code(challenge, code(), "7.7.7.7"))).code,
 		).toBe("FORBIDDEN");
-		expect((await fail(browser.password("7.7.7.7"))).code).toBe(
-			"FORBIDDEN",
-		);
+		expect((await fail(browser.password("7.7.7.7"))).code).toBe("FORBIDDEN");
 		// Another IP is unaffected.
 		loginTotp(auth, await challengeFor(auth, "8.8.8.8"), code(), "8.8.8.8");
 	});
@@ -300,9 +298,7 @@ describe("rate limit shared with the password step", () => {
 		const browser = oneBrowser(auth);
 		let guesses = 0;
 		for (let i = 0; i < 20; i++) {
-			const r = await browser
-				.password("6.6.6.6")
-				.catch((e: unknown) => e);
+			const r = await browser.password("6.6.6.6").catch((e: unknown) => e);
 			if (!("challenge" in (r as object))) break;
 			guesses++;
 			await fail(() =>
@@ -314,9 +310,7 @@ describe("rate limit shared with the password step", () => {
 			);
 		}
 		expect(guesses).toBeLessThanOrEqual(5);
-		expect((await fail(browser.password("6.6.6.6"))).code).toBe(
-			"FORBIDDEN",
-		);
+		expect((await fail(browser.password("6.6.6.6"))).code).toBe("FORBIDDEN");
 	});
 
 	test("a finished sign-in clears the count", async () => {

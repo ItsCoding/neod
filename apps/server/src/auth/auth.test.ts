@@ -196,9 +196,7 @@ describe("login", () => {
 			);
 		}
 		// even the right password is refused now
-		expect((await codeOf(from(PASSWORD, "9.9.9.9"))).code).toBe(
-			"FORBIDDEN",
-		);
+		expect((await codeOf(from(PASSWORD, "9.9.9.9"))).code).toBe("FORBIDDEN");
 		// another IP is unaffected
 		await from(PASSWORD, "8.8.8.8");
 		// after the window the IP may try again

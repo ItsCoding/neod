@@ -289,9 +289,7 @@ export function runAs<T>(
 export function prepareAdvice(why: string, stagingRoot: string): string {
 	if (/^(NOT_A_FILE|SQLITE_(CORRUPT|NOTADB|ERROR))/.test(why))
 		return " Try an older backup with --snapshot.";
-	if (
-		/^(EACCES|EPERM|ENOSPC|SQLITE_(CANTOPEN|READONLY|FULL|IOERR))/.test(why)
-	)
+	if (/^(EACCES|EPERM|ENOSPC|SQLITE_(CANTOPEN|READONLY|FULL|IOERR))/.test(why))
 		return ` neod's user must be able to write in ${stagingRoot}, and there must be free space.`;
 	return "";
 }
@@ -587,11 +585,7 @@ export async function restoreSelf(
 
 		const swapDeps = await deps.swapDeps(env, (line) => io.out(line));
 		const stagingBase = stagingBaseOf(paths.stagingRoot);
-		await makeStagingRoot(
-			paths.stagingRoot,
-			swapDeps.neoUid,
-			swapDeps.neoGid,
-		);
+		await makeStagingRoot(paths.stagingRoot, swapDeps.neoUid, swapDeps.neoGid);
 		await mkdir(stagingBase, { recursive: true, mode: 0o700 });
 		await chown(stagingBase, swapDeps.neoUid, swapDeps.neoGid);
 		await chmod(stagingBase, 0o700);
