@@ -913,3 +913,9 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	max-height: 180px;
 	overflow-y: auto;
 }
+
+/* A page that can only be read has no toolbar: what is left of it would change the text. */
+.db-entry-editor:has([data-slate-editor][contenteditable="false"])
+	[role="toolbar"] {
+	display: none;
+}

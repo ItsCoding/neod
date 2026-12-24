@@ -209,8 +209,12 @@ export function DatabasePage({
 				)
 					treeChanged.current?.();
 				if (added) message = "Entry added";
-				else if (set)
-					message = `Saved: ${store.getSnapshot().entry(set.entry)?.title ?? "the entry"}`;
+				else if (set) {
+					const title =
+						store.getSnapshot().entry(set.entry)?.title ?? "the entry";
+					// A very long title would cover half a phone.
+					message = `Saved: ${title.length > 60 ? `${title.slice(0, 60)}…` : title}`;
+				}
 				if (!message) return;
 				saved.current?.dismiss();
 				saved.current = toast(message, {
