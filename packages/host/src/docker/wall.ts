@@ -195,7 +195,7 @@ interface Rule {
 
 /**
  * The rules of one call, with every link followed. A path written inside a folder that is given gets no rule of its own: the
- * folder's rule covers it, and the kernel then judges where a link there leads, also one that appears after neod looked.
+ * folder's rule covers it, and the kernel then judges where a link there leads.
  */
 async function rulesOf(
 	env: Record<string, string>,
