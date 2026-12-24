@@ -389,6 +389,13 @@ export function WindowFrame({
 						onFocusCapture={(event) => {
 							raise();
 							const target = event.target as HTMLElement;
+							// Menus and the layouts are portalled (React still brings their focus here), and a button of the title
+							// bar is not where anyone types: neither takes the place to go back to.
+							if (
+								!event.currentTarget.contains(target) ||
+								(target.closest(".wm-bar") && !isTyping(target))
+							)
+								return;
 							lastFocus.current = target === bodyRef.current ? null : target;
 						}}
 						onKeyDown={onKeyDown}

@@ -65,6 +65,7 @@ import { Dock } from "./Dock";
 import { deskNumber } from "./desk-model";
 import { refOfWindow } from "./dock-model";
 import { type ShortcutAction, useDesktopKeyboard } from "./keyboard";
+import { useKeyboardHome } from "./keyboard-home";
 import { Launcher, type LauncherItem } from "./Launcher";
 import { launchEntry, openEntryInTab, tabProblem } from "./launch-entry";
 import { lazyApp } from "./lazy";
@@ -680,6 +681,8 @@ function Desktop({
 		const active = document.activeElement as HTMLElement | null;
 		if (active?.closest(".wm-win.is-away")) active.blur();
 	}, [shownDesk]);
+
+	useKeyboardHome(controller);
 
 	// A click outside the window that captures the keyboard releases it.
 	useEffect(() => {

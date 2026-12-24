@@ -1,0 +1,334 @@
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Dialog } from "@/components/ui/dialog";
+import { DesktopShell } from "./DesktopShell";
+import { PLACEHOLDER_APPS } from "./test-apps";
+import { renderDesktop, testController } from "./test-utils";
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	Reflect.deleteProperty(document, "elementFromPoint");
+});
+
+/** A page with a dialog of its own window, as "New session" in the Terminal. */
+function WithDialog() {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<button type="button" onClick={() => setOpen(true)}>
+				New session
+			</button>
+			<Dialog open={open} onOpenChange={setOpen} title="New session">
+				<input aria-label="Session name" />
+			</Dialog>
+		</>
+	);
+}
+
+/** Time passes: what a mouse action starts has happened by then. */
+const wait = (ms = 5) =>
+	act(() => new Promise<void>((done) => setTimeout(done, ms)));
+
+function setup() {
+	vi.stubGlobal("requestAnimationFrame", (paint: FrameRequestCallback) => {
+		paint(0);
+		return 0;
+	});
+	const controller = testController({ pins: ["notes", "counter", "list"] });
+	renderDesktop(
+		<DesktopShell
+			apps={PLACEHOLDER_APPS}
+			controller={controller}
+			renderWindow={() => <WithDialog />}
+		/>,
+		controller,
+	);
+	const state = () => controller.store.getState();
+	const dock = () => within(screen.getByRole("toolbar", { name: "Dock" }));
+	fireEvent.click(dock().getByRole("button", { name: "Counter" }));
+	fireEvent.click(dock().getByRole("button", { name: "Long list" }));
+	act(() => controller.store.dispatch({ type: "addDesk", go: false }));
+
+	const win = (app: string) => {
+		const found = Object.values(state().windows).find((w) => w.app === app);
+		if (!found) throw new Error(`no window of ${app}`);
+		return found;
+	};
+	const frame = (app: string) => {
+		const found = document.querySelector<HTMLElement>(
+			`.wm-win[data-app="${app}"]`,
+		);
+		if (!found) throw new Error(`no frame of ${app}`);
+		return found;
+	};
+	const terminals = new Map<string, HTMLTextAreaElement>();
+	for (const app of ["counter", "list"]) {
+		const terminal = document.createElement("textarea");
+		terminal.className = "xterm-helper-textarea";
+		frame(app).querySelector(".wm-body")?.append(terminal);
+		terminals.set(app, terminal);
+	}
+	const terminal = (app: string) => terminals.get(app) as HTMLTextAreaElement;
+	/** The user types in the window of `app`. */
+	const typeIn = (app: string) => act(() => terminal(app).focus());
+	/** A click as a browser makes it: press, (most) buttons take the keyboard, release, click. */
+	const click = (element: HTMLElement, pointerType = "mouse") => {
+		fireEvent.pointerDown(element, { button: 0, pointerId: 1, pointerType });
+		act(() => element.focus());
+		fireEvent.pointerUp(element, { pointerId: 1, pointerType });
+		fireEvent.click(element, { detail: 1 });
+	};
+	const button = (app: string, name: string | RegExp) =>
+		within(frame(app)).getByRole("button", { name });
+	const bar = (app: string) =>
+		within(frame(app)).getByRole("toolbar", { name: /window controls$/ });
+	const desk = (n: number) =>
+		dock().getByRole("button", { name: new RegExp(`^Desktop ${n}:`) });
+	/** A press on the title bar: the browser takes the keyboard out of the window, onto the page. */
+	const press = (app: string, move?: { x: number; y: number }) => {
+		const title = bar(app);
+		const at = { button: 0, pointerId: 1, pointerType: "mouse" };
+		fireEvent.pointerDown(title, { ...at, clientX: 300, clientY: 100 });
+		act(() => (document.activeElement as HTMLElement).blur());
+		if (move)
+			act(() => {
+				fireEvent.pointerMove(title, {
+					pointerId: 1,
+					clientX: move.x,
+					clientY: move.y,
+				});
+			});
+		fireEvent.pointerUp(title, at);
+	};
+	const key = (code: string, init: KeyboardEventInit = {}) =>
+		act(() => {
+			(document.activeElement ?? document.body).dispatchEvent(
+				new KeyboardEvent("keydown", {
+					code,
+					key: code,
+					bubbles: true,
+					cancelable: true,
+					...init,
+				}),
+			);
+		});
+	/** The keyboard is inside the window that looks focused. */
+	const expectHome = (app: string) => {
+		expect(state().focused).toBe(win(app).id);
+		expect(frame(app).classList).toContain("is-focus");
+		expect(document.activeElement).toBe(terminal(app));
+	};
+	return {
+		controller,
+		state,
+		dock,
+		win,
+		frame,
+		terminal,
+		typeIn,
+		click,
+		button,
+		bar,
+		desk,
+		press,
+		key,
+		expectHome,
+	};
+}
+
+type Desktop = ReturnType<typeof setup>;
+
+const pick = () =>
+	within(screen.getByRole("dialog", { name: /^Layouts for/ })).getAllByRole(
+		"button",
+		{ name: "Left half" },
+	)[0] as HTMLElement;
+
+/** Every way the mouse can leave the keyboard somewhere else. The user was typing in "list", which is in front. */
+const MOUSE: [string, (d: Desktop) => unknown, string][] = [
+	["a press on the title bar", (d) => d.press("list"), "list"],
+	[
+		"a drag by the title bar",
+		(d) => d.press("list", { x: 500, y: 300 }),
+		"list",
+	],
+	[
+		"a press on another window's title bar",
+		(d) => d.press("counter"),
+		"counter",
+	],
+	[
+		"a click on the number of the shown desktop",
+		(d) => d.click(d.desk(1)),
+		"list",
+	],
+	[
+		"a click on another number and back",
+		(d) => {
+			d.click(d.desk(2));
+			d.click(d.desk(1));
+		},
+		"list",
+	],
+	[
+		"another app's Dock icon dropped on a number",
+		(d) => {
+			const icon = d.dock().getByRole("button", { name: /^Counter/ });
+			const at = { button: 0, pointerId: 1, pointerType: "mouse" };
+			fireEvent.pointerDown(icon, { ...at, clientX: 500, clientY: 680 });
+			act(() => icon.focus());
+			document.elementFromPoint = () => d.desk(2);
+			act(() => {
+				fireEvent.pointerMove(icon, {
+					pointerId: 1,
+					clientX: 560,
+					clientY: 680,
+				});
+			});
+			act(() => {
+				fireEvent.pointerUp(icon, at);
+			});
+		},
+		"list",
+	],
+	[
+		"Move to Desktop 2 from the window menu",
+		async (d) => {
+			const menu = d.button("list", "Window menu");
+			fireEvent.pointerDown(menu, { button: 0, pointerType: "mouse" });
+			fireEvent.pointerUp(menu, { pointerType: "mouse" });
+			d.click(
+				await screen.findByRole("menuitem", { name: "Move to Desktop 2" }),
+			);
+		},
+		"counter",
+	],
+	[
+		"Move to Desktop 2 from the Dock icon's menu",
+		async (d) => {
+			const icon = d.dock().getByRole("button", { name: "Long list" });
+			fireEvent.pointerDown(icon, { button: 2, pointerType: "mouse" });
+			fireEvent.contextMenu(icon);
+			fireEvent.pointerUp(icon, { button: 2, pointerType: "mouse" });
+			d.click(
+				await screen.findByRole("menuitem", { name: "Move to Desktop 2" }),
+			);
+		},
+		"counter",
+	],
+	[
+		"a layout picked by pointing at another window's button",
+		async (d) => {
+			fireEvent.pointerEnter(d.button("counter", "Maximize"), {
+				pointerType: "mouse",
+			});
+			await wait(400);
+			d.click(pick());
+		},
+		"counter",
+	],
+	[
+		"a layout picked by right click on the own button",
+		(d) => {
+			const green = d.button("list", "Maximize");
+			fireEvent.pointerDown(green, { button: 2, pointerType: "mouse" });
+			act(() => green.focus());
+			fireEvent.contextMenu(green);
+			fireEvent.pointerUp(green, { button: 2, pointerType: "mouse" });
+			d.click(pick());
+		},
+		"list",
+	],
+	[
+		"all desktops opened and left",
+		(d) => {
+			d.click(d.dock().getByRole("button", { name: "All desktops" }));
+			d.click(screen.getByRole("button", { name: "Done" }));
+		},
+		"list",
+	],
+	[
+		"a window picked in the offer",
+		(d) => {
+			d.key("ArrowLeft", { altKey: true, shiftKey: true });
+			d.click(
+				within(
+					screen.getByRole("dialog", { name: /^Choose a window for:/ }),
+				).getByRole("button", { name: /Counter/ }),
+			);
+		},
+		"counter",
+	],
+	[
+		"the focused window closed",
+		(d) => d.click(d.button("list", "Close")),
+		"counter",
+	],
+	[
+		"the focused window minimised",
+		(d) => d.click(d.button("list", "Minimize")),
+		"counter",
+	],
+	[
+		"a click on a Dock icon",
+		(d) => d.click(d.dock().getByRole("button", { name: "Counter" })),
+		"counter",
+	],
+];
+
+describe("after a mouse action the keyboard is in the window that looks focused", () => {
+	it.each(MOUSE)("%s", async (_name, action, home) => {
+		const d = setup();
+		// Where the other window was typed in is remembered too.
+		d.typeIn("counter");
+		d.typeIn("list");
+		await action(d);
+		await wait();
+		d.expectHome(home);
+	});
+
+	it("goes back to the field of an open dialog", async () => {
+		const d = setup();
+		d.click(d.button("list", "New session"));
+		const field = screen.getByRole("textbox", { name: "Session name" });
+		act(() => field.focus());
+		d.press("list");
+		await wait();
+		expect(document.activeElement).toBe(field);
+	});
+
+	it("leaves the keyboard where a finger or a key put it", async () => {
+		const d = setup();
+		d.typeIn("list");
+		const number = () => d.desk(1);
+		act(() => number().focus());
+		d.key("Enter");
+		fireEvent.click(number(), { detail: 0 });
+		await wait();
+		expect(document.activeElement).toBe(number());
+		const icon = d.frame("list").querySelector<HTMLElement>(".wm-bar");
+		fireEvent.pointerDown(icon as HTMLElement, {
+			button: 0,
+			pointerId: 2,
+			pointerType: "touch",
+		});
+		act(() => (document.activeElement as HTMLElement).blur());
+		fireEvent.pointerUp(icon as HTMLElement, {
+			pointerId: 2,
+			pointerType: "touch",
+		});
+		await wait();
+		expect(document.activeElement).toBe(document.body);
+	});
+
+	it("stays on a desktop icon that was clicked", async () => {
+		const d = setup();
+		d.typeIn("list");
+		const icon = document.createElement("button");
+		document.querySelector(".wm-icons")?.append(icon);
+		d.click(icon);
+		await wait();
+		expect(document.activeElement).toBe(icon);
+	});
+});
