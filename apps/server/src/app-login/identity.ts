@@ -19,11 +19,13 @@ export const COPIED_HEADERS = [
 ] as const;
 
 const DROPPED = /[\p{Cc}\u2028\u2029]/gu;
+/** Half of a surrogate pair is no text and cannot be encoded. */
+const HALF_PAIRS = /\p{Cs}/gu;
 const PLAIN = /[^\u0020-\u0024\u0026-\u007e]/gu;
 
 export function headerValue(text: string): string {
 	return text
-		.toWellFormed()
+		.replace(HALF_PAIRS, "\ufffd")
 		.replace(DROPPED, "")
 		.trim()
 		.replace(PLAIN, (c) =>

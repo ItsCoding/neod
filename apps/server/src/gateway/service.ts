@@ -183,6 +183,8 @@ export interface GatewayDeps {
 	pendingProbeMs?: number;
 	/** The Unix socket of neo's service-auth listener, which desktop-only routes ask. Default `SVC_AUTH_DEFAULT_SOCKET`. */
 	svcAuthSocket?: string;
+	/** The socket of the sign-in host `login.<zone>` (feature `app-login`); without it the zone has no sign-in host. */
+	appLoginSocket?: string;
 	/** Stacks with Sleep when idle, read on every apply (`sleep/service.ts`). */
 	sleep?: () => SleepInput | undefined;
 	/** Published panel origins that may frame a desktop-only app (same site only; the caller filters). Read on every apply. */
@@ -638,6 +640,9 @@ export class Gateway implements GatewayService {
 				panelPort: this.deps.panelPort,
 				routes: all.filter((r) => !this.disabled.has(r.id)),
 				svcAuthSocket: this.deps.svcAuthSocket,
+				...(this.deps.appLoginSocket
+					? { appLogin: { socket: this.deps.appLoginSocket } }
+					: {}),
 				sleep: this.deps.sleep?.(),
 				panelOrigins: this.panelOrigins(settings.names),
 				issuer: this.deps.issuer,
@@ -650,7 +655,11 @@ export class Gateway implements GatewayService {
 			});
 			assertNoPlaceholders(
 				config,
-				caddyPlaceholders(this.tokenFile, this.deps.svcAuthSocket),
+				caddyPlaceholders(
+					this.tokenFile,
+					this.deps.svcAuthSocket,
+					this.deps.appLoginSocket,
+				),
 			);
 			const hash = createHash("sha256")
 				.update(canonicalJson(config))

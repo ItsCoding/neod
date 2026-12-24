@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import type {
 	GatewayRoute,
@@ -9,11 +9,10 @@ import type {
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import fastify, { type FastifyInstance } from "fastify";
-import { sessionOn } from "../../test/signin.js";
 import { createAuth } from "../auth/sessions.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { appPerson, owner } from "../db/schema.js";
+import { appPerson, loginDevice, owner, session } from "../db/schema.js";
 import { ServiceGrants } from "../desktop/grants.js";
 import { createServiceAuthApp } from "../desktop/listener.js";
 import { saveClient } from "./clients.js";
@@ -69,6 +68,39 @@ export interface Answer {
 	body: string;
 	/** For a request that reached the app: the identity headers it was given. */
 	app?: Record<string, string>;
+}
+
+const sha256 = (text: string) =>
+	createHash("sha256").update(text).digest("hex");
+
+/** A panel session on a known device, as `test/signin.ts` makes it (a test helper the build cannot import). */
+function panelSession(db: Db, network: Network, now: number) {
+	const token = randomBytes(32).toString("hex");
+	const id = randomUUID();
+	const deviceId = randomUUID();
+	db.insert(loginDevice)
+		.values({
+			id: deviceId,
+			tokenHash: sha256(randomUUID()),
+			name: "Test browser",
+			createdAt: now,
+			approvedAt: now,
+			approvedVia: "cli",
+		})
+		.run();
+	db.insert(session)
+		.values({
+			id,
+			tokenHash: sha256(token),
+			ownerId: "owner",
+			createdAt: now,
+			lastSeenAt: now,
+			expiresAt: now + 30 * 24 * 3_600_000,
+			network,
+			deviceId,
+		})
+		.run();
+	return { id, token };
 }
 
 export async function createWorld(cleanup: Array<() => unknown>) {
@@ -187,9 +219,8 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 		},
 		/** A sign-in of the owner at the panel, on the browser's network; answers the session's id. */
 		signIn(browser: Browser): string {
-			const made = sessionOn(db, network({}, browser.ip), clock.now);
-			const [name, value] = made.cookie.split("=") as [string, string];
-			browser.set(PANEL, name, value);
+			const made = panelSession(db, network({}, browser.ip), clock.now);
+			browser.set(PANEL, "neo_session", made.token);
 			return made.id;
 		},
 	};

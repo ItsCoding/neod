@@ -96,14 +96,14 @@ describe("the tunnel server", () => {
 		const routes = (serversOf(buildCaddyConfig(base)).tunnel?.routes ?? []) as {
 			handle: { handler: string; headers?: { request: { set: unknown } } }[];
 		}[];
-		// handle[0] removes the visitor's identity headers, handle[1] is the proxy
+		// ahead of the proxy: the removal of the visitor's identity headers, and on the panel the https rule
 		const proxied = routes.filter(
-			(r) => r.handle[1]?.handler === "reverse_proxy",
+			(r) => r.handle.at(-1)?.handler === "reverse_proxy",
 		);
 		expect(proxied).toHaveLength(3);
 		// a client-sent X-Forwarded-Host or -Proto is never passed on to the app (cloudflared is a trusted proxy for Caddy)
 		for (const r of proxied)
-			expect(r.handle[1]?.headers?.request.set).toEqual({
+			expect(r.handle.at(-1)?.headers?.request.set).toEqual({
 				"X-Neo-Listener": ["tunnel"],
 				"X-Forwarded-For": ["{http.vars.client_ip}"],
 				"X-Forwarded-Proto": ["https"],

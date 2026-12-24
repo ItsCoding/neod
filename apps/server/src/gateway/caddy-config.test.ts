@@ -257,8 +257,10 @@ describe("buildCaddyConfig", () => {
 	});
 
 	test("the proxied route sets the listener header and the client address itself", () => {
-		// handle[0] removes the visitor's identity headers, as on every route
-		const handle = servers(buildCaddyConfig(base)).internal.routes[0].handle[1];
+		// ahead of it: the removal of the visitor's identity headers, and the panel's https rule
+		const handle = servers(buildCaddyConfig(base)).internal.routes[0].handle.at(
+			-1,
+		);
 		expect(handle.headers.request.set).toEqual({
 			"X-Neo-Listener": ["internal"],
 			"X-Forwarded-For": ["{http.vars.client_ip}"],
@@ -538,8 +540,17 @@ describe("buildCaddyConfig", () => {
 				handler: "headers",
 				response: { deferred: true, add: added },
 			});
-			// app-login: every route starts by removing the visitor's identity headers
+			// app-login: every route starts by removing the visitor's identity headers, and every cookie of neod's is kept
+			// from the app, also a second one of the same name
 			expected.handle.unshift(stripIdentity());
+			draftApp.headers.request.replace.Cookie = [
+				{
+					search_regexp:
+						"(^|;)\\s*(__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
+					replace: "",
+				},
+				{ search_regexp: "^\\s*;\\s*", replace: "" },
+			];
 			const config = buildCaddyConfig({
 				...labBase,
 				routes: [neoRoute("app")],
@@ -1111,11 +1122,14 @@ describe("buildCaddyConfig", () => {
 
 		test("the panel's own route keeps its policy, and the tunnel's routes keep the apps'", () => {
 			const { panel, config } = internalRoutes();
-			// the removal of identity headers and the proxy, nothing that touches a response
-			expect(panel.handle).toHaveLength(2);
+			// the removal of identity headers, the https rule and the proxy: nothing that touches the framing policy
+			expect(panel.handle).toHaveLength(3);
 			expect(panel.handle[0].response).toBeUndefined();
-			expect(panel.handle[1].handler).toBe("reverse_proxy");
-			expect(panel.handle[1].headers.response).toBeUndefined();
+			expect(Object.keys(panel.handle[1].response.set)).toEqual([
+				"Strict-Transport-Security",
+			]);
+			expect(panel.handle[2].handler).toBe("reverse_proxy");
+			expect(panel.handle[2].headers.response).toBeUndefined();
 			const tunnel = buildCaddyConfig({
 				...base,
 				routes: [route("plain"), route("secure", { auth: "neo" })],
@@ -1139,11 +1153,15 @@ describe("buildCaddyConfig", () => {
 				},
 			});
 			// the two proxied routes (the fallback pages after them have a policy of their own), without the handler in front
-			// that removes the visitor's identity headers
+			// that removes the visitor's identity headers, and the panel's https rule
 			const text = JSON.stringify(
 				servers(tunnel)
 					.tunnel.routes.slice(0, 2)
-					.map((r: { handle: unknown[] }) => r.handle.slice(1)),
+					.map((r: { handle: Array<Record<string, any>> }) =>
+						r.handle
+							.slice(1)
+							.filter((h) => !h.response?.set?.["Strict-Transport-Security"]),
+					),
 			);
 			for (const never of [
 				"frame-ancestors",
@@ -1531,7 +1549,7 @@ describe("the fallback pages of the gateway", () => {
 			expect(
 				evil((c) => {
 					const page = servers(c).internal.routes.at(-2);
-					servers(c).internal.routes[0].handle[1].headers.response = {
+					servers(c).internal.routes[0].handle.at(-1).headers.response = {
 						set: { "X-Test": [page.handle[0].body] },
 					};
 				}),

@@ -10,7 +10,7 @@ import type { SleepInput, SleepRoute } from "./caddy-sleep.js";
 import { IDENTITY_HEADERS, stripIdentity } from "./identity-headers.js";
 import {
 	assertNoPlaceholders,
-	CADDY_PLACEHOLDERS,
+	caddyPlaceholders,
 	DEFAULT_TOKEN_FILE,
 } from "./placeholders.js";
 
@@ -248,6 +248,7 @@ const routes: GatewayRoute[] = [
 	route("codenone", { owner: { ...vscode, id: "vm-two" }, upstream: socket }),
 	route("sleepy"),
 	route("sleepylocked", { auth: "neo" }),
+	route("signedin", { auth: "login" }),
 ];
 
 const byLabel = (label: string) =>
@@ -297,6 +298,7 @@ const full: CaddyInput = {
 	adminSocket: "unix//run/neo-caddy/admin.sock|0660",
 	storageRoot: "/var/lib/neo-caddy/data",
 	unlockCertificate: true,
+	appLogin: { socket: "/run/neo/app-login.sock" },
 	sleep,
 	tunnel: {
 		port: 8444,
@@ -549,6 +551,7 @@ describe("the finished configuration", () => {
 			"internal 192.168.1.50:3000",
 			"internal unix//run/neo-vscode/dev.sock",
 			"internal unix//run/neo/svc-auth.sock",
+			"internal unix//run/neo/app-login.sock",
 			"internal unix//var/lib/neo-gateway/caddy/stack-wake.sock",
 			"tunnel 127.0.0.1:8091",
 			"tunnel 192.168.1.50:3000",
@@ -578,7 +581,14 @@ describe("the finished configuration", () => {
 
 	test("the removal adds no placeholder", () => {
 		expect(() =>
-			assertNoPlaceholders(buildCaddyConfig(full), CADDY_PLACEHOLDERS),
+			assertNoPlaceholders(
+				buildCaddyConfig(full),
+				caddyPlaceholders(
+					DEFAULT_TOKEN_FILE,
+					undefined,
+					"/run/neo/app-login.sock",
+				),
+			),
 		).not.toThrow();
 	});
 });
