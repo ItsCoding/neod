@@ -60,7 +60,7 @@ export function PublicSignInCard({
 	if (!appLogin || names.length === 0) return null;
 	const open = names.find((h) => h.id === openId);
 	return (
-		<div ref={root}>
+		<div className="al-block" ref={root}>
 			<Card
 				title={
 					<span className="row g8">
