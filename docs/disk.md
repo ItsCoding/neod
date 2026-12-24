@@ -73,7 +73,8 @@ told to reload the page. It probes every partition with `blkid -p`
 (an LVM or RAID member that the udev cache did not show still locks the drive), applies the rule above again and reads the drive once
 more right before it writes. The programs (`lsblk`, `blkid`, `mount`, `umount`, `wipefs`, `sfdisk`, `mkfs.*`, `blockdev`, `udevadm`,
 `tee`) run in one transient systemd unit each, with fixed paths and an argv built from validated values, outside the helper's own
-sandbox (which has no device nodes). One operation per drive runs at a time, and every call is journaled with its arguments.
+sandbox (which has no device nodes). One operation per drive runs at a time, and every call is journaled with its arguments
+(the drive's id, which can hold its serial number, as a short hash).
 `/media/neo` is a small **tmpfs** (1 MiB, root 0755, `nosuid,nodev,noexec`), mounted at every boot by the unit `media-neo.mount`
 (wanted by `local-fs.target`); `neo-helper.service` is ordered `After=` it, nothing more (no `Requires=`, `Wants=` or
 `RequiresMountsFor=`: the helper never starts the mount, and a failed mount does not keep the helper from starting). The folders are
