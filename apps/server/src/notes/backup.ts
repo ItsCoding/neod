@@ -354,8 +354,11 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	let lastOk: number | null = null;
 	let lastError: string | null = null;
 	let stopped = false;
-	/** After a failure: no new attempt before this time, whatever is scheduled meanwhile (an edit must not shorten the wait). */
+	/** After a failure: no new attempt at what failed before this time (see `armForPending`). */
 	let notBefore = 0;
+	/** The pages that failed in the last run, and whether that run could not go through at all. */
+	let failing = new Set<string>();
+	let down = false;
 	/** Set by `scheduleAll`: the next run also removes the copies of notes that no longer exist (see `runBatch`). */
 	let reconcile = false;
 	let tail: Promise<unknown> = Promise.resolve();
@@ -1063,11 +1066,14 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		let errors: Map<string, string>;
 		try {
 			errors = await runBatch(ids);
+			down = false;
 		} catch (error) {
 			errors = new Map(ids.map((id) => [id, messageOf(error)]));
 			deps.onError?.("the notes backup could not run", error);
+			down = true;
 		}
 		inflight = new Set();
+		failing = new Set(errors.keys());
 		for (const id of errors.keys()) pending.add(id);
 		if (errors.size === 0) {
 			lastOk = deps.clock();
@@ -1080,8 +1086,23 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		failures++;
 		const wait = Math.min(baseBackoff * 2 ** (failures - 1), maxBackoff);
 		notBefore = deps.clock() + wait;
-		arm(wait);
+		armForPending();
 		return false;
+	}
+
+	/**
+	 * Arms the timer for what is pending. After a failure nothing runs before the backoff is over, so that typing during an
+	 * outage does not ask a hung share every 5 s. When the run itself worked and only some pages failed, a page that did not
+	 * fail is not held up by them.
+	 */
+	function armForPending() {
+		const now = deps.clock();
+		const soon = Math.min(
+			debounceMs,
+			Math.max(0, (firstAt ?? now) + maxWaitMs - now),
+		);
+		const fresh = !down && [...pending].some((id) => !failing.has(id));
+		arm(fresh ? soon : Math.max(soon, notBefore - now));
 	}
 
 	function enqueue(): Promise<boolean> {
@@ -1093,15 +1114,8 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	return {
 		schedule(noteId) {
 			pending.add(noteId);
-			const now = deps.clock();
-			if (firstAt === null) firstAt = now;
-			// Never sooner than the backoff of the last failure: typing during an outage must not ask a hung share every 5 s.
-			arm(
-				Math.max(
-					Math.min(debounceMs, Math.max(0, firstAt + maxWaitMs - now)),
-					notBefore - now,
-				),
-			);
+			if (firstAt === null) firstAt = deps.clock();
+			armForPending();
 		},
 		scheduleAll() {
 			reconcile = true;
