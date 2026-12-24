@@ -107,6 +107,8 @@ function driver(
 			exec,
 			spawn,
 			tmpDir: scratch,
+			// these tests are about the plain docker lines; the limit on builds has its own test below
+			wall: "off",
 			...(removeRetryMs !== undefined ? { removeRetryMs } : {}),
 		}),
 		calls,
@@ -1354,6 +1356,53 @@ describe("image builds and local tags", () => {
 			"--output",
 		])
 			expect(argv).not.toContain(flag);
+	});
+
+	test("a build may open its own folder, the Docker settings and a temporary folder of its own", async () => {
+		const run: { file: string; args: string[]; tmp: string | undefined }[] = [];
+		const docker = createRealDocker({
+			tmpDir: scratch,
+			// a server that can limit: one file of /usr is read, /etc/passwd is not
+			exec: async (file, args) =>
+				file !== "setpriv"
+					? { code: 0, stdout: `${ID}\n`, stderr: "" }
+					: args.at(-1) === "/etc/passwd"
+						? { code: 1, stdout: "", stderr: "cat: Permission denied" }
+						: { code: 0, stdout: "", stderr: "" },
+			spawn: (file, args, opts) => {
+				run.push({ file, args, tmp: opts?.env?.TMPDIR });
+				const stdout = new PassThrough();
+				const stderr = new PassThrough();
+				return {
+					stdout,
+					stderr,
+					kill() {},
+					onExit(listener) {
+						setImmediate(() => {
+							stdout.end();
+							stderr.end();
+							listener(0);
+						});
+					},
+				} as ReturnType<SpawnStream>;
+			},
+			wallPaths: {
+				real: async (path) => ({ path, dir: true }),
+				readable: async () => true,
+				make: async () => {},
+			},
+		});
+		await docker.buildImage(spec, {});
+		const [build] = run;
+		expect(build?.file).toBe("setpriv");
+		const at = build?.args.indexOf("--") ?? 0;
+		expect(build?.args.slice(at + 1, at + 3)).toEqual(["docker", "build"]);
+		const rules = build?.args.slice(0, at).join("\n") ?? "";
+		expect(rules).toContain(`read-file,read-dir:${spec.context}`);
+		expect(rules).toMatch(/refer:\/var\/lib\/neo\/docker$/m);
+		expect(build?.tmp).toContain("neo-docker-");
+		expect(rules).toContain(`refer:${build?.tmp}`);
+		expect(rules).not.toMatch(/:\/var\/lib\/neo\/stacks$/m);
 	});
 
 	test("the image id is read from the first tag after the build", async () => {

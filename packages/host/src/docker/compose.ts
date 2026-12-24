@@ -10,6 +10,7 @@ import { withAuthConfig } from "./auth-config.js";
 import { DOCKER_TIMEOUTS, type DockerCli } from "./cli.js";
 import { dockerError } from "./errors.js";
 import { parseInspectContainers } from "./parse.js";
+import { projectGrant, type WallGrant } from "./wall.js";
 
 const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const SERVICE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
@@ -96,6 +97,7 @@ export function createComposeRunner(
 			signal?: AbortSignal;
 			timeoutMs: number;
 			env?: Record<string, string>;
+			wall: WallGrant;
 		},
 	) => {
 		const { code, tail } = await cli.stream(args, opts);
@@ -107,6 +109,7 @@ export function createComposeRunner(
 			await cli.run(argv(p, "ps", ["--all", "--quiet"]), {
 				timeoutMs: DOCKER_TIMEOUTS.config,
 				compose: true,
+				wall: projectGrant(p),
 			})
 		)
 			.split("\n")
@@ -128,7 +131,7 @@ export function createComposeRunner(
 					"json",
 					...(opts.interpolate ? [] : ["--no-interpolate"]),
 				]),
-				{ timeoutMs: DOCKER_TIMEOUTS.config },
+				{ timeoutMs: DOCKER_TIMEOUTS.config, wall: projectGrant(p) },
 			);
 			if (r.code !== 0)
 				throw dockerError(r.stderr || r.stdout, { compose: true });
@@ -146,7 +149,7 @@ export function createComposeRunner(
 		async mergedText(p) {
 			const r = await cli.raw(
 				argv(p, "config", ["--no-interpolate", "--no-env-resolution"]),
-				{ timeoutMs: DOCKER_TIMEOUTS.config },
+				{ timeoutMs: DOCKER_TIMEOUTS.config, wall: projectGrant(p) },
 			);
 			if (r.code !== 0)
 				throw dockerError(r.stderr || r.stdout, { compose: true });
@@ -154,6 +157,7 @@ export function createComposeRunner(
 		},
 
 		async up(p, opts) {
+			const grant = projectGrant(p);
 			return checked(
 				argv(p, "up", [
 					"--detach",
@@ -170,7 +174,19 @@ export function createComposeRunner(
 						: []),
 					...services(opts.services),
 				]),
-				{ ...opts, timeoutMs: DOCKER_TIMEOUTS.long },
+				{
+					...opts,
+					timeoutMs: DOCKER_TIMEOUTS.long,
+					wall: {
+						read: [...grant.read, ...(opts.builds?.read ?? [])],
+						write: [...grant.write, ...(opts.builds?.write ?? [])],
+						make: opts.builds?.make ?? [],
+						list: opts.builds?.list ?? [],
+						// every `up`, not only with `--build`: Compose builds a missing image by itself
+						temp: true,
+						...(opts.build ? { build: "stack" as const } : {}),
+					},
+				},
 			);
 		},
 
@@ -180,7 +196,7 @@ export function createComposeRunner(
 					"--remove-orphans",
 					...(opts.volumes ? ["--volumes"] : []),
 				]),
-				{ ...opts, timeoutMs: DOCKER_TIMEOUTS.compose },
+				{ ...opts, timeoutMs: DOCKER_TIMEOUTS.compose, wall: projectGrant(p) },
 			);
 		},
 
@@ -190,6 +206,7 @@ export function createComposeRunner(
 			return checked(argv(p, verb, services(opts.services)), {
 				...opts,
 				timeoutMs: DOCKER_TIMEOUTS.compose,
+				wall: projectGrant(p),
 			});
 		},
 
@@ -199,8 +216,10 @@ export function createComposeRunner(
 			return withAuthConfig(options.tmpDir, auth ?? [], (configDir) =>
 				checked(argv(p, "pull", services(rest.services)), {
 					...rest,
+					// with logins, the folder of this call is the one Docker settings folder it may open (from its env)
 					...(configDir ? { env: cli.env({}, { configDir }) } : {}),
 					timeoutMs: DOCKER_TIMEOUTS.long,
+					wall: projectGrant(p),
 				}),
 			);
 		},

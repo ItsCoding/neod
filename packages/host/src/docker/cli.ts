@@ -1,8 +1,17 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { NeoError } from "@neo/shared/errors";
 import type { HostExec, SpawnStream } from "../ports.js";
 import { dockerEnv } from "./env.js";
-import { dockerError } from "./errors.js";
+import {
+	dockerError,
+	isWallError,
+	wallDeniedError,
+	wallSetupError,
+} from "./errors.js";
+import { type ComposeWall, runsUnlimited, type WallGrant } from "./wall.js";
 
 export { assertDockerId } from "./ids.js";
 
@@ -39,6 +48,8 @@ export interface CliCall {
 	ref?: string;
 	/** Compose verb: errors about the file's content are INVALID. */
 	compose?: boolean;
+	/** What this call may open: the program is started under that limit, where this server can limit it (wall.ts). */
+	wall?: WallGrant;
 }
 
 export interface DockerCli {
@@ -57,6 +68,7 @@ export interface DockerCli {
 			signal?: AbortSignal;
 			env?: Record<string, string>;
 			timeoutMs?: number;
+			wall?: WallGrant;
 		},
 	): Promise<{ code: number; tail: string }>;
 	/** A long-running `docker` child with stdout and stderr as streams (events, logs). */
@@ -100,10 +112,51 @@ function checkArgs(args: string[]): void {
 			throw new NeoError("INVALID", "an argument contains NUL");
 }
 
+/** A call that runs under its limit: the program that sets it, and what to remove afterwards. */
+interface Limited {
+	file: string;
+	args: string[];
+	env: Record<string, string>;
+	done(): Promise<void>;
+}
+
+/** `setpriv` found no `docker` to start. */
+const NO_DOCKER = /^setpriv: failed to execute docker\b/;
+
+/** Everything said is `setpriv`'s own: it gave up before it started docker. */
+const onlySetpriv = (text: string): string | null => {
+	const lines = text
+		.split("\n")
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0);
+	const [first] = lines;
+	return first !== undefined && lines.every((l) => l.startsWith("setpriv: "))
+		? first
+		: null;
+};
+
+/** The words of a call that could not be run or did not end name docker, also when `setpriv` started it. */
+function asDocker(error: unknown): unknown {
+	if (!(error instanceof NeoError) || isWallError(error)) return error;
+	if (error.message === "setpriv is not installed")
+		return wallSetupError(error.message);
+	return new NeoError(
+		error.code,
+		error.message.replace(/\bsetpriv\b/, "docker"),
+	);
+}
+
 export function createDockerCli(
 	exec: HostExec,
 	spawn: SpawnStream,
-	opts: { dockerConfigDir?: string; home?: string } = {},
+	opts: {
+		dockerConfigDir?: string;
+		home?: string;
+		/** Without one, no call is limited, whatever it says it may open. */
+		wall?: ComposeWall;
+		/** Where the temporary folder of a build is made (default the OS temp dir). */
+		tmpDir?: string;
+	} = {},
 ): DockerCli {
 	const envOf = (
 		extra?: Record<string, string>,
@@ -114,14 +167,94 @@ export function createDockerCli(
 			home: opts.home,
 		});
 
+	/**
+	 * The call under its limit; null when it runs as it is (this server cannot limit it, or the owner switched it off). A limit
+	 * that this server can set but not for this call ends the call: never a second try without it.
+	 */
+	const limit = async (
+		wall: ComposeWall,
+		args: string[],
+		env: Record<string, string>,
+		grant: WallGrant,
+	): Promise<Limited | null> => {
+		let tmp: string | null = null;
+		const done = async () => {
+			if (tmp) await rm(tmp, { recursive: true, force: true });
+		};
+		try {
+			const state = await wall.state();
+			if (!state.on) {
+				if (runsUnlimited(state.why)) return null;
+				throw wallSetupError(state.detail ?? state.why);
+			}
+			const own = { ...env };
+			if (grant.temp) {
+				tmp = await mkdtemp(join(opts.tmpDir ?? tmpdir(), "neo-docker-"));
+				own.TMPDIR = tmp;
+			}
+			return { ...(await wall.command(args, own, grant)), env: own, done };
+		} catch (error) {
+			await done();
+			throw isWallError(error)
+				? error
+				: wallSetupError(
+						error instanceof Error ? error.message : String(error),
+					);
+		}
+	};
+
+	/** Throws when a limited call failed because of its limit, or because `setpriv` never got to docker. */
+	const judge = async (
+		call: Limited,
+		grant: WallGrant,
+		code: number,
+		said: string,
+	): Promise<void> => {
+		if (code === 0) return;
+		const gaveUp = code === 127 || code === 1 ? onlySetpriv(said) : null;
+		if (gaveUp !== null) {
+			if (NO_DOCKER.test(gaveUp))
+				throw new NeoError("UNAVAILABLE", "docker is not installed");
+			throw wallSetupError(gaveUp);
+		}
+		const found = await (opts.wall as ComposeWall).denied(
+			said,
+			call.env,
+			grant,
+		);
+		if (found) throw wallDeniedError(found, grant.build);
+	};
+
 	const raw: DockerCli["raw"] = async (args, call = {}) => {
 		checkArgs(args);
-		return exec("docker", args, {
+		const options = {
 			...(call.input !== undefined ? { input: call.input } : {}),
 			timeoutMs: call.timeoutMs ?? DOCKER_TIMEOUTS.read,
 			env: call.env ?? envOf(),
 			...(call.signal ? { signal: call.signal } : {}),
-		});
+		};
+		const limited =
+			call.wall && opts.wall
+				? await limit(opts.wall, args, options.env, call.wall)
+				: null;
+		if (!limited || !call.wall) return exec("docker", args, options);
+		try {
+			const result = await exec(limited.file, limited.args, {
+				...options,
+				env: limited.env,
+			}).catch((error) => {
+				throw asDocker(error);
+			});
+			await judge(
+				limited,
+				call.wall,
+				result.code,
+				result.stderr || result.stdout,
+			);
+			return result;
+		} finally {
+			await limited.done();
+		}
 	};
 
 	return {
@@ -146,81 +279,106 @@ export function createDockerCli(
 		},
 		stream(args, call) {
 			checkArgs(args);
-			return new Promise((resolve, reject) => {
-				const child = spawn("docker", args, {
-					env: call.env ?? envOf(),
-					stderr: true,
-				});
-				let tail = "";
-				const keep = (line: string) => {
-					tail = `${tail}${line}\n`;
-					if (tail.length > TAIL_BYTES) tail = tail.slice(-TAIL_BYTES);
-					call.onLine(line);
-				};
-				const outSplit = lineSplitter(keep);
-				const errSplit = lineSplitter(keep);
-				const ended: Promise<void>[] = [];
-				const follow = (
-					stream: NodeJS.ReadableStream | undefined,
-					split: ReturnType<typeof lineSplitter>,
-				) => {
-					if (!stream) return;
-					ended.push(
-						new Promise((done) => {
-							stream.on("data", (chunk) => split.push(chunk));
-							stream.on("end", () => {
-								split.end();
-								done();
-							});
-							stream.on("error", () => done());
-							stream.on("close", () => done());
-						}),
+			const env = call.env ?? envOf();
+			const grant = call.wall;
+			const wall = opts.wall;
+			if (!grant || !wall) return follow("docker", args, env, call);
+			return limit(wall, args, env, grant).then(async (limited) => {
+				if (!limited) return follow("docker", args, env, call);
+				try {
+					const result = await follow(
+						limited.file,
+						limited.args,
+						limited.env,
+						call,
 					);
-				};
-				follow(child.stdout, outSplit);
-				follow(child.stderr, errSplit);
-				let why: "timeout" | "abort" | null = null;
-				const wall = call.timeoutMs ?? DOCKER_TIMEOUTS.long;
-				const timer =
-					wall > 0
-						? setTimeout(() => {
-								why = "timeout";
-								child.kill();
-							}, wall)
-						: undefined;
-				const onAbort = () => {
-					why = "abort";
-					child.kill();
-				};
-				if (call.signal?.aborted) onAbort();
-				else call.signal?.addEventListener("abort", onAbort, { once: true });
-				child.onExit((code) => {
-					clearTimeout(timer);
-					call.signal?.removeEventListener("abort", onAbort);
-					// the pipes may still hold the last lines; bounded wait for them
-					const grace = new Promise<void>((done) => setTimeout(done, 1000));
-					void Promise.race([Promise.all(ended).then(() => {}), grace]).then(
-						() => {
-							if (why === "timeout")
-								return reject(
-									new NeoError("UNAVAILABLE", "docker did not finish in time"),
-								);
-							if (why === "abort")
-								return reject(
-									new NeoError("UNAVAILABLE", "docker was cancelled"),
-								);
-							if (code === null)
-								return reject(
-									new NeoError(
-										"UNAVAILABLE",
-										"could not run docker (is it installed?)",
-									),
-								);
-							resolve({ code, tail });
-						},
-					);
-				});
+					await judge(limited, grant, result.code, result.tail);
+					return result;
+				} finally {
+					await limited.done();
+				}
 			});
 		},
 	};
+
+	/** `stream` of a program: every line to `onLine`, ended by its exit, the timeout or the signal. */
+	function follow(
+		file: string,
+		args: string[],
+		env: Record<string, string>,
+		call: Parameters<DockerCli["stream"]>[1],
+	): Promise<{ code: number; tail: string }> {
+		return new Promise((resolve, reject) => {
+			const child = spawn(file, args, { env, stderr: true });
+			let tail = "";
+			const keep = (line: string) => {
+				tail = `${tail}${line}\n`;
+				if (tail.length > TAIL_BYTES) tail = tail.slice(-TAIL_BYTES);
+				call.onLine(line);
+			};
+			const outSplit = lineSplitter(keep);
+			const errSplit = lineSplitter(keep);
+			const ended: Promise<void>[] = [];
+			const follow = (
+				stream: NodeJS.ReadableStream | undefined,
+				split: ReturnType<typeof lineSplitter>,
+			) => {
+				if (!stream) return;
+				ended.push(
+					new Promise((done) => {
+						stream.on("data", (chunk) => split.push(chunk));
+						stream.on("end", () => {
+							split.end();
+							done();
+						});
+						stream.on("error", () => done());
+						stream.on("close", () => done());
+					}),
+				);
+			};
+			follow(child.stdout, outSplit);
+			follow(child.stderr, errSplit);
+			let why: "timeout" | "abort" | null = null;
+			const wall = call.timeoutMs ?? DOCKER_TIMEOUTS.long;
+			const timer =
+				wall > 0
+					? setTimeout(() => {
+							why = "timeout";
+							child.kill();
+						}, wall)
+					: undefined;
+			const onAbort = () => {
+				why = "abort";
+				child.kill();
+			};
+			if (call.signal?.aborted) onAbort();
+			else call.signal?.addEventListener("abort", onAbort, { once: true });
+			child.onExit((code) => {
+				clearTimeout(timer);
+				call.signal?.removeEventListener("abort", onAbort);
+				// the pipes may still hold the last lines; bounded wait for them
+				const grace = new Promise<void>((done) => setTimeout(done, 1000));
+				void Promise.race([Promise.all(ended).then(() => {}), grace]).then(
+					() => {
+						if (why === "timeout")
+							return reject(
+								new NeoError("UNAVAILABLE", "docker did not finish in time"),
+							);
+						if (why === "abort")
+							return reject(
+								new NeoError("UNAVAILABLE", "docker was cancelled"),
+							);
+						if (code === null)
+							return reject(
+								new NeoError(
+									"UNAVAILABLE",
+									"could not run docker (is it installed?)",
+								),
+							);
+						resolve({ code, tail });
+					},
+				);
+			});
+		});
+	}
 }

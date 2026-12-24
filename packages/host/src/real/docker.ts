@@ -35,6 +35,7 @@ import { runOnceArgv } from "../docker/run-args.js";
 import { MEDIA_LABEL_FILTER } from "../docker/run-once-options.js";
 import { inspectContainer } from "../docker/streams.js";
 import { VOLUME_BROWSER_LABEL, volumeReadArgs } from "../docker/volume-read.js";
+import { createComposeWall } from "../docker/wall.js";
 import { execFileResult, spawnStream } from "../exec.js";
 import type {
 	ContainerRecord,
@@ -102,6 +103,13 @@ function pairs(
 export function createRealDocker(
 	options: RealDockerOptions = {},
 ): DockerDriver {
+	// what Compose and a build may open; only the calls that say so are limited (compose.ts, buildImage)
+	const wall = createComposeWall({
+		exec: options.exec ?? execFileResult,
+		mode: options.wall ?? "on",
+		...(options.wallPaths ? { paths: options.wallPaths } : {}),
+		...(options.wallNever ? { never: options.wallNever } : {}),
+	});
 	const cli = createDockerCli(
 		options.exec ?? execFileResult,
 		options.spawn ?? spawnStream,
@@ -110,6 +118,8 @@ export function createRealDocker(
 				? { dockerConfigDir: options.dockerConfigDir }
 				: {}),
 			...(options.home ? { home: options.home } : {}),
+			...(options.tmpDir ? { tmpDir: options.tmpDir } : {}),
+			wall,
 		},
 	);
 	const removeRetryMs = options.removeRetryMs ?? 2000;
@@ -166,6 +176,8 @@ export function createRealDocker(
 	let events: DockerEvents | null = null;
 
 	return {
+		wall: () => wall.state(),
+
 		async info(): Promise<DockerInfo> {
 			const v = await cli.raw(["compose", "version", "--short"], {
 				timeoutMs: DOCKER_TIMEOUTS.read,
@@ -325,6 +337,12 @@ export function createRealDocker(
 					...(opts.signal ? { signal: opts.signal } : {}),
 					env: cli.env({ DOCKER_BUILDKIT: "1" }),
 					timeoutMs: DOCKER_TIMEOUTS.long,
+					wall: {
+						read: [spec.context],
+						write: [],
+						temp: true,
+						build: "folder",
+					},
 				},
 			);
 			if (code !== 0) throw buildError(seen.join("\n") || tail);
