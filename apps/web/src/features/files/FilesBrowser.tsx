@@ -1504,6 +1504,7 @@ export function FilesBrowser({
 			{dialog?.kind === "rename" ? (
 				<NameDialog
 					title="Rename"
+					subtitle={current && joinPath(current, dialog.entry.name)}
 					label="New name"
 					initial={dialog.entry.name}
 					submitLabel="Rename"

@@ -1144,6 +1144,9 @@ a.fb-place-row:focus-visible {
 	color: var(--accent);
 	cursor: pointer;
 }
+.fg-question {
+	margin-bottom: 14px;
+}
 .fg-h:focus-visible,
 .fg-act:focus-visible,
 .fg-mark:focus-visible {

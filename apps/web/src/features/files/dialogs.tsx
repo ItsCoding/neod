@@ -46,12 +46,17 @@ export function useQuestion(
 
 /** What the question says, above a dialog's own words. */
 export function Question({ text }: { text: string | undefined }) {
-	return text ? <Banner kind="warn">{text}</Banner> : null;
+	return text ? (
+		<div className="fg-question">
+			<Banner kind="warn">{text}</Banner>
+		</div>
+	) : null;
 }
 
 /** Asks for a file or folder name: a new item, or the new name of an existing one. */
 export function NameDialog({
 	title,
+	subtitle,
 	label,
 	initial = "",
 	submitLabel,
@@ -62,6 +67,8 @@ export function NameDialog({
 	onClose,
 }: {
 	title: string;
+	/** What is being renamed, by path. */
+	subtitle?: string;
 	label: string;
 	initial?: string;
 	submitLabel: string;
@@ -112,6 +119,7 @@ export function NameDialog({
 			open
 			onOpenChange={(open) => !open && !busy && onClose()}
 			title={title}
+			subtitle={subtitle}
 			size="sm"
 			footer={
 				<>
