@@ -22,3 +22,33 @@ export function Refused({
 		</div>
 	);
 }
+
+/** Under a field that holds what was typed earlier and never saved. `now`: what was saved there meanwhile. */
+export function NotSaved({
+	now,
+	onSave,
+	onDiscard,
+}: {
+	now?: string | null;
+	/** For a field without its own Save button. */
+	onSave?(): void;
+	onDiscard(): void;
+}) {
+	return (
+		<div className="db-refused">
+			<p className="dim" role="status">
+				{now === undefined || now === null
+					? "Not saved yet."
+					: `Not saved yet. Now: ${now === "" ? "empty" : now}.`}
+			</p>
+			{onSave ? (
+				<Button onClick={onSave} size="sm" variant="primary">
+					Save
+				</Button>
+			) : null}
+			<Button onClick={onDiscard} size="sm">
+				Discard
+			</Button>
+		</div>
+	);
+}

@@ -6,13 +6,20 @@ import {
 	type DbOption,
 	NOTES_DB_COLOURS,
 } from "@neo/shared";
-import { type MutableRefObject, useEffect, useRef, useState } from "react";
+import {
+	type MutableRefObject,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { newOption } from "./columns";
 import { newDbId } from "./ids";
-import { Refused } from "./Refused";
-import { checkName } from "./typed";
+import { type Kept, readTyped } from "./kept";
+import { NotSaved, Refused } from "./Refused";
+import { type Leave, useTypedName } from "./typed-name";
 
 type Mode = "list" | "add" | "rename" | "delete";
 
@@ -22,7 +29,7 @@ export function ChoicesPanel({
 	blocked,
 	change,
 	leave,
-	typedRef,
+	databaseId,
 	onDone,
 }: {
 	column: DbColumn;
@@ -32,18 +39,20 @@ export function ChoicesPanel({
 	blocked: boolean;
 	change(commands: DbCommand[]): boolean;
 	/** Set here: saves what was typed when the popup is left. */
-	leave: MutableRefObject<(() => unknown) | null>;
-	/** Set here: whether a typed name is not saved yet. */
-	typedRef?: MutableRefObject<boolean>;
+	leave: MutableRefObject<Leave | null>;
+	databaseId: string;
 	onDone(): void;
 }) {
 	const options = column.options ?? [];
 	const [picked, setPicked] = useState<DbOption | undefined>(
 		() => options.find((o) => o.id === start) ?? options[0],
 	);
-	const [mode, setMode] = useState<Mode>("list");
-	const [draft, setDraft] = useState("");
-	const [problem, setProblem] = useState<string | null>(null);
+	const addKey = `name:${databaseId}:option-new:${column.id}`;
+	// A new choice that could not be saved is at hand again.
+	const [mode, setMode] = useState<Mode>(() =>
+		readTyped(addKey) ? "add" : "list",
+	);
+	const field = useRef<Field | null>(null);
 	const found = options.find((o) => o.id === picked?.id);
 	// While its name is being typed, the choice stays the one it was.
 	const selected = found ?? (mode === "rename" ? picked : options[0]);
@@ -62,65 +71,34 @@ export function ChoicesPanel({
 			)?.focus();
 	}, [mode]);
 
-	const go = (next: Mode, text = "") => {
-		setDraft(text);
-		setProblem(null);
-		setMode(next);
-	};
+	const go = (next: Mode) => setMode(next);
 
-	const commit = (): boolean => {
-		if (blocked || gone) return false;
-		const name = draft.trim();
-		if (mode === "add") {
-			if (!name) return true;
-			const option = newOption(options, name, newDbId);
-			if (!option) return true;
-			const checked = checkName(name);
-			if (!checked.ok) {
-				setProblem(checked.message);
-				return false;
-			}
-			if (
-				!options.includes(option) &&
-				!change([{ op: "option.add", column: column.id, option }])
-			)
-				return false;
-			setPicked(option);
-		}
-		if (mode === "rename" && selected && name !== selected.name) {
-			const checked = checkName(name);
-			if (!checked.ok) {
-				setProblem(checked.message);
-				return false;
-			}
-			if (
-				!change([
-					{
-						op: "option.change",
-						column: column.id,
-						option: { ...selected, name: checked.value },
-					},
-				])
-			)
-				return false;
-		}
-		return true;
-	};
-	const typed =
-		mode === "add"
-			? draft.trim() !== ""
-			: mode === "rename" && draft.trim() !== selected?.name;
-	leave.current = () => !typed || commit();
-	if (typedRef) typedRef.current = typed;
+	leave.current = Object.assign(() => field.current?.leave() ?? true, {
+		discard: () => field.current?.discard(),
+	});
 	/**
 	 * Before something else in this panel: what was typed is saved first, or the step is not made. Where nothing can be
-	 * saved any more, the step gives it up.
+	 * saved any more, the field keeps it or says that it is gone.
 	 */
-	const settled = () => !typed || blocked || gone || commit();
-	const submit = () => {
-		if (commit()) go("list");
-	};
+	const settled = () =>
+		!field.current?.typed || blocked || gone || field.current.submit();
 
+	const addChoice = (name: string): boolean => {
+		const option = newOption(options, name, newDbId);
+		if (!option) return true;
+		if (
+			!options.includes(option) &&
+			!change([{ op: "option.add", column: column.id, option }])
+		)
+			return false;
+		setPicked(option);
+		return true;
+	};
+	const renameChoice = (name: string): boolean =>
+		!selected ||
+		change([
+			{ op: "option.change", column: column.id, option: { ...selected, name } },
+		]);
 	const move = (step: -1 | 1) => {
 		if (!selected || blocked) return;
 		const at = options.findIndex((o) => o.id === selected.id);
@@ -132,41 +110,27 @@ export function ChoicesPanel({
 	};
 	const at = options.findIndex((o) => o.id === selected?.id);
 
-	const field = (label: string) => (
-		<div className="db-edit">
-			<div className="db-edit-row">
-				<input
-					aria-label={label}
-					className="control db-input"
-					data-step
-					onChange={(event) => {
-						setDraft(event.target.value);
-						setProblem(null);
-					}}
-					onKeyDown={(event) => {
-						if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-						event.preventDefault();
-						submit();
-					}}
-					value={draft}
-				/>
-				<Button
-					disabled={blocked || gone}
-					onClick={submit}
-					size="sm"
-					variant="primary"
-				>
-					Save
-				</Button>
-			</div>
-			{gone ? (
-				<p className="err" role="alert">
-					This choice was deleted meanwhile.
-				</p>
-			) : problem ? (
-				<Refused onDiscard={() => go("list")} problem={problem} />
-			) : null}
-		</div>
+	const of = { databaseId, column: column.id, type: column.type };
+	const nameField = (
+		label: string,
+		keptKey: string,
+		saved: string,
+		what: Kept["what"],
+		save: (name: string) => boolean,
+		option?: string,
+	) => (
+		<NameField
+			blocked={blocked}
+			gone={gone}
+			handle={field}
+			key={keptKey}
+			keptKey={keptKey}
+			label={label}
+			of={{ ...of, what, option }}
+			onDone={() => go("list")}
+			save={save}
+			saved={saved}
+		/>
 	);
 
 	return (
@@ -193,7 +157,13 @@ export function ChoicesPanel({
 				</button>
 			))}
 			{mode === "add" ? (
-				field("Name of the new choice")
+				nameField(
+					"Name of the new choice",
+					addKey,
+					"",
+					`a new choice of “${column.name}”`,
+					addChoice,
+				)
 			) : blocked ? null : (
 				<button
 					className="menu-item"
@@ -239,7 +209,14 @@ export function ChoicesPanel({
 						))}
 					</div>
 					{mode === "rename" ? (
-						field("Name of the choice")
+						nameField(
+							"Name of the choice",
+							`name:${databaseId}:option:${column.id}:${selected.id}`,
+							selected.name,
+							`the name of the choice “${selected.name}”`,
+							renameChoice,
+							selected.id,
+						)
 					) : mode === "delete" ? (
 						<div className="db-edit">
 							<p>
@@ -293,7 +270,7 @@ export function ChoicesPanel({
 							</button>
 							<button
 								className="menu-item"
-								onClick={() => go("rename", selected.name)}
+								onClick={() => go("rename")}
 								type="button"
 							>
 								<Icon name="edit" />
@@ -322,6 +299,81 @@ export function ChoicesPanel({
 				<Icon name="check" />
 				<span>Done</span>
 			</button>
+		</div>
+	);
+}
+
+type Field = {
+	typed: boolean;
+	submit(): boolean;
+	leave(): boolean;
+	discard(): void;
+};
+
+/** One typed name of this panel. */
+function NameField({
+	label,
+	handle,
+	blocked,
+	gone,
+	onDone,
+	...name
+}: Parameters<typeof useTypedName>[0] & {
+	label: string;
+	blocked: boolean;
+	gone: boolean;
+	/** Set here, for the panel around the field. */
+	handle: MutableRefObject<Field | null>;
+	onDone(): void;
+}) {
+	const field = useTypedName({ ...name, blocked, gone });
+	handle.current = field;
+	useLayoutEffect(
+		() => () => {
+			handle.current = null;
+		},
+		[handle],
+	);
+	const submit = () => {
+		if (field.submit()) onDone();
+	};
+	const giveUp = () => {
+		field.discard();
+		onDone();
+	};
+	return (
+		<div className="db-edit">
+			<div className="db-edit-row">
+				<input
+					aria-label={label}
+					className="control db-input"
+					data-step
+					onChange={(event) => field.type(event.target.value)}
+					onKeyDown={(event) => {
+						if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+						event.preventDefault();
+						submit();
+					}}
+					value={field.draft}
+				/>
+				<Button
+					disabled={blocked || gone}
+					onClick={submit}
+					size="sm"
+					variant="primary"
+				>
+					Save
+				</Button>
+			</div>
+			{gone ? (
+				<p className="err" role="alert">
+					This choice was deleted meanwhile.
+				</p>
+			) : field.problem ? (
+				<Refused onDiscard={giveUp} problem={field.problem} />
+			) : field.found ? (
+				<NotSaved now={field.now} onDiscard={giveUp} />
+			) : null}
 		</div>
 	);
 }

@@ -54,6 +54,7 @@ import { EntryPanel } from "./EntryPanel";
 import { focusSoon } from "./focus-soon";
 import { HistoryDialog, type HistoryView } from "./HistoryDialog";
 import { newDbId } from "./ids";
+import { forgetTyped, keptIn, whyGone } from "./kept";
 import {
 	dayOfInstant,
 	OFFERED_TYPES,
@@ -67,8 +68,10 @@ import { OwnText } from "./OwnText";
 import { plainError } from "./plain-error";
 import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
 import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
+import { sayLost } from "./say-unsaved";
 import { PART } from "./store";
 import { TypeChangeDialog } from "./TypeChangeDialog";
+import type { Leave } from "./typed-name";
 import { useDbStore } from "./useDbStore";
 import { ViewPanel } from "./ViewPanel";
 import "./db.css";
@@ -219,9 +222,9 @@ export function DatabasePage({
 	const [retype, setRetype] = useState<(ColumnRefTo & { to: string }) | null>(
 		null,
 	);
-	const menuLeave = useRef<(() => unknown) | null>(null);
+	const menuLeave = useRef<Leave | null>(null);
 	const [popup, setPopup] = useState<Popup | null>(null);
-	const popupLeave = useRef<(() => unknown) | null>(null);
+	const popupLeave = useRef<Leave | null>(null);
 	const [searching, setSearching] = useState(false);
 	const [deletingView, setDeletingView] = useState<DbView | null>(null);
 	const filterButton = useRef<HTMLButtonElement>(null);
@@ -639,7 +642,30 @@ export function DatabasePage({
 	useEffect(() => {
 		if (!ready) return;
 		for (const entry of waitingEntries(id)) void store.show(entry);
+		// Also those with something typed and kept: whether they are still there.
+		for (const [, typed] of keptIn(id))
+			if (typed.entry) void store.show(typed.entry);
 	}, [ready, id, store]);
+
+	// Kept text whose place is gone would be asked about on every reload, with no field left to save it from.
+	useEffect(() => {
+		if (!db.schema || db.status !== "ready") return;
+		for (const [key, typed] of keptIn(id)) {
+			const why = whyGone(typed, db.schema, db);
+			if (!why) {
+				// One that left the view is read, to learn whether it was deleted.
+				if (typed.entry && !db.entry(typed.entry)) void store.show(typed.entry);
+				continue;
+			}
+			forgetTyped(key);
+			sayLost(
+				toast,
+				typed.what,
+				why,
+				typed.type === "date" ? undefined : typed.text,
+			);
+		}
+	}, [db, id, store, toast]);
 
 	const set = (ref: CellRef, value: unknown) =>
 		store.send([
@@ -837,6 +863,7 @@ export function DatabasePage({
 					at={at}
 					blocked={at < 0 ? "This view was deleted meanwhile." : offline}
 					close={closePopup}
+					databaseId={id}
 					copy={() => {
 						const copy = copyView(views, seenView, newDbId());
 						closePopup();
@@ -1341,13 +1368,14 @@ export function DatabasePage({
 						entry={entry}
 						leave={leave}
 						keptKey={`${id}:${cellKey(editing)}`}
+						keptOf={{
+							databaseId: id,
+							what: `${column.name} of ${entry.title}`,
+							entry: editing.entry,
+							column: editing.column,
+							type: column.type,
+						}}
 						lost={!!(cellGone || entryGone)}
-						onKept={() =>
-							toast(
-								`Not saved: ${column.name} of ${entry.title}. What you typed is kept, open it again.`,
-								{ kind: "warn" },
-							)
-						}
 						notify={(message) => toast(message, { kind: "error" })}
 						pages={pages}
 						save={(value) => (entryGone ? false : set(editing, value))}
@@ -1453,6 +1481,7 @@ export function DatabasePage({
 					label={`Column ${menuColumn.name}`}
 					onDismiss={(reason) => {
 						if (reason === "outside" && menuLeave.current?.() === false) return;
+						if (reason === "escape") menuLeave.current?.discard?.();
 						closeColumn(reason === "escape");
 					}}
 				>
@@ -1532,6 +1561,7 @@ export function DatabasePage({
 						initial={menu.mode}
 						isTitle={menu.column === TITLE_COLUMN}
 						leave={menuLeave}
+						databaseId={id}
 						offline={!db.online}
 						place={columnPlace(schema, view, menu.column)}
 						said={said}
@@ -1595,6 +1625,7 @@ export function DatabasePage({
 						// A filter has nothing to give up: Escape keeps what was typed, as a click does.
 						const keeps = reason === "outside" || popup.kind === "filter";
 						if (keeps && popupLeave.current?.() === false) return;
+						if (!keeps) popupLeave.current?.discard?.();
 						if (reason === "escape") closePopup();
 						else setPopup(null);
 					}}

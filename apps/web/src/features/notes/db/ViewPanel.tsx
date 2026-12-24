@@ -4,8 +4,8 @@ import type { DbView } from "@neo/shared";
 import { type MutableRefObject, useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { Refused } from "./Refused";
-import { checkName } from "./typed";
+import { NotSaved, Refused } from "./Refused";
+import { type Leave, useTypedName } from "./typed-name";
 
 export function ViewPanel({
 	view,
@@ -19,6 +19,7 @@ export function ViewPanel({
 	remove,
 	close,
 	leave,
+	databaseId,
 }: {
 	/** As it was last seen. */
 	view: DbView;
@@ -32,13 +33,10 @@ export function ViewPanel({
 	move(step: -1 | 1): void;
 	remove(): void;
 	close(): void;
-	leave: MutableRefObject<(() => unknown) | null>;
+	leave: MutableRefObject<Leave | null>;
+	databaseId: string;
 }) {
 	const [mode, setMode] = useState(initial);
-	const [draft, setDraft] = useState(view.name);
-	/** The name the draft began with: one that was only looked at is not saved over another device's. */
-	const [began] = useState(view.name);
-	const [problem, setProblem] = useState<string | null>(null);
 	const input = useRef<HTMLInputElement>(null);
 
 	useEffect(() => {
@@ -47,19 +45,28 @@ export function ViewPanel({
 		input.current?.select();
 	}, [mode]);
 
-	const commit = (): boolean => {
-		if (draft === began || draft === view.name) return true;
-		if (blocked) return false;
-		const name = checkName(draft);
-		if (!name.ok) {
-			setProblem(name.message);
-			return false;
-		}
-		return rename(name.value);
-	};
-	leave.current = mode === "rename" ? commit : null;
+	const name = useTypedName({
+		keptKey: `name:${databaseId}:view:${view.id}`,
+		saved: view.name,
+		of: {
+			databaseId,
+			what: `the name of the view “${view.name}”`,
+			view: view.id,
+		},
+		blocked: blocked !== null,
+		gone: at < 0,
+		save: rename,
+	});
+	leave.current =
+		mode === "rename"
+			? Object.assign(() => name.leave(), { discard: name.discard })
+			: null;
 	const submit = () => {
-		if (commit()) close();
+		if (name.submit()) close();
+	};
+	const giveUp = () => {
+		name.discard();
+		close();
 	};
 
 	const item = (
@@ -98,10 +105,7 @@ export function ViewPanel({
 								aria-label="Name of the view"
 								className="control db-input"
 								data-autofocus
-								onChange={(event) => {
-									setDraft(event.target.value);
-									setProblem(null);
-								}}
+								onChange={(event) => name.type(event.target.value)}
 								onKeyDown={(event) => {
 									if (event.key !== "Enter" || event.nativeEvent.isComposing)
 										return;
@@ -109,7 +113,7 @@ export function ViewPanel({
 									submit();
 								}}
 								ref={input}
-								value={draft}
+								value={name.draft}
 							/>
 							<Button
 								disabled={blocked !== null}
@@ -120,7 +124,11 @@ export function ViewPanel({
 								Save
 							</Button>
 						</div>
-						{problem ? <Refused onDiscard={close} problem={problem} /> : null}
+						{name.problem ? (
+							<Refused onDiscard={giveUp} problem={name.problem} />
+						) : name.found ? (
+							<NotSaved now={name.now} onDiscard={giveUp} />
+						) : null}
 					</div>
 					{blocked ? item("x", "Close", close) : null}
 				</>

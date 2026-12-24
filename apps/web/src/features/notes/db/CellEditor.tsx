@@ -31,13 +31,21 @@ import { Choice, filesOf, rawCell } from "./CellValue";
 import { ChoicesPanel } from "./ChoicesPanel";
 import { newOption } from "./columns";
 import { newDbId } from "./ids";
-import { forgetTyped, keepTyped, readTyped, watchUnsaved } from "./kept";
+import {
+	forgetTyped,
+	type Kept,
+	keepTyped,
+	readTyped,
+	useUnsaved,
+} from "./kept";
 import { MiniMonth } from "./MiniMonth";
 import { dayOfInstant, timeOfInstant } from "./model";
 import { plainError } from "./plain-error";
-import { Refused } from "./Refused";
+import { NotSaved, Refused } from "./Refused";
+import { useSayUnsaved } from "./say-unsaved";
 import { ThingPicker } from "./ThingPicker";
-import { checkName, checkTyped } from "./typed";
+import { checkTyped } from "./typed";
+import { type Leave, useTypedName } from "./typed-name";
 
 /** What an editor with typed text answers for when something else is asked for. */
 export type EditorGuard = {
@@ -67,8 +75,8 @@ export type EditorProps = {
 	keptKey: string;
 	/** The entry or column is gone: there is no place to keep anything for. */
 	lost: boolean;
-	/** Says that typed text was kept. */
-	onKept(): void;
+	/** What kept text is filed under: the database, what it is, and what it is typed into. */
+	keptOf: Omit<Kept, "text" | "was">;
 	upload(file: File): Promise<{ fileId: string; name: string }>;
 	notify(message: string): void;
 	/** The value now, for a save that ends later. */
@@ -88,13 +96,6 @@ function useOnGone(gone: () => void) {
 	useLayoutEffect(() => () => latest.current(), []);
 }
 
-/** Has the browser ask before this window goes, while `unsaved` says so. */
-function useUnsaved(unsaved: () => boolean) {
-	const latest = useRef(unsaved);
-	latest.current = unsaved;
-	useEffect(() => watchUnsaved(() => latest.current()), []);
-}
-
 function TextEditor({
 	entry,
 	column,
@@ -103,13 +104,21 @@ function TextEditor({
 	leave,
 	blocked,
 	keptKey,
+	keptOf,
 	lost,
-	onKept,
 	current,
 }: EditorProps) {
+	const say = useSayUnsaved();
 	const value = rawCell(entry, column);
 	const [initial] = useState(() => (value === undefined ? "" : String(value)));
-	const [draft, setDraft] = useState(() => readTyped(keptKey) ?? initial);
+	const [start] = useState(() => {
+		// Saved meanwhile, here or elsewhere: nothing to keep.
+		if (readTyped(keptKey)?.text === initial) forgetTyped(keptKey);
+		return readTyped(keptKey);
+	});
+	const [draft, setDraft] = useState(start?.text ?? initial);
+	/** Still the kept value, as it was found: only Enter, Save or a new edit saves it. */
+	const [found, setFound] = useState(start !== undefined);
 	const [problem, setProblem] = useState<string | null>(() => {
 		const checked = checkTyped(column, draft);
 		return draft === initial || checked.ok ? null : checked.message;
@@ -137,6 +146,7 @@ function TextEditor({
 			return false;
 		}
 		base.current = draft;
+		setFound(false);
 		forgetTyped(keptKey);
 		return true;
 	};
@@ -144,8 +154,10 @@ function TextEditor({
 		touched.current = false;
 		forgetTyped(keptKey);
 	};
+	/** Leaving the editor saves what was typed in it, not what was only found again. */
+	const leaving = () => found || commit();
 	leave.current = {
-		save: commit,
+		save: leaving,
 		discard,
 		focus: () => field.current?.focus(),
 	};
@@ -161,9 +173,9 @@ function TextEditor({
 	});
 	useOnGone(() => {
 		if (!touched.current || draft === base.current || commit()) return;
-		if (lost) return;
-		keepTyped(keptKey, draft);
-		onKept();
+		if (lost) return say.lost(keptOf.what, "It was deleted meanwhile.", draft);
+		keepTyped(keptKey, { ...keptOf, text: draft, was: base.current });
+		say.kept(keptOf.what);
 	});
 	const submit = () => {
 		if (commit()) close();
@@ -176,6 +188,7 @@ function TextEditor({
 		value: draft,
 		onChange: (event: { target: { value: string } }) => {
 			touched.current = true;
+			setFound(false);
 			setDraft(event.target.value);
 			setProblem(null);
 		},
@@ -210,6 +223,16 @@ function TextEditor({
 					}}
 					problem={problem}
 				/>
+			) : start && found ? (
+				<NotSaved
+					now={
+						start.was === initial ? null : String(rawCell(entry, column) ?? "")
+					}
+					onDiscard={() => {
+						discard();
+						close();
+					}}
+				/>
 			) : (
 				<p className="dim t11">
 					{multiline
@@ -234,14 +257,12 @@ export function arrows(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 function ChoiceEditor(props: EditorProps) {
-	const { entry, column, save, close, change, blocked, leave } = props;
+	const { entry, column, save, close, change, blocked, leave, keptOf, lost } =
+		props;
 	const [editing, setEditing] = useState(false);
-	const [draft, setDraft] = useState("");
-	const [problem, setProblem] = useState<string | null>(null);
 	const newField = useRef<HTMLInputElement>(null);
-	const touched = useRef(false);
 	/** The panel of the choices saves its own typed names. */
-	const inPanel = useRef<(() => unknown) | null>(null);
+	const inPanel = useRef<Leave | null>(null);
 	const several = column.type === "choices";
 	const editButton = useRef<HTMLButtonElement>(null);
 	const back = useRef(false);
@@ -267,43 +288,41 @@ function ChoiceEditor(props: EditorProps) {
 	};
 
 	/** Adds the typed choice and picks it, in one change. */
-	const add = (): boolean => {
-		if (blocked) return false;
-		const option = newOption(options, draft, newDbId);
+	const add = (name: string): boolean => {
+		const option = newOption(options, name, newDbId);
 		if (!option) return true;
-		const name = checkName(draft);
-		if (!name.ok) {
-			setProblem(name.message);
-			return false;
-		}
 		const rest = chosen.filter((c): c is string => typeof c === "string");
 		const next = several ? [...new Set([...rest, option.id])] : option.id;
-		const done = change([
+		return change([
 			...(options.includes(option)
 				? []
 				: [{ op: "option.add" as const, column: column.id, option }]),
 			{ op: "entry.set", entry: entry.id, column: column.id, value: next },
 		]);
-		if (done) {
-			touched.current = false;
-			setDraft("");
-		}
-		return done;
 	};
-	const submit = () => {
-		if (draft.trim() && add() && !several) close();
-	};
-	/** A name typed in the panel of the choices and not saved. */
-	const panelTyped = useRef(false);
-	useUnsaved(() => (editing ? panelTyped.current : draft.trim() !== ""));
-	useOnGone(() => {
-		if (touched.current && draft.trim()) add();
+	const fresh = useTypedName({
+		keptKey: `name:${keptOf.databaseId}:option-new:${column.id}`,
+		saved: "",
+		of: {
+			databaseId: keptOf.databaseId,
+			what: `a new choice of “${column.name}”`,
+			column: column.id,
+			type: column.type,
+		},
+		blocked,
+		gone: lost,
+		save: add,
 	});
+	const submit = () => {
+		if (!fresh.draft.trim() || !fresh.submit()) return;
+		if (several) fresh.discard();
+		else close();
+	};
 	leave.current = {
-		save: () =>
-			editing ? inPanel.current?.() !== false : !draft.trim() || add(),
+		save: () => (editing ? inPanel.current?.() !== false : fresh.leave()),
 		discard: () => {
-			touched.current = false;
+			fresh.discard();
+			inPanel.current?.discard?.();
 		},
 		focus: () => newField.current?.focus(),
 	};
@@ -314,8 +333,8 @@ function ChoiceEditor(props: EditorProps) {
 				blocked={blocked}
 				change={change}
 				column={column}
+				databaseId={keptOf.databaseId}
 				leave={inPanel}
-				typedRef={panelTyped}
 				onDone={() => {
 					inPanel.current = null;
 					back.current = true;
@@ -363,11 +382,7 @@ function ChoiceEditor(props: EditorProps) {
 					<input
 						aria-label="New choice"
 						className="control db-input"
-						onChange={(event) => {
-							touched.current = true;
-							setDraft(event.target.value);
-							setProblem(null);
-						}}
+						onChange={(event) => fresh.type(event.target.value)}
 						onKeyDown={(event) => {
 							if (event.key !== "Enter" || event.nativeEvent.isComposing)
 								return;
@@ -376,21 +391,16 @@ function ChoiceEditor(props: EditorProps) {
 						}}
 						placeholder="New choice"
 						ref={newField}
-						value={draft}
+						value={fresh.draft}
 					/>
 					<Button disabled={blocked} onClick={submit} size="sm">
 						Add
 					</Button>
 				</div>
-				{problem ? (
-					<Refused
-						onDiscard={() => {
-							touched.current = false;
-							setDraft("");
-							setProblem(null);
-						}}
-						problem={problem}
-					/>
+				{fresh.problem ? (
+					<Refused onDiscard={fresh.discard} problem={fresh.problem} />
+				) : fresh.found ? (
+					<NotSaved onDiscard={fresh.discard} />
 				) : null}
 			</div>
 			<div className="menu-sep" />
@@ -427,21 +437,22 @@ function TimeInput({
 	/** Typed here and not saved; undefined: nothing. */
 	typed: string | undefined;
 	onType(value: string | undefined): void;
-	save(): void;
+	/** `asked`: Enter, not just leaving the field. */
+	save(asked: boolean): void;
 }) {
 	const [used, setUsed] = useState(false);
 	/** What the field showed when it was taken up. */
 	const [before, setBefore] = useState(value);
-	const commit = () => {
+	const commit = (asked: boolean) => {
 		if (typed === before) onType(undefined);
-		else save();
+		else save(asked);
 	};
 	return (
 		<input
 			aria-label={label}
 			className="control"
 			onBlur={() => {
-				commit();
+				commit(false);
 				setUsed(false);
 			}}
 			onChange={(e) => onType(e.target.value)}
@@ -450,7 +461,7 @@ function TimeInput({
 				setUsed(true);
 			}}
 			onKeyDown={(e) => {
-				if (e.key === "Enter") commit();
+				if (e.key === "Enter") commit(true);
 			}}
 			type="time"
 			value={typed ?? (used ? before : value)}
@@ -470,7 +481,11 @@ function DateEditor({
 	close,
 	leave,
 	blocked,
+	keptKey,
+	keptOf,
+	lost,
 }: EditorProps) {
+	const say = useSayUnsaved();
 	const date = asDate(rawCell(entry, column));
 	const [target, setTarget] = useState<"start" | "end">("start");
 	const dayOf = (v: string | number | undefined) =>
@@ -483,7 +498,13 @@ function DateEditor({
 	};
 
 	/** Typed times that are not saved. At once, not with the next draw: leaving a field and the popup both save. */
-	const typed = useRef<Times>({});
+	const [kept] = useState(() => {
+		const found = readTyped(keptKey);
+		return found && { ...found, times: JSON.parse(found.text) as Times };
+	});
+	const typed = useRef<Times>(kept?.times ?? {});
+	/** Still the kept times, as they were found: only Enter, Save or a new edit saves them. */
+	const found = useRef(kept !== undefined);
 	const timeFields = useRef<HTMLDivElement>(null);
 	const [, redraw] = useState(0);
 	const [problem, setProblem] = useState<string | null>(null);
@@ -512,6 +533,14 @@ function DateEditor({
 		? { start: timeOf("start"), end: timeOf("end") }
 		: null;
 
+	// The times that were kept have no field any more.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: said once, when the editor opens
+	useEffect(() => {
+		if (!kept || times) return;
+		discard();
+		say.lost(keptOf.what, "The date has no time any more.");
+	}, []);
+
 	const pick = (day: string) => {
 		let from = start ?? day;
 		let to = end;
@@ -535,16 +564,22 @@ function DateEditor({
 	};
 
 	const onType = (which: keyof Times, value: string | undefined) => {
+		found.current = false;
 		typed.current = { ...typed.current, [which]: value };
 		setProblem(null);
 		redraw((n) => n + 1);
 	};
 	const discard = () => {
+		found.current = false;
 		typed.current = {};
+		forgetTyped(keptKey);
+		redraw((n) => n + 1);
 	};
 	/** Saves what was typed into the times. False when it cannot be, which is said. */
-	const commit = (): boolean => {
+	const commit = (asked: boolean): boolean => {
 		if (!start || !times) return true;
+		// Leaving keeps what was only found again.
+		if (found.current && !asked) return true;
 		const read = (which: keyof Times) => {
 			const value = typed.current[which];
 			return value && /^\d\d:\d\d$/.test(value) ? value : undefined;
@@ -570,21 +605,28 @@ function DateEditor({
 		return true;
 	};
 	leave.current = {
-		save: commit,
+		save: () => commit(false),
 		discard,
 		focus: () =>
 			timeFields.current
 				?.querySelector<HTMLElement>('[aria-label="End time"]')
 				?.focus(),
 	};
-	useUnsaved(() =>
+	const unsaved = () =>
 		(["start", "end"] as const).some((which) => {
 			const value = typed.current[which];
 			return value !== undefined && value !== times?.[which];
-		}),
-	);
+		});
+	useUnsaved(unsaved);
 	useOnGone(() => {
-		commit();
+		if (found.current || !times || !unsaved() || commit(false)) return;
+		if (lost) return say.lost(keptOf.what, "It was deleted meanwhile.");
+		keepTyped(keptKey, {
+			...keptOf,
+			text: JSON.stringify(typed.current),
+			was: JSON.stringify(times),
+		});
+		say.kept(keptOf.what);
 	});
 
 	return (
@@ -629,6 +671,23 @@ function DateEditor({
 					</div>
 				)
 			) : null}
+			{kept && found.current && times ? (
+				<div className="db-edit">
+					<NotSaved
+						now={
+							kept.was === JSON.stringify(times)
+								? null
+								: end === undefined
+									? times.start
+									: `${times.start} to ${times.end}`
+						}
+						onDiscard={discard}
+						onSave={() => {
+							if (commit(true)) close();
+						}}
+					/>
+				</div>
+			) : null}
 			<div className="menu-sep" />
 			{date?.time ? (
 				<div className="db-times" ref={timeFields}>
@@ -657,6 +716,7 @@ function DateEditor({
 						checked={date?.time === true}
 						onChange={(event) => {
 							const from = start ?? today;
+							if (!event.target.checked) discard();
 							save(
 								build(
 									{ start: from, end },
@@ -692,7 +752,9 @@ function DateEditor({
 				<button
 					className="menu-item"
 					onClick={() => {
-						if (save(undefined)) close();
+						if (!save(undefined)) return;
+						discard();
+						close();
 					}}
 					type="button"
 				>
