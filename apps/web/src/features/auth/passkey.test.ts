@@ -31,11 +31,13 @@ const webauthn = vi.hoisted(() => ({
 	supported: true,
 	startAuthentication: vi.fn(),
 	startRegistration: vi.fn(),
+	cancelCeremony: vi.fn(),
 }));
 vi.mock("@simplewebauthn/browser", () => ({
 	browserSupportsWebAuthn: () => webauthn.supported,
 	startAuthentication: webauthn.startAuthentication,
 	startRegistration: webauthn.startRegistration,
+	WebAuthnAbortService: { cancelCeremony: webauthn.cancelCeremony },
 }));
 
 const status = (over: Partial<PasskeyStatus> = {}): PasskeyStatus => ({
@@ -96,6 +98,27 @@ describe("the ceremonies", () => {
 			challenge: OPTIONS.challenge,
 			response: { id: "cred" },
 		});
+	});
+
+	it("an ended try closes the prompt that is open and sends no answer", async () => {
+		api.auth.passkeyOptions.mutate.mockResolvedValue(OPTIONS);
+		let answer!: (value: unknown) => void;
+		webauthn.startAuthentication.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		webauthn.cancelCeremony.mockReset();
+		const controller = new AbortController();
+		const tried = signInWithPasskey({ signal: controller.signal });
+		await vi.waitFor(() =>
+			expect(webauthn.startAuthentication).toHaveBeenCalled(),
+		);
+		controller.abort();
+		expect(webauthn.cancelCeremony).toHaveBeenCalledTimes(1);
+		answer({ id: "cred" });
+		await expect(tried).rejects.toMatchObject({ name: "AbortError" });
+		expect(api.auth.loginPasskey.mutate).not.toHaveBeenCalled();
 	});
 
 	it("confirmWithPasskey sends the code only when there is one", async () => {

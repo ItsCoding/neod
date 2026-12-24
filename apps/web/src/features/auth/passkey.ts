@@ -8,6 +8,7 @@ import {
 	browserSupportsWebAuthn,
 	startAuthentication,
 	startRegistration,
+	WebAuthnAbortService,
 } from "@simplewebauthn/browser";
 import { trpcClient } from "@/lib/trpc";
 
@@ -48,12 +49,69 @@ export function passkeyBlockedReason(
 	return "wrong-address";
 }
 
+/** Whether the owner is looking at this page: visible and with the focus. */
+const inFront = () =>
+	document.visibilityState === "visible" && document.hasFocus();
+
+/** Resolves once the page is in front; rejects when `signal` aborts first. */
+function pageInFront(signal: AbortSignal): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const stop = () => {
+			window.removeEventListener("focus", check);
+			document.removeEventListener("visibilitychange", check);
+			signal.removeEventListener("abort", give);
+		};
+		const check = () => {
+			if (!inFront()) return;
+			stop();
+			resolve();
+		};
+		const give = () => {
+			stop();
+			reject(signal.reason);
+		};
+		if (signal.aborted) return reject(signal.reason);
+		window.addEventListener("focus", check);
+		document.addEventListener("visibilitychange", check);
+		signal.addEventListener("abort", give);
+		check();
+	});
+}
+
+/** One try at a passkey sign-in. */
+export interface PasskeyTry {
+	/** Ends the try: an open prompt is closed, and whatever answers afterwards is not used. */
+	signal: AbortSignal;
+	/** neod asks without a click: only while the page is in front, otherwise when that first happens. */
+	auto: boolean;
+	/** The owner answered the prompt; the answer is on its way to the server. */
+	onConfirmed?: () => void;
+}
+
 /** Sign in: the options, the browser's prompt, then the answer of `auth.loginPasskey` (a session, the code step or an approval wait). */
-export async function signInWithPasskey(): Promise<SignInAnswer> {
-	const optionsJSON = await trpcClient.auth.passkeyOptions.mutate();
+export async function signInWithPasskey({
+	signal = new AbortController().signal,
+	auto = false,
+	onConfirmed,
+}: Partial<PasskeyTry> = {}): Promise<SignInAnswer> {
+	// The options are read right before the prompt, never ahead of a wait: their challenge lives 2 minutes, and an answer to an
+	// expired one counts as a failed sign-in.
+	let optionsJSON: Awaited<
+		ReturnType<typeof trpcClient.auth.passkeyOptions.mutate>
+	>;
+	do {
+		if (auto) await pageInFront(signal);
+		optionsJSON = await trpcClient.auth.passkeyOptions.mutate();
+		signal.throwIfAborted();
+	} while (auto && !inFront());
+	const close = () => WebAuthnAbortService.cancelCeremony();
+	signal.addEventListener("abort", close);
 	const response = await startAuthentication({
 		optionsJSON: asRequest(optionsJSON),
-	});
+	}).finally(() => signal.removeEventListener("abort", close));
+	// Some password managers answer although the prompt was ended.
+	signal.throwIfAborted();
+	onConfirmed?.();
 	return (await trpcClient.auth.loginPasskey.mutate({
 		challenge: optionsJSON.challenge,
 		response: response as never,

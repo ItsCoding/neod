@@ -193,6 +193,14 @@
 	margin-top: 20px;
 }
 
+/* The first step keeps one height, so the title stays put while `auth.status` is on its way and when the way in is switched.
+   (The phone's pane starts at the top: nothing above moves there.) */
+.auth-first {
+	/* The margin of its first child stays inside, so the height is the same also while it is empty. */
+	display: flow-root;
+	min-height: 420px;
+}
+
 .auth-label {
 	display: block;
 	margin: 0 0 6px;

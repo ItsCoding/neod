@@ -22,7 +22,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
-		auth: { me: { query: mocks.me }, logout: { mutate: mocks.logout } },
+		auth: {
+			me: { query: mocks.me },
+			logout: { mutate: mocks.logout },
+			// The sign-in page shows its form once this answered.
+			status: { query: async () => ({ needsSetup: false }) },
+		},
 		features: { list: { query: mocks.features } },
 		health: { get: { query: mocks.health } },
 		host: { info: { query: mocks.hostInfo } },
