@@ -1210,12 +1210,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			gates,
 			depsOf: (row) => mounts.depsOf(row, gates),
 			refused: (row, message) => watch.refused(row.id, message),
-			stopped: (row) => wanted.clear(row.id),
+			stopped: (row) => wanted.stopped(row.id, stacks.store.maxRev(row.id)),
 			waiting: (row) => watch.isWaiting(row.id),
 		});
 		// a deploy that succeeded is the owner asking for the stack to run
-		stacks.onDeployed(async (row) => {
-			if ((await mounts.depsOf(row, gates)).length > 0) wanted.mark(row.id);
+		stacks.onDeployed(async (row, revision) => {
+			if ((await mounts.depsOf(row, gates)).length > 0)
+				wanted.deployed(row.id, revision.rev);
 		});
 		stacks.onDeleted((row) => {
 			wanted.clear(row.id);
