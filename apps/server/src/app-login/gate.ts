@@ -1,0 +1,275 @@
+import type { IncomingHttpHeaders } from "node:http";
+import type { CheckResult } from "../desktop/grants.js";
+import { SVC_COOKIE } from "../gateway/caddy-config.js";
+import type { LoginClient } from "./clients.js";
+import { identityHeaders } from "./identity.js";
+import {
+	expiredPage,
+	loopPage,
+	type Page,
+	passkeyPage,
+	renderPage,
+	signedOutPage,
+} from "./pages.js";
+import { pendingCookie, TOKEN } from "./pending.js";
+import {
+	BINDING_COOKIE,
+	clearCookie,
+	cookieOf,
+	header,
+	isInFrame,
+	isOpenPath,
+	isPageView,
+	one,
+	ROUND_COOKIE,
+	returnPath,
+	setCookie,
+} from "./request.js";
+import type { AppLoginState } from "./state.js";
+
+// The app's side of signing in, behind neod's service-auth listener (`desktop/listener.ts`): the decision for every
+// request of a `login` address, and the two addresses of its host, `/.well-known/neo-login/{callback,logout}`.
+
+export interface GateRequest {
+	headers: IncomingHttpHeaders;
+	/** The app's host, as Caddy wrote it. */
+	host: string;
+	/** The client's address, as Caddy wrote it. */
+	ip: string;
+}
+
+export interface CheckRequest extends GateRequest {
+	method: string;
+	/** Path and query as they will reach the app. */
+	uri: string;
+	upgrade: boolean;
+}
+
+export interface GateAnswer {
+	status: number;
+	headers: Record<string, string | string[]>;
+	body?: string;
+}
+
+/** Refused inside a frame: the listener answers with its page that asks the neod desktop for a ticket. */
+export interface FrameRefusal {
+	frame: true;
+	reason: string;
+	clearCookie: boolean;
+}
+
+export interface LoginGate {
+	/** Null: not a `login` address, the caller decides as for any other. */
+	check(request: CheckRequest): GateAnswer | FrameRefusal | null;
+	/** Null: no `login` address at this host. */
+	callback(request: GateRequest, query: unknown): GateAnswer | null;
+	logout(request: GateRequest): GateAnswer | null;
+}
+
+const MAX_ROUNDS = 2;
+const BINDING_MAX_AGE_S = 10 * 60;
+const ROUND_MAX_AGE_S = 60;
+const SIGN_IN_AGAIN = "Sign in to neod again: reload the page.";
+
+const text = (
+	status: number,
+	body: string,
+	cookies: string[] = [],
+): GateAnswer => ({
+	status,
+	headers: {
+		"content-type": "text/plain; charset=utf-8",
+		...(cookies.length > 0 ? { "set-cookie": cookies } : {}),
+	},
+	body,
+});
+
+const page = (p: Page, cookies: string[] = []): GateAnswer => ({
+	status: p.status,
+	headers: {
+		"content-type": "text/html; charset=utf-8",
+		...(cookies.length > 0 ? { "set-cookie": cookies } : {}),
+	},
+	body: renderPage(p),
+});
+
+const redirect = (
+	status: 302 | 303,
+	location: string,
+	cookies: string[],
+): GateAnswer => ({
+	status,
+	headers: { location, "set-cookie": cookies },
+});
+
+export function createGate(state: AppLoginState): LoginGate {
+	const panel = () => `https://${state.panelHost() ?? ""}/`;
+
+	/** The rules of the address on top of the grant's own. */
+	const ruleBroken = (
+		result: Extract<CheckResult, { ok: true }>,
+		client: LoginClient,
+	): string | null => {
+		const grant = result.grant;
+		if (!grant) return "no-grant";
+		if (grant.kind === "login" && grant.clientId !== client.id)
+			return "other-client";
+		if (
+			client.policy.require === "passkey" &&
+			!state.passkeyProven(grant.sessionId)
+		)
+			return "passkey-needed";
+		return null;
+	};
+
+	const allow = (identity: Record<string, string> = {}): GateAnswer => ({
+		status: 204,
+		headers: identity,
+	});
+
+	return {
+		check(request) {
+			const address = state.addressAt(request.host);
+			if (!address) return null;
+			const { client, route } = address;
+			const { headers } = request;
+			if (!client) return text(403, "Refused by neod");
+			const network = state.network(headers, request.ip);
+			const result = state.grants.check({
+				cookie: header(headers, "cookie"),
+				host: request.host,
+				method: request.method,
+				origin: header(headers, "origin"),
+				secFetchSite: header(headers, "sec-fetch-site"),
+				secFetchMode: header(headers, "sec-fetch-mode"),
+				upgrade: request.upgrade,
+				network,
+			});
+
+			let reason: string;
+			if (result.ok) {
+				const broken = ruleBroken(result, client);
+				if (broken === null) {
+					if (!client.policy.tellApp) return allow();
+					const identity = result.grant?.personId
+						? identityHeaders(state.db, result.grant.personId)
+						: null;
+					return identity ? allow(identity) : text(403, "Refused by neod");
+				}
+				reason = broken;
+			} else reason = result.reason;
+
+			// What needs no sign-in passes, and nobody is named.
+			const { policy } = client;
+			if (policy.skipLan && !policy.tellApp && network === "lan")
+				return allow();
+			if (isOpenPath(policy.openPaths, request.uri)) return allow();
+
+			const clear = !result.ok && result.clearCookie;
+			const dead = clear ? [clearCookie(SVC_COOKIE)] : [];
+			if (reason.startsWith("fetch-metadata") || reason === "bad-request")
+				return text(403, "Refused by neod");
+			if (isInFrame(headers))
+				return { frame: true, reason, clearCookie: clear };
+			if (!isPageView(request.method, headers))
+				return text(401, SIGN_IN_AGAIN, dead);
+			if (reason === "passkey-needed")
+				return page(passkeyPage(client.name, request.host, panel()));
+
+			const login = state.loginHost();
+			if (!login) return text(401, SIGN_IN_AGAIN, dead);
+			const counted = Number(cookieOf(headers, ROUND_COOKIE) ?? 0);
+			const rounds = Number.isInteger(counted) && counted > 0 ? counted : 0;
+			if (rounds >= MAX_ROUNDS) {
+				state.refuse("too-many-rounds", request.ip, client.id);
+				return page(loopPage(client.name, request.host), dead);
+			}
+			const signIn = state.appSignIns.create(request.host, {
+				host: request.host,
+				routeId: route.id,
+				clientId: client.id,
+				returnTo: returnPath(request.uri),
+				rounds,
+				moved: reason === "other-network",
+			});
+			return redirect(302, `https://${login}/start?app=${signIn.id}`, [
+				...dead,
+				setCookie(
+					pendingCookie(BINDING_COOKIE, signIn.id),
+					signIn.secret,
+					BINDING_MAX_AGE_S,
+				),
+			]);
+		},
+
+		callback(request, query) {
+			const address = state.addressAt(request.host);
+			if (!address) return null;
+			const { headers, host, ip } = request;
+			if (!isPageView("GET", headers)) return text(401, SIGN_IN_AGAIN);
+			const id = one(query, "state");
+			const code = one(query, "code");
+			const front = `https://${host}/`;
+			const signIn = TOKEN.test(id) ? state.appSignIns.get(id) : null;
+			if (!signIn) {
+				state.refuse("unknown-state", ip, address.client?.id);
+				return page(expiredPage(address.client?.name ?? null, front));
+			}
+			const cookie = pendingCookie(BINDING_COOKIE, id);
+			const own =
+				signIn.host === host &&
+				state.appSignIns.heldBy(id, cookieOf(headers, cookie));
+			// Used up whatever happens next: an address shown in another browser is worth nothing afterwards.
+			const value = state.appCodes.redeem(code);
+			state.appSignIns.delete(id);
+			const fail = (why: string, link: string) => {
+				state.refuse(why, ip, signIn.clientId);
+				return page(
+					expiredPage(address.client?.name ?? null, link),
+					own ? [clearCookie(cookie)] : [],
+				);
+			};
+			if (!own) return fail("other-browser", front);
+			const again = `https://${host}${signIn.returnTo}`;
+			if (!value || value.state !== id) return fail("bad-code", again);
+			const found = state.stillThere(signIn);
+			if (!found) return fail("address-changed", again);
+			if (state.network(headers, ip) !== value.network)
+				return fail("other-network", again);
+			if (!state.isLive(value.sessionId)) return fail("session-ended", again);
+			if (
+				found.client.policy.require === "passkey" &&
+				!state.passkeyProven(value.sessionId)
+			)
+				return page(passkeyPage(found.client.name, host, panel()));
+			const result = state.grants.issueLogin({
+				sessionId: value.sessionId,
+				sessionEndsAt: state.sessionEnds(value.sessionId) ?? 0,
+				routeId: found.route.id,
+				clientId: found.client.id,
+				network: value.network,
+			});
+			if (!result.ok) return fail(result.reason, again);
+			state.signedIn(found.client.id, ip);
+			return redirect(303, signIn.returnTo, [
+				setCookie(SVC_COOKIE, result.grant, result.maxAgeS),
+				clearCookie(cookie),
+				setCookie(ROUND_COOKIE, String(signIn.rounds + 1), ROUND_MAX_AGE_S),
+			]);
+		},
+
+		logout(request) {
+			const address = state.addressAt(request.host);
+			if (!address) return null;
+			// a navigation only: a picture or a script of another page signs nobody out
+			if (!isPageView("GET", request.headers))
+				return text(403, "Refused by neod");
+			const grant = cookieOf(request.headers, SVC_COOKIE);
+			if (grant !== null) state.grants.revoke(grant, request.host);
+			return page(
+				signedOutPage(address.client?.name ?? "the app", request.host),
+				[clearCookie(SVC_COOKIE), clearCookie(ROUND_COOKIE)],
+			);
+		},
+	};
+}

@@ -81,6 +81,8 @@ export const SVC_AUTH_LISTENER = "svc-auth";
 export const SVC_COOKIE = "__Host-neo_svc";
 /** The path prefix on a desktop-only host that belongs to neo's listener and never reaches the app. */
 export const SVC_WELL_KNOWN = "/.well-known/neo-desktop/";
+/** The paths of a `login` app's own host that neod answers: the end of a sign-in and signing out. */
+export const LOGIN_WELL_KNOWN = "/.well-known/neo-login/";
 
 export interface CaddyInput {
 	names: GatewayNames;

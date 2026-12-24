@@ -1,0 +1,191 @@
+import fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import {
+	askPage,
+	expiredPage,
+	networkPage,
+	noAccessPage,
+	PAGE_HEADERS,
+	type Page,
+	passkeyPage,
+	renderPage,
+} from "./pages.js";
+import { pendingCookie, TOKEN } from "./pending.js";
+import {
+	clearCookie,
+	cookieOf,
+	HOP_COOKIE,
+	header,
+	isPageView,
+	one,
+	setCookie,
+	WAY_COOKIE,
+} from "./request.js";
+import type { AppLoginState, AppSignIn } from "./state.js";
+
+/** `X-Neo-Listener` as Caddy writes it on the sign-in host's route. */
+export const APP_LOGIN_LISTENER = "app-login";
+/** A neighbour app can set cookies for the whole domain: Node's 16 KiB would turn every request into an error. */
+export const MAX_HEADER_BYTES = 64 * 1024;
+
+const HOP_MAX_AGE_S = 10 * 60;
+const WAY_MAX_AGE_S = 180 * 24 * 60 * 60;
+
+const send = (reply: FastifyReply, page: Page) =>
+	reply
+		.code(page.status)
+		.type("text/html; charset=utf-8")
+		.send(renderPage(page));
+
+const redirect = (reply: FastifyReply, location: string, cookies: string[]) =>
+	reply
+		.code(303)
+		.header("location", location)
+		.header("set-cookie", cookies)
+		.send();
+
+/**
+ * The sign-in host, `login.<zone>`: an application of its own on a Unix socket of its own, with `/start`, `/continue` and
+ * `/back` and nothing else. Nothing of the panel is registered here. It keeps no sign-in of the owner: whoever the owner is,
+ * is asked at the panel every time.
+ */
+export async function createSignInApp(
+	state: AppLoginState,
+): Promise<FastifyInstance> {
+	const app = fastify({
+		logger: false,
+		exposeHeadRoutes: false,
+		http: { maxHeaderSize: MAX_HEADER_BYTES },
+	});
+
+	app.addHook("onRequest", async (request, reply) => {
+		if (request.headers["x-neo-listener"] !== APP_LOGIN_LISTENER)
+			return reply.code(403).send("Forbidden");
+		if (request.headers.host !== state.loginHost())
+			return reply.code(421).send("Misdirected request");
+	});
+
+	app.addHook("onSend", async (_request, reply, payload) => {
+		reply.headers(PAGE_HEADERS);
+		return payload;
+	});
+
+	/** The pending sign-in of the app that `?app=` names, with its address; null: the reply is a page already. */
+	const pendingOf = (query: unknown) => {
+		const id = one(query, "app");
+		const signIn = TOKEN.test(id) ? state.appSignIns.get(id) : null;
+		const found = signIn ? state.stillThere(signIn) : null;
+		return signIn && found ? { id, signIn, ...found } : null;
+	};
+
+	const toPanel = (reply: FastifyReply, id: string, signIn: AppSignIn) => {
+		const hop = state.hops.create(signIn.host, { state: id });
+		return redirect(
+			reply,
+			`https://${state.panelHost()}/app-login/confirm?hop=${hop.id}`,
+			[
+				setCookie(pendingCookie(HOP_COOKIE, hop.id), hop.secret, HOP_MAX_AGE_S),
+				setCookie(WAY_COOKIE, "owner", WAY_MAX_AGE_S),
+			],
+		);
+	};
+
+	// Only a navigation gets an answer: a picture or a script of another page can make this browser hold nothing.
+	const page = (
+		url: string,
+		answer: (
+			query: unknown,
+			headers: Parameters<typeof cookieOf>[0],
+			reply: FastifyReply,
+		) => unknown,
+	) =>
+		app.get(url, async (request, reply) => {
+			if (!isPageView(request.method, request.headers))
+				return reply.code(403).send("Forbidden");
+			return answer(request.query, request.headers, reply);
+		});
+
+	page("/start", (query, headers, reply) => {
+		const found = pendingOf(query);
+		if (!found) return send(reply, expiredPage(null, null));
+		const { id, signIn, client } = found;
+		const on = `/continue?app=${id}`;
+		if (signIn.moved)
+			return send(reply, networkPage(client.name, signIn.host, on));
+		return cookieOf(headers, WAY_COOKIE) === "owner"
+			? toPanel(reply, id, signIn)
+			: send(reply, askPage(client.name, signIn.host, on));
+	});
+
+	page("/continue", (query, _headers, reply) => {
+		const found = pendingOf(query);
+		return found
+			? toPanel(reply, found.id, found.signIn)
+			: send(reply, expiredPage(null, null));
+	});
+
+	page("/back", (query, headers, reply) => {
+		const ip = header(headers, "x-forwarded-for");
+		const from = ip ?? "unknown";
+		const hopId = one(query, "hop");
+		const hop = TOKEN.test(hopId) ? state.hops.get(hopId) : null;
+		if (!hop) return send(reply, expiredPage(null, null));
+		const cookie = pendingCookie(HOP_COOKIE, hopId);
+		const own = state.hops.heldBy(hopId, cookieOf(headers, cookie));
+		// Used up whatever happens next: an address shown in another browser is worth nothing afterwards.
+		const value = state.hopCodes.redeem(one(query, "code"));
+		state.hops.delete(hopId);
+		const signIn = state.appSignIns.get(hop.state);
+		if (own) reply.header("set-cookie", clearCookie(cookie));
+		const again = signIn ? `https://${signIn.host}/` : null;
+		const fail = (why: string) => {
+			state.refuse(why, from, signIn?.clientId);
+			return send(reply, expiredPage(null, again));
+		};
+		if (!own) return fail("other-browser");
+		if (!value || value.hop !== hopId) return fail("bad-code");
+		if (!signIn) return fail("unknown-state");
+		const found = state.stillThere(signIn);
+		if (!found) return fail("address-changed");
+		const { client } = found;
+		if (state.network(headers, ip) !== value.network)
+			return send(
+				reply,
+				networkPage(client.name, signIn.host, `/continue?app=${hop.state}`),
+			);
+		if (!state.isLive(value.sessionId)) return fail("session-ended");
+		if (
+			client.policy.require === "passkey" &&
+			!state.passkeyProven(value.sessionId)
+		)
+			return send(
+				reply,
+				passkeyPage(client.name, signIn.host, `https://${state.panelHost()}/`),
+			);
+		if (!state.ownerIsActive()) return send(reply, noAccessPage(client.name));
+		const code = state.appCodes.issue({
+			state: hop.state,
+			sessionId: value.sessionId,
+			network: value.network,
+		});
+		return redirect(
+			reply,
+			`https://${signIn.host}/.well-known/neo-login/callback?state=${hop.state}&code=${code}`,
+			own ? [clearCookie(cookie)] : [],
+		);
+	});
+
+	app.setNotFoundHandler((_request, reply) =>
+		send(reply, {
+			status: 404,
+			title: "Not found",
+			lines: ["neod has nothing at this address."],
+		}),
+	);
+	app.setErrorHandler((error: { statusCode?: number }, _request, reply) => {
+		const status = error.statusCode ?? 500;
+		return reply
+			.code(status >= 400 && status < 500 ? status : 400)
+			.send("Refused");
+	});
+	return app;
+}
