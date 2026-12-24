@@ -5,7 +5,13 @@ import {
 	type ListedDrive,
 	NeoError,
 } from "@neo/shared";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -952,6 +958,10 @@ describe("a drive's sheet, to the rating and to who writes", () => {
 		const link = within(sheet).getByRole("link", {
 			name: /See which apps write/,
 		});
+		expect(link.getAttribute("href")).toBe(`/activity/use/${BOX}?range=30`);
+		// the list it opens is of the whole computer, whichever drive the sheet is of
+		expect(link.textContent).toContain("all drives of box-2");
+	});
 
 	it("has no such way where Activity is off", async () => {
 		answer([view()], boxes(false));
@@ -963,6 +973,27 @@ describe("a drive's sheet, to the rating and to who writes", () => {
 });
 
 describe("leaving a drive's sheet on the phone", () => {
+	it.each([
+		["See which apps write", view()],
+		[
+			"Back it up now",
+			view({ health: "failing", text: "This drive is failing: 152 errors." }),
+		],
+	] as const)("%s opened in a new tab keeps the sheet", async (name, of) => {
+		answer([of], boxes(false));
+		renderNative(`/disk/drives/local/${of.key}`, {
+			device: "phone",
+			features: [...FEATURES, "activity"],
+		});
+		const sheet = await screen.findByRole("dialog", { name: "NVMe SSD 1 TB" });
+		const link = within(sheet).getByRole("link", { name: new RegExp(name) });
+		for (const key of ["metaKey", "ctrlKey", "shiftKey"])
+			fireEvent.click(link, { [key]: true });
+		// long enough for the sheet to have gone
+		await new Promise((done) => setTimeout(done, 50));
+		expect(screen.getByRole("dialog", { name: "NVMe SSD 1 TB" })).toBeTruthy();
+	});
+
 	it.each([
 		["See which apps write", view()],
 		[

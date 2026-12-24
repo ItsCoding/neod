@@ -9,7 +9,7 @@ import {
 	lifeValue,
 } from "@neo/shared";
 import clsx from "clsx";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { NavLink } from "@/components/shell/nav";
 import { Badge, type BadgeKind } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
@@ -52,7 +52,11 @@ export function HealthChip({
 }
 
 /** To Backups: neod does not copy a whole drive itself. */
-export function BackUpLink({ onClick }: { onClick?: () => void }) {
+export function BackUpLink({
+	onClick,
+}: {
+	onClick?: (event: MouseEvent) => void;
+}) {
 	return (
 		<NavLink
 			className="btn btn-secondary btn-sm"

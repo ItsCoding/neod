@@ -1,7 +1,7 @@
 import { type DriveHealthView, diskUseHref } from "@neo/shared";
-import { useState } from "react";
+import { type MouseEvent, useState } from "react";
 import { Icon } from "@/components/icons";
-import { NavLink } from "@/components/shell/nav";
+import { isPlainClick, NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -96,6 +96,10 @@ export function DriveSheet({
 	const timeZone = useHostInfo().data?.timeZone;
 	const away = box.away !== null;
 	const facts = driveFacts(view, timeZone);
+	// a link opened in another tab or window leaves this one where it is
+	const leaving = (event: MouseEvent) => {
+		if (isPlainClick(event)) onLeave();
+	};
 	const offline = `${box.name} is ${box.away?.why === "updating" ? "being updated" : "offline"}`;
 	return (
 		<Dialog
@@ -138,7 +142,7 @@ export function DriveSheet({
 					<Banner
 						kind="error"
 						title="Copy your files off this drive now"
-						action={<BackUpLink onClick={onLeave} />}
+						action={<BackUpLink onClick={leaving} />}
 					>
 						It can stop at any time. Then replace it.
 					</Banner>
@@ -155,7 +159,7 @@ export function DriveSheet({
 					<NavLink
 						className="drv-go"
 						href={diskUseHref(view.box, "30")}
-						onClick={onLeave}
+						onClick={leaving}
 					>
 						<Icon name="activity" size="sm" />
 						<span>
