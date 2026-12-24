@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
@@ -146,6 +147,60 @@ describe.skipIf(process.platform !== "linux")(
 		it("a name that looks like an option or a command is only a name", () => {
 			const dash = run("read", join(top, "-rf")).out;
 			expect(dash.toString("utf8")).toBe("NEOVOL1 FILE 4\ndash");
+		});
+	},
+);
+
+// Also on macOS: `stat` is a stand-in on the PATH that asks the real one and then, as an app could at that very moment, renames
+// another file over the one that is read. Whatever the header says must be of the bytes that follow it.
+describe.skipIf(!["linux", "darwin"].includes(process.platform))(
+	"VOLUME_READ_SCRIPT, while the file is replaced",
+	() => {
+		const asked =
+			process.platform === "linux"
+				? 'command -p stat "$@"'
+				: `for last; do :; done
+case "$last" in
+/proc/self/fd/3) command -p stat -f '%z %m %c %i' <&3 ;;
+*) command -p stat -f '%z %m %c %i' "$last" ;;
+esac`;
+		let top = "";
+		beforeAll(() => {
+			top = realpathSync(mkdtempSync(join(tmpdir(), "neo-volswap-")));
+			mkdirSync(join(top, "bin"));
+			writeFileSync(
+				join(top, "bin", "stat"),
+				`#!/bin/sh\n${asked} || exit 1\n[ ! -f "$SWAP" ] || mv "$SWAP" "$TARGET"\n`,
+				{ mode: 0o755 },
+			);
+		});
+		afterAll(() => rmSync(top, { recursive: true, force: true }));
+
+		it.each([
+			["read", "a longer file that was written in its place"],
+			["read", "new"],
+			["range", "a longer file that was written in its place"],
+		])("%s sends the file its header is of (replaced by %j)", (op, newer) => {
+			const target = join(top, "data");
+			const swap = join(top, "next");
+			writeFileSync(target, "old-bytes");
+			writeFileSync(swap, newer);
+			const r = spawnSync(
+				"sh",
+				["-c", VOLUME_READ_SCRIPT, "sh", op, target, "2000", "0", "100"],
+				{
+					env: {
+						PATH: `${join(top, "bin")}:/usr/bin:/bin`,
+						SWAP: swap,
+						TARGET: target,
+					},
+				},
+			);
+			// the replacement did happen under the read
+			expect(readFileSync(target, "utf8")).toBe(newer);
+			const [header, body] = r.stdout.toString("utf8").split("\n");
+			expect(header).toMatch(/^NEOVOL1 FILE 9 /);
+			expect(body).toBe("old-bytes");
 		});
 	},
 );

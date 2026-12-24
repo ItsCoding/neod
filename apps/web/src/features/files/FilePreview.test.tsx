@@ -5,7 +5,7 @@ import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import type { FilesApi } from "./client";
-import { FilePreview } from "./FilePreview";
+import { FilePreview, type LinkedFiles } from "./FilePreview";
 
 const CANNOT = "This browser cannot show this file.";
 
@@ -203,4 +203,91 @@ describe("FilePreview", () => {
 		fireEvent.keyDown(media("video"), { key: "ArrowRight" });
 		expect(onNavigate).not.toHaveBeenCalled();
 	});
+
+	it("tells a picture that is stepped away from to stop loading, not the one that stays", () => {
+		const { rerender, unmount } = show("/d/a.png", ["/d/a.png", "/d/b.png"]);
+		const first = media("img");
+		// the development build runs effects twice: the picture on the page keeps its address
+		expect(first.getAttribute("src")).toBe(SRC("a.png"));
+		rerender("/d/b.png");
+		expect(first.hasAttribute("src")).toBe(false);
+		const second = media("img");
+		expect(second.getAttribute("src")).toBe(SRC("b.png"));
+		unmount();
+		expect(second.hasAttribute("src")).toBe(false);
+	});
+});
+
+describe("FilePreview of a place that hands out links", () => {
+	/** StrictMode, as the app runs it: what is asked for twice there would show here. */
+	function linked(path: string, api: Partial<LinkedFiles>) {
+		const client = new QueryClient();
+		return render(
+			<StrictMode>
+				<QueryClientProvider client={client}>
+					<FilePreview
+						path={path}
+						siblings={[]}
+						api={
+							{
+								key: (...parts) => ["linked", ...parts],
+								link: vi.fn(),
+								...api,
+							} as LinkedFiles
+						}
+						readOnly
+						onNavigate={vi.fn()}
+						onDownload={vi.fn()}
+						onClose={vi.fn()}
+					/>
+				</QueryClientProvider>
+			</StrictMode>,
+		);
+	}
+
+	it("shows one link, though effects run twice: the first asking is called off", async () => {
+		const signals: AbortSignal[] = [];
+		const link = vi.fn(async (_path: string, signal: AbortSignal) => {
+			signals.push(signal);
+			return `/link?ticket=${signals.length}`;
+		});
+		linked("/d/a.png", { link });
+		const img = await within(dialog()).findByRole("img");
+		expect(signals.filter((signal) => !signal.aborted)).toHaveLength(1);
+		expect(img.getAttribute("src")).toBe(`/link?ticket=${signals.length}`);
+		// no Previous and Next where there is nothing to step to
+		expect(
+			within(dialog()).queryByRole("button", { name: "Previous" }),
+		).toBeNull();
+	});
+
+	it("shows any text read only, and stops its read when it goes away", async () => {
+		const signals: AbortSignal[] = [];
+		const text = vi.fn((_path: string, signal: AbortSignal) => {
+			signals.push(signal);
+			return new Promise<never>(() => {});
+		});
+		const view = linked("/d/notes.txt", { text });
+		await vi.waitFor(() => expect(signals.length).toBeGreaterThan(0));
+		view.unmount();
+		await vi.waitFor(() =>
+			expect(signals.every((signal) => signal.aborted)).toBe(true),
+		);
+	});
+
+	it.each([
+		[
+			{ kind: "toolarge" as const, size: 3_000_000 },
+			"more than is opened here",
+		],
+		[{ kind: "binary" as const, size: 3 }, "This file cannot be shown."],
+	])(
+		"says that %o is not shown, with Try again and Download",
+		async (answer, words) => {
+			linked("/d/r.md", { text: vi.fn(async () => answer) });
+			await within(dialog()).findByText("This file cannot be shown.");
+			expect(dialog().textContent).toContain(words);
+			expect(button("Try again")).toBeTruthy();
+		},
+	);
 });

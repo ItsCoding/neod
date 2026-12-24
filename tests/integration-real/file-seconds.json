@@ -101,7 +101,7 @@
 	"tests/integration-real/vm-e2e.test.ts": 119,
 	"tests/integration-real/vm-metrics.test.ts": 174,
 	"tests/integration-real/vm-terminal.test.ts": 130,
-	"tests/integration-real/volume-read.test.ts": 120,
+	"tests/integration-real/volume-read.test.ts": 180,
 	"tests/integration-real/vulns-trivy.test.ts": 33,
 	"tests/integration-real/web-address.test.ts": 70,
 	"tests/integration-real/webhook.test.ts": 79,

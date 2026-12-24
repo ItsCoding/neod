@@ -57,6 +57,7 @@ import {
 	volumeBytes,
 } from "./docker-seed.js";
 import { mockExec } from "./exec.js";
+import { demoMedia } from "./volume-demo.js";
 import { type MockVolumeFiles, mockVolumeRead } from "./volume-read.js";
 
 export interface MockDockerOptions {
@@ -604,6 +605,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			"/config.xml": "<configuration/>\n",
 			"/secrets.env": "API_KEY=demo\n",
 			"/latest": { type: "link" },
+			...demoMedia("/media"),
 		});
 	}
 	seed();

@@ -75,7 +75,7 @@ export const FILES = {
 
 export type FilePreviewKind = "image" | "video" | "audio" | "pdf" | "markdown";
 
-type PreviewType = {
+export type PreviewType = {
 	kind: Exclude<FilePreviewKind, "markdown">;
 	contentType: string;
 };
