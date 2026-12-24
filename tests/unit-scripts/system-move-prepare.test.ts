@@ -382,6 +382,25 @@ describe("prepare --encrypted", () => {
 		expect(noWrites()).toEqual([]);
 	});
 
+	// review m4: /run may be swapped out to the old, unencrypted disk, and the key waits there for days
+	test("the recovery key waits on a tmpfs of its own that is never swapped, mounted before the key is written", () => {
+		m = moveHost();
+		const r = enc();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.h.calls()).toContain(
+			`mount -t tmpfs -o noswap,mode=0700,size=1m tmpfs ${join(m.h.root, "run/neo-move")}`,
+		);
+	});
+
+	test("when that mount fails nothing is written", () => {
+		m = moveHost();
+		m.h.set("mount-fail-on", "noswap");
+		const r = enc();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("never swapped");
+		expect(m.exists("run/neo-move/recovery-key")).toBe(false);
+	});
+
 	test("a /run that is not a tmpfs refuses: the recovery key must never touch a disk", () => {
 		m = moveHost();
 		m.h.set("findmnt-T/FSTYPE_run_neo-move", "ext4");

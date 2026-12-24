@@ -13,6 +13,9 @@ move_tmp_dir() { # -> prints the folder
 	d="$(mp "$MOVE_TMP")"
 	mkdir -p "$d"
 	chmod 0700 "$d"
+	# /run itself is a tmpfs whose pages may go to the swap of the old, unencrypted disk; this one is never swapped out
+	mountpoint -q "$d" 2>/dev/null || mount -t tmpfs -o noswap,mode=0700,size=1m tmpfs "$d" ||
+		conv_die "a memory file system that is never swapped out cannot be mounted on $MOVE_TMP: the recovery key must never touch a disk. Nothing was written."
 	fs="$(findmnt -no FSTYPE -T "$d" 2>/dev/null | head -n 1 || true)"
 	[ "$fs" = tmpfs ] || conv_die "$MOVE_TMP is not on a tmpfs ($fs): the recovery key must never touch a disk. Nothing was written."
 	printf '%s' "$d"
