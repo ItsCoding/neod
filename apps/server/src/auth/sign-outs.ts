@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import Database from "better-sqlite3";
 
 // A database of neod that was restored from a backup is signed out before it is used: no session, approved browser, app
-// sign-in or API token of it counts. The password, the second factor, recovery codes, passkeys and share links stay as they
+// sign-in or API token of it counts. The password, the second factor, recovery codes, passkeys and Drop links stay as they
 // are in the backup. Both ways of restoring neod call this on the staged file (`cli/restore-self.ts`,
 // `backups/neo-self/restore.ts`). Plain SQL, each step only where its table is there: the backup may be older than this neod.
 
