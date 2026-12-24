@@ -27,8 +27,9 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { Menu } from "@/components/ui/menu";
 import { RetryButton } from "@/components/ui/retry-button";
 import { type ToastHandle, useToast } from "@/components/ui/toast";
+import { errorText } from "@/lib/errors";
 import { useIsDesktop } from "@/lib/hooks";
-import type { CollabState } from "../editor/collab";
+import type { CollabState, SocketLike } from "../editor/collab";
 import { CellEditor } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
@@ -42,6 +43,8 @@ import {
 	widthPatch,
 } from "./columns";
 import { type CellRef, cellKey, DbTable, type Foot } from "./DbTable";
+import { EntryPage } from "./EntryPage";
+import { EntryPanel } from "./EntryPanel";
 import { newDbId } from "./ids";
 import {
 	dayOfInstant,
@@ -84,6 +87,22 @@ type Popup = { anchor: HTMLElement } & (
 	| { kind: "sum"; column: string; before: DbSchema }
 );
 
+/** The entry in the panel. */
+type Panel = {
+	/** Null while it is looked for, or when there is none. */
+	entry: string | null;
+	gone: boolean;
+	/** The cell it was opened from. */
+	opener: CellRef | null;
+	/** The page whose address opened it. */
+	from?: string;
+};
+
+/** A cell of the table, or the same value in the panel. */
+type Editing = CellRef & { panel?: boolean };
+
+const NO_PAGES: ReadonlySet<string> = new Set();
+
 /** The column, or what it was before another device took it away. */
 function lastSeen(schema: DbSchema, at: ColumnRefTo): DbColumn | undefined {
 	const find = (s: DbSchema) =>
@@ -100,6 +119,11 @@ export function DatabasePage({
 	readOnly,
 	onLive,
 	now = Date.now,
+	linked,
+	onLinkedClose,
+	onTreeChanged,
+	trashedPages = NO_PAGES,
+	createSocket,
 }: {
 	/** The note id of the database. */
 	id: string;
@@ -110,11 +134,28 @@ export function DatabasePage({
 	/** For the status line. */
 	onLive?: (state: CollabState) => void;
 	now?: () => number;
+	/** An entry's page named by the address: its entry is opened in the panel. */
+	linked?: { pageId: string; title: string };
+	/** The panel that the address opened was closed. */
+	onLinkedClose?: () => void;
+	/** Pages of entries changed: the list of notes is read again. */
+	onTreeChanged?: () => void;
+	/** Pages that are in the trash. */
+	trashedPages?: ReadonlySet<string>;
+	/** Replaces the browser WebSocket of an entry's page (tests). */
+	createSocket?: (url: string) => SocketLike;
 }) {
 	const [store, db] = useDbStore(id);
 	const toast = useToast();
 	const root = useRef<HTMLDivElement>(null);
-	const [editing, setEditing] = useState<CellRef | null>(null);
+	const [editing, setEditing] = useState<Editing | null>(null);
+	const [panel, setPanel] = useState<Panel | null>(null);
+	const [wide, setWide] = useState(false);
+	/** Entries whose typed text is not in their page yet. */
+	const [pending, setPending] = useState<readonly string[]>([]);
+	const panelRef = useRef<HTMLDivElement>(null);
+	const treeChanged = useRef(onTreeChanged);
+	treeChanged.current = onTreeChanged;
 	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 	const leave = useRef<(() => void) | null>(null);
 	const saved = useRef<ToastHandle | null>(null);
@@ -148,6 +189,16 @@ export function DatabasePage({
 				let message = words.current.get(commands);
 				const added = commands.find((c) => c.op === "entry.add");
 				const set = commands.find((c) => c.op === "entry.set");
+				// The page of an entry carries its title, and goes to the trash with it.
+				if (
+					commands.some(
+						(c) =>
+							c.op === "entry.delete" ||
+							c.op === "entry.restore" ||
+							(c.op === "entry.set" && c.column === TITLE_COLUMN),
+					)
+				)
+					treeChanged.current?.();
 				if (added) message = "Entry added";
 				else if (set)
 					message = `Saved: ${store.getSnapshot().entry(set.entry)?.title ?? "the entry"}`;
@@ -196,9 +247,21 @@ export function DatabasePage({
 		[],
 	);
 
+	const fieldElement = useCallback(
+		(column: string) =>
+			panelRef.current?.querySelector<HTMLElement>(
+				`[data-field="${column}"]`,
+			) ?? null,
+		[],
+	);
+	const editedElement = useCallback(
+		(ref: Editing) => (ref.panel ? fieldElement(ref.column) : cellElement(ref)),
+		[cellElement, fieldElement],
+	);
+
 	useLayoutEffect(() => {
-		setAnchor(editing ? cellElement(editing) : null);
-	}, [editing, cellElement]);
+		setAnchor(editing ? editedElement(editing) : null);
+	}, [editing, editedElement]);
 
 	const headElement = useCallback(
 		(column: string) => cellElement({ entry: "", column }),
@@ -348,7 +411,7 @@ export function DatabasePage({
 			openColumn(column.id, "rename");
 	};
 
-	const open = (ref: CellRef) => {
+	const open = (ref: Editing) => {
 		// What is typed for a column that is gone stays until it is closed by hand.
 		if (
 			editing &&
@@ -365,10 +428,116 @@ export function DatabasePage({
 		const ref = editing;
 		leave.current = null;
 		setEditing(null);
-		store.pin(null);
+		// The entry in the panel stays at hand.
+		store.pin(panel?.entry ?? null);
 		// After the popup has gone.
-		if (ref && refocus) setTimeout(() => cellElement(ref)?.focus(), 0);
+		if (ref && refocus) setTimeout(() => editedElement(ref)?.focus(), 0);
 	};
+
+	/** Saves what is typed in an editor that is open, and closes it. */
+	const settle = () => {
+		if (!editing) return;
+		leave.current?.();
+		leave.current = null;
+		setEditing(null);
+	};
+
+	const showEntry = (entry: string, next: Omit<Panel, "entry" | "gone">) => {
+		settle();
+		store.pin(entry);
+		void store.show(entry);
+		setPanel({ entry, gone: false, ...next });
+	};
+
+	/** The title cell of a row, or else the database. */
+	const toRow = (opener: CellRef | null, row: number) =>
+		setTimeout(() => {
+			const rows = store.getSnapshot().rows;
+			const at = rows[Math.min(row, rows.length - 1)];
+			const cell =
+				(opener && cellElement(opener)) ??
+				(at && cellElement({ entry: at.id, column: TITLE_COLUMN }));
+			(cell ?? root.current)?.focus();
+		}, 0);
+
+	const closePanel = () => {
+		const at = panel;
+		settle();
+		setPanel(null);
+		setWide(false);
+		store.pin(null);
+		if (at?.from) onLinkedClose?.();
+		toRow(at?.opener ?? null, 0);
+	};
+
+	const rowOfPanel = db.rows.findIndex((e) => e.id === panel?.entry);
+	const step = async (by: 1 | -1) => {
+		if (!panel || rowOfPanel < 0) return;
+		if (rowOfPanel + by >= db.rows.length) await store.loadMore();
+		const next = store.getSnapshot().rows[rowOfPanel + by];
+		if (next) showEntry(next.id, { opener: panel.opener, from: panel.from });
+	};
+
+	const deleteEntry = () => {
+		if (!panel?.entry) return;
+		const { entry, from } = panel;
+		settle();
+		store.pin(null);
+		if (!change([{ op: "entry.delete", entry, at: now() }], "Entry deleted"))
+			return;
+		setPanel(null);
+		setWide(false);
+		if (from) onLinkedClose?.();
+		// The row is gone: the one that takes its place.
+		toRow(null, rowOfPanel);
+	};
+
+	// An address that names an entry's page opens that entry; leaving the address closes what it opened.
+	const linkedPage = linked?.pageId;
+	const linkedTitle = useRef(linked?.title ?? "");
+	linkedTitle.current = linked?.title ?? "";
+	const ready = db.status === "ready";
+	useEffect(() => {
+		if (!linkedPage) {
+			setPanel((now) => (now?.from ? null : now));
+			return;
+		}
+		if (!ready) return;
+		let stale = false;
+		const none = { entry: null, opener: null, from: linkedPage };
+		setPanel({ ...none, gone: false });
+		store.findByPage(linkedPage, linkedTitle.current).then(
+			(found) => {
+				if (stale) return;
+				if (found === null) {
+					setPanel({ ...none, gone: true });
+					return;
+				}
+				store.pin(found);
+				// Only while the panel still waits for it.
+				setPanel((now) =>
+					now?.from === linkedPage
+						? { entry: found, gone: false, opener: null, from: linkedPage }
+						: now,
+				);
+			},
+			(error) => {
+				if (stale) return;
+				setPanel(null);
+				toast(errorText(error), { kind: "error" });
+			},
+		);
+		return () => {
+			stale = true;
+		};
+	}, [linkedPage, ready, store, toast]);
+
+	const setWaiting = useCallback((entry: string, waiting: boolean) => {
+		setPending((now) => {
+			if (now.includes(entry) === waiting) return now;
+			return waiting ? [...now, entry] : now.filter((id) => id !== entry);
+		});
+	}, []);
 
 	const set = (ref: CellRef, value: unknown) =>
 		store.send([
@@ -413,7 +582,12 @@ export function DatabasePage({
 		if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
 		// A text field has its own undo.
 		const target = event.target as HTMLElement;
-		if (target.matches("textarea, input:not([type=checkbox])")) return;
+		if (
+			event.defaultPrevented ||
+			target.isContentEditable ||
+			target.matches("textarea, input:not([type=checkbox])")
+		)
+			return;
 		const key = event.key.toLowerCase();
 		const redo = key === "y" || (key === "z" && event.shiftKey);
 		if (!redo && key !== "z") return;
@@ -850,6 +1024,7 @@ export function DatabasePage({
 									})
 					}
 					name={name}
+					onOpen={(ref) => showEntry(ref.entry, { opener: ref })}
 					onClear={(ref) => set(ref, undefined)}
 					onEdit={open}
 					onToggle={(ref) => {
@@ -954,6 +1129,75 @@ export function DatabasePage({
 						upload={(file) => store.upload(file)}
 					/>
 				</CellPopup>
+			) : null}
+			{panel || pending.length ? (
+				<EntryPanel
+					columns={orderedColumns(schema, view).filter(
+						(c) => c.id !== TITLE_COLUMN,
+					)}
+					context={context}
+					editing={editing !== null || popup !== null}
+					entry={panel?.entry ? db.entry(panel.entry) : undefined}
+					full={wide}
+					locked={locked}
+					name={name}
+					notice={db.online ? null : OFFLINE}
+					onClose={closePanel}
+					onDelete={deleteEntry}
+					onField={(column) => {
+						if (panel?.entry) open({ entry: panel.entry, column, panel: true });
+					}}
+					onFull={setWide}
+					onNext={
+						rowOfPanel >= 0 && (rowOfPanel < db.rows.length - 1 || db.hasMore)
+							? () => void step(1)
+							: undefined
+					}
+					onPrevious={rowOfPanel > 0 ? () => void step(-1) : undefined}
+					onRestore={() => {
+						if (panel?.entry)
+							change(
+								[{ op: "entry.restore", entry: panel.entry }],
+								"Entry restored",
+							);
+					}}
+					onToggle={(column) => {
+						if (!panel?.entry) return;
+						const at = db.entry(panel.entry)?.values[column];
+						set({ entry: panel.entry, column }, at === true ? undefined : true);
+					}}
+					open={panel !== null}
+					panelRef={panelRef}
+					state={
+						panel?.gone
+							? "gone"
+							: panel?.entry && db.entry(panel.entry)
+								? "ready"
+								: "loading"
+					}
+				>
+					{[...new Set([...(panel?.entry ? [panel.entry] : []), ...pending])]
+						.map((id) => db.entry(id))
+						.map((of) =>
+							of ? (
+								<div hidden={of.id !== panel?.entry} key={of.id}>
+									<EntryPage
+										createSocket={createSocket}
+										deleted={of.deletedAt !== null}
+										entryId={of.id}
+										notify={(message, kind) => toast(message, { kind })}
+										onPagesChanged={() => treeChanged.current?.()}
+										onPending={(waiting) => setWaiting(of.id, waiting)}
+										openPage={() => store.openPage(of.id)}
+										pageId={of.pageId}
+										pageTrashed={(page) => trashedPages.has(page)}
+										readOnly={readOnly}
+										visible={of.id === panel?.entry}
+									/>
+								</div>
+							) : null,
+						)}
+				</EntryPanel>
 			) : null}
 			{menu && menuColumn && menuAnchor ? (
 				<CellPopup

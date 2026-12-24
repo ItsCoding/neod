@@ -88,6 +88,11 @@ beforeEach(() => {
 	mockViewport(true);
 });
 
+const editingButtons = (grid: HTMLElement) =>
+	within(grid)
+		.queryAllByRole("button")
+		.filter((b) => !b.getAttribute("aria-label")?.startsWith("Open "));
+
 describe("the menu of a column", () => {
 	it("opens from the header, without accessibility faults, and gives the focus back", async () => {
 		await mount();
@@ -205,7 +210,8 @@ describe("the menu of a column", () => {
 	it("is not there when the database may only be read", async () => {
 		await mount({ readOnly: true });
 		const grid = screen.getByRole("grid");
-		expect(within(grid).queryAllByRole("button")).toEqual([]);
+		// Only what opens an entry is left.
+		expect(editingButtons(grid)).toEqual([]);
 		expect(
 			screen.queryByRole("button", { name: "Columns in this view" }),
 		).toBeNull();
@@ -215,9 +221,7 @@ describe("the menu of a column", () => {
 		await mount();
 		api.online(false);
 		await waitFor(() =>
-			expect(within(screen.getByRole("grid")).queryAllByRole("button")).toEqual(
-				[],
-			),
+			expect(editingButtons(screen.getByRole("grid"))).toEqual([]),
 		);
 	});
 });

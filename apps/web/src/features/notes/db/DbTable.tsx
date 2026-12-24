@@ -40,6 +40,7 @@ export function DbTable({
 	context,
 	readOnly,
 	onEdit,
+	onOpen,
 	onToggle,
 	onClear,
 	addRow,
@@ -59,6 +60,8 @@ export function DbTable({
 	context: CellContext;
 	readOnly: boolean;
 	onEdit(cell: CellRef): void;
+	/** The entry of a cell, in the panel. */
+	onOpen(cell: CellRef): void;
 	/** A checkbox. */
 	onToggle(cell: CellRef): void;
 	onClear(cell: CellRef): void;
@@ -148,6 +151,8 @@ export function DbTable({
 	};
 
 	const activate = (ref: CellRef, column: ShownColumn) => {
+		// Nothing to change here: the title still opens its entry.
+		if (readOnly && column.isTitle) return onOpen(ref);
 		if (readOnly || !isEditableType(column.type)) return;
 		if (column.type === "checkbox") onToggle(ref);
 		else onEdit(ref);
@@ -162,6 +167,11 @@ export function DbTable({
 	) => {
 		// A button inside the cell has keys of its own.
 		if (event.target !== event.currentTarget) return;
+		if (event.shiftKey && event.key === "Enter") {
+			event.preventDefault();
+			onOpen(ref);
+			return;
+		}
 		if (event.altKey) {
 			if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
 			if (!onMove) return;
@@ -233,7 +243,8 @@ export function DbTable({
 		// A link in the cell leads where it says.
 		if ((event.target as Element).closest("a")) return;
 		event.currentTarget.focus();
-		activate(ref, column);
+		// Looking is no reason to open an entry from here: that is what "Open" is for.
+		if (!(readOnly && column.isTitle)) activate(ref, column);
 	};
 
 	return (
@@ -431,6 +442,21 @@ export function DbTable({
 											context={context}
 											entry={entry}
 										/>
+										{column.id === TITLE_COLUMN ? (
+											<button
+												aria-haspopup="dialog"
+												aria-keyshortcuts="Shift+Enter"
+												aria-label={`Open ${entry.title}`}
+												className="db-open"
+												onClick={(event) => {
+													event.stopPropagation();
+													setFocus(ref);
+													onOpen(ref);
+												}}
+												tabIndex={-1}
+												type="button"
+											/>
+										) : null}
 									</div>
 								</td>
 							);

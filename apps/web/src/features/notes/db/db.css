@@ -706,3 +706,141 @@ button.db-sum:hover {
 .db-cond > .btn {
 	margin-left: auto;
 }
+
+/* The button on a row's title that opens the entry. */
+.db-open {
+	flex: none;
+	margin-left: auto;
+	padding: 1px 8px;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--surface);
+	font-size: 11px;
+	color: var(--fg-3);
+}
+/* Drawn, not written: the cell's text is its value alone (the button's name is "Open <title>"). */
+.db-open::after {
+	content: "Open";
+}
+.db-open:hover {
+	color: var(--fg);
+	background: var(--hover);
+}
+
+/* The entry panel: a drawer at the side, the whole screen on the phone. */
+.db-entry-scrim[hidden] {
+	display: none;
+}
+.dlg.is-drawer.db-entry {
+	max-width: 540px;
+	border-radius: 0;
+}
+.dlg.is-drawer.db-entry.is-wide {
+	max-width: none;
+}
+.db-entry-h {
+	align-items: center;
+}
+.db-entry-h h2 {
+	min-width: 0;
+}
+.db-entry-acts {
+	display: flex;
+	margin-left: auto;
+}
+.db-entry.is-wide .dlg-b > * {
+	max-width: 760px;
+	margin-inline: auto;
+}
+.db-etitle {
+	margin: 0 0 10px;
+	font-size: 21px;
+	font-weight: 650;
+	letter-spacing: -0.015em;
+	overflow-wrap: anywhere;
+}
+.db-etitle button {
+	text-align: left;
+	font: inherit;
+	letter-spacing: inherit;
+	border-radius: 6px;
+}
+.db-fields {
+	display: flex;
+	flex-direction: column;
+	margin: 0 0 14px;
+}
+.db-field {
+	display: grid;
+	grid-template-columns: 120px minmax(0, 1fr);
+	align-items: center;
+	gap: 8px;
+	min-height: 34px;
+}
+.db-field-l {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	font-size: 12.5px;
+	color: var(--fg-3);
+	overflow-wrap: anywhere;
+}
+.db-field-v,
+.db-field-in {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+.db-field-v {
+	min-height: 30px;
+	padding: 3px 8px;
+	border-radius: 6px;
+	text-align: left;
+}
+.db-field-v .truncate {
+	white-space: pre-wrap;
+}
+button.db-field-v:hover {
+	background: var(--hover);
+}
+.db-field-empty {
+	color: var(--fg-3);
+}
+.db-entry-page {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding-top: 10px;
+	border-top: 1px solid var(--line);
+}
+.db-draft {
+	width: 100%;
+	resize: vertical;
+	font-size: 14.5px;
+	line-height: 1.6;
+}
+/* The editor is as tall as its page: the panel scrolls, not the editor. */
+.db-entry-editor .notes-editor-wrap,
+.db-entry-editor .notes-editor {
+	flex: none;
+	height: auto;
+	overflow: visible;
+}
+.db-entry-editor .notes-editor [data-slate-editor] {
+	min-height: 160px;
+	padding: 8px 0 48px;
+}
+/* Until the draft is in it, the editor is there (it can take the focus) but not seen. */
+.db-entry-editor[data-waiting] .notes-editor {
+	height: 0;
+	overflow: hidden;
+	opacity: 0;
+}
+/* The editor's own menus go to the body: above the panel. */
+body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
+	z-index: 130 !important;
+}

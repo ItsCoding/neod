@@ -1,3 +1,4 @@
+import { type DbEntry, dbState } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -5,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { mockViewport } from "@/test/media";
 import { FakeNotesApi, makeNote } from "../fake-api";
-import { NotesApp } from "../NotesApp";
+import { NotesApp, type NotesAppProps } from "../NotesApp";
 
 vi.mock("../NoteEditorLazy", () => ({
 	LazyNoteEditor: ({ noteId }: { noteId: string }) => (
@@ -15,7 +16,10 @@ vi.mock("../NoteEditorLazy", () => ({
 
 let api: FakeNotesApi;
 
-function mount(nodes = [makeNote("home", { kind: "folder", title: "Home" })]) {
+function mount(
+	nodes = [makeNote("home", { kind: "folder", title: "Home" })],
+	props: Partial<NotesAppProps> = {},
+) {
 	api = new FakeNotesApi(nodes);
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -23,7 +27,7 @@ function mount(nodes = [makeNote("home", { kind: "folder", title: "Home" })]) {
 	render(
 		<QueryClientProvider client={client}>
 			<ToastProvider>
-				<NotesApp api={api} now={() => 5_000} />
+				<NotesApp api={api} now={() => 5_000} {...props} />
 			</ToastProvider>
 		</QueryClientProvider>,
 	);
@@ -100,6 +104,60 @@ describe("databases in the Notes app", () => {
 			expect(within(tree()).getByText("House jobs")).toBeTruthy(),
 		);
 		expect(within(tree()).queryByText("Tiles page")).toBeNull();
-		expect(screen.getByRole("button", { name: "Trash" })).toBeTruthy();
+		await userEvent.click(screen.getByRole("button", { name: "Trash" }));
+		expect(screen.getByText("The trash is empty")).toBeTruthy();
+	});
+
+	const jobs = () => [
+		makeNote("jobs", { title: "House jobs", database: true }),
+		makeNote("tiles", {
+			title: "Order tiles",
+			parentId: "jobs00000000",
+			entryOf: "jobs00000000",
+		}),
+	];
+	const withEntry = () => {
+		api.db.seed(["Order tiles"]);
+		const entry = api.db.entryList()[0] as DbEntry;
+		api.db.state = dbState(api.db.schema, [
+			{ ...entry, pageId: "tiles0000000" },
+		]);
+	};
+
+	it("shows an entry's page as its database with the entry in the panel", async () => {
+		const opened: (string | null)[] = [];
+		mount(jobs(), {
+			noteId: "tiles0000000",
+			onOpenNote: (id) => opened.push(id),
+		});
+		withEntry();
+		const panel = await screen.findByRole("dialog", {
+			name: "Entry in House jobs",
+		});
+		await within(panel).findByRole("button", { name: "Name: Order tiles" });
+		expect(screen.getByRole("grid", { name: "House jobs" })).toBeTruthy();
+		expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+			"House jobs",
+		);
+		await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+		expect(opened).toEqual(["jobs00000000"]);
+	});
+
+	it("says in search results which database an entry is in, and opens it there", async () => {
+		mount(jobs());
+		withEntry();
+		await userEvent.type(
+			within(screen.getByLabelText("Notes sidebar")).getByRole("searchbox"),
+			"tiles",
+		);
+		const results = await screen.findByRole("list", { name: "Search results" });
+		expect(results.textContent).toContain("Entry in House jobs");
+		await userEvent.click(within(results).getByRole("button"));
+		const panel = await screen.findByRole("dialog", {
+			name: "Entry in House jobs",
+		});
+		await within(panel).findByRole("button", { name: "Name: Order tiles" });
+		// The database, not the entry's page, is what this browser opens next time.
+		expect(localStorage.getItem("neo.notes.last-open")).toBe("jobs00000000");
 	});
 });
