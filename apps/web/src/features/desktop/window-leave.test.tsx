@@ -29,6 +29,24 @@ vi.mock("@/lib/trpc", () => ({
 	},
 }));
 
+// the settings pages a redirect goes between: one holds typed text, one is where the redirect ends
+vi.mock("@/features/settings/access/AccessPage", () => ({
+	AccessPage: () => {
+		const [text, setText] = useState("");
+		useKeepMounted(text !== "");
+		return (
+			<input
+				aria-label="access"
+				value={text}
+				onChange={(event) => setText(event.target.value)}
+			/>
+		);
+	},
+}));
+vi.mock("@/features/settings/desktop/DesktopSettingsPage", () => ({
+	DesktopSettingsPage: () => <p>appearance settings</p>,
+}));
+
 vi.mock("@/features/machines/detail/MachineDetailPage", () => ({
 	resolveTab: () => "overview",
 	MachineDetailPage: () => {
@@ -46,7 +64,7 @@ vi.mock("@/features/machines/detail/MachineDetailPage", () => ({
 
 beforeEach(() => mockViewport(true));
 
-const APPS = appsFor(["home", "machines"]);
+const APPS = appsFor(["home", "machines", "settings"]);
 
 /** The window at whatever the store says, as the shell renders it. */
 function Live({
@@ -68,9 +86,9 @@ function Live({
 	);
 }
 
-function renderWindow() {
+function renderWindow(start = "/machines/web01") {
 	const controller = testController();
-	const id = openHref(controller, APPS, "/machines/web01") as string;
+	const id = openHref(controller, APPS, start) as string;
 	const href = () => controller.store.getState().windows[id]?.href;
 	render(
 		<ThemeProvider>
@@ -124,5 +142,18 @@ describe("a window with unsaved text", () => {
 		await user.click(screen.getByRole("button", { name: "Discard changes" }));
 		await waitFor(() => expect(compose()).toBeNull());
 		expect(href()).toBe("/machines/library");
+	});
+
+	// an address that only redirects: the screen before it is gone by then, so there is nothing to ask a second time
+	it("asks once when the other address redirects", async () => {
+		const user = userEvent.setup();
+		const { href, open } = renderWindow("/settings/access");
+		await user.type(await screen.findByLabelText("access"), "10.0.0.0/8");
+		open("/settings/desktop");
+		await screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+		await user.click(screen.getByRole("button", { name: "Discard changes" }));
+		await screen.findByText("appearance settings");
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(href()).toBe("/settings/appearance");
 	});
 });

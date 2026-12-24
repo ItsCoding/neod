@@ -4,7 +4,7 @@
  * guard on `useWindow()` where the behaviour differs. The Desktop's `WindowFrame` provides the context; nothing else
  * of the desktop is imported by pages.
  */
-import { createContext, useContext, useEffect, useId } from "react";
+import { createContext, useContext, useId, useLayoutEffect } from "react";
 import { AppHostContext } from "@/features/native/app-host";
 import { PhoneAppContext } from "@/features/native/phone-app-context";
 
@@ -106,11 +106,13 @@ export function useWindowCloseGuard(
 	const token = useId();
 	const keepMounted = useContext(PhoneAppContext)?.keepMounted;
 	const held = message !== null;
-	useEffect(
+	// Layout effects, both: a page that only redirects navigates in a layout effect (`<Navigate>`), and the screen before it
+	// has to have let its hold go by then, or the owner is asked a second time about what is gone already.
+	useLayoutEffect(
 		() => (held ? keepMounted?.(leaving) : undefined),
 		[held, leaving, keepMounted],
 	);
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!setCloseGuard || winId === undefined) return;
 		// The window has one guard slot; every guard of the window is kept here and the slot gets the first message, so a
 		// page with nothing to lose never clears the question of another (m-1).
