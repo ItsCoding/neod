@@ -19,11 +19,11 @@ import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
 import { RetryButton } from "@/components/ui/retry-button";
 import { useToast } from "@/components/ui/toast";
-import { errorText } from "@/lib/errors";
 import { TitleDialog } from "../dialogs";
 import { useNotesApi } from "../queries";
 import { versionWhen, versionWhenInText } from "../versions/model";
 import { focusSoon } from "./focus-soon";
+import { plainError } from "./plain-error";
 import type { DbStore } from "./store";
 
 export type HistoryView = "versions" | "deleted";
@@ -240,7 +240,12 @@ function VersionRows({
 			void store
 				.restoreVersion(answer.keptId, crypto.randomUUID(), answer.schemaHash)
 				.then(() => toast("Restore undone", { kind: "success" }))
-				.catch((error) => toast.error("Could not undo the restore", error))
+				.catch((error) =>
+					toast.error(
+						"Could not undo the restore",
+						new Error(plainError(error)),
+					),
+				)
 				.finally(() => void reread()),
 	});
 
@@ -267,7 +272,7 @@ function VersionRows({
 		try {
 			await api.history.keepVersion({ id, versionId: version.id, name: null });
 		} catch (error) {
-			toast.error("Could not change the version", error);
+			toast.error("Could not change the version", new Error(plainError(error)));
 		}
 		void reread();
 	};
@@ -280,7 +285,7 @@ function VersionRows({
 					kind="error"
 					title="Could not load the history"
 				>
-					{errorText(list.error)}
+					{plainError(list.error)}
 				</Banner>
 			);
 		return online ? <Skeleton kind="rows" lines={4} /> : null;
@@ -507,7 +512,7 @@ function DeletedList({
 					kind="error"
 					title="Could not load the deleted entries"
 				>
-					{errorText(list.error)}
+					{plainError(list.error)}
 				</Banner>
 			);
 		return online ? <Skeleton kind="rows" lines={4} /> : null;

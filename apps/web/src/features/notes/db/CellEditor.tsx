@@ -25,7 +25,6 @@ import {
 } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { errorText } from "@/lib/errors";
 import { useIsDesktop } from "@/lib/hooks";
 import { useKeepMounted } from "@/lib/window";
 import { ThingCard } from "../things/react";
@@ -37,6 +36,7 @@ import { newDbId } from "./ids";
 import { forgetTyped, keepTyped, readTyped, watchUnsaved } from "./kept";
 import { MiniMonth } from "./MiniMonth";
 import { dayOfInstant, timeOfInstant } from "./model";
+import { plainError } from "./plain-error";
 import { ThingPicker } from "./ThingPicker";
 import { checkTyped } from "./typed";
 
@@ -633,7 +633,7 @@ function FileEditor({
 				// What the cell holds now, not what it held when the upload began.
 				save([...filesOf(current()), added]);
 			} catch (error) {
-				notify(errorText(error));
+				notify(plainError(error));
 			}
 		}
 		setBusy(false);

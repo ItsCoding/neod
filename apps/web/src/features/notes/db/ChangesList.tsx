@@ -16,12 +16,12 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/empty";
 import { RetryButton } from "@/components/ui/retry-button";
-import { errorText } from "@/lib/errors";
 import { useNotesApi } from "../queries";
 import { versionWhen } from "../versions/model";
 import { type CellContext, Choice, filesOf } from "./CellValue";
 import { dbHistoryKeys, useReadAgain } from "./HistoryDialog";
 import { dateLabel, isEditableType, titleColumn } from "./model";
+import { plainError } from "./plain-error";
 
 /** Longer texts are cut, with a way to read all. */
 const SHORT = 120;
@@ -215,7 +215,7 @@ export function ChangesList({
 					kind="error"
 					title="Could not load the changes"
 				>
-					{errorText(list.error)}
+					{plainError(list.error)}
 				</Banner>
 			);
 		return online ? (

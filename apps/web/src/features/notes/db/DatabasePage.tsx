@@ -28,7 +28,6 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { Menu } from "@/components/ui/menu";
 import { RetryButton } from "@/components/ui/retry-button";
 import { type ToastHandle, useToast } from "@/components/ui/toast";
-import { errorText } from "@/lib/errors";
 import { useIsDesktop } from "@/lib/hooks";
 import type { CollabState, SocketLike } from "../editor/collab";
 import { staleWords, ThingsProvider, useStaleSince } from "../things/react";
@@ -63,6 +62,7 @@ import {
 	typeInfo,
 	viewColumns,
 } from "./model";
+import { plainError } from "./plain-error";
 import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
 import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
 import { PART } from "./store";
@@ -612,7 +612,7 @@ export function DatabasePage({
 			(error) => {
 				if (stale) return;
 				setPanel(null);
-				toast(errorText(error), { kind: "error" });
+				toast(plainError(error), { kind: "error" });
 			},
 		);
 		return () => {

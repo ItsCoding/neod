@@ -6,8 +6,8 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
-import { errorText } from "@/lib/errors";
 import { typeChangeWords } from "./columns";
+import { plainError } from "./plain-error";
 import type { DbSent } from "./store";
 
 /** What the plan says is lost; the ids of new choices differ from plan to plan and are not part of it. */
@@ -68,7 +68,7 @@ export function TypeChangeDialog({
 			const next = await latest.current();
 			if (at === reads.current) take(next);
 		} catch (cause) {
-			if (at === reads.current) setError(errorText(cause));
+			if (at === reads.current) setError(plainError(cause));
 		}
 	}, [take]);
 
@@ -99,7 +99,7 @@ export function TypeChangeDialog({
 				}
 			} else take(next);
 		} catch (cause) {
-			setError(errorText(cause));
+			setError(plainError(cause));
 		}
 		setBusy(false);
 	};

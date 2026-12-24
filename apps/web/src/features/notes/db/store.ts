@@ -26,6 +26,7 @@ import {
 import { TRPCClientError } from "@trpc/client";
 import { deviceTimeZone } from "@/lib/format";
 import type { NotesDbApi } from "./api";
+import { plainError } from "./plain-error";
 
 export const PART = 100;
 const UNDO_STEPS = 50;
@@ -116,7 +117,7 @@ export const storeOf = (api: NotesDbApi, id: string, place = ""): DbStore =>
 	unsent.get(api)?.get(id + place) ?? new DbStore(api, id, {}, place);
 
 const errorMessage = (error: unknown) =>
-	error instanceof Error ? error.message : "That did not work.";
+	plainError(error, "That did not work.");
 
 /** A new filter or order for a view. */
 const changesWhatIsShown = (command: DbCommand) =>

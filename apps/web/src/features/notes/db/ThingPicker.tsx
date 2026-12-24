@@ -7,12 +7,12 @@ import {
 } from "@neo/shared";
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
-import { errorText } from "@/lib/errors";
 import { useNotesApi } from "../queries";
 import { ThingCard, ThingState, useThingFeed } from "../things/react";
 import { chooseWords, isSelf, kindList, THING_INFO } from "../things/words";
 import { arrows, type EditorProps } from "./CellEditor";
 import { rawCell } from "./CellValue";
+import { plainError } from "./plain-error";
 
 /** Typing is not asked about letter by letter. */
 const PAUSE_MS = 150;
@@ -34,7 +34,7 @@ function useFound(query: string, kinds: EditorProps["column"]["kinds"]) {
 						setProblem(null);
 					},
 					(error) => {
-						if (!stale) setProblem(errorText(error));
+						if (!stale) setProblem(plainError(error));
 					},
 				);
 			},
