@@ -448,6 +448,9 @@ export class ItemsService {
 			...(state === "incomplete" && item.missing?.length
 				? { missing: item.missing }
 				: {}),
+			...(state === "incomplete" && item.missingGone?.length
+				? { missingGone: item.missingGone }
+				: {}),
 		};
 	}
 

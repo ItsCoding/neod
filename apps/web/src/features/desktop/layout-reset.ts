@@ -1,4 +1,4 @@
-import { LAYOUT_KEY } from "./persistence";
+import { LAYOUT_KEY, LEGACY_LAYOUT_KEY } from "./persistence";
 import { createInitialState } from "./reducer";
 import type { DesktopController } from "./store";
 
@@ -19,7 +19,9 @@ export function resetLayout(controller: DesktopController | null): void {
 		return;
 	}
 	try {
+		// Both: with only the new one gone, the old one would bring its windows back.
 		localStorage.removeItem(LAYOUT_KEY);
+		localStorage.removeItem(LEGACY_LAYOUT_KEY);
 	} catch {
 		// Storage blocked: there is no stored layout to forget.
 	}

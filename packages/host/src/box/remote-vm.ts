@@ -12,6 +12,7 @@ import {
 	VM_EVENT_TOPIC,
 	VmEventWire,
 } from "@neo/shared";
+import { backupRunId, checkBackupTargets } from "../libvirt/backup-layer.js";
 import type { VmDriver, VmEvent } from "../ports.js";
 import type { BoxConnection } from "./connection.js";
 import { ConsoleBridge } from "./console-bridge.js";
@@ -66,6 +67,10 @@ export type RemoteVmDriver = VmDriver & {
 	/** Closes the console sockets and removes their folder. */
 	dispose(): Promise<void>;
 };
+
+/** Why a machine of a box is backed up by copying its disks, never read in place. */
+const BACKUP_IN_PLACE_ELSEWHERE =
+	"the machine is on another box, where neod copies its disks instead of reading them in place";
 
 export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 	const conn = o.connection;
@@ -349,6 +354,29 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		async releaseSafetySnapshot(name, id) {
 			await conn.call("vm.safety.release", { name, id });
 		},
+		// Reading a running machine's disks in place (the backup stream route) is not offered on a box: it would need new operations of
+		// the box agent and a recovery of layers on a box that may be away. A machine of a box keeps the copy route, so no layer of a
+		// backup can ever exist there: nothing to find, merge or measure.
+		// no disk of a box is read in place: the arguments are checked like everywhere, and nothing is asked of the box
+		async backupSnapshotSupport(_name, targets) {
+			checkBackupTargets(targets);
+			return { ok: false as const, reason: BACKUP_IN_PLACE_ELSEWHERE };
+		},
+		async beginBackupSnapshot(_name, id, targets) {
+			backupRunId(id);
+			checkBackupTargets(targets);
+			throw new NeoError("CONFLICT", BACKUP_IN_PLACE_ELSEWHERE);
+		},
+		async endBackupSnapshot(_name, id) {
+			backupRunId(id);
+			return "nothing" as const;
+		},
+		async backupOverlayBytes(_name, id) {
+			backupRunId(id);
+			return 0;
+		},
+		backupOverlays: async () => [],
+		removeBackupLayer: async () => "used" as const,
 		snapshots: (name) => conn.request("vm.snapshots", { name }),
 		createSnapshot: (name, input) =>
 			conn.call("vm.snapshot.create", {

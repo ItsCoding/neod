@@ -649,7 +649,10 @@ export class NotifyLoop {
 			};
 			this.#unknown.set(target, u);
 		}
-		if (u.wanted.size < UNKNOWN.wantedMax) u.wanted.add(session);
+		u.wanted.add(session);
+		// full: the oldest goes, so made-up ids that came earlier do not keep a session that starts now out
+		if (u.wanted.size > UNKNOWN.wantedMax)
+			u.wanted.delete(u.wanted.values().next().value as string);
 		u.tries = 0;
 		this.#unknownLook(target, u);
 	}

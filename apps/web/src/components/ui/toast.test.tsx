@@ -1,6 +1,11 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AppActionSheet } from "@/features/native/AppActionSheet";
 import { trpcError } from "@/test/errors";
+import { mockViewport } from "@/test/media";
+import { Dialog } from "./dialog";
+import { Menu } from "./menu";
 import { ToastProvider, useToast } from "./toast";
 
 let toast: ReturnType<typeof useToast>;
@@ -159,5 +164,94 @@ describe("toasts (design rule 3)", () => {
 		expect(screen.getByText("First error")).toBeTruthy();
 		expect(screen.getByText("ok 7")).toBeTruthy();
 		expect(screen.queryByText("ok 0")).toBeNull();
+	});
+});
+
+function Harness({ onClose }: { onClose: () => void }) {
+	const toast = useToast();
+	return (
+		<Dialog open onOpenChange={(open) => !open && onClose()} title="Edit">
+			<input aria-label="name" />
+			<button type="button" onClick={() => toast.error("Not saved", "no")}>
+				fail inside
+			</button>
+		</Dialog>
+	);
+}
+
+// The same for the other layers that close on a tap outside: the phone menu and the sheet of a long press on the dock.
+describe("a toast over an open sheet", () => {
+	beforeEach(() => {
+		vi.useRealTimers();
+		mockViewport(false);
+	});
+
+	async function tapTheToast() {
+		const user = userEvent.setup({ pointerEventsCheck: 0 });
+		show(() => toast("Not saved", { kind: "error" }));
+		await user.click(await screen.findByText("Not saved"));
+		await user.click(
+			screen.getByRole("button", { name: "Dismiss", hidden: true }),
+		);
+	}
+
+	it("leaves the phone menu open", async () => {
+		render(
+			<ToastProvider>
+				<Grab />
+				<Menu
+					trigger={<button type="button">More</button>}
+					items={[{ label: "Restart" }]}
+				/>
+			</ToastProvider>,
+		);
+		await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+		await screen.findByRole("button", { name: "Restart" });
+		await tapTheToast();
+		expect(screen.getByRole("button", { name: "Restart" })).toBeTruthy();
+	});
+
+	it("leaves the sheet of an app on the dock open", async () => {
+		const onClose = vi.fn();
+		render(
+			<ToastProvider>
+				<Grab />
+				<AppActionSheet
+					target={{ title: "Docker", pinned: false }}
+					onClose={onClose}
+					onOpen={() => {}}
+					onTogglePin={() => {}}
+					onEditDock={() => {}}
+				/>
+			</ToastProvider>,
+		);
+		await screen.findByText("Docker");
+		await tapTheToast();
+		expect(onClose).not.toHaveBeenCalled();
+	});
+});
+
+describe("a toast over an open dialog", () => {
+	beforeEach(() => vi.useRealTimers());
+
+	it("tapping the toast or its close button keeps the dialog and what was typed", async () => {
+		// jsdom has no stylesheet: `.toast { pointer-events: auto }` is what lets a tap reach it under a modal dialog
+		const user = userEvent.setup({ pointerEventsCheck: 0 });
+		const onClose = vi.fn();
+		render(
+			<ToastProvider>
+				<Harness onClose={onClose} />
+			</ToastProvider>,
+		);
+		await user.type(screen.getByLabelText("name"), "half typed");
+		await user.click(screen.getByRole("button", { name: "fail inside" }));
+		await user.click(await screen.findByText("Not saved"));
+		await user.click(
+			screen.getByRole("button", { name: "Dismiss", hidden: true }),
+		);
+		expect(onClose).not.toHaveBeenCalled();
+		expect((screen.getByLabelText("name") as HTMLInputElement).value).toBe(
+			"half typed",
+		);
 	});
 });

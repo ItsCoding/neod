@@ -768,3 +768,52 @@ describe("Minors of the review of fix round 2", () => {
 		expect(m.rig.machines.originals.notes()).toHaveLength(0);
 	});
 });
+
+// A backup's layer lies in front of box 1's disks only, and only box 1's definition names it: while box 2 defines the machine too, the
+// panel's list names box 2 for it, so whatever looks for the layer has to ask box 1.
+describe("a machine on the layer of a backup, defined on both boxes", () => {
+	const RUN = "abc123def456";
+	const LAYERED = /still runs on the working layer of a backup/;
+	/** The move is done, the original is defined on box 1 again and runs there, a backup left its layer, and box 2 was listed last. */
+	async function layeredOnBox1() {
+		await moved();
+		const row = m.rig.machines.originals.get(m.uuid);
+		await m.src.defineXml(row?.xml ?? "", "create");
+		await m.src.power(MV, "start");
+		const disk = (await m.src.get(MV))?.disks.find((d) => d.volume === DISK);
+		await m.src.beginBackupSnapshot(MV, RUN, [disk?.target as string]);
+		await m.rig.machines.refresh();
+		stuckToo();
+	}
+	const onBox1 = async () => ({
+		state: (await m.src.get(MV))?.state,
+		layers: (await m.src.backupOverlays()).length,
+	});
+
+	test("it is not taken for a move: the layer is looked for on box 1, not by the name", async () => {
+		await layeredOnBox1();
+		await expect(m.rig.machines.hold(MV, "move")).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(LAYERED),
+		});
+	});
+
+	test("keeping the one on box 2 does not take box 1's apart: it keeps running, with its definition and its layer", async () => {
+		await layeredOnBox1();
+		await expect(
+			settle(m.startDeps, { choice: `keep:${m.dstBox}` }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(LAYERED),
+		});
+		expect(await onBox1()).toEqual({ state: "running", layers: 1 });
+		expect(await m.dst.get(MV)).not.toBeNull();
+	});
+
+	test("the recovery of layers merges it on box 1", async () => {
+		await layeredOnBox1();
+		await m.rig.backups.recoverOverlays();
+		expect(await onBox1()).toEqual({ state: "running", layers: 0 });
+		expect((await m.src.get(MV))?.disks.map((d) => d.volume)).toContain(DISK);
+	});
+});

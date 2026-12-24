@@ -22,7 +22,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
-		auth: { me: { query: mocks.me }, logout: { mutate: mocks.logout } },
+		auth: {
+			me: { query: mocks.me },
+			logout: { mutate: mocks.logout },
+			// The sign-in page shows its form once this answered.
+			status: { query: async () => ({ needsSetup: false }) },
+		},
 		features: { list: { query: mocks.features } },
 		health: { get: { query: mocks.health } },
 		host: { info: { query: mocks.hostInfo } },
@@ -138,7 +143,12 @@ describe("the Dock is the tab row", () => {
 	it("with only home it has no app but the drawer and the search", async () => {
 		signedIn(["home"]);
 		renderApp("/home");
-		expect(await dockNames()).toEqual(["Overview", "App Drawer", "Search"]);
+		expect(await dockNames()).toEqual([
+			"Overview",
+			"App Drawer",
+			"Search",
+			"All desktops",
+		]);
 		expect(screen.queryByRole("button", { name: "Machines" })).toBeNull();
 		const bar = await dock();
 		expect(bar.querySelector("[disabled], [aria-disabled='true']")).toBeNull();
@@ -157,6 +167,7 @@ describe("the Dock is the tab row", () => {
 			"Overview",
 			"App Drawer",
 			"Search",
+			"All desktops",
 		]);
 	});
 

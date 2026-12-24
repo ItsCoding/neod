@@ -268,9 +268,9 @@ export const stacksRouter = router({
 			auditStack(
 				ctx,
 				"stack.create",
-				ticked.length > 0
-					? `${input.name} acknowledged ${ticked.join(",")}`
-					: input.name,
+				`${input.name}${ticked.length > 0 ? ` acknowledged ${ticked.join(",")}` : ""}${
+					input.direct ? ` direct port ${input.direct.hostPort}` : ""
+				}`,
 			);
 			return result;
 		}),
@@ -449,6 +449,7 @@ export const stacksRouter = router({
 			.input(ComposeSaveInput)
 			.output(z.object({ sha256: z.string() }))
 			.mutation(async ({ ctx, input }) => {
+				stacksOf(ctx).assertShown(input.name, input.id);
 				const result = await stacksOf(ctx).composeSave(input);
 				auditStack(ctx, "stack.compose.save", input.name);
 				return result;
@@ -486,6 +487,7 @@ export const stacksRouter = router({
 			.output(EnvSummary)
 			.mutation(async ({ ctx, input }) => {
 				const stacks = stacksOf(ctx);
+				stacks.assertShown(input.name, input.id);
 				stacks.env.set(input.name, input.key, input.kind, input.value);
 				auditStack(ctx, "stack.env.set", `${input.name} ${input.key}`);
 				return stacks.env.list(input.name);
@@ -495,6 +497,7 @@ export const stacksRouter = router({
 			.output(EnvSummary)
 			.mutation(async ({ ctx, input }) => {
 				const stacks = stacksOf(ctx);
+				stacks.assertShown(input.name, input.id);
 				stacks.env.delete(input.name, input.key);
 				auditStack(ctx, "stack.env.delete", `${input.name} ${input.key}`);
 				return stacks.env.list(input.name);
@@ -503,7 +506,9 @@ export const stacksRouter = router({
 			.input(EnvImportInput)
 			.output(EnvImportResult)
 			.mutation(({ ctx, input }) => {
-				const result = stacksOf(ctx).env.import(
+				const stacks = stacksOf(ctx);
+				stacks.assertShown(input.name, input.id);
+				const result = stacks.env.import(
 					input.name,
 					input.text,
 					input.secretsByName,
@@ -706,6 +711,7 @@ export const stacksRouter = router({
 			.input(SetDirectInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
+				ctx.services.stacks?.assertShown(input.name, input.id);
 				const result = await publishingOf(ctx).setDirect(input);
 				auditStack(
 					ctx,
@@ -720,6 +726,7 @@ export const stacksRouter = router({
 			.input(SetLanAccessInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
+				ctx.services.stacks?.assertShown(input.name, input.id);
 				const result = await publishingOf(ctx).setLanAccess(input);
 				auditStack(
 					ctx,

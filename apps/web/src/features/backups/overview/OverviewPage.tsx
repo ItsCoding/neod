@@ -22,6 +22,7 @@ import { useReplace } from "../shell/nav";
 import { ListHead, LoadError, StripLegend } from "../shell/parts";
 import { CoverageCard } from "./CoverageCard";
 import { ItemRow } from "./ItemRow";
+import { NotCovered } from "./NotCovered";
 import { SetupCard } from "./SetupCard";
 
 /** `/backups`: what is protected, what needs a look, and what can be done about it. `filter` comes from the address. */
@@ -160,6 +161,7 @@ export function OverviewPage({ filter }: { filter: BackupItemState | null }) {
 						</section>
 					))
 				)}
+				{filter ? null : <NotCovered />}
 				{!filter && addServerAvailable ? (
 					<div className="bk-addsrv">
 						<Icon name="server" size="lg" />

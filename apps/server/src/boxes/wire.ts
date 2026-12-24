@@ -19,6 +19,7 @@ import type { Db } from "../db/open.js";
 import { BoxDockerStore } from "../docker/offline-lists.js";
 import { redact } from "../jobs/redact.js";
 import type { LanParts } from "../lan/wire.js";
+import { LookStore } from "../look/store.js";
 import type { PanelPolicy } from "../panel-policy.js";
 import type { SecretStore } from "../secrets/store.js";
 import { BoxMachineStore } from "./machines.js";
@@ -113,6 +114,7 @@ export function createBoxes(
 	};
 	const machineId = ownMachineHash();
 	const store = new BoxStore(d.db);
+	const look = new LookStore(d.db, d.clock);
 	// The machines of a box join the VM driver of the host (the composite) while its connection is kept; the last list of each box is
 	// stored, so that a box that is away is still shown. A host that was not made by `createHost` has no composite and no machines on boxes.
 	const vm = isCompositeVm(d.host.vm) ? d.host.vm : null;
@@ -134,7 +136,16 @@ export function createBoxes(
 		clock: d.clock,
 		release,
 		tmpDir,
-		local: () => ({ name: hostname(), address: lan ?? "" }),
+		// the name the owner gave this server, in the panel only: its host name is what the network knows
+		local: () => {
+			const picked = look.local();
+			return {
+				name: picked.name ?? hostname(),
+				address: lan ?? "",
+				...(picked.color ? { color: picked.color } : {}),
+			};
+		},
+		renameLocal: (input) => look.renameLocal(input, hostname()),
 		transportFor:
 			o.transportFor ??
 			(o.mock
@@ -143,6 +154,7 @@ export function createBoxes(
 						release,
 						vm: mockBoxVm,
 						docker: mockBoxDocker,
+						stackProjects: o.mock.stackProjects,
 					})
 				: undefined),
 		machinesOn: vm ? (id) => vm.known(id as BoxId).length : undefined,

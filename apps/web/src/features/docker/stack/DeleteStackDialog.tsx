@@ -16,7 +16,8 @@ import {
 	stacksKey,
 	volumesKey,
 } from "@/features/docker/queries";
-import { messageOf } from "@/features/docker/useStacks";
+import { BoxLost, useStackFar } from "@/features/docker/stack-box";
+import { messageOf, useShownStackId } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 
 /**
@@ -27,6 +28,7 @@ export function DeleteStackDialog({
 	name,
 	source,
 	ownFolder,
+	far,
 	open,
 	onOpenChange,
 	onDeleted,
@@ -35,6 +37,10 @@ export function DeleteStackDialog({
 	source: "inline" | "directory" | "git";
 	/** The stack's `ownFolder`: a directory stack whose folder is neo's own (a detached stack) may have it deleted too. */
 	ownFolder?: boolean | undefined;
+	/** The other box the stack is on. */
+	far?:
+		| { name: string; removed: boolean; away?: string | undefined }
+		| undefined;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	onDeleted: () => void;
@@ -42,6 +48,9 @@ export function DeleteStackDialog({
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const folderIsNeos = source !== "directory" || ownFolder === true;
+	const label = far ? `${name} on ${far.name}` : name;
+	// nothing can be done on a removed computer: its containers and volumes stay where they are
+	const gone = far?.removed === true;
 	const [typed, setTyped] = useState("");
 	const [removeVolumes, setRemoveVolumes] = useState(false);
 	const [removeProjectDir, setRemoveProjectDir] = useState(false);
@@ -52,17 +61,26 @@ export function DeleteStackDialog({
 	const failed = isJobFailure(job);
 	const running = jobId !== null && job?.state !== "succeeded" && !failed;
 	const [announced, setAnnounced] = useState(false);
+	const shownId = useShownStackId(name, open);
+	// follows the box itself: `far` may be what the list said when the menu was opened
+	const live = useStackFar(name);
+	const away = gone ? undefined : live ? live.away : far?.away;
+	// the job goes on on a box that cannot be heard: the dialog may then be left
+	const lost = running && away !== undefined;
+	const held = running && !lost;
 
 	if (job?.state === "succeeded" && !announced) {
 		setAnnounced(true);
 		void queryClient.invalidateQueries({ queryKey: stacksKey });
 		void queryClient.invalidateQueries({ queryKey: volumesKey });
 		queryClient.removeQueries({ queryKey: stackDetailKey(name) });
-		toast(`${name} deleted`, {
+		toast(`${label} deleted`, {
 			kind: "success",
-			sub: removeVolumes
-				? "Containers and volumes removed"
-				: "Volumes were kept",
+			sub: gone
+				? "Only what neod kept of it"
+				: removeVolumes
+					? "Containers and volumes removed"
+					: "Volumes were kept",
 		});
 		onOpenChange(false);
 		onDeleted();
@@ -74,6 +92,7 @@ export function DeleteStackDialog({
 		try {
 			const result = await trpcClient.stacks.delete.mutate({
 				name,
+				...shownId(),
 				confirm: typed.trim(),
 				removeVolumes,
 				removeProjectDir: folderIsNeos ? removeProjectDir : false,
@@ -91,44 +110,62 @@ export function DeleteStackDialog({
 		<Dialog
 			open={open}
 			onOpenChange={(next) => {
-				if (running) return;
+				if (held) return;
 				onOpenChange(next);
 			}}
-			title={`Delete ${name}?`}
+			title={`Delete ${label}?`}
 			icon="trash"
 			tone="bad"
 			size="sm"
-			persistent={running}
+			persistent={held}
 			footer={
-				<>
-					<Button disabled={running} onClick={() => onOpenChange(false)}>
-						Cancel
-					</Button>
-					<Button
-						variant="danger"
-						solid
-						disabled={typed.trim() !== name || busy || jobId !== null}
-						loading={busy || running}
-						onClick={() => void start()}
-					>
-						Delete stack
-					</Button>
-				</>
+				lost ? (
+					<Button onClick={() => onOpenChange(false)}>Close</Button>
+				) : (
+					<>
+						<Button disabled={running} onClick={() => onOpenChange(false)}>
+							Cancel
+						</Button>
+						<Button
+							variant="danger"
+							solid
+							disabled={typed.trim() !== name || busy || jobId !== null}
+							disabledReason={jobId === null ? away : undefined}
+							loading={busy || running}
+							onClick={() => void start()}
+						>
+							Delete stack
+						</Button>
+					</>
+				)
 			}
 		>
 			<div className="stack-16">
 				<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-					This stops and removes the containers of <b>{name}</b> and deletes its
-					stored settings, environment and public hostnames.
+					{gone ? (
+						<>
+							That computer is not one of your computers any more. neod deletes
+							what it keeps of <b>{name}</b>; nothing on that computer is
+							removed.
+						</>
+					) : (
+						<>
+							This stops and removes the containers of <b>{name}</b>
+							{far ? ` on ${far.name}` : ""} and deletes its stored settings,
+							environment and public hostnames.
+						</>
+					)}
 				</p>
-				<Checkbox
-					name="delete-volumes"
-					label="Also delete its volumes"
-					desc="This deletes the stack's data and cannot be undone. Bind mounts on the host are never touched."
-					checked={removeVolumes}
-					onChange={(e) => setRemoveVolumes(e.target.checked)}
-				/>
-				{folderIsNeos ? (
+				{gone ? null : (
+					<Checkbox
+						name="delete-volumes"
+						label="Also delete its volumes"
+						desc="This deletes the stack's data and cannot be undone. Bind mounts on the host are never touched."
+						checked={removeVolumes}
+						onChange={(e) => setRemoveVolumes(e.target.checked)}
+					/>
+				)}
+				{gone ? null : folderIsNeos ? (
 					<Checkbox
 						name="delete-dir"
 						label="Also delete the project folder"
@@ -160,10 +197,13 @@ export function DeleteStackDialog({
 						onChange={(e) => setTyped(e.target.value)}
 					/>
 				</div>
+				{lost && jobId && far ? (
+					<BoxLost box={far.name} jobId={jobId} what="delete" />
+				) : null}
 				{jobId ? (
 					<JobLog
 						jobId={jobId}
-						title={`Delete log · ${name}`}
+						title={`Delete log · ${label}`}
 						height={160}
 						job={job}
 						showError={false}

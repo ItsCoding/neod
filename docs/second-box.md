@@ -63,6 +63,33 @@ For another box:
 
 A button that cannot be used says why (for example "box-2 is offline").
 
+## Names and colours
+
+**Edit…** on a box card, this server's too, changes the name and colour neod shows for that computer. Only what neod shows
+changes: the computer's network name and its backup folders stay as they are. A name is used once across the boxes.
+
+This server can also have **No colour**, which is how it starts, and the way back after you picked one. It is then drawn blue
+only where it has to be told apart: beside another computer, or once a machine has a colour of its own.
+
+The colour field (the same for a box, a machine and a saved ssh server) has twenty named colours, **Your colours** and
+**Custom…**, a colour picker with a field for the code. A colour you make is kept under Your colours until you take it off with
+**Remove colours**; whatever uses it keeps it. Colours mark dots, tiles and borders, never text. An own colour that would be
+hard to see is drawn a little lighter in dark mode or darker in light mode.
+
+A virtual machine shows the colour of its box, or one of its own: pick it under **Colour** on the machine's Overview (on a phone
+with **Change…**). It colours the machine's tile in the Machines list and on its page. With one box and no colour picked
+anywhere, machines are not marked at all.
+
+The colour shows wherever these are named: Terminal (see `terminal.md`), the machine lists, Home's Machines tile, Activity,
+Backups, the job list, the machine's files. A new name for this server also shows in the menu bar and on Home; the network
+keeps the computer's own name.
+
+**Before you go back to an earlier release** (v0.1.0-beta.2 or older, which knows eight colours only): give every box and saved
+ssh server one of blue, green, amber, red, violet, teal, pink or gray. With another colour, or one of your own, the list of
+computers, the list of saved servers and the terminal's list of targets can fail there. If you are back already and a list
+fails, update again, pick one of the eight, then go back. Machine colours and this server's name and colour do no harm: the
+earlier release does not read them.
+
 ## A terminal on the second box
 
 The Terminal app lists the second box under "Other computers", next to this host. A session there is a shell, in its own tmux,
@@ -188,8 +215,8 @@ app, also while the box's own terminal is switched off. It needs the access leve
 In the Docker app the **Containers**, **Images**, **Volumes** and **Networks** pages show both boxes: each row says which box
 it is on, and a filter above the list shows one box alone. Logs, shells, start, stop and removing work from there as on the
 first box. These stay with the first box: looking into a volume, creating volumes and networks, removing a network and the
-check for newer images on the Images page. The pages show the second box only where the network you are on may open
-Settings.
+check for newer images on the Images page. **Stacks** shows the apps of both boxes the same way, with the box beside each
+name. The pages show the second box only where the network you are on may open Settings.
 
 Logs and shells that are open on the second box take memory there for as long as they are open, so at most 8 of them can be open
 at once, logs and shells together. The next one is refused: close a log view or a terminal shell and try again. A log stays open
@@ -211,6 +238,27 @@ from a registry, Docker volumes, folders below its own folder, one direct port o
 root-level settings as on the first box (privileged, devices, the host's network, the Docker socket), with the same question
 before the deploy. **So whoever controls the first box can get root on the second.** Its name must be free on both
 boxes: a compose project or a stack folder of that name on the first one is refused.
+
+**Making one.** With a second box, **New stack** asks **Where should it run?** after the source. Each box shows the memory
+it has not given to machines and the room for machines' disks, and the one with the most free memory is marked
+**Suggested**. What the stack needs is read from the file: the memory limits (512 MB is assumed for a service without one)
+and the sizes of the images that are already there. A box that is offline cannot be picked; one that does not take the file
+(a folder of the host in it, say) or is too small for its limits says why. If the picked box is removed, goes offline, or
+can no longer be read from your network while you are still in the wizard, the stack is not made anywhere else: Review says
+so and waits.
+
+**Reaching it.** An app of the second box has no web address yet. It is reached on its **direct port**: one port opened on
+the second box's LAN address, never on every address. **Publishing** in the wizard offers it with the port the compose file
+publishes, switched on; the port can be changed, and the switch turned off. It starts switched off for a port the file
+keeps to one address (`127.0.0.1:8090:80`) or only exposes, and for a database's port (5432 and the like), which is also
+not the one proposed while the file publishes another. neod's own ports (8080 and the like) are free on the second box,
+which is asked what listens there before anything starts.
+
+**Its page** carries the box and **Not backed up**. It has no Files or Storage tab. **Publishing** holds the direct port:
+a port turned on or changed there opens with the next deploy, which the tab offers (**Redeploy**). **Settings** lists what is not there yet, each with the reason. While the box is away the app is shown the way it was:
+nothing can be started, stopped or deleted, the compose file and the environment can still be edited and saved, and
+**Backups** and Home do not count it as running. The **Backups** app lists the apps of the second box under **Not covered
+yet**.
 
 The deploy is planned on the first box and runs on the second as a unit of its own: a lost connection or a restart of the panel
 does not stop it. While the second box is away the deploy shows "Waiting for box-2"; a deploy that was cut off on the second box
@@ -722,7 +770,8 @@ The screens use the quick disk test only. The full test, which takes hours, is n
 
 ### With two boxes in the other apps
 
-Nothing changes while there is one box, or where Settings is not allowed (the boxes are not read there).
+Apart from the colours above, nothing changes while there is one box, or where Settings is not allowed (the boxes are not read
+there).
 
 - **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
   each box, with counts) sits beside the status filter. The sidebar names the box under each machine and, in place of the host

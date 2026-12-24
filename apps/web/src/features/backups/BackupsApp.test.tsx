@@ -1,7 +1,12 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { stack } from "@/features/docker/test-fixtures";
+import {
+	LOCAL,
+	SECOND,
+} from "@/features/settings/boxes/hardware/test-fixtures";
 import { renderNative } from "@/test/render-native";
 import { item, NOW, point, run, strip, summary } from "./test-fixtures";
 
@@ -10,6 +15,9 @@ const api = vi.hoisted(() => ({
 	totp: { status: { query: vi.fn() } },
 	host: { info: { query: vi.fn() } },
 	storage: { mounts: { list: { query: vi.fn() } } },
+	machines: { get: { query: vi.fn() } },
+	boxes: { list: { query: vi.fn() }, watch: { subscribe: vi.fn() } },
+	stacks: { list: { query: vi.fn() }, watch: { subscribe: vi.fn() } },
 	jobs: { watch: { subscribe: vi.fn() }, logTail: { subscribe: vi.fn() } },
 	backups: {
 		icloud: { view: { query: vi.fn() } },
@@ -83,6 +91,10 @@ beforeEach(() => {
 	});
 	api.storage.mounts.list.query.mockResolvedValue([]);
 	api.jobs.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.stacks.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.list.query.mockResolvedValue([LOCAL]);
+	api.stacks.list.query.mockResolvedValue([]);
 	api.backups.items.list.query.mockResolvedValue(ITEMS);
 	api.backups.items.get.query.mockImplementation(
 		async ({ id }: { id: string }) => ITEMS.find((i) => i.id === id),
@@ -165,6 +177,43 @@ describe("the Backups app on the desktop", () => {
 			"Part not backed up yet: /srv/photos, photos_cache",
 		);
 		expect(row.textContent).not.toContain("did not happen");
+	});
+
+	const lacking = item({
+		id: "srv-1-p1",
+		kind: "server-project",
+		name: "box › notes",
+		group: "server:srv-1",
+		state: "incomplete",
+		missing: ["volume old_db", "volume new_logs"],
+		missingGone: ["volume old_db"],
+	});
+
+	it("does not call a part of a server's app 'not backed up yet' when it cannot be copied", async () => {
+		api.backups.items.list.query.mockResolvedValue([...ITEMS, lacking]);
+		renderNative("/backups?filter=incomplete", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const win = await screen.findByRole("region", { name: "Backups" });
+		await within(win).findByRole("region", { name: "Incomplete" });
+		expect(within(win).getByTestId("bk-row").textContent).toContain(
+			"Part cannot be copied: volume old_db, volume new_logs",
+		);
+	});
+
+	it("tells on the item's page what cannot be copied from what waits for the next backup", async () => {
+		api.backups.items.get.query.mockResolvedValue(lacking);
+		renderNative("/backups/item/srv-1-p1", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const win = await screen.findByRole("region", { name: "Backups" });
+		expect(
+			await within(win).findByText(
+				/Cannot be copied: volume old_db · Waiting for the next backup: volume new_logs/,
+			),
+		).toBeTruthy();
 	});
 
 	it("filters by a state from the address (?filter=never)", async () => {
@@ -609,6 +658,72 @@ describe("machine backups on a plain folder (no repository was ever set up)", ()
 		expect(within(fields).getByLabelText("Share")).toBeTruthy();
 		expect(within(fields).getByLabelText("Folder")).toBeTruthy();
 	});
+});
+
+describe("what a machine's backup does with its disks", () => {
+	const readInPlace = /neod reads its disks in place/;
+	it.each([
+		["on this server, into the repository", "local", "repository", 0, true],
+		["on a second box", "box-2", "repository", 0, false],
+		["into a plain folder", "local", "folder", 0, false],
+		["running with snapshots of its own", "local", "repository", 1, false],
+		// what is copied needs the room: the words must not promise otherwise
+		["paused", "local", "repository", 0, false, "paused"],
+		["off, with a raw disk", "local", "repository", 0, false, "stopped", "raw"],
+		[
+			"with a disk on a NAS share",
+			"local",
+			"repository",
+			0,
+			false,
+			"running",
+			"qcow2",
+			"neo-nas",
+		],
+		[
+			"off, with snapshots of its own",
+			"local",
+			"repository",
+			1,
+			true,
+			"stopped",
+		],
+	] as const)(
+		"%s",
+		async (_what, box, kind, snapshotCount, inPlace, state = "running", format = "qcow2", pool: string = "neo-vms") => {
+			api.machines.get.query.mockResolvedValue({
+				box,
+				state,
+				snapshotCount,
+				disks: [{ target: "vda", readonly: false, format, pool }],
+				tpm: false,
+				firmware: "bios",
+			});
+			api.backups.destination.query.mockResolvedValue({ kind, mount: "nas" });
+			api.backups.items.config.query.mockResolvedValue({
+				kind: "machine",
+				encryptFirmware: false,
+				excludeDisks: [],
+				target: null,
+			});
+			renderNative("/backups/item/vm-1/included", {
+				device: "desktop",
+				features: FEATURES,
+			});
+			await screen.findByText("The machine keeps running");
+			await waitFor(() =>
+				expect(screen.queryByText(readInPlace) !== null).toBe(inPlace),
+			);
+			expect(screen.queryByText(/the guest is not frozen/) === null).toBe(
+				inPlace,
+			);
+			// a running machine on a base image is copied first, which the detail cannot tell: the words leave room for it. A
+			// stopped one is not backed up at all, so nothing is said of it
+			expect(
+				screen.queryByText(/on a base image is copied first/) !== null,
+			).toBe(inPlace && state === "running");
+		},
+	);
 });
 
 describe("the log of a run of a server item", () => {
@@ -1171,5 +1286,66 @@ describe("a note on a single backup", () => {
 		expect(
 			await screen.findByRole("button", { name: "Add note…" }),
 		).toBeTruthy();
+	});
+});
+
+describe("apps on another box", () => {
+	const features = [...FEATURES, "docker"] as const;
+	const stacks = [
+		stack({ name: "media" }),
+		stack({ name: "notes", box: SECOND.id, notBackedUp: true }),
+	];
+	const open = async () => {
+		renderNative("/backups", { device: "desktop", features });
+		const win = await screen.findByRole("region", { name: "Backups" });
+		await within(win).findByRole("region", { name: "Protected" });
+		return win;
+	};
+
+	it("are listed as not covered yet, without attention", async () => {
+		api.boxes.list.query.mockResolvedValue([LOCAL, SECOND]);
+		api.stacks.list.query.mockResolvedValue(stacks);
+		const win = await open();
+		const section = await within(win).findByRole("region", {
+			name: "Not covered yet",
+		});
+		expect(section.textContent).toContain(
+			"Apps on box-2 are not backed up yet. Their settings are kept on neo-host; the data in their volumes is not.",
+		);
+		expect(within(section).getByRole("link", { name: "notes" })).toBeTruthy();
+		expect(within(section).queryByText("media")).toBeNull();
+		expect(
+			rowNames(within(win).getByRole("region", { name: "Needs attention" })),
+		).toEqual(["neo", "vm-1", "stack-s2"]);
+	});
+
+	it("are not asked for with one box", async () => {
+		api.stacks.list.query.mockClear().mockResolvedValue(stacks);
+		const win = await open();
+		await waitFor(() => expect(api.boxes.list.query).toHaveBeenCalled());
+		expect(api.stacks.list.query).not.toHaveBeenCalled();
+		expect(
+			within(win).queryByRole("region", { name: "Not covered yet" }),
+		).toBeNull();
+	});
+
+	it("say nothing, and leave the page up, where the computers cannot be read", async () => {
+		const refused = new TRPCClientError("Settings is not open to this network");
+		api.boxes.list.query.mockRejectedValue(refused);
+		api.boxes.watch.subscribe.mockImplementation(
+			(_: unknown, handlers: { onError: (error: unknown) => void }) => {
+				handlers.onError(refused);
+				return { unsubscribe: () => {} };
+			},
+		);
+		const win = await open();
+		await waitFor(() => expect(api.boxes.watch.subscribe).toHaveBeenCalled());
+		// the refused read has reached the page
+		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+		expect(api.boxes.list.query).toHaveBeenCalled();
+		expect(within(win).getByRole("region", { name: "Protected" })).toBeTruthy();
+		expect(
+			within(win).queryByRole("region", { name: "Not covered yet" }),
+		).toBeNull();
 	});
 });

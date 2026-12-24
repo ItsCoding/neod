@@ -59,6 +59,8 @@ export interface AutoUpdateWiringOptions {
 			action: "shutdown" | "forceOff" | "start" | "resume",
 			opId: string,
 		): Promise<void>;
+		/** Takes a machine for the time its safety snapshot is made. */
+		hold?(name: string, op: "snapshot"): Promise<() => void>;
 	};
 	/** The VMs: the ssh account neo is enrolled with (`user`) and one command in a VM over it (`exec`). Absent: no VM sudo card. */
 	vm?: {
@@ -328,7 +330,11 @@ export function registerVm(
 		})();
 	const safety = createVmSafety({
 		driver: safetyOptions.driver,
-		machines: { list: () => machines.list(), power },
+		machines: {
+			list: () => machines.list(),
+			power,
+			...(machines.hold ? { hold: machines.hold.bind(machines) } : {}),
+		},
 		helper: o.helper,
 		backups: safetyOptions.backups ?? {
 			hasTarget: () => false,

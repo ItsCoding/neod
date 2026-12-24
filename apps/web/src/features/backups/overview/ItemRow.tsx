@@ -1,8 +1,10 @@
 import type { BackupItemView } from "@neo/shared";
 import clsx from "clsx";
 import type { KeyboardEvent, MouseEvent } from "react";
+import { ColourDot } from "@/components/ColourDot";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import { useICloud } from "../icloud/queries";
 import { savedLine } from "../icloud/saved";
 import { useRuns } from "../queries";
@@ -89,7 +91,9 @@ export function NewestCell({ item }: { item: BackupItemView }) {
 			<>
 				<b className="warn-t">{when}</b>
 				<span>
-					Part not backed up yet
+					{item.missingGone?.length
+						? "Part cannot be copied"
+						: "Part not backed up yet"}
 					{item.missing?.length ? `: ${item.missing.join(", ")}` : ""} ·{" "}
 					{formatBytes(newest.bytes)}
 				</span>
@@ -158,6 +162,7 @@ export function ItemRow({
 	};
 	// the item of a server that was removed stays in the list with its backups; nothing can run against that server
 	const removed = useServerRemoved(item);
+	const colour = useMachineColourByName(item.kind === "machine")(item.name);
 	const turnOn =
 		!removed &&
 		(item.state === "off" || (item.state === "never" && !item.enabled));
@@ -202,7 +207,10 @@ export function ItemRow({
 							go(href);
 						}}
 					>
-						<b>{item.name}</b>
+						<b>
+							<ColourDot color={colour} />
+							{item.name}
+						</b>
 					</a>
 					<span>
 						<StateBadge state={item.state} />

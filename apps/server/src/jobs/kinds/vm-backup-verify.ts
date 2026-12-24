@@ -10,6 +10,7 @@ import {
 	SNAPSHOT_ID,
 	type VmResticJobDeps,
 } from "../../backups/vm-restic.js";
+import { streamDiskFromRestic } from "../../backups/vm-stream.js";
 import { defineJob } from "../service.js";
 
 export const VmBackupVerifyParams = z.object({
@@ -41,6 +42,7 @@ export function createVmBackupVerifyJob(
 			const p = ctx.params;
 			ctx.step(0, "running");
 			let fetched: string | null = null;
+			let setup: Awaited<ReturnType<typeof jobSetup>> | null = null;
 			try {
 				let dir = p.dir;
 				if (p.restic) {
@@ -49,7 +51,7 @@ export function createVmBackupVerifyJob(
 							"INVALID",
 							"The backup has no snapshot to check",
 						);
-					const setup = await jobSetup(p.restic, ctx, deps.resticDeps?.());
+					setup = await jobSetup(p.restic, ctx, deps.resticDeps?.());
 					fetched = join(
 						p.stagingDir ??
 							deps.stagingRoot ??
@@ -65,6 +67,7 @@ export function createVmBackupVerifyJob(
 				}
 				if (!dir) throw new NeoError("INVALID", "The backup has no folder");
 				const result = await verifyBackupDir(dir, {
+					allowStreamed: p.restic !== undefined,
 					signal: ctx.signal,
 					onProgress: (done, total) =>
 						ctx.progress(
@@ -72,11 +75,39 @@ export function createVmBackupVerifyJob(
 							`Checked ${done} of ${total} files`,
 						),
 				});
-				if (!result.ok)
-					throw new NeoError(
+				const damaged = (problems: string[]) =>
+					new NeoError(
 						"INVALID",
-						`The backup is damaged: ${result.problems.slice(0, 3).join("; ")}${result.problems.length > 3 ? ` (and ${result.problems.length - 3} more)` : ""}`,
+						`The backup is damaged: ${problems.slice(0, 3).join("; ")}${problems.length > 3 ? ` (and ${problems.length - 3} more)` : ""}`,
 					);
+				if (!result.ok) throw damaged(result.problems);
+				// streamed disks are read back from the repository and compared with the manifest; nothing is written
+				const problems: string[] = [];
+				for (const disk of result.streamed) {
+					// only a snapshot's manifest may name parts (`allowStreamed`), and a snapshot comes with its setup
+					if (!setup) break;
+					const say = (bytes: number) => {
+						const percent = Math.floor((bytes / Math.max(disk.bytes, 1)) * 100);
+						ctx.progress(percent, `Checking ${disk.target}, ${percent} %`);
+					};
+					try {
+						const read = await streamDiskFromRestic({
+							setup: { ...setup, docker: ctx.host.docker },
+							snapshotId: disk.snapshot,
+							filename: disk.file,
+							signal: ctx.signal,
+							onBytes: say,
+						});
+						if (read.bytes !== disk.bytes || read.sha256 !== disk.sha256)
+							problems.push(`${disk.file} does not match its manifest`);
+					} catch (error) {
+						ctx.signal.throwIfAborted();
+						problems.push(
+							`${disk.file} cannot be read: ${error instanceof Error ? error.message : "?"}`,
+						);
+					}
+				}
+				if (problems.length > 0) throw damaged(problems);
 				ctx.step(0, "done");
 				return { files: result.manifest?.disks.length ?? 0 };
 			} finally {

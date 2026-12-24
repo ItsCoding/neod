@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ZONES } from "./layouts";
 import { MAX_WINDOWS } from "./limits";
 import {
 	type Action,
@@ -228,6 +229,47 @@ describe("minimize, maximize, tile and restore round trips", () => {
 		expect(win(s, "a").bounds).toEqual({ x: 600, y: 350, w: 600, h: 350 });
 	});
 
+	it("snapping into a place again keeps the window there; the tile keys take it out", () => {
+		let s = open(fresh(), "a");
+		const id = win(s, "a").id;
+		const original = win(s, "a").bounds;
+		const third = { x: 1 / 3, y: 0, w: 1 / 3, h: 1 };
+		s = run(
+			s,
+			{ type: "snap", id, place: third },
+			{ type: "snap", id, place: third },
+		);
+		expect(win(s, "a").state).toBe("tiled");
+		expect(win(s, "a").bounds).toEqual({ x: 400, y: 0, w: 400, h: 700 });
+		expect(win(s, "a").restore).toEqual(original);
+		// A narrower browser keeps the window in its third.
+		s = run(s, { type: "viewport", area: { x: 0, y: 0, w: 900, h: 600 } });
+		expect(win(s, "a").bounds).toEqual({ x: 300, y: 0, w: 300, h: 600 });
+	});
+
+	it("a moved border changes the places of snapped windows only", () => {
+		let s = open(open(open(fresh(), "a"), "b"), "c");
+		s = run(
+			s,
+			{ type: "tile", id: win(s, "a").id, zone: "left" },
+			{ type: "tile", id: win(s, "b").id, zone: "right" },
+			{ type: "focus", id: win(s, "c").id },
+		);
+		const before = win(s, "c").bounds;
+		s = run(s, {
+			type: "places",
+			places: {
+				[win(s, "a").id]: { x: 0, y: 0, w: 0.75, h: 1 },
+				[win(s, "b").id]: { x: 0.75, y: 0, w: 0.25, h: 1 },
+				[win(s, "c").id]: { x: 0, y: 0, w: 1, h: 1 },
+			},
+		});
+		expect(win(s, "a").bounds.w).toBe(900);
+		expect(win(s, "b").bounds).toEqual({ x: 900, y: 0, w: 300, h: 700 });
+		expect(win(s, "c").bounds).toEqual(before);
+		expect(s.focused).toBe(win(s, "c").id);
+	});
+
 	it("the max zone maximizes", () => {
 		let s = open(fresh(), "a");
 		s = run(s, { type: "tile", id: win(s, "a").id, zone: "max" });
@@ -271,7 +313,7 @@ describe("minimize, maximize, tile and restore round trips", () => {
 			{ type: "focus", id },
 		);
 		expect(win(s, "a").state).toBe("tiled");
-		expect(win(s, "a").tile).toBe("right");
+		expect(win(s, "a").tile).toEqual(ZONES.right);
 	});
 });
 

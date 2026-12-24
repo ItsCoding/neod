@@ -1,5 +1,6 @@
-import type { JobView } from "@neo/shared";
+import type { BoxView, JobView } from "@neo/shared";
 import { useRef } from "react";
+import { BoxChip } from "@/components/BoxChip";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,7 @@ import {
 	waitsForApproval,
 } from "@/features/docker/JobLog";
 import { DeployWaiting } from "@/features/docker/stack/Approval";
+import { BoxLost } from "@/features/docker/stack-box";
 
 /**
  * Follows the create job: its steps as they run, the streamed log, and a way back to Review when it fails.
@@ -20,6 +22,7 @@ import { DeployWaiting } from "@/features/docker/stack/Approval";
 export function DeployProgress({
 	jobId,
 	name,
+	box,
 	onSucceeded,
 	onApproved,
 	onOpenStack,
@@ -27,6 +30,8 @@ export function DeployProgress({
 }: {
 	jobId: string;
 	name: string;
+	/** The other box it is deployed on. */
+	box?: BoxView | undefined;
 	onSucceeded: (job: JobView) => void;
 	onApproved: (jobId: string) => void;
 	/** The stack exists even when the deploy failed: open it to read the logs and deploy again. */
@@ -42,16 +47,26 @@ export function DeployProgress({
 		queueMicrotask(() => onSucceeded(job));
 	}
 	const failed = isJobFailure(job);
+	// the job goes on on the box while it cannot be heard
+	const lost =
+		box !== undefined && box.link !== "online" && !failed && !waiting;
+	const label = box ? `${name} on ${box.name}` : name;
 	return (
 		<div className="stack-16" data-testid="deploy-progress">
 			<div className="dkr-sec">
 				<h2>
-					{waiting ? `${name} waits for your approval` : `Deploying ${name}`}
+					{waiting ? `${label} waits for your approval` : `Deploying ${name}`}
+					{box && !waiting ? (
+						<>
+							{" on "}
+							<BoxChip name={box.name} color={box.color} large />
+						</>
+					) : null}
 				</h2>
 				<p className="dkr-sec-d">
 					{waiting
 						? "The stack exists, but neod did not start it. Review what it asks for here, or later on the stack's page."
-						: "Streaming from the host. You can leave this page open; it takes a few seconds to a few minutes, depending on the images."}
+						: `Streaming from ${box?.name ?? "the host"}. You can leave this page open; it takes a few seconds to a few minutes, depending on the images.`}
 				</p>
 				<div className="row g8 wrap-f">
 					<Button
@@ -75,6 +90,7 @@ export function DeployProgress({
 					onStarted={(approved) => onApproved(approved.jobId)}
 				/>
 			) : null}
+			{lost ? <BoxLost box={box.name} jobId={jobId} /> : null}
 			{job?.steps.length ? (
 				<ul className="dkr-checks card" aria-label="Steps">
 					{job.steps.map((step) => (
@@ -103,6 +119,9 @@ export function DeployProgress({
 							/>
 							<div>
 								<b>{step.label}</b>
+								{lost && step.state === "running" ? (
+									<span>Waiting for {box.name}</span>
+								) : null}
 							</div>
 						</li>
 					))}
@@ -110,7 +129,11 @@ export function DeployProgress({
 			) : null}
 			<JobLog
 				jobId={jobId}
-				title={`Deploy log · ${name}`}
+				title={
+					lost
+						? `Deploy log · ${label} · waiting for ${box.name}`
+						: `Deploy log · ${label}`
+				}
 				height={300}
 				job={job}
 				showError={false}
@@ -118,7 +141,7 @@ export function DeployProgress({
 			{failed ? (
 				<Banner
 					kind="error"
-					title="The deploy failed"
+					title={box ? `The deploy of ${label} failed` : "The deploy failed"}
 					action={
 						<Button size="sm" onClick={onOpenStack}>
 							Open stack

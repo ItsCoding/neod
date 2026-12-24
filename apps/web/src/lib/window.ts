@@ -6,6 +6,7 @@
  */
 import { createContext, useContext, useEffect, useId } from "react";
 import { AppHostContext } from "@/features/native/app-host";
+import { PhoneAppContext } from "@/features/native/phone-app-context";
 
 export type WindowApi = {
 	id: string;
@@ -74,14 +75,40 @@ export function useWindowFullscreen(): boolean {
 }
 
 /**
- * While `message` is not null, closing the window (button, shortcut, `close()`) asks for confirmation first. Pass null
- * when there is nothing to lose. A no-op in the classic view, where leaving a page behaves as it always did.
+ * What a tap on the dock icon of the app in front, which goes to the app's root, does to a screen with unsaved work:
+ * `loses` it (the shell refuses the tap and says why), the screen `asks` before it lets go (Files), or it is `safe` there
+ * (the root is the same page, as in the Assistant). Say `loses` when in doubt.
  */
-export function useWindowCloseGuard(message: string | null): void {
+export type Leaving = "loses" | "asks" | "safe";
+
+/**
+ * While `unsaved`, the phone shell does not drop the app this page is in (it keeps only the last six mounted). For text or
+ * an upload that would be lost with the page; a no-op outside the phone shell.
+ */
+export function useKeepMounted(
+	unsaved: boolean,
+	leaving: Leaving = "loses",
+): void {
+	const keepMounted = useContext(PhoneAppContext)?.keepMounted;
+	useEffect(
+		() => (unsaved ? keepMounted?.(leaving) : undefined),
+		[unsaved, leaving, keepMounted],
+	);
+}
+
+/**
+ * While `message` is not null, closing the window (button, shortcut, `close()`) asks for confirmation first, and the phone
+ * shell keeps the app mounted. Pass null when there is nothing to lose.
+ */
+export function useWindowCloseGuard(
+	message: string | null,
+	leaving?: Leaving,
+): void {
 	const win = useWindow();
 	const winId = win?.id;
 	const setCloseGuard = win?.setCloseGuard;
 	const token = useId();
+	useKeepMounted(message !== null, leaving);
 	useEffect(() => {
 		if (!setCloseGuard || winId === undefined) return;
 		// The window has one guard slot; every guard of the window is kept here and the slot gets the first message, so a

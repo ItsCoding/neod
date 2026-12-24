@@ -12,6 +12,7 @@ import { useFilesApi } from "@/features/files/client";
 import { type Decoration, FilesBrowser } from "@/features/files/FilesBrowser";
 import { isWithin } from "@/features/files/paths";
 import { errorText } from "@/features/settings/format";
+import { useKeepMounted } from "@/lib/window";
 
 export const GIT_NOTE =
 	"Files come from the repository and are replaced on each deploy.";
@@ -49,6 +50,9 @@ export function FilesTab({ stack }: { stack: StackDetail }) {
 	const inline = stack.source === "inline";
 	const git = stack.source === "git";
 	const [redeploy, setRedeploy] = useState(false);
+	const [dirty, setDirty] = useState(false);
+	const [uploading, setUploading] = useState(false);
+	useKeepMounted(dirty || uploading);
 	const home = useQuery({
 		queryKey: api.homeKey,
 		queryFn: api.home,
@@ -176,6 +180,8 @@ export function FilesTab({ stack }: { stack: StackDetail }) {
 					decorate={decorate}
 					banner={banner}
 					onChanged={inline ? refreshStatus : undefined}
+					onDirtyChange={setDirty}
+					onUploadingChange={setUploading}
 				/>
 			</div>
 			{redeploy ? (

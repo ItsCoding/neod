@@ -1,10 +1,14 @@
-import type { BoxView, Machine } from "@neo/shared";
+import type { BoxView, Color, Machine } from "@neo/shared";
 import { useMutation } from "@tanstack/react-query";
+import clsx from "clsx";
 import type { ReactNode } from "react";
 import { BoxChip } from "@/components/BoxChip";
+import { colourMark } from "@/components/colour";
+import { Icon, type IconName } from "@/components/icons";
 import { Chip } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { Tile } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { whyNot } from "@/features/settings/boxes/labels";
 import { errorText } from "@/lib/errors";
@@ -26,6 +30,49 @@ export function MachineBoxChip({
 		<BoxChip name={box.name} color={box.color} />
 	) : (
 		<BoxChip name={machine.box} color="gray" />
+	);
+}
+
+/**
+ * The colour each machine is drawn with: its own, else its box's once there is something to tell apart (a second box, this
+ * server's colour picked, or a machine with a colour of its own). Until then no machine is marked. `machines` is every machine,
+ * not only the ones a filter shows.
+ */
+export function machineColours(
+	boxes: MachineBoxes,
+	machines: readonly Pick<Machine, "color">[],
+): (machine: Pick<Machine, "box" | "color">) => Color | undefined {
+	const apart =
+		boxes.multi ||
+		boxes.local?.colorPicked === true ||
+		machines.some((m) => m.color);
+	return (machine) => {
+		if (machine.color) return machine.color;
+		if (!apart) return undefined;
+		return (machine.box === "local" ? boxes.local : boxes.byId.get(machine.box))
+			?.color;
+	};
+}
+
+/** The square tile of a machine: in its colour once it has one, the plain tile until then. */
+export function MachineTile({
+	icon,
+	colour,
+	lg,
+}: {
+	icon: IconName;
+	colour: Color | undefined;
+	lg?: boolean;
+}) {
+	if (!colour) return <Tile icon={icon} lg={lg} />;
+	return (
+		<span
+			className={clsx("bx-tile", !lg && "is-sm")}
+			{...colourMark(colour)}
+			aria-hidden="true"
+		>
+			<Icon name={icon} />
+		</span>
 	);
 }
 

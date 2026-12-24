@@ -1,4 +1,4 @@
-import { ResourceName, SessionId } from "@neo/shared";
+import { ResourceName, SessionId, SshServerId } from "@neo/shared";
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { Suspense } from "react";
 import { Skeleton } from "@/components/ui/empty";
@@ -23,6 +23,10 @@ const machineName = (value: unknown) => {
 	const parsed = ResourceName.safeParse(value);
 	return parsed.success ? parsed.data : undefined;
 };
+const serverId = (value: unknown) => {
+	const parsed = SshServerId.safeParse(value);
+	return parsed.success ? parsed.data : undefined;
+};
 const sessionId = (value: unknown) => {
 	const parsed = SessionId.safeParse(value);
 	return parsed.success ? parsed.data : undefined;
@@ -31,6 +35,7 @@ const sessionId = (value: unknown) => {
 /**
  * `?path=` is the folder shown and `?file=` the file open in the editor (both absolute). `?target=` is the machine whose files
  * these are (the remote view, opened by a machine session's Files button) and `?session=` the terminal session that reaches it.
+ * `?server=` is the saved ssh server whose files these are; it needs no session.
  * `?instance=` tells the windows of Files apart (a short token the desktop makes for each new window; one that is not a token
  * is dropped, which makes the window the plain one). `?split=` is the folder of the second pane of a split window.
  */
@@ -40,6 +45,11 @@ const validateFilesSearch = (search: Record<string, unknown>) => ({
 	file: absolute(search.file),
 	split: absolute(search.split),
 	target: machineName(search.target),
+	// one place at a time: a machine's address never names a server as well
+	server:
+		machineName(search.target) === undefined
+			? serverId(search.server)
+			: undefined,
 	session: sessionId(search.session),
 });
 
@@ -63,6 +73,7 @@ export const filesPages: AnyPageDef[] = [
 			const view = {
 				instance: search.instance,
 				target: search.target,
+				server: search.server,
 				session: search.session,
 			};
 			if (search.file !== undefined)
@@ -72,7 +83,11 @@ export const filesPages: AnyPageDef[] = [
 				});
 			if (search.session !== undefined) return `/terminal/${search.session}`;
 			return search.path !== undefined
-				? filesAddress({ instance: search.instance, target: search.target })
+				? filesAddress({
+						instance: search.instance,
+						target: search.target,
+						server: search.server,
+					})
 				: filesAddress({ instance: search.instance });
 		},
 		render: ({ search }) => (
@@ -90,6 +105,7 @@ export const filesPages: AnyPageDef[] = [
 					file={search.file}
 					split={search.split}
 					target={search.target}
+					server={search.server}
 					session={search.session}
 				/>
 			</Suspense>

@@ -41,6 +41,22 @@ describe("snapshotSupport while auto-update's safety overlay is in place", () =>
 			expect(support.live.reason).toContain("safety snapshot");
 		}
 	});
+
+	test("on the working layer of a backup no snapshot is allowed, running or stopped", () => {
+		const onLayer = {
+			...linux,
+			disks: linux.disks.map((d) =>
+				d.readonly
+					? d
+					: { ...d, volume: "fx-linux-disk0.neo-bk-abc123def456.qcow2" },
+			),
+		};
+		for (const state of ["running", "stopped"] as const) {
+			const support = snapshotSupport(onLayer, state, off, []);
+			expect(support.strategy).toBe("none");
+			expect(support.live.reason).toContain("backup");
+		}
+	});
 });
 
 describe("snapshotSupport", () => {

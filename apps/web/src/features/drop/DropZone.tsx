@@ -8,6 +8,7 @@ import { useAppHost } from "@/features/native/app-host";
 import { formatBytes } from "@/lib/format";
 import { usePhoneDevice } from "@/lib/hooks";
 import { coverUp } from "@/lib/signed-out";
+import { useKeepMounted } from "@/lib/window";
 import { pasteStamp } from "./paste-stamp";
 import type { UploadSource } from "./upload-client";
 
@@ -216,6 +217,8 @@ export function DropZone({
 	const [over, setOver] = useState(false);
 	const [writing, setWriting] = useState(false);
 	const [text, setText] = useState("");
+	// typed text lives here only, whether the field is shown or not
+	useKeepMounted(text.trim() !== "");
 	const filesInput = useRef<HTMLInputElement>(null);
 	const folderInput = useRef<HTMLInputElement>(null);
 	const textArea = useRef<HTMLTextAreaElement>(null);

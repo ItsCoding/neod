@@ -1,4 +1,5 @@
 import {
+	ANONYMOUS_VOLUME,
 	type BackupItemView,
 	bindKey,
 	type ChangeSet,
@@ -9,6 +10,7 @@ import {
 	type RestorePointView,
 	type RestoreRequest,
 	serverInPlaceProblem,
+	volumeTitle,
 } from "@neo/shared";
 
 // The logic of the restore sheet, apart from the screens: what the owner can choose for each kind of item, what each choice says
@@ -161,6 +163,8 @@ export function madeOn(
 	id: string,
 	machine: Pick<MachineFacts, "box"> | undefined,
 	boxes: readonly { id: string; name: string }[],
+	/** What the owner named this server; absent while it has no name of its own. */
+	serverName?: string,
 ): string {
 	if (
 		id === "local" &&
@@ -168,7 +172,7 @@ export function madeOn(
 		(machine?.box ?? "local") === "local"
 	)
 		return "";
-	if (id === "local") return " on this server";
+	if (id === "local") return ` on ${serverName ?? "this server"}`;
 	return ` on ${boxes.find((b) => b.id === id)?.name ?? "the other box"}`;
 }
 
@@ -341,8 +345,13 @@ export function whatOptions(
 				out.push({
 					id: `volume:${volume.name}`,
 					what: { kind: "volume", name: volume.name },
-					title: `Volume ${volume.name}`,
-					desc: "Only this volume.",
+					title: ANONYMOUS_VOLUME.test(volume.name)
+						? volumeTitle(volume)
+						: `Volume ${volume.name}`,
+					// two containers of one service have the same title: the start of the long name tells them apart
+					desc: ANONYMOUS_VOLUME.test(volume.name)
+						? `Only this volume (${volume.name.slice(0, 12)}).`
+						: "Only this volume.",
 				});
 			if (projectDir?.enabled)
 				out.push({
@@ -386,8 +395,14 @@ export function whatWords(
 						: item.kind === "server-container"
 							? "The whole container"
 							: "All folders";
-		case "volume":
-			return `Volume ${what.name}`;
+		case "volume": {
+			if (!ANONYMOUS_VOLUME.test(what.name)) return `Volume ${what.name}`;
+			const volume =
+				config?.kind === "server-project" || config?.kind === "server-container"
+					? config.volumes.find((v) => v.name === what.name)
+					: undefined;
+			return volumeTitle(volume ?? { name: what.name });
+		}
 		case "project-dir":
 			return "The project folder";
 		case "bind":
@@ -412,10 +427,15 @@ export function copyText(
 	what: RestoreWhat,
 	point?: RestorePointView,
 ): string {
+	// an unnamed volume has another name after a redeploy; when neod cannot tell which is which, the copy stays here
+	const unplaced =
+		stoppedWord(item) && what.kind !== "project-dir"
+			? ` An unnamed volume that neod cannot place on the server any more is copied into the restore area of this host instead (${RESTORED_DIR}); the files there belong to neod, not to their owners on the server.`
+			: "";
 	if (isServer(item) && what.kind === "paths")
-		return `On the server it came from, next to the original: each picked file or folder is written as ${SERVER_COPY}. The originals are not touched. Safe. With root or passwordless sudo on the server, owners and modes are restored as they were; otherwise everything written belongs to the SSH user neod logs in as.`;
+		return `On the server it came from, next to the original: each picked file or folder is written as ${SERVER_COPY}. The originals are not touched. Safe. With root or passwordless sudo on the server, owners and modes are restored as they were; otherwise everything written belongs to the SSH user neod logs in as.${unplaced}`;
 	if (isServer(item))
-		return `On the server it came from, next to the original: each folder is written as ${SERVER_COPY}. The originals are not touched. Safe. Owners and modes are restored when neod has root or passwordless sudo there; otherwise the files belong to the SSH user.${stoppedWord(item) && what.kind === "whole" ? ` The ${stoppedWord(item)} is not stopped.` : ""}`;
+		return `On the server it came from, next to the original: each folder is written as ${SERVER_COPY}. The originals are not touched. Safe. Owners and modes are restored when neod has root or passwordless sudo there; otherwise the files belong to the SSH user.${stoppedWord(item) && what.kind === "whole" ? ` The ${stoppedWord(item)} is not stopped.` : ""}${unplaced}`;
 	if (item.kind === "neo")
 		return `Into a folder you can open in Files: ${RESTORED_DIR}. Nothing in neod changes.`;
 	if (item.kind === "host-folders" || what.kind === "paths")

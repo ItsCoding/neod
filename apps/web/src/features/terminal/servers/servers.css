@@ -1,4 +1,4 @@
-/* Saved ssh servers: the list page, the Add sheet and the details. Colours of a server come from `[data-c]` (box-chip.css). */
+/* Saved ssh servers: the list page, the Add sheet and the details. A server is marked with its colour by `colourMark` (components/colour.ts). */
 .srv-page {
 	display: flex;
 	flex-direction: column;
@@ -148,7 +148,6 @@
 	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 	gap: 10px;
 }
-.srv-colours,
 .srv-how,
 .srv-choices {
 	display: flex;
@@ -159,32 +158,12 @@
 	border: 0;
 	min-width: 0;
 }
-.srv-colours legend,
 .srv-how legend,
 .srv-choices legend {
 	padding: 0;
 	margin-bottom: 6px;
 	font-size: 12px;
 	font-weight: 500;
-}
-.srv-colours label {
-	display: grid;
-	place-items: center;
-	width: 28px;
-	height: 28px;
-	border: 1px solid var(--line);
-	border-radius: var(--r);
-	cursor: pointer;
-}
-.srv-colours label:has(:checked) {
-	border-color: var(--accent);
-	box-shadow: 0 0 0 1px var(--accent);
-}
-.srv-colours input {
-	position: absolute;
-	opacity: 0;
-	width: 1px;
-	height: 1px;
 }
 .srv-choices {
 	flex-direction: column;
@@ -302,7 +281,6 @@
 	margin: 0;
 }
 /* after the labels it outlines */
-.srv-colours label:has(:focus-visible),
 .srv-choice:has(:focus-visible) {
 	outline: 2px solid var(--accent);
 	outline-offset: 1px;

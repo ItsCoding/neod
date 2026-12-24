@@ -1,8 +1,9 @@
-import type {
-	AutoDeploy,
-	RestartPolicy,
-	StackDetail,
-	StackSettingsPatch,
+import {
+	type AutoDeploy,
+	BOX_TEXT,
+	type RestartPolicy,
+	type StackDetail,
+	type StackSettingsPatch,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -42,10 +43,13 @@ import {
 } from "@/features/docker/queries";
 import { DeleteStackDialog } from "@/features/docker/stack/DeleteStackDialog";
 import { DetachGitDialog } from "@/features/docker/stack/DetachGitDialog";
+import { stackBox } from "@/features/docker/stack-box";
 import { TagEditor } from "@/features/docker/TagEditor";
 import { messageOf, useStackAction } from "@/features/docker/useStacks";
 import { useReplace } from "@/features/machines/chrome";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { SleepCard } from "./SleepCard";
 
 type Limits = Record<string, { cpus: string; mem: string }>;
@@ -138,6 +142,63 @@ function limitsProblem(form: Form): string | undefined {
 	return undefined;
 }
 
+/** What is not there yet for a stack on another box: each switch off, with the reason. */
+function NotOnBox({
+	name,
+	thisName,
+	address,
+	port,
+}: {
+	name: string;
+	thisName: string;
+	address: string;
+	port: number | null;
+}) {
+	const rows = [
+		{
+			label: "Update automatically",
+			what: "neod pulls newer images and redeploys at night.",
+			why: BOX_TEXT.auto(name),
+		},
+		{
+			label: "Back up before an update",
+			what: "Takes a backup of the volumes first.",
+			why: BOX_TEXT.backups(name),
+		},
+		{
+			label: "Sleep when idle",
+			what: "Stops the stack after a while without use and wakes it on a visit.",
+			why: BOX_TEXT.web(name, address, port),
+		},
+		{
+			label: "Hooks",
+			what: "Commands that run before or after a deploy.",
+			why: BOX_TEXT.hooks(thisName),
+		},
+	];
+	return (
+		<Card title={`Not on ${name} yet`}>
+			<div className="stack-16">
+				{rows.map((row) => (
+					<Switch
+						key={row.label}
+						label={row.label}
+						desc={
+							<>
+								{row.what}
+								<span className="dkr-why">{row.why}</span>
+							</>
+						}
+						checked={false}
+						disabled
+						onChange={() => {}}
+					/>
+				))}
+			</div>
+		</Card>
+	);
+}
+
 const POLL_OPTIONS = [
 	{ value: "1", label: "every minute" },
 	{ value: "5", label: "every 5 minutes" },
@@ -152,6 +213,9 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 	const replace = useReplace();
 	const act = useStackAction();
 	const retry = useRetryAfterConfirm();
+	const boxes = useMachineBoxes(stack.box !== undefined);
+	const far = stackBox(stack, boxes);
+	const label = far ? `${stack.name} on ${far.name}` : stack.name;
 	const [form, setForm] = useState<Form>(() => toForm(stack));
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string>();
@@ -166,6 +230,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 
 	const patch = changedPatch(stack, form);
 	const dirty = Object.keys(patch).length > 0;
+	useKeepMounted(dirty);
 	const problem = limitsProblem(form);
 	const set = (p: Partial<Form>) => setForm((prev) => ({ ...prev, ...p }));
 	const spec = stack.sourceSpec;
@@ -182,6 +247,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 			await retry(() =>
 				trpcClient.stacks.settings.update.mutate({
 					name: stack.name,
+					id: stack.id,
 					patch,
 				}),
 			);
@@ -189,7 +255,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 				queryKey: stackDetailKey(stack.name),
 			});
 			void queryClient.invalidateQueries({ queryKey: stacksKey });
-			toast("Settings saved", {
+			toast(far ? `Settings of ${label} saved` : "Settings saved", {
 				kind: "success",
 				sub: "Restart policy and limits apply on the next redeploy",
 			});
@@ -418,7 +484,21 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 				) : null}
 			</FieldGroup>
 
-			{git ? (
+			{far ? (
+				<NotOnBox
+					name={far.name}
+					thisName={far.thisName}
+					address={far.box?.address ?? ""}
+					port={
+						far.box &&
+						stack.directPort &&
+						!stack.directPending &&
+						stack.deployedRev !== null
+							? Number(stack.directPort)
+							: null
+					}
+				/>
+			) : git ? (
 				<FieldGroup
 					title="Auto-deploy"
 					desc={`Redeploy when new commits appear on ${form.branch || spec.branch}.`}
@@ -556,36 +636,39 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 			<details className="dkr-details dkr-adv">
 				<summary>
 					<Icon name="chevron-right" size="sm" />
-					Advanced<span>hooks and resource limits</span>
+					Advanced
+					<span>{far ? "resource limits" : "hooks and resource limits"}</span>
 				</summary>
 				<div className="dkr-adv-b">
-					<FieldGroup
-						title="Deploy hooks"
-						desc="Shell commands run on the host as the neo user around each deploy. A non-zero exit of the pre-deploy hook aborts the deploy."
-					>
-						<div className="stack-16">
-							<Field label="Pre-deploy" htmlFor="hook-pre">
-								<Textarea
-									id="hook-pre"
-									mono
-									rows={3}
-									value={form.pre}
-									placeholder="# e.g. pg_dump before schema changes"
-									onChange={(e) => set({ pre: e.target.value })}
-								/>
-							</Field>
-							<Field label="Post-deploy" htmlFor="hook-post">
-								<Textarea
-									id="hook-post"
-									mono
-									rows={3}
-									value={form.post}
-									placeholder="# e.g. warm caches, notify"
-									onChange={(e) => set({ post: e.target.value })}
-								/>
-							</Field>
-						</div>
-					</FieldGroup>
+					{far ? null : (
+						<FieldGroup
+							title="Deploy hooks"
+							desc="Shell commands run on the host as the neo user around each deploy. A non-zero exit of the pre-deploy hook aborts the deploy."
+						>
+							<div className="stack-16">
+								<Field label="Pre-deploy" htmlFor="hook-pre">
+									<Textarea
+										id="hook-pre"
+										mono
+										rows={3}
+										value={form.pre}
+										placeholder="# e.g. pg_dump before schema changes"
+										onChange={(e) => set({ pre: e.target.value })}
+									/>
+								</Field>
+								<Field label="Post-deploy" htmlFor="hook-post">
+									<Textarea
+										id="hook-post"
+										mono
+										rows={3}
+										value={form.post}
+										placeholder="# e.g. warm caches, notify"
+										onChange={(e) => set({ post: e.target.value })}
+									/>
+								</Field>
+							</div>
+						</FieldGroup>
+					)}
 					<FieldGroup
 						title="Resource limits"
 						desc="Cap what each service may use. Empty means no limit."
@@ -636,7 +719,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 				</div>
 			</details>
 
-			<SleepCard name={stack.name} />
+			{far ? null : <SleepCard name={stack.name} />}
 			<Card tone="bad" title="Danger zone" className="dkr-danger">
 				<div className="dkr-danger-r">
 					<div>
@@ -649,6 +732,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 					<Button
 						icon="stop"
 						disabled={stack.state === "stopped"}
+						disabledReason={far?.away}
 						onClick={() => setTakeDown(true)}
 					>
 						Take down
@@ -658,13 +742,15 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 					<div>
 						<b>Delete stack</b>
 						<span>
-							Removes the stack, its compose file, environment and tunnel
-							hostnames. Optionally the volumes too.
+							{far
+								? "Removes the stack, its compose file and environment. Optionally the volumes too."
+								: "Removes the stack, its compose file, environment and tunnel hostnames. Optionally the volumes too."}
 						</span>
 					</div>
 					<Button
 						variant="danger"
 						icon="trash"
+						disabledReason={far?.removed ? undefined : far?.away}
 						onClick={() => setDeleting(true)}
 					>
 						Delete stack…
@@ -713,7 +799,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 				<Dialog
 					open
 					onOpenChange={(open) => !open && setTakeDown(false)}
-					title={`Take down ${stack.name}?`}
+					title={`Take down ${label}?`}
 					icon="stop"
 					size="sm"
 					footer={
@@ -749,6 +835,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 					name={stack.name}
 					source={stack.source}
 					ownFolder={stack.ownFolder}
+					far={far}
 					open
 					onOpenChange={(open) => !open && setDeleting(false)}
 					onDeleted={() => replace("/docker")}

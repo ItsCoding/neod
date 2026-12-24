@@ -110,3 +110,23 @@ describe("adoptions", () => {
 		expect(s.adoptions().map((a) => a.id)).toEqual(["box-00000002"]);
 	});
 });
+
+describe("what is read back", () => {
+	test("a name or a colour no way in would take is not passed on", () => {
+		const db = openDb(":memory:");
+		cleanup.push(() => db.$client.close());
+		runMigrations(db);
+		db.$client
+			.prepare(
+				"INSERT INTO box (id, name, color, address, port, host_key, machine_id, terminal_enabled, created_at) VALUES ('box-0000000a', 'a' || char(10) || 'b', 'url(x)', '192.168.1.20', 22, 'k', 'm', 1, 1)",
+			)
+			.run();
+		const store = new BoxStore(db);
+		for (const row of [
+			store.list()[0],
+			store.get("box-0000000a"),
+			store.byMachineId("m"),
+		])
+			expect(row).toMatchObject({ name: "box-0000000a", color: "gray" });
+	});
+});

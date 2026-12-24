@@ -82,12 +82,23 @@ describe("filesAccess", () => {
 });
 
 describe("a session on a saved server", () => {
-	it("says that files come later, whatever the target list knows", () => {
+	it("opens its files whatever the target list knows: the Files window says why one cannot be reached", () => {
 		expect(
 			filesAccess("srv-00000001", { isPending: true, isError: false }),
-		).toEqual({
-			available: false,
-			text: "Files on servers come with the next update",
-		});
+		).toEqual({ available: true, text: "Files on this server" });
+		expect(
+			filesAccess("srv-00000001", {
+				isPending: false,
+				isError: false,
+				data: [
+					{
+						id: "srv-00000001",
+						label: "web-02",
+						kind: "server",
+						state: "unreachable",
+					},
+				],
+			}),
+		).toEqual({ available: true, text: "Files on web-02" });
 	});
 });

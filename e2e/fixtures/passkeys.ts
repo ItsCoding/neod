@@ -59,3 +59,14 @@ export async function copyCredentials(
 	}
 	return credentials.length;
 }
+
+/** `false` holds every prompt open (nobody taps), so a page that asks by itself can be looked at before it signs in. */
+export async function setTapping(
+	handle: VirtualAuthenticator,
+	value: boolean,
+): Promise<void> {
+	await handle.cdp.send("WebAuthn.setAutomaticPresenceSimulation", {
+		authenticatorId: handle.authenticatorId,
+		enabled: value,
+	});
+}

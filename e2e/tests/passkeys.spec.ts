@@ -4,6 +4,7 @@ import { gotoApp } from "../fixtures/native.ts";
 import {
 	addVirtualAuthenticator,
 	copyCredentials,
+	setTapping,
 	setUserVerified,
 	type VirtualAuthenticator,
 } from "../fixtures/passkeys.ts";
@@ -99,7 +100,11 @@ async function otherBrowser(
 	server: MockServer,
 	network: "tailscale" | "internet",
 	from: VirtualAuthenticator,
-): Promise<{ context: BrowserContext; page: Page }> {
+): Promise<{
+	context: BrowserContext;
+	page: Page;
+	authenticator: VirtualAuthenticator;
+}> {
 	const context = await browser.newContext({
 		baseURL: server.baseURL,
 		viewport: { width: 1440, height: 900 },
@@ -108,7 +113,7 @@ async function otherBrowser(
 	const page = await context.newPage();
 	const authenticator = await addVirtualAuthenticator(page);
 	expect(await copyCredentials(from, authenticator)).toBeGreaterThan(0);
-	return { context, page };
+	return { context, page, authenticator };
 }
 
 /** Settings > Access: the sign-in rules of the Internet, saved from the LAN with the confirm of `confirm`. */
@@ -197,12 +202,30 @@ test("a synced passkey on Tailscale signs in, and the new device waits for the C
 }) => {
 	const first = await setUp(page, server);
 	const away = await otherBrowser(browser, server, "tailscale", first);
+	// No click: the page opens with the passkey and asks for it.
 	await away.page.goto("/login");
-	await signInWithPasskey(away.page).click();
 	await expect(away.page.getByText(RUN_CLI)).toBeVisible();
 	await approveNewDevice(server);
 	await expect(away.page).toHaveURL(/\/home$/);
 	await away.context.close();
+});
+
+test("asks for the passkey by itself in a page opened later, but not right after a log out", async ({
+	context,
+	page,
+	server,
+}) => {
+	const first = await setUp(page, server);
+	await signOut(page);
+	await expect(signInWithPasskey(page)).toBeVisible();
+	// Nothing to wait for: give an automatic prompt, which the authenticator would answer at once, the time it would take.
+	await page.waitForTimeout(1000);
+	await expect(page).toHaveURL(/\/login$/);
+
+	const tab = await context.newPage();
+	await copyCredentials(first, await addVirtualAuthenticator(tab));
+	await tab.goto("/login");
+	await expect(tab).toHaveURL(/\/home$/);
 });
 
 test("an API token is confirmed with a passkey, offered before the password", async ({
@@ -235,11 +258,14 @@ test("Passkey only on the Internet: no password field, and the passkey signs in 
 	const first = await setUp(page, server);
 	await setInternet(page, { passkeyOnly: true }, confirmWithPasskey);
 	const away = await otherBrowser(browser, server, "internet", first);
+	await setTapping(away.authenticator, false);
 	await away.page.goto("/login");
 	await expect(away.page.getByText(PASSKEY_RECOVERY)).toBeVisible();
 	await expect(away.page.getByLabel("Password", { exact: true })).toHaveCount(
 		0,
 	);
+	// The button ends the prompt the page opened by itself and opens one of its own.
+	await setTapping(away.authenticator, true);
 	await signInWithPasskey(away.page).click();
 	await expect(away.page.getByText(RUN_CLI)).toBeVisible();
 	await approveNewDevice(server);
@@ -290,6 +316,8 @@ test("Sign in without password and code: no password anywhere, until `neo passke
 	await signOut(page);
 	neoCli(server, "passkey", "only-off");
 	await page.reload();
+	// The page still opens with the passkey; the password is a way in again.
+	await page.getByRole("button", { name: "Use password instead" }).click();
 	await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
 	await expect(page.getByText(PASSWORDLESS_ON)).toHaveCount(0);
 });
@@ -398,7 +426,9 @@ test("removing the last passkey warns that the password comes back, and the Inte
 	const first = await setUp(page, server);
 	await setInternet(page, { passkeyOnly: true }, confirmWithPasskey);
 	const away = await otherBrowser(browser, server, "internet", first);
+	await setTapping(away.authenticator, false);
 	await away.page.goto("/login");
+	await expect(signInWithPasskey(away.page)).toBeVisible();
 	await expect(away.page.getByLabel("Password", { exact: true })).toHaveCount(
 		0,
 	);

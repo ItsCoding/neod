@@ -279,7 +279,13 @@ export function TreeSidebar({
 	if (rows.length === 0) return null;
 
 	return (
-		<div aria-label="Notes" className="nt-tree" role="tree">
+		<div
+			aria-label="Notes"
+			className="nt-tree"
+			role="tree"
+			// Alt and Up or Down reorder here; the desktop leaves them alone.
+			data-wm-alt-keys
+		>
 			{rows.map((row) => {
 				const { node } = row;
 				const isFolder = node.kind === "folder";

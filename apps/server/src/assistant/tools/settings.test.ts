@@ -716,7 +716,7 @@ describe("desktop preferences", () => {
 			dock: { position: "left", magnification: { enabled: false } },
 			accent: "neo",
 			animations: "reduced",
-			snapping: { quarters: false },
+			snapping: { enabled: false },
 			wallpaper: { preset: "aurora" },
 		});
 		expect(risk).toBe("safe");
@@ -727,7 +727,7 @@ describe("desktop preferences", () => {
 			position: "left",
 			magnification: { ...before.dock.magnification, enabled: false },
 		});
-		expect(after.snapping).toEqual({ ...before.snapping, quarters: false });
+		expect(after.snapping).toEqual({ ...before.snapping, enabled: false });
 		expect(after).toMatchObject({
 			animations: "reduced",
 			wallpaper: { kind: "preset", id: "aurora" },
@@ -750,6 +750,16 @@ describe("desktop preferences", () => {
 		await expect(
 			t.run("desktop_prefs_set", { defaultView: "desktop" }),
 		).rejects.toThrow();
+		expect(t.prefs()).toEqual(defaultDesktopPrefs());
+	});
+
+	test("the retired snapping settings are refused and said to be gone; what is stored stays", async () => {
+		const t = desktopSetup();
+		for (const bad of [{ quarters: false }, { edgeThreshold: 12 }])
+			await expect(
+				t.run("desktop_prefs_set", { snapping: bad }),
+				JSON.stringify(bad),
+			).rejects.toThrow("are gone");
 		expect(t.prefs()).toEqual(defaultDesktopPrefs());
 	});
 

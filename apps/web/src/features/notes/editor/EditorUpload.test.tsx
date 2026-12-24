@@ -2,6 +2,7 @@ import {
 	act,
 	fireEvent,
 	render,
+	renderHook,
 	screen,
 	waitFor,
 } from "@testing-library/react";
@@ -9,9 +10,12 @@ import type { Value } from "platejs";
 import type { PlateEditor } from "platejs/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/lib/session";
+import { keptApp } from "@/test/kept-app";
+import { NoteEditorContext } from "./context";
 import { LocalNoteEditor } from "./Editor";
 import { installEditorDom } from "./test-dom";
 import { FakeXhr, STORED } from "./test-xhr";
+import { useUploadFile } from "./use-upload-file";
 
 const NOTE = "abcdefghij12";
 const png = (name = "pic.png") =>
@@ -172,5 +176,31 @@ describe("attachments in the editor", () => {
 		await waitFor(() => expect(notify).toHaveBeenCalled());
 		expect(FakeXhr.instances).toHaveLength(0);
 		expect(types()).not.toContain("placeholder");
+	});
+});
+
+describe("a running note upload", () => {
+	it("keeps its phone app mounted until the file is stored", async () => {
+		const { Kept, held } = keptApp();
+		const env = { noteId: NOTE, notify };
+		const { result } = renderHook(() => useUploadFile(), {
+			wrapper: ({ children }) => (
+				<Kept>
+					<NoteEditorContext.Provider value={env}>
+						{children}
+					</NoteEditorContext.Provider>
+				</Kept>
+			),
+		});
+		let running: Promise<unknown> = Promise.resolve();
+		act(() => {
+			running = result.current.uploadFile(png());
+		});
+		expect(held()).toBe(true);
+		await act(async () => {
+			FakeXhr.last.respond(200, STORED);
+			await running;
+		});
+		expect(held()).toBe(false);
 	});
 });

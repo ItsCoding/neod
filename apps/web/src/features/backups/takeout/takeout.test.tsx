@@ -11,14 +11,21 @@ import {
 	type TakeoutSurvey,
 	type TakeoutView,
 } from "@neo/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { LOCAL } from "@/features/settings/boxes/hardware/test-fixtures";
+import { keptApp } from "@/test/kept-app";
 import { renderNative } from "@/test/render-native";
 import { summary } from "../test-fixtures";
+import { ImmichConnect } from "./ImmichConnect";
 
 const api = vi.hoisted(() => ({
+	boxes: { list: { query: vi.fn() }, watch: { subscribe: vi.fn() } },
 	stacks: { list: { query: vi.fn() } },
 	auth: { confirm: { mutate: vi.fn() } },
 	totp: { status: { query: vi.fn() } },
@@ -182,6 +189,8 @@ beforeEach(() => {
 	api.storage.mounts.list.query.mockResolvedValue([]);
 	api.jobs.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
 	api.jobs.logTail.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
+	api.boxes.list.query.mockResolvedValue([LOCAL]);
 	api.backups.destination.query.mockResolvedValue({ kind: "repository" });
 	api.backups.defaults.get.query.mockResolvedValue({
 		at: "03:30",
@@ -2133,9 +2142,7 @@ describe("the duplicates", () => {
 		await openDuplicates();
 		expect(await screen.findByText("Damaged record")).toBeTruthy();
 		expect(screen.getByText(/taken apart by hand/)).toBeTruthy();
-		expect(
-			screen.getByText(/1 left alone because Immich did not say/),
-		).toBeTruthy();
+		expect(screen.getByText(/1 with no clear answer from Immich/)).toBeTruthy();
 		expect(
 			screen.queryByRole("button", { name: "Take them apart" }),
 		).toBeNull();
@@ -2176,5 +2183,29 @@ describe("closing a repair, as a job", () => {
 		await openRepair();
 		expect(screen.getByText("Closing the repair")).toBeTruthy();
 		expect(screen.getByTestId("bk-takeout-run")).toBeTruthy();
+	});
+});
+
+describe("the Immich form on a phone", () => {
+	it("keeps its app mounted while an API key is typed", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<ToastProvider>
+					<ConfirmProvider>
+						<Kept>
+							<ImmichConnect view={view()} />
+						</Kept>
+					</ConfirmProvider>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		const key = screen.getByLabelText("Immich API key");
+		expect(held()).toBe(false);
+		await user.type(key, "secret-key-0123456789");
+		expect(held()).toBe(true);
+		await user.clear(key);
+		expect(held()).toBe(false);
 	});
 });

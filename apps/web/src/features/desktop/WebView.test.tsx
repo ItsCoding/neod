@@ -644,6 +644,23 @@ describe("WebView: the app's stack is not running", () => {
 		expect(mocks.open).toHaveBeenCalledTimes(1);
 	});
 
+	it("Start stack goes by name, whatever a list read before says of it", async () => {
+		const { queryClient } = view({ service: STOPPED });
+		queryClient.setQueryData(
+			["stacks", "list"],
+			[{ name: "gluetun", id: "gluetun00001" }],
+		);
+		await flush();
+		click(/Start stack/);
+		await flush();
+		expect(mocks.action).toHaveBeenCalledTimes(1);
+		expect(mocks.action.mock.calls[0]?.[0]).toMatchObject({
+			name: "gluetun",
+			action: "up",
+		});
+		expect(mocks.action.mock.calls[0]?.[0]).not.toHaveProperty("id");
+	});
+
 	it("shows Starting while the job runs", async () => {
 		mocks.wait.mockReturnValue(new Promise(() => {}));
 		view({ service: STOPPED });

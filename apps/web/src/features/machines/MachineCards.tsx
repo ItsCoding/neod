@@ -1,4 +1,4 @@
-import type { Machine, PowerAction } from "@neo/shared";
+import type { Color, Machine, PowerAction } from "@neo/shared";
 import { Spark } from "@/components/charts/Spark";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
@@ -19,13 +19,14 @@ import {
 	detailHref,
 	isLive,
 	type OriginalRowData,
+	ownColour,
 	rowMenu,
 	useCpuSamples,
 	wasLive,
 } from "@/features/machines/MachineTable";
 import { powerMenuItems, QuickPower } from "@/features/machines/PowerButtons";
 import { PendingOp } from "@/features/machines/ShutdownWait";
-import { MachineBoxChip, offlineReason } from "./MachineBox";
+import { MachineBoxChip, MachineTile, offlineReason } from "./MachineBox";
 import { originalState } from "./move/model";
 import type { MachineBoxes } from "./useMachineBoxes";
 
@@ -36,6 +37,7 @@ type Props = {
 	boxes?: MachineBoxes;
 	extra?: (machine: Machine) => MenuItem[];
 	originals?: OriginalRowData[];
+	colourOf?: (machine: Machine) => Color | undefined;
 };
 
 /** The card of a kept original: what it is, where it is and what can be done with it. */
@@ -110,6 +112,7 @@ export function MachineCards({
 	boxes = SINGLE,
 	extra,
 	originals = [],
+	colourOf = ownColour,
 }: Props) {
 	return (
 		<div className="mch-cards">
@@ -125,7 +128,7 @@ export function MachineCards({
 						className={`card mch-mcard${m.offline ? " is-off" : ""}`}
 					>
 						<div className="mch-mc-top">
-							<Tile icon={osIcon(m)} lg />
+							<MachineTile icon={osIcon(m)} colour={colourOf(m)} lg />
 							<div className="name-2 grow">
 								<b>
 									{m.offline ? (

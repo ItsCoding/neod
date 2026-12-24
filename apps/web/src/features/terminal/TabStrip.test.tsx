@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -477,5 +479,83 @@ describe("TabStrip window", () => {
 				.getAllByRole("link")
 				.map((a) => a.getAttribute("href")),
 		).toEqual(["/terminal/new?instance=w1", "/terminal/sessions?instance=w1"]);
+	});
+});
+
+describe("TabStrip colours", () => {
+	const chip = (name: string) => tab(name).closest(".trm-tab") as HTMLElement;
+	const colours: Record<string, "teal" | "#a1b2c3"> = {
+		host: "teal",
+		web01: "#a1b2c3",
+	};
+	const silent = { state: "silent" as const, retrySeconds: 30 };
+
+	it("marks a tab with its target's colour, whatever kind it is, and leaves its icon and name alone", () => {
+		renderStrip({
+			sessions: [
+				session({ id: A, name: "alpha", target: "host" }),
+				session({ id: B, name: "beta", target: "web01" }),
+				session({ id: C, name: "gamma", target: "srv-00000001" }),
+			],
+			colourOf: (target) => colours[target],
+		});
+		expect(chip("alpha").hasAttribute("data-colour")).toBe(true);
+		expect(chip("alpha").style.getPropertyValue("--c-light")).toBe("#0d9488");
+		expect(chip("beta").style.getPropertyValue("--c-dark")).toBe("#a1b2c3");
+		expect(chip("gamma").hasAttribute("data-colour")).toBe(false);
+		expect(tab("alpha").querySelector("[data-colour]")).toBeNull();
+	});
+
+	it("keeps the colour of a target that does not answer and shows a triangle in the dot's place", () => {
+		renderStrip({
+			sessions: [
+				session({ id: A, name: "alpha", answering: silent }),
+				session({
+					id: B,
+					name: "beta",
+					answering: { state: "slow", seconds: 9 },
+				}),
+			],
+			tabs: [A, B],
+			colourOf: () => "teal",
+		});
+		expect(chip("alpha").hasAttribute("data-colour")).toBe(true);
+		expect(tab("alpha").querySelector(".trm-silent")?.textContent).toBe(
+			"Not responding",
+		);
+		expect(tab("alpha").querySelector(".trm-dot")).toBeNull();
+		// slow is not silent
+		expect(tab("beta").querySelector(".trm-silent")).toBeNull();
+		expect(tab("beta").querySelector(".trm-dot")).not.toBeNull();
+	});
+
+	it("is as before without a colour: no mark, and the dot also for a silent target", () => {
+		renderStrip({
+			sessions: [session({ id: A, name: "alpha", answering: silent })],
+			tabs: [A],
+		});
+		expect(chip("alpha").hasAttribute("data-colour")).toBe(false);
+		expect(chip("alpha").getAttribute("style") ?? "").toBe("");
+		expect(tab("alpha").querySelector(".trm-silent")).toBeNull();
+		expect(tab("alpha").querySelector(".trm-dot")).not.toBeNull();
+	});
+
+	it("draws the border all round, 2 px and tinted on the open tab, and the focus ring outside it", () => {
+		const css = readFileSync(resolve(__dirname, "terminal.css"), "utf8");
+		const rule = (selector: string) =>
+			css.slice(css.indexOf(`${selector} {`)).split("}")[0] ?? "";
+		expect(rule(".trm-tabs .trm-tab[data-colour]")).toContain(
+			"box-shadow: inset 0 0 0 1px var(--bx)",
+		);
+		const open = rule(".trm-tabs .trm-tab[data-colour].is-active");
+		expect(open).toContain("box-shadow: inset 0 0 0 2px var(--bx)");
+		expect(open).toContain("var(--bx) 10%");
+		const focus = rule(
+			".trm-tabs .trm-tab[data-colour]:has(.trm-tab-b:focus-visible)",
+		);
+		expect(focus).toContain("outline: 2px solid var(--accent)");
+		expect(focus).toContain("outline-offset: 1px");
+		// never on text
+		expect(css).not.toMatch(/[\s;{]color: var\(--bx\)/);
 	});
 });

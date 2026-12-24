@@ -123,6 +123,9 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			onSelect: () => onHistory(currentId),
 		});
 	}
+	const colourOf = (id: string) =>
+		input.servers?.find((s) => s.id === id)?.colour ??
+		targets?.find((t) => t.id === id)?.colour;
 	const item = (s: TerminalSession): SidebarItem => {
 		const count = attached(s);
 		const window = input.elsewhere?.(s.id);
@@ -133,6 +136,7 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			...(title?.subtitle ? { sub: title.subtitle } : {}),
 			href: href(`/terminal/${s.id}`),
 			icon: "terminal" as const,
+			colour: colourOf(s.target),
 			dot: dotOf(s, device),
 			...(count > 0 ? { count } : {}),
 			...(window === undefined ? {} : { tag: `Win ${window}` }),
@@ -147,6 +151,7 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			(group): SidebarSection => ({
 				id: `target:${group.id}`,
 				title: group.label,
+				colour: colourOf(group.id),
 				items: group.sessions.map(item),
 				...(input.menus ? { menu: input.menus.place(group.id) } : {}),
 				...footerOf(group),
@@ -175,6 +180,7 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 					label: server.name,
 					href: href(`/terminal/servers?server=${server.id}`),
 					icon: "server" as const,
+					colour: server.colour,
 					dot: state.dot,
 					...(answering ? { sub: ANSWER_LABEL[answering.state] } : {}),
 					...(own ? { children: own.map(item) } : {}),

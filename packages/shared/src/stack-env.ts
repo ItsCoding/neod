@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ServiceName, StackName } from "./stack-names.js";
+import { ServiceName, ShownStackId, StackName } from "./stack-names.js";
 import { EpochMs } from "./terminal.js";
 
 export const EnvKey = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
@@ -48,17 +48,23 @@ export type EnvSummary = z.infer<typeof EnvSummary>;
 
 export const EnvSetInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	key: EnvKey,
 	kind: EnvKind,
 	value: EnvValue,
 });
 export type EnvSetInput = z.infer<typeof EnvSetInput>;
 
-export const EnvDeleteInput = z.object({ name: StackName, key: EnvKey });
+export const EnvDeleteInput = z.object({
+	name: StackName,
+	id: ShownStackId,
+	key: EnvKey,
+});
 export type EnvDeleteInput = z.infer<typeof EnvDeleteInput>;
 
 export const EnvImportInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	text: z.string().max(262144),
 	secretsByName: z.boolean(),
 });

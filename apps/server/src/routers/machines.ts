@@ -22,6 +22,7 @@ import {
 	ISO_UPLOAD,
 	JobId,
 	Machine,
+	MachineColorSetInput,
 	MachineDetail,
 	MachineHostnameAddInput,
 	MachineLogLine,
@@ -675,6 +676,25 @@ export const machinesRouter = router({
 			return machine;
 		}),
 
+	/** The colour of a machine, by its UUID, so a rename or a move keeps it. */
+	colour: router({
+		set: authedProcedure
+			.input(MachineColorSetInput)
+			.output(Machine)
+			.mutation(({ ctx, input }) => {
+				const machine = machinesOf(ctx).setColor(input.id, input.color);
+				const who = auditActor(ctx);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					actor: who.actor,
+					action: "machine.colour.set",
+					target: machine.name,
+					ip: ctx.ip,
+					detail: { ...who.detail, id: input.id, color: input.color },
+				});
+				return machine;
+			}),
+	}),
+
 	delete: authedProcedure
 		.input(DeleteMachineInput)
 		.output(Ok)
@@ -730,6 +750,17 @@ export const machinesRouter = router({
 			}
 			// Its charts go with it (a machine made again with this UUID must not inherit them).
 			if (gone) ctx.services.vmMetrics?.forget(gone.id);
+			// So does its colour.
+			try {
+				if (gone) machines.forgetColor(gone.id);
+			} catch (error) {
+				machines.record(
+					input.name,
+					"warn",
+					"neo",
+					`The colour of ${input.name} could not be removed (${error instanceof Error ? error.name : "error"})`,
+				);
+			}
 			// What Maintenance knows about its updates goes with it.
 			try {
 				if (gone) ctx.services.maintenance?.machineDeleted(gone.id);

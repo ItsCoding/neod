@@ -2,6 +2,7 @@ import type { LiveStatus, SendView } from "@neo/server";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keptApp } from "@/test/kept-app";
 
 const mocks = vi.hoisted(() => ({ sends: [] as SendView[] }));
 
@@ -39,7 +40,15 @@ vi.mock("./approvals/useApprovals", () => ({
 vi.mock("./approvals/ApprovalDock", () => ({ ApprovalDock: () => null }));
 vi.mock("./approvals/ArmSwitch", () => ({ ArmSwitch: () => null }));
 vi.mock("./ClaudeThread", () => ({ ClaudeThread: () => null }));
-vi.mock("./Composer", () => ({ Composer: () => null }));
+vi.mock("./Composer", () => ({
+	Composer: (props: { value: string; onChange(value: string): void }) => (
+		<input
+			aria-label="message"
+			value={props.value}
+			onChange={(event) => props.onChange(event.target.value)}
+		/>
+	),
+}));
 vi.mock("./ScreenSheet", () => ({
 	ScreenSheet: () => <div role="dialog" aria-label="sheet" />,
 }));
@@ -121,5 +130,18 @@ describe("ClaudeChatView screen sheet", () => {
 			screen.getByRole("button", { name: "Show terminal screen" }),
 		);
 		expect(screen.getByRole("dialog", { name: "sheet" })).toBeTruthy();
+	});
+});
+
+describe("ClaudeChatView on the phone", () => {
+	it("keeps its app mounted while a message is typed and not sent", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		render(view(), { wrapper: Kept });
+		expect(held()).toBe(false);
+		await user.type(screen.getByLabelText("message"), "fix the test");
+		expect(held()).toBe(true);
+		await user.clear(screen.getByLabelText("message"));
+		expect(held()).toBe(false);
 	});
 });

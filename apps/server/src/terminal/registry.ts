@@ -96,6 +96,8 @@ export interface RegistryOptions {
 	user: string;
 	/** The account of a machine target (2b.6); the host's `user` for anything it does not know. */
 	userFor?: (target: string) => string | undefined;
+	/** What the owner named this server (Settings > Boxes), asked each time; undefined: the driver's label. */
+	hostName?: () => string | undefined;
 	/** UTC epoch ms. */
 	clock?: () => number;
 	timers?: Timers;
@@ -193,6 +195,7 @@ export class TerminalRegistry {
 	readonly #driver: TerminalDriver;
 	readonly #user: string;
 	readonly #userFor: (target: string) => string | undefined;
+	readonly #hostName: () => string | undefined;
 	/** Machine targets whose last listing failed: their sessions stay `running` until a listing says otherwise. */
 	readonly #unreachable = new Set<string>();
 	/**
@@ -240,6 +243,7 @@ export class TerminalRegistry {
 		this.#driver = options.driver;
 		this.#user = options.user;
 		this.#userFor = options.userFor ?? (() => undefined);
+		this.#hostName = options.hostName ?? (() => undefined);
 		this.#clock = options.clock ?? Date.now;
 		// Nothing is kept for a session that does not exist or has ended.
 		this.clipboard = new ClipboardStore(
@@ -364,11 +368,13 @@ export class TerminalRegistry {
 	/** What every session is called (`sessionTitles`), by id. */
 	titles(): Map<string, SessionTitle> {
 		const sessions = this.list();
+		const own = this.#hostName();
 		return sessionTitles(
 			sessions,
 			(target) =>
-				this.#labels.get(target) ??
-				(target === "host" ? "This host" : undefined),
+				target === "host"
+					? (own ?? this.#labels.get(target) ?? "This host")
+					: this.#labels.get(target),
 			// a push tells apart what runs: an ended session does not put the machine into a running one's title
 			sessions.filter((s) => s.state !== "ended").map((s) => s.id),
 		);
@@ -455,7 +461,9 @@ export class TerminalRegistry {
 		if (input.name === undefined) return true;
 		const targets = await this.#driver.targets?.().catch(() => undefined);
 		const label = targets?.find((t) => t.id === input.target)?.label;
-		return input.name === label?.slice(0, 60);
+		// this server has two: the driver's (an older web build sends it) and the owner's, which the web shows
+		const own = input.target === "host" ? this.#hostName() : undefined;
+		return [label, own].some((known) => input.name === known?.slice(0, 60));
 	}
 
 	/** The numbers the sessions of a target have; `running`: only those of the running ones. */

@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import { useKeepMounted } from "@/lib/window";
 import { Button } from "./button";
 
 /**
@@ -23,6 +24,7 @@ export function FormFooter({
 	disabledReason?: string;
 }) {
 	const dirty = dirtyCount > 0;
+	useKeepMounted(dirty);
 	return (
 		<div className={clsx("form-footer", dirty && "is-dirty")}>
 			{/* Not a live region: the count changes with every keystroke. */}

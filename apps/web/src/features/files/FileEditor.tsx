@@ -58,7 +58,7 @@ export function FileEditor({
 	const toast = useToast();
 	const download = useDownload();
 	const read = useQuery({
-		queryKey: ["files", "read", path],
+		queryKey: api.key("read", path),
 		queryFn: () => api.read(path),
 		retry: false,
 		staleTime: Number.POSITIVE_INFINITY,
@@ -142,7 +142,10 @@ export function FileEditor({
 				if (!result.atomic) {
 					toast("Saved in place", {
 						kind: "info",
-						sub: "The folder is not writable, so the file could not be replaced whole.",
+						// a server is written in place for more than one reason
+						sub: api.serverName
+							? "The file could not be replaced whole, so it was written over."
+							: "The folder is not writable, so the file could not be replaced whole.",
 					});
 				}
 			} catch (error) {
@@ -167,6 +170,7 @@ export function FileEditor({
 
 	const close = () => (dirty ? setConfirmClose(true) : onClose());
 	const name = baseName(path);
+	const on = api.serverName ?? "the host";
 
 	let body: React.ReactNode;
 	if (read.isPending) {
@@ -175,7 +179,7 @@ export function FileEditor({
 				<Skeleton lines={6} />
 			</div>
 		);
-	} else if (read.isError) {
+	} else if (read.isError && !doc) {
 		body = (
 			<div className="fb-ed-state">
 				<Empty
@@ -190,7 +194,7 @@ export function FileEditor({
 				/>
 			</div>
 		);
-	} else if (read.data.kind !== "text") {
+	} else if (read.data && read.data.kind !== "text") {
 		const why =
 			read.data.kind === "binary"
 				? "This looks like a binary file, so it opens no editor."
@@ -219,8 +223,8 @@ export function FileEditor({
 						kind="warn"
 						title={
 							conflict === "deleted"
-								? "This file was deleted on the host"
-								: "This file changed on the host"
+								? `This file was deleted on ${on}`
+								: `This file changed on ${on}`
 						}
 						action={
 							<span className="fb-ed-acts">
@@ -246,6 +250,10 @@ export function FileEditor({
 					</Banner>
 				) : null}
 				{problem ? <Banner kind="error">{problem}</Banner> : null}
+				{/* A reload that failed (the connection dropped): the text stays on screen. */}
+				{read.isError ? (
+					<Banner kind="error">{errorText(read.error)}</Banner>
+				) : null}
 				{readOnly && note ? <Banner kind="info">{note}</Banner> : null}
 				<div className="fb-ed-body">
 					<ComposeEditor

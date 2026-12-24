@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Machine } from "@neo/shared";
+import { type Machine, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createVmSafety, type VmSafetyDeps } from "./vm-safety.js";
 
@@ -209,6 +209,30 @@ describe("overlay", () => {
 });
 
 describe("take and revert (snapshot)", () => {
+	test("the snapshot is made while the machine is held, and a machine something else works on gets none", async () => {
+		const r = rig();
+		r.deps.machines.hold = async (name, op) => {
+			r.log.push(`hold ${name} ${op}`);
+			return () => r.log.push("release");
+		};
+		await r.safety.take(machine(), RUN, signal);
+		expect(r.log.slice(0, 4)).toEqual([
+			"hold web-vm snapshot",
+			"dumpXml",
+			`snapshot web-vm ${RUN}`,
+			"release",
+		]);
+
+		const busy = rig();
+		busy.deps.machines.hold = async () => {
+			throw new NeoError("CONFLICT", "web-vm is busy: backup");
+		};
+		await expect(busy.safety.take(machine(), RUN, signal)).rejects.toThrow(
+			"web-vm is busy: backup",
+		);
+		expect(busy.log).toEqual([]);
+	});
+
 	test("the definition is saved first, the firmware is read right after the snapshot and sealed with the data key", async () => {
 		const r = rig();
 		const notes: string[] = [];

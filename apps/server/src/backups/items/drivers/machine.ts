@@ -10,7 +10,7 @@ import {
 	type RestoreRequest,
 } from "@neo/shared";
 import { z } from "zod";
-import type { BackupService } from "../../engine.js";
+import { type BackupService, COPIED_OLD_WAY } from "../../engine.js";
 import {
 	MANIFEST_FILE,
 	parseManifestText,
@@ -63,8 +63,14 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 		snapshotId: row.snapshotId ?? null,
 		consistency: consistencyOf(row.consistent),
 		verifiedAt: row.verifiedAt,
-		// the message of a good backup is a remark (saved as a plain folder ...), not an error
-		error: row.state === "failed" ? (row.message ?? "The backup failed") : null,
+		// The message of a good backup is a remark, not an error. The one the history shows is why the disks were copied:
+		// that copy needs room a streamed backup does not.
+		error:
+			row.state === "failed"
+				? (row.message ?? "The backup failed")
+				: row.message?.startsWith(COPIED_OLD_WAY)
+					? row.message
+					: null,
 		pruned: false,
 		jobId: row.jobId,
 	});

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
 	createGoChord,
 	createReleaseTracker,
@@ -6,6 +6,7 @@ import {
 	inTerminal,
 	isTyping,
 	type KeyLike,
+	keepsArrows,
 	matchShortcut,
 } from "./keyboard";
 
@@ -294,5 +295,68 @@ describe("the G chords (go to an app)", () => {
 		expect(chord.feed({ ...plain("m"), typing: true }, 30)).toBeNull();
 		chord.feed({ ...plain("g"), typing: true }, 40);
 		expect(chord.feed(plain("m"), 50)).toBeNull();
+	});
+});
+
+describe("matchShortcut: desktops", () => {
+	const alt = (code: string, extra: Partial<KeyLike> = {}) =>
+		matchShortcut(key({ code, altKey: true, ...extra }), "other");
+
+	it("Alt and the arrows step between desktops, open and close the overview", () => {
+		expect(alt("ArrowLeft")).toEqual({ type: "desk", dir: -1 });
+		expect(alt("ArrowRight")).toEqual({ type: "desk", dir: 1 });
+		expect(alt("ArrowUp")).toEqual({ type: "overview", open: true });
+		expect(alt("ArrowDown")).toEqual({ type: "overview", open: false });
+		// With Shift they stay the window's halves.
+		expect(alt("ArrowLeft", { shiftKey: true })).toEqual({
+			type: "tile",
+			zone: "left",
+		});
+	});
+
+	it("leaves them where they mean something else, and alone with Ctrl or the system key", () => {
+		expect(alt("ArrowLeft", { keepArrows: true })).toBeNull();
+		expect(alt("ArrowLeft", { terminal: true })).toBeNull();
+		expect(alt("ArrowLeft", { ctrlKey: true })).toBeNull();
+		expect(alt("ArrowLeft", { metaKey: true })).toBeNull();
+		expect(matchShortcut(key({ code: "ArrowLeft" }), "other")).toBeNull();
+	});
+
+	it("opens the layouts with Alt Shift S", () => {
+		expect(alt("KeyS", { shiftKey: true })).toEqual({ type: "layouts" });
+	});
+});
+
+describe("keepsArrows", () => {
+	const inside = (html: string) => {
+		document.body.innerHTML = html;
+		return keepsArrows(document.querySelector("[data-at]"));
+	};
+	afterEach(() => {
+		document.body.innerHTML = "";
+	});
+
+	it("is true in a text field, an editable area, a list that reorders, a menu and a dialog", () => {
+		for (const html of [
+			"<input data-at>",
+			"<textarea data-at></textarea>",
+			"<div data-wm-raw-keys><canvas data-at></canvas></div>",
+			"<div data-wm-alt-keys><button data-at></button></div>",
+			"<div role='menu'><button data-at></button></div>",
+			"<div role='dialog'><button data-at></button></div>",
+			// Open over the whole desktop while the focus is elsewhere.
+			"<div role='dialog'></div><button data-at></button>",
+		])
+			expect(inside(html), html).toBe(true);
+	});
+
+	it("is false on a button, in the overview, and beside a window's own dialog or the offer", () => {
+		for (const html of [
+			"<button data-at></button>",
+			"<div class='wm-ov' role='dialog'><button data-at></button></div>",
+			"<div class='wm-win'><div role='dialog'></div></div><button data-at></button>",
+			"<div class='wm-assist' role='dialog'></div><button data-at></button>",
+		])
+			expect(inside(html), html).toBe(false);
 	});
 });

@@ -9,6 +9,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { DesktopProvider } from "@/features/desktop/context";
+import { ZONES } from "@/features/desktop/layouts";
 import type { DesktopController } from "@/features/desktop/store";
 import { openWindow, testController } from "@/features/desktop/test-utils";
 import { WindowContext } from "@/lib/window";
@@ -275,7 +276,7 @@ describe("dragging a tab out of its title bar", () => {
 			"1070px",
 		);
 		release();
-		expect(windows(controller).w3?.tile).toBe("right");
+		expect(windows(controller).w3?.tile).toEqual(ZONES.right);
 		expect(windows(controller).w1?.tile).toBeNull();
 		untouched();
 	});

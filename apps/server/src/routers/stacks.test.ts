@@ -309,6 +309,67 @@ describe("stacks.env (3.6)", () => {
 		expect(audit).not.toContain("zzz-value");
 	});
 
+	test("nothing is saved on a stack made again under the name of the one looked at", async () => {
+		await caller().stacks.create(inlineInput("envr"));
+		await set("envr", "KEPT", "plain", "1");
+		const id = "stalestack99";
+		for (const save of [
+			() =>
+				caller().stacks.env.set({
+					name: "envr",
+					id,
+					key: "KEPT",
+					kind: "plain",
+					value: "2",
+				}),
+			() => caller().stacks.env.delete({ name: "envr", id, key: "KEPT" }),
+			() =>
+				caller().stacks.env.import({
+					name: "envr",
+					id,
+					text: "NEW=3\n",
+					secretsByName: false,
+				}),
+			() =>
+				caller().stacks.settings.update({
+					name: "envr",
+					id,
+					patch: { description: "typed for another" },
+				}),
+			async () =>
+				caller().stacks.compose.save({
+					name: "envr",
+					id,
+					text: "services: {}\n",
+					// the same text as the old stack's: the file alone does not tell them apart
+					baseSha256: (await caller().stacks.compose.get({ name: "envr" }))
+						.sha256,
+				}),
+			() =>
+				caller().stacks.publishing.setDirect({
+					name: "envr",
+					id,
+					enabled: true,
+					service: "web",
+					containerPort: 80,
+					hostPort: 8090,
+				}),
+			() =>
+				caller().stacks.publishing.setLanAccess({
+					name: "envr",
+					id,
+					enabled: true,
+				}),
+		])
+			await expect(save()).rejects.toMatchObject({ code: "CONFLICT" });
+		expect((await caller().stacks.env.list({ name: "envr" })).vars).toEqual([
+			expect.objectContaining({ key: "KEPT", value: "1" }),
+		]);
+		expect((await caller().stacks.get({ name: "envr" })).description).not.toBe(
+			"typed for another",
+		);
+	});
+
 	test("every env call needs a session and a mutation needs CSRF", async () => {
 		await expect(
 			caller(signedOut).stacks.env.list({ name: "envr" }),
