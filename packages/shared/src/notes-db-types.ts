@@ -27,7 +27,7 @@ export const NOTES_DB_LIMITS = {
 	commands: 1_000,
 	/** JSON of the schema, its nesting depth and the number of values in one checked piece of JSON. */
 	schemaBytes: 1024 * 1024,
-	jsonDepth: 12,
+	jsonDepth: 16,
 	jsonNodes: 200_000,
 } as const;
 
@@ -438,7 +438,12 @@ export type DbThingValue = z.infer<typeof DbThingValue>;
 /** A position in the own order: see `orderBetween`. */
 export const DbSortKey = z.string().regex(/^[0-9a-z]{0,199}[1-9a-z]$/);
 
-export const DbEntryTitle = NoteTitle;
+/** A note's title, stored as it is: already without spaces around it. */
+export const DbEntryTitle = z
+	.string()
+	.refine((t) => t === t.trim() && NoteTitle.safeParse(t).success, {
+		message: "Give it a title of at most 200 plain characters",
+	});
 
 /**
  * One entry. `values` is by column id; an empty value is absent (also an unticked box). `pageId` is its note page, set by

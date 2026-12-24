@@ -1,10 +1,10 @@
 import { z } from "zod";
+import { NoteTitle } from "./notes.js";
 import { convertValue } from "./notes-db-convert.js";
 import { EntryMap } from "./notes-db-map.js";
 import {
 	DbColumn,
 	DbEntry,
-	DbEntryTitle,
 	DbOption,
 	DbSchema,
 	DbSortKey,
@@ -508,7 +508,11 @@ function run(state: DbState, c: DbCommand): DbApplied {
 	const { schema } = state;
 	switch (c.op) {
 		case "entry.add": {
-			const entry = checked<DbEntry>(DbEntry, c.entry);
+			const given =
+				typeof c.entry.title === "string"
+					? { ...c.entry, title: c.entry.title.trim() }
+					: c.entry;
+			const entry = checked<DbEntry>(DbEntry, given);
 			if (state.entries.has(entry.id))
 				refuse("exists", "This entry is already there.");
 			if (entry.deletedAt === null) roomForEntry(state.stats);
@@ -550,7 +554,7 @@ function run(state: DbState, c: DbCommand): DbApplied {
 			// Whether putting the old value back would need the leave to name a choice that is gone.
 			let dangling = false;
 			if (!col) {
-				const title = DbEntryTitle.safeParse(c.value);
+				const title = NoteTitle.safeParse(c.value);
 				after = title.success
 					? title.data
 					: refuse("invalid", title.error.issues[0]?.message ?? "Bad title");

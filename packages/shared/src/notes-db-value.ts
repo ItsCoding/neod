@@ -41,13 +41,13 @@ const isEmpty = (value: unknown): boolean =>
 	(Array.isArray(value) && value.length === 0);
 
 /**
- * Checks a new value for a column and brings it into the one form it is stored in. `dangling` lets a choice that no longer
+ * Checks a new value for a column and brings it into the one form it is stored in. `asWas` lets a choice that no longer
  * exists through, for an undo that puts back what was there.
  */
 export function checkValue(
 	column: DbColumn,
 	value: unknown,
-	dangling = false,
+	asWas = false,
 ): CheckedValue {
 	if (column.type === "status") return bad("A status is read only.");
 	// A value of a later neod is not even emptied.
@@ -56,7 +56,7 @@ export function checkValue(
 	if (isEmpty(value)) return good(undefined);
 	const options = new Set((column.options ?? []).map((o) => o.id));
 	const option = (id: unknown): boolean =>
-		NotesDbId.safeParse(id).success && (dangling || options.has(id as string));
+		NotesDbId.safeParse(id).success && (asWas || options.has(id as string));
 	const noOption: CheckedValue = {
 		ok: false,
 		code: "gone",
@@ -114,7 +114,7 @@ export function checkValue(
 		case "thing": {
 			const thing = DbThingValue.safeParse(value);
 			if (!thing.success) return bad("This is not a thing of neod.");
-			return !column.kinds || column.kinds.includes(thing.data.kind)
+			return asWas || !column.kinds || column.kinds.includes(thing.data.kind)
 				? good({ ...thing.data })
 				: bad("This column takes other things.");
 		}
@@ -123,10 +123,25 @@ export function checkValue(
 	}
 }
 
-export const asDate = (value: unknown): DbDate | null => {
-	const date = DbDateValue.safeParse(value);
-	return date.success ? (date.data as DbDate) : null;
-};
+const PLAIN_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * A stored date, or null. A look at the shape only: what is stored went through `DbDateValue`, and this runs for every
+ * entry at every filter and sort, where the full check costs too much.
+ */
+export function asDate(value: unknown): DbDate | null {
+	if (typeof value !== "object" || value === null) return null;
+	const { time, start, end } = value as Record<string, unknown>;
+	const fits =
+		time === true
+			? (v: unknown) => Number.isFinite(v)
+			: time === false
+				? (v: unknown) => typeof v === "string" && PLAIN_DAY.test(v)
+				: null;
+	return fits?.(start) && (end === undefined || fits(end))
+		? (value as DbDate)
+		: null;
+}
 
 /** A date as text: the day, or the instant in UTC, with "–" before an end. */
 export function dateText(date: DbDate): string {
