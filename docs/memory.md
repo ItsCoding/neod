@@ -130,3 +130,24 @@ conversations to the other place does not take them along and removes them with 
 ## Who is called
 
 Only your neod. Computers send to neod's private name over HTTPS, and neod sends nothing about Memory anywhere.
+
+## The search model
+
+Search by meaning needs a language model that runs on neod: Granite Embedding 107M Multilingual by IBM (Apache 2.0). neod
+downloads it once, about 437 MB, from `huggingface.co`, when Memory is switched on. It takes only the exact files it was
+built for (size and checksum), and nothing about you or your conversations is sent. A download that breaks off goes on where
+it stopped. neod does not start it unless 2 GB stay free beside the model.
+
+When neod cannot reach `huggingface.co`, put the files there yourself. Download `model.onnx`, `tokenizer.json` and
+`tokenizer_config.json` from
+<https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual/tree/d6cffd338414d6a1c1f5decfad5fec62eebc90d5>, copy
+them to neod, and in their folder run:
+
+```sh
+to=/var/lib/neo/memory-model/granite-107m-d6cffd33
+sudo install -d -o neo -g neo -m 700 /var/lib/neo/memory-model "$to"
+sudo install -o neo -g neo -m 600 model.onnx tokenizer.json tokenizer_config.json "$to"/
+sudo systemctl restart neo
+```
+
+neod checks them and uses them. `NOTICE` in that folder names the source and the licence.
