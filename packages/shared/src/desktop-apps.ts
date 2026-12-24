@@ -101,6 +101,8 @@ export const DesktopAppCreateInput = z.strictObject({
 	icon: IconRef.optional(),
 	/** Route the address through neo (a LAN device): needs a signed-in session. */
 	route: DesktopAppRouteInput.optional(),
+	/** The call may open what another address asks sign-in for (the password is asked). */
+	widen: z.boolean().optional(),
 });
 export type DesktopAppCreateInput = z.infer<typeof DesktopAppCreateInput>;
 
@@ -111,6 +113,8 @@ export const DesktopAppUpdateInput = z.strictObject({
 	icon: IconRef.optional(),
 	/** An object sets or changes the route; `null` removes it (the app becomes a link that opens in a tab). */
 	route: DesktopAppRouteInput.nullable().optional(),
+	/** As for a new app. */
+	widen: z.boolean().optional(),
 });
 export type DesktopAppUpdateInput = z.infer<typeof DesktopAppUpdateInput>;
 

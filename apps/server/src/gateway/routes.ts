@@ -125,8 +125,62 @@ export function assertStaysProtected(
 	if (stored === "login" && wanted !== undefined && wanted !== "login")
 		throw new NeoError(
 			"INVALID",
-			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Change it where its sign-in is set, with your password. On the server, `sudo neo gateway route-auth <label> none` opens it.",
+			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Change it with network.gateway.route.set (widen: true, your password), or on the server `sudo neo gateway route-auth <label> none` opens it.",
 		);
+}
+
+/** A call that would open, beside it, what an address asks sign-in for. */
+export interface Opening {
+	/** What the call would do. */
+	what: string;
+	/** The label of the protected address. */
+	label: string;
+}
+
+/** The owner's password step for such a call: it throws when the call may not go on. */
+export type AllowOpening = (opening: Opening) => void;
+
+/** The way that works where a call cannot carry the password step. */
+export const openFirst = (label: string) =>
+	`open ${label} itself first with \`sudo neo gateway route-auth ${label} none\` on the server`;
+
+/** Throws unless there is nothing to open or the call may. Without `allow` a call may not. */
+export function assertOpeningAllowed(
+	opening: Opening | null,
+	allow?: AllowOpening,
+): void {
+	if (!opening) return;
+	if (!allow)
+		throw new NeoError(
+			"INVALID",
+			`${opening.what}. That is not done from here: ${openFirst(opening.label)}.`,
+		);
+	allow(opening);
+}
+
+/**
+ * The `login` address, other than `self`'s own, that protects what an address to `upstream` would reach: a machine or a
+ * stack's service as a whole, a custom app its one address.
+ */
+export function protectedBy(
+	routes: readonly GatewayRoute[],
+	self: RouteOwner,
+	upstream: RouteUpstream,
+): GatewayRoute | undefined {
+	return routes.find((r) => {
+		if (r.auth !== "login" || sameOwner(r.owner, self)) return false;
+		if (
+			r.owner.kind === "machine" &&
+			self.kind === "machine" &&
+			r.owner.uuid === self.uuid
+		)
+			return true;
+		if (!("host" in r.upstream) || !("host" in upstream)) return false;
+		return (
+			r.upstream.host === upstream.host &&
+			(r.owner.kind !== "app" || r.upstream.port === upstream.port)
+		);
+	});
 }
 
 /** The `gateway_route` table: one route per owner and slot, one owner and slot per label. */

@@ -28,8 +28,11 @@ import {
 	stackPendingChange,
 } from "../db/schema.js";
 import {
+	type AllowOpening,
+	assertOpeningAllowed,
 	assertStaysProtected,
 	labelHolders,
+	type Opening,
 	sameOwner,
 } from "../gateway/routes.js";
 import { type GatewayService, NotLiveError } from "../gateway/service.js";
@@ -497,12 +500,46 @@ export class Publishing {
 		);
 	}
 
-	async addInternal(input: InternalAddInput): Promise<Exposure> {
+	/** The name of this stack that asks for sign-in with neod and leads to `service`; null: none does. */
+	private loginName(
+		stackId: string,
+		service: string,
+		except?: string,
+	): string | null {
+		return (
+			this.d.db
+				.select()
+				.from(stackExposure)
+				.where(eq(stackExposure.stackId, stackId))
+				.all()
+				.find(
+					(r) => r.auth === "login" && r.service === service && r.id !== except,
+				)?.label ?? null
+		);
+	}
+
+	async addInternal(
+		input: InternalAddInput,
+		{ allow }: { allow?: AllowOpening } = {},
+	): Promise<Exposure> {
 		const row = this.require(input.name);
 		this.d.stacks.assertWeb(row.name);
 		this.validLabel(input.label);
 		await this.assertService(input.name, input.service);
 		this.assertLabelFree(row, input.label);
+		const beside =
+			(input.auth ?? "none") === "none"
+				? this.loginName(row.id, input.service)
+				: null;
+		assertOpeningAllowed(
+			beside
+				? {
+						what: `${beside} asks for sign-in with neod, and ${input.label} would reach the same service without it`,
+						label: beside,
+					}
+				: null,
+			allow,
+		);
 		const before = new Set(servedServices(this.d.db, row.id));
 		const id = randomBytes(6).toString("hex");
 		this.d.db
@@ -537,7 +574,47 @@ export class Publishing {
 		return this.get(input.name);
 	}
 
-	async updateInternal(input: InternalUpdateInput): Promise<Exposure> {
+	/** What a change of one name opens beside an address that asks for sign-in; null: nothing. */
+	private openedByChange(
+		stackId: string,
+		previous: {
+			id: string;
+			label: string;
+			service: string;
+			port: number;
+			enabled: boolean;
+			auth: string;
+		},
+		next: { service: string; port: number; enabled: boolean },
+		auth: string,
+	): Opening | null {
+		if (previous.auth === "login")
+			return next.service === previous.service
+				? null
+				: {
+						what: `${previous.label} asks for sign-in with neod, and this takes it off the service ${previous.service}`,
+						label: previous.label,
+					};
+		if (auth !== "none") return null;
+		const reachesMore =
+			previous.auth !== "none" ||
+			next.service !== previous.service ||
+			next.port !== previous.port ||
+			(next.enabled && !previous.enabled);
+		if (!reachesMore) return null;
+		const beside = this.loginName(stackId, next.service, previous.id);
+		return beside
+			? {
+					what: `${beside} asks for sign-in with neod, and ${previous.label} would reach the same service without it`,
+					label: beside,
+				}
+			: null;
+	}
+
+	async updateInternal(
+		input: InternalUpdateInput,
+		{ allow }: { allow?: AllowOpening } = {},
+	): Promise<Exposure> {
 		const row = this.require(input.name);
 		const previous = this.nameRow(row.id, input.id);
 		// before anything is written: a name that is switched off has no route that would refuse it later
@@ -554,6 +631,10 @@ export class Publishing {
 			this.assertLabelFree(row, next.label, previous.id);
 		}
 		if (next.enabled) await this.assertService(input.name, next.service);
+		assertOpeningAllowed(
+			this.openedByChange(row.id, previous, next, input.auth ?? previous.auth),
+			allow,
+		);
 		const before = new Set(servedServices(this.d.db, row.id));
 		this.d.db
 			.update(stackExposure)
@@ -611,9 +692,21 @@ export class Publishing {
 		return this.get(input.name);
 	}
 
-	async removeInternal(input: InternalRemoveInput): Promise<Exposure> {
+	async removeInternal(
+		input: InternalRemoveInput,
+		{ allow }: { allow?: AllowOpening } = {},
+	): Promise<Exposure> {
 		const row = this.require(input.name);
 		const previous = this.nameRow(row.id, input.id);
+		assertOpeningAllowed(
+			previous.auth === "login"
+				? {
+						what: `${previous.label} asks for sign-in with neod, and an address made after it would be open`,
+						label: previous.label,
+					}
+				: null,
+			allow,
+		);
 		const before = new Set(servedServices(this.d.db, row.id));
 		const wasOnProxy = this.onProxy(row, before, previous.service);
 		this.d.db
@@ -709,7 +802,10 @@ export class Publishing {
 		this.d.stacks.touch(row.name);
 	}
 
-	async setDirect(input: SetDirectInput): Promise<Exposure> {
+	async setDirect(
+		input: SetDirectInput,
+		{ allow }: { allow?: AllowOpening } = {},
+	): Promise<Exposure> {
 		const row = this.require(input.name);
 		const now = this.d.clock();
 		if (!input.enabled) {
@@ -719,6 +815,21 @@ export class Publishing {
 		} else {
 			this.assertPortFree(input.hostPort, row.id);
 			await this.assertService(input.name, input.service);
+			// the same port of the same service on another number reaches nothing it did not before
+			const beside =
+				row.direct?.service === input.service &&
+				row.direct.containerPort === input.containerPort
+					? null
+					: this.loginName(row.id, input.service);
+			assertOpeningAllowed(
+				beside
+					? {
+							what: `${beside} asks for sign-in with neod, and a direct port reaches the same service without it`,
+							label: beside,
+						}
+					: null,
+				allow,
+			);
 			this.d.stacks.store.update(
 				row.id,
 				{

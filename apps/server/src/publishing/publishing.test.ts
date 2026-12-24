@@ -1279,6 +1279,123 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 	});
 });
 
+describe("publishing: nothing opens beside a name that asks for sign-in", { timeout: 30_000 }, () => {
+	const BESIDE = /asks for sign-in with neod/;
+
+	/** A deployed stack: `blog` asks for sign-in on `web`, `docs` is open on `api`. */
+	async function guarded() {
+		await make("blog");
+		await addName("blog", { auth: "login" });
+		await addName("blog", { label: "docs", service: "api" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 2, "the routes");
+		return { login: await nameId("blog", 0), open: await nameId("blog", 1) };
+	}
+	const names = async () =>
+		(await publishing.get("blog")).internal.map((n) => [n.label, n.id]);
+	const direct = {
+		name: "blog",
+		enabled: true,
+		service: "web",
+		containerPort: 8080,
+		hostPort: 18_080,
+	};
+
+	test("each way beside it is refused, and nothing is stored", async () => {
+		const { login, open } = await guarded();
+		const before = await names();
+		for (const call of [
+			() => publishing.removeInternal({ name: "blog", id: login }),
+			() => addName("blog", { label: "side" }),
+			() => publishing.updateInternal({ name: "blog", id: open, service: "web" }),
+			() =>
+				publishing.updateInternal({ name: "blog", id: login, service: "api" }),
+			() => publishing.setDirect(direct),
+		])
+			await expect(call()).rejects.toThrow(BESIDE);
+		expect(await names()).toEqual(before);
+		expect(h.service.store.byName("blog")?.direct).toBeNull();
+	});
+
+	test("with the owner's step each goes through, and it is asked only when something opens", async () => {
+		const { login, open } = await guarded();
+		const asked: string[] = [];
+		const allow = ({ label }: { label: string }) => {
+			asked.push(label);
+		};
+		// another port of the other service, and a name for the desktop only: nothing beside `blog`
+		await publishing.updateInternal(
+			{ name: "blog", id: open, port: 8081 },
+			{ allow },
+		);
+		await addName("blog", { label: "mine", auth: "neo" });
+		expect(asked).toEqual([]);
+		await publishing.addInternal(
+			{ name: "blog", label: "side", service: "web", port: 8080 },
+			{ allow },
+		);
+		await publishing.setDirect(direct, { allow });
+		await publishing.removeInternal({ name: "blog", id: login }, { allow });
+		expect(asked).toEqual(["blog", "blog", "blog"]);
+	});
+
+	test("over the API the Assistant and a token are refused; the panel needs widen and the password", async () => {
+		const { login } = await guarded();
+		let confirmed = true;
+		const caller = (over: object = {}) =>
+			appRouter.createCaller({
+				session: {
+					id: "s1",
+					ownerId: "owner",
+					expiresAt: h.now.value + 3_600_000,
+				},
+				ip: "192.168.1.9",
+				network: "lan",
+				peer: "127.0.0.1",
+				forwardedProto: "https",
+				listener: "internal",
+				origin: "https://neo.lab.example.test",
+				policy: { transportMode: () => "gateway" },
+				services: { gateway, publishing, stacks: h.service },
+				deps: {
+					db: h.db,
+					clock: () => h.now.value,
+					config: { features: ["gateway", "docker", "app-login"] },
+					auth: {
+						isActive: () => true,
+						consumeCritical: () => {
+							if (!confirmed)
+								throw new NeoError("FORBIDDEN", "Confirm with your password");
+							confirmed = false;
+						},
+					},
+				},
+				csrf: { valid: () => true },
+				csrfHeader: "csrf",
+				...over,
+			} as unknown as Context).stacks.publishing;
+		const remove = { name: "blog", id: login, widen: true };
+
+		await expect(
+			caller({ assistant: { chatId: "c1" } }).removeInternal(remove),
+		).rejects.toThrow();
+		await expect(
+			caller({ apiToken: { id: "t1" } }).removeInternal(remove),
+		).rejects.toThrow();
+		// neither of them spent the owner's confirmation
+		expect(confirmed).toBe(true);
+		await expect(
+			caller().removeInternal({ name: "blog", id: login }),
+		).rejects.toThrow(/widen: true/);
+		confirmed = false;
+		await expect(caller().removeInternal(remove)).rejects.toThrow(/Confirm/);
+		expect(await nameId("blog", 0)).toBe(login);
+		confirmed = true;
+		await caller().removeInternal(remove);
+		expect((await names()).map(([label]) => label)).toEqual(["docs"]);
+	});
+});
+
 describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 	test("a direct port is stored, needs a deploy, conflicts with another stack and cannot be neod's own", async () => {
 		await make("one");

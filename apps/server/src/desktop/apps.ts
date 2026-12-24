@@ -28,7 +28,12 @@ import {
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { desktopApp, publicHostname, stackExposure } from "../db/schema.js";
-import { assertStaysProtected } from "../gateway/routes.js";
+import {
+	type AllowOpening,
+	assertOpeningAllowed,
+	assertStaysProtected,
+	protectedBy,
+} from "../gateway/routes.js";
 import { type GatewayService, NotLiveError } from "../gateway/service.js";
 import type { StackRow } from "../stacks/store.js";
 import type { AppTargets, ResolvedAppTarget } from "./app-target.js";
@@ -466,6 +471,7 @@ export class DesktopApps {
 		route: DesktopAppRouteInput,
 		request: RequestContext,
 		keepAuth: boolean,
+		allow?: AllowOpening,
 	): Promise<GatewayRoute> {
 		const { gateway, targets } = this.requireGateway();
 		const cls = this.classify(url, request);
@@ -473,6 +479,8 @@ export class DesktopApps {
 			throw new NeoError("INVALID", "That address is already an app of neod");
 		const target = await targets.resolve(url);
 		const serverName = upstreamServerName(target);
+		if (route.auth === "none")
+			this.assertNotBeside(id, { host: target.ip, port: target.port }, allow);
 		return gateway.putRoute({
 			owner: { kind: "app", id },
 			label: route.label,
@@ -505,11 +513,47 @@ export class DesktopApps {
 		}
 	}
 
+	/** A second way without sign-in to what a `login` address leads to takes the owner's password step. */
+	private assertNotBeside(
+		id: string,
+		to: { host: string; port: number },
+		allow: AllowOpening | undefined,
+	): void {
+		const routes = this.requireGateway().gateway.routes();
+		const owner = { kind: "app" as const, id };
+		const existing = routes.find(
+			(r) => r.owner.kind === "app" && r.owner.id === id,
+		);
+		// an app that already is open to the same address opens nothing new
+		if (
+			existing?.auth === "none" &&
+			"host" in existing.upstream &&
+			existing.upstream.host === to.host &&
+			existing.upstream.port === to.port
+		)
+			return;
+		const beside = protectedBy(routes, owner, {
+			...to,
+			scheme: "http",
+			tlsInsecure: false,
+		});
+		assertOpeningAllowed(
+			beside
+				? {
+						what: `${beside.label} asks for sign-in with neod, and this address would reach it without that`,
+						label: beside.label,
+					}
+				: null,
+			allow,
+		);
+	}
+
 	// ---- changes ----
 
 	async create(
 		input: DesktopAppCreateInput,
 		request: RequestContext,
+		{ allow }: { allow?: AllowOpening } = {},
 	): Promise<DesktopApp> {
 		const cls = this.classify(input.url, request);
 		if (input.route && cls.kind === "service")
@@ -522,7 +566,7 @@ export class DesktopApps {
 		try {
 			if (input.route)
 				({ route, notLive } = await this.kept(
-					this.putRoute(id, input.url, input.route, request, false),
+					this.putRoute(id, input.url, input.route, request, false, allow),
 				));
 			const now = this.d.clock();
 			try {
@@ -553,6 +597,7 @@ export class DesktopApps {
 	async update(
 		input: DesktopAppUpdateInput,
 		request: RequestContext,
+		{ allow }: { allow?: AllowOpening } = {},
 	): Promise<DesktopApp> {
 		const existing = this.get(input.id);
 		const row = this.rowOf(input.id);
@@ -562,6 +607,19 @@ export class DesktopApps {
 		// Before anything is stored: the route's access is applied last, and its refusal must not leave half a save.
 		if (input.route && existing.route)
 			assertStaysProtected(existing.route.auth, input.route.auth);
+		// Taking the address away, or to another place, leaves what it protected to whoever adds an address next.
+		if (
+			existing.route?.auth === "login" &&
+			(input.route === null ||
+				(urlChanged && new URL(url).origin !== new URL(existing.url).origin))
+		)
+			assertOpeningAllowed(
+				{
+					what: `${existing.route.label} asks for sign-in with neod, and an address made after this change would be open`,
+					label: existing.route.label,
+				},
+				allow,
+			);
 		// Without the gateway a routed app can neither be unrouted nor re-pointed: its route would stay behind.
 		if (input.route === null || urlChanged) this.requireGatewayForRoute(row);
 		let routeId = row.routeId;
@@ -578,7 +636,7 @@ export class DesktopApps {
 					(existing.route.auth === "none" && input.route.auth === "neo"));
 			const keepAuth = existing.route !== null && !narrowing;
 			const put = await this.kept(
-				this.putRoute(existing.id, url, input.route, request, keepAuth),
+				this.putRoute(existing.id, url, input.route, request, keepAuth, allow),
 			);
 			notLive = put.notLive;
 			routeId = put.route.id;
@@ -598,6 +656,7 @@ export class DesktopApps {
 					},
 					request,
 					true,
+					allow,
 				),
 			);
 			notLive = put.notLive;

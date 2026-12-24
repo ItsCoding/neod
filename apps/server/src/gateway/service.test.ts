@@ -918,6 +918,51 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		expect(gateway.routes()).toMatchObject([{ label: "dev", auth: "neo" }]);
 	});
 
+	test("a machine's address that asks for sign-in is not removed or opened beside itself", async () => {
+		const { gateway } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+		});
+		gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
+		const put = (
+			slot: string,
+			label: string,
+			port: number,
+			auth?: "none" | "neo",
+		) =>
+			gateway.putRoute({
+				owner: { kind: "machine", uuid: MACHINE.id, slot },
+				label,
+				upstream: {
+					host: "192.168.122.50",
+					port,
+					scheme: "http",
+					tlsInsecure: false,
+				},
+				...(auth ? { auth } : {}),
+			});
+		const first = await put("a1a1a1a1a1a1", "dev", 3000);
+		await gateway.setRouteAuth(first.id, "login");
+
+		await expect(gateway.removeRoute(first.owner)).rejects.toThrow(
+			/route-auth dev none/,
+		);
+		await expect(put("b2b2b2b2b2b2", "side", 3001)).rejects.toThrow(
+			/dev asks for sign-in/,
+		);
+		await put("b2b2b2b2b2b2", "side", 3001, "neo");
+		await expect(put("b2b2b2b2b2b2", "side", 3001, "none")).rejects.toThrow(
+			/dev asks for sign-in/,
+		);
+		expect(gateway.routes().map((r) => [r.label, r.auth])).toEqual([
+			["dev", "login"],
+			["side", "neo"],
+		]);
+		// the machine itself goes with everything it has
+		await expect(
+			gateway.removeOwnerRoutes("machine", MACHINE.id),
+		).resolves.toBe(2);
+	});
+
 	test("narrowing to neod while Caddy cannot load it fails visibly (the app is still open); the choice stays stored, widening does not fail", async () => {
 		const { gateway } = await configured();
 		const r = await gateway.putRoute({

@@ -77,6 +77,7 @@ import type { StackMounts } from "../stacks/mounts.js";
 import type { StackService } from "../stacks/service.js";
 import {
 	authedProcedure,
+	allowOpening,
 	requirePanelSession,
 	router,
 	sessionActive,
@@ -650,7 +651,9 @@ export const stacksRouter = router({
 			.input(InternalAddInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
-				const result = await publishingOf(ctx).addInternal(input);
+				const result = await publishingOf(ctx).addInternal(input, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				auditStack(
 					ctx,
 					"stack.publishing.internal",
@@ -664,11 +667,13 @@ export const stacksRouter = router({
 			.mutation(async ({ ctx, input }) => {
 				// Only switching a name off, and nothing else in the same call, is free; any other change can make a name
 				// reachable or wider.
-				const { name: _name, id: _id, enabled, ...changes } = input;
+				const { name: _name, id: _id, widen, enabled, ...changes } = input;
 				const onlySwitchOff =
 					enabled === false &&
 					Object.values(changes).every((v) => v === undefined);
-				const result = await publishingOf(ctx).updateInternal(input);
+				const result = await publishingOf(ctx).updateInternal(input, {
+					allow: allowOpening(ctx, widen),
+				});
 				const label =
 					result.internal.find((n) => n.id === input.id)?.label ?? input.id;
 				auditStack(
@@ -688,7 +693,9 @@ export const stacksRouter = router({
 					(await publishingOf(ctx).get(input.name)).internal.find(
 						(n) => n.id === input.id,
 					)?.label ?? input.id;
-				const result = await publishingOf(ctx).removeInternal(input);
+				const result = await publishingOf(ctx).removeInternal(input, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				auditStack(
 					ctx,
 					"stack.publishing.internal-remove",
@@ -700,7 +707,9 @@ export const stacksRouter = router({
 			.input(SetDirectInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
-				const result = await publishingOf(ctx).setDirect(input);
+				const result = await publishingOf(ctx).setDirect(input, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				auditStack(
 					ctx,
 					input.enabled

@@ -48,7 +48,13 @@ import {
 	caddyPlaceholders,
 	DEFAULT_TOKEN_FILE,
 } from "./placeholders.js";
-import { labelHolders, RouteStore, sameOwner } from "./routes.js";
+import {
+	assertOpeningAllowed,
+	labelHolders,
+	protectedBy,
+	RouteStore,
+	sameOwner,
+} from "./routes.js";
 import {
 	last4,
 	readTokenFile,
@@ -433,6 +439,8 @@ export class Gateway implements GatewayService {
 			);
 		const previous = this.store.byOwner(owner.data)?.auth;
 		if (input.auth === "login") this.#assertLoginOffered(previous);
+		if (owner.data.kind === "machine")
+			this.#assertMachineNotOpened(owner.data, upstream.data, input.auth);
 		const route = this.store.put({
 			owner: owner.data,
 			label: label.data,
@@ -471,6 +479,32 @@ export class Gateway implements GatewayService {
 		if (previous !== route.auth && !this.unapplied.has(route.id))
 			this.unapplied.set(route.id, previous ?? "none");
 		return this.unapplied.get(route.id) ?? null;
+	}
+
+	/**
+	 * A machine's addresses are saved by calls that carry no password step, so it is here that an address without sign-in
+	 * is not added beside one that asks for it. (Names of stacks and custom apps are checked where their calls are.)
+	 */
+	#assertMachineNotOpened(
+		owner: RouteOwner,
+		upstream: RouteUpstream,
+		wanted: RouteAuth | undefined,
+	): void {
+		const existing = this.store.byOwner(owner);
+		if ((wanted ?? existing?.auth ?? "none") !== "none") return;
+		const stays =
+			existing?.auth === "none" &&
+			"host" in existing.upstream &&
+			"host" in upstream &&
+			existing.upstream.host === upstream.host &&
+			existing.upstream.port === upstream.port;
+		if (stays) return;
+		const beside = protectedBy(this.store.list(), owner, upstream);
+		if (beside)
+			assertOpeningAllowed({
+				what: `${beside.label} asks for sign-in with neod, and this address would reach the same machine without it (for the neod desktop only it can be added)`,
+				label: beside.label,
+			});
 	}
 
 	/** `login` leads to the sign-in host, which is there only with the feature: nothing is newly set to it without. */
@@ -553,6 +587,14 @@ export class Gateway implements GatewayService {
 	}
 
 	async removeRoute(owner: RouteOwner): Promise<void> {
+		// as above: a machine's address has no password step of its own (deleting the machine goes another way)
+		const found =
+			owner.kind === "machine" ? this.store.byOwner(owner) : undefined;
+		if (found?.auth === "login")
+			assertOpeningAllowed({
+				what: `${found.label} asks for sign-in with neod, and an address made after it would be open`,
+				label: found.label,
+			});
 		if (!this.store.remove(owner)) return;
 		await this.apply();
 	}

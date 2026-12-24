@@ -28,7 +28,7 @@ import {
 	writeDesktopPrefs,
 } from "../desktop/prefs.js";
 import type { DesktopServices } from "../desktop/service.js";
-import { authedProcedure, router } from "../trpc.js";
+import { allowOpening, authedProcedure, router } from "../trpc.js";
 import { featureOn } from "./machines.js";
 import { Ok } from "./stub.js";
 import { gateVsCodeTicket } from "./vscode.js";
@@ -165,7 +165,9 @@ export const desktopRouter = router({
 				if (input.route) {
 					routingOn(ctx);
 				}
-				const app = await apps.create(input, requestOf(ctx));
+				const app = await apps.create(input, requestOf(ctx), {
+					allow: allowOpening(ctx, input.widen),
+				});
 				audit(
 					ctx,
 					app.route
@@ -185,7 +187,9 @@ export const desktopRouter = router({
 				if (apps.updateNeedsRouting(input)) {
 					routingOn(ctx);
 				}
-				const app = await apps.update(input, requestOf(ctx));
+				const app = await apps.update(input, requestOf(ctx), {
+					allow: allowOpening(ctx, input.widen),
+				});
 				audit(
 					ctx,
 					app.route
