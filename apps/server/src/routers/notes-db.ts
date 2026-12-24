@@ -180,7 +180,7 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 					input.entryId,
 					device(ctx),
 				);
-				if (created) audit(ctx, "openPage", pageId);
+				if (created) audit(ctx, "openPage", input.id);
 				return { pageId };
 			}),
 

@@ -11,6 +11,7 @@ import {
 	NOTES_DB_LIMITS,
 	NoteNode,
 	type NotesDbEvent,
+	parseDbCommands,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import {
@@ -334,6 +335,24 @@ describe("what is refused", () => {
 			).toBe("notes");
 			expect(kindOfProcedure(path, type), path).toBe(kind);
 		}
+	});
+});
+
+describe("a redo of a change of type", () => {
+	test("is not refused for the number of entries it leaves empty", () => {
+		const leaveEmpty = Array.from(
+			{ length: 45_000 },
+			(_, i) => `e${String(i).padStart(11, "0")}`,
+		);
+		const parsed = parseDbCommands([
+			{
+				op: "column.changeType",
+				column: "c00000000001",
+				to: { id: "c00000000002", name: "X", type: "text" },
+				leaveEmpty,
+			},
+		]);
+		expect(parsed.ok).toBe(true);
 	});
 });
 
@@ -1029,6 +1048,19 @@ describe("more about entry pages and files", () => {
 });
 
 describe("remembered answers and the audit", () => {
+	test("opening an entry's page names the database, as every line of it does", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		await t.dbs.openPage({ id, entryId: one });
+		expect(
+			t.db.$client
+				.prepare("select target from audit where action = 'notes.db.openPage'")
+				.pluck()
+				.all(),
+		).toEqual([id]);
+	});
+
 	test("an answer is kept for an hour", async () => {
 		const t = await setup();
 		const id = await t.make();
