@@ -147,9 +147,11 @@ describe("DesktopAccess", () => {
 			screen.getByRole("button", { name: /Confirm|Continue|Sign in/ }),
 		);
 		await vi.waitFor(() => expect(mocks.setAuth).toHaveBeenCalledTimes(2));
+		// `widen`: the server may open the app beside an address that asks for sign-in, after this password
 		expect(mocks.setAuth).toHaveBeenLastCalledWith({
 			routeId: "aaaaaaaaaaaa",
 			auth: "none",
+			widen: true,
 		});
 		await vi.waitFor(() => expect(dialog.isConnected).toBe(false));
 		await vi.waitFor(async () =>

@@ -48,6 +48,9 @@ export function DesktopAccess({
 				trpcClient.desktop.services.setAuth.mutate({
 					routeId,
 					auth,
+					// Another address of this app may ask for sign-in with neod. The server then asks for the password (the
+					// dialog of `retry`) and opens this one; without such an address `widen` changes nothing.
+					...(auth === "none" ? { widen: true } : {}),
 				}),
 			);
 		} catch (cause) {

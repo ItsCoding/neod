@@ -46,6 +46,7 @@ let desktop: DesktopServices;
 let features: string[];
 let active: boolean;
 let csrfOk: boolean;
+let confirmed: boolean;
 let mode: "gateway" | "interim";
 let probed: string[];
 let iconAsked: string[];
@@ -152,6 +153,7 @@ beforeEach(async () => {
 	features = ["gateway", "desktop", "desktop.services"];
 	active = true;
 	csrfOk = true;
+	confirmed = false;
 	mode = "gateway";
 });
 afterEach(async () => {
@@ -181,6 +183,11 @@ const ctx = (signedIn = true, over: Partial<Context> = {}): Context =>
 			config: { features },
 			auth: {
 				isActive: () => active,
+				consumeCritical: () => {
+					if (!confirmed)
+						throw new NeoError("FORBIDDEN", "Confirm with your password");
+					confirmed = false;
+				},
 			},
 		},
 		csrf: { valid: () => csrfOk },
@@ -572,6 +579,15 @@ describe("desktop.services.setAuth", () => {
 			caller().desktop.services.setAuth({ routeId: side.id, auth: "none" }),
 		).rejects.toThrow(/notes asks for sign-in with neod.*widen: true/s);
 		expect(gateway.routes().find((r) => r.id === side.id)?.auth).toBe("neo");
+		// what the panel's switch sends: the password is asked first, and the retry opens it
+		const asked = { routeId: side.id, auth: "none" as const, widen: true };
+		await expect(caller().desktop.services.setAuth(asked)).rejects.toThrow(
+			/Confirm with your password/,
+		);
+		confirmed = true;
+		await caller().desktop.services.setAuth(asked);
+		expect(gateway.routes().find((r) => r.id === side.id)?.auth).toBe("none");
+		expect(confirmed).toBe(false);
 	});
 
 	test("with no address behind the sign-in, or without the feature, opening one needs the session only", async () => {
@@ -595,6 +611,17 @@ describe("desktop.services.setAuth", () => {
 		features = features.filter((f) => f !== "app-login");
 		await open();
 		expect(authOfSide()).toBe("none");
+	});
+
+	test("`widen` asks for no password where no sign-in lies beside", async () => {
+		features.push("app-login");
+		const r = await stackRoute("notes", "notes", "neo");
+		await caller().desktop.services.setAuth({
+			routeId: r.id,
+			auth: "none",
+			widen: true,
+		});
+		expect(gateway.routes().find((x) => x.id === r.id)?.auth).toBe("none");
 	});
 
 	test("setting what it already is changes nothing", async () => {
