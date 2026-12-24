@@ -14,7 +14,7 @@ Open it from the Dock (or the phone's app library). It is on every host. Only th
 | Space | The Treemap, Sunburst or List of one scanned disk, folder by folder. |
 | NAS shares | The NFS shares neod mounts (add, mount, unmount, purposes, browse). Each share has a **role** (neod's share, the Home share, or none) and a **display name** under "Name and role"; the mount name never changes. Was Settings > Storage. |
 | Where things are | Every folder neod uses, in three tables by kind (yours, apps, neod): name, path (copyable), size and when it was scanned, what it is for, who uses it, and whether the backup holds it ("yes" only when nothing in it is left out, else "partly" or "no"; a folder no backup item speaks of is "not known"). System folders are marked **Fixed place**: the installer and updates expect them there, so they are not moved. This server's folder on neod's share is shown at the top; its name can be changed only while the folder is empty, and the server refuses the change otherwise. |
-| Drives | The physical drives of the host: a card each with model, device, bus, size and what may be done with it, a partition bar and a table of partitions, a **Removable** group while a USB stick or card is plugged in, and the mounted NAS shares below (read-only). Was Mounts. |
+| Drives | The physical drives of this server and of an added box: a card each with health, wear, what is written per day and how long it lasts ("Drive health" below), device, bus, size, what may be done with it, a partition bar and a table of partitions, and the mounted NAS shares below (read-only). Was Mounts. |
 | VM reserve | The share of the machines' pool that is kept free. Was on Settings > Storage. |
 
 The old addresses `/settings/storage` and `/settings/storage/<section>` (also with a query) open the matching page here, so
@@ -206,6 +206,34 @@ and a box that is switched off show their last values. No serial number is in wh
 
 A drive that warns or is failing, or that at the rate it is written to lasts less than a year, is told on Home (one item per drive)
 and on its card. Nothing is sent by e-mail or push.
+
+### On the page
+
+With more than one box the drives stand under a heading per box; with one box there is no heading. A removable drive says so on its
+card. Another box's drive has no partition table and no buttons: changes to it are made on that box. While a box does not answer
+(or is being updated) its cards show what was last read, and a banner says from when.
+
+**Health details** opens a sheet at `/disk/drives/<box>/<drive>` with a chart of what was written each day of the last 30 (the same
+numbers as a table), what the drive says about itself, the raw values and **Check now**. Home's items open the same sheet. The page
+asks the server every 60 s; the list of drives and partitions of this server is read every 5 s as before, and either one works when
+the other fails.
+
+| Number | What it is | When there is none |
+|---|---|---|
+| Wear | the drive's own figure of its expected life used | **Not reported**: many drives say nothing |
+| Total written | the drive's own count since it was made | **Written since** a date, neod's own count, when the drive has no usable figure |
+| Written per day | neod's count, the average of the full days counted (30 at most) | **Not yet** before the first full day; **Nothing** below 50 MB a day |
+| Time left | from the wear figure and the rate, else from the maker's rating you typed in | the card says why: fewer than 7 days counted, a hard disk, almost nothing written, too little wear to work from, no health data, a failing drive |
+| Temperature | the last reading | **Not reported**; **Unknown** while the box does not answer |
+
+Where the wear figure says too little and the drive has a total, the card offers **Type in the maker's rating** (the TBW figure of
+the data sheet). neod keeps it with the drive. A day that was not counted is a dash in the chart, not a zero.
+
+Home also has a **Drives** row: how many there are, or how many are failing or warned about. It is left out on a network that may
+not open the Disk app.
+
+On the mock host `NEO_MOCK_DRIVE_HEALTH` picks the situation: `healthy` (the default), `worn`, `failing`, `unused`, `nowear`,
+`twodays`, `notool` or `boxoff`; `NEO_MOCK_BOX=1` adds a second box with its drive.
 
 ## Warnings on Home
 

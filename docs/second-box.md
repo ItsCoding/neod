@@ -827,6 +827,9 @@ The screens use the quick disk test only. The full test, which takes hours, is n
 Apart from the colours above, nothing changes while there is one box, or where Settings is not allowed (the boxes are not read
 there).
 
+- **Disk > Drives.** The drives stand under a heading per box, with each box's health and writes (`docs/disk.md`, "Drive health").
+  The second box's drives are only looked at: no partitions, no buttons. While it is off its cards keep the last values and say
+  from when; **Check now** waits until it answers.
 - **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
   each box, with counts) sits beside the status filter. The sidebar names the box under each machine and, in place of the host
   capacity, shows **Free on each box** (free memory and free disk of each; a box that is not online says so and shows no numbers).
