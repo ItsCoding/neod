@@ -3,6 +3,7 @@ import {
 	AccessPolicy,
 	DEFAULT_LOGIN_POLICY,
 	type GatewayRoute,
+	type RouteUpstream,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
@@ -10,13 +11,19 @@ import type { AccessIdentity, JwtVerifier } from "../cloudflare/access-jwt.js";
 import { JwtError } from "../cloudflare/access-jwt.js";
 import type { Db } from "../db/open.js";
 import { publicHostname } from "../db/schema.js";
+import { LEADS_TO_HEADER, publicLeadsTo } from "../gateway/leads-to.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import type { GateAnswer } from "./gate.js";
 import { headersOf } from "./identity.js";
 import type { PassKeys } from "./keys.js";
 import { type Page, publicPage, renderPage } from "./pages.js";
 import { PASS_HEADER, signPass } from "./pass.js";
-import { publicAudience, publicName, targetOf } from "./public-names.js";
+import {
+	publicAudience,
+	publicName,
+	publicRouteId,
+	targetOf,
+} from "./public-names.js";
 import { publicPerson } from "./public-person.js";
 import { identityHeld } from "./settings.js";
 
@@ -30,6 +37,8 @@ export interface PublicGateDeps {
 	routes: () => GatewayRoute[];
 	/** The sign-in host: the issuer of a pass, at home and at a public address alike. */
 	loginHost: () => string | null;
+	/** Where a public name leads now (`publicUpstream`); null: it is not to be served. */
+	upstreamOf: (row: typeof publicHostname.$inferSelect) => RouteUpstream | null;
 	/** What a pass of Cloudflare for this name is checked against (`CloudflareService.accessFor`). */
 	accessFor: (
 		hostnameId: string,
@@ -109,6 +118,16 @@ export function createPublicGate(deps: PublicGateDeps): PublicGate {
 			if (!row) return refuse(publicPage("closed", host), "public-unknown", ip);
 			const no = (kind: Parameters<typeof publicPage>[0], reason: string) =>
 				refuse(publicPage(kind, host), reason, ip, row.id);
+			// The route that asks says what it was built for. A route built for anything but what is at this host now lets
+			// nobody in: nobody is named to whatever it leads to.
+			const upstream = deps.upstreamOf(row);
+			const says = headers[LEADS_TO_HEADER.toLowerCase()];
+			if (
+				!upstream ||
+				says !==
+					publicLeadsTo(publicRouteId(deps.db, deps.routes(), row), upstream)
+			)
+				return no("not-loaded", "public-not-loaded");
 			const found = await deps.accessFor(row.id);
 			if (!found) return no("unchecked", "public-unready");
 			// only the header Cloudflare adds; a cookie a browser holds is not taken

@@ -268,6 +268,9 @@ describe("the public address first, the sign-in second", () => {
 
 // ---- where the names are added and changed --------------------------------------------------------------------------
 
+/** The pass audience of the name, each time the gateway was asked to write again. */
+let reapplied: (string | null | undefined)[] = [];
+
 describe("the public names of the Cloudflare service", () => {
 	let fake: FakeCloudflare;
 	let svc: CloudflareService;
@@ -281,12 +284,16 @@ describe("the public names of the Cloudflare service", () => {
 		const stacks = [
 			{ id: STACK, name: "music", autoDeploy: { mode: "manual" } },
 		];
+		reapplied = [];
 		const options: CloudflareServiceOptions = {
 			db,
 			secrets,
 			clock: () => 1_800_000_000_000,
 			gateway: { names: () => ({ base: BASE, sub: "lab" }), routes: () => [] },
 			refreshTunnel: async () => {},
+			reapply: async () => {
+				reapplied.push(db.select().from(appPublic).get()?.passAudience);
+			},
 			api: fake.api,
 			certsUrl: fake.certs,
 			caddyPort: 8444,
@@ -372,6 +379,8 @@ describe("the public names of the Cloudflare service", () => {
 		expect(told.tellApp).toBe(true);
 		const first = kept()?.passAudience;
 		expect(first).toBeTruthy();
+		// the gateway writes its configuration again once the name has its id
+		expect(reapplied).toEqual([first]);
 		// the access rules change: the same app, the same passes
 		await svc.updateHostname({
 			id: added.id,

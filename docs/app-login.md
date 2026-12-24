@@ -222,6 +222,10 @@ for exactly this address (the header `Cf-Access-Jwt-Assertion`), signed with the
 otherwise. It also refuses while it cannot read those keys or the Access application of the address; the overview says so
 for the latter.
 
+As at home, a public name lets somebody through only when the gateway's configuration is up to date for it. After a change
+to where it leads or to the id its passes are made for, it answers "Try again in a moment" until the gateway has loaded
+the change. A change made with the command line is loaded within a minute.
+
 - **Who is let in, and as what.** Whoever Cloudflare lets in. An e-mail address that neod knows names that person, one it
   does not know names itself, and everybody there is in the group `external`, you too: only Cloudflare checked who it is.
   A person switched off or removed in neod is refused, by their e-mail address.

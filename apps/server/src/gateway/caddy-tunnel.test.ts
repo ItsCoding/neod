@@ -9,6 +9,7 @@ import {
 	type CaddyTunnelInput,
 } from "./caddy-config.js";
 import { OTHER_SPELLINGS } from "./identity-headers.js";
+import { publicLeadsTo } from "./leads-to.js";
 import { assertNoPlaceholders, CADDY_PLACEHOLDERS } from "./placeholders.js";
 
 // 3.8: the `tunnel` server of the Caddy configuration. The golden file pins the whole output.
@@ -121,6 +122,42 @@ describe("the tunnel server", () => {
 			handler: "static_response",
 			status_code: 404,
 		});
+	});
+
+	test("a checked public name says to neod what its route was built for", () => {
+		const upstream = {
+			host: "172.30.1.2",
+			port: 8080,
+			scheme: "http" as const,
+			tlsInsecure: false,
+		};
+		const checked: CaddyInput = {
+			...base,
+			appLogin: { socket: "/run/neo/app-login.sock" },
+			tunnel: {
+				...tunnel,
+				routes: [
+					{
+						host: "blog.example.net",
+						to: { kind: "upstream", upstream },
+						pathPrefix: null,
+						cloudflareAccess: true,
+						check: { tellApp: false },
+					},
+				],
+			},
+		};
+		const config = (input: CaddyInput) =>
+			JSON.stringify(serversOf(buildCaddyConfig(input)).tunnel);
+		expect(
+			config({ ...checked, publicIdOf: (host) => `id-of-${host}` }),
+		).toContain(
+			`"X-Neo-Leads-To":["${publicLeadsTo("id-of-blog.example.net", upstream)}"]`,
+		);
+		// without an id to say, whatever a visitor sent under the name is taken off the question
+		const without = config(checked);
+		expect(without).not.toContain('"X-Neo-Leads-To":[');
+		expect(without).toContain('"delete":["X-Neo-Leads-To"]');
 	});
 
 	test("the internal server never serves a public name and the tunnel never an internal one", () => {

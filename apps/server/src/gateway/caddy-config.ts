@@ -24,7 +24,7 @@ import {
 	sleepServerLogs,
 } from "./caddy-sleep.js";
 import { stripIdentity } from "./identity-headers.js";
-import { LEADS_TO_HEADER, leadsTo } from "./leads-to.js";
+import { LEADS_TO_HEADER, leadsTo, publicLeadsTo } from "./leads-to.js";
 import {
 	AUTH_DOWN,
 	authDownExpression,
@@ -124,6 +124,8 @@ export interface CaddyInput {
 	 * that asks neod then says what it was built for (`leads-to.ts`).
 	 */
 	audienceOf?: (route: GatewayRoute) => string | null;
+	/** The same for a checked public name of the tunnel: the id its route is built for. */
+	publicIdOf?: (host: string) => string;
 	issuer: "acme" | "internal";
 	acmeCa: "production" | "staging";
 	/** The file the DNS token is read from (`{file.<path>}`); only the path is in the configuration. */
@@ -718,7 +720,11 @@ const CLOSED = {
  * of neod's is taken off the request once more and written from the answer. Every other answer, and a listener that is
  * down or hangs, ends there.
  */
-function publicCheck(svcAuthSocket: string): Record<string, unknown>[] {
+function publicCheck(
+	svcAuthSocket: string,
+	/** What this route was built for (`leads-to.ts`); null: the header is taken off the question. */
+	leads: string | null,
+): Record<string, unknown>[] {
 	return [
 		stripIdentity({ cloudflareAccess: true }),
 		keepNames(PUBLIC_COPIED_HEADERS),
@@ -727,10 +733,15 @@ function publicCheck(svcAuthSocket: string): Record<string, unknown>[] {
 			request: { delete: ["Cf-Access-Authenticated-User-Email"] },
 		},
 		{
-			...svcAuthProxy(svcAuthSocket, {
-				"X-Forwarded-Method": ["{http.request.method}"],
-				"X-Neo-Uri": ["{http.request.uri}"],
-			}),
+			...svcAuthProxy(
+				svcAuthSocket,
+				{
+					"X-Forwarded-Method": ["{http.request.method}"],
+					"X-Neo-Uri": ["{http.request.uri}"],
+					...(leads ? { [LEADS_TO_HEADER]: [leads] } : {}),
+				},
+				leads ? [] : [LEADS_TO_HEADER],
+			),
 			rewrite: { method: "GET", uri: PUBLIC_CHECK_PATH },
 			handle_response: [
 				{
@@ -758,6 +769,7 @@ function tunnelServer(
 	signIn: boolean,
 	svcAuthSocket: string,
 	sleep?: SleepInput,
+	publicIdOf?: CaddyInput["publicIdOf"],
 ): Record<string, unknown> {
 	mustBe(
 		Number.isInteger(tunnel.port) && tunnel.port >= 1 && tunnel.port <= 65535,
@@ -850,7 +862,12 @@ function tunnelServer(
 				match,
 				handle: [
 					...(asked
-						? publicCheck(svcAuthSocket)
+						? publicCheck(
+								svcAuthSocket,
+								publicIdOf && r.to.kind === "upstream"
+									? publicLeadsTo(publicIdOf(r.host), r.to.upstream)
+									: null,
+							)
 						: // the panel's public name is the only one that leads to neod with neod's own page behind it
 							[
 								stripIdentity({
@@ -1117,6 +1134,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 			input.appLogin !== undefined,
 			svcAuthSocket,
 			sleep,
+			input.publicIdOf,
 		);
 	if (sleep)
 		servers.sleep_heartbeat = sleepHeartbeatServer(sleep.heartbeatSocket);

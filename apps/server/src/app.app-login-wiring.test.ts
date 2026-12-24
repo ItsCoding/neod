@@ -15,7 +15,14 @@ import { addStack } from "./app-login/test-harness.js";
 import { createAuth } from "./auth/sessions.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
-import { appPassKey, owner, setting } from "./db/schema.js";
+import {
+	appPassKey,
+	owner,
+	publicHostname,
+	setting,
+	stack,
+	stackIp,
+} from "./db/schema.js";
 import { RouteStore } from "./gateway/routes.js";
 
 // `createApp` with the feature `app-login` and without the desktop: the two sockets, the panel's side of the hop, the
@@ -48,7 +55,7 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-async function start(features: string[]) {
+async function start(features: string[], beforeApp?: () => void) {
 	db.insert(setting)
 		.values({
 			key: "gateway",
@@ -91,6 +98,7 @@ async function start(features: string[]) {
 			enabled: true,
 		},
 	);
+	beforeApp?.();
 	app = await createApp({
 		db,
 		auth: createAuth(db, { now: () => T0 }),
@@ -337,6 +345,96 @@ describe("with the feature app-login and no desktop", () => {
 		});
 		expect(answer.status).toBe(403);
 		expect(answer.body).toContain("This app was not opened");
+	}, 30_000);
+
+	test("a public name is let through only by a route built for where it leads", async () => {
+		const hostname = "music.example.com";
+		const upstream = {
+			host: "172.30.1.2",
+			port: 80,
+			scheme: "http" as const,
+			tlsInsecure: false,
+		};
+		// stacks as the stack store reads them
+		const readable = {
+			autoDeploy: { mode: "manual", pollMinutes: 5 },
+			hooks: { pre: "", post: "" },
+		} as unknown as Partial<typeof stack.$inferInsert>;
+		db.insert(stack)
+			.values({
+				id: "music",
+				name: "music",
+				sourceKind: "inline",
+				source: { kind: "inline" },
+				tags: [],
+				autoDeploy: {},
+				restartPolicy: "unless-stopped",
+				hooks: {},
+				limits: {},
+				createdAt: 1,
+				updatedAt: 1,
+			} as unknown as typeof stack.$inferInsert)
+			.run();
+		db.insert(stackIp)
+			.values({ stackId: "music", service: "web", ip: upstream.host })
+			.run();
+		db.insert(publicHostname)
+			.values({
+				id: "h1",
+				kind: "stack",
+				stackId: "music",
+				hostname,
+				zone: "example.com",
+				service: "web",
+				port: upstream.port,
+				access: { mode: "access", emails: ["sam@example.com"] },
+				createdAt: 1,
+			})
+			.run();
+		// what the Cloudflare side hands the gateway for the tunnel
+		db.insert(setting)
+			.values({
+				key: "gateway.tunnel",
+				value: {
+					input: {
+						port: 8444,
+						ingressPort: 8091,
+						hooksHostname: null,
+						panelHostname: null,
+						routes: [
+							{
+								host: hostname,
+								to: { kind: "upstream", upstream },
+								pathPrefix: null,
+								cloudflareAccess: true,
+								check: { tellApp: false },
+							},
+						],
+					},
+				},
+				updatedAt: T0,
+			})
+			.run();
+		await start(["home", "docker", "gateway", "app-login"], () =>
+			db.update(stack).set(readable).run(),
+		);
+		await loadedRoutes();
+		const caddy = host.caddy as MockCaddy;
+		const says = /"X-Neo-Leads-To":\["([^"]+)"\]/.exec(
+			JSON.stringify(((await caddy.config()) as any).apps.http.servers.tunnel),
+		)?.[1] as string;
+		expect(says).toMatch(/^h1\./);
+		const ask = () =>
+			via(check, "/check/public", {
+				"x-neo-listener": "svc-auth",
+				"x-forwarded-host": hostname,
+				"x-forwarded-for": "203.0.113.5",
+				"x-neo-leads-to": says,
+			});
+		// past the hold, to the next question: Cloudflare is not set up here
+		expect((await ask()).status).toBe(403);
+		db.update(publicHostname).set({ port: 81 }).run();
+		expect((await ask()).status).toBe(503);
 	}, 30_000);
 
 	test("/oidc is a 404", async () => {

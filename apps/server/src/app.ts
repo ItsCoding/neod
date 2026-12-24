@@ -66,6 +66,7 @@ import { createTokenService } from "./api-tokens/service.js";
 import { appLoginAttention } from "./app-login/attention.js";
 import { storedClient } from "./app-login/clients.js";
 import { createPassKeys } from "./app-login/keys.js";
+import { publicRouteIdAt } from "./app-login/public-names.js";
 import { createAppLogin } from "./app-login/wiring.js";
 import { startIdleSweep } from "./apps/idle.js";
 import { createAppOffload, startOffloadSweep } from "./apps/offload.js";
@@ -1598,6 +1599,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					audienceOf: config.features.includes("app-login")
 						? (route) => storedClient(deps.db, route.owner)?.id ?? null
 						: undefined,
+					publicIdOf: config.features.includes("app-login")
+						? (host, routes) => publicRouteIdAt(deps.db, routes, host)
+						: undefined,
 					// the sign-in host, only while the feature is on
 					appLoginSocket: config.features.includes("app-login")
 						? deps.appLogin?.socket
@@ -1910,6 +1914,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			gateway,
 			refreshTunnel: () => published.refreshTunnel(),
+			reapply: async () => gateway?.apply(),
 			api: deps.gateway?.cloudflare?.api ?? CLOUDFLARE_API,
 			certsUrl: deps.cloudflare?.accessCerts,
 			caddyPort: deps.cloudflare?.caddyPort ?? tunnelPort,
@@ -2331,6 +2336,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					network: networkOfHeaders,
 					passKeys,
 					accessFor: async (id) => (await cloudflareRef?.accessFor(id)) ?? null,
+					upstreamOf: (row) => publishing?.publicUpstream(row) ?? null,
 				})
 			: undefined;
 		if (appLogin) {

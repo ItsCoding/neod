@@ -1,5 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { DEFAULT_LOGIN_POLICY, type GatewayRoute } from "@neo/shared";
+import {
+	DEFAULT_LOGIN_POLICY,
+	type GatewayRoute,
+	type RouteUpstream,
+} from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -24,11 +28,13 @@ import {
 } from "../db/schema.js";
 import { createServiceAuthApp } from "../desktop/listener.js";
 import { SVC_AUTH_LISTENER } from "../gateway/caddy-config.js";
+import { publicLeadsTo } from "../gateway/leads-to.js";
 import { SecretStore } from "../secrets/store.js";
 import { saveClient } from "./clients.js";
 import { createPassKeys, type PassKeys } from "./keys.js";
 import { PASS_TYPE } from "./pass.js";
 import { createPublicGate } from "./public-gate.js";
+import { publicRouteId } from "./public-names.js";
 
 const TOKEN = "cf_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
 const BASE = "example.test";
@@ -130,7 +136,30 @@ const gate = (over: { passKeys?: PassKeys } = {}) =>
 		routes: () => routes,
 		loginHost: () => `login.lab.${BASE}`,
 		accessFor: async (id) => (await cloudflare?.accessFor(id)) ?? null,
+		upstreamOf,
 	});
+
+/** Where a name leads now. */
+const upstreamOf = (
+	row: typeof publicHostname.$inferSelect,
+): RouteUpstream => ({
+	host: "172.30.0.2",
+	port: row.port ?? 0,
+	scheme: "http",
+	tlsInsecure: false,
+});
+
+/** What a route for this name says of itself, written now. */
+const saysAt = (host: string): string => {
+	const row = db
+		.select()
+		.from(publicHostname)
+		.where(eq(publicHostname.hostname, host))
+		.get();
+	return row
+		? publicLeadsTo(publicRouteId(db, routes, row), upstreamOf(row))
+		: "";
+};
 
 const pass = (input: Partial<IssueJwtInput> = {}) =>
 	fake.issueJwt({ aud, email: "sam@example.com", ...input });
@@ -139,7 +168,12 @@ const ask = (
 	headers: Record<string, string | string[]> = {},
 	host = HOST,
 	on = gate(),
-) => on.check({ headers, host, ip: "203.0.113.5" });
+) =>
+	on.check({
+		headers: { "x-neo-leads-to": saysAt(host), ...headers },
+		host,
+		ip: "203.0.113.5",
+	});
 
 const withPass = (input: Partial<IssueJwtInput> = {}) => ({
 	"cf-access-jwt-assertion": pass(input),
@@ -305,6 +339,89 @@ describe("what is refused", () => {
 	});
 });
 
+describe("a route that was built for something else", () => {
+	/** A 503 that names nobody and says nothing about the server. */
+	const held = async (answer: Awaited<ReturnType<typeof ask>>) => {
+		expect(answer.status).toBe(503);
+		expect(Object.keys(answer.headers)).toEqual(["content-type"]);
+		expect(answer.body).toContain("Try again in a moment.");
+	};
+
+	test("lets nobody in once the name leads elsewhere, until it is written again", async () => {
+		const built = saysAt(HOST);
+		db.update(publicHostname).set({ port: 9090 }).run();
+		await held(await ask({ ...withPass(), "x-neo-leads-to": built }));
+		expect((await ask(withPass())).status).toBe(204);
+		// and back: it leads where the old route does, which is what that route dials
+		db.update(publicHostname).set({ port: 8080 }).run();
+		expect((await ask({ ...withPass(), "x-neo-leads-to": built })).status).toBe(
+			204,
+		);
+	});
+
+	test("lets nobody in when it was built for another id", async () => {
+		const built = saysAt(HOST);
+		// an address at home for the same service and port: the name's passes are made for its id from now on
+		db.insert(stackExposure)
+			.values({
+				id: "music-home",
+				stackId: STACK,
+				label: "music",
+				service: "web",
+				port: 8080,
+				access: { kind: "any" },
+				auth: "login",
+				updatedAt: 1,
+			})
+			.run();
+		saveClient(
+			db,
+			1,
+			{ kind: "stack", id: STACK, slot: "music-home" },
+			{
+				name: "Music",
+				policy: DEFAULT_LOGIN_POLICY,
+				enabled: true,
+			},
+		);
+		await held(await ask({ ...withPass(), "x-neo-leads-to": built }));
+		expect((await ask(withPass())).status).toBe(204);
+	});
+
+	test("lets nobody in without the header, with two, or with one neod never wrote", async () => {
+		const built = saysAt(HOST);
+		for (const says of [undefined, "", `${built}, ${built}`, "else.0"]) {
+			await held(
+				await gate().check({
+					headers: {
+						...withPass(),
+						...(says === undefined ? {} : { "x-neo-leads-to": says }),
+					},
+					host: HOST,
+					ip: "203.0.113.5",
+				}),
+			);
+		}
+	});
+
+	test("lets nobody in while the name is not to be served", async () => {
+		const answer = await createPublicGate({
+			db,
+			clock: () => now,
+			passKeys: keys,
+			routes: () => routes,
+			loginHost: () => `login.lab.${BASE}`,
+			accessFor: async (id) => (await cloudflare?.accessFor(id)) ?? null,
+			upstreamOf: () => null,
+		}).check({
+			headers: { ...withPass(), "x-neo-leads-to": saysAt(HOST) },
+			host: HOST,
+			ip: "203.0.113.5",
+		});
+		await held(answer);
+	});
+});
+
 describe("what passes", () => {
 	test("with the pass and the e-mail, and nothing else where the app is not told", async () => {
 		const headers = withPass();
@@ -466,6 +583,7 @@ describe("the listener", () => {
 		const answer = await get({
 			"x-neo-listener": SVC_AUTH_LISTENER,
 			"x-forwarded-host": HOST,
+			"x-neo-leads-to": saysAt(HOST),
 			...withPass(),
 		});
 		expect(answer.statusCode).toBe(204);

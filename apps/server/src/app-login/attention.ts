@@ -1,4 +1,8 @@
-import type { AttentionItem, GatewayRoute } from "@neo/shared";
+import {
+	AccessPolicy,
+	type AttentionItem,
+	type GatewayRoute,
+} from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { publicHostname, stack } from "../db/schema.js";
@@ -47,6 +51,22 @@ function publicItems(db: Db, unreadable: readonly string[]): AttentionItem[] {
 		});
 }
 
+/** Whether neod is asked about any public name: one of a stack or a machine behind Cloudflare Access. */
+const checkedPublicName = (db: Db): boolean =>
+	db
+		.select()
+		.from(publicHostname)
+		.where(eq(publicHostname.enabled, true))
+		.all()
+		.some((row) => {
+			const access = AccessPolicy.safeParse(row.access);
+			return (
+				(row.kind === "stack" || row.kind === "machine") &&
+				access.success &&
+				access.data.mode === "access"
+			);
+		});
+
 /**
  * The overview: the apps that are to be told who signed in and are held back, that the pass cannot be signed
  * (`passUsable`, `PassKeys.usable`), that the gateway did not load its configuration (`gatewayFailed`), which keeps
@@ -73,13 +93,16 @@ export function appLoginAttention(
 				"neod cannot open the key that signs it. If secret.key is missing, on the server: sudo neo secrets recover, then sudo systemctl restart neo. Make a new key only if this notice stays: sudo neo app-login rotate-key --now.",
 			href: null,
 		});
-	if (gatewayFailed && routes.some((r) => r.auth === "login"))
+	if (
+		gatewayFailed &&
+		(routes.some((r) => r.auth === "login") || checkedPublicName(db))
+	)
 		items.push({
 			id: "app-login-gateway",
 			level: "warn",
 			title: "The gateway did not load its configuration",
 			detail:
-				"An address with sign-in where something changed is not opened until it has. neod tries again every minute. Look at the gateway in Settings > Network.",
+				"An address with sign-in, or a public name behind Cloudflare Access, is not opened where something changed until it has. neod tries again every minute. Look at the gateway in Settings > Network.",
 			href: null,
 		});
 	for (const route of routes) {

@@ -262,6 +262,8 @@ export interface GatewayDeps {
 	appLoginSocket?: string;
 	/** The id the passes of an address are made for, for what each route says of itself (`leads-to.ts`). */
 	audienceOf?: (route: GatewayRoute) => string | null;
+	/** The same for the tunnel's checked public names, by host; `routes` are the addresses at home. */
+	publicIdOf?: (host: string, routes: readonly GatewayRoute[]) => string;
 	/** Stacks with Sleep when idle, read on every apply (`sleep/service.ts`). */
 	sleep?: () => SleepInput | undefined;
 	/** Published panel origins that may frame a desktop-only app (same site only; the caller filters). Read on every apply. */
@@ -857,6 +859,7 @@ export class Gateway implements GatewayService {
 			// A route whose upstream no longer passes its owner's policy is left out (and reported), not served.
 			const all = this.store.list();
 			this.disabled = this.evaluateApps(all);
+			const publicIdOf = this.deps.publicIdOf;
 			const config = buildCaddyConfig({
 				names: settings.names,
 				listen: { lan: listen.lan, tailscale: listen.tailscale },
@@ -864,6 +867,9 @@ export class Gateway implements GatewayService {
 				panelPort: this.deps.panelPort,
 				routes: all.filter((r) => !this.disabled.has(r.id)),
 				...(this.deps.audienceOf ? { audienceOf: this.deps.audienceOf } : {}),
+				...(publicIdOf
+					? { publicIdOf: (host: string) => publicIdOf(host, all) }
+					: {}),
 				svcAuthSocket: this.deps.svcAuthSocket,
 				...(this.deps.appLoginSocket
 					? { appLogin: { socket: this.deps.appLoginSocket } }
@@ -1269,8 +1275,10 @@ export class Gateway implements GatewayService {
 
 	private async checkAddresses(): Promise<void> {
 		if (!this.names()) return;
-		// a load that failed is tried again here: what changed stays closed until Caddy has the configuration
-		if (this.applyFailed()) await this.apply();
+		// A load that failed is tried again here: what changed stays closed until Caddy has the configuration. What a route
+		// was built for can also change with nothing to tell the gateway (the command line, a public name's passes), so
+		// while routes say it the configuration is compared each time; apply() loads only what differs.
+		if (this.applyFailed() || this.deps.audienceOf) await this.apply();
 		if (!this.applied) return;
 		const now = await this.listen();
 		const before = this.applied;

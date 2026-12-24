@@ -108,6 +108,8 @@ export interface CloudflareServiceOptions {
 		| undefined;
 	/** The tunnel server's input is rebuilt from `public_hostname` and handed to Caddy. */
 	refreshTunnel: () => Promise<void>;
+	/** Writes the gateway's configuration again, for what changed without changing the tunnel's routes. */
+	reapply?: () => Promise<unknown>;
 	/** `NEO_CLOUDFLARE_API`. */
 	api: string;
 	/** `NEO_CLOUDFLARE_ACCESS_CERTS`: the caller passes it only when `api` is not Cloudflare's own. */
@@ -1420,6 +1422,8 @@ export class CloudflareService {
 					...tell,
 					...(renewed ? { passAudience: renewed } : {}),
 				});
+				// the name's route says which id it was built for, and this may have given it its first one
+				await this.o.reapply?.();
 				if (tell.tellApp !== before.tellApp)
 					this.o.audit(
 						`app-login.public.changed ${tell.tellApp ? "on" : "off"}`,

@@ -59,6 +59,7 @@ import {
 import {
 	type MachineTargetRow,
 	machineUpstream,
+	publicUpstream,
 	tunnelInput,
 } from "./tunnel-input.js";
 import { RouteVerifier } from "./verify.js";
@@ -315,6 +316,20 @@ export class Publishing {
 		} catch (error) {
 			this.d.onError(error);
 		}
+	}
+
+	/** Where a public name leads now (`publicUpstream`), for the check of a public address. */
+	publicUpstream(
+		row: typeof publicHostname.$inferSelect,
+	): RouteUpstream | null {
+		return publicUpstream(
+			{
+				store: this.d.stacks.store,
+				ipam: this.d.ipam,
+				machineRoute: (target) => this.machineRoute(target),
+			},
+			row,
+		);
 	}
 
 	/**

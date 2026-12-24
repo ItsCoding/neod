@@ -94,10 +94,11 @@ export const networkPage = (
  * setting, and not why somebody is blocked.
  */
 export const publicPage = (
-	kind: "closed" | "unchecked" | "blocked" | "nobody" | "held",
+	kind: "closed" | "unchecked" | "blocked" | "nobody" | "held" | "not-loaded",
 	host: string,
 ): Page => ({
-	status: 403,
+	// a change the gateway has not taken yet ends by itself
+	status: kind === "not-loaded" ? 503 : 403,
 	title:
 		kind === "blocked" || kind === "nobody"
 			? "You can’t open this app"
@@ -116,6 +117,7 @@ export const publicPage = (
 			"This app needs to know who you are, and your sign-in names no e-mail address.",
 		],
 		held: ["Its owner can see why in neod."],
+		"not-loaded": ["Try again in a moment."],
 	}[kind],
 });
 

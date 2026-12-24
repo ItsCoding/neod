@@ -85,6 +85,18 @@ describe("public addresses in the overview", () => {
 		]);
 	});
 
+	test("says that the gateway did not load while neod is asked about a public name", () => {
+		const w = world();
+		expect(appLoginAttention(w.db, [], true, true)).toEqual([
+			expect.objectContaining({ id: "app-login-gateway", level: "warn" }),
+		]);
+		w.db
+			.update(publicHostname)
+			.set({ access: { mode: "public" } })
+			.run();
+		expect(appLoginAttention(w.db, [], true, true)).toEqual([]);
+	});
+
 	test("nothing for a name that is switched off or public", () => {
 		const w = world(9000);
 		w.tell();

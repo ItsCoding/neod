@@ -30,6 +30,8 @@ export function createAppLogin(
 	deps: AppLoginDeps & {
 		/** Absent: no public address can be checked, and each is refused. */
 		accessFor?: PublicGateDeps["accessFor"];
+		/** Absent: where a public name leads is not known, and each is refused. */
+		upstreamOf?: PublicGateDeps["upstreamOf"];
 	},
 ): AppLogin {
 	const state = createState(deps);
@@ -42,6 +44,7 @@ export function createAppLogin(
 			routes: deps.routes,
 			loginHost: state.loginHost,
 			accessFor: deps.accessFor ?? (async () => null),
+			upstreamOf: deps.upstreamOf ?? (() => null),
 		}),
 		signIn: () => createSignInApp(state),
 		panel: (app, networkOf) => registerPanelHop(app, state, networkOf),

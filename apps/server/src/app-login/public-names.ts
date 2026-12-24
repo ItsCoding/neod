@@ -1,7 +1,7 @@
 import type { GatewayRoute, RouteOwner } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { appPublic, stackExposure } from "../db/schema.js";
+import { appPublic, publicHostname, stackExposure } from "../db/schema.js";
 import { clientOf } from "./clients.js";
 
 // What neod keeps about a public name behind Cloudflare Access (table `app_public`), and the audience of the Access
@@ -89,6 +89,29 @@ export function publicAudience(
 		if (home) return home.id;
 	}
 	return publicName(db, name.id).passAudience;
+}
+
+/** The id a public name's route is built for: that of its passes, or the name's own row where it never had one. */
+export const publicRouteId = (
+	db: Db,
+	routes: readonly GatewayRoute[],
+	name: PublicTarget,
+): string => publicAudience(db, routes, name) ?? name.id;
+
+/** The same for the name at this host, for the configuration that is being written. */
+export function publicRouteIdAt(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	host: string,
+): string {
+	const row = db
+		.select()
+		.from(publicHostname)
+		.where(
+			and(eq(publicHostname.hostname, host), eq(publicHostname.enabled, true)),
+		)
+		.get();
+	return row ? publicRouteId(db, routes, row) : "";
 }
 
 export interface AccessAudiencesOptions {

@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { RouteUpstream } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { createLocalJWKSet, jwtVerify } from "jose";
@@ -36,6 +37,7 @@ import { DEFAULT_TOKEN_FILE } from "../gateway/placeholders.js";
 import { SecretStore } from "../secrets/store.js";
 import { createPassKeys, type PassKeys } from "./keys.js";
 import { createPublicGate } from "./public-gate.js";
+import { publicRouteIdAt } from "./public-names.js";
 
 // A public address behind Cloudflare Access on a real Caddy, asked about by neod's own check: what reaches the app is
 // what neod answered, and nothing else. neod and the app run in this process, Caddy in the target; the keys are those of
@@ -67,6 +69,14 @@ function relay(address: string, to: () => NetConnectOpts): Promise<NetServer> {
 	);
 }
 
+/** Where the route Caddy is given leads. */
+const BUILT: RouteUpstream = {
+	host: "127.0.0.1",
+	port: APP_PORT,
+	scheme: "http",
+	tlsInsecure: false,
+};
+
 describe.skipIf(skipRealHost)(
 	"a public address behind Access, on a real Caddy",
 	() => {
@@ -75,6 +85,7 @@ describe.skipIf(skipRealHost)(
 		let db: Db;
 		let svc: CloudflareService;
 		let keys: PassKeys;
+		let serving: RouteUpstream;
 		let check: FastifyInstance;
 		let checkRelay = "";
 		let aud = "";
@@ -274,6 +285,7 @@ describe.skipIf(skipRealHost)(
 					passKeys: keys,
 					routes: () => [],
 					loginHost: () => `login.lab.${BASE}`,
+					upstreamOf: () => serving,
 					accessFor: (id) => svc.accessFor(id),
 				}),
 			});
@@ -302,6 +314,8 @@ describe.skipIf(skipRealHost)(
 				host: "127.0.0.1",
 			}));
 
+			// the id the name's route is built for is the one its passes have
+			tell(false);
 			const config = buildCaddyConfig({
 				names: { base: BASE, sub: "lab" },
 				listen: { lan: "127.0.0.1", tailscale: null },
@@ -314,6 +328,7 @@ describe.skipIf(skipRealHost)(
 				storageRoot: `${DIR}/data`,
 				svcAuthSocket: `${DIR}/check.sock`,
 				appLogin: { socket: `${DIR}/login.sock` },
+				publicIdOf: (host) => publicRouteIdAt(db, [], host),
 				tunnel: {
 					port: TUNNEL_PORT,
 					ingressPort: 9999,
@@ -322,15 +337,7 @@ describe.skipIf(skipRealHost)(
 					routes: [
 						{
 							host: HOST,
-							to: {
-								kind: "upstream",
-								upstream: {
-									host: "127.0.0.1",
-									port: APP_PORT,
-									scheme: "http",
-									tlsInsecure: false,
-								},
-							},
+							to: { kind: "upstream", upstream: BUILT },
 							pathPrefix: null,
 							cloudflareAccess: true,
 							check: { tellApp: false },
@@ -381,6 +388,7 @@ describe.skipIf(skipRealHost)(
 		}, 60_000);
 
 		beforeEach(() => {
+			serving = BUILT;
 			tell(false);
 			reached.length = 0;
 		});
@@ -400,6 +408,25 @@ describe.skipIf(skipRealHost)(
 			const twice = await visit([jwt(token), jwt(pass())]);
 			expect(twice.status).toBe(403);
 			expect(reached).toHaveLength(1);
+		});
+
+		it("a name that leads elsewhere than the route was built for reaches nothing", async () => {
+			const token = pass();
+			// (whatever a visitor says for the route, also naming it as a header of this connection only)
+			const claimed = await visit([
+				jwt(token),
+				"X-Neo-Leads-To: something",
+				"Connection: X-Neo-Leads-To",
+			]);
+			expect(claimed.status).toBe(200);
+			serving = { ...BUILT, port: APP_PORT + 1 };
+			reached.length = 0;
+			const held = await visit([jwt(token)]);
+			expect(held.status).toBe(503);
+			expect(held.text).toContain("Try again in a moment.");
+			expect(reached).toEqual([]);
+			serving = BUILT;
+			expect((await visit([jwt(token)])).status).toBe(200);
 		});
 
 		it("a refusal is what the check wrote and the app is not asked", async () => {

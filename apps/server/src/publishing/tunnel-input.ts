@@ -105,6 +105,33 @@ function askedAbout(db: Db, row: typeof publicHostname.$inferSelect) {
 		: {};
 }
 
+/**
+ * Where the public name of a stack or a machine leads now, or null while it cannot be served. The tunnel's routes are built
+ * from this, and the check of a public address holds what a route says of itself against it.
+ */
+export function publicUpstream(
+	d: Pick<TunnelInputDeps, "store" | "ipam" | "machineRoute">,
+	row: typeof publicHostname.$inferSelect,
+): RouteUpstream | null {
+	if (row.kind === "stack" && row.stackId && row.service && row.port) {
+		const held = d.ipam
+			.forStack(row.stackId)
+			.find((a) => a.service === row.service);
+		// a stack that was never deployed has no address yet: its name is added once it has
+		if (!d.store.byId(row.stackId) || !held) return null;
+		return {
+			host: held.ip,
+			port: row.port,
+			scheme: "http",
+			tlsInsecure: false,
+		};
+	}
+	if (row.kind !== "machine" || !row.machineId) return null;
+	// The name stores its own target (pinned when it was saved): a web address of the machine plays no part.
+	const upstream = d.machineRoute({ ...row, machineId: row.machineId });
+	return upstream && machineTunnelUpstreamOk(upstream) ? upstream : null;
+}
+
 export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 	const rows = d.db
 		.select()
@@ -144,31 +171,9 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 				pathPrefix: null,
 				...access,
 			});
-		} else if (row.kind === "stack" && row.stackId && row.service && row.port) {
-			const held = d.ipam
-				.forStack(row.stackId)
-				.find((a) => a.service === row.service);
-			// a stack that was never deployed has no address yet: its name is added once it has
-			if (!d.store.byId(row.stackId) || !held) continue;
-			routes.push({
-				host: row.hostname,
-				to: {
-					kind: "upstream",
-					upstream: {
-						host: held.ip,
-						port: row.port,
-						scheme: "http",
-						tlsInsecure: false,
-					},
-				},
-				pathPrefix: null,
-				...access,
-				...askedAbout(d.db, row),
-			});
-		} else if (row.kind === "machine" && row.machineId) {
-			// The name stores its own target (pinned when it was saved): a web address of the machine plays no part.
-			const upstream = d.machineRoute({ ...row, machineId: row.machineId });
-			if (!upstream || !machineTunnelUpstreamOk(upstream)) continue;
+		} else if (row.kind === "stack" || row.kind === "machine") {
+			const upstream = publicUpstream(d, row);
+			if (!upstream) continue;
 			routes.push({
 				host: row.hostname,
 				to: { kind: "upstream", upstream },

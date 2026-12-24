@@ -1008,6 +1008,16 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		);
 	});
 
+	test("what a route says can change with nothing to tell the gateway, and is loaded by itself", async () => {
+		const ids = new Map<string, string>();
+		const { gateway } = await signIn(ids);
+		await gateway.start();
+		ids.set("notes", "audience-two");
+		await vi.waitFor(async () =>
+			expect(await says()).toContain("audience-two"),
+		);
+	});
+
 	test("after a load neod did not see confirmed, a change back is loaded again", async () => {
 		const ids = new Map<string, string>();
 		const { gateway, address } = await signIn(ids);

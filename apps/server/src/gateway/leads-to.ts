@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { GatewayRoute } from "@neo/shared";
+import type { GatewayRoute, RouteUpstream } from "@neo/shared";
 
 /** The header by which a loaded route says, on every question to neod, what it was built for. */
 export const LEADS_TO_HEADER = "X-Neo-Leads-To";
@@ -21,3 +21,9 @@ export function leadsTo(
 	]);
 	return `${audience}.${createHash("sha256").update(built).digest("hex").slice(0, 32)}`;
 }
+
+/** The same for a public name's route on the tunnel. */
+export const publicLeadsTo = (
+	audience: string,
+	upstream: RouteUpstream,
+): string => leadsTo(audience, { upstream, auth: "login" });
