@@ -100,6 +100,19 @@ export async function embedToFile({
 	};
 }
 
+/** The first `count` rows of `from` numbers each, cut to their first `to` numbers and of length 1 again. */
+export function cutRows(rows, from, to, count) {
+	const cut = new Float32Array(count * to);
+	for (let r = 0; r < count; r++) {
+		const row = rows.subarray(r * from, r * from + to);
+		const length = Math.hypot(...row);
+		row.forEach((x, i) => {
+			cut[r * to + i] = x / length;
+		});
+	}
+	return cut;
+}
+
 /** The pieces of a `pieces.jsonl` by their number, without holding their texts in memory. */
 export function openPieces(path) {
 	const file = openSync(path, "r");

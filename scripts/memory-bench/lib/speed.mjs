@@ -32,12 +32,14 @@ const spreadOf = (values) => {
 
 /**
  * Per model, from runs of `{ model, turn, values }`: each value's middle, least, most and spread (most minus least, in
- * percent of the middle), and the names of the values whose runs differ by more than 10 %.
+ * percent of the middle), and the names of the values whose runs differ by more than 10 %. A model of `models` without a
+ * run is "not measured".
  */
-export const summarise = (runs) =>
+export const summarise = (runs, models = runs.map((run) => run.model)) =>
 	Object.fromEntries(
-		[...new Set(runs.map((run) => run.model))].map((model) => {
+		[...new Set(models)].map((model) => {
 			const own = runs.filter((run) => run.model === model);
+			if (own.length === 0) return [model, "not measured"];
 			const summary = { runs: own.length, unstable: [] };
 			for (const name of Object.keys(own[0].values)) {
 				summary[name] = spreadOf(own.map((run) => run.values[name]));
@@ -47,9 +49,27 @@ export const summarise = (runs) =>
 		}),
 	);
 
+/**
+ * The model the million vectors are made with, from the models of the speed summary: the one named, or the fastest of those
+ * measured that `passed` says passed the reference check.
+ */
+export const vectorModel = (models, name, passed) => {
+	const rate = (model) => models[model]?.piecesPerSecond?.median;
+	const model =
+		name ??
+		Object.keys(models)
+			.filter((one) => rate(one) && passed(one))
+			.sort((a, b) => rate(b) - rate(a))[0];
+	if (!rate(model)) throw new Error(`no speed measured for ${model}`);
+	return { model, perSecond: rate(model) };
+};
+
 /** Of `rest` pieces still to embed, as many as `hours` allow at `perSecond`. */
-export const realNew = (rest, perSecond, hours = 5) =>
-	Math.min(rest, Math.floor(perSecond * hours * 3600));
+export const realNew = (rest, perSecond, hours = 5) => {
+	if (!(hours > 0))
+		throw new Error(`hours must be a positive number: ${hours}`);
+	return Math.min(rest, Math.floor(perSecond * hours * 3600));
+};
 
 const SPEED_PIECES = 3000;
 /** A model too slow for them all gets so many, a short sample. */

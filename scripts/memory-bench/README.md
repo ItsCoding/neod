@@ -85,14 +85,16 @@ One question is 2.5 points of all 40, 10 points of a group of 10 and 20 of a gro
 model. Three rounds, the models one after another: each embeds the same 3,000 pieces one at a time (`gemma-2` every sixth of them), answers single questions,
 is started with its file out of the page cache and in it, and has its peak memory taken. `results/speed.json` holds the middle
 of the three, the spread, and which values differ by more than 10 %; each run also stores what others used of the processors
-before and during it.
+before and during it. `MEMORY_BENCH_SPEED_MODELS` names the models to measure (default all); a left-out one is
+stored as "not measured".
 
 `vectors` writes `vectors.f32` (little-endian 32 bit floats, one row per piece in the order of `pieces.jsonl`, length 1),
 `vectors-real.u8` (1 for an embedded row, 0 for a slightly moved copy of one). The model is the one in
 `MEMORY_BENCH_VECTOR_MODEL`, or the fastest one of `speed` that passed the reference check; the vectors of the questions are in
-`eval/queries-<model>.f32`. It embeds, beside the 50,000 pieces already there, as many as 5 hours allow at the speed of the
-`speed` stage, spread over all projects and kinds, and fills up with copies; `results/vectors.json` says how many are real.
-Stopped half way, it goes on where it was. It is no measurement and may run beside other work.
+`eval/queries-<model>.f32`. It embeds, beside the pieces the quality measurement already embedded, as many as
+`MEMORY_BENCH_VECTOR_HOURS` (default 5) allow at the speed of the `speed` stage, spread over all projects and kinds, and
+fills up with copies; `results/vectors.json` says how many are real. Stopped half way, it goes on where it was; once
+finished, more hours need `vectors.f32` deleted. It is no measurement and may run beside other work.
 
 ## Sources
 

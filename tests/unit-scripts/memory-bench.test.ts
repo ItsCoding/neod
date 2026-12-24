@@ -53,9 +53,11 @@ import {
 	realNew,
 	speedSample,
 	summarise,
+	vectorModel,
 } from "../../scripts/memory-bench/lib/speed.mjs";
 import { runStage } from "../../scripts/memory-bench/lib/stage.mjs";
 import {
+	cutRows,
 	embedToFile,
 	movedCopy,
 	openPieces,
@@ -367,6 +369,8 @@ esac
 				MEMORY_BENCH_MAX_BUSY: "1000",
 				MEMORY_BENCH_VECTOR_MODEL: "",
 				MEMORY_BENCH_MODELS: "",
+				MEMORY_BENCH_SPEED_MODELS: "",
+				MEMORY_BENCH_VECTOR_HOURS: "",
 				...env,
 			},
 		});
@@ -444,6 +448,33 @@ esac
 		const line = calls().find((call) => call.startsWith("run "));
 		expect(line).toContain("--network none");
 		expect(line).toMatch(/node vectors\.mjs e5-small$/);
+	});
+	test("tells the vectors how many hours they may embed, 5 unless said", () => {
+		for (const [env, hours] of [
+			[{}, "5"],
+			[{ MEMORY_BENCH_VECTOR_HOURS: "1.5" }, "1.5"],
+		] as const) {
+			rmSync(join(dir, "docker.log"), { force: true });
+			expect(run("vectors", env).status).toBe(0);
+			const line = calls().find((call) => call.startsWith("run "));
+			expect(line).toContain(`-e MEMORY_BENCH_VECTOR_HOURS=${hours} `);
+		}
+	});
+	test("measures the speed of only the models named, when some are", () => {
+		expect(
+			run("speed", { MEMORY_BENCH_SPEED_MODELS: "e5-small granite-107m" })
+				.status,
+		).toBe(0);
+		const measured = calls()
+			.filter((call) => call.startsWith("run "))
+			.map((call) => call.split("speed.mjs ")[1] ?? "");
+		expect(measured.map((args) => args.split(" ").slice(0, 2))).toEqual([
+			...[1, 2, 3].flatMap((turn) => [
+				["e5-small", `${turn}`],
+				["granite-107m", `${turn}`],
+			]),
+			["summary"],
+		]);
 	});
 	test("measures speed in three rounds, the models one after another", () => {
 		put("data/results/speed-old.json", "{}");
@@ -902,6 +933,11 @@ describe("vector file", () => {
 		expect(cosine).toBeGreaterThan(0.95);
 		expect(cosine).toBeLessThan(0.999);
 	});
+	test("cuts rows to fewer numbers and makes them of length 1 again", () => {
+		const rows = new Float32Array([3, 4, 12, 0, 5, 9]);
+		close(cutRows(rows, 3, 2, 2), [0.6, 0.8, 0, 1]);
+		close(cutRows(rows, 3, 2, 1), [0.6, 0.8]);
+	});
 	test("reads one piece by its number", () => {
 		put(
 			"p.jsonl",
@@ -941,6 +977,27 @@ describe("speed", () => {
 		expect(summary.b.unstable).toEqual([]);
 		expect(summary.a.runs).toBe(3);
 	});
+	test("says which models were not measured", () => {
+		const summary = summarise([run("a", 1, 20)], ["a", "b"]);
+		expect(summary.a.piecesPerSecond.median).toBe(20);
+		expect(summary.b).toBe("not measured");
+	});
+	test("takes the fastest measured model that passed, or the one named", () => {
+		const models = summarise(
+			[run("a", 1, 10), run("b", 1, 30), run("c", 1, 20)],
+			["a", "b", "c", "d"],
+		);
+		const passed = (model: string) => model !== "b";
+		expect(vectorModel(models, undefined, passed)).toEqual({
+			model: "c",
+			perSecond: 20,
+		});
+		expect(vectorModel(models, "a", passed)).toEqual({
+			model: "a",
+			perSecond: 10,
+		});
+		expect(() => vectorModel(models, "d", passed)).toThrow(/no speed/);
+	});
 	test("counts the processors that others kept busy", () => {
 		const stat = (user: number, idle: number) =>
 			`cpu  ${user} 0 100 ${idle} 50 0 0 0 0 0\ncpu0 1 2 3 4\n`;
@@ -963,6 +1020,8 @@ describe("speed", () => {
 	});
 	test("embeds as many as 5 hours at the measured speed allow", () => {
 		expect(realNew(950_000, 10)).toBe(180_000);
+		expect(realNew(950_000, 10, 1.5)).toBe(54_000);
+		expect(() => realNew(950_000, 10, Number("x"))).toThrow(/hours/);
 		expect(realNew(950_000, 100)).toBe(950_000);
 	});
 });

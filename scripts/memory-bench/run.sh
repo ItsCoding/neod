@@ -18,20 +18,21 @@ stage_models() {
 	done
 	measure quality node embed-models.mjs score
 }
-# How fast and how big they are: only on a quiet machine, all models directly after each other, three rounds.
+# How fast and how big they are: only on a quiet machine, all models directly after each other, three rounds. The models of
+# MEMORY_BENCH_SPEED_MODELS, when set, and the others are stored as not measured.
 stage_speed() {
 	quiet
 	rm -f "$data"/results/speed*.json
 	for turn in 1 2 3; do
-		for model in $MODELS; do
+		for model in ${MEMORY_BENCH_SPEED_MODELS:-$MODELS}; do
 			quiet
 			measure "speed-$model-$turn" node speed.mjs "$model" "$turn" "$outside"
 		done
 	done
 	measure speed node speed.mjs summary
 }
-# One million vectors for the database measurements, of the model in MEMORY_BENCH_VECTOR_MODEL or else the fastest one. No
-# measurement: it may run beside other work, and stopped half way, it goes on where it was.
+# One million vectors for the database measurements, of the model in MEMORY_BENCH_VECTOR_MODEL or else the fastest one; as
+# many real ones beside the model's pool as MEMORY_BENCH_VECTOR_HOURS (default 5) allow. No measurement: it may run beside other work, and stopped half way, it goes on where it was.
 stage_vectors() { measure vectors node vectors.mjs ${MEMORY_BENCH_VECTOR_MODEL:+"$MEMORY_BENCH_VECTOR_MODEL"}; }
 
 MODELS="e5-small granite-107m arctic-m-v2 bekko-a25m gemma-2"
@@ -79,7 +80,7 @@ measure() {
 	# $LIMITS is a list of words.
 	# shellcheck disable=SC2086
 	$time_limit docker run --name "$container" --init $LIMITS --user "$(id -u):$(id -g)" -e HOME=/tmp -e MEMORY_BENCH_DIR=/data \
-		-v "$data:/data" "$IMAGE" "$@" || status=$?
+		-e "MEMORY_BENCH_VECTOR_HOURS=${MEMORY_BENCH_VECTOR_HOURS:-5}" -v "$data:/data" "$IMAGE" "$@" || status=$?
 	killed=$(docker inspect -f '{{.State.OOMKilled}}' "$container" 2>/dev/null) || killed=false
 	docker rm -f "$container" >/dev/null 2>&1 || true
 	if [ "$killed" = true ]; then

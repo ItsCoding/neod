@@ -1,8 +1,9 @@
 // The `vectors` stage: `vectors.f32`, one row per piece in the order of `pieces.jsonl`, for the database measurements. The
-// model is the one given (`vectors.mjs <model>`), or the fastest one of the `speed` stage. As many pieces are embedded as 5
-// hours allow at the speed measured on a quiet machine, in the order of a hash (so that every project and kind gets its
-// share); each other row is a slightly moved copy of a real one of its project. `vectors-real.u8` holds 1 for a real row, 0
-// for a copy. It is not a measurement and may run next to other work. Stopped half way, it goes on where it was.
+// model is the one given (`vectors.mjs <model>`), or the fastest one of the `speed` stage. Beside the pieces the quality
+// measurement already embedded, as many are embedded as MEMORY_BENCH_VECTOR_HOURS (default 5) allow at the speed measured
+// on a quiet machine, in the order of a hash (so that every project and kind gets its share); each other row is a slightly
+// moved copy of a real one of its project. `vectors-real.u8` holds 1 for a real row, 0 for a copy. It is not a measurement and
+// may run next to other work. Stopped half way, it goes on where it was; once finished, more hours need `vectors.f32` deleted.
 import { createHash } from "node:crypto";
 import {
 	closeSync,
@@ -10,6 +11,7 @@ import {
 	openSync,
 	readFileSync,
 	readSync,
+	renameSync,
 	writeFileSync,
 	writeSync,
 } from "node:fs";
@@ -26,8 +28,13 @@ import {
 } from "./embed-models.mjs";
 import { loadEmbedder, MODELS } from "./lib/embed.mjs";
 import { hashOrder } from "./lib/score.mjs";
-import { realNew } from "./lib/speed.mjs";
-import { embedToFile, movedCopy, openPieces } from "./lib/vector-file.mjs";
+import { realNew, vectorModel } from "./lib/speed.mjs";
+import {
+	cutRows,
+	embedToFile,
+	movedCopy,
+	openPieces,
+} from "./lib/vector-file.mjs";
 
 const NOISE = 0.2;
 
@@ -38,26 +45,21 @@ if (!data)
 const json = (path) => JSON.parse(readFileSync(path, "utf8"));
 const hashOf = (text) => createHash("sha256").update(text).digest("hex");
 
-/** The model to use and its speed on a quiet machine. The fastest is taken among those that passed the reference check. */
-const choose = (name) => {
-	const speed = json(join(data, "results", "speed.json"));
-	if (speed.failed) throw new Error("the speed stage failed; run it again");
-	const passed = (model) => {
+/** Whether a model passed its reference check in the `models` stage. */
+const passed = (model) => {
+	try {
 		const quality = json(join(data, "results", `model-${model}.json`));
 		return !quality.failed && quality.reference.passed;
-	};
-	const rate = (model) => speed.models[model].piecesPerSecond.median;
-	const model =
-		name ??
-		Object.keys(speed.models)
-			.filter(passed)
-			.reduce((a, b) => (rate(b) > rate(a) ? b : a));
-	if (!speed.models[model]) throw new Error(`no speed measured for ${model}`);
-	return { model, perSecond: rate(model) };
+	} catch {
+		return false;
+	}
 };
+const hours = Number(process.env.MEMORY_BENCH_VECTOR_HOURS || 5);
 
 const prepared = json(join(data, "results", "prepare.json"));
-const { model, perSecond } = choose(process.argv[2]);
+const speed = json(join(data, "results", "speed.json"));
+if (speed.failed) throw new Error("the speed stage failed; run it again");
+const { model, perSecond } = vectorModel(speed.models, process.argv[2], passed);
 const quality = json(join(data, "results", `model-${model}.json`));
 const { dims } = MODELS[model];
 const file = join(data, "vectors.f32");
@@ -68,7 +70,10 @@ const vectorsPrint = hashOf(
 			.join(""),
 );
 
-const result = await measureOnce("vectors", data, vectorsPrint, async () => {
+// The hours are no part of `vectorsPrint`: a run stopped half way goes on also when they were changed.
+const resultPrint = hashOf(`${vectorsPrint}${hours}`);
+
+const result = await measureOnce("vectors", data, resultPrint, async () => {
 	const total = prepared.pieces;
 	// Already embedded by the quality measurement: the pieces of the model's pool.
 	const { pieces: evalPieces } = await evalSet(data);
@@ -88,7 +93,7 @@ const result = await measureOnce("vectors", data, vectorsPrint, async () => {
 	const rest = hashOrder(
 		Array.from({ length: total }, (_, i) => i).filter((i) => !inEval.has(i)),
 	);
-	const count = realNew(rest.length, perSecond);
+	const count = realNew(rest.length, perSecond, hours);
 	const estimate = total / perSecond / 3600;
 	console.log(
 		`${model}: ${estimate.toFixed(2)} h for ${total} pieces at ${perSecond} pieces/s, ${count} to embed`,
@@ -184,6 +189,22 @@ const result = await measureOnce("vectors", data, vectorsPrint, async () => {
 	writeFileSync(join(data, "vectors-real.u8"), real);
 	embedded.finish();
 
+	// The questions' vectors as the databases need them: as long as the rows. A model measured at a longer cut stores them
+	// longer.
+	let questions = `eval/queries-${model}.f32`;
+	if (quality.dims !== dims) {
+		const stored = readFileSync(join(data, questions));
+		const all = new Float32Array(
+			stored.buffer,
+			stored.byteOffset,
+			stored.length / 4,
+		);
+		questions = `eval/queries-${model}.${dims}.f32`;
+		const cut = cutRows(all, quality.dims, dims, all.length / quality.dims);
+		writeFileSync(join(data, `${questions}.tmp`), new Uint8Array(cut.buffer));
+		renameSync(join(data, `${questions}.tmp`), join(data, questions));
+	}
+
 	/** Per project or kind: how many of its rows are real, and how many it has. */
 	const shares = (of) => {
 		const counts = {};
@@ -202,6 +223,7 @@ const result = await measureOnce("vectors", data, vectorsPrint, async () => {
 		real: total - copies,
 		copies,
 		copyNoise: NOISE,
+		hours,
 		piecesPerSecondQuiet: perSecond,
 		hoursForAll: Math.round(estimate * 100) / 100,
 		realByProject: shares(projects),
@@ -210,7 +232,7 @@ const result = await measureOnce("vectors", data, vectorsPrint, async () => {
 		longest,
 		file: "vectors.f32",
 		realFile: "vectors-real.u8",
-		queries: `eval/queries-${model}.f32`,
+		queries: questions,
 	};
 });
 console.log(result);

@@ -174,7 +174,8 @@ const summary = (data) => {
 			outsideCpusDuringMost: Math.max(
 				...runs.map((run) => run.outside.cpusDuring),
 			),
-			models: summarise(runs),
+			// A model left out of this run (MEMORY_BENCH_SPEED_MODELS) is there as "not measured".
+			models: summarise(runs, Object.keys(MODELS)),
 		};
 	});
 };
