@@ -429,6 +429,52 @@ describe("a layer that was left behind on box 2", () => {
 		await vi.waitFor(() => expect(items()).toEqual([]));
 	});
 
+	// a computer that just started may not be able to start the unit of a merge yet
+	test("a merge that fails right after a box is back is tried once more after a minute, then by the hour", async () => {
+		s = await streamRig();
+		await leftOver();
+		const merge = vi
+			.spyOn(s.th.box.vm, "endBackupSnapshot")
+			.mockRejectedValue(new NeoError("INVALID", "the disk is in use"));
+		// the minute timers are kept here and run by hand; every other timer runs as it does
+		const real = globalThis.setTimeout;
+		const minute: (() => void)[] = [];
+		vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+			run: () => void,
+			ms?: number,
+		) => {
+			if (ms !== 60_000) return real(run, ms);
+			minute.push(run);
+			return real(() => {}, 0);
+		}) as unknown as typeof setTimeout);
+		/** Merges until none was added for a while: a box that comes back says so more than once. */
+		const settled = async (): Promise<number> => {
+			for (let seen = -1; seen !== merge.mock.calls.length; ) {
+				seen = merge.mock.calls.length;
+				await new Promise((done) => real(done, 300));
+			}
+			return merge.mock.calls.length;
+		};
+		await s.rig.backups.start();
+		await s.rig.backups.recoverOverlays();
+		await settled();
+		// a look that no `resync` brought about leaves a failed merge to the hourly one
+		minute.length = 0;
+		await s.rig.backups.recoverOverlays();
+		expect(minute).toHaveLength(0);
+
+		s.th.box.setAway(true);
+		await vi.waitFor(() =>
+			expect(s?.th.box.connection.state.link).not.toBe("online"),
+		);
+		s.th.box.setAway(false);
+		await vi.waitFor(() => expect(minute).toHaveLength(1), { timeout: 10_000 });
+		const failed = await settled();
+		minute.shift()?.();
+		expect(await settled()).toBe(failed + 1);
+		expect(minute).toHaveLength(0);
+	});
+
 	test("a command the owner has to type is typed in box 2's Terminal", async () => {
 		s = await streamRig();
 		await leftOver();

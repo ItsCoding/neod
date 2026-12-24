@@ -217,7 +217,10 @@ const onBox = (box: BoxId, machine: string): string =>
 	box === "local" ? machine : `${box}/${machine}`;
 /** The name of a disk that is on the working layer of a backup (`overlayName` of the host package). */
 const BACKUP_LAYER = ".neo-bk-";
-/** When libvirt could not say where the layers of earlier backups are (a start before it is up), it is asked again this soon. */
+/**
+ * When libvirt could not say where the layers of earlier backups are (a start before it is up), it is asked again this soon. So is,
+ * once, a merge that failed right after a computer said `resync`.
+ */
 const RETRY_LAYERS_MS = 60_000;
 
 /**
@@ -271,6 +274,8 @@ export class BackupService {
 	/** Why the last look for layers that were left behind failed (on Home), per computer. */
 	private readonly layersUnknown = new Map<BoxId, string>();
 	private retryLayers: ReturnType<typeof setTimeout> | undefined;
+	/** Computers that said `resync` and whose layers were not looked at since. */
+	private readonly justBack = new Set<BoxId>();
 
 	constructor(readonly deps: BackupDeps) {
 		this.store = new BackupStore(deps.db);
@@ -362,7 +367,7 @@ export class BackupService {
 					void this.sweepScratch().catch(
 						this.err("backup scratch sweep failed"),
 					);
-					void this.recoverOverlays();
+					void this.recoverOverlays({ back: true });
 				}
 			});
 	}
@@ -423,9 +428,9 @@ export class BackupService {
 	 * Merges the layers a backup that read the disks in place left behind (its job was killed, the host lost power, a box was
 	 * away): every layer whose job is over is merged into the machine's disks, a stopped machine included, and a layer no
 	 * machine uses is removed. Runs at the start, hourly, when a backup fails and when a box is back; this server and every
-	 * box. Never throws.
+	 * box. Never throws. `back`: a computer said `resync`.
 	 */
-	recoverOverlays(): Promise<void> {
+	recoverOverlays({ back = false } = {}): Promise<void> {
 		const driver = this.deps.machines.driver;
 		const boxes: BoxId[] = [
 			"local",
@@ -437,11 +442,13 @@ export class BackupService {
 			this.keptLayers,
 			this.unreadLayers,
 			this.layersUnknown,
+			this.justBack,
 		])
 			for (const box of [...map.keys()])
 				if (!boxes.includes(box)) map.delete(box);
 		for (const [key, item] of [...this.mergePending])
 			if (!boxes.includes(item.box)) this.mergePending.delete(key);
+		if (back) for (const box of boxes) this.justBack.add(box);
 		return Promise.all(boxes.map((box) => this.recoverOn(box))).then(() => {});
 	}
 
@@ -468,6 +475,7 @@ export class BackupService {
 
 	private async recoverOnce(box: BoxId): Promise<void> {
 		const { machines, jobs } = this.deps;
+		const back = this.justBack.delete(box);
 		try {
 			let unused = this.unusedLayers.get(box);
 			if (!unused) {
@@ -504,7 +512,11 @@ export class BackupService {
 			for (const [key, item] of [...this.mergePending])
 				if (item.box === box) this.mergePending.delete(key);
 			for (const [key, item] of still) this.mergePending.set(key, item);
+			// a computer that just started may not be able to start the unit of a merge yet
+			if (back && out.failed.length > 0) this.lookAgainSoon();
 		} catch (error) {
+			// no look yet: the next one still counts as the first after the `resync`
+			if (back) this.justBack.add(box);
 			// A box that is away is looked at when it is back (`resync`); what was said of a merge there stays. By its link,
 			// not by the error: a box that is there and whose libvirt does not answer says UNAVAILABLE too.
 			if (this.boxAway(box)) {
@@ -517,14 +529,18 @@ export class BackupService {
 			)(error);
 			this.layersUnknown.set(box, error instanceof Error ? error.message : "?");
 			// a machine may sit on a layer: not left for an hour because libvirt was not up yet
-			if (!this.retryLayers) {
-				this.retryLayers = setTimeout(() => {
-					this.retryLayers = undefined;
-					void this.recoverOverlays();
-				}, RETRY_LAYERS_MS);
-				this.retryLayers.unref();
-			}
+			this.lookAgainSoon();
 		}
+	}
+
+	/** One more look a minute from now, for every computer; one that is due already stands. */
+	private lookAgainSoon(): void {
+		if (this.retryLayers) return;
+		this.retryLayers = setTimeout(() => {
+			this.retryLayers = undefined;
+			void this.recoverOverlays();
+		}, RETRY_LAYERS_MS);
+		this.retryLayers.unref();
 	}
 
 	/** Whether a box's connection is down now; never true for this server. */
