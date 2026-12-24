@@ -417,4 +417,42 @@ test.describe("Notes databases", () => {
 		await page.reload();
 		await expect(await cell(table, "Dune", "Author")).toHaveText("Herbert");
 	});
+
+	test("to-do boxes in an entry's page and the name of a kept version keep their shape on the phone", async ({
+		page,
+		server,
+	}) => {
+		await signIn(page, server);
+		await createDatabase(page, "Books", "Empty table");
+		const table = grid(page, "Books");
+		await addEntry(page, "Dune");
+		await (await cell(table, "Dune", "Name")).click();
+		const entry = panel(page, "Books");
+		await entry.getByRole("textbox", { name: "Page text" }).click();
+		await page.keyboard.type("Plan");
+		await expect(noteText(entry)).toContainText("Plan");
+		await noteText(entry).click();
+		await page.keyboard.press("End");
+		await page.keyboard.press("Enter");
+		await page.keyboard.type("[] Ladder");
+		const box = await entry.getByRole("checkbox").boundingBox();
+		expect(box?.height).toBeLessThan(24);
+		await entry.getByRole("button", { name: "Close" }).click();
+
+		await page.getByRole("button", { name: "Page actions" }).click();
+		// On the phone the page's actions are a sheet of buttons.
+		await page.getByRole("button", { name: "Version history" }).click();
+		const history = page.getByRole("dialog", {
+			name: "Columns and views of “Books”",
+		});
+		await history
+			.getByRole("button", { name: "Keep this version now" })
+			.click();
+		const ask = page.getByRole("textbox", { name: /name/i });
+		await ask.fill("Before the winter tidy-up");
+		await ask.press("Enter");
+		const name = history.getByText("Before the winter tidy-up");
+		await expect(name).toBeVisible();
+		expect((await name.boundingBox())?.width).toBeGreaterThan(160);
+	});
 });
