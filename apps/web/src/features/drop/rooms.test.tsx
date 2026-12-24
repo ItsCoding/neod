@@ -573,6 +573,24 @@ describe("a room, live", () => {
 		expect(api.drop.items.addText.mutate).not.toHaveBeenCalled();
 	});
 
+	it("a text the room did not take stays in its field", async () => {
+		const { user, win } = await open();
+		api.drop.rooms.post.mutate.mockRejectedValueOnce(new Error("too long"));
+		await send(snapshot());
+		await user.click(
+			await within(win).findByRole("button", { name: "Add text" }),
+		);
+		await user.type(
+			within(win).getByLabelText("Text to add"),
+			"from the owner",
+		);
+		await user.click(within(win).getByRole("button", { name: "Add" }));
+		expect(await screen.findByText("Could not send the text")).toBeTruthy();
+		expect(
+			(within(win).getByLabelText("Text to add") as HTMLTextAreaElement).value,
+		).toBe("from the owner");
+	});
+
 	it("Close room asks first and closes only when confirmed; then the room says it is closed", async () => {
 		const { user, win } = await open();
 		api.drop.rooms.close.mutate.mockResolvedValue(

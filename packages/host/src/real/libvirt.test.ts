@@ -432,6 +432,35 @@ describe("retire (M-4: a start between the check and the undefine)", () => {
 		expect(h.defines).toEqual([DOMAIN]);
 	});
 
+	test("a start waits for a delete that is under way: it must not land before the machine is undefined", async () => {
+		const h = host(false);
+		let go: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		const vm = createRealVm({
+			exec: async (file, args, opts) => {
+				const key = args.slice(2).join(" ");
+				if (key === "dumpxml --domain m --inactive") await gate;
+				if (key.startsWith("undefine") || key.startsWith("start")) {
+					h.log.push(key);
+					return { code: 0, stdout: "", stderr: "" };
+				}
+				return h.exec(file, args, opts);
+			},
+		});
+		const deleted = vm.deleteMachine("m", { deleteDisks: false });
+		const started = vm.power("m", "start").catch(() => undefined);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(h.log.filter((key) => key.startsWith("start"))).toEqual([]);
+		go();
+		await deleted;
+		await started;
+		const at = (what: string) => h.log.findIndex((k) => k.startsWith(what));
+		expect(at("undefine")).toBeGreaterThan(-1);
+		expect(at("start") === -1 || at("start") > at("undefine")).toBe(true);
+	});
+
 	test("a machine on the layer of a backup is not taken over: its definition is the only one that names the layer", async () => {
 		const layered = DOMAIN.replace(
 			"<devices/>",

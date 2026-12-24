@@ -7,6 +7,7 @@ import {
 	boxesOf,
 	JobBox,
 	leftoverNotes,
+	undoNeeds,
 	vmOfJob,
 	whileAway,
 } from "./on-box.js";
@@ -34,6 +35,8 @@ export const isoUploadJob = defineJob({
 	steps: () => ["Create the image", "Copy the upload"],
 	target: (p) => p.name,
 	boxes: (p) => boxesOf(p),
+	// a stopped upload deletes the half-made volume through libvirt
+	stopAfter: (p) => undoNeeds(p),
 	async run(ctx) {
 		const { name, file, uploadId } = ctx.params;
 		if (basename(file) !== `${uploadId}.part`)

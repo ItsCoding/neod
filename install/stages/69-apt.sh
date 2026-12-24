@@ -38,11 +38,13 @@ for conf in 52neo-security-updates 52neo-security-updates.off; do
 		apt_changed=1
 	fi
 done
-# The script the package-list unit runs as root: 0755 root, never writable by neo.
-if ! cmp -s "$HERE/apt/neo-apt-upgrade-list.sh" "$NEO_APT_SHARE/neo-apt-upgrade-list.sh"; then
-	install -m 0755 -o root -g root "$HERE/apt/neo-apt-upgrade-list.sh" "$NEO_APT_SHARE/neo-apt-upgrade-list.sh"
-	apt_changed=1
-fi
+# The scripts the package-list and check units run as root: 0755 root, never writable by neo.
+for script in neo-apt-upgrade-list.sh neo-apt-security-kernel.sh; do
+	if ! cmp -s "$HERE/apt/$script" "$NEO_APT_SHARE/$script"; then
+		install -m 0755 -o root -g root "$HERE/apt/$script" "$NEO_APT_SHARE/$script"
+		apt_changed=1
+	fi
+done
 # needrestart (optional package): keep it from restarting neo's own units. The folder is made here when the package is not
 # installed (yet): needrestart reads every *.conf in it, so a needrestart the owner installs later honours the file from its
 # first run (dpkg is fine with a folder that is already there). Uninstall removes the file and the folder when it is empty.

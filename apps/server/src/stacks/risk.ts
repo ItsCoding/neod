@@ -476,7 +476,7 @@ const issue = (
 // ---- every reference to a host path in the model ----
 
 /** One place where the compose file makes Docker (or the build) touch a host path. */
-interface HostRef {
+export interface HostRef {
 	service: string | null;
 	/** The words D7 uses: "the mount of /x is not allowed". */
 	what: string;
@@ -499,6 +499,60 @@ const LOCAL_CONTEXT_REMOTE = /^([a-z][a-z0-9+.-]*:|[\w.-]+@[\w.-]+:)/i;
 /** A build context, `additional_contexts` value or Dockerfile that names a path on this host. */
 export const isLocalContext = (value: string): boolean =>
 	!LOCAL_CONTEXT_REMOTE.test(value);
+
+/** The paths of one `ssh` value as buildx reads it: several keys stand in it with commas. */
+export const sshPaths = (value: string): string[] =>
+	value.split(",").filter((path) => path !== "");
+
+/** The fields of a `cache_from` or `cache_to` entry as buildx reads them: split at commas, one may stand in quotes. */
+function cacheFields(entry: string): string[] {
+	const fields: string[] = [];
+	for (let i = 0; ; i++) {
+		let field = "";
+		if (entry[i] === '"')
+			for (i++; i < entry.length; i++) {
+				if (entry[i] === '"' && entry[++i] !== '"') break;
+				field += entry[i];
+			}
+		for (; i < entry.length && entry[i] !== ","; i++) field += entry[i];
+		fields.push(field);
+		if (i >= entry.length) return fields;
+	}
+}
+
+/**
+ * A `cache_from` or `cache_to` entry with each path it names on this host given to `change`: the value of `src` or `dest`
+ * (a key in any case) that is written as a path, or any value of a `type=local` entry. Unchanged, it is the text as it was.
+ */
+export function cacheEntry(
+	entry: string,
+	change: (path: string) => string,
+): string {
+	const fields = cacheFields(entry).map((field) => {
+		const at = field.indexOf("=");
+		return at < 0
+			? { key: field, value: null }
+			: { key: field.slice(0, at), value: field.slice(at + 1) };
+	});
+	const local = fields.some(
+		(f) => f.key.toLowerCase() === "type" && f.value === "local",
+	);
+	let changed = false;
+	const out = fields.map(({ key, value }) => {
+		if (value === null) return key;
+		let next = value;
+		if (
+			["src", "dest"].includes(key.toLowerCase()) &&
+			value !== "" &&
+			(local || value.startsWith("/") || value.startsWith("."))
+		)
+			next = change(value);
+		changed ||= next !== value;
+		const field = `${key}=${next}`;
+		return /[",]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field;
+	});
+	return changed ? out.join(",") : entry;
+}
 
 /** Propagation modes that hand mounts made inside on to the host, or take the host's in. */
 const PASSING = new Set(["shared", "rshared", "slave", "rslave"]);
@@ -639,6 +693,86 @@ export interface ProjectDirs {
 const dirsOf = (dirs: string | ProjectDirs): ProjectDirs =>
 	typeof dirs === "string" ? { root: dirs, base: dirs } : dirs;
 
+/**
+ * The host paths the `build` section of one service names (`build.secrets` are top-level files, see `hostRefs`). The approval
+ * of a deploy and what a build may open (build-reads.ts) both read the section here.
+ */
+export function buildRefs(
+	name: string,
+	service: Obj,
+	projectDir: string,
+): HostRef[] {
+	const refs: HostRef[] = [];
+	const push = (
+		what: string,
+		verb: string,
+		raw: string,
+		more: Pick<HostRef, "writes"> = {},
+	) =>
+		refs.push({
+			service: name,
+			what,
+			verb,
+			raw,
+			base: projectDir,
+			readOnly: false,
+			mount: false,
+			...more,
+		});
+	const build = service.build;
+	const spec: Obj = isObj(build)
+		? build
+		: typeof build === "string"
+			? { context: build }
+			: {};
+	const context = typeof spec.context === "string" ? spec.context : ".";
+	if (build !== undefined && build !== null && isLocalContext(context)) {
+		push("the build context", "builds from", context);
+		const dockerfile = spec.dockerfile;
+		if (typeof dockerfile === "string")
+			push(
+				"the Dockerfile",
+				"reads the Dockerfile",
+				isAbsolute(dockerfile)
+					? dockerfile
+					: resolve(projectDir, context, dockerfile),
+			);
+	}
+	const extra = spec.additional_contexts;
+	const extras: [string, unknown][] = isObj(extra)
+		? Object.entries(extra)
+		: strings(extra).map((e) => [
+				e.split("=")[0] ?? e,
+				e.split("=").slice(1).join("="),
+			]);
+	for (const [key, path] of extras) {
+		if (typeof path !== "string") continue;
+		// `oci-layout://<path>` looks like a URL and is a folder on this host
+		const layout = /^oci-layout:(?:\/\/)?(.+)$/i.exec(path)?.[1];
+		if (layout) push(`the build context ${key}`, "builds with", layout);
+		else if (isLocalContext(path))
+			push(`the build context ${key}`, "builds with", path);
+	}
+	const ssh = spec.ssh;
+	const sshValues = isObj(ssh)
+		? Object.values(ssh)
+		: strings(ssh).map((s) => s.split("=").slice(1).join("="));
+	for (const value of sshValues)
+		if (typeof value === "string")
+			for (const path of sshPaths(value))
+				push("the build ssh key", "uses the ssh key", path);
+	for (const [entries, writes] of [
+		[strings(spec.cache_from), false],
+		[strings(spec.cache_to), true],
+	] as const)
+		for (const cache of entries)
+			cacheEntry(cache, (path) => {
+				push("the build cache", "uses the build cache", path, { writes });
+				return path;
+			});
+	return refs;
+}
+
 /** Every host path the model reaches: service mounts, build inputs, `file:` sources, local-volume devices. */
 function hostRefs(model: ComposeModel, dirs: string | ProjectDirs): HostRef[] {
 	const projectDir = dirsOf(dirs).base;
@@ -667,73 +801,7 @@ function hostRefs(model: ComposeModel, dirs: string | ProjectDirs): HostRef[] {
 					true,
 					{ options: m.options },
 				);
-		const build = service.build;
-		const spec: Obj = isObj(build)
-			? build
-			: typeof build === "string"
-				? { context: build }
-				: {};
-		const context = typeof spec.context === "string" ? spec.context : ".";
-		if (build !== undefined && build !== null && isLocalContext(context)) {
-			push(name, "the build context", "builds from", context, projectDir);
-			const dockerfile = spec.dockerfile;
-			if (typeof dockerfile === "string")
-				push(
-					name,
-					"the Dockerfile",
-					"reads the Dockerfile",
-					isAbsolute(dockerfile)
-						? dockerfile
-						: resolve(projectDir, context, dockerfile),
-					projectDir,
-				);
-		}
-		const extra = spec.additional_contexts;
-		const extras: [string, unknown][] = isObj(extra)
-			? Object.entries(extra)
-			: strings(extra).map((e) => [
-					e.split("=")[0] ?? e,
-					e.split("=").slice(1).join("="),
-				]);
-		for (const [key, path] of extras) {
-			if (typeof path !== "string") continue;
-			// `oci-layout://<path>` looks like a URL and is a folder on this host
-			const layout = /^oci-layout:(?:\/\/)?(.+)$/i.exec(path)?.[1];
-			if (layout)
-				push(
-					name,
-					`the build context ${key}`,
-					"builds with",
-					layout,
-					projectDir,
-				);
-			else if (isLocalContext(path))
-				push(name, `the build context ${key}`, "builds with", path, projectDir);
-		}
-		const ssh = spec.ssh;
-		const sshPaths = isObj(ssh)
-			? Object.values(ssh)
-			: strings(ssh).map((s) => s.split("=").slice(1).join("="));
-		for (const path of sshPaths)
-			if (typeof path === "string" && path !== "")
-				push(name, "the build ssh key", "uses the ssh key", path, projectDir);
-		for (const [entries, writes] of [
-			[strings(spec.cache_from), false],
-			[strings(spec.cache_to), true],
-		] as const)
-			for (const cache of entries)
-				for (const m of cache.matchAll(/(?:src|dest)=([^,]+)/g))
-					if (m[1]?.startsWith("/") || m[1]?.startsWith("."))
-						push(
-							name,
-							"the build cache",
-							"uses the build cache",
-							m[1],
-							projectDir,
-							false,
-							false,
-							{ writes },
-						);
+		refs.push(...buildRefs(name, service, projectDir));
 	}
 	for (const section of ["configs", "secrets"] as const) {
 		const top = (model as unknown as Obj)[section];
@@ -960,7 +1028,7 @@ const LOG_DRIVERS = new Set(["local", "json-file", "journald", "none"]);
 const SECURITY_UNCONFINED = /^(seccomp|apparmor|systempaths)[:=]unconfined$/i;
 
 /** D8: a bind from the project folder, `/srv`, `/mnt` or `/media` is not a risk by itself. */
-const BIND_ROOTS = ["/srv", "/mnt", "/media"];
+export const BIND_ROOTS = ["/srv", "/mnt", "/media"];
 
 /** Service keys whose meaning is known (handled below or harmless). Any other key is `unreviewed_option`. */
 const SERVICE_KEYS = new Set(

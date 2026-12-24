@@ -1212,10 +1212,12 @@ export class FilesService {
 		return new NeoError(
 			"UNAVAILABLE",
 			error instanceof HelperUnavailable && error.message !== ""
-				? error.message
+				? // neod's own sentence where it has one: the message may name a path of this server
+					(error.own ?? error.message)
 				: this.machine === undefined
 					? `Could not reach the host as ${this.user}`
 					: `Could not reach ${this.machine}`,
+			error instanceof HelperUnavailable && error.own !== undefined,
 		);
 	}
 

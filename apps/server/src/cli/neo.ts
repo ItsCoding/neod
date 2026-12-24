@@ -33,9 +33,10 @@ import { unwrapWithRecovery, wrapKeyForRecovery } from "../secrets/recovery.js";
 import { generateEd25519 } from "../secrets/sshkey.js";
 import { EXIT } from "./exit.js";
 import type { RestoreSelfDeps } from "./restore-self.js";
+import type { WallCheckCliDeps } from "./wall-check.js";
 
 const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes]   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -331,9 +332,14 @@ export async function runNeo(
 	env: NodeJS.ProcessEnv,
 	io: CliIo,
 	now: () => number = Date.now,
-	extras: { restoreSelf?: RestoreSelfDeps } = {},
+	extras: { restoreSelf?: RestoreSelfDeps; wallCheck?: WallCheckCliDeps } = {},
 ): Promise<number> {
 	const [command, sub, ...rest] = argv;
+	if (command === "docker" && sub === "wall-check" && rest.length === 0) {
+		// its own program: it must not migrate the database, and it alone here needs Docker (cli/wall-check.ts)
+		const { wallCheck } = await import("./wall-check.js");
+		return wallCheck(env, io, extras.wallCheck);
+	}
 	if (command === "backups" && sub === "restore-self") {
 		// root only, and its own program: it opens a repository, restores and swaps neo's data in place (cli/restore-self.ts)
 		const { restoreSelf } = await import("./restore-self.js");
@@ -698,4 +704,9 @@ if (import.meta.url === pathToFileURL(entry).href) {
 				}
 			: {}),
 	});
+	// `docker wall-check` looks at shares: one that hangs must not keep the command alive
+	if (process.argv[2] === "docker") {
+		const { leave } = await import("../jobs/leave.js");
+		leave(Number(process.exitCode ?? 0));
+	}
 }

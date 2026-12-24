@@ -6,11 +6,12 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHost, type HostDrivers } from "@neo/host";
+import { createHost, createRealDocker, type HostDrivers } from "@neo/host";
 import type { StackApplyInput } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type ApplyEnv, applyStack } from "./apply.js";
@@ -120,6 +121,142 @@ describe("applyStack without a database or a vault", () => {
 		const containers = await host.docker.containers({ project: "web" });
 		expect(containers.map((c) => c.state)).toEqual(["running"]);
 		expect(logged.join("\n")).not.toContain(SECRET);
+	});
+
+	test("a build folder no build may open ends the deploy before `up`, with the way out", async () => {
+		let started = false;
+		host.docker.compose.up = async () => {
+			started = true;
+		};
+		const input = inputOf({
+			frozen: {
+				services: {
+					web: { image: "busybox:1.36", build: { context: "/var/lib/neo" } },
+				},
+			},
+		});
+		await expect(applyStack(input, envOf())).rejects.toThrow(
+			"The build section names /var/lib/neo, which is or leads to a folder of neod's or of the system",
+		);
+		expect(started).toBe(false);
+	});
+
+	/** The mock host, with the real limit judging what a build would find closed. */
+	function limit(wall: "on" | "off" = "on") {
+		const real = createRealDocker({
+			wall,
+			exec: async (_file, args) =>
+				args.at(-1) === "/etc/passwd"
+					? { code: 1, stdout: "", stderr: "cat: Permission denied\n" }
+					: { code: 0, stdout: "", stderr: "" },
+			wallRoots: {
+				stacks: join(base, "projects"),
+				state: join(base, "state"),
+			},
+		});
+		host.docker.compose.closedBuildInput = real.compose.closedBuildInput;
+		const started: Parameters<typeof host.docker.compose.up>[1][] = [];
+		const up = host.docker.compose.up.bind(host.docker.compose);
+		host.docker.compose.up = async (p, o) => {
+			started.push(o);
+			return up(p, o);
+		};
+		return started;
+	}
+
+	/** A deploy whose service builds with a second folder, `common` in the stack's folder. */
+	const sharedCode = () =>
+		inputOf({
+			frozen: {
+				services: {
+					web: {
+						image: "busybox:1.36",
+						build: {
+							context: ".",
+							additional_contexts: {
+								more: join(layout.projectDir, "common"),
+							},
+						},
+					},
+				},
+			},
+		});
+
+	/** `common` as a link to a folder of the owner's that is not the stack's. */
+	const linkCommon = () => {
+		mkdirSync(join(base, "data"), { recursive: true });
+		rmSync(join(layout.projectDir, "common"), { recursive: true, force: true });
+		symlinkSync(join(base, "data"), join(layout.projectDir, "common"));
+	};
+
+	test("a build input the limit keeps closed ends the deploy before `up`: it would arrive empty", async () => {
+		linkCommon();
+		const started = limit();
+		await expect(applyStack(sharedCode(), envOf())).rejects.toThrow(
+			`The build follows a link: common leads to ${join(base, "data")}, which is outside this stack's folder.`,
+		);
+		expect(started).toEqual([]);
+	});
+
+	test("with the limit off the same build runs", async () => {
+		linkCommon();
+		const started = limit("off");
+		await applyStack(sharedCode(), envOf());
+		expect(started).toHaveLength(1);
+	});
+
+	test("an `up` then builds nothing, says why, and starts what is there", async () => {
+		mkdirSync(join(layout.projectDir, "common"));
+		const started = limit();
+		await applyStack(sharedCode(), envOf());
+		linkCommon();
+		logged.length = 0;
+		await applyStack(inputOf({ action: "up" }), envOf());
+		expect(started[1]).toMatchObject({ noBuild: true });
+		expect(started[1]?.builds).toBeUndefined();
+		expect(logged.join("\n")).toContain(
+			`common leads to ${join(base, "data")}, which is outside this stack's folder.`,
+		);
+		expect(logged.join("\n")).toContain("A missing image is not built.");
+	});
+
+	test("an `up` with the limit off says so in its log", async () => {
+		await applyStack(inputOf(), envOf());
+		host.docker.wall = async () => ({ on: false, why: "off" });
+		logged.length = 0;
+		await applyStack(inputOf({ action: "up" }), envOf());
+		expect(logged.join("\n")).toContain(
+			"Compose runs without its second protection",
+		);
+	});
+
+	/** How a build asks for its folders, where the stack's folder answers after `after` ms. */
+	const slowFolder = (after: number) => ({
+		answerMs: 10,
+		patientMs: 200,
+		stat: (path: string) =>
+			path === layout.projectDir
+				? new Promise((done) => setTimeout(done, after))
+				: Promise.resolve(),
+	});
+
+	test("a build waits for a share that wakes, and says so", async () => {
+		await applyStack(sharedCode(), envOf({ asking: slowFolder(60) }));
+		expect(logged.join("\n")).toContain(
+			`${layout.projectDir} does not answer yet (a sleeping disk needs a moment): waiting up to 30 seconds`,
+		);
+	});
+
+	test("a folder that stays silent ends a deploy, and an `up` builds nothing", async () => {
+		await applyStack(sharedCode(), envOf());
+		const started = limit();
+		const asking = slowFolder(60_000);
+		await expect(applyStack(sharedCode(), envOf({ asking }))).rejects.toThrow(
+			`${layout.projectDir}, which this build needs, did not answer within 30 seconds`,
+		);
+		expect(started).toEqual([]);
+		await applyStack(inputOf({ action: "up" }), envOf({ asking }));
+		expect(started).toEqual([expect.objectContaining({ noBuild: true })]);
 	});
 
 	test("an action and a removal work on what the deploy left", async () => {

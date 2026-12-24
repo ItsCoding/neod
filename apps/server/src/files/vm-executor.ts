@@ -55,9 +55,14 @@ export interface SshExecutor extends FilesExecutor {
 	probe(options?: { fresh?: boolean }): Promise<NodeProbe>;
 }
 
-/** What the owner is told when ssh could not be started and neod has no sentence of its own for it: no path, no key. */
-const notStarted = (machine: string) =>
-	`neod could not start the connection to ${machine}. Check that the ssh key vault is on and has a default key (Settings > Security & keys).`;
+/**
+ * What the owner is told when ssh could not be started and neod has no sentence of its own for it: no path, no key.
+ * `why` only picks the sentence: a vault that is off has a command of its own, anything else is this server's.
+ */
+const notStarted = (machine: string, why = "") =>
+	/ssh key vault is (disabled|off)/i.test(why)
+		? `The ssh key vault is off, so neod cannot sign in to ${machine}. Run "sudo neo secrets init" on the server.`
+		: `neod could not start ssh on this server, so ${machine} was not asked. Check that the ssh key vault has a default key (Settings > Security & keys) and that the server's temporary folder can be written.`;
 
 /**
  * A refusal of the driver (a machine that is stopped, no ssh key) as the "cannot be reached" of the file service. It comes
@@ -68,7 +73,9 @@ function unavailable(error: unknown, machine: string): HelperUnavailable {
 		? new HelperUnavailable(error.message, { own: error.message })
 		: new HelperUnavailable(
 				`Could not reach the machine: ${error instanceof Error ? error.message : String(error)}`,
-				{ own: notStarted(machine) },
+				{
+					own: notStarted(machine, error instanceof Error ? error.message : ""),
+				},
 			);
 }
 

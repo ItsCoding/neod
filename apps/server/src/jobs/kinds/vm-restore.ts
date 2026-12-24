@@ -64,6 +64,7 @@ import {
 	helperOfJob,
 	JobBox,
 	leftoverNotes,
+	undoNeeds,
 	vmOfJob,
 	whileAway,
 } from "./on-box.js";
@@ -944,6 +945,8 @@ export function createVmRestoreJob(
 		target: (p) => p.name,
 		offline: true,
 		stopTimeoutSec: 300,
+		// a stopped restore puts the machine back through libvirt (which asks polkit) and the UEFI and TPM state through the helper
+		stopAfter: (p) => undoNeeds(p),
 		boxes: (p) => boxesOf(p),
 		async run(ctx: JobContext<VmRestoreParams>) {
 			const p = ctx.params;

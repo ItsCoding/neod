@@ -148,6 +148,37 @@ describe("apt.upgrade.list", () => {
 		]);
 	});
 
+	test("securityKernel puts the marker first; the list may then be empty; no name goes with it", async () => {
+		writeCheck();
+		const m = setup();
+		await m.ops["apt.upgrade.list"]({
+			packages: ["curl"],
+			securityKernel: true,
+		});
+		expect(readFileSync(listFile(), "utf8")).toBe("+security-kernel\ncurl\n");
+		const alone = setup();
+		await alone.ops["apt.upgrade.list"]({
+			packages: [],
+			securityKernel: true,
+		});
+		expect(readFileSync(listFile(), "utf8")).toBe("+security-kernel\n");
+	});
+
+	test.each([
+		["an empty list without it", { packages: [] }],
+		["an empty list with false", { packages: [], securityKernel: false }],
+		["a name of a kernel to install", { packages: [], securityKernel: "x" }],
+		["the marker as a package name", { packages: ["+security-kernel"] }],
+	])("it refuses %s", async (_label, args) => {
+		writeCheck();
+		const m = setup();
+		await expect(
+			m.ops["apt.upgrade.list"](args as never),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(existsSync(listFile())).toBe(false);
+		expect(m.systemd.restarts()).toEqual([]);
+	});
+
 	test("it replaces an older list atomically (no partial file, mode kept)", async () => {
 		writeCheck();
 		writeFileSync(listFile(), "base-files\n");

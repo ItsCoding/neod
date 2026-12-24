@@ -34,6 +34,8 @@ export interface ShareLinkDialogProps {
 	session?: string;
 	/** The saved server the files are on. */
 	server?: string;
+	/** The machine the files are on, by its UUID. */
+	machine?: string;
 	onClose: () => void;
 }
 
@@ -47,6 +49,7 @@ export function ShareLinkDialog({
 	isFolder,
 	session,
 	server,
+	machine,
 	onClose,
 }: ShareLinkDialogProps) {
 	const settings = useDropSettings();
@@ -114,6 +117,7 @@ export function ShareLinkDialog({
 					path,
 					...(session ? { session } : {}),
 					...(server ? { server } : {}),
+					...(machine ? { machine } : {}),
 					...checked.options,
 				}),
 			);

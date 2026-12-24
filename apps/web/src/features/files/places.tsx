@@ -1,4 +1,4 @@
-import type { Color, FilePlace } from "@neo/shared";
+import type { FilePlace } from "@neo/shared";
 import clsx from "clsx";
 import {
 	type DragEvent,
@@ -15,7 +15,6 @@ import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { StatusDot } from "@/components/ui/status-dot";
 import { useToast } from "@/components/ui/toast";
-import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import {
 	moveFocusOnArrows,
 	SidebarHeading,
@@ -34,6 +33,7 @@ import { GroupHead } from "./GroupHead";
 import { useOpenGroups } from "./groups";
 import { useFilesHome } from "./home";
 import { filesAddress } from "./href";
+import { MachinesNav } from "./machines/MachinesNav";
 import { baseName, isWithin } from "./paths";
 import { type ShareActions, useShareActions } from "./shares";
 import { FilesTargetProvider, useFilesTarget } from "./target";
@@ -256,7 +256,6 @@ export function PlacesNav({
 	favorites,
 	shares,
 	volumes,
-	open,
 }: {
 	places: readonly FilePlace[];
 	current: string | undefined;
@@ -267,8 +266,6 @@ export function PlacesNav({
 	shares?: ShareActions;
 	/** The group "Volumes", which goes between Apps and System. */
 	volumes?: ReactNode;
-	/** A machine whose files are shown: a row of its own after the places, marked as the open one. */
-	open?: { label: string; colour?: Color | undefined; onOpen: () => void };
 }) {
 	const active = placeOf(current, places)?.id;
 	const nav = useRef<HTMLElement>(null);
@@ -374,22 +371,6 @@ export function PlacesNav({
 		);
 	};
 
-	const machine = open ? (
-		<button
-			{...colourMark(open.colour)}
-			type="button"
-			className="nv-i on"
-			aria-current="true"
-			data-nx-focus
-			onClick={open.onOpen}
-		>
-			<span className="nv-l">
-				<Icon name="monitor" />
-			</span>
-			<span className="nv-t">{open.label}</span>
-		</button>
-	) : null;
-
 	// The row and focus styles of every app sidebar (`nv-*`), with Up and Down between the places.
 	return (
 		<nav
@@ -423,19 +404,6 @@ export function PlacesNav({
 						</Fragment>
 					))}
 					{places.some((p) => p.group === "system") ? null : volumes}
-					{machine ? (
-						<div className="nv-sec">
-							<div className="nv-h">
-								<GroupHead
-									id="machines"
-									title="Machines"
-									open={groups.open.machines}
-									onToggle={groups.set}
-								/>
-							</div>
-							{groups.open.machines ? machine : null}
-						</div>
-					) : null}
 				</>
 			) : (
 				<div className="nv-sec">
@@ -456,7 +424,6 @@ export function PlacesNav({
 							<span className="nv-t">{place.label}</span>
 						</button>
 					))}
-					{machine}
 				</div>
 			)}
 			<span className="sr-only" role="status">
@@ -470,11 +437,9 @@ export function PlacesNav({
 export function PlacesSidebar({
 	current,
 	onOpen,
-	open,
 }: {
 	current: string | undefined;
 	onOpen: (path: string) => void;
-	open?: { label: string; colour?: Color | undefined; onOpen: () => void };
 }) {
 	const home = useFilesHome();
 	const favorites = useFavorites();
@@ -494,7 +459,6 @@ export function PlacesSidebar({
 				favorites={grouped ? favorites : undefined}
 				shares={grouped ? shares : undefined}
 				volumes={grouped ? <VolumesNav /> : undefined}
-				open={open}
 			/>
 			{shares.dialog}
 		</>
@@ -502,26 +466,41 @@ export function PlacesSidebar({
 }
 
 /**
- * The sidebar column beside the files of a machine or a saved server: this server's own places stay there and can be opened,
- * and a machine is the one marked (a server is marked in its own group). It asks for the places outside the target.
+ * The sidebar column beside the files of a machine or a saved server: this server's own places stay there and can be opened
+ * (the open place is marked in its own group). It asks for the places outside the target.
  */
-export function OwnPlacesNav({
-	open,
-	onOpen,
-}: {
-	/** The machine whose files are shown. */
-	open?: { label: string; onOpen: () => void };
-	onOpen: (path: string) => void;
-}) {
-	const colourOf = useMachineColourByName();
+export function OwnPlacesNav({ onOpen }: { onOpen: (path: string) => void }) {
 	return (
 		<FilesTargetProvider target={null}>
-			<PlacesSidebar
-				current={undefined}
-				onOpen={onOpen}
-				open={open ? { ...open, colour: colourOf(open.label) } : undefined}
-			/>
+			<PlacesSidebar current={undefined} onOpen={onOpen} />
 		</FilesTargetProvider>
+	);
+}
+
+/**
+ * The sidebar column beside a page that is not a folder's: the files of a place that is not opened, the state of a machine,
+ * a disk's or a volume's page.
+ */
+export function PlaceSidebar({
+	onOpen,
+	server,
+	onServer,
+	onMachine,
+}: {
+	/** An own place, or with no path the home folder. */
+	onOpen: (path: string) => void;
+	/** The server this page is about. */
+	server?: string | undefined;
+	onServer: (id: string) => void;
+	/** A click on the machine this page is about. */
+	onMachine?: () => void;
+}) {
+	return (
+		<>
+			<OwnPlacesNav onOpen={onOpen} />
+			<MachinesNav onCurrent={onMachine} />
+			<ServersNav current={server} onOpen={onServer} />
+		</>
 	);
 }
 
@@ -659,8 +638,14 @@ export function PlacesScreen({
 	const favorites = useFavorites();
 	const shares = useShareActions();
 	const [editing, setEditing] = useState(false);
+	// this server's own list goes on with the machines and the saved servers
 	const servers =
-		onServer && !target ? <ServersList onOpen={onServer} /> : null;
+		onServer && !target ? (
+			<>
+				<MachinesNav screen />
+				<ServersList onOpen={onServer} />
+			</>
+		) : null;
 	const home = useFilesHome();
 	if (home.isError)
 		return (
