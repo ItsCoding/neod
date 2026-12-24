@@ -11,6 +11,9 @@ S=install/tools/state-lock/qemu
 {
 	echo "base-version $BASE_VERSION"
 	git ls-files -s -- apps packages pnpm-lock.yaml package.json .nvmrc install ':(exclude)install/tools'
+	# what the installer takes from the tools folder into the base all the same: sync-tool replaces the copy in the extracted release only, so a cached
+	# base would keep running the old /usr/local/lib/neo/preboot/common.sh
+	git ls-files -s -- install/tools/state-lock/common.sh install/tools/system-move/root.list install/tools/home-folders.sh install/tools/home-tidy.sh
 	git ls-files -s -- "$S/run.sh" "$S/setup.sh" "$S/disks.sh" "$S/boot.sh" "$S/lib.sh" "$S/vmssh.sh" "$S/relayout.sh" "$S/wait-for.sh" "$S/guest/provision-base.sh" \
 		"$S/guest/provision-nas.sh" "$S/guest/provision-neo.sh" "$S/guest/owner-setup.sh" "$S/guest/swap-release.sh" "$S/guest/relayout.sh" "$S/guest/nuc-lan.sh" \
 		"$S/guest/neoapi.mjs" "$S/guest/checklib.sh" \

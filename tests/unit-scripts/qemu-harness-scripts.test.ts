@@ -879,6 +879,27 @@ describe("base-key.sh keys the cached base by what it is built from, not by the 
 		expect(key()).toBe(key());
 	});
 
+	// review m8: stage 80 installs a file of the tools folder, which sync-tool does not replace where it is installed
+	test("every file of the tools folder that a stage installs is part of the key", () => {
+		const text = readFileSync(join(MOVEQ, "ci", "base-key.sh"), "utf8");
+		const stages = join(REPO, "install/stages");
+		const used = readdirSync(stages).flatMap((f) =>
+			[
+				...readFileSync(join(stages, f), "utf8").matchAll(
+					/"\$HERE\/(tools\/[\w./-]+)"/g,
+				),
+			].map((hit) => `install/${hit[1]}`),
+		);
+		expect(used).toContain("install/tools/state-lock/common.sh");
+		for (const f of [
+			...used,
+			"install/tools/system-move/root.list",
+			"install/tools/home-folders.sh",
+			"install/tools/home-tidy.sh",
+		])
+			expect(text).toContain(f);
+	});
+
 	test("the files that sync-tool and the scenarios replace are not part of the key", () => {
 		const text = readFileSync(join(MOVEQ, "ci", "base-key.sh"), "utf8");
 		expect(text).toContain("':(exclude)install/tools'");
