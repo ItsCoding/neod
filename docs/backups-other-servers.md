@@ -52,7 +52,7 @@ Every backup and every daily scan compares what the item lists with what the ser
   with it. While two of them run, the backup is skipped with that sentence.
 
 **Incomplete** also means that the newest backup does not hold something that is switched on: a volume or folder that is new,
-switched on, followed to a new name or back again. A scan can put an item into this state; only a backup takes it out. More
+switched on, followed to a new name or back again. A scan can put an item into this state; only a backup, or switching that part off, takes it out. More
 volumes or bind mounts than an item holds (100 of each) count as missing too.
 
 **Restoring** an older backup: an unnamed volume goes into the volume that has its service and path **now**, never into a folder no
