@@ -479,6 +479,24 @@ describe("Disk > Drives, health", () => {
 		expect(within(second).getByText("the box is off")).toBeTruthy();
 	});
 
+	it("a sleeping drive says so; a box being updated says that", async () => {
+		const asleep = "The drive is asleep. neod does not wake it.";
+		answer(
+			[view({ health: "asleep", text: asleep }), view({ box: BOX })],
+			boxes(true, { away: { why: "updating", lastAt: null } }),
+		);
+		const { frame } = await open();
+		const here = await cardOf(frame, "Drives on neo-host");
+		expect(within(here).getByText("Asleep")).toBeTruthy();
+		expect(within(here).getByText(asleep)).toBeTruthy();
+		const second = await cardOf(frame, "Drives on box-2");
+		expect(within(second).getByText("box-2 is being updated")).toBeTruthy();
+		expect(
+			within(second).getByText("neod has not heard from it yet."),
+		).toBeTruthy();
+		expect(within(second).getByText("the box is being updated")).toBeTruthy();
+	});
+
 	it("a box without the tool says how to get it, and counts on", async () => {
 		answer(
 			[
