@@ -2,7 +2,7 @@ import type { Machine, MachineDetail } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { createContext, type ReactNode, useContext, useState } from "react";
-import { NavLink } from "@/components/shell/nav";
+import { DONE, NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { PageHeader } from "@/components/ui/page-header";
 import { RetryButton } from "@/components/ui/retry-button";
 import { Tabs } from "@/components/ui/tabs";
+import { useSettleMove } from "@/features/home/SettleMoveDialog";
 import { useReplace } from "@/features/machines/chrome";
 import { CloneDialog } from "@/features/machines/detail/CloneDialog";
 import { DeleteDialog } from "@/features/machines/detail/DeleteDialog";
@@ -22,10 +23,11 @@ import {
 } from "@/features/machines/detail/queries";
 import { RenameDialog } from "@/features/machines/detail/RenameDialog";
 import { stateKind, stateLabel } from "@/features/machines/format";
+import { machineColours } from "@/features/machines/MachineBox";
 import { MoveNotices } from "@/features/machines/move/MoveNotices";
 import { type Moves, useMoves } from "@/features/machines/move/useMoves";
 import { machinesKey } from "@/features/machines/queries";
-import { useWatchMachines } from "@/features/machines/useMachines";
+import { useMachines } from "@/features/machines/useMachines";
 import { useWideLayout } from "@/features/native/app-host";
 import { neoCode } from "@/lib/errors";
 import type { FeatureId } from "@/lib/trpc";
@@ -91,10 +93,12 @@ type PageProps = {
 export function MachineDetailPage(props: PageProps) {
 	// the dialogs of a move are kept here: the machine is missing for a moment while it switches boxes
 	const moves = useMoves();
+	const settle = useSettleMove();
 	return (
 		<>
-			<DetailView {...props} moves={moves} />
+			<DetailView {...props} moves={moves} settle={settle} />
 			{moves.dialog}
+			{settle.dialog}
 		</>
 	);
 }
@@ -104,11 +108,16 @@ function DetailView({
 	tab,
 	tabs: allTabs,
 	moves,
-}: PageProps & { moves: Moves }) {
+	settle,
+}: PageProps & {
+	moves: Moves;
+	settle: ReturnType<typeof useSettleMove>;
+}) {
 	const queryClient = useQueryClient();
 	const detail = useMachineDetail(name);
 	const features = useFeatureIds();
-	useWatchMachines();
+	// the live list: it keeps the detail current, and says whether any machine has a colour
+	const { machines } = useMachines();
 	const replace = useReplace();
 	const wide = useWideLayout();
 	const [dialog, setDialog] = useState<DialogKind | null>(null);
@@ -117,7 +126,7 @@ function DetailView({
 		if (neoCode(detail.error) === "NOT_FOUND") {
 			return (
 				<>
-					<MoveNotices moves={moves} machine={{ name }} />
+					<MoveNotices moves={moves} settle={settle} machine={{ name }} />
 					<Card>
 						<Empty
 							icon="monitor"
@@ -186,8 +195,10 @@ function DetailView({
 				activeTab={current.id}
 				features={features.data ?? []}
 				moreActions={moves.menuFor(m)}
+				colour={machineColours(moves.boxes, machines)(m)}
+				boxes={moves.boxes}
 			/>
-			<MoveNotices moves={moves} machine={m} />
+			<MoveNotices moves={moves} settle={settle} machine={m} />
 			<Tabs
 				label="Machine sections"
 				className={clsx("mch-tabs tabs-flush", !wide && "is-pills")}
@@ -224,7 +235,7 @@ function DetailView({
 						)?.name
 					}
 					onClose={() => setDialog(null)}
-					onDeleted={() => replace("/machines")}
+					onDeleted={() => replace("/machines", DONE)}
 				/>
 			) : null}
 		</DetailActions.Provider>

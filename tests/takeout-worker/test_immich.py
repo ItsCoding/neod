@@ -1,3 +1,6 @@
+# Without Docker, from the repository's root, in a venv with all of apps/server/takeout/requirements.txt (without exifread many of
+# these fail without naming it):
+#   PYTHONPATH=apps/server/takeout:tests/takeout-worker PYTHONDONTWRITEBYTECODE=1 python -m unittest tests/takeout-worker/test_immich.py
 import gzip
 import io
 import json

@@ -32,6 +32,12 @@ import {
 	uploadWallpaper,
 	wallpaperUrl,
 } from "@/features/desktop/wallpaper";
+import {
+	DEFAULT_WINDOW_OPTIONS,
+	loadWindowOptions,
+	saveWindowOptions,
+	type WindowOptions,
+} from "@/features/desktop/window-options";
 import { errorText } from "@/features/settings/format";
 import { SettingsHead } from "@/features/settings/SettingsHead";
 import { useFeatures } from "@/lib/features";
@@ -68,6 +74,13 @@ export function DesktopSettingsPage() {
 	const [uploading, setUploading] = useState(false);
 	const [uploadError, setUploadError] = useState<string | null>(null);
 	const [confirmReset, setConfirmReset] = useState(false);
+	// The two switches kept in this browser: the desktop around this window hears of a change at once.
+	const [windows, setWindows] = useState(() => loadWindowOptions(localStorage));
+	const changeWindows = (next: WindowOptions) => {
+		setWindows(next);
+		if (controller) controller.setOptions(next);
+		else saveWindowOptions(localStorage, next);
+	};
 
 	const change = (patch: Partial<DesktopPrefs>) => {
 		if (prefs) save({ ...prefs, ...patch });
@@ -417,8 +430,8 @@ export function DesktopSettingsPage() {
 					<section aria-label="Windows">
 						<SectionHead title="Windows" />
 						<Switch
-							label="Snap windows to the screen edges"
-							desc="Drag a window to an edge to tile it, or to the top to maximize."
+							label="Snap windows"
+							desc="Drag to an edge or a corner. The layouts on the green button and the keys always work."
 							checked={prefs.snapping.enabled}
 							onChange={(event) =>
 								change({
@@ -429,36 +442,24 @@ export function DesktopSettingsPage() {
 								})
 							}
 						/>
-						{prefs.snapping.enabled ? (
-							<>
-								<Switch
-									label="Snap to quarters in the corners"
-									checked={prefs.snapping.quarters}
-									onChange={(event) =>
-										change({
-											snapping: {
-												...prefs.snapping,
-												quarters: event.target.checked,
-											},
-										})
-									}
-								/>
-								<Field label="Snap distance">
-									<Slider
-										label="Snap distance"
-										min={4}
-										max={32}
-										unit="px"
-										value={prefs.snapping.edgeThreshold}
-										onValueChange={(edgeThreshold) =>
-											change({
-												snapping: { ...prefs.snapping, edgeThreshold },
-											})
-										}
-									/>
-								</Field>
-							</>
-						) : null}
+						<Switch
+							label="Show layouts while dragging"
+							desc="The small bar at the top of the screen. Kept in this browser."
+							disabled={!prefs.snapping.enabled}
+							checked={windows.bar}
+							onChange={(event) =>
+								changeWindows({ ...windows, bar: event.target.checked })
+							}
+						/>
+						<Switch
+							label="Offer other windows for the free places"
+							desc="After placing one window. Kept in this browser."
+							disabled={!prefs.snapping.enabled}
+							checked={windows.offer}
+							onChange={(event) =>
+								changeWindows({ ...windows, offer: event.target.checked })
+							}
+						/>
 					</section>
 
 					<section aria-label="Reset">
@@ -489,7 +490,10 @@ export function DesktopSettingsPage() {
 				message="Dock, wallpaper, accent, animations, snapping and the default view go back to their defaults. Your own wallpaper picture is deleted. Windows stay as they are."
 				confirmLabel="Reset desktop"
 				danger
-				onConfirm={resetAll}
+				onConfirm={() => {
+					changeWindows(DEFAULT_WINDOW_OPTIONS);
+					return resetAll();
+				}}
 			/>
 		</div>
 	);

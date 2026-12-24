@@ -1,17 +1,30 @@
-import type { Stack, StackDetail, StackName, StacksEvent } from "@neo/shared";
+import type {
+	BoxView,
+	Stack,
+	StackDetail,
+	StackName,
+	StacksEvent,
+} from "@neo/shared";
 import {
 	type QueryClient,
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { useToast } from "@/components/ui/toast";
 import {
+	composeKey,
 	containersKey,
+	deploymentsKey,
+	envKey,
+	refreshVolumes,
+	revisionsKey,
 	stackDetailKey,
 	stacksKey,
 } from "@/features/docker/queries";
+import { publishingKey } from "@/features/docker/tunnel";
 import { jobDidNotSucceed, waitForJob } from "@/features/docker/wait-for-job";
+import { boxesKey } from "@/features/settings/boxes/queries";
 import { errorText, neoCode } from "@/lib/errors";
 import { meQueryKey } from "@/lib/session";
 import { useSharedSubscription } from "@/lib/shared-subscription";
@@ -40,11 +53,41 @@ export function applyStacksEvent(
 	}
 }
 
-/** The list fields of a stack, merged into an open detail so it follows the stack without a refetch. */
+/**
+ * The list fields of a stack, merged into an open detail so it follows the stack without a refetch. When it is on another
+ * computer, or its box went away or came back, the rest of the detail (services, containers, revisions) says nothing
+ * about it any more: it is read again. A name that is another stack's now keeps nothing at all, so that no form of the
+ * old one is filled or saved on the new one.
+ */
 function mergeDetail(queryClient: QueryClient, stack: Stack) {
-	queryClient.setQueryData<StackDetail>(stackDetailKey(stack.name), (detail) =>
-		detail ? { ...detail, ...stack } : detail,
-	);
+	const key = stackDetailKey(stack.name);
+	const detail = queryClient.getQueryData<StackDetail>(key);
+	if (!detail) return;
+	const stale = [
+		key,
+		revisionsKey(stack.name),
+		deploymentsKey(stack.name),
+		publishingKey(stack.name),
+	];
+	if (detail.id !== stack.id) {
+		for (const queryKey of [
+			...stale,
+			envKey(stack.name),
+			composeKey(stack.name),
+		])
+			void queryClient.resetQueries({ queryKey });
+		return;
+	}
+	// these fields are absent when they do not apply: a spread alone would keep what the last answer said
+	const { box, notBackedUp, offlineSince, directPending, sleep, ...rest } =
+		detail;
+	queryClient.setQueryData<StackDetail>(key, { ...rest, ...stack });
+	const moved =
+		box !== stack.box ||
+		(offlineSince === undefined) !== (stack.offlineSince === undefined);
+	if (!moved) return;
+	for (const queryKey of stale)
+		void queryClient.invalidateQueries({ queryKey });
 }
 
 /**
@@ -64,6 +107,12 @@ export function useWatchStacks(): Link {
 						applyStacksEvent(list, event),
 					);
 					if (event.kind === "upsert") mergeDetail(queryClient, event.stack);
+					// marked old only: reading it now would take the page away under a delete dialog that is finishing
+					if (event.kind === "remove")
+						void queryClient.invalidateQueries({
+							queryKey: stackDetailKey(event.name),
+							refetchType: "none",
+						});
 					if (event.kind === "snapshot") {
 						for (const stack of event.stacks) mergeDetail(queryClient, stack);
 					}
@@ -166,6 +215,49 @@ function markBusy(queryClient: QueryClient, name: string, op: StackActionName) {
 	};
 }
 
+/** The id of the stack that is on screen under this name: of its page where one is open, else from the list. */
+function stackIdOf(queryClient: QueryClient, name: string) {
+	const page = queryClient
+		.getQueryCache()
+		.find<StackDetail>({ queryKey: stackDetailKey(name) });
+	const listed = queryClient
+		.getQueryData<Stack[]>(stacksKey)
+		?.find((s) => s.name === name);
+	const shown = page?.getObserversCount() ? page.state.data : undefined;
+	return (shown ?? listed ?? page?.state.data)?.id;
+}
+
+/** Whether a CONFLICT of `stacks.create` is about the name: "box-2 is offline." is one too, and is not. */
+export const isNameConflict = (message: string) =>
+	/name|already exists/i.test(message);
+
+/**
+ * The id a dialog sends with what it does: of the stack that had this name when it was opened. The server refuses when the
+ * name is another stack's by then.
+ */
+export function useShownStackId(name: string, open: boolean) {
+	const queryClient = useQueryClient();
+	const shown = useRef<string>(undefined);
+	if (!open) shown.current = undefined;
+	else shown.current ??= stackIdOf(queryClient, name);
+	return () => (shown.current ? { id: shown.current } : {});
+}
+
+/** A stack's name as a toast says it: with its box, from the lists already read, when it is not on this server. */
+export function stackLabel(queryClient: QueryClient, name: string): string {
+	const box = (
+		queryClient
+			.getQueryData<Stack[]>(stacksKey)
+			?.find((s) => s.name === name) ??
+		queryClient.getQueryData<StackDetail>(stackDetailKey(name))
+	)?.box;
+	if (!box) return name;
+	const known = queryClient
+		.getQueryData<BoxView[]>(boxesKey)
+		?.find((b) => b.id === box);
+	return `${name} on ${known?.name ?? "another computer"}`;
+}
+
 /**
  * `stacks.action` (design rules 3, 5, 6): the stack is busy at once, the job is followed to its end, and the end is a toast that
  * names the stack ("jellyfin stopped" / "Could not stop jellyfin" with the reason). A second call on a busy stack is ignored.
@@ -177,15 +269,18 @@ export function useStackAction() {
 	return useCallback(
 		async (name: StackName, action: StackActionName, service?: string) => {
 			const words = ACTION_WORDS[action];
-			const what = service ? `${service} of ${name}` : name;
+			const label = stackLabel(queryClient, name);
+			const what = service ? `${service} of ${label}` : label;
 			const current = queryClient
 				.getQueryData<Stack[]>(stacksKey)
 				?.find((s) => s.name === name);
 			if (current?.busy) return null;
+			const id = stackIdOf(queryClient, name);
 			const undo = markBusy(queryClient, name, action);
 			try {
 				const result = await trpcClient.stacks.action.mutate({
 					name,
+					...(id ? { id } : {}),
 					action,
 					opId: crypto.randomUUID(),
 					...(service ? { service } : {}),
@@ -197,6 +292,7 @@ export function useStackAction() {
 					queryKey: stackDetailKey(name),
 				});
 				void queryClient.invalidateQueries({ queryKey: containersKey });
+				refreshVolumes(queryClient);
 				if (jobId && !job)
 					// The link to the job broke: its end is not known, so no success is claimed.
 					toast(`${what}: ${words.verb} was sent`, {
@@ -212,6 +308,13 @@ export function useStackAction() {
 				return result;
 			} catch (error) {
 				undo();
+				// what was put back may be out of date, when the server refused because the stack is another one by now
+				if (neoCode(error) === "CONFLICT") {
+					void queryClient.invalidateQueries({ queryKey: stacksKey });
+					void queryClient.invalidateQueries({
+						queryKey: stackDetailKey(name),
+					});
+				}
 				toast.error(`Could not ${words.verb} ${what}`, error);
 				return null;
 			}

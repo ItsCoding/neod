@@ -379,10 +379,7 @@ export class StackFiles {
 				...input.currentExclude,
 			]),
 		];
-		const skipped = (path: string) =>
-			under(path, excluded) ||
-			ALWAYS_EXCLUDE.includes(path) ||
-			path.split("/").includes(".git");
+		const skipped = skipper(excluded);
 		const wanted = new Map([...tree].filter(([path]) => !skipped(path)));
 		const set = await snapshotSet(input.dir, this.#rules(excluded));
 		if (!set.ok) {
@@ -441,9 +438,13 @@ export class StackFiles {
 	/**
 	 * Makes the files match the target commit within the snapshot set. First nothing in the way is allowed (no link, no
 	 * folder where a file belongs); then the files that are there now are committed to `refs/neo/pre-rollback/<time>`; then
-	 * files that are not in the target are deleted, and the others are written.
+	 * files that are not in the target are deleted, and the others are written. `saved` is told that commit before the
+	 * first file changes, so that the caller can note what `undo` needs.
 	 */
-	async restore(input: RestoreInput): Promise<{
+	async restore(
+		input: RestoreInput,
+		saved?: (commit: string) => void,
+	): Promise<{
 		restored: number;
 		deleted: number;
 		preRollback: string | null;
@@ -459,9 +460,10 @@ export class StackFiles {
 			if (total === 0) return { restored: 0, deleted: 0, preRollback: null };
 			await checkWays(input.dir, plan);
 			const ref = `refs/neo/pre-rollback/${this.#o.clock()}`;
+			let before: string;
 			try {
 				await plan.repo.ensure();
-				await plan.repo.commit(
+				before = await plan.repo.commit(
 					plan.current,
 					commitMessage(`pre-rollback before r${input.rev}`, plan.excluded),
 					ref,
@@ -472,14 +474,58 @@ export class StackFiles {
 					`The files cannot be restored: the files that are there could not be saved first (${message(error)})`,
 				);
 			}
-			const root = await openRoot(input.dir);
-			try {
-				const deleted = await removeFiles(root, plan);
-				const restored = await writeFiles(root, input.dir, plan);
-				return { restored, deleted, preRollback: ref };
-			} finally {
-				await root.handle.close().catch(() => {});
+			saved?.(before);
+			return { ...(await change(input.dir, plan)), preRollback: ref };
+		});
+	}
+
+	/**
+	 * Takes a restore back: what differs between `before` (the files saved ahead of it) and `after` (what it restored) is
+	 * as in `before` again. A path that no longer holds what the restore wrote was changed since, and is left as it is.
+	 */
+	async undo(input: {
+		id: string;
+		dir: string;
+		before: string;
+		after: string;
+	}): Promise<void> {
+		await this.#serial(input.id, async () => {
+			const repo = this.#repo(input.id, input.dir);
+			const before = await repo.listTree(input.before);
+			const after = await repo.listTree(input.after);
+			const excluded = excludedOf(await repo.message(input.before));
+			const skipped = skipper(excluded);
+			const set = await snapshotSet(input.dir, this.#rules(excluded));
+			if (!set.ok) {
+				throw new NeoError(
+					"INVALID",
+					`The files cannot be put back: ${set.reason}`,
+				);
 			}
+			const now = asMap(set.files);
+			const same = (a?: TreeEntry, b?: TreeEntry) =>
+				a?.oid === b?.oid && a?.executable === b?.executable;
+			const links = new Set(set.notVersioned);
+			const plan = {
+				repo,
+				wanted: before,
+				replace: [] as string[],
+				create: [] as string[],
+				delete: [] as string[],
+			};
+			for (const path of new Set([...before.keys(), ...after.keys()])) {
+				if (skipped(path) || links.has(path)) continue;
+				const [was, wrote, is] = [
+					before.get(path),
+					after.get(path),
+					now.get(path),
+				];
+				if (same(was, wrote) || !same(is, wrote)) continue;
+				if (!was) plan.delete.push(path);
+				else (is ? plan.replace : plan.create).push(path);
+			}
+			await checkWays(input.dir, plan);
+			await change(input.dir, plan);
 		});
 	}
 
@@ -487,7 +533,12 @@ export class StackFiles {
 	 * Drops the refs of revisions that are no longer kept, and pre-rollback refs older than a week, and compacts the
 	 * repository when the last time was a day ago. A stack that never had a snapshot has no repository: nothing is done.
 	 */
-	async prune(input: { id: string; keepRevs: number[] }): Promise<void> {
+	async prune(input: {
+		id: string;
+		keepRevs: number[];
+		/** Commits that stay whatever their age or their revision (an open rollback note). */
+		keep?: string[];
+	}): Promise<void> {
 		const gitDir = this.#gitDir(input.id);
 		const exists = await readFile(join(gitDir, "HEAD")).then(
 			() => true,
@@ -499,7 +550,9 @@ export class StackFiles {
 			const keep = new Set(input.keepRevs);
 			const now = this.#o.clock();
 			const drop: string[] = [];
-			for (const ref of (await repo.refs("refs/neo/")).keys()) {
+			const held = new Set(input.keep);
+			for (const [ref, commit] of await repo.refs("refs/neo/")) {
+				if (held.has(commit)) continue;
 				const rev = /^refs\/neo\/r(\d+)$/.exec(ref);
 				const stamp = /^refs\/neo\/pre-rollback\/(\d+)$/.exec(ref);
 				if (rev && !keep.has(Number(rev[1]))) drop.push(ref);
@@ -620,6 +673,27 @@ type Plan = {
 	create: string[];
 	delete: string[];
 };
+
+/** What a restore never touches: live data, the files other tabs own, and a repository's own folder. */
+const skipper = (excluded: string[]) => (path: string) =>
+	under(path, excluded) ||
+	ALWAYS_EXCLUDE.includes(path) ||
+	path.split("/").includes(".git");
+
+/** Deletes and writes what the plan says. */
+async function change(
+	dir: string,
+	plan: Plan & { repo: FilesRepo },
+): Promise<{ restored: number; deleted: number }> {
+	const root = await openRoot(dir);
+	try {
+		const deleted = await removeFiles(root, plan);
+		const restored = await writeFiles(root, dir, plan);
+		return { restored, deleted };
+	} finally {
+		await root.handle.close().catch(() => {});
+	}
+}
 
 const inTheWay = (path: string) =>
 	new NeoError(

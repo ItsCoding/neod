@@ -423,3 +423,22 @@ describe("the owner receives a file directly", () => {
 function idOf(signals: { wire: Record<string, unknown> }[]): string {
 	return String(signals[0]?.wire.id);
 }
+
+describe("a received file the owner took", () => {
+	it("says so in the list", () => {
+		const { engine } = setup();
+		engine.handleSignal(
+			"m1",
+			JSON.stringify({
+				t: "offer",
+				id: "a1",
+				name: "scan.pdf",
+				size: 3,
+				sdp: "s",
+			}),
+		);
+		expect(only(engine).saved).toBeUndefined();
+		engine.saved("a1");
+		expect(only(engine).saved).toBe(true);
+	});
+});

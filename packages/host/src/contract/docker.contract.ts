@@ -613,6 +613,16 @@ volumes:
 					for (const image of tagged)
 						expect(after.some((i) => i.id === image.id)).toBe(true);
 				});
+
+				test("pruneImages with a list removes none that is not in it", async () => {
+					const ids = async () => (await driver.images()).map((i) => i.id);
+					const before = (await ids()).sort();
+					expect(await driver.pruneImages({ all: true, only: [] })).toEqual({
+						reclaimedBytes: 0,
+						removed: [],
+					});
+					expect((await ids()).sort()).toEqual(before);
+				});
 			});
 		}
 
@@ -709,6 +719,18 @@ volumes:
 					const image = await imageOf(latest);
 					expect(image?.id).toBe(imageId);
 					expect(image?.repoTags).not.toContain(b1);
+				});
+
+				test("removeImage of an image with two names is CONFLICT and keeps both", async () => {
+					const name = contractProject("img");
+					const [b1, latest] = refs(name, 1) as [string, string];
+					const { imageId } = await build(await project("b9", "one"), [
+						b1,
+						latest,
+					]);
+					await expectCode(driver.removeImage(imageId), "CONFLICT");
+					const kept = (await driver.images()).find((i) => i.id === imageId);
+					expect(kept?.repoTags).toEqual(expect.arrayContaining([b1, latest]));
 				});
 
 				test("removeImageTag of the last tag removes the image", async () => {

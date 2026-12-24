@@ -6,7 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import type { StatusKind } from "@/components/ui/status-dot";
 import { Tile } from "@/components/ui/table";
+import { MachineTile } from "@/features/machines/MachineBox";
 import { fetchMachines, machinesKey } from "@/features/machines/queries";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import { HeroCard } from "@/features/native/HeroCard";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { useFeatures } from "@/lib/features";
@@ -70,6 +72,7 @@ export function BreakdownScreen({ kind, name }: { kind: Kind; name: string }) {
 		queryFn: fetchMachines,
 		enabled: kind === "vm" && features?.includes("machines") === true,
 	});
+	const colourOf = useMachineColourByName(kind === "vm" && on);
 	useScreen({ title: name, subtitle: spec.noun });
 
 	if (!features) return <Skeleton lines={4} />;
@@ -116,7 +119,13 @@ export function BreakdownScreen({ kind, name }: { kind: Kind; name: string }) {
 		<div className="act act-breakdown">
 			<HeroCard
 				back={spec.tab}
-				tile={<Tile icon={spec.icon} lg />}
+				tile={
+					kind === "vm" ? (
+						<MachineTile icon={spec.icon} colour={colourOf(name)} lg />
+					) : (
+						<Tile icon={spec.icon} lg />
+					)
+				}
 				title={name}
 				badges={
 					state ? (

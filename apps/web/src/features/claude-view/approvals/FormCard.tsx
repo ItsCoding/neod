@@ -1,6 +1,7 @@
 import type { ApprovalView, FormField } from "@neo/server";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useKeepMounted } from "@/lib/window";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
 import { EndedNote } from "./PermissionCard";
@@ -49,6 +50,12 @@ export function FormCard({
 	// disabled while a send is under way, and for a moment after the cards moved (the dock says so)
 	const locked = useAnswerLock();
 	const busy = sending || locked;
+	// the typed values are in this card only
+	useKeepMounted(
+		view.state === "pending" &&
+			now < view.deadline &&
+			Object.keys(values).length > 0,
+	);
 	if (view.display.type !== "form") return null;
 	const { server, message, fields } = view.display;
 	const open = view.state === "pending" && now < view.deadline;

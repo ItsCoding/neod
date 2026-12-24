@@ -19,6 +19,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { volumePlacesKey } from "@/features/docker/queries";
 import { confirmRequiredError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { container } from "../test-fixtures";
@@ -270,6 +271,7 @@ function renderPage(page: ReactNode, href = "/") {
 			</ConfirmProvider>
 		</QueryClientProvider>,
 	);
+	return queryClient;
 }
 
 beforeEach(() => {
@@ -514,7 +516,11 @@ describe("ImagesPage", () => {
 			within(dialog).getByRole("button", { name: /Prune 2 images/ }),
 		);
 		expect(await within(dialog).findByText("350 MB freed")).toBeTruthy();
-		expect(mocks.imagePrune).toHaveBeenCalledWith({ all: true });
+		// the call names the images the dialog showed
+		expect(mocks.imagePrune).toHaveBeenCalledWith({
+			all: true,
+			only: ["sha256:cccccccccccc3", "sha256:dddddddddddd4"],
+		});
 	});
 
 	it("the registry password is a secret field and is never rendered back", async () => {
@@ -766,10 +772,10 @@ describe("VolumesPage", () => {
 			name: "Files in jellyfin_config",
 		});
 		await within(dialog).findByText("This volume is empty.");
-		expect(mocks.volumeFiles).toHaveBeenCalledWith({
-			volume: "jellyfin_config",
-			path: "/",
-		});
+		expect(mocks.volumeFiles).toHaveBeenCalledWith(
+			{ volume: "jellyfin_config", path: "/" },
+			expect.anything(),
+		);
 	});
 
 	it("hides the backup column and menu entry without docker.backups", async () => {
@@ -804,7 +810,9 @@ describe("VolumesPage", () => {
 
 	it("deleting asks for the name; a volume in use cannot be deleted", async () => {
 		const user = userEvent.setup();
-		renderPage(<VolumesPage />);
+		const queryClient = renderPage(<VolumesPage />);
+		// the list Files draws its volumes from, as an open window of it holds it
+		queryClient.setQueryData(volumePlacesKey, []);
 		await screen.findByRole("table");
 		await user.click(
 			screen.getByRole("button", { name: "Actions for jellyfin_config" }),
@@ -833,6 +841,11 @@ describe("VolumesPage", () => {
 			name: "old_cache",
 			confirm: "old_cache",
 		});
+		await waitFor(() =>
+			expect(queryClient.getQueryState(volumePlacesKey)?.isInvalidated).toBe(
+				true,
+			),
+		);
 	});
 
 	it("a refused volume delete stays open with the reason", async () => {

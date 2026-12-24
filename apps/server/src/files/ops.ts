@@ -47,9 +47,14 @@ import {
 	type UnzipEntry,
 	UnzipError,
 } from "./unzip.js";
+import { inTime, isIn, LOOK_MS, walk } from "./walk.js";
 import { writeZip, type ZipItem, zipLayout } from "./zip.js";
 
 export const MAX_EDIT_BYTES = 2 * 1024 * 1024;
+/** How long one look at a file system that may have stopped answering takes before it is left behind. */
+const STUCK_MS = LOOK_MS;
+/** Where the NAS shares are mounted. */
+const SHARES = "/mnt/neo";
 /** What one archive may name and hold, whatever the server asks for (it asks for less). */
 export const ARCHIVE_NAMES_MAX = 500;
 export const ARCHIVE_ENTRIES_MAX = 200_000;
@@ -137,6 +142,8 @@ export type Body = AsyncIterable<Uint8Array>;
 export interface OpsOptions {
 	/** Paths are relative to this directory (the mock host); the real helper has none. */
 	root?: string;
+	/** The home folder inside `root` (`/` by default); only with `root`. */
+	home?: string;
 	/** The name in "Permission denied for <user>". Defaults to the process's account. */
 	user?: string;
 	/** Entries per listing (tests lower it). */
@@ -165,6 +172,8 @@ export interface OpsOptions {
 	removeTree?: (path: string) => Promise<void>;
 	/** How long one `grep` may work before it answers with what it has (10 s; tests shorten it). */
 	searchBudgetMs?: number;
+	/** How long one look at a file system that may have stopped answering takes (1.5 s; tests shorten it). */
+	stuckMs?: number;
 	/**
 	 * Where `info` looks up the names of owners and groups: real paths (not below `root`), never part of a request. NSS
 	 * sources such as LDAP are not asked; such an id stays a number.
@@ -239,6 +248,32 @@ export function checkName(value: unknown): string {
 		throw new FsError("INVALID", "That is not a valid name");
 	}
 	return value;
+}
+
+/**
+ * The bytes a range means in a file of `total` bytes, as the first byte and the count; null when none of it is in the
+ * file. The numbers come from the request and are checked here.
+ */
+export function partOf(
+	range: ByteRange,
+	total: number,
+): { start: number; size: number } | null {
+	const invalid = () => new FsError("INVALID", "That is not a valid range");
+	const whole = (value: unknown): value is number =>
+		typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+	if (typeof range !== "object" || range === null) throw invalid();
+	if ("last" in range) {
+		if (!whole(range.last)) throw invalid();
+		if (range.last === 0 || total === 0) return null;
+		const start = Math.max(0, total - range.last);
+		return { start, size: total - start };
+	}
+	const { start, end } = range;
+	if (!whole(start) || (end !== null && !(whole(end) && end >= start))) {
+		throw invalid();
+	}
+	if (start >= total) return null;
+	return { start, size: Math.min(end ?? total - 1, total - 1) - start + 1 };
 }
 
 /** The text a person reads for a Node error, as a `FsError` with a stable code. */
@@ -444,15 +479,60 @@ function buildOps(options: OpsOptions): Ops {
 
 	const allow = options.allow;
 	const split = options.split ?? [];
+	const stuckMs = options.stuckMs ?? STUCK_MS;
 	/** The paths a request names. */
 	const namedPaths = (request: HelperRequest): string[] =>
 		request.op === "home"
 			? []
-			: request.op === "rename" || request.op === "copy"
-				? [request.from, request.to]
-				: request.op === "upload" || request.op === "archive"
-					? [request.dir]
-					: [request.path];
+			: request.op === "resolve"
+				? request.paths
+				: request.op === "rename" || request.op === "copy"
+					? [request.from, request.to]
+					: request.op === "upload" || request.op === "archive"
+						? [request.dir]
+						: [request.path];
+	const walked = (path: string, avoid: readonly string[], ms?: number) =>
+		walk(path, {
+			disk: real,
+			...(root === undefined ? {} : { root }),
+			avoid,
+			...(ms === undefined ? {} : { ms }),
+		});
+	const unanswered = () => new FsError("IO", "The NAS does not answer");
+	/**
+	 * Refuses what would touch an avoided folder, before anything follows a link: a path in one, a path that leads into one,
+	 * and a walk of a folder that holds one.
+	 */
+	async function steerClear(request: HelperRequest, avoid: readonly string[]) {
+		if (request.op === "home" || request.op === "resolve") return;
+		// these act on a link itself, so only the folders on the way are followed
+		const itself = [
+			"stat",
+			"info",
+			"create",
+			"remove",
+			"rename",
+			"copy",
+		].includes(request.op);
+		const walks = ["tree", "grep", "count", "remove", "copy", "archive"];
+		// an upload over a link replaces what the link points at
+		const over =
+			request.op === "upload"
+				? [join(checkPath(request.dir), checkName(request.name))]
+				: [];
+		for (const value of [...namedPaths(request), ...over]) {
+			const path = checkPath(value);
+			if (avoid.some((folder) => isIn(folder, path))) throw unanswered();
+			if (walks.includes(request.op) && avoid.some((f) => isIn(path, f))) {
+				throw new FsError(
+					"IO",
+					"A NAS share below this folder does not answer",
+				);
+			}
+			const end = await walked(itself ? dirname(path) : path, avoid, stuckMs);
+			if (end.type === "avoided" || end.type === "silent") throw unanswered();
+		}
+	}
 	/** Refuses a request that names a path outside the served folders (the path checks come first). */
 	const confine = (request: HelperRequest) => {
 		for (const value of namedPaths(request)) {
@@ -614,27 +694,36 @@ function buildOps(options: OpsOptions): Ops {
 		full: string,
 		units: string[],
 		known?: Stats,
+		avoid: readonly string[] = [],
 	) {
 		const st = known ?? (await lstat(full));
 		let target: { target: string; kind: string } | null = null;
 		if (st.isSymbolicLink()) {
 			const text = await readlink(full).catch(() => "");
 			let kind = "broken";
-			try {
+			// A link into an avoided folder is not followed, and one whose target gives no answer is left behind: both are
+			// taken for a folder, which says what is wrong when it is opened.
+			const away =
+				avoid.length > 0 && (await walked(virtual(full), avoid, stuckMs)).type;
+			const look = async () => {
 				const through = await stat(full);
-				kind = through.isDirectory()
+				const found = through.isDirectory()
 					? "dir"
 					: through.isFile()
 						? "file"
 						: "other";
-				if (allow !== undefined && kind !== "other") {
-					// A link that leads out of the served folders is not followed or described any further.
-					const there = await realpath(full).catch(() => null);
-					if (there === null || !within(there, units)) kind = "other";
+				if (allow === undefined || found === "other") return found;
+				// A link that leads out of the served folders is not followed or described any further.
+				const there = await realpath(full).catch(() => null);
+				return there === null || !within(there, units) ? "other" : found;
+			};
+			if (away === "avoided" || away === "silent") kind = "dir";
+			else
+				try {
+					kind = await inTime(look(), stuckMs, () => "dir");
+				} catch {
+					// A link that points at nothing, or at something this user may not look at.
 				}
-			} catch {
-				// A link that points at nothing, or at something this user may not look at.
-			}
 			target = { target: text, kind };
 		}
 		return {
@@ -647,7 +736,23 @@ function buildOps(options: OpsOptions): Ops {
 		};
 	}
 
-	async function list(path: string): Promise<Reply> {
+	/** The path a place on disk stands for (`real` backwards). */
+	const virtual = (full: string) =>
+		root === undefined ? full : full.slice(root.length) || "/";
+	/** A folder that is known by its name alone, because nothing of it may be asked. */
+	const unseen = (name: string) => ({
+		name,
+		type: "dir" as const,
+		size: 0,
+		mtime: 0,
+		mode: 0o755,
+		link: null,
+	});
+
+	async function list(
+		path: string,
+		avoid: readonly string[] = [],
+	): Promise<Reply> {
 		const dirPath = real(path);
 		const units = await unitOf(path);
 		// The entries of a split folder (the shares) are each their own unit.
@@ -676,11 +781,22 @@ function buildOps(options: OpsOptions): Ops {
 				names
 					.slice(i, i + DESCRIBE_CONCURRENCY)
 					// An entry that vanished between the listing and the look is simply not there.
-					.map(async (name) =>
-						describe(name, join(dirPath, name), await unitFor(name)).catch(
-							() => null,
-						),
-					),
+					.map(async (name) => {
+						const child = join(path, name);
+						if (avoid.some((folder) => isIn(folder, child)))
+							return unseen(name);
+						const entry = describe(
+							name,
+							join(dirPath, name),
+							await unitFor(name),
+							undefined,
+							avoid,
+						).catch(() => null);
+						// the folder of the shares: one that stopped answering just now must not hold the listing
+						return path === SHARES
+							? inTime(entry, stuckMs, () => unseen(name))
+							: entry;
+					}),
 			);
 			for (const entry of batch) {
 				if (!entry) continue;
@@ -698,11 +814,30 @@ function buildOps(options: OpsOptions): Ops {
 		return { result: { path, entries, truncated } };
 	}
 
-	async function statPath(path: string): Promise<Reply> {
+	/** `resolve`: where each path leads. Each is given its own time, so one that hangs does not hold the others. */
+	async function resolvePaths(
+		paths: readonly string[],
+		avoid: readonly string[],
+	): Promise<Reply> {
+		return {
+			result: {
+				entries: await Promise.all(
+					paths.map((path) => walked(checkPath(path), avoid, stuckMs)),
+				),
+			},
+		};
+	}
+
+	async function statPath(
+		path: string,
+		avoid: readonly string[] = [],
+	): Promise<Reply> {
 		const entry = await describe(
 			path === "/" ? "/" : basename(path),
 			real(path),
 			await unitOf(path),
+			undefined,
+			avoid,
 		);
 		return { result: { ...entry } };
 	}
@@ -1225,32 +1360,6 @@ function buildOps(options: OpsOptions): Ops {
 			await dropTemp(tmp);
 			throw error;
 		}
-	}
-
-	/**
-	 * The bytes a range means in a file of `total` bytes, as the first byte and the count; null when none of it is in the
-	 * file. The numbers come from the request and are checked here.
-	 */
-	function partOf(
-		range: ByteRange,
-		total: number,
-	): { start: number; size: number } | null {
-		const invalid = () => new FsError("INVALID", "That is not a valid range");
-		const whole = (value: unknown): value is number =>
-			typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-		if (typeof range !== "object" || range === null) throw invalid();
-		if ("last" in range) {
-			if (!whole(range.last)) throw invalid();
-			if (range.last === 0 || total === 0) return null;
-			const start = Math.max(0, total - range.last);
-			return { start, size: total - start };
-		}
-		const { start, end } = range;
-		if (!whole(start) || (end !== null && !(whole(end) && end >= start))) {
-			throw invalid();
-		}
-		if (start >= total) return null;
-		return { start, size: Math.min(end ?? total - 1, total - 1) - start + 1 };
 	}
 
 	async function download(path: string, range?: ByteRange): Promise<Reply> {
@@ -2024,13 +2133,17 @@ function buildOps(options: OpsOptions): Ops {
 		group: "/etc/group",
 	};
 
-	async function info(path: string): Promise<Reply> {
+	async function info(
+		path: string,
+		avoid: readonly string[] = [],
+	): Promise<Reply> {
 		const st = await lstat(real(path));
 		const entry = await describe(
 			path === "/" ? "/" : basename(path),
 			real(path),
 			await unitOf(path),
 			st,
+			avoid,
 		);
 		return {
 			result: {
@@ -2475,10 +2588,12 @@ function buildOps(options: OpsOptions): Ops {
 		user,
 		async run(request, body) {
 			try {
-				if (allow !== undefined) {
-					confine(request);
-					await confineReal(request);
-				}
+				// only the login user's helper answers where links lead: the other one is bound to the folders it serves
+				if (request.op === "resolve" && allow !== undefined)
+					throw new FsError("INVALID", "That place is not served here");
+				if (allow !== undefined) confine(request);
+				if (request.avoid?.length) await steerClear(request, request.avoid);
+				if (allow !== undefined) await confineReal(request);
 				if (
 					options.groupWrite &&
 					namedPaths(request).some((p) =>
@@ -2492,7 +2607,7 @@ function buildOps(options: OpsOptions): Ops {
 					case "home":
 						return {
 							result: {
-								home: root === undefined ? os.homedir() : "/",
+								home: root === undefined ? os.homedir() : (options.home ?? "/"),
 								user,
 								// The account the helper runs as: what a folder made in the home folder belongs to.
 								// Left out where the platform has no ids: a made-up 0 would pass for root.
@@ -2501,10 +2616,12 @@ function buildOps(options: OpsOptions): Ops {
 									: {}),
 							},
 						};
+					case "resolve":
+						return await resolvePaths(request.paths, request.avoid ?? []);
 					case "list":
-						return await list(checkPath(request.path));
+						return await list(checkPath(request.path), request.avoid);
 					case "stat":
-						return await statPath(checkPath(request.path));
+						return await statPath(checkPath(request.path), request.avoid);
 					case "read":
 						return await read(
 							checkPath(request.path),
@@ -2533,7 +2650,7 @@ function buildOps(options: OpsOptions): Ops {
 					case "grep":
 						return await grep(request);
 					case "info":
-						return await info(checkPath(request.path));
+						return await info(checkPath(request.path), request.avoid);
 					case "statfs":
 						return await fsStats(checkPath(request.path));
 					case "count":

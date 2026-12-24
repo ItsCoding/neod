@@ -13,9 +13,11 @@ import {
 	ServiceName,
 	StackId,
 	StackName,
+	StackVolumePlace,
 	VolumeName,
 } from "@neo/shared";
 import { z } from "zod";
+import { cleanUpSnapshots, runTag } from "../../backups/cleanup.js";
 import { checkBind, storedBinds } from "../../backups/docker/binds.js";
 import {
 	type BackupJobDeps,
@@ -27,9 +29,13 @@ import {
 	type ResticSetup,
 	resticFailure,
 	resticRun,
-	resticSnapshots,
 	stackTag,
 } from "../../backups/docker/restic.js";
+import {
+	goneSentence,
+	placeKey,
+	placeTag,
+} from "../../backups/docker/unnamed.js";
 import {
 	DUMP_TIMEOUT_MS,
 	type DumpDone,
@@ -44,7 +50,6 @@ import {
 } from "../../backups/dumps/scripts.js";
 import { localDumpTransport } from "../../backups/dumps/transport.js";
 import { ASIDE_EXCLUDE } from "../../backups/folders/aside.js";
-import { selectToKeep } from "../../backups/retention.js";
 import { freeBudget, spaceDepsOf } from "../../backups/space.js";
 import { SleepStore } from "../../sleep/store.js";
 import { composeProjectOf, stackLayout } from "../../stacks/layout.js";
@@ -64,6 +69,24 @@ export const VolumeBackupParams = z.object({
 	volumes: z.array(VolumeName).max(200),
 	/** Volumes on the NAS: not backed up, named in the log. */
 	skipped: z.array(VolumeName).max(200).default([]),
+	/**
+	 * Which of `volumes` have no name of their own, and where each of the service's containers has them: the snapshot records it,
+	 * so that a restore finds them again after their names changed.
+	 */
+	unnamed: z
+		.array(
+			z.strictObject({
+				name: VolumeName,
+				service: z.string().min(1).max(100),
+				path: z.string().min(1).max(4096),
+				number: z.number().int().positive().max(999_999),
+				label: z.string().max(4400),
+			}),
+		)
+		.max(400)
+		.default([]),
+	/** Places that are switched on where the service has no volume now: said, not backed up. */
+	gone: z.array(StackVolumePlace).max(200).default([]),
 	/** `pre-update`: the safety copy of an auto-update run (no retention of its own, see `PRE_UPDATE_TAG`). */
 	trigger: z.enum(["manual", "scheduled", "pre-update"]).default("manual"),
 	/** After a successful backup the services stay stopped (the update that follows recreates them); a failure starts them again. */
@@ -199,6 +222,14 @@ const partsOf = (p: VolumeBackupParams) => ({
 	volumes: p.volumes,
 	project: p.projectDir !== null,
 	binds: p.binds.map((b) => b.key),
+	places: [
+		...new Map(
+			p.unnamed.map(({ name, service, path }) => [
+				placeKey({ service, path }),
+				{ name, service, path },
+			]),
+		).values(),
+	],
 });
 
 /** The steps of a run, in order: the database dumps come right after the check and before the stack is stopped. */
@@ -287,6 +318,20 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 				ctx.log(`skipping ${v}: a volume on the NAS is already there`);
 			for (const f of p.failedBinds)
 				ctx.log(`skipping the bind mount ${f.source}: ${f.message}`);
+			for (const v of p.unnamed)
+				ctx.log(`the unnamed volume ${v.label} is ${v.name}`);
+			for (const place of p.gone) ctx.log(goneSentence(place));
+			if (p.unnamed.length > 0) {
+				// Docker would make a volume that is gone anew, empty, for the copy: an empty one must not stand in for the data
+				const there = new Set(
+					(await ctx.host.docker.volumes()).map((v) => v.name),
+				);
+				const lost = p.unnamed.find((v) => !there.has(v.name));
+				if (lost)
+					throw new Error(
+						`The unnamed volume ${lost.label} changed while the backup was starting. Run the backup again.`,
+					);
+			}
 			const probe = await resticRun(setup, ["cat", "config"], {
 				readOnlyRepo: true,
 				signal: ctx.signal,
@@ -438,7 +483,10 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 						"neo",
 						"--tag",
 						stackTag(p.stack),
+						"--tag",
+						runTag(p.runId),
 						...p.volumes.flatMap((v) => ["--tag", `volume:${v}`]),
+						...p.unnamed.flatMap((v) => ["--tag", placeTag(v.name, v)]),
 						...(p.projectDir ? ["--tag", "project"] : []),
 						...binds.flatMap((b) => ["--tag", bindTag(b.key)]),
 						...p.extraTags.flatMap((t) => ["--tag", t]),
@@ -570,33 +618,27 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 				};
 			}
 			try {
-				// a list that cannot be read throws: nothing is forgotten on it, and the note below says so
-				const listed = await resticSnapshots(
+				// the safety copies of auto-update are not this clean-up's to forget
+				const done = await cleanUpSnapshots({
 					setup,
-					["--tag", stackTag(p.stack)],
-					{
-						signal: ctx.signal,
+					db: deps.stack.db,
+					tag: stackTag(p.stack),
+					runs: "stacks",
+					current: {
+						runId: p.runId,
+						snapshotId: result.snapshotId,
+						trigger: p.trigger,
+						good: dumpError === null,
 					},
-				);
-				// the safety copies of auto-update are not this policy's to forget
-				const snapshots = listed.filter(
-					(s) => !s.tags.includes(PRE_UPDATE_TAG),
-				);
-				const keep = selectToKeep(
-					snapshots.map((s) => ({ id: s.id, createdAt: s.time })),
-					p.retention,
-					p.zone,
-				);
-				const drop = snapshots.filter((s) => !keep.has(s.id)).map((s) => s.id);
-				if (drop.length > 0) {
-					const gone = await resticRun(setup, ["forget", ...drop], {
-						signal: ctx.signal,
-					});
-					if (gone.code !== 0)
-						throw new Error(resticFailure(gone.lines, gone.code));
-					forgotten = drop.length;
-				}
-				ctx.log(`kept ${snapshots.length - forgotten}, forgot ${forgotten}`);
+					policy: p.retention,
+					zone: p.zone,
+					now: deps.stack.clock(),
+					before: { zone: p.zone, keepOldest: false },
+					preUpdateTag: PRE_UPDATE_TAG,
+					signal: ctx.signal,
+				});
+				forgotten = done.removed;
+				ctx.log(`kept ${done.kept}, forgot ${forgotten}`);
 			} catch (error) {
 				// the backup itself succeeded: an old snapshot that stays is reported, not a failed backup
 				note = `retention did not finish: ${error instanceof Error ? error.message : String(error)}`;
@@ -604,6 +646,9 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 			}
 			ctx.step(idx.retention, "done");
 			if (dumpError) throw dumpError;
+			// what a run could not take because it is not there is said with the run, not only in its log
+			const said = [...p.gone.map(goneSentence), ...(note ? [note] : [])];
+			note = said.length > 0 ? said.join("; ").slice(0, 500) : null;
 			return {
 				stack: p.stack,
 				runId: p.runId,

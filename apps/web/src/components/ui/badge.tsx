@@ -1,6 +1,7 @@
-import type { BoxColor } from "@neo/shared";
+import type { Color } from "@neo/shared";
 import clsx from "clsx";
 import type { ReactNode } from "react";
+import { colourMark } from "@/components/colour";
 import { Icon, type IconName } from "@/components/icons";
 import { useControllable } from "@/lib/hooks";
 import { StatusDot, type StatusKind } from "./status-dot";
@@ -52,7 +53,7 @@ export function Chip({
 	count?: number | string;
 	icon?: IconName;
 	/** A box's colour: a dot in front of the name (the filter by box of the Machines list). */
-	color?: BoxColor;
+	color?: Color;
 	onClick?: () => void;
 	onRemove?: () => void;
 	children: string;
@@ -68,7 +69,7 @@ export function Chip({
 	if (onRemove) {
 		// A button inside a button is invalid, so the removable chip is a span with its own remove button.
 		return (
-			<span className="chip">
+			<span className="chip" {...colourMark(color)}>
 				{inner}
 				<button
 					type="button"
@@ -85,7 +86,7 @@ export function Chip({
 		<button
 			type="button"
 			className="chip"
-			data-c={color}
+			{...colourMark(color)}
 			aria-pressed={pressed ?? false}
 			onClick={onClick}
 		>

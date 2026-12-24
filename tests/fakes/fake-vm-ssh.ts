@@ -1,7 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { PassThrough, type Readable, type Writable } from "node:stream";
+// the class itself, by its file: a caller tells ssh's failures apart by it, and the root has no `@neo/shared`
+import { NeoError } from "../../packages/shared/dist/index.js";
 
-// The shapes of `RemoteProcess` and friends (packages/host/src/ports.ts), written out so that this file needs no workspace package.
+// The shapes of `RemoteProcess` and friends (packages/host/src/ports.ts), written out here.
 interface RemoteExit {
 	code: number | null;
 	stderr: string;
@@ -107,7 +109,9 @@ export function createFakeVm(options: FakeVmOptions = {}) {
 						options.stderr ??
 							"ssh: connect to host 10.0.0.2 port 22: Connection refused",
 						"",
-						new Error(
+						// as the real driver says it, with ssh's words in it
+						new NeoError(
+							"UNAVAILABLE",
 							`ssh to the machine failed: ${options.stderr ?? "Connection refused"}`,
 						),
 					);

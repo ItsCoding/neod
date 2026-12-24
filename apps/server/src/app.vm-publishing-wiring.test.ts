@@ -105,9 +105,9 @@ async function dial(hostname: string): Promise<string | undefined> {
 			};
 		};
 	};
-	return config.apps?.http?.servers?.tunnel?.routes?.find((r) =>
-		r.match?.some((m) => m.host?.includes(hostname)),
-	)?.handle?.[0]?.upstreams?.[0]?.dial;
+	return config.apps?.http?.servers?.tunnel?.routes
+		?.find((r) => r.match?.some((m) => m.host?.includes(hostname)))
+		?.handle?.find((h) => h.upstreams)?.upstreams?.[0]?.dial;
 }
 
 async function eventually<T>(

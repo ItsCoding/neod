@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { mayOpen } from "@/features/access/model";
 import { useAccess } from "@/features/access/useAccess";
+import { refreshVolumes } from "@/features/docker/queries";
 import {
 	STILL_LOOKING,
 	useOnlyCopy,
@@ -19,6 +20,7 @@ import {
 import { addedBoxes, useBoxes } from "@/features/settings/boxes/queries";
 import { errorText } from "@/features/settings/format";
 import { useFeatures } from "@/lib/features";
+import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
 import { useWatchJob } from "@/lib/use-watch-job";
 import {
@@ -95,7 +97,7 @@ const text = (value: unknown): string | null =>
 	typeof value === "string" && value.length > 0 ? value : null;
 
 /** What the result says and where it leads, by kind and choice. `result` is what the (last) job of the restore reported. */
-function Result({
+export function Result({
 	item,
 	draft,
 	result,
@@ -152,6 +154,30 @@ function Result({
 				: [];
 		const landed = list(result?.restoredToAll);
 		const aside = list(result?.keptAside);
+		// what neod could not place on the server again is on this host, and only there
+		const here = list(result?.restoredHere);
+		if (copy && here.length > 0)
+			return (
+				<>
+					<Banner
+						kind="success"
+						title={
+							landed.length > 0
+								? "The copy is on the server and on this host"
+								: "The copy is on this host"
+						}
+					>
+						The originals were not touched.{" "}
+						{landed.length > 0 ? `On the server: ${landed.join(", ")}. ` : ""}
+						On this host, not on the server: {here.join(", ")}. neod cannot tell
+						which volume of the app this belongs to now. The files there belong
+						to neod, not to their owners on the server.
+					</Banner>
+					<div className="bk-links">
+						{filesLink(text(result?.restoredHereDir))}
+					</div>
+				</>
+			);
 		return copy ? (
 			<Banner kind="success" title="The copy is on the server">
 				The originals were not touched.{" "}
@@ -296,6 +322,7 @@ export function RestoreSheet({
 	onClose: () => void;
 }) {
 	const zone = useZone();
+	const serverName = useHostInfo().data?.name;
 	const queryClient = useQueryClient();
 	const blocker = useBackupBlocker();
 	const points = usePoints(item.id);
@@ -355,6 +382,7 @@ export function RestoreSheet({
 		overBlock,
 		pools: VM_DISK_POOLS,
 		boxes: otherBoxes,
+		serverName,
 		zone,
 		paths: initial.paths ?? [],
 	};
@@ -372,7 +400,12 @@ export function RestoreSheet({
 		stepProblem(stepId, item, effective, {
 			blocker,
 			overBlock,
-			inPlaceBlock: inPlaceBlocker(item, config.data, effective.what),
+			inPlaceBlock: inPlaceBlocker(
+				item,
+				config.data,
+				effective.what,
+				points.data?.find((p) => p.pointId === effective.pointId),
+			),
 		}) ?? (last && onlyCopy.waiting ? STILL_LOOKING : null);
 	const replace = replaces(item, effective);
 
@@ -393,6 +426,10 @@ export function RestoreSheet({
 		"The restore did not finish.";
 	const phase =
 		jobId === null ? "form" : done ? "done" : failed ? "fail" : "run";
+	// a restore that ends, well or not, may have made volumes and stopped or started containers
+	useEffect(() => {
+		if (phase === "done" || phase === "fail") refreshVolumes(queryClient);
+	}, [phase, queryClient]);
 
 	const start = async () => {
 		setError(undefined);
@@ -545,7 +582,7 @@ export function RestoreSheet({
 						result={job?.result ?? null}
 						config={config.data}
 						dumps={dumpsAfterFiles(item, effective, point)}
-						on={(box) => madeOn(box, machine, otherBoxes)}
+						on={(box) => madeOn(box, machine, otherBoxes, serverName)}
 					/>
 				)}
 			</div>

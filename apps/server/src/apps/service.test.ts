@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MockDocker } from "@neo/host";
-import { NeoError } from "@neo/shared";
+import { NeoError, splitRiskKey } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	type ImageHarness,
@@ -290,9 +290,9 @@ describe("create", () => {
 			name: "hello-dev",
 			text: await expectedDev("hello"),
 		});
-		expect([...(check.riskKeys ?? [])].sort()).toEqual(
-			[...devStackFlags(folder("hello"))].sort(),
-		);
+		expect(
+			(check.riskKeys ?? []).map((key) => splitRiskKey(key).base).sort(),
+		).toEqual([...devStackFlags(folder("hello"))].sort());
 	});
 
 	test("a dev stack that asks for more than the app folder is not acknowledged, and nothing is left behind", async () => {

@@ -1,8 +1,9 @@
 import type { TerminalSession } from "@neo/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deviceId } from "@/features/terminal/device";
+import { sessionsKey } from "@/features/terminal/queries";
 import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
 import { createFakeFs, HOME } from "./test-fixtures";
@@ -179,6 +180,18 @@ describe("the remote view", () => {
 						.getByRole("button", { name })
 						.getAttribute("aria-current"),
 				).toBeNull();
+		});
+
+		it("draws the open machine in the colour that was picked for it", async () => {
+			api.machines.mockResolvedValue([
+				{ name: "vm-web", ip: "192.168.1.21", color: "#a1b2c3" },
+			]);
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const { nav } = await places();
+			await waitFor(() => {
+				const machine = within(nav).getByRole("button", { name: "vm-web" });
+				expect(machine.style.getPropertyValue("--c-dark")).toBe("#a1b2c3");
+			});
 		});
 
 		it("an own place leaves for that folder of this server's files", async () => {
@@ -396,6 +409,65 @@ describe("the remote view", () => {
 		expect(
 			within(frame).queryByRole("region", { name: "Remote files" }),
 		).toBeNull();
+	});
+
+	it("the phone's Files item asks before it drops unsaved text of a machine's file", async () => {
+		const user = userEvent.setup();
+		renderNative(remoteHref(), { device: "phone", features: FEATURES });
+		const frame = await frameOf();
+		await user.dblClick(
+			await within(frame).findByRole("row", { name: "deploy.sh" }),
+		);
+		await user.type(
+			await within(frame).findByLabelText("Contents of deploy.sh"),
+			"x",
+		);
+		const files = () =>
+			within(screen.getByRole("navigation", { name: "Dock" })).getByRole(
+				"button",
+				{ name: "Files" },
+			);
+		await user.click(files());
+		await user.click(
+			await screen.findByRole("button", { name: "Keep editing" }),
+		);
+		expect(within(frame).getByLabelText("Contents of deploy.sh")).toBeTruthy();
+		await user.click(files());
+		await user.click(
+			await screen.findByRole("button", { name: "Discard changes" }),
+		);
+		await waitFor(() =>
+			expect(
+				within(frame).queryByRole("region", { name: "Remote files" }),
+			).toBeNull(),
+		);
+	});
+
+	it("can be left after the session ended under a running upload, which ended with it", async () => {
+		api.send.mockReturnValue(new Promise(() => {}));
+		const user = userEvent.setup();
+		const { queryClient } = renderNative(remoteHref(), {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		await user.upload(
+			within(frame).getByTestId("fb-picker"),
+			new File(["x"], "big.iso"),
+		);
+		await within(frame).findByRole("region", { name: "Uploads" });
+		api.sessions.mockResolvedValue([]);
+		act(() => queryClient.setQueryData(sessionsKey, []));
+		// the refusal is drawn once more while the frame settles: the button of a moment ago would be gone
+		await within(frame).findByText(/is not there any more/);
+		await act(() => new Promise((resolve) => setTimeout(resolve, 500)));
+		await user.click(
+			within(frame).getByRole("button", { name: "Back to your files" }),
+		);
+		expect(
+			await within(frame).findByRole("row", { name: "notes.txt" }),
+		).toBeTruthy();
 	});
 
 	it("'Back to your files' leaves the remote view for the host's files", async () => {

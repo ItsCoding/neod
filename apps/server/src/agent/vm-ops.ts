@@ -17,6 +17,7 @@ import {
 	holdersIn,
 	holdingsOf,
 	machineFiles,
+	parseDomainXml,
 	type VmDriver,
 	type VmEvent,
 	type VolumeClaim,
@@ -33,6 +34,7 @@ import {
 	type VM_OPS,
 	type VmWriteDone,
 } from "@neo/shared";
+import { createLayers, type LayerOpsDeps } from "./layer-ops.js";
 import type { AgentHelper } from "./ops.js";
 import {
 	type AgentVm,
@@ -91,12 +93,14 @@ function auditXml(xml: string, bridges: readonly string[]): void {
 //
 // HOLDINGS (the promise in one place; the list of definitions is in @neo/host `libvirt/holdings.ts`). A machine holds every volume
 // that any definition libvirt keeps for it names (persistent, live, managed save, each snapshot's definitions, overlays and memory
-// file), with the bases of its qcow2 chains. Three rules, and every operation goes through one of the functions below:
+// file), with the bases of its qcow2 chains. Four rules, and every operation goes through one of the functions below:
 //   1. nothing a machine holds is written, created over or removed by box 1 (`assertNotHeld` in `safe-write.ts`);
 //   2. an operation that opens a machine's disks (a start, a revert, a snapshot, a backup, an expand) looks at the disks of ALL its
 //      kept definitions first, under their locks (`opening`); a definition that is defined is audited and looked at (`defineChecked`);
 //   3. an operation that makes a volume for a machine (a new disk, a snapshot's overlays and memory file, a safety overlay, a backup's
-//      scratch file) locks it before it exists and until a definition names it: the driver tells its name to `claim`.
+//      scratch file) locks it before it exists and until a definition names it: the driver tells its name to `claim`;
+//   4. a machine on the working layer of a backup, or one a unit holds a layer for, is not redefined, made bigger, snapshotted or
+//      taken back to a snapshot, and not removed while a unit holds it (`layer-ops.ts`).
 
 const LIVE_TEXT = "A machine that is not stopped uses this disk; stop it first";
 
@@ -157,6 +161,29 @@ async function withDisks<T>(
 	);
 }
 
+/**
+ * Runs `work` for a machine with its disks locked and looked at as its definitions open them (`withDisks`, HOLDINGS rule 2): the
+ * disks of every definition libvirt keeps for it (persistent, live, managed save, every snapshot), because a start may restore a
+ * managed save and a revert brings back a snapshot's definition. Used by a start, where libvirt opens the disks, every operation
+ * that opens them again or decides by them (snapshots, backups, a stopped machine's resize), and by the unit that makes and merges a
+ * backup's layer (`jobs/kinds/vm-layer.ts`). While it runs, nothing starts the machine through the agent, so no guest writes a disk
+ * between the look and the use.
+ */
+export async function openMachine<T>(
+	vm: AgentVm,
+	locks: VolumeLocks,
+	name: string,
+	work: (claim: VolumeClaim) => Promise<T>,
+): Promise<T> {
+	return await withDisks(
+		vm,
+		locks,
+		machineFiles(await vm.definitions(name)).disks,
+		work,
+		{ machine: name },
+	);
+}
+
 /** The audit, then `withDisks` for the hard disks it names. */
 async function defineChecked<T>(
 	vm: AgentVm,
@@ -167,6 +194,15 @@ async function defineChecked<T>(
 	// the bridges are the box's own (what it reports as capabilities), not a name box 1 gives
 	auditXml(xml, (await vm.capabilities()).bridges);
 	return await withDisks(vm, locks, hardDiskVolumes(xml), define);
+}
+
+/** The machine a definition names, or null for text that is none. */
+function nameIn(xml: string): string | null {
+	try {
+		return parseDomainXml(xml).name || null;
+	} catch {
+		return null;
+	}
 }
 
 /** A screenshot folder is gone within seconds; one this old was left by a session that ended between the answer and the copy. */
@@ -233,12 +269,14 @@ async function* take(
 /** Runs a write and tells box 1 how it went, on the line after the bytes. */
 async function answerWrite(
 	output: NodeJS.WritableStream,
-	work: () => Promise<void>,
+	work: () => Promise<unknown>,
 ): Promise<void> {
 	let done: VmWriteDone;
 	try {
-		await work();
-		done = { done: true };
+		// (a firmware write may answer that it set older files aside: box 1 says so in its log)
+		const kept = ((await work()) as { kept?: unknown } | null | undefined)
+			?.kept;
+		done = { done: true, ...(typeof kept === "string" ? { kept } : {}) };
 	} catch (error) {
 		done = { failed: errorOf(error) };
 	}
@@ -266,11 +304,14 @@ export function createVmHandlers(
 		streamIdleMs = STREAM_IDLE_MS,
 		helper,
 		helperAllow = AGENT_HELPER_OPS,
+		layers,
 	}: {
 		streamIdleMs?: number;
 		/** neo-helper of this box, for the UEFI variables and TPM state (only the two firmware operations are asked of it here). */
 		helper?: AgentHelper;
 		helperAllow?: readonly string[];
+		/** The units that hold backup layers (`layer-ops.ts`); without them direct backups are not offered. */
+		layers?: LayerOpsDeps;
 	} = {},
 ): AgentHandlers<typeof VM_OPS> {
 	const firmwareHelper = (): AgentHelper => {
@@ -286,26 +327,13 @@ export function createVmHandlers(
 		if (!vm) throw new NeoError("UNAVAILABLE", NO_VM);
 		return vm;
 	};
-	/**
-	 * Runs `work` for a machine with its disks locked and looked at as its definitions open them (`withDisks`, HOLDINGS rule 2): the
-	 * disks of every definition libvirt keeps for it (persistent, live, managed save, every snapshot), because a start may restore a
-	 * managed save and a revert brings back a snapshot's definition. Used by a start, where libvirt opens the disks, and every operation
-	 * that opens them again or decides by them (snapshots, backups, a stopped machine's resize). While it runs, nothing starts the
-	 * machine through the agent, so no guest writes a disk between the look and the use.
-	 */
 	const opening = async <T>(
 		name: string,
 		work: (claim: VolumeClaim) => Promise<T>,
-	): Promise<T> => {
-		const vm = driver();
-		return await withDisks(
-			vm,
-			locks,
-			machineFiles(await vm.definitions(name)).disks,
-			work,
-			{ machine: name },
-		);
-	};
+	): Promise<T> => await openMachine(driver(), locks, name, work);
+	// HOLDINGS rule 4: a machine on a backup's layer is not redefined, made bigger, snapshotted or taken back to a snapshot. (A retire
+	// the driver refuses itself; a removal is its to judge while no unit holds a layer.)
+	const layered = createLayers(vm, locks, layers);
 	/**
 	 * The same for a volume that is copied, converted or resized with the format box 1 says it has (FORMATS). One that a machine
 	 * which is not stopped holds is not: its guest may be writing it between the look and the use. A stopped machine is not started
@@ -348,6 +376,7 @@ export function createVmHandlers(
 		ctx.progress({ percent });
 
 	return {
+		...layered.handlers,
 		"vm.capabilities": async () => await driver().capabilities(),
 		"vm.list": async () => await driver().list(),
 		"vm.get": async ({ name }) => await driver().get(name),
@@ -369,17 +398,32 @@ export function createVmHandlers(
 			);
 			return null;
 		},
-		"vm.delete": async ({ name, deleteDisks }) => {
-			await driver().deleteMachine(name, { deleteDisks });
+		"vm.delete": async ({ name, deleteDisks, onlyOff }) => {
+			// a machine that cannot be read is still removed: that is the way out of one (`assertReadable`)
+			await layered.changing(
+				name,
+				() =>
+					driver().deleteMachine(name, {
+						deleteDisks,
+						...(onlyOff ? { onlyOff } : {}),
+					}),
+				{ removal: true },
+			);
 			return null;
 		},
 		"vm.dumpxml": async ({ name }) => ({ xml: await driver().dumpXml(name) }),
 		"vm.definexml": async ({ xml, mode }) => {
 			const vm = driver();
-			return await defineChecked(vm, locks, xml, () => vm.defineXml(xml, mode));
+			const define = () =>
+				defineChecked(vm, locks, xml, () => vm.defineXml(xml, mode));
+			// (text that cannot be read names no machine: the audit refuses it)
+			const replaced = mode === "replace" ? nameIn(xml) : null;
+			return replaced
+				? await layered.changing(replaced, define)
+				: await define();
 		},
 		"vm.nvram.materialize": async ({ name }) => {
-			await driver().materializeNvram(name);
+			await layered.changing(name, () => driver().materializeNvram(name));
 			return null;
 		},
 		"vm.title": async ({ name, title }) => {
@@ -615,7 +659,7 @@ export function createVmHandlers(
 										})),
 									}),
 						};
-						await helper.call(
+						return await helper.call(
 							"vm.firmware.write",
 							{ name, uuid, step: "stage", ...files },
 							{ signal: ctx.signal },
@@ -638,10 +682,12 @@ export function createVmHandlers(
 				}),
 			),
 		"vm.hardware.update": async ({ name, patch }) =>
-			await driver().updateHardware(name, patch),
+			await layered.changing(name, () => driver().updateHardware(name, patch)),
 		"vm.disk.expand": async ({ name, target, newBytes }) => {
 			// a stopped machine's disk is resized as its definition says (raw as bytes, qcow2 after the look), and is not started meanwhile
-			await opening(name, () => driver().expandDisk(name, target, newBytes));
+			await layered.changing(name, () =>
+				opening(name, () => driver().expandDisk(name, target, newBytes)),
+			);
 			return null;
 		},
 		// HOLDINGS rule 3: the new volume is locked from before it exists until the machine has it (a hot-plug opens it at once)
@@ -657,13 +703,15 @@ export function createVmHandlers(
 		},
 		"vm.safety.support": async ({ name }) => await driver().safetySupport(name),
 		"vm.safety.snapshot": async ({ name, id }) =>
-			await opening(name, (claim) =>
-				driver().safetySnapshot(name, id, { claim }),
+			await layered.changing(name, () =>
+				opening(name, (claim) => driver().safetySnapshot(name, id, { claim })),
 			),
 		"vm.safety.revert": async ({ name, id, savedXml }) => {
 			const vm = driver();
-			await defineChecked(vm, locks, savedXml, () =>
-				vm.revertSafetySnapshot(name, id, savedXml),
+			await layered.changing(name, () =>
+				defineChecked(vm, locks, savedXml, () =>
+					vm.revertSafetySnapshot(name, id, savedXml),
+				),
 			);
 			return null;
 		},
@@ -673,20 +721,26 @@ export function createVmHandlers(
 		},
 		"vm.snapshots": async ({ name }) => await driver().snapshots(name),
 		"vm.snapshot.create": async ({ name, snapshot, description, memory }) =>
-			await opening(name, (claim) =>
-				driver().createSnapshot(
-					name,
-					{ snapshot, description, memory },
-					{ claim },
+			await layered.changing(name, () =>
+				opening(name, (claim) =>
+					driver().createSnapshot(
+						name,
+						{ snapshot, description, memory },
+						{ claim },
+					),
 				),
 			),
 		// the snapshot's own definition is one of the machine's kept definitions: `opening` looks at its disks too (C-1)
 		"vm.snapshot.revert": async ({ name, snapshot }) => {
-			await opening(name, () => driver().revertSnapshot(name, snapshot));
+			await layered.changing(name, () =>
+				opening(name, () => driver().revertSnapshot(name, snapshot)),
+			);
 			return null;
 		},
 		"vm.snapshot.delete": async ({ name, snapshot }) => {
-			await opening(name, () => driver().deleteSnapshot(name, snapshot));
+			await layered.changing(name, () =>
+				opening(name, () => driver().deleteSnapshot(name, snapshot)),
+			);
 			return null;
 		},
 		"vm.stats": async () => await driver().stats(),

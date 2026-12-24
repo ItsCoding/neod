@@ -116,6 +116,26 @@ describe("the included tab of a container", () => {
 		).toBeTruthy();
 	});
 
+	it("keeps a typed command on the phone: the dock icon does not leave it", async () => {
+		const user = userEvent.setup();
+		renderNative(`/backups/item/${CONTAINER.id}/included`, {
+			device: "phone",
+			features: FEATURES,
+		});
+		const before = await screen.findByLabelText(/Before the backup/);
+		await user.type(before, "sync");
+		await user.click(
+			within(screen.getByRole("navigation", { name: "Dock" })).getByRole(
+				"button",
+				{ name: "Backups" },
+			),
+		);
+		expect(
+			await screen.findByText("This screen has unsaved work"),
+		).toBeTruthy();
+		expect((before as HTMLInputElement).value).toBe("sync");
+	});
+
 	it("a switch sends the container's configuration as it is, with its kind", async () => {
 		const user = userEvent.setup();
 		await open();
@@ -139,6 +159,72 @@ describe("the included tab of a container", () => {
 			volumes: [{ name: "notes_pg", enabled: true }],
 		});
 		expect("projectDir" in sent.config).toBe(false);
+	});
+
+	it("shows an unnamed volume by what it is, with the long name small, and what neod changed", async () => {
+		const name = "a1".repeat(32);
+		api.backups.items.config.query.mockResolvedValue({
+			...config,
+			volumes: [
+				{
+					name,
+					enabled: true,
+					mounts: [{ service: null, path: "/var/cache/notes" }],
+					isNew: true,
+				},
+				{ name: "notes_pg", enabled: true, gone: true },
+			],
+			changes: {
+				at: Date.UTC(2026, 11, 24, 2, 30),
+				lines: ["New and included: unnamed volume at /var/cache/notes"],
+			},
+		});
+		await open();
+		expect(
+			await screen.findByText("Unnamed volume at /var/cache/notes"),
+		).toBeTruthy();
+		expect(screen.getByText(name)).toBeTruthy();
+		expect(
+			screen.getByRole("switch", {
+				name: "Back up volume Unnamed volume at /var/cache/notes",
+			}),
+		).toBeTruthy();
+		expect(screen.getByText(/New: found on the server/)).toBeTruthy();
+		expect(screen.getByText(/Cannot be copied now/)).toBeTruthy();
+		expect(screen.getByText(/Changed by neod, last on/)).toBeTruthy();
+		expect(
+			screen.getByText("New and included: unnamed volume at /var/cache/notes."),
+		).toBeTruthy();
+	});
+
+	it("takes a switched-off volume that is gone off the list, and offers that for no other", async () => {
+		const user = userEvent.setup();
+		api.backups.items.config.query.mockResolvedValue({
+			...config,
+			volumes: [
+				{ name: "old_db", enabled: false, gone: true },
+				{ name: "notes_pg", enabled: true, gone: true },
+				{ name: "notes_cache", enabled: false },
+			],
+		});
+		await open();
+		const buttons = await screen.findAllByRole("button", {
+			name: /from the list$/,
+		});
+		expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
+			"Remove old_db from the list",
+		]);
+		await user.click(buttons[0] as HTMLElement);
+		await waitFor(() =>
+			expect(api.backups.items.setConfig.mutate).toHaveBeenCalled(),
+		);
+		const sent = api.backups.items.setConfig.mutate.mock.calls[0]?.[0] as {
+			config: { volumes: { name: string }[] };
+		};
+		expect(sent.config.volumes.map((v) => v.name)).toEqual([
+			"notes_pg",
+			"notes_cache",
+		]);
 	});
 
 	it("a container without a database says so", async () => {

@@ -15,6 +15,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
+import { DONE, type GoState } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { downloadText } from "@/features/docker/StackMenu";
 import {
@@ -23,7 +24,7 @@ import {
 	useWideLayout,
 } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
-import { useWindow } from "@/lib/window";
+import { useKeepMounted, useWindow } from "@/lib/window";
 import { useWaitingFiles } from "./Attachments";
 import {
 	type AssistantApi,
@@ -102,7 +103,7 @@ export type AssistantPageProps = {
 	 * chat that was open stays under the pane.
 	 */
 	chatId?: string | null;
-	onChatChange?(id: string | null): void;
+	onChatChange?(id: string | null, state?: GoState): void;
 	/** Controlled by the address: the open pane (null: none). Without it the page keeps its own. */
 	pane?: PaneName | null;
 	/** The pane to open, or null to close it back to `chatId` (the open chat). */
@@ -207,9 +208,10 @@ function AssistantView(
 		if (props.chatId !== undefined) setOwn(props.chatId);
 	}, [props.chatId]);
 	const open = useCallback(
-		(id: string | null) => {
+		(id: string | null, state?: GoState) => {
 			setOwn(id);
-			props.onChatChange?.(id);
+			if (state) props.onChatChange?.(id, state);
+			else props.onChatChange?.(id);
 		},
 		[props.onChatChange],
 	);
@@ -350,6 +352,23 @@ function AssistantView(
 		config.attachments,
 	);
 	const [sending, setSending] = useState(false);
+	// Words and files that wait, in this chat or one the owner left: they live in this page only. Those of a chat that was
+	// deleted (here or on another device) can no longer be reached, so they keep nothing.
+	const reachable = (key: string) =>
+		key === NEW || !watch.ready || key in watch.chats;
+	useKeepMounted(
+		text.trim() !== "" ||
+			files.list.length > 0 ||
+			[...drafts.current].some(
+				([key, draft]) => reachable(key) && draft.trim() !== "",
+			) ||
+			[...fileDrafts.current].some(
+				([key, list]) => reachable(key) && list.length > 0,
+			),
+		// every Assistant address is this page: going to the chat list loses nothing, but a file still on its way up does not
+		// arrive once its chat is left
+		files.list.some((file) => file.state === "uploading") ? "loses" : "safe",
+	);
 
 	// Another chat has its own words and its own files. The one exception: the chat this page made for a new chat's first file or
 	// first send is the same compose box, so what was typed and attached stays.
@@ -365,6 +384,7 @@ function AssistantView(
 			setText(drafts.current.get(draftKey) ?? "");
 			files.restore(fileDrafts.current.get(draftKey) ?? []);
 			fileDrafts.current.delete(draftKey);
+			drafts.current.delete(draftKey);
 		}
 		lastKey.current = draftKey;
 		clearPane();
@@ -464,7 +484,8 @@ function AssistantView(
 		// A refusal reaches the confirm dialog of the chat list, which stays open and shows it.
 		await api.chats.remove(id);
 		const rest = Object.values(watch.chats).filter((c) => c.id !== id);
-		if (id === chatId) open(rest[0]?.id ?? null);
+		// (a file still on its way up went with the chat: nothing is asked)
+		if (id === chatId) open(rest[0]?.id ?? null, DONE);
 		// The server tells every tab with `chat-removed`; reading the list again as well covers a stream that is not up.
 		announceChatsChanged();
 	};

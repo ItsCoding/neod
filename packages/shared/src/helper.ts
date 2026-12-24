@@ -233,11 +233,15 @@ export type FirmwareReadResult = z.infer<typeof FirmwareReadResult>;
 
 /**
  * `commit` with `keep` leaves the files it replaces beside the new ones (`.neo-prev`, and an empty `.neo-none` for a file that was
- * not there) until `settle`; a `revert` after such a commit puts the old state back. `settle` ends it: the kept copies are deleted.
+ * not there) until `settle`; a `revert` after such a commit puts the old state back. `settle` ends it: the kept copies are removed.
  * `stage` refuses while such kept copies of an earlier restore are still there (it never replays them). `discard` removes the staged
- * files (`.neo-new`) and nothing else: the undo of a restore that has not committed. `settle` and `discard` touch nothing a running
- * machine uses, so they do not wait for it to stop; `stage`, `commit` (once something is staged) and `revert` do. One write step
- * runs at a time per helper.
+ * files (`.neo-new`) and nothing else: the undo of a restore that has not committed. `keep` removes nothing: it copies every file of
+ * the machine aside, and is asked before libvirt deletes a machine with its files for neod (not for the owner's own delete).
+ * `settle`, `discard` and `keep` touch nothing a running machine uses, so they do not wait for it to stop; `stage`, `commit` (once
+ * something is staged) and `revert` do. One write step runs at a time per helper.
+ *
+ * No step destroys a UEFI or TPM file: what it removes or replaces is first copied into neod's folder on that box (the answer's
+ * `kept` names the machine's folder there), and a step that cannot do that stops before anything is lost.
  */
 export const FirmwareStep = z.enum([
 	"stage",
@@ -245,6 +249,7 @@ export const FirmwareStep = z.enum([
 	"revert",
 	"settle",
 	"discard",
+	"keep",
 ]);
 export type FirmwareStep = z.infer<typeof FirmwareStep>;
 /**
@@ -282,6 +287,13 @@ export const FirmwareWriteArgs = z.strictObject({
 	 */
 	was: FirmwareFingerprint.optional(),
 });
+
+export const FirmwareWriteResult = z.object({
+	ok: z.literal(true),
+	/** The folder of the machine's older files, when this step set something aside (a path, never a content). */
+	kept: z.string().max(200).optional(),
+});
+export type FirmwareWriteResult = z.infer<typeof FirmwareWriteResult>;
 
 // ---- apt updates and the reboot (Settings > Updates): the helper only starts five fixed units and reads their state ----
 
@@ -414,7 +426,7 @@ export const HELPER_OPS = {
 	},
 	"vm.firmware.write": {
 		args: FirmwareWriteArgs,
-		result: HelperOk,
+		result: FirmwareWriteResult,
 		timeoutMs: 60_000,
 		requestMaxBytes: HELPER_FIRMWARE_REQUEST_BYTES,
 	},

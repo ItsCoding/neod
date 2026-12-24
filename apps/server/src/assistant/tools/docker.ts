@@ -30,6 +30,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { redact } from "../../jobs/redact.js";
 import { REMOVED_BOX } from "../../stacks/boxes.js";
+import { hideComposeSecrets } from "../../stacks/compose-secrets.js";
 import {
 	type ToolCtx,
 	ToolFailure,
@@ -112,18 +113,36 @@ function restoreRefusal(
 
 // ---- masking ----
 
+const marks = (text: string): number => text.split(MASK).length - 1;
+
+/**
+ * Refuses a save that would write `[redacted]` where `current` has something else: a value the model was not shown.
+ * `instead` is what the model can do; a stack written in the panel is only saved whole, so there it is the owner's.
+ */
+export function assertNothingMasked(
+	current: string,
+	next: string,
+	instead = "Ask the owner to make this change.",
+): void {
+	if (marks(next) > marks(current))
+		throw new ToolFailure(
+			`Not saved: the new text holds ${MASK} where you were not shown a value, and saving it would write that word over the real one. ${instead}`,
+		);
+}
+
 const ASSIGNMENT =
 	/^([ \t]*(?:-[ \t]+)?["']?)([A-Za-z_][\w.-]*)(["']?[ \t]*[:=][ \t]*)(.*)$/gm;
 
 /**
  * Hides the value of every `KEY: value` and `KEY=value` line whose key names a secret (or is one of `keys`). A value that is a
- * reference (`${VAR}`) or a comment stays. A `..._FILE` key holds a path, not a secret.
+ * reference (`${VAR}`) or a comment stays. A `..._FILE` key holds a path, not a secret. The passwords a compose file holds
+ * elsewhere (mount options, shares, URLs, log addresses) go too.
  */
 export function maskAssignments(
 	text: string,
 	keys: ReadonlySet<string> = new Set(),
 ): string {
-	return text.replace(
+	return hideComposeSecrets(text, keys).replace(
 		ASSIGNMENT,
 		(line, pre: string, key: string, sep: string, value: string) => {
 			const secret =
@@ -263,11 +282,13 @@ async function missingRows(
 }
 
 async function boxLabels(ctx: ToolCtx): Promise<BoxLabel> {
-	const names = await boxNames(ctx);
-	return (box) =>
-		box === undefined || box === "local"
-			? "this server"
-			: (names.get(box) ?? REMOVED_BOX);
+	// null: the list could not be read, which says nothing about whether a box was removed
+	const boxes = await ctx.caller.boxes.list().catch(() => null);
+	return (box) => {
+		if (box === undefined || box === "local") return "this server";
+		if (boxes === null) return "another computer";
+		return boxes.find((b) => b.id === box)?.name ?? REMOVED_BOX;
+	};
 }
 
 /** The id of the box a call names ("local" for this server); undefined when it names none. */
@@ -772,7 +793,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						});
 						const text = scrub(maskAssignments(compose.text, secretKeys));
 						out.push(
-							`## Compose${compose.readOnly ? " (read only here: edit it in its folder or repository)" : ""}, sha256 ${compose.sha256}\n${
+							`## Compose${compose.readOnly ? " (read only here: edit it in its folder or repository)" : ""}${compose.readKey ? `, read id ${compose.readKey}` : ""}\n${
 								text.length > COMPOSE_MAX
 									? `${text.slice(0, COMPOSE_MAX)}\n... (cut)`
 									: text
@@ -1124,6 +1145,9 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				remember(secretValuesOf(input.env));
 				return respond(input.name, async () => {
 					const source = input.source;
+					// a file or a value copied from a view would hold the word where the value was
+					for (const item of input.env) assertNothingMasked("", item.value);
+					if (source.kind === "inline") assertNothingMasked("", source.compose);
 					const box = await boxIdOf(ctx, input.box);
 					const created = await ctx.caller.stacks.create({
 						opId: randomUUID(),
@@ -1221,12 +1245,12 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					name: StackName,
 					box: BoxByName,
 					compose: ComposeText.min(1).optional(),
-					baseSha256: z
+					readId: z
 						.string()
 						.regex(/^[a-f0-9]{64}$/)
 						.optional()
 						.describe(
-							"The sha256 of the compose file you read, to refuse an edit over a newer one. Default: the current file.",
+							"The read id of the compose file you read (stack_get), to refuse an edit over a newer one. Default: the current file.",
 						),
 					env: z.array(EnvItem).max(100).optional(),
 					settings: SettingsPatch.optional(),
@@ -1256,19 +1280,31 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					await assertStackBox(ctx, name, input.box);
 					const done: string[] = [];
 					const notes: string[] = [];
+					// (a variable's value is never shown either)
+					for (const item of input.env ?? [])
+						assertNothingMasked("", item.value);
 					if (input.compose !== undefined) {
 						const current = await ctx.caller.stacks.compose.get({ name });
 						if (current.readOnly)
 							throw new ToolFailure(
 								"This stack's compose file lives in its folder or repository; edit it there.",
 							);
+						if (
+							input.readId !== undefined &&
+							input.readId !== current.readKey &&
+							current.text !== input.compose
+						)
+							throw new ToolFailure(
+								"The file changed since you read it; read it again (stack_get).",
+							);
+						assertNothingMasked(current.text, input.compose);
 						if (current.text === input.compose) {
 							done.push("compose: unchanged");
 						} else {
 							await ctx.caller.stacks.compose.save({
 								name,
 								text: input.compose,
-								baseSha256: input.baseSha256 ?? current.sha256,
+								baseSha256: current.sha256,
 							});
 							done.push("compose: saved as the draft");
 						}
@@ -1431,7 +1467,13 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						opId: randomUUID(),
 					});
 					const end = await waitForJob(ctx, started.jobId, deployWaitMs);
-					if (end.state !== "stopped") await untilIdle(ctx, input.name);
+					const after =
+						end.state === "stopped"
+							? undefined
+							: await untilIdle(ctx, input.name);
+					if (after?.approval)
+						// a rollback that parked for the owner ends its job well, but nothing was deployed
+						return `Job ${started.jobId} (revision ${started.rev}) did not roll ${input.name} back.\n${waitingForOwner(input.name, after.approval.risks)}`;
 					return jobSentence(
 						`Rollback of ${input.name} to revision ${input.rev} (new revision ${started.rev})`,
 						started.jobId,

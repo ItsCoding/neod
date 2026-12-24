@@ -25,6 +25,12 @@ import { HandOverOpen, handOver, thisMachine } from "../../stacks/hand-over.js";
 import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
 import { stackLayout } from "../../stacks/layout.js";
 import { type PlanBox, planDeploy } from "../../stacks/plan.js";
+import {
+	borrowedBy,
+	keepRollback,
+	undoRollback,
+	withNotBack,
+} from "../../stacks/rollback-files.js";
 import { settleDeploy } from "../../stacks/settle.js";
 import { StackStore } from "../../stacks/store.js";
 import { ValueRedactor } from "../redact.js";
@@ -44,6 +50,8 @@ export const StackDeployParams = z.object({
 	approvalToken: z.string().max(100).optional(),
 	/** Trigger `create` with the wizard's ticks: the flags that were shown with them (`CreateStackInput.review`). */
 	reviewed: z.array(z.string()).max(500).optional(),
+	/** Trigger `manual`: the flags the dialog showed as new (`DeployInput.shown`). */
+	shown: z.array(z.string()).max(500).optional(),
 	/** Judge the flags like a webhook deploy (anything new waits for the owner), whatever the trigger. */
 	gateDetails: z.boolean().optional(),
 	/** `down` first: the LAN access or a subnet changed, and Compose does not change a network in place. */
@@ -189,7 +197,19 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 			// marker, and the next start would promote that mix. A marker from a newer neod fails the job here, before any file
 			// is touched (the server settles the revision as failed).
 			// (nothing of a stack on another box is in this server's folders: its box does this)
-			if (!p.box) recoverApplyState(layout, { deploy: true, log });
+			const borrowed = {
+				files,
+				id: row.id,
+				name: row.name,
+				layout,
+				docker,
+				log,
+			};
+			if (!p.box) {
+				recoverApplyState(layout, { deploy: true, log });
+				// a rollback that was cut off before its containers were made
+				if (borrowedBy(layout) !== null) await undoRollback(borrowed);
+			}
 			const recorded = readTextOrNull(layout.runningCommit)?.trim() ?? "";
 			let putBackTo: string | null =
 				row.source.kind !== "git"
@@ -201,8 +221,11 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 							: null;
 			let swapped = false;
 			const putBack = async (): Promise<string | null> => {
-				if (row.source.kind !== "git" || swapped || !deps.gitRestore)
-					return null;
+				if (swapped) return null;
+				// I-8: the files a rollback restored in an inline stack's folder
+				if (row.source.kind === "inline" && !p.box)
+					return undoRollback(borrowed);
+				if (row.source.kind !== "git" || !deps.gitRestore) return null;
 				try {
 					await deps.gitRestore(row, { log }, putBackTo);
 					return null;
@@ -282,6 +305,12 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					// the server follows the box's unit and settles the revision
 					return { rev: p.rev, result: "handed-over" };
 				}
+				// the file and its risks are on the revision before the containers are touched: whoever asks which ports the
+				// stack answers on sees them while the deploy runs, and after it failed
+				store.updateRevision(row.id, p.rev, {
+					overrideText: planned.summary.overrideText,
+					riskKeys: planned.summary.riskKeys,
+				});
 				const result = await applyStack(planned.input, {
 					...sink,
 					docker,
@@ -304,6 +333,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 						},
 						swapped() {
 							swapped = true;
+							keepRollback(layout);
 						},
 					},
 				});
@@ -341,9 +371,11 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 				}
 				ctx.step(step, "failed");
 				const notBack = await putBack();
-				const message = redactor
-					.apply(notBack ? `${messageOf(error)}; ${notBack}` : messageOf(error))
-					.slice(0, MAX_NOTE);
+				const message = withNotBack(
+					redactor.apply(messageOf(error)),
+					notBack && redactor.apply(notBack),
+					MAX_NOTE,
+				);
 				settleDeploy(
 					deps.db,
 					ref,

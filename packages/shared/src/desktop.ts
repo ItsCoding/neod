@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { GatewayLabel, RouteAuth } from "./gateway.js";
+import { GatewayLabel, RouteAuth, RouteAuthChoice } from "./gateway.js";
 import { DeviceInfo, EpochMs } from "./terminal.js";
 
 // The Desktop view's service apps (spec section 5): the routes of the gateway that the desktop can show in a window.
@@ -112,6 +112,8 @@ export const ServiceProbeResult = z.strictObject({
 export type ServiceProbeResult = z.infer<typeof ServiceProbeResult>;
 
 export const ServiceSetAuthInput = ServiceRouteInput.extend({
-	auth: RouteAuth,
+	auth: RouteAuthChoice,
+	/** The call may open what another address asks sign-in for (the password is asked). */
+	widen: z.boolean().optional(),
 });
 export type ServiceSetAuthInput = z.infer<typeof ServiceSetAuthInput>;

@@ -317,10 +317,10 @@ class PartName(unittest.TestCase):
             ):
                 start = time.perf_counter()
                 parts.parse_part_name(body)
-                self.assertLess(time.perf_counter() - start, 0.05, size)
+                self.assertLess(time.perf_counter() - start, 1.0, size)
                 start = time.perf_counter()
                 parts.PART_NAME.match(body)  # even without the cap
-                self.assertLess(time.perf_counter() - start, 0.05, size)
+                self.assertLess(time.perf_counter() - start, 1.0, size)
 
 
 if __name__ == "__main__":

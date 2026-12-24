@@ -1,3 +1,4 @@
+import { createHmac, hkdfSync } from "node:crypto";
 import { NeoError } from "@neo/shared";
 import { eq, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
@@ -35,6 +36,17 @@ export class SecretStore {
 		if (!NAME_RE.test(name))
 			throw new NeoError("INVALID", "not a valid secret name");
 		return name;
+	}
+
+	/**
+	 * HMAC-SHA-256 of `data`, hex, under a key made from the data key for `purpose` alone (HKDF): a name for a value that
+	 * tells nothing about it to whoever does not hold this server's key.
+	 */
+	mac(purpose: string, data: string | Buffer): string {
+		const key = Buffer.from(
+			hkdfSync("sha256", this.need(), Buffer.alloc(0), purpose, 32),
+		);
+		return createHmac("sha256", key).update(data).digest("hex");
 	}
 
 	put(name: string, value: string): void {

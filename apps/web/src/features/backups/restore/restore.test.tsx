@@ -24,6 +24,7 @@ import {
 	whereWords,
 } from "./model";
 import { firstStep, RESTORE_STEPS } from "./steps";
+import { BackupStep } from "./steps/BackupStep";
 import { ConfirmStep } from "./steps/ConfirmStep";
 import { WhereStep } from "./steps/WhereStep";
 import type { RestoreContext } from "./types";
@@ -478,6 +479,28 @@ describe("the box a new machine is shown and sent with", () => {
 		expect(madeOn("box-00000b02", undefined, boxes)).toBe(" on Box 2");
 		// Settings is hidden here: no name is known
 		expect(madeOn("box-00000b02", undefined, [])).toBe(" on the other box");
+		expect(madeOn("local", undefined, boxes, "Attic")).toBe(" on Attic");
+		expect(madeOn("local", on("local"), [], "Attic")).toBe("");
+	});
+
+	it("is this server's own name in the choice and the summary, once it has one", () => {
+		const draft = initialDraft(machine, { pointId: "p" });
+		const ctx = ctxOf({ boxes, serverName: "Attic" });
+		render(
+			<>
+				<WhereStep item={machine} draft={draft} update={() => {}} ctx={ctx} />
+				<ConfirmStep
+					item={machine}
+					draft={{ ...draft, box: "local" }}
+					update={() => {}}
+					ctx={ctx}
+				/>
+			</>,
+		);
+		const select = screen.getByLabelText("Which box") as HTMLSelectElement;
+		expect([...select.options].map((o) => o.text)).toEqual(["Attic", "Box 2"]);
+		expect(screen.getAllByText("Attic")).toHaveLength(2);
+		expect(screen.queryByText("This server")).toBeNull();
 	});
 });
 
@@ -523,5 +546,30 @@ describe("the request", () => {
 				overBlock: null,
 			}),
 		).toBe("Choose a backup.");
+	});
+});
+
+describe("choosing another backup", () => {
+	it("starts at the whole again when an unnamed volume was picked: which ones there are goes by the backup", async () => {
+		const user = userEvent.setup();
+		const patches: Partial<RestoreDraft>[] = [];
+		render(
+			<BackupStep
+				item={stack}
+				draft={{
+					...initialDraft(stack, { pointId: "newer" }),
+					what: { kind: "volume", name: "a".repeat(64) },
+				}}
+				update={(patch) => patches.push(patch)}
+				ctx={ctxOf({
+					points: [
+						point({ pointId: "newer", at: 2_000_000 }),
+						point({ pointId: "older", at: 1_000_000 }),
+					],
+				})}
+			/>,
+		);
+		await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
+		expect(patches).toEqual([{ pointId: "older", what: { kind: "whole" } }]);
 	});
 });

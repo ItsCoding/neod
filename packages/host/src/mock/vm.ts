@@ -31,6 +31,11 @@ import {
 	type SnapshotSupport,
 } from "@neo/shared";
 import {
+	keptOnLayer,
+	MergeRefused,
+	retireOnLayer,
+} from "../libvirt/backup-layer.js";
+import {
 	firmwareHoldersOf,
 	holdersIn,
 	holdingsOf,
@@ -47,6 +52,7 @@ import type {
 	VmDriver,
 	VmEvent,
 	VmKeptDefinitions,
+	VmLayerFacts,
 	VolumeInfo,
 } from "../ports.js";
 import { compileInput } from "../real/rfb-input.js";
@@ -131,7 +137,56 @@ interface Rec {
 	moving: boolean;
 	/** The safety snapshot of auto-update that is in place: the disk volume it protects and its overlay. */
 	safety?: { id: string; base: string; overlay: string } | null;
+	/** The backup snapshot that is in place: per disk the frozen base volume and the overlay the machine writes into. */
+	backup?: {
+		id: string;
+		disks: { target: string; base: string; overlay: string }[];
+	} | null;
+	/** What its definition says of the UEFI variables and the TPM that the builder would not (see `MockVm.setFirmwarePlace`). */
+	place?: FirmwarePlace;
 }
+
+/** Where a definition puts the UEFI variables and the TPM state; what is not set is as neod makes it. */
+export interface FirmwarePlace {
+	/** The path of the UEFI variables file. */
+	nvram?: string;
+	/** The template it was made from. */
+	template?: string;
+	/** The whole `<backend>` element of the TPM. */
+	tpm?: string;
+}
+
+const NVRAM_EL = /(<nvram\b[^>]*>)([^<]*)(<\/nvram>)/;
+const TEMPLATE = /(<nvram\b[^>]*\btemplate=')([^']*)/;
+const TPM_BACKEND =
+	/(<tpm\b[^>]*>\s*)(<backend\b[^>]*\/>|<backend\b[^>]*>[\s\S]*?<\/backend>)/;
+
+function withPlace(xml: string, place: FirmwarePlace | undefined): string {
+	let out = xml;
+	if (place?.nvram !== undefined)
+		out = out.replace(NVRAM_EL, `$1${place.nvram}$3`);
+	if (place?.template !== undefined)
+		out = out.replace(TEMPLATE, `$1${place.template}`);
+	if (place?.tpm !== undefined)
+		out = out.replace(TPM_BACKEND, `$1${place.tpm}`);
+	return out;
+}
+
+/** What `xml` says of these places, where that is not what the builder writes (`built`). */
+function placeOf(xml: string, built: string): FirmwarePlace {
+	const differs = (re: RegExp, group: number): string | undefined => {
+		const said = re.exec(xml)?.[group];
+		return said === re.exec(built)?.[group] ? undefined : said;
+	};
+	return {
+		nvram: differs(NVRAM_EL, 2),
+		template: differs(TEMPLATE, 2),
+		tpm: differs(TPM_BACKEND, 2),
+	};
+}
+
+const BACKUP_ID = /^[a-z0-9]{12}$/;
+const DRIVE_TARGET = /^[a-z]{2,4}[a-z0-9]*$/;
 
 /** The run id of a safety snapshot: it names a file, so nothing else gets through. */
 function safetyId(id: string): string {
@@ -274,7 +329,7 @@ export type MockExecResult = Partial<GuestExecResult>;
 type MockExecScript = (req: GuestExecRequest) => MockExecResult;
 
 /** The mock driver plus what a test needs to see and script on the guest side (A4). */
-export interface MockVm extends VmDriver, VmKeptDefinitions {
+export interface MockVm extends VmDriver, VmKeptDefinitions, VmLayerFacts {
 	reset(): void;
 	/** Every input event sent to the machine so far, in order (as given, text events not split). */
 	inputLog(name: string): InputEvent[];
@@ -293,6 +348,15 @@ export interface MockVm extends VmDriver, VmKeptDefinitions {
 	guestFiles(name: string): Map<string, Buffer>;
 	/** Whether the machine's guest agent answers (default yes while the machine runs). */
 	setAgent(name: string, present: boolean): void;
+	/** The guest writes `bytes` while a backup snapshot is in place: the overlays grow (and the pool fills). */
+	writeToBackupOverlay(name: string, bytes: number): void;
+	/** Somebody else merges the backup layer of one disk (a `blockcommit` by hand) while the machine is on the layers. */
+	mergeBackupTarget(name: string, target: string): void;
+	/**
+	 * Gives a machine a definition neod would not write: UEFI variables under another name (raw ones, the file of an older name), a
+	 * TPM with a folder or a version of its own. Every definition the mock gives out says so, and one that is defined keeps it.
+	 */
+	setFirmwarePlace(name: string, place: FirmwarePlace): void;
 }
 
 /** An in-memory VmDriver seeded from the click dummy. */
@@ -522,6 +586,58 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		return { ok: true };
 	};
 
+	/** The run id of a backup snapshot: a job id, because it names a file. */
+	const backupId = (id: string): string => {
+		if (!BACKUP_ID.test(id)) throw invalid("The backup id is not valid");
+		return id;
+	};
+
+	/** Whether the machine can have a backup snapshot of `targets`: the same rules as the libvirt driver. */
+	const backupFacts = (
+		r: Rec,
+		targets: string[],
+	): { ok: true } | { ok: false; reason: string; leftoverId?: string } => {
+		const name = r.detail.name;
+		if (targets.length === 0)
+			throw invalid("A backup snapshot needs at least one disk");
+		for (const target of targets) {
+			if (!DRIVE_TARGET.test(target))
+				throw invalid(`Invalid disk name: ${target.slice(0, 40)}`);
+			diskFor(r, target);
+		}
+		if (new Set(targets).size !== targets.length)
+			throw invalid("A disk is listed twice");
+		const no = (reason: string, leftoverId?: string) => ({
+			ok: false as const,
+			reason,
+			...(leftoverId ? { leftoverId } : {}),
+		});
+		if (r.backup)
+			return no(
+				"a backup's working layer of an earlier run is still in place; neod merges it",
+				r.backup.id,
+			);
+		if (r.safety) return no("an auto-update safety snapshot is in place");
+		if (r.detail.state === "paused") return no(`${name} is paused`);
+		if (r.detail.state !== "running") return no(`${name} is not running`);
+		if (r.snapshots.length > 0)
+			return no(
+				`${name} has snapshots of its own; this backup copies the whole disk the old way`,
+			);
+		for (const target of targets) {
+			const disk = diskFor(r, target);
+			if (disk.readonly)
+				return no(`The disk ${target} of ${name} is read-only`);
+			if (disk.format !== "qcow2")
+				return no(`The disk ${target} of ${name} is not a qcow2 image`);
+			if (disk.pool !== "neo-vms" || !disk.volume)
+				return no(
+					`The disk ${target} of ${name} is not in neod's machine storage (a NAS share or another place)`,
+				);
+		}
+		return { ok: true };
+	};
+
 	const view = (r: Rec): MachineDetail => {
 		const d = structuredClone(r.detail);
 		const writable = d.disks.filter((disk) => !disk.readonly);
@@ -730,8 +846,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			throw invalid("The path must be 1 to 4096 characters without NUL");
 	};
 
+	const xmlOf = (r: Rec): string =>
+		withPlace(buildDomainXml(specOfDetail(r.detail)), r.place);
+
 	const api: MockVm = {
 		reset: seed,
+
+		setFirmwarePlace(name, place) {
+			const r = recOf(name);
+			r.place = { ...r.place, ...place };
+		},
 
 		inputLog: (name) => [...(inputLogs.get(name) ?? [])],
 		execLog: (name) => [...(execLogs.get(name) ?? [])],
@@ -739,6 +863,24 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		setAgent(name, present) {
 			if (present) agentDown.delete(name);
 			else agentDown.add(name);
+		},
+		writeToBackupOverlay(name, bytes) {
+			const r = recOf(name);
+			const layers = r.backup?.disks ?? [];
+			for (const layer of layers) {
+				const v = volumes.get(volKey("neo-vms", layer.overlay));
+				if (v) v.allocationBytes += Math.floor(bytes / layers.length);
+			}
+		},
+		mergeBackupTarget(name, target) {
+			const r = recOf(name);
+			const layer = r.backup?.disks.find((d) => d.target === target);
+			const disk = r.detail.disks.find((d) => d.target === target);
+			if (!r.backup || !layer || !disk) return;
+			disk.volume = layer.base;
+			disk.path = `${POOL_DIRS["neo-vms"]}/${layer.base}`;
+			volumes.delete(volKey("neo-vms", layer.overlay));
+			r.backup.disks = r.backup.disks.filter((d) => d !== layer);
 		},
 		onExec(pattern, result) {
 			execScripts.push({
@@ -1050,10 +1192,17 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async deleteMachine(name, opts) {
 			const r = recOf(name);
-			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
-				throw conflict(`${name} must be shut down before it is deleted`);
+			// like the real driver: a machine that runs is forced off, unless the caller says that it must be off
+			if (opts.onlyOff && r.detail.state !== "stopped")
+				throw conflict(`${name} is not switched off, so it is not deleted`);
+			if (!opts.deleteDisks && r.backup) throw conflict(keptOnLayer(name));
 			machines.delete(name);
 			if (opts.deleteDisks) {
+				// like the real driver, which follows the backing chain: the bases behind a backup layer go too
+				for (const layer of r.backup?.disks ?? []) {
+					volumes.delete(volKey("neo-vms", layer.base));
+					volumes.delete(volKey("neo-vms", layer.overlay));
+				}
 				for (const s of r.snapshots)
 					if (s.kind === "external")
 						for (const file of externalFiles(r, s.name, s.includesMemory))
@@ -1356,7 +1505,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw conflict(`${name} must be shut down before it is taken over`);
 			if (r.snapshots.length > 0)
 				throw conflict(`${name} has snapshots; delete them first`);
-			const xml = buildDomainXml(specOfDetail(r.detail));
+			if (r.backup) throw conflict(retireOnLayer(name));
+			const xml = xmlOf(r);
 			// like the real driver: the definition goes, the disks stay (and so would the UEFI variables and the TPM state)
 			machines.delete(name);
 			emit(name, "lifecycle", "Undefined Removed");
@@ -1418,6 +1568,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				allocationBytes: src.allocationBytes,
 				format: "qcow2",
 				mtime: clock(),
+				...(src.data ? { data: src.data } : {}),
 			});
 			const running = r.detail.state === "running";
 			if (running) await opts.onBegun?.();
@@ -1609,7 +1760,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const base = disk.volume as string;
 			const overlay = safetyOverlay(base, id);
 			await opts?.claim?.([overlay]);
-			const savedXml = buildDomainXml(specOfDetail(r.detail));
+			const savedXml = xmlOf(r);
 			volumes.set(volKey("neo-vms", overlay), {
 				pool: "neo-vms",
 				name: overlay,
@@ -1672,6 +1823,131 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				if (v.pool === "neo-vms" && v.name.endsWith(`.neo-au-${id}.qcow2`))
 					volumes.delete(volKey(v.pool, v.name));
 			r.safety = null;
+		},
+
+		// ---- the backup snapshot: overlays the mock only keeps names for; the frozen base keeps its bytes ----
+
+		async backupSnapshotSupport(name, targets) {
+			return backupFacts(recOf(name), targets);
+		},
+
+		async beginBackupSnapshot(name, idIn, targets) {
+			const id = backupId(idIn);
+			const r = recOf(name);
+			const facts = backupFacts(r, targets);
+			if (!facts.ok) throw conflict(facts.reason);
+			const disks = targets.map((target) => {
+				const disk = diskFor(r, target);
+				const base = disk.volume as string;
+				return {
+					target,
+					base,
+					overlay: `${base.replace(/\.[^.]*$/, "")}.neo-bk-${id}.qcow2`,
+				};
+			});
+			for (const layer of disks) {
+				const disk = diskFor(r, layer.target);
+				volumes.set(volKey("neo-vms", layer.overlay), {
+					pool: "neo-vms",
+					name: layer.overlay,
+					capacityBytes: disk.capacityBytes,
+					allocationBytes: OVERLAY_BYTES,
+					format: "qcow2",
+					mtime: clock(),
+				});
+				disk.volume = layer.overlay;
+				disk.path = `${POOL_DIRS["neo-vms"]}/${layer.overlay}`;
+			}
+			r.backup = { id, disks };
+			return {
+				id,
+				disks: disks.map((layer) => ({
+					...layer,
+					basePath: `${POOL_DIRS["neo-vms"]}/${layer.base}`,
+				})),
+			};
+		},
+
+		async endBackupSnapshot(name, idIn, targets, opts) {
+			const id = backupId(idIn);
+			const r = recOf(name);
+			// a layer of another run is not ours to merge (the real driver refuses it the same way)
+			if (r.backup && r.backup.id !== id)
+				throw new MergeRefused(
+					"The disk is not exactly this backup's layer; nothing was merged",
+				);
+			const layers = r.backup?.id === id ? r.backup.disks : [];
+			const part =
+				targets?.some((t) => !layers.some((l) => l.target === t)) ?? false;
+			if (layers.length > 0) opts?.judged?.(!part);
+			for (const layer of layers) {
+				const disk = r.detail.disks.find((d) => d.target === layer.target);
+				if (disk) {
+					disk.volume = layer.base;
+					disk.path = `${POOL_DIRS["neo-vms"]}/${layer.base}`;
+				}
+			}
+			// only the layers that were merged go (a stray file of the run is removeBackupLayer's)
+			for (const layer of layers)
+				volumes.delete(volKey("neo-vms", layer.overlay));
+			if (layers.length > 0) r.backup = null;
+			if (layers.length === 0) return "nothing";
+			return part ? "part" : "merged";
+		},
+
+		async removeBackupLayer(volume, opts) {
+			if (!/\.neo-bk-[a-z0-9]{12}\.qcow2$/.test(volume))
+				throw invalid("That is not the layer of a backup");
+			const v = volumeOf("neo-vms", volume);
+			// the mock keeps no bytes of a layer: one that grew was written into
+			if (v.allocationBytes > OVERLAY_BYTES) return "data";
+			if (usedByMachine("neo-vms", volume)) return "used";
+			if (!opts.remove) return "empty";
+			volumes.delete(volKey("neo-vms", volume));
+			return "removed";
+		},
+
+		async backupOverlayBytes(name, idIn) {
+			const id = backupId(idIn);
+			const r = recOf(name);
+			if (r.backup?.id !== id) return 0;
+			let total = 0;
+			for (const layer of r.backup.disks)
+				total +=
+					volumes.get(volKey("neo-vms", layer.overlay))?.allocationBytes ?? 0;
+			return total;
+		},
+
+		async backupLayers() {
+			return { layers: await api.backupOverlays(), unread: [] };
+		},
+
+		async backupLayerVolumes() {
+			return [...volumes.values()]
+				.filter(
+					(v) =>
+						v.pool === "neo-vms" &&
+						/\.neo-bk-[a-z0-9]{12}\.qcow2$/.test(v.name),
+				)
+				.map((v) => ({ volume: v.name, allocationBytes: v.allocationBytes }));
+		},
+
+		async backupOverlays() {
+			const found: { id: string; volume: string; machine: string | null }[] =
+				[];
+			for (const v of volumes.values()) {
+				const m = /\.neo-bk-([a-z0-9]{12})\.qcow2$/.exec(v.name);
+				if (v.pool !== "neo-vms" || !m?.[1]) continue;
+				const user = [...machines.values()].find((r) =>
+					r.detail.disks.some((d) => d.volume === v.name),
+				);
+				found.push({
+					id: m[1],
+					volume: v.name,
+					machine: user?.detail.name ?? null,
+				});
+			}
+			return found;
 		},
 
 		async snapshots(name) {
@@ -1922,7 +2198,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async dumpXml(name) {
 			const r = recOf(name);
-			return buildDomainXml(specOfDetail(r.detail));
+			return xmlOf(r);
 		},
 
 		async definitions(name) {
@@ -1957,6 +2233,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				if ([...machines.values()].some((m) => m.detail.id === parsed.uuid))
 					throw conflict("a machine with this UUID already exists");
 				await api.define(specOfParsed(parsed));
+				const made = machines.get(parsed.name) as Rec;
+				made.place = placeOf(xml, xmlOf(made));
 				return { name: parsed.name, uuid: parsed.uuid };
 			}
 			if (!existing || existing.detail.id !== parsed.uuid)
@@ -1974,6 +2252,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw error;
 			}
 			const next = machines.get(parsed.name) as Rec;
+			next.place = placeOf(xml, xmlOf(next));
 			next.detail = {
 				...next.detail,
 				state: previous.detail.state,

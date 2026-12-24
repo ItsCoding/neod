@@ -13,7 +13,7 @@ Open it from the Dock (or the phone's app library). It is on every host. Only th
 | Overview | A bar per file system (used, free, percent; amber above 85 %, red above 95 %), when it was last scanned and how that ended, **Scan now**. |
 | Space | The Treemap, Sunburst or List of one scanned disk, folder by folder. |
 | NAS shares | The NFS shares neod mounts (add, mount, unmount, purposes, browse). Each share has a **role** (neod's share, the Home share, or none) and a **display name** under "Name and role"; the mount name never changes. Was Settings > Storage. |
-| Where things are | Every folder neod uses, in three tables by kind (yours, apps, neod): name, path (copyable), size and when it was scanned, what it is for, who uses it, and whether the backup holds it. System folders are marked **Fixed place**: the installer and updates expect them there, so they are not moved. This server's folder on neod's share is shown at the top; its name can be changed only while the folder is empty, and the server refuses the change otherwise. |
+| Where things are | Every folder neod uses, in three tables by kind (yours, apps, neod): name, path (copyable), size and when it was scanned, what it is for, who uses it, and whether the backup holds it ("yes" only when nothing in it is left out, else "partly" or "no"; a folder no backup item speaks of is "not known"). System folders are marked **Fixed place**: the installer and updates expect them there, so they are not moved. This server's folder on neod's share is shown at the top; its name can be changed only while the folder is empty, and the server refuses the change otherwise. |
 | Drives | The physical drives of the host: a card each with model, device, bus, size and what may be done with it, a partition bar and a table of partitions, a **Removable** group while a USB stick or card is plugged in, and the mounted NAS shares below (read-only). Was Mounts. |
 | VM reserve | The share of the machines' pool that is kept free. Was on Settings > Storage. |
 
@@ -121,8 +121,8 @@ the worst result is a few names and sizes of another place in the picture. No fi
 
 **`/home` and `/root` are counted.** The helper's unit has `ProtectHome=read-only`, so it can read them (and still write nothing
 there). The sandbox binds them, and the folders the helper may write to (`/etc/systemd/system`, `/var/lib/libvirt/qemu/nvram`,
-`/var/lib/libvirt/swtpm`, `/var/lib/neo-update`, `/var/lib/neo-apt`), onto themselves; the walk recognises such a mount (same
-device, same folder inside it) and goes into it.
+`/var/lib/libvirt/swtpm`, `/var/lib/libvirt/neo-firmware`, `/var/lib/neo-update`,
+`/var/lib/neo-apt`), onto themselves; the walk recognises such a mount (same device, same folder inside it) and goes into it.
 
 **Not everything on the disk is counted.** `/tmp` and `/var/tmp` are replaced by private folders of the helper
 (`PrivateTmp`), so they are not seen; and any other mount point below the root is skipped (another disk, a btrfs subvolume that

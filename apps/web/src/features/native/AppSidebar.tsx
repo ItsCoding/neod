@@ -1,3 +1,4 @@
+import type { Color } from "@neo/shared";
 import clsx from "clsx";
 import {
 	Fragment,
@@ -7,6 +8,8 @@ import {
 	useId,
 	useRef,
 } from "react";
+import { ColourDot } from "@/components/ColourDot";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { isPlainClick } from "@/components/shell/nav";
 import { StatusDot, type StatusKind } from "@/components/ui/status-dot";
@@ -50,7 +53,9 @@ function ItemBody({ item }: { item: SidebarItem }) {
 			{item.dot && (item.icon || item.lead) ? (
 				<StatusDot kind={item.dot} />
 			) : null}
-			{item.dot ? <span className="sr-only"> {DOT_TEXT[item.dot]}</span> : null}
+			{item.dot ? (
+				<span className="sr-only"> {item.dotText ?? DOT_TEXT[item.dot]}</span>
+			) : null}
 			{item.count !== undefined ? (
 				<>
 					{" "}
@@ -94,13 +99,16 @@ export function SidebarHeading({
 	title,
 	id,
 	action,
+	colour,
 }: {
 	title: string;
 	id?: string;
 	action?: ReactNode;
+	colour?: Color | undefined;
 }) {
 	return (
 		<div className="nv-h">
+			<ColourDot color={colour} />
 			<span className="nv-title" id={id}>
 				{title}
 			</span>
@@ -163,6 +171,7 @@ export function AppSidebar({
 		const drawn = (
 			<SidebarHeading
 				title={title}
+				colour={section.colour}
 				id={`${uid}-${section.id}`}
 				action={
 					section.action ? (
@@ -215,13 +224,19 @@ export function AppSidebar({
 					{(section.loading ? [] : section.items).map((item) => {
 						const row = (it: SidebarItem, child: boolean) => {
 							const on = it.id === active;
-							const className = clsx("nv-i", child && "nv-c", on && "on");
+							const className = clsx(
+								"nv-i",
+								child && "nv-c",
+								on && "on",
+								it.off && "is-off",
+							);
 							// What the trailing icon means, as the entry's description (its name stays the label).
 							const trailId = `${uid}-${section.id}-${it.id}-trail`;
 							const describedBy = it.trailLabel ? trailId : undefined;
 							const drawn =
 								it.href !== undefined ? (
 									<a
+										{...colourMark(it.colour)}
 										className={className}
 										href={it.href}
 										aria-current={on ? "page" : undefined}
@@ -233,6 +248,7 @@ export function AppSidebar({
 									</a>
 								) : (
 									<button
+										{...colourMark(it.colour)}
 										type="button"
 										className={className}
 										aria-current={on ? "page" : undefined}

@@ -27,6 +27,7 @@ import {
 	VolumeFilesListInput,
 	VolumeFilesListing,
 	VolumeFileTicket,
+	VolumePlace,
 	VolumeRemoveInput,
 } from "@neo/shared";
 import { z } from "zod";
@@ -119,7 +120,11 @@ export const dockerRouter = router({
 			.input(ImagePruneInput)
 			.output(ImagePruneResult)
 			.mutation(async ({ ctx, input }) => {
-				const result = await dockerOf(ctx).images.prune(input.all, input.box);
+				const result = await dockerOf(ctx).images.prune(
+					input.all,
+					input.box,
+					input.only,
+				);
 				audit(
 					ctx,
 					input.all ? "image.prune-all" : "image.prune",
@@ -152,6 +157,11 @@ export const dockerRouter = router({
 			.input(DockerListInput)
 			.output(z.array(DockerVolume))
 			.query(({ ctx, input }) => dockerOf(ctx).volumes.list(input)),
+		// For Files: names, owners and users of this server's volumes, never their driver options. Apart from `list`, which
+		// waits for the size of every volume and the sidebar must not.
+		places: authedProcedure
+			.output(z.array(VolumePlace))
+			.query(({ ctx }) => dockerOf(ctx).volumePlaces()),
 		create: authedProcedure
 			.input(VolumeCreateInput)
 			.output(Ok)
@@ -174,17 +184,18 @@ export const dockerRouter = router({
 				return { ok: true as const };
 			}),
 		// Looking into a volume, read only. What is inside a volume can be anything (keys, databases), so these calls obey the
-		// rules of the file browser and the terminal: the transport rule and a signed-in session. A file
-		// whose name looks like a secret also needs the 5 minute rule, as revealing a secret does.
+		// transport rule of the terminal and need a signed-in session, and Docker's level on the network: a listing (names)
+		// is a view, a download a change. A name that looks like a secret is marked, nothing more.
 		files: router({
 			list: terminalShellProcedure
 				.input(VolumeFilesListInput)
 				.output(VolumeFilesListing)
-				.query(async ({ ctx, input }) => {
+				.query(async ({ ctx, input, signal }) => {
 					const docker = dockerOf(ctx);
 					const listing = await docker.volumeFiles.list(
 						input.volume,
 						input.path,
+						signal,
 					);
 					// One row the first time a session looks into a volume (whatever folder it asks for first), not one per folder walked.
 					if (docker.volumeListed.first(ctx.session.id, input.volume))

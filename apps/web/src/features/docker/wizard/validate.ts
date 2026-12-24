@@ -8,6 +8,7 @@ import {
 } from "@neo/shared";
 import { allAcknowledged } from "@/features/docker/RiskAck";
 import { errorsOf } from "@/features/docker/risk";
+import type { BoxDirect } from "@/features/docker/wizard/direct";
 import { splitTarget, type WizardState } from "@/features/docker/wizard/state";
 
 export type StepContext = {
@@ -17,6 +18,8 @@ export type StepContext = {
 	existing: string[];
 	/** Hostnames already routed (`label.zone`). */
 	taken: string[];
+	/** A stack for another box: its direct port, and that box's name and LAN address. */
+	direct?: (BoxDirect & { box: string; address: string }) | undefined;
 };
 
 /** Names that are variables the compose file needs but neither the rows nor a default provide. */
@@ -97,6 +100,7 @@ export function validateStep(
 		return true;
 	}
 	if (step === 3) {
+		if (ctx.direct?.on && ctx.direct.error) return ctx.direct.error;
 		if (!s.publish) return true;
 		const target = splitTarget(s.pub.target);
 		if (!target)
@@ -162,11 +166,21 @@ export function reviewChecks(s: WizardState, ctx: StepContext): ReviewCheck[] {
 			detail: host,
 		});
 	}
+	if (ctx.direct?.on)
+		out.push({
+			ok: ctx.direct.error === null,
+			title: "Direct port is free",
+			detail: ctx.direct.error ?? `${ctx.direct.port} on ${ctx.direct.box}`,
+		});
 	const risks = ctx.check?.risks ?? [];
 	if (risks.some((r) => r !== "published_ports")) {
+		// only a pasted file's ticks count; a folder or a repository is allowed on the stack's page
+		const here = s.src === "inline";
 		out.push({
-			ok: allAcknowledged(risks, s.acknowledged),
-			title: "Extra powers are acknowledged",
+			ok: !here || allAcknowledged(risks, s.acknowledged),
+			title: here
+				? "Extra powers are acknowledged"
+				: "Extra powers are asked for on the stack's page",
 			detail: risks.join(", "),
 		});
 	}

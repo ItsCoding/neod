@@ -8,9 +8,12 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import { keptApp } from "@/test/kept-app";
 import { ImageSettingsTab } from "./ImageSettingsTab";
 
 const mocks = vi.hoisted(() => ({ update: vi.fn(), del: vi.fn() }));
@@ -45,7 +48,10 @@ const DOCKER_WINDOW: AppHost = {
 	back: () => {},
 };
 
-function renderTab(project: ImageProject = PROJECT) {
+function renderTab(
+	project: ImageProject = PROJECT,
+	wrapper?: (props: { children: ReactNode }) => ReactNode,
+) {
 	const root = createRootRoute({
 		component: () => (
 			<ToastProvider>
@@ -63,6 +69,7 @@ function renderTab(project: ImageProject = PROJECT) {
 				<RouterProvider router={router} />
 			</AppHostContext.Provider>
 		</QueryClientProvider>,
+		{ wrapper },
 	);
 	return router;
 }
@@ -111,6 +118,16 @@ describe("the Settings tab", () => {
 		expect(screen.queryByText(/looks like a secret/)).toBeNull();
 	});
 
+	it("keeps its phone app mounted while a change is unsaved", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		renderTab(PROJECT, Kept);
+		await user.click(await screen.findByRole("button", { name: "Add arg" }));
+		expect(held()).toBe(false);
+		await user.type(screen.getByLabelText("Build arg name 1"), "NODE_VERSION");
+		expect(held()).toBe(true);
+	});
+
 	it("saves the Dockerfile path and the args", async () => {
 		const user = userEvent.setup();
 		renderTab();
@@ -136,7 +153,9 @@ describe("the Settings tab", () => {
 		);
 		await user.type(screen.getByLabelText(/Type/), "hello");
 		await user.click(screen.getByRole("button", { name: "Delete project" }));
-		await waitFor(() => expect(replace).toHaveBeenCalledWith("/docker/images"));
+		await waitFor(() =>
+			expect(replace).toHaveBeenCalledWith("/docker/images", DONE),
+		);
 	});
 
 	it("shows the server's refusal to delete, with the stacks", async () => {

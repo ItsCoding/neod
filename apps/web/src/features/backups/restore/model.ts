@@ -1,4 +1,5 @@
 import {
+	ANONYMOUS_VOLUME,
 	type BackupItemView,
 	bindKey,
 	type ChangeSet,
@@ -9,6 +10,7 @@ import {
 	type RestorePointView,
 	type RestoreRequest,
 	serverInPlaceProblem,
+	volumeTitle,
 } from "@neo/shared";
 
 // The logic of the restore sheet, apart from the screens: what the owner can choose for each kind of item, what each choice says
@@ -161,6 +163,8 @@ export function madeOn(
 	id: string,
 	machine: Pick<MachineFacts, "box"> | undefined,
 	boxes: readonly { id: string; name: string }[],
+	/** What the owner named this server; absent while it has no name of its own. */
+	serverName?: string,
 ): string {
 	if (
 		id === "local" &&
@@ -168,7 +172,7 @@ export function madeOn(
 		(machine?.box ?? "local") === "local"
 	)
 		return "";
-	if (id === "local") return " on this server";
+	if (id === "local") return ` on ${serverName ?? "this server"}`;
 	return ` on ${boxes.find((b) => b.id === id)?.name ?? "the other box"}`;
 }
 
@@ -224,6 +228,19 @@ export type WhatOption = {
 	desc: string;
 };
 
+/** A path of a stack's backup as it is shown: a volume without a name of its own by its service and path, never its random name. */
+function stackPathLabel(
+	path: string,
+	points: readonly (RestorePointView | undefined)[],
+): string {
+	return path.replace(
+		/^\/data\/([0-9a-f]{64})(?=\/|$)/,
+		(_, name: string) =>
+			points.flatMap((p) => p?.unnamed ?? []).find((v) => v.name === name)
+				?.label ?? "unnamed volume",
+	);
+}
+
 /** What the owner can restore from one backup of this item. */
 export function whatOptions(
 	item: BackupItemView,
@@ -239,7 +256,12 @@ export function whatOptions(
 						id: "paths",
 						what: { kind: "paths", paths: [...paths] },
 						title: "Files from Browse",
-						desc: `${paths.length} ${paths.length === 1 ? "file or folder" : "files and folders"} picked: ${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ", …" : ""}`,
+						desc: `${paths.length} ${paths.length === 1 ? "file or folder" : "files and folders"} picked: ${paths
+							.slice(0, 3)
+							.map((p) =>
+								item.kind === "stack" ? stackPathLabel(p, [point]) : p,
+							)
+							.join(", ")}${paths.length > 3 ? ", …" : ""}`,
 					},
 				]
 			: [];
@@ -265,21 +287,37 @@ export function whatOptions(
 			];
 		case "stack": {
 			const stack = config?.kind === "stack" ? config : undefined;
-			const volumes = (stack?.volumes ?? []).filter((v) => v.enabled && !v.nfs);
+			const named = (stack?.volumes ?? []).filter(
+				(v) => v.enabled && !v.nfs && !v.mount,
+			);
+			// a volume without a name of its own is what the chosen backup holds, not what today's app has
+			const unnamed = point?.unnamed ?? [];
 			// the bind mounts this backup holds (older backups hold none)
 			const binds = point?.binds ?? [];
+			const count = named.length + unnamed.length;
+			// what only the server can tell (places of today's volumes) comes with the backup; nothing of it is judged here
+			const lacking = point?.lacking ?? [];
 			out.push({
 				id: "whole",
 				what: { kind: "whole" },
 				title: "The whole stack",
-				desc: `${volumes.length > 0 ? `${volumes.length === 1 ? "1 volume" : `${volumes.length} volumes`}` : "No volumes"}${binds.length > 0 ? `, ${binds.length === 1 ? "1 bind mount" : `${binds.length} bind mounts`}` : ""}${stack?.projectDir ? " and the project folder." : "."}`,
+				desc: `${count > 0 ? `${count === 1 ? "1 volume" : `${count} volumes`}` : "No volumes"}${binds.length > 0 ? `, ${binds.length === 1 ? "1 bind mount" : `${binds.length} bind mounts`}` : ""}${stack?.projectDir ? " and the project folder." : "."}${lacking.length > 0 ? ` Not in this backup: ${lacking.join(", ")}.` : ""}`,
 			});
-			for (const volume of volumes)
+			for (const volume of named)
 				out.push({
 					id: `volume:${volume.name}`,
 					what: { kind: "volume", name: volume.name },
 					title: `Volume ${volume.name}`,
 					desc: "Only this volume.",
+				});
+			for (const volume of unnamed)
+				out.push({
+					id: `volume:${volume.name}`,
+					what: { kind: "volume", name: volume.name },
+					title: `Volume ${volume.label}`,
+					desc: volume.blocked
+						? "Only this volume. It can only be restored as a copy now."
+						: "Only this volume.",
 				});
 			if (stack?.projectDir)
 				out.push({
@@ -341,8 +379,13 @@ export function whatOptions(
 				out.push({
 					id: `volume:${volume.name}`,
 					what: { kind: "volume", name: volume.name },
-					title: `Volume ${volume.name}`,
-					desc: "Only this volume.",
+					title: ANONYMOUS_VOLUME.test(volume.name)
+						? volumeTitle(volume)
+						: `Volume ${volume.name}`,
+					// two containers of one service have the same title: the start of the long name tells them apart
+					desc: ANONYMOUS_VOLUME.test(volume.name)
+						? `Only this volume (${volume.name.slice(0, 12)}).`
+						: "Only this volume.",
 				});
 			if (projectDir?.enabled)
 				out.push({
@@ -373,6 +416,7 @@ export function whatWords(
 	item: BackupItemView,
 	what: RestoreWhat,
 	config?: ItemConfig,
+	point?: RestorePointView,
 ): string {
 	if (isMachine(item)) return "The whole machine";
 	switch (what.kind) {
@@ -386,8 +430,22 @@ export function whatWords(
 						: item.kind === "server-container"
 							? "The whole container"
 							: "All folders";
-		case "volume":
-			return `Volume ${what.name}`;
+		case "volume": {
+			if (!ANONYMOUS_VOLUME.test(what.name)) return `Volume ${what.name}`;
+			if (item.kind === "stack") {
+				const label =
+					point?.unnamed?.find((v) => v.name === what.name)?.label ??
+					(config?.kind === "stack"
+						? config.volumes.find((v) => v.name === what.name)?.label
+						: undefined);
+				return label ? `Volume ${label}` : "An unnamed volume";
+			}
+			const volume =
+				config?.kind === "server-project" || config?.kind === "server-container"
+					? config.volumes.find((v) => v.name === what.name)
+					: undefined;
+			return volumeTitle(volume ?? { name: what.name });
+		}
 		case "project-dir":
 			return "The project folder";
 		case "bind":
@@ -412,10 +470,15 @@ export function copyText(
 	what: RestoreWhat,
 	point?: RestorePointView,
 ): string {
+	// an unnamed volume has another name after a redeploy; when neod cannot tell which is which, the copy stays here
+	const unplaced =
+		stoppedWord(item) && what.kind !== "project-dir"
+			? ` An unnamed volume that neod cannot place on the server any more is copied into the restore area of this host instead (${RESTORED_DIR}); the files there belong to neod, not to their owners on the server.`
+			: "";
 	if (isServer(item) && what.kind === "paths")
-		return `On the server it came from, next to the original: each picked file or folder is written as ${SERVER_COPY}. The originals are not touched. Safe. With root or passwordless sudo on the server, owners and modes are restored as they were; otherwise everything written belongs to the SSH user neod logs in as.`;
+		return `On the server it came from, next to the original: each picked file or folder is written as ${SERVER_COPY}. The originals are not touched. Safe. With root or passwordless sudo on the server, owners and modes are restored as they were; otherwise everything written belongs to the SSH user neod logs in as.${unplaced}`;
 	if (isServer(item))
-		return `On the server it came from, next to the original: each folder is written as ${SERVER_COPY}. The originals are not touched. Safe. Owners and modes are restored when neod has root or passwordless sudo there; otherwise the files belong to the SSH user.${stoppedWord(item) && what.kind === "whole" ? ` The ${stoppedWord(item)} is not stopped.` : ""}`;
+		return `On the server it came from, next to the original: each folder is written as ${SERVER_COPY}. The originals are not touched. Safe. Owners and modes are restored when neod has root or passwordless sudo there; otherwise the files belong to the SSH user.${stoppedWord(item) && what.kind === "whole" ? ` The ${stoppedWord(item)} is not stopped.` : ""}${unplaced}`;
 	if (item.kind === "neo")
 		return `Into a folder you can open in Files: ${RESTORED_DIR}. Nothing in neod changes.`;
 	if (item.kind === "host-folders" || what.kind === "paths")
@@ -423,7 +486,7 @@ export function copyText(
 	if (what.kind === "bind")
 		return `Into a new folder in the restore area, which you can open in Files: ${RESTORED_DIR}/${item.name}-bind-…-<date>. The host folder is not touched, and nothing is written next to it. Safe.`;
 	if (what.kind === "volume")
-		return `Next to the original, which is not touched. Safe. The new volume is called ${what.name}-restored-<date>.`;
+		return `Next to the original, which is not touched. Safe. The new volume is ${ANONYMOUS_VOLUME.test(what.name) ? "named after the service and the path, ending in -restored-<date>" : `called ${what.name}-restored-<date>`}.`;
 	if (what.kind === "project-dir")
 		return `Next to the original, which is not touched. Safe. The new folder is called ${item.name}.restored-<date>, next to the project folder.`;
 	const binds = what.kind === "whole" ? (point?.binds?.length ?? 0) : 0;
@@ -442,6 +505,7 @@ export function inPlaceBlocker(
 	item: BackupItemView,
 	config: ItemConfig | undefined,
 	what?: RestoreWhat,
+	point?: RestorePointView,
 ): string | null {
 	if (isServer(item) && what?.kind === "paths") {
 		// only the picked files are judged (the server checks each of them again), and a folder item that leaves parts out is a copy
@@ -478,8 +542,16 @@ export function inPlaceBlocker(
 		}
 		return null;
 	}
-	if (what?.kind === "paths") return pathsBlocker(item, config, what.paths);
+	if (what?.kind === "paths")
+		return pathsBlocker(item, config, what.paths, point);
 	if (what?.kind === "bind") return bindBlocker(config, what.key);
+	// the server's own refusals, said here and not after the stack's name was typed
+	if (what?.kind === "volume") {
+		const held = point?.unnamed?.find((v) => v.name === what.name);
+		if (held?.blocked) return held.blocked;
+	}
+	if (what?.kind === "whole" && item.kind === "stack" && point?.wholeBlocked)
+		return point.wholeBlocked;
 	if (item.kind !== "host-folders" || config?.kind !== "host-folders")
 		return null;
 	for (const path of config.paths) {
@@ -516,6 +588,7 @@ function pathsBlocker(
 	item: BackupItemView,
 	config: ItemConfig | undefined,
 	paths: readonly string[],
+	point?: RestorePointView,
 ): string | null {
 	if (item.kind === "neo")
 		return "Single files of neod are restored as a copy. To replace them, restore neod as a whole.";
@@ -532,16 +605,26 @@ function pathsBlocker(
 				if (problem) return problem;
 				continue;
 			}
-			const word =
-				root === "_project" ? "The project folder" : `The volume ${root}`;
-			if (rest.length === 0)
-				return `${word} is picked whole. Restore it from What, or pick what is inside it.`;
 			const volume =
 				config?.kind === "stack"
 					? config.volumes.find((v) => v.name === root)
 					: undefined;
+			// an unnamed volume by its place, as this backup says it
+			const held = point?.unnamed?.find((v) => v.name === root);
+			const label = held?.label ?? volume?.label;
+			const word =
+				root === "_project"
+					? "The project folder"
+					: !ANONYMOUS_VOLUME.test(root)
+						? `The volume ${root}`
+						: label
+							? `The volume ${label}`
+							: "An unnamed volume";
+			if (rest.length === 0)
+				return `${word} is picked whole. Restore it from What, or pick what is inside it.`;
 			if (volume?.nfs)
 				return `${word} is on the NAS, so its files can only be restored as a copy.`;
+			if (held?.blocked) return held.blocked;
 		}
 		return null;
 	}
@@ -670,7 +753,7 @@ export function whereWords(
 			draft.what.kind === "paths"
 			? `A folder in the restore area: ${RESTORED_DIR}/…`
 			: draft.what.kind === "volume"
-				? `A new volume, ${draft.what.name}-restored-<date>`
+				? `A new volume, ${ANONYMOUS_VOLUME.test(draft.what.name) ? "named after the service and the path, ending in " : draft.what.name}-restored-<date>`
 				: draft.what.kind === "project-dir"
 					? `A new folder, ${item.name}.restored-<date>`
 					: "New volumes named …-restored-<date> and a new folder";
@@ -704,10 +787,11 @@ export function confirmRows(
 	pointLabel: string,
 	config?: ItemConfig,
 	dumps: readonly string[] = [],
+	point?: RestorePointView,
 ): [string, string][] {
 	const rows: [string, string][] = [
 		["From", `${item.name} · ${pointLabel}`],
-		["What", whatWords(item, draft.what, config)],
+		["What", whatWords(item, draft.what, config, point)],
 		["Where", whereWords(item, draft, config)],
 	];
 	if (isMachine(item)) {
@@ -852,7 +936,12 @@ export function changeCounts(set: ChangeSet): string {
 }
 
 /** A changed path as the owner knows it: the backup of a server keeps its files below `/mirror`, which is not a folder on the server. */
-export function changePathLabel(item: BackupItemView, path: string): string {
+export function changePathLabel(
+	item: BackupItemView,
+	path: string,
+	points: readonly RestorePointView[] = [],
+): string {
+	if (item.kind === "stack") return stackPathLabel(path, points);
 	if (!isServer(item)) return path;
 	if (path.startsWith("/mirror/")) return path.slice("/mirror".length);
 	if (path.startsWith("/dumps/")) return `Database dump ${path.slice(7)}`;

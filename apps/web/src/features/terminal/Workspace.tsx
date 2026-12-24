@@ -8,8 +8,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import clsx from "clsx";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
-import { NavLink, useGo } from "@/components/shell/nav";
+import { DONE, NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { accessMineKey } from "@/features/access/keys";
@@ -21,6 +22,7 @@ import {
 	type ViewChoice,
 	writeViewChoice,
 } from "@/features/claude-view/view-choice";
+import { DiscardDialog } from "@/features/files/dialogs";
 import { filesAddress, filesRemoteHref } from "@/features/files/href";
 import { hasControlChars, shellQuote } from "@/features/files/paths";
 import { registerTerminalCd } from "@/features/files/terminal-bridge";
@@ -60,7 +62,7 @@ import { useSessionList, useTerminalSettings } from "./queries";
 import { useRenderer } from "./renderer";
 import { startHereHref } from "./SessionGroups";
 import { StatusBar } from "./StatusBar";
-import { serversKey, useServerColours, useServers } from "./servers/queries";
+import { serversKey, useServers, useTargetColours } from "./servers/queries";
 import {
 	KeptNote,
 	ServerCard,
@@ -675,7 +677,9 @@ export function Workspace({
 		(serverRemoved || serverView?.keep === "neod")
 			? (serverName.current ?? "the server")
 			: undefined;
-	const colourOf = useServerColours(sessions.data);
+	const colourOf = useTargetColours(sessions.data);
+	// the colour of the session on screen: the frame of its terminal, its status line and the phone's header
+	const colour = session ? colourOf(session.target) : undefined;
 	// The tag of how the target answers gives way to what is known for certain: what neod knows of a saved server's sign-in,
 	// and that this tab waits for another one.
 	const tagged =
@@ -714,7 +718,8 @@ export function Workspace({
 	}, [tabs, tw.others, sessionId]);
 
 	// The Files button opens the Files app at the session's folder: the machine's files (the remote view) for a session on a
-	// machine, the host's for a session on the host. Whether the machine can be reached is asked of the server. The app keeps
+	// machine, the server's for a session on a saved server, the host's for a session on the host. Whether a machine can be
+	// reached is asked of the server. The app keeps
 	// its own guards for unsaved text and running uploads.
 	const sessionTarget = session?.target ?? "host";
 	const targets = useQuery({
@@ -765,6 +770,14 @@ export function Workspace({
 	// The chat view stays mounted once opened, so its thread survives a switch to the terminal and back.
 	const chatSeen = useRef(false);
 	if (chat) chatSeen.current = true;
+	// A message to Claude that is typed and not sent, or a file still on its way to it, goes with the tab: a step that
+	// takes the tab away asks first.
+	const unsentMessage = useRef(false);
+	const [discard, setDiscard] = useState<{ step: () => void } | null>(null);
+	const unlessUnsent = (step: () => void) => {
+		if (unsentMessage.current) setDiscard({ step });
+		else step();
+	};
 	const toggle = claude.present
 		? { view: viewChoice, onView: chooseView }
 		: undefined;
@@ -773,7 +786,13 @@ export function Workspace({
 		go(
 			sessionTarget === "host"
 				? filesAddress({ path: cwd, session: sessionId })
-				: filesRemoteHref(sessionTarget, cwd, sessionId),
+				: isServerTarget(sessionTarget)
+					? filesAddress({
+							server: sessionTarget,
+							path: cwd,
+							session: sessionId,
+						})
+					: filesRemoteHref(sessionTarget, cwd, sessionId),
 		);
 	};
 	// Types `cd` into the session, which only its controller may do. Ctrl-E and Ctrl-U first clear a half-typed command line of
@@ -906,11 +925,16 @@ export function Workspace({
 	// for the sessions manager and the tab stays.
 	const detach = () => {
 		if (win) {
-			finishTabClose(sessionId);
+			unlessUnsent(() => finishTabClose(sessionId));
 			return;
 		}
-		socket.detach();
-		go(tw.href("/terminal/sessions"));
+		// asked before the socket lets go; having asked, the screen that is left does not ask again (`DONE`)
+		const leave = (state?: typeof DONE) => {
+			socket.detach();
+			go(tw.href("/terminal/sessions"), state);
+		};
+		if (unsentMessage.current) setDiscard({ step: () => leave(DONE) });
+		else leave();
 	};
 	/** Takes a tab away; the one on screen is detached and the next one (or Sessions) opens. */
 	const finishTabClose = (id: string) => {
@@ -921,13 +945,17 @@ export function Workspace({
 			tabs.filter((t) => t !== id),
 			tabs.indexOf(id),
 		);
-		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"));
+		// closing the tab was the owner's step, already asked about where it ends something: the tab is gone, so there is
+		// nothing to keep the screen for
+		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"), DONE);
 	};
 	const closeTab = (id: string) => {
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		const asks =
 			listedTab?.state === "running" && (id !== sessionId || askable);
+		// where it asks, the question about an unsent message comes with the answer (`answerClose`)
 		if (asks) setCloseAsk({ id, name: titleOf(listedTab).full });
+		else if (id === sessionId) unlessUnsent(() => finishTabClose(id));
 		else finishTabClose(id);
 	};
 	// The question goes by what is true now: a tab dragged to another window takes its question along.
@@ -965,11 +993,13 @@ export function Workspace({
 				});
 				return;
 			}
-		} else if (ask.id === sessionId) {
-			socket.detach();
 		}
 		setCloseAsk(null);
-		finishTabClose(ask.id);
+		// left running, it is a plain close of the tab, whichever way the question was opened; a killed session takes its
+		// message with it
+		if (choice !== "kill" && ask.id === sessionId)
+			unlessUnsent(() => finishTabClose(ask.id));
+		else finishTabClose(ask.id);
 	};
 
 	/** "Kill session…" of a tab's menu always asks, whatever state this view of the session is in. */
@@ -1058,6 +1088,7 @@ export function Workspace({
 					session={tagged}
 					socket={socket}
 					name={name}
+					colour={colour}
 					sessionId={sessionId}
 					sessions={sessions.data}
 					device={device}
@@ -1082,6 +1113,13 @@ export function Workspace({
 					>
 						<div className="trm-xt" ref={hostRef} />
 					</div>
+					{colour ? (
+						<div
+							className="trm-frame"
+							{...colourMark(colour)}
+							aria-hidden="true"
+						/>
+					) : null}
 					{chatSeen.current && claude.present ? (
 						<div className="cv-stage" hidden={!chat}>
 							<ClaudeChatView
@@ -1089,6 +1127,7 @@ export function Workspace({
 								active={chat}
 								onShowTerminal={() => chooseView("terminal")}
 								sessionName={name}
+								unsentRef={unsentMessage}
 							/>
 						</div>
 					) : null}
@@ -1124,6 +1163,7 @@ export function Workspace({
 					session={tagged}
 					device={device}
 					size={size}
+					colour={colour}
 				/>
 			) : // The chat view is read only: there is no key bar to type into it and no terminal size to show.
 			chat ? (
@@ -1131,6 +1171,13 @@ export function Workspace({
 			) : (
 				<>
 					<PhoneStatus
+						colour={colour}
+						target={
+							colour && session
+								? (server?.name ??
+									targets.data?.find((t) => t.id === session.target)?.label)
+								: undefined
+						}
 						unlisted={unlisted !== undefined}
 						session={tagged}
 						socket={socket}
@@ -1154,6 +1201,16 @@ export function Workspace({
 			/>
 			{windowClose}
 			{actions.dialog}
+			{discard ? (
+				<DiscardDialog
+					text="What you typed or attached for Claude and did not send is lost."
+					onKeep={() => setDiscard(null)}
+					onDiscard={() => {
+						setDiscard(null);
+						discard.step();
+					}}
+				/>
+			) : null}
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}
@@ -1161,6 +1218,7 @@ export function Workspace({
 					busy={closeAsk.busy}
 					error={closeAsk.error}
 					controlledBy={askedBy}
+					unsent={closeAsk.id === sessionId && unsentMessage.current}
 					onChoice={(choice) => void answerClose(choice)}
 				/>
 			) : null}

@@ -16,7 +16,9 @@ import {
 	waitsForApproval,
 } from "@/features/docker/JobLog";
 import {
+	composeKey,
 	deploymentsKey,
+	refreshVolumes,
 	revisionsKey,
 	stackDetailKey,
 	stacksKey,
@@ -24,12 +26,16 @@ import {
 import { allAcknowledged, RiskAck } from "@/features/docker/RiskAck";
 import { errorsOf } from "@/features/docker/risk";
 import { DeployWaiting } from "@/features/docker/stack/Approval";
-import { messageOf, useStackDetail } from "@/features/docker/useStacks";
+import { BoxLost, useStackFar } from "@/features/docker/stack-box";
+import {
+	messageOf,
+	useShownStackId,
+	useStackDetail,
+} from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 import { isJobFinal } from "@/lib/use-watch-job";
 
-export const composeKey = (name: string) =>
-	["docker", "compose", name] as const;
+export { composeKey };
 
 /**
  * Deploys the stack's saved compose file: shows what is in it (services, images, risks that need a tick), starts the
@@ -40,7 +46,7 @@ export function DeployDialog({
 	name,
 	open,
 	onOpenChange,
-	title = `Redeploy ${name}`,
+	title: asked,
 	intro = "neod re-reads the compose file, pulls images and recreates the containers that changed. Named volumes and bind mounts are kept.",
 	cta = "Redeploy",
 	message,
@@ -59,6 +65,10 @@ export function DeployDialog({
 	onDeployed?: (rev: number) => void;
 }) {
 	const queryClient = useQueryClient();
+	const far = useStackFar(name);
+	const shownId = useShownStackId(name, open);
+	const label = far ? `${name} on ${far.name}` : name;
+	const title = asked ?? `Redeploy ${label}`;
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const [acknowledged, setAcknowledged] = useState<RiskCode[]>([]);
 	const [started, setStarted] = useState<{ jobId: string; rev: number } | null>(
@@ -91,8 +101,17 @@ export function DeployDialog({
 	const waiting = waitsForApproval(job);
 	const succeeded = job?.state === "succeeded" && !waiting;
 	const failed = isJobFailure(job);
+	// the job goes on on a box that cannot be heard: the dialog may then be left
+	const lost = running && far?.away !== undefined;
 	const errors = errorsOf(check.data?.issues ?? []);
-	const risks = check.data?.risks ?? [];
+	// what was allowed before needs no tick: a code is asked for when something under it is new
+	const allowed = check.data?.allowed ?? [];
+	const keys = check.data?.riskKeys ?? [];
+	const newKeys = keys.filter((key) => !allowed.includes(key));
+	const risks = (check.data?.risks ?? []).filter((code) => {
+		const under = (key: string) => key.startsWith(`${code}|`);
+		return newKeys.some(under) || !keys.some(under);
+	});
 	const ready =
 		unfetched ||
 		(check.data !== undefined &&
@@ -100,6 +119,7 @@ export function DeployDialog({
 			allAcknowledged(risks, acknowledged));
 
 	const refresh = () => {
+		refreshVolumes(queryClient);
 		void queryClient.invalidateQueries({ queryKey: stacksKey });
 		void queryClient.invalidateQueries({ queryKey: stackDetailKey(name) });
 		void queryClient.invalidateQueries({ queryKey: revisionsKey(name) });
@@ -115,8 +135,11 @@ export function DeployDialog({
 			const result = await retryAfterConfirm(() =>
 				trpcClient.stacks.deploy.mutate({
 					name,
+					...shownId(),
 					opId,
-					acknowledge: acknowledged,
+					acknowledge: acknowledged.filter((code) => risks.includes(code)),
+					// what was shown with the ticks: anything new since then waits for approval
+					shown: newKeys,
 					...(message ? { message } : {}),
 				}),
 			);
@@ -146,14 +169,14 @@ export function DeployDialog({
 		<Dialog
 			open={open}
 			onOpenChange={(next) => {
-				if (running) return;
+				if (running && !lost) return;
 				onOpenChange(next);
 			}}
 			title={started ? `${title} · r${started.rev}` : title}
-			subtitle={name}
+			subtitle={label}
 			icon="rocket"
 			size="lg"
-			persistent={running}
+			persistent={running && !lost}
 			footer={
 				started ? (
 					succeeded || failed || waiting ? (
@@ -178,6 +201,8 @@ export function DeployDialog({
 								</Button>
 							) : null}
 						</>
+					) : lost ? (
+						<Button onClick={() => onOpenChange(false)}>Close</Button>
 					) : (
 						<Button variant="primary" disabled loading>
 							Deploying…
@@ -190,6 +215,7 @@ export function DeployDialog({
 							variant="primary"
 							icon="rocket"
 							disabled={!ready || busy}
+							disabledReason={far?.away}
 							loading={busy}
 							onClick={() => void start()}
 						>
@@ -210,9 +236,12 @@ export function DeployDialog({
 							}}
 						/>
 					) : null}
+					{lost && far ? (
+						<BoxLost box={far.name} jobId={started.jobId} />
+					) : null}
 					<JobLog
 						jobId={started.jobId}
-						title={`Deploy log · ${name}`}
+						title={`Deploy log · ${label}`}
 						height={300}
 						job={job}
 						showError={false}
@@ -226,8 +255,16 @@ export function DeployDialog({
 						</Banner>
 					) : null}
 					{succeeded ? (
-						<Banner kind="success" title={`Deployed as r${started.rev}`}>
+						<Banner
+							kind="success"
+							title={
+								far
+									? `Deployed as r${started.rev} on ${far.name}`
+									: `Deployed as r${started.rev}`
+							}
+						>
 							The containers were recreated and passed their checks.
+							{far ? " It is not backed up yet." : ""}
 						</Banner>
 					) : null}
 					{linkError ? <Banner kind="warn">{linkError}</Banner> : null}
@@ -280,8 +317,10 @@ export function DeployDialog({
 								</Banner>
 							) : null}
 							<RiskAck
+								box={far?.name}
 								risks={risks}
-								details={check.data?.riskKeys ?? []}
+								details={newKeys}
+								allowed={allowed}
 								acknowledged={acknowledged}
 								onChange={setAcknowledged}
 							/>

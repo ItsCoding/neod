@@ -71,7 +71,8 @@ interface Options {
 	seed?: (store: ReturnType<typeof createVulnStore>) => void;
 }
 
-async function scan(params: unknown, options: Options = {}) {
+/** A service whose scan job has just been started; the run goes on. */
+async function begin(params: unknown, options: Options = {}) {
 	const db = openDb(":memory:");
 	runMigrations(db);
 	const store = createVulnStore(db);
@@ -101,10 +102,24 @@ async function scan(params: unknown, options: Options = {}) {
 	});
 	service.register(createVulnScanJob(() => deps) as never);
 	const started = await service.start("vuln.scan", params);
-	await service.ended(started.id);
-	const view = service.get(started.id) as JobView;
-	const log = service.logLines(started.id, 0, 1000, true).lines;
-	return { db, store, view, log, service, id: started.id };
+	return { db, store, service, id: started.id };
+}
+
+async function scan(params: unknown, options: Options = {}) {
+	const run = await begin(params, options);
+	await run.service.ended(run.id);
+	const view = run.service.get(run.id) as JobView;
+	const log = run.service.logLines(run.id, 0, 1000, true).lines;
+	return { ...run, view, log };
+}
+
+/** A promise and the function that keeps it. */
+function gate() {
+	let open: () => void = () => {};
+	const opened = new Promise<void>((resolve) => {
+		open = resolve;
+	});
+	return { open, opened };
 }
 
 describe("a full scan", () => {
@@ -532,10 +547,7 @@ describe("a scan of a few targets", () => {
 
 describe("stopping", () => {
 	test("a cancelled scan leaves a failed run with what it had", async () => {
-		const db = openDb(":memory:");
-		runMigrations(db);
-		const store = createVulnStore(db);
-		let release: () => void = () => {};
+		const scanning = gate();
 		const trivy = {
 			version: async () => ({
 				version: "0.76.2",
@@ -547,33 +559,44 @@ describe("stopping", () => {
 			},
 			scanRootfs: (_dir: string, signal?: AbortSignal) =>
 				new Promise<never>((_resolve, reject) => {
-					release = () => reject(new Error("aborted"));
 					signal?.addEventListener("abort", () => reject(new Error("aborted")));
+					scanning.open();
 				}),
-		} as unknown as VulnScanDeps["trivy"];
-		const service = new JobService({
-			db,
-			root: join(dir, "jobs"),
-			clock: () => NOW,
-			mode: "in-process",
-			host: createHost({ NEO_HOST: "mock" }),
-		});
-		service.register(
-			createVulnScanJob(() => ({
-				trivy,
-				store,
-				clock: () => NOW,
-				targets: async () => [HOST],
-				rootfsInput: async () => INPUT,
-				tmpDir: tmp,
-			})) as never,
+		} as unknown as Trivy;
+		const { service, store, id } = await begin(
+			{ targets: "all" },
+			{ trivy, targets: [HOST] },
 		);
-		const started = await service.start("vuln.scan", { targets: "all" });
-		await new Promise((r) => setTimeout(r, 50));
-		await service.cancel(started.id);
-		await service.ended(started.id);
-		release();
-		expect(service.get(started.id)?.state).toBe("cancelled");
+		// the cancel comes while the scanner runs, however long the way there takes
+		await scanning.opened;
+		await service.cancel(id);
+		await service.ended(id);
+		expect(service.get(id)?.state).toBe("cancelled");
+		expect(store.runs()[0]?.result).toBe("failed");
+		expect(readdirSync(tmp)).toEqual([]);
+	});
+
+	test("a scan cancelled before the scanner starts ends too", async () => {
+		fake.setVersion(DB_DATE);
+		const preparing = gate();
+		const cancelled = gate();
+		// the real scanner wrapper and exec: they are handed a signal that is aborted already
+		const { service, store, id } = await begin(
+			{ targets: "all" },
+			{
+				targets: [HOST],
+				rootfsInput: async () => {
+					preparing.open();
+					await cancelled.opened;
+					return INPUT;
+				},
+			},
+		);
+		await preparing.opened;
+		await service.cancel(id);
+		cancelled.open();
+		await service.ended(id);
+		expect(service.get(id)?.state).toBe("cancelled");
 		expect(store.runs()[0]?.result).toBe("failed");
 		expect(readdirSync(tmp)).toEqual([]);
 	});

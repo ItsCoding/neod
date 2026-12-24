@@ -411,6 +411,8 @@ textarea.control { height: auto; min-height: 88px; padding: 8px 10px; resize: ve
 .refreshing-bar::after { content: ''; position: absolute; inset: 0; width: 35%; background: var(--accent); animation: refreshing-run 1s ease-in-out infinite; }
 @keyframes refreshing-run { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 @media (prefers-reduced-motion: reduce) { .refreshing-bar::after { animation: none; width: 100%; opacity: .6; } }
+/* an idle window ends the sweep (overrides.css): the same still bar, or it stands at 35 % and reads as stuck */
+html[data-idle] .refreshing-bar::after { width: 100%; opacity: .6; }
 /* The save control of a text form: in flow while clean, sticks to the bottom of the scrolling page while dirty. */
 .form-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; padding: 10px 0; }
 .form-footer-count { margin-right: auto; font-size: 12.5px; color: var(--fg-2); }
@@ -425,6 +427,8 @@ textarea.control { height: auto; min-height: 88px; padding: 8px 10px; resize: ve
 .progress.is-indeterminate > i { width: 35% !important; position: absolute; left: 0; animation: indet 1.2s ease-in-out infinite; } @keyframes indet { from { transform: translateX(-100%); } to { transform: translateX(286%); } }
 /* Reduced motion: no sweep, so a static full-width, dimmed, striped bar (not a 35 % bar that reads as progress). */
 @media (prefers-reduced-motion: reduce) { .progress.is-indeterminate > i { width: 100% !important; opacity: .55; background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.35) 0 6px, transparent 6px 12px); } }
+/* the same in an idle window, where every animation has ended (overrides.css) */
+html[data-idle] .progress.is-indeterminate > i { width: 100% !important; opacity: .55; background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.35) 0 6px, transparent 6px 12px); }
 .progress-l { display: flex; justify-content: space-between; font-size: 12px; color: var(--fg-2); margin-bottom: 6px; } .progress-l b { font-family: var(--font-mono); font-weight: 400; color: var(--fg); }
 .usage { display: flex; gap: 1.5px; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
 .usage.is-lg { height: 10px; border-radius: 5px; } .usage.is-thin { height: 4px; }
@@ -511,7 +515,8 @@ textarea.control { height: auto; min-height: 88px; padding: 8px 10px; resize: ve
   .lrow { min-height: 60px; padding: 8px 4px 8px 14px; } .lrow .icon-btn { margin-right: 0; }
   /* dialogs become bottom sheets */
   .dlg-scrim { padding: 0; place-items: end stretch; overflow: hidden; }
-  .dlg { max-width: none !important; width: 100%; min-width: 0; max-height: 92dvh; border-radius: 20px 20px 0 0; border-bottom: 0; animation: sheet-in .28s var(--ease); padding-bottom: var(--safe-b); }
+  /* a sheet ends below the toasts that come from the top, also under a notch */
+  .dlg { max-width: none !important; width: 100%; min-width: 0; max-height: min(92dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 64px)); border-radius: 20px 20px 0 0; border-bottom: 0; animation: sheet-in .28s var(--ease); padding-bottom: var(--safe-b); }
   .dlg[data-phone='full'] { max-height: none; height: 100dvh; border-radius: 0; border: 0; } .dlg[data-phone='full'] .dlg-grab { display: none; }
   @keyframes sheet-in { from { transform: translateY(100%); } to { transform: none; } }
   .dlg-grab { display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line-2); margin: 8px auto 0; flex: none; }
@@ -523,6 +528,11 @@ textarea.control { height: auto; min-height: 88px; padding: 8px 10px; resize: ve
   .menu.is-wide { width: auto; }
   .menu-scrim { background: var(--scrim); }
   .toasts { left: 12px; right: 12px; bottom: calc(70px + var(--safe-b)); align-items: stretch; max-width: none; } .toast { max-width: none; min-width: 0; }
+  /* a page with a bar of buttons at its foot, or approval buttons: toasts come from the top, below the navigation bar (not for a hidden app) */
+  body:has(:where(.actionbar, .form-footer.is-dirty, .asst-pane-savebar, .mch-wiz, .sto-actions, .cv-approval-actions, .asst-ap-a):not(:where([hidden] *))) .toasts { top: calc(64px + env(safe-area-inset-top, 0px)); bottom: auto; }
+  /* an open sheet has its buttons at the bottom: toasts come from the top then, below the header of a full-height sheet */
+  body:has(.dlg-scrim, .menu-scrim, .nx-sheet-scrim) .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; }
+  body:has(.dlg[data-phone='full'], .pal) .toasts { top: calc(64px + env(safe-area-inset-top, 0px)); }
   .actionbar { margin: 20px -16px 0; bottom: calc(58px + var(--safe-b)); }
   .only-desktop-inline { display: none !important; }
 }
@@ -531,7 +541,7 @@ textarea.control { height: auto; min-height: 88px; padding: 8px 10px; resize: ve
 .dlg-scrim.is-drawer { place-items: stretch end; padding: 0; }
 .dlg.is-drawer { max-width: 460px; height: 100dvh; max-height: none; border-radius: var(--r-lg) 0 0 var(--r-lg); border-right: 0; animation: drawer-in .24s var(--ease); }
 @keyframes drawer-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
-@media (max-width: 719.98px) { .dlg-scrim.is-drawer { place-items: end stretch; } .dlg.is-drawer { height: auto; max-height: 92dvh; border-radius: 20px 20px 0 0; } }
+@media (max-width: 719.98px) { .dlg-scrim.is-drawer { place-items: end stretch; } .dlg.is-drawer { height: auto; max-height: min(92dvh, calc(100dvh - env(safe-area-inset-top, 0px) - 64px)); border-radius: 20px 20px 0 0; } }
 
 .dlg.pal .dlg-grab { display: none !important; }
 

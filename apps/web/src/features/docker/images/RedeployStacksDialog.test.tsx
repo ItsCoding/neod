@@ -30,7 +30,7 @@ vi.mock("@/lib/trpc", () => ({
 	},
 }));
 
-function renderDialog(stacks: string[]) {
+function renderDialog(stacks: string[], queryClient = new QueryClient()) {
 	const root = createRootRoute({
 		component: () => (
 			<ToastProvider>
@@ -45,7 +45,7 @@ function renderDialog(stacks: string[]) {
 		history: createMemoryHistory({ initialEntries: ["/"] }),
 	});
 	return render(
-		<QueryClientProvider client={new QueryClient()}>
+		<QueryClientProvider client={queryClient}>
 			<RouterProvider router={router} />
 		</QueryClientProvider>,
 	);
@@ -77,6 +77,26 @@ describe("Redeploy stacks", () => {
 			[],
 		]);
 		expect(await screen.findAllByText("Redeployed")).toHaveLength(2);
+	});
+
+	it("is never held back by a list that was read before, and goes by name", async () => {
+		// as in the app: a list on screen a moment ago is not read again, and this one is behind
+		const queryClient = new QueryClient({
+			defaultOptions: { queries: { staleTime: 30_000 } },
+		});
+		queryClient.setQueryData(
+			["stacks", "list"],
+			[{ name: "shop", id: "shop00000001" }],
+		);
+		mocks.deploy.mockResolvedValue({ jobId: "job-shop", rev: 4 });
+		renderDialog(["shop"], queryClient);
+		const button = await screen.findByRole("button", { name: "Redeploy" });
+		expect((button as HTMLButtonElement).disabled).toBe(false);
+		await userEvent.setup().click(button);
+		await waitFor(() => expect(mocks.deploy).toHaveBeenCalled());
+		expect(mocks.deploy.mock.calls[0]?.[0]).toMatchObject({ name: "shop" });
+		expect(mocks.deploy.mock.calls[0]?.[0]).not.toHaveProperty("id");
+		expect(await screen.findByText("Redeployed")).toBeTruthy();
 	});
 
 	it("stops at a stack that needs approval and links it", async () => {

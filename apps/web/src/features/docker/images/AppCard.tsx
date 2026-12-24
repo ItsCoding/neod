@@ -11,6 +11,7 @@ import {
 	type AppView,
 	appsKey,
 	imageProjectKey,
+	refreshVolumes,
 	stacksKey,
 } from "@/features/docker/queries";
 import { trpcClient } from "@/lib/trpc";
@@ -30,6 +31,8 @@ export function useRefreshApp(name: string) {
 			queryClient.invalidateQueries({ queryKey: appsKey }),
 			queryClient.invalidateQueries({ queryKey: imageProjectKey(name) }),
 			queryClient.invalidateQueries({ queryKey: stacksKey }),
+			// its dev stack is removed or made again, with its volumes
+			refreshVolumes(queryClient),
 		]);
 }
 

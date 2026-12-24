@@ -7,11 +7,17 @@ import {
 	type RouteAccess,
 	type RouteAuth,
 	type RouteOwner,
-	type RouteUpstream,
+	RouteUpstream,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
+import {
+	closeOpenings,
+	ensureClient,
+	forgetPortsWord,
+	nameClient,
+} from "../app-login/clients.js";
 import type { Db } from "../db/open.js";
-import { gatewayRoute, stackExposure } from "../db/schema.js";
+import { appGrant, gatewayRoute, stackExposure } from "../db/schema.js";
 
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -39,10 +45,23 @@ function ownerOfRow(row: typeof gatewayRoute.$inferSelect): RouteOwner {
 	}
 }
 
-/** Who holds a label: a gateway route, or a stack's internal name (a `stack_exposure` row; its owner has the row id as slot). */
+/**
+ * Who holds a label: a gateway route, a stack's internal name (a `stack_exposure` row; its owner has the row id as slot), or
+ * neod itself (`reserveLabel`).
+ */
 export interface LabelHolder {
-	source: "route" | "name";
+	source: "route" | "name" | "reserved";
 	owner: RouteOwner;
+}
+
+/** The labels neod serves itself while a feature runs, per database. */
+const reserved = new WeakMap<Db, Set<string>>();
+
+/** From now on no new address takes `label`: neod answers under it itself. */
+export function reserveLabel(db: Db, label: string): void {
+	const labels = reserved.get(db) ?? new Set<string>();
+	labels.add(label);
+	reserved.set(db, labels);
 }
 
 /**
@@ -68,7 +87,11 @@ export function labelHolders(db: Db, label: string): LabelHolder[] {
 		.where(eq(gatewayRoute.label, label))
 		.all()
 		.map((r): LabelHolder => ({ source: "route", owner: ownerOfRow(r) }));
-	return [...names, ...routes];
+	// an owner no route can have: it matches nobody
+	const own: LabelHolder[] = reserved.get(db)?.has(label)
+		? [{ source: "reserved", owner: { kind: "app", id: "neod-sign-in" } }]
+		: [];
+	return [...names, ...routes, ...own];
 }
 
 /** Whether two owners are the same route owner (kind, ref and slot). */
@@ -94,6 +117,82 @@ function rowToRoute(row: typeof gatewayRoute.$inferSelect): GatewayRoute {
 		updatedAt: row.updatedAt,
 	});
 }
+
+/**
+ * An address that asks for sign-in with neod (`login`) is not taken off it by the way: not by a dialog that knows only open
+ * and desktop-only, not by a rename, not by a deploy. It takes a call that says it may open the address (`widen`, after the
+ * password step).
+ */
+export function assertStaysProtected(
+	stored: string,
+	wanted: RouteAuth | undefined,
+): void {
+	if (stored === "login" && wanted !== undefined && wanted !== "login")
+		throw new NeoError(
+			"INVALID",
+			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Change it with network.gateway.route.set (widen: true, your password), or on the server `sudo neo gateway route-auth <label> none` opens it.",
+		);
+}
+
+/** A call that would open, beside it, what an address asks sign-in for. */
+export interface Opening {
+	/** What the call would do. */
+	what: string;
+	/** The label of the protected address. */
+	label: string;
+}
+
+/** The owner's password step for such a call: it throws when the call may not go on. */
+export type AllowOpening = (opening: Opening) => void;
+
+/** The way that works where a call cannot carry the password step. */
+export const openFirst = (label: string) =>
+	`open ${label} itself first with \`sudo neo gateway route-auth ${label} none\` on the server`;
+
+/** Throws unless there is nothing to open or the call may. Without `allow` a call may not. */
+export function assertOpeningAllowed(
+	opening: Opening | null,
+	allow?: AllowOpening,
+): void {
+	if (!opening) return;
+	if (!allow)
+		throw new NeoError(
+			"INVALID",
+			`${opening.what}. That is not done from here: ${openFirst(opening.label)}.`,
+		);
+	allow(opening);
+}
+
+/**
+ * The `login` address, other than `self`'s own, that protects what an address to `upstream` would reach: a machine or a
+ * stack's service as a whole, a custom app its one address.
+ */
+export function protectedBy(
+	routes: readonly GatewayRoute[],
+	self: RouteOwner,
+	upstream: RouteUpstream,
+): GatewayRoute | undefined {
+	return routes.find((r) => {
+		if (r.auth !== "login" || sameOwner(r.owner, self)) return false;
+		if (
+			r.owner.kind === "machine" &&
+			self.kind === "machine" &&
+			r.owner.uuid === self.uuid
+		)
+			return true;
+		if (!("host" in r.upstream) || !("host" in upstream)) return false;
+		return (
+			r.upstream.host === upstream.host &&
+			(r.owner.kind !== "app" || r.upstream.port === upstream.port)
+		);
+	});
+}
+
+/** Where an upstream leads. */
+const placeOf = (upstream: RouteUpstream) =>
+	"host" in upstream
+		? `${upstream.scheme}://${upstream.host}:${upstream.port}`
+		: upstream.path;
 
 /** The `gateway_route` table: one route per owner and slot, one owner and slot per label. */
 export class RouteStore {
@@ -184,7 +283,13 @@ export class RouteStore {
 			)
 			.get();
 		if (existing) {
+			assertStaysProtected(existing.auth, wanted);
 			const auth = wanted ?? existing.auth;
+			const was = RouteUpstream.safeParse(existing.upstream);
+			if (!was.success || placeOf(was.data) !== placeOf(input.upstream))
+				forgetPortsWord(this.db, input.owner.kind, ref, slot);
+			if (existing.label !== input.label)
+				nameClient(this.db, input.owner, input.label);
 			this.db
 				.update(gatewayRoute)
 				.set({
@@ -196,6 +301,7 @@ export class RouteStore {
 				})
 				.where(eq(gatewayRoute.id, existing.id))
 				.run();
+			this.#follow(input.owner, input.label, auth, existing.id);
 			return rowToRoute({
 				...existing,
 				label: input.label,
@@ -219,11 +325,38 @@ export class RouteStore {
 			updatedAt: now,
 		};
 		this.db.insert(gatewayRoute).values(row).run();
+		// rules kept from an address this owner had before are called by the new one's name
+		nameClient(this.db, input.owner, input.label);
+		this.#follow(input.owner, input.label, row.auth, row.id);
 		return rowToRoute(row);
 	}
 
-	/** Changes only who may open a route. NOT_FOUND when there is no such route. */
-	setAuth(id: string, auth: RouteAuth): GatewayRoute {
+	/** What goes with who may open a route: the rules of sign-in are there for `login`, and nothing they opened outlives it. */
+	#follow(owner: RouteOwner, label: string, auth: RouteAuth, routeId: string) {
+		if (auth === "login") {
+			ensureClient(this.db, this.clock(), owner, label);
+			return;
+		}
+		closeOpenings(this.db, this.clock(), owner);
+		// each value of `auth` keeps the grants it asks for, and no other
+		this.db
+			.delete(appGrant)
+			.where(
+				auth === "none"
+					? eq(appGrant.routeId, routeId)
+					: and(eq(appGrant.routeId, routeId), eq(appGrant.kind, "login")),
+			)
+			.run();
+	}
+
+	/**
+	 * Changes only who may open a route. NOT_FOUND when there is no such route. `widen`: the caller may take it off `login`.
+	 */
+	setAuth(
+		id: string,
+		auth: RouteAuth,
+		{ widen = false }: { widen?: boolean } = {},
+	): GatewayRoute {
 		const existing = this.db
 			.select()
 			.from(gatewayRoute)
@@ -235,17 +368,21 @@ export class RouteStore {
 				"INVALID",
 				"The VS Code server is only reachable through the neod desktop; that cannot be changed",
 			);
+		if (!widen) assertStaysProtected(existing.auth, auth);
 		const updatedAt = this.clock();
 		this.db
 			.update(gatewayRoute)
 			.set({ auth, updatedAt })
 			.where(eq(gatewayRoute.id, id))
 			.run();
-		return rowToRoute({ ...existing, auth, updatedAt });
+		const route = rowToRoute({ ...existing, auth, updatedAt });
+		this.#follow(route.owner, route.label, auth, id);
+		return route;
 	}
 
 	/** Removes exactly the route of this owner and slot (no slot is the slot `""`). */
 	remove(owner: RouteOwner): boolean {
+		forgetPortsWord(this.db, owner.kind, ownerRefOf(owner), ownerSlotOf(owner));
 		const result = this.db
 			.delete(gatewayRoute)
 			.where(
@@ -261,6 +398,7 @@ export class RouteStore {
 
 	/** Removes every route of one owner, whatever its slot; returns how many. */
 	removeAll(kind: RouteOwner["kind"], ref: string): number {
+		forgetPortsWord(this.db, kind, ref);
 		return this.db
 			.delete(gatewayRoute)
 			.where(

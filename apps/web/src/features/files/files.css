@@ -65,6 +65,7 @@
 	font-weight: 600;
 }
 .fb-addr {
+	position: relative;
 	flex: 1;
 	min-width: 120px;
 }
@@ -439,6 +440,16 @@
 	margin: 2px 0 0 24px;
 	font-size: 12px;
 }
+/* a saved server refused: said once above the rows it held back */
+.fb-up-stopped {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 4px 10px;
+	color: var(--bad);
+	font-size: 12px;
+}
 
 /* the editor */
 .fb-ed {
@@ -803,6 +814,13 @@
 .fb-tree-side {
 	min-width: 0;
 }
+/* beside a server that is not opened, nothing follows the servers */
+.fb-servers:last-child {
+	border-bottom: 0;
+}
+.fb-place-row > .fb-place-text {
+	flex: 1;
+}
 
 /* the phone's (and a narrow window's) root: the places as a list, the path of each under its name */
 .fb-places-list {
@@ -949,7 +967,8 @@ a.fb-place-row:focus-visible {
 /* name over address (over "View only"); the buttons go under them when there is no room beside */
 .fb-remote-text {
 	display: flex;
-	flex: 1 1 190px;
+	/* wide enough for an address line, so that on a phone a button goes below before the address is cut */
+	flex: 1 1 215px;
 	flex-direction: column;
 	min-width: 0;
 	line-height: 1.35;
@@ -1001,4 +1020,306 @@ a.fb-place-row:focus-visible {
 }
 .fb-bar[hidden] {
 	display: none;
+}
+
+/* ---- the grouped places: group heads, rows with an action beside them, drop marks ------------------------------- */
+.fg-h {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex: 1;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--fg-3);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.fg-h .i {
+	width: 11px;
+	height: 11px;
+	margin-left: -4px;
+}
+.fg-row {
+	display: flex;
+	align-items: center;
+	position: relative;
+}
+.fg-row .nv-i {
+	flex: 1;
+	min-width: 0;
+}
+.fg-row.is-off .nv-i,
+.fg-row.is-off .nv-l {
+	color: var(--fg-3);
+}
+.fg-why {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	color: var(--fg-3);
+	font-size: 11px;
+	line-height: 1.2;
+}
+.fg-act {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	background: none;
+	color: var(--fg-3);
+	cursor: pointer;
+}
+.fg-act:hover:not(:disabled) {
+	background: var(--hover);
+	color: var(--fg);
+}
+.fg-act:disabled {
+	opacity: 0.35;
+}
+.fg-row .fg-act {
+	position: absolute;
+	right: 3px;
+	opacity: 0;
+}
+.fg-row:hover .fg-act,
+.fg-row .fg-act:focus-visible,
+.fg-row .fg-act.is-always {
+	opacity: 1;
+}
+.fg-row:has(.fg-act):hover .nv-i,
+.fg-row:has(.fg-act):focus-within .nv-i,
+.fg-row:has(.is-always) .nv-i {
+	padding-right: 30px;
+}
+/* no pointer to hover with: the actions are there */
+@media (pointer: coarse) {
+	.fg-row .fg-act {
+		opacity: 1;
+	}
+	.fg-row:has(.fg-act) .nv-i {
+		padding-right: 30px;
+	}
+}
+/* one that is off (the Settings row is view only here) looks it, also where it is shown */
+.fg-row:hover .fg-act:where(:disabled),
+.fg-row .fg-act.is-always:where(:disabled) {
+	opacity: 0.35;
+}
+.fg-drop {
+	background: color-mix(in srgb, var(--accent) 8%, transparent);
+	border-radius: 8px;
+}
+.fg-before::before,
+.fg-after::after {
+	content: "";
+	position: absolute;
+	left: 8px;
+	right: 8px;
+	height: 2px;
+	border-radius: 2px;
+	background: var(--accent);
+}
+.fg-before::before {
+	top: -1px;
+}
+.fg-after::after {
+	bottom: -1px;
+}
+
+/* ---- the path bar: what the folder is, Go to folder ------------------------------------------------------------- */
+.fg-kind {
+	flex: none;
+}
+.fg-mark {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	cursor: pointer;
+}
+.fg-question {
+	margin-bottom: 14px;
+}
+.fg-checking {
+	margin: 0 0 14px;
+	font-size: 13px;
+}
+.fg-h:focus-visible,
+.fg-act:focus-visible,
+.fg-mark:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+	border-radius: 4px;
+}
+.fg-note {
+	z-index: 100;
+	width: 260px;
+	max-width: calc(100vw - 24px);
+	padding: 10px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: 8px;
+	background: var(--raised);
+	color: var(--fg);
+	font-size: 13px;
+	line-height: 1.45;
+	box-shadow: var(--shadow-pop);
+}
+.fg-note p {
+	margin: 4px 0 0;
+	color: var(--fg-2);
+}
+.fg-complete {
+	position: absolute;
+	z-index: 30;
+	top: calc(100% + 4px);
+	right: 0;
+	left: 0;
+	padding: 4px;
+	border: 1px solid var(--line-2);
+	border-radius: 8px;
+	background: var(--raised);
+	box-shadow: var(--shadow-pop);
+}
+.fg-complete > div {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 30px;
+	padding: 2px 8px;
+	border-radius: 6px;
+	font: 12.5px var(--font-mono);
+	cursor: pointer;
+}
+.fg-complete > div > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.fg-complete > div:hover,
+.fg-complete > div.is-on {
+	background: var(--hover);
+}
+@media (pointer: coarse) {
+	.fg-complete > div {
+		min-height: 44px;
+	}
+}
+/* a row of its own under the bar, after all of its controls */
+.fg-error {
+	order: 1;
+	flex-basis: 100%;
+	margin: 2px -8px -6px;
+	padding: 6px 12px;
+	border-top: 1px solid var(--line);
+	background: var(--surface);
+	color: var(--bad);
+	font-size: 12.5px;
+	overflow-wrap: anywhere;
+}
+.fg-dotfile .fb-name {
+	color: var(--fg-3);
+}
+
+/* ---- the groups as the app's first screen (phone, narrow window) ------------------------------------------------ */
+.fg-screen {
+	padding-bottom: 24px;
+}
+.fg-sec {
+	padding-top: 10px;
+}
+.fg-sec .nv-h {
+	min-height: 36px;
+	padding: 0 4px;
+}
+.fg-sec .fg-h {
+	min-height: 36px;
+	gap: 8px;
+}
+.fg-sec .fg-h .i {
+	width: 13px;
+	height: 13px;
+	margin-left: 0;
+}
+.fg-prow {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.fg-prow .fb-place-row {
+	flex: 1;
+	min-width: 0;
+}
+.fg-prow .fg-act {
+	width: 44px;
+	height: 44px;
+}
+
+/* ---- Docker volumes ------------------------------------------------------------------------------------------------ */
+.fg-count {
+	flex: none;
+	margin-left: auto;
+	font-size: 11px;
+	font-weight: 400;
+	color: var(--fg-3);
+}
+.fg-trouble {
+	padding: 4px 10px 8px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.fg-trouble p {
+	margin: 0 0 6px;
+}
+.fg-hint {
+	margin: 0;
+	padding: 8px 12px;
+	font-size: 12.5px;
+	color: var(--fg-3);
+	border-bottom: 1px solid var(--line);
+}
+.fg-offrow .fb-name,
+.fg-offrow .i {
+	color: var(--fg-3);
+}
+/* why a volume is not opened: where it has no room beside the name it gets a line of its own, to be read whole */
+.fg-offrow .fb-cell {
+	flex-wrap: wrap;
+	row-gap: 2px;
+}
+.fg-offrow .fg-why {
+	white-space: normal;
+}
+/* a name that opens: a button that reads as the row's text */
+.fg-open {
+	border: 0;
+	padding: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.fg-open[aria-disabled="true"] {
+	cursor: progress;
+}
+/* a row without actions (a folder) is as high as the others */
+.fb-table td.c-act:empty {
+	height: 36px;
+}
+/* "Used by" stays on one line over an empty column */
+.fb-table th.c-time {
+	white-space: nowrap;
 }

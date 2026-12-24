@@ -87,7 +87,7 @@ describe("the bootstrap", () => {
 });
 
 describe("the prelude", () => {
-	test("is the mark line and as many bytes as it says, with the seven modules", async () => {
+	test("is the mark line and as many bytes as it says, with the eight modules", async () => {
 		const prelude = await vmHelperPrelude();
 		const newline = prelude.indexOf(10);
 		const [mark, length] = prelude.subarray(0, newline).toString().split(" ");
@@ -105,6 +105,7 @@ describe("the prelude", () => {
 			"search.js",
 			"tree.js",
 			"unzip.js",
+			"walk.js",
 			"zip.js",
 		]);
 		// plain JavaScript: no type syntax left
@@ -131,7 +132,7 @@ describe("the compiled server (what runs in production)", () => {
 			const payload = JSON.parse(
 				prelude.subarray(prelude.indexOf(10) + 1).toString(),
 			) as { modules: Record<string, string> };
-			// the compiled files have no source map comment, and the same eight modules
+			// the compiled files have no source map comment, and the same nine modules
 			expect(Object.keys(payload.modules).sort()).toEqual([
 				"helper-main.js",
 				"helper.js",
@@ -140,6 +141,7 @@ describe("the compiled server (what runs in production)", () => {
 				"search.js",
 				"tree.js",
 				"unzip.js",
+				"walk.js",
 				"zip.js",
 			]);
 			expect(payload.modules["ops.js"]).not.toContain("sourceMappingURL");

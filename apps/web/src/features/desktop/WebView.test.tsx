@@ -111,6 +111,22 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+describe("WebView: an app behind neod's sign-in", () => {
+	it("is framed with a ticket, and a dead grant fetches a new one", async () => {
+		const { frame } = view({ service: { ...SERVICE, auth: "login" } });
+		const el = await framed();
+		expect(el.getAttribute("src")).toBe(ticketUrl("t1"));
+		fireEvent.load(el);
+		mocks.open.mockResolvedValueOnce({ url: ticketUrl("t2"), expiresAt: 1 });
+		authSignal(frame());
+		act(() => {
+			vi.advanceTimersByTime(0);
+		});
+		await flush();
+		expect((await framed()).getAttribute("src")).toBe(ticketUrl("t2"));
+	});
+});
+
 describe("WebView: the frame and the ticket", () => {
 	it("asks for a ticket and frames the app with the exact attributes", async () => {
 		const { frame } = view({ path: "/docs?x=1" });
@@ -642,6 +658,23 @@ describe("WebView: the app's stack is not running", () => {
 		await framed();
 		expect(frame()).not.toBeNull();
 		expect(mocks.open).toHaveBeenCalledTimes(1);
+	});
+
+	it("Start stack goes by name, whatever a list read before says of it", async () => {
+		const { queryClient } = view({ service: STOPPED });
+		queryClient.setQueryData(
+			["stacks", "list"],
+			[{ name: "gluetun", id: "gluetun00001" }],
+		);
+		await flush();
+		click(/Start stack/);
+		await flush();
+		expect(mocks.action).toHaveBeenCalledTimes(1);
+		expect(mocks.action.mock.calls[0]?.[0]).toMatchObject({
+			name: "gluetun",
+			action: "up",
+		});
+		expect(mocks.action.mock.calls[0]?.[0]).not.toHaveProperty("id");
 	});
 
 	it("shows Starting while the job runs", async () => {

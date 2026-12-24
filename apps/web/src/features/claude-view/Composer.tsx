@@ -1,11 +1,12 @@
 import type { CommandView, LiveStatus } from "@neo/server";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import TextareaAutosize from "react-textarea-autosize";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { deviceId } from "@/features/terminal/device";
 import { dragHasFiles, filesOf } from "@/features/terminal/paste-files";
 import { usePhoneDevice } from "@/lib/hooks";
+import { useKeepMounted } from "@/lib/window";
 import { CommandSheet } from "./CommandSheet";
 import { ComposerAttach, useAttach } from "./ComposerAttach";
 import { parseComposerInput } from "./composer-input";
@@ -37,6 +38,7 @@ export function Composer({
 	status,
 	value,
 	onChange,
+	onUploading,
 }: {
 	/** The terminal session: attached files are stored on its machine. */
 	sessionId: string;
@@ -44,6 +46,8 @@ export function Composer({
 	status: LiveStatus | null;
 	value: string;
 	onChange(value: string): void;
+	/** A file is on its way, or no longer. */
+	onUploading?(uploading: boolean): void;
 }) {
 	const phone = usePhoneDevice();
 	const [sending, setSending] = useState(false);
@@ -77,6 +81,11 @@ export function Composer({
 			onChange(latest.current);
 		},
 	});
+	useKeepMounted(attach.busy);
+	useEffect(() => {
+		onUploading?.(attach.busy);
+		return () => onUploading?.(false);
+	}, [attach.busy, onUploading]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the new text is the trigger; the cursor is read from the ref
 	useLayoutEffect(() => {
 		if (cursor.current === null) return;

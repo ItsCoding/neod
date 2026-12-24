@@ -3,7 +3,10 @@ import type { RunOnceSpec } from "../ports.js";
 import { csvField, runOnceHostFlags } from "./run-once-options.js";
 
 /** What of a `RunOnceSpec` decides the `docker run` argv (everything but the line callback and the abort signal). */
-export type RunArgsSpec = Omit<RunOnceSpec, "onLine" | "signal">;
+export type RunArgsSpec = Omit<RunOnceSpec, "onLine" | "signal"> & {
+	/** Keeps the container's standard input open (`run -i`): only a streamed container has a caller that writes to it. */
+	stdin?: boolean;
+};
 
 const LABEL_KEY = /^[a-zA-Z0-9][a-zA-Z0-9_./-]{0,127}$/;
 
@@ -72,6 +75,7 @@ export function runOnceArgv(spec: RunArgsSpec): {
 	return {
 		argv: [
 			"run",
+			...(spec.stdin ? ["-i"] : []),
 			"--rm",
 			...(spec.name ? ["--name", spec.name] : []),
 			"--network",

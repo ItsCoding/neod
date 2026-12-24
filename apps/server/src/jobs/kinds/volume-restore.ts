@@ -27,6 +27,7 @@ import {
 	resticSnapshot,
 	stackTag,
 } from "../../backups/docker/restic.js";
+import { stillMounted, VolumeAt } from "../../backups/docker/unnamed.js";
 import { ASIDE_EXCLUDE, ASIDE_SCRIPT } from "../../backups/folders/aside.js";
 import { GIVE_TO_NEO_SCRIPT, HOST_MOUNT } from "../../backups/folders/jobs.js";
 import {
@@ -57,6 +58,15 @@ export const VolumeRestoreParams = z.object({
 		z.object({ kind: z.literal("bind"), key: BindKey }),
 	]),
 	target: z.enum(["in-place", "copy"]),
+	/**
+	 * An unnamed volume: its name inside the snapshot, where that is another one than `item.name`, the volume it goes into now.
+	 * `copyName` is the name of its copy (the random one is too long, and says nothing), `label` what it is called.
+	 */
+	from: VolumeName.optional(),
+	copyName: VolumeName.optional(),
+	label: z.string().max(4400).optional(),
+	/** An unnamed volume in place: the containers that had `item.name` at its path when the restore was planned. */
+	at: z.array(VolumeAt).max(20).optional(),
 	/** The stack's project folder (the item `projectDir`); null for a volume. */
 	projectDir: NormalisedAbsolutePath.nullable(),
 	stamp: z.string().regex(STAMP),
@@ -123,8 +133,16 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 			const wanted = bind
 				? bindSnapshotPath(bind.key)
 				: p.item.kind === "volume"
-					? `/data/${p.item.name}`
+					? `/data/${p.from ?? p.item.name}`
 					: "/data/_project";
+			// Docker would make a volume that is gone anew: an unnamed one must be there before anything is restored into it
+			if (p.item.kind === "volume" && p.from && inPlace) {
+				const name = p.item.name;
+				if (!(await ctx.host.docker.volumes()).some((v) => v.name === name))
+					throw new Error(
+						`the unnamed volume ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
+					);
+			}
 			if (p.item.kind === "projectDir") {
 				if (!p.projectDir) throw new Error("the stack has no project folder");
 				if (isNeoState(p.projectDir))
@@ -240,7 +258,9 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 				if (!inPlace) await mkdir(source, { recursive: true, mode: 0o700 });
 			} else if (p.item.kind === "volume") {
 				type = "volume";
-				source = inPlace ? p.item.name : `${p.item.name}-restored-${p.stamp}`;
+				source = inPlace
+					? p.item.name
+					: (p.copyName ?? `${p.item.name}-restored-${p.stamp}`);
 				made = source;
 				if (!inPlace) {
 					if (source.length > 64)
@@ -251,7 +271,7 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 						options: {},
 						labels: {
 							"dev.neo.managed": "1",
-							"dev.neo.restored-from": p.item.name,
+							"dev.neo.restored-from": p.from ?? p.item.name,
 						},
 					});
 				}
@@ -290,6 +310,24 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 							onLine: (line) => ctx.log(line),
 						});
 					ctx.step(1, "done");
+
+					// a redeploy since the restore was planned leaves this volume behind, unused: asked right before anything is moved
+					if (
+						p.at &&
+						p.item.kind === "volume" &&
+						!stillMounted(
+							row.name,
+							await ctx.host.docker.containers({
+								project: row.name,
+								all: true,
+							}),
+							p.item.name,
+							p.at,
+						)
+					)
+						throw new Error(
+							`the unnamed volume ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
+						);
 
 					ctx.step(2, "running");
 					ctx.progress(null, "Move the current content aside");
@@ -403,7 +441,8 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 				// a restore that stops half way must say where the old content is
 				if (movedAside && error instanceof Error)
 					failure = new Error(
-						`${error.message}; the previous content is kept in ${ASIDE}${p.stamp} inside ${made}`,
+						// an unnamed volume by its place first: 64 characters alone tell the owner nothing
+						`${error.message}; the previous content is kept in ${ASIDE}${p.stamp} inside ${p.label && !bind ? `the volume of ${p.label} (${made})` : made}`,
 					);
 			} finally {
 				if (stopped.length > 0) {

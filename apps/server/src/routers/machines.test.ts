@@ -11,6 +11,7 @@ import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { audit } from "../db/schema.js";
+import { LookStore } from "../look/store.js";
 import { MachineEventLog } from "../machines/event-log.js";
 import { permissiveGuard } from "../machines/guard.js";
 import { MachineService } from "../machines/service.js";
@@ -134,6 +135,70 @@ describe("machines router", () => {
 		expect(await caller.machines.capacity()).toMatchObject({
 			assignedVcpus: 12,
 		});
+	});
+
+	const HAOS = async () => {
+		const found = service.list().find((m) => m.name === "haos");
+		if (!found) throw new Error("no haos");
+		return found;
+	};
+
+	test("a machine's colour: set by UUID, on every view, sent to who watches, audited, and taken back", async () => {
+		const caller = appRouter.createCaller(signedIn());
+		const { id, color } = await HAOS();
+		expect(color).toBeNull();
+		const events: MachinesEvent[] = [];
+		service.events.on("change", (event) => events.push(event));
+		await expect(
+			caller.machines.colour.set({ id, color: "#a1b2c3" }),
+		).resolves.toMatchObject({ name: "haos", color: "#a1b2c3" });
+		expect(events).toEqual([
+			{
+				kind: "upsert",
+				machine: expect.objectContaining({ id, color: "#a1b2c3" }),
+			},
+		]);
+		expect((await caller.machines.get({ name: "haos" })).color).toBe("#a1b2c3");
+		expect((await caller.machines.list()).find((m) => m.id === id)?.color).toBe(
+			"#a1b2c3",
+		);
+		const rows = db.select().from(audit).all();
+		expect(rows.at(-1)).toMatchObject({
+			actor: "owner-1",
+			action: "machine.colour.set",
+			target: "haos",
+			detail: { id, color: "#a1b2c3" },
+		});
+		await expect(
+			caller.machines.colour.set({ id, color: null }),
+		).resolves.toMatchObject({ color: null });
+	});
+
+	test("a colour is refused for a machine that is not there and for a value that is none", async () => {
+		const caller = appRouter.createCaller(signedIn());
+		await expect(
+			caller.machines.colour.set({ id: randomUUID(), color: "red" }),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		const { id } = await HAOS();
+		for (const color of ["red;", "#fff", "#GGGGGG", "url(x)"])
+			await expect(
+				caller.machines.colour.set({ id, color: color as never }),
+			).rejects.toMatchObject({ code: "BAD_REQUEST" });
+	});
+
+	test("a machine keeps its colour through a rename and loses it with a delete", async () => {
+		const caller = appRouter.createCaller(signedIn());
+		const { id } = await HAOS();
+		await caller.machines.colour.set({ id, color: "sand" });
+		await expect(
+			caller.machines.rename({ name: "haos", title: "Home" }),
+		).resolves.toMatchObject({ id, color: "sand" });
+		await caller.machines.delete({
+			name: "haos",
+			deleteDisks: true,
+			opId: randomUUID(),
+		});
+		expect([...new LookStore(db).machineColors()]).toEqual([]);
 	});
 
 	test("delete drops the machine's terminal enrolment, host keys and sessions with it", async () => {

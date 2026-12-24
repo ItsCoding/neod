@@ -1,10 +1,13 @@
 import type { Machine, MachineState } from "@neo/shared";
+import { colourMark } from "@/components/colour";
 import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/empty";
 import { StatusDot } from "@/components/ui/status-dot";
 import { stateKind, stateLabel } from "@/features/machines/format";
+import { machineColours } from "@/features/machines/MachineBox";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useMachines } from "@/features/machines/useMachines";
 import { More, RowLink, rowsFor, TileHead } from "./parts";
 import type { TileDef } from "./registry";
@@ -26,6 +29,8 @@ export const worstFirst = (machines: Machine[]): Machine[] =>
 
 function MachinesBody({ size }: { size: string }) {
 	const { machines, status } = useMachines();
+	const boxes = useMachineBoxes(true, false);
+	const colourOf = machineColours(boxes, machines);
 	if (status === "loading")
 		return (
 			<div className="hm-body" aria-busy="true">
@@ -64,7 +69,7 @@ function MachinesBody({ size }: { size: string }) {
 			</div>
 			<ul className="hm-list">
 				{shown.map((m) => (
-					<li key={m.id}>
+					<li key={m.id} {...colourMark(colourOf(m))}>
 						<RowLink href={`/machines/${m.name}`}>
 							<StatusDot kind={stateKind(m.state)} />
 							<span className="hm-rn">{m.name}</span>

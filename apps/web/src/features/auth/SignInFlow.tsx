@@ -12,8 +12,14 @@ import {
 	RUN_CLI,
 	SIGNIN_OFF,
 } from "@neo/shared";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	type FormEvent,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { neoCode } from "@/lib/errors";
@@ -27,7 +33,9 @@ import {
 	UsernameHint,
 } from "./AuthFields";
 import { type AuthFact, AuthScreen } from "./AuthScreen";
+import { justLoggedOut } from "./logout";
 import {
+	type PasskeyTry,
 	passkeyBlockedReason,
 	passkeyErrorText,
 	passkeyWorksHere,
@@ -40,6 +48,14 @@ import {
  * UNAUTHENTICATED; a wrong code gets another error code and keeps the challenge.
  */
 const CHALLENGE_GONE = "Your sign-in expired. Enter your password again.";
+
+/** How long the page waits for `auth.status` before it offers the password without it. */
+export const SLOW_STATUS_MS = 3000;
+
+/** How often `auth.status` is asked again while this screen has no answer of its own. */
+export const STATUS_RETRY_MS = 3000;
+
+const STATUS_KEY = ["auth", "status"] as const;
 
 /** How often the page asks whether the host approved this device. */
 export const APPROVAL_POLL_MS = 2000;
@@ -81,6 +97,8 @@ const networkFacts = (network: Network | undefined): AuthFact[] =>
  * The steps of a sign-in, shared by `/login` and the signed-out cover of the desktop: password (or a passkey), then (2FA on) the
  * code, then (a device the host does not know yet) the wait for its approval. What this network asks for is read first
  * (`auth.status`): with sign-in switched off there is only that sentence. The server's refusals are shown as it words them.
+ * No password field is in the page before that answer, nor beside the passkey panel; where the panel is what the page opens
+ * with, neod asks for the passkey without a click.
  * The layout is `AuthScreen`'s; this component owns the steps and the calls.
  */
 export function SignInFlow({
@@ -94,10 +112,23 @@ export function SignInFlow({
 	/** `signed-out`: over a desktop whose session ended, so the page is not left. */
 	variant?: "page" | "signed-out";
 }) {
+	// When the answer that was cached as this screen opened was read (0: none).
+	const queryClient = useQueryClient();
+	const [cachedAt] = useState(
+		() => queryClient.getQueryState(STATUS_KEY)?.dataUpdatedAt ?? 0,
+	);
+	// Over the signed-out cover the query library thinks the page is not in focus (`useCoverGuards`) and holds its own retries, so
+	// this screen asks again by itself until it has an answer: without one there may be no way in (passkey only).
 	const status = useQuery({
-		queryKey: ["auth", "status"],
+		queryKey: STATUS_KEY,
 		queryFn: () => trpcClient.auth.status.query(),
 		refetchOnMount: "always",
+		retry: false,
+		refetchInterval: (query) =>
+			query.state.dataUpdatedAt === cachedAt ? STATUS_RETRY_MS : false,
+		refetchIntervalInBackground: true,
+		// A browser that thinks it is offline would hold the read, and covered it would not go on when back online.
+		networkMode: "always",
 	});
 	const [step, setStep] = useState<Step>({ kind: "password" });
 	const [password, setPassword] = useState("");
@@ -105,6 +136,14 @@ export function SignInFlow({
 	const [notice, setNotice] = useState<string>();
 	// The owner's pick of the switch; until then the passkey is first where one works here.
 	const [picked, setPicked] = useState<"passkey" | "password">();
+	// Only an answer read by this screen counts: a cached one may be from before the session ended, or from another network.
+	// (`isFetchedAfterMount` is also true after a failed read.)
+	const answer = status.dataUpdatedAt === cachedAt ? undefined : status.data;
+	const [slow, setSlow] = useState(false);
+	useEffect(() => {
+		const timer = setTimeout(() => setSlow(true), SLOW_STATUS_MS);
+		return () => clearTimeout(timer);
+	}, []);
 
 	const next = (answer: Answer) => {
 		setNotice(undefined);
@@ -130,13 +169,68 @@ export function SignInFlow({
 		onSuccess: next,
 	});
 
-	const passkeys = status.data?.passkeys;
+	const passkeys = answer?.passkeys;
 	const passwordOff = passkeys?.passwordOff === true;
 
+	// The one passkey try there is at a time; aborting it closes its prompt and makes its answer count for nothing.
+	const attempt = useRef<AbortController>(null);
+	// The owner answered the prompt of the current try.
+	const [confirmed, setConfirmed] = useState(false);
+	// A try was made, or is not to be made without a click any more.
+	const asked = useRef(false);
 	const passkey = useMutation({
-		mutationFn: signInWithPasskey,
-		onSuccess: next,
+		mutationFn: (tried: PasskeyTry) => signInWithPasskey(tried),
+		onSuccess: (answered, tried) => {
+			// A session is taken also from an ended try: its cookie is set, so the page must not look signed out.
+			if (answered.kind === "session" || !tried.signal.aborted) next(answered);
+		},
 	});
+	const endPasskey = () => {
+		attempt.current?.abort();
+		attempt.current = null;
+		passkey.reset();
+	};
+	// A try that ended with nothing leaves the focus on the page (or on the cover): Enter would do nothing there.
+	const passkeyButton = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		const button = passkeyButton.current;
+		if (!passkey.isError || !button) return;
+		if (document.activeElement?.contains(button)) button.focus();
+	}, [passkey.isError]);
+	/** The owner's pick of a way in: an open passkey prompt ends. */
+	const choose = (value: "passkey" | "password") => {
+		endPasskey();
+		login.reset();
+		setPicked(value);
+	};
+	const askPasskey = (auto: boolean) => {
+		endPasskey();
+		asked.current = true;
+		const controller = new AbortController();
+		attempt.current = controller;
+		setConfirmed(false);
+		passkey.mutate({
+			signal: controller.signal,
+			auto,
+			onConfirmed: () => setConfirmed(true),
+		});
+	};
+	useEffect(() => () => attempt.current?.abort(), []);
+
+	// Where the page opens with the passkey panel, neod asks by itself, once: not after the owner chose a way, and not right
+	// after they logged out.
+	const opensWithPasskey =
+		step.kind === "password" &&
+		picked === undefined &&
+		answer?.signin?.allowed !== false &&
+		passkeyWorksHere(passkeys);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `askPasskey` is new at every render; this runs when the panel opens.
+	useEffect(() => {
+		if (!opensWithPasskey || asked.current) return;
+		asked.current = true;
+		// Waits for the page to be visible and in focus (`signInWithPasskey`).
+		if (!justLoggedOut()) askPasskey(true);
+	}, [opensWithPasskey]);
 
 	const totp = useMutation({
 		mutationFn: (input: { challenge: string; code: string }) =>
@@ -157,13 +251,13 @@ export function SignInFlow({
 	const back = (message?: string) => {
 		login.reset();
 		totp.reset();
-		passkey.reset();
+		endPasskey();
 		setStep({ kind: "password" });
 		setNotice(message);
 	};
 
 	const signedOut = variant === "signed-out";
-	const network = status.data?.network;
+	const network = answer?.network;
 	const facts: AuthFact[] = [
 		...networkFacts(network),
 		...(signedOut ? [{ label: "Session", value: "Ended" }] : []),
@@ -178,11 +272,11 @@ export function SignInFlow({
 		? SESSION_ENDED
 		: `Sign in to manage this ${HOST_NOUN}.`;
 
-	if (status.data?.signin?.allowed === false) {
+	if (answer?.signin?.allowed === false) {
 		return (
 			<AuthScreen title={title} subtitle={subtitle} {...screen}>
 				<p role="alert" className="auth-err" style={{ marginTop: 28 }}>
-					{SIGNIN_OFF(status.data.network)}
+					{SIGNIN_OFF(answer.network)}
 				</p>
 			</AuthScreen>
 		);
@@ -250,14 +344,44 @@ export function SignInFlow({
 		);
 	}
 
+	// The first child of the block that every first-step state shares, so the one element stays while the states change: a screen
+	// reader reads what appears in a status it knows, rarely one that arrives together with its text.
+	const live = (content: ReactNode) => <div role="status">{content}</div>;
+	const announced = live(
+		<span className="sr-only">The passkey sign-in is ready.</span>,
+	);
+
+	// No answer yet: the frame alone, so no password manager takes a field that may be gone a moment later. The owner can ask
+	// for the password when the answer takes long or does not come.
+	if (!answer && picked !== "password") {
+		const late = slow || status.isError || status.failureCount > 0;
+		return (
+			<AuthScreen title={title} subtitle={subtitle} {...screen}>
+				{outerNotice ? <SessionNote text={outerNotice} /> : null}
+				<div className="auth-first">
+					{live(
+						late ? (
+							<p className="auth-hint auth-late">neod has not answered yet.</p>
+						) : null,
+					)}
+					{late ? (
+						<div className="auth-stack is-after-seg">
+							<Button variant="ghost" block onClick={() => choose("password")}>
+								Use password
+							</Button>
+						</div>
+					) : null}
+				</div>
+			</AuthScreen>
+		);
+	}
+
 	const works = passkeyWorksHere(passkeys);
 	const message = login.error?.message ?? notice;
-	const reason = outerNotice ? (
-		<div className="auth-sess" role="status">
-			<Icon name="lock" size="sm" />
-			<span>{outerNotice}</span>
-		</div>
-	) : null;
+	const reason = outerNotice ? <SessionNote text={outerNotice} /> : null;
+	// What the browser refuses or the owner closes before answering an automatic try says nothing: the button is there.
+	const passkeyError =
+		passkey.variables?.auto && !confirmed ? null : passkey.error;
 
 	const passkeyPanel = (
 		<>
@@ -274,18 +398,22 @@ export function SignInFlow({
 						</p>
 					</div>
 					<Button
+						ref={passkeyButton}
 						variant="primary"
 						block
-						loading={passkey.isPending}
-						onClick={() => passkey.mutate()}
+						// An open automatic prompt can be replaced: a browser may never show it.
+						loading={
+							passkey.isPending && (!passkey.variables?.auto || confirmed)
+						}
+						onClick={() => askPasskey(false)}
 					>
 						Sign in with passkey
 					</Button>
 				</div>
 			) : null}
-			{passkey.error ? (
+			{passkeyError ? (
 				<p role="alert" className="auth-err">
-					{passkeyErrorText(passkey.error)}
+					{passkeyErrorText(passkeyError)}
 				</p>
 			) : null}
 		</>
@@ -296,40 +424,41 @@ export function SignInFlow({
 		return (
 			<AuthScreen title={title} subtitle={subtitle} {...screen}>
 				{reason}
-				<div className="auth-stack">
-					{passkeyPanel}
-					{blocked === "no-browser-support" ? (
-						<p className="auth-hint">{PASSKEY_NO_BROWSER_SUPPORT}</p>
-					) : blocked === "wrong-address" ? (
-						<p className="auth-hint">{PASSKEY_WRONG_ADDRESS}</p>
-					) : null}
-					<p className="auth-sub" style={{ margin: 0 }}>
-						{passkeys.passwordless
-							? PASSWORDLESS_ON
-							: PASSKEY_ONLY(status.data?.network ?? "lan")}
-					</p>
-					<p className="auth-hint" style={{ margin: 0 }}>
-						{passkeys.passwordless ? PASSWORDLESS_RECOVERY : PASSKEY_RECOVERY}
-					</p>
-					{message ? (
-						<p role="alert" className="auth-err">
-							{message}
+				<div className="auth-first">
+					{works ? announced : live(null)}
+					<div className="auth-stack">
+						{passkeyPanel}
+						{blocked === "no-browser-support" ? (
+							<p className="auth-hint">{PASSKEY_NO_BROWSER_SUPPORT}</p>
+						) : blocked === "wrong-address" ? (
+							<p className="auth-hint">{PASSKEY_WRONG_ADDRESS}</p>
+						) : null}
+						<p className="auth-sub" style={{ margin: 0 }}>
+							{passkeys.passwordless
+								? PASSWORDLESS_ON
+								: PASSKEY_ONLY(answer?.network ?? "lan")}
 						</p>
-					) : null}
+						<p className="auth-hint" style={{ margin: 0 }}>
+							{passkeys.passwordless ? PASSWORDLESS_RECOVERY : PASSKEY_RECOVERY}
+						</p>
+						{message ? (
+							<p role="alert" className="auth-err">
+								{message}
+							</p>
+						) : null}
+					</div>
 				</div>
 			</AuthScreen>
 		);
 	}
 
 	const mode = works ? (picked ?? "passkey") : "password";
-	const withCode = status.data?.totp === true;
+	const withCode = answer?.totp === true;
 	const methodSwitch = works ? (
 		<MethodSwitch
 			value={mode}
 			onChange={(value) => {
-				setPicked(value);
-				login.reset();
-				passkey.reset();
+				if (value !== mode) choose(value);
 			}}
 			options={[
 				{ value: "passkey", label: "Passkey", icon: "key" },
@@ -346,19 +475,22 @@ export function SignInFlow({
 		return (
 			<AuthScreen title={title} subtitle={subtitle} {...screen}>
 				{reason}
-				{methodSwitch}
-				<div className="auth-stack is-after-seg">
-					{passkeyPanel}
-					{notice ? (
-						<p role="alert" className="auth-err">
-							{notice}
-						</p>
-					) : null}
-					<Button variant="ghost" block onClick={() => setPicked("password")}>
-						{withCode
-							? "Use password and code instead"
-							: "Use password instead"}
-					</Button>
+				<div className="auth-first">
+					{announced}
+					{methodSwitch}
+					<div className="auth-stack is-after-seg">
+						{passkeyPanel}
+						{notice ? (
+							<p role="alert" className="auth-err">
+								{notice}
+							</p>
+						) : null}
+						<Button variant="ghost" block onClick={() => choose("password")}>
+							{withCode
+								? "Use password and code instead"
+								: "Use password instead"}
+						</Button>
+					</div>
 				</div>
 			</AuthScreen>
 		);
@@ -367,32 +499,50 @@ export function SignInFlow({
 	return (
 		<AuthScreen title={title} subtitle={subtitle} {...screen}>
 			{reason}
-			{methodSwitch}
-			<form
-				className={works ? "auth-stack is-after-seg" : "auth-stack"}
-				onSubmit={(event: FormEvent<HTMLFormElement>) => {
-					event.preventDefault();
-					login.mutate({ password });
-				}}
-			>
-				<UsernameHint />
-				<PasswordField
-					id="password"
-					label="Password"
-					value={password}
-					onChange={setPassword}
-					autoFocus
-				/>
-				{message ? (
-					<p role="alert" className="auth-err">
-						{message}
-					</p>
-				) : null}
-				<Button type="submit" variant="primary" block loading={login.isPending}>
-					Sign in
-				</Button>
-			</form>
+			<div className="auth-first">
+				{live(null)}
+				{methodSwitch}
+				<form
+					className={works ? "auth-stack is-after-seg" : "auth-stack"}
+					onSubmit={(event: FormEvent<HTMLFormElement>) => {
+						event.preventDefault();
+						login.mutate({ password });
+					}}
+				>
+					<UsernameHint />
+					<PasswordField
+						id="password"
+						label="Password"
+						value={password}
+						onChange={setPassword}
+						autoFocus
+					/>
+					{message ? (
+						<p role="alert" className="auth-err">
+							{message}
+						</p>
+					) : null}
+					<Button
+						type="submit"
+						variant="primary"
+						block
+						loading={login.isPending}
+					>
+						Sign in
+					</Button>
+				</form>
+			</div>
 		</AuthScreen>
+	);
+}
+
+/** Why the signed-out cover is there, as the server said it. */
+function SessionNote({ text }: { text: string }) {
+	return (
+		<div className="auth-sess" role="status">
+			<Icon name="lock" size="sm" />
+			<span>{text}</span>
+		</div>
 	);
 }
 
@@ -444,7 +594,8 @@ export function ApprovalWait({
 			void (async () => {
 				try {
 					const state = await trpcClient.auth.approval.mutate({ challenge });
-					if (stopped) return;
+					// An approval carries the cookies: it is followed also when the wait was left meanwhile.
+					if (stopped && state !== "approved") return;
 					if (state === "expired") {
 						stopped = true;
 						clearInterval(poll);

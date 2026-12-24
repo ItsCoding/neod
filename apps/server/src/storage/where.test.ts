@@ -3,18 +3,27 @@ import {
 	mkdtempSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DiskNode, MountName } from "@neo/shared";
+import { type DiskNode, ICLOUD_ITEM_ID, type MountName } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { addFolderBackup, connectICloud } from "../../test/backup-items.js";
+import {
+	DEFAULT_DOCKER_BACKUP,
+	writeDockerBackup,
+} from "../backups/docker/settings.js";
+import { ItemStore } from "../backups/items/store.js";
+import { BackupStore } from "../backups/store.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import {
-	backupItem,
 	backupSchedule,
+	backupStack,
+	boxMachine,
 	imageProject,
 	nasMount,
 	setting,
@@ -24,7 +33,12 @@ import {
 } from "../db/schema.js";
 import { DiskStore } from "../disk/store.js";
 import { writeLayout } from "./layout.js";
-import { pathRefs, usedFolders, type WhereDeps } from "./where.js";
+import {
+	machinePaths,
+	pathRefs,
+	usedFolders,
+	type WhereDeps,
+} from "./where.js";
 
 let base: string;
 let db: Db;
@@ -88,7 +102,7 @@ function seedStack(name: string, id: string, compose?: string, env?: string) {
 }
 
 /** One row of everything that names a path. */
-function seedAll() {
+async function seedAll() {
 	db.insert(nasMount)
 		.values({
 			name: "nas",
@@ -99,8 +113,10 @@ function seedAll() {
 		})
 		.run();
 	setSetting("backups.docker", {
+		...DEFAULT_DOCKER_BACKUP,
 		enabled: true,
 		target: { mount: "nas", folder: "neo-backups/docker" },
+		initialised: true,
 	});
 	setSetting("backup.defaults", {
 		target: { mount: "nas", folder: "neo-backups/vms" },
@@ -142,29 +158,10 @@ function seedAll() {
 			format: "folder",
 		})
 		.run();
-	db.insert(backupItem)
-		.values({
-			id: "icloud-1",
-			kind: "icloud",
-			name: "iCloud",
-			config: {
-				kind: "icloud",
-				destination: { share: "private", folder: "iCloud Drive" },
-			},
-			createdAt: 1,
-			updatedAt: 1,
-		})
-		.run();
-	db.insert(backupItem)
-		.values({
-			id: "folders-1",
-			kind: "host-folders",
-			name: "Folders",
-			config: { kind: "host-folders", paths: ["/home/user/Documents"] },
-			createdAt: 1,
-			updatedAt: 1,
-		})
-		.run();
+	connectICloud(db, {
+		legacy: { share: "private" as MountName, folder: "iCloud Drive" },
+	});
+	await addFolderBackup(db, "Folders", ["/home/user/Documents"]);
 	seedStack(
 		"web",
 		"aaaaaaaaaaaa",
@@ -205,38 +202,28 @@ const find = (
 
 describe("pathRefs", () => {
 	test("an iCloud account with a folder for Drive and one for Photos has a reference for each", async () => {
-		db.insert(backupItem)
-			.values({
-				id: "icloud-1",
-				kind: "icloud",
-				name: "iCloud",
-				config: {
-					kind: "icloud",
-					drive: { place: "home", share: null, folder: "iCloud Drive" },
-					photos: {
-						place: "share",
-						share: "private",
-						folder: "Pictures/iCloud",
-					},
-				},
-				createdAt: 1,
-				updatedAt: 1,
-			})
-			.run();
+		connectICloud(db, {
+			drive: { place: "home", share: null, folder: "iCloud Drive" },
+			photos: {
+				place: "share",
+				share: "private" as MountName,
+				folder: "Pictures/iCloud",
+			},
+		});
 		const refs = await pathRefs(deps());
-		expect(find(refs, "backup_item:icloud-1", "config.drive")[0]?.value).toBe(
-			"/home/user/iCloud Drive",
-		);
-		expect(find(refs, "backup_item:icloud-1", "config.photos")[0]?.value).toBe(
-			"/mnt/neo/private/Pictures/iCloud",
-		);
-		expect(find(refs, "backup_item:icloud-1", "config.destination")).toEqual(
-			[],
-		);
+		expect(
+			find(refs, `backup_item:${ICLOUD_ITEM_ID}`, "config.drive")[0]?.value,
+		).toBe("/home/user/iCloud Drive");
+		expect(
+			find(refs, `backup_item:${ICLOUD_ITEM_ID}`, "config.photos")[0]?.value,
+		).toBe("/mnt/neo/private/Pictures/iCloud");
+		expect(
+			find(refs, `backup_item:${ICLOUD_ITEM_ID}`, "config.destination"),
+		).toEqual([]);
 	});
 
 	test("one reference for each source that holds a path", async () => {
-		seedAll();
+		await seedAll();
 		const refs = await pathRefs(
 			deps({
 				machines: {
@@ -264,8 +251,12 @@ describe("pathRefs", () => {
 		expect(at("nas_mount:nas")).toBe("/mnt/neo/nas");
 		expect(at("backup_schedule:uuid-1")).toBe("/mnt/neo/nas/neo-backups/vms");
 		expect(at("vm_backup:web")).toBe("/mnt/neo/nas/neo-backups/vms");
-		expect(at("backup_item:icloud-1")).toBe("/mnt/neo/private/iCloud Drive");
-		expect(at("backup_item:folders-1")).toBe("/home/user/Documents");
+		expect(at(`backup_item:${ICLOUD_ITEM_ID}`)).toBe(
+			"/mnt/neo/private/iCloud Drive",
+		);
+		expect(refs.find((r) => r.field === "config.paths.0")?.value).toBe(
+			"/home/user/Documents",
+		);
 		expect(at("image_project:site", "folder")).toBe("/srv/apps/site");
 		expect(at("image_project:site", "offload_share")).toBe(
 			"/mnt/neo/nas/neo-apps",
@@ -530,6 +521,26 @@ describe("pathRefs", () => {
 		]);
 	});
 
+	// A read through such a link holds the whole server when the share behind it went silent: it is looked at first.
+	test("a compose file that leads into a folder to be left alone is not opened", async () => {
+		const away = join(base, "home", "away");
+		mkdirSync(away, { recursive: true });
+		writeFileSync(join(away, "compose.yaml"), "x: /srv/data/behind\n");
+		seedStack("web", "aaaaaaaaaaaa");
+		symlinkSync(
+			join(away, "compose.yaml"),
+			join(base, "stacks", "web", "compose.yaml"),
+		);
+		const env = { ...deps().env, loginHome: join(base, "home") };
+		const read = await pathRefs(deps({ env }));
+		expect(read.map((r) => r.value)).toContain("/srv/data/behind");
+		const left = await pathRefs(deps({ env, avoid: [realpathSync(away)] }));
+		expect(left.map((r) => r.value)).not.toContain("/srv/data/behind");
+		expect(left.filter((r) => r.unreadable)).toEqual([
+			expect.objectContaining({ where: "compose", field: "compose.yaml" }),
+		]);
+	});
+
 	test("a machine list that fails is one unreadable reference", async () => {
 		const refs = await pathRefs(
 			deps({
@@ -602,7 +613,7 @@ describe("usedFolders", () => {
 	});
 
 	test("referenced share folders get their users, and the kind of the use", async () => {
-		seedAll();
+		await seedAll();
 		const folders = await usedFolders(deps());
 		const vms = folders.find((f) => f.path === "/mnt/neo/nas/neo-backups/vms");
 		expect(vms?.kind).toBe("neod");
@@ -621,11 +632,16 @@ describe("usedFolders", () => {
 	});
 
 	test("a folder a host-folders item lists is in a backup", async () => {
-		seedAll();
+		await seedAll();
 		const folders = await usedFolders(deps());
 		expect(
-			folders.find((f) => f.path === "/home/user/Documents")?.backedUp,
-		).toBe("yes");
+			folders.find((f) => f.path === "/home/user/Documents"),
+		).toMatchObject({
+			backedUp: "yes",
+			// it stays the owner's
+			kind: "yours",
+			purpose: "A folder a backup copies",
+		});
 	});
 
 	test("disks of machines join the fixed libvirt folder as users", async () => {
@@ -695,7 +711,7 @@ describe("usedFolders", () => {
 	});
 
 	test("sizes and their date come from the last scan; a folder not in a scan has none", async () => {
-		seedAll();
+		await seedAll();
 		const store = new DiskStore(db, () => 5_000);
 		const tree: DiskNode = {
 			name: "/mnt/neo/nas",
@@ -743,44 +759,341 @@ describe("usedFolders", () => {
 		});
 	});
 
-	test("backedUp follows the switched-on backup items", async () => {
-		const d = deps();
-		const stacks = join(base, "stacks");
-		// the migration made the item of neod itself, switched on
-		db.update(backupItem)
-			.set({ enabled: false })
-			.where(eq(backupItem.id, "neo"))
-			.run();
-		expect(
-			(await usedFolders(d)).find((f) => f.path === stacks)?.backedUp,
-		).toBe("no");
-		const item = (id: string, kind: string, enabled: boolean) =>
-			db
-				.insert(backupItem)
+	describe("whether the backup holds a folder", () => {
+		const held = async (path: string) =>
+			(await usedFolders(deps())).find((f) => f.path === path)?.backedUp;
+		const neod = (enabled: boolean) =>
+			new ItemStore(db).update("neo", { enabled }, 1);
+		/** A repository, as the Docker backups set it up; `on` is their schedule. */
+		const repository = (on = false) =>
+			writeDockerBackup(
+				db,
+				{
+					...DEFAULT_DOCKER_BACKUP,
+					enabled: on,
+					schedule: { ...DEFAULT_DOCKER_BACKUP.schedule, enabled: on },
+					target: { mount: "nas", folder: "docker" },
+					initialised: true,
+				},
+				1,
+			);
+		const deployed = (name: string, id: string) => {
+			seedStack(name, id);
+			db.update(stack).set({ deployedRev: 1 }).where(eq(stack.id, id)).run();
+		};
+
+		test("without a repository nothing but a machine is", async () => {
+			deployed("web", "aaaaaaaaaaaa");
+			new ItemStore(db).setOverlay("aaaaaaaaaaaa", "web", { enabled: true }, 1);
+			await addFolderBackup(db, "Folders", ["/home/user/Documents"]);
+			expect(await held("/home/user/Documents")).toBe("no");
+			expect(await held("/var/lib/neo")).toBe("no");
+			expect(await held(join(base, "stacks"))).toBe("no");
+		});
+
+		test("the backup of neod holds all project folders and a part of its own", async () => {
+			repository();
+			expect(await held(join(base, "stacks"))).toBe("yes");
+			expect(await held("/var/lib/neo")).toBe("partly");
+			expect(await held("/etc/neo")).toBe("partly");
+			expect(await held("/opt/neo")).toBe("no");
+			neod(false);
+			expect(await held(join(base, "stacks"))).toBe("no");
+			expect(await held("/var/lib/neo")).toBe("no");
+		});
+
+		test("the backups of stacks hold their project folders only", async () => {
+			repository(true);
+			neod(false);
+			const stacks = join(base, "stacks");
+			// a stack that never ran is in no backup
+			seedStack("draft", "bbbbbbbbbbbb");
+			expect(await held(stacks)).toBe("no");
+			deployed("web", "aaaaaaaaaaaa");
+			expect(await held(stacks)).toBe("partly");
+			db.insert(backupStack)
 				.values({
-					id,
-					kind,
-					name: id,
-					enabled,
-					config: { kind },
-					createdAt: 1,
+					stackId: "aaaaaaaaaaaa",
+					config: {
+						stack: "web",
+						volumes: [],
+						projectDir: false,
+						stopDuringBackup: false,
+					},
 					updatedAt: 1,
 				})
 				.run();
-		item("stack-a", "stack", true);
-		item("stack-b", "stack", false);
-		expect(
-			(await usedFolders(d)).find((f) => f.path === "/var/lib/neo")?.backedUp,
-		).toBe("no");
-		db.update(backupItem)
-			.set({ enabled: true })
-			.where(eq(backupItem.id, "neo"))
-			.run();
-		const folders = await usedFolders(d);
-		expect(folders.find((f) => f.path === stacks)?.backedUp).toBe("partly");
-		expect(folders.find((f) => f.path === "/var/lib/neo")?.backedUp).toBe(
-			"partly",
-		);
-		expect(folders.find((f) => f.path === "/opt/neo")?.backedUp).toBe("no");
+			expect(await held(stacks)).toBe("no");
+			db.delete(backupStack).run();
+			new ItemStore(db).setOverlay(
+				"aaaaaaaaaaaa",
+				"web",
+				{ enabled: false },
+				1,
+			);
+			expect(await held(stacks)).toBe("no");
+		});
+
+		test("the backups of machines hold a part of the libvirt folder", async () => {
+			const backups = new BackupStore(db);
+			const save = (enabled: boolean) =>
+				backups.saveSchedule(
+					"uuid-1",
+					{
+						enabled,
+						at: "03:00",
+						days: [],
+						target: { mount: "nas", folder: "vms" },
+						encryptFirmware: false,
+						excludeDisks: [],
+					} as Parameters<BackupStore["saveSchedule"]>[1],
+					DEFAULT_DOCKER_BACKUP.retention,
+					1,
+				);
+			expect(await held("/var/lib/libvirt")).toBe("no");
+			save(true);
+			expect(await held("/var/lib/libvirt")).toBe("partly");
+			// a machine of the second computer has its disks there
+			db.insert(boxMachine)
+				.values({
+					boxId: "box-2",
+					machines: JSON.stringify([{ id: "uuid-1", name: "web" }]),
+					seenAt: 1,
+				})
+				.run();
+			expect(await held("/var/lib/libvirt")).toBe("no");
+			db.delete(boxMachine).run();
+			save(false);
+			expect(await held("/var/lib/libvirt")).toBe("no");
+		});
+
+		// A row of a schedule outlives its machine.
+		test("the schedule of a machine that was deleted holds nothing of the libvirt folder", async () => {
+			new BackupStore(db).saveSchedule(
+				"uuid-gone",
+				{
+					enabled: true,
+					at: "03:00",
+					days: [],
+					target: { mount: "nas", folder: "vms" },
+					encryptFirmware: false,
+					excludeDisks: [],
+				} as Parameters<BackupStore["saveSchedule"]>[1],
+				DEFAULT_DOCKER_BACKUP.retention,
+				1,
+			);
+			const libvirt = async (uuid: string) =>
+				(
+					await usedFolders(
+						deps({
+							machines: { list: async () => [{ uuid, name: "a", disks: [] }] },
+						}),
+					)
+				).find((f) => f.path === "/var/lib/libvirt")?.backedUp;
+			expect(await libvirt("uuid-gone")).toBe("partly");
+			expect(await libvirt("uuid-other")).toBe("no");
+		});
+
+		test("a stack made from a folder elsewhere holds nothing of the stacks folder", async () => {
+			repository(true);
+			neod(false);
+			deployed("web", "aaaaaaaaaaaa");
+			db.update(stack)
+				.set({
+					sourceKind: "directory",
+					source: {
+						kind: "directory",
+						path: "/srv/elsewhere/web",
+						composeFile: "compose.yaml",
+					},
+				})
+				.run();
+			expect(await held(join(base, "stacks"))).toBe("no");
+		});
+
+		/** An app and a machine on folders that the folder backup leaves out by their names. */
+		const leftOut = async () => {
+			neod(false);
+			await addFolderBackup(db, "Home", ["/home/user"], ["appdata", "vms"]);
+			seedStack("web", "aaaaaaaaaaaa", "volumes:\n  - /home/user/appdata:/d\n");
+			db.update(stack).set({ deployedRev: 1 }).run();
+			const read = async () => {
+				const folders = await usedFolders(
+					deps({
+						machines: {
+							list: async () => [
+								{
+									uuid: "uuid-vm1",
+									name: "vm1",
+									disks: ["/home/user/vms/a.qcow2"],
+								},
+							],
+						},
+					}),
+				);
+				return ["/home/user/appdata", "/home/user/vms"].map(
+					(path) => folders.find((f) => f.path === path)?.backedUp,
+				);
+			};
+			return read;
+		};
+
+		// The backup of the app or the machine may hold what the folder backup leaves out.
+		test("a folder left out by its name is not said to be in no backup while the backup of its app or machine runs", async () => {
+			repository(true);
+			const read = await leftOut();
+			new BackupStore(db).saveSchedule(
+				"uuid-vm1",
+				{
+					enabled: true,
+					at: "03:00",
+					days: [],
+					target: { mount: "nas", folder: "vms" },
+					encryptFirmware: false,
+					excludeDisks: [],
+				} as Parameters<BackupStore["saveSchedule"]>[1],
+				DEFAULT_DOCKER_BACKUP.retention,
+				1,
+			);
+			expect(await read()).toEqual(["unknown", "unknown"]);
+		});
+
+		test("it is said to be in no backup when the app and the machine have none that runs", async () => {
+			repository(false);
+			const read = await leftOut();
+			expect(await read()).toEqual(["no", "no"]);
+		});
+
+		// The backup of the app on the folder around it copies all below, also what another app uses there.
+		test("a folder inside one that an app with a backup uses is not said to be in no backup", async () => {
+			neod(false);
+			await addFolderBackup(db, "Data", ["/srv/data"], ["appdata"]);
+			seedStack("web", "aaaaaaaaaaaa", "volumes:\n  - /srv/data/appdata:/d\n");
+			db.update(stack).set({ deployedRev: 1 }).run();
+			seedStack(
+				"off",
+				"bbbbbbbbbbbb",
+				"volumes:\n  - /srv/data/appdata/sub:/d\n",
+			);
+			repository(true);
+			expect(await held("/srv/data/appdata/sub")).toBe("unknown");
+			repository(false);
+			expect(await held("/srv/data/appdata/sub")).toBe("no");
+		});
+
+		test("a folder backup that leaves something out holds a part", async () => {
+			repository();
+			connectICloud(db, {
+				drive: { place: "home", share: null, folder: "iCloud Drive" },
+				photos: { place: "home", share: null, folder: "iCloud Photos" },
+			});
+			await addFolderBackup(db, "Home", ["/home/user"], ["iCloud Photos"]);
+			expect(await held("/home/user")).toBe("partly");
+			// left out by its name, with all below it
+			expect(await held("/home/user/iCloud Photos")).toBe("no");
+			// a pattern may meet anything below
+			expect(await held("/home/user/iCloud Drive")).toBe("partly");
+			// a second backup without excludes holds it all
+			await addFolderBackup(db, "Drive", ["/home/user/iCloud Drive"]);
+			expect(await held("/home/user/iCloud Drive")).toBe("yes");
+			expect(await held("/home/user")).toBe("partly");
+		});
+
+		test("a folder backup never holds the folders it may not read", async () => {
+			repository();
+			neod(false);
+			await addFolderBackup(db, "System", ["/etc", "/var/lib"]);
+			// each has a place in it that is left out
+			expect(await held("/etc")).toBe("partly");
+			expect(await held("/var/lib")).toBe("partly");
+			for (const path of [
+				"/etc/neo",
+				"/var/lib/neo",
+				"/var/lib/libvirt",
+				// a mount, and a backup stays on one file system
+				"/var/lib/neonotesnas",
+			])
+				expect([path, await held(path)]).toEqual([path, "no"]);
+			expect(await held("/var/lib/neo-update")).toBe("yes");
+		});
+
+		test("a backup of a folder below holds a part, one that is off holds nothing", async () => {
+			repository();
+			const id = await addFolderBackup(db, "Folders", ["/home/user/Documents"]);
+			expect(await held("/home/user")).toBe("partly");
+			expect(await held("/home/user/Documents")).toBe("yes");
+			new ItemStore(db).update(id, { enabled: false }, 1);
+			expect(await held("/home/user")).toBe("unknown");
+			expect(await held("/home/user/Documents")).toBe("no");
+		});
 	});
+
+	test("a folder only a backup copies is yours in the home folder and the Home share, else neod's", async () => {
+		await addFolderBackup(db, "Folders", [
+			"/home/user/Documents",
+			"/etc",
+			"/var/lib",
+		]);
+		const kinds = Object.fromEntries(
+			(await usedFolders(deps())).map((f) => [f.path, f.kind]),
+		);
+		expect(kinds).toMatchObject({
+			"/home/user/Documents": "yours",
+			"/etc": "neod",
+			"/var/lib": "neod",
+		});
+	});
+});
+
+test("the paths of a machine's definition: disks and what lies behind them, CD images, shared folders", async () => {
+	const disk = { pool: null, volume: null, path: "", backing: [] as string[] };
+	const cdrom = { image: null, path: null };
+	const pools = async () => [
+		{ name: "neo-vms", path: "/var/lib/libvirt/images/neo-vms" },
+		{ name: "neo-nas", path: "/mnt/neo/media/iso" },
+	];
+	expect(
+		await machinePaths(
+			{
+				disks: [
+					{
+						...disk,
+						path: "/srv/vms/web.qcow2",
+						backing: ["/srv/base/a.qcow2"],
+					},
+					{ ...disk, pool: "neo-vms", volume: "data.qcow2" },
+				] as never,
+				cdroms: [
+					{ ...cdrom, path: "/home/user/os.iso" },
+					{ ...cdrom, image: { pool: "neo-nas", volume: "nas.iso" } },
+				] as never,
+				filesystems: [
+					{ source: "/mnt/neo/media/shared", target: "s", readonly: false },
+				],
+			},
+			pools,
+		),
+	).toEqual({
+		disks: [
+			"/srv/vms/web.qcow2",
+			"/srv/base/a.qcow2",
+			"/var/lib/libvirt/images/neo-vms/data.qcow2",
+		],
+		paths: [
+			"/home/user/os.iso",
+			"/mnt/neo/media/iso/nas.iso",
+			"/mnt/neo/media/shared",
+		],
+	});
+	// a volume of a pool nobody knows cannot be placed: the answer is said to be short
+	expect(
+		await machinePaths(
+			{
+				disks: [{ ...disk, volume: "x.qcow2" }] as never,
+				cdroms: [],
+				filesystems: [],
+			},
+			pools,
+		),
+	).toMatchObject({ disks: [], unread: true });
 });

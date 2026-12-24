@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import {
 	isDockerImageRef,
 	isLocalImageRef,
@@ -44,6 +44,7 @@ import { buildModel } from "./compose-model.js";
 import {
 	BOX2_SEED,
 	fakeId,
+	MOCK_BUSYBOX,
 	mockRemoteDigest,
 	PROXY_SUBNET,
 	SEED_CONTAINERS,
@@ -69,6 +70,11 @@ export interface MockDockerOptions {
 	unhealthyImages?: string[];
 	/** The dummy of a second box: a small set of containers of its own, instead of the click dummy's. */
 	seed?: "box-2";
+	/**
+	 * More to look at in Files > Volumes (the dev server and its spec): a single container with a named and an unnamed
+	 * volume, a NAS volume of the share `media`, mounts and files for a database. Not part of the seed, which tests count.
+	 */
+	demoVolumes?: boolean;
 }
 
 export type MockDocker = DockerDriver & {
@@ -407,6 +413,8 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		const now = clock();
 
 		const second = options.seed === "box-2" ? BOX2_SEED : null;
+		// the image of the new-stack starter file: the second box has no copy of it and pulls it
+		if (second) registry.add(MOCK_BUSYBOX);
 		for (const [repo, tag, mb] of second?.images ?? SEED_IMAGES)
 			addImage(`${repo}:${tag}`, mb);
 
@@ -507,6 +515,96 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				loop: "still running",
 			});
 		}
+
+		if (options.demoVolumes) demoVolumes(now);
+	}
+
+	function demoVolumes(now: number) {
+		const unnamed = fakeId("volume:syncthing-data");
+		const add = (
+			name: string,
+			labels: Record<string, string>,
+			bytes: number,
+			driverOpts: Record<string, string> = {},
+		) =>
+			volumes.set(name, {
+				name,
+				driver: "local",
+				labels,
+				options: driverOpts,
+				createdAt: now - 20 * 86_400_000,
+				sizeBytes: bytes,
+			});
+		add("syncthing-config", {}, 48_000_000);
+		add(unnamed, { "com.docker.volume.anonymous": "" }, 2_100_000_000);
+		add(
+			"jellyfin_media",
+			{ "com.docker.compose.project": "jellyfin", "dev.neo.nas": "media" },
+			0,
+			{
+				type: "nfs",
+				o: "addr=192.168.1.10",
+				device: ":/volume1/media/Films",
+			},
+		);
+		const volumeMount = (volume: string, target: string): ContainerMount => ({
+			type: "volume",
+			source: `/var/lib/docker/volumes/${volume}/_data`,
+			target,
+			rw: true,
+			volume,
+		});
+		const mounted: Record<string, ContainerMount> = {
+			jellyfin: volumeMount("jellyfin_media", "/media"),
+			immich_postgres: volumeMount("immich_pgdata", "/var/lib/postgresql/data"),
+			immich_machine_learning: volumeMount("immich_model-cache", "/cache"),
+		};
+		for (const c of containers.values()) {
+			const more = mounted[c.name];
+			if (more) c.mounts.push(more);
+		}
+		const id = fakeId("container:syncthing");
+		containers.set(id, {
+			id,
+			name: "syncthing",
+			project: null,
+			service: null,
+			image: "syncthing/syncthing:1.29",
+			imageId: `sha256:${fakeId("image:syncthing/syncthing:1.29")}`,
+			state: "running",
+			health: null,
+			exitCode: null,
+			startedAt: now - 3 * 86_400_000,
+			restartCount: 0,
+			ports: [],
+			networks: new Map([["bridge", null]]),
+			labels: {},
+			volumes: new Set(),
+			mounts: [
+				volumeMount("syncthing-config", "/config"),
+				volumeMount(unnamed, "/var/syncthing/data"),
+			],
+			security: plainSecurity("bridge"),
+			cpuPercent: 0.2,
+			memoryBytes: 61_000_000,
+			configHash: "seed",
+			lines: [],
+			loop: "still running",
+		});
+		volumeFiles.set("immich_pgdata", {
+			"/base": { type: "dir" },
+			"/global": { type: "dir" },
+			"/pg_wal": { type: "dir" },
+			"/PG_VERSION": "16\n",
+			"/pg_hba.conf": "local all all trust\n",
+			"/postgresql.conf": "max_connections = 100\n",
+		});
+		volumeFiles.set("syncthing-config", {
+			"/index-v0.14.0.db/CURRENT": "MANIFEST-000000\n",
+			"/config.xml": "<configuration/>\n",
+			"/secrets.env": "API_KEY=demo\n",
+			"/latest": { type: "link" },
+		});
 	}
 	seed();
 
@@ -764,6 +862,25 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 
 				const volumeNames = new Set<string>();
 				const mounts: ContainerMount[] = [];
+				// Compose hands the unnamed volume of the container it replaces to the new one
+				const previous = [...containers.values()].find(
+					(c) => c.project === p.name && c.service === n,
+				);
+				const unnamedAt = (target: string): string => {
+					const kept = previous?.mounts.find(
+						(m) =>
+							m.target === target &&
+							m.volume !== null &&
+							volumes.get(m.volume)?.labels["com.docker.volume.anonymous"] ===
+								"",
+					)?.volume;
+					if (kept) return kept;
+					const base = `anon:${p.name}${n}${target}`;
+					let name = fakeId(base);
+					for (let i = 1; volumes.has(name); i += 1)
+						name = fakeId(`${base}:${i}`);
+					return name;
+				};
 				for (const raw of Array.isArray(svc.volumes) ? svc.volumes : []) {
 					const v = objectOf(raw);
 					if (v.type === "bind" && typeof v.source === "string") {
@@ -788,7 +905,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 						// a volume without a name is 64 hex digits and carries no project label, as Docker makes it
 						const name = key
 							? volumeName(model, p.name, key)
-							: fakeId(`anon:${p.name}${n}${v.target}`);
+							: unnamedAt(String(v.target ?? ""));
 						const def = key ? objectOf(model.volumes?.[key]) : {};
 						if (!volumes.has(name)) {
 							if (def.external)
@@ -796,7 +913,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 									"NOT_FOUND",
 									`external volume "${name}" not found`,
 								);
-							addVolume(
+							const made = addVolume(
 								name,
 								key
 									? {
@@ -811,6 +928,13 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 										}
 									: { "com.docker.volume.anonymous": "" },
 							);
+							// Docker keeps `driver_opts` as the volume's options (a bind, an NFS folder)
+							made.options = Object.fromEntries(
+								Object.entries(objectOf(def.driver_opts)).map(([k, x]) => [
+									k,
+									String(x),
+								]),
+							);
 						}
 						volumeNames.add(name);
 						mounts.push({
@@ -821,6 +945,20 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 							volume: name,
 						});
 					}
+				}
+
+				// `volumes_from: container:x` mounts what that container mounts
+				for (const ref of Array.isArray(svc.volumes_from)
+					? svc.volumes_from
+					: []) {
+					const from = /^container:([^:]+)/.exec(String(ref))?.[1];
+					for (const other of containers.values())
+						if (other.name === from)
+							for (const m of other.mounts)
+								if (m.type === "volume" && m.volume) {
+									volumeNames.add(m.volume);
+									mounts.push({ ...m });
+								}
 				}
 
 				const nets = objectOf(svc.networks);
@@ -1154,6 +1292,12 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					"CONFLICT",
 					`conflict: unable to delete ${bare.slice(0, 12)} (cannot be forced) - image is being used by running container ${user.id.slice(0, 12)}`,
 				);
+			// as Docker does: an id stands for one name at most
+			if (img.repoTags.length > 1)
+				throw new NeoError(
+					"CONFLICT",
+					`conflict: unable to delete ${bare.slice(0, 12)} (must be forced) - image is referenced in multiple repositories`,
+				);
 			images.delete(img.id);
 		},
 
@@ -1258,6 +1402,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				if (NEO_WORKER_IMAGE_LABELS.some((l) => img.labels?.[l] !== undefined))
 					continue;
 				if (opts.keep?.includes(img.id)) continue;
+				if (opts.only && !opts.only.includes(img.id)) continue;
 				if (!opts.all && img.repoTags.length > 0) continue;
 				images.delete(img.id);
 				removed.push(img.id);
@@ -1445,6 +1590,16 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			return {
 				stdout: out,
 				stderr: Readable.from([]),
+				// with `stdin` the caller writes to a pipe that goes nowhere
+				...(spec.stdin
+					? {
+							stdin: new Writable({
+								write(_chunk, _encoding, callback) {
+									callback();
+								},
+							}),
+						}
+					: {}),
 				kill: () => out.destroy(),
 				onExit: (cb) => {
 					exited.push(cb);

@@ -161,6 +161,47 @@
 	gap: 8px;
 	position: relative;
 }
+/* an opened item: the title over the whole text, each command on a line of its own */
+.hm-attn-row[data-open="true"] {
+	align-items: start;
+}
+.hm-at.is-open {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 4px;
+}
+.hm-at.is-open h2 {
+	max-width: 100%;
+	white-space: normal;
+}
+.hm-at.is-open .hm-am {
+	display: block;
+	overflow: visible;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	line-height: 1.6;
+	user-select: text;
+}
+.hm-cmd {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 4px 0;
+	padding: 3px 3px 3px 10px;
+	border-radius: var(--r-md);
+	background: var(--code-bg);
+}
+.hm-cmd code {
+	flex: 1;
+	min-width: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	color: var(--fg);
+	user-select: all;
+}
+.hm-cmd .btn {
+	flex: none;
+}
 .hm-attn-more {
 	display: flex;
 	align-items: center;
@@ -425,6 +466,20 @@
 }
 .hm-row:hover {
 	background: var(--surface-2);
+}
+/* a machine the owner can tell by its colour: a line beside its row */
+.hm-list li[data-colour] {
+	position: relative;
+}
+.hm-list li[data-colour]::before {
+	content: "";
+	position: absolute;
+	left: -9px;
+	top: 3px;
+	bottom: 3px;
+	width: 3px;
+	border-radius: 2px;
+	background: var(--bx);
 }
 .hm-rn {
 	flex: 1;
@@ -731,6 +786,8 @@
 	}
 	.hm-at {
 		flex-direction: column;
+		/* a long word (a file or machine name) must be cut, not widen the row past the window */
+		align-items: stretch;
 		gap: 2px;
 	}
 	.hm-at h2 {
@@ -751,6 +808,15 @@
 		margin-top: 6px;
 		/* an item with two choices and Open does not fit one line of a phone */
 		flex-wrap: wrap;
+	}
+	/* a command gets the whole width; Copy goes under it */
+	.hm-cmd {
+		flex-direction: column;
+		align-items: flex-end;
+		gap: 2px;
+	}
+	.hm-cmd code {
+		align-self: stretch;
 	}
 	.hm-disk {
 		grid-template-columns: 52px minmax(30px, 1fr);
@@ -1107,4 +1173,10 @@
 .hm-boxes .is-away {
 	font-weight: 500;
 	color: var(--fg);
+}
+/* the other box a stack is on, after its name */
+.hm-rbox {
+	color: var(--fg-3);
+	font-size: 11px;
+	white-space: nowrap;
 }

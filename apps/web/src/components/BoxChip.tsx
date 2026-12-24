@@ -1,7 +1,7 @@
-import type { BoxColor } from "@neo/shared";
+import type { Color } from "@neo/shared";
 import clsx from "clsx";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
-import "./box-chip.css";
 
 /**
  * A box as a name with its colour: the one mark every list that names a box uses (Settings > Boxes now, the Machines and Docker
@@ -13,11 +13,11 @@ export function BoxChip({
 	large,
 }: {
 	name: string;
-	color: BoxColor;
+	color: Color;
 	large?: boolean;
 }) {
 	return (
-		<span className={clsx("bx-chip", large && "is-lg")} data-c={color}>
+		<span className={clsx("bx-chip", large && "is-lg")} {...colourMark(color)}>
 			{name}
 		</span>
 	);
@@ -30,7 +30,7 @@ export function BoxTile({
 	small,
 	dashed,
 }: {
-	color: BoxColor;
+	color: Color;
 	local?: boolean;
 	small?: boolean;
 	dashed?: boolean;
@@ -38,7 +38,7 @@ export function BoxTile({
 	return (
 		<span
 			className={clsx("bx-tile", small && "is-sm", dashed && "is-dashed")}
-			data-c={color}
+			{...colourMark(color)}
 			aria-hidden="true"
 		>
 			<Icon name={local ? "server" : "box"} />

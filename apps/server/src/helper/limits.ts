@@ -113,6 +113,11 @@ export const FIXED = {
 	/** The only two places the firmware state of a machine lives in (4.3a read, 4.3c write). */
 	nvramDir: "/var/lib/libvirt/qemu/nvram",
 	swtpmDir: "/var/lib/libvirt/swtpm",
+	/**
+	 * neod's own folder for the UEFI and TPM files a firmware step removes or replaces (root 0700, made by install stage 65). Under
+	 * /var/lib/libvirt on purpose: TPM state is secret, and that folder is on the encrypted volume when the state lock is configured.
+	 */
+	keptFirmwareDir: "/var/lib/libvirt/neo-firmware",
 	/** Where libvirt shows that a domain runs: its status file and the swtpm pid and socket files. */
 	qemuRunDir: "/run/libvirt/qemu",
 	swtpmRunDir: "/run/libvirt/qemu/swtpm",

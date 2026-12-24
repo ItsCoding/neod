@@ -15,7 +15,7 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { trpcError } from "@/test/errors";
 import { FilesBrowser } from "./FilesBrowser";
 import { type FilesTarget, FilesTargetProvider } from "./target";
-import { createFakeFs, HOME } from "./test-fixtures";
+import { createFakeFs, HOME, nobodyUses } from "./test-fixtures";
 
 const fake = createFakeFs();
 const api = vi.hoisted(() => ({
@@ -43,6 +43,9 @@ vi.mock("@/lib/trpc", () => ({
 			save: { mutate: api.save },
 			create: { mutate: api.create },
 			rename: { mutate: api.rename },
+			placeInfo: {
+				mutate: (input: { paths: string[] }) => nobodyUses(input),
+			},
 			copy: { mutate: api.copy },
 			remove: { mutate: api.remove },
 			archivePrepare: { mutate: api.archivePrepare },
@@ -541,6 +544,8 @@ describe("move and copy to a folder", () => {
 			await within(dialog).findByText(/1 item could not be done/),
 		).toBeTruthy();
 		expect(within(dialog).getByText(/Already exists/)).toBeTruthy();
+		// a paragraph holds text only, no list, box or other paragraph
+		expect(dialog.querySelectorAll("p p, p ul, p div")).toHaveLength(0);
 		await user.click(
 			within(dialog)
 				.getAllByRole("button", { name: "Close" })
@@ -629,6 +634,7 @@ describe("a session that only watches", () => {
 	const watching: FilesTarget = {
 		sessionId: "abcde12345",
 		device: "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c",
+		kind: "machine",
 		machine: "vm-web",
 		readOnly: true,
 	};

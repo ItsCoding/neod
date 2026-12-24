@@ -1,5 +1,7 @@
-import type { DeviceInfo, TerminalSession } from "@neo/shared";
+import type { Color, DeviceInfo, TerminalSession } from "@neo/shared";
 import { type TouchEvent, useEffect, useRef, useState } from "react";
+import { ColourDot } from "@/components/ColourDot";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { ViewToggle } from "@/features/claude-view/ViewToggle";
@@ -9,7 +11,7 @@ import { SessionAnswerTag } from "./AnswerTag";
 import { AttachButton } from "./AttachButton";
 import { SessionSwitcher } from "./SessionSwitcher";
 import { connection, tagTakesPlace } from "./StatusBar";
-import { dotKind, StateDot } from "./TabStrip";
+import { dotKind, SilentMark, StateDot } from "./TabStrip";
 import type { TerminalSocket } from "./useTerminalSocket";
 import { VsCodeMenu } from "./VsCodeMenu";
 import { FONT_MAX, FONT_MIN } from "./xterm";
@@ -42,7 +44,10 @@ export function PhoneHeader({
 	onView,
 	unlisted,
 	session,
+	colour,
 }: {
+	/** The colour of the session's target: a border round its name, as round its tab. */
+	colour?: Color | undefined;
 	/** The session on screen as its tag is to be read, as for `PhoneStatus`. */
 	session?: TerminalSession | null | undefined;
 	socket: TerminalSocket;
@@ -91,8 +96,13 @@ export function PhoneHeader({
 				aria-label="Switch session"
 				aria-haspopup="dialog"
 				onClick={() => setSwitching(true)}
+				{...colourMark(colour)}
 			>
-				<StateDot kind={current ? dotKind(current, device) : "det"} />
+				{colour && current?.answering?.state === "silent" ? (
+					<SilentMark />
+				) : (
+					<StateDot kind={current ? dotKind(current, device) : "det"} />
+				)}
 				<span className="trm-ph-n">
 					<b>{name}</b>
 					{tagTakesPlace(tone, session) ? null : <small>{text}</small>}
@@ -164,7 +174,12 @@ export function PhoneStatus({
 	fontSize,
 	onFontSize,
 	unlisted,
+	colour,
+	target,
 }: {
+	/** The colour and the name of the session's target; nothing is shown without a colour. */
+	colour?: Color | undefined;
+	target?: string | undefined;
 	unlisted?: boolean;
 	/** For the tag of a target that is slow or does not answer. */
 	session?: TerminalSession | null | undefined;
@@ -176,6 +191,12 @@ export function PhoneStatus({
 	const { tone, text } = connection(socket, unlisted);
 	return (
 		<div className="trm-pstat">
+			{colour && target ? (
+				<span className="trm-st-i trm-pstat-t">
+					<ColourDot color={colour} />
+					<span className="truncate">{target}</span>
+				</span>
+			) : null}
 			{tagTakesPlace(tone, session) ? null : (
 				<span className={`trm-conn is-${tone}`}>{text}</span>
 			)}

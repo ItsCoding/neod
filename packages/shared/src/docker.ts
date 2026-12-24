@@ -307,6 +307,8 @@ export type ImageRemoveInput = z.infer<typeof ImageRemoveInput>;
 
 export const ImagePruneInput = z.object({
 	all: z.boolean(),
+	/** The images a dialog showed: nothing outside the list is removed. */
+	only: z.array(ImageId).max(2000).optional(),
 	box: BoxId.optional(),
 });
 export type ImagePruneInput = z.infer<typeof ImagePruneInput>;

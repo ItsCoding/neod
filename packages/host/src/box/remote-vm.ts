@@ -1,18 +1,23 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import { stat, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
 	type BoxId,
 	IsoName,
 	isNasPool,
+	type LayerEndWire,
 	NeoError,
 	NormalisedAbsolutePath,
 	PoolName,
 	VM_EVENT_TOPIC,
 	VmEventWire,
 } from "@neo/shared";
-import type { VmDriver, VmEvent } from "../ports.js";
+import { backupRunId, checkBackupTargets } from "../libvirt/backup-layer.js";
+import { OwnerStep } from "../libvirt/backup-snapshot.js";
+import { POOL_DIRS } from "../libvirt/parse.js";
+import type { BoxLayerKeeper, VmDriver, VmEvent } from "../ports.js";
 import type { BoxConnection } from "./connection.js";
 import { ConsoleBridge } from "./console-bridge.js";
 import { exactly, sendBytes, unavailable, writeSparse } from "./stream-io.js";
@@ -66,6 +71,19 @@ export type RemoteVmDriver = VmDriver & {
 	/** Closes the console sockets and removes their folder. */
 	dispose(): Promise<void>;
 };
+
+/** `backupSnapshotSupport`'s reason for a box whose agent has no layer operations (a build of one's own of the same release). */
+export const NO_DIRECT_BACKUPS =
+	"neod on that computer does not know direct backups yet";
+
+/** An agent that does not know a call ends only that call's session, with these words (`agent/session.ts`). */
+const unknownOperation = (error: unknown): boolean =>
+	error instanceof NeoError &&
+	error.code === "INVALID" &&
+	error.message === "unknown operation";
+
+const hasCode = (error: unknown, code: NeoError["code"]): boolean =>
+	error instanceof NeoError && error.code === code;
 
 export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 	const conn = o.connection;
@@ -151,9 +169,49 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		}
 	}
 
+	// ---- the backup layer: a unit of the box keeps it (`vm.layer.*`), these only ask it ----
+
+	const uuidOf = async (name: string): Promise<string> => {
+		const machine = await conn.request("vm.get", { name });
+		if (!machine)
+			throw new NeoError("NOT_FOUND", `No machine named ${name} is there`);
+		return machine.id;
+	};
+
+	const layers: BoxLayerKeeper = {
+		begin: (input, opts) => conn.call("vm.layer.begin", input, opts),
+		keep: (id) => conn.request("vm.layer.keep", { id }),
+		end: (id) => conn.call("vm.layer.end", { id }),
+		list: () =>
+			conn.call("vm.layer.list", {}).catch((error: unknown) => {
+				if (unknownOperation(error)) return { layers: [], unread: [] };
+				throw error;
+			}),
+	};
+
+	const support: VmDriver["backupSnapshotSupport"] = async (name, targets) => {
+		checkBackupTargets(targets);
+		const uuid = await uuidOf(name);
+		try {
+			return await conn.call("vm.layer.support", { name, uuid, targets });
+		} catch (error) {
+			if (unknownOperation(error))
+				return { ok: false, reason: NO_DIRECT_BACKUPS };
+			throw error;
+		}
+	};
+
+	/** The answer of a finished unit in the port's words: what it could not merge is an error. */
+	const outcomeOf = (end: LayerEndWire): "merged" | "part" | "nothing" => {
+		if (end.result !== "failed") return end.result;
+		if (end.ownerStep) throw new OwnerStep(end.ownerStep);
+		throw new NeoError("CONFLICT", end.message);
+	};
+
 	return {
 		box,
 		dispose: () => bridge.dispose(),
+		layers,
 
 		capabilities: () => conn.request("vm.capabilities", {}),
 		list: async () => (await conn.request("vm.list", {})).map(tag),
@@ -194,7 +252,11 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 			await conn.request("vm.define", { spec: spec as never });
 		},
 		async deleteMachine(name, opts) {
-			await conn.request("vm.delete", { name, deleteDisks: opts.deleteDisks });
+			await conn.request("vm.delete", {
+				name,
+				deleteDisks: opts.deleteDisks,
+				...(opts.onlyOff ? { onlyOff: true } : {}),
+			});
 		},
 		dumpXml: async (name) => (await conn.request("vm.dumpxml", { name })).xml,
 		defineXml: (xml, mode) => conn.request("vm.definexml", { xml, mode }),
@@ -344,6 +406,84 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		},
 		async releaseSafetySnapshot(name, id) {
 			await conn.call("vm.safety.release", { name, id });
+		},
+		backupSnapshotSupport: support,
+		// The backup job does not use this and `endBackupSnapshot` (it uses `layers`, which says who merged and why). They
+		// give the port's meaning to everyone else: the contract, and the recovery of a layer that was left behind.
+		async beginBackupSnapshot(name, idIn, targets) {
+			const id = backupRunId(idIn);
+			checkBackupTargets(targets);
+			const can = await support(name, targets);
+			if (!can.ok) throw new NeoError("CONFLICT", can.reason);
+			const made = await layers.begin({
+				id,
+				name,
+				uuid: await uuidOf(name),
+				targets,
+				floorBytes: 0,
+			});
+			if (!made.ok) throw new NeoError("CONFLICT", made.reason);
+			return {
+				id,
+				disks: made.disks.map((d) => ({
+					...d,
+					// no path crosses the wire; a box keeps its machine storage where this server does (one release)
+					basePath: join(POOL_DIRS["neo-vms"], d.base),
+				})),
+			};
+		},
+		async endBackupSnapshot(name, idIn) {
+			const id = backupRunId(idIn);
+			const found = await layers.list();
+			if (
+				!found.layers.some((l) => l.machine === name) &&
+				!found.unread.includes(name)
+			)
+				return "nothing";
+			// the run's own unit first, while it is there; else a unit of its own merges what was left behind
+			const own = await conn
+				.request("vm.layer.keep", { id })
+				.catch((error: unknown) => {
+					// CONFLICT: the unit is still making the layer. NOT_FOUND: there is no such unit here
+					if (hasCode(error, "CONFLICT")) return { phase: "held" as const };
+					if (hasCode(error, "NOT_FOUND")) return null;
+					throw error;
+				});
+			if (own && own.phase !== "ended") return outcomeOf(await layers.end(id));
+			const uuid = await uuidOf(name);
+			return outcomeOf(await conn.call("vm.layer.merge", { id, name, uuid }));
+		},
+		async backupOverlayBytes(_name, idIn) {
+			const suffix = `.neo-bk-${backupRunId(idIn)}.qcow2`;
+			const volumes = await conn.request("vm.volumes", { pool: "neo-vms" });
+			return volumes.reduce(
+				(sum, v) => (v.name.endsWith(suffix) ? sum + v.allocationBytes : sum),
+				0,
+			);
+		},
+		async backupOverlays() {
+			const found = await layers.list();
+			return found.layers.map(({ id, volume, machine }) => ({
+				id,
+				volume,
+				machine,
+			}));
+		},
+		async removeBackupLayer(volume, opts) {
+			try {
+				const out = await conn.call("vm.layer.remove", {
+					volume,
+					remove: opts.remove,
+				});
+				return out.outcome === "unread"
+					? { unread: out.machines }
+					: out.outcome;
+			} catch (error) {
+				// a unit of the box works on that layer right now
+				if (hasCode(error, "CONFLICT")) return "busy";
+				if (unknownOperation(error)) return "used";
+				throw error;
+			}
 		},
 		snapshots: (name) => conn.request("vm.snapshots", { name }),
 		createSnapshot: (name, input) =>

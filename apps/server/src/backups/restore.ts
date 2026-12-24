@@ -2,13 +2,7 @@ import { randomUUID } from "node:crypto";
 import { unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertNameFreeOn, vmOn } from "@neo/host";
-import {
-	type BoxId,
-	isVmDiskPool,
-	NeoError,
-	RestoreInput,
-	SETTLE_APPROVED,
-} from "@neo/shared";
+import { type BoxId, isVmDiskPool, NeoError, RestoreInput } from "@neo/shared";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
@@ -87,7 +81,7 @@ export async function startRestore(
 			throw new NeoError(
 				"CONFLICT",
 				// a box that is gone for good never lets the move finish: a new machine under another name can always be made
-				`The move of ${name} to another box is not finished yet. Wait until it is${SETTLE_APPROVED ? ", or settle it on Home," : ","} and restore after that, or restore the backup as a new machine under another name`,
+				`The move of ${name} to another box is not finished yet. Wait until it is, or settle it on Home, and restore after that, or restore the backup as a new machine under another name`,
 			);
 	};
 	// Both are asked before the list is believed: while a move is under way the machine can be on neither box for a moment, or not be
@@ -180,7 +174,7 @@ export async function startRestore(
 		uuid = machine.id;
 		// The safety copy: the replaced disks stay in the pool until the owner deletes them.
 		keepOldDisks = input.safetySnapshot;
-		release = await machines.hold(name, "restore");
+		release = await machines.hold(name, "restore", machine.box ?? "local");
 		// asked again under the hold: a move may have started since the check above
 		try {
 			assertMoveClosed(name);
@@ -202,9 +196,14 @@ export async function startRestore(
 	// The disks in the pool, plus the job's own copy of the largest one while it is checked and uploaded (it is deleted
 	// right after): asked of the staging folder's file system when neo knows it (the guard shares the room of places on
 	// one file system), else of the pool.
+	// A streamed disk (a part of its own in the repository) goes straight into the pool: nothing of it is kept here.
 	const stagingDir = engine.deps.stagingDir;
 	const total = manifest.disks.reduce((sum, d) => sum + d.bytes, 0);
-	const largest = Math.max(0, ...manifest.disks.map((d) => d.bytes));
+	const copies = manifest.disks
+		.filter((d) => d.snapshot === undefined)
+		.map((d) => d.bytes);
+	const staged = copies.reduce((sum, bytes) => sum + bytes, 0);
+	const largest = Math.max(0, ...copies);
 	// On another box the disks go into that box's pool straight from the staging folder here: no copy of the largest one in the pool.
 	const needed = stagingDir || box !== "local" ? total : total + largest;
 	try {
@@ -219,7 +218,7 @@ export async function startRestore(
 				try {
 					const unstage = await machines.guard.check({
 						// a snapshot is restored into the staging folder first (all disks), then each disk is copied once more
-						bytes: restic ? total + largest : largest,
+						bytes: restic ? staged + largest : largest,
 						purpose: "export",
 						staging: stagingDir,
 						output: stagingDir,

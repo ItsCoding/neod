@@ -25,11 +25,15 @@ export function ConfirmStep({ item, draft, update, ctx }: StepProps) {
 		label,
 		ctx.config,
 		dumpsAfterFiles(item, draft, point),
+		point,
 	);
 	// where a new machine is made, when there is a choice (the owner sees it before anything is copied)
 	if (isMachine(item) && draft.vm === "new" && ctx.boxes.length > 0) {
 		const id = shownBox(draft.box, ctx.machine, ctx.boxes);
-		const name = ctx.boxes.find((b) => b.id === id)?.name ?? "This server";
+		const name =
+			ctx.boxes.find((b) => b.id === id)?.name ??
+			ctx.serverName ??
+			"This server";
 		rows.splice(3, 0, ["Box", name]);
 	}
 	const replace = replaces(item, draft);

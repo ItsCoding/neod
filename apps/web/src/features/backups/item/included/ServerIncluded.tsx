@@ -1,4 +1,5 @@
 import {
+	ANONYMOUS_VOLUME,
 	type BackupItemView,
 	HostFolderExclude,
 	type ItemConfig,
@@ -6,6 +7,7 @@ import {
 	type ServerContainerConfig,
 	type ServerFoldersConfig,
 	type ServerProjectConfig,
+	volumeTitle,
 } from "@neo/shared";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
@@ -13,12 +15,46 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Switch } from "@/components/ui/fields";
+import { useKeepMounted } from "@/lib/window";
 import { useConfigChange, useItemConfig } from "../../queries";
 import { RemoteFolderPicker } from "../../servers/RemoteFolderPicker";
+import { formatDateTime } from "../../shell/format";
 import { LoadError } from "../../shell/parts";
 import { DumpsSection } from "./DumpsSection";
 
 const serverOf = (item: BackupItemView) => item.group.replace(/^server:/, "");
+
+/** What the last backup or scan saw of a volume or a folder, after what it is. */
+const seenWords = (
+	part: { isNew?: boolean | undefined; gone?: boolean | undefined },
+	/** What is true of a part that could not be copied. */
+	gone: string,
+) =>
+	part.gone ? ` · ${gone}` : part.isNew ? " · New: found on the server" : "";
+
+/** Takes an entry off the list: one that is switched off and no longer on the server. */
+function Unlist({
+	name,
+	pending,
+	onClick,
+}: {
+	name: string;
+	pending: boolean;
+	onClick: () => void;
+}) {
+	return (
+		<Button
+			size="sm"
+			variant="ghost"
+			icon="trash"
+			aria-label={`Remove ${name} from the list`}
+			disabled={pending}
+			onClick={onClick}
+		>
+			Remove
+		</Button>
+	);
+}
 
 /** The folders of a server's "Folders" item: the list, Add folders… (browsed over SSH), and the patterns left out. */
 export function ServerFoldersIncluded({ item }: { item: BackupItemView }) {
@@ -179,6 +215,16 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 	const volumesOn = c.volumes.filter((v) => v.enabled).length;
 	return (
 		<div className="bk-inc">
+			{c.changes ? (
+				<Banner
+					kind="info"
+					title={`Changed by neod, last on ${formatDateTime(c.changes.at)}`}
+				>
+					{c.changes.lines.map((line) => (
+						<div key={line}>{line}.</div>
+					))}
+				</Banner>
+			) : null}
 			<Card
 				title="Volumes"
 				subtitle={
@@ -198,11 +244,40 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 						{c.volumes.map((volume) => (
 							<div className="bk-ir" key={volume.name}>
 								<span className="r-main">
-									<b className="mono">{volume.name}</b>
-									<i>Docker volume on the server</i>
+									{ANONYMOUS_VOLUME.test(volume.name) ? (
+										<>
+											<b>{volumeTitle(volume)}</b>
+											<i className="mono">{volume.name}</i>
+											<i>
+												Docker volume on the server
+												{seenWords(volume, "Cannot be copied now")}
+											</i>
+										</>
+									) : (
+										<>
+											<b className="mono">{volume.name}</b>
+											<i>
+												Docker volume on the server
+												{seenWords(volume, "Cannot be copied now")}
+											</i>
+										</>
+									)}
 								</span>
+								{volume.gone && !volume.enabled ? (
+									<Unlist
+										name={volumeTitle(volume)}
+										pending={change.isPending}
+										onClick={() =>
+											set({
+												volumes: c.volumes.filter(
+													(v) => v.name !== volume.name,
+												),
+											})
+										}
+									/>
+								) : null}
 								<Switch
-									aria-label={`Back up volume ${volume.name}`}
+									aria-label={`Back up volume ${volumeTitle(volume)}`}
 									checked={volume.enabled}
 									disabled={change.isPending}
 									onChange={(event) =>
@@ -234,8 +309,24 @@ export function ServerProjectIncluded({ item }: { item: BackupItemView }) {
 							<div className="bk-ir" key={mount.source}>
 								<span className="r-main">
 									<b className="mono">{mount.source}</b>
-									<i>Folder on the server</i>
+									<i>
+										Folder on the server
+										{seenWords(mount, "Not on the server any more")}
+									</i>
 								</span>
+								{mount.gone && !mount.enabled ? (
+									<Unlist
+										name={mount.source}
+										pending={change.isPending}
+										onClick={() =>
+											set({
+												bindMounts: c.bindMounts.filter(
+													(m) => m.source !== mount.source,
+												),
+											})
+										}
+									/>
+								) : null}
 								<Switch
 									aria-label={`Back up the folder ${mount.source}`}
 									checked={mount.enabled}
@@ -326,6 +417,7 @@ function CommandsCard({
 	const problem = check(before) ?? check(after);
 	const dirty =
 		before !== (commands.before ?? "") || after !== (commands.after ?? "");
+	useKeepMounted(dirty);
 	return (
 		<Card
 			title="Commands on the server"

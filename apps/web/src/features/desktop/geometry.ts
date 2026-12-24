@@ -1,11 +1,18 @@
 import {
+	type LayoutId,
+	offeredLayouts,
+	placeOf,
+	placeRect,
+	ZONES,
+} from "./layouts";
+import {
 	CASCADE_STEP,
 	KEEP_VISIBLE,
 	SNAP_CORNER,
 	SNAP_EDGE,
 	TITLE_BAR_HEIGHT,
 } from "./limits";
-import type { Rect, Size, SnapZone, TileZone } from "./types";
+import type { Rect, Size, TileZone } from "./types";
 
 /** Pure window geometry: no DOM, no React. Every function returns a new value. */
 
@@ -92,67 +99,62 @@ export function cascade(
 
 /** The rectangle of a tile zone inside `area`. */
 export function zoneRect(zone: TileZone | "max", area: Rect): Rect {
-	const halfW = Math.floor(area.w / 2);
-	const halfH = Math.floor(area.h / 2);
-	const left = area.x;
-	const right = area.x + halfW;
-	const top = area.y;
-	const bottom = area.y + halfH;
-	switch (zone) {
-		case "max":
-			return { ...area };
-		case "left":
-			return { x: left, y: top, w: halfW, h: area.h };
-		case "right":
-			return { x: right, y: top, w: area.w - halfW, h: area.h };
-		case "tl":
-			return { x: left, y: top, w: halfW, h: halfH };
-		case "tr":
-			return { x: right, y: top, w: area.w - halfW, h: halfH };
-		case "bl":
-			return { x: left, y: bottom, w: halfW, h: area.h - halfH };
-		case "br":
-			return { x: right, y: bottom, w: area.w - halfW, h: area.h - halfH };
-	}
+	return zone === "max" ? { ...area } : placeRect(ZONES[zone], area);
 }
 
+/** What letting a dragged window go does: maximize, or a place of a layout. */
+export type SnapTarget =
+	{ kind: "max" } | { kind: "place"; layout: LayoutId; index: number };
+
+const place = (layout: LayoutId, index: number): SnapTarget => ({
+	kind: "place",
+	layout,
+	index,
+});
+
+export const targetRect = (target: SnapTarget, area: Rect): Rect =>
+	target.kind === "max"
+		? { ...area }
+		: placeRect(
+				placeOf(target.layout, target.index) ?? { x: 0, y: 0, w: 1, h: 1 },
+				area,
+			);
+
 /**
- * The snap zone under the pointer (coordinates relative to the window layer): an edge within `threshold`
- * gives a half, the corners a quarter, the top edge maximize. The bottom edge alone is not a zone.
- * Outside `area` counts as touching the edge. `quarters: false` turns the corners into plain halves.
+ * The snap target under the pointer (coordinates relative to the window layer): a side edge gives a half, a corner a
+ * quarter, the top edge maximize, and the bottom edge a third where the desktop is wide enough for thirds. Outside `area`
+ * counts as touching the edge.
  */
-export function zoneAt(
+export function snapAt(
 	pointer: { x: number; y: number },
 	area: Rect,
-	opts: { threshold?: number; quarters?: boolean } = {},
-): SnapZone | null {
-	const threshold = opts.threshold ?? SNAP_EDGE;
-	const quarters = opts.quarters ?? true;
-	const nearLeft = pointer.x <= area.x + threshold;
-	const nearRight = pointer.x >= area.x + area.w - threshold;
-	const nearTop = pointer.y <= area.y + threshold;
-	const nearBottom = pointer.y >= area.y + area.h - threshold;
+): SnapTarget | null {
+	const nearLeft = pointer.x <= area.x + SNAP_EDGE;
+	const nearRight = pointer.x >= area.x + area.w - SNAP_EDGE;
+	const nearTop = pointer.y <= area.y + SNAP_EDGE;
+	const nearBottom = pointer.y >= area.y + area.h - SNAP_EDGE;
 	const inTopCorner = pointer.y <= area.y + SNAP_CORNER;
 	const inBottomCorner = pointer.y >= area.y + area.h - SNAP_CORNER;
 	const inLeftCorner = pointer.x <= area.x + SNAP_CORNER;
 	const inRightCorner = pointer.x >= area.x + area.w - SNAP_CORNER;
 
 	if (nearLeft || nearRight) {
-		const side = nearLeft ? "left" : "right";
-		if (quarters) {
-			if (inTopCorner) return nearLeft ? "tl" : "tr";
-			if (inBottomCorner) return nearLeft ? "bl" : "br";
-		}
-		return side;
+		if (inTopCorner) return place("quarters", nearLeft ? 0 : 1);
+		if (inBottomCorner) return place("quarters", nearLeft ? 2 : 3);
+		return place("halves", nearLeft ? 0 : 1);
 	}
 	if (nearTop) {
-		if (quarters && inLeftCorner) return "tl";
-		if (quarters && inRightCorner) return "tr";
-		return "max";
+		if (inLeftCorner) return place("quarters", 0);
+		if (inRightCorner) return place("quarters", 1);
+		return { kind: "max" };
 	}
-	if (nearBottom && quarters) {
-		if (inLeftCorner) return "bl";
-		if (inRightCorner) return "br";
+	if (nearBottom) {
+		if (inLeftCorner) return place("quarters", 2);
+		if (inRightCorner) return place("quarters", 3);
+		if (offeredLayouts(area.w).some((layout) => layout.id === "thirds")) {
+			const third = Math.floor((pointer.x - area.x) / (area.w / 3));
+			return place("thirds", Math.min(2, Math.max(0, third)));
+		}
 	}
 	return null;
 }

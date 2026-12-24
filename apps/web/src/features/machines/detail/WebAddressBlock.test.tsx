@@ -6,7 +6,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+	type RenderOptions,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -15,6 +21,7 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { DEBIAN, detailOf } from "@/features/machines/test-fixtures";
 import { gatewayStatus } from "@/features/settings/network/fixtures";
 import { confirmRequiredError, trpcError } from "@/test/errors";
+import { keptApp } from "@/test/kept-app";
 import { WebAddressBlock } from "./WebAddressBlock";
 
 const mocks = vi.hoisted(() => ({
@@ -71,7 +78,10 @@ const SECOND = {
 	ipMismatch: null,
 };
 
-function renderBlock(state: "running" | "stopped" = "running") {
+function renderBlock(
+	state: "running" | "stopped" = "running",
+	wrapper?: RenderOptions["wrapper"],
+) {
 	const machine = detailOf({ ...DEBIAN, state });
 	const root = createRootRoute({
 		component: () => (
@@ -93,6 +103,7 @@ function renderBlock(state: "running" | "stopped" = "running") {
 		<QueryClientProvider client={queryClient}>
 			<RouterProvider router={router} />
 		</QueryClientProvider>,
+		{ wrapper },
 	);
 	return { machine, ...view };
 }
@@ -408,5 +419,21 @@ describe("WebAddressBlock", () => {
 		const { container } = renderBlock();
 		await screen.findByText("http:3000");
 		expect((await axe(container)).violations).toEqual([]);
+	});
+});
+
+describe("the web address form on a phone", () => {
+	it("keeps its app mounted while a new address is being written", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		renderBlock("running", Kept);
+		await user.click(
+			await screen.findByRole("button", { name: "Add web address" }),
+		);
+		expect(held()).toBe(false);
+		await user.type(screen.getByLabelText("Name"), "dev");
+		expect(held()).toBe(true);
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(held()).toBe(false);
 	});
 });

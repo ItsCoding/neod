@@ -57,6 +57,42 @@ test("a mock share can be made stalled and starts and stops like a real one", as
 	);
 });
 
+test("a mock share that was written or started mounts on first use until it is disconnected", async () => {
+	const helper = createMockHelperHandle({ now: () => 1234 });
+	const status = () => helper.call("mount.status", { name: "nas" });
+	await helper.call("mount.write", {
+		spec: {
+			name: "nas",
+			server: "192.0.2.10",
+			export: "/volume1/neo",
+			version: "3",
+			readOnly: false,
+		},
+	});
+	expect(await status()).toMatchObject({ state: "unmounted", onDemand: true });
+	await helper.call("mount.start", { name: "nas" });
+	expect(await status()).not.toHaveProperty("onDemand");
+	await helper.call("mount.stop", { name: "nas" });
+	expect(await status()).not.toHaveProperty("onDemand");
+});
+
+test("a share of a server named silent. does not answer", async () => {
+	const helper = createMockHelper();
+	await helper.call("mount.write", {
+		spec: {
+			name: "nas",
+			server: "silent.example.com",
+			export: "/x",
+			readOnly: false,
+		},
+	});
+	await helper.call("mount.start", { name: "nas" });
+	expect(await helper.call("mount.status", { name: "nas" })).toMatchObject({
+		state: "stalled",
+		freeBytes: null,
+	});
+});
+
 test("the mock log is fixture text and the sizes are fixtures", async () => {
 	const helper = createMockHelper();
 	const log = await helper.call("qemu.log.tail", {
@@ -205,3 +241,23 @@ describe("the mock disk.scan", () => {
 	});
 });
 runHelperPowerContract("mock", () => ({ helper: createMockHelper() }));
+
+// The mock of the step neod takes before it deletes a machine with its files: it copies, and removes nothing.
+test("mock: keep leaves the staged and the live firmware state as they are and says where the copies are", async () => {
+	const helper = createMockHelperHandle();
+	const uuid = "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a77";
+	const write = (step: "stage" | "commit" | "keep") =>
+		helper.call("vm.firmware.write", {
+			name: "vm",
+			uuid,
+			step,
+			...(step === "stage" ? { nvram: "bmV3" } : {}),
+		});
+	await write("stage");
+	expect(await write("keep")).toEqual({
+		ok: true,
+		kept: `/var/lib/libvirt/neo-firmware/${uuid}`,
+	});
+	await write("commit");
+	expect(helper.firmware(uuid)).toMatchObject({ nvram: "bmV3" });
+});

@@ -41,6 +41,9 @@ export const FeatureId = z.enum([
 	"activity",
 	// The Assistant: a chat that runs the host, VMs, Docker, notes and settings for the owner (spec 2); on by default once built.
 	"assistant",
+	// Sign in to apps with neod: apps behind the gateway ask neod who is there, guests get accounts of their own (needs
+	// "gateway"). Off by default: the owner adds it to NEO_FEATURES.
+	"app-login",
 	// Memory: sessions of Claude Code from the owner's computers, stored and searched on neod. Off by default.
 	"memory",
 ]);

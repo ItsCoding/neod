@@ -47,28 +47,24 @@ const DEV_FEATURES = [
 ].join(",");
 
 const dir = mkdtempSync(join(tmpdir(), "neo-dev-"));
-// A second box keeps its ssh key in the secret store, and Memory its project keys: both need the data key, made here as
-// `neo secrets init` does on a host.
+// The data key, made as `neo secrets init` does on a host: the secret store (a second box's ssh key, a stack's secret
+// variables, Memory's project keys) and the keyed hashes of risky stack settings need it.
 const secretKey = join(dir, "secret.key");
-const needsKey =
-	process.env.NEO_MOCK_BOX === "1" ||
-	(process.env.NEO_FEATURES ?? DEV_FEATURES).split(",").includes("memory");
-if (needsKey) {
-	const init = spawnSync(
-		process.execPath,
-		["apps/server/dist/cli/neo.js", "secrets", "init"],
-		{
-			cwd: root,
-			env: {
-				...process.env,
-				NEO_DB: join(dir, "neo.db"),
-				NEO_SECRET_KEY: secretKey,
-			},
-			stdio: "inherit",
+const init = spawnSync(
+	process.execPath,
+	["apps/server/dist/cli/neo.js", "secrets", "init"],
+	{
+		cwd: root,
+		env: {
+			...process.env,
+			NEO_DB: join(dir, "neo.db"),
+			NEO_SECRET_KEY: secretKey,
 		},
-	);
-	if (init.status !== 0) process.exit(init.status ?? 1);
-}
+		// the recovery code of a throwaway key is of no use to anyone
+		stdio: ["ignore", "ignore", "inherit"],
+	},
+);
+if (init.status !== 0) process.exit(init.status ?? 1);
 const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 	cwd: root,
 	env: {
@@ -80,8 +76,10 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		// Settings > Updates works against a pretend GitHub (signed builds per channel, a pretend install); NEO_MOCK_UPDATE_FAIL
 		// (install, health, signature) makes one step fail.
 		NEO_MOCK_RELEASE_FEED: process.env.NEO_MOCK_RELEASE_FEED ?? "1",
+		// more Docker volumes to look at in Files
+		NEO_MOCK_VOLUMES: process.env.NEO_MOCK_VOLUMES ?? "1",
 		NEO_DB: join(dir, "neo.db"),
-		...(needsKey ? { NEO_SECRET_KEY: secretKey } : {}),
+		NEO_SECRET_KEY: secretKey,
 		// Jobs write here; the default /var/lib/neo/jobs does not exist on a development machine.
 		NEO_JOBS_DIR: join(dir, "jobs"),
 		NEO_UPLOADS_DIR: join(dir, "uploads"),
@@ -103,9 +101,12 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		NEO_CLOUDFLARED_TOKEN_FILE: join(dir, "cloudflared", "tunnel.token"),
 		NEO_CLOUDFLARED_LOG: join(dir, "cloudflared", "cloudflared.log"),
 		NEO_SVC_AUTH_SOCKET: join(dir, "svc.sock"),
+		NEO_APP_LOGIN_SOCKET: join(dir, "login.sock"),
 		// The file browser works on this folder as its root (seeded with a few sample files); the mock NFS shares live in another.
 		NEO_MOCK_FILES_DIR: join(dir, "files"),
 		NEO_MOCK_NAS_DIR: join(dir, "nas"),
+		// two mock machines have terminal access, so Files has machines to open
+		NEO_MOCK_MACHINES: process.env.NEO_MOCK_MACHINES ?? "1",
 		// The mock machine job pauses after each step so the wizard shows its progress.
 		NEO_JOB_STEP_DELAY_MS: "600",
 	},

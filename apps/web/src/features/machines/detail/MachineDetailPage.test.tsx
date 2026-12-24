@@ -7,10 +7,19 @@ import {
 	Outlet,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { DEBIAN, detailOf, machine } from "@/features/machines/test-fixtures";
@@ -35,12 +44,22 @@ const mocks = vi.hoisted(() => ({
 	isoList: vi.fn(),
 	terminalStatus: vi.fn(),
 	originals: vi.fn(),
+	attention: vi.fn(),
+	settlePlan: vi.fn(),
+	settle: vi.fn(),
 	boxes: vi.fn(),
+	list: vi.fn(),
+	setColour: vi.fn(),
+	remove: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
+		look: { custom: { list: { query: async () => [] } } },
 		machines: {
+			list: { query: mocks.list },
+			colour: { set: { mutate: mocks.setColour } },
+			delete: { mutate: mocks.remove },
 			get: { query: mocks.get },
 			watch: { subscribe: mocks.watch },
 			capacity: { query: mocks.capacity },
@@ -49,6 +68,8 @@ vi.mock("@/lib/trpc", () => ({
 			logs: { query: mocks.logs },
 			terminal: { status: { query: mocks.terminalStatus } },
 			originals: { query: mocks.originals },
+			moveSettlePlan: { query: mocks.settlePlan },
+			moveSettle: { mutate: mocks.settle },
 			originalOnlyOnCopy: { query: async () => ({ kinds: [] }) },
 		},
 		boxes: {
@@ -57,7 +78,7 @@ vi.mock("@/lib/trpc", () => ({
 		},
 		jobs: { list: { query: async () => [] } },
 		attention: {
-			list: { query: async () => [] },
+			list: { query: mocks.attention },
 			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
 		},
 		features: { list: { query: mocks.features } },
@@ -167,7 +188,12 @@ beforeEach(() => {
 	});
 	mocks.isoList.mockReset().mockResolvedValue([]);
 	mocks.originals.mockReset().mockResolvedValue([]);
+	mocks.attention.mockReset().mockResolvedValue([]);
 	mocks.boxes.mockReset().mockResolvedValue([LOCAL]);
+	mocks.list.mockReset().mockResolvedValue([DEBIAN]);
+	mocks.setColour
+		.mockReset()
+		.mockImplementation(async ({ color }) => ({ ...DEBIAN, color }));
 	mockViewport(true);
 });
 
@@ -206,6 +232,67 @@ describe("MachineDetailPage", () => {
 		mocks.get.mockRejectedValue(trpcError("No such machine", "NOT_FOUND"));
 		renderDetail("ghost");
 		expect(await screen.findByText("No machine called “ghost”")).toBeTruthy();
+	});
+
+	it("the page of a machine that is on neither box has the notice of its move and its button", async () => {
+		mocks.features.mockResolvedValue(["home", "machines", "settings"]);
+		mocks.boxes.mockResolvedValue([LOCAL, SECOND]);
+		mocks.get.mockRejectedValue(trpcError("No such machine", "NOT_FOUND"));
+		mocks.originals.mockResolvedValue([
+			{
+				uuid: DEBIAN.id,
+				name: DEBIAN.name,
+				fromBox: "local",
+				toBox: SECOND.id,
+				state: "moving",
+				movedAt: 0,
+				bytes: 1,
+				volumes: [],
+				canGoBack: false,
+				canDelete: false,
+			},
+		]);
+		mocks.attention.mockResolvedValue([
+			{
+				id: `machine-move:${DEBIAN.id}`,
+				level: "warn",
+				title: `The move of ${DEBIAN.name} is not finished`,
+				detail: "Its definition is on no box.",
+				href: "/machines",
+				action: "settle-move",
+			},
+		]);
+		renderDetail(DEBIAN.name);
+		expect(
+			await screen.findByRole("button", { name: "Settle this move…" }),
+		).toBeTruthy();
+		expect(screen.getByText("Its definition is on no box.")).toBeTruthy();
+		// settling brings the machine back, and with it another page: the dialog still says what was done
+		mocks.settlePlan.mockResolvedValue({
+			name: DEBIAN.name,
+			facts: [],
+			choices: [
+				{ id: "define-original", label: "Settle this move", will: "Again." },
+			],
+			warning: null,
+			refused: null,
+			away: [],
+			seen: "0123456789abcdef",
+		});
+		mocks.settle.mockImplementation(async () => {
+			mocks.get.mockResolvedValue(detailOf(DEBIAN));
+			mocks.attention.mockResolvedValue([]);
+			return { message: "It is defined on box 1 again." };
+		});
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: "Settle this move…" }));
+		await user.click(
+			await screen.findByRole("button", { name: "Settle this move" }),
+		);
+		expect(
+			await screen.findByRole("heading", { level: 1, hidden: true }),
+		).toBeTruthy();
+		expect(screen.getByText("It is defined on box 1 again.")).toBeTruthy();
 	});
 
 	it("Export and Open terminal are absent without their features", async () => {
@@ -372,6 +459,27 @@ describe("MachineDetailPage tab strip", () => {
 	});
 });
 
+describe("deleting a machine", () => {
+	it("leaves its page for the list, marked as done so that nothing is asked", async () => {
+		const user = userEvent.setup();
+		mocks.features.mockResolvedValue(["machines", "settings"]);
+		mocks.get.mockResolvedValue(detailOf({ ...DEBIAN, state: "stopped" }));
+		mocks.remove.mockResolvedValue({ ok: true });
+		const router = renderDetail(DEBIAN.name);
+		await user.click(await screen.findByRole("button", { name: /^More/ }));
+		await user.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+		await user.type(
+			await screen.findByPlaceholderText(DEBIAN.name),
+			DEBIAN.name,
+		);
+		await user.click(screen.getByRole("button", { name: "Delete machine" }));
+		await waitFor(() =>
+			expect(router.history.location.pathname).toBe("/machines"),
+		);
+		expect(router.history.location.state).toMatchObject(DONE);
+	});
+});
+
 describe("the delete dialog of a machine that was moved", () => {
 	const open = async (state: "kept" | "deleting") => {
 		mocks.features.mockResolvedValue(["home", "machines", "settings"]);
@@ -415,5 +523,141 @@ describe("the delete dialog of a machine that was moved", () => {
 			"The original of this machine is being deleted",
 		);
 		expect(dialog.textContent).not.toContain("is kept on");
+	});
+});
+
+describe("a machine's own colour", () => {
+	const headerTile = () =>
+		headerOf().querySelector<HTMLElement>(".bx-tile[data-colour]");
+	const shown = () => headerTile()?.style.getPropertyValue("--c-dark");
+	const radio = (name: string) =>
+		screen.getByRole("radio", { name }) as HTMLInputElement;
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue(["machines", "settings"]);
+	});
+
+	it("with one box and nothing picked the header is as before: a plain tile", async () => {
+		renderDetail(DEBIAN.name);
+		expect(
+			await screen.findByRole("radio", { name: "Like its box (blue)" }),
+		).toBeTruthy();
+		expect(headerOf().querySelector("[data-colour]")).toBeNull();
+		expect(headerOf().querySelector(".tile-lg")).not.toBeNull();
+	});
+
+	it("is picked on the Overview, applies at once and shows in the header", async () => {
+		const user = userEvent.setup();
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		await user.click(radio("Violet"));
+		expect(mocks.setColour).toHaveBeenCalledWith({
+			id: DEBIAN.id,
+			color: "violet",
+		});
+		await waitFor(() => expect(shown()).toBe("#a78bfa"));
+		expect(radio("Violet").checked).toBe(true);
+		await user.click(radio("Like its box (blue)"));
+		expect(mocks.setColour).toHaveBeenLastCalledWith({
+			id: DEBIAN.id,
+			color: null,
+		});
+		await waitFor(() => expect(headerTile()).toBeNull());
+	});
+
+	it("shows a pick as picked at once, before the answer is there", async () => {
+		mocks.setColour.mockReturnValue(new Promise(() => {}));
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		fireEvent.click(radio("Violet"));
+		expect(radio("Violet").checked).toBe(true);
+	});
+
+	it("takes the box's colour once another machine has one of its own", async () => {
+		mocks.list.mockResolvedValue([
+			DEBIAN,
+			machine({ name: "web-01", color: "pink" }),
+		]);
+		renderDetail(DEBIAN.name);
+		await waitFor(() => expect(shown()).toBe("#5aa0ff"));
+	});
+
+	it("shows where the colour shows, with a picture in that colour", async () => {
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		const card = screen
+			.getByRole("heading", { name: "Where this colour shows" })
+			.closest(".card") as HTMLElement;
+		expect(card.textContent).toContain(
+			"The list of machines, this page's header, and everything in Terminal.",
+		);
+		expect(card.querySelector("[data-colour]")).toBeNull();
+		fireEvent.click(radio("Violet"));
+		await waitFor(() =>
+			expect(
+				card
+					.querySelector<HTMLElement>(".bx-ptab")
+					?.style.getPropertyValue("--c-dark"),
+			).toBe("#a78bfa"),
+		);
+		expect(card.querySelector(".nv-h .bx-dot")).not.toBeNull();
+		expect(card.querySelector(".nv-i[data-colour]")).not.toBeNull();
+	});
+
+	it("names the box in the header once there is a second one, and not before", async () => {
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		expect(headerOf().querySelector(".mch-on")).toBeNull();
+		cleanup();
+		mocks.boxes.mockResolvedValue([LOCAL, SECOND]);
+		renderDetail(DEBIAN.name);
+		await waitFor(() =>
+			expect(headerOf().querySelector(".mch-on")?.textContent).toBe(
+				`· on ${LOCAL.name}`,
+			),
+		);
+	});
+
+	it("says when it could not be changed", async () => {
+		const user = userEvent.setup();
+		mocks.setColour.mockRejectedValue(
+			trpcError("There is no such machine", "NOT_FOUND"),
+		);
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		await user.click(radio("Violet"));
+		expect(
+			await screen.findByText(`Could not change the colour of ${DEBIAN.name}`),
+		).toBeTruthy();
+		expect(radio("Like its box (blue)").checked).toBe(true);
+	});
+
+	it("is changed in a sheet on a phone, and only Save changes it", async () => {
+		const user = userEvent.setup();
+		mockViewport(false);
+		renderDetail(DEBIAN.name);
+		const open = () =>
+			screen.getByRole("button", {
+				name: `Change the colour of ${DEBIAN.name}`,
+			});
+		await screen.findByText("Colour: like its box");
+		expect(screen.queryByRole("radio")).toBeNull();
+		await user.click(open());
+		expect(
+			screen.getByRole("dialog", { name: `Colour of ${DEBIAN.name}` }),
+		).toBeTruthy();
+		await user.click(radio("Orange"));
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(mocks.setColour).not.toHaveBeenCalled();
+		await user.click(open());
+		expect(radio("Like its box (blue)").checked).toBe(true);
+		await user.click(radio("Orange"));
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		expect(mocks.setColour).toHaveBeenCalledWith({
+			id: DEBIAN.id,
+			color: "orange",
+		});
+		await screen.findByText("Colour: Orange");
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 });

@@ -10,6 +10,7 @@ import { RestoreSheet } from "@/features/backups/restore/RestoreSheet";
 import { ConfirmStep } from "@/features/backups/restore/steps/ConfirmStep";
 import type { RestoreContext } from "@/features/backups/restore/types";
 import { item, point } from "@/features/backups/test-fixtures";
+import { volumePlacesKey } from "@/features/docker/queries";
 import { DeleteDialog } from "@/features/machines/detail/DeleteDialog";
 import { DEBIAN, detailOf, machine } from "@/features/machines/test-fixtures";
 
@@ -102,13 +103,12 @@ const original = (over: Partial<OriginalView> = {}): OriginalView => ({
 const never = () => new Promise<never>(() => {});
 const LOOKING = "neod is still looking whether this is the only copy";
 
-const show = (dialog: ReactNode) =>
+const show = (
+	dialog: ReactNode,
+	client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) =>
 	render(
-		<QueryClientProvider
-			client={
-				new QueryClient({ defaultOptions: { queries: { retry: false } } })
-			}
-		>
+		<QueryClientProvider client={client}>
 			<ToastProvider>{dialog}</ToastProvider>
 		</QueryClientProvider>,
 	);
@@ -157,8 +157,15 @@ const restoreOver = (
 	);
 };
 
+// A restore over the copy does not lose anything: neod keeps what it replaces. Only a delete does.
+const restored = (its: string, ones: string) =>
+	`If you restore over this copy, ${its} replaced by the backup's. neod keeps ${ones} it has now on its box, in /var/lib/libvirt/neo-firmware.`;
 const gone = (what: string) =>
-	`The original on neo-host no longer has this machine's TPM state. If you ${what} this copy, the TPM state is gone for good; a disk encrypted with it then needs its recovery key.`;
+	`The original on neo-host no longer has this machine's TPM state. ${
+		what === "delete"
+			? "If you delete this copy, the TPM state is gone for good; a disk encrypted with it then needs its recovery key."
+			: restored("its TPM state is", "the one")
+	}`;
 
 const typeName = async () => {
 	await userEvent.setup().type(screen.getByRole("textbox"), DEBIAN.name);
@@ -171,7 +178,9 @@ const blocked = (name: string) =>
 beforeEach(() => {
 	mocks.multi = true;
 	mocks.originals.mockReset().mockResolvedValue([original()]);
-	mocks.onlyOnCopy.mockReset().mockResolvedValue({ kinds: ["tpm"] });
+	mocks.onlyOnCopy
+		.mockReset()
+		.mockResolvedValue({ kinds: ["tpm"], unsure: [] });
 	mocks.remove.mockReset().mockResolvedValue({ ok: true });
 	mocks.power.mockReset().mockResolvedValue({ ok: true });
 	mocks.get.mockReset().mockResolvedValue(detailOf(copy));
@@ -234,21 +243,50 @@ describe.each([
 		);
 	});
 
+	it("does not say that the original lacks it where neod cannot tell", async () => {
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm"], unsure: ["tpm"] });
+		open();
+		await screen.findByText(
+			/neod cannot tell whether the original on neo-host still has this machine's TPM state\./,
+		);
+		expect(document.body.textContent).not.toContain("no longer has");
+	});
+
+	it("says apart what the original has lost and what neod cannot tell", async () => {
+		mocks.onlyOnCopy.mockResolvedValue({
+			kinds: ["tpm", "nvram"],
+			unsure: ["nvram"],
+		});
+		open();
+		await screen.findByText(/no longer has/);
+		expect(document.body.textContent).toContain(
+			"The original on neo-host no longer has this machine's TPM state. neod cannot tell whether the original on neo-host still has this machine's UEFI variables. If you",
+		);
+	});
+
 	it("names the UEFI variables when only those are on the copy", async () => {
-		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["nvram"] });
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["nvram"], unsure: [] });
 		open();
 		await screen.findByText(/no longer has this machine's UEFI variables/);
 		expect(document.body.textContent).toContain(
-			`The original on neo-host no longer has this machine's UEFI variables. If you ${what} this copy, they are gone for good, with its boot entries and any Secure Boot keys of its own.`,
+			`The original on neo-host no longer has this machine's UEFI variables. ${
+				what === "delete"
+					? "If you delete this copy, they are gone for good, with its boot entries and any Secure Boot keys of its own."
+					: restored("its UEFI variables are", "the ones")
+			}`,
 		);
 	});
 
 	it("names both when both are on the copy only", async () => {
-		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm", "nvram"] });
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm", "nvram"], unsure: [] });
 		open();
 		await screen.findByText(/TPM state and UEFI variables/);
 		expect(document.body.textContent).toContain(
-			`The original on neo-host no longer has this machine's TPM state and UEFI variables. If you ${what} this copy, both are gone for good; a disk encrypted with the TPM state then needs its recovery key.`,
+			`The original on neo-host no longer has this machine's TPM state and UEFI variables. ${
+				what === "delete"
+					? "If you delete this copy, both are gone for good; a disk encrypted with the TPM state then needs its recovery key."
+					: restored("its TPM state and UEFI variables are", "the ones")
+			}`,
 		);
 	});
 });
@@ -425,6 +463,18 @@ describe("a restore as a new machine", () => {
 		mocks.job = { state: "succeeded", steps: [], result: { box } };
 		await user.click(button("Restore as new machine"));
 		await vi.waitFor(() => expect(document.body.textContent).toContain(said));
+	});
+
+	it("has Files' list of volumes read again also where the restore failed", async () => {
+		const client = new QueryClient();
+		client.setQueryData(volumePlacesKey, []);
+		show(<RestoreSheet item={VM} onClose={() => {}} />, client);
+		const user = await toConfirm();
+		mocks.job = { state: "failed", steps: [], message: "No room" };
+		await user.click(button("Restore as new machine"));
+		await vi.waitFor(() =>
+			expect(client.getQueryState(volumePlacesKey)?.isInvalidated).toBe(true),
+		);
 	});
 
 	it("names no box with one server only", async () => {

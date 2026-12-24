@@ -120,7 +120,10 @@ export const boxesRouter = router({
 		const service = serviceOf(ctx);
 		const before = nameOf(service, input.id);
 		service.rename(input.id, { name: input.name, color: input.color });
-		audit(ctx, "box.rename", input.name, { id: input.id, was: before });
+		audit(ctx, "box.rename", input.name ?? before, {
+			id: input.id,
+			was: before,
+		});
 	}),
 
 	/** Takes a box out. `released` says whether the box deleted its key files; if not, the owner runs `sudo neo box leave` on it. */

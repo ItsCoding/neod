@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { openDb } from "../../../../apps/server/src/db/open.js";
 import { permissiveGuard } from "../../../../apps/server/src/machines/guard.js";
@@ -26,13 +27,22 @@ import { createRealVm } from "./libvirt.js";
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 describe.skipIf(skipRealHost)("libvirt driver on a real host", () => {
+	// A neod that an earlier file installed merges every backup layer whose job it does not know, so also the ones these
+	// cases make, at any time (`stopEventProcesses` ends its event stream too, and it looks again on that): stopped meanwhile.
+	let neodRan = false;
 	beforeAll(() => {
 		ensureVmHost();
+		neodRan =
+			run(["systemctl", "is-active", "neo.service"]).out.trim() === "active";
+		if (neodRan)
+			expect(run(["systemctl", "stop", "neo.service"]).status).toBe(0);
 		removeContractLeftovers();
 	}, 900_000);
 	afterAll(() => {
 		stopEventProcesses();
 		removeContractLeftovers();
+		if (neodRan)
+			expect(run(["systemctl", "start", "neo.service"]).status).toBe(0);
 	});
 
 	runVmContract("libvirt", () => realFixture(), [
@@ -41,6 +51,7 @@ describe.skipIf(skipRealHost)("libvirt driver on a real host", () => {
 		"hardware",
 		"snapshots",
 		"safety",
+		"backup",
 		"stats",
 		"console",
 		"guest",
@@ -656,6 +667,94 @@ describe.skipIf(skipRealHost)("libvirt driver on a real host", () => {
 			stopEventProcesses();
 		}
 	}, 120_000);
+
+	// What the stream route relies on, measured by root inside the target (the neo user cannot open the pool files).
+	const POOL = "/var/lib/libvirt/images/neo-vms";
+	const rootSha = (file: string) =>
+		run(["sha256sum", file]).out.split(/\s+/)[0] ?? "";
+	const streamSha = async (
+		driver: ReturnType<typeof createRealVm>,
+		volume: string,
+	) => {
+		const read = await driver.readVolume("neo-vms", volume);
+		const hash = createHash("sha256");
+		let bytes = 0;
+		for await (const chunk of read.stream) {
+			hash.update(chunk as Buffer);
+			bytes += (chunk as Buffer).length;
+		}
+		return { sha: hash.digest("hex"), bytes, said: read.bytes };
+	};
+
+	test("readVolume delivers exactly the bytes of the pool file (hash and length), which the stream route relies on", async () => {
+		const fixture = await realFixture();
+		const name = "ct-vs-file";
+		try {
+			await fixture.scratch(name);
+			const volume = `${name}-disk0.qcow2`;
+			const { sha, bytes, said } = await streamSha(fixture.driver, volume);
+			expect(sha).toBe(rootSha(`${POOL}/${volume}`));
+			expect(bytes).toBe(said);
+			expect(bytes).toBe(
+				Number(run(["stat", "-c", "%s", `${POOL}/${volume}`]).out.trim()),
+			);
+		} finally {
+			removeContractLeftovers();
+		}
+	}, 120_000);
+
+	test("backup snapshot: the frozen base reads the same bytes root sees, and the base is a clean qcow2 after the merge", async () => {
+		const fixture = await realFixture();
+		const driver = fixture.driver;
+		const name = "ct-bk-root";
+		const id = "bkroot000001";
+		try {
+			await fixture.scratch(name, { running: true });
+			const base = `${name}-disk0.qcow2`;
+			const made = await driver.beginBackupSnapshot(name, id, ["vda"]);
+			expect(made.disks[0]?.base).toBe(base);
+			const { sha } = await streamSha(driver, base);
+			expect(sha).toBe(rootSha(`${POOL}/${base}`));
+			expect(await driver.endBackupSnapshot(name, id)).toBe("merged");
+			const check = run(["qemu-img", "check", "-U", `${POOL}/${base}`]);
+			expect(check.status).toBe(0);
+			expect(run(["ls", POOL]).out).not.toContain(".neo-bk-");
+		} finally {
+			removeContractLeftovers();
+		}
+	}, 240_000);
+
+	test("backup snapshot: a merge that somebody else finished between the look and the call is seen on the machine", async () => {
+		const fixture = await realFixture();
+		const name = "ct-bk-twice";
+		/** What the two merges said: the other one first, then the driver's own. */
+		const said: { code: number; stderr: string }[] = [];
+		const driver = createRealVm({
+			exec: async (file, args, opts) => {
+				if (!args.includes("blockcommit")) return dockerExec(file, args, opts);
+				said.push(await dockerExec(file, args, opts));
+				const own = await dockerExec(file, args, opts);
+				said.push(own);
+				return own;
+			},
+			spawn: dockerSpawn,
+		});
+		try {
+			await fixture.scratch(name, { running: true });
+			const base = `${name}-disk0.qcow2`;
+			await driver.beginBackupSnapshot(name, "bktwice00001", ["vda"]);
+			expect(
+				await driver.endBackupSnapshot(name, "bktwice00001", ["vda"]),
+				JSON.stringify(said),
+			).toBe("part");
+			expect(said.map((s) => s.code === 0)).toEqual([true, false]);
+			const live = rootVirsh(["dumpxml", "--domain", name]).out;
+			expect(live).toContain(`${POOL}/${base}`);
+			expect(live).not.toContain(".neo-bk-");
+		} finally {
+			removeContractLeftovers();
+		}
+	}, 240_000);
 });
 
 /** A bare domain without disks: enough for lifecycle events. */

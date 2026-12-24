@@ -19,6 +19,9 @@ import type {
 	ImageRef,
 	InputEvent,
 	Keymap,
+	LayerCause,
+	LayerEndWire,
+	LayerPhase,
 	Machine,
 	MachineDetail,
 	NasPoolName,
@@ -467,6 +470,11 @@ export interface TerminalDriver {
 	 */
 	spawnRemote?(options: SpawnRemoteOptions): Promise<RemoteProcess>;
 	/**
+	 * The pretend machines of the mock host are this computer: `spawnRemote` runs its command here. Set by the mock only, so
+	 * that nothing runs a machine's file call on the developer's computer.
+	 */
+	readonly runsHere?: boolean;
+	/**
 	 * Opens the sftp subsystem of a saved server (`target` is `srv-...`) over its generated ssh config: binary pipes (the SFTP client of
 	 * `sftp/` speaks over them), `exited` resolving once the process and its key files are gone. Only a saved server has one; anything
 	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.
@@ -585,7 +593,13 @@ export type HostExec = (
 export type SpawnStream = (
 	file: string,
 	args: string[],
-	opts?: { env?: Record<string, string>; stderr?: boolean; stdin?: boolean },
+	opts?: {
+		env?: Record<string, string>;
+		stderr?: boolean;
+		stdin?: boolean;
+		/** `kill` ends whatever the child has started too (a pipeline behind a shell), not the child alone. */
+		group?: boolean;
+	},
 ) => {
 	stdout: NodeJS.ReadableStream;
 	stderr?: NodeJS.ReadableStream;
@@ -742,6 +756,24 @@ export interface VmKeptDefinitions {
 }
 
 /**
+ * What the agent of a second box also asks of its own driver for `vm.layer.list`: the backup layers as `backupOverlays` gives them,
+ * with the machines whose disk files cannot all be followed (a layer that looks unused may lie under one of them).
+ */
+export interface VmLayerFacts {
+	backupLayers(): Promise<{
+		layers: { id: string; volume: string | null; machine: string | null }[];
+		unread: string[];
+	}>;
+	/**
+	 * The backup layer files of the machine pool with what each takes on the disk, null where libvirt cannot say. Unlike `volumes`
+	 * it goes on when libvirt refuses to refresh the pool (a clone or a transfer runs in it), from the list it has.
+	 */
+	backupLayerVolumes(): Promise<
+		{ volume: string; allocationBytes: number | null }[]
+	>;
+}
+
+/**
  * Called by a driver method with the volumes of the machine pool it is about to create for a machine (a new disk, a snapshot's
  * overlays and memory file, a backup's scratch file), before it creates them. The agent of a second box locks them there, until the
  * method has returned and a definition names them (HOLDINGS); everyone else passes nothing.
@@ -749,14 +781,80 @@ export interface VmKeptDefinitions {
 export type VolumeClaim = (volumes: readonly string[]) => Promise<void>;
 
 /** The only way neo talks to libvirt (L1 to L15). Names are validated by the caller's schemas and again by the adapter. */
+export interface BackupSnapshot {
+	id: string;
+	disks: {
+		target: string;
+		/** The frozen base volume in `neo-vms`. */
+		base: string;
+		basePath: string;
+		/** The overlay volume the machine writes into meanwhile. */
+		overlay: string;
+	}[];
+}
+
+/**
+ * The keeper of a machine's backup layer on another box (`vm.layer.*`): a unit of that box makes the layer, watches the room,
+ * and merges it back, also when nobody asks. The driver of a box has it; box 1's own driver has not (its backup job does all
+ * of that itself). A backup job uses it instead of `beginBackupSnapshot` and `endBackupSnapshot`, because only it says who
+ * started the merge. `id` is the backup job's.
+ */
+export interface BoxLayerKeeper {
+	/** Asked again with the same id it answers the same. `busy`: the refusal passes, ask again later with the same id. */
+	begin(
+		input: {
+			id: string;
+			name: string;
+			uuid: string;
+			targets: string[];
+			floorBytes: number;
+		},
+		opts?: { signal?: AbortSignal },
+	): Promise<
+		| {
+				ok: true;
+				disks: { target: string; base: string; overlay: string }[];
+		  }
+		| { ok: false; reason: string; busy?: boolean }
+	>;
+	/** Renews the lease and says how the layer stands. The phase is no proof that the disks are whole: only `end` decides. */
+	keep(id: string): Promise<{
+		phase: LayerPhase;
+		cause: LayerCause | null;
+		overlayBytes: number;
+		freeBytes: number;
+	}>;
+	/**
+	 * Asks for the merge and waits for it; may be asked again and gives the same answer. A backup is good only with
+	 * `result: "merged"` and `cause: "asked"`.
+	 */
+	end(id: string): Promise<LayerEndWire>;
+	/** Every backup layer of the box; `held`: a unit works on it now. Nothing for a box that does not know the operations. */
+	list(): Promise<{
+		layers: {
+			id: string;
+			volume: string | null;
+			machine: string | null;
+			held: boolean;
+		}[];
+		unread: string[];
+	}>;
+}
+
 export interface VmDriver {
+	/** Only the driver of another box (see `BoxLayerKeeper`). */
+	layers?: BoxLayerKeeper;
 	capabilities(): Promise<VmCapabilities>;
 	list(): Promise<Machine[]>;
 	get(name: string): Promise<MachineDetail | null>;
 	power(name: string, action: PowerAction): Promise<void>;
 	watch(listener: (e: VmEvent) => void): () => void;
 	define(spec: DomainSpec): Promise<void>;
-	deleteMachine(name: string, opts: { deleteDisks: boolean }): Promise<void>;
+	/** A machine that runs is forced off first; with `onlyOff` it is refused instead (CONFLICT) and nothing is changed. */
+	deleteMachine(
+		name: string,
+		opts: { deleteDisks: boolean; onlyOff?: boolean },
+	): Promise<void>;
 	/** The persistent (inactive) definition as libvirt writes it. Never with `--security-info`, so no password is in it (4.3). */
 	dumpXml(name: string): Promise<string>;
 	/**
@@ -920,6 +1018,67 @@ export interface VmDriver {
 		bytes: number;
 		quiesced: boolean;
 	}>;
+	/**
+	 * The backup snapshot (no guest freeze: the copy is crash-consistent). A disk-only external snapshot of exactly
+	 * `targets` of a running machine, so the base files stay frozen while the machine writes into overlays
+	 * (`<disk>.neo-bk-<id>.qcow2`, named after the job `id`: the name is the whole record). The caller reads the bases
+	 * with `readVolume` and ends the snapshot with `endBackupSnapshot`, which merges the overlays back. `backupSnapshotSupport`
+	 * says whether the machine can have one (a reason when not, and `leftoverId` when an earlier run's layer is still in
+	 * place); `beginBackupSnapshot` checks it again and answers CONFLICT with the reason.
+	 */
+	backupSnapshotSupport(
+		name: string,
+		targets: string[],
+	): Promise<{ ok: true } | { ok: false; reason: string; leftoverId?: string }>;
+	beginBackupSnapshot(
+		name: string,
+		id: string,
+		targets: string[],
+	): Promise<BackupSnapshot>;
+	/**
+	 * Merges the overlays of run `id` into their bases and deletes them. Idempotent: `"nothing"` when no disk was on a
+	 * layer of this run (nothing is deleted then: a stray file is `removeBackupLayer`'s). A machine that is off is marked,
+	 * started paused for the merge (no guest code runs) and destroyed again; a run that ended in the middle of that is
+	 * finished by the next call. CONFLICT when a disk is not exactly this run's layer. There is no way to stop it: a merge
+	 * that was started is waited for, and one that somebody else finished first counts as done (told by the running machine's
+	 * disk, and the call that saw it leaves its layer file; a later call may delete it). `targets`: the disks the caller put on
+	 * layers and read meanwhile; `"part"` when one of them was no longer on its layer, or somebody else's block job ran on one
+	 * or merged it (what was there is merged all the same): a file may have been written into while it was read. `judged` is told that verdict before anything is merged: a caller that
+	 * tries again after a failure keeps the first one. `overtaken` is told at once when another merge finished a disk first: a
+	 * call that fails afterwards answers no "part" for it. `giveUp` is asked while the merged files are waited to become known to
+	 * the pool (a copy runs in it): once true the wait ends, the merge stands and the files stay.
+	 */
+	endBackupSnapshot(
+		name: string,
+		id: string,
+		targets?: string[],
+		opts?: {
+			judged?: (whole: boolean) => void;
+			overtaken?: () => void;
+			giveUp?: () => boolean;
+		},
+	): Promise<"merged" | "part" | "nothing">;
+	/** Bytes the machine has written into the overlays of run `id` so far (the allocation of each layer). */
+	backupOverlayBytes(name: string, id: string): Promise<number>;
+	/**
+	 * Every backup layer in the machine pool or named by a definition, with the machine that uses it (null when none does),
+	 * and every machine a merge of was not finished for (`volume` null).
+	 */
+	backupOverlays(): Promise<
+		{ id: string; volume: string | null; machine: string | null }[]
+	>;
+	/**
+	 * Removes a layer no machine uses, only when libvirt says so now, no snapshot call can still be running and nothing
+	 * was ever written into it: "data" (kept, something was written), "used", "busy" (libvirt works on a machine: look
+	 * again later), "empty" (it could go; asked with `remove: false`) or "removed". `unread`: machines with a disk whose
+	 * files cannot be followed to the end, so that nothing can say the layer is unused (kept, data or not).
+	 */
+	removeBackupLayer(
+		volume: string,
+		opts: { remove: boolean },
+	): Promise<
+		"data" | "used" | "busy" | "empty" | "removed" | { unread: string[] }
+	>;
 	updateHardware(name: string, patch: HardwarePatch): Promise<HardwareResult>;
 	expandDisk(name: string, target: string, newBytes: number): Promise<void>;
 	/** Makes a new qcow2 volume and attaches it (live too, for a running machine); `claim` is told its name before it is made. */
@@ -1056,6 +1215,12 @@ export interface JobSpec {
 	 * a job that has to wait for libvirt asks for more.
 	 */
 	stopTimeoutSec?: number;
+	/** A stop signals the job's own process only: its children must not be cut off in the middle (`KillMode=mixed`). */
+	signalMainOnly?: boolean;
+	/** neod's state folder is read-only too: the unit writes only into `readWritePaths` (which then name its job folder). */
+	stateReadOnly?: boolean;
+	/** Services the unit is ordered after: at a shutdown it is stopped before them, so its stop still has them. */
+	after?: string[];
 }
 
 export interface JobSnapshot {
@@ -1340,6 +1505,8 @@ export interface RunOnceSpec {
 /** `RunOnceSpec` without the line callback and the abort signal (the caller owns the stream and `kill()`); the name is required. */
 export type RunOnceStreamSpec = Omit<RunOnceSpec, "onLine" | "signal"> & {
 	name: string;
+	/** `docker run -i`: the child's `stdin` is a pipe the caller writes to (and ends, which is the container's EOF). */
+	stdin?: boolean;
 };
 
 /** What `DockerDriver.exec` runs: an argv (never a shell line, the caller wraps `sh -c`) in a running container. */
@@ -1427,10 +1594,12 @@ export interface DockerDriver {
 	/**
 	 * Dangling images, or (`all`) every unused one. Never a worker image (the iCloud or the Takeout worker: label `neo.icloud.tag` or `neo.takeout.tag`, kept for the releases
 	 * that run it), and never an image whose ID is in `keep` (the workers that an installed release names, labelled or not).
+	 * With `only`, none that is not in it: it narrows what goes and lifts no rule (an empty list removes nothing).
 	 */
 	pruneImages(opts: {
 		all: boolean;
 		keep?: readonly string[];
+		only?: readonly string[];
 	}): Promise<{ reclaimedBytes: number; removed: string[] }>;
 	volumes(): Promise<VolumeRecord[]>;
 	volumeSizes(): Promise<Record<string, number>>;

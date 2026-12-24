@@ -17,14 +17,17 @@ import { holdUntilEnded } from "./create-claims.js";
 import { boxNeed } from "./guard.js";
 import { type MoveDeps, moveChecks } from "./move.js";
 import {
+	copyLook,
 	deleteOriginal,
 	type MoveEnv,
 	type MoveSide,
+	machineThere,
 	onlyOnTarget,
+	whyNotBack,
 } from "./move-ops.js";
 import { planSettle, type SettleSubject, settleMove } from "./move-settle.js";
 import type { FirmwareKind, OriginalRow } from "./originals.js";
-import type { MachineService } from "./service.js";
+import { type MachineService, OnBackupLayer } from "./service.js";
 
 // Starting a move, going back and deleting an original: what is refused before anything is touched, and the hold that keeps every other
 // action off the machine until the job is over.
@@ -42,6 +45,10 @@ export interface MoveStartDeps extends MoveDeps {
 	stuck?(uuid: string): boolean;
 	/** Whether a restore of this machine has left its UEFI and TPM state unsettled (its Home item still waits): such a machine is not moved. */
 	restoreOpen?(uuid: string): boolean;
+	/** A going back or a deletion of the original ended: the recovery looks at once, so that Home says what is open without a wait. */
+	lookAgain?(): void;
+	/** See `MoveEnv.endsSuchAMove` (tests). */
+	endsSuchAMove?: boolean;
 }
 
 /** The two sides of a move for the facts: the driver and the helper of each box. */
@@ -68,6 +75,9 @@ export function envFor(
 		...sidesFor(deps, row),
 		awayWait: deps.awayWait,
 		log: deps.log,
+		...(deps.endsSuchAMove === undefined
+			? {}
+			: { endsSuchAMove: deps.endsSuchAMove }),
 		...(isCompositeVm(vm)
 			? {
 					forgetKnown: (box: BoxId, machine: { name: string; uuid: string }) =>
@@ -95,7 +105,7 @@ export async function startMove(
 	const from: BoxId = machine.box ?? "local";
 	// Held until the job is over: nothing else starts, changes or deletes the machine meanwhile (a start from outside the panel is
 	// closed by the retire itself, see `real/libvirt.ts`).
-	const release = await deps.machines.hold(input.name, "move");
+	const release = await deps.machines.hold(input.name, "move", from);
 	let unspace: () => void = () => {};
 	try {
 		// A restore that has not finished with the machine's UEFI and TPM state owns the files it kept: the move waits until it is settled
@@ -170,7 +180,10 @@ export async function startMoveBack(
 			name: input.name,
 			uuid: row.uuid,
 		});
-		holdUntilEnded(deps.jobs as JobService, started.id, release);
+		holdUntilEnded(deps.jobs as JobService, started.id, () => {
+			release();
+			deps.lookAgain?.();
+		});
 		return { jobId: started.id };
 	} catch (error) {
 		release();
@@ -226,6 +239,7 @@ export async function startOriginalDelete(
 		}
 	} finally {
 		release();
+		deps.lookAgain?.();
 	}
 }
 
@@ -272,19 +286,47 @@ export async function settleSubject(
 
 /**
  * What only the copy of a moved machine holds, because the first box no longer has what was moved from it: said in the dialog that
- * deletes the copy (the owner may). Nothing for a machine without a kept original. A box that does not answer is an error, not
- * "nothing". Reads only.
+ * deletes the copy (the owner may) and in the one that goes back. Nothing for a machine without a kept original. A box that does not
+ * answer is an error, not "nothing". Reads only.
  */
 export async function onlyOnCopy(
 	deps: MoveStartDeps,
-	input: { uuid: string },
-): Promise<FirmwareKind[]> {
+	input: { uuid: string; back?: boolean },
+): Promise<OnlyOnCopy> {
 	const row = deps.machines.originals.get(input.uuid);
-	if (row?.state !== "kept") return [];
-	const env = envFor(deps, row);
-	const awayWait = { ...(env.awayWait ?? AWAY_WAIT), maxMs: 3_000 };
-	const only = await onlyOnTarget({ ...env, awayWait }, row, { note: false });
-	return only?.kinds ?? [];
+	if (row?.state !== "kept")
+		return {
+			kinds: [],
+			unsure: [],
+			noWayBack: null,
+			disks: [],
+			written: false,
+		};
+	const full = envFor(deps, row);
+	const awayWait = { ...(full.awayWait ?? AWAY_WAIT), maxMs: 3_000 };
+	const env = { ...full, awayWait };
+	const only = await onlyOnTarget(env, row, { note: false });
+	const look = input.back
+		? await copyLook(env, row, await machineThere(env, env.to, row))
+		: null;
+	return {
+		kinds: only?.kinds ?? [],
+		unsure: only?.unsure ?? [],
+		noWayBack: input.back ? await whyNotBack(env, row) : null,
+		disks: look?.disks ?? [],
+		written: look?.age === "newer",
+	};
+}
+
+export interface OnlyOnCopy {
+	kinds: FirmwareKind[];
+	/** The ones of `kinds` of which neod cannot tell whether the first box has them; it was seen to lack the others. */
+	unsure: FirmwareKind[];
+	/** With `back`: why going back would be refused now. */
+	noWayBack: string | null;
+	/** With `back`: the disks on the box of the copy, which going back deletes, and whether one was written since the move. */
+	disks: string[];
+	written: boolean;
 }
 
 /** What neod sees of a stuck move (or a machine on two boxes) and what settling it would do (reads only). */
@@ -327,9 +369,12 @@ export async function settleStuckMove(
 	const release = deps.machines.originals.claim(first.uuid);
 	if (!release) throw busy();
 	try {
-		const held = await deps.machines.hold(first.name, "move").catch(() => {
-			throw busy();
-		});
+		// a backup's layer is said as it is: nothing is working on the machine then, and it stays so while the merge fails
+		const held = await deps.machines
+			.hold(first.name, "move")
+			.catch((error: unknown) => {
+				throw error instanceof OnBackupLayer ? error : busy();
+			});
 		try {
 			// read again under the claim: a job or the recovery may have changed it since
 			const subject = await settleSubject(deps, input.uuid);

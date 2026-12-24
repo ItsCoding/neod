@@ -11,9 +11,27 @@ import {
 
 /** The helper could not be reached or gave no answer (the socket is not there, the process died): not a file system error. */
 export class HelperUnavailable extends Error {
+	/**
+	 * Set when the call never started for a reason of neod's own: a sentence for the owner, without paths or keys.
+	 * Without it, what did not answer is at the other end.
+	 */
+	readonly own: string | undefined;
+
+	constructor(message: string, options?: ErrorOptions & { own?: string }) {
+		super(message, options);
+		this.name = "HelperUnavailable";
+		this.own = options?.own;
+	}
+}
+
+/**
+ * A call that ended while a change was on its way: no answer says whether it was made. The message is the sentence that says
+ * so, for the owner.
+ */
+export class HelperUnsettled extends HelperUnavailable {
 	constructor(message: string) {
 		super(message);
-		this.name = "HelperUnavailable";
+		this.name = "HelperUnsettled";
 	}
 }
 
@@ -306,7 +324,9 @@ export function createRoutingExecutor(options: {
 	return {
 		start(request) {
 			switch (request.op) {
+				// where links lead is asked as the login user: the other helper is bound to the folders it serves
 				case "home":
+				case "resolve":
 					return options.host.start(request);
 				case "rename":
 					if (inRoots(request.from) !== inRoots(request.to)) {

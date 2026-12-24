@@ -7,11 +7,9 @@ export interface FilesAccess {
 	text: string;
 }
 
-/** What a session on a saved server says where its files would be opened. */
-export const FILES_LATER = "Files on servers come with the next update";
-
 /**
  * Whether the Files panel can be opened for a session, and what to tell the person. A session on the host: always. A
+ * session on a saved server: always (its Files window says why a server cannot be reached or is not signed in). A
  * session on a machine: when the machine is a usable terminal target (running, with an address, with terminal access
  * set up), judged from the server's target list; while that is not known the button stays off (fail closed). What the
  * machine itself lacks (Node.js) only shows once the panel is open: the server says what to install there.
@@ -24,7 +22,8 @@ export function filesAccess(
 		return { available: true, text: "Files of this host" };
 	}
 	if (isServerTarget(sessionTarget)) {
-		return { available: false, text: FILES_LATER };
+		const name = targets.data?.find((t) => t.id === sessionTarget)?.label;
+		return { available: true, text: `Files on ${name ?? "this server"}` };
 	}
 	if (targets.isPending) {
 		return {

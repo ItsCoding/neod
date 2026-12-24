@@ -440,8 +440,23 @@ describe.skipIf(skipRealHost)(
 							id,
 						]).out,
 					);
-				const dangling = () =>
+				// With the containerd image store an id is the manifest's digest, and Docker can list one as dangling that also has
+				// a name (an earlier file of the shard pushed busybox itself under a name of its own). A prune keeps that one.
+				const named = () =>
 					run([
+						"docker",
+						"images",
+						"--no-trunc",
+						"--format",
+						"{{.ID}} {{.Repository}}",
+					])
+						.out.split("\n")
+						.map((line) => line.split(" "))
+						.filter(([, repo]) => repo && repo !== "<none>")
+						.map(([id]) => id);
+				const dangling = () => {
+					const kept = new Set(named());
+					return run([
 						"docker",
 						"images",
 						"-q",
@@ -451,7 +466,8 @@ describe.skipIf(skipRealHost)(
 					])
 						.out.split("\n")
 						.filter(Boolean)
-						.filter((id) => !isWorker(id));
+						.filter((id) => !kept.has(id) && !isWorker(id));
+				};
 				expect(dangling().length).toBeGreaterThan(0);
 				api.do("docker.images.prune", { all: false });
 				// what is left, with its labels and the containers that exist, for the message of a failure

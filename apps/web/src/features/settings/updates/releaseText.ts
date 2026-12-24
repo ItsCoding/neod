@@ -27,7 +27,7 @@ export const CHANNEL_NAME: Record<ReleaseChannel, string> = {
 export const CHANNEL_LINE: Record<UpdateChannel, string> = {
 	release: "Tested releases",
 	beta: "Release candidates and betas, and releases",
-	nightly: "A build of every day's changes, and everything above",
+	nightly: "A build of the newest changes, and everything above",
 };
 
 /** 0 is the most stable. Moving to a higher number takes builds that are less tested. */

@@ -13,6 +13,7 @@ import {
 	type HelperClient,
 	helperOn,
 	isCompositeVm,
+	NO_DIRECT_BACKUPS,
 	type VmDriver,
 	vmOn,
 } from "@neo/host";
@@ -30,6 +31,7 @@ import {
 	isVmDiskPool,
 	type JobView,
 	type MachineBackupSettings,
+	type MachineDetail,
 	type MountName,
 	machineItemId,
 	NeoError,
@@ -44,6 +46,7 @@ import {
 	readFirmwarePending,
 } from "../jobs/firmware-pending.js";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
+import { diskProblem } from "../jobs/kinds/vm-backup-meta.js";
 import {
 	dropOldDisksNote,
 	markOldDisksRecorded,
@@ -57,6 +60,7 @@ import { boxNeed } from "../machines/guard.js";
 import type { MachineService } from "../machines/service.js";
 import { onShare } from "../storage/browse.js";
 import type { StorageService } from "../storage/service.js";
+import { machineRowsToRemove } from "./cleanup.js";
 import {
 	clearMovedNotice,
 	decideDestination,
@@ -84,13 +88,15 @@ import {
 	splitBackupRel,
 	targetFolder,
 } from "./layout.js";
-import { selectToKeep } from "./retention.js";
+import { BackupNotes } from "./notes.js";
+import { boxRecovery, recoverBackupOverlays } from "./overlay-recovery.js";
 import type { SubjectKind } from "./scheduler.js";
 import { BackupStore, consistencyOf } from "./store.js";
 import { hostZone, lastPlanned, nextPlanned } from "./time.js";
 import {
 	handOverPassword,
 	type ResticRepoParams,
+	SNAPSHOT_ID,
 	type VmResticPort,
 	vmTag,
 } from "./vm-restic.js";
@@ -186,8 +192,36 @@ const ORPHAN_GRACE_MS = 30 * 60_000;
 /** A planned backup of a machine on another box that is older than this when the box is back is a missed one: the next planned time is its turn. */
 const MISSED_AFTER_MS = 24 * 3_600_000;
 
+/** The `parts` of a job's result: undefined when it has none, null when it is not a list of snapshot ids. */
+function partsOf(value: unknown): string[] | null | undefined {
+	if (value === undefined) return undefined;
+	return Array.isArray(value) &&
+		value.every((id) => typeof id === "string" && SNAPSHOT_ID.test(id))
+		? (value as string[])
+		: null;
+}
+
 const GB = 2 ** 30;
 const gb = (bytes: number): string => (bytes / GB).toFixed(1);
+
+/** What a backup that reads the disks in place puts into the staging folder: the head (definition, firmware, manifest). */
+const HEAD_ROOM = GB / 4;
+/** What a running machine may write while its disks are read: 5 % of their size, at least this. */
+const MIN_BUDGET = 2 * GB;
+/** How the row's words for a backup that did not read the disks in place begin; the history shows such a row. */
+export const COPIED_OLD_WAY = "Copied the old way";
+const copiedBecause = (why: string, on: string): string =>
+	`${COPIED_OLD_WAY} (needs a full copy on ${on}): ${why}`;
+/** A machine by the computer it is on: two boxes may each have a machine of one name. */
+const onBox = (box: BoxId, machine: string): string =>
+	box === "local" ? machine : `${box}/${machine}`;
+/** The name of a disk that is on the working layer of a backup (`overlayName` of the host package). */
+const BACKUP_LAYER = ".neo-bk-";
+/**
+ * When libvirt could not say where the layers of earlier backups are (a start before it is up), it is asked again this soon. So is,
+ * once, a merge that failed right after a computer said `resync`.
+ */
+const RETRY_LAYERS_MS = 60_000;
 
 /**
  * VM backups (4.3a): starts the backup job for a machine, keeps the row of every attempt in step with the job, verifies
@@ -207,12 +241,41 @@ export class BackupService {
 	/** Per job id: how many looks in a row at its note ended in an error that is no fact (N-1). */
 	private readonly firmwareErrors = new Map<string, number>();
 	private readonly unregister: () => void;
+	/** The backups a clean-up is deleting right now. */
+	private readonly removing = new Set<string>();
 	/** The last prune of each machine: the next one waits for it (two would forget the same snapshots twice). */
 	private readonly pruning = new Map<string, Promise<unknown>>();
-	/** Per machine: the snapshots in the repository, past the grace, whose backup id has no row (kept, listed on Home). */
+	/** Per machine: the backups with snapshots in the repository, past the grace, that no row owns (kept, listed on Home). */
 	private readonly unowned: Map<string, string[]>;
 	/** When each retention problem was last reported (the key says which), so that a down share is told once a day. */
 	private readonly reported = new Map<string, number>();
+	/** Machines whose backup layer could not be merged, with why (on Home; backups of them wait). Keyed by `onBox`. */
+	private readonly mergePending = new Map<
+		string,
+		{ box: BoxId; machine: string; reason: string }
+	>();
+	/**
+	 * The recovery of layers that runs now, one per computer (a request meanwhile runs it once more). One each: a merge of
+	 * hours on one box does not hold back the look at this server or at another box.
+	 */
+	private readonly recovering = new Map<
+		BoxId,
+		{ run: Promise<void>; again: boolean }
+	>();
+	/** Per computer: when each layer no machine uses was first found so: it goes only after it stayed unused for an hour. */
+	private readonly unusedLayers = new Map<BoxId, Map<string, number>>();
+	/** Layers no machine uses that something was written into (kept, on Home), per computer. */
+	private readonly keptLayers = new Map<BoxId, string[]>();
+	/** Layers kept because a machine's disk files cannot all be read (on Home), per computer. */
+	private readonly unreadLayers = new Map<
+		BoxId,
+		{ volume: string; machines: string[] }[]
+	>();
+	/** Why the last look for layers that were left behind failed (on Home), per computer. */
+	private readonly layersUnknown = new Map<BoxId, string>();
+	private retryLayers: ReturnType<typeof setTimeout> | undefined;
+	/** Computers that said `resync` and whose layers were not looked at since. */
+	private readonly justBack = new Set<BoxId>();
 
 	constructor(readonly deps: BackupDeps) {
 		this.store = new BackupStore(deps.db);
@@ -264,11 +327,18 @@ export class BackupService {
 		backup: string,
 		snapshot: string,
 		reason: "policy" | "failed backup",
+		disks: string[] = [],
 	): void {
 		this.deps.audit?.({
 			action: "backup retention forgot a VM backup snapshot",
 			target: `vm:${machine}`,
-			detail: { machine, backup, snapshot, reason },
+			detail: {
+				machine,
+				backup,
+				snapshot,
+				...(disks.length > 0 ? { disks } : {}),
+				reason,
+			},
 		});
 	}
 
@@ -280,24 +350,31 @@ export class BackupService {
 			this.err("backup rows could not be reconciled"),
 		);
 		this.forgetDeletedMachines();
+		// A layer a crash or a power cut left in front of a machine's disks. Not waited for: a big merge takes long.
+		void this.recoverOverlays();
 		// The first sweep asks the boxes and looks at every restore that ever ran: the server is ready without it, like with the later ones.
 		void this.sweepScratch().catch(this.err("backup scratch sweep failed"));
 		this.timer = setInterval(() => {
 			void this.sweepScratch().catch(this.err("backup scratch sweep failed"));
+			void this.recoverOverlays();
 		}, SWEEP_MS);
 		this.timer.unref();
-		// A box that was away and is back (the composite says so with a `resync`) is swept for the scratch copies its jobs left.
+		// A box that was away and is back (the composite says so with a `resync`) is swept for the scratch copies its jobs left,
+		// and looked at for the layers that were left behind there.
 		if (isCompositeVm(this.deps.machines.driver))
 			this.unwatch = this.deps.machines.driver.watch((event) => {
-				if (event.type === "resync")
+				if (event.type === "resync") {
 					void this.sweepScratch().catch(
 						this.err("backup scratch sweep failed"),
 					);
+					void this.recoverOverlays({ back: true });
+				}
 			});
 	}
 
 	stop(): void {
 		if (this.timer) clearInterval(this.timer);
+		if (this.retryLayers) clearTimeout(this.retryLayers);
 		this.unwatch?.();
 		this.unwatch = undefined;
 		this.unregister();
@@ -325,6 +402,15 @@ export class BackupService {
 			const view = row.jobId ? this.deps.jobs.get(row.jobId) : null;
 			if (view && !isFinal(view.state)) {
 				this.follow(row.id, row.jobId as string);
+				// job units outlive a restart of neod: the machine stays taken, nothing else may touch its disks meanwhile
+				const release = await this.deps.machines
+					.hold(row.machineName, "backup")
+					.catch(() => null);
+				if (release)
+					holdUntilEnded(this.deps.jobs, row.jobId as string, () => {
+						release();
+						void this.recoverOverlays();
+					});
 				continue;
 			}
 			if (view) this.finish(row.id, view);
@@ -336,6 +422,199 @@ export class BackupService {
 				);
 			}
 		}
+	}
+
+	/**
+	 * Merges the layers a backup that read the disks in place left behind (its job was killed, the host lost power, a box was
+	 * away): every layer whose job is over is merged into the machine's disks, a stopped machine included, and a layer no
+	 * machine uses is removed. Runs at the start, hourly, when a backup fails and when a box is back; this server and every
+	 * box. Never throws. `back`: a computer said `resync`.
+	 */
+	recoverOverlays({ back = false } = {}): Promise<void> {
+		const driver = this.deps.machines.driver;
+		const boxes: BoxId[] = [
+			"local",
+			...(isCompositeVm(driver) ? driver.boxes() : []),
+		];
+		// what was said of a box that was removed goes with it
+		for (const map of [
+			this.unusedLayers,
+			this.keptLayers,
+			this.unreadLayers,
+			this.layersUnknown,
+			this.justBack,
+		])
+			for (const box of [...map.keys()])
+				if (!boxes.includes(box)) map.delete(box);
+		for (const [key, item] of [...this.mergePending])
+			if (!boxes.includes(item.box)) this.mergePending.delete(key);
+		if (back) for (const box of boxes) this.justBack.add(box);
+		return Promise.all(boxes.map((box) => this.recoverOn(box))).then(() => {});
+	}
+
+	private recoverOn(box: BoxId): Promise<void> {
+		const running = this.recovering.get(box);
+		if (running) {
+			running.again = true;
+			return running.run;
+		}
+		const state = { again: false, run: Promise.resolve() };
+		this.recovering.set(box, state);
+		state.run = (async () => {
+			try {
+				do {
+					state.again = false;
+					await this.recoverOnce(box);
+				} while (state.again);
+			} finally {
+				this.recovering.delete(box);
+			}
+		})();
+		return state.run;
+	}
+
+	private async recoverOnce(box: BoxId): Promise<void> {
+		const { machines, jobs } = this.deps;
+		const back = this.justBack.delete(box);
+		try {
+			let unused = this.unusedLayers.get(box);
+			if (!unused) {
+				unused = new Map();
+				this.unusedLayers.set(box, unused);
+			}
+			const out = await recoverBackupOverlays({
+				driver:
+					box === "local"
+						? machines.driver
+						: boxRecovery(vmOn(machines.driver, box), this.boxLabel(box)),
+				jobs,
+				hold: (name) => machines.hold(name, "backup").catch(() => null),
+				log: (message, detail) =>
+					this.deps.onInfo?.(
+						message,
+						box === "local" ? detail : { ...detail, box },
+					),
+				clock: this.deps.clock,
+				unused,
+			});
+			this.keptLayers.set(box, out.kept);
+			this.unreadLayers.set(box, out.unread);
+			this.layersUnknown.delete(box);
+			// a machine that was busy keeps what was said of it; a layer that is gone is no problem any more
+			const still = new Map(
+				out.skipped.flatMap((name) => {
+					const item = this.mergePending.get(onBox(box, name));
+					return item ? [[onBox(box, name), item] as const] : [];
+				}),
+			);
+			for (const { machine, reason } of out.failed)
+				still.set(onBox(box, machine), { box, machine, reason });
+			for (const [key, item] of [...this.mergePending])
+				if (item.box === box) this.mergePending.delete(key);
+			for (const [key, item] of still) this.mergePending.set(key, item);
+			// a computer that just started may not be able to start the unit of a merge yet
+			if (back && out.failed.length > 0) this.lookAgainSoon();
+		} catch (error) {
+			// no look yet: the next one still counts as the first after the `resync`
+			if (back) this.justBack.add(box);
+			// A box that is away is looked at when it is back (`resync`); what was said of a merge there stays. By its link,
+			// not by the error: a box that is there and whose libvirt does not answer says UNAVAILABLE too.
+			if (this.boxAway(box)) {
+				this.layersUnknown.delete(box);
+				return;
+			}
+			this.errDaily(
+				"the layers of earlier backups could not be looked for",
+				box === "local" ? "overlays" : `overlays:${box}`,
+			)(error);
+			this.layersUnknown.set(box, error instanceof Error ? error.message : "?");
+			// a machine may sit on a layer: not left for an hour because libvirt was not up yet
+			this.lookAgainSoon();
+		}
+	}
+
+	/** One more look a minute from now, for every computer; one that is due already stands. */
+	private lookAgainSoon(): void {
+		if (this.retryLayers) return;
+		this.retryLayers = setTimeout(() => {
+			this.retryLayers = undefined;
+			void this.recoverOverlays();
+		}, RETRY_LAYERS_MS);
+		this.retryLayers.unref();
+	}
+
+	/** Whether a box's connection is down now; never true for this server. */
+	private boxAway(box: BoxId): boolean {
+		const driver = this.deps.machines.driver;
+		return box !== "local" && isCompositeVm(driver) && driver.away(box);
+	}
+
+	/** " on box 2" for a box, nothing for this server: what follows a machine or a pool in the owner's words. */
+	private onWhere(box: BoxId): string {
+		return box === "local" ? "" : ` on ${this.boxLabel(box)}`;
+	}
+
+	private keptAttention(): AttentionItem[] {
+		return [...this.keptLayers].flatMap(([box, volumes]) =>
+			volumes.map((volume) => ({
+				id: `vm-backup-layer-kept:${onBox(box, volume)}`,
+				level: "warn" as const,
+				title: `A backup layer no machine uses${this.onWhere(box)} holds data`,
+				// nothing here tells the owner to remove it: it may be the only copy of what was written during a backup
+				detail:
+					`${volume} in the machine pool${this.onWhere(box)} holds what was written during a backup, and no machine uses it. Often it was merged already, but neod cannot tell, so it keeps it. Do not delete it. If something you made while that backup ran is missing, shut down the machine whose disk the file name starts with, so that its disk changes no further, and get help before you do anything with the file`.slice(
+						0,
+						1000,
+					),
+				href: "/backups",
+			})),
+		);
+	}
+
+	private unreadAttention(): AttentionItem[] {
+		return [...this.unreadLayers].flatMap(([box, layers]) =>
+			layers.map(({ volume, machines }) => ({
+				id: `vm-backup-layer-unread:${onBox(box, volume)}`,
+				level: "warn" as const,
+				title: `A backup layer is kept${this.onWhere(box)}: neod cannot read all disk files`,
+				detail:
+					`neod cannot follow the disk files of ${machines.join(", ").slice(0, 300)}${this.onWhere(box)} to their end, so it cannot tell whether ${volume} is in use, and keeps it. Do not delete it. neod looks again every hour, and this warning goes once it can follow those files; a disk file in a folder that is no libvirt storage pool can be the reason. If something you made while that backup ran is missing, shut down the machine whose disk the file name starts with, so that its disk changes no further, and get help before you do anything with the file`.slice(
+						0,
+						1000,
+					),
+				href: "/backups",
+			})),
+		);
+	}
+
+	private lookAttention(): AttentionItem[] {
+		// Judged now, not when the look failed: a call can fail before the connection says that the box is gone.
+		const there = [...this.layersUnknown].filter(([box]) => !this.boxAway(box));
+		return there.map(([box, why]) => ({
+			id:
+				box === "local"
+					? "vm-backup-layers-unknown"
+					: `vm-backup-layers-unknown:${box}`,
+			level: "warn" as const,
+			title: `neod cannot look for backup layers that were left behind${this.onWhere(box)}`,
+			detail:
+				`neod could not ask which machines still run on a backup's working layer. Nothing was changed, and it asks again every minute. If this message stays, restart ${box === "local" ? "the server" : this.boxLabel(box)}. If it is still there after that, this is what is broken: ${why}`.slice(
+					0,
+					500,
+				),
+			href: "/backups",
+		}));
+	}
+
+	private mergeAttention(): AttentionItem[] {
+		return [...this.mergePending].map(([key, { box, machine, reason }]) => ({
+			id: `vm-backup-merge-pending:${key}`,
+			level: "warn" as const,
+			title: `neod could not merge the backup layer of ${machine}${this.onWhere(box)}`,
+			// the item's limit is 1000: a long reason is cut, never the sentence behind it
+			detail: `${reason.replace(/\.$/, "").slice(0, 900)}. ${this.boxAway(box) ? `neod puts it back together when ${this.boxLabel(box).slice(0, 40)} is connected again` : "neod tries again every hour; until then backups of this machine wait"}`,
+			href: "/backups",
+		}));
 	}
 
 	/**
@@ -565,6 +844,52 @@ export class BackupService {
 	 * Starts a backup of a machine now. `held`: the caller holds the machine already (a move that backs it up before it copies it), so this
 	 * run does not take the hold of its own.
 	 */
+	/** The full backup an automatic update takes as its safety copy: it stays 30 days, outside the schedule's rule. */
+	async runBeforeUpdate(input: {
+		name: string;
+	}): Promise<{ backupId: string; jobId: string }> {
+		const started = await this.run(input);
+		const row = this.store.get(started.backupId);
+		if (row)
+			new BackupNotes(this.deps.db).set(
+				row.id,
+				machineItemId(row.machineUuid),
+				{ note: null, keep: "30d" },
+				this.deps.clock(),
+			);
+		return started;
+	}
+
+	/** The clean-up is deleting this backup right now: it can no longer be kept. */
+	isBeingRemoved(backupId: string): boolean {
+		return this.removing.has(backupId);
+	}
+
+	/**
+	 * Plain-folder backups no clean-up reaches: it runs after a backup, on the share that backup went to. That is the
+	 * repository's once backups go there, else the one the machine's schedule names.
+	 */
+	outOfReach(uuid: string): Set<string> {
+		const rows = this.store.byMachine(uuid, 1000);
+		// not looked at since the start: the newest backup says where the last one went
+		const last = this.dest
+			? undefined
+			: rows.find((r) => r.state === "succeeded");
+		const mount =
+			this.dest?.value.kind === "repository"
+				? this.dest.value.mount
+				: last?.format === "restic"
+					? last.mount
+					: this.store.settings(uuid).schedule?.target?.mount;
+		return new Set(
+			mount === undefined
+				? []
+				: rows
+						.filter((r) => r.format !== "restic" && r.mount !== mount)
+						.map((r) => r.id),
+		);
+	}
+
 	async run(
 		input: BackupRunInput,
 		kind: "manual" | "scheduled" = "manual",
@@ -614,6 +939,24 @@ export class BackupService {
 				"Every disk is left out: there is nothing to back up",
 			);
 
+		// A machine that is still on the layer of an earlier backup is refused until that is merged, whatever the backup goes to:
+		// a copy of the layer's file alone would not be the disk, and a second layer on top would leave two.
+		this.refuseLeftover(detail, opts.held === true);
+		// Into the repository a running machine's disks are read where they lie (`stream`); what cannot be is copied the old way.
+		const route = restic
+			? await this.chooseRoute(detail, box, where, included, opts.held === true)
+			: null;
+		const stream = route?.stream === true;
+		// what the machine may write while it is read; the pool is asked for twice that (the layers, and merging them back)
+		const budget = stream
+			? Math.max(
+					MIN_BUDGET,
+					Math.ceil(
+						0.05 * included.reduce((sum, d) => sum + d.capacityBytes, 0),
+					),
+				)
+			: 0;
+
 		const need = included.reduce((sum, d) => sum + d.allocationBytes, 0);
 		// A running machine's disk is copied into the VM pool first and moved to the staging folder after, one disk at a time.
 		// When the staging folder is on the file system of the pool, the staged copies and the pool copy of the largest disk
@@ -624,7 +967,8 @@ export class BackupService {
 				: 0;
 		let stagedWithScratch = false;
 		let machineDir: string | undefined;
-		// A machine of another box is copied in that box's pool (the scratch copy) and staged here: the two never share a file system.
+		// A machine of another box that is copied is copied in that box's pool (the scratch copy) and staged here: the two never
+		// share a file system.
 		if (restic) {
 			// The copy is staged on neo's own disk first (restic reads the staged folder), so that is where the room must be.
 			// Checked before anything is copied, so a refusal leaves no partial copy behind. Without room the backup is refused
@@ -642,8 +986,14 @@ export class BackupService {
 					"neod's staging folder cannot be read",
 				);
 			}
+			if (stream && free < HEAD_ROOM)
+				throw new NeoError(
+					"CONFLICT",
+					`This backup needs about ${gb(HEAD_ROOM)} GiB free in neod's staging folder; ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`,
+				);
 			// Whether the pool says it shares the disk; when it cannot say (the pool is down), assume it does.
 			stagedWithScratch =
+				!stream &&
 				box === "local" &&
 				scratch > 0 &&
 				(await machines.guard.samePool?.(staging).catch(() => true)) === true;
@@ -656,7 +1006,7 @@ export class BackupService {
 				: 0;
 			const staged = need + (stagedWithScratch ? scratch + reserve : 0);
 			// Never an unencrypted copy in its place: a backup that does not fit the repository route is refused, before any copying.
-			if (free < staged)
+			if (!stream && free < staged)
 				throw new NeoError(
 					"CONFLICT",
 					stagedWithScratch
@@ -720,7 +1070,10 @@ export class BackupService {
 			if (detail.state !== "stopped") {
 				// The staged copies share the disk with the pool copy: the pool is asked for both at once, and a request that
 				// arrives meanwhile sees the room as taken.
-				const asked = scratch + (stagedWithScratch ? need : 0);
+				// (a box's unit keeps 1 GiB free on top of what merging needs, and asks for it before it makes the layer)
+				const asked = stream
+					? 2 * budget + (box === "local" ? 0 : GB)
+					: scratch + (stagedWithScratch ? need : 0);
 				try {
 					unscratch = await machines.guard.check({
 						bytes: asked,
@@ -731,11 +1084,13 @@ export class BackupService {
 					if (error instanceof NeoError && error.code === "CONFLICT")
 						throw new NeoError(
 							"CONFLICT",
-							box !== "local"
-								? `Not enough room on ${where} for a consistent copy of the largest disk (${gb(scratch)} GiB needed there); free some space on it and try again. ${error.message}`
-								: stagedWithScratch
-									? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GiB. ${error.message}`
-									: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GiB. ${error.message}`,
+							stream
+								? `This backup needs about ${gb(asked)} GiB free on the disk that holds the VM pool${this.onWhere(box)}, for what ${detail.name} writes while its disks are read (the copy itself needs no room on ${box === "local" ? "this host" : where}). ${error.message}`
+								: box !== "local"
+									? `Not enough room on ${where} for a consistent copy of the largest disk (${gb(scratch)} GiB needed there); free some space on it and try again. ${error.message}`
+									: stagedWithScratch
+										? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GiB. ${error.message}`
+										: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GiB. ${error.message}`,
 						);
 					throw error;
 				}
@@ -748,7 +1103,7 @@ export class BackupService {
 			const job = await jobs.start("vm.backup", {
 				machine: detail.name,
 				uuid: detail.id,
-				...(box === "local" ? {} : { box }),
+				...(box === "local" ? {} : { box, boxName: where }),
 				backupId,
 				kind,
 				...(restic
@@ -766,6 +1121,12 @@ export class BackupService {
 					: null,
 				createdAt,
 				neoVersion: this.deps.neoVersion ?? "unknown",
+				...(stream
+					? {
+							route: "stream" as const,
+							...(detail.state !== "stopped" ? { budgetBytes: budget } : {}),
+						}
+					: {}),
 			});
 			if (restic) await this.givePassword(job.id);
 			this.store.insert({
@@ -790,7 +1151,16 @@ export class BackupService {
 				bytes: null,
 				jobId: job.id,
 				verifiedAt: null,
-				message: null,
+				message:
+					route?.stream === false
+						? copiedBecause(
+								route.why,
+								// a running machine's copy is made on its own computer, a stopped one's is only staged here
+								box !== "local" && detail.state !== "stopped"
+									? where
+									: "this host",
+							)
+						: null,
 				consistent: null,
 				firmwareEncrypted: encryptFirmware,
 			});
@@ -809,6 +1179,9 @@ export class BackupService {
 				);
 				unscratch();
 				release();
+				// A job that read the disks in place and did not get to merge them left its layer: merged now, not in an hour. Looked
+				// at only here, where the job's process is gone and the machine is free again.
+				if (stream) void this.recoverOverlays();
 			});
 			this.follow(backupId, job.id);
 			return { backupId, jobId: job.id };
@@ -817,6 +1190,82 @@ export class BackupService {
 			release();
 			throw error;
 		}
+	}
+
+	/**
+	 * Refuses a machine an earlier backup left on its layer, and starts the merge. `layer`: the driver already said there is
+	 * one; else the machine's disks and the failed merges say.
+	 */
+	private refuseLeftover(
+		detail: MachineDetail,
+		held: boolean,
+		layer = false,
+	): void {
+		const { name } = detail;
+		const box: BoxId = detail.box ?? "local";
+		if (
+			!layer &&
+			!this.mergePending.has(onBox(box, name)) &&
+			!detail.disks.some((d) => d.volume?.includes(BACKUP_LAYER))
+		)
+			return;
+		// the layer of a backup that runs right now is no leftover: that one says "busy"
+		if (!held) this.deps.machines.assertNotBusy(name);
+		void this.recoverOverlays();
+		throw new NeoError(
+			"CONFLICT",
+			`The last backup of ${name}${this.onWhere(box)} left its working layer in place; neod merges it first. Try again in a few minutes`,
+		);
+	}
+
+	/** Whether a backup into the repository reads the disks in place, or why it copies them as before. */
+	private async chooseRoute(
+		detail: MachineDetail,
+		box: BoxId,
+		where: string,
+		included: MachineDetail["disks"],
+		held: boolean,
+	): Promise<{ stream: true } | { stream: false; why: string }> {
+		const { name } = detail;
+		// the driver of the machine's own computer: by the name alone another box's machine of that name could answer
+		const vm = vmOn(this.deps.machines.driver, box);
+		if (detail.state === "stopped") {
+			const odd = included.find(
+				(d) => d.pool !== "neo-vms" || d.format !== "qcow2",
+			);
+			return odd
+				? {
+						stream: false,
+						why: `the disk ${odd.target} of ${name} is not a qcow2 image in neod's machine storage`,
+					}
+				: { stream: true };
+		}
+		const support = await vm.backupSnapshotSupport(
+			name,
+			included.map((d) => d.target),
+		);
+		if (!support.ok) {
+			if (support.leftoverId) this.refuseLeftover(detail, held, true);
+			return {
+				stream: false,
+				why:
+					support.reason === NO_DIRECT_BACKUPS
+						? `neod on ${where} does not know direct backups yet`
+						: support.reason,
+			};
+		}
+		// The frozen file has to be the whole disk. A running machine whose is not can still be copied by libvirt, which follows
+		// what its header names.
+		for (const disk of included) {
+			const why = await diskProblem(
+				vm,
+				disk.volume as string,
+				disk.target,
+				name,
+			);
+			if (why) return { stream: false, why };
+		}
+		return { stream: true };
 	}
 
 	/**
@@ -850,9 +1299,19 @@ export class BackupService {
 			bytes?: number;
 			consistent?: string;
 			firmwareEncrypted?: boolean;
+			parts?: unknown;
 		};
 		const now = this.deps.clock();
 		const isRestic = row.format === "restic";
+		// The snapshots of the disks of a streamed backup: they go into the row, so anything but snapshot ids fails the backup.
+		const parts = partsOf(result.parts);
+		if (
+			view.state === "succeeded" &&
+			(parts === null || (parts && !isRestic))
+		) {
+			this.failRow(backupId, "The backup reported invalid snapshots", false);
+			return;
+		}
 		if (
 			view.state === "succeeded" &&
 			typeof result.dir === "string" &&
@@ -870,6 +1329,7 @@ export class BackupService {
 					? `${split.folder}/${split.machineDir}/${result.dir}`
 					: row.path,
 				...(isRestic ? { snapshotId: result.snapshotId ?? null } : {}),
+				...(parts ? { diskSnapshots: parts } : {}),
 				message: row.message,
 			});
 			const done = this.view(this.store.get(backupId) as typeof row);
@@ -1120,7 +1580,10 @@ export class BackupService {
 		if (restic) {
 			if (restic.row.state === "running")
 				throw new NeoError("CONFLICT", "This backup is still running");
-			await this.deps.restic?.forget([restic.snapshotId], restic.repo);
+			await this.deps.restic?.forget(
+				[restic.snapshotId, ...(restic.row.diskSnapshots ?? [])],
+				restic.repo,
+			);
 			this.store.remove(id);
 			return;
 		}
@@ -1288,6 +1751,26 @@ export class BackupService {
 		return run;
 	}
 
+	/** The rows the clean-up removes (`planCleanup`); none while the notes cannot be read. */
+	private outOfRule<
+		R extends Parameters<typeof machineRowsToRemove>[1][number],
+	>(uuid: string, rows: R[]): R[] {
+		try {
+			const gone = machineRowsToRemove(this.deps.db, rows, {
+				policy: this.store.settings(uuid).retention,
+				zone: this.zone(),
+				now: this.deps.clock(),
+			});
+			return rows.filter((row) => gone.has(row.id));
+		} catch (error) {
+			this.errDaily(
+				"backup retention could not read the notes of backups",
+				uuid,
+			)(error);
+			return [];
+		}
+	}
+
 	/** The same policy for the backups that are snapshots: the ones it does not keep are forgotten (the weekly upkeep prunes). */
 	private async pruneSnapshots(uuid: string): Promise<string[]> {
 		// All of the machine's snapshots, whichever share they are on: the Docker backups' target can move, and the policy is the machine's.
@@ -1304,14 +1787,10 @@ export class BackupService {
 			this.err("backup retention could not look for orphaned snapshots"),
 		);
 		if (!newest || !this.deps.restic) return [];
-		const keep = selectToKeep(
-			rows.map((row) => ({ id: row.id, createdAt: row.startedAt })),
-			this.store.settings(uuid).retention,
-			this.zone(),
-		);
-		const drop = rows.filter((row) => !keep.has(row.id));
-		if (drop.length === 0) return [];
 		const repo = await this.deps.restic.repo();
+		// picked after the waits above: a note or a choice made meanwhile counts
+		const drop = this.outOfRule(uuid, rows);
+		if (drop.length === 0) return [];
 		if (!repo.ok) {
 			this.errDaily(
 				"backup retention could not reach the repository",
@@ -1325,11 +1804,16 @@ export class BackupService {
 			const dir = row.repoDir ?? repo.repoDir;
 			byRepo.set(dir, [...(byRepo.get(dir) ?? []), row]);
 		}
+		// all of them now: a choice for one in the second repository would be answered and lost
+		for (const row of drop) this.removing.add(row.id);
 		const gone: string[] = [];
 		for (const [repoDir, rows] of byRepo) {
 			try {
 				await this.deps.restic.forget(
-					rows.map((row) => row.snapshotId as string),
+					rows.flatMap((row) => [
+						row.snapshotId as string,
+						...(row.diskSnapshots ?? []),
+					]),
 					{ repoDir, image: repo.image },
 				);
 			} catch (error) {
@@ -1345,11 +1829,24 @@ export class BackupService {
 				gone.push(row.id);
 				this.deps.onInfo?.(
 					"backup retention forgot a snapshot the policy no longer keeps",
-					{ machine: uuid, backup: row.id, snapshot: row.snapshotId, repoDir },
+					{
+						machine: uuid,
+						backup: row.id,
+						snapshot: row.snapshotId,
+						...(row.diskSnapshots ? { disks: row.diskSnapshots } : {}),
+						repoDir,
+					},
 				);
-				this.auditForget(uuid, row.id, row.snapshotId as string, "policy");
+				this.auditForget(
+					uuid,
+					row.id,
+					row.snapshotId as string,
+					"policy",
+					row.diskSnapshots ?? [],
+				);
 			}
 		}
+		for (const row of drop) this.removing.delete(row.id);
 		return gone;
 	}
 
@@ -1367,35 +1864,50 @@ export class BackupService {
 		if (!repo.ok) return;
 		const params = { repoDir: repo.repoDir, image: repo.image };
 		const failed: { snapshot: string; backup: string }[] = [];
-		const unowned: string[] = [];
+		const unowned: { snapshot: string; backup: string }[] = [];
 		const listed = await port.snapshots(uuid, params);
 		// read after the listing: a row can be marked lost while restic answers
 		const lost = new Set(readLost(this.deps.db));
+		const backupOf = (tags: string[]) =>
+			tags.find((t) => t.startsWith("backup:"))?.slice("backup:".length);
+		/** The backups that have their head: only those can be restored. */
+		const headed = new Set(
+			listed
+				.filter((s) => s.tags.includes("part:head"))
+				.map((s) => backupOf(s.tags)),
+		);
 		for (const snap of listed) {
 			if (snap.time > this.deps.clock() - ORPHAN_GRACE_MS) continue;
 			if (!snap.tags.includes(vmTag(uuid))) continue;
-			const id = snap.tags
-				.find((t) => t.startsWith("backup:"))
-				?.slice("backup:".length);
+			const id = backupOf(snap.tags);
 			if (!id) continue;
 			const row = this.store.get(id);
+			const found = { snapshot: snap.id, backup: id };
+			// The disk of a backup that failed and never got its head (a crash, a power cut): nothing can restore it.
+			if (
+				row?.state === "failed" &&
+				snap.tags.includes("part:disk") &&
+				!headed.has(id)
+			)
+				failed.push(found);
 			// No row, or a row that a restart or an interrupted job made `failed`: nothing says the snapshot is a leftover (review 8, N3-m1)
-			if (!row || (row.state === "failed" && lost.has(id)))
-				unowned.push(snap.id);
-			else if (row.state === "failed")
-				failed.push({ snapshot: snap.id, backup: id });
+			else if (!row || (row.state === "failed" && lost.has(id)))
+				unowned.push(found);
+			else if (row.state === "failed") failed.push(found);
 		}
 		const before = this.unowned.get(uuid) ?? [];
-		if (unowned.length === 0) this.unowned.delete(uuid);
+		// counted by backup: a streamed one is several snapshots
+		const backups = [...new Set(unowned.map((u) => u.backup))];
+		if (backups.length === 0) this.unowned.delete(uuid);
 		else {
-			this.unowned.set(uuid, unowned);
-			if (unowned.some((id) => !before.includes(id)))
+			this.unowned.set(uuid, backups);
+			if (backups.some((id) => !before.includes(id)))
 				this.deps.onInfo?.(
 					"VM backup snapshots that have no backup row are kept (a rollback or a restored database removed the rows)",
-					{ machine: uuid, snapshots: unowned },
+					{ machine: uuid, snapshots: unowned.map((u) => u.snapshot) },
 				);
 		}
-		if (JSON.stringify(before) !== JSON.stringify(unowned))
+		if (JSON.stringify(before) !== JSON.stringify(backups))
 			this.persistUnowned();
 		if (failed.length === 0) return;
 		await port.forget(
@@ -1424,7 +1936,7 @@ export class BackupService {
 			{
 				id: "vm-backup-snapshots-unowned",
 				level: "warn",
-				title: `${count} VM backup ${one ? "snapshot" : "snapshots"} in the repository ${one ? "has" : "have"} no entry in neod`,
+				title: `${count} VM ${one ? "backup" : "backups"} in the repository ${one ? "has" : "have"} no entry in neod`,
 				detail:
 					`They are kept, nothing was deleted (e.g. after a rollback with the database copy). Machines: ${names.join(", ")}. List them with restic snapshots --tag vm:<machine uuid>.`.slice(
 						0,
@@ -1439,13 +1951,7 @@ export class BackupService {
 		const rows = this.store
 			.succeeded(uuid, mount)
 			.filter((row) => row.format !== "restic" && splitBackupRel(row.path));
-		const policy = this.store.settings(uuid).retention;
-		const keep = selectToKeep(
-			rows.map((row) => ({ id: row.id, createdAt: row.startedAt })),
-			policy,
-			this.zone(),
-		);
-		const drop = rows.filter((row) => !keep.has(row.id));
+		const drop = this.outOfRule(uuid, rows);
 		const newest = rows[0];
 		if (!newest) return [];
 		// Rows are grouped by machine folder (a target folder can change over time).
@@ -1461,6 +1967,8 @@ export class BackupService {
 			const key = machineOf(row);
 			groups.set(key, [...(groups.get(key) ?? []), row]);
 		}
+		// from the pick on: a choice made now would be answered and lost
+		for (const row of drop) this.removing.add(row.id);
 		const running = new Set(this.runningPartials());
 		const removedIds: string[] = [];
 		for (const [rel, victims] of groups) {
@@ -1469,19 +1977,28 @@ export class BackupService {
 				dir = await this.deps.storage.confinedDir(mount as MountName, rel);
 			} catch (error) {
 				this.err("a backup folder could not be reached for retention")(error);
+				for (const row of victims) this.removing.delete(row.id);
 				continue;
 			}
-			const job = await this.deps.jobs.start("vm.backup.prune", {
-				dir,
-				remove: victims.map((row) => splitBackupRel(row.path)?.dir as string),
-				keepPartial: [...running],
-			});
+			const job = await this.deps.jobs
+				.start("vm.backup.prune", {
+					dir,
+					remove: victims.map((row) => splitBackupRel(row.path)?.dir as string),
+					keepPartial: [...running],
+				})
+				.catch((error) => {
+					// no job holds these: the groups already started keep theirs
+					for (const row of drop)
+						if (!removedIds.includes(row.id)) this.removing.delete(row.id);
+					throw error;
+				});
 			const ids = victims.map((row) => row.id);
 			const unwatch = this.deps.jobs.watch(job.id, (view) => {
 				if (!isFinal(view.state)) return;
 				queueMicrotask(() => unwatch());
 				if (view.state === "succeeded")
 					for (const id of ids) this.store.remove(id);
+				for (const id of ids) this.removing.delete(id);
 			});
 			removedIds.push(...ids);
 		}
@@ -1578,6 +2095,10 @@ export class BackupService {
 		return [
 			...this.destinationAttention(now),
 			...this.unownedAttention(),
+			...this.lookAttention(),
+			...this.mergeAttention(),
+			...this.keptAttention(),
+			...this.unreadAttention(),
 			...this.oldDiskAttention(),
 			...this.firmwareAttention(),
 		];
@@ -1845,7 +2366,7 @@ export class BackupService {
 			let release: (() => void) | null = null;
 			if (!running.has(note.machine))
 				release = await machines
-					.hold(note.machine, "restore")
+					.hold(note.machine, "restore", note.box)
 					.catch(() => null);
 			if (!release) {
 				if (shown) notices.set(jobId, shown);
@@ -1930,7 +2451,7 @@ export class BackupService {
 		}
 	}
 
-	/** The machine keeps the state it has: what the restore staged and what it kept are deleted. */
+	/** The machine keeps the state it has: what the restore staged and what it kept go (the helper keeps a copy). */
 	private async letGo(note: FirmwarePending, name: string): Promise<void> {
 		await this.firmwareStep(note, name, "discard");
 		await this.firmwareStep(note, name, "settle");
@@ -1938,7 +2459,7 @@ export class BackupService {
 
 	/**
 	 * The owner's choice on the Home item of a restore whose UEFI and TPM state neo left as it was (N-2): `leave` keeps the machine's
-	 * state as it is and deletes what the restore staged and kept; `back` puts the kept earlier state back (only where it fits the
+	 * state as it is and clears away what the restore staged and kept; `back` puts the kept earlier state back (only where it fits the
 	 * disks the machine is on). Under the machine's hold, like the sweep, and only after the facts were looked at again: a note that
 	 * neo can finish by itself now is finished instead, one that waits for the box or a stop refuses. Afterwards the note, the kept
 	 * copies and the Home item are gone.
@@ -1958,7 +2479,7 @@ export class BackupService {
 		const m = note.machine;
 		if (input.confirmName !== m)
 			throw new NeoError("INVALID", `Type ${m} to confirm`);
-		const release = await this.deps.machines.hold(m, "restore");
+		const release = await this.deps.machines.hold(m, "restore", note.box);
 		try {
 			const outcome = await this.firmwareOutcome(input.jobId, note);
 			if (outcome.kind === "done") {

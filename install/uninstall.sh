@@ -524,6 +524,10 @@ if systemctl is-active --quiet ssh.service; then
 	echo "  sshd (ssh.service): running (stop: systemctl disable --now ssh.service)"
 fi
 echo "  packages tmux and openssh-server (remove: apt-get remove tmux openssh-server)"
+if [ -d /var/lib/libvirt/neo-firmware ]; then
+	echo "  the UEFI and TPM files neod kept aside, in /var/lib/libvirt/neo-firmware (TPM keys): they stay. Remove the folder by hand"
+	echo "    when no machine needs them any more (docs/second-box.md says how to put one back)."
+fi
 echo "  libvirt, QEMU and swtpm, the pools $NEO_POOL_VMS ($NEO_POOL_VMS_DIR) and $NEO_POOL_ISO ($NEO_POOL_ISO_DIR) with their volumes, and all VMs: they stay."
 echo "    neo remains in the groups libvirt and libvirt-qemu until the user is deleted. To remove the VMs' storage by hand:"
 echo "    virsh -c qemu:///system pool-destroy $NEO_POOL_VMS; virsh -c qemu:///system pool-undefine $NEO_POOL_VMS (same for $NEO_POOL_ISO), then delete the directories"

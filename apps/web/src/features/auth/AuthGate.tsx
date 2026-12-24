@@ -9,7 +9,8 @@ import { isLoggedOut, meQueryKey, setCsrfToken } from "@/lib/session";
 import { onSignedOut, setCover } from "@/lib/signed-out";
 import { type FeatureId, reconnectLive, trpcClient } from "@/lib/trpc";
 import { Splash } from "./AuthScreen";
-import { LockScreen } from "./LockScreen";
+import { Cover, LockScreen } from "./LockScreen";
+import { forgetLogOut } from "./logout";
 import { useCoverGuards } from "./useCoverGuards";
 
 /** `auth.me`: the session of this page (null: nobody), and the CSRF token it comes with. */
@@ -147,6 +148,10 @@ export function AuthGate({
 		return () => setCover(null);
 	}, [covered, signedOut]);
 	useCoverGuards(covered);
+	// With a session again, an earlier log out no longer keeps the sign-in from asking for the passkey by itself.
+	useEffect(() => {
+		if (me.data) forgetLogOut();
+	}, [me.data]);
 	// A visitor without a session, or the owner who logged out here, goes to /login.
 	const toLogin = signedOut && (!shown.current || isLoggedOut());
 
@@ -201,15 +206,9 @@ export function AuthGate({
 				/>
 			) : restoring ? (
 				// Opaque: nothing of the restored desktop shows until the session is confirmed.
-				<div
-					role="dialog"
-					aria-modal="true"
-					aria-label="Checking the session"
-					className="auth-overlay"
-					tabIndex={-1}
-				>
+				<Cover label="Checking the session">
 					<Splash />
-				</div>
+				</Cover>
 			) : null}
 		</>
 	);

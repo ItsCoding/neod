@@ -29,6 +29,7 @@ import { isoRouter } from "./iso.js";
 import { jobsRouter } from "./jobs.js";
 import { knownHostsRouter } from "./knownHosts.js";
 import { lanRouter } from "./lan.js";
+import { lookRouter } from "./look.js";
 import { machinesRouter } from "./machines.js";
 import { maintenanceRouter } from "./maintenance.js";
 import { mediaRouter } from "./media.js";
@@ -84,6 +85,7 @@ export const appRouter = router({
 	jobs: jobsRouter,
 	knownHosts: knownHostsRouter,
 	lan: lanRouter,
+	look: lookRouter,
 	machines: machinesRouter,
 	maintenance: maintenanceRouter,
 	media: mediaRouter,

@@ -12,7 +12,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NeoError } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { job, stack, stackRevision } from "../db/schema.js";
 import { sha256Hex } from "./compose-file.js";
 import { seedMockStacks } from "./mock-seed.js";
 import {
@@ -751,5 +753,72 @@ describe("stack files (status, diff, restore plan)", () => {
 		await expect(
 			h.service.filesRestorePlan({ name: "old", rev: 9 }),
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
+	});
+});
+
+describe("rows of an older neod that spell a password", () => {
+	const OLD = 'volume_mount|(project)|a:{"o":"password=Zq7","type":"cifs"}';
+
+	test("are rewritten in the database when neod starts, once and for good", async () => {
+		await h.service.create(inlineInput("old"));
+		const id = h.service.store.byName("old")?.id as string;
+		h.db
+			.update(stack)
+			.set({
+				approval: {
+					commit: null,
+					risks: ["volume_mount"],
+					details: [OLD],
+					allowed: [OLD],
+					token: "t1",
+					at: 1,
+				},
+			})
+			.where(eq(stack.id, id))
+			.run();
+		h.db
+			.insert(stackRevision)
+			.values({
+				stackId: id,
+				rev: 1,
+				at: 1,
+				trigger: "manual",
+				composeText: SIMPLE_COMPOSE,
+				composeSha256: sha256Hex(SIMPLE_COMPOSE),
+				envPlain: {},
+				secretKeys: [],
+				images: [],
+				risks: [OLD],
+				lanAccess: false,
+				result: "succeeded",
+			})
+			.run();
+		h.db
+			.insert(job)
+			.values({
+				id: "job-old",
+				kind: "stack.deploy",
+				state: "succeeded",
+				createdAt: 1,
+				updatedAt: 1,
+				target: "old",
+				result: { rev: 1, riskKeys: [OLD] },
+			})
+			.run();
+		const stored = () =>
+			JSON.stringify([
+				h.db.select().from(stack).all(),
+				h.db.select().from(stackRevision).all(),
+				h.db.select().from(job).all(),
+			]);
+
+		await h.service.start();
+		expect(stored()).not.toContain("Zq7");
+		const once = stored();
+		// the token was a hash over the spelled keys: the revision is looked at again
+		expect(h.service.store.byName("old")?.approval?.token).toBe("review-again");
+
+		h.service.store.scrubStoredKeys();
+		expect(stored()).toBe(once);
 	});
 });

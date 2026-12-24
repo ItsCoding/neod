@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CopyField, Field, Input, Select } from "@/components/ui/fields";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { takeoutKey, useTakeoutCall } from "./queries";
 
 /**
@@ -42,6 +43,7 @@ export function ImmichConnect({ view }: { view: TakeoutView }) {
 	const [container, setContainer] = useState("");
 	const [port, setPort] = useState("2283");
 	const [key, setKey] = useState("");
+	useKeepMounted(key !== "");
 	const own = view.immich.source === "takeout";
 	const targets = useQuery({
 		queryKey: [...takeoutKey, "immich-targets"],

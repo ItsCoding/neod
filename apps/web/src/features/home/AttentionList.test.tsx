@@ -1,12 +1,39 @@
 import type { AttentionItem } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { AttentionPills } from "./AttentionCard";
 import { AttentionList } from "./AttentionList";
 
-vi.mock("@/lib/trpc", () => ({ trpcClient: {} }));
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		machines: {
+			moveSettlePlan: {
+				query: async () => ({
+					name: "mv-1",
+					facts: ["box 2: mv-1 is defined here (stopped)."],
+					choices: [
+						{
+							id: "keep-copy",
+							label: "Settle this move",
+							will: "The copy on box 2 is the machine.",
+						},
+					],
+					warning: null,
+					refused: null,
+					seen: "0123456789abcdef",
+					away: [],
+				}),
+			},
+			moveSettle: { mutate: async () => ({ message: "Settled for good." }) },
+		},
+	},
+}));
+vi.mock("@/features/auth/ConfirmDialog", () => ({
+	useRetryAfterConfirm: () => (run: () => Promise<unknown>) => run(),
+}));
 
 // The dialog itself is tested with Settings > Updates; here only that the button opens it.
 vi.mock("@/features/settings/updates/RebootDialog", () => ({
@@ -184,20 +211,50 @@ describe("AttentionList", () => {
 		expect(within(row).getByRole("link", { name: /Open/ })).toBeTruthy();
 	});
 
-	it("a move that cannot finish by itself is the server's text and Open, with no button that settles it", () => {
-		const stuck: AttentionItem = {
-			id: "machine-move:11111111-2222-4333-8444-555555555555",
-			level: "warn",
-			title: "The move of mv-1 is not finished",
-			detail: "A box is away.",
-			href: "/machines",
-			action: "settle-move",
-		};
+	const stuck: AttentionItem = {
+		id: "machine-move:11111111-2222-4333-8444-555555555555",
+		level: "warn",
+		title: "The move of mv-1 is not finished",
+		detail: "A box is away.",
+		href: "/machines",
+		action: "settle-move",
+	};
+
+	it("a move that cannot finish by itself is the server's text, Open, and the button that settles it", () => {
 		render(<AttentionList items={[stuck]} />);
 		expect(screen.getByText("The move of mv-1 is not finished")).toBeTruthy();
 		expect(screen.getByText("A box is away.")).toBeTruthy();
 		expect(screen.getByRole("link", { name: /Open/ })).toBeTruthy();
+		const button = screen.getByRole("button", { name: "Settle this move…" });
+		expect(button.className).not.toMatch(/danger/);
+	});
+
+	it("a notice without the action has no such button", () => {
+		render(<AttentionList items={[{ ...stuck, action: undefined }]} />);
 		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("the dialog stays and says what was done, although settling takes the notice away", async () => {
+		const user = userEvent.setup();
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		const list = (items: AttentionItem[]) => (
+			<QueryClientProvider client={client}>
+				<AttentionList items={items} />
+			</QueryClientProvider>
+		);
+		const view = render(list([stuck]));
+		await user.click(screen.getByRole("button", { name: "Settle this move…" }));
+		await screen.findByText("The copy on box 2 is the machine.");
+		await user.click(screen.getByRole("button", { name: "Settle this move" }));
+		expect(await screen.findByText("Settled for good.")).toBeTruthy();
+		view.rerender(list([]));
+		expect(screen.getByText("Settled for good.")).toBeTruthy();
+		// (the last one is the footer's; the first is the dialog's cross)
+		const close = screen.getAllByRole("button", { name: "Close" });
+		await user.click(close[close.length - 1] as HTMLElement);
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("an item without a link has no Open button", () => {
@@ -214,5 +271,96 @@ describe("AttentionList", () => {
 		const { container } = render(<AttentionList items={[error, ...many(4)]} />);
 		const results = await axe(container);
 		expect(results.violations.map((v) => v.id)).toEqual([]);
+	});
+});
+
+// A text can carry the commands of a way out, and "do not delete it": the one line of a row cuts both
+describe("AttentionList with a text that does not fit", () => {
+	const SUDO = "sudo virsh -c qemu:///system";
+	const commit = `${SUDO} blockcommit web vda --shallow --active --pivot --wait`;
+	const forget = `${SUDO} snapshot-delete web NAME --metadata`;
+	const commands: AttentionItem = {
+		...warn,
+		id: "vm-backup-merge-pending:web",
+		title: "neod could not merge the backup layer of web",
+		detail: `A file of your own sits on a backup layer. Merge it with "${commit}", then drop the snapshot with "${forget}". neod then merges its layer`,
+	};
+	const kept: AttentionItem = {
+		...warn,
+		id: "vm-backup-layer-kept:x",
+		detail: "The file holds what was written. Do not delete it.",
+	};
+	const details = () => screen.queryByRole("button", { name: /^Details of/ });
+	/** jsdom lays nothing out: the line says it is wider, or taller, than its room. */
+	const cut = (side: "scrollWidth" | "scrollHeight") =>
+		vi.spyOn(Element.prototype, side, "get").mockReturnValue(500);
+	afterEach(() => vi.restoreAllMocks());
+
+	it("leaves an item that fits as it was: no button", () => {
+		render(<AttentionList items={[error, warn, kept]} />);
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	// a wide window cuts the line with an ellipsis, a narrow one after its first line
+	it.each(["scrollWidth", "scrollHeight"] as const)(
+		"opens a cut item in place (%s)",
+		async (side) => {
+			cut(side);
+			const user = userEvent.setup();
+			const { container } = render(<AttentionList items={[kept]} />);
+			const button = details() as HTMLElement;
+			expect(button.getAttribute("aria-expanded")).toBe("false");
+			button.focus();
+			await user.keyboard("{Enter}");
+			expect(button.getAttribute("aria-expanded")).toBe("true");
+			const text = document.getElementById(
+				button.getAttribute("aria-controls") as string,
+			);
+			expect(text?.textContent).toBe(kept.detail);
+			expect(container.querySelector(".hm-at.is-open")).not.toBeNull();
+			// the link over the row would take every click meant for the text
+			expect(container.querySelector(".hm-at-hit")).toBeNull();
+			expect(screen.getByRole("link", { name: /Open/ })).toBeTruthy();
+			await user.click(button);
+			expect(button.getAttribute("aria-expanded")).toBe("false");
+			expect(container.querySelector(".hm-at-hit")).not.toBeNull();
+		},
+	);
+
+	it("puts each command on a line of its own, and copies it without the prose", async () => {
+		const user = userEvent.setup();
+		const { container } = render(<AttentionList items={[commands]} />);
+		await user.click(details() as HTMLElement);
+		expect(
+			[...container.querySelectorAll("code")].map((c) => c.textContent),
+		).toEqual([commit, forget]);
+		expect(
+			[...container.querySelectorAll(".hm-am > span:not(.hm-cmd)")].map(
+				(s) => s.textContent,
+			),
+		).toEqual([
+			"A file of your own sits on a backup layer. Merge it with ",
+			"then drop the snapshot with ",
+			"neod then merges its layer",
+		]);
+		await user.click(screen.getByRole("button", { name: `Copy ${forget}` }));
+		expect(await navigator.clipboard.readText()).toBe(forget);
+		// the button's name stays, so the copy is said aloud beside it
+		expect(screen.getAllByRole("status").map((s) => s.textContent)).toContain(
+			"Copied",
+		);
+		const results = await axe(container);
+		expect(results.violations.map((v) => v.id)).toEqual([]);
+	});
+
+	it("selects the command where the page has no clipboard (plain http)", async () => {
+		const user = userEvent.setup();
+		render(<AttentionList items={[commands]} />);
+		await user.click(details() as HTMLElement);
+		vi.spyOn(navigator, "clipboard", "get").mockReturnValue(
+			undefined as unknown as Clipboard,
+		);
+		await user.click(screen.getByRole("button", { name: `Copy ${commit}` }));
+		expect(window.getSelection()?.toString()).toBe(commit);
 	});
 });

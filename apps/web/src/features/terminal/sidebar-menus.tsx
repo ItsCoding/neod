@@ -20,7 +20,7 @@ import type { MenuItem } from "@/components/ui/menu";
 import { filesAddress, filesRemoteHref } from "@/features/files/href";
 import { trpcClient } from "@/lib/trpc";
 import { currentDevice } from "./device";
-import { FILES_LATER, filesAccess } from "./files-access";
+import { filesAccess } from "./files-access";
 import { targetsKey, useSessionList } from "./queries";
 import { serverEntries, useTestServer } from "./servers/actions";
 import { useServers } from "./servers/queries";
@@ -144,17 +144,17 @@ function PlaceMenu({
 			href: win.href(`/terminal/new?target=${encodeURIComponent(target)}`),
 			disabled: !startable,
 		},
-		// servers get their files with the next update: said, not hidden, as their pages do
-		...(files.available || files.text === FILES_LATER
+		...(files.available
 			? [
 					{
 						label: "Files",
 						icon: "folder",
-						disabled: !files.available,
 						href:
 							target === "host"
 								? filesAddress({})
-								: filesRemoteHref(target, undefined),
+								: isServerTarget(target)
+									? filesAddress({ server: target })
+									: filesRemoteHref(target, undefined),
 					} satisfies MenuItem,
 				]
 			: []),

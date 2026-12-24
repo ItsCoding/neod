@@ -192,6 +192,22 @@ describe("autoUpdate router", () => {
 			});
 		});
 
+		test("an unnamed volume is listed by its place; the names Docker gave it stay on the server", async () => {
+			const unnamed = {
+				id: "volume:unnamed-0123456789abcdef",
+				label: "web · /data",
+				backupable: true,
+				inSelection: true,
+			};
+			backups = {
+				ready: () => ({ ok: true }),
+				mountsOf: async () => [{ ...unnamed, volumes: ["a".repeat(64)] }],
+			};
+			const c = caller();
+			const itemId = (await c.autoUpdate.items()).items[0]?.id as string;
+			expect((await c.autoUpdate.mounts({ itemId })).mounts).toEqual([unnamed]);
+		});
+
 		test("a backup that could not start says why, and the mounts are still listed", async () => {
 			backups = {
 				ready: () => ({ ok: false, reason: "No backup target is set up" }),

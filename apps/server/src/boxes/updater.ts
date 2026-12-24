@@ -49,6 +49,9 @@ export interface UpdateSource {
 	signature: string;
 }
 
+/** What a job does with a machine of a box that must not lose it half way. */
+export type MachineWork = "backup" | "restore" | "move";
+
 export interface BoxUpdaterDeps {
 	/** The release this server runs. */
 	release: string;
@@ -62,6 +65,8 @@ export interface BoxUpdaterDeps {
 	ownUpdateRunning?(): Promise<boolean>;
 	/** A job of an app works on the box now: its release is not switched meanwhile. */
 	appsBusy?(id: string): boolean;
+	/** A job works on a machine of the box now (see `MachineWork`): its release is not switched meanwhile either. */
+	machineWork?(id: string): MachineWork | null;
 	/** How long a build that is not there yet is waited for while the own update runs (default 10 minutes). */
 	sourceWaitMs?: number;
 	/** Something changed that the lists show. */
@@ -195,14 +200,16 @@ export class BoxUpdater {
 		const items: AttentionItem[] = [];
 		for (const [id, entry] of this.entries) {
 			const name = this.d.name(id);
-			if (entry.overdue)
+			if (entry.overdue) {
+				const work = this.d.machineWork?.(id);
 				items.push({
 					id: `box-update-waits:${id}`,
 					level: "warn",
-					title: `Update of ${name} waits for a deploy`,
-					detail: `A deploy or another change of an app still runs on ${name} after half an hour. The update starts when it is done; to update now, cancel the job.`,
+					title: `Update of ${name} waits for ${work ? `a machine's ${work}` : "a deploy"}`,
+					detail: `${work ? `A machine's ${work}` : "A deploy or another change of an app"} still runs on ${name} after half an hour. The update starts when it is done; to update now, cancel the job.`,
 					href: "/settings/boxes",
 				});
+			}
 			if (entry.state.step !== "failed") continue;
 			items.push({
 				id: `box-update:${id}`,
@@ -327,7 +334,8 @@ export class BoxUpdater {
 	}
 
 	/**
-	 * Waits while a job of an app works on the box: no release is switched under a running `compose up`. This server's jobs
+	 * Waits while a job of an app works on the box: no release is switched under a running `compose up`. A backup, a restore
+	 * or a move of a machine there is waited for the same way (the box would refuse the rest of it). This server's jobs
 	 * are asked, not the box: every `neo-job-*` unit was started by one, which ends only on the box's word, and an agent of
 	 * an older release ends the session on a question it does not know. The box takes no new one meanwhile (it is on another
 	 * release). This server's own update does not wait: its units and the follower survive a restart.
@@ -339,12 +347,20 @@ export class BoxUpdater {
 	): Promise<void> {
 		const name = this.d.name(id);
 		const told = this.now() + UNITS_TOLD_MS;
-		while (this.d.appsBusy?.(id)) {
+		for (;;) {
+			const work = this.d.machineWork?.(id);
+			if (!work && !this.d.appsBusy?.(id)) break;
 			if (!entry.overdue && this.now() >= told) {
 				entry.overdue = true;
 				this.d.onChange();
 			}
-			this.set(entry, "sending", `Waiting for a deploy on ${name} to finish`);
+			this.set(
+				entry,
+				"sending",
+				work
+					? `Waiting for a deploy or a machine's ${work} on ${name} to finish`
+					: `Waiting for a deploy on ${name} to finish`,
+			);
 			await sleep(this.pollMs, signal);
 		}
 		if (entry.overdue) {

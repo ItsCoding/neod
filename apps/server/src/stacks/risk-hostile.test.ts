@@ -8,10 +8,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ComposeModel } from "@neo/host";
+import { RISK_MORE, riskDetail } from "@neo/shared";
 import { afterAll, describe, expect, test } from "vitest";
+import { composeRefs } from "./compose-refs.js";
 import {
 	footprintOf,
-	outsideReferences,
 	refusedPaths,
 	riskFlags,
 	unresolvedExternal,
@@ -30,6 +31,16 @@ const volume = (opts: Record<string, string>, extra = {}) =>
 		{ volumes: [{ type: "volume", source: "v", target: "/v" }] },
 		{ volumes: { v: { driver: "local", driver_opts: opts, ...extra } } },
 	);
+
+/** What the files of a stack name, judged without looking whether they are there. */
+const refsOf = (read: (path: string) => string | null) =>
+	composeRefs({
+		composeFile: `${DIR}/compose.yaml`,
+		base: DIR,
+		projectDir: DIR,
+		read,
+		refusal: () => null,
+	}).issues;
 
 describe("top-level volumes are bind mounts by another name (C-1)", () => {
 	test("device /run with o=bind hands out the Docker socket", () => {
@@ -651,7 +662,7 @@ describe("a container can swap a bind source for a link between two starts (G1-2
 		expect(flags[0]).toMatchObject({
 			code: "bind_outside_roots",
 			service: "a",
-			detail: `nested:${DIR}/w>${DIR}/w/x`,
+			detail: writes(`nested:${DIR}/w>${DIR}/w/x`),
 		});
 	});
 
@@ -992,7 +1003,7 @@ describe("smaller holes of the second review (G1-2 minors)", () => {
 			},
 		);
 		const flags = riskFlags(m, DIR).filter((f) => f.detail.includes("label:"));
-		expect(flags.map((f) => f.detail).sort()).toEqual([
+		expect(flags.map((f) => f.detail.split(RISK_MORE)[0]).sort()).toEqual([
 			"label:dev.neo.stack",
 			"n:label:dev.neo.nas",
 			"v:label:dev.neo.managed",
@@ -1004,9 +1015,7 @@ describe("smaller holes of the second review (G1-2 minors)", () => {
 		const files = (map: Record<string, string>) => (path: string) =>
 			map[path] ?? null;
 		const run = (map: Record<string, string>) =>
-			outsideReferences(`${DIR}/compose.yaml`, DIR, DIR, files(map)).map(
-				(i) => `${i.code}`,
-			);
+			refsOf(files(map)).map((i) => `${i.code}`);
 
 		test("an include of another stack's secrets file as env_file", () => {
 			expect(
@@ -1026,9 +1035,16 @@ describe("smaller holes of the second review (G1-2 minors)", () => {
 			expect(
 				run({
 					[`${DIR}/compose.yaml`]:
-						"services:\n  a:\n    extends:\n      file: /var/lib/neo/stacks/abc/override.yaml\n      service: a\n",
+						"services:\n  a:\n    extends:\n      file: ../../../var/lib/neo/stacks/abc/override.yaml\n      service: a\n",
 				}),
 			).toEqual(["refused-path"]);
+			// (in full: not one of the forms neod takes)
+			expect(
+				run({
+					[`${DIR}/compose.yaml`]:
+						"services:\n  a:\n    extends:\n      file: /var/lib/neo/stacks/abc/override.yaml\n      service: a\n",
+				}),
+			).toEqual(["env-file"]);
 			expect(
 				run({
 					[`${DIR}/compose.yaml`]: "include:\n  - sub/inc.yaml\n",
@@ -1085,7 +1101,7 @@ describe("volumes that are binds hold paths too (G1-3 C-4)", () => {
 		expect(flags).toHaveLength(1);
 		expect(flags[0]).toMatchObject({
 			service: "a",
-			detail: `nested:${DIR}/w>${DIR}/w/x`,
+			detail: writes(`nested:${DIR}/w>${DIR}/w/x`),
 		});
 	});
 
@@ -1195,7 +1211,7 @@ describe("what is deployed holds paths too (G1-3 I-9)", () => {
 		const flags = cross(mine("/srv/shared/x"), [fp]);
 		expect(flags).toHaveLength(1);
 		expect(flags[0]?.detail).toBe(
-			"cross:the stack holder:/srv/shared>/srv/shared/x",
+			writes("cross:the stack holder:/srv/shared>/srv/shared/x"),
 		);
 	});
 
@@ -1299,9 +1315,9 @@ describe("smaller holes of the third review (G1-3 minors)", () => {
 
 	test("M-6: an include path that holds a variable is refused, not skipped", () => {
 		const run = (text: string) =>
-			outsideReferences(`${DIR}/compose.yaml`, DIR, DIR, (p) =>
-				p === `${DIR}/compose.yaml` ? text : null,
-			).map((i) => `${i.code}`);
+			refsOf((p) => (p === `${DIR}/compose.yaml` ? text : null)).map(
+				(i) => `${i.code}`,
+			);
 		expect(run("include:\n  - ${WHERE}/x.yaml\n")).toEqual(["env-file"]);
 		expect(
 			run(
@@ -1332,7 +1348,9 @@ describe("the owner's panel mounts are paths nobody may swap (G1-4 I-12)", () =>
 			{ service: "app", source: "/srv/media/library", readOnly: false },
 		]);
 		expect(flags).toHaveLength(1);
-		expect(flags[0]?.detail).toBe("nested:/srv/media>/srv/media/library");
+		expect(flags[0]?.detail).toBe(
+			writes("nested:/srv/media>/srv/media/library"),
+		);
 		// without the panel mount the same file raises nothing
 		expect(nestedFlags(m, [])).toEqual([]);
 	});
@@ -1394,7 +1412,7 @@ describe("the owner's panel mounts are paths nobody may swap (G1-4 I-12)", () =>
 		} as unknown as ComposeModel;
 		expect(
 			riskFlags(m, DIR).filter(
-				(f) => f.detail === "nested:/srv/up>/srv/up/deeper",
+				(f) => f.detail === writes("nested:/srv/up>/srv/up/deeper"),
 			),
 		).toHaveLength(1);
 	});
@@ -1409,7 +1427,7 @@ describe("the owner's panel mounts are paths nobody may swap (G1-4 I-12)", () =>
 			{ service: "app", source: join(media, "library"), readOnly: false },
 		]);
 		expect(flags.map((f) => f.detail)).toContain(
-			`nested:${media}>${join(media, "library")}`,
+			writes(`nested:${media}>${join(media, "library")}`),
 		);
 	});
 
@@ -1432,6 +1450,11 @@ describe("the owner's panel mounts are paths nobody may swap (G1-4 I-12)", () =>
 		expect(flags).toHaveLength(1);
 	});
 });
+
+/** The detail of a finding about a path a service can write to. */
+function writes(value: string): string {
+	return riskDetail(value, { level: "write" });
+}
 
 const cleanup: string[] = [];
 afterAll(() => {

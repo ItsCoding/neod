@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readFileSync,
 	rmSync,
@@ -10,9 +11,10 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { STACK_FILES } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { audit, stackMount } from "../db/schema.js";
 import { StackFiles } from "./files-snapshot.js";
+import { noteRollback } from "./rollback-files.js";
 import type { StackRow } from "./store.js";
 import {
 	inlineInput,
@@ -327,6 +329,486 @@ describe("a rollback restores the files", () => {
 		expect(
 			revision(row, back.rev)?.filesChanged?.entries.map((e) => e.path),
 		).toEqual(["added-later.txt", "app.txt"]);
+	});
+
+	// I-8: until the old revision runs, the folder only borrows its files.
+	describe("that does not get its containers running", () => {
+		const R2 = `${WITH_DATA}# r2\n`;
+		async function twoModels(name: string) {
+			const row = await twoRevisions(name);
+			const current = await h.service.composeGet(name);
+			await h.service.composeSave({
+				name,
+				text: R2,
+				baseSha256: current.sha256,
+			});
+			await deploy(name);
+			return row;
+		}
+		const asBefore = (row: StackRow) => {
+			expect(text(row, "app.txt")).toBe("version two, longer");
+			expect(text(row, "added-later.txt")).toBe("only in r2");
+			expect(text(row, "compose.yaml")).toBe(R2);
+		};
+		/** A put-back writes one file after the other: wait until all of them are there. */
+		const filesBack = (row: StackRow) =>
+			vi.waitFor(() => asBefore(row), { timeout: 10_000, interval: 20 });
+
+		/** A folder where the restore took a file away: the file cannot come back. */
+		const inTheWay = (row: StackRow) =>
+			put(row, "added-later.txt/x", "in the way");
+		const link = (row: StackRow) => {
+			const target = join(h.dirs.base, "elsewhere.txt");
+			writeFileSync(target, "not of this stack");
+			rmSync(join(dirOf(row), "compose.yaml"));
+			symlinkSync(target, join(dirOf(row), "compose.yaml"));
+		};
+		const pipe = (row: StackRow) => {
+			rmSync(join(dirOf(row), "compose.yaml"));
+			execFileSync("mkfifo", [join(dirOf(row), "compose.yaml")]);
+		};
+
+		test.each([
+			["a link", link],
+			["a pipe", pipe],
+		])("puts back no compose.yaml that was %s", async (_what, replace) => {
+			const row = await twoModels("notplain");
+			replace(row);
+			h.host.docker.compose.up = async () => {
+				throw new Error("no");
+			};
+			const back = await rollback("notplain", 1);
+			expect(revision(row, back.rev)?.result).toBe("failed");
+			expect(lstatSync(join(dirOf(row), "compose.yaml")).isFile()).toBe(true);
+			expect(text(row, "compose.yaml")).toBe(WITH_DATA);
+			expect(text(row, "app.txt")).toBe("version two, longer");
+			expect(jobLog(revision(row, back.rev)?.jobId as string)).toContain(
+				"compose.yaml in the stack's folder is not a plain file: the rollback replaces it and cannot put it back",
+			);
+		});
+
+		test.each([
+			["a link", link],
+			["a pipe", pipe],
+		])(
+			"leaves %s that took the place of compose.yaml meanwhile",
+			async (_what, replace) => {
+				const row = await twoModels("swapped");
+				h.host.docker.compose.up = async () => {
+					replace(row);
+					throw new Error("no");
+				};
+				await rollback("swapped", 1);
+				expect(lstatSync(join(dirOf(row), "compose.yaml")).isFile()).toBe(
+					false,
+				);
+				expect(text(row, "app.txt")).toBe("version two, longer");
+			},
+		);
+
+		test("says on the revision that the files could not be put back, and tries again at the next deploy", async () => {
+			const row = await twoModels("stuck");
+			const up = h.host.docker.compose.up;
+			h.host.docker.compose.up = async () => {
+				inTheWay(row);
+				throw new Error("a service did not become healthy");
+			};
+			const back = await rollback("stuck", 1);
+			const note = revision(row, back.rev)?.note;
+			expect(note).toContain("did not become healthy");
+			expect(note).toContain("could not be put back");
+			expect(h.jobs.get(back.jobId)?.message).toContain(
+				"could not be put back",
+			);
+			// once, however often it is tried
+			await restarted();
+			expect(revision(row, back.rev)?.note).toBe(note);
+			rmSync(join(dirOf(row), "added-later.txt"), { recursive: true });
+			h.host.docker.compose.up = up;
+			await deploy("stuck");
+			asBefore(row);
+		});
+		test("leaves the files and compose.yaml as they were when the start fails", async () => {
+			const row = await twoModels("undone");
+			h.host.docker.compose.up = async () => {
+				throw new Error("a service did not become healthy");
+			};
+			const back = await rollback("undone", 1);
+			expect(revision(row, back.rev)?.result).toBe("failed");
+			asBefore(row);
+			expect(jobLog(revision(row, back.rev)?.jobId as string)).toContain(
+				"The files in the stack's folder are put back as they were",
+			);
+		});
+
+		test("keeps what the owner changed in the meantime", async () => {
+			const row = await twoModels("edited");
+			h.host.docker.compose.up = async () => {
+				put(row, "app.txt", "the owner's");
+				put(row, "compose.yaml", "services: {} # the owner's\n");
+				throw new Error("no");
+			};
+			await rollback("edited", 1);
+			expect(text(row, "app.txt")).toBe("the owner's");
+			expect(text(row, "compose.yaml")).toBe("services: {} # the owner's\n");
+			expect(text(row, "added-later.txt")).toBe("only in r2");
+		});
+
+		test("keeps the old files when containers were already made from them", async () => {
+			const row = await twoModels("made");
+			const docker = h.host.docker;
+			const real = docker.containers.bind(docker);
+			docker.compose.up = async () => {
+				docker.containers = async (o) => {
+					const all = await real(o);
+					return [
+						...all,
+						{ ...(all[0] as never as object), id: "new" } as never,
+					];
+				};
+				throw new Error("no");
+			};
+			await rollback("made", 1);
+			expect(text(row, "app.txt")).toBe("version one");
+		});
+
+		test("puts them back when its job was killed", async () => {
+			await h.close();
+			h = stackHarness({ runner: { delayMs: 0 } });
+			await h.jobs.startup();
+			const row = await twoModels("killed");
+			h.host.docker.compose.up = () => new Promise<void>(() => {});
+			const back = await h.service.rollback({
+				name: "killed",
+				rev: 1,
+				opId: opId(),
+			});
+			await waitFor(
+				() => text(row, "app.txt") === "version one",
+				"the restore",
+			);
+			(h.runner as unknown as { kill(id: string): void }).kill(back.jobId);
+			await over(back.jobId);
+			await filesBack(row);
+		});
+
+		test("keeps them when its job was killed after containers were made", async () => {
+			await h.close();
+			h = stackHarness({ runner: { delayMs: 0 } });
+			await h.jobs.startup();
+			const row = await twoModels("late");
+			const docker = h.host.docker;
+			const real = docker.containers.bind(docker);
+			let waiting = false;
+			docker.compose.up = () => {
+				docker.containers = async (o) => {
+					const all = await real(o);
+					return [...all, { ...(all[0] as object), id: "new" } as never];
+				};
+				waiting = true;
+				return new Promise<void>(() => {});
+			};
+			const back = await h.service.rollback({
+				name: "late",
+				rev: 1,
+				opId: opId(),
+			});
+			await waitFor(() => waiting, "the containers");
+			(h.runner as unknown as { kill(id: string): void }).kill(back.jobId);
+			await over(back.jobId);
+			await waitFor(
+				() => !existsSync(join(h.dirs.state, row.id, "rollback.json")),
+				"the note to go",
+			);
+			expect(text(row, "app.txt")).toBe("version one");
+			expect(text(row, "compose.yaml")).toBe(WITH_DATA);
+		});
+
+		test("says on the revision what neod could not put back when it started again", async () => {
+			const row = await twoModels("late");
+			h.host.docker.compose.up = async () => {
+				throw new Error("no");
+			};
+			const back = await rollback("late", 1);
+			(
+				await noteRollback({
+					layout: h.service.layoutOf(row),
+					name: "late",
+					docker: h.host.docker,
+					rev: back.rev,
+					composeText: WITH_DATA,
+					log: () => {},
+				})
+			)({ before: "0".repeat(40), after: "1".repeat(40) });
+			askDocker(row);
+			await restarted();
+			await waitFor(
+				() => /^no; .*could not be put back/.test(noteOf(row, back.rev)),
+				"the sentence",
+			);
+		});
+
+		test("puts them back when neod starts again", async () => {
+			const row = await twoModels("restart");
+			const layout = h.service.layoutOf(row);
+			const target = revision(row, 1)?.filesCommit as string;
+			const noteFiles = await noteRollback({
+				layout,
+				name: "restart",
+				docker: h.host.docker,
+				rev: 4,
+				composeText: WITH_DATA,
+				log: () => {},
+			});
+			await h.service.files.restore(
+				{
+					id: row.id,
+					dir: layout.projectDir,
+					rev: 1,
+					targetCommit: target,
+					currentExclude: ["data"],
+				},
+				(before) => noteFiles({ before, after: target }),
+			);
+			put(row, "compose.yaml", WITH_DATA);
+			expect(text(row, "app.txt")).toBe("version one");
+			await restarted();
+			await filesBack(row);
+			expect(text(row, "data/live.db")).toBe("live at r2");
+		});
+
+		/** Lets the server's own try, after a job that ended, come to its end. */
+		const serverDone = () => new Promise((r) => setTimeout(r, 500));
+		/** What app.ts does when neod starts. */
+		async function restarted() {
+			await h.service.start();
+			await h.service.settleDeploys();
+		}
+		const noteOf = (row: StackRow, rev: number) =>
+			revision(row, rev)?.note ?? "";
+		/** The note says Compose was about to make containers: only Docker can say whether it did. */
+		const askDocker = (row: StackRow) => {
+			const file = join(h.service.layoutOf(row).neoDir, "rollback.json");
+			const note = JSON.parse(readFileSync(file, "utf8"));
+			writeFileSync(file, JSON.stringify({ ...note, up: true }));
+		};
+		/** A rollback that was cut off: its files are in the folder and its note is open. */
+		async function cutOff(row: StackRow) {
+			const layout = h.service.layoutOf(row);
+			const target = revision(row, 1)?.filesCommit as string;
+			const noteFiles = await noteRollback({
+				layout,
+				name: row.name,
+				docker: h.host.docker,
+				rev: 4,
+				composeText: WITH_DATA,
+				log: () => {},
+			});
+			await h.service.files.restore(
+				{
+					id: row.id,
+					dir: layout.projectDir,
+					rev: 1,
+					targetCommit: target,
+					currentExclude: ["data"],
+				},
+				(before) => noteFiles({ before, after: target }),
+			);
+			put(row, "compose.yaml", WITH_DATA);
+		}
+
+		test("says it also on a rollback that neod's start itself settles", async () => {
+			const row = await twoModels("unsettled");
+			h.host.docker.compose.up = async () => {
+				inTheWay(row);
+				throw new Error("no");
+			};
+			const back = await rollback("unsettled", 1);
+			await serverDone();
+			// as after a power cut: the job is gone without a word, the revision was never settled
+			h.service.store.updateRevision(row.id, back.rev, {
+				result: "running",
+				note: null,
+				jobId: "00000000-0000-4000-8000-000000000000",
+			});
+			await restarted();
+			await waitFor(
+				() => noteOf(row, back.rev).includes("could not be put back"),
+				"the sentence",
+			);
+			expect(revision(row, back.rev)?.result).not.toBe("running");
+		});
+
+		test("does not let a Docker that does not answer hold the start, and puts the files back later", async () => {
+			await h.close();
+			// (long: a start that waited for the put-back would take that long)
+			h = stackHarness({ dockerWaitMs: 5000, rollbackRetryMs: 100 });
+			const row = await twoModels("hung");
+			await cutOff(row);
+			askDocker(row);
+			const containers = h.host.docker.containers.bind(h.host.docker);
+			h.host.docker.containers = () => new Promise(() => {});
+			const started = Date.now();
+			await restarted();
+			expect(Date.now() - started).toBeLessThan(2000);
+			await new Promise((r) => setTimeout(r, 300));
+			expect(text(row, "app.txt")).toBe("version one");
+			h.host.docker.containers = containers;
+			await filesBack(row);
+		}, 30_000);
+
+		const noteFile = (row: StackRow) =>
+			join(h.service.layoutOf(row).neoDir, "rollback.json");
+
+		test("keeps what it saved for a put-back that is still open, however old that gets", async () => {
+			const row = await twoModels("kept");
+			h.host.docker.compose.up = async () => {
+				inTheWay(row);
+				throw new Error("no");
+			};
+			await rollback("kept", 1);
+			const saved = JSON.parse(readFileSync(noteFile(row), "utf8")).files;
+			h.now.value += STACK_FILES.PRE_ROLLBACK_KEEP_MS + 1000;
+			await deploy("kept");
+			expect(await h.service.files.has(row.id, saved.before)).toBe(true);
+			expect(await h.service.files.has(row.id, saved.after)).toBe(true);
+		}, 30_000);
+
+		test("says that what it saved is gone, puts compose.yaml back and tries no more", async () => {
+			const row = await twoModels("lost");
+			await cutOff(row);
+			const note = JSON.parse(readFileSync(noteFile(row), "utf8"));
+			writeFileSync(noteFile(row), JSON.stringify({ ...note, rev: 3 }));
+			rmSync(join(h.dirs.state, row.id, "files.git"), {
+				recursive: true,
+				force: true,
+			});
+			await h.service.putBackRollback(row);
+			expect(existsSync(noteFile(row))).toBe(false);
+			expect(text(row, "compose.yaml")).toBe(R2);
+			expect(noteOf(row, 3)).toContain("neod no longer holds what was saved");
+		}, 30_000);
+
+		test("goes on to no further stack once neod stops", async () => {
+			const rows = [await twoModels("stop-a"), await twoModels("stop-b")];
+			for (const row of rows) {
+				await cutOff(row);
+				askDocker(row);
+			}
+			const containers = h.host.docker.containers.bind(h.host.docker);
+			h.host.docker.containers = (o) => {
+				h.service.stop();
+				return containers(o);
+			};
+			await h.service.putBackRollbacks();
+			expect(
+				rows.filter((row) => text(row, "compose.yaml") === R2),
+			).toHaveLength(1);
+		}, 30_000);
+
+		test("tries a stack that fails for the first time again soon, however long others have failed", async () => {
+			await h.close();
+			h = stackHarness({ rollbackRetryMs: 20 });
+			const rows = [await twoModels("late-a"), await twoModels("late-b")];
+			const [first, second] = rows as [StackRow, StackRow];
+			await cutOff(first);
+			inTheWay(first);
+			const timers = vi.spyOn(globalThis, "setTimeout");
+			const delays = () => timers.mock.calls.map((call) => call[1]);
+			try {
+				await h.service.putBackRollback(first);
+				await waitFor(() => delays().includes(160), "the delay to grow");
+				await cutOff(second);
+				inTheWay(second);
+				timers.mockClear();
+				await h.service.putBackRollback(second);
+				expect(delays()).toContain(20);
+			} finally {
+				timers.mockRestore();
+				h.service.stop();
+			}
+		}, 30_000);
+
+		test("starts no put-back while a deploy of the stack is being started", async () => {
+			const row = await twoModels("queued");
+			await cutOff(row);
+			const started = h.service.requestAutoDeploy("queued", "image-update");
+			await h.service.putBackRollback(row);
+			expect(text(row, "compose.yaml")).toBe(WITH_DATA);
+			await started;
+			await over(
+				h.jobs.list().find((job) => job.target === "queued")?.id as string,
+			);
+		}, 30_000);
+
+		test("keeps what was there before the first one when a second rollback fails too", async () => {
+			const row = await twoModels("twice");
+			h.host.docker.compose.up = async () => {
+				inTheWay(row);
+				throw new Error("no");
+			};
+			const first = await rollback("twice", 1);
+			expect(noteOf(row, first.rev)).toContain("could not be put back");
+			h.host.docker.compose.up = async () => {
+				throw new Error("no");
+			};
+			await rollback("twice", 1);
+			asBefore(row);
+		});
+
+		test("does not take a `docker compose run` container for one of its own", async () => {
+			const row = await twoModels("oneoff");
+			const docker = h.host.docker;
+			const real = docker.containers.bind(docker);
+			docker.compose.up = async () => {
+				docker.containers = async (o) => {
+					const all = await real(o);
+					const first = all[0] as (typeof all)[number];
+					const labels = {
+						...first.labels,
+						"com.docker.compose.oneoff": "True",
+					};
+					return [...all, { ...first, id: "cron", labels }];
+				};
+				throw new Error("no");
+			};
+			await rollback("oneoff", 1);
+			asBefore(row);
+		});
+
+		test("asks Docker nothing when it fails before the containers are made", async () => {
+			const row = await twoModels("early");
+			const docker = h.host.docker;
+			docker.compose.pull = async () => {
+				docker.containers = async () => {
+					throw new Error("Docker does not answer");
+				};
+				throw new Error("the image is gone");
+			};
+			const back = await rollback("early", 1);
+			expect(noteOf(row, back.rev)).toContain("the image is gone");
+			asBefore(row);
+		});
+
+		test("does not count containers the owner made after the put-back failed", async () => {
+			const row = await twoModels("byhand");
+			const docker = h.host.docker;
+			docker.compose.up = async () => {
+				inTheWay(row);
+				throw new Error("no");
+			};
+			await rollback("byhand", 1);
+			await serverDone();
+			const real = docker.containers.bind(docker);
+			docker.containers = async (o) => {
+				const all = await real(o);
+				return [...all, { ...(all[0] as object), id: "by-hand" } as never];
+			};
+			rmSync(join(dirOf(row), "added-later.txt"), { recursive: true });
+			await restarted();
+			await filesBack(row);
+			asBefore(row);
+		});
 	});
 
 	// I-1: live data is protected from every revision that can be running, with or without a snapshot of its own.

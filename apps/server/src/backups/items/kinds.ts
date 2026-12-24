@@ -36,6 +36,8 @@ export interface DriverItem {
 	target?: BackupTarget | null;
 	/** The parts that are switched on but not in the newest backup yet (a bind mount turned on since), by name: the item is incomplete. */
 	missing?: string[];
+	/** Those of `missing` that the next backup cannot take either (only the server kinds tell them apart). */
+	missingGone?: string[];
 	/** Nothing runs until the owner signs in to the account again. */
 	signInNeeded?: boolean;
 }
@@ -59,8 +61,14 @@ export interface ItemKindDriver {
 	list(): DriverItem[];
 	/** Runs of this kind's items, newest first. */
 	runs(query: RunQuery): BackupRunView[];
-	/** Real restore points of one item (snapshots after retention), newest first. */
-	points(itemId: string): Promise<RestorePointView[]>;
+	/**
+	 * Real restore points of one item (snapshots after retention), newest first. `forSheet`: also say what only the server can
+	 * know about restoring each one (a kind that has nothing to say ignores it).
+	 */
+	points(
+		itemId: string,
+		opts?: { forSheet?: boolean },
+	): Promise<RestorePointView[]>;
 	/** Starts a backup; rejects with CONFLICT ("busy: ...") while the item is busy with something else. */
 	start(
 		itemId: string,
@@ -74,6 +82,10 @@ export interface ItemKindDriver {
 	/** The progress of a restore that is a chain of jobs (a whole stack); null when this driver has no such chain. */
 	restoreChain?(chain: string): RestoreChainView | null;
 	deletePoint(itemId: string, pointId: string): Promise<void>;
+	/** The clean-up is deleting this backup right now. */
+	isBeingRemoved?(runId: string): boolean;
+	/** Backups no clean-up reaches: they are not said to go at some time. */
+	outOfReach?(itemId: string): Set<string>;
 	verify(itemId: string, pointId?: string): Promise<{ jobId: string }>;
 	getConfig(itemId: string): Promise<ItemConfig>;
 	setConfig(itemId: string, config: ItemConfig): Promise<void>;

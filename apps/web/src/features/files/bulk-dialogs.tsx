@@ -4,13 +4,15 @@ import { type FormEvent, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { Field, Input, Select } from "@/components/ui/fields";
+import { Field, Input } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
 import { type BatchResult, CROSS_SIDE_MESSAGE, sideOf } from "./bulk";
 import type { FilesApi } from "./client";
+import { Question } from "./dialogs";
 import { FolderRows } from "./parts/FolderRows";
 import { PathCrumbs } from "./parts/PathCrumbs";
 import { baseName, isFolder, joinPath, parentOf } from "./paths";
+import { PlaceSelect } from "./places";
 
 const SHOWN = 6;
 
@@ -30,27 +32,91 @@ function NameList({ names }: { names: readonly string[] }) {
 	);
 }
 
-/** What went wrong for the items that failed, one line each (the first few). */
-function Failures({ results }: { results: readonly BatchResult[] }) {
-	const failed = results.filter((r) => !r.ok);
-	if (failed.length === 0) return null;
+/**
+ * What went wrong for the items that failed, one line each (the first few). What a saved server's refusal held back is said
+ * once, with "Try again" for all of it.
+ */
+function Failures({
+	results,
+	busy,
+	onRetry,
+}: {
+	results: readonly BatchResult[];
+	busy: boolean;
+	onRetry: (names: string[]) => void;
+}) {
+	const held = results.filter((r) => r.refused);
+	const failed = results.filter((r) => !r.ok && !r.refused);
 	return (
-		<Banner kind="error">
-			{failed.length === 1
-				? "1 item could not be done:"
-				: `${failed.length} items could not be done:`}
-			<ul className="fb-bulk-names">
-				{failed.slice(0, SHOWN).map((r) => (
-					<li key={r.name}>
-						<span className="mono">{r.name}</span>: {r.error}
-					</li>
-				))}
-				{failed.length > SHOWN ? (
-					<li>and {failed.length - SHOWN} more</li>
-				) : null}
-			</ul>
-		</Banner>
+		<>
+			{held[0] ? (
+				<Banner
+					kind="error"
+					title={held[0].error}
+					action={
+						<Button
+							size="sm"
+							loading={busy}
+							onClick={() => onRetry(held.map((r) => r.name))}
+						>
+							Try again
+						</Button>
+					}
+				>
+					{held.length === 1
+						? "1 item was not done."
+						: `${held.length} items were not done.`}
+				</Banner>
+			) : null}
+			{/* the list follows its banner: a banner's text is a paragraph, which holds no list */}
+			{failed.length > 0 ? (
+				<>
+					<Banner kind="error">
+						{failed.length === 1
+							? "1 item could not be done:"
+							: `${failed.length} items could not be done:`}
+					</Banner>
+					<ul className="fb-bulk-names">
+						{failed.slice(0, SHOWN).map((r) => (
+							<li key={r.name}>
+								<span className="mono">{r.name}</span>: {r.error}
+							</li>
+						))}
+						{failed.length > SHOWN ? (
+							<li>and {failed.length - SHOWN} more</li>
+						) : null}
+					</ul>
+				</>
+			) : null}
+		</>
 	);
+}
+
+/** One batch of a dialog and the further tries of it: the dialog closes by itself once everything is done. */
+function useBatch(
+	run: (
+		names: readonly string[],
+		onProgress: (done: number) => void,
+	) => Promise<BatchResult[]>,
+	onClose: (results: BatchResult[]) => void,
+) {
+	const [busy, setBusy] = useState(false);
+	const [done, setDone] = useState(0);
+	const [total, setTotal] = useState(0);
+	const [results, setResults] = useState<BatchResult[] | null>(null);
+	const start = async (names: readonly string[]) => {
+		setBusy(true);
+		setDone(0);
+		setTotal(names.length);
+		const outcome = await run(names, setDone);
+		setBusy(false);
+		const all = results
+			? results.map((r) => outcome.find((o) => o.name === r.name) ?? r)
+			: outcome;
+		if (all.every((r) => r.ok)) onClose(all);
+		else setResults(all);
+	};
+	return { busy, done, total, results, start };
 }
 
 /**
@@ -60,29 +126,32 @@ function Failures({ results }: { results: readonly BatchResult[] }) {
 export function BulkDeleteDialog({
 	names,
 	entries,
+	warning,
+	checking = false,
 	onConfirm,
 	onClose,
 }: {
 	names: readonly string[];
 	entries: ReadonlyMap<string, FileEntry>;
-	onConfirm: (onProgress: (done: number) => void) => Promise<BatchResult[]>;
+	/** What deleting could break. */
+	warning?: string;
+	/** That is still being asked. */
+	checking?: boolean;
+	onConfirm: (
+		names: readonly string[],
+		onProgress: (done: number) => void,
+	) => Promise<BatchResult[]>;
 	onClose: (results: BatchResult[] | null) => void;
 }) {
 	const folders = names.filter((n) => entries.get(n)?.type === "dir").length;
 	const [typed, setTyped] = useState("");
-	const [busy, setBusy] = useState(false);
-	const [done, setDone] = useState(0);
-	const [results, setResults] = useState<BatchResult[] | null>(null);
+	const { busy, done, total, results, start } = useBatch(onConfirm, onClose);
 	const blocked = folders > 0 && typed.trim() !== String(names.length);
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
-		if (blocked || busy) return;
-		setBusy(true);
-		const outcome = await onConfirm(setDone);
-		setBusy(false);
-		if (outcome.every((r) => r.ok)) onClose(outcome);
-		else setResults(outcome);
+		if (blocked || busy || checking) return;
+		await start(names);
 	};
 
 	return (
@@ -106,11 +175,11 @@ export function BulkDeleteDialog({
 							form="fb-bulk-delete-form"
 							variant="danger"
 							solid
-							loading={busy}
-							disabled={blocked}
+							loading={busy || checking}
+							disabled={blocked || checking}
 						>
 							{busy
-								? `Deleting ${done} of ${names.length}`
+								? `Deleting ${done} of ${total}`
 								: `Delete ${names.length} ${names.length === 1 ? "item" : "items"}`}
 						</Button>
 					</>
@@ -118,6 +187,7 @@ export function BulkDeleteDialog({
 			}
 		>
 			<form id="fb-bulk-delete-form" onSubmit={submit}>
+				<Question text={warning} checking={checking} />
 				<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
 					{folders > 0
 						? `${folders === 1 ? "A folder is" : `${folders} folders are`} deleted with everything in it. This cannot be undone. Links are deleted, not what they point at.`
@@ -140,7 +210,9 @@ export function BulkDeleteDialog({
 						/>
 					</Field>
 				) : null}
-				{results ? <Failures results={results} /> : null}
+				{results ? (
+					<Failures results={results} busy={busy} onRetry={start} />
+				) : null}
 			</form>
 		</Dialog>
 	);
@@ -157,12 +229,24 @@ export function FolderPickerDialog({
 	from,
 	api,
 	places,
+	grouped = false,
+	why = () => undefined,
 	home,
 	root,
 	rootLabel,
+	warning,
+	checking = false,
 	onSubmit,
 	onClose,
 }: {
+	/** What moving could break is still being asked. */
+	checking?: boolean;
+	/** The places are this server's own, shown in their groups. */
+	grouped?: boolean;
+	/** Why a folder is not to be listed (below a share that does not answer). */
+	why?: (path: string) => string | undefined;
+	/** What moving could break (a copy changes nothing). */
+	warning?: string;
 	verb: "Move" | "Copy";
 	names: readonly string[];
 	/** The folder the items are in. */
@@ -175,19 +259,24 @@ export function FolderPickerDialog({
 	rootLabel?: string;
 	onSubmit: (
 		to: string,
+		names: readonly string[],
 		onProgress: (done: number) => void,
 	) => Promise<BatchResult[]>;
 	onClose: (results: BatchResult[] | null) => void;
 }) {
 	const [dir, setDir] = useState(from);
-	const [busy, setBusy] = useState(false);
-	const [done, setDone] = useState(0);
-	const [results, setResults] = useState<BatchResult[] | null>(null);
+	const { busy, done, total, results, start } = useBatch(
+		(some, onProgress) => onSubmit(dir, some, onProgress),
+		onClose,
+	);
+	const blocked = why(dir);
 	const listing = useQuery({
 		queryKey: api.listKey(dir),
 		queryFn: () => api.list(dir),
+		enabled: blocked === undefined,
 		retry: false,
 	});
+	const unlisted = blocked !== undefined || listing.isError;
 	const folders = (listing.data?.entries ?? [])
 		.filter((e) => isFolder(e) && e.type === "dir")
 		.sort((a, b) => a.name.localeCompare(b.name));
@@ -196,19 +285,12 @@ export function FolderPickerDialog({
 	const side = sideOf(dir, places);
 	const crossing = side !== sideOf(from, places);
 	const same = verb === "Move" && dir === from;
-	const placeIn = places.find(
-		(p) => dir === p.path || dir.startsWith(`${p.path}/`) || p.path === "/",
-	);
 	const target = baseName(dir) || "/";
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
-		if (busy || crossing || same || listing.isError) return;
-		setBusy(true);
-		const outcome = await onSubmit(dir, setDone);
-		setBusy(false);
-		if (outcome.every((r) => r.ok)) onClose(outcome);
-		else setResults(outcome);
+		if (busy || checking || crossing || same || unlisted) return;
+		await start(names);
 	};
 
 	return (
@@ -229,32 +311,26 @@ export function FolderPickerDialog({
 							type="submit"
 							form="fb-pick-form"
 							variant="primary"
-							loading={busy}
-							disabled={crossing || same || listing.isError}
+							loading={busy || checking}
+							disabled={checking || crossing || same || unlisted}
 						>
 							{busy
-								? `${verb === "Move" ? "Moving" : "Copying"} ${done} of ${names.length}`
-								: `${verb} to ${target}`}
+								? `${verb === "Move" ? "Moving" : "Copying"} ${done} of ${total}`
+								: `${verb} to ${target}${warning ? " anyway" : ""}`}
 						</Button>
 					</>
 				)
 			}
 		>
 			<form id="fb-pick-form" onSubmit={submit}>
+				<Question text={warning} checking={checking} />
 				<div className="fb-pick-bar">
 					{places.length > 1 && root === undefined ? (
-						<Select
-							aria-label="Place"
-							value={placeIn?.id ?? ""}
-							options={places.map((p) => ({
-								value: p.id,
-								label: p.label,
-								disabled: !p.available,
-							}))}
-							onChange={(event) => {
-								const place = places.find((p) => p.id === event.target.value);
-								if (place) setDir(place.path);
-							}}
+						<PlaceSelect
+							places={places}
+							grouped={grouped}
+							current={dir}
+							onOpen={setDir}
 						/>
 					) : null}
 					<Button
@@ -294,10 +370,14 @@ export function FolderPickerDialog({
 							title: blocked ? "This folder is being moved" : path,
 						};
 					})}
-					state={
-						listing.isPending ? "loading" : listing.isError ? "error" : "ready"
+					state={unlisted ? "error" : listing.isPending ? "loading" : "ready"}
+					error={
+						blocked !== undefined
+							? `${blocked}.`
+							: listing.isError
+								? errorText(listing.error)
+								: undefined
 					}
-					error={listing.isError ? errorText(listing.error) : undefined}
 					emptyText="There are no folders here."
 					onOpen={(name) => setDir(joinPath(dir, name))}
 				/>
@@ -305,7 +385,9 @@ export function FolderPickerDialog({
 				{same ? (
 					<Banner kind="info">The items are in this folder already.</Banner>
 				) : null}
-				{results ? <Failures results={results} /> : null}
+				{results ? (
+					<Failures results={results} busy={busy} onRetry={start} />
+				) : null}
 			</form>
 		</Dialog>
 	);

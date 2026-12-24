@@ -1,6 +1,8 @@
+import { hostname } from "node:os";
 import {
 	FileArchiveInput,
 	FileArchiveTicket,
+	type FileAreas,
 	FileCopyInput,
 	FileCopyResult,
 	FileCount,
@@ -8,11 +10,14 @@ import {
 	FileEntry,
 	FileExtractInput,
 	FileExtractResult,
+	FileFavoritesChange,
 	FileGrepInput,
 	FileGrepResult,
 	FileInfo,
 	FileListResult,
 	FilePathInput,
+	FilePlaceInfo,
+	FilePlaceInfoInput,
 	FileReadInput,
 	FileReadResult,
 	FileRemoveInput,
@@ -20,41 +25,114 @@ import {
 	FileSaveInput,
 	FileSaveResult,
 	FilesHome,
+	FilesMachineInput,
+	FilesMachineView,
 	FilesWhere,
 	FileTreeInput,
 	FileTreeResult,
 	NeoError,
 } from "@neo/shared";
+import { checkAccess } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
-import { refuseServerFiles } from "../files/machines.js";
+import { editFavorites, readFavorites } from "../files/favorites.js";
+import { managedFolders } from "../files/managed.js";
+import { placeInfo } from "../files/place-info.js";
+import { areasOf, shareStates, sidebarPlaces } from "../files/places.js";
 import { auditPath } from "../files/routes.js";
+import type { AllowShells } from "../files/servers.js";
 import type { FilesService } from "../files/service.js";
-import { router, terminalShellProcedure } from "../trpc.js";
+import { readLayout } from "../storage/layout.js";
+import { isPanelSession, router, terminalShellProcedure } from "../trpc.js";
 import { Ok } from "./stub.js";
 
 /**
+ * Saved servers and machines are shells on other computers: their files need `shells` on this network as well as the
+ * files, and only the panel reaches them (no API token, no Assistant run).
+ */
+const allowShells =
+	(ctx: Context): AllowShells =>
+	(kind, what) => {
+		if (!isPanelSession(ctx))
+			throw new NeoError(
+				"FORBIDDEN",
+				`${what === "server" ? "Saved servers" : "Machines"} are not available to the Assistant.`,
+			);
+		try {
+			checkAccess(ctx, "shells", kind);
+		} catch (error) {
+			ctx.services.access?.refused(
+				`shells ${kind}`,
+				ctx.ip,
+				auditActor(ctx).actor,
+			);
+			throw error;
+		}
+	};
+
+function requireTerminalFeature(ctx: Context): void {
+	if (!ctx.deps.config.features.includes("terminal")) {
+		throw new NeoError("UNAVAILABLE", "The terminal is not enabled");
+	}
+}
+
+function machineFilesOf(ctx: Context) {
+	const machines = ctx.services.machineFiles;
+	if (!machines) throw new NeoError("UNAVAILABLE", "Files are not available");
+	return machines;
+}
+
+/**
  * The file service of this request, unless the terminal is switched off or the host has no files helper. A call with a
- * terminal session (`where.session`) is about the machine that session runs on; the server finds the machine from the
- * session, and a change needs the session's controller (`mutating`).
+ * terminal session (`where.session`) is about the machine or saved server that session runs on, which the server finds from
+ * the session, and a change needs the session's controller (`mutating`). With `where.machine` it is about that machine,
+ * with `where.server` about that saved server.
  */
 export function filesOf(
 	ctx: Context,
 	where: FilesWhere = {},
 	mutating = false,
 ): FilesService {
-	if (!ctx.deps.config.features.includes("terminal")) {
-		throw new NeoError("UNAVAILABLE", "The terminal is not enabled");
-	}
-	refuseServerFiles(where);
-	if (where.session !== undefined) {
-		const machines = ctx.services.machineFiles;
-		if (!machines) throw new NeoError("UNAVAILABLE", "Files are not available");
-		return machines.forCall(where, { mutating });
+	requireTerminalFeature(ctx);
+	// never the host's files for a call that names a session, a server or a machine
+	if (
+		where.session !== undefined ||
+		where.server !== undefined ||
+		where.machine !== undefined
+	) {
+		const machines = machineFilesOf(ctx);
+		const service = machines.forCall(where, {
+			mutating,
+			allow: allowShells(ctx),
+		});
+		// no terminal entry comes before this way in, so the first look of a sign-in into a machine is audited
+		if (
+			where.machine !== undefined &&
+			machines.opened.first(ctx.session?.id ?? "", where.machine)
+		) {
+			audit(ctx, "files.machine.open", service.auditAs ?? where.machine);
+		}
+		return service;
 	}
 	const service = ctx.services.files;
 	if (!service) throw new NeoError("UNAVAILABLE", "Files are not available");
 	return service;
+}
+
+/**
+ * A path as a change's audit row has it. A call that was refused before it had a service still says whose files it named,
+ * so that it does not read as a path of this server.
+ */
+function targetOf(
+	service: FilesService | undefined,
+	where: FilesWhere,
+	path: string,
+): string {
+	if (service) return auditPath(service, path);
+	if (where.machine !== undefined) return `machine ${where.machine}:${path}`;
+	if (where.server !== undefined) return `server ${where.server}:${path}`;
+	if (where.session !== undefined) return `session ${where.session}:${path}`;
+	return path;
 }
 
 const audit = (ctx: Context, action: string, target: string) =>
@@ -85,17 +163,122 @@ async function audited<T>(
 	}
 }
 
+/** The sidebar of this server's own files: its places and favorites are the panel's, not an API token's or the Assistant's. */
+async function sidebar(ctx: Context, service: FilesService, base: FilesHome) {
+	const favorites = readFavorites(ctx.deps.db, base.home);
+	const shares = ctx.services.storage?.known() ?? null;
+	const { places, areas } = await sidebarPlaces(base, {
+		layout: readLayout(ctx.deps.db, hostname),
+		shares,
+		favorites,
+		resolve: (paths) => service.resolve(paths),
+		stat: (path) => service.stat(path),
+	});
+	return {
+		...base,
+		places,
+		favorites,
+		areas,
+		shares: shareStates(shares ?? []),
+	};
+}
+
+/** What the marks of the sidebar are made from. No machine is asked: that takes a look at every one of them. */
+async function managed(
+	ctx: Context,
+	home: string,
+	areas: FileAreas,
+	stacksShown: string | undefined,
+) {
+	const where = ctx.services.storageWhere;
+	if (!where) return [];
+	const deps = await where({ home });
+	return managedFolders(
+		{ ...deps, machines: undefined, avoid: filesOf(ctx).avoided() },
+		home,
+		areas,
+		undefined,
+		stacksShown,
+	);
+}
+
+function panelOnly(ctx: Context) {
+	if (!isPanelSession(ctx))
+		throw new NeoError("FORBIDDEN", "Only the panel does this.");
+}
+
 /**
  * The file browser next to the terminal (docs/files-browser.md). Every call passes the gate of creating a terminal
  * session: a signed-in session, the transport rule, and for a change the CSRF token. The
- * files are those of the login user, with that user's permissions; with a terminal session in the call, those of the
- * session's machine and its login user (docs/superpowers/specs/vm-files-as-built.md).
+ * files are those of the login user, with that user's permissions; with a terminal session or a machine in the call,
+ * those of that machine and its login user (docs/superpowers/specs/vm-files-as-built.md).
  */
 export const filesRouter = router({
+	/** A machine by its name: the UUID every later call names it by, and whether its files can be opened. */
+	machine: terminalShellProcedure
+		.input(FilesMachineInput)
+		.output(FilesMachineView)
+		.query(({ ctx, input }) => {
+			requireTerminalFeature(ctx);
+			return machineFilesOf(ctx).state(input.name, { allow: allowShells(ctx) });
+		}),
+
 	home: terminalShellProcedure
 		.input(FilesWhere.optional())
 		.output(FilesHome)
-		.query(({ ctx, input }) => filesOf(ctx, input).home()),
+		.query(async ({ ctx, input }) => {
+			const service = filesOf(ctx, input);
+			const base = await service.home();
+			if (base.machine !== undefined || !isPanelSession(ctx)) return base;
+			const answer = await sidebar(ctx, service, base);
+			return {
+				...answer,
+				managed: await managed(
+					ctx,
+					base.home,
+					answer.areas,
+					service.placePath("stacks"),
+				),
+			};
+		}),
+
+	/** Favorites of the sidebar, the same for every device: one change at a time, made on the list the server has. */
+	favorites: router({
+		change: terminalShellProcedure
+			.input(FileFavoritesChange)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				panelOnly(ctx);
+				const home = await filesOf(ctx).homePath();
+				const count = editFavorites(ctx.deps.db, home, input, ctx.deps.clock());
+				audit(ctx, "files.favorites", `${count} folders`);
+				return { ok: true as const };
+			}),
+	}),
+
+	/**
+	 * Who uses these paths of this server, folders they lie in or folders below them: asked before a rename, delete or move
+	 * (files/place-info.ts). A read, sent as a mutation: thousands of paths do not fit into the URL of a query. The access
+	 * policy judges it as a view (access/map.ts).
+	 */
+	placeInfo: terminalShellProcedure
+		.input(FilePlaceInfoInput)
+		.output(FilePlaceInfo)
+		.mutation(({ ctx, input }) => {
+			panelOnly(ctx);
+			const service = filesOf(ctx);
+			const where = ctx.services.storageWhere;
+			const shares = ctx.services.storage?.known() ?? null;
+			return placeInfo(input.paths, {
+				service,
+				areas: areasOf(
+					readLayout(ctx.deps.db, hostname),
+					service.placePath("stacks"),
+					shares,
+				).areas,
+				where: where && ((home) => where({ home, definitions: true })),
+			});
+		}),
 
 	list: terminalShellProcedure
 		.input(FilePathInput)
@@ -165,11 +348,7 @@ export const filesRouter = router({
 				);
 				return result;
 			} catch (error) {
-				audit(
-					ctx,
-					"files.write.failed",
-					service ? auditPath(service, input.path) : input.path,
-				);
+				audit(ctx, "files.write.failed", targetOf(service, input, input.path));
 				throw error;
 			}
 		}),
@@ -198,6 +377,8 @@ export const filesRouter = router({
 					where: {
 						...(input.session === undefined ? {} : { session: input.session }),
 						...(input.device === undefined ? {} : { device: input.device }),
+						...(input.server === undefined ? {} : { server: input.server }),
+						...(input.machine === undefined ? {} : { machine: input.machine }),
 					},
 					dir: input.dir,
 					names: input.names,
@@ -207,7 +388,7 @@ export const filesRouter = router({
 				audit(
 					ctx,
 					"files.archive.failed",
-					`${service ? auditPath(service, input.dir) : input.dir} (${input.names.length} items)`,
+					`${targetOf(service, input, input.dir)} (${input.names.length} items)`,
 				);
 				throw error;
 			}
@@ -220,7 +401,7 @@ export const filesRouter = router({
 			audited(
 				ctx,
 				input.kind === "dir" ? "mkdir" : "create",
-				(service) => (service ? auditPath(service, input.path) : input.path),
+				(service) => targetOf(service, input, input.path),
 				() => filesOf(ctx, input, true),
 				async (service) => {
 					await service.create(input.path, input.kind);
@@ -266,7 +447,7 @@ export const filesRouter = router({
 				audit(
 					ctx,
 					"files.extract.failed",
-					service ? auditPath(service, input.path) : input.path,
+					targetOf(service, input, input.path),
 				);
 				throw error;
 			}
@@ -281,7 +462,7 @@ export const filesRouter = router({
 				ctx,
 				"copy",
 				(service) =>
-					`${service ? auditPath(service, input.from) : input.from} -> ${service ? auditPath(service, input.to) : input.to}`,
+					`${targetOf(service, input, input.from)} -> ${targetOf(service, input, input.to)}`,
 				() => filesOf(ctx, input, true),
 				(service) => service.copy(input.from, input.to),
 			),
@@ -295,7 +476,7 @@ export const filesRouter = router({
 				ctx,
 				"rename",
 				(service) =>
-					`${service ? auditPath(service, input.from) : input.from} -> ${service ? auditPath(service, input.to) : input.to}`,
+					`${targetOf(service, input, input.from)} -> ${targetOf(service, input, input.to)}`,
 				() => filesOf(ctx, input, true),
 				async (service) => {
 					await service.rename(input.from, input.to);
@@ -311,7 +492,7 @@ export const filesRouter = router({
 			audited(
 				ctx,
 				input.recursive ? "delete.recursive" : "delete",
-				(service) => (service ? auditPath(service, input.path) : input.path),
+				(service) => targetOf(service, input, input.path),
 				() => filesOf(ctx, input, true),
 				async (service) => {
 					await service.remove(input.path, input.recursive);

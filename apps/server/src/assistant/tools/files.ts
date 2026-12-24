@@ -11,7 +11,7 @@ import {
 	type ToolRegistry,
 	type ToolResult,
 } from "../registry.js";
-import { failureOf, maskAssignments } from "./docker.js";
+import { assertNothingMasked, failureOf, maskAssignments } from "./docker.js";
 import {
 	checkWrite,
 	FilesScope,
@@ -83,6 +83,9 @@ function refuseEnv(paths: string[]): void {
 		);
 	}
 }
+/** What to do instead of writing a file whose text held `[redacted]`. */
+const OTHER_PARTS =
+	"Change the other parts of the file with files_edit, or ask the owner to make this change.";
 const isComposeFile = (path: string) =>
 	/^(?:docker-)?compose(?:\.[\w.-]+)?\.ya?ml$/.test(posix.basename(path));
 
@@ -622,11 +625,13 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 			return inScope(scope, `${scope.label}, ${input.path}`, async () => {
 				const absolute = toAbsolute(scope, input.path);
 				let token: string | null = null;
+				let before = "";
 				try {
-					token = (await readText(ctx, scope, input.path)).token;
+					({ token, content: before } = await readText(ctx, scope, input.path));
 				} catch (error) {
 					if (!isNotFound(error)) throw error;
 				}
+				assertNothingMasked(before, input.content, OTHER_PARTS);
 				const size = bytes(Buffer.byteLength(input.content));
 				if (token !== null) {
 					const saved = await ctx.caller.files.save({
@@ -690,7 +695,12 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 				const { content, token } = await readText(ctx, scope, input.path);
 				const parts = content.split(input.oldString);
 				const count = parts.length - 1;
-				if (count === 0) throw new ToolFailure("oldString was not found");
+				if (count === 0)
+					throw new ToolFailure(
+						input.oldString.includes(MASK)
+							? `oldString was not found: ${MASK} stands for a value you are not shown; choose a part without it`
+							: "oldString was not found",
+					);
 				if (count > 1 && !input.replaceAll)
 					throw new ToolFailure(
 						`oldString occurs ${count} times; add context or set replaceAll`,
@@ -698,6 +708,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 				const updated = input.replaceAll
 					? parts.join(input.newString)
 					: `${parts[0]}${input.newString}${parts.slice(1).join(input.oldString)}`;
+				assertNothingMasked(content, updated, OTHER_PARTS);
 				if (Buffer.byteLength(updated) > FILES.MAX_EDIT_BYTES)
 					throw new ToolFailure(
 						"The edit would make the file larger than 2 MiB",

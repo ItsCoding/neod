@@ -20,9 +20,8 @@ const STATUS: Partial<Record<NeoError["code"], number>> = {
 
 /**
  * `GET /api/docker/volume-file?ticket=` streams one file of a volume as an attachment. The ticket comes from
- * `docker.volumes.files.prepareDownload` (which applied the former login rule, and the 5 minute rule for a secret-looking name); it
- * belongs to the session, works once and lasts a minute. The gate runs first, like the file browser's downloads, and the
- * 5 minute rule is looked at again here.
+ * `docker.volumes.files.prepareDownload`, a change in Docker's eyes (a view-only network gets none); it belongs to the
+ * session, works once and lasts a minute. The gate runs first, like the file browser's downloads.
  */
 export function registerVolumeFileRoute(
 	app: FastifyInstance,

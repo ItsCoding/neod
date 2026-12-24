@@ -262,6 +262,21 @@ describe("the Terminal windows of the desktop", () => {
 	const resolve = (href: string, ...keys: string[]) =>
 		resolveTerminalHref(href, desktop(...keys));
 
+	it("sends a link to a window of the shown desktop before one elsewhere", () => {
+		let state = desktop("terminal", "terminal:w1");
+		// w1 was focused last, then moved to another desktop.
+		state = reduce(state, {
+			type: "moveToDesk",
+			ids: ["w2"],
+			desk: "new",
+		});
+		expect(resolveTerminalHref("/terminal", state)).toBe("/terminal");
+		state = reduce(state, { type: "gotoDesk", desk: 2 });
+		expect(resolveTerminalHref("/terminal", state)).toBe(
+			"/terminal?instance=w1",
+		);
+	});
+
 	it("sends a link to a session to the window that holds it", () => {
 		updateTerminalWindows((lists) => addTab(lists, "w1", A));
 		expect(resolve(`/terminal/${A}`, "terminal:w1", "terminal")).toBe(

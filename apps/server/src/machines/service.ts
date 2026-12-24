@@ -1,12 +1,14 @@
 import { EventEmitter } from "node:events";
 import {
 	type HelperClient,
+	isCompositeVm,
 	type VmDriver,
 	type VmEvent,
 	vmOn,
 } from "@neo/host";
 import {
 	type BoxId,
+	type Color,
 	type HardwarePatch,
 	type HardwareResult,
 	type HostCapacity,
@@ -20,6 +22,7 @@ import {
 	type Snapshot,
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
+import { LookStore } from "../look/store.js";
 import { computeCapacity, DEFAULT_RESERVE_PERCENT } from "./capacity.js";
 import type { MachineEventLog } from "./event-log.js";
 import type { DiskGuard } from "./guard.js";
@@ -103,6 +106,26 @@ export function lifecycleLine(
 	return null;
 }
 
+/** What reads or replaces a machine's disk files as a whole. */
+const COPIES_DISKS: ReadonlySet<MachineOp> = new Set([
+	"export",
+	"move",
+	"restore",
+]);
+
+/**
+ * `hold` refuses because the machine sits on the layer of a backup. A class of its own: nothing else is working on the
+ * machine then, and a caller that words a busy machine for itself has to pass this reason on.
+ */
+export class OnBackupLayer extends NeoError {
+	constructor(name: string, box?: string) {
+		super(
+			"CONFLICT",
+			`${name}${box ? ` on ${box}` : ""} still runs on the working layer of a backup; neod merges it first. Try again in a few minutes`,
+		);
+	}
+}
+
 /**
  * The server's view of the machines: a cache kept in step with the driver (events, resync, poll), the per-machine
  * operation queue, and the change feed behind `machines.watch`. A mutation of a machine goes through `run`, which
@@ -113,6 +136,8 @@ export class MachineService {
 	readonly guard: DiskGuard;
 	/** The originals of machines that were moved to another box: their volumes and names are kept (see `originals.ts`). */
 	readonly originals: OriginalStore;
+	/** The colours the owner gave machines: every view carries its own (`color`, null: like its box). */
+	private readonly look: LookStore;
 	private readonly reservePercent?: () => number;
 	private readonly startBlocked?: () => string | null;
 	private readonly snapshotSizes: SnapshotSizes;
@@ -163,6 +188,7 @@ export class MachineService {
 		this.driver = opts.driver;
 		this.guard = opts.guard;
 		this.originals = new OriginalStore(opts.db, opts.clock);
+		this.look = new LookStore(opts.db, opts.clock);
 		this.reservePercent = opts.reservePercent;
 		this.startBlocked = opts.startBlocked;
 		this.snapshotSizes = new SnapshotSizes({
@@ -237,8 +263,9 @@ export class MachineService {
 
 	/** The cached machines, busy merged in, ordered by name. */
 	list(): Machine[] {
+		const colors = this.look.machineColors();
 		return [...this.cache.values()]
-			.map((m) => this.view(m))
+			.map((m) => this.view(m, colors))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	}
 
@@ -258,7 +285,29 @@ export class MachineService {
 		const detail = await this.driver.get(name);
 		if (!detail)
 			throw new NeoError("NOT_FOUND", `The machine ${name} does not exist`);
-		return { ...detail, busy: this.busyOf(name), ...this.overlay(detail) };
+		return {
+			...detail,
+			busy: this.busyOf(name),
+			...this.overlay(detail),
+			color: this.look.machineColors().get(detail.id) ?? null,
+		};
+	}
+
+	/** Gives the machine with this UUID a colour of its own, or none (`null`). Returns it as it is listed. */
+	setColor(id: string, color: Color | null): Machine {
+		const found = [...this.cache.values()].find((m) => m.id === id);
+		if (!found) throw new NeoError("NOT_FOUND", "There is no such machine");
+		this.look.setMachineColor(id, color);
+		this.emitUpsert(found);
+		return this.view(found);
+	}
+
+	/**
+	 * The colour of a machine the owner deleted goes with it. Not while a move keeps an original of it: the machine can come back
+	 * with that one, under the same UUID.
+	 */
+	forgetColor(id: string): void {
+		if (!this.originals.get(id)) this.look.setMachineColor(id, null);
 	}
 
 	/** The snapshots of a machine with their sizes (null where unknown or not ready within 2 s). */
@@ -315,19 +364,53 @@ export class MachineService {
 		});
 	}
 
-	/** Marks a machine busy for a job (export, clone source) until the returned function is called. */
-	async hold(name: string, op: MachineOp): Promise<() => void> {
+	/**
+	 * Marks a machine busy for a job (export, clone source) until the returned function is called. `box`: the computer the
+	 * machine is on, when the caller knows it; without it every computer that has a machine of this name is asked.
+	 */
+	async hold(name: string, op: MachineOp, box?: BoxId): Promise<() => void> {
 		this.assertNotBusy(name);
 		const entry: Busy = { op, since: this.clock() };
 		this.holds.set(name, entry);
 		this.publish(name);
 		let released = false;
-		return () => {
+		const release = () => {
 			if (released) return;
 			released = true;
 			if (this.holds.get(name) === entry) this.holds.delete(name);
 			this.publish(name);
 		};
+		if (COPIES_DISKS.has(op)) {
+			// A disk on the working layer of a backup holds only what was written since: a copy of that one file, or new disks in
+			// its place, would lose the rest. Taken first and looked at second, so that nothing slips in between.
+			// The computer itself is asked: by the name alone one would answer for both where two define it. A box that does
+			// not answer cannot be worked on either.
+			const driver = this.driver;
+			const boxes: BoxId[] = box ? [box] : ["local"];
+			if (!box && isCompositeVm(driver))
+				boxes.push(
+					...driver
+						.boxes()
+						.filter((other) =>
+							driver.known(other).some((m) => m.name === name),
+						),
+				);
+			for (const on of boxes) {
+				const detail = await vmOn(driver, on)
+					.get(name)
+					.catch(() => null);
+				if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
+					release();
+					throw new OnBackupLayer(
+						name,
+						on !== "local" && isCompositeVm(driver)
+							? (driver.nameOf(on) ?? "another box")
+							: undefined,
+					);
+				}
+			}
+		}
+		return release;
 	}
 
 	/** Refuses while something else works on the machine, without taking it. */
@@ -451,11 +534,13 @@ export class MachineService {
 		return entry ? { op: "create", since: entry.since } : null;
 	}
 
-	private view(machine: Machine): Machine {
+	private view(machine: Machine, colors = this.look.machineColors()): Machine {
 		return {
 			...machine,
 			busy: this.busyOf(machine.name),
 			...this.overlay(machine),
+			// ours, whatever the driver (or a box) may have sent
+			color: colors.get(machine.id) ?? null,
 		};
 	}
 

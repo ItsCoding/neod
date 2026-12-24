@@ -162,8 +162,10 @@ function Browser({
 		const out: Record<string, string> = {};
 		if (config.data?.kind === "stack")
 			for (const b of config.data.bindMounts) out[bindKey(b.source)] = b.source;
+		// unnamed volumes as the chosen backup says them, not as the app has them now
+		for (const v of point?.unnamed ?? []) out[v.name] = v.label;
 		return out;
-	}, [config.data]);
+	}, [config.data, point]);
 
 	if (points.isError)
 		return (
@@ -251,7 +253,7 @@ function Browser({
 							}}
 							options={list.map((p) => ({
 								value: p.pointId,
-								label: `${formatDateTime(p.at, zone)}${p.bytes ? ` · ${formatBytes(p.bytes)}` : ""}`,
+								label: `${formatDateTime(p.at, zone)}${p.bytes ? ` · ${formatBytes(p.bytes)}` : ""}${p.note ? ` · ${p.note}` : ""}`,
 							}))}
 						/>
 					</div>

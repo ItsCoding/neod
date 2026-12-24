@@ -17,6 +17,7 @@ import {
 	type ServersRig,
 	serversRig,
 } from "./test-support.js";
+import { readMemory, writeMemory } from "./volumes.js";
 
 let t: ServersRig;
 beforeEach(async () => {
@@ -156,7 +157,11 @@ describe("backing up folders", () => {
 		);
 		expect(call?.spec.network).toBe("none");
 		const [snap] = t.rig.restic.repo?.snapshots ?? [];
-		expect(snap?.tags).toEqual(["neo", `item:${item}`]);
+		expect(snap?.tags).toEqual([
+			"neo",
+			`item:${item}`,
+			expect.stringMatching(/^run:/),
+		]);
 		expect(snap?.files?.has("/mirror/data/coolify/config.json")).toBe(true);
 		const manifest = JSON.parse(
 			String(snap?.files?.get("/dumps/.neo-server.json")),
@@ -403,7 +408,13 @@ describe("backing up a compose project", () => {
 			"/var/lib/docker/volumes/authentik_db/_data",
 		]);
 		const [snap] = t.rig.restic.repo?.snapshots ?? [];
-		expect(snap?.tags).toEqual(["neo", `item:${item}`, "dump:db", "stopped"]);
+		expect(snap?.tags).toEqual([
+			"neo",
+			`item:${item}`,
+			expect.stringMatching(/^run:/),
+			"dump:db",
+			"stopped",
+		]);
 		const dump = snap?.files?.get("/dumps/db.sql.gz");
 		expect(gunzipSync(dump as Buffer).toString()).toContain(
 			"PostgreSQL database cluster dump",
@@ -443,6 +454,8 @@ describe("backing up a compose project", () => {
 		]);
 		const points = await t.items.points(item);
 		expect(points[0]).toMatchObject({ dumps: ["db"], filesStopped: true });
+		// which run made it: how a failed run's snapshot is found again
+		expect(points[0]?.runId).toBe(lastRun(item)?.id);
 		expect(existsSync(join(t.mirrorRoot, `${item}.stage`))).toBe(false);
 	});
 
@@ -524,20 +537,25 @@ describe("backing up a compose project", () => {
 		expect(lastRun(item)?.error).toContain("cannot use docker");
 	});
 
-	test("a volume the server does not show is a failure, not a silent gap", async () => {
+	test("a volume the server does not show is not a silent gap: the rest is copied and the item is incomplete", async () => {
 		const { item } = await project({
 			volumes: [{ name: "gone_volume", enabled: true }],
 		});
 		await t.backup(item);
+		expect(lastRun(item)).toMatchObject({ result: "succeeded" });
 		expect(lastRun(item)?.error).toContain(
-			"the volume gone_volume was not found",
+			"Not copied: volume gone_volume (no container of the app has it now)",
 		);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["volume gone_volume"],
+		});
 	});
 
 	test("nothing switched on: nothing to copy", async () => {
 		const { item } = await project({
-			volumes: [],
-			bindMounts: [],
+			volumes: [{ name: "authentik_db", enabled: false }],
+			bindMounts: [{ source: "/srv/media", enabled: false }],
 			projectDir: null,
 		});
 		await t.backup(item);
@@ -546,8 +564,11 @@ describe("backing up a compose project", () => {
 
 	test("a path inside another path is copied once", async () => {
 		const { item } = await project({
-			bindMounts: [{ source: "/opt/authentik/data", enabled: true }],
-			volumes: [],
+			bindMounts: [
+				{ source: "/opt/authentik/data", enabled: true },
+				{ source: "/srv/media", enabled: false },
+			],
+			volumes: [{ name: "authentik_db", enabled: false }],
 		});
 		put("/opt/authentik/data/x.txt", "x");
 		await t.backup(item);
@@ -998,6 +1019,7 @@ describe("a container Compose did not start", () => {
 		expect(snap?.tags).toEqual([
 			"neo",
 			`item:${item}`,
+			expect.stringMatching(/^run:/),
 			"dump:notes-db",
 			"stopped",
 		]);
@@ -1532,5 +1554,98 @@ describe("a server that was removed", () => {
 			message: expect.stringMatching(/busy/),
 		});
 		await t.rig.done(started.jobId);
+	});
+});
+
+describe("a backup of your own and the schedule", () => {
+	test("a manual backup at 18:00 does not remove the scheduled one of 02:00", async () => {
+		const { item } = await folders(["/etc/caddy"]);
+		const run = async (at: number, trigger: "scheduled" | "manual") => {
+			t.rig.h.now.value = at;
+			const driver = t.items.registry.require("server-folders");
+			const { jobId } = (await driver.start(item, trigger)) as {
+				jobId: string;
+			};
+			await t.rig.done(jobId);
+			t.items.ledger.settle();
+			return t.rig.restic.repo?.snapshots.at(-1)?.id as string;
+		};
+		await run(Date.UTC(2027, 0, 19, 2, 0), "scheduled");
+		const night = await run(Date.UTC(2027, 0, 20, 2, 0), "scheduled");
+		await run(Date.UTC(2027, 0, 20, 18, 0), "manual");
+		expect(t.rig.restic.repo?.snapshots.map((s) => s.id)).toContain(night);
+	});
+});
+
+describe("a Folders item says when its newest backup does not hold a picked folder", () => {
+	const set = (item: string, paths: string[], excludes: string[] = []) =>
+		t.items.setConfig(item, {
+			kind: "server-folders",
+			paths,
+			excludes,
+		} as never);
+
+	test("a folder added after the last backup, until the next one; one inside a held folder is held", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await t.backup(item);
+		await set(item, ["/data/coolify", "/data/coolify/inside", "/etc/caddy"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /etc/caddy"],
+		});
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("with excludes nothing around holds a folder: a pattern may have left it out", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await t.backup(item);
+		await set(item, ["/data/coolify", "/data/coolify/inside"], ["inside"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify/inside"],
+		});
+	});
+
+	test("nor after the pattern is taken away, until a backup without it", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await set(item, ["/data/coolify"], ["inside"]);
+		await t.backup(item);
+		// the newest backup was made with the pattern: it may have left the inner folder out
+		await set(item, ["/data/coolify", "/data/coolify/inside"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify/inside"],
+		});
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	// written before the field was there, or rewritten by a rolled back neod: nothing says the backup had no pattern
+	test("a record that does not say whether files were left out claims no inner folder", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await t.backup(item);
+		const { copiedExcluding: _, ...old } = readMemory(t.rig.h.db, item);
+		writeMemory(t.rig.h.db, item, old, t.rig.h.now.value);
+		await set(item, ["/data/coolify", "/data/coolify/inside"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify/inside"],
+		});
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("after a backup by a neod that does not keep the list, nothing is claimed", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await t.backup(item);
+		const before = readMemory(t.rig.h.db, item);
+		await t.backup(item);
+		// what a rolled back neod leaves: a newer good run, and the list as it was
+		writeMemory(t.rig.h.db, item, before, t.rig.h.now.value);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify"],
+		});
 	});
 });

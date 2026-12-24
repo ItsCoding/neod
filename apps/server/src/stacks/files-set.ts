@@ -6,7 +6,6 @@ import { createHash } from "node:crypto";
 import type { BigIntStats } from "node:fs";
 import { lstat, opendir } from "node:fs/promises";
 import { posix } from "node:path";
-import { parse as parseYaml } from "yaml";
 import {
 	type DirRef,
 	openChildDir,
@@ -14,6 +13,7 @@ import {
 	type PlanItem,
 	PlanReader,
 } from "../files/tree.js";
+import { looseYaml } from "./compose-yaml.js";
 
 export interface SnapshotRules {
 	/** Names at the top of the folder that are never versioned (a stack: `compose.yaml`, `.env`; an image project: none). */
@@ -276,14 +276,8 @@ export function composeTextBindSources(
 	text: string,
 	projectDir: string,
 ): string[] {
-	let doc: unknown;
-	try {
-		// no duplicate-key check: it is quadratic, and Compose refuses a duplicate itself
-		doc = parseYaml(text, { uniqueKeys: false });
-	} catch {
-		return [];
-	}
-	const services = (doc as { services?: unknown } | null)?.services;
+	const services = (looseYaml(text)?.doc as { services?: unknown } | null)
+		?.services;
 	if (typeof services !== "object" || services === null) return [];
 	const out: string[] = [];
 	const add = (source: unknown) => {

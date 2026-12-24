@@ -110,7 +110,7 @@ function MachineWhere({ item, draft, update, ctx }: StepProps) {
 									value={shownBox(draft.box, ctx.machine, ctx.boxes)}
 									onChange={(event) => update({ box: event.target.value })}
 									options={[
-										{ value: "local", label: "This server" },
+										{ value: "local", label: ctx.serverName ?? "This server" },
 										...ctx.boxes.map((b) => ({ value: b.id, label: b.name })),
 									]}
 								/>
@@ -176,7 +176,7 @@ export function WhereStep(props: StepProps) {
 	const point = ctx.points.find((p) => p.pointId === draft.pointId);
 	const when = point ? formatDateTime(point.at, ctx.zone) : "this backup";
 	const warning = inPlaceWarning(item, when, draft.what, ctx.config);
-	const blocked = inPlaceBlocker(item, ctx.config, draft.what);
+	const blocked = inPlaceBlocker(item, ctx.config, draft.what, point);
 	const dumps = dumpsOffered(item, draft, point);
 	const stoppedWithDumps =
 		inPlace &&

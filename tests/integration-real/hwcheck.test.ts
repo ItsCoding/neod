@@ -15,6 +15,8 @@ import {
 	install,
 	ok,
 	releaseTarball,
+	removeGateway,
+	removeNeo,
 	run,
 	sh,
 	skipRealHost,
@@ -120,6 +122,9 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 		ok(["rm", "-rf", remote]);
 		ok(["mkdir", "-p", remote]);
 		execFileSync("docker", ["cp", `${work}/.`, `${container}:${remote}/`]);
+		// a panel installed without these parts fails verify.sh over a gateway that an earlier file of the shard left
+		removeNeo();
+		removeGateway();
 		const result = install(remote, ...FLAGS);
 		if (result.status !== 0)
 			throw new Error(
@@ -142,6 +147,8 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 		run(["systemctl", "stop", "neo-hwcheck.service"]);
 		run(["rm", "-f", CONF]);
 		run(["rm", "-rf", remote]);
+		// this panel has parts switched off and netflows opted out in neo.env: a later file must not upgrade it
+		removeNeo();
 		rmSync(work, { recursive: true, force: true });
 	}, 120_000);
 

@@ -181,7 +181,7 @@ describe("restore as a new machine", () => {
 		expect(await rig.vm.get("doomed")).toBeNull();
 		expect(await volumes()).toEqual(before);
 		const calls = rig.helper.firmwareCalls().map((c) => c.op);
-		expect(calls.slice(-3)).toEqual(["stage", "commit", "revert"]);
+		expect(calls.slice(-4)).toEqual(["stage", "commit", "keep", "revert"]);
 	});
 });
 

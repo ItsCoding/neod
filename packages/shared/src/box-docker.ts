@@ -332,7 +332,11 @@ export const DOCKER_OPS = {
 	},
 	/** Never removes an image a container uses; `all` takes unused tagged images too. */
 	"docker.image.prune": {
-		args: z.strictObject({ all: z.boolean().optional() }),
+		args: z.strictObject({
+			all: z.boolean().optional(),
+			// the images the panel showed: nothing outside the list goes
+			only: z.array(ImageId).max(L.LIST).optional(),
+		}),
 		result: z.strictObject({
 			reclaimedBytes: Bytes,
 			removed: z.array(Text(80)).max(L.LIST),

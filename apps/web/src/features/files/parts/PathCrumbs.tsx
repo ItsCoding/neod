@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import type { DragEvent } from "react";
+import { type DragEvent, useLayoutEffect, useRef } from "react";
 import { Icon } from "@/components/icons";
 import { breadcrumbsOf } from "../paths";
 import "../files.css";
@@ -20,6 +20,7 @@ export function PathCrumbs({
 	rootLabel,
 	label,
 	currentPage = false,
+	before = [],
 	onOpen,
 	drag,
 }: {
@@ -31,13 +32,31 @@ export function PathCrumbs({
 	label: string;
 	/** The last crumb is the page that is shown (the browser), not a destination being picked (a folder dialog). */
 	currentPage?: boolean;
+	/** Crumbs before the path that are no folders of it ("Volumes", the app). */
+	before?: readonly { label: string; onClick: () => void }[];
 	onOpen: (path: string) => void;
 	drag?: CrumbDrag;
 }) {
 	const crumbs = breadcrumbsOf(path, root, rootLabel);
+	const list = useRef<HTMLOListElement>(null);
+	// A path longer than its room shows its end, the folder that is shown, not the start. Left alone while a crumb has
+	// the focus, which the browser has scrolled into view.
+	useLayoutEffect(() => {
+		const el = list.current;
+		if (el && !el.contains(document.activeElement))
+			el.scrollLeft = el.scrollWidth;
+	});
 	return (
 		<nav className="fb-crumbs" aria-label={label}>
-			<ol>
+			<ol ref={list}>
+				{before.map((crumb, index) => (
+					<li key={crumb.label}>
+						{index > 0 ? <Icon name="chevron-right" size="xs" /> : null}
+						<button type="button" onClick={crumb.onClick}>
+							{crumb.label}
+						</button>
+					</li>
+				))}
 				{crumbs.map((crumb, index) => {
 					const last = index === crumbs.length - 1;
 					const marks = clsx(
@@ -46,7 +65,9 @@ export function PathCrumbs({
 					);
 					return (
 						<li key={crumb.path}>
-							{index > 0 ? <Icon name="chevron-right" size="xs" /> : null}
+							{index > 0 || before.length > 0 ? (
+								<Icon name="chevron-right" size="xs" />
+							) : null}
 							<button
 								type="button"
 								className={currentPage ? marks : marks || undefined}

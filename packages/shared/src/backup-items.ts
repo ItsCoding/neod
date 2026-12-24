@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BackupKeep, BackupNoteText } from "./backup-keep.js";
 import { BindKey, HostFolderExclude, HostFolderPath } from "./backup-paths.js";
 import {
 	ServerContainerConfig,
@@ -71,8 +72,9 @@ export const itemTag = (id: string): string => `item:${id}`;
 /**
  * protected: planned and nothing missing. overdue: the last planned time is over two hours ago and nothing started since. failed:
  * the newest finished run failed. never: no successful backup yet. off: backups are switched off (and some exist). incomplete: the
- * newest backup succeeded but does not hold a part that is switched on (a bind mount or volume turned on since); nothing is late, so
- * no reminder is sent, and the item says which parts are missing (`BackupItemView.missing`).
+ * newest backup succeeded but does not hold a part that is switched on (a bind mount or volume turned on since), or a part of
+ * another server can no longer be copied; nothing is late, so no reminder is sent, and the item says which parts are missing
+ * (`BackupItemView.missing`).
  */
 export const BackupItemState = z.enum([
 	"protected",
@@ -163,6 +165,8 @@ export const BackupItemView = z.strictObject({
 	target: BackupTarget.nullable().optional(),
 	/** The parts that are switched on but not in the newest backup (names for the owner); only for the state `incomplete`. */
 	missing: z.array(z.string().min(1).max(300)).max(50).optional(),
+	/** Those of `missing` that the next backup cannot take either (parts of another server that are not there). */
+	missingGone: z.array(z.string().min(1).max(300)).max(50).optional(),
 });
 export type BackupItemView = z.infer<typeof BackupItemView>;
 
@@ -201,6 +205,14 @@ export const BackupRunView = z.strictObject({
 	jobId: z.string().max(100).nullable(),
 	/** A succeeded run: how many files it left out because they could not be read (its note says which); absent or 0: none. */
 	warnings: Count.optional(),
+	/** The owner's note on this backup. */
+	note: BackupNoteText.optional(),
+	/** The owner's choice how long it stays; absent: the default of its trigger (`auto`). */
+	keep: BackupKeep.optional(),
+	/** No clean-up gets to it (a folder on a share the machine no longer backs up to): it is never said to go. */
+	stays: z.boolean().optional(),
+	/** When it goes, when that is not the schedule's rule: a time, or `forever` (until the owner deletes it). */
+	keptUntil: z.union([EpochMs, z.literal("forever")]).optional(),
 });
 export type BackupRunView = z.infer<typeof BackupRunView>;
 
@@ -220,8 +232,28 @@ export const RestorePointView = z.strictObject({
 	filesStopped: z.boolean().optional(),
 	/** A stack's backup: the bind mounts that are in it, by key (B8; `bindKey` of the folder). */
 	binds: z.array(BindKey).max(50).optional(),
+	/** A stack's backup: the volumes in it that have no name of their own, and what each is called. */
+	unnamed: z
+		.array(
+			z.strictObject({
+				name: z.string().min(1).max(64),
+				label: z.string().max(4400),
+				/** For the restore sheet: why this one cannot go back in place now, as the restore itself would say it. */
+				blocked: z.string().max(10_000).optional(),
+			}),
+		)
+		.max(400)
+		.optional(),
+	/** For the restore sheet: why the whole stack cannot be restored in place from this backup now. */
+	wholeBlocked: z.string().max(10_000).optional(),
+	/** For the restore sheet: the unnamed volumes the app has now that this backup holds no copy of. */
+	lacking: z.array(z.string().max(4400)).max(400).optional(),
 	/** A server project's backup: false when the backup holds no project folder (set by the backup, absent in older ones). */
 	projectDir: z.boolean().optional(),
+	/** The owner's note on this backup. */
+	note: BackupNoteText.optional(),
+	/** The run that made it, when the repository says so: a failed run's row stores no snapshot id. */
+	runId: z.string().max(100).optional(),
 });
 export type RestorePointView = z.infer<typeof RestorePointView>;
 
@@ -467,6 +499,30 @@ export type RestoreRequest = z.infer<typeof RestoreRequest>;
 // ---- procedure inputs ----
 
 export const ItemIdInput = z.strictObject({ id: BackupItemId });
+
+/** "Back up now", with a note and how long this one stays. */
+export const ItemRunNowInput = z.strictObject({
+	id: BackupItemId,
+	note: BackupNoteText.optional(),
+	keep: BackupKeep.optional(),
+});
+export type ItemRunNowInput = z.infer<typeof ItemRunNowInput>;
+
+/** `noteSaved: false`: the backup runs, but the note and the choice how long it stays could not be stored. */
+export const ItemRunNowResult = z.strictObject({
+	jobId: z.string().max(100),
+	noteSaved: z.literal(false).optional(),
+});
+export type ItemRunNowResult = z.infer<typeof ItemRunNowResult>;
+
+/** The note and the time to stay of one backup (a run of the item). An empty note removes it. */
+export const ItemSetNoteInput = z.strictObject({
+	id: BackupItemId,
+	runId: z.string().min(1).max(100),
+	note: BackupNoteText,
+	keep: BackupKeep,
+});
+export type ItemSetNoteInput = z.infer<typeof ItemSetNoteInput>;
 
 /**
  * Restores one database dump of a stack (B5). `file`: the dump is copied as a file into the restore area. `load`: it is piped into

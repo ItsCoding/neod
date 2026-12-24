@@ -10,7 +10,7 @@ import {
 	type RestoreRequest,
 } from "@neo/shared";
 import { z } from "zod";
-import type { BackupService } from "../../engine.js";
+import { type BackupService, COPIED_OLD_WAY } from "../../engine.js";
 import {
 	MANIFEST_FILE,
 	parseManifestText,
@@ -63,8 +63,14 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 		snapshotId: row.snapshotId ?? null,
 		consistency: consistencyOf(row.consistent),
 		verifiedAt: row.verifiedAt,
-		// the message of a good backup is a remark (saved as a plain folder ...), not an error
-		error: row.state === "failed" ? (row.message ?? "The backup failed") : null,
+		// The message of a good backup is a remark, not an error. The one the history shows is why the disks were copied:
+		// that copy needs room a streamed backup does not.
+		error:
+			row.state === "failed"
+				? (row.message ?? "The backup failed")
+				: row.message?.startsWith(COPIED_OLD_WAY)
+					? row.message
+					: null,
 		pruned: false,
 		jobId: row.jobId,
 	});
@@ -126,7 +132,7 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 
 		runs(q) {
 			const rows = q.itemId
-				? backups.store.byMachine(uuidOf(q.itemId), 500)
+				? backups.store.byMachine(uuidOf(q.itemId), Math.max(500, q.limit))
 				: backups.store.all(500);
 			return filter(rows.map(runOf), q);
 		},
@@ -134,6 +140,8 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 		// the snapshots of a machine's backups carry `vm:<uuid>`; its retention runs after the backup, on its own
 		spaceTag: (itemId) => vmTag(uuidOf(itemId)),
 		spaceReady: () => backups.pruned(),
+		isBeingRemoved: (runId) => backups.isBeingRemoved(runId),
+		outOfReach: (itemId) => backups.outOfReach(uuidOf(itemId)),
 		setRunKept(runId, bytes) {
 			backups.store.update(runId, { keptBytes: bytes });
 		},

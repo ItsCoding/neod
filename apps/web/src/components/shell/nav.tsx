@@ -5,16 +5,23 @@ import {
 	useCallback,
 	useContext,
 } from "react";
+import { panelName } from "@/lib/host";
 import { useWindow } from "@/lib/window";
 import { Mark } from "../brand";
 
-/** The host as the shell names it: `hostname · os` from host.info, the browser's own host name until that is known. */
-export const hostLabel = (info?: { hostname: string; os: string }) =>
-	info ? `${info.hostname} · ${info.os}` : location.hostname;
+/** The host as the shell names it: `name · os` from host.info, the browser's own host name until that is known. */
+export const hostLabel = (info?: {
+	name?: string;
+	hostname: string;
+	os: string;
+}) => (info ? `${hostName(info)} · ${info.os}` : location.hostname);
 
-/** Just the name of the host (the top bar label); the operating system goes into its tooltip. */
-export const hostName = (info?: { hostname: string }) =>
-	info ? info.hostname : location.hostname;
+/**
+ * Just the name of the host (the top bar label): the one the owner gave this server, else its host name. The operating system
+ * goes into its tooltip.
+ */
+export const hostName = (info?: { name?: string; hostname: string }) =>
+	info ? panelName(info) : location.hostname;
 
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 /** The command-menu modifier as shown to the user. */
@@ -33,8 +40,9 @@ export function useGo() {
 	const override = useContext(GoOverrideContext);
 	const router = useRouter({ warn: false });
 	return useCallback(
-		(href: string) => {
+		(href: string, state?: GoState) => {
 			if (override) override(href);
+			else if (router && state) router.history.push(href, state);
 			else if (router) router.history.push(href);
 			// No router at all (a component rendered on its own): the browser is the only thing left that can navigate.
 			else window.location.assign(href);
@@ -42,6 +50,15 @@ export function useGo() {
 		[router, override],
 	);
 }
+
+/**
+ * History state of the navigation that follows a save, a create or a delete (`go(href, DONE)`, `replace(href, DONE)`): the
+ * work is stored or the thing is gone, so nothing on the screen is lost with it and nobody is asked, whatever the screen
+ * still holds. Its hold is only let go after the next render, and a form of the deleted thing never lets go. One place reads
+ * it: the router of an app or a window (`createWindowRouter`). Never for a step the owner takes to give work up or move on.
+ */
+export const DONE = { neodDone: true } as const;
+export type GoState = typeof DONE;
 
 /** A plain primary-button click, the only kind that may be turned into client-side navigation. */
 export const isPlainClick = (event: {

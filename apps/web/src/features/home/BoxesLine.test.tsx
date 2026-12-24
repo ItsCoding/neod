@@ -77,7 +77,11 @@ describe("the line of boxes on Home", () => {
 		const link = await screen.findByRole("link", { name: /box-2/ });
 		expect(link.getAttribute("href")).toBe("/settings/boxes");
 		expect(link.textContent).toBe("box-2online");
-		expect(link.querySelector('.bx-chip[data-c="green"]')).not.toBeNull();
+		expect(
+			link
+				.querySelector<HTMLElement>(".bx-chip[data-colour]")
+				?.style.getPropertyValue("--c-dark"),
+		).toBe("#4ade80");
 		// "box" is Settings' own word: the line names the computer, and says nothing else of that kind
 		expect(link.textContent).not.toMatch(/boxes/i);
 	});

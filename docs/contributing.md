@@ -8,10 +8,18 @@ Full and larger runs happen in CI (GitHub Actions), not on your machine. Locally
 | Workflow | When | What |
 | --- | --- | --- |
 | `ci.yml` (CI) | every push to a pull request (draft or ready) and to `main` | **only** `Biome and types`: Biome, `tsc -b`, the server test types |
-| `real-host.yml` (Real host and e2e) | **the label `real-host`** on a pull request (via `real-host-label.yml`); by hand on a branch without a pull request; push to `main` | the **full run**: unit and contract tests (4 shards), web tests (3), the state-lock script tests under bash 5, the release build, the real-host tests in the dev target (`integration-real`, 12 shards), the Playwright specs (desktop and phone, 6 jobs) and the verdict `Real host and e2e: all green` |
+| `real-host.yml` (Real host and e2e) | **the label `real-host`** on a pull request (via `real-host-label.yml`); by hand on a branch without a pull request; push to `main` | the **full run**: unit and contract tests (4 shards), web tests (3), the state-lock script tests under bash 5, the Python tests of the Takeout and iCloud workers in their own images, the release build, the real-host tests in the dev target (`integration-real`, 12 shards), the Playwright specs (desktop and phone, 6 jobs) and the verdict `Real host and e2e: all green` |
 
 A push to a pull request therefore starts nothing but `Biome and types` (and GitHub's own CodeQL). The tests run once, when the
 change is ready, as the **full run**.
+
+**How the real-host files are split.** Each of the 12 shards gets its files by measured duration, not by number: longest first,
+each onto the shard with the least so far (`tests/integration-real/name-sequencer.ts`); `zz-leftovers.test.ts` runs last in every
+shard. The seconds are in `tests/integration-real/file-seconds.json`. A new file needs no entry (it counts as the median one);
+when the shards drift apart, refresh the list from two or three green runs:
+`node scripts/ci-real-host-durations.mjs <run id> <run id>`. Which files a shard runs:
+`pnpm exec vitest list --project integration-real --filesOnly --shard=3/12`. A file runs next to other neighbours after a new
+file or a refresh, so a real-host test must set up what it needs itself and leave nothing behind.
 
 **Starting the full run for a pull request: the label.** Add the label `real-host` to the pull request. That is the one way to
 start it, for a draft or a ready pull request, from a branch of this repository or from a fork. It starts **once, when the label
@@ -23,7 +31,7 @@ the pull request as it is at that moment.
   for the older commit is replaced.
 - The check to look at, and the one the ruleset of `main` requires (together with `Biome and types`), is exactly
   `Full run for a pull request with the label real-host / Real host and e2e: all green`. It is green only when the unit, web,
-  state-lock, release, real-host and e2e jobs all succeeded (skipped and cancelled do not count). The other checks of the run
+  state-lock, Python worker, release, real-host and e2e jobs all succeeded (skipped and cancelled do not count). The other checks of the run
   (`... / Real host (n/12)` and so on) are for the details.
 - A label with another name leaves one skipped check named `Full run for a pull request with the label real-host`. It is not the
   verdict and satisfies nothing.

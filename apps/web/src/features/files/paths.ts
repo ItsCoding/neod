@@ -119,18 +119,24 @@ export const isRegular = (entry: FileEntry) =>
 export type SortKey = "name" | "size" | "mtime";
 
 /** Folders first, then by the key; names compare the way a person reads them (numbers by value). */
-export function sortEntries(
-	entries: FileEntry[],
-	key: SortKey,
-	dir: "asc" | "desc",
-): FileEntry[] {
+export function sortEntries<
+	T extends {
+		name: string;
+		size: number;
+		mtime: number;
+		// a volume's listing says "link" and "other"
+		type: string;
+		link?: FileEntry["link"];
+	},
+>(entries: readonly T[], key: SortKey, dir: "asc" | "desc"): T[] {
 	const sign = dir === "asc" ? 1 : -1;
 	const names = new Intl.Collator(undefined, {
 		numeric: true,
 		sensitivity: "base",
 	});
 	return [...entries].sort((a, b) => {
-		const folders = Number(isFolder(b)) - Number(isFolder(a));
+		const folders =
+			Number(isFolder(b as EntryKind)) - Number(isFolder(a as EntryKind));
 		if (folders !== 0) return folders;
 		const byKey =
 			key === "size"
@@ -157,12 +163,29 @@ export const toEditorText = (text: string) => text.replace(/\r\n/g, "\n");
 export const fromEditorText = (text: string, eol: "\n" | "\r\n") =>
 	eol === "\n" ? text : text.replace(/\n/g, "\r\n");
 
-export const downloadUrl = (path: string, where: { session?: string } = {}) =>
-	`/api/files/download?path=${encodeURIComponent(path)}${where.session ? `&session=${encodeURIComponent(where.session)}` : ""}`;
+const fileUrl = (
+	route: string,
+	path: string,
+	where: { session?: string; server?: string },
+) => {
+	const whose = where.session
+		? `&session=${encodeURIComponent(where.session)}`
+		: where.server
+			? `&server=${encodeURIComponent(where.server)}`
+			: "";
+	return `${route}?path=${encodeURIComponent(path)}${whose}`;
+};
+
+export const downloadUrl = (
+	path: string,
+	where: { session?: string; server?: string } = {},
+) => fileUrl("/api/files/download", path, where);
 
 /** A file shown inline: an element's `src`, or a tab for a PDF. */
-export const previewUrl = (path: string, where: { session?: string } = {}) =>
-	`${FILES.PREVIEW_PATH}?path=${encodeURIComponent(path)}${where.session ? `&session=${encodeURIComponent(where.session)}` : ""}`;
+export const previewUrl = (
+	path: string,
+	where: { session?: string; server?: string } = {},
+) => fileUrl(FILES.PREVIEW_PATH, path, where);
 
 /** The link of a prepared zip (`files.archivePrepare`): the ticket is the whole address, it is good once and for a minute. */
 export const archiveUrl = (ticket: string) =>

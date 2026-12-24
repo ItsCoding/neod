@@ -8,6 +8,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
+import { DONE } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -18,6 +19,7 @@ import { imageProjectKey, imageProjectsKey } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
 import { useReplace } from "@/features/machines/chrome";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 
 export const BUILD_ARGS_NOTE =
 	"Build args are visible in the image history. Do not put secrets here.";
@@ -58,6 +60,7 @@ export function ImageSettingsTab({ project }: { project: ImageProject }) {
 	const dirty =
 		dockerfile.trim() !== project.dockerfile ||
 		JSON.stringify(args) !== JSON.stringify(project.buildArgs);
+	useKeepMounted(dirty);
 
 	const change = (at: number, patch: Partial<Row>) =>
 		setRows((prev) => prev.map((r, i) => (i === at ? { ...r, ...patch } : r)));
@@ -230,7 +233,7 @@ function DeleteDialog({
 			void queryClient.invalidateQueries({ queryKey: imageProjectsKey });
 			toast(`${project.name} deleted`, { kind: "success" });
 			onClose();
-			replace("/docker/images");
+			replace("/docker/images", DONE);
 		} catch (cause) {
 			setError(messageOf(cause, "The project could not be deleted."));
 			setBusy(false);

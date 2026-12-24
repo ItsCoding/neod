@@ -1,5 +1,8 @@
 import { z } from "zod";
+import { BoxId } from "./ids.js";
+import { DomainName, MachineUuid } from "./machines.js";
 import { SshServerId } from "./ssh-servers.js";
+import { FolderUserType, StorageKind } from "./storage-layout.js";
 import {
 	CONTROL_MESSAGE,
 	DeviceInfo,
@@ -201,26 +204,71 @@ export type FileFsStats = z.infer<typeof FileFsStats>;
 
 /**
  * Whose files a call is about. Without it: the host's, as the login user. With `session`, the files of the machine that
- * terminal session runs on (a VM), as that session's login user; the server finds the machine from the session, the
- * client never names one. `device` (the browser's device id) is needed for changes: only the session's controller may
- * change a machine's files, the same rule as pasting a file into the session.
+ * terminal session runs on (a VM), as that session's login user; the server finds the machine from the session, and a
+ * change needs `device` (the browser's device id): only the session's controller may change a machine's files that way,
+ * the same rule as pasting a file into the session.
  *
- * With `server`, the files of that saved ssh server. Never together with `session`; the schemas that spread this shape do not
- * carry that rule, so the server's gate has to hold it (and refuses `server` until it can serve it).
+ * With `machine`, the files of that machine without a session: its UUID, never an address, an account or a name
+ * (`files.machine` turns a name into it). With `server`, the files of that saved ssh server. At most one of `session`,
+ * `server` and `machine`; the schemas that spread this shape do not carry that rule, so the server's gate has to hold it.
  */
 export const FilesWhere = z
 	.object({
 		session: SessionId.optional(),
 		device: DeviceInfo.shape.id.optional(),
 		server: SshServerId.optional(),
+		machine: MachineUuid.optional(),
 	})
 	.refine(
-		(where) => where.session === undefined || where.server === undefined,
-		{
-			message: "name a session or a server, not both",
-		},
+		(where) =>
+			[where.session, where.server, where.machine].filter(
+				(named) => named !== undefined,
+			).length <= 1,
+		{ message: "name a session, a server or a machine, only one of them" },
 	);
 export type FilesWhere = z.infer<typeof FilesWhere>;
+
+/** Input of `files.machine`: the machine by the name the window's address has. */
+export const FilesMachineInput = z.strictObject({ name: DomainName });
+export type FilesMachineInput = z.infer<typeof FilesMachineInput>;
+
+/**
+ * Whether the files of a machine can be opened, in the order it is decided. Only `notstarted`, `node`, `hostkey`,
+ * `unreachable` and `ready` come from trying to reach the machine.
+ */
+export const FilesMachineState = z.enum([
+	/** The second server is away. */
+	"away",
+	/** Off, paused, being moved or restored. */
+	"off",
+	/** No terminal access yet. */
+	"setup",
+	/** Running, no address yet. */
+	"starting",
+	/** neod could not start the connection, for a reason of its own (the ssh key, the vault); `text` says it. */
+	"notstarted",
+	/** No Node.js that can be used. */
+	"node",
+	/** Another host key than the one neod knows. */
+	"hostkey",
+	"unreachable",
+	"ready",
+]);
+export type FilesMachineState = z.infer<typeof FilesMachineState>;
+
+export const FilesMachineView = z.object({
+	/** The UUID every later call names the machine by (`FilesWhere.machine`). */
+	id: MachineUuid,
+	name: DomainName,
+	box: BoxId,
+	address: z.string().nullable(),
+	/** The account of the terminal access; null without one. */
+	user: z.string().nullable(),
+	state: FilesMachineState,
+	/** The sentence about this state where it depends on the facts; null where the screen's own words stand. */
+	text: z.string().nullable(),
+});
+export type FilesMachineView = z.infer<typeof FilesMachineView>;
 
 export const FilePathInput = z.object({ path: FilePath, ...FilesWhere.shape });
 export type FilePathInput = z.infer<typeof FilePathInput>;
@@ -236,15 +284,215 @@ export type FileReadInput = z.infer<typeof FileReadInput>;
  * served by the neo user (in a sandbox that sees the live mounts), so a share can be written to.
  */
 export const FilePlace = z.object({
-	id: z.enum(["home", "host", "shares", "drives", "stacks", "images"]),
+	/** `home`, `fav:<n>` (the n-th favorite), `home-share`, `share:<name>`, `shares`, `drive:<n>`, `stacks`, `neo-docker`, `host`, `images`, `neo-share`. */
+	id: z.string().regex(/^[a-z][a-z0-9:-]{0,63}$/),
+	/** The group of the sidebar; the places come in the order they are shown. */
+	group: z.enum(["favorites", "locations", "apps", "system"]),
+	kind: StorageKind,
 	label: z.string(),
 	path: z.string(),
 	/** The folder exists and can be listed (a host without NAS has no /mnt/neo). */
 	available: z.boolean(),
+	/** Why it cannot be opened, in a few words; null while `available`. */
+	reason: z.string().nullable(),
 	/** Who the files there belong to for the permission check: `login` (the terminal's user) or `neo`. */
 	as: z.enum(["login", "neo"]),
+	/**
+	 * A NAS share that can be disconnected and connected again (`storage.mounts.unmount` / `.mount`, `connected` says which is
+	 * offered), or a USB drive that can be ejected (`name` is its folder below /media/neo). Null for everything else.
+	 */
+	detach: z
+		.object({
+			kind: z.enum(["share", "drive"]),
+			name: z.string(),
+			connected: z.boolean(),
+		})
+		.nullable(),
 });
 export type FilePlace = z.infer<typeof FilePlace>;
+
+export const FILE_FAVORITES_MAX = 50;
+
+/** A folder of this server in Favorites. The same for every device (kept on the server). */
+export const FileFavorite = z.strictObject({
+	path: NormalisedAbsolutePath,
+	label: z.string().min(1).max(60).refine(noControl, CONTROL_MESSAGE),
+});
+export type FileFavorite = z.infer<typeof FileFavorite>;
+
+/**
+ * One change of Favorites. A device sends what the person did, never the whole list: the server makes the change on the
+ * list it has, so two devices do not lose each other's changes. Only a `remove` counts as removed.
+ */
+export const FileFavoritesChange = z.discriminatedUnion("op", [
+	/** Put folders (new ones, or ones already there) before `before`; null: at the end. */
+	z.strictObject({
+		op: z.literal("add"),
+		paths: z.array(NormalisedAbsolutePath).min(1).max(FILE_FAVORITES_MAX),
+		before: NormalisedAbsolutePath.nullable(),
+	}),
+	z.strictObject({ op: z.literal("remove"), path: NormalisedAbsolutePath }),
+	/** One step up (-1) or down (1). */
+	z.strictObject({
+		op: z.literal("step"),
+		path: NormalisedAbsolutePath,
+		by: z.union([z.literal(-1), z.literal(1)]),
+	}),
+]);
+export type FileFavoritesChange = z.infer<typeof FileFavoritesChange>;
+
+/** The list after a change (a new one; `list` stays). The server's rule, and what the screen shows while it is sent. */
+export function changeFavorites(
+	list: readonly FileFavorite[],
+	change: FileFavoritesChange,
+): FileFavorite[] {
+	if (change.op === "remove") return list.filter((f) => f.path !== change.path);
+	if (change.op === "step") {
+		const at = list.findIndex((f) => f.path === change.path);
+		const to = at + change.by;
+		const next = [...list];
+		if (at < 0 || to < 0 || to >= next.length) return next;
+		next.splice(to, 0, ...next.splice(at, 1));
+		return next;
+	}
+	const moving = [...new Set(change.paths)].map(
+		(path) =>
+			list.find((f) => f.path === path) ?? {
+				path,
+				label: path.slice(path.lastIndexOf("/") + 1).slice(0, 60) || "/",
+			},
+	);
+	const stays = (f: FileFavorite) => !change.paths.includes(f.path);
+	// before a folder that is gone meanwhile: at the end
+	const found = list.findIndex((f) => f.path === change.before);
+	const at = found < 0 ? list.length : found;
+	return [
+		...list.slice(0, at).filter(stays),
+		...moving,
+		...list.slice(at).filter(stays),
+	];
+}
+
+/** Where the apps keep their folders, and the mount point of neod's share: what `folderKind` needs beside the home folder. */
+export const FileAreas = z.object({
+	apps: z.array(z.string()),
+	neoShare: z.string().nullable(),
+});
+export type FileAreas = z.infer<typeof FileAreas>;
+
+const within = (folder: string, path: string): boolean =>
+	path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
+
+/**
+ * Whose a folder is, for the path bar's badge and the question before a change: `yours` (the home folder without `.neo`, every
+ * share except neod's, USB drives), `apps` (the stacks and neod's docker folder on the share), `neod` for everything else
+ * ("System"). A home of `/` is no home folder to judge by (the mock host): all but the apps is then yours.
+ */
+export function folderKind(
+	path: string,
+	home: string,
+	areas: FileAreas,
+): StorageKind {
+	if (areas.apps.some((folder) => within(folder, path))) return "apps";
+	if (home !== "/" && within(`${home}/.neo`, path)) return "neod";
+	if (areas.neoShare !== null && within(areas.neoShare, path)) return "neod";
+	return within(home, path) ||
+		path.startsWith("/mnt/neo/") ||
+		path.startsWith("/media/neo/")
+		? "yours"
+		: "neod";
+}
+
+/** A folder neod fills or an app uses: the mark's text, and who to name in the question before a change. */
+export const ManagedFolder = z.object({
+	path: z.string(),
+	kind: StorageKind,
+	text: z.string(),
+	users: z.array(
+		z.object({
+			type: FolderUserType,
+			name: z.string(),
+			/** A stack of the second computer: a share used from there. */
+			second: z.literal(true).optional(),
+		}),
+	),
+});
+export type ManagedFolder = z.infer<typeof ManagedFolder>;
+
+/** One use that a change of a path touches; `path` is the managed folder: the path itself, above it, or below it. */
+export interface FolderUse {
+	type: FolderUserType;
+	name: string;
+	path: string;
+	second?: true;
+	/** A folder backup that copies `path`: asked for by `files.placeInfo` alone, for the folder itself or one above it. */
+	copied?: true;
+}
+
+/** Who uses `path`, a folder it lies in, or a folder below it (renaming a parent of a used folder breaks it as well). */
+export function usesOf(
+	path: string,
+	managed: readonly ManagedFolder[],
+): FolderUse[] {
+	return managed
+		.filter((m) => within(m.path, path) || within(path, m.path))
+		.flatMap((m) => m.users.map((user) => ({ ...user, path: m.path })));
+}
+
+/** How many paths one question may name. */
+export const FILE_PLACE_INFO_MAX = 5000;
+
+/** `files.placeInfo`: asked before a rename, delete or move of these paths. */
+export const FilePlaceInfoInput = z.strictObject({
+	paths: z.array(FilePath).min(1).max(FILE_PLACE_INFO_MAX),
+});
+
+/**
+ * Whose each path is, where it really lies (the links of the folders on the way resolved), and what uses any of them.
+ * `unchecked`: something could not be looked at, so `users` may not be all.
+ */
+export const FilePlaceInfo = z.object({
+	items: z.array(
+		z.object({ path: z.string(), real: z.string(), kind: StorageKind }),
+	),
+	users: z.array(
+		z.object({
+			type: FolderUserType,
+			name: z.string(),
+			path: z.string(),
+			second: z.literal(true).optional(),
+			copied: z.literal(true).optional(),
+		}),
+	),
+	unchecked: z.boolean(),
+});
+export type FilePlaceInfo = z.infer<typeof FilePlaceInfo>;
+
+/**
+ * neod's own "full": too many calls at once, over in a moment. It carries the code of "cannot reach", so the web tells the
+ * two apart by the text: a queue of work goes on after it, and stops after a server that refused.
+ */
+export const FILES_TRANSFERS_BUSY =
+	"Too many transfers are running; wait for one to finish";
+const BUSY_END = " is busy; try again in a moment";
+export const filesBusyText = (who: string): string => `${who}${BUSY_END}`;
+export const isFilesBusy = (message: string): boolean =>
+	message === FILES_TRANSFERS_BUSY || message.endsWith(BUSY_END);
+
+/** What a place can do. The web leaves out (or says why it cannot) what is false. */
+export const FilesCapabilities = z.object({
+	/** A folder or several items can be downloaded as a zip. */
+	zip: z.boolean(),
+	/** A zip can be extracted there. */
+	extract: z.boolean(),
+	/** Items can be copied there. */
+	copy: z.boolean(),
+	/** The text of files can be searched. */
+	search: z.boolean(),
+	/** A folder's size can be counted. */
+	folderSize: z.boolean(),
+});
+export type FilesCapabilities = z.infer<typeof FilesCapabilities>;
 
 export const FilesHome = z.object({
 	home: z.string(),
@@ -256,8 +504,18 @@ export const FilesHome = z.object({
 	/** The largest upload, in bytes. */
 	maxUploadBytes: z.number().int().positive(),
 	places: z.array(FilePlace),
-	/** The machine (a VM) the files are on; absent for the host. */
+	/** The sidebar's data for this server's files (the panel only): absent for a machine or a saved server. */
+	favorites: z.array(FileFavorite).optional(),
+	managed: z.array(ManagedFolder).optional(),
+	areas: FileAreas.optional(),
+	/** Every configured NAS share: where it is, and why nothing of it is to be asked (null: it can be opened). */
+	shares: z
+		.array(z.object({ path: z.string(), reason: z.string().nullable() }))
+		.optional(),
+	/** The machine (a VM) or saved ssh server the files are on; absent for the host. */
 	machine: z.string().optional(),
+	/** What the place can do beyond browsing, up- and downloading and changing names. */
+	capabilities: FilesCapabilities.optional(),
 });
 export type FilesHome = z.infer<typeof FilesHome>;
 
@@ -266,6 +524,11 @@ export const FileListResult = z.object({
 	entries: z.array(FileEntry),
 	/** More entries exist than `FILES.LIST_MAX_ENTRIES`. */
 	truncated: z.boolean(),
+	/**
+	 * Entries left out because their names cannot be shown or addressed (control characters, not UTF-8, the same name twice).
+	 * Only a saved server's listing says it.
+	 */
+	skipped: z.number().int().positive().optional(),
 });
 export type FileListResult = z.infer<typeof FileListResult>;
 
@@ -593,5 +856,6 @@ export const FilesErrorCode = z.enum([
 	"LOOP",
 	"INCOMPLETE",
 	"IO",
+	"UNSUPPORTED",
 ]);
 export type FilesErrorCode = z.infer<typeof FilesErrorCode>;

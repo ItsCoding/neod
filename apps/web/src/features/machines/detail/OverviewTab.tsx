@@ -1,4 +1,8 @@
-import type { MachineDetail, MachineLogLine } from "@neo/shared";
+import {
+	type MachineDetail,
+	type MachineLogLine,
+	networkName,
+} from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
@@ -6,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Kv, type KvItem } from "@/components/ui/kv";
 import { ActivityBreakdown } from "@/features/activity/ActivityBreakdown";
+import { MachineColourCard } from "@/features/machines/detail/MachineColourCard";
 import { TerminalAccessCard } from "@/features/machines/detail/TerminalAccessCard";
 import { VitalsCharts } from "@/features/machines/detail/VitalsCharts";
 import {
@@ -87,13 +92,7 @@ function RecentEvents({ name, timeZone }: { name: string; timeZone?: string }) {
 
 /** The facts of the machine, as the detail lists them. */
 function facts(m: MachineDetail, timeZone?: string): KvItem[] {
-	const nics = m.nics.map((n) =>
-		n.source.kind === "bridge"
-			? `Bridged LAN (${n.source.bridge})`
-			: n.source.kind === "nat"
-				? "NAT (virbr0)"
-				: n.source.description,
-	);
+	const nics = m.nics.map((n) => networkName(n.source));
 	return [
 		{ k: "Guest OS", value: m.os.label },
 		{ k: "Architecture", value: `${m.arch} · ${m.machineType}` },
@@ -162,6 +161,7 @@ export function OverviewTab({ m }: { m: MachineDetail }) {
 				<Card title="Console" className="mch-prevcard">
 					<ScreenThumb m={m} />
 				</Card>
+				<MachineColourCard key={m.id} m={m} />
 				<TerminalAccessCard m={m} />
 				<Card title="Details" className="mch-facts">
 					<Kv items={items} />

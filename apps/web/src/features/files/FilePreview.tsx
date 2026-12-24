@@ -45,7 +45,7 @@ function CannotShow({
 /** The file as text, rendered by the App Store's renderer: no HTML of it is drawn and no image is loaded. */
 function MarkdownPreview({ path, api, onDownload }: BodyProps) {
 	const text = useQuery({
-		queryKey: ["files", "preview-text", api.where.session ?? "", path],
+		queryKey: api.key("preview-text", path),
 		queryFn: () => api.read(path),
 		retry: false,
 		// Read again on the next look: the file may have been edited meanwhile.

@@ -5,12 +5,13 @@ import { NeoError } from "./errors.js";
 import { FILES } from "./files.js";
 import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
-import { HostnameSpec, Port } from "./publishing.js";
+import { HostnameSpec, Port, SetDirectInput } from "./publishing.js";
 import { StackSleepBadge } from "./sleep.js";
 import { EnvVarInput } from "./stack-env.js";
 import {
 	NewStackName,
 	ServiceName,
+	ShownStackId,
 	StackId,
 	StackName,
 } from "./stack-names.js";
@@ -366,6 +367,8 @@ export const ComposeCheck = z.object({
 	risks: z.array(RiskCode),
 	/** Every flag the deploy will ask for as `code|service|detail` (the codes alone hide which path or stack it is about). */
 	riskKeys: z.array(z.string()).optional(),
+	/** Those of `riskKeys` the deployed revision of this stack was allowed already: they need no tick. */
+	allowed: z.array(z.string()).optional(),
 });
 export type ComposeCheck = z.infer<typeof ComposeCheck>;
 
@@ -413,6 +416,8 @@ export const Stack = z.object({
 	internalUrl: z.string().nullable(),
 	publicHostnames: z.array(z.string()),
 	directPort: z.string().nullable(),
+	/** A stack on another box whose direct port is not open yet: it opens with the next deploy. */
+	directPending: z.boolean().optional(),
 	images: z.array(z.string()),
 	hasNas: z.boolean(),
 	pendingApproval: z.boolean(),
@@ -459,8 +464,12 @@ export const StackDetail = Stack.extend({
 			risks: z.array(RiskCode),
 			/** `code|service|detail` of what is new. */
 			details: z.array(z.string()),
+			/** Those of the waiting revision that are allowed already: shown without a tick. */
+			allowed: z.array(z.string()).optional(),
 			/** Identifies the revision (commit, compose text, flags) that waits; `approve` must send it back. */
 			token: z.string(),
+			/** What the owner should know besides: the stack's folder could not be put back. */
+			note: z.string().optional(),
 			at: EpochMs,
 		})
 		.nullable(),
@@ -596,6 +605,18 @@ export const CreateStackInput = z
 		/** The computer the stack runs on (absent: this server). Fixed once the stack is made. */
 		box: BoxId.optional(),
 		/**
+		 * A stack on another box: the one port opened on that box's LAN address with its first deploy (it is how the app is
+		 * reached there). Refused for a stack of this server, which has its Publishing tab and internal name.
+		 */
+		direct: z
+			.object({
+				service: ServiceName,
+				containerPort: Port,
+				hostPort: SetDirectInput.shape.hostPort,
+			})
+			.nullable()
+			.optional(),
+		/**
 		 * The wizard's Review step, for the first deploy of a pasted compose file (other sources ignore it): what the owner
 		 * ticked, and the flags (`code|service|detail`, the compose check's `riskKeys`) that were shown with the ticks. A tick
 		 * counts for those flags only; a file that asks for more waits for the owner. Only the panel sends it.
@@ -627,6 +648,11 @@ export type CreateStackResult = z.infer<typeof CreateStackResult>;
 export const ComposeGetResult = z.object({
 	text: z.string(),
 	sha256: z.string(),
+	/**
+	 * Names this text without saying anything of it: a keyed hash, for a reader that is not shown every value (a plain
+	 * one would let a password in the text be guessed). Null without the server's key.
+	 */
+	readKey: z.string().nullable().optional(),
 	deployedSha256: z.string().nullable(),
 	deployedText: z.string().nullable(),
 	/** directory and git stacks are edited in their folder or repository */
@@ -647,6 +673,7 @@ export const Sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const ComposeSaveInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	text: ComposeText,
 	baseSha256: Sha256Hex,
 });
@@ -663,8 +690,14 @@ export type ComposeValidateInput = z.infer<typeof ComposeValidateInput>;
 
 export const DeployInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	opId: OpId,
 	acknowledge: z.array(RiskCode).max(20),
+	/**
+	 * The keys (`ComposeCheck.riskKeys`) the dialog showed as new, with the ticks. A tick counts for those alone:
+	 * whatever else is new waits for the owner.
+	 */
+	shown: z.array(z.string().max(262_144)).max(500).optional(),
 	message: z.string().max(200).optional(),
 });
 export type DeployInput = z.infer<typeof DeployInput>;
@@ -674,6 +707,7 @@ export type DeployResultView = z.infer<typeof DeployResultView>;
 
 export const RollbackInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	rev: z.number().int().nonnegative(),
 	opId: OpId,
 });
@@ -681,6 +715,7 @@ export type RollbackInput = z.infer<typeof RollbackInput>;
 
 export const StackActionInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	action: z.enum(["up", "down", "restart", "stop", "start"]),
 	service: ServiceName.optional(),
 	opId: OpId,
@@ -689,6 +724,7 @@ export type StackActionInput = z.infer<typeof StackActionInput>;
 
 export const DeleteStackInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	confirm: z.string().max(100),
 	removeVolumes: z.boolean(),
 	removeProjectDir: z.boolean(),
@@ -725,6 +761,7 @@ export type StackSettingsPatch = z.infer<typeof StackSettingsPatch>;
 
 export const StackSettingsInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	patch: StackSettingsPatch,
 });
 export type StackSettingsInput = z.infer<typeof StackSettingsInput>;

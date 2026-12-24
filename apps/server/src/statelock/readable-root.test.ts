@@ -50,6 +50,7 @@ const FIXED_KINDS: Record<keyof typeof FIXED, Kind> = {
 	version: "read-only",
 	nvramDir: "bind",
 	swtpmDir: "bind",
+	keptFirmwareDir: "bind", // under /var/lib/libvirt: UEFI and TPM files that were replaced (TPM keys)
 	qemuRunDir: "read-only",
 	swtpmRunDir: "read-only",
 	aptDir: "readable-root",

@@ -70,12 +70,14 @@ import {
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { onNotLive } from "../gateway/service.js";
 import type { GitStacks } from "../git/service.js";
 import type { Publishing } from "../publishing/service.js";
 import { BOX_TEXT } from "../stacks/boxes.js";
 import type { StackMounts } from "../stacks/mounts.js";
 import type { StackService } from "../stacks/service.js";
 import {
+	allowOpening,
 	authedProcedure,
 	requirePanelSession,
 	router,
@@ -268,9 +270,9 @@ export const stacksRouter = router({
 			auditStack(
 				ctx,
 				"stack.create",
-				ticked.length > 0
-					? `${input.name} acknowledged ${ticked.join(",")}`
-					: input.name,
+				`${input.name}${ticked.length > 0 ? ` acknowledged ${ticked.join(",")}` : ""}${
+					input.direct ? ` direct port ${input.direct.hostPort}` : ""
+				}`,
 			);
 			return result;
 		}),
@@ -449,6 +451,7 @@ export const stacksRouter = router({
 			.input(ComposeSaveInput)
 			.output(z.object({ sha256: z.string() }))
 			.mutation(async ({ ctx, input }) => {
+				stacksOf(ctx).assertShown(input.name, input.id);
 				const result = await stacksOf(ctx).composeSave(input);
 				auditStack(ctx, "stack.compose.save", input.name);
 				return result;
@@ -486,6 +489,7 @@ export const stacksRouter = router({
 			.output(EnvSummary)
 			.mutation(async ({ ctx, input }) => {
 				const stacks = stacksOf(ctx);
+				stacks.assertShown(input.name, input.id);
 				stacks.env.set(input.name, input.key, input.kind, input.value);
 				auditStack(ctx, "stack.env.set", `${input.name} ${input.key}`);
 				return stacks.env.list(input.name);
@@ -495,6 +499,7 @@ export const stacksRouter = router({
 			.output(EnvSummary)
 			.mutation(async ({ ctx, input }) => {
 				const stacks = stacksOf(ctx);
+				stacks.assertShown(input.name, input.id);
 				stacks.env.delete(input.name, input.key);
 				auditStack(ctx, "stack.env.delete", `${input.name} ${input.key}`);
 				return stacks.env.list(input.name);
@@ -503,7 +508,9 @@ export const stacksRouter = router({
 			.input(EnvImportInput)
 			.output(EnvImportResult)
 			.mutation(({ ctx, input }) => {
-				const result = stacksOf(ctx).env.import(
+				const stacks = stacksOf(ctx);
+				stacks.assertShown(input.name, input.id);
+				const result = stacks.env.import(
 					input.name,
 					input.text,
 					input.secretsByName,
@@ -608,6 +615,12 @@ export const stacksRouter = router({
 				gitOf(ctx).dropDraftKey(input);
 				auditStack(ctx, "stack.git.deploy-key.drop", "draft");
 			}),
+		// Asked hourly while the wizard is open. It only puts off the sweep of a draft that exists, so it is not audited.
+		keepDraftKey: authedProcedure
+			.input(GitDropDraftKeyInput)
+			.mutation(({ ctx, input }) => {
+				gitOf(ctx).keepDraftKey(input);
+			}),
 		regenerateWebhookSecret: authedProcedure
 			.input(StackRefInput)
 			.output(WebhookSecretResult)
@@ -650,12 +663,16 @@ export const stacksRouter = router({
 			.input(InternalAddInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
-				const result = await publishingOf(ctx).addInternal(input);
-				auditStack(
-					ctx,
-					"stack.publishing.internal",
-					`${input.name} ${input.label}`,
-				);
+				const log = () =>
+					auditStack(
+						ctx,
+						"stack.publishing.internal",
+						`${input.name} ${input.label}`,
+					);
+				const result = await publishingOf(ctx)
+					.addInternal(input, { allow: allowOpening(ctx, input.widen) })
+					.catch(onNotLive(log));
+				log();
 				return result;
 			}),
 		updateInternal: authedProcedure
@@ -664,20 +681,22 @@ export const stacksRouter = router({
 			.mutation(async ({ ctx, input }) => {
 				// Only switching a name off, and nothing else in the same call, is free; any other change can make a name
 				// reachable or wider.
-				const { name: _name, id: _id, enabled, ...changes } = input;
+				const { name: _name, id: _id, widen, enabled, ...changes } = input;
 				const onlySwitchOff =
 					enabled === false &&
 					Object.values(changes).every((v) => v === undefined);
-				const result = await publishingOf(ctx).updateInternal(input);
-				const label =
-					result.internal.find((n) => n.id === input.id)?.label ?? input.id;
-				auditStack(
-					ctx,
-					onlySwitchOff
-						? "stack.publishing.internal-off"
-						: "stack.publishing.internal-update",
-					`${input.name} ${label}`,
-				);
+				const log = (label: string) =>
+					auditStack(
+						ctx,
+						onlySwitchOff
+							? "stack.publishing.internal-off"
+							: "stack.publishing.internal-update",
+						`${input.name} ${label}`,
+					);
+				const result = await publishingOf(ctx)
+					.updateInternal(input, { allow: allowOpening(ctx, widen) })
+					.catch(onNotLive((route) => log(route.label)));
+				log(result.internal.find((n) => n.id === input.id)?.label ?? input.id);
 				return result;
 			}),
 		removeInternal: authedProcedure
@@ -688,7 +707,9 @@ export const stacksRouter = router({
 					(await publishingOf(ctx).get(input.name)).internal.find(
 						(n) => n.id === input.id,
 					)?.label ?? input.id;
-				const result = await publishingOf(ctx).removeInternal(input);
+				const result = await publishingOf(ctx).removeInternal(input, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				auditStack(
 					ctx,
 					"stack.publishing.internal-remove",
@@ -700,7 +721,10 @@ export const stacksRouter = router({
 			.input(SetDirectInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
-				const result = await publishingOf(ctx).setDirect(input);
+				ctx.services.stacks?.assertShown(input.name, input.id);
+				const result = await publishingOf(ctx).setDirect(input, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				auditStack(
 					ctx,
 					input.enabled
@@ -714,6 +738,7 @@ export const stacksRouter = router({
 			.input(SetLanAccessInput)
 			.output(Exposure)
 			.mutation(async ({ ctx, input }) => {
+				ctx.services.stacks?.assertShown(input.name, input.id);
 				const result = await publishingOf(ctx).setLanAccess(input);
 				auditStack(
 					ctx,

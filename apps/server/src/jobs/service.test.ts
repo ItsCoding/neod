@@ -671,6 +671,39 @@ describe("JobService with a runner", () => {
 		expect(runner.started.map((s) => s.offline)).toEqual([undefined, true]);
 	});
 
+	test("whether a stop may signal the job's children is asked of its kind", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register({
+			...makeImpl(async () => {}, "machine.create"),
+			signalMainOnly: (p: { name: string }) => p.name === "a",
+		} as JobImpl<unknown>);
+		await service.start("machine.create", { name: "a" });
+		await service.start("machine.create", { name: "b" });
+		expect(runner.started.map((s) => s.signalMainOnly)).toEqual([
+			true,
+			undefined,
+		]);
+	});
+
+	// a cancel or a shutdown of such a job merges a machine's disks on its way out: polkit and libvirt must still be there
+	test("a job that signals its own process only is stopped before what a merge needs at a shutdown", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register({
+			...makeImpl(async () => {}, "machine.create"),
+			signalMainOnly: (p: { name: string }) => p.name === "a",
+		} as JobImpl<unknown>);
+		await service.start("machine.create", { name: "a" });
+		await service.start("machine.create", { name: "b" });
+		expect(runner.started[0]?.after).toEqual([
+			"polkit.service",
+			"libvirtd.service",
+			"libvirt-guests.service",
+		]);
+		expect(runner.started[1]).not.toHaveProperty("after");
+	});
+
 	test("a stop timeout and the step delay are handed to the runner", async () => {
 		vi.stubEnv("NEO_JOB_STEP_DELAY_MS", "15000");
 		try {
@@ -874,6 +907,34 @@ describe("JobService with a runner", () => {
 			message: "boom",
 		});
 		expect(second.service.get(cancelled.id)?.state).toBe("cancelled");
+		await second.service.stop();
+	});
+
+	// a neo that restarts during a cancel finds the status written while the unit still undoes (merges a machine's disks)
+	test("a cancelled job stays running as long as the runner says its unit works", async () => {
+		const runner = new FakeRunner();
+		const first = makeService({ mode: "runner", runner });
+		first.service.register(makeImpl(async () => {}) as JobImpl<unknown>);
+		const job = await first.service.start("iso.download", { name: "a.iso" });
+		writeStatus(root, job.id, {
+			state: "failed",
+			message: "cancelled",
+			result: null,
+		});
+		const says = (state: JobSnapshot["state"]) =>
+			runner.attachResult.set(job.id, {
+				id: job.id,
+				state,
+				progress: null,
+				message: "",
+			});
+		says("running");
+		const second = makeService({ mode: "runner", runner, db: first.db });
+		await second.service.startup();
+		expect(second.service.get(job.id)?.state).toBe("running");
+		says("failed");
+		await second.service.poll();
+		expect(second.service.get(job.id)?.state).toBe("cancelled");
 		await second.service.stop();
 	});
 

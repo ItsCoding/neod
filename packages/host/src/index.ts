@@ -76,6 +76,7 @@ export {
 } from "./container-shell.js";
 export { composeArgv, withProjectEnv } from "./docker/compose.js";
 export { dockerEnv } from "./docker/env.js";
+export { parseInspectContainers, parseVolumes } from "./docker/parse.js";
 export {
 	MEDIA_LABEL,
 	MEDIA_LABEL_FILTER,
@@ -106,6 +107,12 @@ export {
 export type { LanDriver, LanInterface } from "./lan.js";
 export { backupVolumeName, isScratchVolume } from "./libvirt/backup.js";
 export {
+	BACKUP_RUN_ID,
+	MergeRefused,
+	onBackupLayer,
+} from "./libvirt/backup-layer.js";
+export { OwnerStep } from "./libvirt/backup-snapshot.js";
+export {
 	assertReadable,
 	firmwareHoldersOf,
 	HOLDINGS_CONCURRENCY,
@@ -125,8 +132,10 @@ export {
 	type DiskUse,
 	type GuardOptions,
 	hardDiskVolumes,
+	headOf,
 	readQcow2Head,
 } from "./libvirt/image-guard.js";
+export { overlayIdOf, overlayName } from "./libvirt/overlay-name.js";
 export {
 	type ParsedDomain,
 	POOL_DIRS,
@@ -142,6 +151,10 @@ export {
 export { buildDomainXml } from "./libvirt/xml/build.js";
 export { editDomain } from "./libvirt/xml/edit.js";
 export { FIRMWARE, NVRAM_DIR } from "./libvirt/xml/firmware.js";
+export {
+	type FirmwareElsewhere,
+	firmwareElsewhere,
+} from "./libvirt/xml/firmware-place.js";
 export { createMockActivity } from "./mock/activity.js";
 export {
 	MOCK_APT_CHECK_LOG,
@@ -216,6 +229,8 @@ export {
 export type {
 	ActivityDriver,
 	AttachOptions,
+	BackupSnapshot,
+	BoxLayerKeeper,
 	CaddyAdmin,
 	ComposeModel,
 	ComposeProject,
@@ -304,6 +319,7 @@ export type {
 	VmDriver,
 	VmEvent,
 	VmKeptDefinitions,
+	VmLayerFacts,
 	VolumeClaim,
 	VolumeInfo,
 	VolumeRecord,
@@ -341,6 +357,7 @@ export {
 	type LoginGates,
 	loginGates,
 } from "./remote/login-gate.js";
+export { parseProjects, parseStandalone } from "./remote/parse.js";
 export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
 export { runSsh, type SshRunOptions } from "./remote/run-ssh.js";
 export {
@@ -404,8 +421,35 @@ export {
 	type RemoteServerDriver,
 	type RemoteStandalone,
 	type RemoteTransferIo,
+	type RemoteVolume,
+	type RemoteVolumeMount,
 } from "./remote/types.js";
 export { SOCKET_PATH, SOCKET_PATH_MAX } from "./script.js";
+export {
+	SftpClient,
+	SftpConnectionError,
+	type SftpConnectionReason,
+	type SftpEntry,
+	type SftpFeatures,
+	type SftpFileWriter,
+	type SftpFsStat,
+	type SftpIo,
+	type SftpKind,
+	type SftpLimits,
+	type SftpListing,
+	type SftpOptions,
+	type SftpReadOptions,
+	type SftpStat,
+	SftpStatusError,
+	type SftpStatusReason,
+	type SftpWriteOptions,
+} from "./sftp/client.js";
+export {
+	createFakeSftpServer,
+	type FakeSftpOptions,
+	type FakeSftpServer,
+	type HostileMode,
+} from "./sftp/fake-server.js";
 
 export interface HostOptions {
 	/** The Tailscale CLI (`NEO_TAILSCALE_BIN`) and its exec seam for the real host. */

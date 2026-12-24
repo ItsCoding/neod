@@ -108,6 +108,21 @@ describe("SystemdRunner.start", () => {
 		]);
 	});
 
+	// the unit that holds a backup layer on a second box: it needs its own folder and the lock folder, nothing else of the state
+	test("a job can be given the state folder read-only: then only the paths it names are writable", async () => {
+		const { exec, calls } = fakeExec();
+		await new SystemdRunner({ root, exec }).start({
+			id: ID,
+			argv: ["true"],
+			readWritePaths: [`${root}/${ID}`, "/var/lib/neo/locks"],
+			stateReadOnly: true,
+		});
+		expect(calls[0]?.args).toContain(
+			`--property=ReadWritePaths=${root}/${ID} /var/lib/neo/locks`,
+		);
+		expect(calls[0]?.args).toContain("--property=ProtectSystem=strict");
+	});
+
 	test("an offline job gets no network, any other job keeps it (M-14)", async () => {
 		const offline = fakeExec();
 		await new SystemdRunner({ root, exec: offline.exec }).start({
@@ -176,6 +191,29 @@ describe("SystemdRunner.start", () => {
 				bad,
 			).toThrow(/read-write path/);
 		}
+	});
+
+	test("a job whose children must not be signalled is stopped at its own process only", async () => {
+		const { exec, calls } = fakeExec();
+		const runner = new SystemdRunner({ root, exec });
+		await runner.start({ id: ID, argv: ["true"], signalMainOnly: true });
+		expect(calls[0]?.args).toContain("--property=KillMode=mixed");
+		await runner.start({ id: ID, argv: ["true"] });
+		expect(calls[1]?.args.join(" ")).not.toContain("KillMode");
+	});
+
+	// a unit ordered after a service is stopped before it: at a shutdown it still has it
+	test("a unit can be ordered after a service", async () => {
+		const { exec, calls } = fakeExec();
+		const runner = new SystemdRunner({ root, exec });
+		await runner.start({
+			id: ID,
+			argv: ["true"],
+			after: ["libvirtd.service"],
+		});
+		expect(calls[0]?.args).toContain("--property=After=libvirtd.service");
+		await runner.start({ id: ID, argv: ["true"] });
+		expect(calls[1]?.args.join(" ")).not.toContain("After=");
 	});
 
 	test("a stop timeout is passed on, and a hostile one is refused", async () => {
@@ -349,6 +387,28 @@ describe("SystemdRunner.attach", () => {
 			message: "done",
 		});
 		expect(calls).toEqual([]);
+	});
+
+	// the cancel writes its status before it stops the unit: the job is still undoing what it did (a merge of a machine's disks)
+	test.each([
+		["active", "running"],
+		["deactivating", "running"],
+		["inactive", "failed"],
+		["failed", "failed"],
+	])("a cancelled status with the unit %s is %s", async (active, expected) => {
+		writeStatus(root, ID, {
+			state: "failed",
+			message: "cancelled",
+			result: null,
+		});
+		const { exec } = fakeExec((_file, args) =>
+			args.includes("--property=ActiveState")
+				? { code: 0, stdout: `ActiveState=${active}\n`, stderr: "" }
+				: show(active),
+		);
+		expect((await new SystemdRunner({ root, exec }).attach(ID))?.state).toBe(
+			expected,
+		);
 	});
 
 	test("a failed status is failed with its message", async () => {

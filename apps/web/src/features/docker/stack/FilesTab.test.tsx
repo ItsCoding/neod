@@ -8,11 +8,13 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { createFakeFs } from "@/features/files/test-fixtures";
 import { trpcError } from "@/test/errors";
+import { keptApp } from "@/test/kept-app";
 import {
 	detail,
 	mount,
@@ -123,7 +125,10 @@ beforeEach(() => {
 	mocks.validate.mockResolvedValue({ ok: true, issues: [], services: [] });
 });
 
-function renderTab(stackDetail = WEB_DETAIL) {
+function renderTab(
+	stackDetail = WEB_DETAIL,
+	wrapper?: (props: { children: ReactNode }) => ReactNode,
+) {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 	});
@@ -146,6 +151,7 @@ function renderTab(stackDetail = WEB_DETAIL) {
 		<QueryClientProvider client={queryClient}>
 			<RouterProvider router={router} />
 		</QueryClientProvider>,
+		{ wrapper },
 	);
 }
 
@@ -204,6 +210,19 @@ describe("the Files tab", () => {
 		expect(link.getAttribute("href")).toBe("/docker/webapp/compose");
 		expect(screen.getByText(/Edit it in the/)).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+	});
+
+	it("keeps its phone app mounted while the editor holds unsaved text", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		renderTab(WEB_DETAIL, Kept);
+		await user.dblClick(await row("Dockerfile"));
+		const editor = await screen.findByRole("textbox", {
+			name: "Contents of Dockerfile",
+		});
+		expect(held()).toBe(false);
+		await user.type(editor, "x");
+		expect(held()).toBe(true);
 	});
 
 	it("another file opens with Save", async () => {

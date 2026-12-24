@@ -225,6 +225,86 @@ test("desktop shows the menu bar and the Dock and no phone dock", async ({
 	await expect(phoneDock(page)).toHaveCount(0);
 });
 
+// The mock host cannot cut a move, so the two answers about a machine that both boxes define are given to the real app here.
+test("a machine on two boxes: the buttons stand in the order of the text, on a phone too", async ({
+	page,
+	server,
+	isMobile,
+}) => {
+	const item = {
+		id: "machine-move:11111111-2222-4333-8444-555555555555",
+		level: "error",
+		title: "mv-1 is defined on box 1 and box 2",
+		detail: "It runs on box 2.",
+		href: "/machines",
+		action: "settle-move",
+	};
+	const choice = (box: string, n: number) => ({
+		id: `keep:${box}`,
+		label: `Keep the one on box ${n}`,
+		will: `mv-1 stays on box ${n}.`,
+	});
+	const answers: Record<string, unknown> = {
+		"attention.list": [item],
+		"machines.moveSettlePlan": {
+			name: "mv-1",
+			facts: [
+				"box 1: mv-1 is defined here (stopped).",
+				"box 2: mv-1 is defined here (running: it runs here).",
+			],
+			choices: [choice("local", 1), choice("box-0000000a", 2)],
+			warning: null,
+			refused: null,
+			away: [],
+			seen: "0123456789abcdef",
+		},
+	};
+	await page.route(
+		/\/trpc\/[^?]*(attention\.list|moveSettlePlan)/,
+		async (route) => {
+			const response = await route.fetch();
+			const names = new URL(route.request().url()).pathname
+				.split("/trpc/")[1]
+				?.split(",") as string[];
+			const body = (await response.json()) as unknown[];
+			for (const [i, name] of names.entries())
+				if (name in answers) body[i] = { result: { data: answers[name] } };
+			await route.fulfill({ response, status: 200, json: body });
+		},
+	);
+	// the live list would put the host's own, empty one over the answer above
+	await page.routeWebSocket(/\/trpc$/, (ws) => {
+		const host = ws.connectToServer();
+		ws.onMessage((message) => {
+			if (!String(message).includes("attention.watch")) host.send(message);
+		});
+	});
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/home");
+	await appFrame(page, "home")
+		.getByRole("button", { name: "Settle this move…" })
+		.click();
+	const dialog = page.getByRole("dialog");
+	// the sheet glides in, and the two places are read one after the other
+	await expect(
+		dialog.getByRole("button", { name: "Keep the one on box 2" }),
+	).toBeVisible();
+	await dialog.evaluate((el) =>
+		Promise.all(
+			el.getAnimations({ subtree: true }).map((running) => running.finished),
+		),
+	);
+	const one = await dialog
+		.getByRole("button", { name: "Keep the one on box 1" })
+		.boundingBox();
+	const two = await dialog
+		.getByRole("button", { name: "Keep the one on box 2" })
+		.boundingBox();
+	if (!one || !two) throw new Error("a button is not drawn");
+	if (isMobile) expect(one.y).toBeLessThan(two.y);
+	else expect(one.x).toBeLessThan(two.x);
+});
+
 test("home shows Reconnecting, dims its tiles and makes them unclickable when the live socket drops, then recovers", async ({
 	page,
 	server,

@@ -1,6 +1,7 @@
 import "@/features/assistant/assistant.css";
 import "./claude-view.css";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useKeepMounted } from "@/lib/window";
 import { ApprovalDock } from "./approvals/ApprovalDock";
 import { ArmSwitch } from "./approvals/ArmSwitch";
 import { ApprovalsContext, contextOf } from "./approvals/context";
@@ -30,18 +31,32 @@ export function ClaudeChatView({
 	onShowTerminal,
 	active = true,
 	sessionName,
+	unsentRef,
 }: {
 	terminalId: string;
 	onShowTerminal: () => void;
 	active?: boolean;
 	/** The name of the session, for the lines of the confirm dialog. */
 	sessionName?: string;
+	/** Set while a message is typed and not sent, or a file is uploading, for the screen that can take this view away. */
+	unsentRef?: { current: boolean };
 }) {
 	const { state, error, historyError, loadOlder, loadingOlder, reconnecting } =
 		useClaudeView(terminalId, active);
 	const send = useClaudeSend(terminalId, state.status);
 	const approvals = useApprovals(terminalId, active, sessionName);
 	const [draft, setDraft] = useState("");
+	// a file on its way to the box is not sent either
+	const [uploading, setUploading] = useState(false);
+	const unsent = draft.trim() !== "" || uploading;
+	useKeepMounted(unsent);
+	useEffect(() => {
+		if (!unsentRef) return;
+		unsentRef.current = unsent;
+		return () => {
+			unsentRef.current = false;
+		};
+	}, [unsent, unsentRef]);
 	// the search in the thread: open or not, and the row it shows
 	const [searching, setSearching] = useState(false);
 	const [hitId, setHitId] = useState<string | null>(null);
@@ -190,6 +205,7 @@ export function ClaudeChatView({
 						status={state.status}
 						value={draft}
 						onChange={setDraft}
+						onUploading={setUploading}
 					/>
 				</div>
 			</LaneContext.Provider>

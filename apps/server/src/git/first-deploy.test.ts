@@ -1,7 +1,8 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CreateStackInput } from "@neo/shared";
+import type { CreateStackInput, RiskCode } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { HomeBinds } from "../stacks/home-binds.js";
 import {
 	inlineInput,
 	opId,
@@ -27,7 +28,13 @@ let repo: TestRepo;
 
 beforeEach(async () => {
 	const roots = () => h.service.roots;
+	// a home folder there is: a git stack's links do not reach into it
 	h = stackHarness({
+		homeBinds: {
+			folder: async () => h.dirs.base,
+			probe: async () => h.dirs.base,
+			report: async () => ({ folder: h.dirs.base, verdicts: {} }),
+		} as unknown as HomeBinds,
 		runner: { delayMs: 0 },
 		jobDeps: {
 			git: (row, ctx, target) =>
@@ -182,6 +189,119 @@ describe("the first deploy of a git stack that asks for the host network", () =>
 		);
 		expect(h.jobs.get(approved.jobId)?.steps.map((s) => s.state)).toEqual(
 			Array(8).fill("done"),
+		);
+	});
+});
+
+describe("a later commit of a git stack that was allowed something", () => {
+	const settled = async (name: string, jobId: string) => {
+		await h.jobs.ended(jobId);
+		await waitFor(
+			() => !h.service.busyByName().has(name),
+			"the stack to be idle",
+		);
+	};
+	const rowOf = (name: string) => {
+		const row = h.service.store.byName(name);
+		if (!row) throw new Error("no stack");
+		return row;
+	};
+	const approve = async (name: string, ...acknowledge: RiskCode[]) => {
+		const done = await h.service.approve({
+			name,
+			opId: opId(),
+			acknowledge,
+			token: rowOf(name).approval?.token ?? "",
+		});
+		await settled(name, done.jobId);
+		return h.service.store.revision(rowOf(name).id, done.rev);
+	};
+	const auto = async (name: string) => {
+		await h.service.requestAutoDeploy(name, "webhook");
+		const last = h.service.store.latestRevision(rowOf(name).id);
+		await settled(name, last?.jobId ?? "");
+		return h.service.store.revision(rowOf(name).id, last?.rev ?? -1);
+	};
+
+	test("asks for what it adds, and runs with that and what was allowed: by push and by hand", async () => {
+		repo.commit({ "compose.yaml": HOSTNET });
+		await created("recorder");
+		await approve("recorder", "network_mode_host");
+
+		repo.commit({ "compose.yaml": `${HOSTNET}    pid: host\n` });
+		expect((await auto("recorder"))?.result).toBe("needs-approval");
+		expect(rowOf("recorder").approval).toMatchObject({
+			risks: ["pid_host"],
+			allowed: ["network_mode_host|recorder|"],
+		});
+		// "Redeploy" by hand fetches the same commit and waits the same way
+		const by = await h.service.deploy({
+			name: "recorder",
+			opId: opId(),
+			acknowledge: [],
+		});
+		await settled("recorder", by.jobId);
+		expect(rowOf("recorder").approval?.risks).toEqual(["pid_host"]);
+		expect((await approve("recorder"))?.result).toBe("failed");
+
+		const done = await approve("recorder", "pid_host");
+		expect(done).toMatchObject({
+			result: "succeeded",
+			risks: ["network_mode_host", "pid_host"],
+		});
+		// the next push changes nothing that needs a tick
+		repo.commit({ "compose.yaml": `${HOSTNET}    pid: host\n# later\n` });
+		expect((await auto("recorder"))?.result).toBe("succeeded");
+	});
+
+	test("a push that only makes a mount writable waits", async () => {
+		const compose = (mode: string) =>
+			`services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    volumes:\n      - "/opt/tapes:/data${mode}"\n`;
+		repo.commit({ "compose.yaml": compose(":ro") });
+		await created("tapes");
+		await approve("tapes", "bind_outside_roots");
+
+		repo.commit({ "compose.yaml": compose("") });
+		expect((await auto("tapes"))?.result).toBe("needs-approval");
+		expect(rowOf("tapes").approval?.risks).toEqual(["bind_outside_roots"]);
+	});
+});
+
+describe("links of a git stack", () => {
+	const COMPOSE =
+		"services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    env_file: linked.env\n";
+
+	test("inside the repository are followed as before", async () => {
+		repo.commit({
+			"compose.yaml": COMPOSE,
+			"conf/real.env": "A=1\n",
+			"linked.env": { link: "conf/real.env" },
+			".env": { link: "conf/real.env" },
+		});
+		const { row } = await created("linked");
+		expect(h.service.store.revision(row.id, 1)?.result).toBe("succeeded");
+	});
+
+	test("that somebody made lead out of the checkout refuse the next deploy, also into the home folder", async () => {
+		repo.commit({ "compose.yaml": HOSTNET.replace("network_mode: host", "") });
+		const { row } = await created("planted");
+		writeFileSync(join(h.dirs.base, "home.env"), "A=1\n");
+		symlinkSync(
+			join(h.dirs.base, "home.env"),
+			join(h.service.layoutOf(row).projectDir, ".env"),
+		);
+		const { jobId, rev } = await h.service.deploy({
+			name: "planted",
+			opId: opId(),
+			acknowledge: [],
+		});
+		await h.jobs.ended(jobId);
+		await waitFor(
+			() => !h.service.busyByName().has("planted"),
+			"the stack to be idle",
+		);
+		expect(h.service.store.revision(row.id, rev)?.note).toContain(
+			"neod does not read .env: it is a link",
 		);
 	});
 });

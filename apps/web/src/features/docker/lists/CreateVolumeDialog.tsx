@@ -7,7 +7,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
-import { useDockerFeatures, volumesKey } from "@/features/docker/queries";
+import { refreshVolumes, useDockerFeatures } from "@/features/docker/queries";
 import { NasPathPicker } from "@/features/docker/stack/NasPathPicker";
 import { messageOf } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
@@ -55,7 +55,7 @@ export function CreateVolumeDialog({
 						: { name, driver },
 				),
 			);
-			void queryClient.invalidateQueries({ queryKey: volumesKey });
+			refreshVolumes(queryClient);
 			toast(`Volume ${name} created`, { kind: "success" });
 			onClose();
 		} catch (cause) {

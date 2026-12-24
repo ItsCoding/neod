@@ -48,6 +48,37 @@ function splitTag(ref: string): { repo: string; tag: string } {
 		: { repo: ref, tag: "latest" };
 }
 
+/**
+ * The containers that hold an image: those made from it, whatever its names point to by now. One whose image is not in the
+ * list at all is counted by the name it was made from.
+ */
+function holders(
+	image: ImageRecord,
+	reference: string | null,
+	containers: ContainerRecord[],
+	listed: ReadonlySet<string>,
+): ContainerRecord[] {
+	return containers.filter((c) =>
+		listed.has(c.imageId)
+			? c.imageId === image.id
+			: reference !== null && referenceOf(c.image) === reference,
+	);
+}
+
+const stacksOf = (containers: ContainerRecord[]): StackName[] =>
+	[
+		...new Set(
+			containers.flatMap((c) => (c.project ? [c.project as StackName] : [])),
+		),
+	].sort();
+
+/** `local/hello` is `local/hello:latest`: the image list names the tag. */
+function referenceOf(ref: string): string {
+	return isLocalImageRef(ref) && splitTag(ref).tag === "latest"
+		? `${splitTag(ref).repo}:latest`
+		: ref;
+}
+
 /** Images: the list joined with who uses them and the update check, removal, prune, and the two jobs. */
 export class ImageService {
 	private readonly queue: OpQueue<"pull" | "update">;
@@ -67,11 +98,7 @@ export class ImageService {
 			{ stacks: Set<StackName>; containers: number }
 		>();
 		for (const c of all ?? (await this.h.docker.containers({ all: true }))) {
-			// `local/hello` is `local/hello:latest`: the image list names the tag
-			const key =
-				isLocalImageRef(c.image) && splitTag(c.image).tag === "latest"
-					? `${splitTag(c.image).repo}:latest`
-					: c.image;
+			const key = referenceOf(c.image);
 			const entry = out.get(key) ?? {
 				stacks: new Set<StackName>(),
 				containers: 0,
@@ -104,6 +131,10 @@ export class ImageService {
 			this.h.boxes.remote.containers({ all: true }),
 		]);
 		return images.flatMap((image) => {
+			const there = containers.filter((c) => c.box === image.box);
+			const listed = new Set(
+				images.filter((i) => i.box === image.box).map((i) => i.id),
+			);
 			const tags: (string | null)[] =
 				image.repoTags.length > 0 ? image.repoTags : [null];
 			return tags.map((reference): ImageInfo => {
@@ -116,9 +147,7 @@ export class ImageService {
 					tag: named?.tag ?? null,
 					digest: image.repoDigests[0]?.split("@")[1] ?? null,
 					usedBy: [],
-					containers: containers.filter(
-						(c) => c.box === image.box && c.image === reference,
-					).length,
+					containers: holders(image, reference, there, listed).length,
 					update: null,
 					box: image.box,
 					offline: image.offline,
@@ -134,6 +163,7 @@ export class ImageService {
 			this.h.docker.containers({ all: true }),
 		]);
 		const users = await this.users(containers);
+		const listed = new Set(images.map((i) => i.id));
 		const now = this.h.clock();
 		const out: ImageInfo[] = [];
 		for (const image of images) {
@@ -143,13 +173,14 @@ export class ImageService {
 				createdAt: image.createdAt,
 			};
 			if (image.repoTags.length === 0) {
+				const held = holders(image, null, containers, listed);
 				out.push({
 					...base,
 					repo: null,
 					tag: null,
 					digest: image.repoDigests[0]?.split("@")[1] ?? null,
-					usedBy: [],
-					containers: 0,
+					usedBy: stacksOf(held),
+					containers: held.length,
 					update: null,
 				});
 				continue;
@@ -162,14 +193,20 @@ export class ImageService {
 						?.split("@")[1] ??
 					image.repoDigests[0]?.split("@")[1] ??
 					null;
-				const use = users.get(reference);
+				const held = holders(image, reference, containers, listed);
 				out.push({
 					...base,
 					repo,
 					tag,
 					digest,
-					usedBy: [...(use?.stacks ?? [])].sort(),
-					containers: use?.containers ?? 0,
+					// the apps that run it, and those that name it (an update of the name deploys them again)
+					usedBy: [
+						...new Set([
+							...stacksOf(held),
+							...(users.get(reference)?.stacks ?? []),
+						]),
+					].sort(),
+					containers: held.length,
 					// a local image has no registry to wait for: the answer is Docker's, worked out from the lists above (no
 					// Docker call, no write) so "newer local build available" appears with the build and goes with the redeploy.
 					// Only `:latest` has the meaning; a `b<N>` tag is a fixed build.
@@ -223,16 +260,28 @@ export class ImageService {
 		await docker.removeImage(image.id);
 	}
 
-	/** Dangling images only, or (`all`) every image no container uses. Docker itself never removes an image in use. */
-	async prune(all: boolean, box?: BoxId): Promise<ImagePruneResult> {
+	/**
+	 * Dangling images only, or (`all`) every image no container uses. Docker itself never removes an image in use. With
+	 * `only`, none that is not in it: what a dialog showed, not what turned up since.
+	 */
+	async prune(
+		all: boolean,
+		box?: BoxId,
+		only?: readonly string[],
+	): Promise<ImagePruneResult> {
+		const listed = only ? { only } : {};
 		// what a prune of this server leaves alone says nothing about another box, which keeps its labelled images by itself
 		if (otherBox(box))
-			return driverOf(this.h.docker, this.h.boxes, box).pruneImages({ all });
+			return driverOf(this.h.docker, this.h.boxes, box).pruneImages({
+				all,
+				...listed,
+			});
 		const keep = this.h.keepImages
 			? await this.h.keepImages(await this.h.docker.images())
 			: [];
 		return this.h.docker.pruneImages({
 			all,
+			...listed,
 			...(keep.length > 0 ? { keep } : {}),
 		});
 	}

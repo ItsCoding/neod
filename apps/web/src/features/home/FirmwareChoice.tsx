@@ -18,13 +18,13 @@ const COPY: Record<
 		button: "Leave it as it is",
 		title: "Leave it as it is?",
 		says: (m) =>
-			`${m} keeps the UEFI and TPM state it has now; what the restore staged and the earlier state neo kept are deleted.`,
+			`${m} keeps the UEFI and TPM state it has now; what the restore staged and the earlier state neo kept are cleared away (a copy stays on its box, in /var/lib/libvirt/neo-firmware).`,
 	},
 	back: {
 		button: "Put the old state back",
 		title: "Put the old state back?",
 		says: (m) =>
-			`${m} gets the UEFI and TPM state back that it had before the restore; what it wrote to its UEFI and TPM state since is lost.`,
+			`${m} gets the UEFI and TPM state back that it had before the restore; what it wrote to its UEFI and TPM state since is replaced (a copy stays on its box, in /var/lib/libvirt/neo-firmware).`,
 	},
 };
 

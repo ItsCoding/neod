@@ -33,6 +33,8 @@ import {
 	SOCKET_PATH,
 	SOCKET_PATH_MAX,
 } from "../script.js";
+import { createFakeSftpServer } from "../sftp/fake-server.js";
+import { createMockServerFolders, MOCK_SERVER_HOME } from "./server-files.js";
 import type { MockSshServers } from "./ssh-servers.js";
 
 /** Output kept per session: replayed to a new attachment (tmux repaints the screen) and returned by `capture`. */
@@ -117,6 +119,8 @@ export function createMockTerminal(
 		keyOptions?: string | (() => string);
 		/** The pretend saved servers: a connection to one asks them first, like ssh would. */
 		sshServers?: Pick<MockSshServers, "login">;
+		/** Where the pretend servers' files are made (a new temporary folder by default). */
+		serverFiles?: string;
 		/** Adds the two pretend machines of `LAGGING` (`NEO_MOCK_SLOW_TERMINAL=1`). */
 		laggingMachines?: boolean;
 		/** How long `slow-vm` takes to list; a test makes it short. */
@@ -124,6 +128,7 @@ export function createMockTerminal(
 	} = {},
 ): TerminalDriver {
 	const sessions = new Map<string, Entry>();
+	const serverFolder = createMockServerFolders(options.serverFiles);
 	/** The listings `stuck-vm` still answers. */
 	let stuckAnswers = 1;
 	let resolver: TerminalTargetResolver | undefined;
@@ -142,7 +147,7 @@ export function createMockTerminal(
 	const reach = async (
 		target: string | undefined,
 		opening = false,
-	): Promise<{ line: string; kept: boolean } | undefined> => {
+	): Promise<{ line: string; kept: boolean; address: string } | undefined> => {
 		if (target === undefined) return;
 		if (BOX_TARGET.test(target)) await resolver?.resolve(target);
 		if (!SERVER_TARGET.test(target)) return;
@@ -166,10 +171,13 @@ export function createMockTerminal(
 		return {
 			line: `mock server ${label} (${endpoint.address}): a local shell stands in for it`,
 			kept: server.keep === "neod",
+			address: endpoint.address,
 		};
 	};
 
 	return {
+		runsHere: true,
+
 		useResolver(next) {
 			resolver = next;
 		},
@@ -544,6 +552,23 @@ export function createMockTerminal(
 
 		async paneCwd(id) {
 			return sessions.get(id)?.cwd ?? null;
+		},
+
+		async openSftp(target) {
+			const server = await reach(target, true);
+			if (!server)
+				throw new NeoError(
+					"INVALID",
+					"Only a saved server has files over SFTP",
+				);
+			const fake = createFakeSftpServer({
+				root: await serverFolder(server.address),
+				home: MOCK_SERVER_HOME,
+			});
+			const exited = new Promise<RemoteExit>((resolve) => {
+				fake.io.stdout.once("close", () => resolve({ code: 0, stderr: "" }));
+			});
+			return { ...fake.io, exited, kill: () => fake.close() };
 		},
 
 		async removePaste(_target, name) {

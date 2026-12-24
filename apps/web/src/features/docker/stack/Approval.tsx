@@ -8,26 +8,25 @@ import { Dialog } from "@/components/ui/dialog";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { stackHref } from "@/features/docker/format";
 import { isJobFailure, JobLog, useJob } from "@/features/docker/JobLog";
-import { stackDetailKey, stacksKey } from "@/features/docker/queries";
-import { allAcknowledged, RiskAck } from "@/features/docker/RiskAck";
+import {
+	stackDetailKey,
+	stacksKey,
+	volumePlacesKey,
+	volumesKey,
+} from "@/features/docker/queries";
+import {
+	AllowedList,
+	allAcknowledged,
+	RiskAck,
+	riskLine,
+} from "@/features/docker/RiskAck";
 import { RISK_TEXT } from "@/features/docker/risk";
+import { useStackFar } from "@/features/docker/stack-box";
 import { messageOf, useStackDetail } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 
 /** The deploy an approval started: what the place that showed the banner follows next. */
 export type Approved = { jobId: string; rev: number };
-
-/** Details that only mark where a setting sits: nothing the owner could look for in the file. */
-const MARKERS = new Set(["", "true", "build", "hook", "use_api_socket"]);
-
-/** `code|service|detail` as a line: the service and the concrete value, or what it means when there is none. */
-const detailText = (key: string): string => {
-	const [code = "", service = "", ...rest] = key.split("|");
-	// `(project)` is the server's word for a setting of the whole file, not the name of a service
-	const where = service && service !== "(project)" ? service : "stack";
-	const value = rest.join("|");
-	return `${where}: ${MARKERS.has(value) ? RISK_TEXT[code as RiskCode].title : value}`;
-};
 
 /**
  * The one dialog that approves. What the owner looks at is frozen when it opens (token, flags, details): a refetch that
@@ -52,7 +51,11 @@ function ApprovalDialog({
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const replaced = current?.token !== shown.token;
-	const { job } = useJob(jobId);
+	const far = useStackFar(name);
+	const label = far ? `${name} on ${far.name}` : name;
+	const { job } = useJob(jobId, {
+		invalidate: [volumesKey, volumePlacesKey],
+	});
 	const approve = useMutation({
 		mutationFn: () => {
 			const opId = crypto.randomUUID();
@@ -84,7 +87,7 @@ function ApprovalDialog({
 				if (jobId && job?.state !== "succeeded" && !failed) return;
 				if (!next) onClose();
 			}}
-			title={`Approve and deploy ${name}`}
+			title={`Approve and deploy ${label}`}
 			icon="shield-check"
 			size="md"
 			footer={
@@ -98,6 +101,7 @@ function ApprovalDialog({
 							icon="rocket"
 							loading={approve.isPending}
 							disabled={replaced || !allAcknowledged(shown.risks, acknowledged)}
+							disabledReason={far?.away}
 							onClick={() => approve.mutate()}
 						>
 							Approve and deploy
@@ -110,7 +114,7 @@ function ApprovalDialog({
 				{jobId ? (
 					<JobLog
 						jobId={jobId}
-						title={`Deploy log · ${name}`}
+						title={`Deploy log · ${label}`}
 						height={240}
 						job={job}
 					/>
@@ -126,17 +130,22 @@ function ApprovalDialog({
 							</Banner>
 						) : null}
 						{shown.details.length > 0 ? (
-							<ul className="muted" style={{ fontSize: 12, margin: 0 }}>
+							<ul
+								className="muted"
+								style={{ fontSize: 12, margin: 0, overflowWrap: "anywhere" }}
+							>
 								{shown.details.map((d) => (
-									<li key={d}>{detailText(d)}</li>
+									<li key={d}>{riskLine(d)}</li>
 								))}
 							</ul>
 						) : null}
 						<RiskAck
+							box={far?.name}
 							risks={shown.risks}
 							acknowledged={acknowledged}
 							onChange={setAcknowledged}
 						/>
+						<AllowedList keys={shown.allowed ?? []} />
 					</>
 				)}
 				{approve.isError ? (
@@ -185,6 +194,7 @@ export function ApprovalBanner({
 							: "This stack"}{" "}
 						asks for: {approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}
 						. neod did not deploy it.
+						{approval.note ? ` ${approval.note}` : null}
 					</Banner>
 				</div>
 			) : null}

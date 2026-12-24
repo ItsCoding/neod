@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { ComposeModel } from "@neo/host";
 import { isLocalImageRef } from "@neo/shared";
-import { parse as parseYaml } from "yaml";
+import { looseYaml } from "./compose-yaml.js";
 import { isInside } from "./layout.js";
 
 // What a stack on another box may use (second-box phase 3, D8, as the owner answered question 1 on 2026-12-23): everything this
@@ -11,7 +11,11 @@ import { isInside } from "./layout.js";
 //
 // One pure function for both sides: this server runs it in plan, the box again in apply on the model it is about to run.
 
-export type BoxRefusalCode = "build" | "outside" | "env-file" | "volume";
+export type BoxRefusalCode =
+	"build" | "outside" | "env-file" | "volume" | "profile";
+
+/** `seccomp:<file>`: Compose takes every value for the name of a file but exactly `unconfined` and `builtin`. */
+export const SECCOMP_FILE = /^seccomp[:=](?!(?:unconfined|builtin)$)([\s\S]+)$/;
 
 export interface BoxRefusal {
 	code: BoxRefusalCode;
@@ -77,14 +81,9 @@ function fileSources(model: Obj): string[] {
 }
 
 function written(text: string | undefined): Obj {
-	if (text === undefined) return {};
-	try {
-		// `<<` merge keys as Compose reads them; a duplicate key is Compose's to refuse (the check is quadratic)
-		const doc = parseYaml(text, { merge: true, uniqueKeys: false });
-		return isObj(doc) ? doc : {};
-	} catch {
-		return {};
-	}
+	// (the lenient reading: it also sees an include or extends in a form that neod's own walk of the file refuses)
+	const doc = text === undefined ? null : looseYaml(text)?.doc;
+	return isObj(doc) ? doc : {};
 }
 
 /**
@@ -124,6 +123,13 @@ export function boxStackRules(
 				)
 			)
 				refuse("outside", name);
+			// the check reads what a profile file says, and the box has no such file
+			if (
+				each(service.security_opt).some(
+					(opt) => typeof opt === "string" && SECCOMP_FILE.test(opt),
+				)
+			)
+				refuse("profile", name);
 			if (isObj(service.extends) && service.extends.file !== undefined)
 				refuse("outside", name);
 			const files = filesNamed(service);
@@ -192,13 +198,15 @@ export function boxRefusalText(
 			return `On ${box}, a stack can only use its own folder and Docker volumes. Files, shares and the home folder on ${box} come in a later version.`;
 		case "env-file":
 			return `On ${box}, an app cannot read an env_file or a label_file yet: put the variables in the stack's environment.`;
+		case "profile":
+			return `On ${box}, a seccomp profile file cannot be used yet. Run this stack on ${thisName}.`;
 		case "volume":
 			return `Volumes with driver options and external volumes or networks are not possible on ${box} yet.`;
 	}
 }
 
 const STATUS =
-	/^refused:(build|outside|env-file|volume):([a-zA-Z0-9._-]{0,128})$/;
+	/^refused:(build|outside|env-file|volume|profile):([a-zA-Z0-9._-]{0,128})$/;
 
 /** How the box says a refusal in the status of its job: a short code, no text of its own. */
 export const boxRefusalStatus = (refusal: BoxRefusal): string =>

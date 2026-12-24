@@ -7,12 +7,18 @@ import type {
 	ServerView,
 } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
 import { render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { GoOverrideContext } from "@/components/shell/nav";
+import { DONE, GoOverrideContext } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import {
@@ -479,7 +485,14 @@ describe("the details of a server", () => {
 	it("removes the server only after its name is typed", async () => {
 		const user = userEvent.setup();
 		api.backups.servers.remove.mutate.mockResolvedValue({ ok: true });
-		wrap(<ServerPage serverId="srv-0123456789ab" />);
+		// a real router, to see that leaving the page of the removed server is marked as done
+		const router = createRouter({
+			routeTree: createRootRoute({
+				component: () => <ServerPage serverId="srv-0123456789ab" />,
+			}),
+			history: createMemoryHistory({ initialEntries: ["/backups/server/x"] }),
+		});
+		wrap(<RouterProvider router={router} />);
 		await user.click(
 			await screen.findByRole("button", { name: "Remove server…" }),
 		);
@@ -500,6 +513,10 @@ describe("the details of a server", () => {
 				confirm: "example-server",
 			}),
 		);
+		await waitFor(() =>
+			expect(router.history.location.pathname).toBe("/backups"),
+		);
+		expect(router.history.location.state).toMatchObject(DONE);
 	});
 });
 

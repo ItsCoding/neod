@@ -7,7 +7,7 @@ import {
 	type VmDriver,
 } from "@neo/host";
 import type { Stack } from "@neo/shared";
-import { parse as parseYaml } from "yaml";
+import { looseDocuments, MAX_YAML } from "../stacks/compose-yaml.js";
 
 // Who uses a folder (docs/superpowers/specs/2026-11-26-disk-app-design.md, 4): Docker containers (their binds and named volumes,
 // stopped ones too), stacks that were never deployed (the binds of their compose file), machines (disk files, CD images, shared
@@ -163,29 +163,25 @@ const isHostPath = (source: string): boolean =>
 
 /**
  * The bind mounts a compose file asks for, relative sources resolved against the project folder. Named volumes, tmpfs and any
- * source with a `$` (a variable that is not resolved here) are left out. Null when the text is not YAML; an empty list when it
- * has no services.
+ * source with a `$` (a variable that is not resolved here) are left out. Null when the text is not YAML neod reads or longer than
+ * `max`; an empty list when it has no services. Compose reads every document of the file, so all of them count. `fill` fills in the
+ * variables of a source before it is judged.
  */
 export function plannedBinds(
 	text: string,
 	projectDir: string,
+	fill: (written: string) => string = (written) => written,
+	max = MAX_YAML,
 ): PlannedBind[] | null {
-	let doc: unknown;
-	try {
-		// no duplicate-key check: it is quadratic, and Compose refuses a duplicate itself
-		doc = parseYaml(text, { uniqueKeys: false });
-	} catch {
-		return null;
-	}
-	const services = (doc as { services?: unknown } | null)?.services;
-	if (
-		typeof services !== "object" ||
-		services === null ||
-		Array.isArray(services)
-	)
-		return [];
+	const services = looseDocuments(text, max)?.flatMap((doc) => {
+		const map = (doc as { services?: unknown } | null)?.services;
+		return typeof map === "object" && map !== null && !Array.isArray(map)
+			? Object.entries(map)
+			: [];
+	});
+	if (!services) return null;
 	const out: PlannedBind[] = [];
-	for (const [service, def] of Object.entries(services)) {
+	for (const [service, def] of services) {
 		const volumes = (def as { volumes?: unknown } | null)?.volumes;
 		if (!Array.isArray(volumes)) continue;
 		for (const raw of volumes) {
@@ -193,14 +189,15 @@ export function plannedBinds(
 			let target: string | undefined;
 			let rw = true;
 			if (typeof raw === "string") {
-				const [src, dst, mode] = raw.split(":");
+				const [src, dst, mode] = fill(raw).split(":");
 				source = src;
 				target = dst;
 				rw = !(mode ?? "").split(",").includes("ro");
 			} else if (typeof raw === "object" && raw !== null) {
 				const long = raw as Record<string, unknown>;
 				if (long.type !== "bind") continue;
-				source = typeof long.source === "string" ? long.source : undefined;
+				source =
+					typeof long.source === "string" ? fill(long.source) : undefined;
 				target = typeof long.target === "string" ? long.target : undefined;
 				rw = long.read_only !== true;
 			}

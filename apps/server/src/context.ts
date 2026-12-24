@@ -58,7 +58,7 @@ import type { DropLinks } from "./drop/links.js";
 import type { DropRooms } from "./drop/rooms.js";
 import type { DropStorage } from "./drop/storage.js";
 import type { DropUploads } from "./drop/uploads.js";
-import type { MachineFiles } from "./files/machines.js";
+import type { BuildMachineFiles, MachineFiles } from "./files/machines.js";
 import type { ArchiveTicketValue } from "./files/routes.js";
 import type { FilesService } from "./files/service.js";
 import type { Tickets } from "./files/tickets.js";
@@ -181,7 +181,12 @@ export interface AppServices {
 	/** NFS shares under /mnt/neo (4.2b); present with `settings.storage` or `machines.iso-nas`. Phase 3 and backups consume it. */
 	storage?: StorageService;
 	/** What the storage registry reads (Disk > Where things are): the settings, the shares, the stack folders, the machines. Present with `storage`. */
-	storageWhere?: () => Promise<import("./storage/where.js").WhereDeps>;
+	storageWhere?: (o?: {
+		/** The login user's home folder, when the caller knows it: it is then not asked for. */
+		home?: string;
+		/** The machines' disks from their definitions alone, which touches no disk (a silent share would hold that). */
+		definitions?: boolean;
+	}) => Promise<import("./storage/where.js").WhereDeps>;
 	/** VM backups (4.3); present with `machines.backups`, `machines` and the storage service. */
 	backups?: BackupService;
 	/** The one scheduler of every kind of backup (4.3b); phase 3 registers the `stack` subject kind on it. */
@@ -346,6 +351,8 @@ export interface AppDeps {
 	powerButton?: () => boolean;
 	/** Replaces parts of the VM services, for tests. */
 	services?: Partial<AppServices>;
+	/** The mock host's stand-in for a machine's files (`files/mock.ts`); a real host reaches the machine over ssh. */
+	machineFilesBuild?: BuildMachineFiles;
 	/** Memory's folder (`NEO_MEMORY_DIR`). Absent: no Memory, whatever the features say. */
 	/** `nasBind`: the NAS folder is reached through the root helper's bind (the real host). */
 	memory?: {
@@ -436,6 +443,8 @@ export interface AppDeps {
 	metrics?: MetricsService;
 	/** The gateway's environment (issuer, token file, Cloudflare API); the defaults are production's. */
 	gateway?: GatewayOptions;
+	/** `NEO_APP_LOGIN_SOCKET`: the socket of the sign-in host (feature `app-login`); without it none is started. */
+	appLogin?: { socket: string };
 	/** The Desktop view: the service-auth listener Caddy asks for every request of a desktop-only app, and test seams. */
 	desktop?: {
 		/** `NEO_SVC_AUTH_SOCKET`; without it no listener is started (tests call the service directly). */
@@ -680,7 +689,7 @@ export interface BoxesOptions {
 	/** Another way to reach a box than ssh (the mock box runs the agent as a local child process). */
 	transportFor?: import("./boxes/service.js").BoxServiceDeps["transportFor"];
 	/** Dev mode (`NEO_MOCK_BOX=1`): one mock box whose agent runs as a child process with this entry, no ssh. */
-	mock?: { entry: string };
+	mock?: { entry: string; stackProjects?: string };
 	/** Waits and timers (tests). */
 	timing?: import("./boxes/service.js").BoxServiceDeps["timing"];
 	/** The update of a box to this server's release (tests): another source of the signed build, shorter waits. */

@@ -3,8 +3,75 @@
 The Desktop view (feature `desktop`) is how the panel looks on a computer: windows, a Dock, an App Drawer, and your
 web apps in windows next to the terminal and the machine consoles. A phone gets the same apps full-screen with a phone dock. There is no
 separate classic layout any more: every panel address opens in this shell, and "Open at start" in Settings > Desktop chooses what
-`/` shows. This page is
-about the parts that need the gateway: apps in windows and your own apps.
+`/` shows. This page covers
+arranging windows (snapping and several desktops) and the parts that need the gateway: apps in windows and your own apps.
+
+## Snapping windows
+
+- **Green button.** A click maximizes, as before. Pointing at it, holding it (touch), a right click or Down arrow while it
+  has the focus opens the layouts; so do Option/Alt+Shift+S and *Layouts…* in the window menu. A click on a place puts the
+  window there.
+- **While dragging** a title bar, a *Layouts* bar sits at the top; come near it and drop the window on a place. The screen
+  edges work too: left and right give a half, a corner a quarter, the top maximizes, the bottom gives a third on a
+  wide screen.
+- **The free places** are then offered to the other windows of this desktop. Escape or a click elsewhere leaves them empty.
+  Placed by keys, the offer has the keyboard (arrows and Enter pick). When you were typing in a terminal, an editor or a
+  text field, the keyboard stays there: Enter never picks a window, a click still does, and the first character you type
+  closes the offer.
+- **The shared border** between snapped windows can be dragged (or focused and moved with the arrow keys); both sides
+  follow.
+- Thirds and columns are offered only where the narrowest one has at least 480 px. A snapped window keeps its share of the
+  screen when the browser is resized.
+- In *Settings > Desktop*, *Snap windows* off means dragging does not snap and no other windows are offered; the layouts
+  at the green button still work. The switches for the bar and for the offer are kept in the browser you set them in.
+
+## Several desktops
+
+Up to eight desktops, switched at the end of the Dock. With one desktop only the grid button (*All desktops*) shows there;
+add a second one in that overview.
+When the Dock runs out of room (many desktops or minimised windows, a small screen) its icons and the small screens get
+smaller together, the icons no smaller than 28 px. Then the minimised windows scroll (mouse wheel, a swipe over them, or
+the arrow keys in the Dock). The apps scroll too only when they alone do not fit, on a very small screen.
+
+- **Switch:** click a desktop's number, or use Option/Alt with the left and right arrows. A click on a Dock icon whose
+  windows are all elsewhere goes to them.
+- **Move a window:** drag its title bar onto a number, or use *Move to Desktop n* in the window menu. Dragging an app's Dock
+  icon onto a number moves all of that app's windows on the shown desktop (also in the icon's menu). You stay where you
+  are; hold over a number for a moment to go there first and place the window.
+- **All desktops** (the grid button, or Option/Alt+Up): drag windows between desktops, press 1 to 8 to move the focused one,
+  Delete to close a desktop, Escape or Option/Alt+Down to go back.
+- **Closing a desktop** moves its windows to the desktop next to it. Nothing is closed.
+- Windows on other desktops keep running: a terminal goes on and an upload continues. A page that pauses while its window
+  is minimised also pauses there.
+
+### Where the keyboard is
+
+When you let the mouse button go, the keyboard is in the window that looks focused, where you were last typing in it: after
+a press on a title bar, an edge or a shared border, a desktop's number, a drop, a move to another desktop, a layout, *All
+desktops*, closing or minimising. A click on the desktop itself leaves no window focused.
+
+- **Text you select outside the windows** (in a message, for example) stays selected, and the keyboard stays with it: keys
+  you type then do not go to the window. Once you copy the text, or click anything else, the window has the keyboard again.
+- **It stays where you put it** in an open menu, search or drawer, in a field beside the windows and on a desktop icon.
+- **Embedded web apps**: a click inside one gives it the keyboard, but does not bring its window forward; another window may
+  still look focused. A click outside it puts the keyboard back into the window that looks focused. A press on its own
+  window's title bar leaves the cursor in the app; dragging the window, a shared border or a Dock icon takes it out, so
+  that Escape gives the drag up.
+- **If you use the keys**, it stays on the Dock or the menu you are using, and a title-bar button you were on has it again
+  when you come back from another desktop or from *All desktops*.
+
+### Keys and known limits
+
+- Option/Alt with the arrows does what it did before in a text field, a terminal, a menu, a dialog, the notes tree and
+  the Favorites of Files (word jump, reordering).
+- While something is being dragged, or a window fills the screen, the keys that change the desktop do nothing.
+- Keys typed into an embedded web app never reach neod. Click the menu bar or the Dock first.
+- On Windows and Linux, Alt+Left and Alt+Right are the browser's Back and Forward. With two or more desktops neod takes
+  them (also at the first and last desktop); with one desktop they stay the browser's.
+- Keys the operating system keeps for itself (the Windows key, Ctrl+arrows on a Mac) are not used.
+- The layout, including the desktops, is kept per browser. Two tabs of neod do not merge theirs: the last one to save wins.
+  An older neod started afterwards reads the layout it last saved itself.
+- The phone view has no windows, snapping or desktops.
 
 ## What it needs
 
@@ -28,6 +95,26 @@ never navigate the desktop) and the real address in a strip above it.
   that opened the app from the signed-in desktop. Anyone else gets "Open this app from the neod desktop". This covers the
   internal name only: a Cloudflare public hostname of the same stack is a different door.
 - Every app behind an internal name opens in a window. neod replaces the app's own anti-framing headers (`X-Frame-Options`, `frame-ancestors`) on those names with its own rule, so only the neod panel can frame the app. An app that breaks out of frames with a script, or that signs in at another site, can still fail inside a window; "Open in new tab" is always there. See `superpowers/specs/frame-all-as-built.md`.
+- **Headers that say who signed in.** The gateway removes them from every request before an app sees it, on internal names and
+  through the tunnel, in any case and also written with `_`. So a visitor cannot pretend to be somebody by sending one.
+  - `Remote-User`, `Remote-Email`, `Remote-Name`, `Remote-Groups`
+  - `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Groups`,
+    `X-Forwarded-Access-Token`
+  - `X-Authentik-Username`, `-Groups`, `-Entitlements`, `-Email`, `-Name`, `-Uid`, `-Jwt`, and all `X-Authentik-Meta-*`
+  - all `X-Remote-*`, `X-Auth-Request-*`, `X-Webauth-*` and `Tailscale-User-*`
+  - `Tailscale-App-Capabilities`, `X-Authenticated-User`, `X-Neo-Jwt-Assertion`
+
+  Other headers pass, such as `X-authentik-CSRF`, which authentik's own page sends to authentik. A sign-in proxy that
+  stands in front of neod is not heard: its identity headers are removed like a visitor's. Before an app (not before the panel)
+  `X-Original-URL` and `X-Rewrite-URL` go too: they could name another address than the one asked for. So do all `X-Neo-*`
+  headers, which are neod's own. An nginx elsewhere (also SWAG or Nginx Proxy Manager) that asks Authelia or authentik
+  through its neod name therefore gets no access: point that check at the app's own address and port instead.
+- **A second neod behind this gateway cannot be signed in to.** Publish another neod as an app here and its sign-in cookies
+  and `X-Neo-*` headers are removed, as for any app. Open it at its own address.
+- **What Cloudflare Access sets.** `Cf-Access-*` headers and the `CF_Authorization` cookie are passed on only on a public
+  name that neod knows to be protected: neod made the Access application for it (Publishing, Web address, "Only these e-mail
+  addresses"). Everywhere else they are removed: on internal names, on public names open to everyone and on public names whose
+  Access application neod does not know. So an app behind a policy you made by hand in the Cloudflare dashboard gets neither.
 - **Remote use.** Over the Cloudflare-published panel the desktop itself works, but the app windows load only where
   `*.lab.<base>` resolves and routes: at home (LAN mode) or on the tailnet. Elsewhere a window shows "This app did not answer
   from this network" after 15 seconds, with "Open in new tab" and "Try again". Desktop-only apps are never published through

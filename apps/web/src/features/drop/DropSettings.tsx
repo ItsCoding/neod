@@ -24,6 +24,7 @@ import { errorText, timeAgo } from "@/features/settings/format";
 import { useGatewayStatus } from "@/features/settings/network/queries";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { DropPage } from "./DropPage";
 import { PublicHostname } from "./PublicHostname";
 import {
@@ -50,7 +51,7 @@ interface FormState {
 
 const round = (n: number) => String(Math.round(n * 100) / 100);
 
-function formOf(settings: DropSettingsValue): FormState {
+function formOf(settings: DropSettingsInput): FormState {
 	return {
 		target: settings.target.kind,
 		share: settings.target.kind === "nas" ? settings.target.share : "",
@@ -101,7 +102,7 @@ export function parseForm(form: FormState): {
 	return { value: parsed.data, errors };
 }
 
-function StorageForm({ settings }: { settings: DropSettingsValue }) {
+export function StorageForm({ settings }: { settings: DropSettingsValue }) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const retryAfterConfirm = useRetryAfterConfirm();
@@ -110,6 +111,7 @@ function StorageForm({ settings }: { settings: DropSettingsValue }) {
 	const [attempted, setAttempted] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
+	useKeepMounted(JSON.stringify(form) !== JSON.stringify(formOf(settings)));
 	const shares = useNasShares(
 		form.target === "nas" && (features?.includes("settings.storage") ?? true),
 	);
@@ -129,6 +131,8 @@ function StorageForm({ settings }: { settings: DropSettingsValue }) {
 		setError(undefined);
 		try {
 			await retryAfterConfirm(() => trpcClient.drop.settings.set.mutate(value));
+			// as neod keeps it: a number or a folder written another way is not an unsaved change
+			setForm(formOf(value));
 			await queryClient.invalidateQueries({ queryKey: SETTINGS_KEY });
 			await queryClient.invalidateQueries({ queryKey: USAGE_KEY });
 			toast("Drop settings saved", { kind: "success" });

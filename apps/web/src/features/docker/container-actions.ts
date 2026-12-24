@@ -2,7 +2,13 @@ import type { Container } from "@neo/shared";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { type ToastFn, useToast } from "@/components/ui/toast";
-import { containersKey, stackDetailKey } from "@/features/docker/queries";
+import { keyOf, onBox, onItsBox } from "@/features/docker/boxes";
+import {
+	containersKey,
+	refreshVolumes,
+	stackDetailKey,
+} from "@/features/docker/queries";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
 
 export type ContainerOp = "restart" | "stop" | "start" | "remove";
@@ -43,7 +49,7 @@ const subscribe = (listener: () => void) => {
 	return () => listeners.delete(listener);
 };
 
-/** The containers (by id) that have a call in flight, with the operation. */
+/** The containers (by `keyOf`: the id, and the box of one elsewhere) that have a call in flight, with the operation. */
 export function usePendingContainers(): ReadonlyMap<string, ContainerOp> {
 	return useSyncExternalStore(
 		subscribe,
@@ -60,30 +66,39 @@ const OPTIMISTIC_STATE: Partial<Record<ContainerOp, Container["state"]>> = {
 
 async function patchContainer(
 	queryClient: QueryClient,
-	id: string,
+	key: string,
 	op: ContainerOp,
 ): Promise<() => void> {
 	// A read that is already on its way would paint the old state over the patch when it lands.
 	await queryClient.cancelQueries({ queryKey: containersKey });
-	const list = queryClient.getQueryData<Container[]>(containersKey);
-	const before = list?.find((c) => c.id === id);
-	if (!list || !before) return () => {};
 	const state = OPTIMISTIC_STATE[op];
-	queryClient.setQueryData<Container[]>(
-		containersKey,
-		op === "remove"
-			? list.filter((c) => c.id !== id)
-			: state
-				? list.map((c) => (c.id === id ? { ...c, state } : c))
-				: list,
-	);
-	return () =>
-		queryClient.setQueryData<Container[]>(containersKey, (current) => {
-			if (!current) return current;
-			return current.some((c) => c.id === id)
-				? current.map((c) => (c.id === id ? before : c))
-				: [...current, before];
-		});
+	const undo: (() => void)[] = [];
+	// every cached list: this server's, and the one of every box
+	for (const [queryKey, list] of queryClient.getQueriesData<Container[]>({
+		queryKey: containersKey,
+	})) {
+		const before = list?.find((c) => keyOf(c) === key);
+		if (!list || !before) continue;
+		queryClient.setQueryData<Container[]>(
+			queryKey,
+			op === "remove"
+				? list.filter((c) => keyOf(c) !== key)
+				: state
+					? list.map((c) => (keyOf(c) === key ? { ...c, state } : c))
+					: list,
+		);
+		undo.push(() =>
+			queryClient.setQueryData<Container[]>(queryKey, (current) => {
+				if (!current) return current;
+				return current.some((c) => keyOf(c) === key)
+					? current.map((c) => (keyOf(c) === key ? before : c))
+					: [...current, before];
+			}),
+		);
+	}
+	return () => {
+		for (const back of undo) back();
+	};
 }
 
 export type ContainerRunResult = {
@@ -126,9 +141,11 @@ function announce(
 	op: ContainerOp,
 	total: number,
 	{ done, failed }: ContainerRunResult,
+	named: (c: Container) => string,
 ) {
 	if (total === 1) {
-		const name = (done[0] ?? failed[0]?.container)?.name ?? "container";
+		const one = done[0] ?? failed[0]?.container;
+		const name = one ? named(one) : "container";
 		if (failed[0])
 			toast.error(`Could not ${VERB[op]} ${name}`, failed[0].error);
 		else toast(`${name} ${DONE[op]}`, { kind: "success" });
@@ -142,7 +159,7 @@ function announce(
 	toast.error(
 		`${failed.length} of ${total} containers could not be ${DONE[op]}`,
 		new Error(
-			`${first.container.name}: ${first.error instanceof Error ? first.error.message : "that did not work"}`,
+			`${named(first.container)}: ${first.error instanceof Error ? first.error.message : "that did not work"}`,
 		),
 	);
 }
@@ -157,6 +174,8 @@ export function useContainerActions() {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const pendingNow = usePendingContainers();
+	// with a second box a result says where the container is
+	const boxes = useMachineBoxes();
 	const run = useCallback(
 		async (
 			list: Container[],
@@ -168,27 +187,29 @@ export function useContainerActions() {
 				silent?: boolean;
 			} = {},
 		): Promise<ContainerRunResult> => {
-			const todo = list.filter((c) => !pending.has(c.id));
-			for (const c of todo) setPending(c.id, op);
+			const todo = list.filter((c) => !pending.has(keyOf(c)));
+			for (const c of todo) setPending(keyOf(c), op);
 			const result = await runAll(
 				todo,
 				async (c) => {
-					const undo = await patchContainer(queryClient, c.id, op);
+					const undo = await patchContainer(queryClient, keyOf(c), op);
 					try {
 						await trpcClient.docker.containers.action.mutate({
 							id: c.id,
 							action: op,
+							...onItsBox(c),
 						});
 					} catch (error) {
 						undo();
 						throw error;
 					} finally {
-						setPending(c.id, null);
+						setPending(keyOf(c), null);
 					}
 				},
 				options.onProgress,
 			);
 			void queryClient.invalidateQueries({ queryKey: containersKey });
+			refreshVolumes(queryClient);
 			const stacks = new Set(
 				todo.map((c) => c.stack).filter((s): s is string => Boolean(s)),
 			);
@@ -196,10 +217,12 @@ export function useContainerActions() {
 			for (const stack of stacks)
 				void queryClient.invalidateQueries({ queryKey: stackDetailKey(stack) });
 			if (!options.silent && todo.length > 0)
-				announce(toast, op, todo.length, result);
+				announce(toast, op, todo.length, result, (c) =>
+					onBox(c.name, c, boxes),
+				);
 			return result;
 		},
-		[queryClient, toast],
+		[queryClient, toast, boxes],
 	);
 	return { run, pending: pendingNow };
 }

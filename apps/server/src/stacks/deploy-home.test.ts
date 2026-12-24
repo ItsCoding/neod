@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RiskCode } from "@neo/shared";
+import { riskDetail } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { stackMount } from "../db/schema.js";
 import { createLocalExecutor } from "../files/executor.js";
@@ -24,6 +25,7 @@ import {
 	inlineInput,
 	opId,
 	type StackHarness,
+	shownBy,
 	stackHarness,
 	waitFor,
 } from "./test-support.js";
@@ -98,7 +100,12 @@ async function make(name: string, text: string): Promise<StackRow> {
 }
 
 async function deploy(name: string, acknowledge: RiskCode[]) {
-	const result = await h.service.deploy({ name, opId: opId(), acknowledge });
+	const result = await h.service.deploy({
+		name,
+		opId: opId(),
+		acknowledge,
+		shown: await shownBy(h.service, name),
+	});
 	await h.jobs.ended(result.jobId);
 	await waitFor(
 		() => !h.service.busyByName().has(h.jobs.get(result.jobId)?.target ?? ""),
@@ -113,7 +120,7 @@ describe("a compose file that binds a folder of the home", () => {
 		const { view } = await deploy("pics", ["bind_outside_roots"]);
 		expect(view?.state).toBe("succeeded");
 		expect(h.service.store.revision(row.id, 1)?.riskKeys).toContain(
-			`bind_outside_roots|web|${HOME}/Pictures`,
+			`bind_outside_roots|web|${riskDetail(`${HOME}/Pictures`, { level: "write" })}`,
 		);
 		const override = readFileSync(h.service.layoutOf(row).override, "utf8");
 		expect(override).toContain(`source: ${HOME}/Pictures`);

@@ -305,9 +305,12 @@ test.describe("Files in the native shell", () => {
 			),
 		).toBe(true);
 
+		// Apps and System are folded until they are opened once
+		await places(files).getByRole("button", { name: "Apps" }).click();
 		await places(files).getByRole("button", { name: "Stacks" }).click();
 		await expect(row(files, "demo")).toBeVisible();
-		await places(files).getByRole("button", { name: "Images" }).click();
+		await places(files).getByRole("button", { name: "System" }).click();
+		await places(files).getByRole("button", { name: "Machine images" }).click();
 		await expect(row(files, "disk.img")).toBeVisible();
 		await places(files).getByRole("button", { name: "Home" }).click();
 		await expect(row(files, "README.md")).toBeVisible();
@@ -509,10 +512,14 @@ test.describe("Files on the phone", () => {
 		await gotoApp(page, "/files");
 		const files = appFrame(page, "files");
 		// the root is the list of places, each with its path
-		const list = files.getByRole("list", { name: "Places" });
+		const list = files.getByRole("list", { name: "Favorites" });
 		await expect(list).toBeVisible();
 		await expect(list.getByRole("link", { name: /Home/ })).toBeVisible();
-		await expect(list.getByRole("link", { name: /Shares/ })).toBeVisible();
+		await expect(
+			files
+				.getByRole("list", { name: "Locations" })
+				.getByRole("link", { name: /Shares/ }),
+		).toBeVisible();
 		await list.getByRole("link", { name: /Home/ }).click();
 		await expect(row(files, "README.md")).toBeVisible();
 		await expect(phoneDock(page)).toBeVisible();

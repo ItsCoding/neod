@@ -7,6 +7,8 @@ import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusDot } from "@/components/ui/status-dot";
+import { NoBuildContext } from "@/features/docker/boxes";
+import { isAway, isCutOff } from "@/features/docker/format";
 import { PublicUrlsDialog } from "@/features/docker/PublicUrlsDialog";
 import {
 	useContainers,
@@ -16,12 +18,14 @@ import {
 	useVolumes,
 } from "@/features/docker/queries";
 import { SubNav, sectionOf } from "@/features/docker/SubNav";
+import { awayWord } from "@/features/docker/stack-box";
 import {
 	tunnelKind,
 	tunnelText,
 	useTunnelStatus,
 } from "@/features/docker/tunnel";
 import { type StacksStatus, useStacks } from "@/features/docker/useStacks";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 
@@ -62,20 +66,34 @@ function TunnelChip({ count, onOpen }: { count: number; onOpen: () => void }) {
 	);
 }
 
-/** "5 stacks · 12 containers · 1 restarting" (or "· 2 stopped", "· all running"): the line under the title. */
-function subtitleOf(stacks: Stack[], containerCount: number | undefined) {
-	const restarting = stacks.filter((s) => s.state === "crashloop").length;
-	const stopped = stacks.filter((s) => s.state === "stopped").length;
+/**
+ * "5 stacks · 12 containers · 1 restarting" (or "· 2 stopped", "· all running"): the line under the title. A box that is
+ * offline, or otherwise not there, is said instead: nothing is known of what it runs.
+ */
+function subtitleOf(
+	stacks: Stack[],
+	containerCount: number | undefined,
+	away: string[],
+) {
+	// nothing is known of a stack whose box is away
+	const known = stacks.filter((s) => !isAway(s));
+	const restarting = known.filter((s) => s.state === "crashloop").length;
+	const stopped = known.filter((s) => s.state === "stopped").length;
+	const cutOff = known.filter(isCutOff).length;
 	const lead = `${stacks.length} stack${stacks.length === 1 ? "" : "s"}${
 		containerCount !== undefined ? ` · ${containerCount} containers` : ""
 	}`;
 	const tail = restarting
 		? `${restarting} restarting`
-		: stopped
-			? `${stopped} stopped`
-			: stacks.length
-				? "all running"
-				: "";
+		: cutOff
+			? `${cutOff} need${cutOff === 1 ? "s" : ""} attention`
+			: away.length
+				? away.join(", ")
+				: stopped
+					? `${stopped} stopped`
+					: stacks.length
+						? "all running"
+						: "";
 	return {
 		lead,
 		tail,
@@ -93,13 +111,15 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 	const data = useStacks();
 	const features = useDockerFeatures();
 	const containers = useContainers();
-	const images = useImages();
+	const images = useImages({ everywhere: true });
 	const volumes = useVolumes();
 	const networks = useNetworks();
 	const pathname = useRouterState({ select: (s) => s.location.pathname });
 	const host = useAppHost();
 	const wide = useWideLayout();
 	const [urls, setUrls] = useState(false);
+	/** The other box the page shows, on which nothing can be built yet. */
+	const [noBuildOn, setNoBuildOn] = useState<string>();
 	const section = sectionOf(pathname);
 	const native = host !== null;
 	// The pills are the sidebar's on a wide window and the phone shell's on the phone; the classic layout and a window under
@@ -111,7 +131,14 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 		0,
 	);
 	const containerCount = containers.data?.length;
-	const subtitle = subtitleOf(data.stacks, containerCount);
+	// every box with stacks that cannot say what they do now
+	const away = useMachineBoxes()
+		.boxes.filter(
+			(box) =>
+				box.link !== "online" && data.stacks.some((s) => s.box === box.id),
+		)
+		.map((box) => `${box.name} ${awayWord(box)}`);
+	const subtitle = subtitleOf(data.stacks, containerCount, away);
 
 	useScreen(
 		native
@@ -146,9 +173,12 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 							? [
 									{
 										id: "dockerfile",
-										label: "From Dockerfile",
+										label: noBuildOn
+											? `From Dockerfile (not on ${noBuildOn} yet)`
+											: "From Dockerfile",
 										icon: "package" as const,
 										href: "/docker/images?dockerfile=1",
+										disabled: noBuildOn !== undefined,
 									},
 								]
 							: []),
@@ -224,7 +254,9 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 					<TunnelChip count={publicCount} onOpen={() => setUrls(true)} />
 				</div>
 			) : null}
-			{children}
+			<NoBuildContext.Provider value={setNoBuildOn}>
+				{children}
+			</NoBuildContext.Provider>
 			{features.tunnel && urls ? (
 				<PublicUrlsDialog open onOpenChange={setUrls} stacks={data.stacks} />
 			) : null}

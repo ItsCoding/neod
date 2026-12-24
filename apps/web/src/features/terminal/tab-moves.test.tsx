@@ -9,6 +9,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { DesktopProvider } from "@/features/desktop/context";
+import { ZONES } from "@/features/desktop/layouts";
 import { MAX_WINDOWS } from "@/features/desktop/limits";
 import type { DesktopController } from "@/features/desktop/store";
 import { openWindow, testController } from "@/features/desktop/test-utils";
@@ -139,7 +140,10 @@ describe("moving a tab to another window", () => {
 		const moves = await renderMoves(controller);
 		act(() => moves().toNewWindow(B, "right"));
 		const { windows, focused } = controller.store.getState();
-		expect([windows.w1?.tile, windows.w2?.tile]).toEqual(["left", "right"]);
+		expect([windows.w1?.tile, windows.w2?.tile]).toEqual([
+			ZONES.left,
+			ZONES.right,
+		]);
 		expect(focused).toBe("w2");
 	});
 

@@ -22,12 +22,14 @@ import {
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Dialog } from "@/components/ui/dialog";
 import { useDesktopKeyboard } from "@/features/desktop/keyboard";
 import { usePasteToDrop } from "@/features/drop/DropZone";
 import { markLoggedOut, setCsrfToken } from "@/lib/session";
 import { announceSignedOut } from "@/lib/signed-out";
 import { useInFront } from "@/lib/visible-interval";
 import { AuthGate } from "./AuthGate";
+import { LOGGED_OUT_KEY } from "./logout";
 
 const mocks = vi.hoisted(() => ({
 	me: vi.fn(),
@@ -310,6 +312,16 @@ describe("AuthGate: the session ends while the desktop is open", () => {
 		localStorage.removeItem("neo-desktop:v1");
 	});
 
+	it("a session forgets an earlier log out, so the end of this one may ask for the passkey", async () => {
+		sessionStorage.setItem(LOGGED_OUT_KEY, "1");
+		localStorage.setItem(LOGGED_OUT_KEY, "1");
+		await openDesktop();
+		await waitFor(() =>
+			expect(sessionStorage.getItem(LOGGED_OUT_KEY)).toBeNull(),
+		);
+		expect(localStorage.getItem(LOGGED_OUT_KEY)).toBeNull();
+	});
+
 	it("a log out the owner chose goes to /login instead", async () => {
 		const { router } = await openDesktop();
 		mocks.me.mockResolvedValue(null);
@@ -344,6 +356,28 @@ describe("AuthGate: a sign-in over the signed-out cover", () => {
 			"Sign in again: you are on Tailscale now.",
 		);
 		expect(draft.closest("[inert]")).not.toBeNull();
+	});
+
+	it("takes clicks and keys with a dialog open below it, which keeps what was typed", async () => {
+		await openDesktop();
+		render(
+			<Dialog open title="Below">
+				<input aria-label="below" />
+			</Dialog>,
+		);
+		await userEvent.type(await screen.findByLabelText("below"), "kept");
+		const cover = await signOut();
+		const password = (await within(cover).findByLabelText(
+			"Password",
+		)) as HTMLInputElement;
+		// (userEvent refuses a click on what has `pointer-events: none`)
+		await userEvent.click(password);
+		await userEvent.keyboard("pw");
+		expect(document.activeElement).toBe(password);
+		expect(password.value).toBe("pw");
+		expect((screen.getByLabelText("below") as HTMLInputElement).value).toBe(
+			"kept",
+		);
 	});
 
 	it("opens the live connections again with the new cookie first, and only then reads every query again", async () => {
@@ -463,7 +497,7 @@ describe("AuthGate: a page restored from the back/forward cache", () => {
 async function signInAgain(dialog: HTMLElement) {
 	mocks.login.mockResolvedValue({ kind: "session", csrfToken: "fresh" });
 	mocks.me.mockResolvedValue({ csrfToken: "fresh" });
-	await userEvent.type(within(dialog).getByLabelText("Password"), "pw");
+	await userEvent.type(await within(dialog).findByLabelText("Password"), "pw");
 	await userEvent.click(
 		within(dialog).getByRole("button", { name: "Sign in" }),
 	);
@@ -535,7 +569,7 @@ describe("AuthGate: the signed-out cover keeps the desktop below quiet", () => {
 			expect(seen).toEqual([]);
 
 			// The cover's password field still takes a paste.
-			fireEvent.paste(within(dialog).getByLabelText("Password"));
+			fireEvent.paste(await within(dialog).findByLabelText("Password"));
 			expect(seen).toEqual(["paste"]);
 
 			await signInAgain(dialog);
@@ -570,7 +604,7 @@ describe("AuthGate: the signed-out cover keeps the desktop below quiet", () => {
 			expect(seen).toEqual([]);
 
 			// The password field of the cover is typed in as usual.
-			fireEvent.keyDown(within(dialog).getByLabelText("Password"), {
+			fireEvent.keyDown(await within(dialog).findByLabelText("Password"), {
 				key: "p",
 			});
 			expect(seen).toEqual(["p"]);
@@ -594,7 +628,7 @@ describe("AuthGate: the signed-out cover keeps the desktop below quiet", () => {
 		mocks.shortcut.mockClear();
 
 		const dialog = await signOut();
-		const password = within(dialog).getByLabelText("Password");
+		const password = await within(dialog).findByLabelText("Password");
 		// The password field has the focus; the cover itself holds it where no field autofocuses (a passkey is the default).
 		for (const target of [password, dialog]) {
 			fireEvent.keyDown(target, CLOSE);
@@ -627,7 +661,7 @@ describe("AuthGate: the signed-out cover keeps the desktop below quiet", () => {
 		for (const type of types) document.addEventListener(type, onEvent);
 		try {
 			const dialog = await signOut();
-			const password = within(dialog).getByLabelText("Password");
+			const password = await within(dialog).findByLabelText("Password");
 			// A click on the cover's empty area focuses it; Cmd/Ctrl+V then pastes at it.
 			expect(fireEvent.paste(dialog, clipboard("secret"))).toBe(false);
 			expect(fireEvent.paste(dialog.querySelector("h1") ?? dialog)).toBe(false);

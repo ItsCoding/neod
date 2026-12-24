@@ -1,4 +1,4 @@
-import { useGo } from "@/components/shell/nav";
+import { type GoState, useGo } from "@/components/shell/nav";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { AssistantPage } from "./AssistantPage";
 import type { PaneName } from "./ChatRail";
@@ -37,7 +37,9 @@ export function AssistantRoute({
 				mode={host ? "window" : "page"}
 				// a pane's address names no chat: the chat that was open stays under it
 				chatId={pane ? undefined : (chatId ?? null)}
-				onChatChange={(id) => go(chatHref(id, plain))}
+				onChatChange={(id: string | null, state?: GoState) =>
+					state ? go(chatHref(id, plain), state) : go(chatHref(id, plain))
+				}
 				pane={pane ?? null}
 				onPaneChange={(name, open) =>
 					go(name ? paneHref(name) : chatHref(open, plain))

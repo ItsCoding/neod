@@ -10,7 +10,9 @@ import {
 	DesktopSources,
 	DesktopSourcesInput,
 	defaultDesktopPrefs,
+	type GatewayRoute,
 	NeoError,
+	ownerSlotOf,
 	ServiceApp,
 	ServiceOpenInput,
 	ServiceOpenResult,
@@ -28,7 +30,14 @@ import {
 	writeDesktopPrefs,
 } from "../desktop/prefs.js";
 import type { DesktopServices } from "../desktop/service.js";
-import { authedProcedure, router } from "../trpc.js";
+import { assertOpeningAllowed, protectedBy } from "../gateway/routes.js";
+import { onNotLive } from "../gateway/service.js";
+import {
+	allowOpening,
+	authedProcedure,
+	isPanelSession,
+	router,
+} from "../trpc.js";
 import { featureOn } from "./machines.js";
 import { Ok } from "./stub.js";
 import { gateVsCodeTicket } from "./vscode.js";
@@ -82,6 +91,14 @@ const audit = (ctx: Context, action: string, target: string) =>
 		target,
 		ip: ctx.ip,
 	});
+
+/** The audit line of a custom app that was stored while its address did not get live. */
+const auditNotLive = (ctx: Context, action: string) => (route: GatewayRoute) =>
+	audit(
+		ctx,
+		`${action} routed ${route.label} (not applied)`,
+		route.owner.kind === "app" ? route.owner.id : route.id,
+	);
 
 /** The top-level sections that differ, for the audit line (values can be long and are not logged). */
 function changedSections(a: DesktopPrefs, b: DesktopPrefs): string[] {
@@ -165,7 +182,11 @@ export const desktopRouter = router({
 				if (input.route) {
 					routingOn(ctx);
 				}
-				const app = await apps.create(input, requestOf(ctx));
+				const app = await apps
+					.create(input, requestOf(ctx), {
+						allow: allowOpening(ctx, input.widen),
+					})
+					.catch(onNotLive(auditNotLive(ctx, "desktop.app.create")));
 				audit(
 					ctx,
 					app.route
@@ -185,7 +206,11 @@ export const desktopRouter = router({
 				if (apps.updateNeedsRouting(input)) {
 					routingOn(ctx);
 				}
-				const app = await apps.update(input, requestOf(ctx));
+				const app = await apps
+					.update(input, requestOf(ctx), {
+						allow: allowOpening(ctx, input.widen),
+					})
+					.catch(onNotLive(auditNotLive(ctx, "desktop.app.update")));
 				audit(
 					ctx,
 					app.route
@@ -201,7 +226,16 @@ export const desktopRouter = router({
 			.input(DesktopAppIdInput)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
-				const removed = await appsOf(ctx).delete(input.id);
+				const apps = appsOf(ctx);
+				const existing = apps.get(input.id);
+				// No password: deleting stays possible. But once it is gone, nothing is left to ask for one when the same app
+				// is added again without sign-in.
+				if (existing.route?.auth === "login" && !isPanelSession(ctx))
+					throw new NeoError(
+						"FORBIDDEN",
+						`${existing.title} has sign-in with neod, so only you, signed in to the panel, can delete it. No password is asked, and added again in the panel it starts without a sign-in.`,
+					);
+				const removed = await apps.delete(input.id);
 				audit(
 					ctx,
 					removed.route
@@ -306,8 +340,9 @@ export const desktopRouter = router({
 			}),
 
 		/**
-		 * Who may open a route. `none` to `neo` narrows it (the session is enough). `neo` to `none` exposes an app that may
-		 * have no login of its own, so it needs a signed-in session, like switching an exposure on.
+		 * Who may open a route. `none` to `neo` or `login` narrows it (the session is enough). `neo` to `none` exposes an app
+		 * that may have no login of its own, so it needs a signed-in session, like switching an exposure on. Off `login` is
+		 * not done here (`network.gateway.route.set`).
 		 */
 		setAuth: authedProcedure
 			.input(ServiceSetAuthInput)
@@ -320,6 +355,32 @@ export const desktopRouter = router({
 				if (!route || route.owner.kind === "panel")
 					throw new NeoError("NOT_FOUND", "No such app");
 				const gateway = ctx.services.gateway;
+				if (
+					route.auth !== input.auth &&
+					input.auth === "none" &&
+					ctx.deps.config.features.includes("app-login")
+				) {
+					// opened beside an address that asks for sign-in: the owner's password step
+					// a stack's name that is switched off has no route, so its stack is asked as well
+					const beside =
+						protectedBy(gateway?.routes() ?? [], route.owner, route.upstream)
+							?.label ??
+						(route.owner.kind === "stack"
+							? ctx.services.publishing?.loginBeside(
+									route.owner.id,
+									ownerSlotOf(route.owner),
+								)
+							: null);
+					assertOpeningAllowed(
+						beside
+							? {
+									what: `${beside} asks for sign-in with neod, and ${route.label} would be open beside it`,
+									label: beside,
+								}
+							: null,
+						allowOpening(ctx, input.widen),
+					);
+				}
 				if (route.auth !== input.auth) {
 					try {
 						await desktop.setAuth(input.routeId, input.auth);
@@ -337,8 +398,8 @@ export const desktopRouter = router({
 						throw error;
 					}
 					audit(ctx, `desktop.service.auth ${input.auth}`, route.label);
-				} else if (input.auth === "neo" && gateway) {
-					// A retry of a switch whose apply failed: the stored value is already `neo`, Caddy may still serve the app
+				} else if (input.auth !== "none" && gateway) {
+					// A retry of a switch whose apply failed: the stored value is already the protected one, Caddy may still serve the app
 					// openly, and the gateway does not retry a failed apply by itself. `apply` is a no-op when Caddy runs it.
 					const applied = await gateway.apply();
 					if (!applied.ok)

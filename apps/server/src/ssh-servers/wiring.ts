@@ -16,7 +16,12 @@ export function wireSshServers(o: {
 	clock: () => number;
 	driver: SshServerDriver;
 	sessions: () => ServerSessions | undefined;
-}): { service: SshServerService; targets: ServerTerminalTargets } {
+}): {
+	service: SshServerService;
+	targets: ServerTerminalTargets;
+	/** The saved servers as stored (their files are reached with what stands there). */
+	store: SshServerStore;
+} {
 	const { db, secrets, dataKey, clock, driver, sessions } = o;
 	const store = new SshServerStore(db, clock);
 	const keys = new ServerKeys(
@@ -35,6 +40,7 @@ export function wireSshServers(o: {
 		clock,
 	});
 	return {
+		store,
 		service: new SshServerService({
 			store,
 			keys,

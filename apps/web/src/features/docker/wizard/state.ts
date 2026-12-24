@@ -34,6 +34,8 @@ export type GitTest =
 
 export type WizardState = {
 	step: number;
+	/** The box it is made on; "local" is this server, and the only one while there is no second box. */
+	box: string;
 	src: WizardSource;
 	/** The inline compose file. */
 	text: string;
@@ -61,6 +63,11 @@ export type WizardState = {
 	envFor: string;
 	/** Reachable by name on the private network (the gateway), with the service and port it targets. */
 	internal: { on: boolean; target: string };
+	/**
+	 * A stack on another box: its direct port. `on` and `port` are null until the owner touches them, and `target` "" until
+	 * one is chosen; what is proposed then is in `direct.ts`.
+	 */
+	direct: { on: boolean | null; target: string; port: string | null };
 	publish: boolean;
 	pub: {
 		label: string;
@@ -85,6 +92,7 @@ export const STARTER = `services:
 
 export const initialState = (): WizardState => ({
 	step: 0,
+	box: "local",
 	src: "inline",
 	text: STARTER,
 	dir: "",
@@ -106,6 +114,7 @@ export const initialState = (): WizardState => ({
 	env: [],
 	envFor: "",
 	internal: { on: true, target: "" },
+	direct: { on: null, target: "", port: null },
 	publish: false,
 	pub: { label: "", zone: "", target: "", access: "access", emails: [] },
 	acknowledged: [],
@@ -129,6 +138,10 @@ export const STEPS = [
 	["publish", "Publishing"],
 	["review", "Review"],
 ] as const;
+
+/** The steps with a second box: where it runs is asked after what it is. */
+export const stepsFor = (second: boolean) =>
+	second ? ([STEPS[0], ["where", "Where"], ...STEPS.slice(1)] as const) : STEPS;
 
 /** Key for "the source changed": the env rows are reseeded when it does. */
 export const sourceKey = (s: WizardState) => `${s.src}|${s.dir}|${s.git.url}`;
@@ -204,15 +217,21 @@ export function buildCreateInput(
 	opId: string,
 	/** The compose check the Review step showed. */
 	check: ComposeCheck | null = null,
+	/** The direct port as Review showed it (`boxDirect`); only a stack on another box is made with one. */
+	direct: CreateStackInput["direct"] = null,
 ): CreateStackInput | null {
 	const source = sourceOf(s);
 	if (!source) return null;
+	// an app on another box has no web address yet, whatever the Publishing step still holds
+	const far = s.box !== "local";
 	const internal = s.internal.on ? splitTarget(s.internal.target) : null;
 	const pub = s.publish ? splitTarget(s.pub.target) : null;
 	return {
 		opId,
 		name: s.name,
 		source,
+		...(far ? { box: s.box } : {}),
+		...(far && direct ? { direct } : {}),
 		// with a pasted file go the ticks of Review, for what was shown there and nothing else
 		...(s.src === "inline"
 			? {
@@ -232,9 +251,9 @@ export function buildCreateInput(
 		env: s.env
 			.filter((r) => r.key !== "")
 			.map((r) => ({ key: r.key, kind: r.kind, value: r.value })),
-		internal,
+		internal: far ? null : internal,
 		publicHostname:
-			s.publish && pub
+			!far && s.publish && pub
 				? {
 						label: s.pub.label,
 						zone: s.pub.zone,

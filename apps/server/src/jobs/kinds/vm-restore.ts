@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { PassThrough, Writable } from "node:stream";
 import {
 	auditRestoredDomain,
 	editDomain,
 	NVRAM_DIR,
 	rawXmlProblem,
+	type VmDriver,
 } from "@neo/host";
 import {
 	BackupId,
@@ -21,12 +23,14 @@ import {
 	PoolName,
 } from "@neo/shared";
 import { z } from "zod";
+import type { StreamSetup } from "../../backups/browse/stream.js";
 import { openFirmware } from "../../backups/key.js";
 import {
 	copyHashed,
 	readChecked,
 	verifyBackupDir,
 } from "../../backups/manifest.js";
+import { qcow2HeaderProblem } from "../../backups/qcow2-header.js";
 import {
 	jobSetup,
 	ResticRepoParams,
@@ -34,6 +38,8 @@ import {
 	SNAPSHOT_ID,
 	type VmResticJobDeps,
 } from "../../backups/vm-restic.js";
+import { streamDiskFromRestic } from "../../backups/vm-stream.js";
+import { keepFirmware, keptText } from "../../machines/firmware-kept.js";
 import {
 	dropFirmwarePending,
 	fingerprintAfter,
@@ -178,6 +184,84 @@ async function assertRestorable(
 		throw refuse("it claims a size that is larger than allowed");
 }
 
+/**
+ * A streamed disk goes from the repository straight into its new volume: no copy of it is made here. Its header is checked
+ * before the first byte is written (`qemu-img` cannot look at a stream), and its size and SHA-256 are compared with the
+ * manifest before the restore goes on. Whichever end fails stops the other.
+ */
+async function streamDiskInto(opts: {
+	vm: VmDriver;
+	setup: StreamSetup;
+	pool: string;
+	volume: string;
+	disk: BackupManifest["disks"][number] & { snapshot: string };
+	signal: AbortSignal;
+	onBytes: (bytes: number) => void;
+}): Promise<void> {
+	const { disk, vm } = opts;
+	const mismatch = new NeoError(
+		"INVALID",
+		`The disk ${disk.file} in the repository does not match its manifest; nothing was restored`,
+	);
+	const stop = new AbortController();
+	const signal = AbortSignal.any([opts.signal, stop.signal]);
+	// What the volume is written from ends with the last byte of the manifest's size, not with the dump: a box that has every byte
+	// answers then and drops its source. The dump writes into `sink`, which counts and passes on.
+	const source = new PassThrough();
+	source.on("error", () => {});
+	let got = 0;
+	const sink = new Writable({
+		write(chunk: Buffer, _encoding, done) {
+			got += chunk.length;
+			if (got > disk.bytes) return done(mismatch);
+			const room = source.write(chunk);
+			if (got === disk.bytes) source.end();
+			if (room || got === disk.bytes) done();
+			else source.once("drain", () => done());
+		},
+		final(done) {
+			done(got < disk.bytes ? mismatch : null);
+		},
+	});
+	sink.on("error", () => {});
+	let first: unknown;
+	const failed = (error: unknown) => {
+		first ??= error;
+		stop.abort(error);
+		sink.destroy();
+		source.destroy();
+	};
+	let writing: Promise<void> | undefined;
+	const dumped = await streamDiskFromRestic({
+		setup: opts.setup,
+		snapshotId: disk.snapshot,
+		filename: disk.file,
+		sink,
+		signal,
+		onBytes: opts.onBytes,
+		inspect: (head) => {
+			const why = qcow2HeaderProblem(head, {
+				maxVirtualBytes: MAX_DISK_GIB * GIB,
+			});
+			if (why)
+				throw new NeoError(
+					"INVALID",
+					`The disk ${disk.target} of this backup cannot be restored: ${why}`,
+				);
+			// the volume is only written to from here on
+			writing = vm
+				.writeVolume(opts.pool as never, opts.volume, disk.bytes, source, {
+					signal,
+				})
+				.catch(failed);
+		},
+	}).catch(failed);
+	await writing;
+	opts.signal.throwIfAborted();
+	if (first !== undefined) throw first;
+	if (dumped?.sha256 !== disk.sha256) throw mismatch;
+}
+
 /** An answer of a box that is away (the connection broke: the call may or may not have been done). */
 const isAway = (error: unknown): boolean =>
 	error instanceof NeoError && error.code === "UNAVAILABLE";
@@ -215,7 +299,12 @@ export function createVmRestoreJob(
 	const dirOf = deps.poolDirOf ?? ((p: string) => poolDir(p as never));
 	const runTool = deps.runTool ?? defaultRunTool;
 	/** The restore itself, from a folder that holds the backup's files (a folder on the share, or a snapshot restored to staging). */
-	const restoreFrom = async (ctx: JobContext<VmRestoreParams>, dir: string) => {
+	const restoreFrom = async (
+		ctx: JobContext<VmRestoreParams>,
+		dir: string,
+		/** For a snapshot of the repository: where streamed disks are read from. */
+		setup?: StreamSetup,
+	) => {
 		{
 			const p = ctx.params;
 			const vm = vmOfJob(ctx.host, p.box);
@@ -231,7 +320,9 @@ export function createVmRestoreJob(
 
 			// ---- 1. verify, open the firmware, check the pools: nothing is changed yet ----
 			ctx.step(0, "running");
+			// a head restored from the repository may name parts of the repository; a folder of a share may not
 			const verified = await verifyBackupDir(dir, {
+				allowStreamed: p.restic !== undefined,
 				signal: ctx.signal,
 				onProgress: (done, total) =>
 					ctx.progress(
@@ -426,6 +517,13 @@ export function createVmRestoreJob(
 			// What a call to a box that is away waits for (only on another box: this server's own driver does not go away).
 			const away = <T>(work: () => Promise<T>): Promise<T> =>
 				onBox ? whileAway(work, deps.awayWait) : work();
+			// The helper keeps what a step removes or replaces of the UEFI and TPM files: the owner is told where, once.
+			let toldKept = false;
+			const sayKept = (done: { kept?: string } | undefined): void => {
+				if (!done?.kept || toldKept) return;
+				toldKept = true;
+				ctx.log(keptText(p.name, "its box", done.kept));
+			};
 			// Each disk is copied once from the share into this job's own folder (read once, never through a symlink,
 			// hashed on the way), compared with the verified manifest, checked as an image, and only that copy is uploaded
 			// (C-2, I-6): nothing is looked up twice by path on the share, and no image reaches a pool unchecked.
@@ -479,6 +577,37 @@ export function createVmRestoreJob(
 					const pool = poolOf(disk.target, disk.pool);
 					const volume = volumeOf(disk.target);
 					const copyPath = join(stage, `${disk.target}.img`);
+					if (disk.snapshot !== undefined) {
+						// only a snapshot's manifest may name parts (checked above), and a snapshot comes with its setup
+						if (!setup)
+							throw new NeoError("INVALID", "The backup has no repository");
+						const say = (percent: number) =>
+							ctx.progress(
+								((index + percent / 100) / manifest.disks.length) * 100,
+								`Copying ${disk.target} into ${pool}, ${Math.floor(percent)} %`,
+							);
+						say(0);
+						left.note({ kind: "volume", pool, name: volume });
+						await vm.createVolume(
+							pool as never,
+							volume,
+							Math.max(disk.bytes, 1),
+							"raw",
+						);
+						created.push({ pool, volume });
+						await streamDiskInto({
+							vm,
+							setup,
+							pool,
+							volume,
+							disk: { ...disk, snapshot: disk.snapshot },
+							signal: ctx.signal,
+							onBytes: (bytes) => say((bytes / Math.max(disk.bytes, 1)) * 100),
+						});
+						await left.mark({ kind: "volume", pool, name: volume }, vm);
+						index += 1;
+						continue;
+					}
 					ctx.progress(
 						(index / manifest.disks.length) * 100,
 						`Reading ${disk.target} from the backup`,
@@ -553,13 +682,15 @@ export function createVmRestoreJob(
 							after,
 						});
 					firmwareTouched = true;
-					await helper.call("vm.firmware.write", {
-						name: p.name,
-						uuid: p.uuid,
-						step: "stage",
-						...(firmware.nvram !== null ? { nvram: firmware.nvram } : {}),
-						...(firmware.tpm.length > 0 ? { tpm: firmware.tpm } : {}),
-					});
+					sayKept(
+						await helper.call("vm.firmware.write", {
+							name: p.name,
+							uuid: p.uuid,
+							step: "stage",
+							...(firmware.nvram !== null ? { nvram: firmware.nvram } : {}),
+							...(firmware.tpm.length > 0 ? { tpm: firmware.tpm } : {}),
+						}),
+					);
 				}
 				ctx.step(2, "done");
 
@@ -623,18 +754,15 @@ export function createVmRestoreJob(
 								// over a machine: only over the state read before the stage (a machine started meanwhile keeps its own)
 								...(overwrite ? { keep: true, expect: before } : {}),
 							})
-							.then(
-								() => undefined,
-								(error: unknown) => {
-									if (
-										error instanceof NeoError &&
-										error.code === "NOT_FOUND" &&
-										/Nothing is staged/.test(error.message)
-									)
-										return undefined;
-									throw error;
-								},
-							),
+							.then(sayKept, (error: unknown) => {
+								if (
+									error instanceof NeoError &&
+									error.code === "NOT_FOUND" &&
+									/Nothing is staged/.test(error.message)
+								)
+									return undefined;
+								throw error;
+							}),
 					);
 					committed = true;
 					// nothing is kept for a new machine: the state is final
@@ -669,9 +797,13 @@ export function createVmRestoreJob(
 						() => false,
 					);
 				if (machineThere)
-					onRestored = await away(() =>
-						vm.deleteMachine(p.name, { deleteDisks: true }),
-					)
+					onRestored = await away(async () => {
+						// The delete takes its UEFI and TPM files with it, and those of an earlier machine of this name or identity may be
+						// among them: copied aside first. A copy that cannot be made leaves the machine where it is.
+						const kept = await keepFirmware(helper, p.uuid, [p.name]);
+						sayKept({ kept: kept ?? undefined });
+						await vm.deleteMachine(p.name, { deleteDisks: true });
+					})
 						.catch(goneIsDone)
 						.then(
 							() => {
@@ -704,7 +836,8 @@ export function createVmRestoreJob(
 								: { step: "discard" as const }),
 						}),
 					).then(
-						() => {
+						(done) => {
+							sayKept(done);
 							if (ctx.dir) dropFirmwarePending(ctx.dir);
 						},
 						(e: unknown) => {
@@ -765,7 +898,8 @@ export function createVmRestoreJob(
 						step: "settle",
 					}),
 				).then(
-					() => {
+					(done) => {
+						sayKept(done);
 						if (ctx.dir) dropFirmwarePending(ctx.dir);
 					},
 					// the note stays: neo clears it away later, and the next restore of this machine waits for that
@@ -848,7 +982,10 @@ export function createVmRestoreJob(
 							`Fetching the backup from the repository, ${Math.floor(percent)} %`,
 						),
 				});
-				return await restoreFrom(ctx, dir);
+				return await restoreFrom(ctx, dir, {
+					...setup,
+					docker: ctx.host.docker,
+				});
 			} finally {
 				await rm(fetched, { recursive: true, force: true }).catch(() => {});
 			}

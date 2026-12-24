@@ -1416,6 +1416,21 @@ describe("waiting for another sign-in", () => {
 		expect(checks(fake)).toHaveLength(1);
 	}, 60_000);
 
+	// An attach waits 3 s for the run that brings the tmux settings up to date and goes on without it: it is still neod's.
+	test("neod stopping waits for the tmux settings that are on their way", async () => {
+		const { driver, fake } = fixture({
+			endpoint: direct(),
+			dest: { lag: 2_000 },
+		});
+		await attach(driver);
+		await driver.drain?.();
+		expect(
+			fake.calls.filter(
+				({ child }) => child.exitCode === null && child.signalCode === null,
+			),
+		).toEqual([]);
+	}, 30_000);
+
 	test("four tabs with a wrong new password send it once", async () => {
 		const { driver, fake } = fixture({
 			endpoint: direct(),

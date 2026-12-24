@@ -4,6 +4,7 @@ import {
 	type BackupItemView,
 	NEO_ITEM_ID,
 } from "@neo/shared";
+import { isOverLimit } from "../servers/volumes.js";
 
 // Home items from the items layer (spec section 8 item 6): a failed backup is an error, overdue, incomplete and never backed up are warnings,
 // neo itself never backed up or failed is an error, and with no repository at all one warning says neo has no copy. The failed and
@@ -92,6 +93,45 @@ export function itemsAttention(input: ItemsAttentionInput): AttentionItem[] {
 						? "The backup of neod itself is overdue"
 						: `The backup of ${item.name} is overdue`,
 				detail: "It was due more than two hours ago and has not started.",
+				href: itemHref(item.id),
+			});
+		} else if (
+			item.state === "incomplete" &&
+			(item.kind === "server-project" ||
+				item.kind === "server-container" ||
+				item.kind === "server-folders" ||
+				(item.missingGone?.length ?? 0) > 0)
+		) {
+			// of another server, and of a stack with a volume that is not there: what cannot be copied, and what only waits for the
+			// next backup, are two different things to do
+			const gone = item.missingGone ?? [];
+			// what did not fit into the item has no switch to turn off
+			const over = gone.filter(isOverLimit);
+			const lost = gone.filter((p) => !isOverLimit(p));
+			const waiting = (item.missing ?? []).filter((p) => !gone.includes(p));
+			out.push({
+				id: `backup-incomplete:${item.id}`,
+				level: "warn",
+				title:
+					gone.length > 0
+						? `Part of ${item.name} is not being backed up`
+						: `Part of ${item.name} is waiting for its next backup`,
+				detail: clip(
+					[
+						...(lost.length > 0
+							? [
+									`Cannot be copied: ${lost.join("; ")}. Switch it off under What is included if it is meant to be gone.`,
+								]
+							: []),
+						...(over.length > 0 ? [`Not included: ${over.join("; ")}.`] : []),
+						...(waiting.length > 0
+							? [
+									`The next backup takes what is new, switched on or replaced since the last one: ${waiting.join("; ")}. Back it up now to be sure.`,
+								]
+							: []),
+					].join(" "),
+					500,
+				),
 				href: itemHref(item.id),
 			});
 		} else if (item.state === "incomplete") {

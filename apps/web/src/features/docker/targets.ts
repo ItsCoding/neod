@@ -16,3 +16,29 @@ export function serviceTargets(
 }
 
 export const targetValue = (t: ServiceTarget) => `${t.service}:${t.port}`;
+
+/**
+ * Ports that only databases listen on: such a port is not proposed for the LAN while there is another, and starts off.
+ * Not 8086 and 8123: they are the web pages of InfluxDB and of Home Assistant.
+ */
+const DATABASE_PORTS = new Set([
+	1433, 1521, 2379, 3306, 5432, 5984, 6379, 7687, 9042, 9200, 11211, 26257,
+	27017,
+]);
+/** Ports that are a database's in its own image only: ClickHouse's HTTP and native ports, InfluxDB 1's API. */
+const IMAGE_DATABASE_PORTS: [image: RegExp, ports: number[]][] = [
+	[/clickhouse/i, [8123, 9000]],
+	[/(^|\/)influxdb:1(\.|-|$)/, [8086]],
+];
+export function isDatabasePort(
+	{ service, port }: ServiceTarget,
+	services: Pick<ComposeService, "name" | "image">[],
+) {
+	const image = services.find((s) => s.name === service)?.image ?? "";
+	return (
+		DATABASE_PORTS.has(port) ||
+		IMAGE_DATABASE_PORTS.some(
+			([of, ports]) => ports.includes(port) && of.test(image),
+		)
+	);
+}

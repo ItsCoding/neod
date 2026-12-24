@@ -10,8 +10,14 @@ import { hostOf } from "@/features/docker/format";
 export function ExposureChips({
 	stack,
 	limit,
+	address,
 }: {
-	stack: Pick<Stack, "internalUrl" | "publicHostnames" | "directPort">;
+	stack: Pick<
+		Stack,
+		"internalUrl" | "publicHostnames" | "directPort" | "directPending"
+	>;
+	/** The LAN address of the other box a stack is on: its direct port is there, not on this server. */
+	address?: string | undefined;
 	/** Show at most this many chips and a "+n" for the rest (phone cards). */
 	limit?: number;
 }) {
@@ -52,8 +58,10 @@ export function ExposureChips({
 						key: "direct",
 						cls: "is-lan-name",
 						icon: "network" as const,
-						text: stack.directPort,
-						tip: "Direct port on the LAN",
+						text: `${address ? `${address}:${stack.directPort}` : stack.directPort}${stack.directPending ? " (next deploy)" : ""}`,
+						tip: stack.directPending
+							? "Direct port on the LAN: opens with the next deploy"
+							: "Direct port on the LAN",
 					},
 				]
 			: []),

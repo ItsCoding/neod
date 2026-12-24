@@ -3159,20 +3159,6 @@
 	margin: 0;
 	min-width: 0;
 }
-.mch-offline {
-	display: grid;
-	gap: 10px;
-	margin-bottom: 14px;
-}
-.mch-tbl tr[data-off] td {
-	background: color-mix(in srgb, var(--surface-2) 55%, transparent);
-}
-.mch-tbl tr[data-off] .name-2,
-.mch-tbl tr[data-off] .tile,
-.mch-tbl tr[data-off] .bx-chip,
-.mch-tbl tr[data-off] .mono {
-	opacity: 0.55;
-}
 .mch-mcard.is-off .tile,
 .mch-mcard.is-off .name-2,
 .mch-mcard.is-off .mch-mc-stats {
@@ -3327,4 +3313,39 @@
 	margin-top: 4px;
 	font-size: 12px;
 	color: var(--fg-3);
+}
+
+/* The colour of a machine on its Overview, on a phone: the word and the button that opens the sheet. */
+.mch-colour-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 13px;
+}
+
+/* the machine page's header: "· on" and the chip of its box */
+.mch-on {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+/* "Where this colour shows": a picture of a tab and of the Terminal's sidebar */
+.mch-where {
+	margin-top: 14px;
+}
+.mch-where h3 {
+	font-size: 13.5px;
+	font-weight: 600;
+}
+.mch-where p {
+	margin: 4px 0 10px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.mch-where-side {
+	max-width: 230px;
+	margin-top: 10px;
+}
+.mch-where-side .nv-h {
+	padding-inline: 10px;
 }

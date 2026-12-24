@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import {
 	expect,
 	pinDomTerminalRenderer,
 	test,
 } from "../fixtures/mock-server.ts";
+import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup, PASSWORD } from "../fixtures/session.ts";
 
 // Saved ssh servers against the mock host's pretend computers (`packages/host/src/mock/ssh-servers.ts`): nothing is dialled,
@@ -42,7 +44,7 @@ async function toSignIn(
 ) {
 	await page.goto("/terminal/servers?add=true");
 	const add = dialog(page, "Add a server");
-	await add.getByLabel("Name").fill(name);
+	await add.getByLabel("Name", { exact: true }).fill(name);
 	await add.getByLabel("Address").fill(address);
 	await add.getByLabel("User").fill("user");
 	if (jump) await add.getByLabel("Jump host").selectOption({ label: jump });
@@ -323,4 +325,114 @@ test("servers that ask for more than a password say so, and nothing is saved", a
 	await expect(
 		page.getByText("Save the servers you reach over ssh."),
 	).toBeVisible();
+});
+
+// Files on a saved server, over the mock host's pretend SFTP server: the Files app's own window (the desktop) and screens
+// (the phone).
+test.describe("its files", () => {
+	test.use({
+		serverEnv: {
+			NEO_FEATURES: "home,terminal,terminal.servers,settings,desktop",
+		},
+	});
+
+	/** Chooses from a row's actions: a menu on the desktop, a sheet on a phone. */
+	async function act(page: Page, name: string, action: RegExp) {
+		await appFrame(page, "files")
+			.getByRole("button", { name: `Actions for ${name}` })
+			.click();
+		await page
+			.getByRole("menuitem", { name: action })
+			.or(
+				dialog(page, `Actions for ${name}`).getByRole("button", {
+					name: action,
+				}),
+			)
+			.click();
+	}
+
+	test("listed under Servers and browsed: upload, download, rename, delete; what a server cannot do is left out", async ({
+		page,
+		isMobile,
+	}) => {
+		const add = await addWithKey(page, "web-02", "192.168.1.50");
+		await expect(add.getByText("Linux 6.12.0")).toBeVisible();
+
+		await gotoApp(page, "/files");
+		const files = appFrame(page, "files");
+		if (isMobile) {
+			await files
+				.getByRole("list", { name: "Servers" })
+				.getByRole("link", { name: /web-02/ })
+				.click();
+			await files
+				.getByRole("list", { name: "Places" })
+				.getByRole("link", { name: /^Home/ })
+				.click();
+		} else
+			await files
+				.getByRole("navigation", { name: "Servers" })
+				.getByRole("button", { name: "web-02" })
+				.click();
+		const banner = files.getByRole("region", { name: "Remote files" });
+		await expect(banner).toContainText("user@192.168.1.50 · over SFTP");
+		const row = (name: string) => files.getByRole("row", { name, exact: true });
+		await expect(row("README.txt")).toBeVisible();
+
+		await files.getByTestId("fb-picker").setInputFiles({
+			name: "note.txt",
+			mimeType: "text/plain",
+			buffer: Buffer.from("from the browser"),
+		});
+		await expect(row("note.txt")).toBeVisible();
+
+		const downloading = page.waitForEvent("download");
+		await act(page, "note.txt", /^Download$/);
+		const download = await downloading;
+		expect(download.suggestedFilename()).toBe("note.txt");
+		expect(readFileSync(await download.path(), "utf8")).toBe(
+			"from the browser",
+		);
+
+		await act(page, "note.txt", /^Rename/);
+		const rename = dialog(page, "Rename");
+		await rename.getByLabel("New name").fill("renamed.txt");
+		await rename.getByRole("button", { name: "Rename" }).click();
+		await expect(row("renamed.txt")).toBeVisible();
+		await expect(row("note.txt")).toHaveCount(0);
+
+		await act(page, "renamed.txt", /^Delete/);
+		await page
+			.getByRole("dialog")
+			.getByRole("button", { name: "Delete file" })
+			.click();
+		await expect(row("renamed.txt")).toHaveCount(0);
+
+		await files.getByRole("button", { name: "Actions for logs" }).click();
+		const offered = (name: RegExp) =>
+			page
+				.getByRole("menuitem", { name })
+				.or(dialog(page, "Actions for logs").getByRole("button", { name }));
+		await expect(offered(/^Info$/)).toBeVisible();
+		await expect(offered(/^Download as zip$/)).toHaveCount(0);
+		await expect(offered(/^Copy to/)).toHaveCount(0);
+	});
+
+	test("opened from the Files button of a session on the server", async ({
+		page,
+		isMobile,
+	}) => {
+		test.skip(Boolean(isMobile), "the phone's Terminal has its own bar");
+		const add = await addWithKey(page, "web-02", "192.168.1.50");
+		await expect(add.getByText("Linux 6.12.0")).toBeVisible();
+		await openFromSheet(page, "web-02", "192.168.1.50");
+		await page.getByRole("button", { name: /^Files/ }).click();
+		const files = appFrame(page, "files");
+		await expect(
+			files.getByRole("region", { name: "Remote files" }),
+		).toContainText("web-02");
+		await expect(
+			files.getByRole("button", { name: "Open this folder in the terminal" }),
+		).toBeVisible();
+	});
 });

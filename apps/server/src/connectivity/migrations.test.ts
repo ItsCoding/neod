@@ -92,7 +92,8 @@ describe("migrations 0034 to 0036: the connectivity monitor", () => {
 			"note",
 		]);
 		expect(db.$client.prepare("select key from setting").pluck().all()).toEqual(
-			["keep"],
+			// what was there, and the one row a later upgrade writes by itself (0094)
+			["backup.keep-since", "keep"],
 		);
 	});
 

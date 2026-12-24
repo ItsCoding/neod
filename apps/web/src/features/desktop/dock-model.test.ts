@@ -425,3 +425,68 @@ describe("refOfWindow", () => {
 		expect(refOfWindow(Object.values(s.windows)[0] as Win, apps)).toBeNull();
 	});
 });
+
+describe("the Dock across desktops", () => {
+	/** Notes on desktop 2 (not shown), Counter here. */
+	const spread = () => {
+		let s = open(createInitialState(area), "notes");
+		s = open(s, "counter");
+		s = reduce(s, {
+			type: "moveToDesk",
+			ids: [idOf(s, "notes")],
+			desk: "new",
+		});
+		return s;
+	};
+
+	it("says which desktop an app is on when none of its windows is here", () => {
+		const s = spread();
+		expect([entry(s, "notes").away, entry(s, "notes").here]).toEqual([2, []]);
+		expect(entry(s, "counter").away).toBeNull();
+		expect(entry(s, "list").away).toBeNull();
+	});
+
+	it("goes to a window elsewhere instead of opening or minimizing", () => {
+		const s = spread();
+		expect(dockClickAction(s, entry(s, "notes"))).toEqual({
+			type: "focus",
+			id: idOf(s, "notes"),
+		});
+		// The one here has the focus: a click minimizes it, windows elsewhere do not count.
+		const two = open(s, "counter", "counter:2");
+		const moved = reduce(two, {
+			type: "moveToDesk",
+			ids: [idOf(two, "counter:2")],
+			desk: two.desks[1] as number,
+		});
+		expect(dockClickAction(moved, entry(moved, "counter"))).toEqual({
+			type: "minimize",
+			id: idOf(moved, "counter"),
+		});
+	});
+
+	it("opens a window of an app that opens one per click only where it has one already", () => {
+		const files: AppDef = {
+			...(apps[0] as AppDef),
+			id: "files",
+			single: false,
+			launchHref: "/files",
+		};
+		let s = open(createInitialState(area), "files", "files:1");
+		const found = () => {
+			const e = buildDockModel(s, [files], ["files"]).apps[0];
+			if (!e) throw new Error("no entry");
+			return e;
+		};
+		expect(dockClickAction(s, found()).type).toBe("open");
+		s = reduce(s, {
+			type: "moveToDesk",
+			ids: [idOf(s, "files:1")],
+			desk: "new",
+		});
+		expect(dockClickAction(s, found())).toEqual({
+			type: "focus",
+			id: idOf(s, "files:1"),
+		});
+	});
+});

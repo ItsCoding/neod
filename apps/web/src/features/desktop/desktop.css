@@ -597,6 +597,175 @@ button.mb-b:focus-visible {
 	font: inherit;
 }
 
+/* ---- snapping: the layouts at the green button, in the drag bar, the offer of windows and the shared border ---- */
+.wm-tl-g {
+	position: relative;
+}
+.wm-tl-g::after {
+	content: "";
+	position: absolute;
+	inset: -6px;
+}
+.wm-picker {
+	position: fixed;
+	z-index: 130;
+	padding: 8px;
+	border-radius: 12px;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	box-shadow: var(--shadow-pop);
+}
+.wm-lay-grid {
+	display: grid;
+	grid-template-columns: repeat(3, 92px);
+	gap: 8px;
+}
+.wm-lay {
+	position: relative;
+	width: 92px;
+	height: 58px;
+}
+.wm-lay button,
+.wm-lay b {
+	position: absolute;
+	border: 1px solid var(--line-2);
+	border-radius: 4px;
+	background: var(--surface-2);
+	padding: 0;
+}
+.wm-lay button:hover,
+.wm-lay button:focus-visible,
+.wm-lay b.on {
+	background: var(--accent);
+	border-color: var(--accent);
+}
+.wm-lay button:focus-visible {
+	outline: 2px solid var(--fg);
+	outline-offset: 0;
+	z-index: 1;
+}
+.wm-lay-cap {
+	margin-top: 7px;
+	min-height: 17px;
+	font-size: 11.5px;
+	color: var(--fg-2);
+	text-align: center;
+}
+.wm-snapbar {
+	position: absolute;
+	top: 8px;
+	translate: -50% 0;
+	z-index: 5200;
+	display: flex;
+	gap: 8px;
+	padding: 8px;
+	border-radius: 12px;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	box-shadow: var(--shadow-pop);
+	pointer-events: none;
+	white-space: nowrap;
+}
+.wm-snapbar.is-closed {
+	padding: 4px 14px;
+	border-radius: 99px;
+	font-size: 11.5px;
+	color: var(--fg-2);
+}
+.wm-assist {
+	position: absolute;
+	z-index: 4000;
+	border: 2px dashed var(--accent-line);
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--bg) 55%, transparent);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: safe center;
+	gap: 10px;
+	padding: 12px;
+	overflow: auto;
+}
+.wm-assist.is-next {
+	border-style: solid;
+	background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+.wm-assist h4 {
+	font-size: 12.5px;
+	font-weight: 600;
+}
+.wm-assist small {
+	color: var(--fg-3);
+}
+.wm-assist-list {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 10px;
+}
+.wm-assist-card {
+	width: 128px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding: 10px 8px;
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface-2);
+	font-size: 12px;
+	text-align: center;
+}
+.wm-assist-card:hover,
+.wm-assist-card:focus-visible {
+	border-color: var(--accent);
+}
+.wm-desktop .wm-assist-card .dk-t {
+	width: 30px;
+	flex: none;
+}
+.wm-split {
+	position: absolute;
+	touch-action: none;
+}
+.wm-split-v {
+	width: 12px;
+	margin-left: -6px;
+	cursor: col-resize;
+}
+.wm-split-h {
+	height: 12px;
+	margin-top: -6px;
+	cursor: row-resize;
+}
+.wm-split::after {
+	content: "";
+	position: absolute;
+	border-radius: 3px;
+	background: var(--accent);
+	opacity: 0;
+}
+.wm-split-v::after {
+	left: 4px;
+	width: 4px;
+	top: 8px;
+	bottom: 8px;
+}
+.wm-split-h::after {
+	top: 4px;
+	height: 4px;
+	left: 8px;
+	right: 8px;
+}
+.wm-split:hover::after,
+.wm-split:focus-visible::after,
+.wm-split.is-on::after {
+	opacity: 1;
+}
+.wm-split:focus-visible {
+	outline: 0;
+}
+
 /* ---- Dock ---- */
 .wm-dock {
 	position: absolute;
@@ -613,11 +782,17 @@ button.mb-b:focus-visible {
 	box-shadow:
 		0 10px 40px rgba(0, 0, 0, 0.4),
 		inset 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent);
+	/* The largest icon with which everything fits along the Dock: the room, less what is not icons, shared out. */
+	--fit: calc((var(--room) - var(--fixed, 0px)) / var(--units, 1));
 }
 .wm-dock-bottom {
 	bottom: 10px;
 	left: 50%;
 	transform: translateX(-50%);
+	/* As wide as its content, never wider than the screen: what does not fit shrinks (see .dk), then scrolls. */
+	--room: calc(100vw - 20px);
+	width: max-content;
+	max-width: calc(100% - 20px);
 }
 .wm-dock-left,
 .wm-dock-right {
@@ -626,7 +801,9 @@ button.mb-b:focus-visible {
 	flex-direction: column;
 	align-items: center;
 	padding: 10px 8px;
+	--room: calc(100dvh - var(--wm-bar-h) - 24px);
 	max-height: calc(100% - var(--wm-bar-h) - 24px);
+	height: max-content;
 }
 .wm-dock-left {
 	left: 10px;
@@ -640,17 +817,17 @@ button.mb-b:focus-visible {
 }
 .wm-dock-bottom[data-autohide="true"]:not(:hover):not(:focus-within):not(
 	[data-menu]
-) {
+):not([data-drag]) {
 	translate: 0 calc(100% + 4px);
 }
 .wm-dock-left[data-autohide="true"]:not(:hover):not(:focus-within):not(
 	[data-menu]
-) {
+):not([data-drag]) {
 	translate: calc(-100% - 4px) 0;
 }
 .wm-dock-right[data-autohide="true"]:not(:hover):not(:focus-within):not(
 	[data-menu]
-) {
+):not([data-drag]) {
 	translate: calc(100% + 4px) 0;
 }
 .dk-slot {
@@ -658,6 +835,12 @@ button.mb-b:focus-visible {
 	display: flex;
 	align-items: flex-end;
 	justify-content: center;
+	flex: none;
+}
+.wm-dock-left .dk-slot,
+.wm-dock-right .dk-slot {
+	flex-direction: column;
+	align-items: center;
 }
 .dk-anchor {
 	position: absolute;
@@ -666,8 +849,13 @@ button.mb-b:focus-visible {
 }
 .dk {
 	position: relative;
-	width: var(--dk, 52px);
-	height: var(--dk, 52px);
+	/* An icon can be dragged onto a desktop: a finger must not scroll instead. */
+	touch-action: none;
+	-webkit-user-drag: none;
+	/* It gives way when the Dock is full, but stays big enough to hit. Square: the badge and the dot stay at the tile. */
+	--dk-size: clamp(28px, var(--fit), var(--dk, 52px));
+	width: var(--dk-size);
+	aspect-ratio: 1;
 	display: flex;
 	flex-direction: column;
 	align-items: center;
@@ -678,6 +866,16 @@ button.mb-b:focus-visible {
 	transition:
 		width 0.08s ease-out,
 		height 0.08s ease-out;
+}
+/* A minimised window's icon is not dragged: a finger scrolls the row (.dk-mins). */
+.dk.min {
+	touch-action: auto;
+}
+/* In a side Dock the height is set, and the width follows. */
+.wm-dock-left .dk,
+.wm-dock-right .dk {
+	width: auto;
+	height: var(--dk-size);
 }
 .dk:focus-visible {
 	outline: 2px solid var(--accent);
@@ -772,12 +970,52 @@ button.mb-b:focus-visible {
 	margin: 3px 6px;
 }
 .dk.min {
-	width: calc(var(--dk, 52px) * 0.85);
-	height: calc(var(--dk, 52px) * 0.85);
+	--dk-size: clamp(28px, var(--fit) * 0.85, var(--dk, 52px) * 0.85);
 }
 .dk.min .dk-t {
 	opacity: 0.85;
 	border-radius: 12px;
+}
+/* The apps and the minimised windows: when the icons are at their smallest and still do not fit, the minimised ones
+   scroll; the apps do only when they alone are too many. The padding keeps the dots, badges and focus rings whole. */
+.dk-scroll {
+	display: flex;
+	align-items: flex-end;
+	gap: 6px;
+	flex: 0 1 auto;
+	min-width: 38px;
+	padding: 9px 5px;
+	margin: -9px -5px;
+	overflow: auto;
+	scrollbar-width: none;
+	overscroll-behavior: contain;
+}
+.dk-mins {
+	flex-shrink: 10000;
+}
+.wm-dock-left .dk-scroll,
+.wm-dock-right .dk-scroll {
+	flex-direction: column;
+	align-items: center;
+	min-width: 0;
+	min-height: 38px;
+	padding: 5px 9px;
+	margin: -5px -9px;
+}
+/* Their tooltips would be cut off: they lie over the Dock instead, at where the icon is (--x, --y: Dock.tsx). */
+.wm-dock .dk-scroll .dk-tip {
+	position: fixed;
+	top: var(--y, 0);
+	right: auto;
+	bottom: auto;
+	left: var(--x, 0);
+	transform: translate(-50%, calc(-100% - var(--dk-size) / 2 - 12px));
+}
+.wm-dock-left .dk-scroll .dk-tip {
+	transform: translate(calc(var(--dk-size) / 2 + 12px), -50%);
+}
+.wm-dock-right .dk-scroll .dk-tip {
+	transform: translate(calc(-100% - var(--dk-size) / 2 - 12px), -50%);
 }
 .dk-badge {
 	position: absolute;
@@ -876,6 +1114,279 @@ button.mb-b:focus-visible {
 .wm-spot .pal-item .tile.dk-t .i {
 	width: 14px;
 	height: 14px;
+}
+
+/* ---- several desktops ---- */
+/* A window of another desktop stays mounted (terminals, uploads and players go on) and is neither seen, clicked nor read
+   out. `opacity` as well as `visibility`: a descendant can make itself visible again, not opaque. */
+.wm-win {
+	transition:
+		translate 0.26s var(--ease),
+		visibility 0s;
+}
+.wm-win.is-away {
+	visibility: hidden;
+	opacity: 0;
+	pointer-events: none;
+	transition:
+		translate 0.26s var(--ease),
+		visibility 0s linear 0.26s,
+		opacity 0s linear 0.26s;
+}
+.dk-desks {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	align-self: center;
+	flex: none;
+}
+.wm-dock-left .dk-desks,
+.wm-dock-right .dk-desks {
+	flex-direction: column;
+}
+.dk-desk {
+	position: relative;
+	flex: none;
+	/* The little screens give way together with the icons. */
+	width: clamp(28px, var(--fit) * 0.88, 46px);
+	height: 34px;
+	padding: 0;
+	border-radius: 7px;
+	border: 1px solid var(--wm-glass-line);
+	background: color-mix(in srgb, var(--bg) 60%, transparent);
+	overflow: hidden;
+}
+.wm-dock-left .dk-desk,
+.wm-dock-right .dk-desk {
+	width: 46px;
+	height: clamp(20px, var(--fit) * 0.65, 34px);
+}
+.dk-desk[aria-current="true"] {
+	border: 2px solid var(--accent);
+}
+.dk-desk.is-drop {
+	background: var(--accent-soft);
+	border-color: var(--accent);
+}
+.dk-desk i {
+	position: absolute;
+	background: color-mix(in srgb, var(--fg) 32%, transparent);
+	border-radius: 2px;
+}
+.dk-desk span {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	font-size: 12px;
+	font-weight: 700;
+	text-shadow: 0 0 4px var(--bg);
+}
+.dk-plus {
+	flex: none;
+	width: 30px;
+	height: 34px;
+	padding: 0;
+	border: 0;
+	background: none;
+	border-radius: 7px;
+	display: grid;
+	place-items: center;
+}
+.dk-plus:hover {
+	background: var(--hover);
+}
+.dk-desk:focus-visible,
+.dk-plus:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.dk-where {
+	position: absolute;
+	bottom: -10px;
+	min-width: 14px;
+	height: 12px;
+	padding: 0 3px;
+	border-radius: 4px;
+	border: 1px solid var(--fg-3);
+	font-size: 9px;
+	line-height: 10px;
+	font-weight: 700;
+	color: var(--fg);
+	text-align: center;
+}
+/* While something is carried, no name hangs over the icon it came from, and a message lying over the Dock does not
+   take the pointer from a desktop's number. */
+.wm-dock[data-drag] .dk-tip {
+	display: none;
+}
+body:has(.wm-dock[data-drag]) .toasts .toast {
+	pointer-events: none;
+	opacity: 0.3;
+}
+.wm-ghost {
+	position: fixed;
+	z-index: 500;
+	width: 150px;
+	padding: 8px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
+	border: 1px solid var(--accent);
+	border-radius: 8px;
+	background: var(--surface);
+	font-size: 12px;
+	pointer-events: none;
+	box-shadow: var(--shadow-pop);
+}
+.wm-desktop .wm-ghost .dk-t,
+.wm-desktop .wm-ov-mini .dk-t {
+	width: 30px;
+	flex: none;
+}
+.wm-ov {
+	position: absolute;
+	top: var(--wm-bar-h);
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 90;
+	overflow: auto;
+	padding: 24px;
+	background: color-mix(in srgb, var(--bg) 84%, transparent);
+	-webkit-backdrop-filter: blur(18px);
+	backdrop-filter: blur(18px);
+}
+.wm-ov-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 12px;
+	margin-bottom: 16px;
+}
+.wm-ov-head h2 {
+	font-size: 17px;
+}
+.wm-ov-head p {
+	color: var(--fg-3);
+	font-size: 12.5px;
+}
+.wm-ov-head .wm-ov-done {
+	margin-left: auto;
+}
+.wm-ov-grid {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 16px;
+}
+.wm-ov-card {
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	background: var(--surface);
+	padding: 8px;
+}
+.wm-ov-card.is-cur {
+	border: 2px solid var(--accent);
+	padding: 7px;
+}
+.wm-ov-card.is-drop {
+	background: var(--accent-soft);
+	border-color: var(--accent);
+}
+.wm-ov-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 6px;
+}
+.wm-ov-go {
+	font-weight: 600;
+	padding: 4px 6px;
+	border-radius: 6px;
+}
+.wm-ov-go:hover {
+	background: var(--hover);
+}
+.wm-ov-x {
+	width: 26px;
+	height: 26px;
+	border-radius: 6px;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+}
+.wm-ov-x:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.wm-ov-canvas {
+	position: relative;
+	border-radius: 8px;
+	overflow: hidden;
+	background: linear-gradient(160deg, var(--surface-2), var(--bg));
+}
+.wm-ov-mini {
+	position: absolute;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 3px;
+	padding: 0;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--raised);
+	overflow: hidden;
+	font-size: 11.5px;
+	line-height: 1.2;
+	text-align: center;
+	touch-action: none;
+	cursor: grab;
+}
+.wm-desktop .wm-ov-mini .dk-t {
+	width: 24px;
+}
+.wm-ov-mini:hover {
+	border-color: var(--fg-3);
+}
+.wm-ov-mini:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+	z-index: 99 !important;
+}
+.wm-ov-mini.is-min {
+	opacity: 0.55;
+	border-style: dashed;
+}
+.wm-ov-empty {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.wm-ov-add {
+	min-height: 160px;
+	border: 1px dashed var(--line-2);
+	border-radius: 12px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	color: var(--fg-2);
+	text-align: center;
+}
+.wm-ov-add:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.wm-ov-add.is-drop,
+.wm-ov-add:hover:not(:disabled) {
+	border-color: var(--accent);
+	color: var(--fg);
 }
 
 /* Animations "off" stops all motion; "reduced" keeps the Dock's but not the windows'. */
@@ -1065,6 +1576,7 @@ button.mb-b:focus-visible {
 	font-size: 12.5px;
 }
 .wv-tag {
+	white-space: nowrap;
 	font-size: 11px;
 	padding: 1px 6px;
 	border-radius: 999px;

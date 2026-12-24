@@ -1,13 +1,12 @@
 import { type ImageInfo, isLocalImageRef } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ConfirmDialog } from "@/components/ui/dialog";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Input } from "@/components/ui/fields";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
@@ -16,12 +15,30 @@ import { Segmented } from "@/components/ui/segmented";
 import { Table, Tile } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import {
+	awayReason,
+	BoxConfirmDialog,
+	boxName,
+	boxOf,
+	DockerBoxFilter,
+	DockerBoxNotes,
+	held,
+	keyOf,
+	NoBuildContext,
+	onBox,
+	onItsBox,
+	useBoxFilter,
+} from "@/features/docker/boxes";
+import {
 	formatAgo,
 	formatSize,
 	imageProjectHref,
 } from "@/features/docker/format";
 import { FromDockerfileDialog } from "@/features/docker/images/FromDockerfileDialog";
-import { PruneDialog } from "@/features/docker/lists/PruneDialog";
+import {
+	imagesOf,
+	PruneDialog,
+	prunableRows,
+} from "@/features/docker/lists/PruneDialog";
 import { PullDialog } from "@/features/docker/lists/PullDialog";
 import { RegistriesCard } from "@/features/docker/lists/RegistriesCard";
 import { UsedBy } from "@/features/docker/lists/StackChip";
@@ -29,10 +46,13 @@ import { Stat } from "@/features/docker/lists/Stat";
 import { UpdateDialog } from "@/features/docker/lists/UpdateDialog";
 import {
 	imagesKey,
+	useContainers,
 	useImageProjects,
 	useImages,
 } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
+import { MachineBoxChip } from "@/features/machines/MachineBox";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useWideLayout } from "@/features/native/app-host";
 import { formatDateTime } from "@/lib/format";
 import { useOptimisticMutation } from "@/lib/mutations";
@@ -47,7 +67,15 @@ const unusedOf = (i: ImageInfo) => i.usedBy.length === 0 && i.containers === 0;
 const hasUpdate = (i: ImageInfo) => i.update?.available === true;
 
 export function ImagesPage() {
-	const images = useImages();
+	const images = useImages({ everywhere: true });
+	const boxes = useMachineBoxes();
+	const {
+		filter: boxFilter,
+		setFilter: setBoxFilter,
+		inFilter,
+	} = useBoxFilter(boxes);
+	// the server names no app for an image of another box: its containers there do
+	const containers = useContainers({ wanted: boxes.multi }).data ?? [];
 	const wide = useWideLayout();
 	const toast = useToast();
 	const queryClient = useQueryClient();
@@ -57,23 +85,42 @@ export function ImagesPage() {
 	});
 	const [filter, setFilter] = useState<Filter>("all");
 	const [query, setQuery] = useState("");
-	const [pulling, setPulling] = useState<string | null>(
-		search.pull ? "" : null,
+	/**
+	 * What the pull dialog opens with: the name, and the box of the row or of the filter. The box is kept here: a dialog that
+	 * comes up again (the list is read anew when a box is removed) is still about the box it showed.
+	 */
+	const [pulling, setPulling] = useState<{ ref: string; box: string } | null>(
+		search.pull ? { ref: "", box: "local" } : null,
 	);
-	const [pruning, setPruning] = useState(false);
+	const filterBox = boxFilter === "all" ? "local" : boxFilter;
+	/** What could be pruned when the prune dialog was opened. */
+	const [pruning, setPruning] = useState<ImageInfo[] | null>(null);
 	const [creating, setCreating] = useState(Boolean(search.dockerfile));
 	const go = useGo();
 	const projects = useImageProjects().data ?? [];
 	const [updating, setUpdating] = useState<ImageInfo | null>(null);
-	const [removing, setRemoving] = useState<ImageInfo | null>(null);
+	/** The row "Remove image" was asked for, and the rows its image had then: it takes all of its names with it. */
+	const [removing, setRemoving] = useState<{
+		image: ImageInfo;
+		rows: Set<string>;
+	} | null>(null);
 
 	// `?pull=1` (the header's "Pull image") opens the dialog once and leaves the URL clean.
 	useEffect(() => {
 		if (search.pull) {
-			setPulling("");
+			setPulling((open) => open ?? { ref: "", box: filterBox });
 			router.history.replace("/docker/images");
 		}
-	}, [search.pull, router]);
+	}, [search.pull, router, filterBox]);
+
+	// images are built on this server; with the filter on another box the new one would not show
+	const noBuildOn =
+		filterBox === "local" ? undefined : boxName({ box: filterBox }, boxes);
+	const sayNoBuild = useContext(NoBuildContext);
+	useEffect(() => {
+		sayNoBuild(noBuildOn);
+		return () => sayNoBuild(undefined);
+	}, [sayNoBuild, noBuildOn]);
 
 	// `?dockerfile=1` (the title bar's "From Dockerfile") does the same for that dialog.
 	useEffect(() => {
@@ -86,20 +133,52 @@ export function ImagesPage() {
 	const all = images.data ?? [];
 	const unused = all.filter(unusedOf);
 	const updates = all.filter(hasUpdate);
-	const total = all.reduce((n, i) => n + i.sizeBytes, 0);
-	const rows = useMemo(() => {
-		const q = query.trim().toLowerCase();
-		return all.filter(
-			(i) =>
-				(!q ||
-					`${nameOf(i)}:${i.tag ?? ""} ${i.usedBy.join(" ")}`
-						.toLowerCase()
-						.includes(q)) &&
-				(filter === "all" ||
-					(filter === "unused" && unusedOf(i)) ||
-					(filter === "updates" && hasUpdate(i))),
+	const total = imagesOf(all).reduce((n, i) => n + i.sizeBytes, 0);
+	const away = (i: ImageInfo) => awayReason(i, boxes);
+	/** The apps that use an image: for another box, those of the containers there that were made from it. */
+	const usedBy = (i: ImageInfo): string[] => {
+		if (boxOf(i) === "local") return i.usedBy;
+		const ref = `${i.repo}:${i.tag}`;
+		const apps = containers.flatMap((c) =>
+			c.box === i.box && c.image === ref && c.stack ? [c.stack] : [],
 		);
-	}, [all, query, filter]);
+		return [...new Set([...i.usedBy, ...apps])].sort();
+	};
+	/** The containers of an image that no app accounts for, as words. */
+	const heldBy = (i: ImageInfo): string | undefined =>
+		i.containers > 0 && usedBy(i).length === 0
+			? `${i.containers} container${i.containers === 1 ? "" : "s"}`
+			: undefined;
+	/** The rows of the image of a row, one for each of its names. */
+	const namesOf = (i: ImageInfo) => all.filter((o) => keyOf(o) === keyOf(i));
+	const q = query.trim().toLowerCase();
+	const rows = all.filter(
+		(i) =>
+			inFilter(i) &&
+			(!q ||
+				`${nameOf(i)}:${i.tag ?? ""} ${usedBy(i).join(" ")}`
+					.toLowerCase()
+					.includes(q)) &&
+			(filter === "all" ||
+				(filter === "unused" && unusedOf(i)) ||
+				(filter === "updates" && hasUpdate(i))),
+	);
+	const prunable = all.filter((i) => inFilter(i) && !away(i));
+	// a prune leaves a box that is away alone: nothing of it can be reclaimed now
+	const reclaimable = imagesOf(prunableRows(all).filter((i) => !away(i)));
+	const notCounted = [
+		...new Set(unused.filter(away).map((i) => boxName(i, boxes))),
+	].join(", ");
+	// the update check asks about this server's images only
+	const unchecked = [
+		...new Set(
+			all.filter((i) => boxOf(i) !== "local").map((i) => boxName(i, boxes)),
+		),
+	].join(", ");
+	const rowKey = (i: ImageInfo) => `${keyOf(i)} ${i.repo}:${i.tag}`;
+	const boxChip = (i: ImageInfo) => (
+		<MachineBoxChip machine={{ box: boxOf(i) }} boxes={boxes} />
+	);
 
 	const [checking, setChecking] = useState(false);
 	// Asks the registries which tags moved (the server also does it by itself every six hours).
@@ -124,29 +203,48 @@ export function ImagesPage() {
 		}
 	};
 
+	/** `repo:tag`, with the box of an image that is not on this server. */
+	const tagged = (i: ImageInfo) =>
+		onBox(`${nameOf(i)}:${i.tag ?? "latest"}`, i, boxes);
+
 	const removeImage = useOptimisticMutation<unknown, ImageInfo>({
-		mutationFn: (i) => trpcClient.docker.images.remove.mutate({ id: i.id }),
+		mutationFn: (i) =>
+			trpcClient.docker.images.remove.mutate({ id: i.id, ...onItsBox(i) }),
 		updates: [
 			{
 				queryKey: imagesKey,
-				updater: (list: ImageInfo[], i) => list.filter((x) => x.id !== i.id),
+				// the same image on another box stays
+				updater: (list: ImageInfo[], i) =>
+					list.filter((x) => keyOf(x) !== keyOf(i)),
 			},
 		],
-		errorTitle: (i) => `Could not remove ${nameOf(i)}:${i.tag ?? "latest"}`,
+		errorTitle: (i) => `Could not remove ${tagged(i)}`,
 		// The confirm dialog waits for the answer and shows a refusal inline.
 		toastOnError: false,
 		onSuccess: (_data, i) =>
-			toast(`${nameOf(i)}:${i.tag ?? "latest"} removed`, {
+			toast(`${tagged(i)} removed`, {
 				kind: "success",
 				sub: `${formatSize(i.sizeBytes)} freed`,
 			}),
 	});
+	/** Why the image cannot be removed: a container was made from one of its names. */
+	const inUseBy = (i: ImageInfo): string | undefined => {
+		const apps = [...new Set(namesOf(i).flatMap(usedBy))].sort();
+		return apps.length ? apps.join(", ") : namesOf(i).map(heldBy).find(Boolean);
+	};
+	// `usedBy` too: another box's containers may say it before its image list does
+	const inUse = (i: ImageInfo) =>
+		namesOf(i).some((o) => o.containers > 0 || usedBy(o).length > 0);
 	const menu = (i: ImageInfo): MenuItem[] => [
 		{
 			label: "Pull again",
 			icon: "download",
 			disabled: !i.repo || isLocal(i),
-			onSelect: () => setPulling(`${i.repo}:${i.tag ?? "latest"}`),
+			onSelect: () =>
+				setPulling({
+					ref: `${i.repo}:${i.tag ?? "latest"}`,
+					box: boxOf(i),
+				}),
 		},
 		...(hasUpdate(i)
 			? [
@@ -159,15 +257,54 @@ export function ImagesPage() {
 			: []),
 		{ divider: true },
 		{
-			label: i.usedBy.length
-				? `In use by ${i.usedBy.join(", ")}`
-				: "Remove image",
+			label: inUseBy(i)
+				? `In use by ${inUseBy(i)}`
+				: // Docker removes no image by its id while it has more than one name
+					namesOf(i).length > 1
+					? `Has ${namesOf(i).length} names: Prune unused removes them`
+					: "Remove image",
 			icon: "trash",
-			danger: i.usedBy.length === 0,
-			disabled: i.usedBy.length > 0 || i.containers > 0,
-			onSelect: () => setRemoving(i),
+			danger: !inUse(i) && namesOf(i).length === 1,
+			disabled: inUse(i) || namesOf(i).length > 1,
+			onSelect: () =>
+				setRemoving({ image: i, rows: new Set(namesOf(i).map(rowKey)) }),
 		},
 	];
+
+	/** The row's menu; for a box that is away a button that says why there is none. */
+	const actions = (i: ImageInfo) => {
+		const reason = away(i);
+		const label = `Actions for ${onBox(nameOf(i), i, boxes)}`;
+		return reason ? (
+			<Button
+				variant="ghost"
+				size="sm"
+				iconOnly
+				className="kebab"
+				icon="more-vertical"
+				aria-label={label}
+				disabledReason={reason}
+			/>
+		) : (
+			<Kebab items={menu(i)} label={label} />
+		);
+	};
+
+	const listed = new Map(all.map((i) => [rowKey(i), i]));
+	const stillListed = (i: ImageInfo) => listed.get(rowKey(i));
+	const toRemove =
+		removing &&
+		held([removing.image], stillListed, boxes, tagged, (i) => {
+			if (!stillListed(i)) return "gone";
+			if (inUse(i)) return "in use";
+			return namesOf(i).every((o) => removing.rows.has(rowKey(o)))
+				? undefined
+				: "tagged again";
+		});
+
+	const noBuild = noBuildOn
+		? `Building images on ${noBuildOn} comes in a later version.`
+		: undefined;
 
 	const firstUpdate = updates[0];
 	if (images.isError && all.length === 0) {
@@ -204,7 +341,7 @@ export function ImagesPage() {
 				<Stat
 					k="Unused"
 					v={unused.length}
-					sub={`${formatSize(unused.reduce((n, i) => n + i.sizeBytes, 0))} reclaimable`}
+					sub={`${formatSize(reclaimable.reduce((n, i) => n + i.sizeBytes, 0))} reclaimable${notCounted ? `, ${notCounted} not counted` : ""}`}
 					tone={unused.length ? "warn" : undefined}
 				/>
 				<Stat
@@ -213,7 +350,9 @@ export function ImagesPage() {
 					sub={
 						firstUpdate
 							? `${nameOf(firstUpdate).split("/").pop()}:${firstUpdate.tag ?? "latest"}`
-							: "everything is current"
+							: unchecked
+								? `${unchecked} not checked`
+								: "everything is current"
 					}
 					tone={updates.length ? "info" : undefined}
 				/>
@@ -292,30 +431,48 @@ export function ImagesPage() {
 						<Button
 							size="sm"
 							icon="trash"
-							disabled={unused.length === 0}
-							onClick={() => setPruning(true)}
+							disabled={prunableRows(prunable).length === 0}
+							onClick={() => setPruning(prunable)}
 						>
 							Prune unused
 						</Button>
-						<Button size="sm" icon="package" onClick={() => setCreating(true)}>
+						<Button
+							size="sm"
+							icon="package"
+							disabledReason={noBuild}
+							onClick={() => setCreating(true)}
+						>
 							From Dockerfile
 						</Button>
 						<Button
 							size="sm"
 							variant="primary"
 							icon="download"
-							onClick={() => setPulling("")}
+							onClick={() => setPulling({ ref: "", box: filterBox })}
 						>
 							Pull image
 						</Button>
 					</span>
 				</div>
+				<DockerBoxFilter
+					boxes={boxes}
+					entries={all}
+					value={boxFilter}
+					onChange={setBoxFilter}
+				/>
+				<DockerBoxNotes
+					boxes={boxes}
+					entries={all}
+					list="images"
+					filter={boxFilter}
+				/>
 			</div>
-			<div className="mt12">
+			<div className={boxes.multi ? "mt12 bx-tbl" : "mt12"}>
 				{wide ? (
 					<Table
 						rows={rows}
-						rowKey={(i) => i.id}
+						rowKey={rowKey}
+						rowAttrs={(i) => ({ "data-off": away(i) ? "" : undefined })}
 						empty={empty}
 						columns={[
 							{
@@ -325,7 +482,14 @@ export function ImagesPage() {
 									<div className="cell-name">
 										<Tile icon="package" />
 										<div className="name-2">
-											<b className="mono">{nameOf(i)}</b>
+											{boxes.multi ? (
+												<div className="bx-nl">
+													<b className="mono">{nameOf(i)}</b>
+													{boxChip(i)}
+												</div>
+											) : (
+												<b className="mono">{nameOf(i)}</b>
+											)}
 											<span className="mono">:{i.tag ?? "none"}</span>
 										</div>
 									</div>
@@ -362,7 +526,12 @@ export function ImagesPage() {
 							{
 								key: "used",
 								label: "Used by",
-								render: (i) => <UsedBy stacks={i.usedBy} />,
+								render: (i) =>
+									heldBy(i) ? (
+										<span className="dim">{heldBy(i)}</span>
+									) : (
+										<UsedBy stacks={usedBy(i)} />
+									),
 							},
 							{
 								key: "actions",
@@ -381,7 +550,7 @@ export function ImagesPage() {
 												{isLocal(i) ? "Redeploy" : "Update"}
 											</button>
 										) : null}
-										<Kebab items={menu(i)} label={`Actions for ${nameOf(i)}`} />
+										{actions(i)}
 									</div>
 								),
 							},
@@ -393,7 +562,10 @@ export function ImagesPage() {
 							{rows.length === 0
 								? empty
 								: rows.map((i) => (
-										<div className="lrow" key={i.id}>
+										<div
+											className={`lrow${away(i) ? " is-off" : ""}`}
+											key={rowKey(i)}
+										>
 											<Tile icon="package" />
 											<div className="name-2">
 												<b className="mono" style={{ fontSize: 13 }}>
@@ -401,8 +573,11 @@ export function ImagesPage() {
 												</b>
 												<span>
 													{formatSize(i.sizeBytes)} ·{" "}
-													{i.usedBy.length ? i.usedBy.join(", ") : "unused"}
+													{usedBy(i).length
+														? usedBy(i).join(", ")
+														: (heldBy(i) ?? "unused")}
 												</span>
+												{boxChip(i)}
 											</div>
 											{hasUpdate(i) ? (
 												<button
@@ -414,10 +589,7 @@ export function ImagesPage() {
 													{isLocal(i) ? "Redeploy" : "Update"}
 												</button>
 											) : null}
-											<Kebab
-												items={menu(i)}
-												label={`Actions for ${nameOf(i)}`}
-											/>
+											{actions(i)}
 										</div>
 									))}
 						</div>
@@ -461,7 +633,13 @@ export function ImagesPage() {
 				<RegistriesCard />
 			</div>
 			{pulling !== null ? (
-				<PullDialog prefill={pulling} onClose={() => setPulling(null)} />
+				<PullDialog
+					prefill={pulling.ref}
+					box={pulling.box}
+					boxes={boxes}
+					onBoxChange={(box) => setPulling((open) => open && { ...open, box })}
+					onClose={() => setPulling(null)}
+				/>
 			) : null}
 			{creating ? (
 				<FromDockerfileDialog
@@ -473,20 +651,26 @@ export function ImagesPage() {
 				/>
 			) : null}
 			{pruning ? (
-				<PruneDialog images={all} onClose={() => setPruning(false)} />
+				<PruneDialog
+					opened={pruning}
+					images={all}
+					boxes={boxes}
+					onClose={() => setPruning(null)}
+				/>
 			) : null}
 			{updating ? (
 				<UpdateDialog image={updating} onClose={() => setUpdating(null)} />
 			) : null}
 			{removing ? (
-				<ConfirmDialog
+				<BoxConfirmDialog
 					open
 					onOpenChange={(open) => !open && setRemoving(null)}
-					title={`Remove ${nameOf(removing)}:${removing.tag ?? "latest"}?`}
+					why={toRemove?.why}
+					title={`Remove ${tagged(removing.image)}?`}
 					confirmLabel="Remove image"
 					danger
-					message={`The image is not used by any stack. It will be removed from the host and can be pulled again later (${formatSize(removing.sizeBytes)}).`}
-					onConfirm={() => removeImage.mutateAsync(removing)}
+					message={`The image is not used by any stack. It will be removed from ${boxOf(removing.image) === "local" ? "the host" : boxName(removing.image, boxes)} and can be pulled again later (${formatSize(removing.image.sizeBytes)}).`}
+					onConfirm={() => removeImage.mutateAsync(removing.image)}
 				/>
 			) : null}
 		</>

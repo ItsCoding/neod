@@ -22,6 +22,7 @@ import {
 	ISO_UPLOAD,
 	JobId,
 	Machine,
+	MachineColorSetInput,
 	MachineDetail,
 	MachineHostnameAddInput,
 	MachineLogLine,
@@ -363,7 +364,11 @@ async function startCreateClaimed(
 				);
 			bytes = Math.max(bytes, source.diskCapacityBytes);
 			// The source cannot be started or changed while it is being copied.
-			release = await machines.hold(source.name, "export");
+			release = await machines.hold(
+				source.name,
+				"export",
+				source.box ?? "local",
+			);
 		}
 		// The room stays promised to this job until it ends, so a second request cannot spend it again.
 		const unspace = await machines.guard.check({
@@ -610,13 +615,24 @@ export const machinesRouter = router({
 		.output(z.array(OriginalView))
 		.query(({ ctx }) => movesOf(ctx).deps.machines.originals.views()),
 
-	/** Which of the UEFI variables and TPM state only the copy of a moved machine holds: said before the owner deletes the copy. */
+	/**
+	 * Which of the UEFI variables and TPM state only the copy of a moved machine holds: said before the owner deletes the copy, or goes
+	 * back (`back`: also why going back would be refused now).
+	 */
 	originalOnlyOnCopy: authedProcedure
-		.input(z.object({ uuid: MachineUuid }))
-		.output(z.object({ kinds: z.array(FirmwareKind) }))
-		.query(async ({ ctx, input }) => ({
-			kinds: await onlyOnCopy(movesOf(ctx).deps, input),
-		})),
+		.input(z.object({ uuid: MachineUuid, back: z.boolean().optional() }))
+		.output(
+			z.object({
+				kinds: z.array(FirmwareKind),
+				// of `kinds`: neod cannot tell whether the original has them
+				unsure: z.array(FirmwareKind),
+				noWayBack: z.string().nullable(),
+				// with `back`: what going back deletes on the box of the copy, and whether it was written since the move
+				disks: z.array(z.string()),
+				written: z.boolean(),
+			}),
+		)
+		.query(({ ctx, input }) => onlyOnCopy(movesOf(ctx).deps, input)),
 
 	power: authedProcedure
 		.input(PowerInput)
@@ -664,17 +680,39 @@ export const machinesRouter = router({
 			return machine;
 		}),
 
+	/** The colour of a machine, by its UUID, so a rename or a move keeps it. */
+	colour: router({
+		set: authedProcedure
+			.input(MachineColorSetInput)
+			.output(Machine)
+			.mutation(({ ctx, input }) => {
+				const machine = machinesOf(ctx).setColor(input.id, input.color);
+				const who = auditActor(ctx);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					actor: who.actor,
+					action: "machine.colour.set",
+					target: machine.name,
+					ip: ctx.ip,
+					detail: { ...who.detail, id: input.id, color: input.color },
+				});
+				return machine;
+			}),
+	}),
+
 	delete: authedProcedure
 		.input(DeleteMachineInput)
 		.output(Ok)
 		.mutation(async ({ ctx, input }) => {
 			const machines = machinesOf(ctx);
 			const gone = machines.list().find((m) => m.name === input.name);
-			await machines.run(input.name, "delete", input.opId, () =>
-				machines.driver.deleteMachine(input.name, {
+			await machines.run(input.name, "delete", input.opId, () => {
+				// a machine that was moved here: its move cannot count on it any more, also when the answer to this is lost
+				if (gone && machines.originals.get(gone.id)?.state === "kept")
+					machines.originals.setFacts(gone.id, { copyGone: true });
+				return machines.driver.deleteMachine(input.name, {
 					deleteDisks: input.deleteDisks,
-				}),
-			);
+				});
+			});
 			auditMachine(
 				ctx,
 				`machine.delete deleteDisks=${input.deleteDisks}`,
@@ -725,6 +763,17 @@ export const machinesRouter = router({
 					"warn",
 					"neo",
 					`The Memory access of ${input.name} could not be removed (${error instanceof Error ? error.name : "error"})`,
+				);
+			}
+			// So does its colour.
+			try {
+				if (gone) machines.forgetColor(gone.id);
+			} catch (error) {
+				machines.record(
+					input.name,
+					"warn",
+					"neo",
+					`The colour of ${input.name} could not be removed (${error instanceof Error ? error.name : "error"})`,
 				);
 			}
 			// What Maintenance knows about its updates goes with it.

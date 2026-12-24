@@ -20,7 +20,6 @@ function Named({
 	const targets = useQuery({
 		queryKey: targetsKey,
 		queryFn: () => trpcClient.terminal.targets.list.query(),
-		enabled: session.target !== "host",
 		staleTime: 15_000,
 	});
 	const target = targets.data?.find((t) => t.id === session.target);
@@ -33,7 +32,7 @@ function Named({
 			</span>
 		);
 	const name =
-		session.target === "host" ? "This host" : (target?.label ?? session.target);
+		target?.label ?? (session.target === "host" ? "This host" : session.target);
 	const text = answerText(answer, name);
 	return (
 		<span title={text}>

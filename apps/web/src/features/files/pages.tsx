@@ -1,4 +1,11 @@
-import { ResourceName, SessionId } from "@neo/shared";
+import {
+	ResourceName,
+	SessionId,
+	SshServerId,
+	VolumeGroupId,
+	VolumePath,
+	VolumeRef,
+} from "@neo/shared";
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { Suspense } from "react";
 import { Skeleton } from "@/components/ui/empty";
@@ -23,6 +30,10 @@ const machineName = (value: unknown) => {
 	const parsed = ResourceName.safeParse(value);
 	return parsed.success ? parsed.data : undefined;
 };
+const serverId = (value: unknown) => {
+	const parsed = SshServerId.safeParse(value);
+	return parsed.success ? parsed.data : undefined;
+};
 const sessionId = (value: unknown) => {
 	const parsed = SessionId.safeParse(value);
 	return parsed.success ? parsed.data : undefined;
@@ -31,17 +42,54 @@ const sessionId = (value: unknown) => {
 /**
  * `?path=` is the folder shown and `?file=` the file open in the editor (both absolute). `?target=` is the machine whose files
  * these are (the remote view, opened by a machine session's Files button) and `?session=` the terminal session that reaches it.
+ * `?server=` is the saved ssh server whose files these are; it needs no session.
  * `?instance=` tells the windows of Files apart (a short token the desktop makes for each new window; one that is not a token
  * is dropped, which makes the window the plain one). `?split=` is the folder of the second pane of a split window.
  */
-const validateFilesSearch = (search: Record<string, unknown>) => ({
+const volumeGroup = (value: unknown) => {
+	const parsed = VolumeGroupId.safeParse(value);
+	return parsed.success ? parsed.data : undefined;
+};
+const volumeName = (value: unknown) => {
+	const parsed = VolumeRef.safeParse(value);
+	return parsed.success ? parsed.data : undefined;
+};
+
+const validateFolderSearch = (search: Record<string, unknown>) => ({
 	instance: token(search.instance),
 	path: absolute(search.path),
 	file: absolute(search.file),
 	split: absolute(search.split),
 	target: machineName(search.target),
+	// one place at a time: a machine's address never names a server as well
+	server:
+		machineName(search.target) === undefined
+			? serverId(search.server)
+			: undefined,
 	session: sessionId(search.session),
+	volumes: undefined as string | undefined,
+	volume: undefined as string | undefined,
 });
+
+/** A volume page names nothing of the files: `path` is the folder inside the volume. */
+const validateFilesSearch = (search: Record<string, unknown>) => {
+	const volumes = volumeGroup(search.volumes);
+	const volume = volumeName(search.volume);
+	const folders = validateFolderSearch(search);
+	if (volumes === undefined && volume === undefined) return folders;
+	const path = VolumePath.safeParse(search.path);
+	return {
+		instance: folders.instance,
+		path: volume !== undefined && path.success ? path.data : undefined,
+		file: undefined,
+		split: undefined,
+		target: undefined,
+		server: undefined,
+		session: undefined,
+		volumes,
+		volume,
+	};
+};
 
 /**
  * Files: a window per instance on the desktop (one app on the phone, which ignores the instance). `/files` is its root: the
@@ -60,9 +108,24 @@ export const filesPages: AnyPageDef[] = [
 			search.instance ? `files:${search.instance}` : "files",
 		title: (_params, search) => filesTitle(search),
 		parent: (_params, search) => {
+			const { instance, volumes, volume, path } = search;
+			// a folder of a volume goes up to the folder, the volume, its group and the places
+			if (volume !== undefined) {
+				const up = path === undefined ? undefined : parentOf(path);
+				return path === undefined || path === "/"
+					? filesAddress({ instance, volumes })
+					: filesAddress({
+							instance,
+							volumes,
+							volume,
+							path: up === "/" ? undefined : up,
+						});
+			}
+			if (volumes !== undefined) return filesAddress({ instance });
 			const view = {
 				instance: search.instance,
 				target: search.target,
+				server: search.server,
 				session: search.session,
 			};
 			if (search.file !== undefined)
@@ -72,7 +135,11 @@ export const filesPages: AnyPageDef[] = [
 				});
 			if (search.session !== undefined) return `/terminal/${search.session}`;
 			return search.path !== undefined
-				? filesAddress({ instance: search.instance, target: search.target })
+				? filesAddress({
+						instance: search.instance,
+						target: search.target,
+						server: search.server,
+					})
 				: filesAddress({ instance: search.instance });
 		},
 		render: ({ search }) => (
@@ -90,7 +157,10 @@ export const filesPages: AnyPageDef[] = [
 					file={search.file}
 					split={search.split}
 					target={search.target}
+					server={search.server}
 					session={search.session}
+					volumes={search.volumes}
+					volume={search.volume}
 				/>
 			</Suspense>
 		),

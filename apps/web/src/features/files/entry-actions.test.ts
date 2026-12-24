@@ -40,7 +40,13 @@ const WATCHING = { ...OFFERS, readOnly: true };
 const PINNED = { ...OFFERS, pinned: true };
 const NOTHING_MORE = {
 	...OFFERS,
-	capabilities: { zip: false, extract: false, copy: false },
+	capabilities: {
+		zip: false,
+		extract: false,
+		copy: false,
+		search: false,
+		folderSize: false,
+	},
 };
 
 /** The labels in order; "(off)" marks one that is greyed out, "|" is the divider. */
@@ -50,6 +56,24 @@ const shown = (rows: EntryMenuRow[]) =>
 	);
 
 const TABLE: [string, FileEntry, EntryContext, string][] = [
+	[
+		"a folder that can become a favorite",
+		FOLDER,
+		{ ...PLAIN, favorite: "add" },
+		"Open, Add to Favorites, Download as zip, Info, Move to…, Copy to…, Rename, Copy path, |, Delete",
+	],
+	[
+		"a favorite folder",
+		FOLDER,
+		{ ...PLAIN, favorite: "remove" },
+		"Open, Remove from Favorites, Download as zip, Info, Move to…, Copy to…, Rename, Copy path, |, Delete",
+	],
+	[
+		"a file, which no favorite is",
+		TEXT,
+		{ ...PLAIN, favorite: "add" },
+		"Edit, Download, Info, Move to…, Copy to…, Rename, Copy path, |, Delete",
+	],
 	[
 		"a folder",
 		FOLDER,
@@ -129,7 +153,7 @@ const TABLE: [string, FileEntry, EntryContext, string][] = [
 		"a folder where the place cannot zip, extract or copy",
 		FOLDER,
 		NOTHING_MORE,
-		"Open, Info, Move to…, Rename, Copy path, Share link, Open in terminal, |, Delete",
+		"Open, Info, Move to…, Rename, Copy path, Open in terminal, |, Delete",
 	],
 ];
 
@@ -143,6 +167,26 @@ describe("entryActions", () => {
 			entryActions(ZIP, { ...PLAIN, capabilities: EVERYTHING }),
 		);
 	});
+
+	// The host and a machine answer all five capabilities true; a saved server answers none of them.
+	it.each([
+		["a folder", FOLDER, ["Download as zip", "Copy to…", "Share link"]],
+		["a text file", TEXT, ["Copy to…"]],
+		["a zip", ZIP, ["Extract…", "Copy to…"]],
+		["a link to a folder", TO_FOLDER, []],
+	] as [string, FileEntry, string[]][])(
+		"offers %s on a saved server everything but what it cannot do there",
+		(_name, of, missing) => {
+			const onHost = shown(entryActions(of, OFFERS));
+			const onServer = shown(
+				entryActions(of, {
+					...NOTHING_MORE,
+				}),
+			);
+			expect(onHost.filter((row) => !onServer.includes(row))).toEqual(missing);
+			expect(onServer.filter((row) => !onHost.includes(row))).toEqual([]);
+		},
+	);
 
 	it("says which command each row is, with its icon, key and danger", () => {
 		expect(entryActions(TEXT, OFFERS)).toEqual([

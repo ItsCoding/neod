@@ -1471,3 +1471,45 @@ describe("turning 2FA off", () => {
 		).toMatchObject({ code: "CONFLICT" });
 	});
 });
+
+// An app of `app-login` may ask that the owner's session was proven with a passkey, so the session keeps when it was.
+describe("when a session was proven by passkey", () => {
+	const passkeyAt = (t: T) =>
+		t.db
+			.select({ at: session.passkeyAt, revokedAt: session.revokedAt })
+			.from(session)
+			.all()
+			.filter((r) => r.revokedAt === null)
+			.map((r) => r.at);
+
+	test("a sign-in with a passkey records it, a sign-in with the password does not", async () => {
+		const withPasskey = await setup();
+		await withPasskey.pkLogin({ cookie: knownDevice(withPasskey.auth) });
+		expect(passkeyAt(withPasskey)).toEqual([T0]);
+		const withPassword = await setup();
+		await withPassword.auth.login({
+			password: PASSWORD,
+			ip: IP,
+			network: "lan",
+			secure: false,
+			cookie: knownDevice(withPassword.auth),
+		});
+		expect(passkeyAt(withPassword)).toEqual([null]);
+	});
+
+	test("a confirm by passkey records it on a session made with the password", async () => {
+		const t = await setup();
+		const s = t.sessionFor("lan");
+		expect(passkeyAt(t)).toEqual([null]);
+		t.clock.t += 1000;
+		await t.pkConfirm(s);
+		expect(passkeyAt(t)).toEqual([T0 + 1000]);
+	});
+
+	test("a confirm that fails records nothing", async () => {
+		const t = await setup();
+		const s = t.sessionFor("lan");
+		await fail(t.pkConfirm(s, { assert: { uv: false } }));
+		expect(passkeyAt(t)).toEqual([null]);
+	});
+});

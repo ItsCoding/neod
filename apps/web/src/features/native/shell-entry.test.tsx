@@ -22,7 +22,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
-		auth: { me: { query: mocks.me }, logout: { mutate: mocks.logout } },
+		auth: {
+			me: { query: mocks.me },
+			logout: { mutate: mocks.logout },
+			// The sign-in page shows its form once this answered.
+			status: { query: async () => ({ needsSetup: false }) },
+		},
 		features: { list: { query: mocks.features } },
 		health: { get: { query: mocks.health } },
 		host: { info: { query: mocks.hostInfo } },
@@ -36,6 +41,21 @@ vi.mock("@/lib/trpc", () => ({
 			watch: { subscribe: vi.fn(() => ({ unsubscribe: vi.fn() })) },
 		},
 		terminal: { events: { subscribe: () => ({ unsubscribe: () => {} }) } },
+		// the Overview's tiles of machines and stacks, with rows in them so that there is something to look at
+		machines: {
+			list: {
+				query: async () =>
+					(await import("@/features/machines/test-fixtures")).SEED_MACHINES,
+			},
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
+		stacks: {
+			list: {
+				query: async () =>
+					(await import("@/features/docker/test-fixtures")).SEED_STACKS,
+			},
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 		drop: {
 			me: { mutate: () => Promise.resolve({ id: "d1", name: "Mac" }) },
 			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
@@ -138,7 +158,12 @@ describe("the Dock is the tab row", () => {
 	it("with only home it has no app but the drawer and the search", async () => {
 		signedIn(["home"]);
 		renderApp("/home");
-		expect(await dockNames()).toEqual(["Overview", "App Drawer", "Search"]);
+		expect(await dockNames()).toEqual([
+			"Overview",
+			"App Drawer",
+			"Search",
+			"All desktops",
+		]);
 		expect(screen.queryByRole("button", { name: "Machines" })).toBeNull();
 		const bar = await dock();
 		expect(bar.querySelector("[disabled], [aria-disabled='true']")).toBeNull();
@@ -157,6 +182,7 @@ describe("the Dock is the tab row", () => {
 			"Overview",
 			"App Drawer",
 			"Search",
+			"All desktops",
 		]);
 	});
 
@@ -473,6 +499,15 @@ describe.each([true, false])(
 			renderApp("/home");
 			await (desktop ? dock() : phoneDock());
 			if (desktop) await screen.findByText("page at /home");
+			// the Overview behind them is drawn, tiles and all: a tile that crashed would be checked by nobody
+			else {
+				expect(
+					(await screen.findAllByText("dev-debian-01")).length,
+				).toBeGreaterThan(0);
+				expect((await screen.findAllByText("jellyfin")).length).toBeGreaterThan(
+					0,
+				);
+			}
 
 			const result = await axe(document.body, {
 				rules: { "color-contrast": { enabled: false } },

@@ -1,5 +1,5 @@
 import { createHost } from "@neo/host";
-import { CONFIRM_MESSAGE } from "@neo/shared";
+import { CONFIRM_MESSAGE, NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { signIn } from "../../test/signin.js";
 import { createAuth } from "../auth/sessions.js";
@@ -281,6 +281,24 @@ describe("going back and deleting the original", () => {
 		expect(await m.dst.get(MV)).not.toBeNull();
 		expect(await t.caller.machines.originals()).toEqual([]);
 		expect(t.actions()).toContain("machine.original.delete");
+	});
+
+	test("deleting the moved machine is noted on its move, before the box is asked", async () => {
+		const t = await setup();
+		const { jobId } = await t.caller.machines.move({
+			name: MV,
+			to: m.dstBox,
+			backup: false,
+			opId: OP(),
+		});
+		await finished(m.rig.jobs, jobId);
+		await t.confirm();
+		m.dst.deleteMachine = () =>
+			Promise.reject(new NeoError("UNAVAILABLE", "box 2 is offline"));
+		await expect(
+			t.caller.machines.delete({ name: MV, deleteDisks: true, opId: OP() }),
+		).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+		expect(m.rig.machines.originals.facts(m.uuid)?.copyGone).toBe(true);
 	});
 
 	test("going back without an original is NOT_FOUND", async () => {

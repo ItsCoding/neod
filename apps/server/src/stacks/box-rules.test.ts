@@ -6,6 +6,7 @@ import {
 	boxRefusalStatus,
 	boxRefusalText,
 	boxStackRules,
+	boxWrittenRules,
 } from "./box-rules.js";
 
 // What a stack on another box may use (D8 as the owner answered it): everything box 1 allows that stays in the stack's own folder
@@ -206,5 +207,71 @@ describe("boxStackRules", () => {
 		expect(boxRefusalFrom("refused:everything:app")).toBeNull();
 		expect(boxRefusalFrom("refused:build:a b\nc")).toBeNull();
 		expect(boxRefusalFrom("something else")).toBeNull();
+	});
+});
+
+// (neod's own reading of the file refuses these with its sentence; reading them here would keep the server busy)
+describe("a text neod does not read as YAML is not read for the rules either", () => {
+	const include = "include: [a.yaml]\n";
+
+	test("an include in an ordinary text is found", () => {
+		expect(boxWrittenRules(DIR, include).map((r) => r.code)).toHaveLength(1);
+	});
+
+	test.each([
+		["include", "include: {path: /srv/x.yaml}\n"],
+		["include", "include: [/srv/x.yaml]\n"],
+		["extends", "services: {app: {image: a, extends: {file: /srv/x.yaml}}}\n"],
+	])(
+		"an %s in a form that neod's own walk refuses is found too",
+		(_what, text) => {
+			expect(boxWrittenRules(DIR, text).map((r) => r.code)).toEqual([
+				"outside",
+			]);
+		},
+	);
+
+	test.each([
+		["larger than neod reads", `${include}# ${"x".repeat(512 * 1024)}\n`],
+		[
+			"one that merges stand for too much in",
+			`${include}x-a: &a\n${Array.from({ length: 3000 }, (_, i) => `  k${i}: 1\n`).join("")}x-b:\n${Array.from({ length: 90 }, (_, i) => `  s${i}: {<<: *a}\n`).join("")}`,
+		],
+	])("%s", (_what, text) => {
+		expect(boxWrittenRules(DIR, text)).toEqual([]);
+	});
+});
+
+describe("a seccomp profile on a second computer", () => {
+	test.each([
+		"seccomp:profile.json",
+		"seccomp=./p.json",
+		"seccomp:/etc/p.json",
+		"seccomp:{p.json",
+		"seccomp=BUILTIN",
+		'seccomp={"defaultAction":"SCMP_ACT_ALLOW"}',
+	])("%s is refused: the file is not there", (opt) => {
+		expect(codes(model({ security_opt: [opt] }))).toEqual(["profile"]);
+		expect(
+			codes(model({}), {
+				composeText: `services:\n  app:\n    security_opt: ['${opt}']\n`,
+			}),
+		).toEqual(["profile"]);
+	});
+
+	test.each([
+		"seccomp:unconfined",
+		"seccomp=builtin",
+		"no-new-privileges:true",
+	])("%s names no file", (opt) => {
+		expect(codes(model({ security_opt: [opt] }))).toEqual([]);
+	});
+
+	test("the box's code for it is read back, with a sentence", () => {
+		const refusal = { code: "profile" as const, service: "app" };
+		expect(boxRefusalFrom(boxRefusalStatus(refusal))).toEqual(refusal);
+		expect(
+			boxRefusalText(refusal, { box: "box-2", thisName: "box-1" }),
+		).toContain("seccomp profile");
 	});
 });

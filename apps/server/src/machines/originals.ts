@@ -1,5 +1,5 @@
 import {
-	type BoxId,
+	BoxId,
 	FirmwareFingerprint,
 	NeoError,
 	type OriginalState,
@@ -32,8 +32,11 @@ const Created = z.array(z.object({ pool: z.string(), volume: z.string() }));
 const NOTES_KEY = "box.move.notes";
 const Notes = z.array(
 	z.object({
-		/** `off`: the recovery did not start a machine that ran. `ran`: a move was closed because the copy had run. */
-		kind: z.enum(["off", "ran"]).default("off"),
+		/**
+		 * `off`: the recovery did not start a machine that ran. `ran`: a move was closed because the copy had run. `back`: going back
+		 * was carried on after a restart of the panel and refused, so no job says why.
+		 */
+		kind: z.enum(["off", "ran", "back"]).default("off"),
 		uuid: z.string(),
 		name: z.string(),
 		/** The box the machine is defined on and stopped. */
@@ -43,7 +46,8 @@ const Notes = z.array(
 );
 /**
  * What Home says about a machine after a move. "Off, and why" is shown until it runs again or is gone; "it ran before the move was
- * finished" as long as the original of that move is there.
+ * finished" and "it did not go back" as long as the original of that move is there (the latter also goes when going back is asked for
+ * again, or the move is settled).
  */
 export type MoveNote = z.infer<typeof Notes>[number];
 
@@ -69,6 +73,39 @@ const Facts = z.object({
 	stayed: z.boolean().default(false),
 	/** Each disk of the copy (`pool/volume`) as it looked after it was read back (`volumeSeen`). */
 	disks: z.record(z.string(), z.string()).default({}),
+	/**
+	 * The box the owner chose in "Settle this move" for the machine to be on, written down before the first step that cannot be taken
+	 * back. While it is there, the recovery only carries out that choice or asks again; it takes the move no other way.
+	 */
+	chosen: BoxId.nullable().default(null),
+	/**
+	 * `original` was replaced by what the first box holds now (see `noteKeptOriginal`): what the move left on the target, staged
+	 * or in place, is not what `original` says any more, so nothing tells that it is needless (`onlyOnTarget`).
+	 */
+	waiting: z.boolean().default(false),
+	/**
+	 * Something the owner asked for could not go on (a box did not answer, or neod cannot tell what happened since): neod does not do it
+	 * later by itself. Home asks again until the owner asks for it anew or calls it off. `why` is a part of a sentence.
+	 */
+	asked: z
+		.object({ what: z.enum(["back", "delete"]), why: z.string().max(200) })
+		.nullable()
+		.default(null),
+	/**
+	 * Going back: the disks of the copy (`pool/volume`) as they looked once it was off (null: it was not seen off). A panel that was
+	 * restarted deletes only a copy whose disks still look like that.
+	 */
+	copyOff: z.record(z.string(), z.string()).nullable().default(null),
+	/**
+	 * Nobody can count on the copy any more: neod began to delete it (written down before), or looked and did not find it. False again
+	 * once it is seen. While its box is away, nothing that relies on the copy is offered.
+	 */
+	copyGone: z.boolean().default(false),
+	/**
+	 * The state in which neod saw the original neither running nor off while its move was open (paused, crashed ...). Its disks may be
+	 * in trouble, so only an original that runs ends the move from then on.
+	 */
+	troubled: z.string().max(40).nullable().default(null),
 });
 export type MoveFacts = z.infer<typeof Facts>;
 
@@ -303,6 +340,7 @@ export class OriginalStore {
 			this.writeSetting(FACTS_KEY, all);
 		}
 		this.dropNote(uuid, "ran");
+		this.dropNote(uuid, "back");
 	}
 
 	private allFacts(): Record<string, MoveFacts> {

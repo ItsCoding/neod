@@ -7,7 +7,8 @@ page says what is in that backup, what you must keep **outside neod**, and the s
 ## What neod's backup holds
 
 One backup of neod is one snapshot in the same restic repository as your Docker stacks (tag `item:neo`). It runs daily at 02:30
-(Backups › Settings changes the time) and keeps 7 daily, 4 weekly and 6 monthly backups.
+(Backups › Settings changes the time) and keeps 7 daily, 4 weekly and 6 monthly backups. Backups you start yourself do not
+count towards these; `docs/backups.md` says how long each stays.
 
 | In it | What it is |
 |---|---|
@@ -97,6 +98,8 @@ The restore brings neod back, not your machines and stack volumes. Open **Backup
 the repository lists them. For a stack, **Restore** a volume or the project folder; for a machine, **Restore** as a new machine
 or over the old one. Machines whose definitions are gone are restored as new machines from their backup.
 
+How machine backups work, and how to get a machine's disks out of the repository without neod: [vm-backups.md](vm-backups.md).
+
 ## Restoring neod from the Backups app (neod is running)
 
 Backups › neod › Restore:
@@ -179,6 +182,17 @@ sudo install -d -o neo -g neo -m 700 /var/tmp/restore
 eval $RUN -v $REPO:/repo:ro -v /var/tmp/restore:/restore "$IMAGE" -r /repo --no-lock restore <ID> --target /restore --include /data/<volume>
 unset RESTIC_PASSWORD
 ```
+
+A volume without a name of its own is listed as 64 characters under `/data`. The tags of the snapshot (the `Tags` column) say
+which service had it where: `at:<volume>:<container number>:<code>`, the code being the service and the path, base64url encoded.
+To read one:
+
+```sh
+echo '<code>' | tr -- '-_' '+/' | base64 -d; echo    # prints ["web","/data"]; a complaint about "invalid input" after it is harmless
+```
+
+Copy it back into the volume the service has at that path **now** (`docker inspect <container>`, under `Mounts`), which may have
+another name than the one in the backup.
 
 The files land under `/var/tmp/restore/data/...`. Check them there, copy what you need back into the volume or the project folder
 (with the stack stopped), and remove `/var/tmp/restore`. The container runs as the neo user, not as root: on most NAS shares root

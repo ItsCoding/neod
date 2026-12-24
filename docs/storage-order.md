@@ -10,7 +10,7 @@ their own pages as they land.)
 |---|---|---|---|
 | **yours** | your files | the login user's home folder, the **Home share** on the NAS | the login user |
 | **apps** | what Docker stacks and built apps keep | `/srv/stacks/<stack>`, Docker volumes, `<neo share>/<box>/docker/<stack>` | the app, or `neo` |
-| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt`, `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images,memory}` | `neo` or root |
+| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt` (with `neo-firmware`: kept UEFI and TPM files, root only), `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images,memory}` | `neo` or root |
 
 A new feature says which kind its data is, and puts it there.
 
@@ -75,13 +75,17 @@ With a neod's share and a folder for the box:
 `apps/server/src/storage/where.ts` answers "who uses which folder, and where is that path written":
 
 - `pathRefs` reads every place a share path, a `/srv` path or a home path is stored: the settings `backups.docker`,
-  `backup.defaults`, `nas` (ISO folders), `notes.storage`, `memory.raw`, `apps.root`, `apps.offload`, `backups.takeout`; the tables `nas_mount`,
-  `backup_schedule`, `vm_backup`, `backup_item` (iCloud, machine, host folders, stack binds), `stack_mount`, `image_project`;
+  `backup.defaults`, `nas` (ISO folders), `notes.storage`, `memory.raw`, `apps.root`, `apps.offload`, `backups.takeout`,
+  `drop.settings`; the tables `nas_mount`, `backup_schedule`, `vm_backup`, `backup_item` (iCloud, host folders; the kind is the
+  column of the row, the config does not hold it), `stack_mount`, `image_project`;
   the compose file and `.env` of every inline stack; the disks of the machines. A place that cannot be read or understood is
   reported with `unreadable: true`, never skipped.
 - `usedFolders` groups them by folder with the users of each, adds the fixed system folders (`fixed: true`), the legacy
   `/srv/data`, `/srv/icloud`, `/srv/takeout` when they exist, the home folder and the folders of the two roles, the size from the
-  last space scan (and its date) and whether a backup covers the folder (`yes`, `no`, `partly`, `unknown`).
+  last space scan (and its date) and whether a backup that is switched on holds the folder. `yes` only when nothing at or below
+  it is left out: a folder backup without excludes and with none of neod's own folders below it, or, for `/srv/stacks`, the
+  backup of neod. `partly` when some of it is left out, `no` when all of it is (without a repository only machines
+  are backed up), `unknown` when no backup item says anything about it. A drive mounted by hand below a backed-up folder is not in the backup and not seen here.
 - The tRPC routes: `storage.layout.get`, `storage.layout.defaults`, `storage.layout.set` (critical) and `storage.where.list`.
 
 `vm_backup.target_kind` and `backups.items.defaults` hold no path and are not read.

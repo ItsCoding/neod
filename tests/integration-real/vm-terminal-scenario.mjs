@@ -8,6 +8,7 @@
 // Arguments: <vm address> <vm hostname> <vm user> <vm password>.
 // Prints `CHECKPOINT <name> <detail>` and waits for a line on stdin there (the test looks at the machine meanwhile), and
 // a last line `RESULT <json>` with what it observed.
+import { createHash, randomBytes } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
@@ -82,6 +83,7 @@ const machine = {
 	ip: VM_IP,
 };
 const machines = {
+	loaded: true,
 	list: () => [machine],
 	start: async () => {},
 	stop: async () => {},
@@ -217,6 +219,13 @@ result.targetsBefore = (
 result.statusBefore = (
 	await call(s, "machines.terminal.status", { name: "dev-box" }, true)
 ).data;
+/** Whether the files of the machine can be opened, and how long it took to say so. */
+async function filesState() {
+	const started = Date.now();
+	const answer = await call(s, "files.machine", { name: "dev-box" }, true);
+	return { ...(answer.data ?? answer.error), ms: Date.now() - started };
+}
+result.filesWithoutAccess = await filesState();
 
 // 2. A wrong password changes nothing.
 const wrong = await call(s, "machines.terminal.enroll", {
@@ -411,6 +420,63 @@ await checkpoint("pasted", result.paste.path ?? "");
 a.ws.close();
 await a.closed;
 
+// 5b2. The machine's files, by its UUID and with no terminal session: it has no Node.js of its own until the test copies
+// the release's in.
+const HOME = `/home/${VM_USER}`;
+const byUuid = { machine: UUID };
+const answered = (r) => r.data ?? r.error;
+await checkpoint("files-start");
+result.filesWithoutNode = await filesState();
+await checkpoint("files-node");
+result.filesReady = await filesState();
+result.filesList = (
+	await call(s, "files.list", { path: HOME, ...byUuid }, true)
+).data?.entries.map((e) => e.name);
+const note = `${HOME}/from-neod.txt`;
+result.filesCreate = answered(
+	await call(s, "files.create", { path: note, kind: "file", ...byUuid }),
+);
+const opened = await call(s, "files.read", { path: note, ...byUuid }, true);
+result.filesSave = answered(
+	await call(s, "files.save", {
+		path: note,
+		content: "written by neod\n",
+		token: opened.data?.token ?? "",
+		...byUuid,
+	}),
+)?.status;
+const big = randomBytes(50 * 1024 * 1024);
+const upload = await s.fastify.inject({
+	method: "PUT",
+	url: `/api/files/upload?dir=${encodeURIComponent(HOME)}&name=big.bin&machine=${UUID}`,
+	headers: {
+		origin: ORIGIN,
+		cookie: s.cookie,
+		"x-neo-csrf": s.csrf,
+		"content-type": "application/octet-stream",
+		"content-length": String(big.length),
+	},
+	payload: big,
+});
+result.filesUpload = { status: upload.statusCode, ...upload.json() };
+result.filesSum = createHash("sha256").update(big).digest("hex");
+await checkpoint("files-uploaded");
+result.filesRootOnly = answered(
+	await call(
+		s,
+		"files.read",
+		{ path: "/etc/files-root-only.txt", ...byUuid },
+		true,
+	),
+);
+for (const path of [note, `${HOME}/big.bin`])
+	await call(s, "files.remove", { path, ...byUuid });
+result.filesAudit = s.db.$client
+	.prepare("select action from audit where action like 'files.%' order by id")
+	.all()
+	.map((r) => r.action);
+await checkpoint("files-done");
+
 // 5c. The machine is one of the other box, and that box is away: what neod has of it is the last list, and the machine does
 // not answer (an address nobody has). neod restarts meanwhile. The session row and the enrolment stay, and the list says which
 // box is away; when the box is back it is the same tmux session.
@@ -474,11 +540,26 @@ result.sessionKept = (
 result.knownHostsAfterChange = s.db.$client
 	.prepare("select count(*) as n from known_host where host like 'neo-vm-%'")
 	.get().n;
+// The files follow the same pinned key: another one is told as such, and nothing is sent.
+result.filesChangedKey = await filesState();
+result.filesAfterChange = (
+	await call(s, "files.create", {
+		path: `/home/${VM_USER}/must-not-exist`,
+		kind: "file",
+		machine: UUID,
+	})
+).error;
 await checkpoint("hostkey-changed", id);
+await checkpoint("sshd-stop");
+result.filesStopped = await filesState();
+await checkpoint("sshd-start");
 
 // 7. Removing the access forgets the machine's host key and drops its sessions from the list.
 const removed = await call(s, "machines.terminal.remove", { name: "dev-box" });
 result.removed = removed.data ?? removed.error;
+result.filesRemoved = (
+	await call(s, "files.list", { path: `/home/${VM_USER}`, machine: UUID }, true)
+).error;
 result.afterRemove = {
 	knownHosts: s.db.$client
 		.prepare("select count(*) as n from known_host where host like 'neo-vm-%'")

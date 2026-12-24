@@ -1,6 +1,7 @@
 import type { SshServerView } from "@neo/shared";
 import { useState } from "react";
-import { useGo } from "@/components/shell/nav";
+import { colourMark } from "@/components/colour";
+import { type GoState, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
@@ -9,12 +10,12 @@ import { PageHeader } from "@/components/ui/page-header";
 import { StatusDot } from "@/components/ui/status-dot";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { filesAddress } from "@/features/files/href";
 import { useAppHost } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
-import { FILES_LATER } from "../files-access";
 import { useTerminalWindow } from "../useTerminalWindow";
 import { AddServerSheet } from "./AddServerSheet";
 import { serverEntries, useTestServer } from "./actions";
@@ -23,7 +24,6 @@ import { RemoveServerDialog } from "./RemoveServerDialog";
 import { ServerDetails } from "./ServerDetails";
 import { type ServerButton, serverState } from "./server-state";
 import { addressOf, sessionsText } from "./words";
-import "@/components/box-chip.css";
 import "./servers.css";
 
 /** The saved ssh servers (`/terminal/servers`): the list, one server's details (`?server=`) and Add (`?add=true`). */
@@ -49,7 +49,7 @@ export function ServersPage({
 	const servers = query.data ?? [];
 	const open = servers.find((s) => s.id === selected);
 
-	const list = () => go(win.href("/terminal/servers"));
+	const list = (state?: GoState) => go(win.href("/terminal/servers"), state);
 	const details = (id: string) =>
 		go(win.href(`/terminal/servers?server=${id}`));
 	const adding = () => go(win.href("/terminal/servers?add=true"));
@@ -108,7 +108,11 @@ export function ServersPage({
 				);
 			case "files":
 				return (
-					<Button key={kind} size="sm" disabledReason={FILES_LATER}>
+					<Button
+						key={kind}
+						size="sm"
+						onClick={() => go(filesAddress({ server: server.id }))}
+					>
 						Files
 					</Button>
 				);
@@ -217,7 +221,7 @@ export function ServersPage({
 									key={server.id}
 									className="srv-item"
 									data-state={state.condition}
-									data-c={server.colour}
+									{...colourMark(server.colour)}
 								>
 									<i className="bx-dot" />
 									<div className="srv-what">

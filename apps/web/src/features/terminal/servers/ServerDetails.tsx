@@ -9,6 +9,8 @@ import {
 	type SshServerView,
 } from "@neo/shared";
 import { type FormEvent, useState } from "react";
+import { ColourField } from "@/components/ColourField";
+import { DONE, type GoState } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -16,7 +18,7 @@ import { Field, Input, Select } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
-import { ColourPicker } from "./ColourPicker";
+import { useKeepMounted } from "@/lib/window";
 import { HostKeySection } from "./HostKeySection";
 import { useRefreshServers } from "./queries";
 import { RemoveServerDialog } from "./RemoveServerDialog";
@@ -80,7 +82,8 @@ export function ServerDetails({
 	server: SshServerView;
 	servers: readonly SshServerView[];
 	now: number;
-	onClose: () => void;
+	/** With `DONE` once the server is removed: what is typed here goes with it. */
+	onClose: (state?: GoState) => void;
 	/** Shows the details of another server. */
 	onOpen: (id: string) => void;
 }) {
@@ -110,6 +113,7 @@ export function ServerDetails({
 	const dirty = (Object.keys(before) as (keyof Fields)[]).some(
 		(key) => before[key] !== fields[key],
 	);
+	useKeepMounted(dirty);
 	const warning = [clearedBy(server, fields), endedBy(server, fields)]
 		.filter(Boolean)
 		.join(" ");
@@ -174,7 +178,7 @@ export function ServerDetails({
 						Remove…
 					</Button>
 					<span className="srv-grow" />
-					<Button variant="ghost" onClick={onClose}>
+					<Button variant="ghost" onClick={() => onClose()}>
 						Close
 					</Button>
 					<Button
@@ -224,8 +228,9 @@ export function ServerDetails({
 						onChange={(e) => set({ name: e.target.value })}
 					/>
 				</Field>
-				<ColourPicker
+				<ColourField
 					value={fields.colour}
+					sample={fields.name.trim() || server.name}
 					onChange={(colour) => set({ colour })}
 				/>
 				<div className="srv-row2">
@@ -308,7 +313,7 @@ export function ServerDetails({
 					server={server}
 					servers={servers}
 					onClose={() => setRemoving(false)}
-					onRemoved={onClose}
+					onRemoved={() => onClose(DONE)}
 				/>
 			) : null}
 		</Dialog>

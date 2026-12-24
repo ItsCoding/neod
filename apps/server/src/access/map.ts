@@ -96,6 +96,9 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["processes", "activity"],
 	["speedtest", "network"],
 
+	// The owner's own colours: picked from where a box (Settings), a machine or a saved server (shells) gets its colour.
+	["look", ["settings", "machines", "shells"]],
+
 	// Settings and system.
 	["settings", "settings"],
 	["apiTokens", "settings"],
@@ -276,16 +279,21 @@ const SHELL_READS = new Set([
 	"terminal.claude.plugin.status",
 ]);
 
-/** The kind of a tRPC call: a mutation changes; a subscription or query views, except what reads a shell's output or runs VS Code. */
+// Reads that travel as a mutation because their input is too long for a URL.
+// Memory's search is a POST so that no search text is in an address; it changes nothing, nor does waking its index.
+const READS_SENT_AS_CHANGES = new Set([
+	"files.placeInfo",
+	"memory.search",
+	"memory.warm",
+]);
+
+/** The kind of a tRPC call: a mutation changes, but for the reads above; a subscription or query views, except what reads a shell's output or runs VS Code. */
 export function kindOfProcedure(
 	path: string,
 	type: "query" | "mutation" | "subscription",
 ): Kind {
-	// Memory's search is a POST so that no search text is in an address; it changes nothing, nor does waking its index.
 	if (type === "mutation")
-		return path === "memory.search" || path === "memory.warm"
-			? "view"
-			: "change";
+		return READS_SENT_AS_CHANGES.has(path) ? "view" : "change";
 	if (SHELL_READS.has(path) || path.startsWith("vscode.")) return "change";
 	return "view";
 }

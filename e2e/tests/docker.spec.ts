@@ -36,6 +36,14 @@ test("the stacks list shows the five seeded stacks in their states", async ({
 		await expect(
 			page.getByRole("region", { name: "Stack needs attention" }),
 		).toContainText("tracker is crash looping");
+		// the table fits a window of the default size
+		await expect
+			.poll(() =>
+				appFrame(page, "docker")
+					.locator(".tbl-scroll")
+					.evaluate((el) => el.scrollWidth - el.clientWidth),
+			)
+			.toBeLessThanOrEqual(0);
 	}
 });
 

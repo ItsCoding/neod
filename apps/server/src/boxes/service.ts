@@ -13,15 +13,15 @@ import {
 	type BoxAddStartInput,
 	type BoxAddStartResult,
 	type BoxAdoptionState,
-	type BoxColor,
 	type BoxCredentials,
 	type BoxId,
 	type BoxInfo,
 	type BoxRenameInput,
 	type BoxUpdateView,
 	type BoxView,
+	type Color,
+	LOCAL_DEFAULT_COLOR,
 	NeoError,
-	SETTLE_APPROVED,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 import {
@@ -31,7 +31,11 @@ import {
 } from "./adoption.js";
 import { deleteBoxKeys, loadControlKey } from "./keys.js";
 import type { BoxStore, StoredBox } from "./store.js";
-import { BoxUpdater, type BoxUpdaterDeps } from "./updater.js";
+import {
+	BoxUpdater,
+	type BoxUpdaterDeps,
+	type MachineWork,
+} from "./updater.js";
 
 // The boxes this panel runs: one connection to each (kept for as long as the box is stored), their state for the lists, and what
 // the owner does to them: add, rename, remove, reboot, switch off, wake. Adding is `AdoptionService`; a box is stored only after
@@ -58,8 +62,12 @@ export interface BoxServiceDeps {
 	release: string;
 	/** Where ssh keys of the transports are written (a 0700 folder inside is made per box). */
 	tmpDir: string;
-	/** What box 1 is called and where it is, for the first row of the list. */
-	local: () => { name: string; address: string };
+	/**
+	 * What box 1 is called and where it is, for the first row of the list; `color` only once the owner picked one.
+	 */
+	local: () => { name: string; address: string; color?: Color };
+	/** Stores what the owner calls this server and its colour. Without it this server cannot be renamed. */
+	renameLocal?(input: { name?: string; color: Color | null }): void;
 	/** Replaces the ssh transport (tests and the mock box run the agent as a child process). */
 	transportFor?(
 		box: Pick<StoredBox, "id" | "address" | "port" | "hostKey">,
@@ -71,6 +79,8 @@ export interface BoxServiceDeps {
 	dockerPollMs?: number;
 	/** How many machines neo lists on a box; remove refuses while it is more than none. */
 	machinesOn?(id: string): number;
+	/** A job works on a machine of the box now: its release is not switched, and the box is not removed. */
+	machineWork?(id: string): MachineWork | null;
 	/** The apps neod keeps on a box. */
 	apps?: {
 		/** How many run there; remove refuses while it is more than none. */
@@ -158,6 +168,7 @@ export class BoxService {
 					source: update.source,
 					ownUpdateRunning: update.ownUpdateRunning,
 					appsBusy: (id) => this.d.apps?.busy(id, false) ?? false,
+					machineWork: (id) => this.d.machineWork?.(id) ?? null,
 					sourceWaitMs: update.sourceWaitMs,
 					onChange: () => this.emit(),
 					expectOffline: (id, ms) => this.expectOffline(id, ms),
@@ -171,6 +182,7 @@ export class BoxService {
 			secrets: d.secrets,
 			clock: d.clock,
 			...d.adoption,
+			localName: () => d.local().name,
 			admit: (candidate) => this.admit(candidate),
 			onChange: () => this.emit(),
 		});
@@ -205,7 +217,8 @@ export class BoxService {
 		const own: BoxView = {
 			id: "local",
 			name: local.name,
-			color: "blue",
+			color: local.color ?? LOCAL_DEFAULT_COLOR,
+			...(local.color ? { colorPicked: true as const } : {}),
 			address: local.address,
 			link: "online",
 			since: this.startedAt,
@@ -234,7 +247,7 @@ export class BoxService {
 		return {
 			id: box.id as BoxId,
 			name: box.name,
-			color: box.color as BoxColor,
+			color: box.color as Color,
 			address: box.address,
 			link: state.link,
 			// for a box that is not there, since when it was last seen (not since the last retry)
@@ -557,11 +570,36 @@ export class BoxService {
 		return box;
 	}
 
+	/**
+	 * Name and colour of a box, or of this server (`local`). A name is used once across this server and the boxes; a new colour
+	 * with the name as it was (sent back, or left out) is never refused for the name.
+	 */
 	rename(id: string, input: Pick<BoxRenameInput, "name" | "color">): void {
-		const box = this.box(id);
-		if (this.d.store.nameTaken(input.name, id))
-			throw new NeoError("CONFLICT", "That name is already in use");
-		this.d.store.update(box.id, { name: input.name, color: input.color });
+		const wanted = input.name?.toLowerCase();
+		const taken = () => new NeoError("CONFLICT", "That name is already in use");
+		if (id === "local") {
+			if (!this.d.renameLocal)
+				throw new NeoError("UNAVAILABLE", "This server cannot be renamed");
+			if (
+				input.name !== undefined &&
+				wanted !== this.d.local().name.toLowerCase() &&
+				this.d.store.nameTaken(input.name)
+			)
+				throw taken();
+			this.d.renameLocal({ name: input.name, color: input.color });
+		} else {
+			const box = this.box(id);
+			if (input.color === null)
+				throw new NeoError("INVALID", "A box always has a colour");
+			if (
+				input.name !== undefined &&
+				((wanted !== box.name.toLowerCase() &&
+					wanted === this.d.local().name.toLowerCase()) ||
+					this.d.store.nameTaken(input.name, id))
+			)
+				throw taken();
+			this.d.store.update(box.id, { name: input.name, color: input.color });
+		}
 		this.emit();
 	}
 
@@ -587,13 +625,13 @@ export class BoxService {
 				...(kept ? [`go back or delete the original of ${kept}`] : []),
 				...(open
 					? [
-							`let the move of ${open} finish (Home says what it waits for${SETTLE_APPROVED ? ', and "Settle this move" there ends it when neod cannot' : ""})`,
+							`let the move of ${open} finish (Home says what it waits for, and "Settle this move" there ends it when neod cannot)`,
 						]
 					: []),
 			].join(", and ");
 			const way = connected
 				? `First ${ways}`
-				: `${box.name} cannot be removed while this is open. It is not connected${SETTLE_APPROVED ? `. If ${box.name} is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day` : `: once it is, ${ways}. The step that ends this for a box that is gone for good is not in the panel yet`}`;
+				: `${box.name} cannot be removed while this is open. It is not connected. If ${box.name} is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day`;
 			throw new NeoError(
 				"CONFLICT",
 				`The move of ${moves.map((m) => m.name).join(", ")} names ${box.name}: an original is kept there or a move is not finished. ${way}`,
@@ -605,6 +643,12 @@ export class BoxService {
 			throw new NeoError(
 				"CONFLICT",
 				`An app on ${box.name} is being deployed or changed. Wait for it to finish, or cancel it, then remove ${box.name}`,
+			);
+		const work = this.d.machineWork?.(id);
+		if (work)
+			throw new NeoError(
+				"CONFLICT",
+				`A machine on ${box.name} ${{ backup: "is being backed up", restore: "is being restored", move: "is being moved" }[work]}. Wait for it to finish, or cancel it, then remove ${box.name}`,
 			);
 		const listed = [
 			["machine", this.d.machinesOn?.(id) ?? 0],

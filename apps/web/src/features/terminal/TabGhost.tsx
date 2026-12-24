@@ -1,5 +1,7 @@
+import type { Color } from "@neo/shared";
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
+import { colourMark } from "@/components/colour";
 import { Icon, type IconName } from "@/components/icons";
 import { zoneRect } from "@/features/desktop/geometry";
 import type { Rect } from "@/features/desktop/types";
@@ -26,10 +28,13 @@ export function TabGhost({
 	name,
 	icon,
 	dockNumber,
+	colour,
 }: {
 	release: TabRelease;
 	name: string;
 	icon: IconName;
+	/** The colour of the tab: the ghost keeps it. */
+	colour?: Color | undefined;
 	/** The number of the window the tab would dock into. */
 	dockNumber: number | undefined;
 }) {
@@ -100,12 +105,20 @@ export function TabGhost({
 				</>
 			) : null}
 			{drop.kind === "dock" ? (
-				<div className="trm-ghost is-pill" style={{ left: at.x, top: at.y }}>
+				<div
+					className="trm-ghost is-pill"
+					{...colourMark(colour)}
+					style={{ ...colourMark(colour)?.style, left: at.x, top: at.y }}
+				>
 					<Icon name={icon} size="sm" />
 					<span>{name}</span>
 				</div>
 			) : drop.kind === "tile" ? null : (
-				<div className="trm-ghost is-mini" style={{ left: at.x, top: at.y }}>
+				<div
+					className="trm-ghost is-mini"
+					{...colourMark(colour)}
+					style={{ ...colourMark(colour)?.style, left: at.x, top: at.y }}
+				>
 					<div className="trm-ghost-bar">
 						<i />
 						<i />

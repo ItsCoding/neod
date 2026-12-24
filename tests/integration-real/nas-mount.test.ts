@@ -124,7 +124,7 @@ describe.skipIf(skipRealHost)("nfs mounts on the dev target", () => {
 		expect(r.out).toContain("nas: no change");
 	}, 300_000);
 
-	it("the helper unit may write the unit directory, /mnt/neo, /media/neo, the two libvirt firmware folders and the update, apt and hardware-check state folders, the second-box key folder, and nothing else", () => {
+	it("the helper unit may write the unit directory, /mnt/neo, /media/neo, the three libvirt firmware folders and the update, apt and hardware-check state folders, the second-box key folder, and nothing else", () => {
 		const props = sh(
 			"systemctl show neo-helper.service -p ReadWritePaths -p ProtectSystem -p CapabilityBoundingSet",
 		);
@@ -141,6 +141,7 @@ describe.skipIf(skipRealHost)("nfs mounts on the dev target", () => {
 			"/etc/systemd/system",
 			"/media/neo",
 			"/mnt/neo",
+			"/var/lib/libvirt/neo-firmware",
 			"/var/lib/libvirt/qemu/nvram",
 			"/var/lib/libvirt/swtpm",
 			"/var/lib/neo-apt",
@@ -288,6 +289,14 @@ describe.skipIf(skipRealHost)("nfs mounts on the dev target", () => {
 			expect(sh("systemctl is-active mnt-neo-nas.automount").trim()).toBe(
 				"active",
 			);
+			// set up and not used yet: it mounts on first use, and asking for its status mounts nothing
+			expect(await neo.call("mount.status", { name: "nas" })).toMatchObject({
+				state: "unmounted",
+				onDemand: true,
+			});
+			expect(
+				run(["findmnt", "-n", "-t", "nfs", "/mnt/neo/nas"]).status,
+			).not.toBe(0);
 			await neo.call("mount.start", { name: "nas" });
 			const type = sh("findmnt -no FSTYPE /mnt/neo/nas").trim().split("\n");
 			expect(type).toContain("nfs");
@@ -403,9 +412,10 @@ describe.skipIf(skipRealHost)("nfs mounts on the dev target", () => {
 			expect(
 				run(["findmnt", "-n", "-t", "nfs", "/mnt/neo/nas"]).status,
 			).not.toBe(0);
-			expect((await neo.call("mount.status", { name: "nas" })).state).toBe(
-				"unmounted",
-			);
+			const stopped = await neo.call("mount.status", { name: "nas" });
+			// disconnected by the owner: it does not mount by itself
+			expect(stopped.state).toBe("unmounted");
+			expect(stopped.onDemand).toBeUndefined();
 			await neo.call("mount.remove", { name: "nas" });
 			for (const ext of ["mount", "automount"])
 				expect(

@@ -17,11 +17,14 @@ export function InfoDialog({
 	path,
 	entry,
 	api,
+	folderSize = true,
 	onClose,
 }: {
 	path: string;
 	entry: FileEntry;
 	api: FilesApi;
+	/** False where a folder's size cannot be counted: a folder then has no Size row. */
+	folderSize?: boolean;
 	onClose(): void;
 }) {
 	// Asked at an opening, and not again while the dialog stays open.
@@ -31,10 +34,9 @@ export function InfoDialog({
 		refetchOnWindowFocus: false,
 		refetchOnReconnect: false,
 	};
-	const where = [api.where.session ?? "", path];
 	const info = useQuery({
 		...once,
-		queryKey: ["files", "info", ...where],
+		queryKey: api.key("info", path),
 		queryFn: () => api.info(path),
 	});
 	// A folder only, never a link to one: its size is where it points. A count holds one of the few places for small
@@ -43,9 +45,9 @@ export function InfoDialog({
 		...once,
 		staleTime: COUNT_KEPT_MS,
 		gcTime: COUNT_KEPT_MS,
-		queryKey: ["files", "count", ...where],
+		queryKey: api.key("count", path),
 		queryFn: () => api.count(path),
-		enabled: entry.type === "dir",
+		enabled: entry.type === "dir" && folderSize,
 	});
 	const data = info.data;
 	const size =
@@ -61,7 +63,9 @@ export function InfoDialog({
 				["Name", data.name],
 				["Path", path],
 				["Type", typeText(data)],
-				["Size", size],
+				...(entry.type !== "dir" || folderSize
+					? [["Size", size] as [string, string]]
+					: []),
 				["Modified", formatDateTime(data.mtime)],
 				["Permissions", `${formatMode(data.mode)} (${octal(data.mode)})`],
 				["Owner", data.owner ?? String(data.uid)],

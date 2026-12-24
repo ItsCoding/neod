@@ -1,6 +1,7 @@
 import {
 	CROSS_SIDE_MESSAGE,
 	FROZEN_MESSAGE,
+	NO_COPY_MESSAGE,
 	pinnedMessage,
 	SAME_MACHINE_MESSAGE,
 	SELF_MESSAGE,
@@ -9,6 +10,10 @@ import { hasControlChars, isWithin, joinPath } from "./paths";
 
 /** The type a drag of rows carries: it never looks like files from outside the page. */
 export const MOVE_TYPE = "application/x-neo-files-move";
+/** A folder dragged out of the tree: it can go to Favorites, and moves nothing. */
+export const FOLDER_TYPE = "application/x-neo-files-folder";
+/** A favorite dragged within Favorites; its data is the folder's path. */
+export const FAVORITE_TYPE = "application/x-neo-files-favorite";
 
 /**
  * Tells this page's drags from anyone else's. A drag type set with `setData` can be read by a drop target on another origin
@@ -23,7 +28,8 @@ const PAGE_TOKEN = Array.from(
 
 /**
  * What a drag of rows says about itself, so that any Files pane in any window can take the drop: whose files (`target` is
- * the machine's name, or "host"; `session` is how the server reaches that machine), which folder and which names. "host" cannot
+ * `dragTargetOf`: the machine's name, a saved server's mark, or "host"; `session` is how the server reaches that machine),
+ * which folder and which names. "host" cannot
  * be a machine's name: `MachineName` and `ExistingMachineName` (`@neo/shared`, machines.ts) reserve it, so keep it reserved.
  */
 export interface MovePayload {
@@ -93,8 +99,13 @@ export function decodeMove(text: string): MovePayload | null {
  * data cannot be read yet, but this can say that the row is one of the dragged ones, and the pane that started the drag knows
  * its ticks are the ones to clear. Cleared when the drag ends or is dropped.
  */
-let started: { pane: string; dir: string; names: readonly string[] } | null =
-	null;
+let started: {
+	pane: string;
+	dir: string;
+	names: readonly string[];
+	/** The dragged folders of this server, by path: what Favorites takes (none of a machine or a saved server). */
+	folders?: readonly string[];
+} | null = null;
 export const startDrag = (drag: NonNullable<typeof started>) => {
 	started = drag;
 };
@@ -122,6 +133,8 @@ export function decideDrop(input: {
 	readOnlyMessage?: string;
 	sideOf: (path: string) => string;
 	pinned: (path: string) => boolean;
+	/** False where nothing can be copied. */
+	canCopy?: boolean;
 }): DropDecision {
 	const { payload, to } = input;
 	if (input.readOnly)
@@ -139,6 +152,8 @@ export function decideDrop(input: {
 	if (held !== undefined)
 		return { kind: "refuse", message: pinnedMessage(held) };
 	if (to === payload.dir && !input.altKey) return { kind: "nothing" };
+	if (input.altKey && input.canCopy === false)
+		return { kind: "refuse", message: NO_COPY_MESSAGE };
 	// A folder cannot go into itself or below itself (a copy into itself would never end).
 	if (payload.names.some((name) => isWithin(to, joinPath(payload.dir, name))))
 		return { kind: "refuse", message: SELF_MESSAGE };
