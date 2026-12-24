@@ -348,10 +348,12 @@ export function InternalNameDialog({
 					</Field>
 				) : null}
 				{appLogin && edit ? (
-					// who may open it is on the sign-in tab, which a switched-off name does not have
+					// who may open it is on the sign-in tab, which a name without a route does not have
 					sign ? null : (
 						<p className="muted" style={{ margin: 0, fontSize: 13 }}>
-							Switch the name on to set its sign-in.
+							{edit.enabled
+								? "Deploy the stack to set its sign-in."
+								: "Switch the name on to set its sign-in."}
 						</p>
 					)
 				) : signIn ? (

@@ -377,6 +377,20 @@ describe("InternalNameDialog", () => {
 		expect(within(dialog).queryByRole("tab")).toBeNull();
 	});
 
+	it("with app-login, a name without a route yet says to deploy the stack", async () => {
+		mocks.features.mockResolvedValue(["app-login", "gateway"]);
+		renderDialog({
+			edit: internalName({ label: "webapp", id: "r1", routeId: null }),
+			desktop: true,
+		});
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			await within(dialog).findByText("Deploy the stack to set its sign-in."),
+		).toBeTruthy();
+		expect(within(dialog).queryByRole("switch")).toBeNull();
+		expect(within(dialog).queryByRole("tab")).toBeNull();
+	});
+
 	it("with app-login, a switched-off name says how to set its sign-in and sends no auth", async () => {
 		mocks.features.mockResolvedValue(["app-login", "gateway"]);
 		const user = userEvent.setup();
