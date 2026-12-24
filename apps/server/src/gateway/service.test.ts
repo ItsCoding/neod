@@ -39,6 +39,7 @@ import {
 	WebAddressService,
 } from "../machines/web-address.js";
 import type { CertProbe } from "./certs.js";
+import { forgetOtherNeod, markOtherNeod } from "./other-neod.js";
 import { RouteStore, reserveLabel } from "./routes.js";
 import { Gateway, type GatewayDeps, setGatewayLocked } from "./service.js";
 
@@ -365,6 +366,30 @@ describe("apply", () => {
 		await new Promise((r) => setTimeout(r, 120));
 		expect(caddy.loads).toHaveLength(1);
 		expect(JSON.stringify(caddy.loads[0]?.config)).not.toContain("100.64.0.7");
+	});
+
+	test("a mark the command makes or takes away reaches Caddy at the next look", async () => {
+		const { gateway, db } = await configured();
+		const owner = { kind: "app" as const, id: "secondsecond" };
+		await gateway.putRoute({
+			owner,
+			label: "second",
+			upstream: { ...UPSTREAM, port: 443, scheme: "https" },
+		});
+		await gateway.start();
+		const loaded = () => JSON.stringify(caddy.loads.at(-1)?.config);
+		caddy.loads.length = 0;
+		// as `neo gateway other-neod` does: the database only, no call to the running gateway
+		markOtherNeod(db, now, owner, "neo.lab2.example.com");
+		await new Promise((r) => setTimeout(r, 120));
+		expect(caddy.loads).toHaveLength(1);
+		expect(loaded()).toContain('"Host":["neo.lab2.example.com"]');
+
+		caddy.loads.length = 0;
+		forgetOtherNeod(db, "app", "secondsecond");
+		await new Promise((r) => setTimeout(r, 120));
+		expect(caddy.loads).toHaveLength(1);
+		expect(loaded()).not.toContain("neo.lab2.example.com");
 	});
 
 	test("setTunnel(null) emits no tunnel server and is stored", async () => {

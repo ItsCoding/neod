@@ -25,6 +25,7 @@ import {
 } from "./caddy-sleep.js";
 import { stripIdentity } from "./identity-headers.js";
 import { LEADS_TO_HEADER, leadsTo, publicLeadsTo } from "./leads-to.js";
+import { otherNeodProblem } from "./other-neod.js";
 import {
 	AUTH_DOWN,
 	authDownExpression,
@@ -156,6 +157,11 @@ export interface CaddyInput {
 	 * is without the feature.
 	 */
 	sleep?: SleepInput;
+	/**
+	 * The routes the owner marked by command as another neod, by route id: the name that neod answers to
+	 * (`other-neod.ts`). Absent, empty, or a mark that does not hold: the configuration is exactly what it is without.
+	 */
+	otherNeods?: ReadonlyMap<string, string>;
 }
 
 export type CaddyConfig = Record<string, unknown>;
@@ -280,14 +286,20 @@ function upstreamTransport(
 // wherever it stands in the line, also a second one of the same name.
 const NEOD_COOKIES =
 	"__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device";
-const NEOD_COOKIE_STRIP = [
+// The same without the panel's session and device cookie: what a marked address still loses. Those two, under this
+// address, are the other neod's own.
+const NEOD_APP_COOKIES =
+	"__Host-neo_(svc|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device";
+const cookieStrip = (names: string): HeaderReplacement[] => [
 	{
-		search_regexp: `(^|;)\\s*(${NEOD_COOKIES})\\s*=[^;]*`,
+		search_regexp: `(^|;)\\s*(${names})\\s*=[^;]*`,
 		replace: "",
 	},
 	// the separator left in front when the first pair went
 	{ search_regexp: "^\\s*;\\s*", replace: "" },
 ];
+const NEOD_COOKIE_STRIP = cookieStrip(NEOD_COOKIES);
+const NEOD_APP_COOKIE_STRIP = cookieStrip(NEOD_APP_COOKIES);
 
 /**
  * A reverse_proxy to one upstream. Caddy sets `X-Neo-Listener` itself and replaces whatever the client sent
@@ -298,16 +310,22 @@ function reverseProxy(
 	upstream: RouteUpstream,
 	/** The upstream is an app, not neod: none of neod's cookies reaches it, and neod says who may frame it. */
 	app = false,
+	/** A marked address: the name the other neod behind it answers to, sent as `Host` and checked in its certificate. */
+	neod?: string,
 ): Record<string, unknown> {
 	const requestHeaders: Record<string, unknown> = {
 		set: {
 			"X-Neo-Listener": ["internal"],
 			"X-Forwarded-For": ["{http.vars.client_ip}"],
+			...(neod === undefined ? {} : { Host: [neod] }),
 		},
 	};
 	const headers: Record<string, unknown> = { request: requestHeaders };
 	// Stripped from every `Cookie` line (spike 4.4), also on an open address: its app may have had grants before.
-	if (app) requestHeaders.replace = { Cookie: NEOD_COOKIE_STRIP };
+	if (app)
+		requestHeaders.replace = {
+			Cookie: neod === undefined ? NEOD_COOKIE_STRIP : NEOD_APP_COOKIE_STRIP,
+		};
 	if (app) {
 		// The app's own framing policy goes (an internal app is framed by the panel, FA): `X-Frame-Options` is removed and
 		// `frame-ancestors` is cut out of its Content-Security-Policy lines, every other directive stays. neo's own
@@ -326,7 +344,11 @@ function reverseProxy(
 		headers,
 		stream_close_delay: STREAM_CLOSE_DELAY,
 	};
-	const transport = upstreamTransport(upstream);
+	const transport = upstreamTransport(
+		neod === undefined || isUnixUpstream(upstream)
+			? upstream
+			: { ...upstream, serverName: neod },
+	);
 	if (transport) handler.transport = transport;
 	return handler;
 }
@@ -403,6 +425,7 @@ function appRoute(
 	ranges: string[] | null,
 	frameAncestors: string[],
 	sleep: Record<string, unknown>[],
+	neod?: string,
 ): Record<string, unknown> {
 	return {
 		match: [
@@ -412,10 +435,10 @@ function appRoute(
 			},
 		],
 		handle: [
-			stripIdentity(),
+			stripIdentity({ toNeod: neod !== undefined }),
 			frameAncestorsHeader(frameAncestors),
 			...sleep,
-			reverseProxy(upstream, true),
+			reverseProxy(upstream, true, neod),
 		],
 		terminal: true,
 	};
@@ -558,6 +581,7 @@ function desktopOnlyRoute(
 	login = false,
 	/** What the check is told this route was built for (`leads-to.ts`); null: nothing, undefined: not asked for. */
 	leads?: string | null,
+	neod?: string,
 ): Record<string, unknown> {
 	const wellKnown = {
 		match: [
@@ -568,7 +592,14 @@ function desktopOnlyRoute(
 				],
 			},
 		],
-		handle: [svcAuthProxy(svcAuthSocket, {})],
+		// A marked address keeps a visitor's `X-Neo-*` for the other neod: the one this listener reads goes here.
+		handle: [
+			svcAuthProxy(
+				svcAuthSocket,
+				{},
+				neod === undefined ? [] : ["X-Neo-Uri"],
+			),
+		],
 		terminal: true,
 	};
 	const authCheck = {
@@ -582,8 +613,8 @@ function desktopOnlyRoute(
 				"X-Neo-Uri": ["{http.request.uri}"],
 				...(leads ? { [LEADS_TO_HEADER]: [leads] } : {}),
 			},
-			// a visitor's own never reaches the check
-			leads === null ? [LEADS_TO_HEADER] : [],
+			// a visitor's own never reaches the check: a marked address keeps a visitor's `X-Neo-*` for the other neod
+			!leads && (leads === null || neod !== undefined) ? [LEADS_TO_HEADER] : [],
 		),
 		rewrite: { method: "GET", uri: CHECK_PATH },
 		handle_response: [
@@ -593,7 +624,8 @@ function desktopOnlyRoute(
 				// depend on an unspecified edge of an empty `routes`.
 				routes: [
 					{ handle: [{ handler: "vars" }] },
-					...(login ? copyIdentity : []),
+					// this neod's pass and who it says signed in are not for another neod
+					...(login && neod === undefined ? copyIdentity : []),
 				],
 			},
 		],
@@ -606,7 +638,7 @@ function desktopOnlyRoute(
 			},
 		],
 		handle: [
-			stripIdentity(),
+			stripIdentity({ toNeod: neod !== undefined }),
 			...(login ? [keepCopiedNames] : []),
 			{
 				handler: "subroute",
@@ -618,7 +650,7 @@ function desktopOnlyRoute(
 							frameAncestorsHeader(frameAncestors),
 							// Only after the grant check: whoever may not use the app cannot wake it either.
 							...sleep,
-							reverseProxy(upstream, true),
+							reverseProxy(upstream, true, neod),
 						],
 						terminal: true,
 					},
@@ -1017,6 +1049,14 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 					},
 				];
 
+	// Looked at again here, whatever the store holds: a mark counts for an address that can be another neod only.
+	const neodOf = (r: GatewayRoute): string | undefined => {
+		const host = input.otherNeods?.get(r.id);
+		return host !== undefined && otherNeodProblem(r, host, zone) === null
+			? host
+			: undefined;
+	};
+
 	const routes: Array<Record<string, unknown>> = [
 		route(
 			panelHost(input.names),
@@ -1050,6 +1090,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 							accessRanges(r.access, input.lanCidr),
 							frameAncestors,
 							sleepHandlers(sleep, `private:${r.id}`),
+							neodOf(r),
 						)
 					: desktopOnlyRoute(
 							internalHost(r.label, input.names),
@@ -1064,6 +1105,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 							),
 							r.auth === "login",
 							input.audienceOf && leadsHeader(input.audienceOf, r),
+							neodOf(r),
 						),
 			),
 		// A name whose access did not admit the client is a 403 that says so; only a name nobody serves is a 404.

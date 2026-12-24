@@ -638,6 +638,13 @@
 			"when": 1793500129000,
 			"tag": "0129_app_public",
 			"breakpoints": true
+		},
+		{
+			"idx": 88,
+			"version": "6",
+			"when": 1793500130000,
+			"tag": "0130_gateway_neod",
+			"breakpoints": true
 		}
 	]
 }

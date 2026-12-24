@@ -651,6 +651,27 @@ export const gatewayRoute = sqliteTable(
 	],
 );
 /**
+ * An address the owner marked by command as leading to another neod (`gateway/other-neod.ts`), by the route's owner and
+ * slot. `host` is the name that neod answers to.
+ */
+export const gatewayNeod = sqliteTable(
+	"gateway_neod",
+	{
+		ownerKind: text("owner_kind", {
+			enum: ["panel", "machine", "stack", "app", "vscode"],
+		}).notNull(),
+		ownerRef: text("owner_ref").notNull(),
+		ownerSlot: text("owner_slot").notNull().default(""),
+		host: text("host").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.ownerKind, table.ownerRef, table.ownerSlot],
+		}),
+	],
+);
+/**
  * A custom app of the Desktop view (M9, spec 9.5): a title, an http(s) address and an icon (`IconRef`). `routeId` is set when
  * neo routes the address (gateway_route with owner kind `app` and owner_ref = this id).
  */

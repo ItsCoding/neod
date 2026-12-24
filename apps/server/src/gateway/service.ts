@@ -48,6 +48,7 @@ import {
 	upsertWildcardRecord,
 } from "./cloudflare.js";
 import { leadsTo } from "./leads-to.js";
+import { otherNeodsOf } from "./other-neod.js";
 import {
 	assertNoPlaceholders,
 	caddyPlaceholders,
@@ -362,6 +363,8 @@ export class Gateway implements GatewayService {
 	private lastHash: string | null = null;
 	private lastApply: GatewayStatus["caddy"]["lastApply"] = null;
 	private applied: Listen | null = null;
+	/** The marks of another neod that the loaded configuration was built with. */
+	private appliedMarks = "[]";
 	private lastProbe: { at: number; probe: CertProbe | null } | null = null;
 	private pendingSince: number | null = null;
 	private intervals: Array<ReturnType<typeof setInterval>> = [];
@@ -961,6 +964,7 @@ export class Gateway implements GatewayService {
 			const all = this.store.list();
 			this.disabled = this.evaluateApps(all);
 			const publicIdOf = this.deps.publicIdOf;
+			const otherNeods = otherNeodsOf(this.db, all);
 			const config = buildCaddyConfig({
 				names: settings.names,
 				listen: { lan: listen.lan, tailscale: listen.tailscale },
@@ -976,6 +980,7 @@ export class Gateway implements GatewayService {
 					? { appLogin: { socket: this.deps.appLoginSocket } }
 					: {}),
 				sleep: this.deps.sleep?.(),
+				otherNeods,
 				panelOrigins: this.panelOrigins(settings.names),
 				issuer: this.deps.issuer,
 				acmeCa: this.deps.acmeCa,
@@ -1003,6 +1008,7 @@ export class Gateway implements GatewayService {
 					record(true, null);
 					void this.emit();
 				}
+				this.appliedMarks = JSON.stringify([...otherNeods]);
 				return { ok: true, changed: false, message: null };
 			}
 			// until this one is confirmed neod does not know what Caddy has: after a failed or lost answer it loads again
@@ -1020,6 +1026,7 @@ export class Gateway implements GatewayService {
 			}
 			this.lastHash = hash;
 			this.applied = listen;
+			this.appliedMarks = JSON.stringify([...otherNeods]);
 			if (this.pendingSince === null) this.pendingSince = at;
 			record(true, null);
 			try {
@@ -1394,6 +1401,9 @@ export class Gateway implements GatewayService {
 			now.lanCidr !== before.lanCidr
 		)
 			await this.apply();
+		// `neo gateway other-neod` writes the database only: what it marked or unmarked is put in place here
+		const marks = otherNeodsOf(this.db, this.store.list());
+		if (JSON.stringify([...marks]) !== this.appliedMarks) await this.apply();
 		// A custom app's address can become one of this host's, or land in a new Docker network: re-check them too.
 		await this.recheckApps();
 	}

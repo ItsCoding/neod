@@ -10,6 +10,7 @@ import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
 import { appAssistantAccess, appClient, appGrant } from "../db/schema.js";
+import { forgetOtherNeod } from "../gateway/other-neod.js";
 import { endAccess } from "./guest-access.js";
 
 // The addresses that ask for sign-in (`app_client`), by the owner of the route: routes are deleted and made again. Read for
@@ -165,7 +166,8 @@ export function endLeaves(
 
 /**
  * The owner's word about ports neod cannot see was about the thing the address led to: it goes with the address, or when
- * the address leads elsewhere. Without `slot`, for every address of the owner.
+ * the address leads elsewhere. Without `slot`, for every address of the owner. The mark of another neod goes the same
+ * way (`gateway/other-neod.ts`).
  */
 export function forgetPortsWord(
 	db: Db,
@@ -173,6 +175,7 @@ export function forgetPortsWord(
 	ref: string,
 	slot?: string,
 ): void {
+	forgetOtherNeod(db, kind, ref, slot);
 	db.update(appClient)
 		.set({ portsConfirmed: false })
 		.where(
