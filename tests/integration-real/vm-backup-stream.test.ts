@@ -42,11 +42,14 @@ const KEEP = "/var/tmp/sv-keep";
 const ENV_FILE = "/var/tmp/sv-restic.env";
 const POLL = "/var/tmp/sv-poll";
 const PROOF = "/var/tmp/sv-proof";
-/** Stands before /usr/bin/virsh on the PATH of neod's job units while the cancel case runs. */
+/** Stands before /usr/bin/virsh on the PATH of neod's job units while a case holds a backup back with it. */
 const SHIM = "/usr/local/bin/virsh";
-/** Armed by the test; the shim then waits for QEMU to be frozen before it makes the snapshot call. */
+/** Armed by the test: the shim then holds the next call it is written for, the snapshot call or the reading of a disk. */
 const ARM = "/var/lib/neo/sv-arm";
+/** Made by the shim when it holds a call; the call goes on when this is gone. */
 const WANT = "/var/lib/neo/sv-want";
+/** What restic gets of a held disk before the rest is kept back: more than the pipes in between can take. */
+const SENT_FIRST = 8 * 2 ** 20;
 const ALIVE = "/var/tmp/sv-alive";
 /** A disk's content written out, to hash it. */
 const VIEW = "/var/tmp/sv-view.raw";
@@ -286,16 +289,29 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				"urn:neod:backup-merge",
 			);
 
-		/** Starts a backup of `sv-a` and freezes its restic container while a disk is being sent: the machine is on its layers. */
+		/**
+		 * Starts a backup of `sv-a` and freezes its restic container while a disk is being sent: the machine is on its layers.
+		 * An upload is over in a second or two, so it is not left to luck to catch one: the job's virsh hands over the first
+		 * part of the first disk and keeps the rest while `WANT` is there, and restic cannot end before its input does. The
+		 * job starts no container before the one of that disk. Removing `WANT` lets the rest of the disk through.
+		 */
 		function pausedBackup() {
+			sh(
+				`printf '%s\\n' '#!/bin/sh' 'for a in "$@"; do if [ "$a" = vol-download ] && [ -e ${ARM} ]; then rm -f ${ARM}; /usr/bin/virsh "$@" --length ${SENT_FIRST} || exit 1; touch ${WANT}; while [ -e ${WANT} ]; do sleep 0.1; done; set -- "$@" --offset ${SENT_FIRST}; break; fi; done' 'exec /usr/bin/virsh "$@"' > ${SHIM}; chmod 755 ${SHIM}; rm -f ${WANT}; touch ${ARM}; chown neo ${ARM}`,
+			);
 			const started = api().do<{ backupId: string; jobId: string }>(
 				"backups.machine.run",
 				{ name: "sv-a" },
 				120,
 			);
 			const container = sh(
-				`for i in $(seq 1 1200); do c=$(docker ps -q --filter label=dev.neo.job=${started.jobId}); if [ -n "$c" ] && virsh -c qemu:///system domblklist sv-a | grep -q neo-bk- && docker pause $c >/dev/null 2>&1; then echo $c; exit 0; fi; sleep 0.1; done; echo "no upload was seen"; exit 1`,
+				`for i in $(seq 1 1200); do if [ -e ${WANT} ]; then c=$(docker ps -q --filter label=dev.neo.job=${started.jobId}); if [ -n "$c" ] && docker pause $c >/dev/null 2>&1; then echo $c; exit 0; fi; fi; sleep 0.1; done; echo "no upload of a disk of sv-a could be held and paused" >&2; exit 1`,
 			).trim();
+			const state = sh(
+				`docker inspect --format '{{.State.Paused}} {{.State.Pid}} {{json .Config.Cmd}}' ${container}`,
+			);
+			expect(state).toMatch(/^true [1-9]\d* .*part:disk/);
+			sh(`test -d /proc/${state.split(" ")[1]}`);
 			expect(layers()).not.toEqual([]);
 			return { ...started, container };
 		}
@@ -305,11 +321,15 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 		 * own again, so that one failed case does not take the next ones with it. What the product did not put right in a minute
 		 * is done by hand here (the case has failed by then).
 		 */
-		async function tidy(
-			definition: string,
-			backup?: { jobId: string; container?: string },
-		) {
-			if (backup?.container) run(["docker", "rm", "-f", backup.container]);
+		async function tidy(definition: string, backup?: { jobId: string }) {
+			// by label, so that also a container goes that `pausedBackup` froze and then refused
+			run([
+				"bash",
+				"-c",
+				"docker ps -aq --filter label=dev.neo.backup=1 | xargs -r docker rm -f",
+			]);
+			// after the container, so that a backup still held does not succeed on the way out
+			run(["rm", "-f", SHIM, ARM, WANT]);
 			run(["systemctl", "start", "neo.service"]);
 			await api()
 				.waitHealthy()
@@ -327,6 +347,15 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				for (const layer of layers()) sh(`rm -f ${POOL}/${layer}`);
 				rootVirsh(["pool-refresh", "--pool", "neo-vms"]);
 			});
+			// the layers are gone before the job has ended, and until then the next backup of the machine is refused
+			await waitFor(
+				"sv-a to be free",
+				() =>
+					api().query<{ busy: unknown }>("machines.get", { name: "sv-a" })
+						.busy === null || null,
+				2 * MINUTES,
+				1000,
+			).catch(() => undefined);
 			if (domainState("sv-a") !== "running") {
 				rootVirsh(["destroy", "--domain", "sv-a"]);
 				rootVirsh(["start", "--domain", "sv-a"]);
@@ -636,6 +665,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				expect(written.vda).not.toBe(clean.vda);
 				expect(written.vdb).not.toBe(clean.vdb);
 				sh(`docker unpause ${held.container}`);
+				sh(`rm -f ${WANT}`);
 				const job = await api().job(held.jobId, 8 * MINUTES);
 				expect(job.state, job.message).toBe("succeeded");
 				expect(disks("sv-a")).toEqual(before);
