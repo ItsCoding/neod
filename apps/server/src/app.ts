@@ -2377,6 +2377,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					network: networkOfHeaders,
 					passKeys,
 					version: config.version,
+					pictureOf: (route) => desktop?.icons.held(route) ?? null,
 					accessFor: async (id) => (await cloudflareRef?.accessFor(id)) ?? null,
 					upstreamOf: (row) => publishing?.publicUpstream(row) ?? null,
 				})

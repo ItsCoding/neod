@@ -8,11 +8,12 @@ import {
 	audit,
 	signinFailure,
 } from "../db/schema.js";
-import { GUEST_CSP } from "./guest-host.js";
+import { GUEST_CSP, GUEST_PICTURES_CSP } from "./guest-host.js";
 import { GUEST_SCRIPT } from "./guest-script.js";
 import { GUEST_COOKIE } from "./guest-sessions.js";
 import { GUEST_INVITE_TTL_MS } from "./guests.js";
 import { PAGE_CSP } from "./pages.js";
+import { PAGE_STYLE, STYLE_SOURCE } from "./style.js";
 import {
 	type Answer,
 	APP,
@@ -81,6 +82,7 @@ const posts = (secret: string) => [
 	["/guest/signin", { ceremony: UNKNOWN, response: {} }],
 	["/guest/signout", { everywhere: true }],
 	["/guest/passkey/remove", { id: "none" }],
+	["/guest/app-signout", { grant: "none" }],
 ];
 
 describe("an invitation", () => {
@@ -605,7 +607,10 @@ describe("the pages", () => {
 			await fresh.go(appUrl()),
 		];
 		for (const page of pages) {
-			expect(page.headers["content-security-policy"]).toBe(GUEST_CSP);
+			// the invitation shows pictures of apps, which its script puts in
+			expect(page.headers["content-security-policy"]).toBe(
+				page.url.endsWith("/invite") ? GUEST_PICTURES_CSP : GUEST_CSP,
+			);
 			expect(page.headers["cache-control"]).toBe("no-store");
 			const scripts = page.body.match(/<script[\s\S]*?<\/script>/g) ?? [];
 			expect(scripts).toEqual(['<script src="/guest.js"></script>']);
@@ -619,5 +624,235 @@ describe("the pages", () => {
 		expect(script.body).toBe(GUEST_SCRIPT);
 		expect(GUEST_SCRIPT).not.toMatch(/innerHTML|insertAdjacentHTML|\beval\b/);
 		expect(() => new Function(GUEST_SCRIPT)).not.toThrow();
+	});
+});
+
+/** The sections of a page by their `data-step`. */
+const step = (html: string, name: string) =>
+	new RegExp(`<section data-step="${name}" hidden>([\\s\\S]*?)</section>`).exec(
+		html,
+	)?.[1] ?? "";
+
+describe("the invitation's page", () => {
+	test("has each state's words", async () => {
+		const w = await world();
+		const page = await w.browser({ signedIn: false }).request(at("/invite"));
+		expect(page.status).toBe(200);
+		for (const [name, texts] of Object.entries({
+			hello: [
+				"You sign in with a passkey",
+				"Your fingerprint, face or device PIN. There is no password.",
+				"This link works once",
+				"After the next step it is used up.",
+				"Set up a passkey",
+			],
+			passkey: [
+				"Set up your passkey",
+				"It stays on your device. neod keeps only the public half, never your fingerprint or face.",
+				"Name for this device",
+				"Create passkey",
+				"Back",
+			],
+			done: [
+				"These are your apps.",
+				"No app is shared with you yet. It appears on your page when one is.",
+				"Go to your page",
+				`Next time, open an app or go to ${LOGIN}. For another phone or computer, ask for a new link.`,
+			],
+			used: [
+				"This link has already been used",
+				"If you set up your passkey with it, sign in. If not, ask the person who invited you for a new link.",
+				"Sign in with passkey",
+			],
+			expired: [
+				"This link has expired",
+				"A link works for 3 days. Ask the person who invited you for a new one.",
+			],
+			unsupported: [
+				"This browser can’t use passkeys",
+				"Open the same link in a current Safari, Chrome, Firefox or Edge. The link has not been used up.",
+				"Copy the link",
+			],
+		}))
+			for (const text of texts)
+				expect(step(page.body, name), `${name}: ${text}`).toContain(text);
+	});
+
+	test("is told the pictures of the apps that have one", async () => {
+		const w = await createWorld(cleanup, {
+			pictures: {
+				loginroute00: { bytes: Buffer.from("picture"), mime: "image/png" },
+			},
+		});
+		const { secret } = w.invite("robin", ["immich", "grafana"]);
+		const browser = w.browser({ signedIn: false });
+		const opened = await browser.post(at("/guest/invite/open"), { secret });
+		expect(JSON.parse(opened.body).apps).toEqual([
+			{
+				name: "Immich",
+				host: APP,
+				picture: `data:image/png;base64,${Buffer.from("picture").toString("base64")}`,
+			},
+			{ name: "Grafana", host: APP2 },
+		]);
+		const page = await browser.request(at("/invite"));
+		expect(page.headers["content-security-policy"]).toBe(GUEST_PICTURES_CSP);
+	});
+});
+
+describe("what a guest's own page offers", () => {
+	/** A guest with both apps, signed in to both from this browser. */
+	async function atBoth(w: World) {
+		const joinedNow = await joined(w, ["immich", "grafana"]);
+		await joinedNow.browser.go(appUrl());
+		await joinedNow.browser.go(appUrl(APP2));
+		return joinedNow;
+	}
+	const grantAt = (w: World, personId: string, routeId: string) =>
+		grantsOf(w, personId).find((g) => g.routeId === routeId)?.id as string;
+
+	test("signs out of one app and keeps the others", async () => {
+		const w = await world();
+		const { id, browser } = await atBoth(w);
+		const own = await browser.request(at("/"));
+		expect(own.body).toContain("Signed in on this device");
+		expect(own.body).toContain("Sign out of Immich");
+		expect(own.body).toContain("Sign out of Grafana");
+
+		const immich = grantAt(w, id, "loginroute00");
+		const out = await browser.post(at("/guest/app-signout"), {
+			grant: immich,
+		});
+		expect(JSON.parse(out.body)).toEqual({ ok: true });
+		expect(grantsOf(w, id).map((g) => g.routeId)).toEqual(["loginroute01"]);
+		expect(sessionsOf(w, id)).toHaveLength(1);
+		const after = await browser.request(at("/"));
+		expect(after.body).not.toContain("Sign out of Immich");
+		expect(after.body).toContain("Sign out of Grafana");
+		expect(audits(w, "guest.app.signed-out")).toHaveLength(1);
+	});
+
+	test("does not end another session's sign-in", async () => {
+		const w = await world();
+		const { id, authenticator } = await atBoth(w);
+		const other = w.browser({ signedIn: false, ip: "192.168.1.61" });
+		await passkeySignIn(other, authenticator);
+		expect((await other.request(at("/"))).body).not.toContain(
+			"Signed in on this device",
+		);
+		const refused = await other.post(at("/guest/app-signout"), {
+			grant: grantAt(w, id, "loginroute00"),
+		});
+		expect(refused.status).toBe(404);
+		expect(grantsOf(w, id)).toHaveLength(2);
+		// and nobody who is not signed in ends one
+		const stranger = w.browser({ signedIn: false });
+		const nothing = await stranger.post(at("/guest/app-signout"), {
+			grant: grantAt(w, id, "loginroute00"),
+		});
+		expect(nothing.status).toBe(403);
+		expect(grantsOf(w, id)).toHaveLength(2);
+	});
+
+	test("ends nothing for a post from an app beside neod", async () => {
+		const w = await world();
+		const { id, browser } = await atBoth(w);
+		const refused = await browser.post(
+			at("/guest/app-signout"),
+			{ grant: grantAt(w, id, "loginroute00") },
+			{ origin: `https://${APP}`, "sec-fetch-site": "same-site" },
+		);
+		expect(refused.status).toBe(403);
+		expect(grantsOf(w, id)).toHaveLength(2);
+	});
+
+	test("does not remove the only passkey, and asks before it removes one", async () => {
+		const w = await world();
+		const { id, browser, authenticator } = await joined(w);
+		const one = await browser.request(at("/"));
+		expect(one.body).toContain("You can’t remove your only passkey.");
+		expect(one.body).toContain(
+			'<button type="button" data-open="remove-0" aria-label="Remove Phone" disabled class="btn">Remove</button>',
+		);
+		const link = w.guests.newLink(id, {});
+		await acceptInvitation(browser, link.secret, createSoftAuthenticator());
+		await passkeySignIn(browser, authenticator);
+		const two = await browser.request(at("/"));
+		expect(two.body).not.toContain("You can’t remove your only passkey.");
+		expect(two.body).toContain("New phone or computer? Ask for a new link.");
+		expect(two.body).toContain("Last used today");
+		expect(two.body).toContain("Not used yet");
+		expect(two.body).toContain('<dialog id="remove-0">');
+		expect(two.body).toContain("Remove “Phone”?");
+		expect(two.body).toContain(
+			"You can no longer sign in with it, and that device is signed out.",
+		);
+		expect(two.body).toContain("Remove passkey");
+		expect(two.body).toContain("Sign out everywhere?");
+		expect(two.body).toContain(
+			"Every device and every app is signed out. Your passkeys stay.",
+		);
+	});
+
+	test("says so without apps", async () => {
+		const w = await world();
+		const { browser } = await joined(w, []);
+		const own = await browser.request(at("/"));
+		expect(own.body).toContain("No apps yet");
+		expect(own.body).toContain(
+			"Nothing is shared with you so far. Apps appear here as soon as they are.",
+		);
+		expect(own.body).not.toContain("Signed in on this device");
+		expect(own.headers["content-security-policy"]).toBe(GUEST_CSP);
+	});
+
+	test("shows the apps as tiles, with their pictures", async () => {
+		const w = await createWorld(cleanup, {
+			pictures: {
+				loginroute00: { bytes: Buffer.from("picture"), mime: "image/png" },
+			},
+		});
+		const { browser } = await joined(w, ["immich", "grafana"]);
+		const own = await browser.request(at("/"));
+		expect(own.body).toContain(
+			`<a class="app" href="https://${APP}/"><div class="tile pic" aria-hidden="true"><img src="data:image/png;base64,`,
+		);
+		expect(own.body).toContain(
+			`<a class="app" href="https://${APP2}/"><div class="tile" aria-hidden="true">G</div><span>Grafana</span></a>`,
+		);
+		expect(own.headers["content-security-policy"]).toBe(GUEST_PICTURES_CSP);
+	});
+
+	test("has no inline script, and the policy gains only the style's hash", async () => {
+		const w = await world();
+		const { browser } = await joined(w);
+		const own = await browser.request(at("/"));
+		expect(own.headers["content-security-policy"]).toBe(
+			`default-src 'none'; script-src 'self'; connect-src 'self'; style-src ${STYLE_SOURCE}; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+		);
+		expect(own.body).toContain(`<style>${PAGE_STYLE}</style>`);
+		expect(own.body.match(/<script[\s\S]*?<\/script>/g)).toEqual([
+			'<script src="/guest.js"></script>',
+		]);
+		expect(own.body).not.toMatch(/ on[a-z]+="/);
+	});
+
+	test("says that they are signed out, here or everywhere", async () => {
+		const w = await world();
+		const stranger = w.browser({ signedIn: false });
+		const here = await stranger.request(at("/?out=here"));
+		expect(here.body).toContain("You are signed out");
+		expect(here.body).toContain(
+			"Here, on this device. Your apps here are signed out too.",
+		);
+		expect(here.body).toContain("Sign in with passkey");
+		expect((await stranger.request(at("/?out=everywhere"))).body).toContain(
+			"On every device, and from every app.",
+		);
+		// signed in, it is their own page all the same
+		const { browser } = await joined(w);
+		expect((await browser.request(at("/?out=here"))).body).toContain(
+			"Your passkeys",
+		);
 	});
 });

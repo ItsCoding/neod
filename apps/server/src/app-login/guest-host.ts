@@ -1,4 +1,9 @@
-import { internalHost, NeoError, type Network } from "@neo/shared";
+import {
+	type GatewayRoute,
+	internalHost,
+	NeoError,
+	type Network,
+} from "@neo/shared";
 import type {
 	AuthenticationResponseJSON,
 	RegistrationResponseJSON,
@@ -9,13 +14,19 @@ import { RateLimiter } from "../auth/ratelimit.js";
 import { clientOf } from "./clients.js";
 import { accessOf } from "./guest-access.js";
 import {
+	gonePage,
 	invitePage,
 	ownPage,
+	type PageApp,
 	signInPage,
 	signOutOfAllPage,
 } from "./guest-pages.js";
 import { GUEST_SCRIPT } from "./guest-script.js";
-import { GUEST_COOKIE, GUEST_SESSION_MS } from "./guest-sessions.js";
+import {
+	appSignIns,
+	GUEST_COOKIE,
+	GUEST_SESSION_MS,
+} from "./guest-sessions.js";
 import { type Page, renderPage } from "./pages.js";
 import { Pending, pendingCookie, TOKEN } from "./pending.js";
 import {
@@ -23,6 +34,7 @@ import {
 	cookieOf,
 	header,
 	isPageView,
+	one,
 	setCookie,
 	WAY_COOKIE,
 } from "./request.js";
@@ -81,6 +93,18 @@ const AWAY: Page = {
 	lines: ["Guests sign in from the home network or over Tailscale."],
 };
 
+/** When a passkey was last used, in the words of the guest's page. */
+function lastUsed(at: number | null, now: number): string {
+	if (at === null) return "Not used yet";
+	const day = (time: number) => {
+		const date = new Date(time);
+		return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+	};
+	const days = Math.round((day(now) - day(at)) / (24 * 60 * 60 * 1000));
+	if (days <= 0) return "Last used today";
+	return days === 1 ? "Last used yesterday" : `Last used ${days} days ago`;
+}
+
 const field = (body: unknown, name: string): unknown =>
 	(body as Record<string, unknown> | null | undefined)?.[name];
 const text = (body: unknown, name: string): string => {
@@ -117,34 +141,66 @@ export function registerGuestRoutes(
 			);
 		});
 
-	const appsOf = (personId: string) => {
+	/** The picture of an app as the page carries it; nothing where neod holds none. */
+	const pictureOf = (route: GatewayRoute): { picture?: string } => {
+		const found = state.pictureOf?.(route);
+		return found
+			? {
+					picture: `data:${found.mime};base64,${found.bytes.toString("base64")}`,
+				}
+			: {};
+	};
+
+	/** The guest's apps with the route of each. */
+	const appsOf = (personId: string): Array<[string, PageApp]> => {
 		const names = state.names();
 		if (!names) return [];
 		return accessOf(state.db, personId, state.routes()).flatMap((route) => {
 			const client =
 				route.auth === "login" ? clientOf(state.db, route.owner) : null;
-			return client
-				? [{ name: client.name, host: internalHost(route.label, names) }]
-				: [];
+			if (!client) return [];
+			const app = {
+				name: client.name,
+				host: internalHost(route.label, names),
+				...pictureOf(route),
+			};
+			return [[route.id, app] as [string, PageApp]];
 		});
 	};
 
 	page("/", (request) => {
 		const found = signedIn(request);
 		const person = found && state.guests.get(found.personId);
-		if (!person) return signInPage();
+		if (!found || !person) {
+			const out = one(request.query, "out");
+			return out === "here" || out === "everywhere"
+				? gonePage(out === "everywhere")
+				: signInPage();
+		}
+		const apps = new Map(appsOf(person.id));
+		const now = state.clock();
 		return ownPage({
 			name: person.displayName,
 			email: person.email,
-			apps: appsOf(person.id),
-			passkeys: state.guestPasskeys.list(person.id),
+			apps: [...apps.values()],
+			signedIn: appSignIns(state.db, now, person.id, found.id).flatMap(
+				({ grant, app }) => {
+					const at = apps.get(app);
+					return at ? [{ ...at, grant }] : [];
+				},
+			),
+			passkeys: state.guestPasskeys.list(person.id).map((key) => ({
+				id: key.id,
+				name: key.name,
+				used: lastUsed(key.lastUsedAt, now),
+			})),
 		});
 	});
 	// a page that only asks: signing out stays a button of this host's own script
 	page("/signout", (request) =>
 		signedIn(request) ? signOutOfAllPage() : signInPage(),
 	);
-	page("/invite", () => invitePage());
+	page("/invite", () => invitePage(state.loginHost() ?? ""));
 
 	app.get("/guest.js", async (request, reply) => {
 		if (!guestNetwork(networkOf(request)))
@@ -276,7 +332,7 @@ export function registerGuestRoutes(
 		const person = state.guests.get(invite.personId);
 		return reply.send({
 			name: person?.displayName ?? "",
-			apps: appsOf(invite.personId),
+			apps: appsOf(invite.personId).map(([, app]) => app),
 		});
 	});
 
@@ -367,6 +423,18 @@ export function registerGuestRoutes(
 			else state.guestSessions.end(found.id);
 		}
 		reply.header("set-cookie", clearCookie(GUEST_COOKIE));
+		return reply.send({ ok: true });
+	});
+
+	post("/guest/app-signout", (request, reply) => {
+		const found = signedIn(request);
+		if (!found) return reply.code(403).send({ error: "Sign in first." });
+		const grant = text(request.body, "grant");
+		// only what this browser signed in to
+		const here = appSignIns(state.db, state.clock(), found.personId, found.id);
+		if (!here.some((signIn) => signIn.grant === grant))
+			throw new NeoError("NOT_FOUND", "There is no such sign-in.");
+		state.guests.signOutApp(found.personId, grant, { ip: ipOf(request) });
 		return reply.send({ ok: true });
 	});
 

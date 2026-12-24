@@ -153,7 +153,11 @@ export function addStack(db: Db, id: string): void {
 /** `vaultKey: false`: a server without `secret.key`. */
 export async function createWorld(
 	cleanup: Array<() => unknown>,
-	options: { vaultKey?: boolean } = {},
+	options: {
+		vaultKey?: boolean;
+		/** The picture neod holds of an app, by its route's id. */
+		pictures?: Record<string, { bytes: Buffer; mime: string }>;
+	} = {},
 ) {
 	const db: Db = openDb(":memory:");
 	cleanup.push(() => db.$client.close());
@@ -281,6 +285,7 @@ export async function createWorld(
 			session: (cookie, at) => auth.validate(cookie, at),
 			network,
 			passKeys,
+			pictureOf: (route) => options.pictures?.[route.id] ?? null,
 		});
 		const listener = await createServiceAuthApp({
 			grants,

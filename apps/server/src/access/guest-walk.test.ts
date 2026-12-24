@@ -273,6 +273,7 @@ const SIGN_IN_ROUTES = new Map<string, "same" | "own">([
 	["POST /guest/signin", "own"],
 	["POST /guest/signout", "own"],
 	["POST /guest/passkey/remove", "own"],
+	["POST /guest/app-signout", "own"],
 ]);
 
 const cleanup: Array<() => unknown> = [];

@@ -705,6 +705,8 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 				const before = brought.length;
 				await page.goto(`${LOGIN}/invite#${secret}`);
 				await page.getByRole("button", { name: "Set up a passkey" }).click();
+				await page.getByRole("button", { name: "Create passkey" }).click();
+				await page.getByRole("link", { name: "Go to your page" }).click();
 				await page.waitForURL(`${LOGIN}/`);
 				await page.goto(`${IMMICH}/`);
 				expect(await who(page)).toEqual({

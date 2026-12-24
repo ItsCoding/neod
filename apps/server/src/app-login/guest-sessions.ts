@@ -145,8 +145,16 @@ export function createGuestSessions(
 	};
 }
 
-/** The apps a guest is signed in to now, one line per grant, for the owner's list. */
-export function appSignIns(db: Db, now: number, personId: string) {
+/**
+ * The apps a guest is signed in to now, one line per grant: for the owner's list, and with `sessionId` for the guest's own
+ * page, which shows what that one sign-in opened.
+ */
+export function appSignIns(
+	db: Db,
+	now: number,
+	personId: string,
+	sessionId?: string,
+) {
 	return db
 		.select({
 			grant: appGrant.id,
@@ -161,6 +169,9 @@ export function appSignIns(db: Db, now: number, personId: string) {
 			and(
 				eq(appGrant.personId, personId),
 				eq(appGrant.kind, "login"),
+				sessionId === undefined
+					? undefined
+					: eq(appGrant.guestSessionId, sessionId),
 				gt(appGrant.expiresAt, now),
 				gt(appSession.expiresAt, now),
 			),

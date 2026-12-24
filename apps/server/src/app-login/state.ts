@@ -52,6 +52,8 @@ export interface AppLoginDeps {
 	passKeys: PassKeys;
 	/** The running version, for the link to its source on the pages. */
 	version?: string;
+	/** The picture neod holds of an app, without waiting for one. */
+	pictureOf?: (route: GatewayRoute) => { bytes: Buffer; mime: string } | null;
 }
 
 /** A sign-in that an app's host started; its id is the `state` of the way. */

@@ -115,6 +115,19 @@ describe("DesktopIcons", () => {
 		expect(asked).toEqual(["/", "/i.png"]);
 	});
 
+	test("held answers at once with what there is, and looks in the background", async () => {
+		const icons = make();
+		expect(icons.held(routes[0] as GatewayRoute)).toBeNull();
+		await settle(icons);
+		expect(
+			icons.held(routes[0] as GatewayRoute)?.bytes.equals(png(64, 64)),
+		).toBe(true);
+		expect(asked).toEqual(["/", "/i.png"]);
+		expect(
+			icons.held({ ...route(), owner: { kind: "panel" } } as GatewayRoute),
+		).toBeNull();
+	});
+
 	test("get serves the bytes with their sniffed type and a content hash", async () => {
 		const icons = make();
 		const got = await icons.get(ID);

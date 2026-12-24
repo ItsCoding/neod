@@ -90,58 +90,86 @@ export const GUEST_SCRIPT = `"use strict";
 					response,
 					...(app ? { app } : {}),
 				});
-				if (done.state === "off") byId("ask").replaceChildren(byId("off").content.cloneNode(true));
-				else location.assign(done.next);
+				if (done.state !== "off") return location.assign(done.next);
+				const off = byId("off");
+				if (off && byId("ask")) byId("ask").replaceChildren(off.content.cloneNode(true));
+				else say("Your access is switched off. Ask the person who invited you.");
 			} catch (error) {
 				stopped(error);
 			}
 		});
 
-	for (const button of document.querySelectorAll("button[data-signout]"))
-		button.addEventListener("click", async () => {
-			try {
-				await post("/guest/signout", { everywhere: button.dataset.signout === "everywhere" });
-				location.assign("/");
-			} catch (error) {
-				stopped(error);
-			}
-		});
-	for (const button of document.querySelectorAll("button[data-remove]"))
-		button.addEventListener("click", async () => {
-			try {
-				await post("/guest/passkey/remove", { id: button.dataset.remove });
-				location.assign("/");
-			} catch (error) {
-				stopped(error);
-			}
-		});
+	const each = (selector, click) => {
+		for (const button of document.querySelectorAll(selector))
+			button.addEventListener("click", () => click(button).catch(stopped));
+	};
+	each("button[data-signout]", async (button) => {
+		const everywhere = button.dataset.signout === "everywhere";
+		await post("/guest/signout", { everywhere });
+		location.assign("/?out=" + (everywhere ? "everywhere" : "here"));
+	});
+	each("button[data-appout]", async (button) => {
+		await post("/guest/app-signout", { grant: button.dataset.appout });
+		location.assign("/");
+	});
+	each("button[data-remove]", async (button) => {
+		await post("/guest/passkey/remove", { id: button.dataset.remove });
+		location.assign("/");
+	});
+	// the questions before what cannot be taken back
+	each("button[data-open]", async (button) => byId(button.dataset.open).showModal());
+	each("button[data-close]", async (button) => button.closest("dialog").close());
 
-	const invite = byId("invite");
-	if (!invite) return;
+	const steps = document.querySelectorAll("section[data-step]");
+	if (!steps.length) return;
+	const show = (name) => {
+		say("");
+		for (const section of steps) section.hidden = section.dataset.step !== name;
+	};
+	/** The apps as tiles; "open": each leads to its app. */
+	const tiles = (box, apps, open) => {
+		for (const app of apps) {
+			const card = document.createElement(open ? "a" : "div");
+			card.className = "app";
+			if (open) card.href = "https://" + app.host + "/";
+			const tile = document.createElement("div");
+			tile.className = app.picture ? "tile pic" : "tile";
+			tile.setAttribute("aria-hidden", "true");
+			if (app.picture) {
+				const picture = document.createElement("img");
+				picture.src = app.picture;
+				picture.alt = "";
+				tile.appendChild(picture);
+			} else tile.textContent = (Array.from(app.name.trim())[0] || "").toUpperCase();
+			const name = document.createElement("span");
+			name.textContent = app.name;
+			card.append(tile, name);
+			box.appendChild(card);
+		}
+	};
 	// the secret stays in this page only: out of the address bar and the history at once
 	const secret = location.hash.slice(1);
 	history.replaceState(null, "", location.pathname);
-	const create = byId("create");
+	let apps = [];
+	let first = "";
 	const open = async () => {
 		if (!secret) return say("Open your invitation link again.");
 		const answer = await post("/guest/invite/open", { secret });
-		if (answer.closed === "used") {
-			byId("used").hidden = false;
-			return say("This link was used already. If you set up your passkey with it, sign in. If not, ask for a new link.");
-		}
-		if (answer.closed) return say("This link no longer works. Ask for a new one.");
+		if (answer.closed) return show(answer.closed === "used" ? "used" : "expired");
 		// said before anything is tried, so that the link stays unused
-		if (!window.PublicKeyCredential)
-			return say("This browser can't use passkeys. Open the same link in a current Safari, Chrome, Firefox or Edge. The link has not been used up.");
-		byId("hello").textContent = "Hello, " + answer.name;
-		const list = byId("apps");
-		for (const app of answer.apps) {
-			const item = document.createElement("li");
-			item.textContent = app.name + " (" + app.host + ")";
-			list.appendChild(item);
-		}
-		invite.hidden = false;
+		if (!window.PublicKeyCredential) return show("unsupported");
+		apps = answer.apps;
+		first = answer.name.trim().split(" ")[0];
+		tiles(byId("hello-apps"), apps, false);
+		byId("hello").textContent = "Hello " + first;
+		byId("invited").textContent =
+			"You are invited to use " + (apps.length > 1 ? "these apps" : apps.length ? "this app" : "apps") + " on a private server that runs neod.";
+		byId("passkey-name").value = first + "’s phone";
+		show("hello");
 	};
+	byId("next").addEventListener("click", () => show("passkey"));
+	byId("back").addEventListener("click", () => show("hello"));
+	const create = byId("create");
 	create.addEventListener("click", async () => {
 		say("");
 		create.disabled = true;
@@ -154,10 +182,21 @@ export const GUEST_SCRIPT = `"use strict";
 				name: byId("passkey-name").value.trim() || "Passkey",
 				response,
 			});
-			location.assign("/");
+			byId("done").textContent = "You’re all set, " + first;
+			byId(apps.length ? "some" : "none").hidden = false;
+			tiles(byId("done-apps"), apps, true);
+			show("done");
 		} catch (error) {
 			create.disabled = false;
 			stopped(error);
+		}
+	});
+	byId("copy").addEventListener("click", async () => {
+		try {
+			await navigator.clipboard.writeText(location.origin + location.pathname + "#" + secret);
+			say("Copied");
+		} catch {
+			say("The link could not be copied. Copy it from where you got it.");
 		}
 	});
 	open().catch(stopped);
