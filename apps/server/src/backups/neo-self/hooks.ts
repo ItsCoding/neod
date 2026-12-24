@@ -14,6 +14,7 @@ import {
 import type { Database } from "better-sqlite3";
 import { backupDatabaseCopy } from "../../autoupdate/db-copy.js";
 import type { JobService } from "../../jobs/service.js";
+import { pointRun } from "../cleanup.js";
 import { stampOf } from "../docker/service.js";
 import type { NeoBackupHooks } from "../items/drivers/neo.js";
 import type { ResticPort } from "../items/restic-port.js";
@@ -90,6 +91,7 @@ export function createNeoSelfHooks(d: NeoSelfHooksDeps): NeoBackupHooks {
 					staged,
 					sources,
 					retention: d.retention(),
+					zone: d.zone(),
 					trigger,
 				});
 				d.ledger.start({
@@ -116,6 +118,7 @@ export function createNeoSelfHooks(d: NeoSelfHooksDeps): NeoBackupHooks {
 				verifiedAt: null,
 				snapshotId: s.id,
 				folder: null,
+				...pointRun(s.tags),
 			}));
 		},
 

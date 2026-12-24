@@ -36,6 +36,8 @@ import {
 	type FilesRestorePlan,
 	type FilesRestorePlanInput,
 	type FilesStatus,
+	hideUserinfo,
+	mapRiskValue,
 	NeoError,
 	ONESHOT_LABEL,
 	type PathEntry,
@@ -60,6 +62,12 @@ import { newJobId } from "../jobs/service.js";
 import { OpQueue } from "../ops/queue.js";
 import { defaultLabel } from "../publishing/routes.js";
 import type { SecretStore } from "../secrets/store.js";
+import {
+	frozenModel,
+	modelKeys,
+	notAllowed,
+	revisionModel,
+} from "./allowed.js";
 import {
 	type AnalyzeContext,
 	analyzeCompose,
@@ -110,12 +118,22 @@ import {
 	DIRECTORY_ROOTS,
 } from "./paths.js";
 import {
-	acknowledgeable,
 	DEFAULT_POLICY,
+	type Footprint,
 	homeRefsOf,
 	inStackFolder,
+	type PanelMount,
 	type Policy,
+	type RiskFlag,
+	riskKey,
 } from "./risk.js";
+import {
+	borrowedBy,
+	NOT_BACK,
+	undoRollback,
+	withNotBack,
+} from "./rollback-files.js";
+import { type Seal, serverSeal } from "./seal.js";
 import type { StorageGates } from "./storage-gate.js";
 import {
 	type RevisionRow,
@@ -332,6 +350,7 @@ export class StackService {
 			jobs: opts.jobs,
 			clock: opts.clock,
 			layoutOf: (row) => this.layoutOf(row),
+			putBackRollback: (row) => this.putBackRollback(row),
 			composeText: (row) => this.composeText(row),
 			busy: (name) => this.busyByName().get(name),
 			nasMounts: async () =>
@@ -372,9 +391,9 @@ export class StackService {
 				trigger: "create",
 				acknowledge: ticks?.acknowledge ?? [],
 				...(ticks ? { reviewed: ticks.riskKeys } : {}),
-				// a git stack's compose file is first seen inside this job: what needs the owner waits for them, as on any
-				// later deploy of it, instead of failing for a tick nobody could have given yet
-				...(row.source.kind === "git" ? { gateDetails: true } : {}),
+				// the compose file of a git or folder stack is not one the owner ticked: what needs them waits for them,
+				// as on any later deploy, instead of failing for a tick nobody could have given yet
+				...(row.source.kind === "inline" ? {} : { gateDetails: true }),
 			});
 			return started.jobId;
 		};
@@ -525,9 +544,47 @@ export class StackService {
 		}
 	}
 
+	/**
+	 * I-8: a rollback whose job ended before its containers were made leaves nothing of it in the folder. The job does
+	 * this itself; this is for the one that was killed, or cut off by a restart. A stack with a job running is its job's.
+	 */
+	async putBackRollback(row: StackRow): Promise<void> {
+		try {
+			if (
+				row.source.kind !== "inline" ||
+				isElsewhere(row) ||
+				this.busyByName().has(row.name)
+			)
+				return;
+			const layout = this.layoutOf(row);
+			const rev = borrowedBy(layout);
+			if (rev === null) return;
+			const told = await undoRollback({
+				files: this.files,
+				id: row.id,
+				name: row.name,
+				layout,
+				docker: this.opts.docker,
+				log: () => {},
+			});
+			if (told === null) return;
+			this.opts.onError?.(new Error(`${row.name}: ${told}`));
+			// where the owner looks: at the rollback itself, once however often it was tried
+			const note = this.store.revision(row.id, rev)?.note ?? "";
+			if (!note.includes(NOT_BACK))
+				this.store.updateRevision(row.id, rev, {
+					note: note === "" ? told : withNotBack(note, told, 500),
+				});
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
+	}
+
 	async start(): Promise<void> {
 		this.stopped = false;
+		this.store.scrubStoredKeys();
 		this.recoverStates();
+		for (const row of this.store.list()) await this.putBackRollback(row);
 		if (this.opts.seedMock && seedMockStacks(this))
 			await stopSeededStoppedStacks(this.opts.docker);
 		this.unwatch = this.opts.docker.watch((event) => this.onDockerEvent(event));
@@ -902,6 +959,25 @@ export class StackService {
 		return out;
 	}
 
+	/**
+	 * What waits, as the browser gets it. The store hides what a key of an older neod spells by its place in the key; a
+	 * secret variable's value can stand anywhere in one.
+	 */
+	private shownApproval(
+		row: StackRow,
+		approval: NonNullable<StackRow["approval"]>,
+	): NonNullable<StackRow["approval"]> {
+		const seal = serverSeal(this.opts.secrets, this.env.secretValues(row));
+		// the value alone: a code or a service name is never a secret, and hidden it is another setting
+		const hidden = (key: string) =>
+			mapRiskValue(key, (_code, value) => seal.hide(value));
+		return {
+			...approval,
+			details: approval.details.map(hidden),
+			...(approval.allowed ? { allowed: approval.allowed.map(hidden) } : {}),
+		};
+	}
+
 	async list(): Promise<Stack[]> {
 		return this.views(
 			this.store.list().sort((a, b) => a.name.localeCompare(b.name)),
@@ -950,7 +1026,7 @@ export class StackService {
 					? true
 					: deployed.composeSha256 !== sha256Hex(text),
 			envDirty: this.env.dirty(row),
-			approval: row.approval,
+			approval: row.approval && this.shownApproval(row, row.approval),
 			services,
 			containerList: containers.map(
 				(c): Container => ({
@@ -1169,7 +1245,7 @@ export class StackService {
 	) => Promise<void> | void;
 	/**
 	 * The first deploy of a new stack (a job). The ticks of the wizard's Review step go with a pasted file; what they do
-	 * not cover, and any risk of a git stack, waits for the owner. Without ticks a risky file or folder fails there.
+	 * not cover, and any risk of a git or folder stack, waits for the owner. Without ticks a risky file fails there.
 	 */
 	startCreateDeploy?: (
 		row: StackRow,
@@ -1216,6 +1292,9 @@ export class StackService {
 		return {
 			text,
 			sha256: sha256Hex(text),
+			readKey: this.opts.secrets.available
+				? this.opts.secrets.mac("neo-compose-read:v1", text)
+				: null,
 			deployedSha256: deployed?.composeSha256 ?? null,
 			deployedText: deployed?.composeText ?? null,
 			readOnly: row.source.kind !== "inline",
@@ -1405,9 +1484,27 @@ export class StackService {
 			const written = far
 				? asIssues(boxWrittenRules(directory, input.text))
 				: [];
+			// what a key is made with, and what no sentence of this check may hold
+			// (a new stack's secrets are those it will get: its keys then read as its deploy's)
+			const seal = serverSeal(
+				this.opts.secrets,
+				row
+					? this.env.secretValues(row)
+					: (o.env ?? []).flatMap((e) =>
+							e.kind === "secret" ? [e.value] : [],
+						),
+			);
 			const unreadable = (error: unknown): ComposeCheck => {
 				const check = failedCheck(error);
-				return written.length > 0 ? { ...check, issues: written } : check;
+				return written.length > 0
+					? { ...check, issues: written }
+					: {
+							...check,
+							issues: check.issues.map((i) => ({
+								...i,
+								message: seal.hide(hideUserinfo(i.message)),
+							})),
+						};
 			};
 			const compose = this.opts.docker.compose;
 			let raw: Awaited<ReturnType<typeof compose.config>>["model"] | undefined;
@@ -1470,8 +1567,20 @@ export class StackService {
 					: await externalInventory(interpolated.model, this.opts.docker).catch(
 							() => undefined,
 						),
+				seal,
 			});
-			const { flags: _flags, ...found } = result;
+			const { flags, ...found } = result;
+			const allowed = row
+				? await this.allowedOf(row, flags, {
+						work,
+						directory,
+						root: projectRoot ?? directory,
+						home: home?.folder,
+						others,
+						panel,
+						seal,
+					})
+				: undefined;
 			const refusals = far
 				? asIssues(
 						boxStackRules(interpolated.model, directory, {
@@ -1484,6 +1593,7 @@ export class StackService {
 				...found,
 				ok: found.ok && refusals.length === 0,
 				issues: [...refusals, ...found.issues],
+				...(allowed ? { allowed } : {}),
 				// a new file is checked in a private folder: its keys name the stack's own folder by a word, so that the
 				// deploy can compare the ticks of the wizard's Review step with what it finds
 				...(!row && source.kind === "inline"
@@ -1507,6 +1617,73 @@ export class StackService {
 		} finally {
 			rmSync(work, { recursive: true, force: true });
 		}
+	}
+
+	/**
+	 * Which of the flags of a check of `row` its deployed revision was allowed already (the editor's check shows them
+	 * without a tick). The same rule as the deploy's.
+	 */
+	private async allowedOf(
+		row: StackRow,
+		flags: RiskFlag[],
+		o: {
+			work: string;
+			/** Where the check resolved relative paths, and the folder they must stay in. */
+			directory: string;
+			root: string;
+			home: string | undefined;
+			others: Footprint[];
+			panel: PanelMount[];
+			seal: Seal;
+		},
+	): Promise<string[] | undefined> {
+		const deployed =
+			row.deployedRev === null
+				? null
+				: this.store.revision(row.id, row.deployedRev);
+		if (!deployed) return undefined;
+		const far = isElsewhere(row);
+		// the check of a stack on another box runs in a private folder: its own folder is named by a word on both sides
+		const folder = this.layoutOf(row).projectDir;
+		const here = (key: string) =>
+			far ? (inStackFolder([key], o.directory)[0] as string) : key;
+		const there = (keys: string[]) =>
+			far ? inStackFolder(keys, folder) : keys;
+		const judged = flags
+			.filter((f) => f.code !== "published_ports")
+			.map((f) => ({ ...f, detail: here(f.detail) }));
+		const policy = this.opts.policy ?? DEFAULT_POLICY;
+		const asked = await notAllowed(judged, there(deployed.riskKeys), async () =>
+			there(
+				await modelKeys(
+					far
+						? await revisionModel({
+								row,
+								revision: deployed,
+								compose: this.opts.docker.compose,
+								env: this.env,
+								work: join(o.work, "running"),
+								folder,
+							})
+						: frozenModel(this.layoutOf(row)),
+					{
+						docker: this.opts.docker,
+						dirs: far
+							? { root: folder, base: folder }
+							: { root: o.root, base: o.directory },
+						policy: { ...policy, ...(o.home ? { home: o.home } : {}) },
+						others: o.others,
+						panel: o.panel,
+						seal: o.seal,
+					},
+				),
+			),
+		);
+		return flags
+			.filter((f) => f.code !== "published_ports")
+			.flatMap((f, i) =>
+				asked.includes(riskKey(judged[i] as RiskFlag)) ? [] : [riskKey(f)],
+			);
 	}
 
 	/** The env files `validate` interpolates with, in its private folder: plain values, and secrets when the key is loaded. */
@@ -1901,6 +2078,7 @@ export class StackService {
 				return this.deployer.start(row, {
 					trigger: "manual",
 					acknowledge: input.acknowledge,
+					...(input.shown ? { shown: input.shown } : {}),
 					...(input.message ? { message: input.message } : {}),
 					// G1-2 I-8: a git stack fetches its head in the job, a commit the owner has not seen. Whatever that
 					// commit adds beyond what is deployed waits for the owner's approval of that commit (the token),
@@ -1925,10 +2103,10 @@ export class StackService {
 						"NOT_FOUND",
 						`The stack ${input.name} has no revision ${input.rev}`,
 					);
-				// What the owner acknowledged for that revision is acknowledged again; anything else is a new risk.
+				// What the owner allowed for that revision is allowed again; anything else waits for them.
 				return this.deployer.start(row, {
 					trigger: "rollback",
-					acknowledge: acknowledgeable(target.risks),
+					acknowledge: [],
 					fromRev: input.rev,
 				});
 			},
@@ -1951,11 +2129,13 @@ export class StackService {
 						"CONFLICT",
 						"A different revision is waiting for approval now; look at it first",
 					);
+				const again = row.approval.again;
 				return this.deployer.start(row, {
-					trigger: "approval",
+					trigger: again?.rollback ? "rollback" : "approval",
 					acknowledge: input.acknowledge,
 					commit: row.approval.commit,
 					approvalToken: row.approval.token,
+					...(again ? { fromRev: again.fromRev } : {}),
 				});
 			},
 		);

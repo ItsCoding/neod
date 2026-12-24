@@ -233,12 +233,14 @@ async function* take(
 /** Runs a write and tells box 1 how it went, on the line after the bytes. */
 async function answerWrite(
 	output: NodeJS.WritableStream,
-	work: () => Promise<void>,
+	work: () => Promise<unknown>,
 ): Promise<void> {
 	let done: VmWriteDone;
 	try {
-		await work();
-		done = { done: true };
+		// (a firmware write may answer that it set older files aside: box 1 says so in its log)
+		const kept = ((await work()) as { kept?: unknown } | null | undefined)
+			?.kept;
+		done = { done: true, ...(typeof kept === "string" ? { kept } : {}) };
 	} catch (error) {
 		done = { failed: errorOf(error) };
 	}
@@ -369,8 +371,11 @@ export function createVmHandlers(
 			);
 			return null;
 		},
-		"vm.delete": async ({ name, deleteDisks }) => {
-			await driver().deleteMachine(name, { deleteDisks });
+		"vm.delete": async ({ name, deleteDisks, onlyOff }) => {
+			await driver().deleteMachine(name, {
+				deleteDisks,
+				...(onlyOff ? { onlyOff } : {}),
+			});
 			return null;
 		},
 		"vm.dumpxml": async ({ name }) => ({ xml: await driver().dumpXml(name) }),
@@ -615,7 +620,7 @@ export function createVmHandlers(
 										})),
 									}),
 						};
-						await helper.call(
+						return await helper.call(
 							"vm.firmware.write",
 							{ name, uuid, step: "stage", ...files },
 							{ signal: ctx.signal },

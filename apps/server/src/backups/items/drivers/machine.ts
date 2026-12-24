@@ -126,7 +126,7 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 
 		runs(q) {
 			const rows = q.itemId
-				? backups.store.byMachine(uuidOf(q.itemId), 500)
+				? backups.store.byMachine(uuidOf(q.itemId), Math.max(500, q.limit))
 				: backups.store.all(500);
 			return filter(rows.map(runOf), q);
 		},
@@ -134,6 +134,8 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 		// the snapshots of a machine's backups carry `vm:<uuid>`; its retention runs after the backup, on its own
 		spaceTag: (itemId) => vmTag(uuidOf(itemId)),
 		spaceReady: () => backups.pruned(),
+		isBeingRemoved: (runId) => backups.isBeingRemoved(runId),
+		outOfReach: (itemId) => backups.outOfReach(uuidOf(itemId)),
 		setRunKept(runId, bytes) {
 			backups.store.update(runId, { keptBytes: bytes });
 		},

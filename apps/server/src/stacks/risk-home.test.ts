@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ComposeModel } from "@neo/host";
+import { riskDetail } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { DEFAULT_POLICY, homeRefsOf, type Policy, riskFlags } from "./risk.js";
 
@@ -28,7 +29,7 @@ describe("a bind below the login user's home folder", () => {
 				code: "bind_outside_roots",
 				service: "web",
 				message: `uses your home folder: ${HOME}/Pictures`,
-				detail: `${HOME}/Pictures`,
+				detail: riskDetail(`${HOME}/Pictures`, { level: "write" }),
 			},
 		]);
 	});
@@ -53,9 +54,9 @@ describe("a bind below the login user's home folder", () => {
 			},
 		};
 		expect(outside(model).map((f) => `${f.service} ${f.detail}`)).toEqual([
-			`a ${HOME}/Pictures`,
-			`a ${HOME}/Documents`,
-			`b ${HOME}/Pictures`,
+			`a ${riskDetail(`${HOME}/Pictures`, { level: "write" })}`,
+			`a ${riskDetail(`${HOME}/Documents`, { level: "read" })}`,
+			`b ${riskDetail(`${HOME}/Pictures`, { level: "write" })}`,
 		]);
 	});
 

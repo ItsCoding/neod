@@ -15,6 +15,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import {
 	type ContainerRecord,
 	createMockVmApt,
+	helperOn,
 	linkGuest,
 	type MockRemote,
 } from "@neo/host";
@@ -76,6 +77,7 @@ import { createAssistant } from "./assistant/wiring.js";
 import { writeAudit } from "./auth/audit.js";
 import { RateLimiter } from "./auth/ratelimit.js";
 import { type Session, withoutPlainCookies } from "./auth/sessions.js";
+import { safetyBackups } from "./autoupdate/vm-safety-backups.js";
 import { createAutoUpdate } from "./autoupdate/wiring.js";
 import { logBackgroundFailure } from "./background-failure.js";
 import { attachBrowse } from "./backups/browse/index.js";
@@ -97,7 +99,6 @@ import { wireICloud } from "./backups/icloud/wiring.js";
 import { attachItemsNotify } from "./backups/items/notify.js";
 import { wireBackupItems } from "./backups/items/wiring.js";
 import { attachNeoSelfBackup } from "./backups/neo-self/index.js";
-import { startRestore } from "./backups/restore.js";
 import { BackupScheduler, dueSoonUser } from "./backups/scheduler.js";
 import { wireBackupServers } from "./backups/servers/wiring.js";
 import { takeoutAttention } from "./backups/takeout/attention.js";
@@ -217,6 +218,7 @@ import { createLan } from "./lan/wire.js";
 import { restoreCreateClaims } from "./machines/create-claims.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
+import { keepFirmware } from "./machines/firmware-kept.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
 import { MachineRuntime } from "./machines/runtime.js";
@@ -2591,30 +2593,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 														: deps.host.vm,
 													...(backups
 														? {
-																backups: {
-																	hasTarget: (m: { id: string }) =>
-																		backups.store.settings(m.id).schedule
-																			?.target != null,
-																	run: (input: { name: string }) =>
-																		backups.run({ name: input.name }),
-																	restoreOver: async (
-																		backupId: string,
-																		name: string,
-																	) => {
-																		const started = await startRestore(
-																			backups,
-																			{
-																				backupId,
-																				mode: "overwrite",
-																				confirmName: name,
-																				firmware: "restore",
-																				safetySnapshot: false,
-																				opId: randomUUID(),
-																			},
-																		);
-																		return { jobId: started.jobId };
-																	},
-																},
+																backups: safetyBackups(backups),
 															}
 														: {}),
 													dataKey: deps.dataKey ?? null,
@@ -2955,6 +2934,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		boxName: (id) => boxStore.get(id)?.name,
 		isKept: (box, pool, volume) =>
 			machines?.originals.isKept(box, pool, volume) ?? false,
+		keepFirmware: (box, name, uuid) =>
+			keepFirmware(helperOn(deps.host.vm, deps.host.helper, box), uuid, [name]),
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));

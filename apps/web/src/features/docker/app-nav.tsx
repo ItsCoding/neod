@@ -26,7 +26,7 @@ const byName = (a: { name: string }, b: { name: string }) =>
 function useCounts(): Readonly<Record<string, number>> {
 	const { stacks, status } = useStacks();
 	const containers = useContainers().data;
-	const images = useImages().data;
+	const images = useImages({ everywhere: true }).data;
 	const volumes = useVolumes().data;
 	const networks = useNetworks().data;
 	const counts: Record<string, number> = {};

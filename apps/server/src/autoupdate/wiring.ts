@@ -332,7 +332,7 @@ export function registerVm(
 		helper: o.helper,
 		backups: safetyOptions.backups ?? {
 			hasTarget: () => false,
-			run: async () => {
+			runBeforeUpdate: async () => {
 				throw new Error("VM backups are not enabled on this host");
 			},
 			restoreOver: async () => {

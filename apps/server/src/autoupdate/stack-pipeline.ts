@@ -37,7 +37,10 @@ export interface StackPipelineDeps {
 		find(id: string): Promise<PipelineStack | null>;
 		/** Redeploys the deployed revision; throws CONFLICT when the stack is busy. */
 		deployImageUpdate(name: string): Promise<{ jobId: string; rev: number }>;
-		rollback(name: string, rev: number): Promise<{ jobId: string }>;
+		rollback(
+			name: string,
+			rev: number,
+		): Promise<{ jobId: string; rev: number }>;
 		action(name: string, action: "stop" | "start"): Promise<{ jobId: string }>;
 		revision(name: string, rev: number): { result: string } | null;
 	};
@@ -633,9 +636,14 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 					// An image build the owner started meanwhile may have moved the tag again: put it back right before the deploy.
 					if (pinState.pins.length > 0)
 						await d.localImages.restore(pinState.pins);
-					const { jobId } = await d.stacks.rollback(name, previousRev);
-					s.job(jobId);
-					await waitOk(jobId, DEPLOY_MS, "The rollback deploy");
+					const started = await d.stacks.rollback(name, previousRev);
+					s.job(started.jobId);
+					await waitOk(started.jobId, DEPLOY_MS, "The rollback deploy");
+					// a job that stopped for the owner ends well, and started nothing
+					if (d.stacks.revision(name, started.rev)?.result === "needs-approval")
+						throw new Error(
+							"it waits for your approval on the stack's page: it asks for what was not allowed yet",
+						);
 				});
 				await rec.step("Rollback: watch", async (s) => {
 					const health = await d.watch(name, signal, oneShot);

@@ -42,6 +42,7 @@ import type { SecretStore } from "../../secrets/store.js";
 import { isInside, type StackLayout } from "../../stacks/layout.js";
 import type { StackRow } from "../../stacks/store.js";
 import type { StorageService } from "../../storage/service.js";
+import { keptByChoice, removeNotesOfSnapshots, runOfTags } from "../cleanup.js";
 import { type DumpFailed, parseDumpFailures } from "../dumps/dump.js";
 import type { DumpRestoreParams } from "../dumps/jobs.js";
 import { dumpTag } from "../dumps/scripts.js";
@@ -52,6 +53,7 @@ import {
 } from "../dumps/service.js";
 import type { DumpTransport } from "../dumps/transport.js";
 import { ItemStore, ownScheduleOf } from "../items/store.js";
+import { BackupNotes } from "../notes.js";
 import type { SubjectKind } from "../scheduler.js";
 import { copyRoomProblem, type SpaceDeps } from "../space.js";
 import { lastPlanned, nextPlanned, zonedParts } from "../time.js";
@@ -1442,13 +1444,21 @@ export class DockerBackupService {
 		]);
 		const keep = (id: string) =>
 			keepSnapshotIds.some((k) => k === id || id.startsWith(k));
+		// one the owner asked to keep stays; notes that cannot be read throw, and nothing is forgotten
+		const chosen = keptByChoice(this.d.db, listed, this.d.clock());
 		const drop = listed
-			.filter((snap) => snap.tags.includes(PRE_UPDATE_TAG) && !keep(snap.id))
+			.filter(
+				(snap) =>
+					snap.tags.includes(PRE_UPDATE_TAG) &&
+					!keep(snap.id) &&
+					!chosen.has(snap.id),
+			)
 			.map((snap) => snap.id);
 		if (drop.length === 0) return 0;
 		const gone = await resticRun(setup, ["forget", ...drop]);
 		if (gone.code !== 0)
 			throw new NeoError("UNAVAILABLE", resticFailure(gone.lines, gone.code));
+		removeNotesOfSnapshots(this.d.db, drop);
 		this.onForgot?.(row.id);
 		return drop.length;
 	}
@@ -2126,5 +2136,17 @@ export class DockerBackupService {
 		);
 		if (out.code !== 0)
 			throw new NeoError("UNAVAILABLE", resticFailure(out.lines, out.code));
+		// the full ids of what was named
+		const forgotten = mine.filter((s) =>
+			wanted.some((id) => s.id.startsWith(id) || id.startsWith(s.id)),
+		);
+		removeNotesOfSnapshots(
+			this.d.db,
+			forgotten.map((s) => s.id),
+		);
+		// the row of a failed run stores no snapshot id: its note goes by the run tag
+		new BackupNotes(this.d.db).remove(
+			forgotten.flatMap((s) => runOfTags(s.tags) ?? []),
+		);
 	}
 }

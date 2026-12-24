@@ -132,8 +132,8 @@ the worst result is a few names and sizes of another place in the picture. No fi
 
 **`/home` and `/root` are counted.** The helper's unit has `ProtectHome=read-only`, so it can read them (and still write nothing
 there). The sandbox binds them, and the folders the helper may write to (`/etc/systemd/system`, `/var/lib/libvirt/qemu/nvram`,
-`/var/lib/libvirt/swtpm`, `/var/lib/neo-update`, `/var/lib/neo-apt`), onto themselves; the walk recognises such a mount (same
-device, same folder inside it) and goes into it.
+`/var/lib/libvirt/swtpm`, `/var/lib/libvirt/neo-firmware`, `/var/lib/neo-update`,
+`/var/lib/neo-apt`), onto themselves; the walk recognises such a mount (same device, same folder inside it) and goes into it.
 
 **Not everything on the disk is counted.** `/tmp` and `/var/tmp` are replaced by private folders of the helper
 (`PrivateTmp`), so they are not seen; and any other mount point below the root is skipped (another disk, a btrfs subvolume that

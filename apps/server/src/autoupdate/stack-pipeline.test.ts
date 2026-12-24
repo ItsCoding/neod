@@ -69,6 +69,8 @@ interface Opts {
 	endThrows?: Error;
 	/** The compose services that had finished with exit code 0 before the update. */
 	oneShots?: string[];
+	/** How the rollback's revision ends. */
+	rollbackResult?: string;
 }
 
 function rig(o: Opts = {}) {
@@ -142,14 +144,16 @@ function rig(o: Opts = {}) {
 			},
 			rollback: async (_name, rev) => {
 				calls.push(`rollback ${rev}`);
-				return { jobId: "jrollback001" };
+				return { jobId: "jrollback001", rev: 5 };
 			},
 			action: async (_name, action) => {
 				calls.push(`action ${action}`);
 				n += 1;
 				return { jobId: `jaction${String(n).padStart(5, "0")}` };
 			},
-			revision: () => ({ result: o.deployResult ?? "succeeded" }),
+			revision: (_name, rev) => ({
+				result: (rev === 5 ? o.rollbackResult : o.deployResult) ?? "succeeded",
+			}),
 		},
 		images: {
 			check: async (ref) => {
@@ -539,6 +543,17 @@ describe("stack pipeline", () => {
 			"watch",
 		]);
 		expect(r.calls).not.toContain("forget");
+	});
+
+	test("a rollback that waits for the owner's approval did not roll back", async () => {
+		const r = rig({
+			watches: [{ healthy: false, reason: "web-1 restarted" }],
+			rollbackResult: "needs-approval",
+		});
+		const out = await r.run();
+		expect(out).toMatchObject({ outcome: "failed", level: "error" });
+		expect(out.hold).toContain("waits for your approval");
+		expect(r.calls.filter((c) => c === "watch")).toHaveLength(1);
 	});
 
 	test("a rollback that is unhealthy is failed with level error", async () => {

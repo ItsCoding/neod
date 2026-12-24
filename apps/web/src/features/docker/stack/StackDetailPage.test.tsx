@@ -1,3 +1,4 @@
+import { riskDetail } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -267,12 +268,14 @@ describe("StackDetailPage", () => {
 				risks: ["privileged"],
 				details: ["privileged|app|true"],
 				token: "tok-1",
+				note: "The files could not be put back.",
 				at: Date.now(),
 			},
 		});
 		const user = userEvent.setup();
 		renderPage("jellyfin");
 		expect(await screen.findByText("Needs your approval")).toBeTruthy();
+		expect(screen.getByText(/The files could not be put back\./)).toBeTruthy();
 		await user.click(screen.getByRole("button", { name: "Review and deploy" }));
 		const approve = await screen.findByRole("button", {
 			name: "Approve and deploy",
@@ -341,6 +344,36 @@ describe("StackDetailPage", () => {
 		).toBe(
 			"Commit e81b7c4 asks for: Uses the host network. neod did not deploy it.",
 		);
+	});
+
+	it("lists what is allowed already beside the ticks, without one", async () => {
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			approval: {
+				commit: null,
+				risks: ["bind_outside_roots"],
+				details: [
+					riskDetail("bind_outside_roots|app|/opt/tapes", { level: "write" }),
+				],
+				allowed: ["privileged|app|true"],
+				token: "tok-1",
+				at: Date.now(),
+			},
+		});
+		const user = userEvent.setup();
+		renderPage("jellyfin");
+		await user.click(
+			await screen.findByRole("button", { name: "Review and deploy" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			within(dialog).getByText("app: /opt/tapes (can write)"),
+		).toBeTruthy();
+		const list = within(dialog).getByRole("list", {
+			name: "Already allowed for this stack",
+		});
+		expect(within(list).getByText("app: Runs privileged")).toBeTruthy();
+		expect(within(dialog).getAllByRole("checkbox")).toHaveLength(1);
 	});
 
 	it("a flag of the whole compose file is not listed as a service called (project)", async () => {

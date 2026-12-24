@@ -80,7 +80,7 @@ export function createBoxHelper(connection: BoxHelperConnection): HelperClient {
 	async function stageFirmware(
 		args: HelperArgs<"vm.firmware.write">,
 		signal: AbortSignal | undefined,
-	): Promise<void> {
+	): Promise<{ kept?: string }> {
 		const nvram =
 			args.nvram === undefined ? null : Buffer.from(args.nvram, "base64");
 		const tpm = args.tpm?.map((f) => ({
@@ -110,7 +110,7 @@ export function createBoxHelper(connection: BoxHelperConnection): HelperClient {
 			{ signal },
 		);
 		try {
-			await sendBytes(stream, Readable.from(parts), total, signal);
+			return await sendBytes(stream, Readable.from(parts), total, signal);
 		} finally {
 			stream.destroy();
 		}
@@ -142,8 +142,8 @@ export function createBoxHelper(connection: BoxHelperConnection): HelperClient {
 			if (op === "vm.firmware.write") {
 				const write = FirmwareWriteArgs.parse(parsed.data);
 				if (write.step === "stage") {
-					await stageFirmware(write, opts?.signal);
-					return { ok: true } as HelperResult<O>;
+					const done = await stageFirmware(write, opts?.signal);
+					return { ok: true, ...done } as HelperResult<O>;
 				}
 			}
 			const answer = await connection.call(

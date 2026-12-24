@@ -3159,20 +3159,6 @@
 	margin: 0;
 	min-width: 0;
 }
-.mch-offline {
-	display: grid;
-	gap: 10px;
-	margin-bottom: 14px;
-}
-.mch-tbl tr[data-off] td {
-	background: color-mix(in srgb, var(--surface-2) 55%, transparent);
-}
-.mch-tbl tr[data-off] .name-2,
-.mch-tbl tr[data-off] .tile,
-.mch-tbl tr[data-off] .bx-chip,
-.mch-tbl tr[data-off] .mono {
-	opacity: 0.55;
-}
 .mch-mcard.is-off .tile,
 .mch-mcard.is-off .name-2,
 .mch-mcard.is-off .mch-mc-stats {

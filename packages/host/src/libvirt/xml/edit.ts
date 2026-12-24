@@ -386,6 +386,9 @@ function editable(domain: El): EditableDomain {
 				arch,
 				secure && arch === "x86_64",
 			).vars;
+			// the stock templates are qcow2, whatever the one before was
+			if (nvram.attrs.templateFormat !== undefined)
+				nvram.attrs.templateFormat = "qcow2";
 		},
 	};
 }

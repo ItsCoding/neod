@@ -46,6 +46,7 @@ After=media-neo.mount
 #   - the two libvirt folders for a restored machine's firmware state (nvram, swtpm) are writable too. They are made by
 #     install stage 65 before the helper ever runs: a path with a leading "-" that does not exist when the service
 #     starts stays read-only for that process even after it appears (a helper that started first failed with EROFS).
+#     The same goes for /var/lib/libvirt/neo-firmware, where the helper keeps what a step removes or replaces of those files.
 #   - Settings > Updates (apt.check, apt.upgrade, apt.security.set, apt.status, apt.log, system.reboot): the helper does NOT
 #     run apt-get, it cannot in this sandbox. It starts one of five fixed units (neo-apt-*.service, stage 69) with
 #     `systemctl restart --no-block`, reads their state with `systemctl show` and the end of their log (read-only, from
@@ -188,7 +189,7 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER 
 AmbientCapabilities=
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/neo-update -/var/lib/neo-apt -/var/lib/neo-hwcheck -/etc/neo/ssh
+ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/libvirt/neo-firmware -/var/lib/neo-update -/var/lib/neo-apt -/var/lib/neo-hwcheck -/etc/neo/ssh
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes

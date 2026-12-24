@@ -57,16 +57,6 @@ export const OriginalDeleteInput = z.strictObject({
 export type OriginalDeleteInput = z.infer<typeof OriginalDeleteInput>;
 
 /**
- * The dialog "Settle this move" is not approved by the owner yet: Home has no button for it and no text tells the owner to settle.
- * Set to true to bring the button and its words back.
- */
-export const SETTLE_APPROVED: boolean = false;
-
-/** What is said instead of "settle it": neod is still at it, and nothing is lost by waiting. */
-export const MOVE_RETRIES =
-	"neod tries again every 5 minutes and when both boxes answer. Nothing is deleted.";
-
-/**
  * "Settle this move": a move that cannot finish by itself. `lost` says a box that is offline is gone for good (neod then does not wait
  * for it). The plan is read first (nothing changes); the action is critical and deletes nothing.
  */
@@ -78,12 +68,13 @@ export type MoveSettleInput = z.infer<typeof MoveSettleInput>;
 
 /**
  * What settling may do: `forget` the move, `define-original` again, `keep-copy` (close the move), `forget-known` (what a box that is gone
- * for good last listed), or `keep:<box>` (a machine defined on two boxes: keep the one on that box, remove the other's definition).
+ * for good last listed), `call-off` (a going back or a deletion of the original that was not done: it is not asked for any more), or
+ * `keep:<box>` (a machine defined on two boxes: keep the one on that box, remove the other's definition).
  */
 export const SettleChoiceId = z
 	.string()
 	.regex(
-		/^(?:forget|define-original|keep-copy|forget-known|keep:(?:local|box-[0-9a-f]{8}))$/,
+		/^(?:forget|define-original|keep-copy|forget-known|call-off|keep:(?:local|box-[0-9a-f]{8}))$/,
 	);
 export type SettleChoiceId = z.infer<typeof SettleChoiceId>;
 

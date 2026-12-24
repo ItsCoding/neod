@@ -142,6 +142,19 @@ describe("browsePaths", () => {
 		expect(out[2]?.sizeBytes).toBe(5);
 	});
 
+	// the picker and the wizard find the folder's compose file among the files of this answer (`composeFileIn`)
+	test("names a compose file among the files of a folder", async () => {
+		const d = dir("app");
+		writeFileSync(join(d, "compose.yaml"), "services: {}\n");
+		writeFileSync(join(d, "notes.txt"), "hello");
+		const out = await browsePaths(d, { roots: [root] });
+		const found = out.find((e) => !e.dir && e.composeFile)?.composeFile;
+		expect(found).toBe(
+			(await checkDirectorySource(d, { roots: [root] })).composeFile,
+		);
+		expect(out.find((e) => e.name === "notes.txt")?.composeFile).toBeNull();
+	});
+
 	test("/var/lib/neo is never listed", async () => {
 		await expect(browsePaths("/var/lib/neo")).rejects.toThrow();
 		await expect(
