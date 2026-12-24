@@ -25,6 +25,7 @@ import {
 	StackMounts,
 } from "./mounts.js";
 import { type FakeNas, fakeNas } from "./nas-test-support.js";
+import type { StackRow } from "./store.js";
 import {
 	inlineInput,
 	type StackHarness,
@@ -491,6 +492,34 @@ describe("StackMounts.remove, pathsOf and usersOf", () => {
 			"/mnt/neo/other/db",
 			"/mnt/neo/third/x",
 		]);
+	});
+
+	test("pathsOf names a stack's folder on a share also while its compose file cannot be read", async () => {
+		const row = h.service.store.byName("blog");
+		if (!row) throw new Error("no stack");
+		const m = new StackMounts({
+			db: h.db,
+			store: h.service.store,
+			docker: h.host.docker,
+			storage: nas,
+			volumes: async () => [],
+			composeView: async () => null,
+			composeText: async () => {
+				throw new Error("its folder did not answer");
+			},
+			overrideText: () => null,
+		});
+		const onShare: StackRow = {
+			...row,
+			source: {
+				kind: "directory",
+				path: "/mnt/neo/nas/apps/blog",
+				composeFile: "compose.yaml",
+			},
+		};
+		expect(await m.pathsOf(onShare)).toContain(
+			"/mnt/neo/nas/apps/blog/compose.yaml",
+		);
 	});
 
 	test("usersOf lists a running stack that uses the share, and not a stopped one or another share", async () => {

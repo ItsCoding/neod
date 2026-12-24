@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { isAbsolute, normalize } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
 import type { DockerDriver } from "@neo/host";
 import {
 	type AddMountInput,
@@ -14,6 +14,7 @@ import {
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { stackMount } from "../db/schema.js";
+import { isElsewhere } from "./boxes.js";
 import type { HomeBinds, HomeReport } from "./home-binds.js";
 import { homeClass, plainPath } from "./home-path.js";
 import { isInside } from "./layout.js";
@@ -471,6 +472,11 @@ export class StackMounts {
 		};
 		scan(await this.d.composeText(row).catch(() => null));
 		scan(this.d.overrideText(row));
+		// the stack's own folder, by name: its share is still one it uses while the compose file there cannot be read
+		if (row.source.kind === "directory" && !isElsewhere(row)) {
+			const file = join(row.source.path, row.source.composeFile);
+			if (file.startsWith(`${MOUNT_ROOT}/`)) found.add(file);
+		}
 		const volumes = await this.d.volumes().catch(() => []);
 		for (const m of readNeoMounts(this.d.db, row.id)) {
 			if (m.kind === "bind" || m.kind === "nas") found.add(m.source);
