@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import type { RunOnceSpec, RunOnceStreamSpec } from "@neo/host";
 import { FILES_ASIDE_SCRIPT } from "../browse/files-aside.js";
 import { zipStream } from "../browse/tar-zip.js";
@@ -426,6 +426,18 @@ export class FakeRestic {
 	holdLs: Promise<void> | null = null;
 	/** How many streams were killed before they ended. */
 	streamKills = 0;
+	/**
+	 * The `backup --stdin-from-command` runs so far: what came in on the container's standard input. A run that was killed before
+	 * the end of its input (`eof` false) made no snapshot, and neither did one whose input ended with another number of bytes.
+	 */
+	stdinBackups: {
+		filename: string;
+		tags: string[];
+		bytes: number;
+		eof: boolean;
+		killed: boolean;
+		snapshotId: string | null;
+	}[] = [];
 	/** The folder behind a Docker volume a test wants the aside script to run on (`volume name -> host folder`). */
 	volumeDirs = new Map<string, string>();
 
@@ -437,16 +449,41 @@ export class FakeRestic {
 		let exit: ((code: number | null) => void)[] = [];
 		let ended = false;
 		let lastCode: number | null = 0;
+		let wasEnded: () => void = () => {};
+		const endedPromise = new Promise<void>((resolve) => {
+			wasEnded = resolve;
+		});
+		// the container's standard input (`backup --stdin`): what is written to it, until its end
+		const received: Buffer[] = [];
+		let eof!: () => void;
+		const eofPromise = new Promise<void>((resolve) => {
+			eof = resolve;
+		});
+		const stdin = spec.stdin
+			? new Writable({
+					write(chunk: Buffer, _encoding, callback) {
+						received.push(Buffer.from(chunk));
+						callback();
+					},
+					final(callback) {
+						eof();
+						callback();
+					},
+				})
+			: null;
+		stdin?.on("error", () => {});
 		const finish = (code: number | null) => {
 			if (ended) return;
 			ended = true;
 			lastCode = code;
+			wasEnded();
 			out.end();
 			err.end();
 			for (const cb of exit) cb(code);
 			exit = [];
 		};
-		const args = [...spec.args];
+		// restic started through `sh` (which keeps the input open for `--stdin-from-command`): the arguments behind it are restic's
+		const args = spec.entrypoint === "sh" ? spec.args.slice(3) : [...spec.args];
 		let i = 0;
 		while (i < args.length && args[i]?.startsWith("--")) {
 			i += args[i] === "--no-lock" || args[i] === "--json" ? 1 : 2;
@@ -469,6 +506,58 @@ export class FakeRestic {
 			if (!this.repo) return fail("unable to open config file");
 			if (password !== this.repo.password)
 				return fail("wrong password or no key found");
+			if (command === "backup" && rest.includes("--stdin-from-command")) {
+				// `backup --stdin-from-command`: one file made of what the command reads from the container's input. neod's command
+				// exits non-zero unless that was exactly its last argument's bytes, and restic then saves nothing.
+				if (this.fail.backup) return fail(this.fail.backup);
+				const tags: string[] = [];
+				let filename = "stdin";
+				const expected = Number(rest.at(-1));
+				for (let k = 0; k < rest.indexOf("--"); k++) {
+					if (rest[k] === "--tag") tags.push(rest[++k] as string);
+					else if (rest[k] === "--stdin-filename")
+						filename = rest[++k] as string;
+					else if (rest[k] === "--host") k += 1;
+				}
+				const record: (typeof this.stdinBackups)[number] = {
+					filename,
+					tags,
+					bytes: 0,
+					eof: false,
+					killed: false,
+					snapshotId: null,
+				};
+				this.stdinBackups.push(record);
+				await Promise.race([eofPromise, endedPromise]);
+				record.bytes = received.reduce((sum, c) => sum + c.length, 0);
+				if (ended) {
+					record.killed = true;
+					return;
+				}
+				record.eof = true;
+				const data = Buffer.concat(received);
+				if (data.length !== expected)
+					return fail("unable to save snapshot: command failed: exit status 1");
+				const snapshot: FakeSnapshot = {
+					id: this.snapshotId(),
+					time: this.now(),
+					tags,
+					paths: [`/${filename}`],
+					files: new Map([[`/${filename}`, data]]),
+				};
+				this.repo.snapshots.push(snapshot);
+				record.snapshotId = snapshot.id;
+				out.write('{"message_type":"status","percent_done":1}\n');
+				out.write(
+					`${JSON.stringify({
+						message_type: "summary",
+						snapshot_id: snapshot.id,
+						data_added: data.length,
+					})}\n`,
+				);
+				finish(0);
+				return;
+			}
 			if (command === "ls") {
 				// `ls` as a stream: its lines are the data (the index of a snapshot is read this way)
 				const lines = this.lsLines(rest.filter((a) => a !== "--json"));
@@ -515,6 +604,7 @@ export class FakeRestic {
 		return {
 			stdout: out,
 			stderr: err,
+			...(stdin ? { stdin } : {}),
 			kill: () => {
 				if (ended) return;
 				this.streamKills += 1;

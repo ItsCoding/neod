@@ -31,8 +31,9 @@ started goes after 7 days.
 Backups are removed by the clean-up that follows a backup of the same item, so one whose time is over goes with the next backup.
 Changing a choice removes nothing at that moment; the dialog says when a choice lets a backup go soon. **Delete** removes any
 backup, a kept one too. A backup that failed cannot be kept. Of a stack, a folder, another server or neod, what it left in the
-repository goes like any other after its time, and you can delete it from its row. Of a machine there is nothing to delete
-there: neod removes what a failed backup leaves behind; after an interrupted one a snapshot can stay, and Home says so.
+repository goes like any other after its time, and you can delete it from its row. What a failed backup of a machine left in the
+repository has no row: neod removes it after a later successful backup of that machine. If none comes (the machine was
+deleted, or its schedule is off), it stays. After an interrupted backup a snapshot can stay too, and Home says so.
 A clean-up works on the share the latest backup went to (the repository's, once backups go there). Plain-folder machine
 backups on any other share are not cleaned up, and their rows name no date.
 

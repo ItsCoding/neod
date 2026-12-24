@@ -475,7 +475,7 @@ describe("snapshots that no backup owns, and prunes that overlap (review 6, N-I1
 		const item = rig.backups
 			.attention()
 			.find((i) => i.id === "vm-backup-snapshots-unowned");
-		expect(item?.title).toContain("1 VM backup snapshot");
+		expect(item?.title).toContain("1 VM backup ");
 		// and after another day, still
 		rig.now.value += 24 * hour;
 		await rig.backups.prune(WIN_UUID, "nas");
@@ -548,7 +548,7 @@ describe("snapshots that no backup owns, and prunes that overlap (review 6, N-I1
 		const item = rig.backups
 			.attention()
 			.find((i) => i.id === "vm-backup-snapshots-unowned");
-		expect(item?.title).toContain(`${others.length} VM backup snapshots`);
+		expect(item?.title).toContain(`${others.length} VM backups `);
 	});
 
 	test("a list that cannot be read forgets nothing, and the snapshots counted as unowned stay counted", async () => {
@@ -574,7 +574,7 @@ describe("snapshots that no backup owns, and prunes that overlap (review 6, N-I1
 			rig.backups
 				.attention()
 				.find((i) => i.id === "vm-backup-snapshots-unowned")?.title;
-		expect(counted()).toContain("6 VM backup snapshots");
+		expect(counted()).toContain("6 VM backups");
 
 		// the same again with a list that is cut: nothing is forgotten, nothing is called gone, the Home item stays
 		const another = "failed00003";
@@ -591,7 +591,7 @@ describe("snapshots that no backup owns, and prunes that overlap (review 6, N-I1
 		expect(left()).toContain(second?.id);
 		expect(rig.errors.length).toBeGreaterThan(before);
 		expect(rig.restic?.calledWith("forget").length).toBe(forgets);
-		expect(counted()).toContain("6 VM backup snapshots");
+		expect(counted()).toContain("6 VM backups");
 	});
 
 	test("a crash between the failed row and the lost note leaves neither (review 9, m16)", async () => {
@@ -643,7 +643,7 @@ describe("snapshots that no backup owns, and prunes that overlap (review 6, N-I1
 		expect(
 			restarted.attention().find((i) => i.id === "vm-backup-snapshots-unowned")
 				?.title,
-		).toBe("1 VM backup snapshot in the repository has no entry in neod");
+		).toBe("1 VM backup in the repository has no entry in neod");
 		// the owner removes the snapshot with restic: the next look clears the item, also after another restart
 		if (rig.restic?.repo)
 			rig.restic.repo.snapshots = rig.restic.repo.snapshots.filter(
@@ -711,7 +711,7 @@ describe("snapshots that no backup owns, and prunes that overlap (review 6, N-I1
 			.attention()
 			.find((i) => i.id === "vm-backup-snapshots-unowned");
 		expect(item?.title).toBe(
-			"1 VM backup snapshot in the repository has no entry in neod",
+			"1 VM backup in the repository has no entry in neod",
 		);
 		expect(item?.detail).toContain("kept");
 		expect(item?.detail).toContain(WIN);
@@ -764,7 +764,7 @@ describe("snapshots that no backup owns, and prunes that overlap (review 6, N-I1
 			rig.backups
 				.attention()
 				.find((i) => i.id === "vm-backup-snapshots-unowned")?.title,
-		).toBe("2 VM backup snapshots in the repository have no entry in neod");
+		).toBe("2 VM backups in the repository have no entry in neod");
 	});
 
 	test("a cancelled restic backup stops restic first, leaves no staging folder, and its row says Cancelled", async () => {

@@ -5,6 +5,7 @@ import type {
 	TerminalSession,
 } from "@neo/shared";
 import type { ReactNode } from "react";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
@@ -31,7 +32,6 @@ import {
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
-import "@/components/box-chip.css";
 
 /** Controller, mirror and state badges of one session, as this device sees it. */
 export function RoleBadges({
@@ -363,16 +363,18 @@ export function SessionGroups({
 								: group.state === "online"
 									? null
 									: OFFLINE_NOTE[group.state];
+				// the saved servers' list is the fresher one: it is read again every 15 s
+				const colour = server?.colour ?? group.colour;
 				return (
 					<section
 						key={group.id}
 						className="trm-grp"
 						aria-labelledby={headId}
-						data-c={server?.colour}
+						{...colourMark(colour)}
 					>
 						<header className="trm-grp-h">
+							{colour ? <i className="bx-dot" /> : null}
 							<Icon name={GROUP_ICON[group.kind]} />
-							{server ? <i className="bx-dot" /> : null}
 							<h2 id={headId}>{group.label}</h2>
 							<Badge kind="outline">{GROUP_KIND[group.kind]}</Badge>
 							{server ? (

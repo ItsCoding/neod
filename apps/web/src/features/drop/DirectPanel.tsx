@@ -7,6 +7,7 @@ import { Select } from "@/components/ui/fields";
 import { Progress } from "@/components/ui/progress";
 import { formatBytes } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { DirectEngine, type DirectEntry, FALLBACK_TEXT } from "./direct";
 
 /**
@@ -130,7 +131,11 @@ function Entry({
 				) : null}
 				{entry.state === "done" && entry.url ? (
 					<Button size="sm" icon="download" asChild>
-						<a href={entry.url} download={entry.name}>
+						<a
+							href={entry.url}
+							download={entry.name}
+							onClick={() => engine.saved(entry.id)}
+						>
 							Save {entry.name}
 						</a>
 					</Button>
@@ -171,6 +176,12 @@ export function DirectPanel({
 	members: RoomMember[];
 }) {
 	const entries = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
+	// unmounting ends the engine: a transfer under way is declined and a received file that was not saved is gone
+	useKeepMounted(
+		entries.some((e) =>
+			e.url ? !e.saved : !["done", "failed", "declined"].includes(e.state),
+		),
+	);
 	const guests = members.filter((m) => m.id !== "owner");
 	const [to, setTo] = useState("");
 	const [error, setError] = useState<string>();

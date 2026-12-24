@@ -51,6 +51,7 @@ runVmContract("remote over the agent (mock host)", () => remoteFixture(), [
 	"hardware",
 	"snapshots",
 	"safety",
+	"backup-refused",
 	"stats",
 	"console",
 	"guest",

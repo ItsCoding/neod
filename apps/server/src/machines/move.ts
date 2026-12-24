@@ -348,8 +348,10 @@ export async function moveChecks(
 		/<hostdev\b|<redirdev\b|<filesystem\b|qemu:commandline|<disk\b[^>]*type=['"]block['"]/.test(
 			xml,
 		);
+	// the layer of a backup is neod's own file: neod merges it, and a merge by hand is what the owner should not do
+	const layered = detail.disks.some((d) => d.volume?.includes(".neo-bk-"));
 	const backed: string[] = [];
-	if (strange.length === 0 && !passthrough)
+	if (strange.length === 0 && !passthrough && !layered)
 		for (const d of detail.disks)
 			if (d.pool && d.volume && (await backingOf(sourceVm, d.pool, d.volume)))
 				backed.push(d.target);
@@ -367,6 +369,14 @@ export async function moveChecks(
 				"disks",
 				"The machine has a device of the box passed through (a PCI or USB device, a shared folder or a raw disk)",
 				"Remove that device from the machine, and try again",
+			),
+		);
+	else if (layered)
+		checks.push(
+			refuse(
+				"disks",
+				"A backup's working layer is still in place; neod merges it",
+				"Try again in a few minutes",
 			),
 		);
 	else if (backed.length > 0)

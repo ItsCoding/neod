@@ -1,13 +1,11 @@
 import {
 	chmod,
 	mkdir,
-	readFile,
 	rename,
 	rm,
 	stat,
 	statfs,
 	unlink,
-	writeFile,
 } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { backupVolumeName, POOL_DIRS } from "@neo/host";
@@ -29,7 +27,6 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import type { ResticSetup } from "../../backups/docker/restic.js";
-import { sealFirmware } from "../../backups/key.js";
 import { backupDirName, partialDirName } from "../../backups/layout.js";
 import {
 	MANIFEST_FILE,
@@ -45,7 +42,6 @@ import {
 	type VmResticJobDeps,
 	vmTag,
 } from "../../backups/vm-restic.js";
-import { isStagedNvram } from "../../helper/firmware.js";
 import { defineJob, type JobContext } from "../service.js";
 import {
 	type AwayWait,
@@ -55,9 +51,18 @@ import {
 	vmOfJob,
 	whileAway,
 } from "./on-box.js";
+import {
+	disksToBackUp,
+	FIRMWARE_KEY_FILE,
+	manifestMachine,
+	poolDir,
+	takeFirmwareKey,
+	type VmBackupResult,
+	writeBackupMeta,
+} from "./vm-backup-meta.js";
+import { runStreamBackup } from "./vm-backup-stream.js";
 
-/** The file a backup's firmware key is handed over in: written by the server into the job's directory, read once, deleted. */
-export const FIRMWARE_KEY_FILE = "firmware.key";
+export { FIRMWARE_KEY_FILE, poolDir, takeFirmwareKey };
 
 export const VmBackupParams = z.object({
 	machine: DomainName,
@@ -88,46 +93,15 @@ export const VmBackupParams = z.object({
 	/** The instant of the backup; names the folder. */
 	createdAt: EpochMs,
 	neoVersion: z.string().max(64).default("unknown"),
+	/**
+	 * `copy`: every disk is copied (into the pool for a running machine, then into a staging folder). `stream`: the disks are read
+	 * in place into the repository (`vm-backup-stream.ts`). The server chooses; a job queued before there was a choice copies.
+	 */
+	route: z.enum(["copy", "stream"]).default("copy"),
+	/** Stream route: how much the machine may write meanwhile that the server reserved room for. */
+	budgetBytes: z.number().int().nonnegative().optional(),
 });
 export type VmBackupParams = z.infer<typeof VmBackupParams>;
-
-/** The directory of a pool that holds machine disks. */
-export function poolDir(pool: PoolName): string {
-	const dir = (POOL_DIRS as Record<string, string | undefined>)[pool];
-	if (!dir)
-		throw new NeoError("INVALID", `No directory is known for the pool ${pool}`);
-	return dir;
-}
-
-/** Reads the 32-byte key the server left in the job's directory, and removes the file at once. Waits a little for it. */
-export async function takeFirmwareKey(
-	dir: string,
-	waitMs = 60_000,
-): Promise<Buffer> {
-	if (dir === "")
-		throw new NeoError("INTERNAL", "The job has no directory for its key");
-	const path = join(dir, FIRMWARE_KEY_FILE);
-	const deadline = Date.now() + waitMs;
-	for (;;) {
-		try {
-			const text = await readFile(path, "utf8");
-			await unlink(path).catch(() => {});
-			const key = Buffer.from(text.trim(), "base64");
-			if (key.length !== 32)
-				throw new NeoError("INVALID", "The firmware key is not valid");
-			return key;
-		} catch (error) {
-			if (error instanceof NeoError) throw error;
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			if (Date.now() > deadline)
-				throw new NeoError(
-					"UNAVAILABLE",
-					"The key for the firmware files never arrived",
-				);
-			await new Promise((r) => setTimeout(r, 100));
-		}
-	}
-}
 
 const sparseExt = (format: "qcow2" | "raw") => format;
 
@@ -182,10 +156,16 @@ export async function explainMove(
 	);
 }
 
-/** Writes a file 0600 (explicit chmod: the share may squash and the umask is not a promise). */
-async function put(path: string, data: Buffer | string): Promise<void> {
-	await writeFile(path, data, { mode: 0o600 });
-	await chmod(path, 0o600);
+export interface VmBackupJobDeps {
+	poolDirOf?: (pool: PoolName) => string;
+	/** Room in a folder after a failed move (default: `statfs`); tests give a fixed number. */
+	freeBytes?: (dir: string) => Promise<number>;
+	/** The restic side (cache folder): only read when a backup goes into the repository. The password is a file of the job. */
+	resticDeps?: () => VmResticJobDeps;
+	/** How long the removal of a scratch copy on another box waits for the box to come back (a seam: tests make it short). */
+	awayWait?: AwayWait;
+	/** The stream route's look at the room in the VM pool while it reads (a seam: tests make it quick and full). */
+	watch?: { everyMs?: number; freeBytes?: () => Promise<number> };
 }
 
 /**
@@ -194,17 +174,7 @@ async function put(path: string, data: Buffer | string): Promise<void> {
  * scratch copy. A running machine is copied from libvirt's point-in-time copy (`backupDisk`), a stopped one from its
  * volume. The UEFI and TPM state is read by the helper right after the copy point of the first disk.
  */
-export function createVmBackupJob(
-	deps: {
-		poolDirOf?: (pool: PoolName) => string;
-		/** Room in a folder after a failed move (default: `statfs`); tests give a fixed number. */
-		freeBytes?: (dir: string) => Promise<number>;
-		/** The restic side (cache folder): only read when a backup goes into the repository. The password is a file of the job. */
-		resticDeps?: () => VmResticJobDeps;
-		/** How long the removal of a scratch copy on another box waits for the box to come back (a seam: tests make it short). */
-		awayWait?: AwayWait;
-	} = {},
-) {
+export function createVmBackupJob(deps: VmBackupJobDeps = {}) {
 	const dirOf = deps.poolDirOf ?? poolDir;
 	return defineJob({
 		kind: "vm.backup",
@@ -212,11 +182,19 @@ export function createVmBackupJob(
 		steps: () => ["Prepare", "Copy the disks", "UEFI and TPM state", "Finish"],
 		target: (p) => p.machine,
 		offline: true,
-		stopTimeoutSec: 180,
+		// a cancel of the stream route still has to merge what the machine wrote meanwhile into its disks: that can be many GiB
+		stopTimeoutSec: 900,
+		// ... and a virsh that switches or merges disks must not be cut off by the cancel: libvirtd would go on without it
+		signalMainOnly: (p) => p.route === "stream",
 		readWritePaths: (p) => (p.machineDir ? [p.machineDir] : []),
 		boxes: (p) => boxesOf(p),
-		async run(ctx: JobContext<VmBackupParams>) {
+		async run(ctx: JobContext<VmBackupParams>): Promise<VmBackupResult> {
 			const p = ctx.params;
+			if (p.route === "stream")
+				return runStreamBackup(ctx, deps, {
+					vm: vmOfJob(ctx.host, undefined),
+					helper: helperOfJob(ctx.host, undefined),
+				});
 			const vm = vmOfJob(ctx.host, p.box);
 			const helper = helperOfJob(ctx.host, p.box);
 			if (!p.restic && !p.machineDir)
@@ -281,29 +259,7 @@ export function createVmBackupJob(
 				let consistent: BackupConsistency = "stopped";
 				let frozen = true;
 
-				const included: typeof detail.disks = [];
-				const excluded: BackupManifest["excluded"] = [];
-				for (const disk of detail.disks) {
-					if (p.excludeDisks.includes(disk.target as never)) {
-						excluded.push({
-							target: disk.target,
-							pool: disk.pool,
-							virtualSize: disk.capacityBytes,
-						});
-						continue;
-					}
-					if (disk.readonly || !isVmDiskPool(disk.pool) || !disk.volume)
-						throw new NeoError(
-							"CONFLICT",
-							`The disk ${disk.target} of ${p.machine} is not in neod's machine storage; leave it out of the backup`,
-						);
-					included.push(disk);
-				}
-				if (included.length === 0)
-					throw new NeoError(
-						"INVALID",
-						"Every disk is left out: there is nothing to back up",
-					);
+				const { included, excluded } = disksToBackUp(p, detail);
 
 				await mkdir(partial, { mode: 0o700, recursive: true });
 				await chmod(partial, 0o700);
@@ -412,101 +368,34 @@ export function createVmBackupJob(
 								: "crash-consistent";
 				ctx.step(1, "done");
 
-				// ---- firmware state ----
+				// ---- firmware state, definition, manifest, checksums ----
 				ctx.step(2, "running");
-				const sealed = p.encryptFirmware;
-				const key = sealed ? await takeFirmwareKey(ctx.dir ?? "") : null;
-				let nvram: BackupManifest["nvram"] = null;
-				let tpm: BackupManifest["tpm"] = null;
-				let extra = 0;
-				const store = async (
-					file: string,
-					content: Buffer,
-				): Promise<string> => {
-					const stored = key
-						? Buffer.from(sealFirmware(key, p.backupId, file, content), "utf8")
-						: content;
-					await put(join(partial, file), stored);
-					extra += stored.length;
-					return sha256File(join(partial, file));
-				};
-				if (firmware?.nvram) {
-					const file = sealed ? "nvram.qcow2.enc" : "nvram.qcow2";
-					nvram = {
-						file: file as "nvram.qcow2" | "nvram.qcow2.enc",
-						sha256: await store(
-							sealed ? "nvram.qcow2.enc" : "nvram.qcow2",
-							Buffer.from(firmware.nvram, "base64"),
-						),
-					};
-				}
-				if (firmware?.tpm && firmware.tpm.length > 0) {
-					await mkdir(join(partial, "tpm"), { mode: 0o700 });
-					await chmod(join(partial, "tpm"), 0o700);
-					const files: NonNullable<BackupManifest["tpm"]>["files"] = [];
-					for (const f of firmware.tpm) {
-						const file = `tpm/${f.name}${sealed ? ".enc" : ""}`;
-						files.push({
-							name: f.name,
-							file,
-							sha256: await store(file, Buffer.from(f.data, "base64")),
-						});
-					}
-					tpm = { files };
-				}
-				// (staged UEFI variables of a move are named there too; they are not of the TPM folder)
-				const tpmSkipped = (firmware?.skipped ?? []).filter(
-					(entry) => !isStagedNvram(entry, p.uuid),
-				);
-				if (tpmSkipped.length > 0)
-					ctx.log(
-						`not copied from the TPM directory: ${tpmSkipped.join(", ")}`,
-					);
+				const key = p.encryptFirmware
+					? await takeFirmwareKey(ctx.dir ?? "")
+					: null;
+				const xml = await vm.dumpXml(p.machine);
+				const { manifest, extraBytes: extra } = await writeBackupMeta({
+					dir: partial,
+					manifestBase: {
+						v: 1,
+						machine: manifestMachine(p, detail),
+						createdAt: p.createdAt,
+						neoVersion: p.neoVersion,
+						consistent,
+						disks,
+						excluded,
+						keyFingerprint: p.keyFingerprint,
+					},
+					firmware,
+					key,
+					backupId: p.backupId,
+					domainXml: xml,
+					log: (line) => ctx.log(line),
+				});
 				ctx.step(2, "done");
 
-				// ---- definition, manifest, checksums, rename ----
+				// ---- send it, or rename it into place ----
 				ctx.step(3, "running");
-				const xml = await vm.dumpXml(p.machine);
-				await put(join(partial, "domain.xml"), xml);
-				const domainSha = await sha256File(join(partial, "domain.xml"));
-				const manifest: BackupManifest = {
-					v: 1,
-					machine: {
-						uuid: p.uuid,
-						name: detail.name,
-						title: detail.title,
-						preset: detail.preset,
-						arch: detail.arch,
-						firmware: detail.firmware,
-						tpm: detail.tpm,
-					},
-					createdAt: p.createdAt,
-					neoVersion: p.neoVersion,
-					consistent,
-					disks,
-					excluded,
-					domainXml: { file: "domain.xml", sha256: domainSha },
-					nvram,
-					tpm,
-					firmwareEncrypted: sealed && (nvram !== null || tpm !== null),
-					keyFingerprint: sealed ? p.keyFingerprint : null,
-				};
-				await put(
-					join(partial, MANIFEST_FILE),
-					`${JSON.stringify(manifest, null, 2)}\n`,
-				);
-				const entries = [
-					...disks.map((d) => ({ file: d.file, sha256: d.sha256 })),
-					{ file: "domain.xml", sha256: domainSha },
-					...(nvram ? [{ file: nvram.file, sha256: nvram.sha256 }] : []),
-					...(tpm?.files.map((f) => ({ file: f.file, sha256: f.sha256 })) ??
-						[]),
-					{
-						file: MANIFEST_FILE,
-						sha256: await sha256File(join(partial, MANIFEST_FILE)),
-					},
-				];
-				await put(join(partial, SUMS_FILE), renderSums(entries));
 				ctx.signal.throwIfAborted();
 				const total = disks.reduce((sum, d) => sum + d.bytes, 0) + extra;
 				if (p.restic) {

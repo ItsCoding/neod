@@ -250,10 +250,12 @@ export function dropBoxCredentials(root: string, id: string): void {
 
 /** The folders of the ssh key of a job's connection (`sshTransport`) begin with this. */
 const KEY_FOLDER = "neo-box-";
+/** The folders of a restic run's env file, which holds the repository password (`resticRun`, `resticStream`). */
+const RESTIC_ENV_FOLDER = "restic-";
 
 /**
- * Removes whatever a job may have left of a box's key in its folder: a credentials file nobody read (the server died before the
- * runner started) and the key folders of a process that was killed. Only for a job whose process is over.
+ * Removes whatever a job may have left of a secret in its folder: a credentials file nobody read (the server died before the
+ * runner started), and the key folders and restic's env files of a process that was killed. Only for a job whose process is over.
  */
 export function sweepJobSecrets(root: string, id: string): void {
 	const dir = jobDir(root, id);
@@ -265,7 +267,7 @@ export function sweepJobSecrets(root: string, id: string): void {
 		return;
 	}
 	for (const name of names)
-		if (name.startsWith(KEY_FOLDER))
+		if (name.startsWith(KEY_FOLDER) || name.startsWith(RESTIC_ENV_FOLDER))
 			rmSync(join(dir, name), { recursive: true, force: true });
 }
 

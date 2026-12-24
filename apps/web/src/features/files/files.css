@@ -803,6 +803,22 @@
 .fb-tree-side {
 	min-width: 0;
 }
+/* beside a server that is not opened, nothing follows the servers */
+.fb-servers:last-child {
+	border-bottom: 0;
+}
+/* the heading of the saved servers under the places of the app's root screen */
+.fb-places-head {
+	margin: 18px 0 8px;
+	color: var(--fg-3);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+.fb-place-row > .fb-place-text {
+	flex: 1;
+}
 
 /* the phone's (and a narrow window's) root: the places as a list, the path of each under its name */
 .fb-places-list {
@@ -949,7 +965,8 @@ a.fb-place-row:focus-visible {
 /* name over address (over "View only"); the buttons go under them when there is no room beside */
 .fb-remote-text {
 	display: flex;
-	flex: 1 1 190px;
+	/* wide enough for an address line, so that on a phone a button goes below before the address is cut */
+	flex: 1 1 215px;
 	flex-direction: column;
 	min-width: 0;
 	line-height: 1.35;

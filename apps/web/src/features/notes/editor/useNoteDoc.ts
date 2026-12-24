@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { useKeepMounted } from "@/lib/window";
 import { deviceColor, getDeviceLabel } from "../device";
 import {
 	type Backoff,
@@ -94,6 +95,9 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 		const timer = setTimeout(() => setTimedOut(true), CONNECT_TIMEOUT_MS);
 		return () => clearTimeout(timer);
 	}, [state, attempt]);
+
+	// Without a synced connection, what was typed exists only in this document.
+	useKeepMounted(state !== "synced");
 
 	const retry = useCallback(() => {
 		setTimedOut(false);

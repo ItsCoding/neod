@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { spawnStream } from "../exec.js";
 import type { HostExec, SpawnStream } from "../ports.js";
 import { createDomains } from "./domains.js";
 import { createStorage, parseVolumeNames, parseVolumeXml } from "./storage.js";
@@ -583,6 +587,9 @@ ${cd ? `<disk type='volume' device='cdrom'><driver name='qemu' type='raw'/><sour
 				stdout: xmlOf("dev-01", UUID, "dev-01-disk0.qcow2", "debian.iso"),
 			},
 			"destroy --domain dev-01": {},
+			"dumpxml --domain dev-01": {
+				stdout: xmlOf("dev-01", UUID, "dev-01-disk0.qcow2", "debian.iso"),
+			},
 			"undefine --domain dev-01 --nvram --tpm --snapshots-metadata --checkpoints-metadata --managed-save":
 				{},
 			// The remaining domain keeps using one overlay of dev-01's chain.
@@ -758,6 +765,28 @@ ${cd ? `<disk type='volume' device='cdrom'><driver name='qemu' type='raw'/><sour
 		expect(names(calls).some((c) => c.startsWith("vol-delete"))).toBe(false);
 		expect(names(calls).some((c) => c.startsWith("vol-list"))).toBe(false);
 	});
+
+	test.each(["shut off (unknown)", "running (booted)"])(
+		"a machine on the layer of a backup (%s) is not removed with its disks kept: they would end at the backup",
+		async (state) => {
+			const onLayer = xmlOf(
+				"dev-01",
+				UUID,
+				"dev-01-disk0.neo-bk-abc123def456.qcow2",
+			);
+			const { storage, calls } = scripted({
+				"domstate --domain dev-01 --reason": { stdout: `${state}\n` },
+				"dumpxml --domain dev-01 --inactive": { stdout: onLayer },
+				"dumpxml --domain dev-01": { stdout: onLayer },
+			});
+			await expect(
+				storage.deleteMachine("dev-01", { deleteDisks: false }),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			expect(
+				names(calls).some((c) => /^(undefine|destroy|vol-delete)/.test(c)),
+			).toBe(false);
+		},
+	);
 
 	test("undefine carries the L5 flags, after the inactive XML was read", async () => {
 		const { storage, calls } = scenario();
@@ -940,6 +969,75 @@ describe("readVolume and writeVolume", () => {
 		).readVolume("neo-vms", "a.img");
 		expect(read.bytes).toBe(0);
 		expect((await collect(read.stream)).length).toBe(0);
+	});
+
+	// the real shell and pipe, with a stand-in for virsh that has more to say than the pipes in between can take
+	test("a reader that stops early leaves no process behind", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-read-volume-"));
+		const stand = join(dir, "virsh");
+		const pidFile = join(dir, "pids");
+		// $$ is this program, $PPID the shell that stands around the pipeline
+		writeFileSync(
+			stand,
+			`#!/bin/sh\necho "$$ $PPID" > '${pidFile}'\nexec head -c 33554432 /dev/zero >&3\n`,
+			{ mode: 0o755 },
+		);
+		const storage = make(
+			{
+				"vol-dumpxml --pool neo-vms --vol a.img": {
+					stdout: dump("33554432"),
+				},
+			},
+			(file, args, opts) =>
+				spawnStream(
+					file,
+					args.map((a) => (a === "virsh" ? stand : a)),
+					opts,
+				),
+		);
+		/** Every process there is, as [pid, parent]. */
+		const processes = (): number[][] =>
+			execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" })
+				.split("\n")
+				.map((line) => line.trim().split(/\s+/).map(Number));
+		/** The shell of the read and whatever it started. */
+		const ofTheRead = (): number[] => {
+			const [virsh, shell] = readFileSync(pidFile, "utf8")
+				.trim()
+				.split(" ")
+				.map(Number);
+			return processes()
+				.filter(
+					([pid, parent]) => pid === virsh || pid === shell || parent === shell,
+				)
+				.map(([pid]) => pid as number);
+		};
+		let seen: number[] = [];
+		try {
+			const read = await storage.readVolume("neo-vms", "a.img");
+			for await (const _chunk of read.stream) {
+				seen = ofTheRead();
+				break;
+			}
+			// the shell, virsh and cat
+			expect(seen).toHaveLength(3);
+			// (by pid: without their shell they have another parent)
+			await vi.waitFor(
+				() =>
+					expect(
+						processes().filter(([pid]) => seen.includes(pid as number)),
+					).toEqual([]),
+				{ timeout: 5000, interval: 50 },
+			);
+		} finally {
+			for (const pid of seen)
+				try {
+					process.kill(pid, "SIGKILL");
+				} catch {
+					// gone, as it should be
+				}
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("a volume is written from the source through a pipe", async () => {

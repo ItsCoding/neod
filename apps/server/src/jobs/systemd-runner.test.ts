@@ -178,6 +178,15 @@ describe("SystemdRunner.start", () => {
 		}
 	});
 
+	test("a job whose children must not be signalled is stopped at its own process only", async () => {
+		const { exec, calls } = fakeExec();
+		const runner = new SystemdRunner({ root, exec });
+		await runner.start({ id: ID, argv: ["true"], signalMainOnly: true });
+		expect(calls[0]?.args).toContain("--property=KillMode=mixed");
+		await runner.start({ id: ID, argv: ["true"] });
+		expect(calls[1]?.args.join(" ")).not.toContain("KillMode");
+	});
+
 	test("a stop timeout is passed on, and a hostile one is refused", async () => {
 		const { exec, calls } = fakeExec();
 		const runner = new SystemdRunner({ root, exec });
@@ -349,6 +358,28 @@ describe("SystemdRunner.attach", () => {
 			message: "done",
 		});
 		expect(calls).toEqual([]);
+	});
+
+	// the cancel writes its status before it stops the unit: the job is still undoing what it did (a merge of a machine's disks)
+	test.each([
+		["active", "running"],
+		["deactivating", "running"],
+		["inactive", "failed"],
+		["failed", "failed"],
+	])("a cancelled status with the unit %s is %s", async (active, expected) => {
+		writeStatus(root, ID, {
+			state: "failed",
+			message: "cancelled",
+			result: null,
+		});
+		const { exec } = fakeExec((_file, args) =>
+			args.includes("--property=ActiveState")
+				? { code: 0, stdout: `ActiveState=${active}\n`, stderr: "" }
+				: show(active),
+		);
+		expect((await new SystemdRunner({ root, exec }).attach(ID))?.state).toBe(
+			expected,
+		);
 	});
 
 	test("a failed status is failed with its message", async () => {

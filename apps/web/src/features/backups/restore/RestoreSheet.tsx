@@ -19,6 +19,7 @@ import {
 import { addedBoxes, useBoxes } from "@/features/settings/boxes/queries";
 import { errorText } from "@/features/settings/format";
 import { useFeatures } from "@/lib/features";
+import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
 import { useWatchJob } from "@/lib/use-watch-job";
 import {
@@ -296,6 +297,7 @@ export function RestoreSheet({
 	onClose: () => void;
 }) {
 	const zone = useZone();
+	const serverName = useHostInfo().data?.name;
 	const queryClient = useQueryClient();
 	const blocker = useBackupBlocker();
 	const points = usePoints(item.id);
@@ -355,6 +357,7 @@ export function RestoreSheet({
 		overBlock,
 		pools: VM_DISK_POOLS,
 		boxes: otherBoxes,
+		serverName,
 		zone,
 		paths: initial.paths ?? [],
 	};
@@ -545,7 +548,7 @@ export function RestoreSheet({
 						result={job?.result ?? null}
 						config={config.data}
 						dumps={dumpsAfterFiles(item, effective, point)}
-						on={(box) => madeOn(box, machine, otherBoxes)}
+						on={(box) => madeOn(box, machine, otherBoxes, serverName)}
 					/>
 				)}
 			</div>

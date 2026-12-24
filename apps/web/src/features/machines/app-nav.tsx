@@ -3,6 +3,7 @@ import { FreeOnBoxes, useBoxCapacities } from "@/features/machines/BoxesFree";
 import { CapacitySummary } from "@/features/machines/CapacitySummary";
 import { stateKind } from "@/features/machines/format";
 import { byRunningThenName } from "@/features/machines/list-model";
+import { machineColours } from "@/features/machines/MachineBox";
 import { originalRows } from "@/features/machines/move/model";
 import { useOriginals } from "@/features/machines/move/queries";
 import { useCapacity } from "@/features/machines/queries";
@@ -19,6 +20,7 @@ function useMachinesSidebar(): SidebarSection[] {
 	const capacities = useBoxCapacities(boxes);
 	const originals = useOriginals(boxes.multi);
 	const go = useGo();
+	const colourOf = machineColours(boxes, machines);
 	const boxName = (id: string) => boxes.byId.get(id)?.name ?? "another box";
 	// the originals that moves keep, on the box they are on; they have no page of their own
 	const kept = boxes.multi ? originalRows(originals.data, machines) : [];
@@ -35,6 +37,7 @@ function useMachinesSidebar(): SidebarSection[] {
 					label: m.title ?? m.name,
 					href: `/machines/${encodeURIComponent(m.name)}`,
 					icon: "monitor" as const,
+					colour: colourOf(m),
 					// a machine of a box that is away is not known to be running: a grey dot and the word, not the state it had
 					dot: m.offline ? ("neutral" as const) : stateKind(m.state),
 					sub: [

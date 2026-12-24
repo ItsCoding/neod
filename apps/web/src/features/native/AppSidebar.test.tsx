@@ -380,3 +380,37 @@ describe("AppSidebar rows with children", () => {
 		expect(onNavigate).toHaveBeenCalledWith("/backups/item/a2");
 	});
 });
+
+describe("AppSidebar colours", () => {
+	it("draws a heading's dot and a row's line in their colours, and nothing without one", () => {
+		renderSidebar("/", {}, [
+			{
+				id: "coloured",
+				title: "web-01",
+				colour: "#a1b2c3",
+				items: [
+					{ id: "a", label: "one", href: "/a", colour: "teal" },
+					{ id: "b", label: "two", onSelect: vi.fn(), colour: "teal" },
+				],
+			},
+			{
+				id: "plain",
+				title: "Other",
+				items: [{ id: "c", label: "three", href: "/c" }],
+			},
+		]);
+		const heading = screen.getByText("web-01").closest(".nv-h") as HTMLElement;
+		const dot = heading.querySelector<HTMLElement>(".bx-dot");
+		expect(dot?.style.getPropertyValue("--c-dark")).toBe("#a1b2c3");
+		const link = screen.getByRole("link", { name: "one" });
+		expect(link.style.getPropertyValue("--c-light")).toBe("#0d9488");
+		expect(
+			screen.getByRole("button", { name: "two" }).hasAttribute("data-colour"),
+		).toBe(true);
+		expect(
+			screen.getByRole("link", { name: "three" }).hasAttribute("data-colour"),
+		).toBe(false);
+		const plain = screen.getByText("Other").closest(".nv-h") as HTMLElement;
+		expect(plain.querySelector(".bx-dot")).toBeNull();
+	});
+});

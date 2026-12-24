@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { Readable } from "node:stream";
 import {
 	isDockerImageRef,
 	isLocalImageRef,
@@ -48,6 +49,14 @@ import type {
 const PROJECT_LABEL = "com.docker.compose.project";
 const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const LABEL_KEY = /^[a-zA-Z0-9][a-zA-Z0-9_./-]{0,127}$/;
+
+/**
+ * Closes the output of a `docker run` client that was told to stop. The client passes SIGTERM on to its container and stays
+ * until all output is written, so one whose reader has stopped would stay for ever.
+ */
+const closeOutput = (child: { stdout: NodeJS.ReadableStream }): void => {
+	(child.stdout as Readable).destroy();
+};
 
 const lines = (text: string): string[] =>
 	text
@@ -587,7 +596,10 @@ export function createRealDocker(
 				throw new NeoError("INVALID", "a streamed container needs a name");
 			const { argv, envValues } = runOnceArgv(spec);
 			const name = spec.name;
-			const child = cli.open(argv, { env: cli.env(envValues) });
+			const child = cli.open(argv, {
+				env: cli.env(envValues),
+				...(spec.stdin ? { stdin: true } : {}),
+			});
 			// A `docker run` client that is killed leaves its container running, so the container is removed by name; a second try
 			// covers a kill that came while it was still starting (the same as `readVolume`).
 			const remove = () => {
@@ -595,12 +607,30 @@ export function createRealDocker(
 					.raw(["rm", "-f", name], { timeoutMs: DOCKER_TIMEOUTS.action })
 					.catch(() => undefined);
 			};
+			const end = () => {
+				child.kill();
+				remove();
+				setTimeout(() => {
+					remove();
+					closeOutput(child);
+				}, 2000).unref();
+			};
+			let stopping = false;
 			return {
 				...child,
 				kill() {
-					child.kill();
-					remove();
-					setTimeout(remove, 2000).unref();
+					// a reader holds nothing that must be given back
+					if (!spec.stdin) return end();
+					// a writer holds restic's lock on the repository (another container's lock counts as stale only after 30 minutes):
+					// SIGTERM and time to drop it first, as `reap` does. The client is ended only then, one that goes closes the input.
+					if (stopping) return;
+					stopping = true;
+					void cli
+						.raw(["stop", "-t", "15", name], {
+							timeoutMs: REAP_CALL_MS + 15_000,
+						})
+						.catch(() => undefined)
+						.then(end);
 				},
 			};
 		},
@@ -628,7 +658,10 @@ export function createRealDocker(
 				kill() {
 					child.kill();
 					remove();
-					setTimeout(remove, 2000).unref();
+					setTimeout(() => {
+						remove();
+						closeOutput(child);
+					}, 2000).unref();
 				},
 			};
 		},

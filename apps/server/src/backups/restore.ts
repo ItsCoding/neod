@@ -196,9 +196,14 @@ export async function startRestore(
 	// The disks in the pool, plus the job's own copy of the largest one while it is checked and uploaded (it is deleted
 	// right after): asked of the staging folder's file system when neo knows it (the guard shares the room of places on
 	// one file system), else of the pool.
+	// A streamed disk (a part of its own in the repository) goes straight into the pool: nothing of it is kept here.
 	const stagingDir = engine.deps.stagingDir;
 	const total = manifest.disks.reduce((sum, d) => sum + d.bytes, 0);
-	const largest = Math.max(0, ...manifest.disks.map((d) => d.bytes));
+	const copies = manifest.disks
+		.filter((d) => d.snapshot === undefined)
+		.map((d) => d.bytes);
+	const staged = copies.reduce((sum, bytes) => sum + bytes, 0);
+	const largest = Math.max(0, ...copies);
 	// On another box the disks go into that box's pool straight from the staging folder here: no copy of the largest one in the pool.
 	const needed = stagingDir || box !== "local" ? total : total + largest;
 	try {
@@ -213,7 +218,7 @@ export async function startRestore(
 				try {
 					const unstage = await machines.guard.check({
 						// a snapshot is restored into the staging folder first (all disks), then each disk is copied once more
-						bytes: restic ? total + largest : largest,
+						bytes: restic ? staged + largest : largest,
 						purpose: "export",
 						staging: stagingDir,
 						output: stagingDir,

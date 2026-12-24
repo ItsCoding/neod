@@ -64,7 +64,15 @@ export function startIdleWatch(
 	doc: Document = document,
 ): () => void {
 	if (stop) return stop;
-	const touchOnly = isTouchOnly(win);
+	// Asked again when the pointer changes: a mouse or a keyboard cover plugged into a tablet, or taken away.
+	let touchOnly = isTouchOnly(win);
+	const pointers = ["(pointer: coarse)", "(any-pointer: fine)"]
+		.map((query) => win.matchMedia?.(query))
+		.filter((list) => list !== undefined);
+	const onPointerChange = () => {
+		touchOnly = isTouchOnly(win);
+		update();
+	};
 	let poll: ReturnType<typeof setInterval> | undefined;
 	// A blur whose focus moved into an iframe leaves the document focused (ask, do not assume), and from then on the parent
 	// gets no event when the user leaves the browser or comes back: while an iframe holds the focus, ask once per second.
@@ -92,12 +100,16 @@ export function startIdleWatch(
 	win.addEventListener("blur", onBlur);
 	win.addEventListener("pageshow", update);
 	doc.addEventListener("visibilitychange", update);
+	for (const list of pointers)
+		list.addEventListener?.("change", onPointerChange);
 	update();
 	stop = () => {
 		win.removeEventListener("focus", update);
 		win.removeEventListener("blur", onBlur);
 		win.removeEventListener("pageshow", update);
 		doc.removeEventListener("visibilitychange", update);
+		for (const list of pointers)
+			list.removeEventListener?.("change", onPointerChange);
 		active = false;
 		if (poll !== undefined) clearInterval(poll);
 		poll = undefined;

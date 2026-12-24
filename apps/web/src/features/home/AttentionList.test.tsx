@@ -2,7 +2,7 @@ import type { AttentionItem } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { AttentionPills } from "./AttentionCard";
 import { AttentionList } from "./AttentionList";
@@ -271,5 +271,92 @@ describe("AttentionList", () => {
 		const { container } = render(<AttentionList items={[error, ...many(4)]} />);
 		const results = await axe(container);
 		expect(results.violations.map((v) => v.id)).toEqual([]);
+	});
+});
+
+// A text can carry the commands of a way out, and "do not delete it": the one line of a row cuts both
+describe("AttentionList with a text that does not fit", () => {
+	const SUDO = "sudo virsh -c qemu:///system";
+	const commit = `${SUDO} blockcommit web vda --shallow --active --pivot --wait`;
+	const forget = `${SUDO} snapshot-delete web NAME --metadata`;
+	const commands: AttentionItem = {
+		...warn,
+		id: "vm-backup-merge-pending:web",
+		title: "neod could not merge the backup layer of web",
+		detail: `A file of your own sits on a backup layer. Merge it with "${commit}", then drop the snapshot with "${forget}". neod then merges its layer`,
+	};
+	const kept: AttentionItem = {
+		...warn,
+		id: "vm-backup-layer-kept:x",
+		detail: "The file holds what was written. Do not delete it.",
+	};
+	const details = () => screen.queryByRole("button", { name: /^Details of/ });
+	/** jsdom lays nothing out: the line says it is wider, or taller, than its room. */
+	const cut = (side: "scrollWidth" | "scrollHeight") =>
+		vi.spyOn(Element.prototype, side, "get").mockReturnValue(500);
+	afterEach(() => vi.restoreAllMocks());
+
+	it("leaves an item that fits as it was: no button", () => {
+		render(<AttentionList items={[error, warn, kept]} />);
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	// a wide window cuts the line with an ellipsis, a narrow one after its first line
+	it.each(["scrollWidth", "scrollHeight"] as const)(
+		"opens a cut item in place (%s)",
+		async (side) => {
+			cut(side);
+			const user = userEvent.setup();
+			const { container } = render(<AttentionList items={[kept]} />);
+			const button = details() as HTMLElement;
+			expect(button.getAttribute("aria-expanded")).toBe("false");
+			button.focus();
+			await user.keyboard("{Enter}");
+			expect(button.getAttribute("aria-expanded")).toBe("true");
+			const text = document.getElementById(
+				button.getAttribute("aria-controls") as string,
+			);
+			expect(text?.textContent).toBe(kept.detail);
+			expect(container.querySelector(".hm-at.is-open")).not.toBeNull();
+			// the link over the row would take every click meant for the text
+			expect(container.querySelector(".hm-at-hit")).toBeNull();
+			expect(screen.getByRole("link", { name: /Open/ })).toBeTruthy();
+			await user.click(button);
+			expect(button.getAttribute("aria-expanded")).toBe("false");
+			expect(container.querySelector(".hm-at-hit")).not.toBeNull();
+		},
+	);
+
+	it("puts each command on a line of its own, and copies it without the prose", async () => {
+		const user = userEvent.setup();
+		const { container } = render(<AttentionList items={[commands]} />);
+		await user.click(details() as HTMLElement);
+		expect(
+			[...container.querySelectorAll("code")].map((c) => c.textContent),
+		).toEqual([commit, forget]);
+		expect(
+			[...container.querySelectorAll(".hm-am > span:not(.hm-cmd)")].map(
+				(s) => s.textContent,
+			),
+		).toEqual([
+			"A file of your own sits on a backup layer. Merge it with ",
+			"then drop the snapshot with ",
+			"neod then merges its layer",
+		]);
+		await user.click(screen.getByRole("button", { name: `Copy ${forget}` }));
+		expect(await navigator.clipboard.readText()).toBe(forget);
+		const results = await axe(container);
+		expect(results.violations.map((v) => v.id)).toEqual([]);
+	});
+
+	it("selects the command where the page has no clipboard (plain http)", async () => {
+		const user = userEvent.setup();
+		render(<AttentionList items={[commands]} />);
+		await user.click(details() as HTMLElement);
+		vi.spyOn(navigator, "clipboard", "get").mockReturnValue(
+			undefined as unknown as Clipboard,
+		);
+		await user.click(screen.getByRole("button", { name: `Copy ${commit}` }));
+		expect(window.getSelection()?.toString()).toBe(commit);
 	});
 });

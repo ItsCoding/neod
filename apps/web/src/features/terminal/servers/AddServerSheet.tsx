@@ -13,6 +13,7 @@ import {
 } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
+import { ColourField } from "@/components/ColourField";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -20,7 +21,6 @@ import { Field, Input, Select } from "@/components/ui/fields";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
-import { ColourPicker } from "./ColourPicker";
 import { HostKeyCard } from "./HostKeyCard";
 import { useRefreshServers } from "./queries";
 import {
@@ -413,8 +413,9 @@ export function AddServerSheet({
 								/>
 							</Field>
 						</div>
-						<ColourPicker
+						<ColourField
 							value={fields.colour}
+							sample={fields.name.trim() || "Preview"}
 							onChange={(colour) => set({ colour })}
 						/>
 						<Field label="Group" htmlFor="srv-group" optional>

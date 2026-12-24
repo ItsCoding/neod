@@ -1,6 +1,7 @@
 import type { ApprovalView } from "@neo/server";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useKeepMounted } from "@/lib/window";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
 import { Extras, FactorNote, FlagLines } from "./Extras";
@@ -131,6 +132,12 @@ export function QuestionCard({
 	// disabled while a send is under way, and for a moment after the cards moved (the dock says so)
 	const locked = useAnswerLock();
 	const busy = sending || locked;
+	// the picks and typed answers are in this card only
+	useKeepMounted(
+		view.state === "pending" &&
+			now < view.deadline &&
+			Object.keys(picks).length > 0,
+	);
 	if (view.display.type !== "question") return null;
 	const { questions } = view.display;
 	const open = view.state === "pending" && now < view.deadline;

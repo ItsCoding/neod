@@ -2482,7 +2482,9 @@ describe("the Files button", () => {
 			await waitFor(async () => expect(isOff(await filesButton())).toBe(true));
 		});
 
-		it("is no different for a session on the host: the list of machines is never asked", async () => {
+		it("is no different for a session on the host: it does not wait for the list of targets", async () => {
+			// the list is asked for the tab's colour; the button must not hang on its answer
+			mocks.targets.mockReturnValue(new Promise(() => {}));
 			const user = userEvent.setup();
 			const router = renderWorkspace();
 			await live();
@@ -2490,7 +2492,6 @@ describe("the Files button", () => {
 			expect(isOff(button)).toBe(false);
 			await user.click(button);
 			await waitFor(() => expect(router.state.location.href).toBe(FILES_HOST));
-			expect(mocks.targets).not.toHaveBeenCalled();
 		});
 
 		it("passes axe with the button off", async () => {
@@ -3251,5 +3252,70 @@ describe("the Chat/Terminal toggle", () => {
 		await user.click(await screen.findByRole("button", { name: "Chat" }));
 		expect(screen.queryByRole("group", { name: "Terminal keys" })).toBeNull();
 		expect(document.querySelector(".trm-pstat")).toBeNull();
+	});
+});
+
+describe("the colour of the session on screen", () => {
+	const silent = { state: "silent" as const, retrySeconds: 30 };
+	const frame = () => document.querySelector<HTMLElement>(".trm-frame");
+	const coloured = (answering?: typeof silent) => {
+		mocks.targets.mockResolvedValue([{ ...HOST_TARGET, colour: "teal" }]);
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", answering }),
+		]);
+	};
+
+	it("frames the terminal faintly and marks the status line", async () => {
+		coloured();
+		renderWorkspace();
+		await live();
+		await waitFor(() =>
+			expect(frame()?.style.getPropertyValue("--c-light")).toBe("#0d9488"),
+		);
+		expect(frame()?.closest(".trm-stage")).not.toBeNull();
+		expect(document.querySelector(".trm-status .bx-dot")).not.toBeNull();
+		expect(document.querySelector(".trm-tab[data-colour]")).not.toBeNull();
+	});
+
+	it("is not there without a colour", async () => {
+		mocks.targets.mockResolvedValue([HOST_TARGET]);
+		mocks.list.mockResolvedValue([session({ id: ID, name: "build" })]);
+		renderWorkspace();
+		await live();
+		await waitFor(() => expect(mocks.targets).toHaveBeenCalled());
+		expect(frame()).toBeNull();
+		expect(document.querySelector("[data-colour], .bx-dot")).toBeNull();
+	});
+
+	it("goes round the name in the phone's header, with a triangle while the target is silent", async () => {
+		mockViewport(false);
+		coloured(silent);
+		renderWorkspace();
+		await live();
+		const switcher = await screen.findByRole("button", {
+			name: "Switch session",
+		});
+		await waitFor(() => expect(switcher.getAttribute("data-colour")).toBe(""));
+		expect(switcher.style.getPropertyValue("--c-dark")).toBe("#2dd4bf");
+		await waitFor(() =>
+			expect(switcher.querySelector(".trm-silent")).not.toBeNull(),
+		);
+		expect(document.querySelector(".trm-pstat .bx-dot")).not.toBeNull();
+	});
+
+	it("leaves the phone's header as it was without a colour", async () => {
+		mockViewport(false);
+		mocks.targets.mockResolvedValue([HOST_TARGET]);
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", answering: silent }),
+		]);
+		renderWorkspace();
+		await live();
+		const switcher = await screen.findByRole("button", {
+			name: "Switch session",
+		});
+		expect(switcher.hasAttribute("data-colour")).toBe(false);
+		expect(switcher.querySelector(".trm-silent")).toBeNull();
+		expect(document.querySelector(".trm-pstat-t")).toBeNull();
 	});
 });

@@ -18,7 +18,7 @@ import {
 import { DOCKER_OPS } from "./box-docker.js";
 import { STACK_OPS } from "./box-stacks.js";
 import { VM_OPS } from "./box-vm.js";
-import { BOX_COLORS, BoxColor } from "./colors.js";
+import { BoxColor } from "./colors.js";
 import { BoxId } from "./ids.js";
 
 export * from "./agent-wire.js";
@@ -274,8 +274,6 @@ export function isCoreOp(op: string, table: AgentOpTable = AGENT_OPS): boolean {
 
 // ---- Adding, showing and removing a box (box 1's own side) ----
 
-export { BOX_COLORS, BoxColor };
-
 /** What the owner calls a box: letters, digits, spaces, dots, dashes and underscores. `local` is box 1's own id, never a name. */
 export const BoxName = z
 	.string()
@@ -327,6 +325,8 @@ export const BoxView = z.strictObject({
 	docker: BoxDocker.nullable().optional(),
 	/** The update to box 1's release; absent for a box that is up to date and for box 1 itself. */
 	update: BoxUpdateView.optional(),
+	/** On `local` only, and only once the owner picked a colour for this server (without one it is blue). */
+	colorPicked: z.literal(true).optional(),
 });
 export type BoxView = z.infer<typeof BoxView>;
 
@@ -351,10 +351,15 @@ export const BoxAdoptionState = z.union([
 export type BoxAdoptionState = z.infer<typeof BoxAdoptionState>;
 
 export const BoxIdInput = z.strictObject({ id: BoxId });
+/**
+ * A new name and/or colour. `name` is left out when it stays: a colour alone can then be changed for a computer whose name is not
+ * one `BoxName` takes (this server is called by its host name, which may be longer). `color` null: no colour, which only this
+ * server (`local`) can have.
+ */
 export const BoxRenameInput = z.strictObject({
 	id: BoxId,
-	name: BoxName,
-	color: BoxColor,
+	name: BoxName.optional(),
+	color: BoxColor.nullable(),
 });
 export type BoxRenameInput = z.infer<typeof BoxRenameInput>;
 /** The terminal switch of a box: on lets box 1 open a shell on it, off ends the ones that are open and puts the key line away. */

@@ -1813,3 +1813,19 @@ describe("machines of the other box", () => {
 		expect(within(dialog).queryByText("No terminal access yet")).toBeNull();
 	});
 });
+
+describe("Sessions page colours", () => {
+	beforeEach(() => {
+		mocks.targets.mockResolvedValue([{ ...HOST, colour: "#a1b2c3" }]);
+		mocks.list.mockResolvedValue([HERE]);
+	});
+
+	it("heads a coloured machine's group with its dot and marks the group", async () => {
+		renderPage();
+		const group = await screen.findByRole("region", { name: HOST.label });
+		await waitFor(() =>
+			expect(group.style.getPropertyValue("--c-dark")).toBe("#a1b2c3"),
+		);
+		expect(group.querySelector(".trm-grp-h .bx-dot")).not.toBeNull();
+	});
+});

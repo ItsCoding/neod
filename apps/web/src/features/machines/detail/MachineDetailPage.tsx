@@ -23,10 +23,11 @@ import {
 } from "@/features/machines/detail/queries";
 import { RenameDialog } from "@/features/machines/detail/RenameDialog";
 import { stateKind, stateLabel } from "@/features/machines/format";
+import { machineColours } from "@/features/machines/MachineBox";
 import { MoveNotices } from "@/features/machines/move/MoveNotices";
 import { type Moves, useMoves } from "@/features/machines/move/useMoves";
 import { machinesKey } from "@/features/machines/queries";
-import { useWatchMachines } from "@/features/machines/useMachines";
+import { useMachines } from "@/features/machines/useMachines";
 import { useWideLayout } from "@/features/native/app-host";
 import { neoCode } from "@/lib/errors";
 import type { FeatureId } from "@/lib/trpc";
@@ -115,7 +116,8 @@ function DetailView({
 	const queryClient = useQueryClient();
 	const detail = useMachineDetail(name);
 	const features = useFeatureIds();
-	useWatchMachines();
+	// the live list: it keeps the detail current, and says whether any machine has a colour
+	const { machines } = useMachines();
 	const replace = useReplace();
 	const wide = useWideLayout();
 	const [dialog, setDialog] = useState<DialogKind | null>(null);
@@ -193,6 +195,8 @@ function DetailView({
 				activeTab={current.id}
 				features={features.data ?? []}
 				moreActions={moves.menuFor(m)}
+				colour={machineColours(moves.boxes, machines)(m)}
+				boxes={moves.boxes}
 			/>
 			<MoveNotices moves={moves} settle={settle} machine={m} />
 			<Tabs

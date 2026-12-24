@@ -715,6 +715,8 @@ export const vmBackup = sqliteTable(
 		repoDir: text("repo_dir"),
 		/** The machine's space used in the repository right after this backup (and its retention); null: not known. */
 		keptBytes: integer("kept_bytes"),
+		/** A streamed backup: the snapshots that hold its disks, one each (`snapshotId` is the head). Null: every other row. */
+		diskSnapshots: text("disk_snapshots", { mode: "json" }).$type<string[]>(),
 	},
 	(table) => [
 		index("vm_backup_machine_idx").on(table.machineUuid, table.startedAt),

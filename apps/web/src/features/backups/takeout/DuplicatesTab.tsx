@@ -393,7 +393,7 @@ export function DuplicatesTab({ view }: { view: TakeoutView }) {
 												: []),
 											...(r.counts.undecided
 												? [
-														`${count(r.counts.undecided)} left alone because Immich did not say whether they are stacked already`,
+														`${count(r.counts.undecided)} with no clear answer from Immich`,
 													]
 												: []),
 										].join(", ")}

@@ -45,6 +45,15 @@ listed without one for 10 minutes, then 20, 40 and so on up to a day, until one 
 before the list is out pauses the look too, but does not make the pause longer. An unreachable machine, a refused sign-in,
 a lost connection, no tmux and no running tmux server pause nothing.
 
+## Colours
+
+A tab has a border in the colour of what runs in it: a machine's own colour, else its computer's; a saved server and this
+server their own; a container its computer's. The open tab has the wider border and a faint tint. The sidebar, the sessions
+list, the status line, the frame of the terminal and, on a phone, the session's name at the top carry the same colour. A tab
+whose target does not respond keeps its colour and shows a small triangle where its dot is. With one computer and no colour
+picked nothing is marked, apart from saved servers, which always have their own colour. How colours are picked:
+`second-box.md`, "Names and colours".
+
 ## Menus
 
 Right click (or Shift+F10, the menu key, or a long press) on a tab, a session in the sidebar or a row of the sessions list;

@@ -1,12 +1,22 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { refusalMessage, type SshServerView } from "@neo/shared";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
+import { useAccess } from "@/features/access/useAccess";
 import { fetchMachines, machinesKey } from "@/features/machines/queries";
 import { useScreen } from "@/features/native/ScreenChrome";
+import { errorText } from "@/features/settings/format";
 import { deviceId } from "@/features/terminal/device";
 import { useSessionList } from "@/features/terminal/queries";
+import {
+	useNow,
+	useServers,
+	useServersFeature,
+} from "@/features/terminal/servers/queries";
+import { serverState } from "@/features/terminal/servers/server-state";
+import { neoCode } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
 import { type FilesTarget, FilesTargetProvider } from "./target";
 
@@ -55,6 +65,7 @@ export function useRemoteTarget(
 		() =>
 			verified && session !== undefined
 				? {
+						kind: "machine",
 						sessionId: session,
 						device: deviceId(),
 						machine: target,
@@ -135,4 +146,141 @@ export function WithRemote({
 			{children(remote.address)}
 		</FilesTargetProvider>
 	);
+}
+
+/** What the view of a saved server's files knows about it. */
+export type ServerPlace =
+	/** The list of servers (or the sessions) is not there yet: nothing is asked of any server. */
+	| { status: "loading" }
+	/** Its files are not opened: `reason` says why, and `subject` is the server whose details settle it. */
+	| { status: "refused"; reason: string; name?: string; subject?: string }
+	| {
+			status: "ready";
+			/** The target that goes to the files calls. */
+			files: FilesTarget & { kind: "server" };
+			server: SshServerView;
+			/** Why nothing can be changed here from this network. */
+			viewOnly?: string;
+			/** What stands in the way since the files were opened. */
+			problem?: { line: string; text: string };
+	  };
+
+/**
+ * The saved server whose files are shown. It is named by its id and needs no terminal session; files opened from one of its
+ * terminals go through that session while it runs and a device controls it, so a device that only watches it cannot change
+ * them. With no controller (the Terminal page was left) there is no one to watch. A server neod does not
+ * sign in to (a refused password, a host key that is not the trusted one) is not opened, and nothing is asked of it.
+ *
+ * Once the files are open they stay open whatever the list or the sessions say next: the browser holds unsaved text and
+ * running uploads, which taking it away would drop. The server decides about every call anyway.
+ */
+export function useServerPlace(
+	id: string,
+	session: string | undefined,
+): ServerPlace {
+	const features = useFeatures();
+	const on = useServersFeature();
+	const list = useServers(on);
+	const sessions = useSessionList();
+	const access = useAccess();
+	const now = useNow();
+	const opened = useRef<SshServerView>(undefined);
+	useNoAskingOnFocus();
+	const found = list.data?.find((s) => s.id === id);
+	const state = found && serverState(found, list.data ?? [], now);
+	// a session that has ended, or is another place's, is not gone through: the server is then named itself
+	const live = sessions.data?.find(
+		(s) => s.id === session && s.target === id && s.state !== "ended",
+	);
+	const through = live?.controller ? live.id : undefined;
+	const controls = live?.controller?.device.id === deviceId();
+	const name = found?.name ?? opened.current?.name;
+	const at = found ?? opened.current;
+	const account = at
+		? `${at.user}@${at.address}:${at.port}${at.jumpId ? ` via ${at.jumpId}` : ""}`
+		: "";
+	const files = useMemo<FilesTarget & { kind: "server" }>(
+		() => ({
+			kind: "server",
+			serverId: id,
+			name: name ?? "",
+			account,
+			...(through === undefined
+				? {}
+				: { sessionId: through, device: deviceId(), readOnly: !controls }),
+		}),
+		[id, name, account, through, controls],
+	);
+	const asked =
+		session === undefined || sessions.data !== undefined || sessions.isError;
+	if (opened.current === undefined) {
+		if (features === undefined) return { status: "loading" };
+		if (!on)
+			return {
+				status: "refused",
+				reason: "Saved servers are not available here.",
+			};
+		if (list.data === undefined)
+			return list.isError
+				? { status: "refused", reason: errorText(list.error) }
+				: { status: "loading" };
+		if (!found || !state)
+			return { status: "refused", reason: "There is no such server" };
+		if (state.blocked)
+			return {
+				status: "refused",
+				name: found.name,
+				reason: state.text ?? state.line,
+				subject: state.subject,
+			};
+		if (!asked) return { status: "loading" };
+	}
+	const server = (found ?? opened.current) as SshServerView;
+	opened.current = server;
+	const problem = !found
+		? {
+				line: "This server was removed",
+				text: "This server is not saved any more.",
+			}
+		: state?.blocked
+			? { line: state.line, text: state.text ?? state.line }
+			: undefined;
+	return {
+		status: "ready",
+		files,
+		server,
+		problem,
+		viewOnly:
+			access?.levels?.shells === "view" && access.network
+				? refusalMessage("shells", access.network, "view")
+				: undefined,
+	};
+}
+
+/**
+ * Each call to a saved server that neod cannot reach, or that refused its key, is one ssh sign-in. While the last thing
+ * heard of a server is that, nothing of it is asked again by itself when the tab gets the focus or the network is back:
+ * "Try again" does that, and once something of it was read again, asking goes on as before.
+ */
+function useNoAskingOnFocus() {
+	const queryClient = useQueryClient();
+	useState(() => {
+		const ask = (query: { queryKey: QueryKey }) => {
+			const all = queryClient
+				.getQueryCache()
+				// ["files", "server", id]
+				.findAll({ queryKey: query.queryKey.slice(0, 3) });
+			const failed = Math.max(
+				0,
+				...all.map((q) =>
+					neoCode(q.state.error) === "UNAVAILABLE" ? q.state.errorUpdatedAt : 0,
+				),
+			);
+			return failed === 0 || all.some((q) => q.state.dataUpdatedAt > failed);
+		};
+		queryClient.setQueryDefaults(["files", "server"], {
+			refetchOnWindowFocus: ask,
+			refetchOnReconnect: ask,
+		});
+	});
 }

@@ -241,8 +241,16 @@ export class BackupStore {
 	// ---- attempts ----
 
 	insert(
-		row: Omit<Row, "format" | "snapshotId" | "repoDir" | "keptBytes"> &
-			Partial<Pick<Row, "format" | "snapshotId" | "repoDir" | "keptBytes">>,
+		row: Omit<
+			Row,
+			"format" | "snapshotId" | "repoDir" | "keptBytes" | "diskSnapshots"
+		> &
+			Partial<
+				Pick<
+					Row,
+					"format" | "snapshotId" | "repoDir" | "keptBytes" | "diskSnapshots"
+				>
+			>,
 	): void {
 		this.db.insert(vmBackup).values(row).run();
 	}

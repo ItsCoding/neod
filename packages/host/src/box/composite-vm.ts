@@ -604,6 +604,19 @@ export function createCompositeVm(o: {
 			byName(name, (d) => d.revertSafetySnapshot(name, id, xml)),
 		releaseSafetySnapshot: (name, id) =>
 			byName(name, (d) => d.releaseSafetySnapshot(name, id)),
+		backupSnapshotSupport: (name, targets) =>
+			byName(name, (d) => d.backupSnapshotSupport(name, targets)),
+		beginBackupSnapshot: (name, id, targets) =>
+			byName(name, (d) => d.beginBackupSnapshot(name, id, targets)),
+		// the layer is box 1's (see below): merging by the name would ask the other box where both define the machine, which
+		// answers "nothing", and box 1's layer would stay
+		endBackupSnapshot: (name, id, targets) =>
+			local.endBackupSnapshot(name, id, targets),
+		backupOverlayBytes: (name, id) =>
+			byName(name, (d) => d.backupOverlayBytes(name, id)),
+		// layers of a backup are only ever made on this server
+		backupOverlays: () => local.backupOverlays(),
+		removeBackupLayer: (volume, opts) => local.removeBackupLayer(volume, opts),
 		snapshots: (name) => byName(name, (d) => d.snapshots(name)),
 		createSnapshot: (name, input, opts) =>
 			byName(name, (d) => d.createSnapshot(name, input, opts)),

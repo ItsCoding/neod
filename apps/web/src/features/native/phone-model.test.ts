@@ -99,6 +99,86 @@ describe("phoneReducer", () => {
 		expect(seven.front).toBe("settings");
 	});
 
+	it("apps with unsaved work do not count toward the limit: the others keep their six places", () => {
+		const held: AppId[] = [
+			"home",
+			"machines",
+			"docker",
+			"terminal",
+			"notes",
+			"files",
+		];
+		const others: AppId[] = [
+			"settings",
+			"network",
+			"activity",
+			"backups",
+			"disk",
+			"drop",
+		];
+		const all = run([
+			...held.flatMap((app) => [
+				{ type: "open", app, href: `/${app}` } as const,
+				{ type: "keep", app, on: true } as const,
+			]),
+			...others.map((app) => ({ type: "open", app, href: `/${app}` }) as const),
+		]);
+		expect(all.mounted).toEqual([...held, ...others]);
+		// the seventh without work drops the oldest without work
+		const more = run([{ type: "open", app: "store", href: "/store" }], all);
+		expect(more.mounted).toEqual([...held, ...others.slice(1), "store"]);
+		// one that lets go counts again, and goes first: it is the oldest
+		const saved = run(
+			[
+				{ type: "keep", app: "home", on: false },
+				{ type: "open", app: "maintenance", href: "/maintenance" },
+			],
+			more,
+		);
+		expect(saved.mounted).not.toContain("home");
+		expect(saved.mounted).not.toContain("settings");
+		expect(saved.mounted).toHaveLength(held.length - 1 + MAX_MOUNTED);
+	});
+
+	it("open of the front app with no href keeps its screen while it holds unsaved work", () => {
+		const state = run([
+			{ type: "open", app: "docker", href: "/docker/blog" },
+			{ type: "keep", app: "docker", on: true },
+			{ type: "open", app: "docker" },
+		]);
+		expect(state.hrefs.docker).toBe("/docker/blog");
+	});
+
+	it("open of the front app with no href goes to its root when its holds lose nothing or ask for themselves", () => {
+		const state = run([
+			{ type: "open", app: "assistant", href: "/assistant/c1" },
+			{ type: "keep", app: "assistant", on: true, blocks: false },
+			{ type: "open", app: "assistant" },
+		]);
+		expect(state.hrefs.assistant).toBeUndefined();
+		// kept all the same: it takes none of the six places
+		expect(state.kept).toEqual(["assistant"]);
+		// one screen that would lose its work is enough to stay, until it lets go
+		const both = run(
+			[
+				{ type: "navigated", app: "assistant", href: "/assistant/rules" },
+				{ type: "keep", app: "assistant", on: true, blocks: true },
+				{ type: "open", app: "assistant" },
+			],
+			state,
+		);
+		expect(both.hrefs.assistant).toBe("/assistant/rules");
+		const saved = run(
+			[
+				{ type: "keep", app: "assistant", on: true, blocks: false },
+				{ type: "open", app: "assistant" },
+			],
+			both,
+		);
+		expect(saved.hrefs.assistant).toBeUndefined();
+		expect(saved.kept).toEqual(["assistant"]);
+	});
+
 	it("fronting an app moves it out of the way of the drop", () => {
 		const apps: AppId[] = [
 			"home",

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useKeepMounted } from "@/lib/window";
 import { useNoteEditorEnv } from "./context";
 import { type UploadError, uploadNoteFile } from "./upload";
 
@@ -23,6 +24,8 @@ export function useUploadFile({
 	const [progress, setProgress] = useState(0);
 	const [isUploading, setIsUploading] = useState(false);
 	const abort = useRef<AbortController | null>(null);
+
+	useKeepMounted(isUploading);
 
 	// A removed placeholder (or a closed note) must not keep an upload running.
 	useEffect(() => () => abort.current?.abort(), []);

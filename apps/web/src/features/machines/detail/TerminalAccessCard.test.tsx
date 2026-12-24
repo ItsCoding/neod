@@ -5,13 +5,19 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor } from "@testing-library/react";
+import {
+	type RenderOptions,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { DEBIAN, detailOf } from "@/features/machines/test-fixtures";
 import { confirmRequiredError, trpcError } from "@/test/errors";
+import { keptApp } from "@/test/kept-app";
 import { TerminalAccessCard } from "./TerminalAccessCard";
 
 const mocks = vi.hoisted(() => ({
@@ -43,7 +49,10 @@ vi.mock("@/lib/trpc", () => ({
 const NOT_ENROLLED = { enrolled: false, user: null, tmux: null };
 const ENROLLED = { enrolled: true, user: "devuser", tmux: true };
 
-function renderCard(state: "running" | "stopped" = "running") {
+function renderCard(
+	state: "running" | "stopped" = "running",
+	wrapper?: RenderOptions["wrapper"],
+) {
 	const machine = detailOf({ ...DEBIAN, state });
 	const root = createRootRoute({
 		component: () => (
@@ -65,6 +74,7 @@ function renderCard(state: "running" | "stopped" = "running") {
 		<QueryClientProvider client={queryClient}>
 			<RouterProvider router={router} />
 		</QueryClientProvider>,
+		{ wrapper },
 	);
 	return machine;
 }
@@ -251,5 +261,19 @@ describe("TerminalAccessCard", () => {
 		expect(
 			await screen.findByRole("button", { name: "Set up terminal access" }),
 		).toBeTruthy();
+	});
+});
+
+describe("the terminal access form on a phone", () => {
+	it("keeps its app mounted while a password is typed", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		renderCard("running", Kept);
+		const password = await screen.findByLabelText(/Password/);
+		expect(held()).toBe(false);
+		await user.type(password, "local test password");
+		expect(held()).toBe(true);
+		await user.clear(password);
+		expect(held()).toBe(false);
 	});
 });
