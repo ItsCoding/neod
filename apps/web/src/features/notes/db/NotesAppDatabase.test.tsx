@@ -110,6 +110,35 @@ describe("databases in the Notes app", () => {
 		expect(screen.getByText("The trash is empty")).toBeTruthy();
 	});
 
+	it("says what goes with a database when it is deleted for good", async () => {
+		mount([
+			makeNote("jobs", {
+				title: "House jobs",
+				database: true,
+				trashedAt: 4_000,
+			}),
+		]);
+		await userEvent.click(await screen.findByRole("button", { name: /Trash/ }));
+		await userEvent.click(
+			await screen.findByRole("button", { name: "Delete House jobs forever" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain(
+			'"House jobs" will be removed for good, with all its entries, their pages and files, and its history. This cannot be undone.',
+		);
+		await waitFor(() =>
+			expect(
+				within(dialog).getByRole<HTMLButtonElement>("button", {
+					name: "Delete database",
+				}).disabled,
+			).toBe(false),
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete database" }),
+		);
+		await waitFor(() => expect(api.called("deleteForever")).toHaveLength(1));
+	});
+
 	const jobs = () => [
 		makeNote("jobs", { title: "House jobs", database: true }),
 		makeNote("tiles", {

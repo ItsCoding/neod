@@ -996,10 +996,14 @@ function NotesShell({
 					) : null}
 					<ConfirmDialog
 						confirmDisabled={doomedVersions.pending}
-						confirmLabel="Delete page"
+						confirmLabel={doomed?.database ? "Delete database" : "Delete page"}
 						danger
 						message={
-							doomed ? deleteMessage(doomed.title, doomedVersions.kept) : ""
+							!doomed
+								? ""
+								: doomed.database
+									? `"${doomed.title}" will be removed for good, with all its entries, their pages and files, and its history. This cannot be undone.`
+									: deleteMessage(doomed.title, doomedVersions.kept)
 						}
 						onConfirm={async () => {
 							if (dialog?.kind !== "delete") return;
