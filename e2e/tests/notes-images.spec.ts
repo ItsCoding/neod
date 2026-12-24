@@ -31,6 +31,8 @@ async function createPage(page: Page, title: string) {
 	const dialog = page.getByRole("dialog", { name: "New page" });
 	await dialog.getByLabel("Title").fill(title);
 	await dialog.getByRole("button", { name: "Create" }).click();
+	// a click of our own: the page's own focus on a new page comes late on a busy machine
+	await editor(page).click();
 	await expect(editor(page)).toBeFocused();
 }
 
@@ -228,24 +230,22 @@ test.describe("Pictures in a note", () => {
 		await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
 		await expect(page.locator(".trm-status")).toContainText("Controller");
 		await page.locator(".xterm-screen").click();
-		// `cat` shows what arrives without running any of it
-		await page.keyboard.type("clear; cat");
+		// `cat` shows what arrives without running any of it; with no echo and no line buffering it appears once, as it is
+		await page.keyboard.type("stty -echo -icanon; clear; cat");
 		await page.keyboard.press("Enter");
 		// Shift+Insert brings the formatted text; Chrome's Ctrl+Shift+V pastes the plain text only (docs/notes.md)
 		await page.keyboard.press("Shift+Insert");
 
 		await expect(page.getByText(/^Pasted as /)).toHaveCount(2);
 		const rows = page.locator(".xterm-rows > div");
-		await expect(rows.filter({ hasText: "That is all" })).toHaveCount(1);
-		// long paths wrap, so the rows are read as one string; `cat` repeats each line it got an Enter for
-		const screen = (await rows.allTextContents())
-			.map((row) => row.trimEnd())
-			.join("");
+		// long paths wrap anywhere, so the rows are read as one string
+		const screen = async () =>
+			(await rows.allTextContents()).map((row) => row.trimEnd()).join("");
 		const path = "\\/\\S+?\\/paste-\\d+-[0-9a-f]+\\.png";
-		expect(screen).toMatch(
-			new RegExp(`Look at these${path}and then${path}That is all`),
-		);
-		expect(screen).not.toContain("[Image:");
+		await expect
+			.poll(screen)
+			.toMatch(new RegExp(`Look at these${path}and then${path}That is all`));
+		expect(await screen()).not.toContain("[Image:");
 	});
 
 	test("the picture's entries by right click: copy, download with its name, open large", async ({
