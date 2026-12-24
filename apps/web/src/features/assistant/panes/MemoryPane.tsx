@@ -2,6 +2,7 @@ import type { MemoryEntry } from "@neo/shared";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { KeptInMemory } from "@/features/memory/in-assistant";
 import { formatDate } from "@/lib/format";
 import { useKeepMounted } from "@/lib/window";
 import { useMemoryList, useMemoryMutations } from "./data";
@@ -76,6 +77,7 @@ export function MemoryPane({ openChat }: { openChat(id: string): void }) {
 		<div className="asst-pane">
 			<div className="asst-pane-scroll scroll-thin">
 				<div className="asst-pane-col">
+					<KeptInMemory />
 					<div className="asst-pane-bar">
 						<label className="asst-pane-search">
 							<Icon name="search" size="sm" />

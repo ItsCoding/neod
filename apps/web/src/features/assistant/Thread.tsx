@@ -4,6 +4,7 @@ import { type ReactNode, useRef } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { RememberedCard, rememberedFact } from "@/features/memory/in-assistant";
 import { ApprovalCard } from "./ApprovalCard";
 import { SentFiles } from "./Attachments";
 import { type Filed, isKind } from "./attach";
@@ -405,7 +406,16 @@ function PartView({
 				/>
 			);
 		}
-		return <ToolRow view={tool} />;
+		// "remember this": the fact itself, with a way back
+		const fact =
+			tool.name === "memory_remember" && tool.state === "ok"
+				? rememberedFact(tool.output)
+				: null;
+		return fact ? (
+			<RememberedCard id={fact} fallback={<ToolRow view={tool} />} />
+		) : (
+			<ToolRow view={tool} />
+		);
 	}
 	// Reasoning, files, the step-limit part (it is the banner's) and any other data part are not drawn in the thread.
 	return null;

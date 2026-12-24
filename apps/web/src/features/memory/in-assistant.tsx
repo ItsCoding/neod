@@ -1,0 +1,78 @@
+import type { ReactNode } from "react";
+import { Icon } from "@/components/icons";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { useFeatures } from "@/lib/features";
+import { useFactChange } from "./fact-actions";
+import { LevelBadge } from "./fact-parts";
+import { factsApi } from "./facts-api";
+import { useFact } from "./queries";
+import { visible } from "./safe-text";
+import "./memory.css";
+
+// What the Assistant's screens show of Memory.
+
+/** Above the Assistant's memory pane: the same list is kept in Memory. Nothing with Memory off. */
+export function KeptInMemory() {
+	if (!useFeatures()?.includes("memory")) return null;
+	return (
+		<Banner
+			title="Kept in Memory"
+			action={
+				<a className="btn btn-sm" href="/memory/facts">
+					Open in Memory
+				</a>
+			}
+		>
+			These are facts without a project. Facts about your projects are there
+			too.
+		</Banner>
+	);
+}
+
+/** The fact a `memory_remember` result names, or null. */
+export function rememberedFact(output: unknown): string | null {
+	const id = (output as { factId?: unknown } | null | undefined)?.factId;
+	return typeof id === "string" && id !== "" ? id : null;
+}
+
+/** In a chat, after "remember this": what was kept, with a way back. */
+export function RememberedCard({
+	id,
+	fallback,
+}: {
+	id: string;
+	/** The plain tool line, while neod has no such fact. */
+	fallback: ReactNode;
+}) {
+	const query = useFact(id);
+	const { busy, run } = useFactChange();
+	const fact = query.data?.fact;
+	if (!fact || query.error) return <>{fallback}</>;
+	return (
+		<div className="mf-tool">
+			<Icon name="check" size="sm" />
+			<div>
+				<b>Remembered in Memory</b> <LevelBadge fact={fact} />
+				<p dir="auto">“{visible(fact.text)}”</p>
+				<div className="row g8 wrap-f">
+					<a className="btn btn-sm" href={`/memory/facts/${fact.id}`}>
+						Open
+					</a>
+					<Button
+						size="sm"
+						disabled={busy}
+						onClick={() =>
+							void run(() => factsApi().facts.delete.mutate({ ids: [id] }), {
+								title: "Undone",
+								sub: "neod forgot it again.",
+							})
+						}
+					>
+						Undo
+					</Button>
+				</div>
+			</div>
+		</div>
+	);
+}
