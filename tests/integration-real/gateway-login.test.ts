@@ -544,7 +544,7 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 			.split("\n")
 			.filter((line) => line.toLowerCase().startsWith("x-neo-leads-to:"));
 		expect(said).toEqual([
-			`X-Neo-Leads-To: ${leadsTo(AUDIENCE, MARKED_ROUTE)}`,
+			`X-Neo-Leads-To: ${leadsTo(AUDIENCE, MARKED_ROUTE, NEOD_HOST)}`,
 		]);
 	});
 
