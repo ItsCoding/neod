@@ -73,6 +73,25 @@ migrated the database).
 v0.1.0-beta.2 or older: first set every box and saved ssh server to one of the eight colours that release knows (see "Names and
 colours" in `second-box.md`).
 
+## Debian security kernels
+
+A new Debian kernel is a new package, so an ordinary upgrade keeps it back. Auto-update of the host (Maintenance > Auto-update)
+installs it with the other security updates when the host item may reboot. Without that permission nothing of it is installed, and
+the run says so.
+
+Only the kernel that your installed `linux-image-<architecture>` package (also `cloud` and `rt`) asks for is installed, and only when
+it comes from Debian's security archive. Other kernels stay yours to install, with `sudo apt upgrade`. The kernel is also left
+alone, with a sentence that says why, when a package is on hold, an earlier installation did not finish, the computer builds its own
+kernel modules (dkms), `/boot` or the system disk is too full, or installing it would remove or add anything else.
+
+The older kernels stay installed. If the new one does not start the computer, pick the older one in the boot menu. neod never
+removes a kernel; `sudo apt autoremove` keeps the running kernel and the newest other one.
+
+With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod.
+
+The switch "automatic security updates" in Settings > Updates is Debian's `unattended-upgrades`: it installs security kernels by
+itself, whatever the auto-update item may do, and never reboots.
+
 ## When the browser update cannot be used
 
 If no trusted key is left, or the update itself is broken, extract a release you checked by hand (compare its signature on another
