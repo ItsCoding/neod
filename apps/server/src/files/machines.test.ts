@@ -493,11 +493,12 @@ describe("a machine by its UUID", () => {
 		expect(vm.started).toBe(0);
 	});
 
-	test("what a hostile machine answers is refused as by session", async () => {
-		vm.options.rogue =
-			"process.stdout.write('neo-files:' + '[' .repeat(5000000))";
+	test("what a hostile machine answers is refused at the same limits", async () => {
+		// a listing of 200 000 empty entries, built to cost memory when it is parsed
+		vm.options.rogue = `process.stdout.write("NEOFILES1 " + JSON.stringify({ ok: true, result: { path: "/", entries: Array.from({ length: 200000 }, () => ({})), truncated: false } }) + "\\n");`;
 		await expect(byUuid().list(dir)).rejects.toMatchObject({
 			code: "UNAVAILABLE",
+			message: expect.stringContaining("too complex"),
 		});
 		await vi.waitFor(() => expect(vm.running).toBe(0));
 	});
