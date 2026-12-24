@@ -137,9 +137,17 @@ export function assertStaysProtected(
 		);
 }
 
+/** Whether guests who were given a desktop-only address get in by this switch. */
+const letsGuestsIn = (
+	db: Db,
+	owner: RouteOwner,
+	stored: string | undefined,
+	wanted: RouteAuth | undefined,
+) => stored === "neo" && wanted === "login" && guestsWithAccess(db, owner) > 0;
+
 /**
- * A desktop-only address that guests were given does not take a sign-in by the way either: that would let them in. The way
- * is the one above, the call that carries the password step.
+ * A desktop-only address that guests were given does not take a sign-in by the way either: that would let them in. The
+ * store's own guard, for a call that asked nobody.
  */
 export function assertNoGuestsLetIn(
 	db: Db,
@@ -147,13 +155,35 @@ export function assertNoGuestsLetIn(
 	stored: string,
 	wanted: RouteAuth | undefined,
 ): void {
-	if (stored !== "neo" || wanted !== "login") return;
-	if (guestsWithAccess(db, owner) === 0) return;
-	throw new NeoError(
-		"INVALID",
-		`Not done from here: ${GUESTS_GET_IN}. Change it with network.gateway.route.set (widen: true, your password).`,
-	);
+	if (letsGuestsIn(db, owner, stored, wanted))
+		throw new NeoError(
+			"INVALID",
+			`Not done from here: ${GUESTS_GET_IN}. Reload neod and change it under Sign-in.`,
+		);
 }
+
+/** The same as an opening, for a call that says it and asks for the password; null: nobody new gets in. */
+export function guestsOpening(
+	db: Db,
+	route: Pick<GatewayRoute, "owner" | "label">,
+	stored: string | undefined,
+	wanted: RouteAuth | undefined,
+): Opening | null {
+	if (!letsGuestsIn(db, route.owner, stored, wanted)) return null;
+	return {
+		what: `With the sign-in of ${route.label}, ${GUESTS_GET_IN}`,
+		label: route.label,
+		instead: "leave it in the neod desktop only",
+	};
+}
+
+/** Several openings of one change as one: a refusal names all of them, and one password covers them. */
+export const together = (
+	openings: readonly [Opening, ...Opening[]],
+): Opening => ({
+	...openings[0],
+	what: openings.map((opening) => opening.what).join(". "),
+});
 
 /** A call that would open, beside it, what an address asks sign-in for. */
 export interface Opening {
@@ -283,6 +313,8 @@ export class RouteStore {
 		auth?: RouteAuth;
 		/** The caller knows that the address leads to something else now (a custom app given another origin). */
 		elsewhere?: boolean;
+		/** A sign-in that lets guests in was asked about by the caller. */
+		guestsAsked?: boolean;
 	}): GatewayRoute {
 		// one transaction: a new id for the passes of an address is never there without what it is for
 		return this.db.$client.transaction(() => this.#put(input))();
@@ -325,7 +357,8 @@ export class RouteStore {
 			.get();
 		if (existing) {
 			assertStaysProtected(existing.auth, wanted);
-			assertNoGuestsLetIn(this.db, input.owner, existing.auth, wanted);
+			if (!input.guestsAsked)
+				assertNoGuestsLetIn(this.db, input.owner, existing.auth, wanted);
 			const auth = wanted ?? existing.auth;
 			const was = RouteUpstream.safeParse(existing.upstream);
 			if (!was.success || placeOf(was.data) !== placeOf(input.upstream))
@@ -410,11 +443,12 @@ export class RouteStore {
 
 	/**
 	 * Changes only who may open a route. NOT_FOUND when there is no such route. `widen`: the caller may take it off `login`.
+	 * `guestsAsked`: a sign-in that lets guests in was asked about.
 	 */
 	setAuth(
 		id: string,
 		auth: RouteAuth,
-		options: { widen?: boolean } = {},
+		options: { widen?: boolean; guestsAsked?: boolean } = {},
 	): GatewayRoute {
 		// one transaction: what the old value opened is never left behind by a change that was made
 		return this.db.$client.transaction(() =>
@@ -425,7 +459,10 @@ export class RouteStore {
 	#setAuth(
 		id: string,
 		auth: RouteAuth,
-		{ widen = false }: { widen?: boolean },
+		{
+			widen = false,
+			guestsAsked = false,
+		}: { widen?: boolean; guestsAsked?: boolean },
 	): GatewayRoute {
 		const existing = this.db
 			.select()
@@ -440,7 +477,8 @@ export class RouteStore {
 			);
 		if (!widen) {
 			assertStaysProtected(existing.auth, auth);
-			assertNoGuestsLetIn(this.db, ownerOfRow(existing), existing.auth, auth);
+			if (!guestsAsked)
+				assertNoGuestsLetIn(this.db, ownerOfRow(existing), existing.auth, auth);
 		}
 		const updatedAt = this.clock();
 		this.db

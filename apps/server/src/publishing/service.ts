@@ -42,9 +42,11 @@ import {
 	assertNoGuestsLetIn,
 	assertOpeningAllowed,
 	assertStaysProtected,
+	guestsOpening,
 	labelHolders,
 	type Opening,
 	sameOwner,
+	together,
 } from "../gateway/routes.js";
 import { type GatewayService, NotLiveError } from "../gateway/service.js";
 import { stackHref } from "../stacks/attention.js";
@@ -706,17 +708,17 @@ export class Publishing {
 		input: InternalUpdateInput,
 		options: { allow?: AllowOpening } = {},
 	): Promise<Exposure> {
-		const allow = askedOnce(options.allow);
 		const row = this.require(input.name);
 		const previous = this.nameRow(row.id, input.id);
 		// before anything is written: a name that is switched off has no route that would refuse it later
 		assertStaysProtected(previous.auth, input.auth);
-		assertNoGuestsLetIn(
-			this.d.db,
-			ownerOf(row.id, previous.id),
-			previous.auth,
-			input.auth,
-		);
+		if (!options.allow)
+			assertNoGuestsLetIn(
+				this.d.db,
+				ownerOf(row.id, previous.id),
+				previous.auth,
+				input.auth,
+			);
 		if (input.auth === "login") await this.assertLoginOffered(previous.auth);
 		const next = {
 			label: input.label ?? previous.label,
@@ -730,16 +732,29 @@ export class Publishing {
 			this.assertLabelFree(row, next.label, previous.id);
 		}
 		if (next.enabled) await this.assertService(input.name, next.service);
+		// everything the change opens is said together: one refusal names all of it, and one password covers it
+		const opened: Opening[] = [];
+		const note: AllowOpening | undefined =
+			options.allow && ((opening) => opened.push(opening));
 		assertOpeningAllowed(
 			this.openedByChange(row.id, previous, next, input.auth ?? previous.auth),
-			allow,
+			note,
 		);
 		const signsIn = (input.auth ?? previous.auth) === "login";
 		if (
 			signsIn &&
 			(previous.auth !== "login" || next.service !== previous.service)
 		)
-			this.sayPublicBeside(row.id, next.service, next.label, allow);
+			this.sayPublicBeside(row.id, next.service, next.label, note);
+		const guests = guestsOpening(
+			this.d.db,
+			{ owner: ownerOf(row.id, previous.id), label: previous.label },
+			previous.auth,
+			input.auth,
+		);
+		if (guests) note?.(guests);
+		const [first, ...rest] = opened;
+		if (first) options.allow?.(together([first, ...rest]));
 		const before = new Set(servedServices(this.d.db, row.id));
 		const moved =
 			next.service !== previous.service || next.port !== previous.port;
@@ -933,7 +948,7 @@ export class Publishing {
 		auth: RouteAuth,
 		/**
 		 * `widen`: the caller may take the name off `login` (it has had the owner's password step). `allow`: that step, for a
-		 * sign-in switched on beside a public name for anyone.
+		 * sign-in that lets more in (`Gateway.confirmSignIn`).
 		 */
 		options: { widen?: boolean; allow?: AllowOpening } = {},
 	): Promise<void> {
@@ -946,8 +961,13 @@ export class Publishing {
 			.find((r) => ownerSlotOf(r.owner) === slot);
 		if (!exposure || !route)
 			throw new NeoError("NOT_FOUND", `${row.name} has no such internal name`);
-		// before the row is written: a sync in between would build the route from it
+		// before the row is written: a sync in between would build the route from it, without asking
 		if (!options.widen) assertStaysProtected(exposure.auth, auth);
+		if (auth === "login") {
+			await gateway.assertLoginOffered(route.auth);
+			if (route.auth !== "login")
+				gateway.confirmSignIn(route, route.auth, options.allow);
+		}
 		this.d.db
 			.update(stackExposure)
 			.set({ auth, updatedAt: this.d.clock() })
@@ -956,7 +976,10 @@ export class Publishing {
 			)
 			.run();
 		try {
-			await gateway.setRouteAuth(route.id, auth, options);
+			await gateway.setRouteAuth(route.id, auth, {
+				...options,
+				confirmed: true,
+			});
 		} catch (error) {
 			// The route took the new value but Caddy did not load it (setRouteAuth says so for a narrowing): keep the row, or
 			// the next sync would widen the route again. Decision: the route with this id (the one just changed).

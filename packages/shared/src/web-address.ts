@@ -63,6 +63,8 @@ export const WebAddressSetInput = z
 		acknowledgeInfrastructure: z.boolean().optional(),
 		/** Omitted: the machine keeps its choice (`none` for a new web address). */
 		auth: RouteAuthChoice.optional(),
+		/** The caller knows that the change lets more people in (guests): the owner's password is asked. */
+		widen: z.boolean().optional(),
 		opId: z.uuid(),
 	})
 	.refine((i) => i.scheme === "https" || !i.tlsInsecure, {

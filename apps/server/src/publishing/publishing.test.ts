@@ -1833,6 +1833,72 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 		expect(mayOpen(h.db, "guest", route.owner)).toBe(true);
 	});
 
+	test("with the owner's step a name with guests takes a sign-in, said and asked once", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog", { label: "docs", auth: "neo" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes()[0]?.auth === "neo", "the route");
+		h.db
+			.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		giveAccess(
+			h.db,
+			h.now.value,
+			"guest",
+			stackRoutes()[0] as GatewayRoute,
+			{},
+		);
+		const slot = await nameId("blog");
+		const stored = () =>
+			h.db
+				.select()
+				.from(stackExposure)
+				.where(eq(stackExposure.stackId, id))
+				.get();
+		const asked: string[] = [];
+		const no = ({ what }: { what: string }) => {
+			asked.push(what);
+			throw new NeoError("FORBIDDEN", "Not confirmed");
+		};
+		const yes = ({ what }: { what: string }) => {
+			asked.push(what);
+		};
+		const before = stored();
+		for (const call of [
+			() => publishing.setAuth(id, slot, "login", { allow: no }),
+			() =>
+				publishing.updateInternal(
+					{ name: "blog", id: slot, auth: "login", label: "papers" },
+					{ allow: no },
+				),
+		]) {
+			await expect(call()).rejects.toThrow("Not confirmed");
+			expect(stored()).toEqual(before);
+			expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
+		}
+		await publishing.setAuth(id, slot, "login", { allow: yes });
+		expect(stackRoutes()).toMatchObject([{ auth: "login" }]);
+		expect(stored()?.auth).toBe("login");
+		expect(asked).toHaveLength(3);
+		expect(asked[2]).toMatch(/guests you gave this address get in/);
+		// it has its sign-in now: a change of it asks no more
+		await publishing.updateInternal(
+			{ name: "blog", id: slot, auth: "login", label: "papers" },
+			{ allow: yes },
+		);
+		expect(asked).toHaveLength(3);
+	});
+
 	test("a name that leads elsewhere is taken from its guests, a renamed one is not", async () => {
 		await make("blog");
 		await addName("blog", { label: "docs" });

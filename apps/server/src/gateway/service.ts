@@ -62,11 +62,15 @@ import {
 } from "./placeholders.js";
 import {
 	type AllowOpening,
+	assertNoGuestsLetIn,
 	assertOpeningAllowed,
+	guestsOpening,
 	labelHolders,
+	type Opening,
 	protectedBy,
 	RouteStore,
 	sameOwner,
+	together,
 } from "./routes.js";
 import {
 	last4,
@@ -160,16 +164,28 @@ export interface GatewayService {
 		auth?: RouteAuth;
 		/** The address leads to something else now: its passes are made for a new id. */
 		elsewhere?: boolean;
+		/** The owner's password step, for a sign-in that lets more in (`confirmSignIn`). */
+		allow?: AllowOpening;
 	}): Promise<GatewayRoute>;
+	/**
+	 * Before an address starts to ask for sign-in and before anything is written: says what that opens (a public address
+	 * for anyone beside it, the guests of a desktop-only address) and takes the owner's step for all of it at once. Throws
+	 * INVALID where the call may not go on.
+	 */
+	confirmSignIn(
+		route: Pick<GatewayRoute, "owner" | "label">,
+		previous: RouteAuth | undefined,
+		allow?: AllowOpening,
+	): void;
 	/** Changes only who may open a route (`none` or `neo`). NOT_FOUND: no such route. UNAVAILABLE: not configured. */
 	setRouteAuth(
 		id: string,
 		auth: RouteAuth,
 		/**
 		 * `widen`: the caller may take the address off `login` (it has had the owner's password step). `allow`: that step,
-		 * for a sign-in switched on beside a public name for anyone.
+		 * for a sign-in that lets more in (`confirmSignIn`). `confirmed`: the caller took it already.
 		 */
-		options?: { widen?: boolean; allow?: AllowOpening },
+		options?: { widen?: boolean; allow?: AllowOpening; confirmed?: boolean },
 	): Promise<GatewayRoute>;
 	/**
 	 * Throws INVALID when an address holding `stored` may not be set to `login`: the feature is off, or the gateway has no
@@ -476,6 +492,8 @@ export class Gateway implements GatewayService {
 		elsewhere?: boolean;
 		/** What the address already was, where its route was taken away for a change and is put again. */
 		stored?: RouteAuth;
+		/** The owner's password step, for a sign-in that lets more in than the address did (`confirmSignIn`). */
+		allow?: AllowOpening;
 	}): Promise<GatewayRoute> {
 		if (!this.names())
 			throw new NeoError(
@@ -519,9 +537,9 @@ export class Gateway implements GatewayService {
 			);
 		this.policies.check(owner.data.kind, upstream.data, owner.data);
 		// A label that only an internal name of a stack holds (no route yet, or switched off) is not free either, nor one neod
-		// keeps for itself; the store checks the routes themselves.
+		// keeps for itself; said here, so that nothing is asked of the owner for a change that is then refused.
 		const taken = labelHolders(this.db, label.data).find(
-			(h) => h.source !== "route" && !sameOwner(h.owner, owner.data),
+			(h) => !sameOwner(h.owner, owner.data),
 		);
 		if (taken)
 			throw new NeoError(
@@ -536,7 +554,11 @@ export class Gateway implements GatewayService {
 			await this.assertLoginOffered(previous);
 			// a stack's name keeps its choice in its own row, which the calls that write it ask about themselves
 			if (previous !== "login" && this.#rowAuth(owner.data) !== "login")
-				this.#assertNotOpenBeside({ owner: owner.data, label: label.data });
+				this.confirmSignIn(
+					{ owner: owner.data, label: label.data },
+					previous,
+					input.allow,
+				);
 		}
 		if (owner.data.kind === "machine")
 			this.#assertMachineNotOpened(owner.data, upstream.data, input.auth);
@@ -551,6 +573,8 @@ export class Gateway implements GatewayService {
 				: auth?.success
 					? { auth: auth.data }
 					: {}),
+			// a sign-in put here has been asked about above, or by the call that wrote the stack's row
+			...(input.auth === "login" ? { guestsAsked: true } : {}),
 		});
 		const applied = await this.apply();
 		const running = this.#running(route, previous, applied);
@@ -620,27 +644,40 @@ export class Gateway implements GatewayService {
 	}
 
 	/**
-	 * A sign-in is not switched on beside a public name that lets anyone reach the same app without it, unless the owner
-	 * says so (`app-login/public-rules.ts`). Every call that makes an address ask for sign-in comes through here.
+	 * What starting to ask for sign-in opens: a public name beside it that lets anyone reach the same app without it
+	 * (`app-login/public-rules.ts`), and the guests of a desktop-only address. Said together and confirmed once; without
+	 * the owner's step the call is refused. Every call that makes an address ask for sign-in comes through here, before it
+	 * writes anything.
 	 */
-	#assertNotOpenBeside(
+	confirmSignIn(
 		route: Pick<GatewayRoute, "owner" | "label">,
+		previous: RouteAuth | undefined,
 		allow?: AllowOpening,
 	): void {
+		const openings: Opening[] = [];
 		const host = publicForAnyone(this.db, route);
-		if (host === null) return;
-		const what = `The public address ${host} lets anyone in without this sign-in`;
-		if (!allow)
-			throw new NeoError(
-				"INVALID",
-				`${what}. Remove it or put it behind Cloudflare Access first.`,
-			);
-		allow({
-			what,
-			label: route.label,
-			instead:
-				"remove that public address or put it behind Cloudflare Access first",
-		});
+		if (host !== null) {
+			const what = `The public address ${host} lets anyone in without this sign-in`;
+			if (!allow)
+				throw new NeoError(
+					"INVALID",
+					`${what}. Remove it or put it behind Cloudflare Access first.`,
+				);
+			openings.push({
+				what,
+				label: route.label,
+				instead:
+					"remove that public address or put it behind Cloudflare Access first",
+			});
+		}
+		const guests = guestsOpening(this.db, route, previous, "login");
+		if (guests) {
+			if (!allow)
+				assertNoGuestsLetIn(this.db, route.owner, previous ?? "", "login");
+			openings.push(guests);
+		}
+		const [first, ...rest] = openings;
+		if (first) allow?.(together([first, ...rest]));
 	}
 
 	/**
@@ -694,7 +731,11 @@ export class Gateway implements GatewayService {
 	async setRouteAuth(
 		id: string,
 		auth: RouteAuth,
-		options: { widen?: boolean; allow?: AllowOpening } = {},
+		options: {
+			widen?: boolean;
+			allow?: AllowOpening;
+			confirmed?: boolean;
+		} = {},
 	): Promise<GatewayRoute> {
 		if (!this.names())
 			throw new NeoError(
@@ -708,10 +749,14 @@ export class Gateway implements GatewayService {
 		const previous = found?.auth;
 		if (parsed.data === "login") {
 			await this.assertLoginOffered(previous);
-			if (found && previous !== "login")
-				this.#assertNotOpenBeside(found, options.allow);
+			if (found && previous !== "login" && !options.confirmed)
+				this.confirmSignIn(found, previous, options.allow);
 		}
-		const route = this.store.setAuth(id, parsed.data, options);
+		const route = this.store.setAuth(id, parsed.data, {
+			widen: options.widen,
+			// a sign-in put here has been asked about just above, or by the caller
+			guestsAsked: parsed.data === "login",
+		});
 		const applied = await this.apply();
 		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays (the safe
 		// direction: the next successful apply puts it in place); the caller is told it is not live yet.

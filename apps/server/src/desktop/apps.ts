@@ -498,6 +498,8 @@ export class DesktopApps {
 			// A route that exists keeps its choice here; a change goes through `setRouteAuth` (narrowing must be applied).
 			...(keepAuth ? {} : { auth: route.auth }),
 			...(elsewhere ? { elsewhere: true } : {}),
+			// a sign-in that lets guests in takes the owner's step, as beside an open way
+			...(allow ? { allow } : {}),
 		});
 	}
 

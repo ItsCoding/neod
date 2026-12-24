@@ -30,7 +30,11 @@ import {
 	writeDesktopPrefs,
 } from "../desktop/prefs.js";
 import type { DesktopServices } from "../desktop/service.js";
-import { assertOpeningAllowed, protectedBy } from "../gateway/routes.js";
+import {
+	assertOpeningAllowed,
+	assertStaysProtected,
+	protectedBy,
+} from "../gateway/routes.js";
 import { onNotLive } from "../gateway/service.js";
 import {
 	allowOpening,
@@ -355,6 +359,8 @@ export const desktopRouter = router({
 				if (!route || route.owner.kind === "panel")
 					throw new NeoError("NOT_FOUND", "No such app");
 				const gateway = ctx.services.gateway;
+				// before anything asks for the password: an address with sign-in is not taken off it from here
+				assertStaysProtected(route.auth, input.auth);
 				if (
 					route.auth !== input.auth &&
 					input.auth === "none" &&

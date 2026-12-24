@@ -40,6 +40,7 @@ import {
 	NeoError,
 	OriginalDeleteInput,
 	OriginalView,
+	ownerSlotOf,
 	PowerInput,
 	PublicHostname,
 	RenameInput,
@@ -63,6 +64,7 @@ import {
 	WebAddressVerifyInput,
 } from "@neo/shared";
 import { z } from "zod";
+import { guestsWithAccess } from "../app-login/guest-access.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
@@ -135,6 +137,52 @@ function webAddressOf(ctx: Context) {
 	const web = ctx.services.webAddress;
 	if (!web) throw new NeoError("UNAVAILABLE", "Web addresses are not enabled");
 	return web;
+}
+
+/**
+ * Saves a web address. A desktop-only one that guests have and that is to ask for sign-in lets them in, which takes the
+ * owner's password step. The store of web addresses has no such step, so it is taken here: the rest of the change is saved
+ * first, then the sign-in.
+ */
+async function setWebAddress(ctx: Context, input: WebAddressSetInput) {
+	const web = webAddressOf(ctx);
+	const who = { ...auditActor(ctx), ip: ctx.ip };
+	const gateway = ctx.services.gateway;
+	const route =
+		input.auth === "login" && input.slot !== undefined
+			? gateway
+					?.routesOf("machine", uuidOf(machinesOf(ctx), input.name))
+					.find((r) => ownerSlotOf(r.owner) === input.slot)
+			: undefined;
+	if (
+		!gateway ||
+		route?.auth !== "neo" ||
+		guestsWithAccess(ctx.deps.db, route.owner) === 0
+	)
+		return web.set(input, who);
+	await gateway.assertLoginOffered(route.auth);
+	// beside a public name for anyone a machine takes no sign-in: said before anything is asked or saved
+	gateway.confirmSignIn(route, undefined);
+	// on another port it is another app, and the guests stay with the old one: then nobody new gets in
+	const stay = "port" in route.upstream && route.upstream.port === input.port;
+	if (stay)
+		gateway.confirmSignIn(route, route.auth, allowOpening(ctx, input.widen));
+	const { auth: _, ...rest } = input;
+	await web.set(rest, who);
+	try {
+		await gateway.setRouteAuth(route.id, "login", { confirmed: stay });
+	} finally {
+		// stored but not live is a change all the same
+		if (gateway.routes().find((r) => r.id === route.id)?.auth === "login")
+			writeAudit(ctx.deps.db, ctx.deps.clock(), {
+				...who,
+				action: `gateway.route.sign-in login${stay ? " widened" : ""}`,
+				target: input.label,
+			});
+	}
+	const saved = web.get(input.name).find((e) => e.slot === input.slot);
+	if (!saved) throw new NeoError("UNAVAILABLE", "The gateway is not set up");
+	return saved;
 }
 
 /**
@@ -1049,12 +1097,7 @@ export const machinesRouter = router({
 		set: authedProcedure
 			.input(WebAddressSetInput)
 			.output(WebAddress)
-			.mutation(({ ctx, input }) =>
-				webAddressOf(ctx).set(input, {
-					...auditActor(ctx),
-					ip: ctx.ip,
-				}),
-			),
+			.mutation(({ ctx, input }) => setWebAddress(ctx, input)),
 		remove: authedProcedure
 			.input(WebAddressRemoveInput)
 			.output(Ok)

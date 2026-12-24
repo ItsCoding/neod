@@ -371,6 +371,48 @@ describe("desktop.apps: what a guest was given", () => {
 	});
 });
 
+describe("desktop.apps: a desktop-only address that guests have", () => {
+	test("takes a sign-in with `widen` and the password, and nothing of the change without", async () => {
+		features = ["gateway", "desktop", "desktop.services", "app-login"];
+		db.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const { id } = await caller().desktop.apps.create({
+			title: "NAS",
+			url: NAS,
+			route,
+		});
+		giveAccess(db, 1, "guest", appRoutes()[0] as GatewayRoute, {});
+		const change = (widen?: boolean) =>
+			caller().desktop.apps.update({
+				id,
+				title: "Disk",
+				route: { ...route, auth: "login" },
+				...(widen ? { widen } : {}),
+			});
+		await expect(change()).rejects.toThrow(
+			/the guests you gave this address get in.*widen: true/s,
+		);
+		await expect(change(true)).rejects.toThrow(/Confirm with your password/);
+		expect(appRoutes()[0]?.auth).toBe("neo");
+		expect(rows()[0]?.title).toBe("NAS");
+		confirmed = true;
+		await change(true);
+		expect(appRoutes()[0]?.auth).toBe("login");
+		expect(rows()[0]?.title).toBe("Disk");
+		expect(confirmed).toBe(false);
+	});
+});
+
 describe("desktop.apps access", () => {
 	test("every procedure needs a session", async () => {
 		const c = caller(false);

@@ -7,15 +7,23 @@ import {
 	createMockTailscale,
 	createMockUnits,
 } from "@neo/host";
-import { MAX_WEB_ADDRESSES, type Machine } from "@neo/shared";
+import {
+	type GatewayRoute,
+	MAX_WEB_ADDRESSES,
+	type Machine,
+	NeoError,
+	type RouteOwner,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
+import { giveAccess, guestsOf } from "../app-login/guest-access.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { appPerson, audit } from "../db/schema.js";
 import { Gateway } from "../gateway/service.js";
 import {
 	machineUpstreamCheck,
@@ -33,6 +41,8 @@ let gateway: Gateway;
 let db: ReturnType<typeof openDb>;
 let features: string[];
 let csrfOk: boolean;
+/** The owner confirmed with their password, and no call has used it up yet. */
+let confirmed: boolean;
 let machine: Partial<Machine>;
 let deleted: string[];
 
@@ -70,6 +80,7 @@ beforeEach(async () => {
 	});
 	features = ["machines", "gateway", "machines.web-address"];
 	csrfOk = true;
+	confirmed = false;
 	deleted = [];
 	machine = {
 		id: UUID,
@@ -123,6 +134,11 @@ function context(): Context {
 			config: { features },
 			auth: {
 				isActive: () => true,
+				consumeCritical: () => {
+					if (!confirmed)
+						throw new NeoError("FORBIDDEN", "Confirm with your password");
+					confirmed = false;
+				},
 			},
 		},
 		csrf: { valid: () => csrfOk },
@@ -272,6 +288,73 @@ describe("machines.webAddress", () => {
 		expect(gateway.routes()).toMatchObject([
 			{ label: "renamed", auth: "login" },
 		]);
+	});
+
+	/** A desktop-only web address of the machine that a guest was given. */
+	const withGuest = async () => {
+		features = ["machines", "gateway", "machines.web-address", "app-login"];
+		const c = caller();
+		const made = await c.machines.webAddress.set({ ...SET, auth: "neo" });
+		db.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		giveAccess(db, 1, "guest", gateway.routes()[0] as GatewayRoute, {});
+		return { c, slot: made.slot };
+	};
+
+	test("auth: a desktop-only address with guests takes `login` with `widen` and the password", async () => {
+		const { c, slot } = await withGuest();
+		const change = (widen?: boolean) =>
+			c.machines.webAddress.set({
+				...SET,
+				slot,
+				label: "renamed",
+				auth: "login",
+				...(widen ? { widen } : {}),
+			});
+		await expect(change()).rejects.toThrow(
+			/the guests you gave this address get in.*widen: true/s,
+		);
+		await expect(change(true)).rejects.toThrow(/Confirm with your password/);
+		expect(gateway.routes()).toMatchObject([{ label: "dev", auth: "neo" }]);
+		confirmed = true;
+		await expect(change(true)).resolves.toMatchObject({
+			slot,
+			label: "renamed",
+			auth: "login",
+		});
+		expect(confirmed).toBe(false);
+		expect(gateway.routes()).toMatchObject([
+			{ label: "renamed", auth: "login" },
+		]);
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.map((a) => a.action),
+		).toContain("gateway.route.sign-in login widened");
+	});
+
+	test("auth: on another port the guests go with the old app, so no password is asked", async () => {
+		const { c, slot } = await withGuest();
+		await c.machines.webAddress.set({
+			...SET,
+			slot,
+			port: 3001,
+			auth: "login",
+		});
+		expect(gateway.routes()).toMatchObject([{ auth: "login" }]);
+		expect(guestsOf(db, gateway.routes()[0]?.owner as RouteOwner)).toEqual([]);
 	});
 
 	test("the feature off: every call is refused and no route is made", async () => {
