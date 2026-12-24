@@ -122,7 +122,7 @@ describe("what each caller finds", () => {
 				...t.context.services,
 				apiTokens: { get: () => undefined, isActive: () => true },
 			},
-		} as Context;
+		} as unknown as Context;
 		const token = tokenToolCtx(
 			base,
 			{ id: "t1", name: "script" },
