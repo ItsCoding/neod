@@ -10,7 +10,6 @@ import {
 	type RestorePointView,
 	type RestoreRequest,
 	serverInPlaceProblem,
-	unnamedVolumeLabel,
 	volumeTitle,
 } from "@neo/shared";
 
@@ -56,47 +55,6 @@ function bindsByKey(
 /** What a bind mount of a backup is called: its folder on the host when the stack still binds it, else the name it has in the backup. */
 export function bindLabel(config: ItemConfig | undefined, key: string): string {
 	return bindsByKey(config).get(key)?.source ?? key;
-}
-
-type Place = { service: string; path: string };
-const samePlace = (a: Place, b: Place) =>
-	a.service === b.service && a.path === b.path;
-
-/** The unnamed volumes a stack's app has now (not on the NAS, not one that is gone), with their switches. */
-function unnamedNow(config: ItemConfig | undefined) {
-	if (config?.kind !== "stack") return [];
-	return config.volumes.flatMap((v) =>
-		v.mount && !v.gone && !v.nfs
-			? [{ ...v.mount, enabled: v.enabled, name: v.name }]
-			: [],
-	);
-}
-
-/** Whether the app has no unnamed volume at this place now; unknown (the settings are not read yet) counts as it has one. */
-const placeless = (config: ItemConfig | undefined, place: Place) =>
-	config?.kind === "stack" &&
-	!unnamedNow(config).some((v) => samePlace(v, place));
-
-/**
- * What today's app has of unnamed volumes that the chosen backup holds no copy of, in words: an older backup, or a second
- * container since.
- */
-function lackingIn(
-	config: ItemConfig | undefined,
-	point: RestorePointView | undefined,
-): string[] {
-	if (!point) return [];
-	const held = point.unnamed ?? [];
-	const now = unnamedNow(config).filter((v) => v.enabled);
-	const places = new Map(
-		now.map((v) => [unnamedVolumeLabel(v.service, v.path), v]),
-	);
-	return [...places].flatMap(([words, place]) => {
-		const has = held.filter((h) => samePlace(h, place)).length;
-		const there = now.filter((v) => samePlace(v, place)).length;
-		if (has === 0) return [words];
-		return has < there ? [`${words} (holds ${has} of ${there})`] : [];
-	});
 }
 
 export type RestoreDraft = {
@@ -337,7 +295,8 @@ export function whatOptions(
 			// the bind mounts this backup holds (older backups hold none)
 			const binds = point?.binds ?? [];
 			const count = named.length + unnamed.length;
-			const lacking = lackingIn(config, point);
+			// what only the server can tell (places of today's volumes) comes with the backup; nothing of it is judged here
+			const lacking = point?.lacking ?? [];
 			out.push({
 				id: "whole",
 				what: { kind: "whole" },
@@ -356,8 +315,8 @@ export function whatOptions(
 					id: `volume:${volume.name}`,
 					what: { kind: "volume", name: volume.name },
 					title: `Volume ${volume.label}`,
-					desc: placeless(config, volume)
-						? "Only this volume. The app has none at this path now: it can only be restored as a copy."
+					desc: volume.blocked
+						? "Only this volume. It can only be restored as a copy now."
 						: "Only this volume.",
 				});
 			if (stack?.projectDir)
@@ -586,17 +545,13 @@ export function inPlaceBlocker(
 	if (what?.kind === "paths")
 		return pathsBlocker(item, config, what.paths, point);
 	if (what?.kind === "bind") return bindBlocker(config, what.key);
+	// the server's own refusals, said here and not after the stack's name was typed
 	if (what?.kind === "volume") {
 		const held = point?.unnamed?.find((v) => v.name === what.name);
-		if (held && placeless(config, held))
-			return `${held.service} has no unnamed volume at ${held.path} now, so this one can only be restored as a copy.`;
+		if (held?.blocked) return held.blocked;
 	}
-	if (what?.kind === "whole" && item.kind === "stack") {
-		// the server refuses the whole restore before its first step then: said here, not after the stack's name was typed
-		const lost = (point?.unnamed ?? []).filter((v) => placeless(config, v));
-		if (lost.length > 0)
-			return `This backup holds ${lost.map((v) => v.label).join(", ")}, and the app has no unnamed volume there now. Restore the parts one by one, or the whole stack as a copy.`;
-	}
+	if (what?.kind === "whole" && item.kind === "stack" && point?.wholeBlocked)
+		return point.wholeBlocked;
 	if (item.kind !== "host-folders" || config?.kind !== "host-folders")
 		return null;
 	for (const path of config.paths) {
@@ -655,8 +610,8 @@ function pathsBlocker(
 					? config.volumes.find((v) => v.name === root)
 					: undefined;
 			// an unnamed volume by its place, as this backup says it
-			const label =
-				point?.unnamed?.find((v) => v.name === root)?.label ?? volume?.label;
+			const held = point?.unnamed?.find((v) => v.name === root);
+			const label = held?.label ?? volume?.label;
 			const word =
 				root === "_project"
 					? "The project folder"
@@ -669,6 +624,7 @@ function pathsBlocker(
 				return `${word} is picked whole. Restore it from What, or pick what is inside it.`;
 			if (volume?.nfs)
 				return `${word} is on the NAS, so its files can only be restored as a copy.`;
+			if (held?.blocked) return held.blocked;
 		}
 		return null;
 	}

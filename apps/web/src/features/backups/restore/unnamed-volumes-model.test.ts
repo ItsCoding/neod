@@ -14,7 +14,8 @@ import {
 } from "./model";
 
 // What a restore says about a stack's volumes that have no name of their own: by service and path, never the random name.
-// Which of them there are to restore is what the chosen backup holds, not what the app has today.
+// Which of them there are to restore is what the chosen backup holds; whether one can go back in place is what the server
+// says with that backup. The sheet judges neither from today's settings.
 
 const stack = item({ kind: "stack", name: "immich" });
 const NOW = "a".repeat(64);
@@ -41,21 +42,31 @@ const config: ItemConfig = {
 	stopDuringBackup: false,
 	bindMounts: [],
 };
-const held = (name: string, service: string, path: string) => ({
+const held = (name: string, label: string, blocked?: string) => ({
 	name,
-	service,
-	path,
-	label: `${service} · ${path}`,
+	label,
+	...(blocked ? { blocked } : {}),
 });
-const point = (unnamed?: ReturnType<typeof held>[]) =>
-	({ pointId: "p1", ...(unnamed ? { unnamed } : {}) }) as RestorePointView;
+const point = (more: Partial<RestorePointView> = {}) =>
+	({ pointId: "p1", ...more }) as RestorePointView;
+const NO_PLACE =
+	"worker has no volume at /cache now, so there is nothing to restore into. Restore this volume as a copy, or deploy the app so that it has one there again.";
+const WHOLE = `${NO_PLACE} The other parts can be restored one by one.`;
 /** A backup that holds the volume of web, under the name it had then, and one of a service that has none now. */
-const taken = point([
-	held(HELD, "web", "/data"),
-	held(HELD_GONE, "worker", "/cache"),
-]);
+const taken = point({
+	unnamed: [
+		held(HELD, "web · /data"),
+		held(HELD_GONE, "worker · /cache", NO_PLACE),
+	],
+	wholeBlocked: WHOLE,
+});
 const RANDOM = /[0-9a-f]{64}/;
 const volume = (name: string) => ({ kind: "volume" as const, name });
+const whole = { kind: "whole" as const };
+const picked = (root: string) => ({
+	kind: "paths" as const,
+	paths: [`/data/${root}/notes.txt`],
+});
 const titles = (at?: RestorePointView, cfg: ItemConfig = config) =>
 	whatOptions(stack, cfg, [], at).map((o) => o.title);
 const words = (at?: RestorePointView) =>
@@ -77,46 +88,60 @@ describe("unnamed volumes in the restore sheet", () => {
 		expect(options[2]?.what).toEqual(volume(HELD));
 		expect(options[2]?.desc).toBe("Only this volume.");
 		expect(options[3]?.desc).toBe(
-			"Only this volume. The app has none at this path now: it can only be restored as a copy.",
+			"Only this volume. It can only be restored as a copy now.",
 		);
 		expect(words(taken)).not.toMatch(RANDOM);
 	});
 
-	it("an older backup offers none, counts none and says what it lacks", () => {
-		expect(titles(point())).toEqual([
+	it("an older backup offers none, counts none and says what the server says it lacks", () => {
+		const older = point({ lacking: ["web · /data (holds 1 of 2)", "db · /x"] });
+		expect(titles(older)).toEqual([
 			"The whole stack",
 			"Volume pgdata",
 			"The project folder",
 		]);
-		expect(whatOptions(stack, config, [], point())[0]?.desc).toBe(
-			"1 volume and the project folder. Not in this backup: web · /data.",
+		expect(whatOptions(stack, config, [], older)[0]?.desc).toBe(
+			"1 volume and the project folder. Not in this backup: web · /data (holds 1 of 2), db · /x.",
 		);
-		// no backup chosen yet: nothing is claimed either way
-		expect(whatOptions(stack, config)[0]?.desc).toBe(
-			"1 volume and the project folder.",
-		);
+		// nothing said, nothing claimed: today's settings are not held against the backup
+		for (const at of [point(), undefined])
+			expect(whatOptions(stack, config, [], at)[0]?.desc).toBe(
+				"1 volume and the project folder.",
+			);
 	});
 
-	it("are offered when the app has no such place any more", () => {
-		const bare: ItemConfig = { ...config, volumes: [] };
-		expect(titles(taken, bare)).toContain("Volume web · /data");
-		expect(inPlaceBlocker(stack, bare, volume(HELD), taken)).toBe(
-			"web has no unnamed volume at /data now, so this one can only be restored as a copy.",
+	it("block in place only what the server says it would refuse: one volume, the whole stack, picked files", () => {
+		expect(inPlaceBlocker(stack, config, volume(HELD_GONE), taken)).toBe(
+			NO_PLACE,
 		);
+		expect(inPlaceBlocker(stack, config, whole, taken)).toBe(WHOLE);
+		expect(inPlaceBlocker(stack, config, picked(HELD_GONE), taken)).toBe(
+			NO_PLACE,
+		);
+		expect(inPlaceBlocker(stack, config, volume(HELD), taken)).toBeNull();
+		expect(inPlaceBlocker(stack, config, picked(HELD), taken)).toBeNull();
+		expect(inPlaceBlocker(stack, config, volume("pgdata"), taken)).toBeNull();
+		expect(inPlaceBlocker(stack, config, whole, point())).toBeNull();
 	});
 
-	it("say how many of a service's volumes a backup lacks", () => {
-		const two: ItemConfig = {
+	it("judge nothing from today's settings: a place that has a named volume now is not called empty", () => {
+		// the unnamed volume got a name in the compose file: the settings list only the named one, with no place
+		const named: ItemConfig = {
 			...config,
-			volumes: [
-				mounted(NOW, "web", "/data", { label: "immich-web-1 · /data" }),
-				mounted(GONE, "web", "/data", { label: "immich-web-2 · /data" }),
-			],
+			volumes: [{ name: "immich_data", enabled: true, nfs: false }],
 		};
+		const at = point({ unnamed: [held(HELD, "web · /data")] });
+		for (const what of [volume(HELD), whole, picked(HELD)])
+			expect(inPlaceBlocker(stack, named, what, at)).toBeNull();
 		expect(
-			whatOptions(stack, two, [], point([held(HELD, "web", "/data")]))[0]?.desc,
-		).toBe(
-			"1 volume and the project folder. Not in this backup: web · /data (holds 1 of 2).",
+			whatOptions(stack, named, [], at).map((o) => o.desc),
+		).not.toContainEqual(expect.stringContaining("can only"));
+		// and the other way round: the server's word stands although the settings list a volume at that path
+		const refused = point({
+			unnamed: [held(HELD, "web · /data", "On the NAS now.")],
+		});
+		expect(inPlaceBlocker(stack, config, volume(HELD), refused)).toBe(
+			"On the NAS now.",
 		);
 	});
 
@@ -156,19 +181,6 @@ describe("unnamed volumes in the restore sheet", () => {
 			"Volume web · /data",
 			"Project folder",
 		]);
-	});
-
-	it("offer no restore in place where the app has no volume now, neither alone nor with the whole stack", () => {
-		expect(inPlaceBlocker(stack, config, volume(HELD_GONE), taken)).toBe(
-			"worker has no unnamed volume at /cache now, so this one can only be restored as a copy.",
-		);
-		expect(inPlaceBlocker(stack, config, volume(HELD), taken)).toBeNull();
-		expect(inPlaceBlocker(stack, config, { kind: "whole" }, taken)).toBe(
-			"This backup holds worker · /cache, and the app has no unnamed volume there now. Restore the parts one by one, or the whole stack as a copy.",
-		);
-		expect(
-			inPlaceBlocker(stack, config, { kind: "whole" }, point()),
-		).toBeNull();
 	});
 
 	it("shows a path inside one by its place", () => {

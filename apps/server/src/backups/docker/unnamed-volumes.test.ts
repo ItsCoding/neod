@@ -1,5 +1,7 @@
 import type { ItemConfig, RestoreRequest } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { Context } from "../../context.js";
+import { appRouter } from "../../routers/index.js";
 import { opId, waitFor } from "../../stacks/test-support.js";
 import { type BrowseRig, browseRig } from "../browse/test-support.js";
 
@@ -376,7 +378,7 @@ describe("restoring", () => {
 		const snap = await backup();
 		expect((await t.items.points(itemId))[0]).toMatchObject({
 			pointId: snap.id,
-			unnamed: [{ name, label: "web · /data", service: "web", path: "/data" }],
+			unnamed: [{ name, label: "web · /data" }],
 		});
 	});
 
@@ -491,7 +493,7 @@ describe("restoring", () => {
 		await act("down");
 		await expect(
 			restore(snap.id, { kind: "whole" }, "in-place"),
-		).rejects.toThrow(/restore the parts one by one/);
+		).rejects.toThrow(/\. The other parts can be restored one by one\.$/);
 	});
 
 	test("the backup's list is read once to check several volumes", async () => {
@@ -630,6 +632,34 @@ describe("what may change between planning a restore and writing", () => {
 		expect(t.rig.restic.shells).toEqual([]);
 	});
 
+	test("Docker not answering at that question: nothing is moved, the app is started again, the job failed", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		const runOnce = docker().runOnce.bind(docker());
+		const containers = docker().containers.bind(docker());
+		let gone = false;
+		docker().runOnce = async (spec) => {
+			if (spec.args.includes("cat")) gone = true;
+			return runOnce(spec);
+		};
+		docker().containers = async (filter) => {
+			// only the job's question asks for the stopped ones too
+			if (gone && filter?.all) throw new Error("docker is not answering");
+			return containers(filter);
+		};
+		const job = await restore(
+			snap.id,
+			{ kind: "volume", name: held },
+			"in-place",
+		);
+		expect(job?.state).toBe("failed");
+		expect(JSON.stringify(job)).toContain("docker is not answering");
+		expect(restoreCalls()).toEqual([]);
+		expect(t.rig.restic.shells).toEqual([]);
+		const after = await containers({ project: "app", all: true });
+		expect(after.every((c) => c.state === "running")).toBe(true);
+	});
+
 	test("a stack that got busy while the backup was read is not restored into", async () => {
 		const held = await mountedAt("/data");
 		const snap = await backup();
@@ -664,6 +694,209 @@ describe("what may change between planning a restore and writing", () => {
 		);
 		expect(job?.state).toBe("succeeded");
 		expect(restoredInto("app_named")).toBe("app_named");
+	});
+});
+
+/** What the restore sheet is told about the newest backup: through the router, which is what asks for the judgement. */
+async function told() {
+	const ctx = {
+		session: { id: "s1", ownerId: "owner" },
+		ip: "127.0.0.1",
+		network: "lan",
+		peer: "127.0.0.1",
+		services: { backupItems: t.items },
+		deps: {
+			db: t.rig.h.db,
+			clock: () => t.rig.h.now.value,
+			config: { features: ["docker", "docker.backups"] },
+			auth: { isActive: () => true },
+		},
+		csrf: { valid: () => true },
+		csrfHeader: "csrf",
+	} as unknown as Context;
+	const [point] = await appRouter
+		.createCaller(ctx)
+		.backups.items.points({ id: itemId });
+	if (!point) throw new Error("no restore point");
+	return point;
+}
+
+/** The app has this volume at web's /data now. */
+function nowAtData(name: string, labels: Record<string, string>) {
+	const containers = docker().containers.bind(docker());
+	const volumes = docker().volumes.bind(docker());
+	docker().containers = async (filter) =>
+		(await containers(filter)).map((c) => ({
+			...c,
+			mounts: (c.mounts ?? []).map((m) =>
+				m.target === "/data" ? { ...m, volume: name } : m,
+			),
+		}));
+	docker().volumes = async () => [
+		...(await volumes()),
+		{
+			name,
+			driver: "local",
+			labels,
+			mountpoint: `/var/lib/docker/volumes/${name}/_data`,
+			options: {},
+			createdAt: null,
+		},
+	];
+}
+
+/** A second service `worker` that mounts web's volume too; `withoutWeb` takes web away again. */
+function sharedWithWorker() {
+	const containers = docker().containers.bind(docker());
+	let web = true;
+	docker().containers = async (filter) => {
+		const list = await containers(filter);
+		const first = list.find((c) => c.project === "app" && c.service === "web");
+		if (!first) return list;
+		const worker = {
+			...first,
+			id: "9".repeat(64),
+			name: "app-worker-1",
+			service: "worker",
+		};
+		return [...list.filter((c) => web || c !== first), worker];
+	};
+	return {
+		withoutWeb: () => {
+			web = false;
+		},
+	};
+}
+
+const copyWorks = async (pointId: string, name: string) =>
+	expect(
+		(await restore(pointId, { kind: "volume", name }, "copy"))?.state,
+	).toBe("succeeded");
+
+/** The sentence the sheet shows is the one the restore itself gives, for one volume and for the whole stack. */
+async function blockedAs(pointId: string, held: string, why: RegExp) {
+	const point = await told();
+	expect(point.unnamed?.[0]?.blocked).toMatch(why);
+	expect(point.wholeBlocked).toMatch(why);
+	expect(point.wholeBlocked).toMatch(
+		/The other parts can be restored one by one\.$/,
+	);
+	await expect(
+		restore(pointId, { kind: "volume", name: held }, "in-place"),
+	).rejects.toThrow(why);
+	await expect(restore(pointId, { kind: "whole" }, "in-place")).rejects.toThrow(
+		why,
+	);
+	expect(restoreCalls()).toEqual([]);
+	// the ways out it names work: this one as a copy, another part by itself
+	await copyWorks(pointId, held);
+	const other = await restore(
+		pointId,
+		{ kind: "volume", name: "app_named" },
+		"in-place",
+	);
+	expect(other?.state).toBe("succeeded");
+}
+
+describe("what the restore sheet is told: the judgement of the restore itself", () => {
+	test("a named volume at the path counts as there: nothing is blocked, and the data goes into it", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		nowAtData("app_data", { "com.docker.compose.project": "app" });
+		const point = await told();
+		expect(point.unnamed).toEqual([{ name: held, label: "web · /data" }]);
+		expect(point.wholeBlocked).toBeUndefined();
+		expect(point.lacking).toBeUndefined();
+		await restore(snap.id, { kind: "volume", name: held }, "in-place");
+		expect(restoredInto(held)).toBe("app_data");
+		await restore(snap.id, { kind: "whole" }, "in-place");
+		expect(restoredInto(held)).toBe("app_data");
+	});
+
+	test("a place that is gone", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		await act("down");
+		await blockedAs(
+			snap.id,
+			held,
+			/web has no volume at \/data now.*as a copy/,
+		);
+	});
+
+	test("a volume on the NAS at the path", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		nowAtData("app_nas", {
+			"com.docker.compose.project": "app",
+			"dev.neo.nas": "nas",
+		});
+		await blockedAs(snap.id, held, /is on the NAS now.*as a copy/);
+	});
+
+	test("another stack's volume at the path", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		nowAtData("other_data", { "com.docker.compose.project": "other" });
+		await blockedAs(snap.id, held, /not this stack's own.*as a copy/);
+	});
+
+	test("two containers now, one held: it goes back, and the sheet says the other is not in the backup", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		replica();
+		const point = await told();
+		expect(point.unnamed?.[0]?.blocked).toBeUndefined();
+		expect(point.wholeBlocked).toBeUndefined();
+		expect(point.lacking).toEqual(["web · /data (holds 1 of 2)"]);
+		await restore(snap.id, { kind: "whole" }, "in-place");
+		expect(restoredInto(held)).toBe(held);
+	});
+
+	test("two containers then, one now: the first one's goes back, the second one's only as a copy", async () => {
+		const first = await mountedAt("/data");
+		const containers = docker().containers.bind(docker());
+		const second = replica();
+		const snap = await backup();
+		docker().containers = containers;
+		const point = await told();
+		const of = (name: string) => point.unnamed?.find((v) => v.name === name);
+		expect(of(first)?.blocked).toBeUndefined();
+		expect(of(second)?.blocked).toMatch(/cannot tell which volume.*as a copy/);
+		expect(point.wholeBlocked).toMatch(/as a copy.*one by one\.$/);
+		await expect(
+			restore(snap.id, { kind: "whole" }, "in-place"),
+		).rejects.toThrow(/cannot tell which volume/);
+		await copyWorks(snap.id, second);
+		await restore(snap.id, { kind: "volume", name: first }, "in-place");
+		expect(restoredInto(first)).toBe(first);
+	});
+
+	test("an older backup is said to lack the volume", async () => {
+		await switchData(false);
+		await backup();
+		await switchData(true);
+		const point = await told();
+		expect(point.unnamed).toBeUndefined();
+		expect(point.lacking).toEqual(["web · /data"]);
+	});
+
+	test("a volume two services share, the first of them gone: nothing is blocked and the restore goes through", async () => {
+		const held = await mountedAt("/data");
+		const worker = sharedWithWorker();
+		const snap = await backup();
+		worker.withoutWeb();
+		const point = await told();
+		expect(point.unnamed?.[0]?.blocked).toBeUndefined();
+		expect(point.wholeBlocked).toBeUndefined();
+		expect(point.lacking).toBeUndefined();
+		const job = await restore(
+			snap.id,
+			{ kind: "volume", name: held },
+			"in-place",
+		);
+		expect(job?.state).toBe("succeeded");
+		expect(restoredInto(held)).toBe(held);
 	});
 });
 

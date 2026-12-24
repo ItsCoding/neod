@@ -22,6 +22,7 @@ import {
 	NeoError,
 	type RepositoryState,
 	type RestorePoint,
+	type RestorePointView,
 	RetentionPolicy,
 	ServiceName,
 	StackBackupConfig,
@@ -83,7 +84,8 @@ import {
 	copyVolumeName,
 	gonePlaces,
 	goneSentence,
-	holdersOf,
+	heldUnnamed,
+	lackingUnnamed,
 	placeId,
 	placeKey,
 	placeWords,
@@ -92,6 +94,7 @@ import {
 	stackUses,
 	storedUnnamed,
 	type UnnamedSwitch,
+	VolumePlaceError,
 	type VolumeRestorePlan,
 } from "./unnamed.js";
 
@@ -228,6 +231,10 @@ const NO_TRANSPORT: DumpTransport = {
 		throw new NeoError("UNAVAILABLE", "Database dumps are not available here");
 	},
 };
+/** The snapshots of a stack as `snapshotsWithTag` lists them. */
+type StackSnapshots = Awaited<
+	ReturnType<DockerBackupService["snapshotsWithTag"]>
+>;
 const WEEK_MS = 7 * 24 * 3_600_000;
 /** The repository check and init run in the server, so they get a bound (the docker CLI has no wall timeout for `run`). */
 const INIT_TIMEOUT_MS = 5 * 60_000;
@@ -1934,31 +1941,90 @@ export class DockerBackupService {
 		const target = now.all.find((v) => v.name === plan.into);
 		const where = `${plan.place.service} at ${plan.place.path}`;
 		if (!target)
-			throw new NeoError(
+			throw new VolumePlaceError(
 				"NOT_FOUND",
 				`The volume of ${where} does not exist; restore it as a copy`,
 			);
 		if (target.nfs)
-			throw new NeoError(
+			throw new VolumePlaceError(
 				"INVALID",
 				`The volume of ${where} is on the NAS now. Nothing was changed. Restore it as a copy.`,
 			);
 		if (!ANONYMOUS_VOLUME.test(target.name) && target.stack !== row.name)
-			throw new NeoError(
+			throw new VolumePlaceError(
 				"INVALID",
 				`The volume of ${where} is now ${target.name}, which is not this stack's own. Nothing was changed. Restore it as a copy.`,
 			);
-		return { ...plan, at: holdersOf(now.uses, plan.into, plan.place) };
+		return plan;
+	}
+
+	/**
+	 * What only the server can know about restoring from each backup of a stack, for the sheet to show as it is: which unnamed
+	 * volume cannot go back in place and why, why the whole stack cannot, and what the app has now that a backup lacks. The
+	 * reasons are the restore's own (`volumePlan`, `checkVolumeRestores`), so the sheet blocks only what a restore would refuse.
+	 */
+	async judgeRestores(
+		stack: string,
+		snapshots: StackSnapshots,
+	): Promise<
+		Map<string, Pick<RestorePointView, "unnamed" | "wholeBlocked" | "lacking">>
+	> {
+		const row = this.requireStack(stack);
+		const read = this.planReader(row, snapshots);
+		const out = new Map<
+			string,
+			Pick<RestorePointView, "unnamed" | "wholeBlocked" | "lacking">
+		>();
+		/** The sentence of a refusal; nothing was tried yet, so nothing needs to be said to be unchanged. */
+		const why = (check: Promise<unknown>): Promise<string | undefined> =>
+			check.then(
+				() => undefined,
+				(error) => {
+					if (!(error instanceof NeoError)) throw error;
+					return error.message.replace(" Nothing was changed.", "");
+				},
+			);
+		for (const snap of snapshots) {
+			const { now } = await read();
+			const held = heldUnnamed(snap.tags).slice(0, 400);
+			const unnamed: NonNullable<RestorePointView["unnamed"]> = [];
+			for (const volume of held) {
+				const blocked = await why(
+					this.volumePlan(row, snap.id, volume.name, true, read),
+				);
+				unnamed.push(blocked ? { ...volume, blocked } : volume);
+			}
+			const wholeBlocked =
+				held.length > 0
+					? await why(
+							this.checkVolumeRestores(
+								stack,
+								snap.id,
+								snap.tags
+									.filter((t) => t.startsWith("volume:"))
+									.map((t) => t.slice(7)),
+								read,
+							),
+						)
+					: undefined;
+			const lacking = lackingUnnamed(now.config.volumes, now.uses, snap.tags);
+			out.set(snap.id, {
+				...(unnamed.length > 0 ? { unnamed } : {}),
+				...(wholeBlocked ? { wholeBlocked } : {}),
+				...(lacking.length > 0 ? { lacking } : {}),
+			});
+		}
+		return out;
 	}
 
 	/**
 	 * What the plans of one request are made from, read when the first one needs it and then handed on: a listing of the
 	 * repository is a container on the NAS.
 	 */
-	planReader(row: StackRow) {
+	planReader(row: StackRow, listed?: StackSnapshots) {
 		const load = async () => ({
 			now: await this.stackVolumes(row),
-			snapshots: await this.snapshotsWithTag(stackTag(row.name)),
+			snapshots: listed ?? (await this.snapshotsWithTag(stackTag(row.name))),
 		});
 		let read: ReturnType<typeof load> | undefined;
 		return () => {
@@ -1975,10 +2041,10 @@ export class DockerBackupService {
 		stack: string,
 		snapshotId: string,
 		names: readonly string[],
+		read = this.planReader(this.requireStack(stack)),
 	): Promise<void> {
 		const row = this.requireStack(stack);
 		const targets = new Set<string>();
-		const read = this.planReader(row);
 		for (const name of names) {
 			const { into } = await this.volumePlan(
 				row,
@@ -1988,11 +2054,10 @@ export class DockerBackupService {
 				read,
 			).catch((error) => {
 				// the sentence of one volume: the others of this backup can still be restored, each by itself
-				if (!(error instanceof NeoError) || !ANONYMOUS_VOLUME.test(name))
-					throw error;
-				throw new NeoError(
+				if (!(error instanceof VolumePlaceError)) throw error;
+				throw new VolumePlaceError(
 					error.code,
-					`${error.message.replace(/\.?$/, ".")} For the other parts, restore the parts one by one.`,
+					`${error.message.replace(/\.?$/, ".")} The other parts can be restored one by one.`,
 				);
 			});
 			if (targets.has(into))

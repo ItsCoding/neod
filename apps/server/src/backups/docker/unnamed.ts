@@ -3,6 +3,7 @@ import type { ContainerRecord } from "@neo/host";
 import {
 	ANONYMOUS_VOLUME,
 	NeoError,
+	type StackBackupVolume,
 	type StackVolumePlace,
 	unnamedVolumeLabel,
 	VolumeName,
@@ -14,6 +15,12 @@ import type { LiveStackVolume } from "./eligibility.js";
 // puts no compose project on them and makes a new one, with a new name, whenever the container is made anew. So they are found
 // through the containers of the stack and told by the service and the path that has them; the random name is only what Docker is
 // asked for, never what the owner reads. A volume no container has now belongs to no place: it is left alone.
+
+/**
+ * A refusal of the plan of a restore for the volume itself: it has nowhere it can safely go. Nothing has been touched. Apart from
+ * the other refusals of a restore (busy, the repository), so that a caller can tell them apart.
+ */
+export class VolumePlaceError extends NeoError {}
 
 /** A volume as a container of a stack has it: where, and by which of the service's containers. */
 export interface VolumeUse extends StackVolumePlace {
@@ -200,7 +207,7 @@ export function placesOfTags(tags: readonly string[]): HeldPlaces {
 /** The unnamed volumes a snapshot holds, each called by its place; two at one place by their containers' numbers too. */
 export function heldUnnamed(
 	tags: readonly string[],
-): { name: string; label: string; service: string; path: string }[] {
+): { name: string; label: string }[] {
 	const held = [...placesOfTags(tags)].flatMap(([name, at]) =>
 		VolumeName.safeParse(name).success && at[0] ? [{ name, at: at[0] }] : [],
 	);
@@ -209,13 +216,39 @@ export function heldUnnamed(
 		times.set(placeKey(v.at), (times.get(placeKey(v.at)) ?? 0) + 1);
 	return held.map(({ name, at }) => ({
 		name,
-		service: at.service,
-		path: at.path,
 		label:
 			(times.get(placeKey(at)) ?? 0) > 1
 				? `${placeWords(at)} (container ${at.number})`
 				: placeWords(at),
 	}));
+}
+
+/**
+ * What the app has now of unnamed volumes (switched on, not on the NAS) that a backup holds no copy of, in words: an older
+ * backup, or a container since. A volume two services share is held when the backup has it at any of its places.
+ */
+export function lackingUnnamed(
+	volumes: readonly StackBackupVolume[],
+	uses: StackUses,
+	tags: readonly string[],
+): string[] {
+	const held = [...placesOfTags(tags).values()];
+	const places = new Map<string, string[]>();
+	for (const v of volumes) {
+		if (!v.mount || !v.enabled || v.nfs || v.gone) continue;
+		const words = placeWords(v.mount);
+		places.set(words, [...(places.get(words) ?? []), v.name]);
+	}
+	return [...places].flatMap(([words, names]) => {
+		const now = names.flatMap((name) => uses.get(name) ?? []);
+		const has = held.filter((at) =>
+			at.some((a) => now.some((n) => samePlace(a, n))),
+		).length;
+		if (has === 0) return [words];
+		return has < names.length
+			? [`${words} (holds ${has} of ${names.length})`]
+			: [];
+	});
 }
 
 // ---- restoring ----
@@ -237,16 +270,6 @@ export const VolumeAt = z.object({
 	number: z.number().int().min(0),
 });
 export type VolumeAt = z.infer<typeof VolumeAt>;
-
-/** The containers of the stack that have `volume` at this place. */
-export const holdersOf = (
-	uses: StackUses,
-	volume: string,
-	place: StackVolumePlace,
-): VolumeAt[] =>
-	(uses.get(volume) ?? [])
-		.filter((u) => samePlace(u, place))
-		.map(({ service, path, number }) => ({ service, path, number }));
 
 /**
  * Whether the containers that had the volume when the restore was planned still have it at that path. A redeploy in between
@@ -317,11 +340,11 @@ export function planVolumeRestore(input: {
 				? `the unnamed volume ${placeWords(place)}`
 				: "that unnamed volume";
 			if (found.length === 1 && place?.number !== undefined)
-				throw new NeoError(
+				throw new VolumePlaceError(
 					"NOT_FOUND",
 					`This backup holds no volume of container ${place.number} of ${place.service} at ${place.path}. Choose another backup.`,
 				);
-			throw new NeoError(
+			throw new VolumePlaceError(
 				found.length > 1 ? "CONFLICT" : "NOT_FOUND",
 				found.length > 1
 					? `This backup holds several volumes of ${what} and neod cannot tell which one is meant. Restore the whole stack as a copy.`
@@ -342,9 +365,18 @@ export function planVolumeRestore(input: {
 	const exact = [requested, from].find((n) =>
 		live.some(([name]) => name === n),
 	);
-	if (exact) return { from, into: exact, place: at };
+	// every container that has it at any of the places it was: a volume two services share may have lost the first of them
+	const placed = (into: string): VolumeRestorePlan => ({
+		from,
+		into,
+		place: at,
+		at: (uses.get(into) ?? [])
+			.filter((u) => was.some((p) => samePlace(u, p)))
+			.map(({ service, path, number }) => ({ service, path, number })),
+	});
+	if (exact) return placed(exact);
 	if (live.length === 0)
-		throw new NeoError(
+		throw new VolumePlaceError(
 			"NOT_FOUND",
 			`${at.service} has no volume at ${at.path} now, so there is nothing to restore into. Nothing was changed. Restore this volume as a copy, or deploy the app so that it has one there again.`,
 		);
@@ -358,11 +390,11 @@ export function planVolumeRestore(input: {
 				? live[0]
 				: undefined;
 	if (!target)
-		throw new NeoError(
+		throw new VolumePlaceError(
 			"CONFLICT",
 			`neod cannot tell which volume of ${at.service} at ${at.path} this one belongs to now. Nothing was changed. Restore it as a copy.`,
 		);
-	return { from, into: target[0], place: at };
+	return placed(target[0]);
 }
 
 /**

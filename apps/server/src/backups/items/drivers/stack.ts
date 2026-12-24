@@ -152,10 +152,18 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				.run();
 		},
 
-		async points(itemId): Promise<RestorePointView[]> {
+		async points(itemId, opts): Promise<RestorePointView[]> {
 			const row = stack(itemId);
 			if (!d.docker.configured()) return [];
-			return (await d.docker.snapshotsWithTag(stackTag(row.name))).map((s) => ({
+			const snapshots = await d.docker.snapshotsWithTag(stackTag(row.name));
+			const judged = opts?.forSheet
+				? await d.docker.judgeRestores(row.name, snapshots).catch((error) => {
+						// without Docker nothing can be judged: the list is still shown, and a restore judges again
+						d.onError?.("the restore points could not be judged", error);
+						return undefined;
+					})
+				: undefined;
+			return snapshots.map((s) => ({
 				pointId: s.id,
 				at: s.time,
 				bytes: s.bytes,
@@ -171,6 +179,7 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				...(heldUnnamed(s.tags).length > 0
 					? { unnamed: heldUnnamed(s.tags).slice(0, 400) }
 					: {}),
+				...judged?.get(s.id),
 			}));
 		},
 
