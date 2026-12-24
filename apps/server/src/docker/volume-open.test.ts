@@ -20,6 +20,7 @@ import {
 	NeoError,
 	refusalMessage,
 	TRANSPORT_REFUSED_MESSAGE,
+	VOLUME_COPY_STOPPED,
 	VOLUME_FILES,
 } from "@neo/shared";
 import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
@@ -59,6 +60,8 @@ const IMAGE = `restic/restic@sha256:${"a".repeat(64)}`;
 const MIB = 1024 * 1024;
 const PIECE = VOLUME_FILES.VIEW_PIECE_BYTES;
 const T0 = 1_800_000_000_000;
+/** The page's id of a copy. */
+const ID = "11111111-1111-4111-8111-111111111111";
 
 /** Bytes that tell where they are, so that a wrong range shows. */
 const pattern = (size: number) => {
@@ -356,6 +359,7 @@ const CALLS: Record<
 			dir: "/home",
 			name: "copy.txt",
 		}),
+	stopCopy: (c) => c.docker.volumes.files.stopCopy({ id: ID }),
 };
 
 const nothingHappened = () => {
@@ -1312,7 +1316,7 @@ describe("opening and copying over real HTTP", () => {
 		await vi.waitFor(() => expect(home()).toEqual([]));
 		await vi.waitFor(() =>
 			expect(rows()).toEqual([
-				["volume.files.copy.failed", "v:/notes.txt -> /home/copy.txt"],
+				["volume.files.copy.stopped", "v:/notes.txt -> /home/copy.txt"],
 			]),
 		);
 		// and both places are free again
@@ -1322,6 +1326,34 @@ describe("opening and copying over real HTTP", () => {
 			volumes.download("v", "/notes.txt"),
 		]))
 			await one.abort();
+	});
+
+	test("Stop is a call of its own, and the copy's call says that nothing was copied", async () => {
+		const { held, start } = holding("NEOVOL1 FILE 1000 1 1 1\nabc");
+		readVolume = start;
+		const copying = post("copyOut", {
+			...file("/notes.txt"),
+			...into,
+			id: ID,
+		});
+		await vi.waitFor(() => expect(home()).toHaveLength(1));
+		// another session's stop reaches nothing
+		await appRouter
+			.createCaller({
+				...base,
+				session: { id: "s2", ownerId: "owner1" },
+			} as Context)
+			.docker.volumes.files.stopCopy({ id: ID });
+		expect(held.killed).toBe(0);
+		await post("stopCopy", { id: ID });
+		expect((await (await copying).json()).error.message).toBe(
+			VOLUME_COPY_STOPPED,
+		);
+		expect(held.killed).toBe(1);
+		await vi.waitFor(() => expect(home()).toEqual([]));
+		expect(rows()).toEqual([
+			["volume.files.copy.stopped", "v:/notes.txt -> /home/copy.txt"],
+		]);
 	});
 
 	test("a browser that leaves while a text is read stops the container", async () => {
@@ -1396,6 +1428,57 @@ describe("copying a file out of a volume", () => {
 			),
 		).rejects.toThrow("stopped");
 		expect(home()).toEqual([]);
+	});
+
+	// the writer has the whole file then, and puts it in place whatever is done to it
+	test.each([
+		["a file", "NEOVOL1 FILE 3 1 1 1\nabc", "abc"],
+		["an empty file", "NEOVOL1 FILE 0 1 1 1\n", ""],
+	])(
+		"a stop after every byte is too late, and everything says copied: %s",
+		async (_what, said, content) => {
+			readVolume = lingering(said).start;
+			const write = files.upload.bind(files);
+			vi.spyOn(files, "upload").mockImplementation((input) => {
+				input.stream.once("end", () => volumes.stopCopy(`s1\n${ID}`));
+				return write(input);
+			});
+			await expect(
+				api().copyOut({
+					...file("/notes.txt"),
+					dir: "/home",
+					name: "copy.txt",
+					id: ID,
+				}),
+			).resolves.toEqual({ name: "copy.txt", size: content.length });
+			expect(readFileSync(join(root, "home", "copy.txt"), "utf8")).toBe(
+				content,
+			);
+			expect(home()).toEqual(["copy.txt"]);
+			expect(rows()).toEqual([
+				["volume.files.copy", "v:/notes.txt -> /home/copy.txt"],
+			]);
+		},
+	);
+
+	// the rule above is the copy's own: an upload of anything else is stopped by its signal at any point
+	test("an ordinary upload that is called off half way leaves nothing", async () => {
+		const stream = new PassThrough();
+		const leave = new AbortController();
+		const upload = files.upload({
+			dir: "/home",
+			name: "up.txt",
+			size: 10,
+			overwrite: false,
+			stream,
+			signal: leave.signal,
+		});
+		const refused = expect(upload).rejects.toThrow();
+		stream.write("abc");
+		await vi.waitFor(() => expect(home()).toHaveLength(1));
+		leave.abort();
+		await refused;
+		await vi.waitFor(() => expect(home()).toEqual([]));
 	});
 
 	test("never replaces: a name that is taken is refused and nothing changes", async () => {
@@ -1489,7 +1572,7 @@ describe("copying a file out of a volume", () => {
 			files,
 			leave.signal,
 		);
-		const refused = expect(copying).rejects.toThrow("The read was stopped");
+		const refused = expect(copying).rejects.toThrow(VOLUME_COPY_STOPPED);
 		await vi.waitFor(() => expect(home()).toHaveLength(1));
 		leave.abort();
 		await refused;

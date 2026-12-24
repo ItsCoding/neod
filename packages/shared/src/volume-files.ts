@@ -119,6 +119,8 @@ export const VolumeCopyOutInput = VolumeFilesListInput.extend({
 	dir: FilePath,
 	/** What the copy is called; a name that is taken is refused, nothing is replaced. */
 	name: FileName,
+	/** The page's name for this copy, so that `stopCopy` can reach it. */
+	id: z.string().uuid().optional(),
 });
 export type VolumeCopyOutInput = z.infer<typeof VolumeCopyOutInput>;
 
@@ -127,6 +129,11 @@ export const VolumeCopyOutResult = z.object({
 	size: z.number().int().nonnegative(),
 });
 export type VolumeCopyOutResult = z.infer<typeof VolumeCopyOutResult>;
+
+export const VolumeCopyStopInput = z.object({ id: z.string().uuid() });
+
+/** What `copyOut` answers when it was called off in time: then nothing of the copy is there. */
+export const VOLUME_COPY_STOPPED = "Copy stopped. Nothing was copied.";
 
 export const VolumeFileTicket = z.object({
 	ticket: z.string(),

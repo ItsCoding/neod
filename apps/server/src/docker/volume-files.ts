@@ -9,6 +9,7 @@ import {
 	FILES,
 	looksSecret,
 	NeoError,
+	VOLUME_COPY_STOPPED,
 	VOLUME_FILES,
 	VOLUME_IMAGE_MISSING,
 	type VolumeCopyOutInput,
@@ -32,6 +33,8 @@ const EXIT_MS = 2_000;
 
 /** The caller went away: the container is removed and there is nobody to tell more. */
 const stopped = () => new NeoError("UNAVAILABLE", "The read was stopped");
+/** A copy that was called off in time: nothing of it is there. */
+const copyStopped = () => new NeoError("UNAVAILABLE", VOLUME_COPY_STOPPED);
 
 export interface VolumeFilesOptions {
 	docker: Pick<DockerDriver, "readVolume" | "volumes">;
@@ -54,6 +57,8 @@ export interface VolumeDownload {
 	abort(): Promise<void>;
 	/** The read ended by itself before it had given `size` bytes. */
 	short(): boolean;
+	/** All `size` bytes have been taken from the stream. */
+	given(): boolean;
 }
 
 /** What a read said before any file data: how big the file is, or why it cannot be read. */
@@ -130,6 +135,8 @@ export class VolumeFiles {
 	#lists = 0;
 	/** Reads that have given all they have and wait for their reader to end; each resolves when its place is free. */
 	readonly #ending = new Set<Promise<void>>();
+	/** The copies that "Stop" can reach, by the key each was started under. */
+	readonly #stops = new Map<string, AbortController>();
 
 	constructor(private readonly o: VolumeFilesOptions) {}
 
@@ -537,6 +544,7 @@ export class VolumeFiles {
 			size,
 			body,
 			short: () => short,
+			given: () => sent >= size,
 			abort: () => {
 				const gone = end();
 				body.destroy();
@@ -611,9 +619,33 @@ export class VolumeFiles {
 	}
 
 	/**
+	 * The signal of one copy: it ends with the caller's (`signal`), or by `stopCopy` with the same key. A stop is a call of
+	 * its own so that the copy's call stays open and says what happened. `done` forgets the key.
+	 */
+	stoppable(
+		key: string,
+		signal?: AbortSignal,
+	): { signal: AbortSignal; done(): void } {
+		const stop = new AbortController();
+		this.#stops.set(key, stop);
+		return {
+			signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+			done: () => void this.#stops.delete(key),
+		};
+	}
+
+	stopCopy(key: string): void {
+		this.#stops.get(key)?.abort();
+	}
+
+	/**
 	 * Copies a file into a folder of this server through the Files service: the login user writes it, under a temporary name
 	 * that becomes `name` only when all of it is there. Nothing is replaced. The size is known before the first byte is
 	 * written, and a read that breaks off leaves nothing behind.
+	 *
+	 * `signal` stops the copy as long as the volume has not given every byte: nothing is left then, and the error says so.
+	 * After that the writer has, or is about to have, the whole file and puts it in place whatever is done to it: the stop
+	 * is too late, the writer's answer is waited for, and that is what the caller is told.
 	 */
 	async copyOut(
 		input: VolumeCopyOutInput,
@@ -632,7 +664,18 @@ export class VolumeFiles {
 			},
 		);
 		if (taken) throw new NeoError("CONFLICT", "Already exists");
-		const source = await this.download(input.volume, input.path, signal);
+		const source = await this.download(input.volume, input.path, signal).catch(
+			(error: unknown) => {
+				throw signal?.aborted ? copyStopped() : error;
+			},
+		);
+		// The writer's own signal: it ends with `signal` only while the writer cannot have the whole file.
+		const off = new AbortController();
+		const stop = () => {
+			if (!source.given()) off.abort();
+		};
+		signal?.addEventListener("abort", stop, { once: true });
+		if (signal?.aborted) stop();
 		// an upload that is refused never reads it, and a stream nobody listens to must not be able to end the process
 		source.body.on("error", () => {});
 		try {
@@ -647,10 +690,10 @@ export class VolumeFiles {
 				size: source.size,
 				overwrite: false,
 				stream: source.body,
-				...(signal ? { signal } : {}),
+				signal: off.signal,
 			});
 		} catch (error) {
-			if (signal?.aborted) throw stopped();
+			if (off.signal.aborted) throw copyStopped();
 			if (source.short())
 				throw new NeoError(
 					"UNAVAILABLE",
@@ -658,6 +701,7 @@ export class VolumeFiles {
 				);
 			throw error;
 		} finally {
+			signal?.removeEventListener("abort", stop);
 			source.abort();
 		}
 	}

@@ -4,9 +4,11 @@ import {
 	type VolumeFileEntry,
 	type VolumePlace,
 } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	act,
 	fireEvent,
+	render,
 	screen,
 	waitFor,
 	within,
@@ -22,10 +24,13 @@ import {
 	vi,
 } from "vitest";
 import { axe } from "vitest-axe";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { formatDate } from "@/lib/format";
 import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
 import { createFakeFs, HOME } from "../test-fixtures";
+import { VolumeCopy } from "./VolumeCopy";
 
 /** Docker volumes in Files: listed by app, looked into and downloaded from, never changed. */
 
@@ -37,6 +42,7 @@ const api = vi.hoisted(() => ({
 	prepare: vi.fn(),
 	openText: vi.fn(),
 	copyOut: vi.fn(),
+	stopCopy: vi.fn(),
 	home: vi.fn(),
 	list: vi.fn(),
 	stat: vi.fn(),
@@ -69,6 +75,7 @@ vi.mock("@/lib/trpc", () => ({
 					prepareDownload: { mutate: api.prepare },
 					openText: { mutate: api.openText },
 					copyOut: { mutate: api.copyOut },
+					stopCopy: { mutate: api.stopCopy },
 				},
 			},
 		},
@@ -1450,6 +1457,7 @@ describe("Copy to…", () => {
 			path: "/a.png",
 			dir: DOCS,
 			name: "a.png",
+			id: expect.any(String),
 		});
 		expect(screen.queryByRole("dialog")).toBeNull();
 		expect(api.prepare).not.toHaveBeenCalled();
@@ -1486,6 +1494,7 @@ describe("Copy to…", () => {
 			path: "/a.png",
 			dir: HOME,
 			name: "second.png",
+			id: expect.any(String),
 		});
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
@@ -1553,19 +1562,22 @@ describe("Copy to…", () => {
 		expect(within(dialog).queryByRole("textbox", { name: "Name" })).toBeNull();
 	});
 
-	/** A copy that runs until it is called off. */
-	const hanging = () =>
-		api.copyOut.mockImplementation(
-			(_input: unknown, { signal }: { signal: AbortSignal }) =>
-				new Promise((_resolve, reject) => {
-					signal.addEventListener("abort", () =>
-						reject(new Error("This operation was aborted")),
-					);
+	/** A copy that runs until the test says how it ended, as the server would: a stop alone settles nothing. */
+	const hanging = () => {
+		const copy = {
+			done: () => {},
+			fail: (_message: string) => {},
+		};
+		api.stopCopy.mockResolvedValue({ ok: true });
+		api.copyOut.mockImplementationOnce(
+			() =>
+				new Promise((resolve, reject) => {
+					copy.done = () => resolve({ name: "a.png", size: 10 });
+					copy.fail = (message) => reject(trpcError(message, "UNAVAILABLE"));
 				}),
 		);
-	const signalOfCopy = () =>
-		(api.copyOut.mock.calls[0]?.[1] as { signal: AbortSignal } | undefined)
-			?.signal as AbortSignal;
+		return copy;
+	};
 	const startCopy = async (
 		me: ReturnType<typeof userEvent.setup>,
 		frame: HTMLElement,
@@ -1577,6 +1589,7 @@ describe("Copy to…", () => {
 		await waitFor(() => expect(api.copyOut).toHaveBeenCalled());
 		return dialog;
 	};
+	const STOPPED = "Copy stopped. Nothing was copied.";
 
 	it.each([
 		["the Stop button", "stop"],
@@ -1584,12 +1597,12 @@ describe("Copy to…", () => {
 		["Escape", "escape"],
 		["leaving the volume", "leave"],
 	])(
-		"calls a running copy off with %s, and says that nothing was copied",
+		"asks the server to stop a running copy with %s, and says what it answers",
 		async (_with, way) => {
-			hanging();
+			const copy = hanging();
 			const { frame, me } = await open(PLAIN);
 			const dialog = await startCopy(me, frame);
-			expect(signalOfCopy().aborted).toBe(false);
+			expect(api.stopCopy).not.toHaveBeenCalled();
 			expect(
 				within(dialog).queryByRole("button", { name: "Cancel" }),
 			).toBeNull();
@@ -1602,21 +1615,90 @@ describe("Copy to…", () => {
 				await me.click(
 					within(frame).getByRole("button", { name: "Back to your files" }),
 				);
-			await screen.findByText("Copy stopped. Nothing was copied.");
-			expect(signalOfCopy().aborted).toBe(true);
+			await waitFor(() => expect(api.stopCopy).toHaveBeenCalledTimes(1));
+			expect(api.stopCopy.mock.calls[0]?.[0]).toEqual({
+				id: api.copyOut.mock.calls[0]?.[0].id,
+			});
+			// nothing is said before the server has
+			expect(screen.queryByText(STOPPED)).toBeNull();
+			copy.fail(STOPPED);
+			await screen.findByText(STOPPED);
 			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 			expect(screen.queryByText(/Could not copy/)).toBeNull();
 		},
 	);
 
-	it("says that it was copied where the server was done before the stop reached it", async () => {
-		hanging();
+	it.each([
+		["stays", false],
+		["has left the volume", true],
+	])(
+		"says that it was copied where the stop came too late and the person %s",
+		async (_who, leaves) => {
+			const copy = hanging();
+			const { frame, me } = await open(PLAIN);
+			const dialog = await startCopy(me, frame);
+			await me.click(
+				leaves
+					? within(frame).getByRole("button", { name: "Back to your files" })
+					: within(dialog).getByRole("button", { name: "Stop" }),
+			);
+			await waitFor(() => expect(api.stopCopy).toHaveBeenCalled());
+			copy.done();
+			await screen.findByText(`Copied “a.png” to ${HOME}`);
+			expect(screen.queryByText(STOPPED)).toBeNull();
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		},
+	);
+
+	// `onClose` clears "what is being copied" of the view, which may be another copy by the time this one ends
+	it("does not call its owner back once it is gone", async () => {
+		const copy = hanging();
+		const closed = vi.fn();
+		const me = userEvent.setup();
+		const view = render(
+			<QueryClientProvider client={new QueryClient()}>
+				<ToastProvider>
+					<ConfirmProvider>
+						<VolumeCopy
+							volume="immich_model-cache"
+							path="/a.png"
+							name="a.png"
+							onClose={closed}
+						/>
+					</ConfirmProvider>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		const dialog = await picker();
+		await within(dialog).findByRole("button", { name: "docs" });
+		await me.click(within(dialog).getByRole("button", { name: /^Copy to / }));
+		await waitFor(() => expect(api.copyOut).toHaveBeenCalled());
+		view.rerender(<span />);
+		await waitFor(() => expect(api.stopCopy).toHaveBeenCalled());
+		await act(async () => copy.done());
+		expect(closed).not.toHaveBeenCalled();
+	});
+
+	// the old file of that name is there for anyone who looks: only the server knows that nothing was copied
+	it("says what the server refused, not that it copied, when a stop crossed the answer", async () => {
+		const copy = hanging();
 		const { frame, me } = await open(PLAIN);
 		const dialog = await startCopy(me, frame);
-		host.nodes.set(`${HOME}/a.png`, { type: "file", content: "x" });
+		host.nodes.set(`${HOME}/a.png`, { type: "file", content: "old" });
 		await me.click(within(dialog).getByRole("button", { name: "Stop" }));
-		await screen.findByText(`Copied “a.png” to ${HOME}`);
-		expect(screen.queryByText("Copy stopped. Nothing was copied.")).toBeNull();
+		copy.fail("Already exists");
+		await within(dialog).findByText("Already exists");
+		expect(screen.queryByText(/Copied/)).toBeNull();
+		expect(screen.queryByText(STOPPED)).toBeNull();
+	});
+
+	it("says that the server could not be asked to stop", async () => {
+		hanging();
+		api.stopCopy.mockRejectedValueOnce(new Error("Failed to fetch"));
+		const { frame, me } = await open(PLAIN);
+		const dialog = await startCopy(me, frame);
+		await me.click(within(dialog).getByRole("button", { name: "Stop" }));
+		await screen.findByText("Could not stop the copy");
 	});
 
 	it("asks the question of a download first where a database is writing", async () => {

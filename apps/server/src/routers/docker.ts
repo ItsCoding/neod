@@ -23,9 +23,11 @@ import {
 	Registry,
 	RegistryIdInput,
 	RegistryInput,
+	VOLUME_COPY_STOPPED,
 	VOLUME_FILES,
 	VolumeCopyOutInput,
 	VolumeCopyOutResult,
+	VolumeCopyStopInput,
 	VolumeCreateInput,
 	VolumeFileDownloadInput,
 	VolumeFilesListInput,
@@ -102,7 +104,10 @@ async function requireOpenable(docker: DockerServices, volume: string) {
 		);
 }
 
-/** Runs a read of a volume file's contents and audits it: `volume.files.<action>`, or `….failed`. Names, never contents. */
+/**
+ * Runs a read of a volume file's contents and audits it: `volume.files.<action>`, `….stopped` for a copy that was called
+ * off in time, or `….failed`. Names, never contents.
+ */
 async function audited<T>(
 	ctx: Context,
 	action: "open" | "copy",
@@ -114,7 +119,13 @@ async function audited<T>(
 		audit(ctx, `volume.files.${action}`, target);
 		return result;
 	} catch (error) {
-		audit(ctx, `volume.files.${action}.failed`, target);
+		const stopped =
+			error instanceof NeoError && error.message === VOLUME_COPY_STOPPED;
+		audit(
+			ctx,
+			`volume.files.${action}.${stopped ? "stopped" : "failed"}`,
+			target,
+		);
 		throw error;
 	}
 }
@@ -343,10 +354,32 @@ export const dockerRouter = router({
 							panelOnly(ctx);
 							requireFilesChange(ctx);
 							const docker = dockerOf(ctx);
-							await requireOpenable(docker, input.volume);
-							return docker.volumeFiles.copyOut(input, filesOf(ctx), signal);
+							// before anything is awaited, so that an early "Stop" finds it
+							const copy = docker.volumeFiles.stoppable(
+								`${ctx.session.id}\n${input.id}`,
+								signal,
+							);
+							try {
+								await requireOpenable(docker, input.volume);
+								return await docker.volumeFiles.copyOut(
+									input,
+									filesOf(ctx),
+									copy.signal,
+								);
+							} finally {
+								copy.done();
+							}
 						},
 					);
+				}),
+			// "Stop" for a copy of this session. It says nothing back about the copy: the copy's own call does.
+			stopCopy: terminalShellProcedure
+				.input(VolumeCopyStopInput)
+				.output(Ok)
+				.mutation(({ ctx, input }) => {
+					panelOnly(ctx);
+					dockerOf(ctx).volumeFiles.stopCopy(`${ctx.session.id}\n${input.id}`);
+					return { ok: true as const };
 				}),
 		}),
 	}),

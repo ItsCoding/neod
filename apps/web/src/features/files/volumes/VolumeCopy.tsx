@@ -1,3 +1,4 @@
+import { VOLUME_COPY_STOPPED } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { useToast } from "@/components/ui/toast";
@@ -5,13 +6,12 @@ import { trpcClient } from "@/lib/trpc";
 import { runBatch } from "../bulk";
 import { FolderPickerDialog } from "../bulk-dialogs";
 import { useFilesApi } from "../client";
-import { joinPath } from "../paths";
 
 /**
  * "Copy to…" for one file of a volume: the folder picker of Files over this server's folders, starting in Home. The server
  * writes the copy as the login user and replaces nothing; what it refuses is said in the dialog, where the name can be
- * changed for another try. A copy that runs is
- * called off by "Stop", by closing the dialog and by leaving the view; the server then leaves nothing behind.
+ * changed for another try. "Stop", closing the dialog and leaving the view ask the server to call a running copy off.
+ * The copy's own call stays open and says what happened: the server decides, as a stop can come too late.
  */
 export function VolumeCopy({
 	volume,
@@ -36,13 +36,21 @@ export function VolumeCopy({
 	});
 	/** The dialog is gone: its `onClose` is not called any more, it may belong to another copy by now. */
 	const gone = useRef(false);
-	/** The copy that runs, so that it can be called off. */
-	const running = useRef<AbortController | null>(null);
+	/** The id of the copy that runs, so that it can be called off. */
+	const running = useRef<string | null>(null);
+	const stop = () => {
+		const id = running.current;
+		if (!id) return;
+		trpcClient.docker.volumes.files.stopCopy
+			.mutate({ id })
+			.catch((error: unknown) => toast.error("Could not stop the copy", error));
+	};
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once, at mount and unmount; `stop` reads a ref
 	useEffect(() => {
 		gone.current = false;
 		return () => {
 			gone.current = true;
-			running.current?.abort();
+			stop();
 		};
 	}, []);
 	const failed = home.isError && !home.data;
@@ -64,39 +72,35 @@ export function VolumeCopy({
 			places={home.data.places}
 			grouped={home.data.favorites !== undefined}
 			home={home.data.home}
-			onStop={() => running.current?.abort()}
+			onStop={stop}
 			onSubmit={async (dir, [as = name]) => {
-				const call = new AbortController();
-				running.current = call;
+				const id = crypto.randomUUID();
+				running.current = id;
 				const results = await runBatch([as], async () => {
 					await trpcClient.docker.volumes.files.copyOut.mutate(
-						{ volume, path, dir, name: as },
-						{ context: { skipBatch: true }, signal: call.signal },
+						{ volume, path, dir, name: as, id },
+						{ context: { skipBatch: true } },
 					);
 				});
+				running.current = null;
 				const failure = results.find((r) => !r.ok);
-				// The server may have been done before the stop reached it: look, so as not to say the wrong thing.
-				const done =
-					!failure ||
-					(call.signal.aborted &&
-						(await api.stat(joinPath(dir, as)).then(
-							() => true,
-							() => false,
-						)));
-				if (done) {
+				const stopped = failure?.error === VOLUME_COPY_STOPPED;
+				if (!failure) {
 					toast(`Copied “${as}” to ${dir}`, { kind: "success" });
 					void queryClient.invalidateQueries({ queryKey: api.listKey(dir) });
-				} else if (call.signal.aborted)
-					toast("Copy stopped. Nothing was copied.", { kind: "info" });
+				} else if (stopped) toast(VOLUME_COPY_STOPPED, { kind: "info" });
 				else if (gone.current)
 					toast(`Could not copy “${name}”`, {
 						kind: "error",
 						sub: failure.error,
 					});
-				if (call.signal.aborted && !gone.current) onClose();
+				if (stopped && !gone.current) onClose();
 				return results;
 			}}
-			onClose={onClose}
+			// a copy can end after the view was left: `onClose` may belong to another copy by then
+			onClose={() => {
+				if (!gone.current) onClose();
+			}}
 		/>
 	);
 }
