@@ -56,9 +56,10 @@ no "Copied the old way" note: it never reads in place.
 ## If something goes wrong
 
 A backup that fails, is cancelled or is cut off by a restart or power loss is not listed as a backup. If the machine is
-still on its working layer, neod merges it when it starts again and then every hour. A machine that was off is started paused
-for that (nothing in it runs) and turned off again. For a machine of a second box, that box usually merges by itself; what it
-could not, neod merges when the box is connected. See [second box](second-box.md#backing-up-and-restoring-machines-of-the-second-box).
+still on its working layer, neod merges it when it starts again and then every hour. When this computer is restarted or switched
+off during a backup, it first merges the layer: that can take up to 15 minutes, and the machines are shut down
+after it. A machine that was off is started paused for that (nothing in it runs) and turned off again. For a machine of a second
+box, that box usually merges by itself; what it could not, neod merges when the box is connected. See [second box](second-box.md#backing-up-and-restoring-machines-of-the-second-box).
 
 neod removes a layer only when libvirt says that no machine uses it and no snapshot call can still be running for it. A
 layer that no machine uses is removed only if nothing was ever written into it, and only after it stayed unused for an hour.
