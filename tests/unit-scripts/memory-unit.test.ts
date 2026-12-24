@@ -94,7 +94,10 @@ describe("neo-memory.service", () => {
 			"SystemCallFilter",
 			"SystemCallErrorNumber",
 		])
-			expect(directives(unit, key), key).toEqual(directives(neo, key));
+			expect(directives(unit, key), key).toEqual(
+				// capset is neod's own exception, for setpriv before Compose: the index starts no such program
+				directives(neo, key).filter((value) => value !== "capset"),
+			);
 	});
 
 	test("runs the index process of the release", () => {
