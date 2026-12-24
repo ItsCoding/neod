@@ -69,6 +69,8 @@ interface Opened {
 	kill(): void;
 	/** A kill was asked for: the exit may never come. */
 	killed(): boolean;
+	/** Kills, and closes the output here too: a client that has ended already is not killed, and its output may stay open. */
+	giveUp(): void;
 	done: Promise<number | null>;
 	/** All the bytes are here: a caller that goes from now on does not kill the reader, which is about to end. */
 	complete(): void;
@@ -177,6 +179,28 @@ export class VolumeFiles {
 		);
 	}
 
+	/**
+	 * The next chunk of a reader. One that says nothing at all, no bytes and no end, for as long as a listing may take is
+	 * given up, and the wait for it ends. Only the wait for the reader is counted: a slow writer or a paused player takes
+	 * as long as it likes.
+	 */
+	#next(
+		iterator: AsyncIterator<Buffer | string>,
+		giveUp: () => void,
+	): Promise<IteratorResult<Buffer | string>> {
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				giveUp();
+				reject(new NeoError("UNAVAILABLE", "Reading the volume took too long"));
+			}, this.o.listMs ?? VOLUME_FILES.LIST_MS);
+			timer.unref();
+			iterator
+				.next()
+				.then(resolve, reject)
+				.finally(() => clearTimeout(timer));
+		});
+	}
+
 	/** Starts a read and takes its first line; the rest of stdout stays with the returned iterator. */
 	async #open(
 		volume: string,
@@ -213,9 +237,14 @@ export class VolumeFiles {
 			if (exitCode === undefined) child.kill();
 		};
 		signal?.addEventListener("abort", kill, { once: true });
-		const iterator = (child.stdout as Readable)[
-			Symbol.asyncIterator
-		]() as AsyncIterator<Buffer | string>;
+		const stdout = child.stdout as Readable;
+		const iterator = stdout[Symbol.asyncIterator]() as AsyncIterator<
+			Buffer | string
+		>;
+		const giveUp = () => {
+			kill();
+			stdout.destroy();
+		};
 		const timer = setTimeout(kill, this.o.listMs ?? VOLUME_FILES.LIST_MS);
 		timer.unref();
 		try {
@@ -234,6 +263,7 @@ export class VolumeFiles {
 							iterator,
 							kill,
 							killed: () => killed,
+							giveUp,
 							done,
 							complete: () => signal?.removeEventListener("abort", kill),
 						},
@@ -242,10 +272,12 @@ export class VolumeFiles {
 				if (buffered.length > HEADER_MAX) throw this.#startError(stderr);
 				// A kill destroys the stream, and the driver closes it under the read when the client outlives the kill: both throw
 				// here, and are said as what they were, not as "aborted".
-				const next = await iterator.next().catch((error: unknown) => {
-					if (killed) return { done: true as const, value: undefined };
-					throw error;
-				});
+				const next = await this.#next(iterator, giveUp).catch(
+					(error: unknown) => {
+						if (killed) return { done: true as const, value: undefined };
+						throw error;
+					},
+				);
 				if (next.done) {
 					// after a kill nothing depends on the exit, which a stuck client may never give
 					if (!killed) await done;
@@ -302,9 +334,9 @@ export class VolumeFiles {
 					throw new NeoError("INTERNAL", "The listing was too large");
 				for (;;) {
 					// A stream that is destroyed under the loop (the time limit killed the container) ends the listing.
-					const next = await opened.iterator
-						.next()
-						.catch(() => ({ done: true as const, value: undefined }));
+					const next = await this.#next(opened.iterator, opened.giveUp).catch(
+						() => ({ done: true as const, value: undefined }),
+					);
 					if (next.done) break;
 					const chunk =
 						typeof next.value === "string"
@@ -455,11 +487,13 @@ export class VolumeFiles {
 				const chunks = [opened.rest];
 				let got = opened.rest.length;
 				while (got < size) {
-					const next = await opened.iterator.next().catch((error: unknown) => {
-						if (opened.killed())
-							return { done: true as const, value: undefined };
-						throw error;
-					});
+					const next = await this.#next(opened.iterator, opened.giveUp).catch(
+						(error: unknown) => {
+							if (opened.killed())
+								return { done: true as const, value: undefined };
+							throw error;
+						},
+					);
 					if (next.done) break;
 					const chunk =
 						typeof next.value === "string"
@@ -506,18 +540,30 @@ export class VolumeFiles {
 			if (sent >= size) opened.complete();
 			return part;
 		};
+		// given up here for saying nothing: that kill is not a caller's, the read is short
+		let silent = false;
+		const giveUp = () => {
+			silent = true;
+			opened.giveUp();
+		};
+		const more = () =>
+			// an output that fails is a reader that gives no more, like one that ends
+			this.#next(opened.iterator, giveUp).catch(() => ({
+				done: true as const,
+				value: undefined,
+			}));
 		const generate = async function* () {
 			if (opened.rest.length > 0) yield count(opened.rest.subarray(0, size));
 			while (sent < size) {
-				const next = await opened.iterator.next();
+				const next = await more();
 				if (next.done) break;
 				const chunk =
 					typeof next.value === "string" ? Buffer.from(next.value) : next.value;
 				yield count(chunk.subarray(0, size - sent));
 			}
 			if (sent < size) {
-				// Not a stream this server ended itself: the container stopped, or the file shrank.
-				short = !opened.killed();
+				// Not a stream this server ended itself: the container stopped or fell silent, or the file shrank.
+				short = silent || !opened.killed();
 				throw new NeoError("INTERNAL", "The file ended before its size");
 			}
 		};
