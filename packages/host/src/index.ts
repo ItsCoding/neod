@@ -199,11 +199,19 @@ export {
 	type MockUnits,
 } from "./mock/caddy.js";
 export {
+	type MockDriveHistory,
+	type MockDriveScenario,
+	mockDriveHistory,
+	mockDriveReading,
+	mockDriveScenario,
+} from "./mock/disk-use.js";
+export {
 	createMockDocker,
 	type MockDocker,
 	type MockDockerOptions,
 } from "./mock/docker.js";
 export { mockRemoteDigest } from "./mock/docker-seed.js";
+export { mockDrives } from "./mock/drives.js";
 export { createMockHardware } from "./mock/hardware.js";
 export {
 	createMockHelper,
