@@ -27,8 +27,14 @@ const NOTHING: FilesCapabilities = {
 	folderSize: false,
 };
 
-/** Throws unless this request may use saved servers: `view` for a call that reads, `change` for one that changes. */
-export type AllowServers = (kind: "view" | "change") => void;
+/**
+ * Throws unless this request may use a shell on another computer (a saved server or a machine): `view` for a call that
+ * reads, `change` for one that changes.
+ */
+export type AllowShells = (
+	kind: "view" | "change",
+	what: "server" | "machine",
+) => void;
 
 export interface ServerFilesOptions {
 	store: Pick<SshServerStore, "get">;
@@ -83,10 +89,10 @@ export class ServerFiles {
 
 	forCall(
 		where: FilesWhere,
-		options: { mutating: boolean; allow: AllowServers },
+		options: { mutating: boolean; allow: AllowShells },
 	): FilesService {
 		// first: without it nothing is said about which servers there are
-		options.allow(options.mutating ? "change" : "view");
+		options.allow(options.mutating ? "change" : "view", "server");
 		if (where.session !== undefined && where.server !== undefined) {
 			throw new MachineFilesRefusal(
 				400,

@@ -862,6 +862,25 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 
 				const volumeNames = new Set<string>();
 				const mounts: ContainerMount[] = [];
+				// Compose hands the unnamed volume of the container it replaces to the new one
+				const previous = [...containers.values()].find(
+					(c) => c.project === p.name && c.service === n,
+				);
+				const unnamedAt = (target: string): string => {
+					const kept = previous?.mounts.find(
+						(m) =>
+							m.target === target &&
+							m.volume !== null &&
+							volumes.get(m.volume)?.labels["com.docker.volume.anonymous"] ===
+								"",
+					)?.volume;
+					if (kept) return kept;
+					const base = `anon:${p.name}${n}${target}`;
+					let name = fakeId(base);
+					for (let i = 1; volumes.has(name); i += 1)
+						name = fakeId(`${base}:${i}`);
+					return name;
+				};
 				for (const raw of Array.isArray(svc.volumes) ? svc.volumes : []) {
 					const v = objectOf(raw);
 					if (v.type === "bind" && typeof v.source === "string") {
@@ -886,7 +905,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 						// a volume without a name is 64 hex digits and carries no project label, as Docker makes it
 						const name = key
 							? volumeName(model, p.name, key)
-							: fakeId(`anon:${p.name}${n}${v.target}`);
+							: unnamedAt(String(v.target ?? ""));
 						const def = key ? objectOf(model.volumes?.[key]) : {};
 						if (!volumes.has(name)) {
 							if (def.external)

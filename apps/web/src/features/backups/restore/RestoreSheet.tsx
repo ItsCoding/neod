@@ -400,7 +400,12 @@ export function RestoreSheet({
 		stepProblem(stepId, item, effective, {
 			blocker,
 			overBlock,
-			inPlaceBlock: inPlaceBlocker(item, config.data, effective.what),
+			inPlaceBlock: inPlaceBlocker(
+				item,
+				config.data,
+				effective.what,
+				points.data?.find((p) => p.pointId === effective.pointId),
+			),
 		}) ?? (last && onlyCopy.waiting ? STILL_LOOKING : null);
 	const replace = replaces(item, effective);
 

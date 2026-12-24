@@ -43,6 +43,8 @@ export interface TerminalAccessOptions {
 	/** The content of the tmux settings to install in the machine. */
 	tmuxConf?: () => Promise<string>;
 	spawnPty?: SpawnTextPty;
+	/** The machines are pretend (the mock host) and no ssh is stood in for: none is started, their addresses may be real. */
+	pretend?: boolean;
 	timeoutMs?: number;
 	/** The time limit of installing tmux (a package manager is slow); defaults to ten minutes. */
 	installTimeoutMs?: number;
@@ -67,6 +69,14 @@ export class TerminalAccessService {
 
 	/** Machines whose tmux is being installed right now (one install at a time per machine). */
 	readonly #installing = new Set<string>();
+
+	#requireRealMachines(): void {
+		if (this.#o.pretend)
+			throw new NeoError(
+				"UNAVAILABLE",
+				"Terminal access cannot be set up on the mock host: its machines are not real",
+			);
+	}
 
 	#machine(name: string): Machine {
 		const machine = this.#o.machines().find((m) => m.name === name);
@@ -133,6 +143,7 @@ export class TerminalAccessService {
 					`${machine.name} has a network card that is not on the LAN bridge of its box, so neod may not reach it from here. Connect it to the LAN bridge in its hardware settings, restart it, and try again`,
 				);
 		}
+		this.#requireRealMachines();
 		const key = listKeys(vault).find((k) => k.isDefault);
 		if (!key)
 			throw new NeoError(
@@ -242,6 +253,7 @@ export class TerminalAccessService {
 				"FORBIDDEN",
 				"Too many wrong passwords. Wait a few minutes and try again.",
 			);
+		this.#requireRealMachines();
 		if (this.#installing.has(machine.id))
 			throw new NeoError(
 				"CONFLICT",

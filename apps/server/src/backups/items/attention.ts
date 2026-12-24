@@ -99,9 +99,11 @@ export function itemsAttention(input: ItemsAttentionInput): AttentionItem[] {
 			item.state === "incomplete" &&
 			(item.kind === "server-project" ||
 				item.kind === "server-container" ||
-				item.kind === "server-folders")
+				item.kind === "server-folders" ||
+				(item.missingGone?.length ?? 0) > 0)
 		) {
-			// of another server: what cannot be copied, and what only waits for the next backup, are two different things to do
+			// of another server, and of a stack with a volume that is not there: what cannot be copied, and what only waits for the
+			// next backup, are two different things to do
 			const gone = item.missingGone ?? [];
 			// what did not fit into the item has no switch to turn off
 			const over = gone.filter(isOverLimit);

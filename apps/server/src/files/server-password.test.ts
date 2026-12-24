@@ -33,7 +33,7 @@ import { ServerTerminalTargets } from "../ssh-servers/targets.js";
 import { everything, servers } from "../ssh-servers/test-support.js";
 import { MachineFiles } from "./machines.js";
 import { registerFilesRoutes } from "./routes.js";
-import { type AllowServers, ServerFiles } from "./servers.js";
+import { type AllowShells, ServerFiles } from "./servers.js";
 
 // Files on a server with a saved password: the real terminal driver, its askpass program and channel, the real SFTP client; only
 // `ssh` is a stand-in (plan 2026-12-23, S3b), which pipes the subsystem to the fake SFTP server.
@@ -127,7 +127,7 @@ async function setup(over: FakeServer = {}, options: { idleMs?: number } = {}) {
 		await new Promise((resolve) => listener.close(resolve));
 		s.close();
 	});
-	const allow: AllowServers = () => {};
+	const allow: AllowShells = () => {};
 	const service = () =>
 		files.forCall({ server: id }, { mutating: true, allow });
 	const list = () => service().list("/");

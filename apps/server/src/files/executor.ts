@@ -11,9 +11,16 @@ import {
 
 /** The helper could not be reached or gave no answer (the socket is not there, the process died): not a file system error. */
 export class HelperUnavailable extends Error {
-	constructor(message: string) {
-		super(message);
+	/**
+	 * Set when the call never started for a reason of neod's own: a sentence for the owner, without paths or keys.
+	 * Without it, what did not answer is at the other end.
+	 */
+	readonly own: string | undefined;
+
+	constructor(message: string, options?: ErrorOptions & { own?: string }) {
+		super(message, options);
 		this.name = "HelperUnavailable";
+		this.own = options?.own;
 	}
 }
 

@@ -142,6 +142,8 @@ export type Body = AsyncIterable<Uint8Array>;
 export interface OpsOptions {
 	/** Paths are relative to this directory (the mock host); the real helper has none. */
 	root?: string;
+	/** The home folder inside `root` (`/` by default); only with `root`. */
+	home?: string;
 	/** The name in "Permission denied for <user>". Defaults to the process's account. */
 	user?: string;
 	/** Entries per listing (tests lower it). */
@@ -2605,7 +2607,7 @@ function buildOps(options: OpsOptions): Ops {
 					case "home":
 						return {
 							result: {
-								home: root === undefined ? os.homedir() : "/",
+								home: root === undefined ? os.homedir() : (options.home ?? "/"),
 								user,
 								// The account the helper runs as: what a folder made in the home folder belongs to.
 								// Left out where the platform has no ids: a made-up 0 would pass for root.

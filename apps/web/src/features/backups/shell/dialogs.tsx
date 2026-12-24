@@ -30,8 +30,8 @@ export function includedLines(config: ItemConfig | undefined): string[] {
 	if (config.kind === "stack") {
 		return [
 			...config.volumes
-				.filter((v) => v.enabled && !v.nfs)
-				.map((v) => `Volume ${v.name}`),
+				.filter((v) => v.enabled && !v.nfs && !v.gone)
+				.map((v) => `Volume ${v.label ?? v.name}`),
 			...config.bindMounts
 				.filter((b) => b.enabled && !b.problem)
 				.map((b) => `Bind mount ${b.source}`),

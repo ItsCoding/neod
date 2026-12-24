@@ -58,12 +58,37 @@ On the row you can give either of them a note and its own time, for example "Unt
 
 Backups made before this version of neod are never removed earlier than the old rule would have removed them.
 
+## What a stack's backup holds
+
+The volumes of the stack, the bind mounts outside its project folder, the project folder and, where set up, database dumps; each
+has its own switch under **What is included**. A volume on the NAS is listed and never copied. A database that has a dump keeps its
+volume in the backup as well.
+
+**Volumes without a name** (Docker's random names: a `VOLUME` of an image, `- /data` in a compose file) are in it too, on by
+default. neod finds them on the containers of the stack's services, running or stopped, and calls each by service and path
+(`web · /data`), never by the random name. The switch and the restore go by that place, because Docker gives the volume a new name
+when the container is made anew.
+
+- A volume whose container is gone belongs to no service any more: it is not backed up and not touched.
+- A container that carries no compose service label, and a one-off `compose run`, do not count.
+- When a place that is switched on has no volume at all (the stack was taken down, the service or the path changed), the backup is
+  **Incomplete** until the app has one there again or you switch the row off. A backup run still saves the rest and says what it
+  did not take.
+- A restore in place puts the data into the volume the service has at that path now. If it has none, or neod cannot tell which of
+  several is meant, it says so and changes nothing; restore as a copy instead. The copy is a new volume named after the stack,
+  the service and the path, ending in `-restored-<date>`.
+- Backups made before this have no unnamed volumes in them. They restore as before. A stack that has such a volume reads
+  **Incomplete** until its next backup.
+- Switching off a row whose place has no volume now forgets it: a volume that comes back there is on by default.
+- An older neod does not save them. After going back to one, restore a backup made by this release part by part: its **The
+  whole stack** in place stops half way at the unnamed volume (the named volumes are back, the project folder and the bind
+  mounts are not), and its whole copy is refused.
+
 ## Volumes whose names change
 
-Docker gives a volume without a name a new one at every redeploy. For an app on another server neod follows it by the service and
-the path inside the container; older backups keep the old names and stay restorable. A named volume that is gone leaves the backup
-**Incomplete** instead of stopping it. The details, and how a restore picks the volume, are in
-`docs/backups-other-servers.md`.
+For an app on another server neod follows an unnamed volume by the service and the path inside the container; older backups keep
+the old names and stay restorable. A named volume that is gone leaves the backup **Incomplete** instead of stopping it. The
+details, and how a restore picks the volume, are in `docs/backups-other-servers.md`.
 
 ## Notes
 

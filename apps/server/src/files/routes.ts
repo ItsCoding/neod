@@ -25,7 +25,7 @@ import {
 	parseRange,
 	previewPolicy,
 } from "./preview.js";
-import type { AllowServers } from "./servers.js";
+import type { AllowShells } from "./servers.js";
 import {
 	FilesFailure,
 	type FilesService,
@@ -139,18 +139,20 @@ export function registerFilesRoutes(
 		writeAudit(deps.db, deps.clock(), { actor, action, target, ip });
 	};
 	/**
-	 * Saved servers are shells on other computers: their files need `shells` on this network as well, and only the panel's own
-	 * session reaches them.
+	 * Saved servers and machines are shells on other computers: their files need `shells` on this network as well, and only
+	 * the panel's own session reaches them.
 	 */
-	const allowServers =
-		(request: FastifyRequest, session: Session, ip: string): AllowServers =>
-		(kind) => {
+	const allowShells =
+		(request: FastifyRequest, session: Session, ip: string): AllowShells =>
+		(kind, what) => {
 			const refused = (message: string) => {
 				deps.refusedAccess?.(`shells ${kind}`, ip, session.ownerId);
 				return new MachineFilesRefusal(403, "FORBIDDEN", message);
 			};
 			if (session.tokenId !== undefined)
-				throw refused("Saved servers are not available to API tokens.");
+				throw refused(
+					`${what === "server" ? "Saved servers" : "Machines"} are not available to API tokens.`,
+				);
 			try {
 				checkAccess(
 					{
@@ -176,18 +178,27 @@ export function registerFilesRoutes(
 		where: FilesWhere,
 		mutating: boolean,
 	): FilesService | undefined => {
-		if (where.session === undefined && where.server === undefined)
+		if (
+			where.session === undefined &&
+			where.server === undefined &&
+			where.machine === undefined
+		)
 			return deps.service();
-		// never the host's files for a call that names a server, also where nothing can serve one
-		if (!deps.machines && where.server !== undefined)
+		// never the host's files for a call that names a server or a machine, also where nothing can serve one
+		if (
+			!deps.machines &&
+			(where.server !== undefined || where.machine !== undefined)
+		)
 			throw new MachineFilesRefusal(
 				501,
 				"UNAVAILABLE",
-				"Files on saved servers are not available here yet.",
+				where.server === undefined
+					? "Files of machines are not available here yet."
+					: "Files on saved servers are not available here yet.",
 			);
 		return deps.machines?.forCall(where, {
 			mutating,
-			allow: allowServers(request, session, ip),
+			allow: allowShells(request, session, ip),
 		});
 	};
 	/** Whether any service could answer (the routes answer 404 "not enabled" when none could). */

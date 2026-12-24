@@ -58,6 +58,13 @@ export interface VolumeGroup {
 	volumes: VolumePlace[];
 }
 
+/**
+ * What a volume Docker named itself is called, in Files and in a stack's backup: who has it (the service, or the container where
+ * two of one service would read the same) and the path inside it.
+ */
+export const unnamedVolumeLabel = (user: string, path: string): string =>
+	`${user} · ${path}`;
+
 export const volumeGroupId = (place: Pick<VolumePlace, "owner">): string =>
 	place.owner ? `${place.owner.kind}:${place.owner.name}` : "unused";
 

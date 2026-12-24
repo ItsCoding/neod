@@ -138,3 +138,63 @@ describe("a switched-on bind mount that cannot be read (RB3 I2)", () => {
 		).toBe("Host file");
 	});
 });
+
+describe("volumes without a name of their own", () => {
+	const at = (name: string, path: string, more = {}) => ({
+		name,
+		enabled: true,
+		nfs: false,
+		mount: { service: "web", path },
+		label: `immich-web-1 · ${path}`,
+		...more,
+	});
+	const one = "a".repeat(64);
+	const two = "b".repeat(64);
+	const gone64 = "c".repeat(64);
+
+	beforeEach(() => {
+		api.backups.items.config.query.mockResolvedValue({
+			kind: "stack",
+			stack: "immich",
+			volumes: [
+				{ name: "pgdata", enabled: true, nfs: false },
+				at(one, "/data"),
+				at(two, "/data", { label: "immich-web-2 · /data" }),
+				at(gone64, "/cache", { gone: true }),
+			],
+			projectDir: true,
+			stopDuringBackup: false,
+			bindMounts: [gone],
+		});
+	});
+
+	it("are one row for each service and path, never the random name", async () => {
+		await open();
+		expect(screen.getByText("web · /data")).toBeTruthy();
+		expect(
+			screen.getByText("Unnamed volumes, one for each of 2 containers"),
+		).toBeTruthy();
+		expect(screen.getByText("2 of 3 are backed up.")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Unnamed volume. The app has none at this path now, so it is not backed up. Switch it off, or deploy the app so that it has one there again.",
+			),
+		).toBeTruthy();
+		expect(document.body.textContent).not.toMatch(/[0-9a-f]{64}/);
+	});
+
+	it("one switch turns off every volume at the place", async () => {
+		const user = userEvent.setup();
+		await open();
+		await user.click(
+			screen.getByRole("switch", { name: "Back up volume web · /data" }),
+		);
+		await waitFor(() =>
+			expect(api.backups.items.setConfig.mutate).toHaveBeenCalled(),
+		);
+		const sent = api.backups.items.setConfig.mutate.mock.calls[0]?.[0];
+		expect(
+			sent.config.volumes.map((v: { enabled: boolean }) => v.enabled),
+		).toEqual([true, false, false, true]);
+	});
+});

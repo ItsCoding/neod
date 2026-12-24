@@ -476,6 +476,11 @@ export interface TerminalDriver {
 	 */
 	spawnRemote?(options: SpawnRemoteOptions): Promise<RemoteProcess>;
 	/**
+	 * The pretend machines of the mock host are this computer: `spawnRemote` runs its command here. Set by the mock only, so
+	 * that nothing runs a machine's file call on the developer's computer.
+	 */
+	readonly runsHere?: boolean;
+	/**
 	 * Opens the sftp subsystem of a saved server (`target` is `srv-...`) over its generated ssh config: binary pipes (the SFTP client of
 	 * `sftp/` speaks over them), `exited` resolving once the process and its key files are gone. Only a saved server has one; anything
 	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.

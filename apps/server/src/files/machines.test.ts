@@ -1,7 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { NeoError, TerminalSession } from "@neo/shared";
+import {
+	type Machine,
+	NeoError,
+	type TerminalSession,
+	TRANSPORT_REFUSED_MESSAGE,
+} from "@neo/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -9,6 +14,7 @@ import {
 	type FakeVm,
 } from "../../../../tests/fakes/fake-vm-ssh.js";
 import { lanOf } from "../../test/signin.js";
+import { readPolicy, writePolicy } from "../access/policy.js";
 import type { Auth } from "../auth/sessions.js";
 import type { Csrf } from "../csrf.js";
 import { runMigrations } from "../db/migrate.js";
@@ -17,9 +23,13 @@ import { audit } from "../db/schema.js";
 import type { PanelPolicy } from "../panel-policy.js";
 import { createLocalExecutor } from "./executor.js";
 import { MachineFiles, MachineFilesRefusal } from "./machines.js";
-import { registerFilesRoutes } from "./routes.js";
+import { type ArchiveTicketValue, registerFilesRoutes } from "./routes.js";
+import type { AllowShells } from "./servers.js";
 import { FilesService } from "./service.js";
+import { Tickets } from "./tickets.js";
 
+/** What a request on the LAN may do: everything. */
+const allowed: AllowShells = () => {};
 const CONTROLLER = "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c";
 const WATCHER = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const ORIGIN = "https://neo.example.test";
@@ -61,6 +71,29 @@ const session = (
 	...over,
 });
 
+const VM1 = "11111111-1111-4111-8111-111111111111";
+const VM2 = "22222222-2222-4222-8222-222222222222";
+const OTHER_UUID = "33333333-3333-4333-8333-333333333333";
+
+const machineOf = (
+	id: string,
+	name: string,
+	over: Partial<Machine> = {},
+): Machine =>
+	({
+		id,
+		name,
+		box: "local",
+		offline: false,
+		state: "running",
+		ip: "192.168.1.41",
+		busy: null,
+		...over,
+	}) as Machine;
+
+/** neod's list of machines (undefined: not read yet) and who has terminal access, by UUID. */
+let listed: Machine[] | undefined;
+const enrolled = new Map<string, { user: string }>();
 const sessions = new Map<string, TerminalSession>();
 let dir = "";
 let hostRoot = "";
@@ -74,6 +107,10 @@ beforeEach(() => {
 	hostRoot = mkdtempSync(join(tmpdir(), "neo-host-files-"));
 	vmsOn = true;
 	vm = createFakeVm();
+	listed = [machineOf(VM1, "vm1"), machineOf(VM2, "vm2")];
+	enrolled.clear();
+	enrolled.set(VM1, { user: "devuser" });
+	enrolled.set(VM2, { user: "devuser" });
 	sessions.clear();
 	sessions.set(VM_SESSION, session(VM_SESSION, "vm1"));
 	sessions.set(OTHER_VM_SESSION, session(OTHER_VM_SESSION, "vm2"));
@@ -93,6 +130,10 @@ beforeEach(() => {
 		driver: () => vm.driver,
 		vmsEnabled: () => vmsOn,
 		maxUploadBytes: 4096,
+		machines: () => listed,
+		enrolmentOf: (id) => enrolled.get(id),
+		enrolledAs: (name) => ({ vm1: VM1, vm2: VM2 })[name],
+		boxName: () => "Attic",
 	});
 });
 afterEach(() => {
@@ -119,14 +160,17 @@ describe("which service answers", () => {
 	});
 
 	test("a session on a machine is that machine's own service, kept per machine", () => {
-		const a = machines.forCall({ session: VM_SESSION }, { mutating: false });
+		const a = machines.forCall(
+			{ session: VM_SESSION },
+			{ mutating: false, allow: allowed },
+		);
 		const b = machines.forCall(
 			{ session: VM_SESSION, device: CONTROLLER },
-			{ mutating: true },
+			{ mutating: true, allow: allowed },
 		);
 		const other = machines.forCall(
 			{ session: OTHER_VM_SESSION },
-			{ mutating: false },
+			{ mutating: false, allow: allowed },
 		);
 		expect(a).toBe(b);
 		expect(a).not.toBe(hostService);
@@ -139,7 +183,7 @@ describe("which service answers", () => {
 	test("the machine comes from the session alone", async () => {
 		const service = machines.forCall(
 			{ session: VM_SESSION },
-			{ mutating: false },
+			{ mutating: false, allow: allowed },
 		);
 		mkdirSync(join(dir, "d"));
 		await service.list(join(dir, "d"));
@@ -157,7 +201,10 @@ describe("which service answers", () => {
 			folderSize: true,
 		};
 		for (const where of [{}, { session: VM_SESSION }]) {
-			const service = machines.forCall(where, { mutating: false });
+			const service = machines.forCall(where, {
+				mutating: false,
+				allow: allowed,
+			});
 			expect((await service.home()).capabilities).toEqual(everything);
 		}
 	});
@@ -180,7 +227,10 @@ describe("which service answers", () => {
 	test("a machine is served only with terminal.vms on", () => {
 		vmsOn = false;
 		try {
-			machines.forCall({ session: VM_SESSION }, { mutating: false });
+			machines.forCall(
+				{ session: VM_SESSION },
+				{ mutating: false, allow: allowed },
+			);
 			expect.unreachable();
 		} catch (error) {
 			expect((error as MachineFilesRefusal).status).toBe(501);
@@ -188,7 +238,10 @@ describe("which service answers", () => {
 		}
 		// the host's sessions never needed it
 		expect(
-			machines.forCall({ session: HOST_SESSION }, { mutating: true }),
+			machines.forCall(
+				{ session: HOST_SESSION },
+				{ mutating: true, allow: allowed },
+			),
 		).toBe(hostService);
 		expect(vm.started).toBe(0);
 	});
@@ -205,9 +258,15 @@ describe("which service answers", () => {
 
 	test("reading is for any device, changing is for the controller only", () => {
 		const read = (device?: string) =>
-			machines.forCall({ session: VM_SESSION, device }, { mutating: false });
+			machines.forCall(
+				{ session: VM_SESSION, device },
+				{ mutating: false, allow: allowed },
+			);
 		const change = (device?: string) =>
-			machines.forCall({ session: VM_SESSION, device }, { mutating: true });
+			machines.forCall(
+				{ session: VM_SESSION, device },
+				{ mutating: true, allow: allowed },
+			);
 		expect(() => read(undefined)).not.toThrow();
 		expect(() => read(WATCHER)).not.toThrow();
 		expect(() => change(CONTROLLER)).not.toThrow();
@@ -236,35 +295,448 @@ describe("which service answers", () => {
 			driver: () => vm.driver,
 			vmsEnabled: () => true,
 		});
-		expect(() => bare.forCall({}, { mutating: false })).toThrow(
+		expect(() => bare.forCall({}, { mutating: false, allow: allowed })).toThrow(
 			"Files are not available",
 		);
 		expect(
-			bare.forCall({ session: VM_SESSION }, { mutating: false }).machine,
+			bare.forCall({ session: VM_SESSION }, { mutating: false, allow: allowed })
+				.machine,
 		).toBe("vm1");
 	});
 
 	test("the test seam builds the service once per machine", () => {
-		const build = vi.fn(
-			(target: string) =>
-				new FilesService({
-					user: target,
-					machine: target,
-					maxUploadBytes: 1,
-					executor: createLocalExecutor({ root: dir }),
-				}),
-		);
+		const build = vi.fn(({ name }: { id: string; name: string }) => ({
+			service: new FilesService({
+				user: name,
+				machine: name,
+				maxUploadBytes: 1,
+				executor: createLocalExecutor({ root: dir }),
+			}),
+			probe: async () => ({ ok: true as const, version: "v22", path: "/n" }),
+		}));
 		const seamed = new MachineFiles({
 			host: () => hostService,
 			registry: { get: (id) => sessions.get(id) },
 			driver: () => vm.driver,
 			vmsEnabled: () => true,
+			machines: () =>
+				[
+					{ id: "11111111-1111-4111-8111-111111111111", name: "vm1" },
+					{ id: "22222222-2222-4222-8222-222222222222", name: "vm2" },
+				] as Machine[],
 			build,
 		});
-		seamed.forCall({ session: VM_SESSION }, { mutating: false });
-		seamed.forCall({ session: VM_SESSION }, { mutating: false });
-		seamed.forCall({ session: OTHER_VM_SESSION }, { mutating: false });
-		expect(build.mock.calls.map((c) => c[0])).toEqual(["vm1", "vm2"]);
+		seamed.forCall(
+			{ session: VM_SESSION },
+			{ mutating: false, allow: allowed },
+		);
+		seamed.forCall(
+			{ session: VM_SESSION },
+			{ mutating: false, allow: allowed },
+		);
+		seamed.forCall(
+			{ session: OTHER_VM_SESSION },
+			{ mutating: false, allow: allowed },
+		);
+		expect(build.mock.calls.map((c) => c[0].name)).toEqual(["vm1", "vm2"]);
+	});
+});
+
+/** The status and code a call was refused with. */
+const refusal = (call: () => unknown): [number, string] => {
+	try {
+		call();
+	} catch (error) {
+		const refused = error as MachineFilesRefusal;
+		return [refused.status, refused.code];
+	}
+	return [0, "not refused"];
+};
+const byUuid = (machine = VM1, mutating = false) =>
+	machines.forCall({ machine }, { mutating, allow: allowed });
+
+describe("a machine by its UUID", () => {
+	test("a window by session and one by UUID get the same service, and a change by UUID needs no device", () => {
+		const a = byUuid();
+		expect(a.machine).toBe("vm1");
+		expect(
+			machines.forCall(
+				{ session: VM_SESSION },
+				{ mutating: false, allow: allowed },
+			),
+		).toBe(a);
+		expect(byUuid(VM1, true)).toBe(a);
+		expect(byUuid(VM2)).not.toBe(a);
+	});
+
+	test("what this request may do is asked first, by UUID and by session, as view or as change", () => {
+		const allow = vi.fn<AllowShells>();
+		const list = vi.fn(() => listed);
+		const counted = new MachineFiles({
+			host: () => hostService,
+			registry: { get: (id) => sessions.get(id) },
+			driver: () => vm.driver,
+			vmsEnabled: () => true,
+			machines: list,
+			enrolmentOf: (id) => enrolled.get(id),
+		});
+		for (const where of [
+			{ machine: VM1 },
+			{ session: VM_SESSION, device: CONTROLLER },
+		]) {
+			allow.mockClear();
+			counted.forCall(where, { mutating: false, allow });
+			counted.forCall(where, { mutating: true, allow });
+			expect(allow.mock.calls).toEqual([
+				["view", "machine"],
+				["change", "machine"],
+			]);
+			list.mockClear();
+			for (const call of [
+				() => counted.forCall(where, { mutating: false }),
+				() =>
+					counted.forCall(where, {
+						mutating: false,
+						allow: () => {
+							throw new MachineFilesRefusal(403, "FORBIDDEN", "no shells");
+						},
+					}),
+			])
+				expect(refusal(call)).toEqual([403, "FORBIDDEN"]);
+			// without it nothing is said about which machines there are
+			expect(list).not.toHaveBeenCalled();
+		}
+		expect(vm.started).toBe(0);
+	});
+
+	test("a session or a server beside it, terminal.vms off, an unknown machine, an unread list, no access", () => {
+		for (const other of [
+			{ session: VM_SESSION },
+			{ session: HOST_SESSION },
+			{ server: "srv-0a1b2c3d" },
+		])
+			expect(
+				refusal(() =>
+					machines.forCall(
+						{ machine: VM1, ...other },
+						{ mutating: false, allow: allowed },
+					),
+				),
+			).toEqual([400, "INVALID"]);
+		vmsOn = false;
+		expect(refusal(() => byUuid())).toEqual([501, "UNAVAILABLE"]);
+		vmsOn = true;
+		expect(refusal(() => byUuid(OTHER_UUID))).toEqual([404, "NOT_FOUND"]);
+		enrolled.delete(VM1);
+		expect(refusal(() => byUuid())).toEqual([409, "CONFLICT"]);
+		listed = undefined;
+		expect(refusal(() => byUuid())).toEqual([503, "UNAVAILABLE"]);
+		expect(vm.started).toBe(0);
+	});
+
+	test("deleted and made again under the same name is another machine", async () => {
+		const old = byUuid();
+		listed = [machineOf(OTHER_UUID, "vm1")];
+		enrolled.set(OTHER_UUID, { user: "devuser" });
+		expect(refusal(() => byUuid())).toEqual([404, "NOT_FOUND"]);
+		expect(byUuid(OTHER_UUID)).not.toBe(old);
+		// what was held for the old one does not reach the new one either
+		await expect(old.list(dir)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("not the machine"),
+		});
+		expect(vm.started).toBe(0);
+	});
+
+	test("a machine called local is a machine like any other, by session and by UUID", async () => {
+		listed = [machineOf(VM1, "local")];
+		sessions.set("localsess1", session("localsess1", "local"));
+		expect(byUuid().machine).toBe("local");
+		expect(
+			machines.forCall(
+				{ session: "localsess1" },
+				{ mutating: false, allow: allowed },
+			),
+		).toBe(byUuid());
+		expect(await machines.state("local", { allow: allowed })).toMatchObject({
+			state: "ready",
+		});
+	});
+
+	test("after a rename a session under the old name and the UUID share one service", () => {
+		listed = [machineOf(VM1, "vm1-renamed")];
+		const bySession = machines.forCall(
+			{ session: VM_SESSION },
+			{ mutating: false, allow: allowed },
+		);
+		expect(bySession).toBe(byUuid());
+		expect(bySession.machine).toBe("vm1-renamed");
+	});
+
+	test("a session call before the list was read shares it too", () => {
+		const read = listed;
+		listed = undefined;
+		const early = machines.forCall(
+			{ session: VM_SESSION },
+			{ mutating: false, allow: allowed },
+		);
+		listed = read;
+		expect(byUuid()).toBe(early);
+	});
+
+	test.each(["box-0a1b2c3d", "srv-0a1b2c3d", "host", "Not.A.Name"])(
+		"a machine named %s is not opened",
+		async (name) => {
+			listed = [machineOf(VM1, name)];
+			expect(refusal(() => byUuid())).toEqual([409, "CONFLICT"]);
+			await expect(
+				machines.state(name, { allow: allowed }),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			expect(vm.started).toBe(0);
+		},
+	);
+
+	test("access taken back and a deleted machine refuse the very next call", async () => {
+		await byUuid().list(dir);
+		enrolled.delete(VM1);
+		expect(refusal(() => byUuid())).toEqual([409, "CONFLICT"]);
+		enrolled.set(VM1, { user: "devuser" });
+		listed = [machineOf(VM2, "vm2")];
+		expect(refusal(() => byUuid())).toEqual([404, "NOT_FOUND"]);
+	});
+
+	test("a machine with another name gets a service for that name", async () => {
+		const before = byUuid();
+		listed = [machineOf(VM1, "vm1-renamed")];
+		const after = byUuid();
+		expect(after).not.toBe(before);
+		expect(after.machine).toBe("vm1-renamed");
+		await after.list(dir);
+		expect(new Set(vm.calls.map((c) => c[0]))).toEqual(
+			new Set(["vm1-renamed"]),
+		);
+	});
+
+	test("a session on the second server itself opens no files", () => {
+		sessions.set("boxsession", session("boxsession", "box-0a1b2c3d"));
+		expect(
+			refusal(() =>
+				machines.forCall(
+					{ session: "boxsession" },
+					{ mutating: false, allow: allowed },
+				),
+			),
+		).toEqual([404, "NOT_FOUND"]);
+		expect(vm.started).toBe(0);
+	});
+
+	test("what a hostile machine answers is refused at the same limits", async () => {
+		// a listing of 200 000 empty entries, built to cost memory when it is parsed
+		vm.options.rogue = `process.stdout.write("NEOFILES1 " + JSON.stringify({ ok: true, result: { path: "/", entries: Array.from({ length: 200000 }, () => ({})), truncated: false } }) + "\\n");`;
+		await expect(byUuid().list(dir)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("too complex"),
+		});
+		await vi.waitFor(() => expect(vm.running).toBe(0));
+	});
+});
+
+describe("whether a machine's files can be opened", () => {
+	const state = (name = "vm1") => machines.state(name, { allow: allowed });
+
+	test("ready says who and where", async () => {
+		expect(await state()).toEqual({
+			id: VM1,
+			name: "vm1",
+			box: "local",
+			address: "192.168.1.41",
+			user: "devuser",
+			state: "ready",
+			text: null,
+		});
+	});
+
+	test.each([
+		[{ offline: true, state: "stopped" }, "away", "Attic is away"],
+		[{ offline: true, ip: null }, "away", "Attic is away"],
+		[{ state: "stopped" }, "off", "vm1 is off"],
+		[{ state: "paused" }, "off", "vm1 is paused"],
+		[{ busy: { op: "move", since: 1 } }, "off", "vm1 is being moved"],
+		[{ busy: { op: "restore", since: 1 } }, "off", "vm1 is being restored"],
+		[{ ip: null }, "starting", "vm1 has no address yet"],
+	] as const)(
+		"%o is %s, and the machine is not asked",
+		async (over, expected, text) => {
+			listed = [machineOf(VM1, "vm1", over as Partial<Machine>)];
+			expect(await state()).toMatchObject({ state: expected, text });
+			expect(vm.started).toBe(0);
+		},
+	);
+
+	test("without access it says so, whatever the address, and asks nothing", async () => {
+		enrolled.clear();
+		for (const over of [{}, { ip: null }]) {
+			listed = [machineOf(VM1, "vm1", over)];
+			expect(await state()).toMatchObject({
+				state: "setup",
+				user: null,
+				text: null,
+			});
+		}
+		// off comes first
+		listed = [machineOf(VM1, "vm1", { state: "stopped" })];
+		expect(await state()).toMatchObject({ state: "off" });
+		expect(vm.started).toBe(0);
+	});
+
+	test("an away server's machine that ran at a known address is still tried, and a busy backup stops nothing", async () => {
+		listed = [
+			machineOf(VM1, "vm1", {
+				offline: true,
+				busy: { op: "backup", since: 1 },
+			}),
+		];
+		expect(await state()).toMatchObject({ state: "ready" });
+		expect(vm.started).toBe(1);
+	});
+
+	test("Node.js missing, too old, and an answer that is not one", async () => {
+		vm.options.node = "missing";
+		expect(await state()).toMatchObject({ state: "node", text: null });
+		vm.options.node = "old";
+		expect(await state()).toMatchObject({
+			state: "node",
+			text: expect.stringContaining("too old"),
+		});
+		// the machine's words are data: nothing of them reaches the screen
+		vm.options.node = "ok";
+		vm.options.probeReply = "<h1>owned</h1>\nNEONODE path v99 /x;rm\n";
+		const lied = await state();
+		expect(lied).toMatchObject({ state: "node", name: "vm1" });
+		expect(JSON.stringify(lied)).not.toMatch(/owned|rm|v99/);
+	});
+
+	test("a changed host key is told with neod's sentence, silence without ssh's words", async () => {
+		const sentence = "ssh to the machine failed: its host key changed.";
+		const changed = new MachineFiles({
+			host: () => hostService,
+			registry: { get: (id) => sessions.get(id) },
+			driver: () => ({
+				spawnRemote: async (options) => {
+					const remote = await vm.driver.spawnRemote(options);
+					return {
+						...remote,
+						exited: Promise.resolve({
+							code: 255,
+							stderr: "",
+							failure: new NeoError("CONFLICT", sentence),
+						}),
+					};
+				},
+			}),
+			vmsEnabled: () => true,
+			machines: () => listed,
+			enrolmentOf: (id) => enrolled.get(id),
+		});
+		expect(await changed.state("vm1", { allow: allowed })).toMatchObject({
+			state: "hostkey",
+			text: sentence,
+		});
+		vm.options.node = "ssh-down";
+		vm.options.stderr = "words that the machine chose";
+		const silent = await state();
+		expect(silent).toMatchObject({ state: "unreachable", text: null });
+		expect(JSON.stringify(silent)).not.toContain("words");
+	});
+
+	test("neod's own refusal is told with its sentence, never as silence or another host key", async () => {
+		for (const [code, sentence] of [
+			["UNAVAILABLE", "The vault has no default SSH key"],
+			["CONFLICT", "vm1 is not running"],
+		] as const) {
+			vm.options.refuse = new NeoError(code, sentence);
+			expect(await state()).toMatchObject({
+				state: "notstarted",
+				text: sentence,
+			});
+		}
+	});
+
+	test("a problem of neod's that has no sentence of its own shows no path and nothing of the error", async () => {
+		vm.options.refuse = new Error(
+			"EACCES: permission denied, open '/run/neo/neo-ssh-x1/id'",
+		);
+		const refused = await state();
+		expect(refused).toMatchObject({
+			state: "notstarted",
+			text: expect.stringContaining("Security & keys"),
+		});
+		expect(refused.text).not.toMatch(/EACCES|neo-ssh|\/run/);
+		// ssh itself that could not be started: there is no exit code
+		const unstarted = new MachineFiles({
+			host: () => hostService,
+			registry: { get: (id) => sessions.get(id) },
+			driver: () => ({
+				spawnRemote: async (options) => {
+					vm.options.refuse = undefined;
+					const remote = await vm.driver.spawnRemote(options);
+					return {
+						...remote,
+						exited: Promise.resolve({
+							code: null,
+							stderr: "",
+							failure: new NeoError(
+								"UNAVAILABLE",
+								"Could not start ssh: spawn /usr/bin/ssh ENOENT",
+							),
+						}),
+					};
+				},
+			}),
+			vmsEnabled: () => true,
+			machines: () => listed,
+			enrolmentOf: (id) => enrolled.get(id),
+		});
+		const answer = await unstarted.state("vm1", { allow: allowed });
+		expect(answer.state).toBe("notstarted");
+		expect(answer.text).not.toMatch(/ENOENT|usr/);
+	});
+
+	test("a click costs three connections: the state, the home folder and its listing", async () => {
+		expect((await state()).state).toBe("ready");
+		const service = byUuid();
+		const home = await service.home();
+		await service.list(dir);
+		expect(vm.started).toBe(3);
+		expect(home.places.map((p) => [p.label, p.available])).toEqual([
+			["Home", true],
+			["vm1 (/)", true],
+		]);
+	});
+
+	test("it asks the machine again every time, and two questions at once ask once", async () => {
+		const [a, b] = await Promise.all([state(), state()]);
+		expect([a.state, b.state]).toEqual(["ready", "ready"]);
+		expect(vm.started).toBe(1);
+		vm.options.node = "ssh-down";
+		expect(await state()).toMatchObject({ state: "unreachable" });
+	});
+
+	test("refused without shells, without terminal.vms, for a name nobody has, and while the list is not read", async () => {
+		await expect(
+			machines.state("vm1", {
+				allow: () => {
+					throw new MachineFilesRefusal(403, "FORBIDDEN", "no shells");
+				},
+			}),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await expect(state("nobody")).rejects.toMatchObject({ status: 404 });
+		vmsOn = false;
+		await expect(state()).rejects.toMatchObject({ status: 501 });
+		vmsOn = true;
+		listed = undefined;
+		await expect(state()).rejects.toMatchObject({ status: 503 });
+		expect(vm.started).toBe(0);
 	});
 });
 
@@ -274,12 +746,16 @@ describe("the HTTP routes with a session", () => {
 	let peer = "127.0.0.1";
 	const refusal = vi.fn();
 	const auth = {
-		validate: (cookie: string) =>
-			cookie.includes("neo_session=ok")
-				? { id: "s1", ownerId: "owner1" }
-				: null,
+		validate: (cookie: string) => {
+			if (cookie.includes("neo_session=ok"))
+				return { id: "s1", ownerId: "owner1" };
+			if (cookie.includes("neo_session=token"))
+				return { id: "s2", ownerId: "owner1", tokenId: "t1" };
+			return null;
+		},
 		isActive: () => true,
 	} as unknown as Auth;
+	let tickets: Tickets<ArchiveTicketValue>;
 	const csrf = {
 		token: () => TOKEN,
 		valid: (_id: string, header: string | undefined) => header === TOKEN,
@@ -295,6 +771,7 @@ describe("the HTTP routes with a session", () => {
 		peer = "127.0.0.1";
 		db = openDb(":memory:");
 		runMigrations(db);
+		tickets = new Tickets();
 		app = Fastify();
 		registerFilesRoutes(
 			app,
@@ -309,6 +786,7 @@ describe("the HTTP routes with a session", () => {
 				peerAddress: () => peer,
 				service: () => hostService,
 				machines,
+				archiveTickets: tickets,
 				enabled: () => true,
 			},
 			4096,
@@ -453,6 +931,186 @@ describe("the HTTP routes with a session", () => {
 		expect((await preview("nosuchsess")).statusCode).toBe(404);
 	});
 
+	/** Every route that takes `FilesWhere`, as one request each. */
+	const everyRoute = (
+		where: Record<string, string>,
+		headers: Record<string, string> = {},
+		target: FastifyInstance = app,
+	) => {
+		const sent = { cookie: COOKIE, origin: ORIGIN, ...headers };
+		const read = (path: string) =>
+			target.inject({ method: "GET", url: path, headers: sent });
+		return {
+			upload: () =>
+				target.inject({
+					method: "PUT",
+					url: `/api/files/upload?${q({ dir, name: "up.txt", ...where })}`,
+					headers: {
+						"x-neo-csrf": TOKEN,
+						"content-type": "application/octet-stream",
+						...sent,
+					},
+					payload: "up",
+				}),
+			download: () =>
+				read(
+					`/api/files/download?${q({ path: join(dir, "doc.txt"), ...where })}`,
+				),
+			preview: () =>
+				read(
+					`/api/files/preview?${q({ path: join(dir, "pic.png"), ...where })}`,
+				),
+			archive: () => {
+				const owner = sent.cookie.includes("token") ? "s2" : "s1";
+				const ticket = tickets.issue(owner, {
+					where,
+					dir,
+					names: ["doc.txt"],
+				});
+				return read(`/api/files/archive?${q({ ticket })}`);
+			},
+		};
+	};
+	const ROUTES = ["upload", "download", "preview", "archive"] as const;
+	const BOTH_WAYS: Record<string, string>[] = [
+		{ machine: VM1 },
+		{ session: VM_SESSION, device: CONTROLLER },
+	];
+	const files = () => {
+		writeFileSync(join(dir, "doc.txt"), "of the machine");
+		writeFileSync(join(dir, "pic.png"), "picture");
+	};
+	/** A policy for the LAN in which "Terminals and consoles" is at `level`. */
+	const shells = (level: "hidden" | "view") => {
+		const policy = readPolicy(db);
+		policy.levels.shells.lan = level;
+		writePolicy(db, policy, "owner1", 1);
+	};
+
+	test("by UUID every route works on the machine, with no session", async () => {
+		files();
+		const call = everyRoute({ machine: VM1 });
+		expect((await call.upload()).statusCode).toBe(200);
+		expect(await readText(join(dir, "up.txt"))).toBe("up");
+		expect((await call.download()).body).toBe("of the machine");
+		expect((await call.preview()).body).toBe("picture");
+		expect((await call.archive()).statusCode).toBe(200);
+		expect(new Set(vm.calls.map((c) => c[0]))).toEqual(new Set(["vm1"]));
+		expect(audits().map((r) => [r.action, r.target?.split(":")[0]])).toEqual([
+			["files.upload", "vm1"],
+			["files.download", "vm1"],
+			["files.preview", "vm1"],
+			["files.archive", "vm1"],
+		]);
+		expect(await hostList()).toEqual([]);
+	});
+
+	test("by UUID every route is behind the gate: sign-in, transport, CSRF, Origin", async () => {
+		files();
+		for (const route of ROUTES) {
+			const anonymous = everyRoute({ machine: VM1 }, { cookie: "x=1" });
+			expect((await anonymous[route]()).statusCode, route).toBe(401);
+			peer = "192.168.1.20";
+			const plain = await everyRoute({ machine: VM1 })[route]();
+			expect(plain.statusCode, route).toBe(403);
+			expect(plain.json().error).toBe(TRANSPORT_REFUSED_MESSAGE);
+			peer = "127.0.0.1";
+			const foreign = everyRoute(
+				{ machine: VM1 },
+				route === "upload"
+					? { "x-neo-csrf": "wrong" }
+					: { origin: "https://elsewhere.example.com" },
+			);
+			expect((await foreign[route]()).statusCode, route).toBe(403);
+		}
+		expect(vm.started).toBe(0);
+	});
+
+	test.each(BOTH_WAYS)(
+		"with Terminals and consoles hidden every route is refused (%o)",
+		async (where) => {
+			files();
+			shells("hidden");
+			for (const route of ROUTES)
+				expect((await everyRoute(where)[route]()).statusCode, route).toBe(403);
+			expect(vm.started).toBe(0);
+		},
+	);
+
+	test.each(BOTH_WAYS)(
+		"with Terminals and consoles at view a machine is read and not changed (%o)",
+		async (where) => {
+			files();
+			shells("view");
+			expect((await everyRoute(where).upload()).statusCode).toBe(403);
+			expect(vm.started).toBe(0);
+			expect((await everyRoute(where).download()).statusCode).toBe(200);
+			expect((await everyRoute(where).preview()).statusCode).toBe(200);
+			expect((await everyRoute(where).archive()).statusCode).toBe(200);
+		},
+	);
+
+	test.each(BOTH_WAYS)("an API token is refused (%o)", async (where) => {
+		files();
+		for (const route of ROUTES) {
+			const res = await everyRoute(where, { cookie: "neo_session=token" })[
+				route
+			]();
+			expect(res.statusCode, route).toBe(403);
+			expect(res.json().error).toBe(
+				"Machines are not available to API tokens.",
+			);
+		}
+		expect(vm.started).toBe(0);
+	});
+
+	test("a call that names a machine is never answered with this server's files", async () => {
+		files();
+		// a file service of this server that fails the test when it is touched
+		const touched: string[] = [];
+		const trap = new Proxy({} as FilesService, {
+			get: (_t, property) => {
+				if (property === "then") return undefined;
+				touched.push(String(property));
+				throw new Error("this server's files were used");
+			},
+		});
+		for (const served of [machines, undefined]) {
+			const other = Fastify();
+			registerFilesRoutes(
+				other,
+				{
+					db,
+					clock: () => 1,
+					auth,
+					networkOf: lanOf,
+					csrf,
+					policy,
+					refusal: vi.fn(),
+					peerAddress: () => peer,
+					service: () => trap,
+					...(served ? { machines: served } : {}),
+					archiveTickets: tickets,
+					enabled: () => true,
+				},
+				4096,
+			);
+			await other.ready();
+			for (const route of ROUTES) {
+				const unknown = await everyRoute({ machine: OTHER_UUID }, {}, other)[
+					route
+				]();
+				expect(unknown.statusCode, route).toBe(served ? 404 : 501);
+				if (served) {
+					const known = await everyRoute({ machine: VM1 }, {}, other)[route]();
+					expect(known.statusCode, route).toBe(200);
+				}
+			}
+			await other.close();
+		}
+		expect(touched).toEqual([]);
+	});
+
 	test("the machine cannot be chosen by the client", async () => {
 		writeFileSync(join(dir, "doc.txt"), "readable");
 		const res = await get(
@@ -460,11 +1118,17 @@ describe("the HTTP routes with a session", () => {
 				path: join(dir, "doc.txt"),
 				session: VM_SESSION,
 				target: "vm2",
-				machine: "vm2",
 				host: "10.0.0.9",
 			}),
 		);
 		expect(res.statusCode).toBe(200);
+		// `machine` is a UUID and never stands beside a session: neither a name nor another machine's UUID is followed
+		for (const machine of ["vm2", "22222222-2222-4222-8222-222222222222"]) {
+			const both = await get(
+				q({ path: join(dir, "doc.txt"), session: VM_SESSION, machine }),
+			);
+			expect(both.statusCode).toBe(400);
+		}
 		expect(new Set(vm.calls.map((c) => c[0]))).toEqual(new Set(["vm1"]));
 	});
 

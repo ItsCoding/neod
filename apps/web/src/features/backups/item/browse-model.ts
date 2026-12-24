@@ -1,4 +1,5 @@
 import {
+	ANONYMOUS_VOLUME,
 	type BackupItemKind,
 	type BrowseEntry,
 	DUMPS_TREE,
@@ -85,7 +86,7 @@ export function crumbsOf(
 	return out;
 }
 
-/** The host folder (or file) of each bind mount of a stack, by the key it has in a backup. */
+/** What folders of a stack's backup stand for: a bind mount's host folder (or file) by its key, an unnamed volume's place by its random name. */
 export type BindNames = Readonly<Record<string, string>>;
 
 /**
@@ -101,6 +102,9 @@ export function nameOf(
 	if (path === DUMPS_ROOT && (kind === "stack" || kind === "server"))
 		return "Database dumps";
 	if (kind !== "stack") return name;
+	// a volume without a name of its own: its folder is the random name, which the owner never reads
+	if (path === `${STACK_TREE}/${name}` && ANONYMOUS_VOLUME.test(name))
+		return binds[name] ?? "Unnamed volume";
 	if (path === STACK_PROJECT) return "Project folder";
 	if (path === STACK_BINDS) return "Bind mounts";
 	if (

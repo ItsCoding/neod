@@ -48,17 +48,28 @@ export interface SshExecutorOptions {
 }
 
 export interface SshExecutor extends FilesExecutor {
-	/** Whether the machine can run the helper (asks once, then remembers; a "no" is asked again after a short while). */
-	probe(): Promise<NodeProbe>;
+	/**
+	 * Whether the machine can run the helper (asks once, then remembers; a "no" is asked again after a short while).
+	 * `fresh` asks the machine again whatever is remembered; calls that run at once ask once.
+	 */
+	probe(options?: { fresh?: boolean }): Promise<NodeProbe>;
 }
 
-/** A failure of the driver (a machine that is stopped, ssh refused) as the "cannot be reached" of the file service. */
-function unavailable(error: unknown): HelperUnavailable {
-	return new HelperUnavailable(
-		error instanceof NeoError
-			? error.message
-			: `Could not reach the machine: ${error instanceof Error ? error.message : String(error)}`,
-	);
+/** What the owner is told when ssh could not be started and neod has no sentence of its own for it: no path, no key. */
+const notStarted = (machine: string) =>
+	`neod could not start the connection to ${machine}. Check that the ssh key vault is on and has a default key (Settings > Security & keys).`;
+
+/**
+ * A refusal of the driver (a machine that is stopped, no ssh key) as the "cannot be reached" of the file service. It comes
+ * before ssh runs, so it is neod's own.
+ */
+function unavailable(error: unknown, machine: string): HelperUnavailable {
+	return error instanceof NeoError
+		? new HelperUnavailable(error.message, { own: error.message })
+		: new HelperUnavailable(
+				`Could not reach the machine: ${error instanceof Error ? error.message : String(error)}`,
+				{ own: notStarted(machine) },
+			);
 }
 
 /** What a helper that ended without an answer said, as one sentence. */
@@ -95,14 +106,14 @@ export function createSshExecutor(options: SshExecutorOptions): SshExecutor {
 	const spawn = async (command: string[]): Promise<RemoteProcess> => {
 		const driver = options.driver();
 		if (!driver?.spawnRemote) {
-			throw new HelperUnavailable(
-				"This server cannot open files in machines (its terminal driver cannot run commands there)",
-			);
+			const cannot =
+				"This server cannot open files in machines (its terminal driver cannot run commands there)";
+			throw new HelperUnavailable(cannot, { own: cannot });
 		}
 		try {
 			return await driver.spawnRemote({ target: options.target, command });
 		} catch (error) {
-			throw unavailable(error);
+			throw unavailable(error, machine);
 		}
 	};
 
@@ -136,14 +147,22 @@ export function createSshExecutor(options: SshExecutorOptions): SshExecutor {
 		if (!exit) {
 			throw new HelperUnavailable(`${machine} did not answer in time`);
 		}
-		if (exit.failure) throw new HelperUnavailable(exit.failure.message);
+		// the cause tells a changed host key from a machine that does not answer; without an exit code ssh never ran
+		if (exit.failure) {
+			throw new HelperUnavailable(exit.failure.message, {
+				cause: exit.failure,
+				...(exit.code === null ? { own: notStarted(machine) } : {}),
+			});
+		}
 		return parseProbe(Buffer.concat(chunks).toString("utf8"));
 	}
 
-	const probe = (): Promise<NodeProbe> => {
-		if (known?.probe.ok) return Promise.resolve(known.probe);
-		if (known && clock() - known.at < MISSING_TTL_MS) {
-			return Promise.resolve(known.probe);
+	const probe = (options?: { fresh?: boolean }): Promise<NodeProbe> => {
+		if (!options?.fresh) {
+			if (known?.probe.ok) return Promise.resolve(known.probe);
+			if (known && clock() - known.at < MISSING_TTL_MS) {
+				return Promise.resolve(known.probe);
+			}
 		}
 		asking ??= ask()
 			.then((result) => {

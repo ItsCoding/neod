@@ -124,6 +124,11 @@ export interface FilesServiceOptions {
 	machine?: string;
 	/** What the audit log puts in front of a path; `machine` when left out. */
 	auditAs?: string;
+	/**
+	 * Home and `/` are taken as there without a look at each. For a machine, where every look is an ssh connection and the
+	 * `home` answer has just said which folder is home.
+	 */
+	placesExist?: boolean;
 	/** What the place can do; everything when left out. */
 	capabilities?: FilesCapabilities;
 	/** How long a delete may take (the quick-call limit; a saved server's walk needs longer). */
@@ -250,6 +255,7 @@ export class FilesService {
 	#machine: string | undefined;
 	#auditAs: string | undefined;
 	readonly #capabilities: FilesCapabilities;
+	readonly #placesExist: boolean;
 	readonly #removeTimeoutMs: number;
 	readonly #writeTimeoutMs: number;
 	readonly maxUploadBytes: number;
@@ -277,6 +283,7 @@ export class FilesService {
 		this.#timeoutMs = options.quickTimeoutMs ?? QUICK_TIMEOUT_MS;
 		this.#auditAs = options.auditAs ?? options.machine;
 		this.#capabilities = options.capabilities ?? EVERYTHING;
+		this.#placesExist = options.placesExist ?? false;
 		this.#removeTimeoutMs = options.removeTimeoutMs ?? this.#timeoutMs;
 		this.#writeTimeoutMs = options.writeTimeoutMs ?? this.#timeoutMs;
 		this.#maxQuick = options.maxQuick ?? MAX_QUICK;
@@ -406,13 +413,15 @@ export class FilesService {
 		// refused for want of a slot must not look like a place that is not there.
 		const places: FilePlace[] = [];
 		for (const place of wanted) {
-			const available = await this.#quickCall({
-				op: "stat",
-				path: place.path,
-			}).then(
-				() => true,
-				() => false,
-			);
+			const available =
+				this.#placesExist ||
+				(await this.#quickCall({
+					op: "stat",
+					path: place.path,
+				}).then(
+					() => true,
+					() => false,
+				));
 			// Removable drives: a place for each one that is mounted (a folder of its own below /media/neo each).
 			if (place.id === "drives") {
 				const entries = available

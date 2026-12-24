@@ -480,6 +480,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			driver: () => deps.host.terminal,
 			vmsEnabled: () => config.features.includes("terminal.vms"),
 			servers: () => serverFiles,
+			// made further down: asked only while a call is served
+			machines: () => (machines?.loaded ? machines.list() : undefined),
+			enrolmentOf: (id) => terminalTargets?.enrolmentOf({ id }),
+			enrolledAs: (name) => terminalTargets?.enrolledUnder(name),
+			boxName: (id) => terminalBoxName(id),
+			build: deps.machineFilesBuild,
 		});
 	const archiveTickets =
 		deps.services?.archiveTickets ??
@@ -812,6 +818,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				void maintenanceRef?.vmCollector
 					.collect(m.id)
 					.catch((error) => failed("vm collection after enrolment")(error)),
+			pretend:
+				deps.host.terminal.runsHere === true &&
+				deps.terminalAccess?.spawnPty === undefined,
 			...deps.terminalAccess,
 		});
 	}
