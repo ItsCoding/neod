@@ -331,7 +331,7 @@ export function kernelHoldText(hold: KernelHold): {
 	if (why === "unreadable")
 		return {
 			title: "Automatic reboots are off: /boot cannot be read",
-			detail: `neod cannot list /boot, so it cannot tell which kernel the next start would use, and auto-update does not reboot this host. A stock Debian allows it: sudo chmod 755 /boot.`,
+			detail: `neod cannot list /boot, so it cannot tell which kernel the next start would use, and auto-update does not reboot this host. A stock Debian allows it: sudo chmod 755 /boot. Where /boot is a FAT partition that changes nothing: set umask=0022 for it in /etc/fstab and mount it again.`,
 		};
 	if (why === "incomplete")
 		return {

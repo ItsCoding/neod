@@ -99,6 +99,8 @@ With the default pinned to an older kernel this stays so after the next one; rem
 The same holds while a newer kernel has no initramfs: Home says not to reboot. `sudo dpkg --configure -a` finishes an interrupted
 installation; if the initramfs is still missing, `sudo dpkg-reconfigure linux-image-<version>` builds it. It also holds while neod
 cannot list `/boot` (a stock Debian lets everybody list it), because it cannot tell then what the next start would use.
+`sudo chmod 755 /boot` allows it again; where `/boot` is a FAT partition that changes nothing, so set `umask=0022` for it in
+`/etc/fstab` and mount it again.
 
 With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod,
 and neod never reboots it by itself.

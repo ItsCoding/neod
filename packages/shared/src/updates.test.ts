@@ -43,6 +43,8 @@ describe("a kernel that holds automatic reboots", () => {
 			`sudo dpkg-reconfigure linux-image-${newest}`,
 		);
 		expect(unreadable.detail).toContain("neod cannot list /boot");
+		// chmod does nothing on a FAT partition: that one is named too
+		expect(unreadable.detail).toContain("umask=0022 for it in /etc/fstab");
 		for (const text of [notUsed, incomplete, unreadable])
 			expect(`${text.title} ${text.detail}`).not.toMatch(
 				/reboot is (waiting|needed)|reboot the host/i,
