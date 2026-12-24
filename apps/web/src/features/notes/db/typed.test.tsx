@@ -19,6 +19,7 @@ import { NotesApiContext } from "../queries";
 import { DatabasePage } from "./DatabasePage";
 import { DB_ID, FakeNotesDbApi, fakeEntry } from "./fake-db-api";
 import { forgetAllTyped } from "./kept";
+import { storeOf } from "./store";
 
 const COST = "costaaaaaaaa";
 const TEXT = "textaaaaaaaa";
@@ -716,4 +717,23 @@ it("moves through the days of a month as a grid does", async () => {
 	);
 	expect(stops).toHaveLength(1);
 	expect(within(grid).getAllByRole("row").length).toBeGreaterThanOrEqual(6);
+});
+
+it("asks neod nothing more about an entry that was deleted for good", async () => {
+	await mount();
+	const id = first().id;
+	const store = storeOf(api, DB_ID);
+	store.start();
+	await waitFor(() => expect(store.getSnapshot().status).toBe("ready"));
+	await store.show(id);
+	store.send([{ op: "entry.delete", entry: id, at: 9 }]);
+	store.send([{ op: "entry.purge", entry: id }]);
+	await waitFor(() => expect(api.entryList()).toHaveLength(1));
+	await store.reload();
+	const asked = () => api.calls.filter((c) => c.name === "entry").length;
+	const before = asked();
+	await store.reload();
+	await store.reload();
+	expect(asked()).toBe(before);
+	store.stop();
 });

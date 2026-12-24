@@ -374,6 +374,8 @@ export class DbStore {
 
 	/** One entry; one that neod says is not there is remembered as deleted for good. */
 	private async readEntry(id: string): Promise<DbEntry | undefined> {
+		// Gone for good: asking again only gets the same "not found".
+		if (this.purged.has(id)) return undefined;
 		try {
 			const entry = await this.api.entry({ id: this.id, entryId: id });
 			this.purged.delete(id);
