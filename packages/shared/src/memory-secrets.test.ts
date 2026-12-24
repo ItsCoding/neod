@@ -1785,7 +1785,10 @@ describe("key lines and password hashes", () => {
 			"box drawing",
 			`┌──────┬──────────────┐\n│ user │ password     │\n├──────┼──────────────┤\n│ anna │ ${password} │\n└──────┴──────────────┘`,
 		],
-		["sqlite with headers", `id|username|password\n1|anna|${password}\n`],
+		[
+			"a database shell's list with headers",
+			`id|username|password\n1|anna|${password}\n`,
+		],
 	])("a password column of a printed table: %s", (_name, text) => {
 		gone(text, password);
 		expect(removeSecrets(text).text).toContain("anna");
