@@ -79,21 +79,20 @@ describe("a share with faults", () => {
 		for (let i = 0; i < 2000; i++)
 			t.add(t.id, `${i}`, { values: { [text]: "x".repeat(20_000) } });
 		const pieces = { "handle.writeFile": 0, "handle.read": 0 };
-		/** Each call takes four fifths of the deadline, so that two of them take longer than one may. */
+		/** Each piece takes four fifths of the deadline: any two together take longer than one call may. */
 		share.fault = (call) => {
 			if (!(call.op in pieces)) return undefined;
 			pieces[call.op as keyof typeof pieces] += 1;
-			// the wait starts with the call, as its deadline does
-			const slow = new Promise((resolve) =>
-				setTimeout(resolve, DEADLINE * 0.8),
-			);
-			return Promise.all([call.run(), slow]).then(([value]) => value);
+			return call.run().then(async (value) => {
+				await vi.advanceTimersByTimeAsync(DEADLINE * 0.8);
+				return value;
+			});
 		};
-		await t.run();
+		await t.copies.runNow();
 		expect(t.copies.lastError()).toBeNull();
 		expect(pieces["handle.writeFile"]).toBeGreaterThan(30);
 		// and reading it again, to see whether it is still what was written
-		await drive(t.make().runNow(), DEADLINE);
+		await t.make().runNow();
 		expect(pieces["handle.read"]).toBeGreaterThan(30);
 		expect(t.read(t.id).entries).toHaveLength(2000);
 		expect(t.aside()).toEqual({});
