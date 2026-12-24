@@ -9,6 +9,7 @@ import {
 	kernelHoldText,
 	kernelReleaseOf,
 	type MachineState,
+	NEWER_KERNEL_WAITS,
 	parseKernelLines,
 	type RunStep,
 } from "@neo/shared";
@@ -139,7 +140,13 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			check.kernels,
 		);
 		if (total === 0)
-			return { outcome: "nothing", summary: "No updates are waiting" };
+			return {
+				outcome: "nothing",
+				// a newer kernel of the main archive is never installed here, only named
+				summary: check.manualKernels
+					? `No updates are waiting, but ${NEWER_KERNEL_WAITS}`
+					: "No updates are waiting",
+			};
 
 		const classes = classifyHost(packages, {
 			scope,

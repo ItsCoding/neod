@@ -17,6 +17,7 @@ import {
 	NeoError,
 	parseKernelLines,
 	type RebootImpact,
+	SECURITY_KERNEL_WAITS,
 } from "@neo/shared";
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
@@ -378,7 +379,9 @@ export class AptService {
 	/** How many packages the last successful check listed, or null when there was none. */
 	waiting(): number | null {
 		const check = this.lastCheck();
-		return check ? check.result.packages.length : null;
+		if (!check) return null;
+		// a security kernel is only kept back by `upgrade`: it is in none of the packages
+		return check.result.packages.length + (check.result.kernels?.length ?? 0);
 	}
 
 	// ---- operations ----
@@ -738,15 +741,34 @@ export class AptService {
 		const check = this.lastCheck();
 		const security =
 			check?.result.packages.filter((p) => p.security).length ?? 0;
-		if (check && this.o.clock() - check.at <= 7 * 86_400_000 && security > 0)
+		const securityKernel = (check?.result.kernels?.length ?? 0) > 0;
+		if (
+			check &&
+			this.o.clock() - check.at <= 7 * 86_400_000 &&
+			(security > 0 || securityKernel)
+		) {
+			const count = `${security} security update${security === 1 ? "" : "s"} waiting`;
+			// Maintenance's Install button keeps a new kernel back, so the line says how this one gets in
+			const how =
+				"A security kernel is installed by auto-update when it may reboot this host, or with sudo apt upgrade.";
+			const packages =
+				"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).";
 			items.push({
 				id: "apt-security-updates",
 				level: "warn",
-				title: `${security} security update${security === 1 ? "" : "s"} waiting`,
-				detail:
-					"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).",
+				title: securityKernel
+					? security > 0
+						? `${count} · ${SECURITY_KERNEL_WAITS}`
+						: `A${SECURITY_KERNEL_WAITS.slice(1)}`
+					: count,
+				detail: securityKernel
+					? security > 0
+						? `${packages} ${how}`
+						: how
+					: packages,
 				href: "/maintenance",
 			});
+		}
 		return items;
 	}
 }

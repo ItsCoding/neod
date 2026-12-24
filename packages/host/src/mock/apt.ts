@@ -54,6 +54,44 @@ neo-kernel-waiting: linux-image-amd64 6.12.41-1 6.12.43-1 linux-image-6.12.43+de
 == end ==
 `;
 
+/** The check of a host where nothing but a kernel waits: `upgrade` keeps it back, so no package is listed. */
+const kernelOnlyLog = (...lines: string[]): string => `== update ==
+Reading package lists...
+== simulate ==
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages have been kept back:
+  linux-image-amd64
+0 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.
+== uris ==
+== kernel ==
+${lines.join("\n")}
+== end ==
+`;
+
+const SECURITY_KERNEL =
+	"neo-kernel-waiting: linux-image-amd64 6.12.41-1 6.12.43-1 linux-image-6.12.43+deb13-amd64";
+
+/**
+ * The states of the kernel lines, for the screens of the dev server (`NEO_MOCK_APT`): a security kernel alone, one that is
+ * held, and a newer kernel of Debian's main archive. Anything else: the usual check (`MOCK_APT_CHECK_LOG`).
+ */
+export function mockAptCheckLog(state: string | undefined): string | undefined {
+	if (state === "security-kernel") return kernelOnlyLog(SECURITY_KERNEL);
+	if (state === "held-kernel")
+		return kernelOnlyLog(
+			SECURITY_KERNEL,
+			"neo-kernel-held: linux-image-amd64 /boot has 20 MB free and the new kernel needs about 150 MB. Make room first (sudo apt autoremove removes old kernels).",
+		);
+	if (state === "newer-kernel")
+		return kernelOnlyLog(
+			"neo-kernel-manual: linux-image-amd64 6.12.41-1 6.12.57-1",
+		);
+	return undefined;
+}
+
 const MOCK_UPGRADE_LOG = `Reading package lists...
 Building dependency tree...
 Calculating upgrade...

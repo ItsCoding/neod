@@ -77,13 +77,16 @@ colours" in `second-box.md`).
 
 A new Debian kernel is a new package, so an ordinary upgrade keeps it back. Auto-update of the host (Maintenance > Auto-update)
 installs it with the other security updates when the host item may reboot. Without that permission nothing of it is installed, and
-the run says so.
+the run says so. While one waits, the host's row in Maintenance says "a security kernel waits" and Home counts it with the waiting
+security updates. **Install** in Maintenance leaves it out: it is installed by auto-update, or with `sudo apt upgrade`.
 
 Only the kernel that your installed `linux-image-<architecture>` package (also `cloud` and `rt`) asks for is installed, and only when
-it comes from Debian's security archive. Other kernels stay yours to install, with `sudo apt upgrade`. The kernel is also left
-alone, with a sentence that says why, when a package is on hold, an earlier installation did not finish (or another one is
-running), the computer builds its own kernel modules (dkms), `/boot`, the EFI partition (systemd-boot) or the system disk is too
-full, or installing it would remove or add anything else.
+it comes from Debian's security archive. Other kernels stay yours to install, with `sudo apt upgrade`; neod never installs them.
+When Debian's main archive has a newer one (a point release), the host's row says "a newer kernel waits: sudo apt upgrade". It does
+not count as a security update and Home raises no warning for it. The security kernel is also left alone, with a sentence that says
+why, when a package is on hold, an earlier installation did not finish (or another one is running), the computer builds its own
+kernel modules (dkms), `/boot`, the EFI partition (systemd-boot) or the system disk is too full, or installing it would remove or
+add anything else.
 
 The older kernels stay installed. If the new one does not start the computer, pick the older one in the boot menu. That choice holds
 for one start: the next one takes the new kernel again unless you change the boot menu's default (`GRUB_DEFAULT` in

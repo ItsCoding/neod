@@ -30,6 +30,7 @@ const SECURITY =
 	"http://security.debian.org/debian-security trixie-security/main";
 const MAIN = "http://deb.debian.org/debian trixie/main";
 const BACKPORTS = "http://deb.debian.org/debian trixie-backports/main";
+const UPDATES = "http://deb.debian.org/debian trixie-updates/main";
 const THIRD = "https://packages.example.com/apt trixie-security/main";
 const OLD_SECURITY =
 	"http://security.debian.org/debian-security bookworm-security/main";
@@ -60,17 +61,19 @@ const release = (source: string): string => {
 						]
 					: source === MAIN
 						? ["Debian", "Debian", "trixie", "stable"]
-						: source === BACKPORTS
-							? ["Debian", "Debian Backports", "trixie-backports", "stable"]
-							: // a repository that calls itself what it likes, except the origin
-								["Example", "Debian-Security", "trixie-security", "stable"];
+						: source === UPDATES
+							? ["Debian", "Debian", "trixie-updates", "stable-updates"]
+							: source === BACKPORTS
+								? ["Debian", "Debian Backports", "trixie-backports", "stable"]
+								: // a repository that calls itself what it likes, except the origin
+									["Example", "Debian-Security", "trixie-security", "stable"];
 	return ` 500 ${source} amd64 Packages\n     release v=13,o=${o},a=${a},n=${n},l=${l},c=main,b=amd64\n     origin x\n`;
 };
 
 const GLOBAL_POLICY = `Package files:
  100 /var/lib/dpkg/status
      release a=now
-${[SECURITY, MAIN, BACKPORTS, THIRD, OLD_SECURITY, UNLABELLED].map(release).join("")}Pinned packages:
+${[SECURITY, MAIN, UPDATES, BACKPORTS, THIRD, OLD_SECURITY, UNLABELLED].map(release).join("")}Pinned packages:
 `;
 
 interface Version {
@@ -385,7 +388,6 @@ describe("neo-apt-security-kernel.sh", () => {
 
 	test.each([
 		["a repository that is not Debian, whatever it calls itself", [THIRD]],
-		["Debian's main archive (a point release)", [MAIN]],
 		["backports", [BACKPORTS]],
 		["the security archive of another release", [OLD_SECURITY]],
 		["a Debian source that is not labelled Debian-Security", [UNLABELLED]],
@@ -394,6 +396,49 @@ describe("neo-apt-security-kernel.sh", () => {
 		kernel(META, IMAGE, { sources });
 		silent();
 		expect(argv()).toEqual([]);
+	});
+
+	test.each([
+		["main archive (a point release)", MAIN],
+		["stable-updates", UPDATES],
+	])(
+		"a newer kernel of Debian's %s is named by check and never installed",
+		(_label, source) => {
+			kernel(META, IMAGE, { sources: [source] });
+			const check = run("check");
+			expect(check.code).toBe(0);
+			expect(check.lines).toEqual([`neo-kernel-manual: ${META} ${OLD} ${NEW}`]);
+			const install = run("install");
+			expect(install.code).toBe(0);
+			expect(install.lines).toEqual([]);
+			expect(argv()).toEqual([]);
+			expect(existsSync(flag())).toBe(false);
+		},
+	);
+
+	test("an older security kernel under a newer one of the main archive: the newer one is named", () => {
+		put(
+			`policy-${META}`,
+			policyOf(META, OLD, NEW, [
+				{ version: NEW, sources: [MAIN] },
+				{ version: "6.12.41-1", sources: [SECURITY] },
+				{ version: OLD, sources: [MAIN], installed: true },
+			]),
+		);
+		expect(run("check").lines).toEqual([
+			`neo-kernel-manual: ${META} ${OLD} ${NEW}`,
+		]);
+		expect(run("install").lines).toEqual([]);
+		expect(argv()).toEqual([]);
+	});
+
+	test("a newer kernel of the main archive for a meta package on hold is not named", () => {
+		kernel(META, IMAGE, { sources: [MAIN] });
+		put(
+			"listing",
+			installedLine(META, OLD, "hold") + installedLine(OLD_IMAGE, OLD),
+		);
+		silent();
 	});
 
 	test("the same version in Debian-Security and in main (merged into a point release) is installed", () => {

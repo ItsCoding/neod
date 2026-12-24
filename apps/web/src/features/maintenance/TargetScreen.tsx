@@ -90,13 +90,18 @@ function HostHero({
 }) {
 	const apt = useAptStatus();
 	const packages = apt.data?.lastCheck?.packages ?? [];
+	// a security kernel is only kept back, so it is in none of the packages
+	const kernels = apt.data?.lastCheck?.kernels?.length ?? 0;
 	return (
 		<HeroOf
 			row={row}
 			actions={actions}
 			facts={[
-				{ label: "Updates", value: packages.length },
-				{ label: "Security", value: packages.filter((p) => p.security).length },
+				{ label: "Updates", value: packages.length + kernels },
+				{
+					label: "Security",
+					value: packages.filter((p) => p.security).length + kernels,
+				},
 				{
 					label: "Reboot",
 					value: apt.data?.kernelHold
