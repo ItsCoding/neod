@@ -9,7 +9,7 @@ import {
 	kernelHoldText,
 	kernelReleaseOf,
 	type MachineState,
-	NEWER_KERNEL_WAITS,
+	newerKernelNote,
 	parseKernelLines,
 	type RunStep,
 } from "@neo/shared";
@@ -139,14 +139,19 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			check.packages,
 			check.kernels,
 		);
+		// a newer kernel of the main archive is never installed here, only named
+		const newer = newerKernelNote(check.manualKernels);
 		if (total === 0)
 			return {
 				outcome: "nothing",
-				// a newer kernel of the main archive is never installed here, only named
-				summary: check.manualKernels
-					? `No updates are waiting, but ${NEWER_KERNEL_WAITS}`
+				summary: newer
+					? `No updates are waiting, but ${newer}`
 					: "No updates are waiting",
 			};
+		// A kernel the root side holds, said in every summary of this run with its sentence.
+		let heldKernel = kernels.find((k) => k.held !== null)?.held ?? null;
+		const heldNote = (): string =>
+			heldKernel ? `. A security kernel is held: ${heldKernel}` : "";
 
 		const classes = classifyHost(packages, {
 			scope,
@@ -162,7 +167,14 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		// installed, so no half of an update lies waiting on the disk.
 		const kernelsNow: AptKernelUpdate[] = [];
 		for (const kernel of kernels) {
-			if (!settings.allowReboot)
+			// A held one first: no permission would bring it.
+			if (kernel.held !== null)
+				waiting.push({
+					what: kernel.meta,
+					reason: "other",
+					detail: cut(kernel.held, 500),
+				});
+			else if (!settings.allowReboot)
 				waiting.push({
 					what: kernel.meta,
 					reason: "reboot",
@@ -170,12 +182,6 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 						`A security kernel (${kernelReleaseOf(kernel.image)}) waits. It runs only after a reboot and auto-update may not reboot this host, so it was not installed.`,
 						500,
 					),
-				});
-			else if (kernel.held !== null)
-				waiting.push({
-					what: kernel.meta,
-					reason: "other",
-					detail: cut(kernel.held, 500),
 				});
 			else kernelsNow.push(kernel);
 		}
@@ -193,15 +199,15 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 					),
 				};
 			// A kernel the root side refuses (no room, a hold, ...) is not a question of permission: its sentence says what it is.
-			const blocked = waiting.find((h) => h.reason === "other");
+			const asks = waiting.filter((h) => h.reason !== "other");
 			return {
 				outcome: "held",
 				summary: cut(
-					blocked && waiting.every((h) => h.reason === "other")
-						? `Nothing was installed. ${blocked.detail}`
-						: `${plural(waiting.length, "update")} wait for your permission: ${waiting
+					asks.length === 0
+						? `Nothing was installed. ${waiting[0]?.detail}`
+						: `${plural(asks.length, "update")} ${asks.length === 1 ? "waits" : "wait"} for your permission: ${asks
 								.map((h) => h.what)
-								.join(", ")}`,
+								.join(", ")}${heldNote()}`,
 				),
 			};
 		}
@@ -288,11 +294,15 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 					// What the root script found when it looked again, at the moment of the install.
 					for (const kernel of kernelsNow) {
 						if (kernelsInstalled.some((k) => k.meta === kernel.meta)) continue;
+						const why = kernelLines.held.find(
+							(h) => h.meta === kernel.meta,
+						)?.reason;
+						heldKernel ??= why ?? null;
 						rec.held({
 							what: kernel.meta,
 							reason: "other",
 							detail: cut(
-								kernelLines.held.find((h) => h.meta === kernel.meta)?.reason ??
+								why ??
 									"The security kernel was not installed: apt no longer offered it. The next run looks again.",
 								500,
 							),
@@ -352,7 +362,7 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			return {
 				outcome: "held",
 				summary: cut(
-					`Nothing was installed: ${plural(count, "update")} ${count === 1 ? "was" : "were"} held back`,
+					`Nothing was installed: ${plural(count, "update")} ${count === 1 ? "was" : "were"} held back${heldNote()}`,
 				),
 			};
 		}
@@ -377,7 +387,7 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		const installed = (extra = ""): string =>
 			unreadKernel
 				? `Whether the security kernel was installed was not read${serviceNote}${extra}`
-				: `${what} installed${scopeNote}${backNote}${logNote}${serviceNote}${extra}`;
+				: `${what} installed${scopeNote}${backNote}${logNote}${serviceNote}${extra}${heldNote()}`;
 		const installedButFailed = (
 			what: string,
 			error: unknown,

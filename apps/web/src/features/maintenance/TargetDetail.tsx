@@ -1,10 +1,13 @@
 import {
 	type AptKernelUpdate,
 	type AptManualKernel,
+	type AptPackage,
 	type ImageUpdateView,
 	type JobView,
 	kernelHoldText,
+	kernelsBeside,
 	type OverviewRow,
+	SECURITY_KERNEL_HOW,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -68,10 +71,12 @@ export const inlineFrame: DetailFrame = ({
 
 function KeptBack({
 	names,
+	packages,
 	kernels,
 	manual,
 }: {
 	names: string[];
+	packages: AptPackage[];
 	kernels: AptKernelUpdate[];
 	manual: AptManualKernel[];
 }) {
@@ -79,7 +84,11 @@ function KeptBack({
 	const rest = names.filter(
 		(n) => ![...kernels, ...manual].some((k) => k.meta === n),
 	);
-	if (rest.length === 0 && kernels.length === 0) return null;
+	// a held one is told with the root script's sentence, whether or not it is also in the table above
+	const held = kernels.filter((k) => k.held !== null);
+	const free = kernelsBeside(packages, kernels).filter((k) => k.held === null);
+	const metas = (list: AptKernelUpdate[]) => list.map((k) => k.meta).join(", ");
+	if (rest.length === 0 && held.length === 0 && free.length === 0) return null;
 	return (
 		<p className="help">
 			{rest.length > 0 ? (
@@ -91,13 +100,11 @@ function KeptBack({
 					install them from a terminal if you want them.{" "}
 				</>
 			) : null}
-			{kernels.length > 0
-				? `A security kernel waits (${kernels.map((k) => k.meta).join(", ")})${
-						// why a held one is held is said by the auto-update run, not here
-						kernels.some((k) => k.held !== null)
-							? "."
-							: ": auto-update installs it when it may reboot this host, or run sudo apt upgrade."
-					}`
+			{held.length > 0
+				? `A security kernel is held (${metas(held)}): ${held.map((k) => k.held).join(" ")} `
+				: null}
+			{free.length > 0
+				? `A security kernel waits (${metas(free)}). ${SECURITY_KERNEL_HOW}`
 				: null}
 		</p>
 	);
@@ -207,6 +214,7 @@ function HostDetail({
 			{lastCheck ? (
 				<KeptBack
 					names={lastCheck.keptBack}
+					packages={packages}
 					kernels={lastCheck.kernels ?? []}
 					manual={lastCheck.manualKernels ?? []}
 				/>

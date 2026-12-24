@@ -3,11 +3,11 @@ import {
 	type AptStatusView,
 	type ExposureTier,
 	type Machine,
-	NEWER_KERNEL_WAITS,
 	type NeoUpdateState,
+	newerKernelNote,
 	type OverviewRow,
 	type OverviewState,
-	SECURITY_KERNEL_WAITS,
+	securityKernelNote,
 	type VmCheckView,
 } from "@neo/shared";
 import type { ExposureFacts, ExposureTarget } from "./exposure.js";
@@ -164,10 +164,12 @@ export function createOverview(deps: OverviewDeps): Overview {
 		const { packages, kernels, manualKernels } = status.lastCheck;
 		// A security kernel is only kept back by `upgrade`, so it is in none of the packages. A newer kernel of the main archive
 		// is named and nothing more: no security update, and the row's state stays what the packages make it.
+		const kernel = securityKernelNote(packages, kernels);
 		const waiting = [
 			packages.length > 0 ? updatesSummary(packages) : null,
-			kernels?.length ? SECURITY_KERNEL_WAITS : null,
-			manualKernels?.length ? NEWER_KERNEL_WAITS : null,
+			// (without its full stop: more may follow it)
+			kernel?.replace(/\.$/, "") ?? null,
+			newerKernelNote(manualKernels),
 		]
 			.filter((part) => part !== null)
 			.join(" · ");
@@ -177,7 +179,7 @@ export function createOverview(deps: OverviewDeps): Overview {
 				(waiting
 					? `${waiting.charAt(0).toUpperCase()}${waiting.slice(1)}`
 					: "Up to date") + reboot,
-			state: kernels?.length ? "security" : stateOfPackages(packages),
+			state: kernel ? "security" : stateOfPackages(packages),
 			updates: packages,
 			reason: null,
 		};

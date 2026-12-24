@@ -2,8 +2,10 @@ import {
 	APT_MAX_PACKAGES,
 	type AptCheckResult,
 	type AptPackage,
-	NEWER_KERNEL_WAITS,
+	kernelsBeside,
+	newerKernelNote,
 	parseKernelLines,
+	SECURITY_KERNEL_HELD,
 	workloadReason,
 } from "@neo/shared";
 
@@ -74,6 +76,8 @@ export function parseCheckLog(text: string): ParsedCheck {
 
 	const { packages, keptBack } = parseSimulate(simulate.join("\n"), sizes);
 	const known = packages.map((p) => p.sizeBytes);
+	// one that `upgrade` installs anyway (an image updated in place) is a package like the others
+	const newer = manual.filter((k) => !packages.some((p) => p.name === k.meta));
 	return {
 		packages,
 		keptBack,
@@ -81,7 +85,7 @@ export function parseCheckLog(text: string): ParsedCheck {
 			? known.reduce<number>((sum, s) => sum + (s ?? 0), 0)
 			: null,
 		...(kernels.length > 0 ? { kernels } : {}),
-		...(manual.length > 0 ? { manualKernels: manual } : {}),
+		...(newer.length > 0 ? { manualKernels: newer } : {}),
 	};
 }
 
@@ -149,15 +153,13 @@ export function parseSimulate(
 
 /** One line for the history: "3 updates found (1 security)". A security kernel that is only kept back counts too. */
 export function summaryOfCheck(result: ParsedCheck): string {
-	const names = new Set(result.packages.map((p) => p.name));
-	const kernels = (result.kernels ?? []).filter(
-		(k) => !names.has(k.meta),
-	).length;
+	const kernels = kernelsBeside(result.packages, result.kernels).length;
 	const n = result.packages.length + kernels;
-	if (n === 0)
-		return result.manualKernels
-			? `No updates, but ${NEWER_KERNEL_WAITS}`
-			: "Everything is up to date";
+	if (n === 0) {
+		const newer = newerKernelNote(result.manualKernels);
+		return newer ? `No updates, but ${newer}` : "Everything is up to date";
+	}
 	const security = result.packages.filter((p) => p.security).length + kernels;
-	return `${n} update${n === 1 ? "" : "s"} found${security > 0 ? ` (${security} security)` : ""}`;
+	const held = result.kernels?.find((k) => k.held !== null)?.held;
+	return `${n} update${n === 1 ? "" : "s"} found${security > 0 ? ` (${security} security)` : ""}${held ? `; ${SECURITY_KERNEL_HELD}: ${held}` : ""}`;
 }

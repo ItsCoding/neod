@@ -19,7 +19,8 @@
 #   - apt's simulation of `install <meta>=<candidate>` shows those packages at those versions and nothing else.
 # After the install, a kernel without its initramfs (a hook that skips silently) is a failure: no reboot may follow.
 # Any other kernel (not from the security archive) stays manual and is never installed here; `check` names a newer one of
-# Debian's main archive as `neo-kernel-manual: <meta> <from> <to>`. Nothing is removed (--no-remove), no option here touches
+# Debian's main archive as `neo-kernel-manual: <meta> <from> <to>`, with ` security` after it when the security archive has a
+# version newer than the installed one underneath. Nothing is removed (--no-remove), no option here touches
 # how apt checks signatures, and the older kernels stay installed.
 #
 # NEO_APT_GET, NEO_APT_CACHE, NEO_DPKG, NEO_DPKG_QUERY, NEO_DF, NEO_ROOT and NEO_KERNEL are for tests; no unit sets them.
@@ -108,6 +109,19 @@ from_debian() {
 # $1 = package, $2 = version: offered from Debian only, the security archive among its sources.
 debian_security() {
 	from_debian "$1" "$2" Debian-Security "$CODENAME-security"
+}
+
+# $1 = meta package, $2 = its installed version: the security archive has a newer one, under the candidate. The installed
+# kernel still lacks those fixes.
+fixes_waiting() {
+	local version
+	while read -r version; do
+		"$DPKG" --compare-versions "$version" gt "$2" && debian_security "$1" "$version" && return 0
+	done < <("$APT_CACHE" policy "$1" | awk '
+		$0 == "  Version table:" { table = 1; next }
+		table && !/^       / { print ($1 == "***" ? $2 : $1) }
+	')
+	return 1
 }
 
 # $1 = a field, $2 = the text of `apt-cache show`: the field of its first stanza.
@@ -216,7 +230,7 @@ reason_against() {
 		fi
 	done <<<"$meta $candidate"$'\n'"$allowed"
 	if [ -n "$(unfinished_packages)" ]; then
-		echo "An earlier installation did not finish, or another one is running right now. If this stays, run sudo dpkg --configure -a on this computer; after that the kernel is installed."
+		echo "An earlier installation did not finish, or another one is running right now. If this stays, run sudo dpkg --configure -a on this computer; after that the kernel can be installed."
 		return 0
 	fi
 	for dir in "$ROOT"/var/lib/dkms/*/; do
@@ -336,7 +350,9 @@ while read -r meta _want _flag state version arch; do
 	if ! debian_security "$meta" "$candidate"; then
 		if [ "$MODE" = check ] && [ "$candidate" != "$version" ] && ! on_hold "$meta" &&
 			from_debian "$meta" "$candidate" Debian "$CODENAME" "$CODENAME-updates"; then
-			echo "neo-kernel-manual: $meta $version $candidate"
+			mark=""
+			if fixes_waiting "$meta" "$version"; then mark=" security"; fi
+			echo "neo-kernel-manual: $meta $version $candidate$mark"
 		fi
 		continue
 	fi

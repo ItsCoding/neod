@@ -14,10 +14,14 @@ import {
 	type KernelHold,
 	kernelHoldText,
 	kernelReleaseOf,
+	kernelsBeside,
 	NeoError,
 	parseKernelLines,
 	type RebootImpact,
+	SECURITY_KERNEL_HELD,
+	SECURITY_KERNEL_HOW,
 	SECURITY_KERNEL_WAITS,
+	securityKernelNote,
 } from "@neo/shared";
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
@@ -381,7 +385,8 @@ export class AptService {
 		const check = this.lastCheck();
 		if (!check) return null;
 		// a security kernel is only kept back by `upgrade`: it is in none of the packages
-		return check.result.packages.length + (check.result.kernels?.length ?? 0);
+		const { packages, kernels } = check.result;
+		return packages.length + kernelsBeside(packages, kernels).length;
 	}
 
 	// ---- operations ----
@@ -741,16 +746,20 @@ export class AptService {
 		const check = this.lastCheck();
 		const security =
 			check?.result.packages.filter((p) => p.security).length ?? 0;
-		const securityKernel = (check?.result.kernels?.length ?? 0) > 0;
+		const securityKernel = check
+			? securityKernelNote(check.result.packages, check.result.kernels)
+			: null;
 		if (
 			check &&
 			this.o.clock() - check.at <= 7 * 86_400_000 &&
 			(security > 0 || securityKernel)
 		) {
 			const count = `${security} security update${security === 1 ? "" : "s"} waiting`;
-			// Maintenance's Install button keeps a new kernel back, so the line says how this one gets in
-			const how =
-				"A security kernel is installed by auto-update when it may reboot this host, or with sudo apt upgrade.";
+			// A held one is told with the script's sentence alone. Else Maintenance's Install button keeps a new kernel back,
+			// so the line says how this one gets in.
+			const held = check.result.kernels?.find((k) => k.held !== null)?.held;
+			const kernelTitle = held ? SECURITY_KERNEL_HELD : SECURITY_KERNEL_WAITS;
+			const how = held ?? SECURITY_KERNEL_HOW;
 			const packages =
 				"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).";
 			items.push({
@@ -758,8 +767,8 @@ export class AptService {
 				level: "warn",
 				title: securityKernel
 					? security > 0
-						? `${count} · ${SECURITY_KERNEL_WAITS}`
-						: `A${SECURITY_KERNEL_WAITS.slice(1)}`
+						? `${count} · ${kernelTitle}`
+						: `A${kernelTitle.slice(1)}`
 					: count,
 				detail: securityKernel
 					? security > 0
