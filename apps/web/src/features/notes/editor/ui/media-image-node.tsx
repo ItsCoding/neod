@@ -1,6 +1,5 @@
 // A picture. Vendored from the Plate playground template (MIT, see THIRD-PARTY-NOTICES.md). The panel loads pictures from
 // its own origin only, so an address that is not one of this server's attachments is shown as a link, never as an <img>.
-
 import { useDraggable } from "@platejs/dnd";
 import { Image, ImagePlugin, useMediaState } from "@platejs/media/react";
 import { ResizableProvider, useResizableValue } from "@platejs/resizable";
@@ -11,7 +10,7 @@ import { PlateElement, withHOC } from "platejs/react";
 import { useState } from "react";
 import { Menu } from "@/components/ui/menu";
 import { useLongPress } from "@/features/home/grid/useLongPress";
-import { stillThere, takeUp } from "@/features/notes/editor/block-ids-drag";
+import { takeUp } from "@/features/notes/editor/block-ids-drag";
 
 import { isOwnFileUrl } from "@/features/notes/editor/embed";
 import { useImageActions } from "@/features/notes/editor/image-actions";
