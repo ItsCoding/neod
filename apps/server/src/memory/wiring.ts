@@ -66,6 +66,7 @@ import {
 	registerMemoryRoute,
 } from "./route.js";
 import { createSearch, type Search } from "./search.js";
+import { createMemoryTools, type MemoryTools } from "./tools.js";
 import { createViews, type MemoryViews } from "./views.js";
 
 // Memory's parts, put together in one place. Nothing here runs while the feature `memory` is off: no folder, no key, no
@@ -156,6 +157,8 @@ export interface Memory {
 	raw: RawStore;
 	/** The short facts neod keeps, with their history. */
 	facts: Facts;
+	/** What the memory tools answer. */
+	tools: MemoryTools;
 	/** Drawing facts from sessions: the model and what waits for it. */
 	draw: { model: DrawModel; queue: DrawQueue };
 	/** The rows of "Only facts" sessions that wait for their facts. */
@@ -535,6 +538,16 @@ export function createMemory(deps: MemoryDeps): Memory {
 			void keep.run().catch(failed("memory: old conversations stayed"));
 		},
 	};
+	const search =
+		client && indexer
+			? createSearch({
+					db,
+					client,
+					going: indexer.going,
+					rebuilding: () => indexer.rebuildPercent() !== null,
+					ready: indexer.ready,
+				})
+			: undefined;
 	return {
 		devices,
 		machines: createMemoryMachines({
@@ -555,16 +568,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keep,
 		views,
 		rebuild: indexer?.rebuild,
-		search:
-			client &&
-			indexer &&
-			createSearch({
-				db,
-				client,
-				going: indexer.going,
-				rebuilding: () => indexer.rebuildPercent() !== null,
-				ready: indexer.ready,
-			}),
+		search,
+		tools: createMemoryTools({ db, facts, views, search, clock }),
 		export: exporter,
 		restore,
 		async backupSource() {

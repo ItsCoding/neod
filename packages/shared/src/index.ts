@@ -59,6 +59,7 @@ export {
 	namesSecretFile,
 	removeSecrets,
 } from "./memory-secrets.js";
+export * from "./memory-tools.js";
 export * from "./metrics.js";
 export * from "./neo-self.js";
 export * from "./neo-update.js";

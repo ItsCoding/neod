@@ -3506,6 +3506,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				}),
 				...(apps && { apps }),
 				...(machinesOn && { vmDriver: deps.host.vm }),
+				...(memory && { memoryTools: memory.tools }),
 				options: deps.assistant,
 			})
 		: undefined;
