@@ -21,6 +21,7 @@ import {
 	withDescendants,
 } from "../notes/delete-note.js";
 import type { NotesChange } from "../notes/events.js";
+import { notesPlace } from "../notes/place.js";
 import {
 	chooseNotesShare,
 	listNotesShares,
@@ -174,9 +175,12 @@ export const notesRouter = router({
 		}),
 
 	/** Where the files and the JSON backup are kept, how full that is, and how the copy is doing. */
-	status: authedProcedure.output(NotesStatus).query(({ ctx }) => {
+	status: authedProcedure.output(NotesStatus).query(async ({ ctx }) => {
 		const { files } = notesOf(ctx);
-		return files ? files.status() : NO_STORAGE;
+		return {
+			...(files ? await files.status() : NO_STORAGE),
+			place: notesPlace(ctx.deps.db, ctx.deps.clock()),
+		};
 	}),
 
 	/** The NAS shares the notes may be kept on (set up for Docker, writable) and the one chosen now. */
