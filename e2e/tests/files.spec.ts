@@ -17,8 +17,8 @@ import { firstRunSetup } from "../fixtures/session.ts";
 // The Files app in the native shell, on the mock host: its root is a folder of the test (`server.filesDir`), seeded with
 // README.md, notes/todo.txt, projects/demo/main.py, .profile and a link. On the desktop it is one window beside the Terminal
 // window; on the phone it is an app of its own (places list, then a folder, then a file). The Terminal's Files button opens it
-// at the session's folder. (The mock host has no machines with terminal access, so the remote view of a machine's files is
-// tested in the web unit tests; here its banner and its way back are checked against a session that is not on a machine.)
+// at the session's folder. (A machine's own files are tested in
+// files-machines.spec.ts; here an address that names a machine where none can be opened is refused.)
 
 test.use({
 	serverEnv: { NEO_FEATURES: "home,machines,terminal,settings,desktop" },
@@ -475,8 +475,9 @@ test.describe("Files in the native shell", () => {
 			return body[0]?.result.data[0]?.id;
 		});
 		expect(id).toMatch(/^[a-z0-9]{10}$/);
-		// A host session reaches the host, and the server would serve the host's files for it: the address names a machine
-		// that the session does not reach, so the view says so and shows no files (and no banner with the machine's name).
+		// A host session reaches the host: the address names a machine that the session does not reach. The session is not gone
+		// through, and the machine is asked for by itself. This server has no machine terminals (`terminal.vms`), so the view says
+		// so and shows no files (and no banner with the machine's name): never the host's files under it.
 		await gotoApp(
 			page,
 			`/files?target=vm-web&path=%2Fhome%2Fdev&session=${id}`,
@@ -490,9 +491,7 @@ test.describe("Files in the native shell", () => {
 		await expect(
 			files.getByText("Cannot open the files of vm-web"),
 		).toBeVisible();
-		await expect(
-			files.getByText(/runs on the host, not on vm-web/),
-		).toBeVisible();
+		await expect(files.getByText(/terminal\.vms is off/)).toBeVisible();
 		await expect(banner).toHaveCount(0);
 		await expect(row(files, "README.md")).toHaveCount(0);
 		await files.getByRole("button", { name: "Back to your files" }).click();
