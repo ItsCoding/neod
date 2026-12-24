@@ -28,6 +28,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { desktopApp, publicHostname, stackExposure } from "../db/schema.js";
+import { assertStaysProtected } from "../gateway/routes.js";
 import type { GatewayService } from "../gateway/service.js";
 import type { StackRow } from "../stacks/store.js";
 import type { AppTargets, ResolvedAppTarget } from "./app-target.js";
@@ -539,6 +540,9 @@ export class DesktopApps {
 		const url = input.url ?? existing.url;
 		const urlChanged = url !== existing.url;
 		if (urlChanged) this.classify(url, request);
+		// Before anything is stored: the route's access is applied last, and its refusal must not leave half a save.
+		if (input.route && existing.route)
+			assertStaysProtected(existing.route.auth, input.route.auth);
 		// Without the gateway a routed app can neither be unrouted nor re-pointed: its route would stay behind.
 		if (input.route === null || urlChanged) this.requireGatewayForRoute(row);
 		let routeId = row.routeId;
@@ -550,8 +554,8 @@ export class DesktopApps {
 			// applied last (`narrowTo`), so a put that fails never leaves the route wider than it was.
 			const narrowing =
 				existing.route !== null &&
-				existing.route.auth === "none" &&
-				input.route.auth === "neo";
+				(input.route.auth === "login" ||
+					(existing.route.auth === "none" && input.route.auth === "neo"));
 			const keepAuth = existing.route !== null && !narrowing;
 			const put = await this.putRoute(
 				existing.id,

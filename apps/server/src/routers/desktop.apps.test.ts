@@ -8,13 +8,14 @@ import {
 	createMockUnits,
 	type MockCaddy,
 } from "@neo/host";
-import { NeoError, type TcpUpstream } from "@neo/shared";
+import { DEFAULT_LOGIN_POLICY, NeoError, type TcpUpstream } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
+import { clientOf } from "../app-login/clients.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
@@ -73,6 +74,7 @@ beforeEach(async () => {
 		cloudflare: { api: fake.api },
 		debounceMs: 1,
 		probe: async () => null,
+		appLoginSocket: "/run/neo/app-login.sock",
 	});
 	await gateway.configure({ names: NAMES, token: TOKEN });
 	own = ["192.168.1.2"];
@@ -1501,5 +1503,67 @@ describe("desktop.sources.list", () => {
 			direct: [],
 			candidates: [],
 		});
+	});
+});
+
+describe("desktop.apps: an app behind neod's sign-in", () => {
+	const login = { ...route, auth: "login" as const };
+	const made = () =>
+		caller().desktop.apps.create({
+			title: "Home Assistant",
+			url: NAS,
+			route: login,
+		});
+	const refused = /sign-in with neod/;
+
+	test("is made with its rules of sign-in, the strict ones", async () => {
+		const app = await made();
+		expect(app.route?.auth).toBe("login");
+		expect(clientOf(db, { kind: "app", id: app.id })?.policy).toEqual(
+			DEFAULT_LOGIN_POLICY,
+		);
+	});
+
+	test("an old tab that knows only open or desktop-only changes nothing", async () => {
+		const app = await made();
+		for (const auth of ["none", "neo"] as const) {
+			await expect(
+				caller().desktop.apps.update({
+					id: app.id,
+					title: "Renamed",
+					route: { ...route, auth },
+				}),
+			).rejects.toThrow(refused);
+		}
+		expect(appRoutes()[0]?.auth).toBe("login");
+		expect(rows()[0]?.title).toBe("Home Assistant");
+	});
+
+	test("renamed, given another name or moved to another address it stays behind the sign-in", async () => {
+		const app = await made();
+		await caller().desktop.apps.update({ id: app.id, title: "House" });
+		await caller().desktop.apps.update({
+			id: app.id,
+			route: { ...login, label: "house" },
+		});
+		await caller().desktop.apps.update({
+			id: app.id,
+			url: "http://192.168.1.51:8123",
+		});
+		expect(appRoutes()).toMatchObject([{ label: "house", auth: "login" }]);
+	});
+
+	test("an open app is narrowed to the sign-in with the same save", async () => {
+		const app = await caller().desktop.apps.create({
+			title: "Home Assistant",
+			url: NAS,
+			route: { ...route, auth: "none" },
+		});
+		await caller().desktop.apps.update({
+			id: app.id,
+			route: { ...login, label: "house" },
+		});
+		expect(appRoutes()).toMatchObject([{ label: "house", auth: "login" }]);
+		expect(clientOf(db, { kind: "app", id: app.id })).not.toBeNull();
 	});
 });

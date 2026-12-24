@@ -122,16 +122,15 @@ describe("the ground of the feature", () => {
 		expect(LOGIN_LABEL).toBe("login");
 	});
 
-	test("`login` is a value an address can hold, and not yet one a caller can choose", () => {
+	test("`login` is a value an address can hold and a caller can choose", () => {
 		expect(RouteAuth.safeParse("login").success).toBe(true);
 		expect(RouteAuth.safeParse("basic").success).toBe(false);
-		for (const auth of ["none", "neo"])
+		for (const auth of ["none", "neo", "login"])
 			expect(RouteAuthChoice.safeParse(auth).success, auth).toBe(true);
-		for (const auth of ["login", "basic"])
-			expect(RouteAuthChoice.safeParse(auth).success, auth).toBe(false);
+		expect(RouteAuthChoice.safeParse("basic").success).toBe(false);
 	});
 
-	test("every input that sets who may open an address refuses `login`", () => {
+	test("every input that sets who may open an address takes `login`, and none takes `widen`", () => {
 		const inputs = [
 			InternalAddInput.shape.auth,
 			InternalUpdateInput.shape.auth,
@@ -139,9 +138,9 @@ describe("the ground of the feature", () => {
 			ServiceSetAuthInput.shape.auth,
 			DesktopAppRouteInput.shape.auth,
 		];
-		for (const input of inputs) {
-			expect(input.safeParse("neo").success).toBe(true);
-			expect(input.safeParse("login").success).toBe(false);
-		}
+		for (const input of inputs)
+			expect(input.safeParse("login").success).toBe(true);
+		// opening an address has one door, the sign-in settings
+		expect(Object.keys(ServiceSetAuthInput.shape)).not.toContain("widen");
 	});
 });

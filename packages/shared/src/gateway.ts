@@ -142,15 +142,10 @@ export const RouteAuth = z.enum(["none", "neo", "login"]);
 export type RouteAuth = z.infer<typeof RouteAuth>;
 
 /**
- * What a caller may choose for an address: every input takes this. `login` is refused until the calls that set it safely
- * exist, so an address that already holds it keeps it. The type stays `RouteAuth`: code hands stored values back.
+ * What a caller may choose for an address: every input takes this. The gateway refuses `login` while the feature is off,
+ * and no input here takes an address off `login`: that is the sign-in settings' (`network.gateway.route.set`).
  */
-export const RouteAuthChoice = RouteAuth.refine(
-	(auth): boolean => auth !== "login",
-	{
-		message: "Sign-in with neod cannot be chosen here yet",
-	},
-);
+export const RouteAuthChoice = RouteAuth;
 
 const TcpUpstream = z
 	.strictObject({

@@ -519,7 +519,7 @@ describe("Edit app", () => {
 		expect(mocks.update.mock.calls[0]?.[0].icon).toEqual({ kind: "favicon" });
 	});
 
-	it("saving an app that asks for sign-in with neod never sends it as open", async () => {
+	it("an app that asks for sign-in with neod keeps it: saved as it is, and not to be changed here", async () => {
 		const user = userEvent.setup();
 		renderDialog({
 			app: {
@@ -527,9 +527,13 @@ describe("Edit app", () => {
 				route: ROUTED.route && { ...ROUTED.route, auth: "login" },
 			},
 		});
+		const who = (await screen.findByLabelText(
+			"Who may open it",
+		)) as HTMLSelectElement;
+		expect([who.disabled, who.value]).toEqual([true, "login"]);
 		await user.click(primary("Save"));
 		await vi.waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
-		expect(mocks.update.mock.calls[0]?.[0].route.auth).toBe("neo");
+		expect(mocks.update.mock.calls[0]?.[0].route.auth).toBe("login");
 	});
 
 	it("switching it off and picking a glyph stores that built-in icon, which wins over the picture", async () => {

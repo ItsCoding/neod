@@ -429,6 +429,40 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 		expect(stackRoutes()[0]?.auth).toBe("neo");
 	});
 
+	test("renaming a name behind the sign-in, and a deploy of its stack, keep it there", async () => {
+		const { id } = await make("blog");
+		await addName("blog", { auth: "login" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes()[0]?.auth === "login", "the route");
+		await editName("blog", { label: "journal" });
+		await editName("blog", { port: 8081 });
+		await deployed("blog");
+		await publishing.routes.sync(id);
+		await waitFor(() => stackRoutes()[0]?.label === "journal", "the route");
+		expect(stackRoutes()).toMatchObject([{ auth: "login" }]);
+		expect(publishing.routes.exposure(id, await nameId("blog"))?.auth).toBe(
+			"login",
+		);
+	});
+
+	test("a switch to sign-in that the gateway refuses with the edit stays on the name", async () => {
+		const { id } = await make("blog");
+		await addName("blog", { auth: "none" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes()[0]?.auth === "none", "the route");
+		const put = gateway.putRoute.bind(gateway);
+		gateway.putRoute = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(editName("blog", { auth: "login" })).rejects.toThrow(
+			/refused/,
+		);
+		gateway.putRoute = put;
+		expect(publishing.routes.exposure(id, await nameId("blog"))?.auth).toBe(
+			"login",
+		);
+	});
+
 	test("a name that asks for sign-in with neod is not opened by an edit, switched on or off", async () => {
 		await make("blog");
 		await addName("blog");

@@ -580,7 +580,10 @@ export class Publishing {
 						port: previous.port,
 						enabled: previous.enabled,
 						access: previous.access,
-						...(input.auth !== undefined && stored?.auth === input.auth
+						// a switch to `login` stays stored: putting the old value back would open it, and needs more than this
+						...(input.auth !== undefined &&
+						input.auth !== "login" &&
+						stored?.auth === input.auth
 							? { auth: previous.auth }
 							: {}),
 						updatedAt: previous.updatedAt,
@@ -661,7 +664,13 @@ export class Publishing {
 	 * Who may open one internal name of the stack (`slot` is its row id). The choice is written to the row first, because
 	 * the route is built from it (a later sync would otherwise put the old choice back), then to the live route.
 	 */
-	async setAuth(stackId: string, slot: string, auth: RouteAuth): Promise<void> {
+	async setAuth(
+		stackId: string,
+		slot: string,
+		auth: RouteAuth,
+		/** `widen`: the caller may take the name off `login` (it has had the owner's password step). */
+		options: { widen?: boolean } = {},
+	): Promise<void> {
 		const gateway = this.d.gateway;
 		const row = this.d.stacks.store.byId(stackId);
 		if (!gateway || !row) throw new NeoError("NOT_FOUND", "No such stack");
@@ -671,6 +680,8 @@ export class Publishing {
 			.find((r) => ownerSlotOf(r.owner) === slot);
 		if (!exposure || !route)
 			throw new NeoError("NOT_FOUND", `${row.name} has no such internal name`);
+		// before the row is written: a sync in between would build the route from it
+		if (!options.widen) assertStaysProtected(exposure.auth, auth);
 		this.d.db
 			.update(stackExposure)
 			.set({ auth, updatedAt: this.d.clock() })
@@ -679,7 +690,7 @@ export class Publishing {
 			)
 			.run();
 		try {
-			await gateway.setRouteAuth(route.id, auth);
+			await gateway.setRouteAuth(route.id, auth, options);
 		} catch (error) {
 			// The route took the new value but Caddy did not load it (setRouteAuth says so for a narrowing): keep the row, or
 			// the next sync would widen the route again. Decision: the route with this id (the one just changed).

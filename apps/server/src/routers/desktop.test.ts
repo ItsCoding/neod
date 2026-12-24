@@ -81,6 +81,7 @@ beforeEach(async () => {
 		caddy,
 		units: createMockUnits(["neo-caddy.service"]),
 		addresses: createMockAddresses({ tailscale: createMockTailscale() }),
+		appLoginSocket: "/run/neo/app-login.sock",
 		panelPort: 8080,
 		issuer: "internal",
 		acmeCa: "production",
@@ -527,6 +528,32 @@ describe("desktop.services.setAuth", () => {
 			{ action: "desktop.service.auth neo", target: "notes" },
 		]);
 		expect(db.select().from(audit).all()).toHaveLength(2);
+	});
+
+	test("to `login` the session is enough, and a switch Caddy did not take is retried like the one to desktop-only", async () => {
+		const r = await stackRoute("notes", "notes", "none");
+		const load = caddy.load.bind(caddy);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		const set = () =>
+			caller().desktop.services.setAuth({ routeId: r.id, auth: "login" });
+		await expect(set()).rejects.toSatisfy(isCode("UNAVAILABLE"));
+		expect(gateway.routes()[0]?.auth).toBe("login");
+		await expect(set()).rejects.toSatisfy(isCode("UNAVAILABLE"));
+		caddy.load = load;
+		await set();
+		expect(JSON.stringify(await caddy.config())).toContain("handle_response");
+	});
+
+	test("an address behind the sign-in is taken off it by neither value", async () => {
+		const r = await stackRoute("notes", "notes", "none");
+		await caller().desktop.services.setAuth({ routeId: r.id, auth: "login" });
+		for (const auth of ["none", "neo"] as const)
+			await expect(
+				caller().desktop.services.setAuth({ routeId: r.id, auth }),
+			).rejects.toThrow(/sign-in with neod/);
+		expect(gateway.routes()[0]?.auth).toBe("login");
 	});
 
 	test("setting what it already is changes nothing", async () => {

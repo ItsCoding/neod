@@ -306,8 +306,9 @@ export const desktopRouter = router({
 			}),
 
 		/**
-		 * Who may open a route. `none` to `neo` narrows it (the session is enough). `neo` to `none` exposes an app that may
-		 * have no login of its own, so it needs a signed-in session, like switching an exposure on.
+		 * Who may open a route. `none` to `neo` or `login` narrows it (the session is enough). `neo` to `none` exposes an app
+		 * that may have no login of its own, so it needs a signed-in session, like switching an exposure on. Off `login` is
+		 * not done here (`network.gateway.route.set`).
 		 */
 		setAuth: authedProcedure
 			.input(ServiceSetAuthInput)
@@ -337,8 +338,8 @@ export const desktopRouter = router({
 						throw error;
 					}
 					audit(ctx, `desktop.service.auth ${input.auth}`, route.label);
-				} else if (input.auth === "neo" && gateway) {
-					// A retry of a switch whose apply failed: the stored value is already `neo`, Caddy may still serve the app
+				} else if (input.auth !== "none" && gateway) {
+					// A retry of a switch whose apply failed: the stored value is already the protected one, Caddy may still serve the app
 					// openly, and the gateway does not retry a failed apply by itself. `apply` is a no-op when Caddy runs it.
 					const applied = await gateway.apply();
 					if (!applied.ok)
