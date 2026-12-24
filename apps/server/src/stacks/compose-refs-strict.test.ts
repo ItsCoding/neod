@@ -552,6 +552,33 @@ describe("what neod judges for one stack has an end", () => {
 		expect(took).toBeLessThan(5000);
 	});
 
+	const LONG = `${"./".repeat(300)}sub`;
+	test.each<[string, string, string]>([
+		["build folder", `build: ${LONG}`, "the build folder"],
+		[
+			"build folder with a variable",
+			`build: ${LONG}/\${SUB}`,
+			"the build folder",
+		],
+		[
+			"Dockerfile",
+			`build: {context: ., dockerfile: ${LONG}/Dockerfile}`,
+			"the Dockerfile",
+		],
+	])(
+		"a %s written longer than 512 characters is refused, not passed over",
+		async (_what, key, what) => {
+			const message = await judged(`${web}    ${key}\n`);
+			expect(message).toContain(what);
+			expect(message).toContain("is longer than 512 characters");
+		},
+	);
+
+	test("a long address to build from is no path", async () => {
+		const address = `https://example.com/app.git#${"a".repeat(600)}`;
+		expect(await judged(`${web}    build: ${address}\n`)).toBe("");
+	});
+
 	test.each<[string, string[]]>([
 		["files", Array.from({ length: 990 }, (_, i) => `${i}.env`)],
 		[

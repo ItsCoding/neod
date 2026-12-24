@@ -306,12 +306,26 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 		return path;
 	};
 
-	/** Read as it is when it lies in the folder (it may lead away); one written outside is judged with the model. */
-	const inFolder = (raw: string, from: string) => {
-		if (raw.includes("$") || raw.length > MAX_PATH) return;
+	/**
+	 * A build's folder or Dockerfile: judged here as it is when it lies in the folder (it may lead away), with the model
+	 * when written outside. False when it is too long to be judged at all, which is said.
+	 */
+	const inFolder = (
+		raw: string,
+		from: string,
+		what: string,
+		service: string,
+	): boolean => {
+		if (raw.length > MAX_PATH) {
+			const why = `${what} ${shown(raw)} ${wrongText(raw)}`;
+			issues.push(error(why, "env-file", null, service));
+			return false;
+		}
+		if (raw.includes("$")) return true;
 		count(raw.split("/").length - 1);
 		const path = resolve(from, raw);
 		if (isInside(resolve(o.projectDir), path)) refused(path);
+		return true;
 	};
 
 	const tooFar = () =>
@@ -499,12 +513,14 @@ export function composeRefs(o: RefsInput): ComposeRefs {
 			typeof svc.build === "string" ? { context: svc.build } : svc.build;
 		if (!isObj(build)) return;
 		const context = typeof build.context === "string" ? build.context : ".";
-		if (context.length > MAX_PATH || !isLocalContext(context)) return;
-		inFolder(context, at.base);
+		if (!isLocalContext(context)) return;
+		if (!inFolder(context, at.base, "the build folder", name)) return;
 		if (build.dockerfile_inline === undefined)
 			inFolder(
 				typeof build.dockerfile === "string" ? build.dockerfile : "Dockerfile",
 				resolve(at.base, context),
+				"the Dockerfile",
+				name,
 			);
 	};
 
