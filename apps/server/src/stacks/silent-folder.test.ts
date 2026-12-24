@@ -9,16 +9,16 @@ import {
 	stackHarness,
 } from "./test-support.js";
 
-// A stack's folder on a share whose server is gone: an open there never ends, and neod goes on answering.
+// A stack's folder on a share whose server is gone: a look there never ends, and neod goes on answering.
 
 const gone = vi.hoisted(() => ({ folder: "", asked: [] as string[] }));
 vi.mock("node:fs/promises", async (original) => {
 	const real = await original<typeof import("node:fs/promises")>();
 	return {
 		...real,
-		open: (path: string, ...rest: unknown[]) => {
+		statfs: (path: string, ...rest: unknown[]) => {
 			if (gone.folder === "" || !String(path).startsWith(gone.folder))
-				return real.open(path, ...(rest as []));
+				return real.statfs(path, ...(rest as []));
 			gone.asked.push(String(path));
 			return new Promise(() => {});
 		},
