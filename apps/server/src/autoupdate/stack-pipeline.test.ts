@@ -8,6 +8,7 @@ import {
 	type SafetyRef,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { VolumePlaceError } from "../backups/docker/unnamed.js";
 import {
 	computers,
 	type Has,
@@ -74,6 +75,8 @@ interface Opts {
 	rollbackResult?: string;
 	/** These volumes have no place to be restored into until the previous revision is deployed. */
 	placedAfterRollback?: string[];
+	/** A restore of these is refused because something else is going on. */
+	busyRestore?: string[];
 	/** The refusal such a volume gets until then. */
 	refusal?: "NOT_FOUND" | "CONFLICT" | "INVALID";
 }
@@ -188,10 +191,18 @@ function rig(o: Opts = {}) {
 			restore: async (input) => {
 				if (
 					input.item.kind === "volume" &&
+					o.busyRestore?.includes(input.item.name)
+				)
+					throw new NeoError(
+						"CONFLICT",
+						"busy: the repository is being checked",
+					);
+				if (
+					input.item.kind === "volume" &&
 					o.placedAfterRollback?.includes(input.item.name) &&
 					!calls.includes("rollback 3")
 				)
-					throw new NeoError(
+					throw new VolumePlaceError(
 						o.refusal ?? "NOT_FOUND",
 						"web has no volume at /data now",
 					);
@@ -610,7 +621,10 @@ describe("stack pipeline", () => {
 		});
 		await chosen.run();
 		expect(chosen.safety[0]).toMatchObject({
-			notBackedUp: ["an unnamed volume the app no longer has", "project"],
+			notBackedUp: [
+				"an unnamed volume the app no longer has",
+				"project folder",
+			],
 		});
 	});
 
@@ -653,6 +667,18 @@ describe("stack pipeline", () => {
 		},
 	);
 
+	test("a refusal that is not about the volume (busy) is not put off: the previous revision is not deployed on top of it", async () => {
+		const r = rig({
+			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+			busyRestore: [RANDOM],
+			watches: [{ healthy: false, reason: "web-1 restarted" }],
+		});
+		const out = await r.run();
+		expect(out).toMatchObject({ outcome: "failed", level: "error" });
+		expect(out.hold).toContain("the repository is being checked");
+		expect(r.calls).not.toContain("rollback 3");
+	});
+
 	test("a list of its own that leaves a volume of the stack's backups out says so, by the place for an unnamed one", async () => {
 		const r = rig({
 			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
@@ -660,7 +686,7 @@ describe("stack pipeline", () => {
 		});
 		await r.run();
 		expect(r.safety[0]).toMatchObject({
-			notBackedUp: ["volume:data", "web · /data"],
+			notBackedUp: ["volume data", "web · /data"],
 		});
 	});
 
@@ -787,7 +813,7 @@ describe("stack pipeline", () => {
 		});
 		await r.run();
 		expect(r.calls).toContain("backup project,volume:data");
-		expect(r.safety[0]).toMatchObject({ notBackedUp: ["volume:media"] });
+		expect(r.safety[0]).toMatchObject({ notBackedUp: ["volume media"] });
 	});
 
 	test("an explicit list backs up exactly those mounts, and one that cannot be backed up is not backed up", async () => {
@@ -799,7 +825,7 @@ describe("stack pipeline", () => {
 		expect(r.safety[0]).toMatchObject({
 			items: [{ kind: "volume", name: "cache" }],
 			// what is in the stack's backups and not in this list is named too
-			notBackedUp: ["volume:gone", "project", "volume:data"],
+			notBackedUp: ["volume gone", "project folder", "volume data"],
 		});
 	});
 

@@ -3,9 +3,9 @@ import {
 	type DockerRestoreInput,
 	isLocalImageRef,
 	type MountId,
-	NeoError,
 	type SafetyRef,
 } from "@neo/shared";
+import { VolumePlaceError } from "../backups/docker/unnamed.js";
 import type { WaitResult } from "../jobs/wait.js";
 import type { LocalPin, PinResult } from "./local-pin.js";
 import type { Pipeline, PipelineContext, PipelineResult } from "./service.js";
@@ -455,12 +455,15 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 				for (const m of mounts)
 					for (const volume of m.volumes ?? [])
 						volumeWords.set(volume, m.label);
-				/** An unnamed volume is said by its place, never by its id. */
-				const said = (id: string): string =>
-					UNNAMED_ID.test(id)
-						? (mounts.find((m) => m.id === id)?.label ??
-							"an unnamed volume the app no longer has")
-						: id;
+				/** A part as the owner reads it, never its id; an unnamed volume by its place. */
+				const said = (id: string): string => {
+					if (id === "project") return "project folder";
+					if (!UNNAMED_ID.test(id)) return id.replace(/^volume:/, "volume ");
+					return (
+						mounts.find((m) => m.id === id)?.label ??
+						"an unnamed volume the app no longer has"
+					);
+				};
 				const choice = settings.backup.mounts;
 				const chosen: string[] = [];
 				const notBackedUp: string[] = [];
@@ -660,9 +663,8 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 									!(
 										part.kind === "volume" &&
 										volumeWords.has(part.name) &&
-										// every refusal of the plan: nothing was touched, and the previous revision may give it its place back
-										error instanceof NeoError &&
-										["NOT_FOUND", "CONFLICT", "INVALID"].includes(error.code)
+										// a refusal about the volume itself: nothing was touched, and the previous revision may give it its place back
+										error instanceof VolumePlaceError
 									)
 								)
 									throw error;
