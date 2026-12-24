@@ -165,6 +165,13 @@ export const notesRouter = router({
 		.output(z.array(NoteNode))
 		.query(async ({ ctx, input }) => {
 			const { store, databases } = notesOf(ctx);
+			// An API token and the Assistant cannot read what stands in the cells of a database (`notes_read` says "(empty)"),
+			// so their search does not find it either. Until it is decided whether they may read entries.
+			const outside =
+				ctx.apiToken !== undefined ||
+				ctx.assistant !== undefined ||
+				ctx.session.tokenId !== undefined;
+			if (outside) return store.search(input.query, input.tag);
 			// Read in pieces first, so that a large database does not hold up the server.
 			await databases?.warmTexts();
 			// A database is also found by what its entries say.

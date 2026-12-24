@@ -2,6 +2,7 @@ import { z } from "zod";
 import { NoteId, NoteTitle } from "./notes.js";
 import type { DbCommand, DbSkipped, DbStats } from "./notes-db-apply.js";
 import type { TypeLoss } from "./notes-db-convert.js";
+import type { DbRenumbered } from "./notes-db-renumber.js";
 import {
 	type DbColumn,
 	type DbEntry,
@@ -309,6 +310,8 @@ export interface NotesDbApplied {
 	entries: DbEntry[];
 	/** Entries the request named or changed that are not there at all any more. */
 	gone: string[];
+	/** The own order got new keys: for commands kept that name old ones (`renumberCommands`). */
+	renumbered?: DbRenumbered;
 	/** Only when the columns, views or roles changed. */
 	schema?: DbSchema;
 	/** Too many entries changed to send them: `entries` is empty, read anew. */
@@ -358,6 +361,7 @@ export type NotesDbEvent =
 			entries: DbEntry[];
 			/** Entries that are not there at all any more. */
 			gone: string[];
+			renumbered?: DbRenumbered;
 	  }
 	/** Something was missed, or too much changed to send: read anew. */
 	| { reset: true };

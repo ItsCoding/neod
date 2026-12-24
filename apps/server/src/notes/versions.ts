@@ -19,6 +19,7 @@ import {
 	setting,
 } from "../db/schema.js";
 import { attachmentIdsOf } from "./backup-format.js";
+import { storedJson } from "./stored.js";
 import { namedInCopies } from "./version-copy-names.js";
 
 // The kept versions of pages in the database: each is a full copy of its own (compaction deletes old Yjs updates). Nothing
@@ -271,7 +272,7 @@ export function createNoteVersions(deps: {
 			const json = gunzipSync(row.content);
 			if (createHash("sha256").update(json).digest("hex") !== row.sha256)
 				throw new Error("the stored version is damaged");
-			return JSON.parse(json.toString("utf8")) as unknown[];
+			return storedJson<unknown[]>(json.toString("utf8"), "page version", id);
 		},
 
 		save(input) {
@@ -318,7 +319,9 @@ export function createNoteVersions(deps: {
 					content: gzipSync(bytes),
 					sha256,
 					size: bytes.byteLength,
-					fileIds: attachmentIdsOf(JSON.parse(input.json)),
+					fileIds: attachmentIdsOf(
+						storedJson(input.json, "page version", input.noteId),
+					),
 				})
 				.run();
 			return id;

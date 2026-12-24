@@ -10,6 +10,7 @@ import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { noteDatabase } from "../db/schema.js";
 import type { DbVersions } from "./db-versions.js";
+import { storedJson, undamaged } from "./stored.js";
 
 // The one thing that removes values of a database for good without the owner asking: values of columns that neither the
 // columns nor any kept version know. It rather keeps too much. A value goes only after neod has RUN for a week and seen
@@ -82,11 +83,13 @@ export function sweepValues(
 ): boolean {
 	const { db, versions } = deps;
 	const client = db.$client;
-	const row = db
-		.select()
-		.from(noteDatabase)
-		.where(eq(noteDatabase.noteId, databaseId))
-		.get();
+	const row = undamaged("database", databaseId, () =>
+		db
+			.select()
+			.from(noteDatabase)
+			.where(eq(noteDatabase.noteId, databaseId))
+			.get(),
+	);
 	if (!row) return false;
 	const keep = (orphans: Seen | null) => {
 		if (orphans === null && row.orphans === null) return;
@@ -150,7 +153,11 @@ export function sweepValues(
 			.prepare("select id, title, data from note_entry where database_id = ?")
 			.all(databaseId) as { id: string; title: string; data: string }[];
 		for (const entry of entries) {
-			const values = JSON.parse(entry.data) as Record<string, JsonValue>;
+			const values = storedJson<Record<string, JsonValue>>(
+				entry.data,
+				"values",
+				entry.id,
+			);
 			const found = Object.keys(values).filter((key) => due.has(key));
 			if (found.length === 0) continue;
 			for (const key of found) delete values[key];

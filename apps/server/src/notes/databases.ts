@@ -6,6 +6,7 @@ import {
 	type DbCommand,
 	type DbContext,
 	type DbEntry,
+	type DbRenumbered,
 	type DbSchema,
 	type DbState,
 	type DbStats,
@@ -13,7 +14,6 @@ import {
 	entriesNeeded,
 	entryBytes,
 	groupEntries,
-	type JsonValue,
 	LONG_SORT_KEY,
 	NeoError,
 	type NoteNode,
@@ -64,6 +64,7 @@ import { deletingOf } from "./delete-note.js";
 import type { NotesChange, NotesEvents } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
+import { storedJson, undamaged } from "./stored.js";
 import { createNoteVersions, type NoteVersions } from "./versions.js";
 
 // Notes databases on the server. A database is a `note` page plus a row in `note_database`; its entries are rows of their own.
@@ -344,13 +345,21 @@ export function createNoteDatabases(deps: {
 	const cache = new Map<string, Loaded>();
 
 	const row = (id: string) =>
-		db.select().from(noteDatabase).where(eq(noteDatabase.noteId, id)).get() ??
-		fail("NOT_FOUND", "No such database");
+		undamaged("database", id, () =>
+			db.select().from(noteDatabase).where(eq(noteDatabase.noteId, id)).get(),
+		) ?? fail("NOT_FOUND", "No such database");
+	/** Every database, one by one: a damaged one is named. */
+	const allRows = () =>
+		db
+			.select({ id: noteDatabase.noteId })
+			.from(noteDatabase)
+			.all()
+			.map((d) => row(d.id));
 
 	const entryFrom = (r: EntryRow): DbEntry => ({
 		id: r.id,
 		title: r.title,
-		values: JSON.parse(r.data) as Record<string, JsonValue>,
+		values: storedJson(r.data, "values", r.id),
 		sort: r.sort,
 		createdAt: r.created_at,
 		deletedAt: r.deleted_at,
@@ -512,9 +521,11 @@ export function createNoteDatabases(deps: {
 				gone: [],
 				reload: true,
 			};
-		return JSON.parse(
+		return storedJson<NotesDbApplied>(
 			gunzipSync(done.result).toString("utf8"),
-		) as NotesDbApplied;
+			"answer to a request",
+			id,
+		);
 	};
 
 	const listeners = new Map<string, Set<(event: NotesDbEvent) => void>>();
@@ -624,6 +635,27 @@ export function createNoteDatabases(deps: {
 				"",
 			);
 		}
+	};
+
+	/**
+	 * A page under a database that is no entry's page can only be one an older neod restored after its entry was gone. The
+	 * tree does not show it there, so it goes beside its database at the next start: moved, never dropped. (Restored by
+	 * this neod it goes to the top level, `store.restore`.)
+	 */
+	const takeStrays = () => {
+		const strays = client
+			.prepare(
+				`select n.id, d.parent_id as beside from note n
+					join note_database b on b.note_id = n.parent_id
+					join note d on d.id = b.note_id
+					where n.kind = 'page' and n.trashed_at is null and d.trashed_at is null
+						and not exists (select 1 from note_entry e where e.page_id = n.id)`,
+			)
+			.all() as { id: string; beside: string | null }[];
+		for (const page of strays)
+			store.move(page.id, page.beside, Number.MAX_SAFE_INTEGER);
+		if (strays.length)
+			events.emit({ kind: "tree", ids: strays.map((p) => p.id) });
 	};
 
 	const exists = (id: string) =>
@@ -845,6 +877,7 @@ export function createNoteDatabases(deps: {
 			);
 		let { state, inverses } = done;
 		const { touched } = done;
+		let renumbered: DbRenumbered | undefined;
 		// A key of the own order that grew too long: the entries around it get short ones, as part of this change.
 		const grown = touched.entries.some((entryId) => {
 			const sort = state.entries.get(entryId)?.sort;
@@ -871,6 +904,7 @@ export function createNoteDatabases(deps: {
 			state = { ...state, entries };
 			touched.entries = [...ids];
 			inverses = short.inverses;
+			renumbered = short.renumbered;
 		}
 		const changed = touched.schema || touched.entries.length > 0;
 		const rev = changed ? loaded.rev + 1 : loaded.rev;
@@ -897,6 +931,7 @@ export function createNoteDatabases(deps: {
 			gone,
 			...(touched.schema ? { schema: state.schema } : {}),
 			...(tooMany ? { reload: true as const } : {}),
+			...(renumbered ? { renumbered } : {}),
 		};
 
 		const skipped = new Set(done.skipped.map((x) => x.index));
@@ -1056,6 +1091,7 @@ export function createNoteDatabases(deps: {
 							...(touched.schema ? { schema: state.schema } : {}),
 							entries,
 							gone,
+							...(renumbered ? { renumbered } : {}),
 						},
 			);
 		for (const change of pages.emit) events.emit(change);
@@ -1195,13 +1231,17 @@ export function createNoteDatabases(deps: {
 	/** What the entries of each database say, made when a search asks and the database changed since. */
 	const texts = new Map<string, { rev: number; text: string }>();
 	const TEXT_ROWS =
-		"select title, data from note_entry where database_id = ? and deleted_at is null";
-	type TextRow = { title: string; data: string };
+		"select id, title, data from note_entry where database_id = ? and deleted_at is null";
+	type TextRow = { id: string; title: string; data: string };
 	const textIn = (schema: DbSchema, rows: TextRow[]): string => {
 		const parts: string[] = [];
 		for (const r of rows) {
 			parts.push(r.title);
-			const values = JSON.parse(r.data) as Record<string, unknown>;
+			const values = storedJson<Record<string, unknown>>(
+				r.data,
+				"values",
+				r.id,
+			);
 			for (const column of schema.columns) {
 				const text = valueText(column, values[column.id]);
 				if (text) parts.push(text);
@@ -1218,7 +1258,7 @@ export function createNoteDatabases(deps: {
 		return text;
 	};
 	const warmTexts = async () => {
-		for (const d of db.select().from(noteDatabase).all()) {
+		for (const d of allRows()) {
 			if (texts.get(d.noteId)?.rev === d.rev) continue;
 			const order = client
 				.prepare(
@@ -1248,6 +1288,7 @@ export function createNoteDatabases(deps: {
 
 	// What an older neod renamed while this one was not running.
 	takeTitles("all");
+	takeStrays();
 
 	return {
 		warm,
@@ -1409,7 +1450,7 @@ export function createNoteDatabases(deps: {
 		idsWithText(term) {
 			const found = new Set<string>();
 			const wanted = searchable(term);
-			const all = db.select().from(noteDatabase).all();
+			const all = allRows();
 			const ids = new Set(all.map((d) => d.noteId));
 			for (const id of texts.keys()) if (!ids.has(id)) texts.delete(id);
 			for (const d of all)

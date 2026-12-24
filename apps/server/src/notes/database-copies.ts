@@ -30,6 +30,7 @@ import {
 	type NotesRoot,
 	ORPHANED,
 } from "./storage.js";
+import { storedJson, undamaged } from "./stored.js";
 
 // The copy of every Notes database in the Notes storage: `.databases/<database id>.json` and, when there are kept versions of
 // its columns, `.databases/<database id>.history.json.gz` (database-format.ts). A writer of its own, as version-copies.ts is
@@ -225,11 +226,9 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 	/** The bytes of `<id>.json`, or null when the database changed while its entries were read. */
 	async function compose(id: string): Promise<Buffer | null> {
 		const node = deps.tree.get(id);
-		const database = db
-			.select()
-			.from(noteDatabase)
-			.where(eq(noteDatabase.noteId, id))
-			.get();
+		const database = undamaged("database", id, () =>
+			db.select().from(noteDatabase).where(eq(noteDatabase.noteId, id)).get(),
+		);
 		if (!node || !database) throw new Error("The database is not there");
 		const rows = await readEntries(id);
 		// Half before a change and half after is a state the database never had.
@@ -300,7 +299,11 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 					at: row.at,
 					reason: row.reason,
 					name: row.name,
-					schema: JSON.parse(json.toString("utf8")),
+					schema: storedJson(
+						json.toString("utf8"),
+						"version of a database",
+						row.id,
+					),
 				});
 			} catch (error) {
 				deps.onError?.("a version of a database cannot be copied", error);
