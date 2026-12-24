@@ -29,6 +29,7 @@ import {
 } from "../db/schema.js";
 import type { ServiceGrants } from "../desktop/grants.js";
 import { SVC_COOKIE } from "../gateway/caddy-config.js";
+import { otherNeodsOf } from "../gateway/other-neod.js";
 import type { GatewayService } from "../gateway/service.js";
 import { clientOf, type LoginClient } from "./clients.js";
 import { identityHeld } from "./settings.js";
@@ -210,6 +211,9 @@ export function createAssistantAccess(d: AssistantAccessDeps) {
 				? error.message
 				: "neod cannot use this address.";
 		}
+		// never neod itself, the one behind this gateway included
+		if (otherNeodsOf(db, [t.route]).size > 0)
+			return "This address leads to another neod, which the Assistant is not given.";
 		if (identityHeld(db, t.route.owner, t.client))
 			return "neod holds back who signed in at this address: the app is also reached past neod.";
 		// its request comes from this server's own address, at home or on Tailscale

@@ -154,6 +154,9 @@ and the certificate's name), with its session and device cookie and its `X-Neo-*
 the address, its signed pass and every header that says who signed in are still removed, so with sign-in on that address
 the other neod is not told who you are. Public names through the tunnel are not affected: they keep removing all of it.
 
+With sign-in on a marked address, a guest gets through only when given that address, and nothing of their sign-in here goes
+on; the other neod asks them for its own. The Assistant is not given such an address.
+
 **Good to know:**
 
 - This server passes your sign-in on, so it sees everything you type and get there: publish only a neod that this server

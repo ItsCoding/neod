@@ -290,6 +290,7 @@ const HOST_COOKIE_NAMES = [
 	"device",
 	"round",
 	"way",
+	"guest",
 	"(login|hop)_[A-Za-z0-9_-]*",
 ];
 const cookiesNamed = (names: string[]) =>

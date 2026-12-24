@@ -218,11 +218,12 @@ export function createGate(state: AppLoginState): LoginGate {
 			const { client, route } = address;
 			const { headers } = request;
 			if (!client) return text(403, "Refused by neod");
+			const neod = otherNeodsOf(state.db, [route]).get(route.id);
 			// The route that asks says what it was built for. A route built for anything but what is at this host now lets
 			// nobody in, on whatever path and from whatever network.
 			if (
 				header(headers, LEADS_TO_HEADER.toLowerCase()) !==
-				leadsTo(client.id, route, otherNeodsOf(state.db, [route]).get(route.id))
+				leadsTo(client.id, route, neod)
 			) {
 				state.refuse("not-loaded", request.ip, client.id);
 				return page(notLoadedPage(client.name, request.host));
@@ -256,7 +257,8 @@ export function createGate(state: AppLoginState): LoginGate {
 							? page(notTheirs(client.name, request.host))
 							: text(403, "Refused by neod");
 					}
-					if (!client.policy.tellApp) return allow();
+					// another neod is told no name, whatever the rules say (`gateway/other-neod.ts`)
+					if (!client.policy.tellApp || neod !== undefined) return allow();
 					const person = grant.personId
 						? personOf(state.db, grant.personId, grant.holder)
 						: null;

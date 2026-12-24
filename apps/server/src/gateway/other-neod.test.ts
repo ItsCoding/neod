@@ -1,6 +1,7 @@
 import { DEFAULT_LOGIN_POLICY, type GatewayRoute } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { saveClient } from "../app-login/clients.js";
+import { GUEST_COOKIE } from "../app-login/guest-sessions.js";
 import { COPIED_HEADERS } from "../app-login/identity.js";
 import {
 	BINDING_COOKIE,
@@ -111,6 +112,7 @@ function applyOps(headers: Record<string, string>, ops: any) {
 }
 
 const APP_COOKIES = [
+	GUEST_COOKIE,
 	SVC_COOKIE,
 	`${BINDING_COOKIE}_abc`,
 	`${HOP_COOKIE}_abc`,

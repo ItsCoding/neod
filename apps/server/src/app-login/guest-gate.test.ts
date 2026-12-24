@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { decodeJwt } from "jose";
 import { afterEach, describe, expect, test } from "vitest";
 import { appGrant, appPasskey } from "../db/schema.js";
+import { markOtherNeod } from "../gateway/other-neod.js";
 import {
 	APP,
 	APP2,
@@ -61,6 +62,27 @@ describe("an address Caddy holds an older route for", () => {
 
 		world.loadCaddy();
 		expect(await reach()).toEqual([200, 200, 200]);
+	});
+});
+
+describe("a guest at an address marked as another neod", () => {
+	test("gets through only when given it, and is told nothing of this neod's sign-in", async () => {
+		const { world, browser, robin } = await setUp([]);
+		const owner = world.routes().find((r) => r.label === "immich")?.owner;
+		if (!owner) throw new Error("no address");
+		markOtherNeod(world.db, 1, owner, "neo.lab2.example.test");
+		world.loadCaddy();
+		world.grantTo(browser, robin, "immich");
+		const refused = await asked(browser);
+		expect(refused.status).toBe(403);
+		expect(refused.app).toBeUndefined();
+
+		world.give(robin, "immich");
+		const answer = await browser.request(URL_APP);
+		expect(answer.status).toBe(200);
+		// the address was set to tell who signed in before it was marked, and still says so
+		expect(answer.app).toEqual({});
+		expect(answer.pass).toBeUndefined();
 	});
 });
 

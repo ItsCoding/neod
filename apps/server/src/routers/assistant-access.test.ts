@@ -47,6 +47,7 @@ import { ServiceGrants } from "../desktop/grants.js";
 import { createServiceAuthApp } from "../desktop/listener.js";
 import type { AppReply, AppRequest } from "../gateway/app-request.js";
 import { CHECK_PATH } from "../gateway/caddy-config.js";
+import { markOtherNeod } from "../gateway/other-neod.js";
 import { RouteStore } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
 import { SecretStore } from "../secrets/store.js";
@@ -533,6 +534,14 @@ describe("a request with the OK", () => {
 			expect(reached).toEqual([]);
 		},
 	);
+
+	test("is not given for an address that leads to another neod", async () => {
+		const route = address();
+		markOtherNeod(db, clock.now, APP_OWNER, "neo.lab2.example.test");
+		expect((await panel().question({ route })).refused).toMatch(/another neod/);
+		await expect(allow(route)).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(confirmed).toBe("password");
+	});
 
 	test("ends with the owner's sign-in also while neod looks at the app's containers", async () => {
 		const route = address("docs", { kind: "stack", id: "docs" });

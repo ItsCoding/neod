@@ -570,7 +570,7 @@ describe("buildCaddyConfig", () => {
 			draftApp.headers.request.replace.Cookie = [
 				{
 					search_regexp:
-						"(^|;)\\s*(__Host-neo_(svc|session|device|round|way|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
+						"(^|;)\\s*(__Host-neo_(svc|session|device|round|way|guest|(login|hop)_[A-Za-z0-9_-]*)|neo_session|neo_device)\\s*=[^;]*",
 					replace: "",
 				},
 				{ search_regexp: "^\\s*;\\s*", replace: "" },
