@@ -52,6 +52,8 @@ const Memory = z.object({
 	 * adds to it, a scan only takes out what it no longer sees. Absent: not known, nothing is claimed.
 	 */
 	copied: z.array(z.string()).optional(),
+	/** The backup that wrote `copied` had patterns to leave files out. */
+	copiedExcluding: z.boolean().optional(),
 	/**
 	 * When a backup wrote `copied`. A good run that began after it came from a neod that does not keep the list (this one was
 	 * rolled back for a while): the list says nothing then.
@@ -510,10 +512,13 @@ export function missingUnit(
 		newestAt !== undefined &&
 		newestAt > memory.copiedAt;
 	const copied = memory.copied && stale ? [] : memory.copied;
-	// A picked folder is held by the copy of a folder around it, unless the item leaves files out: a pattern may match the inner
-	// one. A volume and a bind mount are held by their own name.
+	// A picked folder is held by the copy of a folder around it, unless files are left out, by the item now or by the backup
+	// that made the copy: a pattern may match the inner one. A volume and a bind mount are held by their own name.
 	const { excludes } = config as { excludes?: string[] };
-	const nested = folderPaths(config).length > 0 && !excludes?.length;
+	const nested =
+		folderPaths(config).length > 0 &&
+		!excludes?.length &&
+		!memory.copiedExcluding;
 	const held = (key: string) =>
 		!copied ||
 		copied.some((c) => c === key || (nested && key.startsWith(`${c}/`)));

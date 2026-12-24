@@ -1607,6 +1607,20 @@ describe("a Folders item says when its newest backup does not hold a picked fold
 		});
 	});
 
+	test("nor after the pattern is taken away, until a backup without it", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await set(item, ["/data/coolify"], ["inside"]);
+		await t.backup(item);
+		// the newest backup was made with the pattern: it may have left the inner folder out
+		await set(item, ["/data/coolify", "/data/coolify/inside"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify/inside"],
+		});
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
 	test("after a backup by a neod that does not keep the list, nothing is claimed", async () => {
 		const { item } = await folders(["/data/coolify"]);
 		await t.backup(item);
