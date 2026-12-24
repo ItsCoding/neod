@@ -130,7 +130,10 @@ export function VersionSettings({ readOnly }: { readOnly: boolean }) {
 				<p className="nt-vset-use">
 					Versions use <strong>{formatBytes(bytes)}</strong> · {count(versions)}{" "}
 					{versions === 1 ? "version" : "versions"} of {count(pages)}{" "}
-					{pages === 1 ? "page" : "pages"} · {count(named)} kept by name are
+					{pages === 1 ? "page" : "pages"} · {count(named)}{" "}
+					{named === 1
+						? "version kept by name is"
+						: "versions kept by name are"}{" "}
 					never removed.
 				</p>
 				{valid && lowersRetention(saved, next) ? (

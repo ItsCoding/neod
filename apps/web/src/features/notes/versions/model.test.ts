@@ -5,6 +5,7 @@ import {
 	lowersRetention,
 	plainText,
 	versionWhen,
+	versionWhenInText,
 	withFreshIds,
 } from "./model";
 
@@ -153,5 +154,13 @@ describe("the settings", () => {
 		expect(lowersRetention(base, { ...base, weeklyWeeks: 0 })).toBe(true);
 		expect(lowersRetention(base, { ...base, everyMinutes: 1 })).toBe(false);
 		expect(lowersRetention(base, { ...base, dailyDays: 90 })).toBe(false);
+	});
+});
+
+describe("a version's time inside a sentence", () => {
+	it("takes today and yesterday in lower case, with a comma", () => {
+		expect(versionWhenInText(at(24, 13, 40), NOW)).toMatch(/^today, \d/);
+		expect(versionWhenInText(at(23, 13, 40), NOW)).toMatch(/^yesterday, \d/);
+		expect(versionWhenInText(at(3, 9), NOW)).toMatch(/3.*, \d/);
 	});
 });

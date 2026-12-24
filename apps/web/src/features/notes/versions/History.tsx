@@ -18,7 +18,13 @@ import { TitleDialog } from "../dialogs";
 import { useNotesApi } from "../queries";
 import { versionKeys } from "./api";
 import { copyContent } from "./copy";
-import { groupVersions, type PageNow, reasonText, versionWhen } from "./model";
+import {
+	groupVersions,
+	type PageNow,
+	reasonText,
+	versionWhen,
+	versionWhenInText,
+} from "./model";
 import { LazyVersionPage } from "./VersionPageLazy";
 import "./versions.css";
 
@@ -385,7 +391,7 @@ function VersionBar({
 			void reread();
 		}
 		onRestored();
-		toast(`Restored the version of ${when}`, {
+		toast(`Restored the version of ${versionWhenInText(info.at, now)}`, {
 			kind: "success",
 			duration: 15_000,
 			action: {
@@ -501,9 +507,10 @@ function VersionBar({
 				confirmLabel="Restore"
 				message={
 					<>
-						The page goes back to <strong>{when}</strong>. The page as it is now
-						is kept as a version first. Your other devices get the change at
-						once, and you can undo it.
+						The page goes back to{" "}
+						<strong>{versionWhenInText(info.at, now)}</strong>. The page as it
+						is now is kept as a version first. Your other devices get the change
+						at once, and you can undo it.
 					</>
 				}
 				onConfirm={restore}

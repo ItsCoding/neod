@@ -354,11 +354,11 @@ describe("keeping and restoring", () => {
 		await openOld();
 		await u.click(screen.getByRole("button", { name: "Restore" }));
 		const dialog = await screen.findByRole("dialog");
-		expect(dialog.textContent).toContain("The page goes back to Today");
+		expect(dialog.textContent).toContain("The page goes back to today, ");
 		expect(dialog.textContent).toContain("is kept as a version first");
 		expect(api.called("versions.restore")).toHaveLength(0);
 		await u.click(within(dialog).getByRole("button", { name: "Restore" }));
-		await screen.findByText(/^Restored the version of Today/);
+		await screen.findByText(/^Restored the version of today, /);
 		expect(screen.queryByRole("region", { name: "History" })).toBeNull();
 		const keptId = api.versionRows.at(-1)?.id;
 		await u.click(screen.getByRole("button", { name: "Undo" }));
@@ -502,7 +502,9 @@ describe("the settings of versions", () => {
 		expect((days as HTMLInputElement).value).toBe("30");
 		expect(group.textContent).toContain("38 MB");
 		expect(group.textContent).toContain("1,214 versions of 86 pages");
-		expect(group.textContent).toContain("2 kept by name are never removed");
+		expect(group.textContent).toContain(
+			"2 versions kept by name are never removed",
+		);
 		await userEvent.clear(days);
 		await userEvent.type(days, "7");
 		expect(
@@ -510,6 +512,19 @@ describe("the settings of versions", () => {
 		).toBeTruthy();
 		await userEvent.click(within(group).getByRole("button", { name: "Save" }));
 		await waitFor(() => expect(api.versionSettings.dailyDays).toBe(7));
+	});
+
+	it("speaks of one version kept by name as one", async () => {
+		mount();
+		const state = await api.versions.settings();
+		vi.spyOn(api.versions, "settings").mockResolvedValue({
+			...state,
+			named: 1,
+		});
+		const group = await openSettings();
+		expect(group.textContent).toContain(
+			"1 version kept by name is never removed",
+		);
 	});
 
 	it("does not save a number out of range", async () => {
