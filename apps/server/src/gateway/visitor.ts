@@ -65,7 +65,10 @@ export function visitorAnswer(
 	const to = bare(reply?.location ?? null);
 	const [outcome, message] =
 		reply === null
-			? (["down", "The gateway did not answer this server for this name"] as const)
+			? ([
+					"down",
+					"The gateway did not answer this server for this name",
+				] as const)
 			: reply.status >= 500
 				? (["down", `The name answers this server ${reply.status}`] as const)
 				: to?.startsWith(`https://${signInHost}/`)

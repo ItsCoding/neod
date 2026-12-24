@@ -3,8 +3,8 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { stack, stackRevision } from "../db/schema.js";
-import { appLoginAttention } from "./attention.js";
 import { RouteStore } from "../gateway/routes.js";
+import { appLoginAttention } from "./attention.js";
 import { saveClient, storedClient } from "./clients.js";
 import { directPorts } from "./ports.js";
 import { openings, type Reach, storeSignIn } from "./settings.js";
@@ -155,7 +155,10 @@ describe("the ports that reach an app past the gateway", () => {
 	});
 
 	test("a stack with a network of its own, or on the host's, has ports neod cannot see", () => {
-		for (const risk of ["network_driver|lan|macvlan", "network_mode_host|web"]) {
+		for (const risk of [
+			"network_driver|lan|macvlan",
+			"network_mode_host|web",
+		]) {
 			const d = db();
 			addStack(d, { deployedRev: 3 });
 			deploy(d, RESET, { risks: [risk] });

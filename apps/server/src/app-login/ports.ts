@@ -68,8 +68,7 @@ export function directPorts(db: Db, owner: RouteOwner): DirectPorts {
 	for (const { rev, text, risks } of revisions) {
 		if (!text || (deployed !== null && rev < deployed)) continue;
 		const published = publishedBy(text);
-		if (!published || risks?.some((key) => OWN_NETWORK.test(key)))
-			doubt = true;
+		if (!published || risks?.some((key) => OWN_NETWORK.test(key))) doubt = true;
 		for (const port of published ?? []) ports.add(port);
 	}
 	// a port neod does know of is said even so: no word of the owner covers it

@@ -76,8 +76,8 @@ import { BOX_TEXT } from "../stacks/boxes.js";
 import type { StackMounts } from "../stacks/mounts.js";
 import type { StackService } from "../stacks/service.js";
 import {
-	authedProcedure,
 	allowOpening,
+	authedProcedure,
 	requirePanelSession,
 	router,
 	sessionActive,

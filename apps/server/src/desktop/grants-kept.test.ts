@@ -327,9 +327,9 @@ describe("a login grant", () => {
 				updatedAt: now,
 			})
 			.run();
-		expect(issue(grants, { personId: "0123456789abcdef0123456789abcdef" }).ok).toBe(
-			true,
-		);
+		expect(
+			issue(grants, { personId: "0123456789abcdef0123456789abcdef" }).ok,
+		).toBe(true);
 		expect(rows().map((r) => r.personId)).toEqual([
 			"0123456789abcdef0123456789abcdef",
 		]);

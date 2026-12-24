@@ -927,9 +927,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 			// One wildcard certificate, no certificate per name: a per-name certificate would also put every
 			// name into the public certificate transparency logs. Redirects from port 80 stay on (Caddy's own).
 			automatic_https: { disable_certificates: true },
-			...(input.appLogin
-				? { max_header_bytes: CADDY_MAX_HEADER_BYTES }
-				: {}),
+			...(input.appLogin ? { max_header_bytes: CADDY_MAX_HEADER_BYTES } : {}),
 			// Strict SNI: a handshake for a name outside the zone (or without a name) fails.
 			tls_connection_policies: [{ match: { sni: [wildcard] } }],
 			routes,

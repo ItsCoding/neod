@@ -1309,7 +1309,9 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 	});
 });
 
-describe("publishing: nothing opens beside a name that asks for sign-in", { timeout: 30_000 }, () => {
+describe("publishing: nothing opens beside a name that asks for sign-in", {
+	timeout: 30_000,
+}, () => {
 	const BESIDE = /asks for sign-in with neod/;
 
 	/** A deployed stack: `blog` asks for sign-in on `web`, `docs` is open on `api`. */
@@ -1337,7 +1339,8 @@ describe("publishing: nothing opens beside a name that asks for sign-in", { time
 		for (const call of [
 			() => publishing.removeInternal({ name: "blog", id: login }),
 			() => addName("blog", { label: "side" }),
-			() => publishing.updateInternal({ name: "blog", id: open, service: "web" }),
+			() =>
+				publishing.updateInternal({ name: "blog", id: open, service: "web" }),
 			() =>
 				publishing.updateInternal({ name: "blog", id: login, service: "api" }),
 			() => publishing.setDirect(direct),

@@ -35,7 +35,11 @@ export class Pending<T> {
 	 * not push out what others are in the middle of. When an app or everything is full, the sender's own go before the
 	 * oldest of anybody.
 	 */
-	create(app: string, value: T, sender: string): { id: string; secret: string } {
+	create(
+		app: string,
+		value: T,
+		sender: string,
+	): { id: string; secret: string } {
 		this.sweep();
 		this.trim(
 			([, e]) => e.app === app && e.sender === sender,

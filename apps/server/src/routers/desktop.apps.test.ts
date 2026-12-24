@@ -1592,9 +1592,9 @@ describe("desktop.apps: an app behind neod's sign-in", () => {
 		const off = { id: app.id, route: null, widen: true };
 		confirmed = true;
 		await expect(
-			caller(true, { assistant: { chatId: "c1" } } as never).desktop.apps.update(
-				off,
-			),
+			caller(true, {
+				assistant: { chatId: "c1" },
+			} as never).desktop.apps.update(off),
 		).rejects.toSatisfy(isCode("FORBIDDEN"));
 		expect(confirmed).toBe(true);
 		confirmed = false;
