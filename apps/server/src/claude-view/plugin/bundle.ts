@@ -31,6 +31,7 @@ export const SHARED_COPIES = [
 	"memory-paths.ts",
 	"memory-rows.ts",
 	"memory-secrets.ts",
+	"memory-values.ts",
 ] as const;
 /** The memory part of the mod, beside `register.ts` as in the source. */
 const MEMORY_FILES = [

@@ -1,5 +1,6 @@
 import { setImmediate as breathe } from "node:timers/promises";
 import {
+	blankAssignments,
 	isSecretFile,
 	MEMORY_FILE_MAX,
 	MEMORY_FOLDER_MAX,
@@ -64,7 +65,9 @@ function cleanRow(row: MemoryRow, now: number): MemoryRow {
 	// a command that does more with a secret file than read it (a pure read comes as a read): its program's name only
 	if (named) text = programName(text);
 	const cleaned = kind === "read" ? removeSecrets(text).text : scrub(text);
-	const cleanedOutput = output === undefined ? undefined : scrub(output);
+	// the net for values that no file on the computer holds any more
+	const cleanedOutput =
+		output === undefined ? undefined : blankAssignments(scrub(output));
 	const cut =
 		row.cut === true ||
 		cleaned.length > MEMORY_TEXT_MAX ||

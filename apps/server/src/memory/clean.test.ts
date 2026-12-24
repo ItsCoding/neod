@@ -27,6 +27,21 @@ const one = async (row: MemoryRow) =>
 	(await cleanRows([row], NOW))[0] as MemoryRow;
 
 describe("the second pass over what a computer sends", () => {
+	test("in what a command printed, a name in capitals loses its value", async () => {
+		const row = await one(
+			base({
+				kind: "command",
+				text: "git log -p",
+				output: "@@ -1 +1 @@\n+INTERNAL_HOST=VALUE\n SIGNING: VALUE",
+			}),
+		);
+		expect(row.output).not.toContain("VALUE");
+		expect(row.output).toContain("INTERNAL_HOST=[secret removed");
+		// words that are not a command's output stay as they are
+		const said = await one(base({ text: "set REGION=VALUE first" }));
+		expect(said.text).toContain("VALUE");
+	});
+
 	test("secrets go from text, output, file, lane, title, name and folder", async () => {
 		const row = await one(
 			base({

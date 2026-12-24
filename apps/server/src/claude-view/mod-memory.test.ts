@@ -1305,6 +1305,34 @@ describe("repositories", () => {
 });
 
 describe("sending", () => {
+	it("sends a transcript that was written anew from the front", async () => {
+		const { pc, neod, claude } = await run(YES_ALL);
+		write(pc, CURRENT, lines([typed("FIRST words")]));
+		await claude.turn();
+		await pass(pc, 70_000);
+		expect(neod.bytes()).toContain("FIRST words");
+		// longer than before, so that only its content tells that it is another one
+		const words = "the second wording, which takes more room than the first";
+		write(pc, CURRENT, lines([typed(words)]));
+		await claude.turn();
+		await pass(pc, 70_000);
+		expect(neod.bytes()).toContain(words);
+	});
+
+	it("keeps no piece of a conversation to know where it is in a file", async () => {
+		const { pc, neod, claude } = await run(YES_ALL);
+		write(pc, CURRENT, lines([typed("UNSAID-ELSEWHERE")]));
+		await claude.turn();
+		await pass(pc, 70_000);
+		expect(neod.bytes()).toContain("UNSAID-ELSEWHERE");
+		const cursors = [...pc.store].filter(([key]) => key.startsWith("c:"));
+		expect(cursors.length).toBeGreaterThan(0);
+		for (const [, kept] of cursors)
+			expect(JSON.parse(kept.value).tail).toMatch(
+				/^\d+:(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/,
+			);
+	});
+
 	it("uses the token over HTTPS, follows no redirect and gives up in time", async () => {
 		const { neod } = await run(YES_NEW);
 		for (const sent of neod.sent) {

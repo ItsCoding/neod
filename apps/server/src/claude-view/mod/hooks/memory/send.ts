@@ -10,7 +10,15 @@ import type {
 	RowsRequest,
 } from "./memory.js";
 import { titleOf } from "./memory-rows.js";
-import { type LogFile, logFiles, readRange, readSegments } from "./rows.js";
+import { valueCutter } from "./memory-values.js";
+import {
+	type LogFile,
+	logFiles,
+	readRange,
+	readSegments,
+	type Secrets,
+} from "./rows.js";
+import { secretsOf } from "./scan.js";
 import {
 	type Api,
 	type Config,
@@ -462,14 +470,27 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 
 // ------------------------------------------------------------------------------------------------------------------- rows
 
-const TAIL = 32;
+const TAIL = 4096;
+const TAIL_MAX = 1_048_576;
 
+const LAST_ID =
+	/"uuid":"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/g;
+
+/**
+ * What tells a file that was written anew: the id of the last row before `at`, and how far before it stands. An id and a
+ * number only: no piece of what was said is kept, which could hold a secret.
+ */
 async function tailOf($: Api, path: string, at: number): Promise<string> {
-	const length = Math.min(TAIL, at);
-	if (length === 0) return "";
-	return String.fromCharCode(
-		...(await readRange($, path, at - length, length)),
-	);
+	for (let size = TAIL; at > 0; size *= 4) {
+		const length = Math.min(size, at);
+		const text = new TextDecoder().decode(
+			await readRange($, path, at - length, length),
+		);
+		const last = [...text.matchAll(LAST_ID)].at(-1);
+		if (last) return `${length - last.index}:${last[1]}`;
+		if (length === at || size >= TAIL_MAX) return `${at}:`;
+	}
+	return "";
 }
 
 type Outcome =
@@ -572,6 +593,18 @@ async function tempsOf($: Api, homes: readonly string[]): Promise<string[]> {
 	return [...out];
 }
 
+/** What the project's files of secrets hold, ready to be cut. */
+async function secretsFor($: Api, project: Project): Promise<Secrets> {
+	const { texts, whole } = await secretsOf($, project.roots);
+	// the project's own names are no secrets
+	const names = [
+		project.name,
+		...project.roots.map((root) => root.split("/").at(-1) ?? ""),
+		...(project.repository?.split("/") ?? []),
+	];
+	return { cut: valueCutter(texts, names), whole };
+}
+
 /** Sends what is new in one file, piece by piece. */
 async function sendFile(
 	$: Api,
@@ -579,6 +612,7 @@ async function sendFile(
 	localId: string,
 	file: LogFile,
 	isLast: boolean,
+	read: Map<string, Promise<Secrets>>,
 ): Promise<Outcome> {
 	const key = cursorKey(localId, file.path);
 	const cursor = (await $.store.get(key)) as Cursor | undefined;
@@ -622,6 +656,14 @@ async function sendFile(
 				""
 			).replace(/[\\/]+$/, ""),
 			temps: await tempsOf($, homes),
+			secrets: () => {
+				let found = read.get(localId);
+				if (!found) {
+					found = secretsFor($, project);
+					read.set(localId, found);
+				}
+				return found;
+			},
 			since: project.since,
 		});
 		if (segments.length === 0) return "ok";
@@ -725,6 +767,8 @@ async function once($: Api, rt: Runtime): Promise<void> {
 		if (synced === "wait") return later($, rt, 0);
 		if (synced !== "ok") return;
 		const work = await pending($, rt);
+		/** The files of secrets of each project, read once for this sending. */
+		const read = new Map<string, Promise<Secrets>>();
 		for (const [index, { localId, file }] of work.entries()) {
 			try {
 				const outcome = await sendFile(
@@ -733,6 +777,7 @@ async function once($: Api, rt: Runtime): Promise<void> {
 					localId,
 					file,
 					index === work.length - 1,
+					read,
 				);
 				if (outcome === "away") {
 					away = true;

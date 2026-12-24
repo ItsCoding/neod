@@ -699,6 +699,21 @@ export function namedPaths(command: string, cwd: string, home: string): Named {
 	};
 }
 
+/** The programs a command starts, each with its arguments. */
+export function programsOf(
+	command: string,
+): { program: string; args: string[] }[] {
+	const out: { program: string; args: string[] }[] = [];
+	for (const { words } of simple(tokenize(command, "/", "/").tokens)) {
+		const [called, ...args] = fromProgram(
+			words.map((token) => token.word as string),
+		);
+		if (called !== undefined)
+			out.push({ program: called.split("/").at(-1) ?? "", args });
+	}
+	return out;
+}
+
 /** The name of the program a command starts (`cd` passed over), without its folder and arguments. */
 export function programName(command: string): string {
 	const line = WINDOWS.test(command) ? command.replaceAll("\\", "/") : command;

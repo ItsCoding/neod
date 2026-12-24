@@ -4,7 +4,12 @@
 
 import type { MemoryRow } from "./memory.js";
 import { withoutSecretOutputs } from "./memory-outputs.js";
-import { namedPaths, programName, type Walk } from "./memory-paths.js";
+import {
+	namedPaths,
+	programName,
+	programsOf,
+	type Walk,
+} from "./memory-paths.js";
 import {
 	bashModeOutput,
 	cutRow,
@@ -20,6 +25,7 @@ import {
 	printsEnvironment,
 	removeSecrets,
 } from "./memory-secrets.js";
+import { blankAssignments } from "./memory-values.js";
 import { scanTree, type Tree } from "./scan.js";
 import { type Api, inside, normalPath, parentOf, realPathOf } from "./state.js";
 
@@ -134,8 +140,36 @@ export interface Scope {
 	home: string;
 	/** The system's temporary folders. */
 	temps: string[];
+	/** What the project's files of secrets hold, to be cut from everything; read once for a sending. */
+	secrets: () => Promise<Secrets>;
 	since: number;
 }
+
+export interface Secrets {
+	cut: (text: string) => string;
+	/** False: not every file of secrets could be read, so what commands printed is not to be trusted. */
+	whole: boolean;
+}
+
+/** In place of an output that could show a file of secrets that was not read. */
+export const UNCHECKED =
+	"[neod: output left out, because a file with secrets on this computer could not be checked (not readable, or too large)]";
+
+/** Programs whose output cannot show what a file holds. */
+const SHOWS_NOTHING =
+	/^(?:cd|pushd|ls|pwd|mkdir|rmdir|touch|rm|mv|cp|chmod|chown|which|date|true|false|sleep)$/;
+
+/** Whether nothing of a command's output can come out of a file. */
+const showsNothing = (command: string) =>
+	programsOf(command).every(
+		({ program, args }) =>
+			(SHOWS_NOTHING.test(program) && !args.some((a) => /^-[a-z]*v/.test(a))) ||
+			(program === "git" &&
+				/^(?:status|add|commit|push|pull|fetch|branch|checkout|switch)$/.test(
+					args[0] ?? "",
+				) &&
+				!args.some((a) => /^(?:-v|-p|--verbose|--patch)$/.test(a))),
+	);
 
 /**
  * Where a path leads: into the project, into another folder with a Yes, into the system (what a command prints of it is
@@ -381,13 +415,24 @@ async function redact($: Api, text: string): Promise<string> {
 }
 
 // (function declarations: the engine follows `$` across files into these only)
-async function cleanName($: Api, name: string): Promise<string> {
-	return redact($, removeSecrets(name).text);
+async function cleanName(
+	$: Api,
+	secrets: Secrets,
+	name: string,
+): Promise<string> {
+	return redact($, removeSecrets(secrets.cut(name)).text);
 }
 
-async function clean($: Api, text: string): Promise<string> {
-	// what a secret file holds, shown by whatever brought it, then the secrets known by shape and name
-	return redact($, removeSecrets(withoutSecretOutputs(text)).text);
+/** `printed`: it is what a command printed, where a name in capitals loses its value too. */
+async function clean(
+	$: Api,
+	secrets: Secrets,
+	text: string,
+	printed = false,
+): Promise<string> {
+	// the values of the project's files of secrets, what a text shows of such a file, then what is known by shape and name
+	const known = removeSecrets(withoutSecretOutputs(secrets.cut(text))).text;
+	return redact($, printed ? blankAssignments(known) : known);
 }
 
 /** A command line that names a blocked folder, spelled out or with `~`; a folder around the project does not count. */
@@ -479,13 +524,14 @@ async function finish(
 	scope: Scope,
 	place: Places,
 ): Promise<MemoryRow | null> {
+	const secrets = await scope.secrets();
 	const reached =
 		used.command === undefined
 			? "all"
 			: await reach($, used.command, cwd, scope, place, row.kind === "read");
 	if (reached === "name") {
 		const { uuid, at, lane } = row;
-		const text = await clean($, programName(used.command as string));
+		const text = await clean($, secrets, programName(used.command as string));
 		return cutRow({
 			uuid,
 			at,
@@ -534,10 +580,17 @@ async function finish(
 	const leftOut =
 		row.kind === "command" && (reached === "line" || printsEnvironment(text));
 	if (leftOut) output = undefined;
+	// a file of secrets that was not read may be what it printed
+	else if (output && !secrets.whole && !showsNothing(used.command ?? row.text))
+		output = UNCHECKED;
 	// a read's text is names and a command line, not what a file holds
-	text = row.kind === "read" ? await cleanName($, text) : await clean($, text);
-	output = output === undefined ? undefined : await clean($, output);
-	file = file === undefined ? undefined : await cleanName($, file);
+	text =
+		row.kind === "read"
+			? await cleanName($, secrets, text)
+			: await clean($, secrets, text);
+	if (output !== undefined && output !== UNCHECKED)
+		output = await clean($, secrets, output, true);
+	file = file === undefined ? undefined : await cleanName($, secrets, file);
 	if (row.kind === "read")
 		text = text
 			.split("\n")

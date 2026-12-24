@@ -61,6 +61,7 @@ export {
 	printsEnvironment,
 	removeSecrets,
 } from "./memory-secrets.js";
+export { blankAssignments } from "./memory-values.js";
 export * from "./metrics.js";
 export * from "./neo-self.js";
 export * from "./neo-update.js";

@@ -236,6 +236,8 @@ export interface Computer {
 	commands: string[];
 	env: Record<string, string>;
 	redactions: number;
+	/** Files that are there and cannot be read. */
+	unreadable: Set<string>;
 }
 
 export function computer(): Computer {
@@ -260,6 +262,7 @@ export function computer(): Computer {
 		commands: [],
 		env: { HOME },
 		redactions: 0,
+		unreadable: new Set(),
 	};
 }
 
@@ -321,6 +324,7 @@ export function claudeCode(
 			) => {
 				const file = pc.files.get(real(path));
 				if (!file) throw new Error("ENOENT");
+				if (pc.unreadable.has(real(path))) throw new Error("EACCES");
 				const bytes = file.bytes.slice(
 					opts?.offset ?? 0,
 					opts?.length === undefined
