@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Runs one command of install/tools/system-move/move.sh against LOOP disks in the dev target (tests/integration-real/system-move.test.ts).
 #
-#   system-move-driver.sh <install dir> <scratch root> prepare|copy|check <move.sh options>
+#   system-move-driver.sh <install dir> <scratch root> prepare|copy|check|in-use <move.sh options>
+#
+# `in-use --to <disk>` prints what move_disk_in_use says about the disk: the question prepare asks right before the first write.
 #
 # What is real: sfdisk, wipefs, blkid, mkfs, cryptsetup (LUKS2, argon2id), rsync, mount, lsblk, the record and the run folder. What is not:
 # - `/` is a scratch tree (NEO_CONV_ROOT), never the dev target's own root;
 # - the checks about the running host (the disk that / is on, UEFI, Secure Boot, backups, SMART, ...) are switched off: they read facts a loop
 #   disk and a container do not have, and tests/unit-scripts/system-move-check.test.ts covers them. The check of the NEW disk (is it empty?) stays;
-# - a loop device has no serial: its name stands in for it. The tool accepts loop names only under NEO_CONV_TESTING=1.
+# - a loop device has no serial: its name stands in for it. The tool accepts loop names only under NEO_CONV_TESTING=1;
+# - lsblk calls a whole loop disk `loop`, not `disk`: see the lsblk stand-in below.
 set -euo pipefail
 
 INSTALL="$1"
@@ -54,6 +57,16 @@ conv_lsfield() {
 	esac
 	blkid -p -s "$key" -o value -- "$2" 2>/dev/null | head -n 1 || true
 }
+# move_disk_in_use takes every row of `lsblk -nro TYPE <disk>` that is neither `disk` nor `part` for something that holds the disk. A real new disk's
+# own row says `disk`, a loop disk's says `loop`. That one row, the first (the queried device itself), is given as `disk`. Every row below it is passed
+# on as it is, so a mapping, an array or a loop device on the disk still shows; no other question to lsblk is changed.
+lsblk() {
+	if [ "$#" = 3 ] && [ "$1 $2" = "-nro TYPE" ] && [[ "$3" =~ ^/dev/loop[0-9]+$ ]]; then
+		command lsblk "$@" | sed '1s/^loop$/disk/'
+	else
+		command lsblk "$@"
+	fi
+}
 
 move_refuse_overrides
 trap move_on_exit EXIT
@@ -68,6 +81,7 @@ prepare)
 	cmd_prepare
 	;;
 copy) cmd_copy ;;
+in-use) move_disk_in_use "$MOVE_TO" ;;
 *)
 	echo "unknown command $CMD" >&2
 	exit 2

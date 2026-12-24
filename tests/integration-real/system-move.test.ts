@@ -176,6 +176,9 @@ describe.skipIf(skipRealHost)(
 				[
 					"umount -R /run/neo-move-it/*/mnt/neo-move/root 2>/dev/null",
 					"umount /var/tmp/neo-move-it/check 2>/dev/null",
+					// the tmpfs of the recovery key, which stays until the cut-over (not run here): mounted, it cannot be removed below
+					"umount /run/neo-move-it/*/run/neo-move 2>/dev/null",
+					"DM_DISABLE_UDEV=1 cryptsetup close neo-move-it-holder 2>/dev/null",
 					"DM_DISABLE_UDEV=1 cryptsetup close neo-move-root 2>/dev/null",
 					"DM_DISABLE_UDEV=1 cryptsetup close neo-move-it-check 2>/dev/null",
 					"true",
@@ -369,6 +372,28 @@ describe.skipIf(skipRealHost)(
 		});
 
 		describe("refusals", () => {
+			// the driver gives a loop disk's own lsblk row as `disk`: this shows that what sits on the disk still comes through
+			it("the question before the first write: an empty disk is free, one with a mapping on it is held", () => {
+				const disk = loopDisk("held", GIB);
+				const scratch = scratchRoot("held");
+				const inUse = () => {
+					const r = drive(scratch, "in-use", ["--to", disk], []);
+					expect(r.status, r.out + r.err).toBe(0);
+					return r.out.trim();
+				};
+				expect(inUse()).toBe("");
+				sh(
+					`DM_DISABLE_UDEV=1 cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 --key-file=/dev/urandom ${disk} neo-move-it-holder`,
+				);
+				try {
+					expect(inUse()).toBe(
+						`something holds ${disk} (a device-mapper or RAID device on it: crypt)`,
+					);
+				} finally {
+					sh("DM_DISABLE_UDEV=1 cryptsetup close neo-move-it-holder");
+				}
+			});
+
 			it("prepare refuses a disk that has an ext4 file system on it and changes nothing", () => {
 				const disk = loopDisk("ext4", GIB);
 				sh(`mkfs.ext4 -q -L precious ${disk}`);
