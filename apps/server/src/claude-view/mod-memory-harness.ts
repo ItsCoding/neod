@@ -49,8 +49,12 @@ export class Neod {
 	status: number | undefined;
 	/** Runs before a delivery of rows is taken: what the owner does at that moment. */
 	onRows: (() => void | Promise<void>) | undefined;
-	/** The next reply is lost after the request was taken. */
-	lose = false;
+	/** The next reply is lost after the request was taken; a path: the next one of that path. */
+	lose: boolean | "counts" = false;
+	/** The switch "count folders answered No"; off, as on a neod that does not know it. */
+	countNo = false;
+	/** The count deliveries taken, one per batch. */
+	counted: MemoryCountsRequest[] = [];
 	/** neod is asked too often, or cannot write just now. */
 	busy: { status: 429 | 503; retryAfter: number } | null = null;
 	/** A row this neod does not know: it refuses the whole delivery. */
@@ -143,7 +147,10 @@ export class Neod {
 			};
 		};
 		const answered = await reply();
-		if (this.lose) {
+		if (
+			this.lose === true ||
+			(this.lose === "counts" && url.endsWith("/counts"))
+		) {
 			this.lose = false;
 			throw new Error("socket hang up");
 		}
@@ -153,6 +160,7 @@ export class Neod {
 	private async take(path: string, data: unknown): Promise<unknown> {
 		if (path === "hello")
 			return {
+				...(this.countNo ? { countNo: true } : {}),
 				projects: (data as HelloRequest).folders.map(({ localId }) => ({
 					localId,
 					...this.project(localId),
@@ -168,6 +176,13 @@ export class Neod {
 				project.revision++;
 			}
 			return { localId: request.localId, ...project };
+		}
+		if (path === "counts") {
+			const sent = data as MemoryCountsRequest;
+			if (!this.countNo) return { stop: true };
+			if (!this.counted.some((known) => known.batch === sent.batch))
+				this.counted.push(sent);
+			return { stored: true };
 		}
 		if (path === "activity") {
 			const sent = data as MemoryActivityRequest;

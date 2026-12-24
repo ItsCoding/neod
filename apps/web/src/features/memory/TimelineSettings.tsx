@@ -5,6 +5,7 @@ import { Select, Switch } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { CountNoSwitch } from "./CountNoSwitch";
 import { GithubCard } from "./GithubSettings";
 import { memoryKeys, useComputers, useTimelineSettings } from "./queries";
 import { Group } from "./SettingsGroup";
@@ -126,6 +127,7 @@ export function TimelineSettingsCards() {
 						}
 					/>
 				))}
+				<CountNoSwitch />
 				<Switch
 					label="Show what it would cost"
 					desc="An estimate at API list prices. A subscription is not billed per token."

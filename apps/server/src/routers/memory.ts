@@ -317,6 +317,20 @@ const usage = router({
 		.input(MemoryDaysRequest)
 		.output(MemoryDays)
 		.query(({ ctx, input }) => memoryOf(ctx).activityViews.days(input)),
+	/** Whether folders answered No are counted. */
+	countNo: panelOnly
+		.output(z.strictObject({ on: z.boolean() }))
+		.query(({ ctx }) => ({ on: memoryOf(ctx).counts.enabled() })),
+	setCountNo: panelOnly
+		.input(z.strictObject({ on: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).counts.setEnabled(input.on);
+			audit(ctx, "memory.usage.countNo", input.on ? "on" : "off");
+		}),
+	deleteCounts: panelOnly.mutation(async ({ ctx }) => {
+		await memoryOf(ctx).removal.counts();
+		audit(ctx, "memory.usage.deleteCounts");
+	}),
 });
 
 /** Pull requests asked from GitHub. A key goes in and is in no answer and no audit line. */

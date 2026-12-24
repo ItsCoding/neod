@@ -17,6 +17,7 @@ import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
 import { limitAttention } from "./activity/attention.js";
+import { type Counts, createCounts } from "./activity/counts.js";
 import { type Activity, createActivity } from "./activity/store.js";
 import { type ActivityViews, createActivityViews } from "./activity/views.js";
 import {
@@ -156,6 +157,8 @@ export interface Memory {
 	facts: Facts;
 	activity: Activity;
 	activityViews: ActivityViews;
+	/** The token sums of folders answered No. */
+	counts: Counts;
 	/** Pull requests asked from GitHub. */
 	github: Github;
 	/** The line about a Claude limit, as the settings ask for it. */
@@ -297,6 +300,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 		log,
 	});
 	let asking: ReturnType<typeof setInterval> | undefined;
+	const counts = createCounts({
+		db,
+		collect: () => activityViews.settings().collect,
+		clock,
+	});
 	const projectExists = (id: string) =>
 		db
 			.select({ id: memoryProject.id })
@@ -522,6 +530,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		activity,
 		activityViews,
+		counts,
 		github,
 		attention: limitAttention(activityViews, clock),
 		agentFiles,
@@ -608,6 +617,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			devices,
 			projects,
 			activity,
+			counts,
 			collect: () => activityViews.settings().collect,
 			raw,
 			open,

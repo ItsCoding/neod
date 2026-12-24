@@ -31,7 +31,12 @@ import {
 	memoryUsage,
 	setting,
 } from "../../db/schema.js";
-import type { Activity, ActivityRange, StoredPrEvent } from "./store.js";
+import type {
+	Activity,
+	ActivityRange,
+	StoredCount,
+	StoredPrEvent,
+} from "./store.js";
 
 // What the timeline and usage screens ask. Instants only: the browser makes days of them in its own time zone. A source the
 // owner switched off is in no answer.
@@ -434,6 +439,43 @@ export function createActivityViews(deps: {
 				? row.model
 				: (row.project ?? null);
 
+	/**
+	 * What counted tokens would have cost, at the same model's cost per token of the last 30 days. Null where one of the
+	 * models has none: then no part of a limit can be told.
+	 */
+	function estimator(
+		counted: StoredCount[],
+		now: number,
+	): ((row: StoredCount) => number) | null {
+		if (counted.length === 0) return () => 0;
+		const every = (row: {
+			input: number;
+			output: number;
+			cacheRead: number;
+			cacheWrite: number;
+		}) => row.input + row.output + row.cacheRead + row.cacheWrite;
+		const paid = new Map<string, { cost: number; tokens: number }>();
+		for (const row of usageRows({
+			from: now - PERIOD_MS["30d"],
+			to: now + 1,
+		})) {
+			if (row.cost === null) continue;
+			const sum = paid.get(row.model) ?? { cost: 0, tokens: 0 };
+			sum.cost += row.cost;
+			sum.tokens += every(row);
+			paid.set(row.model, sum);
+		}
+		const rate = (model: string) => {
+			const sum = paid.get(model);
+			return sum && sum.cost > 0 && sum.tokens > 0
+				? sum.cost / sum.tokens
+				: null;
+		};
+		return counted.every((row) => rate(row.model) !== null)
+			? (row) => (rate(row.model) ?? 0) * every(row)
+			: null;
+	}
+
 	function spend({ period, by, project }: MemorySpendRequest): MemorySpend {
 		const now = clock();
 		const window =
@@ -455,26 +497,44 @@ export function createActivityViews(deps: {
 				: now - PERIOD_MS[period];
 		const range = { from, to: now + 1 };
 		const all = usageRows(range);
+		const counted = countRows(range);
+		const estimate = estimator(counted, now);
 		const rows = [
 			...(project === undefined
 				? all
 				: all.filter((row) => row.project === project)),
-			...countRows({ ...range, project }),
+			// a folder answered No is of no project
+			...(project === undefined ? counted : []),
 		];
 		// the share is of everything the window saw, not of what the filter leaves
-		const windowCost = all.reduce((n, row) => n + (row.cost ?? 0), 0);
+		const windowCost =
+			all.reduce((n, row) => n + (row.cost ?? 0), 0) +
+			counted.reduce((n, row) => n + (estimate?.(row) ?? 0), 0);
 		const showCost = settings().cost;
 		const sums = new Map<
 			string | null,
-			{ tokens: number; cacheRead: number; cost: number | null }
+			{
+				tokens: number;
+				cacheRead: number;
+				/** As Claude Code reported it. */
+				cost: number | null;
+				/** neod's estimate, for the counts of folders answered No. */
+				estimated: number | null;
+			}
 		>();
 		for (const row of rows) {
 			const key = keyOf(by, row);
-			const sum = sums.get(key) ?? { tokens: 0, cacheRead: 0, cost: null };
+			const sum = sums.get(key) ?? {
+				tokens: 0,
+				cacheRead: 0,
+				cost: null,
+				estimated: null,
+			};
 			sum.tokens += row.input + row.output + row.cacheWrite;
 			sum.cacheRead += row.cacheRead;
-			if ("cost" in row && row.cost !== null)
-				sum.cost = (sum.cost ?? 0) + row.cost;
+			if ("cost" in row) {
+				if (row.cost !== null) sum.cost = (sum.cost ?? 0) + row.cost;
+			} else if (estimate) sum.estimated = (sum.estimated ?? 0) + estimate(row);
 			sums.set(key, sum);
 		}
 		const found = [...sums].sort(
@@ -490,8 +550,11 @@ export function createActivityViews(deps: {
 				cacheRead: sum.cacheRead,
 				costUsd: showCost ? sum.cost : null,
 				limitPart:
-					percent !== null && sum.cost !== null && windowCost > 0
-						? (percent * sum.cost) / windowCost
+					percent !== null &&
+					estimate &&
+					(sum.cost ?? sum.estimated) !== null &&
+					windowCost > 0
+						? (percent * ((sum.cost ?? 0) + (sum.estimated ?? 0))) / windowCost
 						: null,
 			})),
 			total: {

@@ -34,6 +34,8 @@ export interface Removal {
 	size(what: MemoryDelete): MemoryDeleteSize;
 	/** Deletes it and returns how much that was. Throws `NeoError` UNAVAILABLE when it cannot be noted. */
 	delete(what: MemoryDelete): Promise<MemoryDeleteSize>;
+	/** The token sums of folders answered No. */
+	counts(): Promise<void>;
 	/** The conversations that ended before `before` (ms). */
 	sizeBefore(before: number): MemoryDeleteSize;
 	deleteBefore(before: number): Promise<MemoryDeleteSize>;
@@ -60,7 +62,7 @@ export function createRemoval(deps: {
 	decisions: Pick<DecisionLog, "record" | "read">;
 	clock: () => number;
 	/** What computers reported about their work: it goes with the same words as the conversations, but for an age. */
-	activity?: Pick<Activity, "remove">;
+	activity?: Pick<Activity, "remove" | "removeCounts">;
 }): Removal {
 	const { db, raw, decisions, clock } = deps;
 	const listeners = new Set<RemovalListener>();
@@ -293,6 +295,12 @@ export function createRemoval(deps: {
 					deps.activity.remove(what, at);
 				}
 				return deleteFound(matching(what), wholeFolders(what));
+			}),
+		counts: () =>
+			alone(async () => {
+				const at = clock();
+				note([{ kind: "counts", at }]);
+				deps.activity?.removeCounts(at);
 			}),
 		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
 		deleteBefore: (before) =>

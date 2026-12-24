@@ -402,6 +402,7 @@ describe("before and without a Yes", () => {
 		);
 		expect(res.json()).toEqual({
 			projects: [{ localId, answer: null, older: null, revision: 0 }],
+			countNo: true,
 		});
 	});
 

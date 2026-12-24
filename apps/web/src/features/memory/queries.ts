@@ -20,6 +20,7 @@ export const memoryKeys = {
 		["memory", "timeline", input] as const,
 	timelineSettings: ["memory", "timelineSettings"] as const,
 	github: ["memory", "github"] as const,
+	countNo: ["memory", "countNo"] as const,
 	search: (input: MemorySearchRequest) => ["memory", "search", input] as const,
 	conversation: (session: string, at: number) =>
 		["memory", "conversation", session, at] as const,
@@ -78,6 +79,13 @@ export function useGithubStatus() {
 		queryKey: memoryKeys.github,
 		queryFn: () => trpcClient.memory.github.status.query(),
 		refetchInterval: (query) => (query.state.data?.on ? 30_000 : false),
+	});
+}
+
+export function useCountNo() {
+	return useQuery({
+		queryKey: memoryKeys.countNo,
+		queryFn: () => trpcClient.memory.usage.countNo.query(),
 	});
 }
 

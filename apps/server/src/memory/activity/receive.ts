@@ -2,12 +2,15 @@ import {
 	type MemoryActivityEvent,
 	type MemoryActivityReply,
 	MemoryActivityRequest,
+	type MemoryCountsReply,
+	MemoryCountsRequest,
 	type MemoryTimelineSettings,
 } from "@neo/shared";
 import type { FastifyReply } from "fastify";
 import type { ApiTokenRow, TokenService } from "../../api-tokens/service.js";
 import type { DeviceRow, Devices } from "../devices.js";
 import type { Projects } from "../projects.js";
+import type { Counts } from "./counts.js";
 import type { Activity } from "./store.js";
 
 // `POST /api/memory/device/activity`, behind the same guards as the conversations' routes. Nothing is stored without a Yes or
@@ -65,4 +68,31 @@ export function receiveActivity(
 		stored,
 		known: known + events.length - taken.length,
 	} satisfies MemoryActivityReply);
+}
+
+/** `POST /api/memory/device/counts`: sums of folders answered No. It names no folder, so there is no answer to look up. */
+export function receiveCounts(
+	deps: {
+		counts: Pick<Counts, "counting" | "add">;
+		devices: Pick<Devices, "active" | "seen">;
+		tokens: Pick<TokenService, "isActive">;
+	},
+	body: unknown,
+	device: DeviceRow,
+	token: ApiTokenRow,
+	reply: FastifyReply,
+): FastifyReply {
+	const request = MemoryCountsRequest.safeParse(body);
+	if (!request.success)
+		return reply
+			.code(400)
+			.header("cache-control", "no-store")
+			.send({ error: "invalid" });
+	deps.devices.seen(device.id);
+	if (!deps.counts.counting(device.id))
+		return reply.send({ stop: true } satisfies MemoryCountsReply);
+	if (!deps.devices.active(device.id) || !deps.tokens.isActive(token.id))
+		return reply.code(403).send({ error: "forbidden" });
+	deps.counts.add(device.id, request.data.batch, request.data.hours);
+	return reply.send({ stored: true } satisfies MemoryCountsReply);
 }

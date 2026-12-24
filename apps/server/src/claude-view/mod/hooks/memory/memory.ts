@@ -97,6 +97,21 @@ export type MemoryActivityEvent =
 			url?: string;
 	  };
 
+export interface CountRow {
+	hour: number;
+	model: string;
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+}
+
+export interface CountsRequest {
+	v: 1;
+	batch: string;
+	hours: CountRow[];
+}
+
 export interface ActivityRequest {
 	v: 1;
 	localId: string;

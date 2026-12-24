@@ -2,9 +2,12 @@
 // field it sends. The transcript is the queue: a file's cursor moves only after neod confirmed what was before it.
 
 import { changeQueue, look, type Queued, queued } from "./activity.js";
+import { batchCounts, countBatches, counting, heardCounts } from "./counts.js";
 import type {
 	ActivityRequest,
 	AnswerRequest,
+	CountRow,
+	CountsRequest,
 	HelloProject,
 	HelloRequest,
 	MemoryActivityEvent,
@@ -54,6 +57,8 @@ export interface Runtime {
 	failures: number;
 	/** This neod has no timeline yet: nothing more of it is sent by this process. */
 	activityMissing?: boolean;
+	/** Whether somebody reads what Claude Code says in this session. */
+	interactive: boolean;
 	/** neod refused the token: nothing more in this process. */
 	refused: boolean;
 	/** neod said "later": nothing is asked of it before this time. */
@@ -75,6 +80,7 @@ export const newRuntime = (config: Config): Runtime => ({
 	again: false,
 	failures: 0,
 	refused: false,
+	interactive: false,
 	holdUntil: 0,
 	asking: false,
 	booted: false,
@@ -213,8 +219,13 @@ export const REFUSED =
 async function post(
 	$: Api,
 	rt: Runtime,
-	path: "hello" | "answer" | "rows" | "activity",
-	body: HelloRequest | AnswerRequest | RowsRequest | ActivityRequest,
+	path: "hello" | "answer" | "rows" | "activity" | "counts",
+	body:
+		| HelloRequest
+		| AnswerRequest
+		| RowsRequest
+		| ActivityRequest
+		| CountsRequest,
 ): Promise<Reply> {
 	if (rt.refused || !(await mayLeave($))) return { why: "blocked" };
 	if ((await $.clock.now()) < rt.holdUntil) return { why: "wait" };
@@ -365,6 +376,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 	}
 	const reply = await post($, rt, "hello", helloRequest(list));
 	if (reply.why !== "ok") return reply.why;
+	await heardCounts($, reply.data.countNo === true);
 	const answers = Array.isArray(reply.data.projects) ? reply.data.projects : [];
 	rt.server = new Map(
 		answers
@@ -809,6 +821,36 @@ async function sendActivity($: Api, rt: Runtime): Promise<Reply["why"]> {
 	return why;
 }
 
+// ---------------------------------------------------------------------------------------------------------------- counts
+
+const countsRequest = (batch: string, hours: CountRow[]): CountsRequest => ({
+	v: 1,
+	batch,
+	hours: hours.map(({ hour, model, input, output, cacheRead, cacheWrite }) => ({
+		hour,
+		model,
+		input,
+		output,
+		cacheRead,
+		cacheWrite,
+	})),
+});
+
+async function sendCounts($: Api, rt: Runtime): Promise<Reply["why"]> {
+	if (!(await counting($))) return "ok";
+	await batchCounts($);
+	for (const { key, batch, hours } of await countBatches($)) {
+		const reply = await post($, rt, "counts", countsRequest(batch, hours));
+		if (reply.why !== "ok" && reply.why !== "rejected") return reply.why;
+		if (reply.why === "ok" && reply.data.stop === true) {
+			await heardCounts($, false);
+			return "ok";
+		}
+		await $.store.delete(key);
+	}
+	return "ok";
+}
+
 async function once($: Api, rt: Runtime): Promise<void> {
 	if (rt.refused || !(await mayLeave($))) return;
 	if (!(await claim($, rt.owner))) return later($, rt, BACKOFF_MS[0] as number);
@@ -827,6 +869,13 @@ async function once($: Api, rt: Runtime): Promise<void> {
 		}
 		if (noted === "wait") return later($, rt, 0);
 		if (noted === "refused" || noted === "blocked") return;
+		const sums = await sendCounts($, rt);
+		if (sums === "away") {
+			away = true;
+			return;
+		}
+		if (sums === "wait") return later($, rt, 0);
+		if (sums === "refused" || sums === "blocked") return;
 		const work = await pending($, rt);
 		for (const [index, { localId, file }] of work.entries()) {
 			try {

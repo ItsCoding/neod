@@ -49,6 +49,9 @@ beforeEach(() => {
 		MEMORY_TIMELINE_DEFAULTS,
 	);
 	api.memory.timeline.setSettings.mutate.mockResolvedValue(undefined);
+	api.memory.usage.countNo.query.mockResolvedValue({ on: true });
+	api.memory.usage.setCountNo.mutate.mockResolvedValue(undefined);
+	api.memory.usage.deleteCounts.mutate.mockResolvedValue(undefined);
 });
 
 const card = (name: string) => screen.findByRole("region", { name });
@@ -102,5 +105,46 @@ describe("the settings of timeline and usage", () => {
 		expect(keep.textContent).toContain(
 			"also takes it out of the timeline and out of usage",
 		);
+	});
+
+	test("counting No folders off works at once, then asks about what was counted", async () => {
+		renderMemory("/memory/storage");
+		const user = userEvent.setup();
+		const usage = await card("Usage");
+		const count = await within(usage).findByRole("switch", {
+			name: "Count tokens of folders you answered No",
+		});
+		expect(usage.textContent).toContain(
+			"Sums per hour and model of each computer. No folder, no name, no path, no content. Folders you have not answered send nothing.",
+		);
+		expect((count as HTMLInputElement).checked).toBe(true);
+		await user.click(count);
+		expect(api.memory.usage.setCountNo.mutate).toHaveBeenCalledWith({
+			on: false,
+		});
+		const asked = await screen.findByRole("dialog");
+		expect(asked.textContent).toContain(
+			"Counting has stopped. Delete what was counted?",
+		);
+		await user.click(
+			within(asked).getByRole("button", { name: "Delete the counts" }),
+		);
+		await waitFor(() =>
+			expect(api.memory.usage.deleteCounts.mutate).toHaveBeenCalled(),
+		);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	});
+
+	test("keeping the counts deletes nothing", async () => {
+		renderMemory("/memory/storage");
+		const user = userEvent.setup();
+		const usage = await card("Usage");
+		await user.click(
+			await within(usage).findByRole("switch", {
+				name: "Count tokens of folders you answered No",
+			}),
+		);
+		await user.click(await screen.findByRole("button", { name: "Keep them" }));
+		expect(api.memory.usage.deleteCounts.mutate).not.toHaveBeenCalled();
 	});
 });

@@ -2,6 +2,7 @@
 // registers nothing. No hook here waits for neod or for the owner: Claude Code's work goes on behind all of it.
 
 import { ran, stepped } from "./activity.js";
+import { counted, counting, SAYS, SWITCH, saidCounts } from "./counts.js";
 import type { MemoryAnswer } from "./memory.js";
 import { logFiles } from "./rows.js";
 import {
@@ -272,6 +273,10 @@ async function askProject(
 ): Promise<number> {
 	const project = (await loadProjects($))[localId];
 	if (!project) return 0;
+	const counts = await counting($);
+	const options = ANSWERS.map((a) =>
+		a.answer === "no" && counts ? { ...a, hint: `${a.hint} ${SAYS}` } : a,
+	);
 	const picked = await choose(
 		$,
 		question(
@@ -282,9 +287,9 @@ async function askProject(
 				"Until you answer, neod only knows the folder’s name.",
 				"Work projects may have rules against storing them privately.",
 			],
-			ANSWERS,
+			options,
 		),
-		ANSWERS.map((a) => a.label),
+		options.map((a) => a.label),
 	);
 	if (picked === null || (picked === "esc" && again)) return 0;
 	const answer = picked === "esc" ? "later" : ANSWERS[picked]?.answer;
@@ -319,6 +324,11 @@ async function askProject(
 		$.ui.log(CHANGE);
 	} else if (answer === "no") {
 		$.ui.log("✓ Saved: no. No conversation from this project is sent.");
+		// asked again: the hello after the answer has said whether neod counts
+		if (await counting($)) {
+			$.ui.log(`${SAYS} ${SWITCH}`);
+			await saidCounts($);
+		}
 		$.ui.log(CHANGE);
 	} else {
 		$.ui.log(
@@ -453,6 +463,7 @@ async function boot(
 	tries = 0,
 ): Promise<void> {
 	try {
+		rt.interactive = interactive;
 		// Claude Code may not know yet which data rules apply
 		if (!(await mayLeave($))) {
 			// often a moment at first; where it never says so, a quiet look once a minute
@@ -547,6 +558,7 @@ export function registerMemory(on: On, options: unknown): void {
 		const result = yield* next(e) as AsyncGenerator<unknown, unknown>;
 		try {
 			await stepped($, rt.open, e, result);
+			await counted($, rt.open, rt.interactive, result);
 		} catch {
 			// never anything Claude Code would notice
 		}

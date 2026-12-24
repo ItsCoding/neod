@@ -32,7 +32,8 @@ export type Api = {
 			Record<"delete" | "setAssistant" | "setComputer", M>;
 		timeline: Record<"range" | "place" | "settings", Q> &
 			Record<"noteAdd" | "noteDelete" | "setSettings", M>;
-		usage: Record<"limits" | "spend" | "days", Q>;
+		usage: Record<"limits" | "spend" | "days" | "countNo", Q> &
+			Record<"setCountNo" | "deleteCounts", M>;
 		github: Record<"status", Q> &
 			Record<"setOn" | "setKey" | "removeKey" | "checkNow", M>;
 		storage: Record<"get" | "keepSize" | "deleteSize", Q> &
@@ -79,7 +80,14 @@ export const makeApi = (): Api => ({
 			noteDelete: mutate(),
 			setSettings: mutate(),
 		},
-		usage: { limits: query(), spend: query(), days: query() },
+		usage: {
+			limits: query(),
+			spend: query(),
+			days: query(),
+			countNo: query(),
+			setCountNo: mutate(),
+			deleteCounts: mutate(),
+		},
 		github: {
 			status: query(),
 			setOn: mutate(),

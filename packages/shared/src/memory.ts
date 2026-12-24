@@ -297,6 +297,8 @@ const HelloProject = z.strictObject({
 
 export const HelloReply = z.strictObject({
 	projects: z.array(HelloProject).max(MEMORY_FOLDERS_MAX),
+	/** neod counts the tokens of folders answered No from this computer; absent: it does not. */
+	countNo: z.boolean().optional(),
 });
 export type HelloReply = z.infer<typeof HelloReply>;
 

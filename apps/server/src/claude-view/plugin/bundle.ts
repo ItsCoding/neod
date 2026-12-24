@@ -35,6 +35,7 @@ export const SHARED_COPIES = [
 const MEMORY_FILES = [
 	"activity.ts",
 	"ask.ts",
+	"counts.ts",
 	"memory.ts",
 	...SHARED_COPIES,
 	"rows.ts",

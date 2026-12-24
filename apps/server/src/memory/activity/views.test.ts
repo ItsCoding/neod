@@ -348,6 +348,34 @@ describe("spend", () => {
 	});
 });
 
+describe("folders answered No", () => {
+	const count = (model: string, tokens: number) =>
+		db.$client
+			.prepare(
+				"insert into memory_count (device_id, hour, model, input, output, cache_read, cache_write) values ('laptop', ?, ?, ?, 0, 0, 0)",
+			)
+			.run(NOW - (NOW % HOUR) - HOUR, model, tokens);
+	const spend = () =>
+		MemorySpend.parse(views.spend({ period: "week", by: "project" }));
+
+	test("their part of a limit is estimated at the model's cost per token", () => {
+		send([usage(NOW - 2 * HOUR, { costTotal: 3 }), limit(40)]);
+		// half as many tokens as the request that cost 3
+		count("claude-opus-5-6", 575);
+		const [known, unnamed] = spend().rows;
+		expect(known).toMatchObject({ key: "p1", costUsd: 3 });
+		expect(known?.limitPart).toBeCloseTo((40 * 3) / 4.5);
+		expect(unnamed).toMatchObject({ key: null, tokens: 575, costUsd: null });
+		expect(unnamed?.limitPart).toBeCloseTo((40 * 1.5) / 4.5);
+	});
+
+	test("with a model nothing was paid for, no part is shown at all", () => {
+		send([usage(NOW - 2 * HOUR, { costTotal: 3 }), limit(40)]);
+		count("claude-haiku-5-5", 575);
+		expect(spend().rows.map((row) => row.limitPart)).toEqual([null, null]);
+	});
+});
+
 describe("days", () => {
 	test("tokens by the hour, and a day nobody reported is not zero", () => {
 		send([usage(NOW - 3 * DAY), usage(NOW - 3 * DAY + 1)]);
