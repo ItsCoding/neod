@@ -12,6 +12,7 @@ import {
 	TITLE_COLUMN,
 } from "@neo/shared";
 import {
+	type FocusEvent,
 	type KeyboardEvent,
 	type ReactNode,
 	useCallback,
@@ -722,7 +723,18 @@ export function DatabasePage({
 		open({ entry: entryId, column: TITLE_COLUMN });
 	};
 
+	/** Whether the text of an entry's page had the keyboard last: its undo is then the one that is meant. */
+	const inText = useRef(false);
+	const onFocus = (event: FocusEvent) => {
+		const target = event.target as HTMLElement;
+		// The panel itself takes the keyboard when empty space of it is clicked: nobody went anywhere.
+		if (target !== panelRef.current)
+			inText.current = !!target.closest("[data-slate-editor]");
+	};
+
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+		// The text answers the key itself, from wherever it is (editor/undo-stays-outside.ts).
+		if (event.target === panelRef.current && inText.current) return;
 		if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
 		// A text field has its own undo.
 		const target = event.target as HTMLElement;
@@ -953,6 +965,7 @@ export function DatabasePage({
 		// biome-ignore lint/a11y/noStaticElementInteractions: undo and redo from anywhere inside the database
 		<div
 			className={place ? "db is-block" : "db"}
+			onFocus={onFocus}
 			onKeyDown={onKeyDown}
 			ref={root}
 			tabIndex={-1}
