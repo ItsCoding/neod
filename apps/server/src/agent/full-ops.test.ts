@@ -33,7 +33,7 @@ describe("the owner's switch for the limit on Compose, on a second server", () =
 		neoEnvFile.NEO_COMPOSE_WALL = "off";
 		await createFullOps("1.0.0");
 		const built = vi.mocked(createAgentOps).mock.calls.at(-1)?.[0];
-		expect(built?.stacks?.env.NEO_COMPOSE_WALL).toBe("off");
+		expect(built?.stacks?.env?.NEO_COMPOSE_WALL).toBe("off");
 		expect(await built?.docker?.wall?.()).toEqual({ on: false, why: "off" });
 		delete neoEnvFile.NEO_COMPOSE_WALL;
 		await createFullOps("1.0.0");
