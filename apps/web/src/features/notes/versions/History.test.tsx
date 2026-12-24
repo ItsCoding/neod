@@ -372,6 +372,38 @@ describe("keeping and restoring", () => {
 		expect(panel().textContent).not.toContain("neod keeps one while you edit");
 	});
 
+	it("copies a version with its pictures, for other programs", async () => {
+		const url = "/api/notes/files/abcdefghij12";
+		const fetched = vi.spyOn(globalThis, "fetch").mockImplementation(
+			async () =>
+				({
+					ok: true,
+					headers: new Headers(),
+					blob: async () => new Blob(["png"], { type: "image/png" }),
+				}) as unknown as Response,
+		);
+		const data: Record<string, string> = {};
+		document.execCommand = vi.fn(() => {
+			const event = new Event("copy", { bubbles: true, cancelable: true });
+			const setData = (type: string, value: string) => {
+				data[type] = value;
+			};
+			Object.assign(event, { clipboardData: { setData } });
+			document.body.dispatchEvent(event);
+			return true;
+		});
+		const picture = { type: "img", url, children: [{ text: "" }] };
+		mount([version("new", { content: [p("see"), picture] })]);
+		await openHistory();
+		await waitFor(() => expect(fetched).toHaveBeenCalledWith(url));
+		await waitFor(async () => {
+			await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+			expect(data["text/html"]).toContain('src="data:image/png');
+		});
+		expect(data["text/plain"]).toBe("see\n[Image: picture]");
+		fetched.mockRestore();
+	});
+
 	it("restores after a question, and undoes it from the message", async () => {
 		const u = user();
 		mount();

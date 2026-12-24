@@ -246,6 +246,44 @@ describe("copying", () => {
 		expect(data["text/html"]).toContain("data-slate-fragment=");
 	});
 
+	it("copies the part that is selected with its pictures, for other programs", async () => {
+		const data = clipboard();
+		vi.spyOn(globalThis, "fetch").mockImplementation(
+			async () =>
+				({
+					ok: true,
+					headers: new Headers(),
+					blob: async () => new Blob(["png"], { type: "image/png" }),
+				}) as unknown as Response,
+		);
+		mount([
+			p("Before"),
+			{
+				type: "img",
+				url: "/api/notes/files/abcdefghij12",
+				children: [{ text: "" }],
+			},
+			p("After the picture"),
+		]);
+		await waitFor(() => expect(editable().textContent).toContain("After"));
+		const strings = [...editable().querySelectorAll("[data-slate-string]")];
+		const range = document.createRange();
+		range.setStart(strings[0]?.firstChild as Node, 0);
+		range.setEnd(strings.at(-1)?.firstChild as Node, 5);
+		window.getSelection()?.removeAllRanges();
+		window.getSelection()?.addRange(range);
+		fireEvent(document, new Event("selectionchange"));
+		await screen.findByRole("button", { name: "Copy this part" });
+		await waitFor(() => expect(fetch).toHaveBeenCalled());
+		// Pressed again until the bytes are there.
+		await waitFor(async () => {
+			await userEvent.click(
+				screen.getByRole("button", { name: "Copy this part" }),
+			);
+			expect(data["text/html"]).toContain('src="data:image/png');
+		});
+	});
+
 	it("copies the part that is selected", async () => {
 		const data = clipboard();
 		mount([p("Dig in compost"), p("Fix the fence")]);

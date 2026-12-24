@@ -29,6 +29,7 @@ import {
 	versionWhen,
 	versionWhenInText,
 } from "./model";
+import { useVersionPictures } from "./use-version-pictures";
 import { LazyVersionPage } from "./VersionPageLazy";
 import "./versions.css";
 
@@ -396,6 +397,7 @@ function VersionBar({
 	const queryClient = useQueryClient();
 	const [asking, setAsking] = useState<"restore" | "keep" | null>(null);
 	const when = versionWhen(info.at, now);
+	const picture = useVersionPictures(version?.content);
 	const mayChange = !trashed && !readOnly;
 	const reread = () =>
 		queryClient.invalidateQueries({ queryKey: versionKeys.all });
@@ -458,9 +460,17 @@ function VersionBar({
 		const view = document.querySelector<HTMLElement>(
 			'.nt-version-page[data-changes="false"] [data-slate-editor]',
 		);
-		void copyContent(version.content, view?.innerHTML).then((done) =>
+		let leftOut = "";
+		void copyContent(version.content, view?.innerHTML, undefined, {
+			of: picture,
+			leftOut: (message) => {
+				leftOut = message;
+			},
+		}).then((done) =>
 			done
-				? toast("Version copied", { kind: "success" })
+				? toast(leftOut || "Version copied", {
+						kind: leftOut ? "info" : "success",
+					})
 				: toast("The browser did not allow copying", { kind: "error" }),
 		);
 	};

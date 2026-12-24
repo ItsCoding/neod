@@ -21,6 +21,7 @@ import { TooltipProvider } from "../editor/ui/tooltip";
 import { copyContent } from "./copy";
 import { DiffKit } from "./diff-kit";
 import { pageBlocks, withFreshIds } from "./model";
+import { useVersionPictures } from "./use-version-pictures";
 import "../editor/editor.css";
 
 export type VersionPageProps = {
@@ -183,6 +184,7 @@ function CopyPart() {
 	const [part, setPart] = useState<{ top: number; left: number } | null>(null);
 	const box = useRef<HTMLDivElement>(null);
 	const editor = useEditorRef();
+	const picture = useVersionPictures(editor.children);
 
 	useEffect(() => {
 		const look = () => {
@@ -222,13 +224,20 @@ function CopyPart() {
 		if (!range) return;
 		const html = document.createElement("div");
 		html.append(selection.getRangeAt(0).cloneContents());
+		let leftOut = "";
 		const done = await copyContent(
 			editor.api.fragment(range),
 			html.innerHTML,
 			selection.toString(),
+			{
+				of: picture,
+				leftOut: (message) => {
+					leftOut = message;
+				},
+			},
 		);
-		toast(done ? "Copied" : "The browser did not allow copying", {
-			kind: done ? "success" : "error",
+		toast(done ? leftOut || "Copied" : "The browser did not allow copying", {
+			kind: done ? (leftOut ? "info" : "success") : "error",
 		});
 	};
 
