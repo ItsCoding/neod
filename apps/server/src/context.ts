@@ -43,6 +43,7 @@ import type { ServiceGrants } from "./desktop/grants.js";
 import type { DesktopServices } from "./desktop/service.js";
 import type { WallpaperStore } from "./desktop/wallpaper.js";
 import type { DiskAttention } from "./disk/attention.js";
+import type { DriveHealthService } from "./disk/health/service.js";
 import type { DiskOwners } from "./disk/owners.js";
 import type { DiskService } from "./disk/service.js";
 import type { DiskStore } from "./disk/store.js";
@@ -295,6 +296,8 @@ export interface AppServices {
 	historyRuns?: LatestOnly;
 	/** The Disk app: file systems, the scan job and its nightly schedule, the stored scans. */
 	disk?: DiskParts;
+	/** The health of the drives of every box (`disk.health`). */
+	driveHealth?: DriveHealthService;
 	/** neo Drop: the history, the devices, the uploads and the Drop folder. Always present in the app; tests may leave it out. */
 	drop?: DropParts;
 	/** TV versions for Jellyfin stacks: the scan, the queue and the moves; present with Docker. */

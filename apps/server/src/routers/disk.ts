@@ -33,6 +33,7 @@ import { checkTypedName, driveActions } from "../disk/drive-actions.js";
 import { listDrives } from "../disk/drives.js";
 import type { DiskScanRow } from "../disk/store.js";
 import { authedProcedure, criticalStep, router } from "../trpc.js";
+import { driveHealthRouter } from "./disk-health.js";
 
 const diskOf = (ctx: Context) => {
 	const disk = ctx.services.disk;
@@ -106,6 +107,9 @@ const scanOf = (ctx: Context, id: number) => {
  * scan write an audit row. Nothing here changes a file: the app looks, and the answers carry names and sizes only.
  */
 export const diskRouter = router({
+	/** `disk.health.*`: the health of the drives. */
+	health: driveHealthRouter,
+
 	/** The local file systems and mounted NAS shares with their space. */
 	filesystems: authedProcedure
 		.output(z.array(Filesystem))

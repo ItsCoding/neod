@@ -163,6 +163,7 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
+import { createDriveHealth } from "./disk/health/wire.js";
 import { createDisk } from "./disk/wiring.js";
 import { Dns } from "./dns/service.js";
 import { imageProjectFiles } from "./docker/image-projects/files.js";
@@ -3107,6 +3108,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Scans a stopped neo left running are over before the job service settles its own rows.
 	app.addHook("onReady", async () => disk.start());
 	app.addHook("onClose", async () => disk.stop());
+	// The health of the drives (Disk > Drives), of this box and of the boxes. Always on, like the Disk app.
+	const driveHealth =
+		deps.services?.driveHealth ??
+		createDriveHealth({
+			db: deps.db,
+			local: deps.host.helper,
+			boxes,
+			clock: deps.clock,
+			serverName: () => new LookStore(deps.db).local().name ?? hostname(),
+			// the mock host (development, end-to-end specs) does not make anyone wait three minutes
+			...(process.env.NEO_HOST === "mock" ? { firstAfterMs: 2000 } : {}),
+			onError: (what, error) => failed(what)(error),
+		});
+	attentionSources.push(() => driveHealth.attention());
+	app.addHook("onReady", async () => driveHealth.start());
+	app.addHook("onClose", async () => driveHealth.stop());
 	// neo Drop: the history, devices, uploads and the Drop folder. Always on (a NAS target needs the storage service).
 	const drop = createDrop({
 		db: deps.db,
@@ -3339,6 +3356,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		activity: activityService,
 		processOverview,
 		disk: disk.parts,
+		driveHealth,
 		drop,
 		media: deps.services?.media ?? mediaWiring?.service,
 		netflows: netflowsService,
