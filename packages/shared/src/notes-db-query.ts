@@ -30,7 +30,7 @@ const DAY = 86_400_000;
 const QUARTER = 900_000;
 
 /** The number of the calendar day (from 1970-01-01) an instant is on in a time zone. */
-function dayCounter(timeZone: string): (at: number) => number {
+export function dayCounter(timeZone: string): (at: number) => number {
 	const format = (zone: string) =>
 		new Intl.DateTimeFormat("en-US", {
 			timeZone: zone,
@@ -74,9 +74,10 @@ function dayCounter(timeZone: string): (at: number) => number {
 	};
 }
 
-const plainDay = (day: string): number => Date.parse(`${day}T00:00:00Z`) / DAY;
+export const plainDay = (day: string): number =>
+	Date.parse(`${day}T00:00:00Z`) / DAY;
 
-interface Span {
+export interface DbSpan {
 	/** Day numbers. */
 	first: number;
 	last: number;
@@ -86,7 +87,10 @@ interface Span {
 	end: number;
 }
 
-function spanOf(value: unknown, dayOf: (at: number) => number): Span | null {
+export function spanOf(
+	value: unknown,
+	dayOf: (at: number) => number,
+): DbSpan | null {
 	const date = asDate(value);
 	if (!date) return null;
 	if (!date.time) {
@@ -295,7 +299,7 @@ function datePredicate(
 ): Predicate | null {
 	const today = dayOf(ctx.now);
 	const span =
-		(check: (s: Span) => boolean): Predicate =>
+		(check: (s: DbSpan) => boolean): Predicate =>
 		(e) => {
 			const s = spanOf(rawValue(e, column), dayOf);
 			return s !== null && check(s);
@@ -596,6 +600,24 @@ export function groupEntries(
 	const shown =
 		column.type === "date" ? list.filter((g) => g.entries.length) : list;
 	return empty.entries.length ? [...shown, empty] : shown;
+}
+
+/**
+ * The groups as a board shows them: by a choice column, the cards without a choice come first, and that group is there
+ * also when it is empty, to drop a card into. A tick column has no such group.
+ */
+export function boardGroups(
+	schema: DbSchema,
+	groups: readonly DbGroup[],
+	ref: string,
+): DbGroup[] {
+	const type = refColumn(schema, ref)?.type;
+	if (type !== "choice" && type !== "choices") return [...groups];
+	const empty = groups.find((g) => g.key === null);
+	return [
+		empty ?? { key: null, label: "", entries: [] },
+		...groups.filter((g) => g !== empty),
+	];
 }
 
 /**

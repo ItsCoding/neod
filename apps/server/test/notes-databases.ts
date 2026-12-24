@@ -45,7 +45,7 @@ export const entry = (title: string, more: Partial<DbEntry> = {}): DbEntry => ({
 	...more,
 });
 
-export async function setup() {
+export async function setup({ timeZone = "UTC" } = {}) {
 	const db = openDb(":memory:");
 	runMigrations(db);
 	const app = await startApp(db);
@@ -79,6 +79,7 @@ export async function setup() {
 			store: app.store,
 			events: app.service.events,
 			versions,
+			timeZone,
 		});
 		cleanup.push(() => databases.stop());
 		const router = appRouter.createCaller({

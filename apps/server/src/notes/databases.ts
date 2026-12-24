@@ -2,15 +2,18 @@ import { randomInt } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	applyAll,
+	boardGroups,
 	type DbCommand,
 	type DbContext,
 	type DbEntry,
 	type DbSchema,
 	type DbState,
 	type DbStats,
+	dayOfInstant,
 	dbState,
 	entriesNeeded,
 	entryBytes,
+	groupDue,
 	groupEntries,
 	type JsonValue,
 	NeoError,
@@ -33,6 +36,8 @@ import {
 	type NotesDbVersionContent,
 	type NotesDbVersionReason,
 	notesDbTemplate,
+	pageOfGroups,
+	pageOfList,
 	parseDbCommands,
 	planTypeChange,
 	queryEntries,
@@ -248,8 +253,12 @@ export function createNoteDatabases(deps: {
 	/** Its settings say how often the columns are kept, and for how long. */
 	versions?: Pick<NoteVersions, "settings">;
 	onError?: (what: string, error: unknown) => void;
+	/** The server's zone: it says which day is today, the same for lists, calendar and Today. */
+	timeZone?: string;
 }): NoteDatabases {
 	const { db, clock, store, events } = deps;
+	const timeZone =
+		deps.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 	const settingsOf = deps.versions ?? createNoteVersions({ db, clock });
 	const changeLists = createDbChanges({ db, clock });
 	const kept = createDbVersions({
@@ -1064,10 +1073,16 @@ export function createNoteDatabases(deps: {
 					? undefined
 					: (schema.views.find((v) => v.id === input.view) ??
 						fail("CONFLICT", "This view was deleted."));
+			const groupBy =
+				input.group ?? (view?.kind === "todo" ? "due" : view?.groupBy);
+			/** A to-do list counts its days where the server is. */
+			const zone = groupBy === "due" ? timeZone : input.timeZone;
+			const now = clock();
+			const today = dayOfInstant(now, zone);
 			let titles: Map<string, string> | undefined;
 			const context: DbContext = {
-				timeZone: input.timeZone,
-				now: clock(),
+				timeZone: zone,
+				now,
 				pageTitle: (pageId) => {
 					titles ??= new Map(
 						(
@@ -1099,25 +1114,49 @@ export function createNoteDatabases(deps: {
 				const sum = sumColumn(schema, matching, column, fn);
 				if (sum !== null) sums[column] = sum;
 			}
-			const groupBy = input.group ?? view?.groupBy;
-			let groups = groupBy
-				? groupEntries(schema, matching, groupBy, context)
-				: undefined;
+			let groups =
+				groupBy === "due"
+					? groupDue(schema, matching, { timeZone: zone, now, today })
+					: groupBy
+						? groupEntries(schema, matching, groupBy, context)
+						: undefined;
+			if (groups && groupBy && view?.kind === "board")
+				groups = boardGroups(schema, groups, groupBy);
 			if (groups && view?.hideEmptyGroups)
 				groups = groups.filter((g) => g.entries.length > 0);
+			const limit = input.limit ?? 100;
+			const answer = {
+				rev: loaded.rev,
+				total: matching.length,
+				sums,
+				...(groupBy === "due" ? { day: today, timeZone: zone } : {}),
+			};
+			if (
+				groups &&
+				(input.perGroup !== undefined || input.groupKey !== undefined)
+			)
+				return {
+					...answer,
+					next: null,
+					...pageOfGroups(groups, {
+						limit,
+						...(input.cursor ? { cursor: input.cursor } : {}),
+						...(input.perGroup === undefined
+							? {}
+							: { perGroup: input.perGroup }),
+						...(input.groupKey === undefined
+							? {}
+							: { groupKey: input.groupKey }),
+					}),
+				};
 			const list = groups
 				? groups.flatMap((g, i) =>
 						g.entries.map((entry) => ({ entry, key: `${i}:${entry.id}` })),
 					)
 				: matching.map((entry) => ({ entry, key: entry.id }));
-			const from = input.cursor ? startAfter(input.cursor, list) : 0;
-			const to = Math.min(from + (input.limit ?? 100), list.length);
 			return {
-				rev: loaded.rev,
-				entries: list.slice(from, to).map((item) => item.entry),
-				total: matching.length,
-				next: to < list.length ? cursorAt(to, list) : null,
-				sums,
+				...answer,
+				...pageOfList(list, input.cursor, limit),
 				...(groups
 					? {
 							groups: groups.map((g) => ({
@@ -1211,43 +1250,4 @@ function newestDeletion(
 ): number {
 	const by = (b.deletedAt ?? 0) - (a.deletedAt ?? 0);
 	return by || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-}
-
-/**
- * A cursor names the last few entries of the page before and where the next one began: an entry that was added, deleted or
- * moved between two pages then neither hides one nor shows one twice.
- */
-const ANCHORS = 3;
-
-function cursorAt(start: number, list: readonly { key: string }[]): string {
-	const last = list.slice(Math.max(0, start - ANCHORS), start);
-	return [start, ...last.map((item) => item.key)].join(",");
-}
-
-function startAfter(cursor: string, list: readonly { key: string }[]): number {
-	const [first, ...anchors] = cursor.split(",");
-	const start = Number(first);
-	if (!Number.isInteger(start) || start < 0)
-		return fail("INVALID", "Bad cursor");
-	const wanted = new Set(anchors);
-	const at = new Map<string, number>();
-	for (const [i, item] of list.entries())
-		if (wanted.has(item.key)) at.set(item.key, i);
-	const found = anchors.flatMap((key, i) => {
-		const now = at.get(key);
-		return now === undefined
-			? []
-			: [{ now, moved: now - (start - anchors.length + i) }];
-	});
-	if (found.length === 0) return Math.min(start, list.length);
-	// How far the entries there have moved: the middle one of three, of two the smaller one. An anchor that moved much
-	// further than that was moved itself and says nothing.
-	const shifts = found.map((f) => f.moved).sort((a, b) => a - b);
-	const usual = (
-		shifts.length === 3
-			? shifts[1]
-			: shifts.sort((a, b) => Math.abs(a) - Math.abs(b))[0]
-	) as number;
-	const last = found.filter((f) => Math.abs(f.moved - usual) <= 1).at(-1);
-	return (last as { now: number }).now + 1;
 }
