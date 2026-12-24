@@ -28,7 +28,15 @@ const IDENTITY = [
 	"X-Forwarded-Groups",
 	"X-Webauth-User",
 	"X-Neo-Jwt-Assertion",
+	"X-Remote-User",
+	"X-Auth-Request-User",
+	"X-Authentik-Username",
+	"X-Webauth-Email",
+	"Tailscale-User-Login",
+	"X-Authenticated-User",
 ];
+/** Names an app may take the request's address from: gone before an app, not before the panel. */
+const ADDRESS = ["X-Original-URL", "X-Rewrite-URL"];
 const CF_ACCESS = [
 	"Cf-Access-Authenticated-User-Email",
 	"Cf-Access-Jwt-Assertion",
@@ -47,7 +55,7 @@ const oddCase = (name: string) =>
 	[...name].map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join("");
 
 /** The header lines a visitor sends: each spelling four times, so every name arrives more than once. */
-const FORGED: string[] = [...IDENTITY, ...CF_ACCESS]
+const FORGED: string[] = [...IDENTITY, ...ADDRESS, ...CF_ACCESS]
 	.flatMap(spellings)
 	.flatMap((name) => [
 		name,
@@ -116,6 +124,8 @@ const config = () =>
 		adminSocket: `unix/${DIR}/admin.sock|0660`,
 		storageRoot: `${DIR}/data`,
 		svcAuthSocket: `${DIR}/auth.sock`,
+		// with sign-in to apps: the private listener takes large headers
+		appLogin: { socket: `${DIR}/signin.sock` },
 		tunnel: {
 			port: TUNNEL_PORT,
 			ingressPort: APP_PORT,
@@ -208,6 +218,8 @@ const tunnel = (host: string) =>
 const forbidden = new Set(IDENTITY.map((n) => n.toLowerCase()));
 const identityIn = (lines: string[]) =>
 	lines.filter((l) => forbidden.has(read(l)));
+const addressIn = (lines: string[]) =>
+	lines.filter((l) => ADDRESS.some((n) => n.toLowerCase() === read(l)));
 const cloudflareIn = (lines: string[]) =>
 	lines.filter((l) => read(l).startsWith("cf-access-"));
 const has = (lines: string[], name: string) =>
@@ -287,6 +299,7 @@ describe.skipIf(skipRealHost)(
 					expect(cloudflareIn(lines)).toEqual([]);
 					expect(cookiesIn(lines)).toEqual(["keep=1", "XCF_Authorization=2"]);
 					expect(neoIn(lines)).toEqual(["X-Neo-Listener: internal"]);
+					expect(addressIn(lines)).toEqual([]);
 				});
 
 		it("neod's own listener is not asked with them either", () => {
@@ -296,7 +309,10 @@ describe.skipIf(skipRealHost)(
 			expect(has(asked, "X-Harmless")).toBe(true);
 			expect(identityIn(asked)).toEqual([]);
 			expect(cloudflareIn(asked)).toEqual([]);
-			expect(neoIn(asked)).toEqual(["X-Neo-Listener: svc-auth"]);
+			expect(neoIn(asked)).toEqual([
+				"X-Neo-Listener: svc-auth",
+				"X-Neo-Uri: /",
+			]);
 		});
 
 		it("the panel gets what its page sends and no identity", () => {
