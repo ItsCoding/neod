@@ -489,6 +489,17 @@ describe("a layer that was left behind on box 2", () => {
 		]);
 	});
 
+	test("a long reason from the box does not push out that the backup was not kept", async () => {
+		s = await streamRig();
+		vi.spyOn(s.th.box.vm, "endBackupSnapshot").mockRejectedValue(
+			new NeoError("INVALID", "block job failed ".repeat(50)),
+		);
+		const made = await s.backup();
+		expect(made.state).toBe("failed");
+		expect(made.message).toContain("This backup was not kept.");
+		expect(made.message).toContain("block job failed");
+	});
+
 	test("a merge that needs the owner at the end of a run: no backup, and the run points to Home", async () => {
 		s = await streamRig();
 		vi.spyOn(s.th.box.vm, "endBackupSnapshot").mockRejectedValue(

@@ -37,6 +37,7 @@ export interface BackupLayer {
 const reason = (error: unknown): string =>
 	error instanceof Error ? error.message : "unknown error";
 
+// a job's message is cut at 500 characters: where the words of an error follow, this stands before them
 const NOT_KEPT =
 	"This backup was not kept. The next one starts from the beginning";
 
@@ -104,7 +105,7 @@ export function localLayer(
 					// commands for the owner would be cut in a job's message: Home has room for them, and shows the refusal
 					mergeFailure instanceof OwnerStep
 						? `The backup was read, but the machine's disks could not be merged. Home says why and what to do. ${NOT_KEPT}`
-						: `The backup was read, but merging the machine's disks failed: ${reason(mergeFailure)}. neod tries again within the hour. ${NOT_KEPT}`,
+						: `${NOT_KEPT}. The backup was read, but merging the machine's disks failed: ${reason(mergeFailure)}. neod tries again within the hour`,
 				);
 		},
 	};
@@ -140,8 +141,8 @@ function refusalOf(
 			"UNAVAILABLE",
 			// a unit that is gone: its words already say that neod merges later (`UNIT_GONE` of the layer operations)
 			message.endsWith("neod merges them later")
-				? `On ${box}: ${message}. ${NOT_KEPT}`
-				: `Merging the machine's disks on ${box} failed: ${message}. neod tries again within the hour. ${NOT_KEPT}`,
+				? `${NOT_KEPT}. On ${box}: ${message}`
+				: `${NOT_KEPT}. Merging the machine's disks on ${box} failed: ${message}. neod tries again within the hour`,
 		);
 	}
 	if (end.cause === "lease")
@@ -149,13 +150,13 @@ function refusalOf(
 			"UNAVAILABLE",
 			// the words of the unit say when it was the 48 hours; else its lease ran out
 			message
-				? `On ${box}: ${message}. ${NOT_KEPT}`
+				? `${NOT_KEPT}. On ${box}: ${message}`
 				: `The connection to ${box} was gone for more than 5 minutes, so ${box} put its disk back together by itself. ${NOT_KEPT}`,
 		);
 	if (end.cause === "room")
 		return new NeoError(
 			"CONFLICT",
-			`On ${box}: ${message}; neod stopped the backup and ${box} merged the machine's disks again. ${NOT_KEPT}. Free up space on ${box}, or back it up while it is shut down`,
+			`${NOT_KEPT}. On ${box}: ${message}; neod stopped the backup and ${box} merged the machine's disks again. Free up space on ${box}, or back it up while it is shut down`,
 		);
 	if (end.cause === "stopped")
 		return new NeoError(

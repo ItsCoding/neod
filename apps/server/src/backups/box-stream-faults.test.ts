@@ -17,7 +17,7 @@ afterEach(async () => {
 const lost = () => new NeoError("UNAVAILABLE", "the box went away");
 const NEXT = "This backup was not kept. The next one starts from the beginning";
 const UNREACHED = `neod could not reach box 2 to merge the machine's disks; box 2 puts them back together by itself after 5 minutes without word from neod. If box 2 was restarted or lost power, neod does it when box 2 is connected again. ${NEXT}`;
-const UNIT_GONE = `On box 2: The unit that held the layer stopped before the disks were merged. neod merges them later. ${NEXT}`;
+const UNIT_GONE = `${NEXT}. On box 2: The unit that held the layer stopped before the disks were merged. neod merges them later`;
 const STOPPED = `box 2 stopped the unit that held the machine's layer (was it restarted or updated?), and merged the disks by itself. ${NEXT}`;
 const LEASE = `The connection to box 2 was gone for more than 5 minutes, so box 2 put its disk back together by itself. ${NEXT}`;
 
@@ -387,7 +387,7 @@ describe("box 2 merges by itself while every byte still arrives", () => {
 		if (sentence) expect(made.message).toBe(sentence);
 		else
 			expect(made.message).toMatch(
-				/^On box 2: The disk that holds the VM pool got too full .*; neod stopped the backup and box 2 merged the machine's disks again\. This backup was not kept\. The next one starts from the beginning\. Free up space on box 2, or back it up while it is shut down$/,
+				/^This backup was not kept\. The next one starts from the beginning\. On box 2: The disk that holds the VM pool got too full .*; neod stopped the backup and box 2 merged the machine's disks again\. Free up space on box 2, or back it up while it is shut down$/,
 			);
 		expect(await s.left()).toBe(0);
 		see();

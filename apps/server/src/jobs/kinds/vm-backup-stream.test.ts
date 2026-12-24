@@ -327,7 +327,7 @@ describe("a running machine", () => {
 		const { view } = await run(WIN);
 		expect(view.state).toBe("failed");
 		expect(view.message).toBe(
-			"The backup was read, but merging the machine's disks failed: block job failed. neod tries again within the hour. This backup was not kept. The next one starts from the beginning",
+			"This backup was not kept. The next one starts from the beginning. The backup was read, but merging the machine's disks failed: block job failed. neod tries again within the hour",
 		);
 		expect(partsOfRepo()).toHaveLength(2);
 		expect(heads()).toEqual([]);
@@ -355,8 +355,19 @@ describe("a running machine", () => {
 		);
 		const { view } = await run(WIN);
 		expect(view.message).toBe(
-			"The backup was read, but merging the machine's disks failed: cannot acquire state change lock. neod tries again within the hour. This backup was not kept. The next one starts from the beginning",
+			"This backup was not kept. The next one starts from the beginning. The backup was read, but merging the machine's disks failed: cannot acquire state change lock. neod tries again within the hour",
 		);
+	});
+
+	// a job's message is cut at 500 characters: what became of the backup stands before the reason
+	test("a long reason does not push out that the backup was not kept", async () => {
+		await twoDisks();
+		vi.spyOn(rig.vm, "endBackupSnapshot").mockRejectedValue(
+			new Error("block job failed ".repeat(50)),
+		);
+		const { view } = await run(WIN);
+		expect(view.message).toContain("This backup was not kept.");
+		expect(view.message).toContain("block job failed");
 	});
 
 	test("a snapshot whose answer never came is ended like any other", async () => {
