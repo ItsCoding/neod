@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { request } from "node:http";
@@ -70,6 +71,7 @@ async function start(
 	features: string[],
 	beforeApp?: () => void,
 	probe: () => Promise<CertProbe | null> = async () => null,
+	hostname?: () => string | null,
 ) {
 	db.insert(setting)
 		.values({
@@ -135,6 +137,7 @@ async function start(
 		},
 		desktop: { svcAuth: { socket: check } },
 		appLogin: { socket: signIn },
+		signIn: { apiSocket: join(dir, "signin.sock"), hostname },
 	});
 	await app.ready();
 }
@@ -662,3 +665,40 @@ function listedGuest() {
 		db.select().from(appPerson).where(eq(appPerson.id, id)).get()?.state;
 	return { file, state, listed };
 }
+
+describe("the socket for the public sign-in", () => {
+	const api = () => join(dir, "signin.sock");
+	const config = () => via(api(), "/config", {});
+	const startNamed = (features: string[]) =>
+		start(features, undefined, undefined, () => "signin.example.test");
+
+	test("with the feature off no socket is made", async () => {
+		await startNamed(["home", "gateway", "app-login"]);
+		expect(existsSync(api())).toBe(false);
+	});
+
+	test("without app-login there is none either", async () => {
+		await start(["home", "gateway", "app-login.provider"]);
+		expect(existsSync(api())).toBe(false);
+	});
+
+	test("with the feature it listens, and has nothing to say before a name is published", async () => {
+		await start(["home", "gateway", "app-login", "app-login.provider"]);
+		expect(statSync(api()).mode & 0o777).toBe(0o660);
+		expect((await config()).status).toBe(404);
+	});
+
+	test("with a name it gives the configuration, the gateway's base domain as the passkey domain", async () => {
+		await startNamed(["home", "gateway", "app-login", "app-login.provider"]);
+		const answer = await config();
+		expect(answer.status).toBe(200);
+		expect(JSON.parse(answer.body)).toMatchObject({
+			hostname: "signin.example.test",
+			rpId: "example.test",
+			clients: [],
+		});
+		await app?.close();
+		app = undefined;
+		await expect(config()).rejects.toThrow();
+	});
+});

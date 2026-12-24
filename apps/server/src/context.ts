@@ -445,6 +445,13 @@ export interface AppDeps {
 	gateway?: GatewayOptions;
 	/** `NEO_APP_LOGIN_SOCKET`: the socket of the sign-in host (feature `app-login`); without it none is started. */
 	appLogin?: { socket: string };
+	/** Sign in from outside (`app-login.provider`). */
+	signIn?: {
+		/** The socket neo-signin-public asks; without one nothing listens. */
+		apiSocket?: string;
+		/** The public name the sign-in is published under; null or absent: none yet, and the public part serves nothing. */
+		hostname?: () => string | null;
+	};
 	/** The Desktop view: the service-auth listener Caddy asks for every request of a desktop-only app, and test seams. */
 	desktop?: {
 		/** `NEO_SVC_AUTH_SOCKET`; without it no listener is started (tests call the service directly). */

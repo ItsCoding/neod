@@ -76,6 +76,10 @@ import { storedClient } from "./app-login/clients.js";
 import { applyGone, goneFileOf } from "./app-login/gone.js";
 import { createGuestSessions } from "./app-login/guest-sessions.js";
 import { createPassKeys } from "./app-login/keys.js";
+import { createOidcClients } from "./app-login/public/clients.js";
+import { createSignInDoor } from "./app-login/public/internal-api.js";
+import { createProviderKeys } from "./app-login/public/keys.js";
+import { createRecords } from "./app-login/public/records.js";
 import { publicRouteIdAt } from "./app-login/public-names.js";
 import { createAppLogin } from "./app-login/wiring.js";
 import { startIdleSweep } from "./apps/idle.js";
@@ -91,6 +95,7 @@ import { readAssistantSettings } from "./assistant/settings.js";
 import { createUsage } from "./assistant/usage.js";
 import { createAssistant } from "./assistant/wiring.js";
 import { writeAudit } from "./auth/audit.js";
+import { rpIdOf } from "./auth/passkeys.js";
 import { RateLimiter } from "./auth/ratelimit.js";
 import { type Session, withoutPlainCookies } from "./auth/sessions.js";
 import { safetyBackups } from "./autoupdate/vm-safety-backups.js";
@@ -2444,6 +2449,51 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				),
 			);
 			appLogin.panel(app, (request) => networkOfRequest(request));
+			const signInSocket = config.features.includes("app-login.provider")
+				? deps.signIn?.apiSocket
+				: undefined;
+			if (signInSocket) {
+				const records = createRecords(deps.db, deps.clock);
+				const clients = createOidcClients(
+					deps.db,
+					secrets,
+					deps.clock,
+					records,
+				);
+				const keys = createProviderKeys(deps.db, secrets, deps.clock);
+				// a key that left the list while neod was down
+				keys.sweep();
+				const door = createSignInDoor({
+					db: deps.db,
+					clock: deps.clock,
+					hostname: deps.signIn?.hostname ?? (() => null),
+					rpId: () => rpIdOf(deps.db),
+					keys,
+					clients,
+					records,
+					onError: (name) =>
+						app.log.warn({ name }, "a call of the public sign-in failed"),
+				});
+				const sweeper = setInterval(() => {
+					try {
+						records.sweep();
+					} catch (error) {
+						app.log.warn(
+							{ name: error instanceof Error ? error.name : "unknown" },
+							"sweeping sign-in records failed",
+						);
+					}
+				}, 60_000);
+				sweeper.unref();
+				app.addHook("onReady", async () => {
+					// the group of the folder (setgid) is who may open it
+					await listenOnSocket(door, signInSocket, 0o660);
+				});
+				app.addHook("onClose", async () => {
+					clearInterval(sweeper);
+					await door.close();
+				});
+			}
 			if (deps.appLogin) {
 				const signIn = await appLogin.signIn();
 				const { socket } = deps.appLogin;
