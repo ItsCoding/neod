@@ -2,7 +2,7 @@ import type { MemorySearchRequest } from "@neo/shared";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
-import type { FactFilter } from "./facts-api";
+import type { FactDetail, FactFilter, FactList } from "./facts-api";
 
 // What the Memory app reads. Nothing of it is kept across a reload: no query here is marked to be persisted.
 
@@ -73,7 +73,7 @@ export function useFacts(filter: FactFilter, enabled = true) {
 	const interval = useInFrontInterval(POLL_MS, key);
 	return useInfiniteQuery({
 		queryKey: key,
-		queryFn: ({ pageParam }) =>
+		queryFn: ({ pageParam }): Promise<FactList> =>
 			trpcClient.memory.facts.list.query(
 				pageParam ? { ...filter, cursor: pageParam } : filter,
 			),
@@ -95,7 +95,8 @@ export function useFact(id: string) {
 	const interval = useInFrontInterval(POLL_MS, key);
 	return useQuery({
 		queryKey: key,
-		queryFn: () => trpcClient.memory.facts.get.query({ id }),
+		queryFn: (): Promise<FactDetail> =>
+			trpcClient.memory.facts.get.query({ id }),
 		refetchInterval: interval,
 	});
 }

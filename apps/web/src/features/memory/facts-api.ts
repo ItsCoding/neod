@@ -6,13 +6,17 @@ import type { RouterOutputs } from "@/lib/trpc";
 
 type Facts = RouterOutputs["memory"]["facts"];
 type Draw = RouterOutputs["memory"]["draw"];
+// The server does not export its names for these, and TypeScript cannot write a type that has none of its own: a mapped
+// copy gets the name given here.
+type Own<T> = { [K in keyof T]: T[K] };
 
 export type FactFilter =
 	inferRouterInputs<AppRouter>["memory"]["facts"]["list"];
 /** How sure, as the screens say it. "seen" is a guess with a sentence it comes from. */
 export type HowSure = NonNullable<FactFilter["how"]>;
 
-export type FactList = Facts["list"];
-export type FactRow = FactList["facts"][number];
+export type FactRow = Own<Facts["list"]["facts"][number]>;
+export type FactList = Own<Omit<Facts["list"], "facts"> & { facts: FactRow[] }>;
+export type FactDetail = { fact: FactRow; history: FactRow[] };
 export type DrawStatus = Draw["status"];
 export type DrawState = DrawStatus["state"];

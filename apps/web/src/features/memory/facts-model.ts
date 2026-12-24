@@ -75,7 +75,10 @@ export function doubtText(fact: FactRow): string {
 }
 
 /** The chain around `fact`, the newest first. */
-export function historyOf(fact: FactRow, history: readonly FactRow[]) {
+export function historyOf(
+	fact: FactRow,
+	history: readonly FactRow[],
+): FactRow[] {
 	const byId = new Map([...history, fact].map((f) => [f.id, f]));
 	const seen = new Set<string>();
 	let newest = fact;

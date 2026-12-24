@@ -1,4 +1,4 @@
-import type { MemoryComputer, MemoryProject } from "@neo/shared";
+import type { MemoryComputer, MemoryProjectSummary } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -29,7 +29,7 @@ const waitingText = (computer: MemoryComputer) =>
 		: "Nothing";
 
 /** Whether a computer takes part in a project: it sends its conversations, or only facts. */
-const takesPart = (project: MemoryProject, computer: string) =>
+const takesPart = (project: MemoryProjectSummary, computer: string) =>
 	!project.blocked &&
 	project.computers.some(
 		(c) =>
@@ -40,12 +40,12 @@ const takesPart = (project: MemoryProject, computer: string) =>
  * A project it takes part in that others are in too. Of such a project neod shows it only what it sent itself, until the
  * owner gives the OK: anyone with a connected computer can claim a repository's address.
  */
-const shares = (project: MemoryProject, computer: string) =>
+const shares = (project: MemoryProjectSummary, computer: string) =>
 	takesPart(project, computer) &&
 	project.computers.some((c) => c.device !== computer);
 
 /** The other computers of a shared project: those that send or sent something, else all of them. */
-function othersOf(project: MemoryProject, computer: string) {
+function othersOf(project: MemoryProjectSummary, computer: string) {
 	const others = project.computers.filter((c) => c.device !== computer);
 	const senders = others.filter(
 		(c) => c.sessions > 0 || c.answer === "yes" || c.answer === "facts",
@@ -343,7 +343,7 @@ function AllowDialog({
 	const name = visible(computer.name);
 	const who = (devices: string[]) =>
 		devices.map((device) => nameOf(names, device)).join(", ");
-	const box = (project: MemoryProject, desc: string) => (
+	const box = (project: MemoryProjectSummary, desc: string) => (
 		<Checkbox
 			key={project.id}
 			label={visible(project.name)}

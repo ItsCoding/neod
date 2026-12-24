@@ -54,7 +54,7 @@ export type Api = {
 				| "confirm",
 				M
 			>;
-		draw: Record<"status" | "project", Q> &
+		draw: Record<"status" | "project" | "estimate", Q> &
 			Record<
 				"set" | "older" | "retry" | "tryNow" | "dropText" | "understood",
 				M

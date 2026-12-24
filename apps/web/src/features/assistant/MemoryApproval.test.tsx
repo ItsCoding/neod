@@ -16,6 +16,7 @@ const card = {
 };
 
 const waiting = {
+	chatId: "c1",
 	approvalId: "call-1",
 	tool: "memory_delete",
 	risk: "always" as const,
@@ -81,6 +82,7 @@ describe("the card that changes a fact", () => {
 
 	it("leaves other tools' cards as they were", () => {
 		const view = approvalView(null, {
+			chatId: "c1",
 			approvalId: "call-2",
 			tool: "stack_power",
 			risk: "control",
