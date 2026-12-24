@@ -78,6 +78,14 @@ function seeded(): string {
 		insert into app_assistant_access (id, client_id, session_id, chat_id, name, host, upstream, passkey, created_at, expires_at)
 			values ('aa1', 'c', 'live', 'chat', 'Immich', 'immich.example.com', '{}', 0, 1, 2);
 		insert into app_assistant_request (access_id, at, method, path) values ('aa1', 1, 'GET', '/');
+		insert into oidc_client (id, name, redirect_uris, created_at) values ('c1', 'App', '[]', 1);
+		insert into oidc_client_access (client_id, person_id, created_at)
+			select 'c1', id, 1 from app_person where kind = 'owner';
+		insert into oidc_record (model, id_hash, payload, expires_at) values ('Session', 'h', '{}', 2);
+		insert into oidc_key (id, public_jwk, created_at, signs_from) values ('o1', '{}', 1, 1);
+		insert into sealed_secret (name, blob, updated_at) values
+			('app-login/provider-key/o1', 'sealed', 1),
+			('app-login/client/c1', 'kept', 1);
 	`);
 	db.$client.close();
 	return path;
@@ -106,8 +114,10 @@ const STILL_GOOD: Record<string, string> = {
 	login_approval: "select count(*) as n from login_approval",
 	login_device:
 		"select count(*) as n from login_device where revoked_at is null",
+	oidc_key: "select count(*) as n from oidc_key",
+	oidc_record: "select count(*) as n from oidc_record",
 	sealed_secret:
-		"select count(*) as n from sealed_secret where name like 'app-login/pass-key/%'",
+		"select count(*) as n from sealed_secret where name like 'app-login/pass-key/%' or name like 'app-login/provider-key/%'",
 	session: "select count(*) as n from session where revoked_at is null",
 	signin_failure: "select count(*) as n from signin_failure",
 };
@@ -159,10 +169,18 @@ describe("signEverybodyOut", () => {
 			"login_approval",
 			"signin_failure",
 			"app_pass_key",
+			"oidc_record",
+			"oidc_key",
 		])
 			expect(read(path, `select * from ${table}`), table).toEqual([]);
-		expect(read(path, "select name from sealed_secret")).toEqual([
+		// an app keeps its secret: the other side holds it too
+		expect(read(path, "select name from sealed_secret order by name")).toEqual([
+			{ name: "app-login/client/c1" },
 			{ name: "something/else" },
+		]);
+		expect(read(path, "select id from oidc_client")).toEqual([{ id: "c1" }]);
+		expect(read(path, "select client_id from oidc_client_access")).toEqual([
+			{ client_id: "c1" },
 		]);
 		expect(
 			read(path, "select id, revoked_at, ended_by from session order by id"),
@@ -313,7 +331,7 @@ describe("signEverybodyOut", () => {
 			.pluck()
 			.all() as string[];
 		const named = tables.filter((name) =>
-			/session|device|approval|grant|token|passkey|pass_key|recovery|signin|invit|sealed|subscription|link|ssh_key|^app_/.test(
+			/session|device|approval|grant|token|passkey|pass_key|recovery|signin|invit|sealed|subscription|link|ssh_key|^app_|^oidc_/.test(
 				name,
 			),
 		);

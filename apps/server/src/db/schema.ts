@@ -2912,3 +2912,67 @@ export const diskCountState = sqliteTable("disk_count_state", {
 	/** The counting's own state, parsed again when it is loaded. */
 	state: text("state", { mode: "json" }).notNull().$type<unknown>(),
 });
+
+// The sign-in for apps from outside (migration 0131, feature `app-login.provider`). Storage kind: neod, part of the encrypted
+// self backup.
+
+/** An app the owner registered by hand. Its secret is in the secret store. */
+export const oidcClient = sqliteTable("oidc_client", {
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	redirectUris: text("redirect_uris", { mode: "json" })
+		.notNull()
+		.$type<unknown>(),
+	createdAt: integer("created_at").notNull(),
+});
+
+/** Which guest may sign in to which app; the owner has no row here and may to every one. */
+export const oidcClientAccess = sqliteTable(
+	"oidc_client_access",
+	{
+		clientId: text("client_id")
+			.notNull()
+			.references(() => oidcClient.id, { onDelete: "cascade" }),
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.clientId, table.personId] })],
+);
+
+/** A session, grant, code or token of the provider, under the hash of its id (`app-login/public/records.ts`). */
+export const oidcRecord = sqliteTable(
+	"oidc_record",
+	{
+		model: text("model").notNull(),
+		idHash: text("id_hash").notNull(),
+		payload: text("payload", { mode: "json" })
+			.notNull()
+			.$type<Record<string, unknown>>(),
+		grantId: text("grant_id"),
+		uid: text("uid"),
+		personId: text("person_id"),
+		clientId: text("client_id"),
+		expiresAt: integer("expires_at").notNull(),
+		consumedAt: integer("consumed_at"),
+	},
+	(table) => [
+		primaryKey({ columns: [table.model, table.idHash] }),
+		index("oidc_record_grant_idx").on(table.grantId),
+		index("oidc_record_uid_idx").on(table.model, table.uid),
+		index("oidc_record_person_idx").on(table.personId),
+		index("oidc_record_expires_idx").on(table.expiresAt),
+	],
+);
+
+/** The public half of a key that signs for apps outside (`app-login/public/keys.ts`); as `appPassKey`, for another use. */
+export const oidcKey = sqliteTable("oidc_key", {
+	/** The `kid`: the thumbprint of the public key. */
+	id: text("id").primaryKey(),
+	publicJwk: text("public_jwk").notNull(),
+	createdAt: integer("created_at").notNull(),
+	signsFrom: integer("signs_from").notNull(),
+	/** Null while nothing replaces it. */
+	retiredAt: integer("retired_at"),
+});

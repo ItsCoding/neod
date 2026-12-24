@@ -2,11 +2,11 @@ import { lstatSync } from "node:fs";
 import Database from "better-sqlite3";
 
 // A database of neod that was restored from a backup is signed out before it is used: no session, approved browser, app
-// sign-in or API token of it counts. The password, the second factor, recovery codes, passkeys and Drop links stay as they
+// sign-in (also one from outside, and the key that signs for those) or API token of it counts. The password, the second factor, recovery codes, passkeys and Drop links stay as they
 // are in the backup. Both ways of restoring neod call this on the staged file (`cli/restore-self.ts`,
 // `backups/neo-self/restore.ts`). Plain SQL, each step only where its table is there: the backup may be older than this neod.
 
-/** Tables of which a restore ends or removes what signs somebody in (of `sealed_secret` only the pass keys). */
+/** Tables of which a restore ends or removes what signs somebody in (of `sealed_secret` only the signing keys). */
 export const ENDED_TABLES: readonly string[] = [
 	"api_token",
 	// the Assistant's leaves end; their record stays
@@ -19,6 +19,8 @@ export const ENDED_TABLES: readonly string[] = [
 	"app_session",
 	"login_approval",
 	"login_device",
+	"oidc_key",
+	"oidc_record",
 	"sealed_secret",
 	"session",
 	"signin_failure",
@@ -35,6 +37,8 @@ export const KEPT_TABLES: readonly string[] = [
 	"drop_device",
 	"drop_link",
 	"lan_device",
+	"oidc_client",
+	"oidc_client_access",
 	"passkey",
 	"push_subscription",
 	"ssh_key",
@@ -70,12 +74,14 @@ export function signEverybodyOut(database: string, now: number): string | null {
 				"login_approval",
 				"signin_failure",
 				"app_pass_key",
+				"oidc_record",
+				"oidc_key",
 			])
 				if (has(table)) open.prepare(`delete from ${table}`).run();
 			if (has("sealed_secret"))
 				open
 					.prepare(
-						"delete from sealed_secret where name like 'app-login/pass-key/%'",
+						"delete from sealed_secret where name like 'app-login/pass-key/%' or name like 'app-login/provider-key/%'",
 					)
 					.run();
 			// a guest gets in again when the owner says so; the owner's row is not a guest's and stays as it is
