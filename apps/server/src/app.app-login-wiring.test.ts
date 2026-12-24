@@ -30,8 +30,10 @@ import {
 	publicHostname,
 	setting,
 	stack,
+	stackExposure,
 	stackIp,
 } from "./db/schema.js";
+import type { CertProbe } from "./gateway/certs.js";
 import { RouteStore } from "./gateway/routes.js";
 
 // `createApp` with the feature `app-login` and without the desktop: the two sockets, the panel's side of the hop, the
@@ -64,7 +66,11 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-async function start(features: string[], beforeApp?: () => void) {
+async function start(
+	features: string[],
+	beforeApp?: () => void,
+	probe: () => Promise<CertProbe | null> = async () => null,
+) {
 	db.insert(setting)
 		.values({
 			key: "gateway",
@@ -125,7 +131,7 @@ async function start(features: string[], beforeApp?: () => void) {
 			issuer: "internal",
 			tokenFile: join(dir, "token"),
 			debounceMs: 1,
-			probe: async () => null,
+			probe,
 		},
 		desktop: { svcAuth: { socket: check } },
 		appLogin: { socket: signIn },
@@ -450,6 +456,93 @@ describe("with the feature app-login and no desktop", () => {
 		const { state } = listedGuest();
 		await start(["home", "gateway", "app-login"]);
 		expect(state()).toBe("removed");
+	}, 30_000);
+
+	test("the desktop's access change asks for the password before it switches a sign-in on beside a name for anyone", async () => {
+		db.insert(stack)
+			.values({
+				id: "music",
+				name: "music",
+				sourceKind: "inline",
+				source: { kind: "inline" },
+				tags: [],
+				autoDeploy: {},
+				restartPolicy: "unless-stopped",
+				hooks: {},
+				limits: {},
+				createdAt: 1,
+				updatedAt: 1,
+			} as unknown as typeof stack.$inferInsert)
+			.run();
+		db.insert(stackIp)
+			.values({ stackId: "music", service: "web", ip: "172.30.1.3" })
+			.run();
+		db.insert(stackExposure)
+			.values({
+				id: "m1m1m1m1m1m1",
+				stackId: "music",
+				label: "music",
+				service: "web",
+				port: 80,
+				access: { kind: "any" },
+				auth: "neo",
+				updatedAt: T0,
+			})
+			.run();
+		db.insert(publicHostname)
+			.values({
+				id: "h1",
+				kind: "stack",
+				stackId: "music",
+				hostname: "music.example.com",
+				zone: "example.com",
+				service: "web",
+				port: 80,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		await start(
+			["home", "docker", "gateway", "desktop", "desktop.services", "app-login"],
+			// stacks as the stack store reads them
+			() =>
+				db
+					.update(stack)
+					.set({
+						autoDeploy: { mode: "manual", pollMinutes: 5 },
+						hooks: { pre: "", post: "" },
+					} as unknown as Partial<typeof stack.$inferInsert>)
+					.run(),
+			// a certificate, without which nothing is newly set to the sign-in
+			async () => ({
+				issuer: "Test CA",
+				notAfter: 1_900_000_000_000,
+				sans: ["*.lab.example.test"],
+			}),
+		);
+		const routes = () => new RouteStore(db, () => T0).list();
+		await vi.waitFor(
+			() => expect(routes().map((r) => r.label)).toContain("music"),
+			{ timeout: 10_000 },
+		);
+		const session = sessionOn(db, "lan", T0);
+		const answer = await (app as FastifyInstance).inject({
+			method: "POST",
+			url: "/trpc/desktop.services.setAuth",
+			headers: {
+				host: "127.0.0.1:8080",
+				origin: "http://127.0.0.1:8080",
+				cookie: session.cookie,
+				"x-neo-csrf": session.csrf,
+				"content-type": "application/json",
+			},
+			payload: JSON.stringify({
+				routeId: routes().find((r) => r.label === "music")?.id,
+				auth: "login",
+			}),
+		});
+		// asked, not refused: the router hands its password step on to the stack's publishing
+		expect(answer.body).toContain("Send widen: true (your password is asked)");
 	}, 30_000);
 
 	test("/oidc is a 404", async () => {
