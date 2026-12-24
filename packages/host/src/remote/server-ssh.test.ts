@@ -12,10 +12,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createLoginGates } from "./login-gate.js";
 import {
 	checkServerHop,
 	classifyServerFailure,
 	makeServerSshFiles,
+	passServerLogin,
 	type ServerEndpoint,
 	type ServerHop,
 	serverFailureText,
@@ -565,6 +567,62 @@ describe("failures", () => {
 		expect(text("REMOTE HOST IDENTIFICATION HAS CHANGED!")).toMatch(
 			/^web-02 answered with a different host key than the one you trusted\. neod did not connect\./,
 		);
+	});
+
+	// The login check picks ssh's denial out of all it printed: found, the password is refused ("not-offered": the askpass
+	// channel was never asked); not found, the check only failed.
+	const REFUSED = { refusal: { reason: "not-offered" } };
+	const OTHER = { kind: "failed" };
+	const denial = "user@192.168.1.50: Permission denied (publickey,password).";
+	const banner = '*** "web-02": authorised use only (see [policy]) ***';
+	test.each([
+		["alone", `${denial}\r\n`, REFUSED],
+		["after a banner", `${banner}\r\n${denial}\r\n`, REFUSED],
+		[
+			"after words that are not ASCII",
+			`Zugriff nur für Befugte – ñ\r\n  ${denial}\r\n`,
+			REFUSED,
+		],
+		// long enough that a pattern which tries every `@` against the rest of the line does not end within the test's limit
+		[
+			"after a long line made to hold up a pattern",
+			`${"a@".repeat(100_000)}\r\n${denial}\r\n`,
+			REFUSED,
+		],
+		["quoted by another line", `${banner}\r\nlog: ${denial}\r\n`, OTHER],
+		[
+			"without a user",
+			`${banner}\r\n@192.168.1.50: Permission denied (password).\r\n`,
+			OTHER,
+		],
+		[
+			"without a host",
+			`${banner}\r\nuser@: Permission denied (password).\r\n`,
+			OTHER,
+		],
+		[
+			"without a reason",
+			`${banner}\r\nuser@192.168.1.50: Permission denied.\r\n`,
+			OTHER,
+		],
+	])("ssh's denial %s at the login check", async (_name, stderr, told) => {
+		await expect(
+			passServerLogin(
+				{
+					...hop(),
+					signIn: {
+						kind: "password",
+						password: () => "pw-PLANTED-7f3a9c",
+						gate: "srv-1/1",
+					},
+				},
+				{
+					baseDir: base,
+					gates: createLoginGates(),
+					exec: async () => ({ code: 255, stdout: "", stderr }),
+				},
+			),
+		).rejects.toMatchObject({ hop: "dest", ...told });
 	});
 
 	// The jump's own ssh is the only one that says anything: OpenSSH 10.0 sshconnect2.c `userauth()`,
