@@ -356,6 +356,22 @@ describe("the index worker", () => {
 		expect((await readdir(dir)).sort()).toEqual(["4", "current"]);
 	});
 
+	it("takes no rows that would leave a gap, and says how far it really is", async () => {
+		const worker = make();
+		const first = await add(worker, [row(1, "one"), row(2, "two")]);
+		expect(first.sessions).toEqual([{ session: "s1", project: "p1", last: 2 }]);
+		const gap = await add(worker, [row(5, "five")]);
+		expect(gap.sessions?.[0]?.last).toBe(2);
+		expect(gap.counts.pieces).toBe(2);
+		const next = await add(worker, [row(3, "three")]);
+		expect(next.sessions?.[0]?.last).toBe(3);
+		// a session the index does not know starts at its first row
+		const other = { session: "s9", project: "p1", device: "d1" };
+		const unknown = await add(worker, [row(4, "four")], { session: other });
+		expect(unknown.sessions?.[0]?.last).toBe(0);
+		expect(unknown.counts.pieces).toBe(3);
+	});
+
 	it("removes from the live index and from the one being rebuilt", async () => {
 		const worker = make();
 		await add(worker, [row(1, "nginx crashed")]);
@@ -383,7 +399,7 @@ describe("the index worker", () => {
 		const worker = make();
 		await add(worker, [row(1, "nginx old")]);
 		await ask(worker, { op: "rebuild" });
-		await add(worker, [row(2, "nginx new")], { to: "next" });
+		await add(worker, [row(1, "kaffee"), row(2, "nginx new")], { to: "next" });
 		expect(numbers(await search(worker, "nginx"))).toEqual([1]);
 		// a rebuild that was interrupted goes on with what it has
 		await ask(worker, { op: "rebuild" });
@@ -470,7 +486,7 @@ describe("the index worker", () => {
 			op: "add",
 			to: "live",
 			session: SESSION,
-			rows: [row(5, "x")],
+			rows: [row(1, "x")],
 			upto: 5,
 		};
 		await worker.handle(request);

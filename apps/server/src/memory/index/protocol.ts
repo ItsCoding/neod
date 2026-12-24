@@ -45,7 +45,10 @@ export type WorkerReply =
 			embedded?: number;
 			hits?: Hit[];
 			meaning?: "on" | "loading" | "off";
-			/** Absent for `next` when no rebuild is under way. */
+			/**
+			 * `progress`: every session of the generation, absent for `next` when no rebuild is under way. `add`: the session's,
+			 * with the row the index really has it up to.
+			 */
 			sessions?: { session: string; project: string; last: number }[];
 	  }
 	| { ok: false; code: "no-space" | "damaged" | "failed" };

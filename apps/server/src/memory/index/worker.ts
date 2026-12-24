@@ -305,8 +305,12 @@ export function createWorker(deps: {
 		at: Open,
 		{ session: { session, project, device }, rows, upto }: AddRequest,
 	) {
+		const known = at.progress.last(session);
 		// named before anything of it is stored, so that a start comparison finds it after a crash in between
-		if (at.progress.last(session) === 0) at.progress.set(session, project, 0);
+		if (known === 0) at.progress.set(session, project, 0);
+		// an index that started again, or was never given the rows before these, would claim to have them
+		if ((rows[0]?.number ?? 0) > known + 1)
+			return [{ session, project, last: known }];
 		const pieces = rows
 			// a row that stands for a lost one holds nothing to find
 			.filter((row: MemoryViewRow) => !row.uuid.startsWith("lost-"))
@@ -325,6 +329,7 @@ export function createWorker(deps: {
 			);
 		await at.store.add(pieces);
 		at.progress.set(session, project, upto);
+		return [{ session, project, last: upto }];
 	}
 
 	async function works(model: Embedder) {
@@ -477,8 +482,8 @@ export function createWorker(deps: {
 			case "add":
 				return write(async () => {
 					const at = await must(request.to);
-					await add(at, request);
-					return reply(at);
+					const sessions = await add(at, request);
+					return reply(at, { sessions });
 				});
 			case "embed":
 				await wantModel();
