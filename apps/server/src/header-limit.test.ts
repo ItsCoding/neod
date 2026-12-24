@@ -146,10 +146,10 @@ describe.each(hosts)("%s", (_name, start, path, cookies) => {
 		expect(head).toContain(`content-length: ${Buffer.byteLength(body)}`);
 	});
 
-	// A link from any site can be that long; it must not be a way to sign the owner out.
-	// A link from any site can be that long; it must not be a way to sign the owner out. The second length arrives in one
-	// piece with the headers that follow it.
-	test.each([200_000, 66_000])(
+	// A link from any site can be that long; it must not be a way to sign the owner out. All but the first length arrive in
+	// one piece with the headers after them; just past the limit it is one of those, with a `; ` of its own, that no
+	// longer fits.
+	test.each([200_000, 66_000, 65_505, 65_490, 65_470])(
 		"removes no cookie for an address of %i characters",
 		async (length) => {
 			const answer = await send(
@@ -157,7 +157,7 @@ describe.each(hosts)("%s", (_name, start, path, cookies) => {
 				get(
 					`${path}?x=${"a".repeat(length)}`,
 					"junk=1; other=2",
-					"User-Agent: browser (one; two)\r\n",
+					"User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36\r\n",
 				),
 			);
 			expect(status(answer)).toBe(

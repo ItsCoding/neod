@@ -34,13 +34,37 @@ type ParseError = Error & {
 	rawPacket?: unknown;
 };
 
+/** A `Cookie` line this long is what filled the headers; a browser with neod's cookies alone sends a fraction of it. */
+const LARGE_COOKIES = 16 * 1024;
+/** Of a long `Cookie` line that came in pieces, what a piece must still hold of it to count. */
+const LARGE_REST = 1024;
+
 /**
- * Whether the headers, not the address, grew too long: the cookie separator `; ` cannot be part of an address. Any site can
- * link to a very long one, and that must not sign the owner out.
+ * Whether the cookies, not the address or another header, grew too long: any site can link to a very long address, and
+ * that must not sign the owner out. Node hands over only the piece it was reading when it gave up, so two things count: a
+ * long `Cookie` line that starts in it before that point, or a piece that begins inside a long header line with cookie
+ * pairs in it. A piece that shows neither removes nothing.
  */
-const inHeaders = ({ rawPacket, bytesParsed }: ParseError) =>
-	Buffer.isBuffer(rawPacket) &&
-	rawPacket.subarray(0, bytesParsed ?? rawPacket.length).includes("; ");
+function cookiesTooLarge({ rawPacket, bytesParsed }: ParseError): boolean {
+	if (!Buffer.isBuffer(rawPacket)) return false;
+	const piece = rawPacket.toString("latin1");
+	const stopped = bytesParsed ?? piece.length;
+	let at = 0;
+	for (const line of piece.split("\r\n")) {
+		if (at > stopped) break;
+		if (at > 0) {
+			if (line.length > LARGE_COOKIES && /^cookie:/i.test(line)) return true;
+		} else if (
+			line.length > LARGE_REST &&
+			// neither the request line, which names the version, nor the start of a header: the middle of one
+			!/ HTTP\/|^[A-Za-z0-9-]+:/.test(line) &&
+			/; [^\s;=]+=/.test(line)
+		)
+			return true;
+		at += line.length + 2;
+	}
+	return false;
+}
 
 const expire = (cookie: string) =>
 	`${cookie}=; Max-Age=0; Path=/; HttpOnly${cookie.startsWith("__Host-") ? "; Secure" : ""}`;
@@ -75,7 +99,7 @@ export function headerLimit(ownCookies: readonly string[]) {
 				const status = error.code === "ERR_HTTP_REQUEST_TIMEOUT" ? 408 : 400;
 				socket.end(answer(status, [], ""));
 			} else {
-				const cookies = inHeaders(error) ? ownCookies : [];
+				const cookies = cookiesTooLarge(error) ? ownCookies : [];
 				socket.end(
 					answer(
 						431,
