@@ -104,8 +104,9 @@ files, Ansible vaults, password databases, `/etc/shadow` and the like. A link co
 - What stands under a secret file's name is cut too: the parts of a diff that belong to it (`git diff`, `git show`,
   `diff -r`, ...), the lines a search found in it, and what stands under its name as a heading. Where it is not clear where
   such a part ends, more is cut.
-- A command that prints the environment or a filled-in configuration (`env`, `printenv`, `set`, `export -p`,
-  `docker compose config`, and more of the kind) is kept without what it printed.
+- A command that prints the environment, a filled-in configuration or secrets a program keeps itself (`env`, `export -p`,
+  `npm run env`, `docker compose config`, `gradle properties`, `rails credentials:show`, and more of the kind) is kept without
+  what it printed.
 
 ### What a command printed
 

@@ -84,6 +84,40 @@ const PROGRAM_FOLDERS =
 const OWN_PROGRAMS =
 	/(?:^|\/)(?:node_modules\/\.bin|(?:\.?venv|env)\/bin|vendor\/bin)\/([^/]+)$/;
 
+/** A project's own starter of a program, which is told the same words. */
+const STARTERS = /(?:^|\/)(?:(gradle|mvn)w|bin\/(rails|rake))$/;
+
+/**
+ * Words with which a program shows the environment, its settings with what they hold, or secrets it keeps itself: the command
+ * then goes without what it printed.
+ */
+const SHOWS: Readonly<Record<string, RegExp>> = (() => {
+	const scripts = /^(?:env|printenv|set)$/;
+	const make = /^-[a-zA-Z]*p|^--print-d(?!ir)/;
+	const rails =
+		/credential|secret|encrypted|^(?:c|console|r|runner|db|dbconsole)$/;
+	return {
+		npm: scripts,
+		pnpm: scripts,
+		yarn: scripts,
+		bun: scripts,
+		make,
+		gmake: make,
+		just: /^--(?:evaluate|dump)/,
+		tox: /^--show-?config|^config$/,
+		gradle: /(?:^|:)properties$|^credentials|^-[a-zA-Z]*d$|^--debug$/,
+		mvn: /help:|^-[a-zA-Z]*X|^--debug$/,
+		ant: /^-(?:d|debug|diagnostics)$/,
+		sbt: /credential|^eval|sys\.(?:env|props)/i,
+		dotnet: /^(?:user-secrets|nuget)$/,
+		rails,
+		rake: rails,
+		mix: /^(?:hex\..*|run|phx\.gen\.secret)$/,
+		php: /^(?:env|config|db|debug|secrets|about|tinker|key)(?::|$)/,
+		cypress: /^info$/,
+	};
+})();
+
 const REACHES_MAX = 600;
 const FOLDERS_MAX = 20;
 const STEPS_MAX = 3_000;
@@ -560,6 +594,8 @@ class Evaluator {
 						this.shell(text, state);
 						return;
 					}
+					const starts = STARTERS.exec(name)?.slice(1).find(Boolean);
+					if (starts) this.showing(starts, args);
 					for (const one of args) this.judge(one, state, {});
 					return;
 				}
@@ -568,10 +604,17 @@ class Evaluator {
 		}
 		const rule = Object.hasOwn(PROGRAMS, name) ? PROGRAMS[name] : undefined;
 		if (!rule) fail();
+		this.showing(name, args);
 		// whatever a word is to the program, the shell puts names of files there
 		for (const one of args)
 			if (one.glob >= 0) this.judge(one, state, { silent: true });
 		rule({ ev: this, args, state, fed });
+	}
+
+	private showing(name: string, args: readonly Arg[]): void {
+		const shows = Object.hasOwn(SHOWS, name) ? SHOWS[name] : undefined;
+		if (shows && args.some((a) => holed(a) || shows.test(a.text)))
+			this.bare = true;
 	}
 
 	/** A script given as text. */
