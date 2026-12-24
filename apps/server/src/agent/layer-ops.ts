@@ -27,7 +27,9 @@ import {
 	RENEW_FILE,
 	readLayerParams,
 	readLayerState,
+	STOP_SECONDS,
 	type VmLayerParams,
+	writeAtomic,
 	writeDurable,
 	writeLayerState,
 } from "./layer-files.js";
@@ -77,8 +79,6 @@ const OTHER_RUN_TEXT = "This backup run is another one on this computer";
 const UNIT_GONE =
 	"The unit that held the layer stopped before the disks were merged. neod merges them later";
 
-/** The layer job's own time to merge after a stop, before systemd kills it (as the direct backup of this computer's own machines). */
-export const STOP_SECONDS = 900;
 /** Folders of units that ended go after this long, as those of deploys. */
 const KEEP_MS = 14 * 24 * 3_600_000;
 const POLL_MS = 200;
@@ -91,13 +91,15 @@ const sameList = (a: readonly string[], b: readonly string[]): boolean =>
 export interface Layers {
 	handlers: AgentHandlers<typeof LAYER_OPS>;
 	/**
-	 * Runs a change of a machine (a redefinition, a bigger disk, a removal) only while no unit holds a layer of it and no definition
-	 * of it names one; no unit starts meanwhile. `lenient`: a machine whose definitions cannot be read is let through (its removal).
+	 * Runs a change of a machine (a redefinition, a bigger disk, a snapshot) only while no unit holds a layer of it and no
+	 * definition of it names one; no unit starts meanwhile. `removal`: only a unit keeps it out. The driver's own rule holds for a
+	 * machine on a left-over layer, as on box 1: it goes together with its disks (the owner's way out of a layer that cannot be
+	 * merged) and not without them.
 	 */
 	changing<T>(
 		name: string,
 		work: () => Promise<T>,
-		opts?: { lenient?: boolean },
+		opts?: { removal?: boolean },
 	): Promise<T>;
 }
 
@@ -315,6 +317,8 @@ export function createLayers(
 						)
 							throw new NeoError("CONFLICT", OTHER_RUN_TEXT);
 						const state = readLayerState(dirOf(id));
+						// a unit that gave up before its layer was there: `untilHeld` says why, also to a call asked again
+						if (state?.phase === "ended" && !state.disks) return;
 						if (
 							state?.phase === "ended" ||
 							state?.phase === "merging" ||
@@ -345,13 +349,16 @@ export function createLayers(
 			// said before the disks are asked for: the start of the other run may hold them in the old folder right now
 			if ((await liveOf(name)).length > 0)
 				throw new NeoError("CONFLICT", OTHER_LAYER_TEXT);
+			// Here (and in `merge`) the old-folder disk locks come before the start lock, in `changing` with `opening` after it. Run
+			// in the same instant, one of the two is told "busy" after the locks' wait; neither hangs. The other order would keep
+			// the start lock for as long as a unit takes, and a change would be told "busy" instead of "on a layer".
 			return await whileOldAgentsAreOut(name, begin);
 		},
 
 		"vm.layer.keep": async ({ id }) => {
 			backupRun(id);
 			const dir = dirOf(id);
-			writeDurable(join(dir, RENEW_FILE), randomUUID());
+			writeAtomic(join(dir, RENEW_FILE), randomUUID());
 			const active = await the().units.active(id);
 			const state = readLayerState(dir);
 			if (active && (!state || state.phase === "starting"))
@@ -495,17 +502,18 @@ export function createLayers(
 			return await locks.hold([startKey(name)], async () => {
 				const held = deps ? (await liveOf(name)).length > 0 : false;
 				let layered = false;
-				try {
-					layered = (await vm.definitions(name)).some(
-						(def) =>
-							def.kind !== "snapshot" &&
-							onBackupLayer(parseDomainXml(def.xml).disks),
-					);
-				} catch (error) {
-					// a machine that is not there is the driver's to refuse
-					const gone = error instanceof NeoError && error.code === "NOT_FOUND";
-					if (!gone && !opts.lenient) throw error;
-				}
+				if (!opts.removal)
+					try {
+						layered = (await vm.definitions(name)).some(
+							(def) =>
+								def.kind !== "snapshot" &&
+								onBackupLayer(parseDomainXml(def.xml).disks),
+						);
+					} catch (error) {
+						// a machine that is not there is the driver's to refuse
+						if (!(error instanceof NeoError && error.code === "NOT_FOUND"))
+							throw error;
+					}
 				if (held || layered) throw new NeoError("CONFLICT", ON_LAYER_TEXT);
 				return await work();
 			});

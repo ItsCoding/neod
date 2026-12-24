@@ -99,8 +99,8 @@ function auditXml(xml: string, bridges: readonly string[]): void {
 //      kept definitions first, under their locks (`opening`); a definition that is defined is audited and looked at (`defineChecked`);
 //   3. an operation that makes a volume for a machine (a new disk, a snapshot's overlays and memory file, a safety overlay, a backup's
 //      scratch file) locks it before it exists and until a definition names it: the driver tells its name to `claim`;
-//   4. a machine on the working layer of a backup, or one a unit holds a layer for, is not redefined, made bigger, taken back to a
-//      snapshot or removed (`layer-ops.ts`).
+//   4. a machine on the working layer of a backup, or one a unit holds a layer for, is not redefined, made bigger, snapshotted or
+//      taken back to a snapshot, and not removed while a unit holds it (`layer-ops.ts`).
 
 const LIVE_TEXT = "A machine that is not stopped uses this disk; stop it first";
 
@@ -331,8 +331,8 @@ export function createVmHandlers(
 		name: string,
 		work: (claim: VolumeClaim) => Promise<T>,
 	): Promise<T> => await openMachine(driver(), locks, name, work);
-	// HOLDINGS rule 4: a machine on a backup's layer is not redefined, made bigger, taken back to a snapshot or removed. (A new
-	// snapshot, a safety snapshot and a retire the driver refuses itself.)
+	// HOLDINGS rule 4: a machine on a backup's layer is not redefined, made bigger, snapshotted or taken back to a snapshot. (A retire
+	// the driver refuses itself; a removal is its to judge while no unit holds a layer.)
 	const layered = createLayers(vm, locks, layers);
 	/**
 	 * The same for a volume that is copied, converted or resized with the format box 1 says it has (FORMATS). One that a machine
@@ -407,7 +407,7 @@ export function createVmHandlers(
 						deleteDisks,
 						...(onlyOff ? { onlyOff } : {}),
 					}),
-				{ lenient: true },
+				{ removal: true },
 			);
 			return null;
 		},
@@ -703,13 +703,15 @@ export function createVmHandlers(
 		},
 		"vm.safety.support": async ({ name }) => await driver().safetySupport(name),
 		"vm.safety.snapshot": async ({ name, id }) =>
-			await opening(name, (claim) =>
-				driver().safetySnapshot(name, id, { claim }),
+			await layered.changing(name, () =>
+				opening(name, (claim) => driver().safetySnapshot(name, id, { claim })),
 			),
 		"vm.safety.revert": async ({ name, id, savedXml }) => {
 			const vm = driver();
-			await defineChecked(vm, locks, savedXml, () =>
-				vm.revertSafetySnapshot(name, id, savedXml),
+			await layered.changing(name, () =>
+				defineChecked(vm, locks, savedXml, () =>
+					vm.revertSafetySnapshot(name, id, savedXml),
+				),
 			);
 			return null;
 		},
@@ -719,11 +721,13 @@ export function createVmHandlers(
 		},
 		"vm.snapshots": async ({ name }) => await driver().snapshots(name),
 		"vm.snapshot.create": async ({ name, snapshot, description, memory }) =>
-			await opening(name, (claim) =>
-				driver().createSnapshot(
-					name,
-					{ snapshot, description, memory },
-					{ claim },
+			await layered.changing(name, () =>
+				opening(name, (claim) =>
+					driver().createSnapshot(
+						name,
+						{ snapshot, description, memory },
+						{ claim },
+					),
 				),
 			),
 		// the snapshot's own definition is one of the machine's kept definitions: `opening` looks at its disks too (C-1)

@@ -247,6 +247,32 @@ describe("vm.layer.begin", () => {
 		});
 	});
 
+	test("asked again after its unit gave up, it gives the reason, not that the run has ended", async () => {
+		rig.free = 0;
+		expect(await begin()).toMatchObject({ ok: false });
+		rig.free = 100 * GIB;
+		expect(await begin()).toEqual({
+			ok: false,
+			reason: expect.stringContaining("too full"),
+		});
+		expect(rig.started).toHaveLength(1);
+	});
+
+	test("with two disks, one merged by someone else while box 1 read, ends as part", async () => {
+		await vm.addDisk("web", 64 * 2 ** 20, "virtio");
+		expect(await begin(RUN, { targets: ["vda", "vdb"] })).toMatchObject({
+			ok: true,
+		});
+		vm.mergeBackupTarget("web", "vdb");
+		expect(await end()).toMatchObject({ result: "part" });
+	});
+
+	test("with two disks both untouched, ends as merged because box 1 asked", async () => {
+		await vm.addDisk("web", 64 * 2 ** 20, "virtio");
+		await begin(RUN, { targets: ["vda", "vdb"] });
+		expect(await end()).toMatchObject({ result: "merged", cause: "asked" });
+	});
+
 	test("goes on in the unit when the call is cut", async () => {
 		const hold = rig.holdAt("locks");
 		const cut = new AbortController();
@@ -612,9 +638,43 @@ describe("a machine on a backup's layer is not changed", () => {
 			async () => ({ name: "web", snapshot: "s" }),
 		],
 		["taken out of libvirt", "vm.retire", async () => ({ name: "web" })],
+		[
+			"snapshotted",
+			"vm.snapshot.create",
+			async () => ({
+				name: "web",
+				snapshot: "s",
+				description: "",
+				memory: false,
+			}),
+		],
+		[
+			"given a safety snapshot",
+			"vm.safety.snapshot",
+			async () => ({ name: "web", id: OTHER_RUN }),
+		],
+		[
+			"taken back to a safety snapshot",
+			"vm.safety.revert",
+			async () => ({
+				name: "web",
+				id: OTHER_RUN,
+				savedXml: await vm.dumpXml("web"),
+			}),
+		],
 	];
 
-	test.each(changes)(
+	// box 1's rule, on box 2 too: the owner's way out of a layer that cannot be merged
+	test("removed together with its left-over layer when the owner removes the disks", async () => {
+		await leftover();
+		await expect(
+			call("vm.delete", { name: "web", deleteDisks: true }),
+		).resolves.toBeNull();
+		expect(await volumes()).toEqual([]);
+		expect(await list()).toEqual({ layers: [], unread: [] });
+	});
+
+	test.each(changes.filter(([what]) => what !== "removed with its disks"))(
 		"not %s while the layer is a left-over",
 		async (_what, op, args) => {
 			await leftover();
