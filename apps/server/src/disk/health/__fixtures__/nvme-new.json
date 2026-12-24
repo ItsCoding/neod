@@ -1,0 +1,69 @@
+{
+	"json_format_version": [1, 0],
+	"smartctl": {
+		"version": [7, 4],
+		"pre_release": false,
+		"svn_revision": "5530",
+		"platform_info": "x86_64-linux-6.12.122+deb13-amd64",
+		"build_info": "(local build)",
+		"argv": ["smartctl", "--json=c", "-d", "nvme", "-a", "/dev/nvme0n1"],
+		"messages": [
+			{
+				"string": "Read Self-test Log failed: Invalid Field in Command (0x002)",
+				"severity": "error"
+			}
+		],
+		"exit_status": 4
+	},
+	"device": {
+		"name": "/dev/nvme0n1",
+		"info_name": "/dev/nvme0n1",
+		"type": "nvme",
+		"protocol": "NVMe"
+	},
+	"model_name": "Example NVMe 1TB",
+	"firmware_version": "EXAMPLE1",
+	"nvme_pci_vendor": { "id": 7755, "subsystem_id": 7755 },
+	"nvme_total_capacity": 1024209543168,
+	"nvme_unallocated_capacity": 0,
+	"nvme_controller_id": 0,
+	"nvme_version": { "string": "1.4", "value": 66560 },
+	"nvme_number_of_namespaces": 1,
+	"nvme_namespaces": [
+		{
+			"id": 1,
+			"size": { "blocks": 2000409264, "bytes": 1024209543168 },
+			"capacity": { "blocks": 2000409264, "bytes": 1024209543168 },
+			"utilization": { "blocks": 2000409264, "bytes": 1024209543168 },
+			"formatted_lba_size": 512
+		}
+	],
+	"user_capacity": { "blocks": 2000409264, "bytes": 1024209543168 },
+	"logical_block_size": 512,
+	"smart_support": { "available": true, "enabled": true },
+	"smart_status": { "passed": true, "nvme": { "value": 0 } },
+	"nvme_smart_health_information_log": {
+		"critical_warning": 0,
+		"temperature": 55,
+		"available_spare": 100,
+		"available_spare_threshold": 1,
+		"percentage_used": 0,
+		"data_units_read": 48,
+		"data_units_written": 244090,
+		"host_reads": 1768,
+		"host_writes": 986685,
+		"controller_busy_time": 0,
+		"power_cycles": 2,
+		"power_on_hours": 0,
+		"unsafe_shutdowns": 2,
+		"media_errors": 0,
+		"num_err_log_entries": 0,
+		"warning_temp_time": 0,
+		"critical_comp_time": 0,
+		"temperature_sensors": [55, 61]
+	},
+	"temperature": { "current": 55 },
+	"power_cycle_count": 2,
+	"power_on_time": { "hours": 0 },
+	"nvme_error_information_log": { "size": 64, "read": 16, "unread": 0 }
+}
