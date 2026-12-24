@@ -46,6 +46,7 @@ import { TagEditor } from "@/features/docker/TagEditor";
 import { messageOf, useStackAction } from "@/features/docker/useStacks";
 import { useReplace } from "@/features/machines/chrome";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { SleepCard } from "./SleepCard";
 
 type Limits = Record<string, { cpus: string; mem: string }>;
@@ -166,6 +167,7 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 
 	const patch = changedPatch(stack, form);
 	const dirty = Object.keys(patch).length > 0;
+	useKeepMounted(dirty);
 	const problem = limitsProblem(form);
 	const set = (p: Partial<Form>) => setForm((prev) => ({ ...prev, ...p }));
 	const spec = stack.sourceSpec;

@@ -3,6 +3,7 @@ import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
+import { useKeepMounted } from "@/lib/window";
 import { useAssistantApi } from "../api";
 import {
 	AUTO_CONFIRM,
@@ -67,6 +68,7 @@ export function SettingsPane({
 	const form: SettingsForm = { ...settingsFormOf(settings), ...draft };
 	const problems = settingsProblems(form);
 	const dirty = isSettingsDirty(settings, form);
+	useKeepMounted(dirty);
 	const set = (patch: Partial<SettingsForm>) =>
 		setDraft((current) => ({ ...current, ...patch }));
 

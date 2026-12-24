@@ -6,7 +6,10 @@ import { matchPage } from "@/pages";
 import type { AppId } from "./app-host";
 import { appKeyOf } from "./nav-model";
 
-/** At most this many apps stay mounted (hidden, with their stacks); the least recently fronted one is dropped. */
+/**
+ * At most this many apps stay mounted (hidden, with their stacks); the least recently fronted one is dropped. An app with
+ * unsaved work (`kept`) is never dropped: the next oldest one goes instead, and if all have some, all stay.
+ */
 export const MAX_MOUNTED = 6;
 
 export type PhoneState = {
@@ -25,6 +28,8 @@ export type PhoneState = {
 	openedFrom: Partial<Record<AppId, AppId>>;
 	/** The app that was in front when the library was opened. */
 	beforeLibrary: AppId | null;
+	/** Apps with unsaved text or a running upload: unmounting them would lose it. */
+	kept: AppId[];
 };
 
 export const initialPhoneState: PhoneState = {
@@ -34,6 +39,7 @@ export const initialPhoneState: PhoneState = {
 	hrefs: {},
 	openedFrom: {},
 	beforeLibrary: null,
+	kept: [],
 };
 
 export type PhoneAction =
@@ -42,6 +48,8 @@ export type PhoneAction =
 	/** Brings a mounted (or new) app forward and leaves its stack as it is. */
 	| { type: "front"; app: AppId }
 	| { type: "popToRoot"; app: AppId }
+	/** The app has (or no longer has) work that unmounting it would lose. */
+	| { type: "keep"; app: AppId; on: boolean }
 	/** The app's router settled at `href`. */
 	| { type: "navigated"; app: AppId; href: string }
 	/** Shows or leaves the app library. */
@@ -49,10 +57,13 @@ export type PhoneAction =
 	/** The back of a web app: to the app it was opened from, else the most recent other app, else the library. */
 	| { type: "back"; app: AppId };
 
-/** `app` as the most recent mounted app; the oldest ones beyond `MAX_MOUNTED` are dropped with their stacks. */
+/** `app` as the most recent mounted app; the oldest ones beyond `MAX_MOUNTED` without unsaved work are dropped with their stacks. */
 function mount(state: PhoneState, app: AppId): PhoneState {
-	const mounted = [...state.mounted.filter((other) => other !== app), app];
-	const dropped = mounted.splice(0, Math.max(0, mounted.length - MAX_MOUNTED));
+	const all = [...state.mounted.filter((other) => other !== app), app];
+	const dropped = all
+		.filter((other) => other !== app && !state.kept.includes(other))
+		.slice(0, Math.max(0, all.length - MAX_MOUNTED));
+	const mounted = all.filter((other) => !dropped.includes(other));
 	const order = [
 		...state.order.filter((other) => !dropped.includes(other)),
 		...(state.order.includes(app) ? [] : [app]),
@@ -99,6 +110,10 @@ export function phoneReducer(
 			return { ...mount(state, action.app), front: action.app };
 		case "popToRoot":
 			return withoutHref(state, action.app);
+		case "keep": {
+			const rest = state.kept.filter((app) => app !== action.app);
+			return { ...state, kept: action.on ? [...rest, action.app] : rest };
+		}
 		case "navigated":
 			if (!state.mounted.includes(action.app)) return state;
 			if (state.hrefs[action.app] === action.href) return state;

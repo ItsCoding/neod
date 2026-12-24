@@ -107,7 +107,7 @@ function useWidth(ref: RefObject<HTMLElement | null>): number {
 
 /**
  * The phone's shell (native UI spec 6): one app in front, full screen, the dock below. Every app visited keeps its own
- * router (its screen stack) while another is in front; at most six stay mounted.
+ * router (its screen stack) while another is in front; at most six stay mounted, more only while they hold unsaved work.
  */
 export default function PhoneShell({
 	apps,
@@ -429,6 +429,7 @@ export default function PhoneShell({
 								openOther={openHref}
 								onBack={() => dispatch({ type: "back", app })}
 								onImmersive={(on) => setImmersiveOf(app, on)}
+								onKeep={(on) => dispatch({ type: "keep", app, on })}
 							/>
 						))}
 						{front === "library" ? (

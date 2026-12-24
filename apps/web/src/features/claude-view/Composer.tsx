@@ -6,6 +6,7 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { deviceId } from "@/features/terminal/device";
 import { dragHasFiles, filesOf } from "@/features/terminal/paste-files";
 import { usePhoneDevice } from "@/lib/hooks";
+import { useKeepMounted } from "@/lib/window";
 import { CommandSheet } from "./CommandSheet";
 import { ComposerAttach, useAttach } from "./ComposerAttach";
 import { parseComposerInput } from "./composer-input";
@@ -77,6 +78,7 @@ export function Composer({
 			onChange(latest.current);
 		},
 	});
+	useKeepMounted(attach.busy);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the new text is the trigger; the cursor is read from the ref
 	useLayoutEffect(() => {
 		if (cursor.current === null) return;

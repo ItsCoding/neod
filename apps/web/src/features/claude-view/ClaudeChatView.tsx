@@ -1,6 +1,7 @@
 import "@/features/assistant/assistant.css";
 import "./claude-view.css";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useKeepMounted } from "@/lib/window";
 import { ApprovalDock } from "./approvals/ApprovalDock";
 import { ArmSwitch } from "./approvals/ArmSwitch";
 import { ApprovalsContext, contextOf } from "./approvals/context";
@@ -42,6 +43,7 @@ export function ClaudeChatView({
 	const send = useClaudeSend(terminalId, state.status);
 	const approvals = useApprovals(terminalId, active, sessionName);
 	const [draft, setDraft] = useState("");
+	useKeepMounted(draft.trim() !== "");
 	// the search in the thread: open or not, and the row it shows
 	const [searching, setSearching] = useState(false);
 	const [hitId, setHitId] = useState<string | null>(null);

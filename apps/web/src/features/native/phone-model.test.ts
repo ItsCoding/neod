@@ -99,6 +99,44 @@ describe("phoneReducer", () => {
 		expect(seven.front).toBe("settings");
 	});
 
+	it("apps with unsaved work all stay; once one lets go, the next open drops down again", () => {
+		const apps: AppId[] = [
+			"home",
+			"machines",
+			"docker",
+			"terminal",
+			"notes",
+			"files",
+		];
+		const all = run(
+			apps.flatMap((app) => [
+				{ type: "open", app, href: `/${app}` } as const,
+				{ type: "keep", app, on: true } as const,
+			]),
+		);
+		const seven = run(
+			[{ type: "open", app: "settings", href: "/settings" }],
+			all,
+		);
+		expect(seven.mounted).toEqual([...apps, "settings"]);
+		const after = run(
+			[
+				{ type: "keep", app: "docker", on: false },
+				{ type: "open", app: "network", href: "/network" },
+			],
+			seven,
+		);
+		// docker and settings hold nothing now: both are over the limit of six
+		expect(after.mounted).toEqual([
+			"home",
+			"machines",
+			"terminal",
+			"notes",
+			"files",
+			"network",
+		]);
+	});
+
 	it("fronting an app moves it out of the way of the drop", () => {
 		const apps: AppId[] = [
 			"home",

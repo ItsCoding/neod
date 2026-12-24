@@ -23,7 +23,7 @@ import {
 	useWideLayout,
 } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
-import { useWindow } from "@/lib/window";
+import { useKeepMounted, useWindow } from "@/lib/window";
 import { useWaitingFiles } from "./Attachments";
 import {
 	type AssistantApi,
@@ -350,6 +350,13 @@ function AssistantView(
 		config.attachments,
 	);
 	const [sending, setSending] = useState(false);
+	// Words and files that wait, in this chat or one the owner left: they live in this page only.
+	useKeepMounted(
+		text.trim() !== "" ||
+			files.list.length > 0 ||
+			[...drafts.current.values()].some((draft) => draft.trim() !== "") ||
+			[...fileDrafts.current.values()].some((list) => list.length > 0),
+	);
 
 	// Another chat has its own words and its own files. The one exception: the chat this page made for a new chat's first file or
 	// first send is the same compose box, so what was typed and attached stays.

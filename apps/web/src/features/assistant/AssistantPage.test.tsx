@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { downloadText } from "@/features/docker/StackMenu";
+import { keptApp } from "@/test/kept-app";
 import { AssistantPage } from "./AssistantPage";
 import { FakeAssistantServer, FakeAssistantTransport } from "./fake-api";
 
@@ -944,5 +945,21 @@ describe("exporting a chat from its row", () => {
 		expect(type).toBe("text/markdown");
 		// The export is read with `chats.export`, which does not see the chat (the server's own rule).
 		expect(server.calls.some((c) => c.name === "chats.export")).toBe(true);
+	});
+});
+
+describe("the composer on the phone", () => {
+	it("keeps its app mounted while words are waiting", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		render(<Harness server={new FakeAssistantServer()} start="c1" />, {
+			wrapper: Kept,
+		});
+		await field();
+		expect(held()).toBe(false);
+		await user.type(await field(), "half a question");
+		expect(held()).toBe(true);
+		await user.clear(await field());
+		expect(held()).toBe(false);
 	});
 });
