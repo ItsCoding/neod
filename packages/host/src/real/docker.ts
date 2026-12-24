@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Readable } from "node:stream";
 import {
+	ContainerState,
 	isDockerImageRef,
 	isLocalImageRef,
 	NEO_WORKER_IMAGE_LABELS,
@@ -64,6 +65,48 @@ const lines = (text: string): string[] =>
 		.split("\n")
 		.map((l) => l.trim())
 		.filter((l) => l.length > 0);
+
+/** The inspect of a list that is shown: all containers together, then each on its own. */
+const SHOWN_INSPECT_MS = 10_000;
+const ONE_INSPECT_MS = 5_000;
+
+const PS_FORMAT = [
+	"{{.ID}}",
+	"{{.Names}}",
+	"{{.State}}",
+	"{{.Image}}",
+	`{{.Label "${PROJECT_LABEL}"}}`,
+	'{{.Label "com.docker.compose.service"}}',
+	'{{.Label "dev.neo.stack"}}',
+].join("\t");
+
+/** A line of `docker ps` with `PS_FORMAT` as a record: what inspect would say is left unknown. */
+function psRecord(line: string): ContainerRecord {
+	const [id = "", name = "", state, image = "", project, service, stack] =
+		line.split("\t");
+	const status = ContainerState.safeParse(state);
+	return {
+		id,
+		name,
+		stack: null,
+		project: project || null,
+		service: service || null,
+		image,
+		state: status.success ? status.data : "dead",
+		health: null,
+		exitCode: null,
+		startedAt: null,
+		restartCount: 0,
+		ports: [],
+		networks: [],
+		labels: {
+			...(project ? { [PROJECT_LABEL]: project } : {}),
+			...(service ? { "com.docker.compose.service": service } : {}),
+			...(stack ? { "dev.neo.stack": stack } : {}),
+		},
+		imageId: "",
+	};
+}
 
 /**
  * The error of a failed `docker build`: the last `ERROR` line of the plain progress output says what failed (a missing
@@ -133,15 +176,61 @@ export function createRealDocker(
 	});
 
 	/** `docker inspect` of containers; the ones that vanished meanwhile are left out. */
-	async function inspectContainers(ids: string[]): Promise<ContainerRecord[]> {
+	async function inspectContainers(
+		ids: string[],
+		timeoutMs: number = DOCKER_TIMEOUTS.read,
+	): Promise<ContainerRecord[]> {
 		if (ids.length === 0) return [];
 		const r = await cli.raw(["inspect", "--type", "container", "--", ...ids], {
-			timeoutMs: DOCKER_TIMEOUTS.read,
+			timeoutMs,
 		});
 		if (r.stdout.trim().startsWith("["))
 			return parseInspectContainers(r.stdout);
 		if (r.code !== 0 && !/No such/i.test(r.stderr)) throw dockerError(r.stderr);
 		return [];
+	}
+
+	/** Containers inspected each on its own; one that does not answer comes as `docker ps` knows it. */
+	async function inspectEach(ids: string[]): Promise<ContainerRecord[]> {
+		const found = new Map<string, ContainerRecord | null>();
+		const silent: string[] = [];
+		for (let i = 0; i < ids.length; i += 8) {
+			const some = ids.slice(i, i + 8);
+			const before = silent.length;
+			await Promise.all(
+				some.map(async (id) => {
+					try {
+						const [record] = await inspectContainers([id], ONE_INSPECT_MS);
+						found.set(id, record ?? null);
+					} catch {
+						silent.push(id);
+					}
+				}),
+			);
+			// none of them answered: it is not one container, the rest is not tried
+			if (silent.length - before === some.length) {
+				silent.push(...ids.slice(i + 8));
+				break;
+			}
+		}
+		if (silent.length > 0) {
+			const out = await cli.run(
+				[
+					"ps",
+					"--all",
+					"--no-trunc",
+					"--format",
+					PS_FORMAT,
+					...silent.flatMap((id) => ["--filter", `id=${id}`]),
+				],
+				{ timeoutMs: DOCKER_TIMEOUTS.read },
+			);
+			for (const line of lines(out)) {
+				const record = psRecord(line);
+				found.set(record.id, record);
+			}
+		}
+		return ids.flatMap((id) => found.get(id) ?? []);
 	}
 
 	/** `<noun> ls -q` then `<noun> inspect`: the list commands print human sizes and no labels. */
@@ -233,7 +322,12 @@ export function createRealDocker(
 				],
 				{ timeoutMs: DOCKER_TIMEOUTS.read },
 			);
-			return inspectContainers(lines(out));
+			const ids = lines(out);
+			if (!filter?.partial) return inspectContainers(ids);
+			// a list that is shown: somebody waits for it, and one silent container must not take the others with it
+			return inspectContainers(ids, SHOWN_INSPECT_MS).catch(() =>
+				inspectEach(ids),
+			);
 		},
 
 		container: (id) => inspectContainer(cli, id),

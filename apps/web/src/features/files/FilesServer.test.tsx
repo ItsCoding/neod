@@ -1066,6 +1066,52 @@ describe("small truths", () => {
 		);
 	});
 
+	it("opened at a folder, a server that refuses is signed in to once: the home folder waits for the folder", async () => {
+		const refused = () => trpcError("web-02 refused neod's key", "UNAVAILABLE");
+		api.home.mockRejectedValue(refused());
+		api.list.mockRejectedValue(refused());
+		const { frame } = await open(serverHref());
+		await within(frame).findAllByText(/web-02 refused neod's key/);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect([
+			serverCalls(api.list).length,
+			serverCalls(api.home).length,
+		]).toEqual([1, 0]);
+	});
+
+	it.each([
+		"web-02 did not answer in time",
+		"web-02 sent an answer neod does not accept",
+	])(
+		"a folder on screen that fails by itself (%s) does not fail the home folder",
+		async (sentence) => {
+			api.list.mockRejectedValue(trpcError(sentence, "UNAVAILABLE"));
+			const { frame } = await open(serverHref());
+			await within(frame).findAllByText(new RegExp(sentence));
+			await waitFor(() => expect(serverCalls(api.home)).not.toEqual([]));
+		},
+	);
+
+	it("the home folder is read once the folder on screen has answered", async () => {
+		let answer: () => void = () => {};
+		const listing = api.list.getMockImplementation() as NonNullable<
+			ReturnType<typeof api.list.getMockImplementation>
+		>;
+		api.list.mockImplementationOnce(
+			(input: unknown) =>
+				new Promise((resolve) => {
+					answer = () => resolve(listing(input as never));
+				}),
+		);
+		const { frame } = await open(serverHref());
+		await waitFor(() => expect(serverCalls(api.list)).toHaveLength(1));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(serverCalls(api.home)).toEqual([]);
+		answer();
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		await waitFor(() => expect(serverCalls(api.home)).not.toEqual([]));
+	});
+
 	it("a click on a server lists its home folder alone: the tree waits to be unfolded", async () => {
 		const user = userEvent.setup();
 		const { frame } = await openServer();

@@ -73,7 +73,8 @@ told to reload the page. It probes every partition with `blkid -p`
 (an LVM or RAID member that the udev cache did not show still locks the drive), applies the rule above again and reads the drive once
 more right before it writes. The programs (`lsblk`, `blkid`, `mount`, `umount`, `wipefs`, `sfdisk`, `mkfs.*`, `blockdev`, `udevadm`,
 `tee`) run in one transient systemd unit each, with fixed paths and an argv built from validated values, outside the helper's own
-sandbox (which has no device nodes). One operation per drive runs at a time, and every call is journaled with its arguments.
+sandbox (which has no device nodes). One operation per drive runs at a time, and every call is journaled with its arguments
+(the drive's id, which can hold its serial number, as a short hash).
 `/media/neo` is a small **tmpfs** (1 MiB, root 0755, `nosuid,nodev,noexec`), mounted at every boot by the unit `media-neo.mount`
 (wanted by `local-fs.target`); `neo-helper.service` is ordered `After=` it, nothing more (no `Requires=`, `Wants=` or
 `RequiresMountsFor=`: the helper never starts the mount, and a failed mount does not keep the helper from starting). The folders are
@@ -252,9 +253,9 @@ the other fails.
 
 Where the wear figure says too little and the drive has a total, the card offers **Type in the maker's rating** (the TBW figure of
 the data sheet). neod keeps it with the drive. While a typed rating counts (it is what "Time left" is worked out from, the drive
-is past it, or there is not yet enough to work out a time) the sheet has a **Change** next to it: the same dialog, filled with the
-value; saved empty, the rating is gone. Another figure starts over: a warning the old one raised does not stay. A day that was not
-counted is a dash in the chart, not a zero. A reading of the counters that says more than 20 GB a second were moved cannot be true: it is not
+is past it, or there is not yet enough to work out a time) the sheet has a **Change** next to it (not while the drive's box is
+away): the same dialog, filled with the value; saved empty, the rating is gone. Another figure starts over: a warning the old one
+raised does not stay, unless the drive's own wear figure (5 % or more) speaks for it. A day that was not counted is a dash in the chart, not a zero. A reading of the counters that says more than 20 GB a second were moved cannot be true: it is not
 counted, and neod's log says so once a day.
 
 **See which apps write** in the sheet opens Activity › Disk use for that computer over 30 days ([processes.md](processes.md#disk-use)),

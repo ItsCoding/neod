@@ -5,7 +5,7 @@ import {
 	type FileSaveInput,
 	isFilesBusy,
 } from "@neo/shared";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { trpcClient } from "@/lib/trpc";
@@ -60,6 +60,64 @@ function inTime<T>(answer: Promise<T>, ms: number): Promise<T> {
 const BUSY_TRIES = 10;
 const BUSY_WAIT_MS = 500;
 
+/** The first contact with one account of a machine or a saved server. */
+interface Door {
+	/** It has answered a home folder or a listing: from here on nothing waits. */
+	answered: boolean;
+	/** The one that is asking; fails when the place refused it. */
+	first?: Promise<void> | undefined;
+}
+
+// one for each query client, like what was heard of a place
+const doors = new WeakMap<QueryClient, Map<string, Door>>();
+
+function doorOf(client: QueryClient, key: string): Door {
+	let places = doors.get(client);
+	if (!places) {
+		places = new Map();
+		doors.set(client, places);
+	}
+	let door = places.get(key);
+	if (!door) {
+		door = { answered: false };
+		places.set(key, door);
+	}
+	return door;
+}
+
+/**
+ * neod's sentences for a call that failed by itself, not at the sign-in or the connection: what it asked for did not answer
+ * in time, or what came back could not be read.
+ */
+const OWN_FAILURE =
+	/did not answer in time|sent an answer neod does not accept|answer is (garbled|too complex)|sent more data than it should have/;
+
+/**
+ * Until the place has answered one call of this account, the home folder and the listings are asked one at a time, and a
+ * failed sign-in or connection of the first is the answer of those that wait: an account it does not take is one failed ssh
+ * sign-in, not one for each call that would have been on its way (files opened at a folder, or another account seen when the
+ * tab comes back). After any other failure the next one asks for itself.
+ */
+async function oneFirst<T>(door: Door, call: () => Promise<T>): Promise<T> {
+	while (!door.answered && door.first) await door.first;
+	const answer = call();
+	if (!door.answered) {
+		door.first = answer.then(
+			() => {
+				door.answered = true;
+				door.first = undefined;
+			},
+			(error) => {
+				door.first = undefined;
+				if (isRefusal(error) && !OWN_FAILURE.test(error.message)) throw error;
+			},
+		);
+		// nobody may be waiting; the caller has the answer itself
+		door.first.catch(() => {});
+	}
+	return answer;
+}
+
 export const homeKey = ["files", "home"] as const;
 export const listKey = (path: string) => ["files", "list", path] as const;
 
@@ -90,6 +148,12 @@ export function useFilesApi() {
 					? target.machineId
 					: undefined;
 		const heard = id === undefined ? undefined : heardOf(queryClient, id);
+		const door =
+			id === undefined
+				? undefined
+				: doorOf(queryClient, `${id}\n${target?.account}`);
+		const alone = <T>(call: () => Promise<T>) =>
+			door ? oneFirst(door, call) : call();
 		const noting = <T>(answer: Promise<T>): Promise<T> =>
 			heard
 				? answer.then(
@@ -126,14 +190,23 @@ export function useFilesApi() {
 			}
 		};
 		return {
-			home: () =>
-				retry(() =>
-					target
-						? trpcClient.files.home.query(way.current)
-						: trpcClient.files.home.query(),
-				),
+			home: async () => {
+				// the folder on screen, asked in the same moment, goes first
+				if (door) await undefined;
+				return alone(() =>
+					retry(() =>
+						target
+							? trpcClient.files.home.query(way.current)
+							: trpcClient.files.home.query(),
+					),
+				);
+			},
 			list: (path: string) =>
-				unlessBusy(() => trpcClient.files.list.query({ path, ...way.current })),
+				alone(() =>
+					unlessBusy(() =>
+						trpcClient.files.list.query({ path, ...way.current }),
+					),
+				),
 			stat: (path: string) =>
 				retry(() => trpcClient.files.stat.query({ path, ...way.current })),
 			read: (path: string) =>

@@ -30,6 +30,7 @@ import {
 	type StackName,
 	StackVolumePlace,
 	stackItemId,
+	UNREAD_DEPLOYED,
 	VolumeName,
 } from "@neo/shared";
 import { and, desc, eq } from "drizzle-orm";
@@ -44,12 +45,14 @@ import type { VolumeRestoreParams } from "../../jobs/kinds/volume-restore.js";
 import type { JobService } from "../../jobs/service.js";
 import { readStorageSettings } from "../../machines/storage-settings.js";
 import type { SecretStore } from "../../secrets/store.js";
+import { NAS_ROOT } from "../../stacks/analyze.js";
 import {
 	firstSilent,
 	mustAnswer,
 	silentForBuild,
 	UNREAD_COMPOSE,
 } from "../../stacks/answers.js";
+import { modelBinds, readModelBinds } from "../../stacks/files-protect.js";
 import { isInside, type StackLayout } from "../../stacks/layout.js";
 import type { StackRow } from "../../stacks/store.js";
 import type { StorageService } from "../../storage/service.js";
@@ -1374,6 +1377,24 @@ export class DockerBackupService {
 		const switches = new Map(
 			storedBinds(this.d.db, row.id).map((b) => [b.source, b.enabled]),
 		);
+		// the list above is that of the saved draft, the app runs what was deployed: a folder with a switch that the deployed
+		// model still binds is still bound, though a draft that is not deployed yet dropped or renamed it
+		const frozen = readModelBinds(layout.frozen);
+		const running = new Set([
+			...(frozen ?? []),
+			...modelBinds(layout.frozenNext),
+		]);
+		// a deployed stack without a readable model: nothing says that the app stopped binding a folder the draft lacks
+		const unread = frozen === null && row.deployedRev !== null;
+		const unsure = new Set<string>();
+		for (const source of switches.keys()) {
+			if (found.has(source) || isInside(layout.projectDir, source)) continue;
+			if (!running.has(source)) {
+				if (!unread) continue;
+				unsure.add(source);
+			}
+			found.set(source, isInside(NAS_ROOT, source));
+		}
 		const env = this.bindEnv();
 		const keys = new Map<string, number>();
 		for (const source of found.keys())
@@ -1385,7 +1406,9 @@ export class DockerBackupService {
 			const key = bindKey(source);
 			let problem: string | null = nas
 				? "It is on the NAS already; neod does not copy a NAS share's folder"
-				: bindProblem(source, env);
+				: unsure.has(source)
+					? UNREAD_DEPLOYED
+					: bindProblem(source, env);
 			if (!problem && (keys.get(key) ?? 0) > 1)
 				problem =
 					"Another bind mount of this stack has the same name in a backup";

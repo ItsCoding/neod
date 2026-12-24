@@ -113,14 +113,25 @@ function withoutSocketNumbers(op: HelperOp, args: unknown): unknown {
 }
 
 /**
- * The id of a drive without a WWN holds its serial number (`disk.drives`): the journal of `drive.health`, which runs a few times a
- * day for every drive, gets a short hash of it instead.
+ * The id of a drive without a WWN holds its serial number (`disk.drives`): the journal of a `drive.*` operation gets a short
+ * hash of it instead. Only the fields named here go beside it: a refused request can carry an id under any other name.
  */
 function withoutDriveSerial(op: HelperOp, args: unknown): unknown {
-	if (op !== "drive.health") return args;
-	const id = (args as { driveId?: unknown } | null)?.driveId;
+	if (!op.startsWith("drive.")) return args;
+	const { driveId, partition, target, fs, label, table, parts, expect } =
+		(args ?? {}) as Record<string, unknown>;
 	return {
-		drive: createHash("sha256").update(String(id)).digest("hex").slice(0, 12),
+		drive: createHash("sha256")
+			.update(String(driveId))
+			.digest("hex")
+			.slice(0, 12),
+		partition,
+		target,
+		fs,
+		label,
+		table,
+		parts,
+		expect,
 	};
 }
 

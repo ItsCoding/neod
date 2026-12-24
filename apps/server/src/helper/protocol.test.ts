@@ -540,6 +540,43 @@ describe("redaction of arguments in the journal", () => {
 		}
 	});
 
+	test("the other drive operations hash the id too and still say what they were asked to do", async () => {
+		const r = await rig({
+			handler: async () => {
+				throw new NeoError("CONFLICT", "That drive is in use");
+			},
+		});
+		const driveId = "Example-SERIAL123-500";
+		const expectDigest = "a".repeat(32);
+		const pinned = { driveId, expect: expectDigest };
+		const calls = [
+			["drive.mount", { partition: "/dev/sda1", ...pinned }],
+			["drive.unmount", { partition: "/dev/sda1", ...pinned }],
+			["drive.eject", pinned],
+			[
+				"drive.format",
+				{ target: "/dev/sda1", fs: "ext4", label: "data", ...pinned },
+			],
+			[
+				"drive.partition",
+				{
+					table: "gpt",
+					parts: [{ sizeBytes: "rest", fs: "ext4", label: "data" }],
+					...pinned,
+				},
+			],
+		] as const;
+		for (const [op, args] of calls) await ask(r.socket, req(op, args));
+		expect(r.audit).toHaveLength(calls.length);
+		for (const [i, line] of r.audit.entries()) {
+			expect(line).toContain(`op=${calls[i]?.[0]} args={"drive":"`);
+			expect(line).toMatch(/"drive":"[0-9a-f]{12}"/);
+			expect(line).not.toContain("SERIAL");
+		}
+		expect(r.audit[0]).toContain('"partition":"/dev/sda1"');
+		expect(r.audit[3]).toContain('"target":"/dev/sda1","fs":"ext4"');
+	});
+
 	test("also when the operation fails and when the arguments are refused", async () => {
 		const r = await rig({
 			policy: { redactArgs: hide },

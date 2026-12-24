@@ -38,7 +38,7 @@ import {
 	FilesHome,
 	NeoError,
 } from "@neo/shared";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
 	FilesFailure,
 	FilesService,
@@ -1523,15 +1523,31 @@ describe("a delete that is cut", () => {
 	});
 
 	test("by its time limit says so too, and deletes no more", async () => {
+		// the limit passes when the test says so, once a removal is held: on a loaded machine a real one may pass before
+		// anything was removed
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		onTestFinished(() => void vi.useRealTimers());
 		const held = gate();
+		const reached = gate();
+		const hold = after(1, held.shut);
 		const t = setup({
-			fake: { intercept: after(1, held.shut) },
+			fake: {
+				intercept: (req) => {
+					const does = hold(req);
+					if (does) reached.open();
+					return does;
+				},
+			},
 			service: { removeTimeoutMs: 100 },
 		});
 		folders(t);
-		expect((await errorOf(t.service.remove("/tree", true))).message).toBe(
+		const failed = errorOf(t.service.remove("/tree", true));
+		await reached.shut;
+		await vi.advanceTimersByTimeAsync(100);
+		expect((await failed).message).toBe(
 			"web-02 did not answer in time. The folder may be partly deleted.",
 		);
+		vi.useRealTimers();
 		const left = t.all().length;
 		held.open();
 		await pause(150);

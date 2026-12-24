@@ -58,6 +58,8 @@ export interface DockerBackupRig {
 	setUp(): Promise<{ password: string }>;
 	/** Creates a stack with `compose` and deploys it; waits until it is idle. */
 	deploy(name: string, compose: string, acknowledge?: string[]): Promise<void>;
+	/** Deploys the saved draft of a stack that exists. */
+	redeploy(name: string, acknowledge?: string[]): Promise<void>;
 	/** Waits for a job and the stack engine to be done with it. */
 	done(jobId: string): Promise<void>;
 	/** A snapshot as a run of the past left it: in the repository, with the row that says who started it. */
@@ -194,6 +196,20 @@ export async function dockerBackupRig(
 		.where(eq(setting.key, KEEP_SINCE_KEY))
 		.run();
 
+	const redeploy = async (name: string, acknowledge: string[] = []) => {
+		const result = await h.service.deploy({
+			name: name as StackName,
+			opId: opId(),
+			acknowledge,
+			// a tick counts for what was shown with it
+			shown: await shownBy(h.service, name),
+		} as never);
+		await h.jobs.ended(result.jobId);
+		await waitFor(
+			() => !h.service.busyByName().has(name),
+			"the stack to be idle",
+		);
+	};
 	const done = async (jobId: string) => {
 		await h.jobs.ended(jobId);
 		service.settle();
@@ -245,19 +261,9 @@ export async function dockerBackupRig(
 		},
 		async deploy(name, compose, acknowledge = []) {
 			await h.service.create(inlineInput(name, { compose }));
-			const result = await h.service.deploy({
-				name: name as StackName,
-				opId: opId(),
-				acknowledge,
-				// a tick counts for what was shown with it
-				shown: await shownBy(h.service, name),
-			} as never);
-			await h.jobs.ended(result.jobId);
-			await waitFor(
-				() => !h.service.busyByName().has(name),
-				"the stack to be idle",
-			);
+			await redeploy(name, acknowledge);
 		},
+		redeploy,
 		done,
 		async close() {
 			storage.stop();

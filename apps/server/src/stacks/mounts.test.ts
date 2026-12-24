@@ -481,7 +481,45 @@ describe("a compose file that cannot be read", () => {
 				target: "/data",
 				readOnly: false,
 			}),
-		).rejects.toThrow(/compose file of the stack cannot be read/);
+		).rejects.toThrow(/saved compose file of the stack cannot be read/);
+	});
+});
+
+describe("re-pointing a folder while the compose file cannot be read", () => {
+	test("the same place takes another folder; another place is refused", async () => {
+		mounts = new StackMounts({
+			db: h.db,
+			store: h.service.store,
+			docker: h.host.docker,
+			storage: nas,
+			volumes: async () => [],
+			composeView: composeViewOf(h.service),
+			composeText: (row) => h.service.composeText(row),
+			overrideText: () => null,
+		});
+		await add({});
+		const { sha256 } = await h.service.composeGet("blog");
+		await h.service.composeSave({
+			name: "blog" as never,
+			text: "services: [",
+			baseSha256: sha256,
+		});
+		const change = (newTarget: string) =>
+			mounts.update({
+				name: "blog",
+				service: "web",
+				target: "/data",
+				newTarget,
+				source: "/srv/other",
+				readOnly: true,
+			} as never);
+		await expect(change("/elsewhere")).rejects.toThrow(
+			/saved compose file of the stack cannot be read/,
+		);
+		await change("/data");
+		expect(readNeoMounts(h.db, idOf())).toMatchObject([
+			{ source: "/srv/other", target: "/data", readOnly: true },
+		]);
 	});
 });
 

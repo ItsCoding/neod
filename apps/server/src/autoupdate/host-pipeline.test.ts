@@ -1807,6 +1807,87 @@ describe("security kernels", () => {
 		},
 	);
 
+	test.each<[string, Opts]>([
+		["the safety copy cannot be made", { bundleThrows: new Error("full.") }],
+		["the install fails", { installState: "failed" }],
+		["looking for services fails", { needrestartThrows: new Error("gone") }],
+		[
+			"the reboot cannot be started",
+			{ rebootRequired: true, rebootThrows: new Error("no") },
+		],
+		["the reboot does not come", { rebootRequired: true }],
+	])("a held kernel is said as held also when %s", async (_label, o) => {
+		const held = "/boot has 20 MB free.";
+		const out = await rig({
+			packages: [pkg("curl")],
+			kernels: [kernel(held)],
+			overrides: { allowReboot: true },
+			...o,
+		}).go();
+		expect(out.summary).toContain(`A security kernel is held: ${held}`);
+		expect(out.summary).not.toContain("..");
+	});
+
+	test.each<[string, number, string]>([
+		["after the reboot", 5_000, "The host restarted"],
+		["when the reboot did not happen", 3_000, "The reboot did not happen"],
+	])(
+		"a held kernel is still said as held %s",
+		async (_label, bootedAt, said) => {
+			const held = "/boot has 20 MB free.";
+			const settle = (parts: HeldPart[]) =>
+				createHostSettle({
+					resumeMachines: async () => [],
+					bootedAt: () => bootedAt,
+					setSteps: () => {},
+					clock: () => 9_999_999,
+					machineState: () => "stopped",
+					startMachines: async (names) => names,
+					bootId: () => null,
+				})({
+					id: "r1",
+					steps: [
+						{
+							name: "Reboot",
+							state: "running",
+							startedAt: 4_000,
+							endedAt: null,
+							detail: "Waiting for the host to restart",
+							jobId: null,
+						},
+					],
+					held: parts,
+				} as unknown as RunRow);
+			const part = (detail: string): HeldPart => ({
+				what: "linux-image-amd64",
+				reason: "other",
+				detail,
+			});
+			expect(await settle([part(held)])).toMatchObject({
+				summary: `${said}. A security kernel is held: ${held}`,
+			});
+			// nor is a kernel package that the install only kept back, as the upgrade of any package
+			for (const detail of [
+				"Held back: it needs a new package that is not on this host yet (a new kernel image, for example). Auto-update installs no new package but a Debian security kernel: install it by hand.",
+				"Needs the same version of linux-base, which this run does not install",
+			])
+				expect(await settle([part(detail)])).toMatchObject({ summary: said });
+			expect(
+				await settle([part("Held back: kept by apt"), part(held)]),
+			).toMatchObject({
+				summary: `${said}. A security kernel is held: ${held}`,
+			});
+			// a kernel apt no longer offered is not a held one
+			expect(
+				await settle([
+					part(
+						"The security kernel was not installed: apt no longer offered it. The next run looks again.",
+					),
+				]),
+			).toMatchObject({ summary: said });
+		},
+	);
+
 	test("when the only thing waiting is a blocked kernel the summary says why, not that a permission is missing", async () => {
 		const t = rig({
 			packages: [],
