@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { VolumeFiles } from "../../apps/server/src/docker/volume-files.js";
 import {
 	VOLUME_BROWSER_LABEL,
+	VOLUME_PROTOCOL,
 	VOLUME_READ_SCRIPT,
 	volumeReadArgs,
 } from "../../packages/host/src/docker/volume-read.js";
@@ -53,19 +54,25 @@ while [ "$i" -lt 2001 ]; do : > "many/f$i"; i=$((i+1)); done
 dd if=/dev/urandom of=big bs=1M count=300 2>/dev/null
 `;
 
+/** The reading containers there are now. */
+const readers = (): string =>
+	innerDocker([
+		"ps",
+		"-aq",
+		"--filter",
+		`label=${VOLUME_BROWSER_LABEL}=1`,
+	]).trim();
+
+/** Waits until a reading container is there; fails where none ever appears. */
+const aReader = () =>
+	expect.poll(readers, { timeout: 60_000, interval: 100 }).not.toBe("");
+
 /** The reading containers that are still there, after waiting up to ten seconds for there to be none. */
 async function readersLeft(): Promise<string> {
-	const left = () =>
-		innerDocker([
-			"ps",
-			"-aq",
-			"--filter",
-			`label=${VOLUME_BROWSER_LABEL}=1`,
-		]).trim();
 	const deadline = Date.now() + 10_000;
-	while (left() !== "" && Date.now() < deadline)
+	while (readers() !== "" && Date.now() < deadline)
 		await new Promise((resolve) => setTimeout(resolve, 250));
-	return left();
+	return readers();
 }
 
 const timed = async <T>(what: string, call: () => Promise<T>): Promise<T> => {
@@ -78,6 +85,27 @@ const timed = async <T>(what: string, call: () => Promise<T>): Promise<T> => {
 describe.skipIf(skipRealHost)("looking into a volume on Docker", () => {
 	const driver = createRealDocker({ exec: dockerExec, spawn: dockerSpawn });
 	const files = new VolumeFiles({ docker: driver, image: () => IMAGE });
+
+	// The same driver and container, with a script that says a listing has begun and then never ends it: its container is
+	// there until it is broken off, however fast or slow the machine is.
+	const endless = new VolumeFiles({
+		docker: createRealDocker({
+			exec: dockerExec,
+			spawn: (file, args, opts) =>
+				dockerSpawn(
+					file,
+					args.map((arg) =>
+						arg === VOLUME_READ_SCRIPT
+							? `echo ${VOLUME_PROTOCOL} LIST; exec sleep 600`
+							: arg,
+					),
+					opts,
+				),
+		}),
+		image: () => IMAGE,
+		// longer than the test: the time limit is not what ends the listing
+		listMs: 10 * MINUTES,
+	});
 
 	beforeAll(() => {
 		ensureDockerHost();
@@ -202,16 +230,19 @@ describe.skipIf(skipRealHost)("looking into a volume on Docker", () => {
 	test(
 		"leaves no container behind when a download or a listing is broken off",
 		async () => {
+			expect(await readersLeft()).toBe("");
+			// nobody reads the 300 MB: the container cannot finish, so it is there to be broken off
 			const download = await files.download(VOLUME, "/big");
-			download.body.once("data", () => download.abort());
 			download.body.on("error", () => {});
-			download.body.resume();
+			await aReader();
+			download.abort();
 			expect(await readersLeft()).toBe("");
 
 			const leave = new AbortController();
-			const listing = files.list(VOLUME, "/many", leave.signal);
+			const listing = endless.list(VOLUME, "/", leave.signal);
 			const refused = expect(listing).rejects.toThrow("stopped");
-			setTimeout(() => leave.abort(), 1500);
+			await aReader();
+			leave.abort();
 			await refused;
 			expect(await readersLeft()).toBe("");
 		},
