@@ -670,9 +670,13 @@ export class JobService {
 					? { stopTimeoutSec: impl.stopTimeoutSec }
 					: {}),
 				...(impl?.stopAfter ? { after: [...impl.stopAfter(params)] } : {}),
-				// such a job merges a machine's disks when it is stopped, also by a shutdown
+				// such a job merges a machine's disks when it is stopped, also by a shutdown; one that says what it needs (by where
+				// it runs) is ordered by that alone
 				...(impl?.signalMainOnly?.(params)
-					? { signalMainOnly: true, after: [...LIBVIRT_STOP_ORDER] }
+					? {
+							signalMainOnly: true,
+							...(impl.stopAfter ? {} : { after: [...LIBVIRT_STOP_ORDER] }),
+						}
 					: {}),
 				env: {
 					NEO_HOST: "real",

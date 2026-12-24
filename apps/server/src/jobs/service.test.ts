@@ -29,7 +29,10 @@ import {
 	writeStatus,
 } from "./files.js";
 import { createDiskExportJob } from "./kinds/disk-export.js";
+import { createIsoDownloadJob } from "./kinds/iso-download.js";
+import { isoUploadJob } from "./kinds/iso-upload.js";
 import { createMachineCreateJob } from "./kinds/machine-create.js";
+import { createVmBackupJob } from "./kinds/vm-backup.js";
 import { createVmRestoreJob } from "./kinds/vm-restore.js";
 import {
 	defineJob,
@@ -707,6 +710,20 @@ describe("JobService with a runner", () => {
 		expect(runner.started[1]).not.toHaveProperty("after");
 	});
 
+	// such a job's own order goes by where it runs: a backup of a machine on another box holds up nothing here
+	test("a job that signals its own process only and says what it needs is ordered by that alone", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register({
+			...makeImpl(async () => {}, "machine.create"),
+			signalMainOnly: () => true,
+			stopAfter: () => [],
+		} as JobImpl<unknown>);
+		await service.start("machine.create", { name: "a" });
+		expect(runner.started[0]).toMatchObject({ signalMainOnly: true });
+		expect(runner.started[0]?.after ?? []).toEqual([]);
+	});
+
 	// a stopped restore puts the machine back through libvirt and neod's helper: both have to be there at a shutdown
 	test("a restore is stopped before what its undo needs at a shutdown, and its programs are told to stop too", async () => {
 		const runner = new FakeRunner();
@@ -733,6 +750,9 @@ describe("JobService with a runner", () => {
 		["vm.restore", createVmRestoreJob],
 		["machine.create", createMachineCreateJob],
 		["disk.export", createDiskExportJob],
+		["vm.backup", createVmBackupJob],
+		["iso.download", createIsoDownloadJob],
+		["iso.upload", () => isoUploadJob],
 	])(
 		"%s is stopped before what its undo needs, on this server only",
 		(_kind, create) => {
