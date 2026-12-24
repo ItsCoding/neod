@@ -239,13 +239,15 @@ def stack(conn, cfg, spec, state, stop, now, api):
                 # refusal (a 4xx) is recorded: a stack the owner makes of these photos afterwards is the owner's, and a take-apart
                 # leaves it alone. A failure that may have come after Immich made the stack (a 5xx, an answer that cannot be read) is
                 # asked about at once, while a stack with this cover can only be neo's: one is recorded as made, none as refused,
-                # and with no answer nothing is recorded (the take-apart then looks for the cover)
+                # and with no answer nothing is recorded (the take-apart then looks for the cover). A gateway between neo and
+                # Immich that gave up (502, 503, 504) says nothing: Immich may make the stack yet, so no stack there is no refusal
                 definite = isinstance(error.status, int) and 400 <= error.status < 500
+                gave_up = error.status in (502, 503, 504)
                 covers = [] if definite else _covers(api, ids[0])
                 if covers is None or len(covers) != 1:
-                    if covers == []:
+                    if covers == [] and not gave_up:
                         log.append([{"op": "stack_refused", "assets": ids}])
-                    counts["refused"] += 1
+                    counts["undecided" if gave_up else "refused"] += 1
                     continue
                 made = {"id": covers[0]}
             if not isinstance(made, dict) or not is_uuid(made.get("id")):

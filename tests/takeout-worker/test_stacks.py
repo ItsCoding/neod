@@ -374,15 +374,15 @@ class Review(WithStacks):
         self.assertEqual(self.writes(), [])
         self.assertEqual(self.run_row(), ("undone", 1))
 
-    def failing_after(self, made):
-        """POST /stacks ends in a 502, after Immich made the stack (`made`) or before."""
+    def failing_after(self, made, status=502):
+        """POST /stacks ends in a failure, after Immich made the stack (`made`) or before."""
         real = immich.Immich.request
 
         def failing(self_, method, path, *args, **kw):
             if method == "POST" and path == "/stacks":
                 if made:
                     real(self_, method, path, *args, **kw)
-                raise errors.Fail("immich_failed", "Immich answered HTTP 502 on /stacks", 502)
+                raise errors.Fail("immich_failed", "Immich answered HTTP %d on /stacks" % status, status)
             return real(self_, method, path, *args, **kw)
 
         return mock.patch.object(immich.Immich, "request", failing)
@@ -393,7 +393,7 @@ class Review(WithStacks):
     # m-I
     def test_a_stack_the_owner_made_after_neos_request_failed_is_the_owners(self):
         a, b = self.two()
-        with self.failing_after(False):
+        with self.failing_after(False, 500):
             result = self.run_action("stack", runId=RUN, builtAt=self.built())
         self.assertEqual((result["stacked"], result["refused"]), (0, 1))
         self.assertEqual(self.records(), ["immich_owner", "stack_intent", "stack_refused"])
@@ -405,10 +405,29 @@ class Review(WithStacks):
         self.assertEqual((result["unstacked"], result["already"]), (0, 1))
         self.assertIn(theirs, self.fake.stacks)
 
+    def test_a_gateway_that_gave_up_says_nothing_about_immich_so_nothing_is_recorded(self):
+        for status in (502, 503, 504):
+            with self.subTest(status=status):
+                self.tearDown()
+                self.setUp()
+                a, b = self.two()
+                with self.failing_after(False, status):
+                    result = self.run_action("stack", runId=RUN, builtAt=self.built())
+                self.assertEqual((result["stacked"], result["refused"], result["undecided"]), (0, 0, 1))
+                self.assertEqual(self.records(), ["immich_owner", "stack_intent"])
+                # Immich finishes after the gateway gave up: the take-apart finds the stack by its cover
+                late = new_id()
+                self.fake.stacks[late] = {"id": late, "primaryAssetId": a, "assetIds": [a, b]}
+                for i in (a, b):
+                    self.fake.assets[i]["stack"] = {"id": late, "primaryAssetId": a, "assetCount": 2}
+                result = self.run_action("unstack", runId=RUN)
+                self.assertEqual(result["unstacked"], 1)
+                self.assertNotIn(late, self.fake.stacks)
+
     def test_a_failed_request_that_immich_cannot_be_asked_about_is_left_unrecorded(self):
         self.two()
         self.fake.stacks_search = False
-        with self.failing_after(False):
+        with self.failing_after(False, 500):
             result = self.run_action("stack", runId=RUN, builtAt=self.built())
         self.assertEqual(result["refused"], 1)
         self.assertEqual(self.records(), ["immich_owner", "stack_intent"])
