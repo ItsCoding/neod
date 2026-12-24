@@ -3,7 +3,7 @@ import { Banner } from "@/components/ui/banner";
 import { Skeleton } from "@/components/ui/empty";
 import { RadioCards } from "@/components/ui/fields";
 import { formatBytes, formatDateTime } from "../../shell/format";
-import { sortedPoints } from "../model";
+import { isPart, sortedPoints, whatOptions } from "../model";
 import type { StepProps } from "../types";
 
 const CONSISTENCY = {
@@ -41,14 +41,20 @@ export function BackupStep({ item, draft, update, ctx }: StepProps) {
 						name="bk-restore-point"
 						value={draft.pointId ?? ""}
 						onValueChange={(pointId) => {
-							// which volumes there are to pick goes by the backup: one it lacks starts at the whole again
+							// which parts there are to pick goes by the backup: one it lacks starts at the whole again. An unnamed volume
+							// always does: its random name says nothing about the other backup's
 							const next = points.find((p) => p.pointId === pointId);
+							const { what } = draft;
+							const picked = JSON.stringify(what);
+							const stale =
+								isPart(what) &&
+								what.kind !== "paths" &&
+								((what.kind === "volume" && ANONYMOUS_VOLUME.test(what.name)) ||
+									!whatOptions(item, ctx.config, ctx.paths, next).some(
+										(o) => JSON.stringify(o.what) === picked,
+									));
 							update(
-								draft.what.kind === "volume" &&
-									(ANONYMOUS_VOLUME.test(draft.what.name) ||
-										next?.volumes?.includes(draft.what.name) === false)
-									? { pointId, what: { kind: "whole" } }
-									: { pointId },
+								stale ? { pointId, what: { kind: "whole" } } : { pointId },
 							);
 						}}
 						options={points.map((p) => ({

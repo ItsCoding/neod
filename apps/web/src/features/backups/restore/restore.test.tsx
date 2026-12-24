@@ -574,6 +574,42 @@ describe("choosing another backup", () => {
 	});
 
 	it.each([
+		[
+			"project folder",
+			{ kind: "project-dir" as const },
+			{ projectDir: true },
+			{ projectDir: false },
+		],
+		[
+			"bind mount",
+			{ kind: "bind" as const, key: "media-0a1b2c3d" },
+			{ binds: ["media-0a1b2c3d"] },
+			{},
+		],
+	])(
+		"starts at the whole again when the older backup has no %s that was picked",
+		async (_part, what, held, older) => {
+			const user = userEvent.setup();
+			const patches: Partial<RestoreDraft>[] = [];
+			render(
+				<BackupStep
+					item={stack}
+					draft={{ ...initialDraft(stack, { pointId: "newer" }), what }}
+					update={(p) => patches.push(p)}
+					ctx={ctxOf({
+						points: [
+							point({ pointId: "newer", at: 2_000_000, ...held }),
+							point({ pointId: "older", at: 1_000_000, ...older }),
+						],
+					})}
+				/>,
+			);
+			await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
+			expect(patches).toEqual([{ pointId: "older", what: { kind: "whole" } }]);
+		},
+	);
+
+	it.each([
 		["lacks it", ["cache"], { pointId: "older", what: { kind: "whole" } }],
 		["holds it too", ["pgdata"], { pointId: "older" }],
 	])(
