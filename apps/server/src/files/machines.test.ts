@@ -649,6 +649,16 @@ describe("whether a machine's files can be opened", () => {
 		expect(JSON.stringify(silent)).not.toContain("words");
 	});
 
+	test("a machine that cannot be reached says what kind of failure it was, in neod's words", async () => {
+		vm.options.node = "ssh-down";
+		vm.options.stderr =
+			"ssh: connect to host 192.168.1.41 port 22: Connection refused";
+		expect(await state()).toMatchObject({
+			state: "unreachable",
+			text: "Connection refused. Check that its ssh server is on and listens on that port.",
+		});
+	});
+
 	test("neod's own refusal is told with its sentence, never as silence or another host key", async () => {
 		for (const [code, sentence] of [
 			["UNAVAILABLE", "The vault has no default SSH key"],

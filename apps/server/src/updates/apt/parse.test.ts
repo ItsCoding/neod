@@ -198,3 +198,29 @@ describe("the kernel section of a check", () => {
 			expect(parseCheckLog(text).kernels).toBeUndefined();
 	});
 });
+
+describe("a newer kernel of Debian's main archive", () => {
+	const log = (kernel: string, simulate = "Calculating upgrade...\n") =>
+		`== update ==\n== simulate ==\n${simulate}== uris ==\n== kernel ==\n${kernel}== end ==\n`;
+	const MANUAL = "neo-kernel-manual: linux-image-amd64 6.12.41-1 6.12.57-1\n";
+
+	test("is named beside the check, is not an update neod installs, and the summary says what helps", () => {
+		const out = parseCheckLog(log(MANUAL));
+		expect(out.manualKernels).toEqual([
+			{ meta: "linux-image-amd64", from: "6.12.41-1", to: "6.12.57-1" },
+		]);
+		expect(out.kernels).toBeUndefined();
+		expect(out.packages).toEqual([]);
+		expect(summaryOfCheck(out)).toBe(
+			"No updates, but a newer kernel waits: sudo apt upgrade",
+		);
+	});
+
+	test("a line of another shape is none", () => {
+		for (const text of [
+			log("neo-kernel-manual: linux-image-amd64 6.12.57-1\n"),
+			log("neo-kernel-manual: linux-image-amd64 6.12.41-1 6.12.57-1; rm\n"),
+		])
+			expect(parseCheckLog(text).manualKernels).toBeUndefined();
+	});
+});

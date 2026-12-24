@@ -461,10 +461,12 @@ describe("security updates, reboot, history, attention", () => {
 			"apt-reboot-required",
 			"apt-security-updates",
 		]);
-		expect(r.apt.attention()[1]?.title).toBe("2 security updates waiting");
+		expect(r.apt.attention()[1]?.title).toBe(
+			"2 security updates waiting · a security kernel waits",
+		);
 		// the switch is gone: the text points to Maintenance, where auto-update lives
 		expect(r.apt.attention()[1]?.detail).toBe(
-			"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).",
+			"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update). A security kernel is installed by auto-update when it may reboot this host, or with sudo apt upgrade.",
 		);
 		expect(r.apt.attention()[1]?.href).toBe("/maintenance");
 		r.clock.t += 8 * 24 * HOUR;
@@ -475,7 +477,8 @@ describe("security updates, reboot, history, attention", () => {
 		const r = mk();
 		expect(r.apt.waiting()).toBeNull();
 		await checked(r);
-		expect(r.apt.waiting()).toBe(3);
+		// the three listed packages and the security kernel, which `upgrade` keeps back
+		expect(r.apt.waiting()).toBe(4);
 	});
 
 	test("the fixture is what the parser tests use", () => {
@@ -970,5 +973,35 @@ describe("security kernels", () => {
 			code: "INVALID",
 		});
 		expect(r.helper.apt.starts()).toEqual(["check"]);
+	});
+});
+
+describe("kernels on Home", () => {
+	const only = (line: string) =>
+		`== update ==\n== simulate ==\n== uris ==\n== kernel ==\n${line}\n== end ==\n`;
+
+	test("a security kernel alone is a waiting security update, held or not", async () => {
+		const r = mk();
+		r.helper.apt.setCheckLog(
+			only(
+				"neo-kernel-waiting: linux-image-amd64 6.12.38-1 6.12.48-1 linux-image-6.12.48+deb13-amd64",
+			),
+		);
+		await checked(r);
+		expect(r.apt.attention()).toMatchObject([
+			{ id: "apt-security-updates", title: "A security kernel waits" },
+		]);
+		expect(r.apt.waiting()).toBe(1);
+	});
+
+	test("a newer kernel of the main archive raises nothing", async () => {
+		const r = mk();
+		r.helper.apt.setCheckLog(
+			only("neo-kernel-manual: linux-image-amd64 6.12.41-1 6.12.57-1"),
+		);
+		await checked(r);
+		expect(r.apt.attention()).toEqual([]);
+		expect(r.apt.waiting()).toBe(0);
+		expect((await r.apt.status()).lastCheck?.manualKernels).toHaveLength(1);
 	});
 });

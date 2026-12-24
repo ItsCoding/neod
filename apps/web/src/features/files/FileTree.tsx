@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { type KeyboardEvent, useMemo } from "react";
 import { Icon } from "@/components/icons";
-import { BUSY_RETRY, type FilesApi } from "./client";
+import type { FilesApi } from "./client";
 import { endDrag, FOLDER_TYPE, startDrag } from "./drag";
 import { baseName, isFolder, parentOf } from "./paths";
 
@@ -23,6 +23,10 @@ interface NodeProps {
 	blocked?: (path: string) => boolean;
 	/** Folders of this server can be dragged out, to Favorites. */
 	draggable?: boolean;
+	/** Nothing is asked for this folder now: what is held of it is shown. */
+	hold?: boolean;
+	/** Folders below one are asked only once it was answered (where each question can be a sign-in). */
+	inTurn?: boolean;
 }
 
 function Node(props: NodeProps) {
@@ -32,8 +36,8 @@ function Node(props: NodeProps) {
 	const listing = useQuery({
 		queryKey: api.listKey(path),
 		queryFn: () => api.list(path),
-		enabled: open,
-		...BUSY_RETRY,
+		enabled: open && !props.hold,
+		retry: false,
 	});
 	const folders = useMemo(
 		() =>
@@ -90,13 +94,15 @@ function Node(props: NodeProps) {
 			{open ? (
 				<ul role="group">
 					{listing.isPending ? (
-						<li
-							role="none"
-							className="fb-ti-note"
-							style={{ paddingLeft: 30 + depth * 14 }}
-						>
-							Loading…
-						</li>
+						props.hold ? null : (
+							<li
+								role="none"
+								className="fb-ti-note"
+								style={{ paddingLeft: 30 + depth * 14 }}
+							>
+								Loading…
+							</li>
+						)
 					) : listing.isError ? (
 						<li
 							role="none"
@@ -114,6 +120,10 @@ function Node(props: NodeProps) {
 								path={path === "/" ? `/${entry.name}` : `${path}/${entry.name}`}
 								label={entry.name}
 								depth={depth + 1}
+								hold={
+									props.inTurn === true &&
+									(props.hold === true || listing.isFetching || listing.isError)
+								}
 							/>
 						))
 					)}

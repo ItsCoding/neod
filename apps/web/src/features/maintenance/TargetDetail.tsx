@@ -1,4 +1,6 @@
 import {
+	type AptKernelUpdate,
+	type AptManualKernel,
 	type ImageUpdateView,
 	type JobView,
 	kernelHoldText,
@@ -64,15 +66,39 @@ export const inlineFrame: DetailFrame = ({
 	</div>
 );
 
-function KeptBack({ names }: { names: string[] }) {
-	if (names.length === 0) return null;
+function KeptBack({
+	names,
+	kernels,
+	manual,
+}: {
+	names: string[];
+	kernels: AptKernelUpdate[];
+	manual: AptManualKernel[];
+}) {
+	// a kernel is said on its own: a security one in the sentence below, a newer one of the main archive in the row
+	const rest = names.filter(
+		(n) => ![...kernels, ...manual].some((k) => k.meta === n),
+	);
+	if (rest.length === 0 && kernels.length === 0) return null;
 	return (
 		<p className="help">
-			{names.length} package{names.length === 1 ? " is" : "s are"} held back
-			because {names.length === 1 ? "it needs" : "they need"} new dependencies
-			or removals ({names.slice(0, 4).join(", ")}
-			{names.length > 4 ? ", …" : ""}). neod never does that by itself; install
-			them from a terminal if you want them.
+			{rest.length > 0 ? (
+				<>
+					{rest.length} package{rest.length === 1 ? " is" : "s are"} held back
+					because {rest.length === 1 ? "it needs" : "they need"} new
+					dependencies or removals ({rest.slice(0, 4).join(", ")}
+					{rest.length > 4 ? ", …" : ""}). neod never does that by itself;
+					install them from a terminal if you want them.{" "}
+				</>
+			) : null}
+			{kernels.length > 0
+				? `A security kernel waits (${kernels.map((k) => k.meta).join(", ")})${
+						// why a held one is held is said by the auto-update run, not here
+						kernels.some((k) => k.held !== null)
+							? "."
+							: ": auto-update installs it when it may reboot this host, or run sudo apt upgrade."
+					}`
+				: null}
 		</p>
 	);
 }
@@ -178,7 +204,13 @@ function HostDetail({
 				</Banner>
 			) : null}
 			{packages.length > 0 ? <PackageTable packages={packages} /> : null}
-			{lastCheck ? <KeptBack names={lastCheck.keptBack} /> : null}
+			{lastCheck ? (
+				<KeptBack
+					names={lastCheck.keptBack}
+					kernels={lastCheck.kernels ?? []}
+					manual={lastCheck.manualKernels ?? []}
+				/>
+			) : null}
 		</>
 	);
 	const actions = (

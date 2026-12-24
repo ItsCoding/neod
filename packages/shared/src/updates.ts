@@ -225,6 +225,17 @@ export const AptKernelUpdate = z.object({
 });
 export type AptKernelUpdate = z.infer<typeof AptKernelUpdate>;
 
+/**
+ * A newer kernel of Debian's main archive (a point release) than the installed meta package's. neod names it and never
+ * installs it, and it is no security update.
+ */
+export const AptManualKernel = z.object({
+	meta: z.string().max(120),
+	from: z.string().max(120),
+	to: z.string().max(120),
+});
+export type AptManualKernel = z.infer<typeof AptManualKernel>;
+
 const KERNEL_PKG = "([a-z0-9][a-z0-9+.-]{0,119})";
 const KERNEL_VERSION = "([A-Za-z0-9][A-Za-z0-9.+~:-]{0,99})";
 const KERNEL_WAITING = new RegExp(
@@ -236,11 +247,15 @@ const KERNEL_INSTALLED = new RegExp(
 const KERNEL_HELD = new RegExp(
 	`^neo-kernel-held: ${KERNEL_PKG} ([A-Za-z0-9 ,.;:()/+~_'-]{1,400})$`,
 );
+const KERNEL_MANUAL = new RegExp(
+	`^neo-kernel-manual: ${KERNEL_PKG} ${KERNEL_VERSION} ${KERNEL_VERSION}$`,
+);
 
 export interface KernelLines {
 	waiting: AptKernelUpdate[];
 	installed: { meta: string; to: string; image: string }[];
 	held: { meta: string; reason: string }[];
+	manual: AptManualKernel[];
 }
 
 /**
@@ -248,7 +263,12 @@ export interface KernelLines {
  * count, the first one per meta package.
  */
 export function parseKernelLines(text: string): KernelLines {
-	const out: KernelLines = { waiting: [], installed: [], held: [] };
+	const out: KernelLines = {
+		waiting: [],
+		installed: [],
+		held: [],
+		manual: [],
+	};
 	for (const raw of text.split("\n", 20_000)) {
 		const line = raw.trimEnd();
 		const waiting = KERNEL_WAITING.exec(line);
@@ -273,6 +293,13 @@ export function parseKernelLines(text: string): KernelLines {
 			const [, meta = "", reason = ""] = held;
 			if (out.held.length < 8 && !out.held.some((k) => k.meta === meta))
 				out.held.push({ meta, reason });
+			continue;
+		}
+		const manual = KERNEL_MANUAL.exec(line);
+		if (manual) {
+			const [, meta = "", from = "", to = ""] = manual;
+			if (out.manual.length < 8 && !out.manual.some((k) => k.meta === meta))
+				out.manual.push({ meta, from, to });
 		}
 	}
 	for (const kernel of out.waiting)
@@ -331,7 +358,7 @@ export function kernelHoldText(hold: KernelHold): {
 	if (why === "unreadable")
 		return {
 			title: "Automatic reboots are off: /boot cannot be read",
-			detail: `neod cannot list /boot, so it cannot tell which kernel the next start would use, and auto-update does not reboot this host. A stock Debian allows it: sudo chmod 755 /boot.`,
+			detail: `neod cannot list /boot, so it cannot tell which kernel the next start would use, and auto-update does not reboot this host. A stock Debian allows it: sudo chmod 755 /boot. Where /boot is a FAT partition that changes nothing: set umask=0022 for it in /etc/fstab and mount it again.`,
 		};
 	if (why === "incomplete")
 		return {
@@ -370,8 +397,14 @@ export const AptCheckResult = z.object({
 	downloadBytes: z.number().int().nonnegative().nullable(),
 	/** Debian security kernels that wait (they need a new package, so `upgrade` only keeps them back). */
 	kernels: z.array(AptKernelUpdate).max(8).optional(),
+	/** Newer kernels of Debian's main archive that neod leaves to the owner. */
+	manualKernels: z.array(AptManualKernel).max(8).optional(),
 });
 export type AptCheckResult = z.infer<typeof AptCheckResult>;
+
+/** The plain words for them, wherever the updates are counted. */
+export const SECURITY_KERNEL_WAITS = "a security kernel waits";
+export const NEWER_KERNEL_WAITS = "a newer kernel waits: sudo apt upgrade";
 
 // ---- runs (history) ----
 

@@ -16,11 +16,17 @@ export class HelperUnavailable extends Error {
 	 * answered and neod was turned away. A sentence for the owner, without paths or keys.
 	 */
 	readonly own: string | undefined;
+	/** What kind of failure it was and what to do, in neod's words, for a page that has a title of its own. */
+	readonly why: string | undefined;
 
-	constructor(message: string, options?: ErrorOptions & { own?: string }) {
+	constructor(
+		message: string,
+		options?: ErrorOptions & { own?: string; why?: string },
+	) {
 		super(message, options);
 		this.name = "HelperUnavailable";
 		this.own = options?.own;
+		this.why = options?.why;
 	}
 }
 

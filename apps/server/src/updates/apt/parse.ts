@@ -2,6 +2,7 @@ import {
 	APT_MAX_PACKAGES,
 	type AptCheckResult,
 	type AptPackage,
+	NEWER_KERNEL_WAITS,
 	parseKernelLines,
 	workloadReason,
 } from "@neo/shared";
@@ -61,9 +62,9 @@ export function parseCheckLog(text: string): ParsedCheck {
 	const simulate = sectionOf(lines, "simulate");
 	if (simulate === null) throw new Error("The check has no list of updates");
 	const uris = sectionOf(lines, "uris") ?? [];
-	const kernels = parseKernelLines(
+	const { waiting: kernels, manual } = parseKernelLines(
 		(sectionOf(lines, "kernel") ?? []).join("\n"),
-	).waiting;
+	);
 
 	const sizes = new Map<string, number>();
 	for (const line of uris) {
@@ -80,6 +81,7 @@ export function parseCheckLog(text: string): ParsedCheck {
 			? known.reduce<number>((sum, s) => sum + (s ?? 0), 0)
 			: null,
 		...(kernels.length > 0 ? { kernels } : {}),
+		...(manual.length > 0 ? { manualKernels: manual } : {}),
 	};
 }
 
@@ -152,7 +154,10 @@ export function summaryOfCheck(result: ParsedCheck): string {
 		(k) => !names.has(k.meta),
 	).length;
 	const n = result.packages.length + kernels;
-	if (n === 0) return "Everything is up to date";
+	if (n === 0)
+		return result.manualKernels
+			? `No updates, but ${NEWER_KERNEL_WAITS}`
+			: "Everything is up to date";
 	const security = result.packages.filter((p) => p.security).length + kernels;
 	return `${n} update${n === 1 ? "" : "s"} found${security > 0 ? ` (${security} security)` : ""}`;
 }

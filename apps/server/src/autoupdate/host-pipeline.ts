@@ -9,6 +9,7 @@ import {
 	kernelHoldText,
 	kernelReleaseOf,
 	type MachineState,
+	NEWER_KERNEL_WAITS,
 	parseKernelLines,
 	type RunStep,
 } from "@neo/shared";
@@ -139,7 +140,13 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			check.kernels,
 		);
 		if (total === 0)
-			return { outcome: "nothing", summary: "No updates are waiting" };
+			return {
+				outcome: "nothing",
+				// a newer kernel of the main archive is never installed here, only named
+				summary: check.manualKernels
+					? `No updates are waiting, but ${NEWER_KERNEL_WAITS}`
+					: "No updates are waiting",
+			};
 
 		const classes = classifyHost(packages, {
 			scope,
@@ -506,16 +513,16 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 			kernelsInstalled.length > 0;
 		if (!needed) return { outcome: "updated", summary: cut(installed()) };
 
-		// Before every way out that asks for a reboot: whatever wants one (a library, needrestart, the flag, a kernel of this
-		// run), it would start the first kernel of the boot menu. One that the last start did not use may be why the owner had to
-		// choose the older one, and one without its initramfs does not start at all. Not by itself, and nobody is asked to.
-		const hold = d.kernelHold();
-		if (hold) {
+		/** The run ends without a reboot and without asking for one: why, and what happened to the machines. */
+		const holds = (hold: KernelHold, note = ""): PipelineResult => {
 			const { why, newest } = hold;
 			rec.held({
 				what: "Kernel",
 				reason: "other",
-				detail: cut(kernelHoldText(hold).detail, 500),
+				detail: cut(
+					`${kernelHoldText(hold).detail}${note ? ` ${note}` : ""}`,
+					500,
+				),
 			});
 			const because =
 				why === "unreadable"
@@ -525,10 +532,15 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 						: `no reboot: the last start did not use kernel ${newest}`;
 			return {
 				outcome: "updated",
-				summary: cut(installed(`, ${because}`)),
+				summary: cut(installed(`, ${because}${note ? `. ${note}` : ""}`)),
 				level: "warn",
 			};
-		}
+		};
+		// Before every way out that asks for a reboot: whatever wants one (a library, needrestart, the flag, a kernel of this
+		// run), it would start the first kernel of the boot menu. One that the last start did not use may be why the owner had to
+		// choose the older one, and one without its initramfs does not start at all. Not by itself, and nobody is asked to.
+		const hold = d.kernelHold();
+		if (hold) return holds(hold);
 
 		if (!settings.allowReboot) {
 			rec.held({
@@ -718,6 +730,9 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		// The machines took up to three minutes to stop: a backup or a build may have started meanwhile, and would be cut off.
 		const blockerNow = await d.rebootBlocker();
 		if (signal.aborted) return await cancelled();
+		// so may a kernel installed by hand, half done perhaps: the hold is asked again too
+		const holdNow = d.kernelHold();
+		if (holdNow) return holds(holdNow, await startAgain());
 		if (blockerNow !== null) return rebootWaits(blockerNow, await startAgain());
 
 		d.audit("autoupdate.host.reboot", "host");

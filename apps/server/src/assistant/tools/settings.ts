@@ -241,6 +241,10 @@ const summaries: Record<Section, Summary> = {
 					checkedAt: apt.lastCheck.checkedAt,
 					upgradable: apt.lastCheck.packages.length,
 					keptBack: apt.lastCheck.keptBack.length,
+					// neither is among the upgradable packages: without these "nothing to upgrade" would read as up to date
+					securityKernelWaits: (apt.lastCheck.kernels?.length ?? 0) > 0,
+					newerKernelWaitsForAptUpgrade:
+						(apt.lastCheck.manualKernels?.length ?? 0) > 0,
 				},
 				lastCheckError: apt.lastCheckError,
 				securityUpdates: {

@@ -1,5 +1,5 @@
 import type { RemoteExit, RemoteProcess, TerminalDriver } from "@neo/host";
-import { FILES, NeoError } from "@neo/shared";
+import { FILES, NeoError, sshTrouble } from "@neo/shared";
 import {
 	awaitHeader,
 	type FilesExecutor,
@@ -85,8 +85,8 @@ export const KEY_REFUSED = /Permission denied \([^)]*publickey/;
  */
 function sshFailed(
 	machine: string,
+	{ code, stderr }: RemoteExit,
 	failure: Error,
-	code: number | null,
 ): HelperUnavailable {
 	const said = (sentence: string) =>
 		new HelperUnavailable(sentence, { cause: failure, own: sentence });
@@ -99,9 +99,20 @@ function sshFailed(
 		return said(
 			`${machine} refuses neod's key. Set up terminal access again (Machines > ${machine} > Terminal access)`,
 		);
+	// what kind of trouble it was, in neod's words; the advice fits the kind
+	const trouble = sshTrouble(`${stderr}\n${failure.message}`);
+	if (!trouble)
+		return new HelperUnavailable(
+			`neod cannot reach ${machine} over ssh. Check that it runs and that its ssh server is on`,
+			{ cause: failure },
+		);
+	const { reason, advice } = trouble;
 	return new HelperUnavailable(
-		`neod cannot reach ${machine} over ssh. Check that it runs and that its ssh server is on`,
-		{ cause: failure },
+		`neod cannot reach ${machine} over ssh: ${reason}. ${advice}`,
+		{
+			cause: failure,
+			why: `${reason[0]?.toUpperCase()}${reason.slice(1)}. ${advice}`,
+		},
 	);
 }
 
@@ -179,7 +190,7 @@ export function createSshExecutor(options: SshExecutorOptions): SshExecutor {
 		if (!exit) {
 			throw new HelperUnavailable(`${machine} did not answer in time`);
 		}
-		if (exit.failure) throw sshFailed(machine, exit.failure, exit.code);
+		if (exit.failure) throw sshFailed(machine, exit, exit.failure);
 		return parseProbe(Buffer.concat(chunks).toString("utf8"));
 	}
 
@@ -240,9 +251,7 @@ export function createSshExecutor(options: SshExecutorOptions): SshExecutor {
 					structural: STRUCTURAL_LIMIT,
 				},
 			).catch((error) => {
-				throw last?.failure
-					? sshFailed(machine, last.failure, last.code)
-					: error;
+				throw last?.failure ? sshFailed(machine, last, last.failure) : error;
 			});
 			// A garbled or oversize answer ends the connection at once; nothing keeps reading it.
 			header.catch(() => remote.kill());
