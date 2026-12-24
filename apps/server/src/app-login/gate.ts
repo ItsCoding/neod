@@ -292,7 +292,10 @@ export function createGate(state: AppLoginState): LoginGate {
 				!state.passkeyProven(value.sessionId)
 			)
 				return page(passkeyPage(found.client.name, host, panel()));
+			const person = state.ownerPerson();
+			if (!person) return fail("no-person", again);
 			const result = state.grants.issueLogin({
+				personId: person,
 				sessionId: value.sessionId,
 				sessionEndsAt: state.sessionEnds(value.sessionId) ?? 0,
 				routeId: found.route.id,

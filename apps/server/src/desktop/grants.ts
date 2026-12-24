@@ -8,7 +8,7 @@ import {
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { session } from "../db/schema.js";
+import { appPerson, session } from "../db/schema.js";
 import {
 	type GrantEntry,
 	type GrantKind,
@@ -65,6 +65,8 @@ export interface ServiceGrantsDeps {
 }
 
 export interface LoginGrantInput {
+	/** Who signed in (`app_person`). */
+	personId: string;
 	sessionId: string;
 	/** The session's own expiry: a grant never outlives it. */
 	sessionEndsAt: number;
@@ -226,6 +228,7 @@ export class ServiceGrants {
 			return { ok: false, reason: "session-ended" };
 		const made = this.make({
 			kind: "desktop",
+			personId: this.ownerPerson(),
 			sessionId: entry.sessionId,
 			sessionEndsAt: entry.sessionEndsAt,
 			routeId: entry.routeId,
@@ -256,6 +259,16 @@ export class ServiceGrants {
 			: { ok: false, reason: "session-ended" };
 	}
 
+	/** The person the owner is, for a grant made from the owner's own panel; null without a database. */
+	private ownerPerson(): string | null {
+		const row = this.d.db
+			?.select({ id: appPerson.id })
+			.from(appPerson)
+			.where(eq(appPerson.kind, "owner"))
+			.get();
+		return row?.id ?? null;
+	}
+
 	/** The network of a session, for a grant made from it; null without a database. */
 	private sessionNetwork(sessionId: string): Network | null {
 		const row = this.d.db
@@ -275,6 +288,7 @@ export class ServiceGrants {
 		clientId: string | null;
 		host: string;
 		network: Network | null;
+		personId: string | null;
 	}): { grant: string; maxAgeS: number } | null {
 		const now = this.d.clock();
 		this.sweep(now);
@@ -286,7 +300,6 @@ export class ServiceGrants {
 		const grant = randomBytes(32).toString("base64url");
 		const stored = this.grants.put(hashOf(grant), {
 			...kept,
-			personId: null,
 			createdAt: now,
 			expiresAt,
 			lastSeenAt: now,

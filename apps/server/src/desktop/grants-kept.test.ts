@@ -79,6 +79,11 @@ const issue = (
 	over: Partial<Parameters<ServiceGrants["issueLogin"]>[0]> = {},
 ) =>
 	grants.issueLogin({
+		personId: db
+			.select({ id: appPerson.id })
+			.from(appPerson)
+			.where(eq(appPerson.kind, "owner"))
+			.get()?.id as string,
 		sessionId: "s1",
 		sessionEndsAt: now + 24 * 60 * MINUTE,
 		routeId: "loginroute00",
@@ -310,6 +315,28 @@ describe("what another process writes counts at the next request", () => {
 });
 
 describe("a login grant", () => {
+	test("is of the person the caller names, never filled in with another", () => {
+		const grants = start();
+		db.insert(appPerson)
+			.values({
+				id: "0123456789abcdef0123456789abcdef",
+				kind: "guest",
+				shortName: "kim",
+				state: "active",
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		expect(issue(grants, { personId: "0123456789abcdef0123456789abcdef" }).ok).toBe(
+			true,
+		);
+		expect(rows().map((r) => r.personId)).toEqual([
+			"0123456789abcdef0123456789abcdef",
+		]);
+		expect(issue(grants, { personId: null as never }).ok).toBe(false);
+		expect(rows()).toHaveLength(1);
+	});
+
 	test("opens its login address and no other", () => {
 		const grants = start();
 		const grant = issued(grants);

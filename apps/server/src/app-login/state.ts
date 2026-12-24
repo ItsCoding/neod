@@ -114,6 +114,13 @@ export function createState(deps: AppLoginDeps) {
 				.from(session)
 				.where(eq(session.id, sessionId))
 				.get()?.at != null,
+		/** The person who signs in from the panel: the one owner. */
+		ownerPerson: (): string | null =>
+			db
+				.select({ id: appPerson.id })
+				.from(appPerson)
+				.where(eq(appPerson.kind, "owner"))
+				.get()?.id ?? null,
 		ownerIsActive: (): boolean =>
 			db
 				.select({ state: appPerson.state })

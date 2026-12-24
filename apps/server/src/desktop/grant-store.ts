@@ -107,24 +107,21 @@ export class TableGrants implements GrantStore {
 	}
 
 	put(key: string, entry: GrantEntry): boolean {
-		const person = this.db
-			.select({ id: appPerson.id })
-			.from(appPerson)
-			.where(eq(appPerson.kind, "owner"))
-			.get();
-		if (!person || entry.network === null) return false;
+		const { personId } = entry;
+		// whose grant it is, is the caller's to say: never filled in here
+		if (personId === null || entry.network === null) return false;
 		this.db
 			.insert(appGrant)
 			.values({
 				id: randomUUID(),
 				tokenHash: key,
 				kind: entry.kind,
-				personId: person.id,
+				personId,
 				sessionId: entry.sessionId,
 				routeId: entry.routeId,
 				clientId: entry.clientId,
 				host: entry.host,
-				subject: person.id,
+				subject: personId,
 				network: entry.network,
 				createdAt: entry.createdAt,
 				expiresAt: entry.expiresAt,
