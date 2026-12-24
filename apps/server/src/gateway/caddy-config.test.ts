@@ -13,7 +13,7 @@ import {
 	type CaddyInput,
 	FRAME_ANCESTORS_STRIP,
 } from "./caddy-config.js";
-import { stripIdentity } from "./identity-headers.js";
+import { OTHER_SPELLINGS, stripIdentity } from "./identity-headers.js";
 import {
 	assertNoPlaceholders,
 	CADDY_PLACEHOLDERS,
@@ -21,10 +21,16 @@ import {
 	DEFAULT_TOKEN_FILE,
 } from "./placeholders.js";
 
+/** The long run every route's removals begin with stands in the golden files as one entry. */
+const folded = (_: string, value: unknown) =>
+	Array.isArray(value) && OTHER_SPELLINGS.every((name, i) => value[i] === name)
+		? ["<OTHER_SPELLINGS>", ...value.slice(OTHER_SPELLINGS.length)]
+		: value;
+
 /** Compares with a golden file; `NEO_UPDATE_GOLDEN=1` rewrites it. */
 function golden(name: string, value: unknown): void {
 	const file = fileURLToPath(new URL(`./__golden__/${name}`, import.meta.url));
-	const text = `${JSON.stringify(value, null, "\t")}\n`;
+	const text = `${JSON.stringify(value, folded, "\t")}\n`;
 	if (process.env.NEO_UPDATE_GOLDEN === "1" || !existsSync(file)) {
 		mkdirSync(dirname(file), { recursive: true });
 		writeFileSync(file, text);

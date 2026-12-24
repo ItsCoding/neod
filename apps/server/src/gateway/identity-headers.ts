@@ -80,12 +80,50 @@ const NEOD_ODD = ["X-Neo_*", "X_Neo-*", "X_Neo_*"];
 const CF_ACCESS_ODD = ["Cf-Access_*", "Cf_Access-*", "Cf_Access_*"];
 
 /**
- * A header name may hold more than letters, digits, `-` and `_`, and servers differ in how they read the rest: some read
- * every such character like `-` or `_`, which makes `Remote.User` the same variable as `Remote-User`. The lists here know
- * `-` and `_`, so a name with any other character is not handed on at all. These are all of them, as patterns for
- * "contains"; Caddy takes one `*` off each end, so `***` is "contains `*`".
+ * What a header name may hold besides letters, digits, `-` and `_` (RFC 9110, "token"). Some servers read each of them
+ * like `_`, which makes `Remote~User` the same variable as `Remote-User`.
  */
-const OTHER_CHARACTERS = [..."!#$%&'*+.^`|~"].map((c) => `*${c}*`);
+const OTHER_CHARACTERS = [..."!#$%&'*+.^`|~"];
+
+/**
+ * Patterns for the names that read as `name` when one or more of those characters stand between its words; for a
+ * `family` also between its last word and what follows. Caddy has no "one of these characters" and no wildcard inside a
+ * name, so each pattern is written for the first such place and lets anything follow the next word: a few names that
+ * only begin like an identity name go too (`x~forwarded…`). No other name is touched.
+ *
+ * The words before that place are written with `-` alone. Caddy (v2.11.8, modules/caddyhttp/server.go) passes on no
+ * name that holds `_` or `.` (GHSA-f59h-q822-g45g, GHSA-49wc-4hcv-v58q), so a name that mixes one of them with another
+ * of these characters never gets this far; `tests/integration-real/gateway-identity.test.ts` holds it to that.
+ */
+function otherSpellings(name: string, family: boolean): string[] {
+	const words = name.split("-");
+	const places = family ? words.length : words.length - 1;
+	return Array.from({ length: places }, (_, i) => i + 1).flatMap((at) => {
+		// behind the last word of a single name nothing can follow: that pattern is the name itself
+		const end = !family && at === words.length - 1 ? "" : "*";
+		const before = words.slice(0, at).join("-");
+		// Caddy takes one `*` off the end, so `x**` is "begins with `x*`"
+		return OTHER_CHARACTERS.map((c) => `${before}${c}${words[at] ?? ""}${end}`);
+	});
+}
+
+/**
+ * The head of every route's list: neod, Cloudflare and sign-in proxies write none of these spellings, whatever the
+ * route leads to.
+ */
+export const OTHER_SPELLINGS: readonly string[] = [
+	...new Set([
+		...[
+			...IDENTITY_HEADERS,
+			...OTHER_IDENTITY,
+			...ADDRESS_OVERRIDES,
+			...CF_ACCESS_IDENTITY,
+		].flatMap((name) => otherSpellings(name, false)),
+		...[...IDENTITY_FAMILIES, "X-Neo", "Cf-Access"].flatMap((name) =>
+			otherSpellings(name, true),
+		),
+	]),
+];
 
 // Cloudflare Access also leaves its signed token in a cookie. PHP reads `.`, ` ` and `[` in a cookie's name as `_`.
 const CF_COOKIE_STRIP = [
@@ -116,7 +154,7 @@ export function stripIdentity({
 		handler: "headers",
 		request: {
 			delete: [
-				...OTHER_CHARACTERS,
+				...OTHER_SPELLINGS,
 				...[...IDENTITY_HEADERS, ...OTHER_IDENTITY].flatMap(spellings),
 				...IDENTITY_FAMILIES.flatMap(spellings).flatMap((n) => [
 					`${n}-*`,

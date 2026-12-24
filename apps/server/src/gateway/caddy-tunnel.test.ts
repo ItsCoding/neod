@@ -8,13 +8,20 @@ import {
 	type CaddyInput,
 	type CaddyTunnelInput,
 } from "./caddy-config.js";
+import { OTHER_SPELLINGS } from "./identity-headers.js";
 import { assertNoPlaceholders, CADDY_PLACEHOLDERS } from "./placeholders.js";
 
 // 3.8: the `tunnel` server of the Caddy configuration. The golden file pins the whole output.
 
+/** The long run every route's removals begin with stands in the golden files as one entry. */
+const folded = (_: string, value: unknown) =>
+	Array.isArray(value) && OTHER_SPELLINGS.every((name, i) => value[i] === name)
+		? ["<OTHER_SPELLINGS>", ...value.slice(OTHER_SPELLINGS.length)]
+		: value;
+
 function golden(name: string, value: unknown): void {
 	const file = fileURLToPath(new URL(`./__golden__/${name}`, import.meta.url));
-	const text = `${JSON.stringify(value, null, "\t")}\n`;
+	const text = `${JSON.stringify(value, folded, "\t")}\n`;
 	if (process.env.NEO_UPDATE_GOLDEN === "1" || !existsSync(file)) {
 		mkdirSync(dirname(file), { recursive: true });
 		writeFileSync(file, text);

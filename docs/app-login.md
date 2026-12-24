@@ -66,9 +66,11 @@ Header values are printable ASCII. In a name, control characters are dropped, an
 and `%` itself, is written as `%XX`: percent-decoding gives the name back.
 
 The gateway removes whatever a visitor sends under these names, and under those other sign-in proxies use: in any case,
-with `-` or `_` between the words. A header whose name holds anything else than letters, digits, `-` and `_` is not handed
-on at all, because servers differ in how they read such a name. All of this is about the headers of a request: never take
-who somebody is from a trailer.
+and whatever stands between the words, `-`, `_`, `.` or another character, because servers differ in how they read a
+name. With a character other than `-` and `_`, a few names that only begin like one of these (`x~forwarded…`) go too.
+Other headers arrive as they were sent, with one rule of Caddy, the web server the gateway is made of: it passes on no
+header whose name holds `_` or `.`. All of this is about the headers of a request: never take who somebody is from a
+trailer.
 
 Nothing in the screens of neod sets your e-mail address yet. On the server:
 

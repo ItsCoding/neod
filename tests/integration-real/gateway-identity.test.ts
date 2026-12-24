@@ -71,16 +71,31 @@ const FORGED: string[] = [...IDENTITY, ...ADDRESS, ...CF_ACCESS]
 	.map((name) => `${name}: forged`);
 
 /** The other characters a header name may hold. Some servers read each of them like `-` or `_`. */
-const OTHER_CHARACTERS = "!#$%&'*+.^`|~";
-const otherwiseWritten = [...OTHER_CHARACTERS].flatMap((c) => [
-	`Remote${c}User: forged`,
-	`Anything${c}Else: forged`,
-]);
-/** The lines of a request whose header name holds one of them. */
-const oddlyNamed = (lines: string[]) =>
-	lines.filter((l) =>
-		[...l.slice(0, l.indexOf(":"))].some((c) => OTHER_CHARACTERS.includes(c)),
-	);
+const OTHER_CHARACTERS = [..."!#$%&'*+.^`|~"];
+/** Names such a server reads as one of the identity names. */
+const otherwiseWritten = [
+	...OTHER_CHARACTERS.map((c) => `Remote${c}User`),
+	"rEMOTE.uSER",
+	"REMOTE~EMAIL",
+	"X.Forwarded~User",
+	"X_Forwarded.Preferred-Username",
+	"X_Forwarded~User",
+	"X-Authentik.Jwt",
+	"X-Auth.Request-Email",
+	"X-Neo.Jwt~Assertion",
+	"Tailscale.User.Login",
+	"Cf-Access.Jwt-Assertion",
+].map((name) => `${name}: forged`);
+/** Names with such a character that are nobody's identity: they arrive. */
+const otherNames = OTHER_CHARACTERS.filter((c) => c !== ".").map(
+	(c) => `Anything${c}Else: kept`,
+);
+/** Caddy's own rule, not neod's: it passes on no name that holds a `.` or a `_`, whoever it would name. */
+const droppedByCaddy = ["google.rpc.debuginfo-bin", "X.Custom", "X_Custom"].map(
+	(name) => `${name}: kept`,
+);
+const ending = (lines: string[], value: string) =>
+	lines.filter((l) => l.endsWith(`: ${value}`));
 
 /** How a CGI-like app reads a header name: no case, and `_` is `-`. */
 const read = (line: string) =>
@@ -329,12 +344,14 @@ describe.skipIf(skipRealHost)(
 					expect(addressIn(lines)).toEqual([]);
 				});
 
-		it("a header name with another character than letters, digits, - and _ is not handed on", () => {
-			const sent = [...otherwiseWritten, "X-Harmless: yes"];
-			// without the gateway they arrive, so that what follows can fail
-			expect(
-				oddlyNamed(get(`http://127.0.0.1:${APP_PORT}/`, sent)),
-			).toHaveLength(otherwiseWritten.length);
+		it("an identity name written with other characters is taken away, other names arrive", () => {
+			const sent = [...otherwiseWritten, ...otherNames, ...droppedByCaddy];
+			// without the gateway they all arrive, so that what follows can fail
+			const direct = get(`http://127.0.0.1:${APP_PORT}/`, sent);
+			expect(ending(direct, "forged")).toHaveLength(otherwiseWritten.length);
+			expect(ending(direct, "kept")).toHaveLength(
+				otherNames.length + droppedByCaddy.length,
+			);
 			for (const version of ["--http1.1", "--http2"])
 				for (const name of ["open", "locked"]) {
 					const lines = get(`https://${name}.lab.example.test/`, sent, [
@@ -342,8 +359,14 @@ describe.skipIf(skipRealHost)(
 						"--resolve",
 						`${name}.lab.example.test:443:127.0.0.1`,
 					]);
-					expect(has(lines, "X-Harmless")).toBe(true);
-					expect(oddlyNamed(lines), `${name} ${version}`).toEqual([]);
+					expect(ending(lines, "forged"), `${name} ${version}`).toEqual([]);
+					// (compared by name without case: the gateway writes capitals its own way)
+					expect(
+						ending(lines, "kept")
+							.map((l) => l.toLowerCase())
+							.sort(),
+						`${name} ${version}`,
+					).toEqual(otherNames.map((l) => l.toLowerCase()).sort());
 				}
 		});
 
