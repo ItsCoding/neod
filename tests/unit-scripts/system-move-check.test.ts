@@ -95,6 +95,39 @@ describe("1: the disks", () => {
 		expect(problems(check().stdout)).toContain("not ext4");
 	});
 
+	// review of n1 to n7, m1: lsblk says `part` for a partition of an array, and with every member on --from the disk under it is --from
+	test.each([
+		[
+			"/",
+			"findmnt/SOURCE_",
+			"/ is on /dev/md0p1 (part), not on a plain partition",
+		],
+		[
+			"the ESP",
+			"findmnt/SOURCE_boot_efi",
+			"/boot/efi is on /dev/md0p1 of /dev/sda, not on a plain partition of --from",
+		],
+		[
+			"/boot",
+			"findmnt/SOURCE_boot",
+			"/boot is /dev/md0p1 that is not on a plain partition of --from",
+		],
+	])(
+		"%s on a partition of a RAID array of --from alone is refused",
+		(_what, key, text) => {
+			m = moveHost();
+			if (key === "findmnt/SOURCE_boot")
+				m.h.set("findmnt-T/TARGET_boot", "/boot");
+			m.h.set(key, "/dev/md0p1");
+			m.h.set("lsblk/md0p1.TYPE", "part");
+			m.h.set(
+				"lsblk-inverse/md0p1",
+				"/dev/md0p1 part\n/dev/md0 raid1\n/dev/sda2 part\n/dev/sda disk\n",
+			);
+			expect(problems(check().stdout)).toContain(text);
+		},
+	);
+
 	test("/boot/efi is not mounted", () => {
 		m = moveHost();
 		rmSync(join(m.h.fx, "findmnt/SOURCE_boot_efi"));
@@ -681,7 +714,7 @@ describe("12 to 14: jobs, the estimate and /boot", () => {
 		m.h.set("findmnt/SOURCE_boot", "/dev/nvme0n1p9");
 		m.h.set("lsblk/nvme0n1p9.PKNAME", "nvme0n1");
 		expect(problems(check().stdout)).toContain(
-			"that is not on a partition of --from",
+			"that is not on a plain partition of --from",
 		);
 		m = moveHost();
 		m.h.set("findmnt-T/TARGET_boot", "/boot");

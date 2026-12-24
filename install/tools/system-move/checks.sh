@@ -43,7 +43,8 @@ chk_disks() { # from to mode
 		fstype="$(findmnt -no FSTYPE / 2>/dev/null | head -n 1 || true)"
 		if [ "$root_disk" != "$from" ]; then
 			chk_problem "/ is on $root_src of $root_disk, not on a partition of --from $from"
-		elif [ "$rtype" != part ]; then
+		elif [ "$rtype" != part ] || ! conv_device_name_ok "$root_src"; then
+			# the name too: lsblk says `part` for a partition of a RAID array (/dev/md0p1), whose members may all sit on one disk
 			chk_problem "/ is on $root_src (${rtype:-unknown}), not on a plain partition (no LVM, RAID or encryption)"
 		elif [ "$fstype" != ext4 ]; then
 			chk_problem "/ is ${fstype:-unknown}, not ext4"
@@ -58,7 +59,9 @@ chk_disks() { # from to mode
 		chk_problem "/boot/efi is not mounted: the move needs the host's EFI system partition there"
 	else
 		efi_disk="$(conv_parent_disk "$efi_src")"
-		[ "$efi_disk" = "$from" ] || chk_problem "/boot/efi is on $efi_src of $efi_disk, not on a partition of --from $from"
+		if [ "$efi_disk" != "$from" ] || ! conv_device_name_ok "$efi_src"; then
+			chk_problem "/boot/efi is on $efi_src of $efi_disk, not on a plain partition of --from $from"
+		fi
 	fi
 	# the new disk is used by nothing
 	local why
@@ -455,10 +458,10 @@ chk_boot_location() { # from
 	target="$(findmnt -no TARGET -T /boot 2>/dev/null | head -n 1 || true)"
 	if [ "$target" = /boot ]; then
 		src="$(findmnt -no SOURCE /boot 2>/dev/null | head -n 1 || true)"
-		if [ -n "$src" ] && [ "$(conv_parent_disk "$src")" = "$1" ]; then
+		if [ -n "$src" ] && conv_device_name_ok "$src" && [ "$(conv_parent_disk "$src")" = "$1" ]; then
 			chk_ok "/boot is the partition $src of the old disk"
 		else
-			chk_problem "/boot is ${src:-a mount} that is not on a partition of --from $1"
+			chk_problem "/boot is ${src:-a mount} that is not on a plain partition of --from $1"
 		fi
 	else
 		chk_ok "/boot is a folder on /"

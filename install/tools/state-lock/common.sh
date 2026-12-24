@@ -714,7 +714,8 @@ conv_layout_problems() { # state KiB
 	local target_bytes=$((CONV_TARGET_ROOT_GIB * 1024 * 1024 * 1024)) margin=$((17 * 1024 * 1024))
 	root_src="$(findmnt -no SOURCE / | head -n 1)"
 	type="$(conv_lsfield TYPE "$root_src")"
-	if [ "$type" != part ]; then
+	# the name too: lsblk says `part` for a partition of a RAID array (/dev/md0p1)
+	if [ "$type" != part ] || ! conv_device_name_ok "$root_src"; then
 		printf 'the root file system is on %s (%s), not on a plain partition of a disk: the conversion cannot shrink it\n' "${root_src:-unknown}" "${type:-unknown}"
 		return 1
 	fi

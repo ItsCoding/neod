@@ -90,6 +90,8 @@ ip_check() {
 	if [ -z "$esp" ] || [ "${esp%% *}" != vfat ]; then
 		ip_problem "there is no ESP (vfat) mounted at $IP_ESP"
 	else
+		# a partition of a RAID array (/dev/md0p1) is no ESP of a disk, also with all its members on this one
+		conv_device_name_ok "$esp_src" || ip_problem "the ESP $esp_src is not a plain partition of a disk"
 		esp_disk="$(conv_parent_disk "$esp_src")"
 		if [ -n "$IP_DISK" ] && [ "$esp_disk" != "$IP_DISK" ]; then
 			ip_problem "the ESP $esp_src is not on $IP_DISK: this path is for a host with one disk"

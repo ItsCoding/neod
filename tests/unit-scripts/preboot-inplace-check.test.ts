@@ -104,6 +104,22 @@ describe("inplace check", () => {
 			h.out("findmnt", "-no FSTYPE,SOURCE /boot/efi", `ext4 ${ESP_DEV}\n`);
 			refuses(check(), "no ESP (vfat)");
 		});
+		test("an ESP on a partition of a RAID array of this disk alone", () => {
+			h = new InplaceHost();
+			h.out("findmnt", "-no FSTYPE,SOURCE /boot/efi", "vfat /dev/md0p1\n");
+			h.out("lsblk", "-dno TYPE /dev/md0p1", "part\n");
+			h.out(
+				"lsblk",
+				"-nsrpo NAME,TYPE /dev/md0p1",
+				`/dev/md0p1 part\n/dev/md0 raid1\n${DISK} disk\n`,
+			);
+			h.out(
+				"lsblk",
+				"-dno PARTUUID /dev/md0p1",
+				"5b0c2d9e-1111-4222-8333-944455566677\n",
+			);
+			refuses(check(), "the ESP /dev/md0p1 is not a plain partition of a disk");
+		});
 		test("an ESP on another disk", () => {
 			h = new InplaceHost();
 			h.out("findmnt", "-no FSTYPE,SOURCE /boot/efi", "vfat /dev/sdb1\n");
