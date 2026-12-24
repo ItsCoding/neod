@@ -1,6 +1,6 @@
 import type { ComposeProject } from "@neo/host";
 import type { JobView } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { fixtureProbe } from "./fixtures.js";
@@ -47,6 +47,7 @@ describe("pinned", () => {
 
 const dbs: Array<() => void> = [];
 afterEach(() => {
+	vi.useRealTimers();
 	for (const c of dbs.splice(0)) c();
 });
 
@@ -68,6 +69,9 @@ function rig(
 	const removed: string[] = [];
 	/** Set: the removal of leftover containers ends only when this does. */
 	const slowRemoval: { until?: Promise<void> } = {};
+	/** How many removals fail, and the jobs the database holds. */
+	const dockerDown = { removals: 0 };
+	const jobs: { id: string; kind: string; state: string }[] = [];
 	const jobImpls = new Map<string, { run(ctx: unknown): Promise<unknown> }>();
 	const failStart = { value: "" };
 	const errors: unknown[][] = [];
@@ -82,8 +86,12 @@ function rig(
 					},
 					images: async () => images,
 				},
-				removeLabelled: async (l: string) => {
-					removed.push(l);
+				removeLabelled: async (l: string, jobId?: string) => {
+					if (dockerDown.removals > 0) {
+						dockerDown.removals--;
+						throw new Error("docker did not finish in time");
+					}
+					removed.push(jobId === undefined ? l : `${l} ${jobId}`);
 					await slowRemoval.until;
 					return 0;
 				},
@@ -102,7 +110,7 @@ function rig(
 				if (failStart.value) throw new Error(failStart.value);
 				return { id: "abcdefghijkl" };
 			},
-			list: () => [],
+			list: () => jobs,
 			cancel: async () => {},
 			get: (id: string) =>
 				id === "conv00000001" ? { kind: "media.tv-version" } : null,
@@ -136,6 +144,8 @@ function rig(
 		projectCalls,
 		removed,
 		slowRemoval,
+		dockerDown,
+		jobs,
 		jobImpls,
 		failStart,
 		errors,
@@ -360,6 +370,46 @@ describe("createMedia", () => {
 		expect(t.removed).toEqual(["dev.neo.media=1"]);
 		t.media.stop();
 		expect(t.listeners).toHaveLength(0);
+	});
+});
+
+describe("the leftover containers of a stopped neod that could not be removed", () => {
+	const left = (t: ReturnType<typeof rig>) =>
+		t.jobs.push(
+			{ id: "left00000001", kind: "media.tv-version", state: "interrupted" },
+			{ id: "left00000002", kind: "media.scan", state: "interrupted" },
+			// a job that runs now: its container stays
+			{ id: "runs00000001", kind: "media.tv-version", state: "running" },
+			{ id: "other0000001", kind: "image.pull", state: "interrupted" },
+		);
+
+	test("are removed again later, those of the jobs a restart interrupted only", async () => {
+		vi.useFakeTimers();
+		const t = rig();
+		left(t);
+		t.dockerDown.removals = 1;
+		await t.media.start();
+		expect(t.removed).toEqual([]);
+		expect(t.errors).toHaveLength(1);
+
+		await vi.advanceTimersByTimeAsync(60_000);
+
+		expect(t.removed).toEqual([
+			"dev.neo.media=1 left00000001",
+			"dev.neo.media=1 left00000002",
+		]);
+		t.media.stop();
+	});
+
+	test("are not asked about again after stop()", async () => {
+		vi.useFakeTimers();
+		const t = rig();
+		left(t);
+		t.dockerDown.removals = 1;
+		await t.media.start();
+		t.media.stop();
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		expect(t.removed).toEqual([]);
 	});
 });
 
