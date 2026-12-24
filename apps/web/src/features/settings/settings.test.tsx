@@ -71,8 +71,10 @@ const host: KnownHost = {
 	firstSeenAt: T0,
 };
 
-/** Renders the settings pages in a memory router at `path` (only these routes exist). */
-function renderAt(path: string) {
+/** Renders the settings pages in a memory router at `path` (only these routes exist); `frame`: the classes of a box around. */
+function renderAt(path: string, frame?: string) {
+	const box = document.body.appendChild(document.createElement("div"));
+	if (frame) box.className = frame;
 	const root = createRootRoute();
 	const routeTree = root.addChildren([
 		createRoute({
@@ -106,6 +108,7 @@ function renderAt(path: string) {
 				</ConfirmProvider>
 			</ToastProvider>
 		</QueryClientProvider>,
+		{ container: box },
 	);
 	return router;
 }
@@ -519,6 +522,31 @@ describe("Keys & tokens: the API tokens", () => {
 			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 		}
 	});
+
+	// A desktop window says by its classes whether it is the one in front. Taking the focus raises a window, so a page that
+	// only comes back after a reload, behind another app, leaves the focus where the owner had it.
+	it.each([
+		{ frame: "wm-win", takes: false, where: "behind another window" },
+		{ frame: "wm-win is-focus", takes: true, where: "in front" },
+	])(
+		"takes the focus: $takes, in a window $where",
+		async ({ frame, takes }) => {
+			const scrolled: string[] = [];
+			Element.prototype.scrollIntoView = function (this: Element) {
+				scrolled.push(this.id);
+			};
+			try {
+				renderAt("/settings/keys#api-tokens", frame);
+				const tokens = await screen.findByRole("region", {
+					name: "API tokens",
+				});
+				await waitFor(() => expect(scrolled).not.toEqual([]));
+				expect(document.activeElement === tokens).toBe(takes);
+			} finally {
+				Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+			}
+		},
+	);
 
 	it.each(["wheel", "touchmove", "pointerdown", "keydown"])(
 		"is not pulled back to when a list arrives late, after a %s of the user",
