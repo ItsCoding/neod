@@ -2443,14 +2443,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 				})
 			: undefined);
+	const noteVersions =
+		notesBase.versions ??
+		createNoteVersions({ db: deps.db, clock: deps.clock });
 	const notes: NotesService = {
 		...notesBase,
 		files: notesFiles,
 		nas: notesBase.nas ?? nasStorage,
 		bind: notesBind,
-		versions:
-			notesBase.versions ??
-			createNoteVersions({ db: deps.db, clock: deps.clock }),
+		versions: noteVersions,
 		databases:
 			notesBase.databases ??
 			createNoteDatabases({
@@ -2458,6 +2459,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				clock: deps.clock,
 				store: notesBase.store,
 				events: notesBase.events,
+				versions: noteVersions,
+				onError: (what, error) => failed(what)(error),
 			}),
 	};
 	if (notesOn && notesFiles) {
@@ -2497,7 +2500,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				void notes.versions
 					?.thin()
 					.catch(failed("the old versions of pages could not be removed"));
-				notes.databases?.housekeeping();
+				void notes.databases
+					?.housekeeping()
+					.catch(failed("the history of the databases could not be tidied"));
 				notes.store.pruneDeleted(deps.clock() - 30 * 24 * 3_600_000);
 			},
 		});

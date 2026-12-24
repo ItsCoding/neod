@@ -7,11 +7,17 @@ import {
 	NotesDbEntryInput,
 	type NotesDbEvent,
 	NotesDbIdInput,
+	NotesDbKeepVersionInput,
 	NotesDbPlanTypeInput,
+	NotesDbRestoreVersionInput,
+	type NotesDbVersionContent,
+	type NotesDbVersionInfo,
+	NotesDbVersionInput,
 	NotesDbWatchInput,
 } from "@neo/shared";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import type { StoredDbVersion } from "../notes/db-versions.js";
 import { deleteNoteForever } from "../notes/delete-note.js";
 import type { NotesService } from "../notes/events.js";
 import { authedProcedure, router, sessionActive } from "../trpc.js";
@@ -40,8 +46,59 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 			ip: ctx.ip,
 		});
 
+	/** With the names the devices have now. */
+	const named = <T extends { device: string }>(ctx: Context, rows: T[]) => {
+		const names = new Map(
+			ctx.deps.auth.devices.list().map((d) => [d.id, d.name]),
+		);
+		return rows.map((row) => ({
+			...row,
+			device: names.get(row.device) ?? null,
+		}));
+	};
+	const history = (ctx: Context) => of(ctx).databases.history;
+	const version = (ctx: Context, row: StoredDbVersion) =>
+		named(ctx, [row])[0] as NotesDbVersionInfo;
+
+	const historyRouter = router({
+		versions: authedProcedure
+			.input(NotesDbIdInput)
+			.query(({ ctx, input }) => named(ctx, history(ctx).versions(input.id))),
+
+		versionContent: authedProcedure
+			.input(NotesDbVersionInput)
+			.query(
+				({ ctx, input }) =>
+					named(ctx, [
+						history(ctx).versionContent(input.id, input.versionId),
+					])[0] as NotesDbVersionContent,
+			),
+
+		keepVersion: authedProcedure
+			.input(NotesDbKeepVersionInput)
+			.mutation(({ ctx, input }) => {
+				const kept = history(ctx).keepVersion(input, device(ctx));
+				audit(
+					ctx,
+					input.name === null ? "version.unname" : "version.keep",
+					input.id,
+				);
+				return version(ctx, kept);
+			}),
+
+		restoreVersion: authedProcedure
+			.input(NotesDbRestoreVersionInput)
+			.mutation(({ ctx, input }) => {
+				const done = history(ctx).restoreVersion(input, device(ctx));
+				for (const action of done.audit) audit(ctx, action, input.id);
+				return done.answer;
+			}),
+	});
+
 	// The answers are not checked against a schema on their way out: a page of entries is large and the types say enough.
 	return router({
+		history: historyRouter,
+
 		create: authedProcedure
 			.input(NotesDbCreateInput)
 			.output(NoteNode)

@@ -21,9 +21,14 @@ import {
 	type NotesDbEntriesInput,
 	type NotesDbEvent,
 	type NotesDbInfo,
+	type NotesDbKeepVersionInput,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	type NotesDbRestored,
+	type NotesDbRestoreVersionInput,
 	type NotesDbTypePlan,
+	type NotesDbVersionContent,
+	type NotesDbVersionReason,
 	notesDbTemplate,
 	parseDbCommands,
 	planTypeChange,
@@ -40,10 +45,16 @@ import {
 	noteDatabaseRequest,
 	noteEntry,
 } from "../db/schema.js";
+import {
+	createDbVersions,
+	type StoredDbVersion,
+	schemaHash,
+} from "./db-versions.js";
 import { deletingOf } from "./delete-note.js";
 import type { NotesChange, NotesEvents } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
+import { createNoteVersions, type NoteVersions } from "./versions.js";
 
 // Notes databases on the server. A database is a `note` page plus a row in `note_database`; its entries are rows of their own.
 // What a command does is decided by the shared pure functions; this stores the result, all of a request or none of it, and
@@ -59,6 +70,13 @@ const REQUEST_KEPT_MS = 3_600_000;
 /** What is kept for a device that was away a moment: so many events, holding so many entries. */
 const KEPT_EVENTS = 100;
 const KEPT_ENTRIES = 1_000;
+/** What takes columns or their values out of sight: a copy of the columns is kept first, or it is not done. */
+const COPY_FIRST = new Set<DbCommand["op"]>([
+	"column.delete",
+	"column.changeType",
+	"column.revertType",
+	"schema.restore",
+]);
 /** More changed entries than this are not sent back: the device reads anew. */
 const SEND_MAX = 500;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -95,10 +113,28 @@ export interface NoteDatabases {
 	exists(id: string): boolean;
 	/** The databases whose entries say this (`searchable` text). */
 	idsWithText(term: string): Set<string>;
-	/** Forgets the remembered requests that are too old. */
-	housekeeping(): void;
+	history: NotesDbHistory;
+	/**
+	 * Forgets the remembered requests that are too old (at once), then thins the kept versions. Runs once at a time.
+	 */
+	housekeeping(): Promise<void>;
 	/** Stops following the notes. */
 	stop(): void;
+}
+
+export interface NotesDbHistory {
+	/** Newest first; `device` is the id. */
+	versions(id: string): StoredDbVersion[];
+	versionContent(
+		id: string,
+		versionId: string,
+	): Omit<NotesDbVersionContent, "device"> & { device: string };
+	/** Names a version, takes its name away, or keeps the columns as they are now. */
+	keepVersion(input: NotesDbKeepVersionInput, device: string): StoredDbVersion;
+	restoreVersion(
+		input: NotesDbRestoreVersionInput,
+		device: string,
+	): { answer: NotesDbRestored; audit: string[] };
 }
 
 export interface NotesDbDone {
@@ -196,8 +232,17 @@ export function createNoteDatabases(deps: {
 	clock: () => number;
 	store: NotesStore;
 	events: NotesEvents;
+	/** Its settings say how often the columns are kept, and for how long. */
+	versions?: Pick<NoteVersions, "settings">;
+	onError?: (what: string, error: unknown) => void;
 }): NoteDatabases {
 	const { db, clock, store, events } = deps;
+	const settingsOf = deps.versions ?? createNoteVersions({ db, clock });
+	const kept = createDbVersions({
+		db,
+		clock,
+		settings: () => settingsOf.settings(),
+	});
 	const client = db.$client;
 	const cache = new Map<string, Loaded>();
 
@@ -541,18 +586,79 @@ export function createNoteDatabases(deps: {
 		return { emit, purgePages };
 	};
 
+	const writable = (id: string) => {
+		if (store.get(id)?.trashedAt !== null)
+			fail("CONFLICT", "This database is in the trash. Restore it first.");
+	};
+
+	/**
+	 * Keeps the columns as they are before a change of them. When that change takes something out of sight, a failure stops
+	 * it; otherwise a copy is taken by the interval of the settings, and never stops anything.
+	 */
+	const keepBefore = (
+		id: string,
+		schema: DbSchema,
+		ops: ReadonlySet<DbCommand["op"]>,
+		device: string,
+	): string | undefined => {
+		const must = [...ops].some((op) => COPY_FIRST.has(op));
+		const reason: NotesDbVersionReason = ops.has("schema.restore")
+			? "restore"
+			: must
+				? "deletion"
+				: "edit";
+		try {
+			if (!must && !kept.due(id)) return undefined;
+			const { schemaAt, schemaDevice } = row(id);
+			return kept.save({
+				databaseId: id,
+				schema,
+				at: schemaAt,
+				device: schemaDevice || device,
+				reason,
+			});
+		} catch (error) {
+			deps.onError?.("a version of a database was not kept", error);
+			if (!must) return undefined;
+			return fail(
+				"UNAVAILABLE",
+				"A copy of the columns could not be kept first, so nothing was changed.",
+			);
+		}
+	};
+
 	const apply = (input: NotesDbApplyInput, device: string): NotesDbDone => {
 		const { id, commandId } = input;
 		const undo = input.undo === true;
 		row(id);
 		const before = replayed(id, commandId);
 		if (before) return { answer: before, audit: [], purgePages: [] };
-		if (store.get(id)?.trashedAt !== null)
-			fail("CONFLICT", "This database is in the trash. Restore it first.");
+		writable(id);
+		if (input.ifRev !== undefined && input.ifRev !== row(id).rev)
+			fail(
+				"CONFLICT",
+				"The database was changed meanwhile, so nothing was done. Look again.",
+			);
 		const parsed = parseDbCommands(input.commands);
 		if (!parsed.ok) return fail("INVALID", parsed.message);
+		return commit(
+			id,
+			commandId,
+			checkPages(id, fromDevice(parsed.value, undo, clock())),
+			device,
+			{ undo },
+		);
+	};
+
+	/** Does checked commands: all or none. */
+	const commit = (
+		id: string,
+		commandId: string,
+		commands: DbCommand[],
+		device: string,
+		{ undo = false, restore = false },
+	): NotesDbDone => {
 		const now = clock();
-		const commands = checkPages(id, fromDevice(parsed.value, undo, now));
 		const loaded = load(id);
 		const needed = entriesNeeded(commands);
 		const done = applyAll(stateOf(loaded, needed), commands, { undo });
@@ -581,7 +687,7 @@ export function createNoteDatabases(deps: {
 				if (entry) entries.push(entry);
 				else gone.push(entryId);
 			}
-		const answer: NotesDbApplied = {
+		let answer: NotesDbApplied = {
 			rev,
 			inverses: done.inverses,
 			skipped: done.skipped,
@@ -609,7 +715,23 @@ export function createNoteDatabases(deps: {
 			before: loaded.entries.get(entryId),
 			after: state.entries.get(entryId),
 		}));
-		// D2c keeps a version of `loaded.schema` here, before the change is written, when `touched.schema`.
+		// Before the change, and outside its transaction: a failed insert must not leave half of it behind.
+		const keptId = touched.schema
+			? keepBefore(
+					id,
+					loaded.schema,
+					new Set(commands.flatMap((c, i) => (skipped.has(i) ? [] : [c.op]))),
+					device,
+				)
+			: undefined;
+		if (restore)
+			// Undone by restoring `keptId`: the columns do not travel back and forth.
+			answer = {
+				...answer,
+				inverses: [],
+				keptId,
+				schemaHash: schemaHash(state.schema),
+			} as NotesDbRestored;
 
 		const pages = client.transaction(() => {
 			for (const entryId of touched.entries) {
@@ -655,7 +777,7 @@ export function createNoteDatabases(deps: {
 					})
 					.where(eq(noteDatabase.noteId, id))
 					.run();
-			housekeeping();
+			forgetRequests();
 			if (forGood.size > 0)
 				db.delete(noteDatabaseRequest)
 					.where(eq(noteDatabaseRequest.databaseId, id))
@@ -704,10 +826,84 @@ export function createNoteDatabases(deps: {
 		return { answer, audit: [...actions], purgePages: pages.purgePages };
 	};
 
-	const housekeeping = () => {
+	const forgetRequests = () => {
 		db.delete(noteDatabaseRequest)
 			.where(lt(noteDatabaseRequest.at, clock() - REQUEST_KEPT_MS))
 			.run();
+	};
+
+	let stopped = false;
+	let running: Promise<void> | null = null;
+	const housekeeping = (): Promise<void> => {
+		forgetRequests();
+		running ??= kept
+			.thin(() => stopped)
+			.finally(() => {
+				running = null;
+			});
+		return running;
+	};
+
+	const history: NotesDbHistory = {
+		versions(id) {
+			row(id);
+			return kept.list(id);
+		},
+
+		versionContent(id, versionId) {
+			row(id);
+			return {
+				...kept.get(id, versionId),
+				schema: kept.schema(id, versionId),
+			};
+		},
+
+		keepVersion({ id, versionId, name }, device) {
+			const current = row(id);
+			writable(id);
+			if (versionId !== undefined) {
+				kept.setName(id, versionId, name);
+				return kept.get(id, versionId);
+			}
+			return kept.get(
+				id,
+				kept.save({
+					databaseId: id,
+					schema: current.schema as DbSchema,
+					at: current.schemaAt,
+					device: current.schemaDevice || device,
+					reason: "edit",
+					...(name === null ? {} : { name }),
+				}),
+			);
+		},
+
+		restoreVersion({ id, versionId, commandId, expect }, device) {
+			const current = row(id);
+			const before = replayed(id, commandId);
+			if (before) return { answer: before as NotesDbRestored, audit: [] };
+			writable(id);
+			const schema = kept.schema(id, versionId);
+			if (
+				expect !== undefined &&
+				expect !== schemaHash(current.schema as DbSchema)
+			)
+				fail(
+					"CONFLICT",
+					"The columns or views were changed meanwhile, so they were left as they are.",
+				);
+			const { answer } = commit(
+				id,
+				commandId,
+				[{ op: "schema.restore", schema }],
+				device,
+				{ restore: true },
+			);
+			return {
+				answer: answer as NotesDbRestored,
+				audit: ["version.restore"],
+			};
+		},
 	};
 
 	/** What the entries of each database say, made when a search asks and the database changed since. */
@@ -856,6 +1052,7 @@ export function createNoteDatabases(deps: {
 		apply,
 		openPage,
 		exists,
+		history,
 		housekeeping,
 
 		watch(id, rev, listener) {
@@ -892,6 +1089,7 @@ export function createNoteDatabases(deps: {
 		},
 
 		stop() {
+			stopped = true;
 			unfollow();
 			listeners.clear();
 		},
