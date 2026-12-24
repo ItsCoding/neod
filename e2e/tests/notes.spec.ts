@@ -405,6 +405,53 @@ test.describe("Notes", () => {
 		await expect(image).toBeVisible();
 	});
 
+	test("a right click on a line in a table cell is about that line, not the table", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await openNotes(page);
+		await createPage(page, "Cells");
+		const synced = expect(page.getByRole("status", { name: "Status" }));
+		await editor(page).click();
+		await page.keyboard.type("/table");
+		await page.getByRole("option", { name: "Table" }).click();
+		// the cursor is in the table's first cell
+		const cell = editor(page).locator("td", { hasText: "first line" });
+		await expect(editor(page).locator("table")).toBeVisible();
+		await page.keyboard.type("first line");
+		await page.keyboard.press("Enter");
+		await page.keyboard.type("second line");
+		await synced.toContainText("Synced");
+
+		// in the line with the cursor the browser's own menu is meant
+		const prevented = () =>
+			page.evaluate(
+				() =>
+					new Promise<boolean>((resolve) =>
+						document.addEventListener(
+							"contextmenu",
+							(event) => setTimeout(() => resolve(event.defaultPrevented)),
+							{ capture: true, once: true },
+						),
+					),
+			);
+		const inLine = prevented();
+		await cell.getByText("second line").click({ button: "right" });
+		expect(await inLine).toBe(false);
+		await expect(page.getByRole("menu")).toHaveCount(0);
+
+		await page.reload();
+		await cell.getByText("second line").click({ button: "right" });
+		await page.getByRole("menuitem", { name: "Delete" }).click();
+		await expect(editor(page)).not.toContainText("second line");
+		await expect(cell).toContainText("first line");
+		await synced.toContainText("Synced");
+		await page.reload();
+		await expect(cell).toContainText("first line");
+		await expect(editor(page)).not.toContainText("second line");
+	});
+
 	test("folders, tags, search, the trash and the device name", async ({
 		page,
 		server,

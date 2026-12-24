@@ -177,15 +177,7 @@ function Draggable(props: PlateElementProps) {
 				style={{ top: `${-previewTop}px` }}
 			/>
 
-			<div
-				className="slate-blockWrapper flow-root"
-				onContextMenu={(event) =>
-					editor
-						.getApi(BlockSelectionPlugin)
-						.blockSelection.addOnContextMenu({ element, event })
-				}
-				ref={nodeRef}
-			>
+			<div className="slate-blockWrapper flow-root" ref={nodeRef}>
 				<MemoizedChildren>{children}</MemoizedChildren>
 				<DropLine />
 			</div>
