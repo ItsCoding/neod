@@ -21,6 +21,7 @@ import {
 	type SetDefaultIdpsResult,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
+import { createAccessAudiences } from "../app-login/public-names.js";
 import type { Db } from "../db/open.js";
 import { publicHostname } from "../db/schema.js";
 import type { SecretStore } from "../secrets/store.js";
@@ -648,6 +649,39 @@ export class CloudflareService {
 			}
 			return { status: await this.status(), failed };
 		});
+	}
+
+	/** Made at its first use: a field's initializer may run before the options are set. */
+	private audienceCache: ReturnType<typeof createAccessAudiences> | undefined;
+
+	private get audiences() {
+		this.audienceCache ??= createAccessAudiences({
+			db: this.o.db,
+			clock: () => this.o.clock(),
+			read: (appId) =>
+				access.appAud(this.deps(this.settings(), this.client()).access, appId),
+			onError: (error) => this.o.onError(error),
+		});
+		return this.audienceCache;
+	}
+
+	/**
+	 * What a pass of Cloudflare for this public name is checked against: the audience of its own Access application and
+	 * the team's keys. Null without a team, a token or an application, and while the audience cannot be read.
+	 */
+	async accessFor(
+		hostnameId: string,
+	): Promise<{ aud: string; verifier: JwtVerifier } | null> {
+		const row = this.o.db
+			.select({ accessAppId: publicHostname.accessAppId })
+			.from(publicHostname)
+			.where(eq(publicHostname.id, hostnameId))
+			.get();
+		if (!row?.accessAppId || !this.hasToken) return null;
+		const verifier = this.verifier();
+		if (!verifier) return null;
+		const aud = await this.audiences(hostnameId, row.accessAppId);
+		return aud ? { aud, verifier } : null;
 	}
 
 	private verifier(): JwtVerifier | null {

@@ -23,6 +23,7 @@ export const KEPT_TABLES: readonly string[] = [
 	"api_token_call",
 	"app_client",
 	"app_person",
+	"app_public",
 	"drop_device",
 	"drop_link",
 	"lan_device",

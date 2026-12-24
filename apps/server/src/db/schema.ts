@@ -2623,3 +2623,19 @@ export const appPassKey = sqliteTable("app_pass_key", {
 	/** Null while nothing replaces it. */
 	retiredAt: integer("retired_at"),
 });
+
+/**
+ * What neod keeps about a public name behind Cloudflare Access; the row goes with the name. `confirmedTarget`: the machine
+ * and port the owner confirmed nothing else reaches. `passAudience`: the id this name's passes are made for. `accessAud` is
+ * the audience of the Access application `accessAppId` and counts only while the name still has that application.
+ */
+export const appPublic = sqliteTable("app_public", {
+	hostnameId: text("hostname_id")
+		.primaryKey()
+		.references(() => publicHostname.id, { onDelete: "cascade" }),
+	tellApp: integer("tell_app", { mode: "boolean" }).notNull().default(false),
+	confirmedTarget: text("confirmed_target"),
+	passAudience: text("pass_audience"),
+	accessAppId: text("access_app_id"),
+	accessAud: text("access_aud"),
+});

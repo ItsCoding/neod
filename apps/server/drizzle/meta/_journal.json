@@ -610,6 +610,13 @@
 			"when": 1793500125000,
 			"tag": "0125_app_pass_key",
 			"breakpoints": true
+		},
+		{
+			"idx": 87,
+			"version": "6",
+			"when": 1793500129000,
+			"tag": "0129_app_public",
+			"breakpoints": true
 		}
 	]
 }
