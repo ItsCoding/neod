@@ -2612,3 +2612,14 @@ export const appGrant = sqliteTable(
 		index("app_grant_expires_idx").on(table.expiresAt),
 	],
 );
+
+/** The public half of a key that signs the pass of an app (`app-login/keys.ts`); the private half is in the secret store. */
+export const appPassKey = sqliteTable("app_pass_key", {
+	/** The `kid`: the thumbprint of the public key. */
+	id: text("id").primaryKey(),
+	publicJwk: text("public_jwk").notNull(),
+	createdAt: integer("created_at").notNull(),
+	signsFrom: integer("signs_from").notNull(),
+	/** Null while nothing replaces it. */
+	retiredAt: integer("retired_at"),
+});
