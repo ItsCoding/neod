@@ -300,6 +300,17 @@ a.dkr-url:hover {
 	font-size: 11.5px;
 	color: var(--fg-3);
 }
+/* with a second box the name column carries a chip too: the date stays on one line, and goes where there is no room */
+.bx-tbl .dkr-ld b,
+.bx-tbl .dkr-ld span {
+	white-space: nowrap;
+}
+@container app (min-width: 640px) and (max-width: 1099.98px) {
+	.bx-tbl th[data-col="dep"],
+	.bx-tbl td[data-col="dep"] {
+		display: none;
+	}
+}
 .dkr-st {
 	display: flex;
 	flex-direction: column;
