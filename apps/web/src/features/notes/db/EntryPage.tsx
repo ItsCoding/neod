@@ -28,8 +28,10 @@ import {
 	draftsOf,
 	givenDraft,
 	holdBox,
+	isComposing,
 	openBox,
 	readDraft,
+	setComposing,
 	writeDraft,
 } from "./drafts";
 import { plainError } from "./plain-error";
@@ -86,9 +88,15 @@ export function EntryPage({
 	const [box, setBox] = useState(() => openBox(entryId, id));
 	useEffect(() => {
 		holdBox(entryId, id, box);
-		return () => closeBox(id);
+		return () => {
+			closeBox(id);
+			setComposing(entryId, box, false);
+		};
 	}, [entryId, id, box]);
 	const [draft, setDraft] = useState(() => readDraft(entryId, box));
+	/** Text for this entry is kept that this box does not show. */
+	const others = () => draftsOf(entryId).some((one) => one.box !== box);
+	const [more, setMore] = useState(others);
 	const [made, setMade] = useState<string | null>(null);
 	const [failed, setFailed] = useState<string | null>(null);
 	const pageId = saved ?? made;
@@ -163,6 +171,7 @@ export function EntryPage({
 	useEffect(
 		() =>
 			watchUnsent(() => {
+				setMore(draftsOf(entryId).some((one) => one.box !== box));
 				if (!composing.current) setDraft(readDraft(entryId, box));
 			}),
 		[entryId, box],
@@ -192,7 +201,10 @@ export function EntryPage({
 			if (shownBox && shown.current && document.activeElement === shownBox)
 				editor.tf.focus({ edge: "endEditor" });
 			// What is stored, not what the box shows: another block or tab may have taken it. Every box's, in one go.
-			const all = draftsOf(entryId);
+			// (but one that is composing a character: its own editor takes it when it is done)
+			const all = draftsOf(entryId).filter(
+				(one) => !isComposing(entryId, one.box),
+			);
 			if (all.length > 0) {
 				// What was typed into the page before a reload, and arrived, is not typed a second time.
 				const lines = new Set(
@@ -206,14 +218,14 @@ export function EntryPage({
 					typeInto(editor, missing.map((one) => one.text).join("\n"));
 				// They go only when something else holds them: the page's kept copy, or the server.
 				const kept = keep();
-				const clear = () => {
-					for (const one of all) clearDraft(entryId, one.box);
+				// Each only if it is still what was read here: another tab may have written more into it.
+				const clear = (read: (string | undefined)[]) => () => {
+					for (const [i, one] of all.entries())
+						clearDraft(entryId, one.box, read[i]);
 				};
-				if (kept.stored || missing.length === 0) clear();
-				else {
-					for (const one of all) givenDraft(entryId, one.box);
-					kept.onHeld(clear);
-				}
+				const read = all.map((one) => one.raw);
+				if (kept.stored || missing.length === 0) clear(read)();
+				else kept.onHeld(clear(all.map((one) => givenDraft(entryId, one.box))));
 				// A draft of its own from here on: the old one may still be stored until the server has it.
 				setBox(Math.random().toString(36).slice(2, 8));
 			}
@@ -340,11 +352,15 @@ export function EntryPage({
 					className="control db-draft"
 					onChange={(event) => {
 						const text = event.target.value;
+						const written = writeDraft(entryId, text, databaseId, box);
+						setOnlyHere(!written.kept);
+						if (written.box !== box) setBox(written.box);
+						// After the write: what watches the drafts has looked under the old name by now.
 						setDraft(text);
-						setOnlyHere(!writeDraft(entryId, text, databaseId, box));
 						if (text && pageId === null && !failed && !deleted) make();
 					}}
 					onCompositionEnd={() => {
+						setComposing(entryId, box, false);
 						const waiting = composing.current;
 						composing.current = false;
 						// After the change event of the composed text.
@@ -352,6 +368,7 @@ export function EntryPage({
 					}}
 					onCompositionStart={() => {
 						composing.current = true;
+						setComposing(entryId, box, true);
 					}}
 					placeholder={PAGE_HINT}
 					readOnly={readOnly}
@@ -360,6 +377,12 @@ export function EntryPage({
 					value={draft}
 				/>
 			)}
+			{more && !handed && !readOnly ? (
+				<p className="dim">
+					More text typed for this entry is kept here too; it goes into the page
+					with this.
+				</p>
+			) : null}
 			{editor ? (
 				// Stays behind the history: it goes on syncing, and it is what a version is compared with.
 				<div

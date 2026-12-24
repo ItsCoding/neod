@@ -159,6 +159,8 @@ describe("the kept copy", () => {
 		tab.type(" kept words");
 		await wait(500);
 		tab.kill();
+		// another window: one keeps the first it heard
+		setPlace(undefined);
 		setPlace("neod-two");
 		server.reachable = true;
 		await open();
