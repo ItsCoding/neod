@@ -2,7 +2,9 @@ import type { Color, FilePlace } from "@neo/shared";
 import clsx from "clsx";
 import {
 	type DragEvent,
+	Fragment,
 	type KeyboardEvent,
+	type ReactNode,
 	useEffect,
 	useRef,
 	useState,
@@ -28,12 +30,14 @@ import { serverState } from "@/features/terminal/servers/server-state";
 import { addressOf } from "@/features/terminal/servers/words";
 import { dragStarted, FAVORITE_TYPE, FOLDER_TYPE, MOVE_TYPE } from "./drag";
 import { type Favorites, useFavorites } from "./favorites";
-import { type GroupId, useOpenGroups } from "./groups";
+import { GroupHead } from "./GroupHead";
+import { useOpenGroups } from "./groups";
 import { useFilesHome } from "./home";
 import { filesAddress } from "./href";
 import { baseName, isWithin } from "./paths";
 import { type ShareActions, useShareActions } from "./shares";
 import { FilesTargetProvider, useFilesTarget } from "./target";
+import { VolumesNav } from "./volumes/VolumesNav";
 import "@/components/box-chip.css";
 import "./files.css";
 
@@ -151,31 +155,6 @@ export function PlaceSelect({
 	);
 }
 
-function GroupHead({
-	id,
-	title,
-	open,
-	onToggle,
-}: {
-	id: GroupId;
-	title: string;
-	open: boolean;
-	onToggle: (id: GroupId, open: boolean) => void;
-}) {
-	return (
-		<button
-			type="button"
-			className="fg-h"
-			aria-expanded={open}
-			data-nx-focus
-			onClick={() => onToggle(id, !open)}
-		>
-			<Icon name={open ? "chevron-down" : "chevron-right"} size="xs" />
-			<span className="nv-title">{title}</span>
-		</button>
-	);
-}
-
 /** Connect, Disconnect or Eject beside a share or a drive. */
 function DetachButton({
 	place,
@@ -276,6 +255,7 @@ export function PlacesNav({
 	onOpen,
 	favorites,
 	shares,
+	volumes,
 	open,
 }: {
 	places: readonly FilePlace[];
@@ -285,6 +265,8 @@ export function PlacesNav({
 	favorites?: Favorites;
 	/** Connect, Disconnect and Eject beside the shares and drives. */
 	shares?: ShareActions;
+	/** The group "Volumes", which goes between Apps and System. */
+	volumes?: ReactNode;
 	/** A machine whose files are shown: a row of its own after the places, marked as the open one. */
 	open?: { label: string; colour?: Color | undefined; onOpen: () => void };
 }) {
@@ -419,25 +401,28 @@ export function PlacesNav({
 			{favorites ? (
 				<>
 					{groupsOf(places).map((group) => (
-						<div
-							key={group.id}
-							className={clsx(
-								"nv-sec",
-								group.id === "favorites" && drop.spot && "fg-drop",
-							)}
-							{...(group.id === "favorites" ? drop.handlers : {})}
-						>
-							<div className="nv-h">
-								<GroupHead
-									id={group.id}
-									title={group.title}
-									open={groups.open[group.id]}
-									onToggle={groups.set}
-								/>
+						<Fragment key={group.id}>
+							{group.id === "system" ? volumes : null}
+							<div
+								className={clsx(
+									"nv-sec",
+									group.id === "favorites" && drop.spot && "fg-drop",
+								)}
+								{...(group.id === "favorites" ? drop.handlers : {})}
+							>
+								<div className="nv-h">
+									<GroupHead
+										id={group.id}
+										title={group.title}
+										open={groups.open[group.id]}
+										onToggle={groups.set}
+									/>
+								</div>
+								{groups.open[group.id] ? group.rows.map(groupRow) : null}
 							</div>
-							{groups.open[group.id] ? group.rows.map(groupRow) : null}
-						</div>
+						</Fragment>
 					))}
+					{places.some((p) => p.group === "system") ? null : volumes}
 					{machine ? (
 						<div className="nv-sec">
 							<div className="nv-h">
@@ -508,6 +493,7 @@ export function PlacesSidebar({
 				onOpen={onOpen}
 				favorites={grouped ? favorites : undefined}
 				shares={grouped ? shares : undefined}
+				volumes={grouped ? <VolumesNav /> : undefined}
 				open={open}
 			/>
 			{shares.dialog}
@@ -767,31 +753,37 @@ export function PlacesScreen({
 	return (
 		<div className="fg-screen">
 			{groupsOf(home.data.places).map((group) => (
-				<section key={group.id} className="fg-sec">
-					<div className="nv-h">
-						<GroupHead
-							id={group.id}
-							title={group.title}
-							open={groups.open[group.id]}
-							onToggle={groups.set}
-						/>
-						{group.id === "favorites" && groups.open.favorites ? (
-							<Button
-								variant="ghost"
-								size="sm"
-								onClick={() => setEditing(!editing)}
-							>
-								{editing ? "Done" : "Edit"}
-							</Button>
+				<Fragment key={group.id}>
+					{group.id === "system" ? <VolumesNav screen /> : null}
+					<section className="fg-sec">
+						<div className="nv-h">
+							<GroupHead
+								id={group.id}
+								title={group.title}
+								open={groups.open[group.id]}
+								onToggle={groups.set}
+							/>
+							{group.id === "favorites" && groups.open.favorites ? (
+								<Button
+									variant="ghost"
+									size="sm"
+									onClick={() => setEditing(!editing)}
+								>
+									{editing ? "Done" : "Edit"}
+								</Button>
+							) : null}
+						</div>
+						{groups.open[group.id] ? (
+							<ul className="fb-places-list" aria-label={group.title}>
+								{group.rows.map((place, i) => row(place, i, group.rows.length))}
+							</ul>
 						) : null}
-					</div>
-					{groups.open[group.id] ? (
-						<ul className="fb-places-list" aria-label={group.title}>
-							{group.rows.map((place, i) => row(place, i, group.rows.length))}
-						</ul>
-					) : null}
-				</section>
+					</section>
+				</Fragment>
 			))}
+			{home.data.places.some((p) => p.group === "system") ? null : (
+				<VolumesNav screen />
+			)}
 			{servers}
 			{shares.dialog}
 		</div>

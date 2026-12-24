@@ -36,6 +36,8 @@ import { type ServerPlace, useServerPlace, WithRemote } from "./remote";
 import { useFilesSidebarSlot } from "./sidebar-slot";
 import { FilesTargetProvider, useFilesTarget } from "./target";
 import { useTerminalCd } from "./terminal-bridge";
+import { VolumesPlaceContext } from "./volumes/context";
+import { VolumesPlace } from "./volumes/VolumesPlace";
 
 export { filesHref } from "./href";
 
@@ -89,6 +91,7 @@ function MachineBanner(
  * the files of a saved ssh server, under the same banner.
  */
 export function FilesPage(view: FilesView) {
+	const router = useRouter();
 	// The browser on screen holds unsaved text or a running upload, which a fresh browser would drop.
 	const busy = useRef(false);
 	const kept = useRef(view);
@@ -96,19 +99,40 @@ export function FilesPage(view: FilesView) {
 	// Files button elsewhere, the sidebar, the banner, the browser's own history.
 	const held = busy.current && browserOf(view) !== browserOf(kept.current);
 	if (!held) kept.current = view;
+	const shown = kept.current;
+	const hrefOf = (volumes: string) =>
+		filesAddress({ instance: shown.instance, volumes });
 	return (
-		<FilesScreens
-			key={browserOf(kept.current)}
-			{...kept.current}
-			busy={busy}
-			wanted={held ? view : undefined}
-		/>
+		<VolumesPlaceContext.Provider
+			value={{
+				group: shown.volumes,
+				hrefOf,
+				open: (group) => router.history.replace(hrefOf(group)),
+			}}
+		>
+			{isVolumePage(shown) ? (
+				<VolumesPlace view={shown} />
+			) : (
+				<FilesScreens
+					key={browserOf(shown)}
+					{...shown}
+					busy={busy}
+					wanted={held ? view : undefined}
+				/>
+			)}
+		</VolumesPlaceContext.Provider>
 	);
 }
 
-/** The host's, a machine's and a server's files are different browsers: switching between them starts a fresh one. */
+const isVolumePage = (view: FilesView) =>
+	view.volumes !== undefined || view.volume !== undefined;
+
+/**
+ * The host's, a machine's and a server's files are different browsers, and the volume pages are none of them: switching
+ * between them starts a fresh one.
+ */
 const browserOf = (view: FilesView) =>
-	`${view.target}|${view.server}|${view.session}`;
+	`${view.target}|${view.server}|${view.session}|${isVolumePage(view)}`;
 
 /**
  * The files of a saved server: `children` with the browser's calls pointed at it and its banner's facts, or, where neod does

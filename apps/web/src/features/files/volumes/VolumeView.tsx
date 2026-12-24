@@ -1,0 +1,328 @@
+import {
+	NETWORK_TEXT,
+	VOLUME_IMAGE_MISSING,
+	type VolumeFileEntry,
+	type VolumeGroup,
+	type VolumePlace,
+} from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
+import { type MouseEvent, useEffect, useState } from "react";
+import { Icon } from "@/components/icons";
+import { Badge } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Kebab } from "@/components/ui/menu";
+import { useAccess } from "@/features/access/useAccess";
+import { formatVolumeSize } from "@/features/docker/format";
+import { errorText } from "@/features/settings/format";
+import { formatBytes, formatDateTime } from "@/lib/format";
+import { useHostInfo } from "@/lib/host";
+import { iconOf } from "../entry-icon";
+import { FolderState } from "../parts/FolderState";
+import { PlaceBanner } from "../parts/PlaceBanner";
+import { parentOf, sortEntries } from "../paths";
+import { SortHead, useSort, VolumeFrame } from "./frame";
+import { useVolumeSizes, volumePlacesKey } from "./queries";
+import {
+	joinPath,
+	ListingNotes,
+	useVolumeDownload,
+	useVolumeListing,
+} from "./VolumeFolder";
+import { OwnerButton } from "./VolumeGroupView";
+
+const IMAGE_MISSING: readonly string[] = Object.values(VOLUME_IMAGE_MISSING);
+
+/** One folder of a volume, to look at and to download from. */
+export function VolumeView({
+	place,
+	group,
+	path,
+	onOpen,
+	onGroup,
+	onVolumes,
+	onBack,
+}: {
+	place: VolumePlace;
+	group: VolumeGroup;
+	path: string;
+	onOpen: (path: string) => void;
+	onGroup: () => void;
+	onVolumes: () => void;
+	onBack: () => void;
+}) {
+	const access = useAccess();
+	// From a network where Docker is view only the names are shown and nothing is fetched.
+	const viewOnly = access?.levels?.docker === "view";
+	const timeZone = useHostInfo().data?.timeZone;
+	const sizes = useVolumeSizes();
+	const queryClient = useQueryClient();
+	const listing = useVolumeListing(place.name, path);
+	const { busy, download } = useVolumeDownload(place.name);
+	const { sort, by } = useSort<"name" | "size" | "mtime">("name");
+	/** The file a running database is writing next to, while the question is open. */
+	const [asking, setAsking] = useState<string | null>(null);
+	const writer = place.usedBy.find((u) => u.database)?.container;
+
+	// gone with its volume: the list of volumes says so, where it was not only this folder
+	const { error, errorUpdatedAt } = listing;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once for each failure
+	useEffect(() => {
+		if (error)
+			void queryClient.invalidateQueries({ queryKey: volumePlacesKey });
+	}, [errorUpdatedAt]);
+
+	const size = sizes.get(place.name) ?? null;
+	const users = [...new Set(place.usedBy.map((u) => u.container))];
+	const line = [
+		"Docker volume",
+		...(size === null ? [] : [formatVolumeSize(size)]),
+		users.length ? `used by ${users.join(", ")}` : "no container uses it",
+	].join(" · ");
+	const note =
+		viewOnly && access?.network
+			? `From ${NETWORK_TEXT[access.network]} you can see the names here, not open or download files.`
+			: place.database
+				? "A database is writing here. Look and download only."
+				: "Look and download only.";
+
+	const fetchFile = (name: string) => {
+		if (writer) setAsking(name);
+		else void download(joinPath(path, name));
+	};
+	const act = (entry: VolumeFileEntry) => {
+		if (entry.type === "dir") onOpen(joinPath(path, entry.name));
+		else if (entry.type === "file" && !viewOnly && busy === null)
+			fetchFile(entry.name);
+	};
+	// The menu of a row is drawn outside the table and its clicks still come here: only what is in the row counts, and not
+	// its menu's button.
+	const onRow = (event: MouseEvent<HTMLElement>, entry: VolumeFileEntry) => {
+		const target = event.target as Element;
+		if (event.currentTarget.contains(target) && !target.closest(".c-act"))
+			act(entry);
+	};
+
+	const entries = sortEntries(listing.data?.entries ?? [], sort.key, sort.dir);
+	const body = () => {
+		if (listing.isPending) return <FolderState state="loading" />;
+		if (listing.isError) {
+			const missing = IMAGE_MISSING.includes(errorText(listing.error));
+			return (
+				<FolderState
+					state="error"
+					title={
+						missing
+							? "This volume cannot be looked into yet"
+							: "This folder could not be read"
+					}
+					text={
+						missing
+							? "It needs the backup tool, which is not on this server. Run a backup once."
+							: errorText(listing.error).replaceAll(place.name, place.label)
+					}
+					actions={
+						<Button
+							size="sm"
+							icon="refresh"
+							onClick={() => void listing.refetch()}
+						>
+							Try again
+						</Button>
+					}
+				/>
+			);
+		}
+		if (entries.length === 0)
+			return (
+				<FolderState
+					state="empty"
+					title={
+						path === "/" ? "This volume is empty." : "This folder is empty."
+					}
+				/>
+			);
+		return (
+			<div className="fb-scroll">
+				<table className="fb-table">
+					<thead>
+						<tr>
+							<SortHead
+								column="name"
+								label="Name"
+								className="c-name"
+								sort={sort}
+								onSort={by}
+							/>
+							<SortHead
+								column="size"
+								label="Size"
+								className="c-size"
+								sort={sort}
+								onSort={by}
+							/>
+							<SortHead
+								column="mtime"
+								label="Modified"
+								className="c-time"
+								sort={sort}
+								onSort={by}
+							/>
+							<th className="c-act">
+								<span className="sr-only">Actions</span>
+							</th>
+						</tr>
+					</thead>
+					<tbody>
+						{entries.map((entry) => {
+							const opens =
+								entry.type === "dir" || (entry.type === "file" && !viewOnly);
+							return (
+								<tr key={entry.name} onClick={(event) => onRow(event, entry)}>
+									<td className="c-name">
+										<div className="fb-cell">
+											<Icon
+												name={
+													entry.secret
+														? "key"
+														: iconOf({
+																type:
+																	entry.type === "link"
+																		? "symlink"
+																		: entry.type,
+															})
+												}
+												size="sm"
+											/>
+											{opens ? (
+												<button
+													type="button"
+													className="fg-open fb-name"
+													title={entry.name}
+												>
+													{entry.name}
+												</button>
+											) : (
+												<span className="fb-name" title={entry.name}>
+													{entry.name}
+												</span>
+											)}
+											{entry.type === "link" ? (
+												<Badge kind="outline" sq className="fb-badge">
+													Link, not followed
+												</Badge>
+											) : null}
+											{entry.type === "other" ? (
+												<Badge kind="outline" sq className="fb-badge">
+													Special file
+												</Badge>
+											) : null}
+											{entry.secret ? (
+												<Badge kind="warn" sq className="fb-badge">
+													May hold a secret
+												</Badge>
+											) : null}
+										</div>
+									</td>
+									<td className="c-size">
+										{entry.type === "file" ? formatBytes(entry.size) : ""}
+									</td>
+									<td className="c-time">
+										{formatDateTime(entry.mtime, timeZone)}
+									</td>
+									<td className="c-act">
+										{entry.type === "file" && !viewOnly ? (
+											<Kebab
+												horizontal
+												label={`Actions for ${entry.name}`}
+												items={[
+													{
+														label: "Download",
+														icon: "download",
+														disabled: busy !== null,
+														onSelect: () => fetchFile(entry.name),
+													},
+												]}
+											/>
+										) : null}
+									</td>
+								</tr>
+							);
+						})}
+					</tbody>
+				</table>
+			</div>
+		);
+	};
+
+	return (
+		<VolumeFrame
+			banner={
+				<PlaceBanner
+					label={place.label}
+					mark={<Icon name="database" className="fb-remote-ico" />}
+					name={place.label}
+					line={line}
+					note={note}
+				>
+					<OwnerButton kind={group.kind} name={group.name} />
+					<Button size="sm" icon="arrow-left" onClick={onBack}>
+						Back to your files
+					</Button>
+				</PlaceBanner>
+			}
+			crumbs={{
+				path,
+				root: "/",
+				rootLabel: place.label,
+				before: [
+					{ label: "Volumes", onClick: onVolumes },
+					{ label: group.name, onClick: onGroup },
+				],
+				onOpen,
+			}}
+			up={path === "/" ? onGroup : () => onOpen(parentOf(path))}
+			onRefresh={() => void listing.refetch()}
+			badge={
+				<Badge kind="outline" sq className="fg-kind">
+					App
+				</Badge>
+			}
+		>
+			{body()}
+			{listing.data ? (
+				<ListingNotes listing={listing.data} className="fg-hint" />
+			) : null}
+			{asking !== null ? (
+				<Dialog
+					open
+					onOpenChange={(open) => !open && setAsking(null)}
+					title={`Download “${asking}”?`}
+					subtitle={`${place.label}${joinPath(path, asking)}`}
+					icon="download"
+					footer={
+						<>
+							<Button onClick={() => setAsking(null)}>Cancel</Button>
+							<Button
+								variant="primary"
+								onClick={() => {
+									void download(joinPath(path, asking));
+									setAsking(null);
+								}}
+							>
+								Download anyway
+							</Button>
+						</>
+					}
+				>
+					<Banner kind="warn">
+						{writer} is running and writing to these files. A file copied now
+						may be broken or out of date. To save a database, use the stack's
+						backup.
+					</Banner>
+				</Dialog>
+			) : null}
+		</VolumeFrame>
+	);
+}

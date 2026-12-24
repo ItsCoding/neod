@@ -20,6 +20,7 @@ export function PathCrumbs({
 	rootLabel,
 	label,
 	currentPage = false,
+	before = [],
 	onOpen,
 	drag,
 }: {
@@ -31,6 +32,8 @@ export function PathCrumbs({
 	label: string;
 	/** The last crumb is the page that is shown (the browser), not a destination being picked (a folder dialog). */
 	currentPage?: boolean;
+	/** Crumbs before the path that are no folders of it ("Volumes", the app). */
+	before?: readonly { label: string; onClick: () => void }[];
 	onOpen: (path: string) => void;
 	drag?: CrumbDrag;
 }) {
@@ -46,6 +49,14 @@ export function PathCrumbs({
 	return (
 		<nav className="fb-crumbs" aria-label={label}>
 			<ol ref={list}>
+				{before.map((crumb, index) => (
+					<li key={crumb.label}>
+						{index > 0 ? <Icon name="chevron-right" size="xs" /> : null}
+						<button type="button" onClick={crumb.onClick}>
+							{crumb.label}
+						</button>
+					</li>
+				))}
 				{crumbs.map((crumb, index) => {
 					const last = index === crumbs.length - 1;
 					const marks = clsx(
@@ -54,7 +65,9 @@ export function PathCrumbs({
 					);
 					return (
 						<li key={crumb.path}>
-							{index > 0 ? <Icon name="chevron-right" size="xs" /> : null}
+							{index > 0 || before.length > 0 ? (
+								<Icon name="chevron-right" size="xs" />
+							) : null}
 							<button
 								type="button"
 								className={currentPage ? marks : marks || undefined}

@@ -35,6 +35,10 @@ export interface FilesView {
 	session?: string;
 	/** The saved server whose files these are. */
 	server?: string;
+	/** The group of Docker volumes shown (`stack:x`, `unused`, …). */
+	volumes?: string;
+	/** The volume looked into; `path` is the folder in it. */
+	volume?: string;
 }
 
 /** The address a Files window keeps for what it shows (its `instance` first, so a reload finds the same window). */
@@ -43,6 +47,8 @@ export function filesAddress(shown: FilesView): string {
 	if (shown.instance !== undefined) query.set("instance", shown.instance);
 	if (shown.target !== undefined) query.set("target", shown.target);
 	if (shown.server !== undefined) query.set("server", shown.server);
+	if (shown.volumes !== undefined) query.set("volumes", shown.volumes);
+	if (shown.volume !== undefined) query.set("volume", shown.volume);
 	if (shown.path !== undefined) query.set("path", shown.path);
 	if (shown.file !== undefined) query.set("file", shown.file);
 	if (shown.split !== undefined) query.set("split", shown.split);

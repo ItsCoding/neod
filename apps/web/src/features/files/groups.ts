@@ -4,13 +4,20 @@ import { useCallback, useSyncExternalStore } from "react";
 const KEY = "neo.files.groups.open";
 
 export type GroupId =
-	"favorites" | "locations" | "apps" | "system" | "machines" | "servers";
+	| "favorites"
+	| "locations"
+	| "apps"
+	| "volumes"
+	| "system"
+	| "machines"
+	| "servers";
 
-/** Apps and System are folded until they were opened once. */
+/** Apps, Volumes and System are folded until they were opened once. */
 const FIRST: Record<GroupId, boolean> = {
 	favorites: true,
 	locations: true,
 	apps: false,
+	volumes: false,
 	system: false,
 	machines: true,
 	servers: true,

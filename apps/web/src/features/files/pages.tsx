@@ -1,4 +1,11 @@
-import { ResourceName, SessionId, SshServerId } from "@neo/shared";
+import {
+	ResourceName,
+	SessionId,
+	SshServerId,
+	VolumeGroupId,
+	VolumePath,
+	VolumeRef,
+} from "@neo/shared";
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { Suspense } from "react";
 import { Skeleton } from "@/components/ui/empty";
@@ -39,7 +46,16 @@ const sessionId = (value: unknown) => {
  * `?instance=` tells the windows of Files apart (a short token the desktop makes for each new window; one that is not a token
  * is dropped, which makes the window the plain one). `?split=` is the folder of the second pane of a split window.
  */
-const validateFilesSearch = (search: Record<string, unknown>) => ({
+const volumeGroup = (value: unknown) => {
+	const parsed = VolumeGroupId.safeParse(value);
+	return parsed.success ? parsed.data : undefined;
+};
+const volumeName = (value: unknown) => {
+	const parsed = VolumeRef.safeParse(value);
+	return parsed.success ? parsed.data : undefined;
+};
+
+const validateFolderSearch = (search: Record<string, unknown>) => ({
 	instance: token(search.instance),
 	path: absolute(search.path),
 	file: absolute(search.file),
@@ -51,7 +67,29 @@ const validateFilesSearch = (search: Record<string, unknown>) => ({
 			? serverId(search.server)
 			: undefined,
 	session: sessionId(search.session),
+	volumes: undefined as string | undefined,
+	volume: undefined as string | undefined,
 });
+
+/** A volume page names nothing of the files: `path` is the folder inside the volume. */
+const validateFilesSearch = (search: Record<string, unknown>) => {
+	const volumes = volumeGroup(search.volumes);
+	const volume = volumeName(search.volume);
+	const folders = validateFolderSearch(search);
+	if (volumes === undefined && volume === undefined) return folders;
+	const path = VolumePath.safeParse(search.path);
+	return {
+		instance: folders.instance,
+		path: volume !== undefined && path.success ? path.data : undefined,
+		file: undefined,
+		split: undefined,
+		target: undefined,
+		server: undefined,
+		session: undefined,
+		volumes,
+		volume,
+	};
+};
 
 /**
  * Files: a window per instance on the desktop (one app on the phone, which ignores the instance). `/files` is its root: the
@@ -70,6 +108,20 @@ export const filesPages: AnyPageDef[] = [
 			search.instance ? `files:${search.instance}` : "files",
 		title: (_params, search) => filesTitle(search),
 		parent: (_params, search) => {
+			const { instance, volumes, volume, path } = search;
+			// a folder of a volume goes up to the folder, the volume, its group and the places
+			if (volume !== undefined) {
+				const up = path === undefined ? undefined : parentOf(path);
+				return path === undefined || path === "/"
+					? filesAddress({ instance, volumes })
+					: filesAddress({
+							instance,
+							volumes,
+							volume,
+							path: up === "/" ? undefined : up,
+						});
+			}
+			if (volumes !== undefined) return filesAddress({ instance });
 			const view = {
 				instance: search.instance,
 				target: search.target,
@@ -107,6 +159,8 @@ export const filesPages: AnyPageDef[] = [
 					target={search.target}
 					server={search.server}
 					session={search.session}
+					volumes={search.volumes}
+					volume={search.volume}
 				/>
 			</Suspense>
 		),

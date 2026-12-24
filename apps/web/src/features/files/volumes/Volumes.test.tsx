@@ -1,0 +1,656 @@
+import {
+	VOLUME_IMAGE_MISSING,
+	type VolumeFileEntry,
+	type VolumePlace,
+} from "@neo/shared";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { formatDate } from "@/lib/format";
+import { trpcError } from "@/test/errors";
+import { renderNative } from "@/test/render-native";
+import { createFakeFs, HOME } from "../test-fixtures";
+
+/** Docker volumes in Files: listed by app, looked into and downloaded from, never changed. */
+
+const host = createFakeFs();
+const api = vi.hoisted(() => ({
+	places: vi.fn(),
+	volumes: vi.fn(),
+	volumeList: vi.fn(),
+	prepare: vi.fn(),
+	home: vi.fn(),
+	list: vi.fn(),
+	stat: vi.fn(),
+	read: vi.fn(),
+	save: vi.fn(),
+	access: vi.fn(),
+}));
+
+vi.mock("@/features/access/useAccess", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/features/access/useAccess")>()),
+	useAccess: () => api.access() ?? null,
+}));
+
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		host: { info: { query: async () => ({ timeZone: "UTC" }) } },
+		totp: { status: { query: async () => ({ enabled: false }) } },
+		terminal: {
+			sessions: {
+				list: { query: async () => [] },
+				watch: { subscribe: () => ({ unsubscribe: vi.fn() }) },
+			},
+		},
+		docker: {
+			volumes: {
+				places: { query: api.places },
+				list: { query: api.volumes },
+				files: {
+					list: { query: api.volumeList },
+					prepareDownload: { mutate: api.prepare },
+				},
+			},
+		},
+		files: {
+			home: { query: api.home },
+			list: { query: api.list },
+			stat: { query: api.stat },
+			read: { query: api.read },
+			save: { mutate: api.save },
+		},
+	},
+}));
+
+const FEATURES = ["home", "docker", "terminal", "settings"] as const;
+const RANDOM = "4f".repeat(32);
+const RANDOM_UNUSED = "9c".repeat(32);
+
+const place = (over: Partial<VolumePlace> & { name: string }): VolumePlace => ({
+	label: over.name,
+	unnamed: false,
+	owner: null,
+	usedBy: [],
+	idle: false,
+	database: false,
+	folder: null,
+	folderKind: null,
+	closed: null,
+	createdAt: null,
+	...over,
+});
+const user = (container: string, target: string, database = false) => ({
+	container,
+	target,
+	running: true,
+	database,
+});
+const immich = { kind: "stack", name: "immich" } as const;
+const jellyfin = { kind: "project", name: "jellyfin" } as const;
+
+const PLACES: VolumePlace[] = [
+	place({
+		name: "immich_pgdata",
+		owner: immich,
+		database: true,
+		usedBy: [user("immich_postgres", "/var/lib/postgresql/data", true)],
+	}),
+	place({
+		name: "immich_model-cache",
+		owner: immich,
+		usedBy: [user("immich_ml", "/cache")],
+	}),
+	place({
+		name: "jellyfin_media",
+		owner: jellyfin,
+		folder: "/mnt/neo/nas",
+		folderKind: "nas",
+		usedBy: [user("jellyfin", "/media")],
+	}),
+	place({
+		name: "jellyfin_music",
+		owner: jellyfin,
+		folderKind: "nas",
+		closed: "The NAS does not answer",
+		idle: false,
+	}),
+	place({
+		name: RANDOM,
+		label: "syncthing · /var/syncthing/data",
+		unnamed: true,
+		owner: { kind: "container", name: "syncthing" },
+		usedBy: [user("syncthing", "/var/syncthing/data")],
+	}),
+	place({
+		name: "shelf_books",
+		owner: { kind: "stack", name: "shelf" },
+		idle: true,
+	}),
+	place({
+		name: RANDOM_UNUSED,
+		label: "Unnamed volume",
+		unnamed: true,
+		createdAt: 1_700_000_000_000,
+	}),
+];
+
+const entry = (over: Partial<VolumeFileEntry>): VolumeFileEntry => ({
+	name: "x",
+	type: "file",
+	size: 10,
+	mtime: 1_700_000_000_000,
+	secret: false,
+	...over,
+});
+const listing = (path: string, entries: VolumeFileEntry[]) => ({
+	volume: "v",
+	path,
+	truncated: false,
+	unshown: 0,
+	entries,
+});
+const TOP = [
+	entry({ name: "zeta.conf", size: 1 }),
+	entry({ name: "base", type: "dir" }),
+	entry({ name: "PG_VERSION", size: 3000 }),
+	entry({ name: "latest", type: "link" }),
+];
+
+let clicked: string[] = [];
+beforeEach(() => {
+	vi.clearAllMocks();
+	host.seed();
+	api.access.mockReturnValue(undefined);
+	api.places.mockResolvedValue(PLACES);
+	api.volumes.mockResolvedValue([
+		{ name: "immich_pgdata", sizeBytes: 1_900_000_000 },
+		{ name: "immich_model-cache", sizeBytes: 800_000_000 },
+	]);
+	api.volumeList.mockImplementation(async ({ path }: { path: string }) =>
+		listing(path, path === "/" ? TOP : [entry({ name: "inner.bin" })]),
+	);
+	api.prepare.mockResolvedValue({
+		ticket: "T".repeat(22),
+		name: "PG_VERSION",
+		size: 3,
+		secret: false,
+	});
+	api.home.mockResolvedValue({
+		...host.home(),
+		places: [
+			{
+				id: "home",
+				group: "favorites",
+				kind: "yours",
+				label: "Home",
+				path: HOME,
+				available: true,
+				as: "login",
+			},
+			{
+				id: "stacks",
+				group: "apps",
+				kind: "apps",
+				label: "Stacks",
+				path: "/srv/stacks",
+				available: true,
+				as: "neo",
+			},
+			{
+				id: "host",
+				group: "system",
+				kind: "neod",
+				label: "Host (/)",
+				path: "/",
+				available: true,
+				as: "login",
+			},
+		],
+		favorites: [],
+	});
+	api.list.mockImplementation((input: { path: string }) =>
+		host.calls.list(input),
+	);
+	api.stat.mockImplementation((input: { path: string }) =>
+		host.calls.stat(input),
+	);
+	api.read.mockResolvedValue({
+		kind: "text",
+		content: "line one\n",
+		token: "1:8",
+		size: 9,
+		mtime: 1,
+		mode: 0o644,
+	});
+	clicked = [];
+	vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+		this: HTMLAnchorElement,
+	) {
+		clicked.push(this.getAttribute("href") ?? "");
+	});
+});
+afterEach(() => vi.restoreAllMocks());
+
+const open = async (
+	href = "/files",
+	device: "desktop" | "phone" = "desktop",
+) => {
+	// The desktop would bring back the window of an earlier render, and nothing chosen there is chosen here.
+	localStorage.clear();
+	localStorage.setItem("neo.files.groups.open", "{}");
+	const view = renderNative(href, { device, features: FEATURES });
+	const frame = await waitFor(() => {
+		const el = document.querySelector<HTMLElement>('[data-app-frame="files"]');
+		if (!el) throw new Error("no Files frame yet");
+		return el;
+	});
+	return { ...view, frame, me: userEvent.setup() };
+};
+
+const groupHref = (id: string) => `/files?volumes=${encodeURIComponent(id)}`;
+const volumeHref = (id: string, name: string, path?: string) =>
+	`${groupHref(id)}&volume=${name}${path ? `&path=${encodeURIComponent(path)}` : ""}`;
+
+const places = (frame: HTMLElement) =>
+	within(frame).findByRole("navigation", { name: "Places" });
+const volumesHead = (nav: HTMLElement) =>
+	within(nav).findByRole("button", { name: "Volumes" });
+const rowOf = async (frame: HTMLElement, name: string | RegExp) =>
+	(await within(frame).findByText(name, { selector: ".fb-name" })).closest(
+		"tr",
+	) as HTMLElement;
+const banner = (frame: HTMLElement, name: string) =>
+	within(frame).findByRole("region", { name });
+const names = (frame: HTMLElement) =>
+	[...frame.querySelectorAll("tbody .fb-name")].map((el) => el.textContent);
+
+describe("the Volumes group of the sidebar", () => {
+	it("is folded, after Apps and before System, with the number of volumes, one row per app once opened", async () => {
+		const { frame, me } = await open();
+		const nav = await places(frame);
+		const head = await volumesHead(nav);
+		expect(head.getAttribute("aria-expanded")).toBe("false");
+		const heads = within(nav)
+			.getAllByRole("button", { expanded: false })
+			.concat(within(nav).getAllByRole("button", { expanded: true }));
+		expect(heads.length).toBeGreaterThan(2);
+		const titles = [...nav.querySelectorAll(".fg-h .nv-title")].map(
+			(el) => el.textContent,
+		);
+		expect(titles).toEqual(["Favorites", "Apps", "Volumes", "System"]);
+		expect(head.parentElement?.textContent).toContain("7");
+		await me.click(head);
+		const section = head.closest(".nv-sec") as HTMLElement;
+		const rows = [...section.querySelectorAll(".nv-i")].map(
+			(el) => el.textContent,
+		);
+		expect(rows).toEqual([
+			"immich2",
+			"jellyfin2",
+			"shelf1",
+			"syncthing1",
+			"Not used1",
+		]);
+		expect(section.textContent).not.toContain(RANDOM);
+	});
+
+	it("never holds the other places back, and a Docker that does not answer says so in its group only", async () => {
+		api.places.mockRejectedValue(
+			trpcError("Docker does not answer", "UNAVAILABLE"),
+		);
+		const { frame, me } = await open();
+		const nav = await places(frame);
+		await within(nav).findByRole("button", { name: /Home/ });
+		await me.click(await volumesHead(nav));
+		await within(nav).findByText("Docker does not answer");
+		expect(within(nav).getByRole("button", { name: "System" })).toBeTruthy();
+		api.places.mockResolvedValue(PLACES);
+		await me.click(within(nav).getByRole("button", { name: "Try again" }));
+		await within(nav).findByRole("button", { name: /immich/ });
+	});
+
+	it("is not there without volumes, nor where Docker is hidden", async () => {
+		api.places.mockResolvedValue([]);
+		const first = await open();
+		let nav = await places(first.frame);
+		await within(nav).findByRole("button", { name: /Home/ });
+		await waitFor(() => expect(api.places).toHaveBeenCalled());
+		expect(within(nav).queryByRole("button", { name: "Volumes" })).toBeNull();
+		first.unmount();
+
+		api.places.mockClear();
+		api.access.mockReturnValue({
+			network: "internet",
+			levels: { files: "full", docker: "hidden" },
+		});
+		const second = await open();
+		nav = await places(second.frame);
+		await within(nav).findByRole("button", { name: /Home/ });
+		expect(within(nav).queryByRole("button", { name: "Volumes" })).toBeNull();
+		expect(api.places).not.toHaveBeenCalled();
+	});
+});
+
+describe("a group", () => {
+	it("lists its volumes with size and user, under its banner, with one row of the sidebar marked", async () => {
+		const { frame, me } = await open();
+		const nav = await places(frame);
+		await me.click(await volumesHead(nav));
+		await me.click(within(nav).getByRole("button", { name: /immich/ }));
+		const head = await banner(frame, "Stack immich");
+		expect(head.textContent).toContain("2 volumes");
+		expect(
+			within(head).getByRole("button", { name: "Open the stack" }),
+		).toBeTruthy();
+		const db = await rowOf(frame, "immich_pgdata");
+		await waitFor(() => expect(db.textContent).toContain("1.9 GB"));
+		expect(db.textContent).toContain("Database, running");
+		expect(db.textContent).toContain(
+			"immich_postgres · /var/lib/postgresql/data",
+		);
+		const after = await places(frame);
+		const marked = after.querySelectorAll('[aria-current="true"]');
+		expect([...marked].map((el) => el.textContent)).toEqual(["immich2"]);
+		expect(api.volumeList).not.toHaveBeenCalled();
+	});
+
+	it("opens a NAS volume as its folder, and says why a closed one is not opened", async () => {
+		const { frame, me } = await open(groupHref("project:jellyfin"));
+		const closed = await rowOf(frame, "jellyfin_music");
+		expect(closed.textContent).toContain("The NAS does not answer");
+		expect(closed.textContent).toContain("NAS does not answer");
+		await me.click(closed);
+		expect(await banner(frame, "Project jellyfin")).toBeTruthy();
+		const nas = await rowOf(frame, "jellyfin_media");
+		expect(nas.textContent).toContain("On the NAS");
+		await me.click(within(nas).getByRole("button", { name: "jellyfin_media" }));
+		await within(frame).findByRole("row", { name: "song.mp3" });
+		expect(api.volumeList).not.toHaveBeenCalled();
+	});
+
+	it("says that unused volumes are only kept, and that a stopped stack's is not running", async () => {
+		const unused = await open(groupHref("unused"));
+		await banner(unused.frame, "No container uses these");
+		await within(unused.frame).findByText(
+			/Kept by Docker, used by no app\. Delete them in Docker › Volumes\./,
+		);
+		expect((await rowOf(unused.frame, "Unnamed volume")).textContent).toContain(
+			formatDate(1_700_000_000_000, "UTC"),
+		);
+		expect(unused.frame.textContent).not.toContain(RANDOM_UNUSED);
+		unused.unmount();
+
+		const stopped = await open(groupHref("stack:shelf"));
+		expect((await rowOf(stopped.frame, "shelf_books")).textContent).toContain(
+			"Not running",
+		);
+	});
+});
+
+describe("inside a volume", () => {
+	it("shows the folders first, goes into one and up again, and sorts", async () => {
+		const { frame, me } = await open(groupHref("stack:immich"));
+		await me.click(
+			within(await rowOf(frame, "immich_pgdata")).getByRole("button", {
+				name: "immich_pgdata",
+			}),
+		);
+		const head = await banner(frame, "immich_pgdata");
+		await waitFor(() =>
+			expect(head.textContent).toContain(
+				"Docker volume · 1.9 GB · used by immich_postgres",
+			),
+		);
+		expect(head.textContent).toContain(
+			"A database is writing here. Look and download only.",
+		);
+		await rowOf(frame, "PG_VERSION");
+		expect(names(frame)).toEqual(["base", "latest", "PG_VERSION", "zeta.conf"]);
+		await me.click(within(frame).getByRole("button", { name: "Size" }));
+		expect(names(frame)).toEqual(["base", "zeta.conf", "latest", "PG_VERSION"]);
+		for (const action of ["New", "Upload", "Select", "Split"])
+			expect(within(frame).queryByRole("button", { name: action })).toBeNull();
+
+		await me.click(within(frame).getByRole("button", { name: "base" }));
+		await rowOf(frame, "inner.bin");
+		const crumbs = within(frame).getByRole("navigation", { name: "Path" });
+		expect(
+			within(crumbs)
+				.getAllByRole("button")
+				.map((b) => b.textContent),
+		).toEqual(["Volumes", "immich", "immich_pgdata", "base"]);
+		await me.click(
+			within(frame).getByRole("button", { name: "Parent folder" }),
+		);
+		await rowOf(frame, "PG_VERSION");
+		await me.click(
+			within(frame).getByRole("button", { name: "Parent folder" }),
+		);
+		await banner(frame, "Stack immich");
+	});
+
+	it("shows a link but does not open or download it", async () => {
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		const link = await rowOf(frame, "latest");
+		expect(link.textContent).toContain("Link, not followed");
+		await me.click(link);
+		expect(within(link).queryByRole("button")).toBeNull();
+		expect(api.prepare).not.toHaveBeenCalled();
+		expect(api.volumeList).toHaveBeenCalledTimes(1);
+	});
+
+	it("downloads a file at a click, and asks first where a database is writing", async () => {
+		const plain = await open(volumeHref("stack:immich", "immich_model-cache"));
+		await plain.me.click(await rowOf(plain.frame, "PG_VERSION"));
+		await waitFor(() => expect(clicked).toHaveLength(1));
+		expect(clicked[0]).toBe(`/api/docker/volume-file?ticket=${"T".repeat(22)}`);
+		expect(screen.queryByRole("dialog", { name: /Download/ })).toBeNull();
+		plain.unmount();
+
+		clicked = [];
+		api.prepare.mockClear();
+		const db = await open(volumeHref("stack:immich", "immich_pgdata"));
+		await db.me.click(
+			within(await rowOf(db.frame, "PG_VERSION")).getByRole("button", {
+				name: "Actions for PG_VERSION",
+			}),
+		);
+		await db.me.click(
+			await screen.findByRole("menuitem", { name: "Download" }),
+		);
+		const question = await screen.findByRole("dialog", {
+			name: "Download “PG_VERSION”?",
+		});
+		expect(question.textContent).toContain(
+			"immich_postgres is running and writing to these files. A file copied now may be broken or out of date. To save a database, use the stack's backup.",
+		);
+		expect(api.prepare).not.toHaveBeenCalled();
+		await db.me.click(
+			within(question).getByRole("button", { name: "Download anyway" }),
+		);
+		await waitFor(() => expect(clicked).toHaveLength(1));
+		expect(api.prepare).toHaveBeenCalledWith({
+			volume: "immich_pgdata",
+			path: "/PG_VERSION",
+		});
+	});
+
+	it("at view level shows the names and offers no download", async () => {
+		api.access.mockReturnValue({
+			network: "tailscale",
+			levels: { files: "full", docker: "view" },
+		});
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		const head = await banner(frame, "immich_model-cache");
+		expect(head.textContent).toContain(
+			"From Tailscale you can see the names here, not open or download files.",
+		);
+		const file = await rowOf(frame, "PG_VERSION");
+		await me.click(file);
+		expect(within(file).queryByRole("button")).toBeNull();
+		expect(api.prepare).not.toHaveBeenCalled();
+	});
+
+	it("never names an unnamed volume by its random name", async () => {
+		const { frame } = await open(volumeHref("container:syncthing", RANDOM));
+		await banner(frame, "syncthing · /var/syncthing/data");
+		await rowOf(frame, "PG_VERSION");
+		expect(document.body.textContent).not.toContain(RANDOM);
+		expect(document.body.innerHTML.match(/title="[^"]*4f4f4f/)).toBeNull();
+	});
+
+	it("opens a volume that is a folder as that folder, without starting a reader", async () => {
+		const { frame } = await open(
+			volumeHref("project:jellyfin", "jellyfin_media"),
+		);
+		await within(frame).findByRole("row", { name: "song.mp3" });
+		expect(api.volumeList).not.toHaveBeenCalled();
+	});
+
+	it("says why a closed volume is not opened, without starting a reader", async () => {
+		const { frame } = await open(
+			volumeHref("project:jellyfin", "jellyfin_music"),
+		);
+		await within(frame).findByText("This volume cannot be opened from Files");
+		expect(frame.textContent).toContain("The NAS does not answer");
+		expect(api.volumeList).not.toHaveBeenCalled();
+	});
+
+	it("says it is gone once the volume is deleted, with the way back", async () => {
+		api.volumeList.mockRejectedValue(trpcError("No such volume", "NOT_FOUND"));
+		api.places
+			.mockResolvedValueOnce(PLACES)
+			.mockResolvedValue(PLACES.filter((p) => p.name !== "immich_model-cache"));
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		await within(frame).findByText("This volume is gone");
+		await me.click(
+			within(frame).getByRole("button", { name: "Back to Volumes" }),
+		);
+		await within(frame).findByRole("row", { name: "docs" });
+	});
+
+	it("says what is missing where the reader's image is not there", async () => {
+		api.volumeList.mockRejectedValueOnce(
+			trpcError(VOLUME_IMAGE_MISSING.absent, "UNAVAILABLE"),
+		);
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		await within(frame).findByText("This volume cannot be looked into yet");
+		expect(frame.textContent).toContain(
+			"It needs the backup tool, which is not on this server. Run a backup once.",
+		);
+		await me.click(within(frame).getByRole("button", { name: "Try again" }));
+		await rowOf(frame, "PG_VERSION");
+	});
+
+	it("says when there is nothing, when the list is cut and when a name cannot be shown", async () => {
+		api.volumeList.mockResolvedValue(listing("/", []));
+		const empty = await open(volumeHref("stack:immich", "immich_model-cache"));
+		await within(empty.frame).findByText("This volume is empty.");
+		empty.unmount();
+
+		api.volumeList.mockResolvedValue({
+			...listing("/", TOP),
+			truncated: true,
+			unshown: 2,
+		});
+		const cut = await open(volumeHref("stack:immich", "immich_model-cache"));
+		await within(cut.frame).findByText(
+			/Only the first .*2.?000 entries are shown/,
+		);
+		expect(cut.frame.textContent).toContain(
+			"2 entries have a name that cannot be shown",
+		);
+		expect((await axe(cut.frame)).violations).toEqual([]);
+	});
+
+	it("takes no dropped files and does not let the browser open them", async () => {
+		const { frame } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		const file = await rowOf(frame, "PG_VERSION");
+		const dataTransfer = { types: ["Files"], files: [] };
+		const over = fireDrag(file, "dragover", dataTransfer);
+		const drop = fireDrag(file, "drop", dataTransfer);
+		expect([over, drop]).toEqual([true, true]);
+		await screen.findByText("Files in a volume cannot be changed here.");
+	});
+});
+
+/** Fires a drag event; true when the page took it (the browser does nothing of its own with it). */
+function fireDrag(on: Element, type: string, dataTransfer: unknown) {
+	const event = new Event(type, { bubbles: true, cancelable: true });
+	Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+	on.dispatchEvent(event);
+	return event.defaultPrevented;
+}
+
+describe("getting there and back", () => {
+	it("on the phone: the places list has the volumes, and Back goes up a folder, to the group, to the places", async () => {
+		const { frame, me } = await open("/files", "phone");
+		const head = await within(frame).findByRole("button", {
+			name: "Volumes",
+		});
+		await me.click(head);
+		const list = within(frame).getByRole("list", { name: "Volumes" });
+		expect(list.textContent).toContain("2 volumes");
+		await me.click(within(list).getByRole("link", { name: /immich/ }));
+		await me.click(
+			within(await rowOf(frame, "immich_model-cache")).getByRole("button", {
+				name: "immich_model-cache",
+			}),
+		);
+		await me.click(await within(frame).findByRole("button", { name: "base" }));
+		await rowOf(frame, "inner.bin");
+		// the navigation bar's, not the banner's "Back to your files"
+		const back = () =>
+			screen.getByRole("button", { name: /^Back(?! to your files)/ });
+		await me.click(back());
+		await rowOf(frame, "PG_VERSION");
+		await me.click(back());
+		await banner(frame, "Stack immich");
+		await me.click(back());
+		await within(frame).findByRole("list", { name: "Volumes" });
+	});
+
+	it("shows the same folder after a reload", async () => {
+		const { frame } = await open(
+			volumeHref("stack:immich", "immich_model-cache", "/base"),
+		);
+		await rowOf(frame, "inner.bin");
+		expect(api.volumeList).toHaveBeenCalledWith(
+			{ volume: "immich_model-cache", path: "/base" },
+			expect.anything(),
+		);
+	});
+
+	it("asks before unsaved text is dropped on the way to a volume", async () => {
+		const { frame, me } = await open(`/files?path=${encodeURIComponent(HOME)}`);
+		await me.dblClick(
+			await within(frame).findByRole("row", { name: "notes.txt" }),
+		);
+		await me.type(
+			await within(frame).findByLabelText("Contents of notes.txt"),
+			"more",
+		);
+		const nav = await places(frame);
+		await me.click(await volumesHead(nav));
+		await me.click(within(nav).getByRole("button", { name: /immich/ }));
+		const question = await screen.findByRole("dialog");
+		await me.click(
+			within(question).getByRole("button", { name: /Keep editing/i }),
+		);
+		expect(within(frame).getByLabelText("Contents of notes.txt")).toBeTruthy();
+		expect(within(frame).queryByRole("region", { name: "Stack immich" })).toBe(
+			null,
+		);
+	});
+});
