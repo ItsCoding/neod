@@ -4,11 +4,12 @@ import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
 import type { BoxSession, BoxTransport } from "@neo/host";
 import type { AgentHello } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createAgentOps, hashMachineId, readBoxInfo } from "../agent/ops.js";
 import { runAgentSession } from "../agent/session.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { LookStore } from "../look/store.js";
 import { SecretStore } from "../secrets/store.js";
 import { ADOPTION_VALID_MS } from "./adoption.js";
 import {
@@ -26,17 +27,6 @@ import {
 	PLANNED_OFFLINE_MS,
 } from "./service.js";
 import { BoxStore, type StoredBox } from "./store.js";
-
-const approved = vi.hoisted(() => ({ value: false }));
-vi.mock("@neo/shared", async (original) => ({
-	...(await original<typeof import("@neo/shared")>()),
-	get SETTLE_APPROVED() {
-		return approved.value;
-	},
-}));
-afterEach(() => {
-	approved.value = false;
-});
 
 // The box service over `BoxConnection`s that talk to a real agent session (the agent's own code) through in-memory streams, so a
 // box can be switched off and on, refuse, or answer another release, with no process and no ssh.
@@ -582,11 +572,144 @@ describe("rename", () => {
 		).toThrowError(expect.objectContaining({ code: "CONFLICT" }));
 		r.service.rename("box-0000000a", { name: "garage", color: "blue" });
 		expect(() =>
-			r.service.rename("local", { name: "x", color: "red" }),
-		).toThrowError(expect.objectContaining({ code: "INVALID" }));
-		expect(() =>
 			r.service.rename("box-000000ff", { name: "x", color: "red" }),
 		).toThrowError(expect.objectContaining({ code: "NOT_FOUND" }));
+	});
+});
+
+describe("this server's name and colour", () => {
+	/** A service whose first row is stored, the way `createBoxes` wires it. */
+	function named(hostName = "neo-host") {
+		const db = openDb(":memory:");
+		cleanup.push(() => {
+			db.$client.close();
+		});
+		runMigrations(db);
+		const look = new LookStore(db);
+		const r = rig({
+			local: () => ({
+				address: "192.168.1.10",
+				...look.local(),
+				name: look.local().name ?? hostName,
+			}),
+			renameLocal: (input) => look.renameLocal(input, hostName),
+		});
+		return { ...r, look, own: () => r.service.list()[0] };
+	}
+	const conflict = expect.objectContaining({
+		code: "CONFLICT",
+		message: "That name is already in use",
+	});
+
+	test("is the host name and blue until the owner changes it", () => {
+		const r = named();
+		expect(r.own()).toMatchObject({
+			id: "local",
+			name: "neo-host",
+			color: "blue",
+		});
+		expect(r.own()).not.toHaveProperty("colorPicked");
+		const seen: number[] = [];
+		r.service.onChange(() => seen.push(1));
+		r.service.rename("local", { name: "Big one", color: "#aa3300" });
+		expect(seen).toHaveLength(1);
+		expect(r.own()).toMatchObject({
+			name: "Big one",
+			color: "#aa3300",
+			colorPicked: true,
+		});
+	});
+
+	test("a name is used once, across this server and the boxes, both ways", () => {
+		const r = named();
+		seed(r, "box-0000000a", { name: "kitchen" });
+		expect(() =>
+			r.service.rename("local", { name: "Kitchen", color: "red" }),
+		).toThrowError(conflict);
+		expect(() =>
+			r.service.rename("box-0000000a", { name: "NEO-HOST", color: "red" }),
+		).toThrowError(conflict);
+		r.service.rename("local", { name: "Attic", color: "red" });
+		expect(() =>
+			r.service.rename("box-0000000a", { name: "attic", color: "red" }),
+		).toThrowError(conflict);
+		// the host name is free once this server is called something else, and taking it back then needs it free
+		r.service.rename("box-0000000a", { name: "neo-host", color: "red" });
+		expect(() =>
+			r.service.rename("local", { name: "neo-host", color: "red" }),
+		).toThrowError(conflict);
+	});
+
+	test("the colour alone changes, also while the host name is longer than a name may be", () => {
+		const long = `neo-host-${"x".repeat(45)}`;
+		const r = named(long);
+		seed(r, "box-0000000a", { name: "box-2" });
+		r.service.rename("local", { color: "teal" });
+		expect(r.own()).toMatchObject({ name: long, color: "teal" });
+		// the name was not sent, so none is stored: it still follows the host name
+		expect(r.look.local()).toEqual({ color: "teal" });
+		r.service.rename("box-0000000a", { color: "sand" });
+		expect(r.store.get("box-0000000a")).toMatchObject({
+			name: "box-2",
+			color: "sand",
+		});
+		expect(() =>
+			r.service.rename("local", { name: `${long}y`, color: "teal" }),
+		).toThrow();
+		// only this server can be without a colour
+		expect(() =>
+			r.service.rename("box-0000000a", { color: null }),
+		).toThrowError(expect.objectContaining({ code: "INVALID" }));
+		expect(r.store.get("box-0000000a")).toMatchObject({ color: "sand" });
+		r.service.rename("local", { color: null });
+		expect(r.own()).not.toHaveProperty("colorPicked");
+	});
+
+	test("a new colour is not refused for a name both had before", () => {
+		const r = named();
+		seed(r, "box-0000000a", { name: "neo-host" });
+		r.service.rename("local", { name: "neo-host", color: "red" });
+		r.service.rename("box-0000000a", { name: "neo-host", color: "sand" });
+		expect(r.store.get("box-0000000a")?.color).toBe("sand");
+		expect(r.own()?.color).toBe("red");
+	});
+
+	test("no box is added under this server's name, also when it was taken meanwhile", async () => {
+		const r = named();
+		await expect(
+			r.service.startAdoption(
+				{ name: "Neo-Host", color: "teal" },
+				"https://192.168.1.10",
+			),
+		).rejects.toThrowError(conflict);
+		const start = await r.service.startAdoption(
+			{ name: "Attic", color: "teal" },
+			"https://192.168.1.10",
+		);
+		r.service.rename("local", { name: "attic", color: "blue" });
+		const secret = start.command.split(" ").pop() ?? "";
+		const body = { machineId: MACHINE_ID, port: 22, hostKey: HOST_KEY };
+		await expect(
+			r.service.adoption.ready(
+				start.id,
+				{ ...body, hmac: readyHmac(hashSecret(secret), body) },
+				"192.168.1.20",
+			),
+		).rejects.toThrowError("The name was taken in the meantime");
+		expect(r.store.list()).toEqual([]);
+	});
+
+	test("the other actions of a box still refuse this server", async () => {
+		const r = named();
+		const invalid = expect.objectContaining({ code: "INVALID" });
+		await expect(r.service.remove("local", { forget: true })).rejects.toEqual(
+			invalid,
+		);
+		await expect(r.service.wake("local")).rejects.toEqual(invalid);
+		await expect(r.service.reboot("local")).rejects.toThrowError();
+		await expect(r.service.shutdown("local")).rejects.toThrowError();
+		await expect(r.service.setTerminal("local", false)).rejects.toThrowError();
+		expect(() => r.service.retryUpdate("local")).toThrowError(invalid);
 	});
 });
 
@@ -649,13 +772,8 @@ describe("remove", () => {
 		"remove is refused in the app while the box has machines, through the wiring",
 	);
 
-	/** The refusal of a removal for a box that is online or away, with either value of the settle switch. */
-	async function refusal(
-		online: boolean,
-		settle: boolean,
-		kept = true,
-	): Promise<string> {
-		approved.value = settle;
+	/** The refusal of a removal for a box that is online or away. */
+	async function refusal(online: boolean, kept = true): Promise<string> {
 		const r = rig({ movesOn: () => [{ name: "mv-1", kept }] });
 		const row = seed(r);
 		r.box.up = online;
@@ -673,42 +791,23 @@ describe("remove", () => {
 	const NAMES =
 		"The move of mv-1 names box 2: an original is kept there or a move is not finished.";
 
-	test.each([false, true])(
-		"is refused while a kept original names a box that is online, and says where the way out is (approved: %s)",
-		async (settle) => {
-			expect(await refusal(true, settle)).toBe(
-				`${NAMES} First go back or delete the original of mv-1`,
-			);
-		},
-	);
+	test("is refused while a kept original names a box that is online, and says where the way out is", async () => {
+		expect(await refusal(true)).toBe(
+			`${NAMES} First go back or delete the original of mv-1`,
+		);
+	});
 
-	test.each([
-		[false, ""],
-		[true, ', and "Settle this move" there ends it when neod cannot'],
-	])(
-		"a move that is not finished can neither go back nor lose its original: only Home is named (approved: %s)",
-		async (settle, button) => {
-			expect(await refusal(true, settle, false)).toBe(
-				`${NAMES} First let the move of mv-1 finish (Home says what it waits for${button})`,
-			);
-		},
-	);
+	test("a move that is not finished can neither go back nor lose its original: Home and its button are named", async () => {
+		expect(await refusal(true, false)).toBe(
+			`${NAMES} First let the move of mv-1 finish (Home says what it waits for, and "Settle this move" there ends it when neod cannot)`,
+		);
+	});
 
-	test.each([
-		[
-			false,
-			"box 2 cannot be removed while this is open. It is not connected: once it is, go back or delete the original of mv-1. The step that ends this for a box that is gone for good is not in the panel yet",
-		],
-		[
-			true,
-			'box 2 cannot be removed while this is open. It is not connected. If box 2 is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day',
-		],
-	])(
-		"a box that is away: no way that needs it is offered as if it worked now (approved: %s)",
-		async (settle, rest) => {
-			expect(await refusal(false, settle)).toBe(`${NAMES} ${rest}`);
-		},
-	);
+	test("a box that is away: no way that needs it is offered as if it worked now", async () => {
+		expect(await refusal(false)).toBe(
+			`${NAMES} box 2 cannot be removed while this is open. It is not connected. If box 2 is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day`,
+		);
+	});
 
 	test("is refused while machines are listed on the box, unless they are forgotten", async () => {
 		const r = rig({ machinesOn: () => 2 });

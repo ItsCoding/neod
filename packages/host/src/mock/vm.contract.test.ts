@@ -42,6 +42,7 @@ runVmContract("mock", () => mockFixture(), [
 	"hardware",
 	"snapshots",
 	"safety",
+	"backup",
 	"stats",
 	"console",
 	"guest",
@@ -204,6 +205,18 @@ test("image conversion writes the output file and reports progress; a missing so
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("a machine that runs is deleted like on a real host, and refused with onlyOff", async () => {
+	const driver = createMockVm();
+	await driver.power("dev-debian-01", "start").catch(() => undefined);
+	expect(await driver.get("dev-debian-01")).toMatchObject({ state: "running" });
+	await expect(
+		driver.deleteMachine("dev-debian-01", { deleteDisks: true, onlyOff: true }),
+	).rejects.toMatchObject({ code: "CONFLICT" });
+	expect(await driver.get("dev-debian-01")).toMatchObject({ state: "running" });
+	await driver.deleteMachine("dev-debian-01", { deleteDisks: true });
+	expect(await driver.get("dev-debian-01")).toBeNull();
 });
 
 test("a snapshot delete re-parents children and moves the current mark", async () => {

@@ -138,6 +138,32 @@ describe("startIdleWatch", () => {
 			expect(root.hasAttribute("data-idle")).toBe(false);
 		});
 
+		it("follows a change of pointer: a mouse attached or taken away", () => {
+			let fine = false;
+			const changed = new Set<() => void>();
+			window.matchMedia = ((q: string) => ({
+				get matches() {
+					return q.includes("any-pointer: fine")
+						? fine
+						: q.includes("pointer: coarse");
+				},
+				addEventListener: (_: string, fn: () => void) => changed.add(fn),
+				removeEventListener: (_: string, fn: () => void) => changed.delete(fn),
+			})) as unknown as typeof window.matchMedia;
+			setFocus(false);
+			stop = startIdleWatch();
+			expect(root.hasAttribute("data-idle")).toBe(false);
+			// a mouse: now "visible but unfocused" exists, and it is idle
+			fine = true;
+			for (const fn of changed) fn();
+			expect(root.hasAttribute("data-idle")).toBe(true);
+			fine = false;
+			for (const fn of changed) fn();
+			expect(root.hasAttribute("data-idle")).toBe(false);
+			stop();
+			expect(changed.size).toBe(0);
+		});
+
 		it("a coarse primary pointer with a mouse attached still follows focus", () => {
 			touch(true, true);
 			setFocus(false);

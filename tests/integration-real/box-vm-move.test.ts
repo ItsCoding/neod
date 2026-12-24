@@ -431,6 +431,10 @@ describe.skipIf(skipRealHost)(
 			const left = await box2Helper.call("vm.firmware.read", { name, uuid });
 			expect(left.nvram).not.toBeNull();
 			expect((left.tpm ?? []).length).toBeGreaterThan(0);
+			const nvramLeft = second([
+				"sha256sum",
+				`${NVRAM_DIR}/${name}_VARS.qcow2`,
+			]).split(" ")[0] as string;
 
 			// the machine writes its own state on box 1, and goes back to box 2
 			const nvram = randomBytes(64 * 1024).toString("base64");
@@ -454,6 +458,19 @@ describe.skipIf(skipRealHost)(
 					"sh",
 					"-c",
 					`ls ${NVRAM_DIR} ${TPM_DIR}/${uuid}/tpm2 | grep -E 'neo-(new|prev|none)' || true`,
+				]).trim(),
+			).toBe("");
+			// what the move replaced is kept on the real file system, by the helper in its sandbox: root's alone
+			const aside = `/var/lib/libvirt/neo-firmware/${uuid}`;
+			expect(
+				second(["sh", "-c", `sha256sum ${aside}/*-nvram/${name}_VARS.qcow2`]),
+			).toContain(nvramLeft);
+			second(["sh", "-c", `ls ${aside}/*-tpm/tpm2-00.permall`]);
+			expect(
+				second([
+					"sh",
+					"-c",
+					`find ${aside} -type f ! -perm 600; find ${aside} -type d ! -perm 700; find ${aside} ! -user root`,
 				]).trim(),
 			).toBe("");
 		}, 900_000);

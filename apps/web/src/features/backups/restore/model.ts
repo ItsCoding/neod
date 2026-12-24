@@ -161,6 +161,8 @@ export function madeOn(
 	id: string,
 	machine: Pick<MachineFacts, "box"> | undefined,
 	boxes: readonly { id: string; name: string }[],
+	/** What the owner named this server; absent while it has no name of its own. */
+	serverName?: string,
 ): string {
 	if (
 		id === "local" &&
@@ -168,7 +170,7 @@ export function madeOn(
 		(machine?.box ?? "local") === "local"
 	)
 		return "";
-	if (id === "local") return " on this server";
+	if (id === "local") return ` on ${serverName ?? "this server"}`;
 	return ` on ${boxes.find((b) => b.id === id)?.name ?? "the other box"}`;
 }
 

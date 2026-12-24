@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import type { AppNav } from "@/features/native/app-navs";
 import type {
 	SidebarItem,
@@ -41,6 +42,7 @@ function useBackupsSidebar(): SidebarSection[] {
 	const items = useItems();
 	const saved = useServers();
 	const takeout = useTakeout();
+	const colourOf = useMachineColourByName();
 	const [adding, setAdding] = useState(false);
 	const loading = items.isPending;
 	const all = items.data ?? [];
@@ -49,6 +51,7 @@ function useBackupsSidebar(): SidebarSection[] {
 		label: item.name,
 		href: `/backups/item/${encodeURIComponent(item.id)}`,
 		icon: KIND_ICON[item.kind],
+		colour: item.kind === "machine" ? colourOf(item.name) : undefined,
 		dot: stateDot(item.state),
 	});
 	const sections: SidebarSection[] = [];

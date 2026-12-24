@@ -381,7 +381,7 @@ describe("retire (M-4: a start between the check and the undefine)", () => {
 	const DOMAIN = `<domain type='kvm'><name>m</name><uuid>${UUID}</uuid><memory unit='KiB'>1048576</memory><vcpu>1</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os><devices/></domain>`;
 
 	/** A libvirt that knows machine `m`: stopped while defined; `startedAfterUndefine` makes it a running transient machine once undefined. */
-	function host(startedAfterUndefine: boolean) {
+	function host(startedAfterUndefine: boolean, domain = DOMAIN) {
 		const log: string[] = [];
 		const defines: string[] = [];
 		let defined = true;
@@ -398,7 +398,7 @@ describe("retire (M-4: a start between the check and the undefine)", () => {
 					: startedAfterUndefine
 						? ok("running\n")
 						: { code: 1, stdout: "", stderr: "error: failed to get domain" };
-			if (key.startsWith("dumpxml --domain m")) return ok(DOMAIN);
+			if (key.startsWith("dumpxml --domain m")) return ok(domain);
 			if (key === "dominfo --domain m") return ok("Autostart:      disable\n");
 			if (key.startsWith("snapshot-list")) return ok("");
 			if (key === "undefine --domain m --keep-nvram --keep-tpm") {
@@ -430,5 +430,20 @@ describe("retire (M-4: a start between the check and the undefine)", () => {
 		// the machine that runs has its definition again: it is not left with none
 		expect(h.isDefined()).toBe(true);
 		expect(h.defines).toEqual([DOMAIN]);
+	});
+
+	test("a machine on the layer of a backup is not taken over: its definition is the only one that names the layer", async () => {
+		const layered = DOMAIN.replace(
+			"<devices/>",
+			"<devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/var/lib/libvirt/images/neo-vms/m-disk0.neo-bk-abc123def456.qcow2'/><target dev='vda' bus='virtio'/></disk></devices>",
+		);
+		const h = host(false, layered);
+		const vm = createRealVm({ exec: h.exec });
+		await expect(vm.retire("m")).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(/working layer of a backup/),
+		});
+		expect(h.log.some((key) => key.startsWith("undefine"))).toBe(false);
+		expect(h.isDefined()).toBe(true);
 	});
 });

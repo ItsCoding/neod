@@ -539,10 +539,53 @@
 }
 
 /* status bar */
-/* A tab of a saved server: its icon in the server's colour, a dashed dot when neod keeps the shell itself. */
-.trm-tg-i[data-c] > .i {
-	color: var(--bx);
+/*
+ * One tab, one colour (`colourMark`): a border all round, 2 px and a faint tint on the open tab. Never on text. The keyboard focus
+ * is the accent ring outside the border.
+ */
+.trm-tabs .trm-tab[data-colour] {
+	border-color: transparent;
+	border-radius: 7px;
+	box-shadow: inset 0 0 0 1px var(--bx);
 }
+.trm-tabs .trm-tab[data-colour].is-active {
+	margin-bottom: 0;
+	box-shadow: inset 0 0 0 2px var(--bx);
+	background: color-mix(in srgb, var(--bx) 10%, var(--surface-2));
+}
+.trm-tabs .trm-tab[data-colour].is-drag {
+	box-shadow:
+		inset 0 0 0 1px var(--bx),
+		var(--shadow-pop);
+}
+.trm-tabs .trm-tab[data-colour]:has(.trm-tab-b:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+.trm-tab[data-colour] .trm-tab-b:focus-visible {
+	outline: none;
+}
+/* room for that ring: the strip scrolls, so it would be cut off */
+.trm-tabs-s:has(.trm-tab[data-colour]) {
+	padding: 3px;
+}
+.trm-silent {
+	display: grid;
+	flex: none;
+	color: var(--warn);
+}
+.trm-ghost[data-colour] {
+	border-color: var(--bx);
+}
+/* the faint frame of the open terminal, over the screen and under the cards */
+.trm-frame {
+	position: absolute;
+	inset: 0;
+	z-index: 3;
+	pointer-events: none;
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bx) 55%, transparent);
+}
+/* A dashed dot in a tab's icon when neod keeps the shell itself. */
 .trm-kept {
 	display: inline-block;
 	width: 7px;

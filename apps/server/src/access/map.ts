@@ -96,6 +96,9 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["processes", "activity"],
 	["speedtest", "network"],
 
+	// The owner's own colours: picked from where a box (Settings), a machine or a saved server (shells) gets its colour.
+	["look", ["settings", "machines", "shells"]],
+
 	// Settings and system.
 	["settings", "settings"],
 	["apiTokens", "settings"],

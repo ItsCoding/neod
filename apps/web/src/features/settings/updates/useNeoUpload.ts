@@ -4,6 +4,7 @@ import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
 import { getCsrfToken } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 
 export type NeoUploadPhase =
 	"idle" | "uploading" | "checking" | "done" | "failed";
@@ -103,6 +104,10 @@ export function useNeoUpload(options: {
 	const running = useRef(false);
 	const onFinished = useRef(options.onFinished);
 	onFinished.current = options.onFinished;
+
+	useKeepMounted(
+		progress.phase === "uploading" || progress.phase === "checking",
+	);
 
 	const update = useCallback((patch: Partial<NeoUploadProgress>) => {
 		setProgress((p) => ({ ...p, ...patch }));

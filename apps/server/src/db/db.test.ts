@@ -30,6 +30,13 @@ function freshDb() {
 	return db;
 }
 
+/** The one row an upgrade writes by itself: since when the clean-up looks at who started a backup (0094). */
+const KEEP_SINCE = {
+	key: "backup.keep-since",
+	value: expect.stringMatching(/^\d{13}$/),
+	updated_at: expect.any(Number),
+};
+
 describe("openDb", () => {
 	test("applies the connection pragmas on :memory:", () => {
 		const { $client } = openDb(":memory:");
@@ -1291,7 +1298,9 @@ describe("upgrade from a phase 2 database (final review I-2)", () => {
 		).toBe(journal.entries.length);
 		for (const [table, { columns, rows: kept }] of before) {
 			expect(kept.length, table).toBeGreaterThan(0);
-			expect(dump(table, columns), table).toEqual(kept);
+			expect(dump(table, columns), table).toEqual(
+				table === "setting" ? [...kept, KEEP_SINCE] : kept,
+			);
 		}
 		// The new tables exist, empty, next to the old ones.
 		for (const table of ["gateway_route", "stack", "nas_mount", "registry"])
@@ -1497,10 +1506,11 @@ describe("wave 2 on a database at exactly 0027 (what the NUC has today)", () => 
 		expect(journal.entries.length).toBeGreaterThanOrEqual(38);
 		// 0092 gave the audit rows the box they are about: none for what was there before
 		const migrated = {
-			...kept,
+			setting: [KEEP_SINCE, ...kept.setting],
 			audit: kept.audit.map((row) => ({ ...(row as object), box: null })),
 		};
-		expect(dump()).toEqual(migrated);
+		const after = dump();
+		expect(after).toEqual(migrated);
 		expect(sql.pragma("integrity_check", { simple: true })).toBe("ok");
 		expect(sql.pragma("foreign_key_check")).toEqual([]);
 
@@ -1509,7 +1519,7 @@ describe("wave 2 on a database at exactly 0027 (what the NUC has today)", () => 
 		expect(
 			sql.prepare("select count(*) from __drizzle_migrations").pluck().get(),
 		).toBe(journal.entries.length);
-		expect(dump()).toEqual(migrated);
+		expect(dump()).toEqual(after);
 	});
 });
 
@@ -1568,10 +1578,12 @@ describe("migration 0037_activity_metric: the hardware metric table", () => {
 		const kept = dump();
 
 		runMigrations(db);
+		const after = dump();
 		runMigrations(db);
 
 		expect(tables()).toContain("activity_metric");
-		expect(dump()).toEqual(kept);
+		expect(after).toEqual({ ...kept, setting: [...kept.setting, KEEP_SINCE] });
+		expect(dump()).toEqual(after);
 		expect(
 			sql.prepare("select count(*) from __drizzle_migrations").pluck().get(),
 		).toBe(all.entries.length);

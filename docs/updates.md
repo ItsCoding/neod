@@ -69,7 +69,9 @@ had other database migrations than the old one; otherwise the database is left a
 fails too, the page shows the command to run on the host: `sudo neo update rollback <version>` (with `--with-db` when the update
 migrated the database).
 
-**Roll back** on the page goes back to the release the last update left, and asks you to type the version.
+**Roll back** on the page goes back to the release the last update left, and asks you to type the version. Going back to
+v0.1.0-beta.2 or older: first set every box and saved ssh server to one of the eight colours that release knows (see "Names and
+colours" in `second-box.md`).
 
 ## When the browser update cannot be used
 

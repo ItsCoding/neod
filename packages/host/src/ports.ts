@@ -749,6 +749,18 @@ export interface VmKeptDefinitions {
 export type VolumeClaim = (volumes: readonly string[]) => Promise<void>;
 
 /** The only way neo talks to libvirt (L1 to L15). Names are validated by the caller's schemas and again by the adapter. */
+export interface BackupSnapshot {
+	id: string;
+	disks: {
+		target: string;
+		/** The frozen base volume in `neo-vms`. */
+		base: string;
+		basePath: string;
+		/** The overlay volume the machine writes into meanwhile. */
+		overlay: string;
+	}[];
+}
+
 export interface VmDriver {
 	capabilities(): Promise<VmCapabilities>;
 	list(): Promise<Machine[]>;
@@ -756,7 +768,11 @@ export interface VmDriver {
 	power(name: string, action: PowerAction): Promise<void>;
 	watch(listener: (e: VmEvent) => void): () => void;
 	define(spec: DomainSpec): Promise<void>;
-	deleteMachine(name: string, opts: { deleteDisks: boolean }): Promise<void>;
+	/** A machine that runs is forced off first; with `onlyOff` it is refused instead (CONFLICT) and nothing is changed. */
+	deleteMachine(
+		name: string,
+		opts: { deleteDisks: boolean; onlyOff?: boolean },
+	): Promise<void>;
 	/** The persistent (inactive) definition as libvirt writes it. Never with `--security-info`, so no password is in it (4.3). */
 	dumpXml(name: string): Promise<string>;
 	/**
@@ -920,6 +936,58 @@ export interface VmDriver {
 		bytes: number;
 		quiesced: boolean;
 	}>;
+	/**
+	 * The backup snapshot (no guest freeze: the copy is crash-consistent). A disk-only external snapshot of exactly
+	 * `targets` of a running machine, so the base files stay frozen while the machine writes into overlays
+	 * (`<disk>.neo-bk-<id>.qcow2`, named after the job `id`: the name is the whole record). The caller reads the bases
+	 * with `readVolume` and ends the snapshot with `endBackupSnapshot`, which merges the overlays back. `backupSnapshotSupport`
+	 * says whether the machine can have one (a reason when not, and `leftoverId` when an earlier run's layer is still in
+	 * place); `beginBackupSnapshot` checks it again and answers CONFLICT with the reason.
+	 */
+	backupSnapshotSupport(
+		name: string,
+		targets: string[],
+	): Promise<{ ok: true } | { ok: false; reason: string; leftoverId?: string }>;
+	beginBackupSnapshot(
+		name: string,
+		id: string,
+		targets: string[],
+	): Promise<BackupSnapshot>;
+	/**
+	 * Merges the overlays of run `id` into their bases and deletes them. Idempotent: `"nothing"` when no disk was on a
+	 * layer of this run (nothing is deleted then: a stray file is `removeBackupLayer`'s). A machine that is off is marked,
+	 * started paused for the merge (no guest code runs) and destroyed again; a run that ended in the middle of that is
+	 * finished by the next call. CONFLICT when a disk is not exactly this run's layer. There is no way to stop it: a merge
+	 * that was started is waited for. `targets`: the disks the caller put on layers and read meanwhile; `"part"` when one of
+	 * them was no longer on its layer, or somebody else's block job ran on one (what was there is merged all the same): a
+	 * file may have been written into while it was read.
+	 */
+	endBackupSnapshot(
+		name: string,
+		id: string,
+		targets?: string[],
+	): Promise<"merged" | "part" | "nothing">;
+	/** Bytes the machine has written into the overlays of run `id` so far (the allocation of each layer). */
+	backupOverlayBytes(name: string, id: string): Promise<number>;
+	/**
+	 * Every backup layer in the machine pool or named by a definition, with the machine that uses it (null when none does),
+	 * and every machine a merge of was not finished for (`volume` null).
+	 */
+	backupOverlays(): Promise<
+		{ id: string; volume: string | null; machine: string | null }[]
+	>;
+	/**
+	 * Removes a layer no machine uses, only when libvirt says so now, no snapshot call can still be running and nothing
+	 * was ever written into it: "data" (kept, something was written), "used", "busy" (libvirt works on a machine: look
+	 * again later), "empty" (it could go; asked with `remove: false`) or "removed". `unread`: machines with a disk whose
+	 * files cannot be followed to the end, so that nothing can say the layer is unused (kept, data or not).
+	 */
+	removeBackupLayer(
+		volume: string,
+		opts: { remove: boolean },
+	): Promise<
+		"data" | "used" | "busy" | "empty" | "removed" | { unread: string[] }
+	>;
 	updateHardware(name: string, patch: HardwarePatch): Promise<HardwareResult>;
 	expandDisk(name: string, target: string, newBytes: number): Promise<void>;
 	/** Makes a new qcow2 volume and attaches it (live too, for a running machine); `claim` is told its name before it is made. */
@@ -1056,6 +1124,8 @@ export interface JobSpec {
 	 * a job that has to wait for libvirt asks for more.
 	 */
 	stopTimeoutSec?: number;
+	/** A stop signals the job's own process only: its children must not be cut off in the middle (`KillMode=mixed`). */
+	signalMainOnly?: boolean;
 }
 
 export interface JobSnapshot {
@@ -1340,6 +1410,8 @@ export interface RunOnceSpec {
 /** `RunOnceSpec` without the line callback and the abort signal (the caller owns the stream and `kill()`); the name is required. */
 export type RunOnceStreamSpec = Omit<RunOnceSpec, "onLine" | "signal"> & {
 	name: string;
+	/** `docker run -i`: the child's `stdin` is a pipe the caller writes to (and ends, which is the container's EOF). */
+	stdin?: boolean;
 };
 
 /** What `DockerDriver.exec` runs: an argv (never a shell line, the caller wraps `sh -c`) in a running container. */

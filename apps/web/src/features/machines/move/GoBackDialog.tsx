@@ -1,5 +1,5 @@
 import type { BoxView } from "@neo/shared";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -78,6 +78,31 @@ export function GoBackDialog({
 		original !== undefined &&
 		machines.length > 0 &&
 		!machines.some((m) => m.id === original.uuid && m.box === to);
+	// Looked at before the button works: whether going back would be refused (in the server's words), and whether the copy holds state
+	// the first box may have lost (after "keep the one on the other box"): neod keeps that, and says so.
+	const only = useQuery({
+		queryKey: ["machines", "onlyOnCopy", original?.uuid, "back"],
+		queryFn: () =>
+			trpcClient.machines.originalOnlyOnCopy.query({
+				uuid: original?.uuid as string,
+				back: true,
+			}),
+		enabled: jobId === null && original?.state === "kept",
+		retry: false,
+		gcTime: 0,
+	});
+	const onlyThere = (only.data?.kinds ?? [])
+		.map((kind) => (kind === "tpm" ? "TPM state" : "UEFI variables"))
+		.join(" and ");
+	const refused = only.data?.noWayBack ?? null;
+	const disks = only.data?.disks ?? [];
+	const written = only.data?.written ?? false;
+	const looking = originals.isPending || only.isLoading;
+	const result = job?.result as {
+		started?: boolean;
+		kept?: string;
+		stay?: boolean;
+	} | null;
 	const here = machines.find(
 		(m) => m.name === name && m.box === from && !m.offline,
 	);
@@ -124,6 +149,13 @@ export function GoBackDialog({
 							variant="danger"
 							solid
 							loading={busy}
+							disabledReason={
+								looking
+									? `neod is still looking at ${name} on both boxes`
+									: refused
+										? "It cannot go back now; the reason is above"
+										: undefined
+							}
 							onClick={() => void goBack()}
 						>
 							{copyGone
@@ -160,17 +192,54 @@ export function GoBackDialog({
 							{copyGone
 								? `${name} is not on ${toName} any more. This brings the original on ${fromName} back, as it was when you moved it.`
 								: `This deletes the copy of ${name} on ${toName} and brings the original on ${fromName} back, as it was when you moved it. If ${name} runs now, it is shut down first and the original is started.`}
+							{copyGone && disks.length > 0
+								? ` It also deletes what is left of the copy on ${toName}${written ? ", which was written since the move" : ""}: ${disks.join(", ")}. To keep it, use "Settle this move" on Home instead.`
+								: ""}
+							{!copyGone && written
+								? " The copy was written to since the move."
+								: ""}
 						</Banner>
+						{refused ? (
+							<Banner kind="error" title={`${name} cannot go back now`}>
+								{refused}
+							</Banner>
+						) : onlyThere && !copyGone ? (
+							<Banner kind="warn">
+								{toName} has {onlyThere} of {name} that {fromName} may not have.
+								neod does not delete it: it stays on {toName}, and neod says
+								where when {name} is back. Without it, {name} on {fromName} may
+								not start as before, or may ask for a disk recovery key.
+							</Banner>
+						) : only.isError ? (
+							<Banner kind="warn">
+								neod could not look whether {fromName} still has the UEFI and
+								TPM files of {name}. It looks again before it deletes anything,
+								and stops when they are missing there.
+							</Banner>
+						) : null}
 					</>
 				) : (
 					<>
 						{done ? (
-							<p>
-								{(job?.result as { started?: boolean } | null)?.started
-									? `${name} is starting on ${fromName}.`
-									: `${name} is switched off on ${fromName}.`}{" "}
-								The copy on {toName} is gone.
-							</p>
+							<>
+								<p>
+									{result?.started
+										? `${name} is starting on ${fromName}.`
+										: `${name} is switched off on ${fromName}.`}{" "}
+									The copy on {toName} is gone.
+								</p>
+								{result?.stay ? (
+									<p className="dim t12">
+										Its UEFI and TPM files were not deleted: they stay on{" "}
+										{toName} where they were. The job's log names the place.
+									</p>
+								) : result?.kept ? (
+									<p className="dim t12">
+										neod keeps its UEFI and TPM files on {toName}, in{" "}
+										<code className="m">{result.kept}</code>.
+									</p>
+								) : null}
+							</>
 						) : back ? (
 							<p>
 								{restarted ? "neod was restarted while it went back. " : ""}
@@ -182,7 +251,7 @@ export function GoBackDialog({
 						) : restarted ? (
 							<Banner kind="warn" title="neod was restarted while it went back">
 								{stayed
-									? `${name} is still on ${toName}, and the original on ${fromName} is kept.`
+									? `${name} did not go back, and the original on ${fromName} is kept. Home says what neod sees now and what you can do.`
 									: "neod is finishing this or taking it back. Home says so if neod cannot."}
 							</Banner>
 						) : final && job?.message ? (

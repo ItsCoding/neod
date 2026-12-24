@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { HostExec, SpawnStream } from "../ports.js";
 import { createRealDocker } from "./docker.js";
 
@@ -20,6 +20,10 @@ interface Call {
 	env?: Record<string, string>;
 	configFile?: string;
 	configMode?: number;
+	/** The program was started with a pipe on its standard input. */
+	stdin?: boolean;
+	/** What was written to that pipe. */
+	stdinBytes?: Buffer[];
 }
 
 let scratch = "";
@@ -61,6 +65,8 @@ function driver(
 		};
 	};
 	const streamed: Call[] = [];
+	/** The indexes of the streamed clients that were killed. */
+	const killed: number[] = [];
 	const spawn: SpawnStream = (_file, args, opts) => {
 		const call: Call = { args, ...(opts?.env ? { env: opts.env } : {}) };
 		const dir = opts?.env?.DOCKER_CONFIG;
@@ -68,9 +74,13 @@ function driver(
 			call.configFile = readFileSync(join(dir, "config.json"), "utf8");
 			call.configMode = statSync(join(dir, "config.json")).mode & 0o777;
 		}
-		streamed.push(call);
+		const index = streamed.push(call) - 1;
 		const out = new PassThrough();
 		const err = new PassThrough();
+		const stdin = new PassThrough();
+		call.stdin = opts?.stdin === true;
+		call.stdinBytes = [];
+		stdin.on("data", (chunk: Buffer) => call.stdinBytes?.push(chunk));
 		let done: ((c: number | null) => void) | null = null;
 		const r = answer(args);
 		queueMicrotask(() => {
@@ -83,7 +93,10 @@ function driver(
 		return {
 			stdout: out,
 			stderr: err,
-			kill() {},
+			...(opts?.stdin ? { stdin } : {}),
+			kill() {
+				killed.push(index);
+			},
 			onExit(cb) {
 				done = cb;
 			},
@@ -98,6 +111,7 @@ function driver(
 		}),
 		calls,
 		streamed,
+		killed,
 		done,
 	};
 }
@@ -397,6 +411,22 @@ describe("runOnceStream", () => {
 		);
 	});
 
+	test("with stdin the container gets -i and the child's stdin is exposed; without it, neither", async () => {
+		const { docker, streamed } = driver();
+		const plain = docker.runOnceStream(stream);
+		expect(plain.stdin).toBeUndefined();
+		expect(streamed[0]?.args).not.toContain("-i");
+		expect(streamed[0]?.stdin).toBe(false);
+		const piped = docker.runOnceStream({ ...stream, stdin: true });
+		expect(streamed[1]?.args.slice(0, 3)).toEqual(["run", "-i", "--rm"]);
+		expect(streamed[1]?.stdin).toBe(true);
+		expect(piped.stdin).toBeDefined();
+		piped.stdin?.write("abc");
+		piped.stdin?.end();
+		await new Promise((r) => setTimeout(r, 10));
+		expect(Buffer.concat(streamed[1]?.stdinBytes ?? []).toString()).toBe("abc");
+	});
+
 	test("a bad image, user, name or mount is refused before docker runs", () => {
 		const { docker, streamed } = driver();
 		for (const bad of [
@@ -417,6 +447,21 @@ describe("runOnceStream", () => {
 		])
 			expect(() => docker.runOnceStream({ ...stream, ...bad })).toThrow();
 		expect(streamed).toEqual([]);
+	});
+
+	// a writer holds restic's lock on the repository: it gets SIGTERM and the time to drop it
+	test("killing one that is fed stops the container first, and ends the client only then", async () => {
+		const name = "neo-restic-0123456789ab";
+		const { docker, calls, killed } = driver(() => ({}), 30);
+		const child = docker.runOnceStream({ ...stream, stdin: true });
+		child.kill();
+		child.kill();
+		expect(calls.map((c) => c.args)).toEqual([["stop", "-t", "15", name]]);
+		// a client that goes would close the container's input under restic
+		expect(killed).toEqual([]);
+		await new Promise((r) => setTimeout(r, 80));
+		expect(killed).toEqual([0]);
+		expect(calls.map((c) => c.args)[1]).toEqual(["rm", "-f", name]);
 	});
 
 	test("killing it removes the container by its name", async () => {
@@ -1233,6 +1278,36 @@ describe("readVolume", () => {
 		expect(removes).toHaveLength(1);
 		expect(removes[0]?.args.slice(0, 2)).toEqual(["rm", "-f"]);
 		expect(removes[0]?.args[2]).toMatch(/^neo-volread-/);
+	});
+
+	// `docker run` passes SIGTERM on and stays until its output is written: unread output would keep the client for ever
+	test("a killed reader whose output nobody reads has it closed after a moment", async () => {
+		const image = `restic/restic@sha256:${"b".repeat(64)}`;
+		vi.useFakeTimers();
+		try {
+			const { docker } = driver();
+			const readers = [
+				docker.readVolume(spec),
+				docker.runOnceStream({
+					image,
+					args: ["dump"],
+					mounts: [],
+					network: "none",
+					labels: {},
+					name: "neo-restic-0123456789ab",
+				}),
+			];
+			for (const child of readers) {
+				const out = child.stdout as PassThrough;
+				child.kill();
+				// not at once: a reader that does read gets the rest and the end of it
+				expect(out.destroyed).toBe(false);
+				await vi.advanceTimersByTimeAsync(2000);
+				expect(out.destroyed).toBe(true);
+			}
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 

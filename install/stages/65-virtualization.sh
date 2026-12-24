@@ -29,7 +29,7 @@ if ! systemctl is-active --quiet libvirtd.service || ! systemctl is-enabled --qu
 	virt_changed=1
 fi
 
-# ---- the two folders neo-helper writes a restored machine's UEFI and TPM state into (vm.firmware.write) ----
+# ---- the folders neo-helper writes a machine's UEFI and TPM state into (vm.firmware.write) ----
 # libvirt makes them only with the first machine that needs them, and neo-helper.service names them as optional
 # writable paths (a leading "-"): a helper that started before they existed keeps seeing them read-only. So they are made
 # here, before the helper ever runs, with the owner and mode libvirt itself gives them (checked on the dev target:
@@ -46,6 +46,9 @@ make_firmware_dir() {
 }
 make_firmware_dir /var/lib/libvirt/qemu/nvram 0755 libvirt-qemu
 make_firmware_dir /var/lib/libvirt/swtpm 0711 root
+# neod's own: what a step removes or replaces of those files is kept here. TPM keys, so root alone; under /var/lib/libvirt, which the
+# state lock keeps on the encrypted volume.
+make_firmware_dir /var/lib/libvirt/neo-firmware 0700 root
 if [ "$virt_fw_made" -eq 1 ]; then
 	# A running helper was started without them in its sandbox: the next request must start a fresh one.
 	systemctl stop neo-helper.service 2>/dev/null || true

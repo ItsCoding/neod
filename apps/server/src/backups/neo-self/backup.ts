@@ -11,13 +11,13 @@ import type { Database } from "better-sqlite3";
 import { z } from "zod";
 import { backupDatabaseCopy } from "../../autoupdate/db-copy.js";
 import { defineJob } from "../../jobs/service.js";
+import { cleanUpItemSnapshots, runTag } from "../cleanup.js";
 import {
 	type BackupJobDeps,
 	envBackupJobDeps,
 	passwordOf,
 } from "../docker/job-deps.js";
 import {
-	itemForgetArgs,
 	parseSummary,
 	type ResticSetup,
 	resticFailure,
@@ -55,6 +55,8 @@ export const NeoBackupParams = z.strictObject({
 		.min(2)
 		.max(20),
 	retention: RetentionPolicy,
+	/** The server's zone, for the clean-up. */
+	zone: z.string().max(80).optional(),
 	trigger: Trigger,
 });
 export type NeoBackupParams = z.infer<typeof NeoBackupParams>;
@@ -143,6 +145,8 @@ export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
 						"neo",
 						"--tag",
 						itemTag(p.itemId),
+						"--tag",
+						runTag(p.runId),
 						// a share or drive mounted inside a folder is not part of it
 						"--one-file-system",
 						...mounts.map((m) => m.target),
@@ -173,13 +177,19 @@ export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
 				ctx.progress(null, "Retention");
 				let note: string | null = null;
 				try {
-					const gone = await resticRun(
+					await cleanUpItemSnapshots({
 						setup,
-						itemForgetArgs(p.itemId, p.retention),
-						{ signal: ctx.signal },
-					);
-					if (gone.code !== 0)
-						throw new Error(resticFailure(gone.lines, gone.code));
+						db: deps.stack.db,
+						itemId: p.itemId,
+						runId: p.runId,
+						snapshotId: summary.snapshotId,
+						trigger: p.trigger,
+						good: true,
+						retention: p.retention,
+						zone: p.zone,
+						now: deps.stack.clock(),
+						signal: ctx.signal,
+					});
 				} catch (error) {
 					// the backup itself succeeded: an old snapshot that stays is reported, not a failed backup
 					note = `retention did not finish: ${error instanceof Error ? error.message : String(error)}`;

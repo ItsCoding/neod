@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
 	features: vi.fn(),
 	boxes: vi.fn(),
 	originals: vi.fn(),
+	onlyOnCopy: vi.fn(),
 	moveCheck: vi.fn(),
 	move: vi.fn(),
 	moveBack: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock("@/lib/trpc", () => ({
 			statsLive: { subscribe: () => ({ unsubscribe: () => {} }) },
 			webAddress: { list: { query: async () => [] } },
 			originals: { query: mocks.originals },
+			originalOnlyOnCopy: { query: mocks.onlyOnCopy },
 			moveCheck: { query: mocks.moveCheck },
 			move: { mutate: mocks.move },
 			moveBack: { mutate: mocks.moveBack },
@@ -212,6 +214,7 @@ beforeEach(() => {
 	mocks.features.mockResolvedValue(["machines", "settings"]);
 	mocks.boxes.mockResolvedValue([LOCAL, SECOND]);
 	mocks.originals.mockResolvedValue([]);
+	mocks.onlyOnCopy.mockResolvedValue({ kinds: [] });
 	mocks.moveCheck.mockResolvedValue(CHECKS);
 	mocks.move.mockResolvedValue({ jobId: "job-move-1" });
 	mocks.moveBack.mockResolvedValue({ jobId: "job-back-1" });
@@ -475,6 +478,93 @@ describe("a kept original", () => {
 		).toBeTruthy();
 	});
 
+	it("going back says when only the copy has the TPM state, and that neod keeps it", async () => {
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm"], unsure: [] });
+		renderPage();
+		const { dialog } = await openOriginal("Go back to neo-host…");
+		const said = await within(dialog).findByText(/may not have/);
+		expect(said.textContent).toContain(
+			`${SECOND.name} has TPM state of ${DEBIAN.name} that neo-host may not have`,
+		);
+		expect(said.textContent).toContain(
+			`it stays on ${SECOND.name}, and neod says where when ${DEBIAN.name} is back`,
+		);
+		expect(mocks.onlyOnCopy).toHaveBeenCalledWith({ uuid: UUID, back: true });
+	});
+
+	const goButton = (dialog: HTMLElement) =>
+		within(dialog).getByRole("button", { name: "Delete the copy and go back" });
+
+	it("going back that would be refused says why at once, promises nothing, and cannot be asked for", async () => {
+		const why = `${DEBIAN.name} cannot go back: neo-host no longer has the TPM state of ${DEBIAN.name} that was moved. Nothing was deleted, it stays on box-2`;
+		mocks.onlyOnCopy.mockResolvedValue({
+			kinds: ["tpm"],
+			unsure: [],
+			noWayBack: why,
+		});
+		renderPage();
+		const { u, dialog } = await openOriginal("Go back to neo-host…");
+		expect(await within(dialog).findByText(why)).toBeTruthy();
+		expect(dialog.textContent).not.toContain("may not have");
+		await u.click(goButton(dialog));
+		expect(mocks.moveBack).not.toHaveBeenCalled();
+	});
+
+	it("the button waits until neod has looked", async () => {
+		let answer: (value: unknown) => void = () => {};
+		mocks.onlyOnCopy.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		renderPage();
+		const { u, dialog } = await openOriginal("Go back to neo-host…");
+		await u.click(goButton(dialog));
+		expect(mocks.moveBack).not.toHaveBeenCalled();
+		expect(dialog.textContent).toContain("neod is still looking at");
+		act(() => answer({ kinds: [], unsure: [], noWayBack: null }));
+		await waitFor(() =>
+			expect(dialog.textContent).not.toContain("neod is still looking at"),
+		);
+		await u.click(goButton(dialog));
+		expect(mocks.moveBack).toHaveBeenCalled();
+	});
+
+	it("a look that fails is said, and going back can still be asked for", async () => {
+		mocks.onlyOnCopy.mockRejectedValue(new Error("box away"));
+		renderPage();
+		const { u, dialog } = await openOriginal("Go back to neo-host…");
+		await within(dialog).findByText(/neod could not look whether neo-host/);
+		await u.click(goButton(dialog));
+		expect(mocks.moveBack).toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			{ started: true, kept: "/var/lib/libvirt/neo-firmware/1234" },
+			"neod keeps its UEFI and TPM files on box-2, in /var/lib/libvirt/neo-firmware/1234.",
+		],
+		[
+			{ started: true, stay: true },
+			"Its UEFI and TPM files were not deleted: they stay on box-2 where they were.",
+		],
+	])("says at the end where the older files are: %o", async (result, text) => {
+		renderPage();
+		const { u, dialog } = await openOriginal("Go back to neo-host…");
+		await u.click(goButton(dialog));
+		await waitFor(() => expect(mocks.watchJob).toHaveBeenCalled());
+		push(
+			jobView({
+				id: "job-back-1",
+				kind: "machine.moveback",
+				state: "succeeded",
+				result,
+			}),
+		);
+		await within(dialog).findByText(/is starting on neo-host/);
+		expect(dialog.textContent).toContain(text);
+	});
+
 	it("is deleted only after a question that says it cannot be undone", async () => {
 		renderPage();
 		const { u, dialog } = await openOriginal("Delete the original…");
@@ -491,20 +581,30 @@ describe("a kept original", () => {
 });
 
 describe("a move that was interrupted", () => {
-	it("is a plain banner with the server's text and no settle step", async () => {
-		const item: AttentionItem = {
-			id: `machine-move:${UUID}`,
-			level: "warn",
-			title: `The move of ${DEBIAN.name} is not finished`,
-			detail: "A box is away. neod finishes the move when both boxes answer.",
-			href: "/machines",
-			action: "settle-move",
-		};
+	const item: AttentionItem = {
+		id: `machine-move:${UUID}`,
+		level: "warn",
+		title: `The move of ${DEBIAN.name} is not finished`,
+		detail: "A box is away. neod finishes the move when both boxes answer.",
+		href: "/machines",
+		action: "settle-move",
+	};
+
+	it("is a banner with the server's text and the button that settles it", async () => {
+		const user = userEvent.setup();
 		mocks.attention.mockResolvedValue([item]);
 		renderPage();
 		expect(await screen.findByText(item.title)).toBeTruthy();
 		expect(screen.getByText(item.detail)).toBeTruthy();
-		expect(screen.queryByRole("button", { name: /Settle/ })).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Settle this move…" }));
+		expect(await screen.findByRole("dialog")).toBeTruthy();
+	});
+
+	it("is an error for a machine that runs and is defined twice", async () => {
+		mocks.attention.mockResolvedValue([{ ...item, level: "error" }]);
+		renderPage();
+		const banner = (await screen.findByText(item.title)).closest(".banner");
+		expect(banner?.className).toMatch(/banner-error/);
 	});
 });
 
@@ -733,6 +833,49 @@ describe("what the dialogs say about the states of a move", () => {
 			within(dialog).getByRole("button", { name: "Bring the original back" }),
 		).toBeTruthy();
 	});
+
+	it.each([
+		["gone, its disk is left and was written", true, true],
+		["gone, its disk is left as it was", true, false],
+		["there and was written", false, true],
+		["there, and nothing says that it was written", false, false],
+	])(
+		"the dialog of going back says what is deleted: the copy is %s",
+		async (_what, gone, written) => {
+			mocks.list.mockResolvedValue(
+				gone ? [haos] : [machine({ ...DEBIAN, box: SECOND.id }), haos],
+			);
+			mocks.originals.mockResolvedValue([original()]);
+			mocks.onlyOnCopy.mockResolvedValue({
+				kinds: [],
+				disks: ["left-disk0.qcow2"],
+				written,
+			});
+			renderPage();
+			const u = user();
+			await u.click(
+				await screen.findByRole("button", {
+					name: `Actions for the original of ${DEBIAN.name}`,
+				}),
+			);
+			await u.click(
+				await screen.findByRole("menuitem", { name: "Go back to neo-host…" }),
+			);
+			const dialog = await screen.findByRole("dialog");
+			await waitFor(() => expect(mocks.onlyOnCopy).toHaveBeenCalled());
+			if (gone)
+				await within(dialog).findByText(
+					written
+						? /It also deletes what is left of the copy on box-2, which was written since the move: left-disk0\.qcow2\. To keep it, use "Settle this move" on Home instead\./
+						: /It also deletes what is left of the copy on box-2: left-disk0\.qcow2\. To keep it/,
+				);
+			else if (written)
+				await within(dialog).findByText(
+					/The copy was written to since the move\./,
+				);
+			else expect(dialog.textContent).not.toMatch(/written to since/);
+		},
+	);
 
 	it("a copy that was renamed outside the panel is still the copy that going back deletes", async () => {
 		mocks.list.mockResolvedValue([

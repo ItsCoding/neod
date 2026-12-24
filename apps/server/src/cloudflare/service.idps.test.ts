@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { type AccessPolicy, NeoError } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type FakeCloudflare,
@@ -112,6 +113,7 @@ describe("stored settings from before login methods existed", () => {
 					panel: null,
 				},
 			})
+			.where(eq(setting.key, "cloudflare"))
 			.run();
 		const s = readCloudflareSettings(db);
 		expect(s.teamDomain).toBe("neo-test.cloudflareaccess.com");
@@ -123,13 +125,20 @@ describe("stored settings from before login methods existed", () => {
 	test("an existing install whose only provider is the One-time PIN keeps working without any action", async () => {
 		await start("otp");
 		// simulate the upgrade: the stored row has no idps at all
-		const row = db.select().from(setting).all()[0];
+		const row = db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, "cloudflare"))
+			.get();
 		const old: Record<string, unknown> = {
 			...(row?.value as Record<string, unknown>),
 			otp: true,
 		};
 		delete old.idps;
-		db.update(setting).set({ value: old }).run();
+		db.update(setting)
+			.set({ value: old })
+			.where(eq(setting.key, "cloudflare"))
+			.run();
 		const status = await svc.status();
 		expect(status.access.idps.chosen).toBe(false);
 		expect(status.access.idps.defaultIds).toEqual([idOf("onetimepin")]);
@@ -529,12 +538,19 @@ describe("status when the providers cannot be fetched", () => {
 	test("status does not throw, says the login methods are not chosen and asks Cloudflare once a minute at most", async () => {
 		await start("otp");
 		// an install from before login methods: no idps in the stored row, so the cache is empty
-		const row = db.select().from(setting).all()[0];
+		const row = db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, "cloudflare"))
+			.get();
 		const old: Record<string, unknown> = {
 			...(row?.value as Record<string, unknown>),
 		};
 		delete old.idps;
-		db.update(setting).set({ value: old }).run();
+		db.update(setting)
+			.set({ value: old })
+			.where(eq(setting.key, "cloudflare"))
+			.run();
 		for (let i = 0; i < 12; i++)
 			fake.failNext.push({ method: "GET", path: "/access/identity_providers" });
 		const calls = () =>

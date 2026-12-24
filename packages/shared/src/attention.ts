@@ -7,7 +7,8 @@ export const AttentionItem = z.object({
 	id: z.string().min(1).max(200),
 	level: z.enum(["warn", "error"]),
 	title: z.string().min(1).max(300),
-	detail: z.string().max(500),
+	// room for a reason and the whole commands of a way out: a cut command does harm
+	detail: z.string().max(1000),
 	/**
 	 * A client route that shows the cause, or null. The queries allowed are the Network app's `?filter=new` and the Backups app's
 	 * `?filter=(never|failed|overdue|incomplete|off)` (on `/backups` paths only).

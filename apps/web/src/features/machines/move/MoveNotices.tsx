@@ -1,6 +1,10 @@
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { useAttention } from "@/features/home/AttentionCard";
+import {
+	SettleMoveButton,
+	type useSettleMove,
+} from "@/features/home/SettleMoveDialog";
 import { formatDateTime } from "@/lib/format";
 import { useMoveJobs } from "./queries";
 import type { Moves } from "./useMoves";
@@ -12,8 +16,11 @@ import type { Moves } from "./useMoves";
 export function MoveNotices({
 	moves,
 	machine,
+	settle,
 }: {
 	moves: Moves;
+	/** Held by the page or the list: it outlives these notices (see `useSettleMove`). */
+	settle: ReturnType<typeof useSettleMove>;
 	/** The machine of the page; on the list, every move is told. */
 	machine?: { name: string; id?: string; box?: string };
 }) {
@@ -25,10 +32,13 @@ export function MoveNotices({
 	const running = (jobs.data ?? []).filter(
 		(j) => !machine || j.target === machine.name,
 	);
+	// (a machine that is on neither box has no detail: its page knows the name, the original of its move the rest)
+	const uuid =
+		machine?.id ?? originals?.find((o) => o.name === machine?.name)?.uuid;
 	const stuck = attention.filter(
 		(item) =>
 			item.id.startsWith("machine-move:") &&
-			(!machine || item.id === `machine-move:${machine.id}`),
+			(!machine || item.id === `machine-move:${uuid}`),
 	);
 	const kept = machine
 		? originals?.find(
@@ -71,7 +81,16 @@ export function MoveNotices({
 				);
 			})}
 			{stuck.map((item) => (
-				<Banner key={item.id} kind="warn" title={item.title}>
+				<Banner
+					key={item.id}
+					kind={item.level === "error" ? "error" : "warn"}
+					title={item.title}
+					action={
+						item.action === "settle-move" ? (
+							<SettleMoveButton onClick={() => settle.open(item.id)} />
+						) : undefined
+					}
+				>
 					{item.detail}
 				</Banner>
 			))}

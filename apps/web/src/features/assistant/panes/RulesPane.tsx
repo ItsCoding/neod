@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { useKeepMounted } from "@/lib/window";
 import { useAssistantSettings } from "../queries";
 import { useSettingsSave } from "./data";
 import { rulesProblem, SETTINGS_LIMITS } from "./logic";
@@ -17,6 +18,7 @@ export function RulesPane() {
 
 	const shown = draft ?? settings.houseRules;
 	const dirty = draft !== null && draft !== settings.houseRules;
+	useKeepMounted(dirty);
 	const problem = rulesProblem(shown);
 	const counter = `${shown.length.toLocaleString("en-US")} / ${SETTINGS_LIMITS.houseRulesChars.toLocaleString("en-US")} characters`;
 

@@ -363,3 +363,49 @@ describe("saved servers beside a target that does not answer", () => {
 		expect(row(sections)?.dot).toBe("error");
 	});
 });
+
+describe("terminalSidebar colours", () => {
+	const sessions = [
+		session({ id: "aaaaaaaaaa", target: "host" }),
+		session({ id: "bbbbbbbbbb", target: "web01" }),
+		session({ id: "cccccccccc", target: "srv-00000001" }),
+	];
+	const web02 = server({ id: "srv-00000001", colour: "red" });
+
+	it("marks each group's heading and rows with its colour, a saved server's row and sessions too", () => {
+		const sections = terminalSidebar(
+			input({
+				sessions,
+				targets: [
+					{ ...HOST, colour: "teal" },
+					{ ...VM("available"), colour: "#a1b2c3" },
+				],
+				servers: [web02],
+				now: NOW,
+			}),
+		);
+		const of = (id: string) => sections.find((s) => s.id === id);
+		expect(of("target:host")?.colour).toBe("teal");
+		expect(of("target:host")?.items[0]?.colour).toBe("teal");
+		expect(of("target:web01")?.colour).toBe("#a1b2c3");
+		expect(of("target:web01")?.items[0]?.colour).toBe("#a1b2c3");
+		const row = of("servers")?.items[0];
+		expect(row?.colour).toBe("red");
+		expect(row?.children?.[0]?.colour).toBe("red");
+		expect(of("servers")?.colour).toBeUndefined();
+	});
+
+	it("marks nothing when no target carries a colour", () => {
+		const sections = terminalSidebar(
+			input({
+				sessions: sessions.slice(0, 2),
+				targets: [HOST, VM("available")],
+			}),
+		);
+		expect(
+			sections.flatMap((s) => [s.colour, ...s.items.map((i) => i.colour)]),
+		).toEqual(
+			sections.flatMap((s) => [undefined, ...s.items.map(() => undefined)]),
+		);
+	});
+});

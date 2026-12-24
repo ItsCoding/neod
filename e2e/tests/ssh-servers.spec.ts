@@ -44,7 +44,7 @@ async function toSignIn(
 ) {
 	await page.goto("/terminal/servers?add=true");
 	const add = dialog(page, "Add a server");
-	await add.getByLabel("Name").fill(name);
+	await add.getByLabel("Name", { exact: true }).fill(name);
 	await add.getByLabel("Address").fill(address);
 	await add.getByLabel("User").fill("user");
 	if (jump) await add.getByLabel("Jump host").selectOption({ label: jump });

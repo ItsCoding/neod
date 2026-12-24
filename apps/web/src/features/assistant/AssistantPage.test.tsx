@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { downloadText } from "@/features/docker/StackMenu";
+import { keptApp } from "@/test/kept-app";
 import { AssistantPage } from "./AssistantPage";
 import { FakeAssistantServer, FakeAssistantTransport } from "./fake-api";
 
@@ -944,5 +945,56 @@ describe("exporting a chat from its row", () => {
 		expect(type).toBe("text/markdown");
 		// The export is read with `chats.export`, which does not see the chat (the server's own rule).
 		expect(server.calls.some((c) => c.name === "chats.export")).toBe(true);
+	});
+});
+
+describe("the composer on the phone", () => {
+	it("keeps its app mounted while words are waiting", async () => {
+		const user = userEvent.setup();
+		const { Kept, held, blocks } = keptApp();
+		render(<Harness server={new FakeAssistantServer()} start="c1" />, {
+			wrapper: Kept,
+		});
+		await field();
+		expect(held()).toBe(false);
+		await user.type(await field(), "half a question");
+		expect(held()).toBe(true);
+		// every Assistant address is the same page: the dock icon's tap to the chat list loses nothing
+		expect(blocks()).toBe(false);
+		await user.clear(await field());
+		expect(held()).toBe(false);
+	});
+});
+
+describe("drafts that are gone do not keep the phone app", () => {
+	const openRow = (user: ReturnType<typeof userEvent.setup>, title: RegExp) =>
+		user.click(screen.getByRole("button", { name: title }));
+	async function mountKept() {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		const server = new FakeAssistantServer();
+		render(<Harness server={server} start="c1" />, { wrapper: Kept });
+		await field();
+		await screen.findByRole("button", { name: /^Actions for Win11 setup/ });
+		return { user, held };
+	}
+
+	it("a draft that was taken back into the box and deleted", async () => {
+		const { user, held } = await mountKept();
+		await user.type(await field(), "half a question");
+		await openRow(user, /^Win11 setup/);
+		expect(held()).toBe(true);
+		await openRow(user, /^Install Debian 13 on web01/);
+		await user.clear(await field());
+		expect(held()).toBe(false);
+	});
+
+	it("the draft of a chat that was deleted", async () => {
+		const { user, held } = await mountKept();
+		await user.type(await field(), "half a question");
+		await openRow(user, /^Actions for Install Debian 13 on web01/);
+		await user.click(await screen.findByRole("menuitem", { name: /Delete/ }));
+		await user.click(screen.getByRole("button", { name: "Delete chat" }));
+		await waitFor(() => expect(held()).toBe(false));
 	});
 });

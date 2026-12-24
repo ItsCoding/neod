@@ -1,4 +1,4 @@
-import type { FilePlace } from "@neo/shared";
+import type { Color, FilePlace } from "@neo/shared";
 import clsx from "clsx";
 import {
 	type DragEvent,
@@ -7,11 +7,13 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { colourMark } from "@/components/colour";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { StatusDot } from "@/components/ui/status-dot";
 import { useToast } from "@/components/ui/toast";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import {
 	moveFocusOnArrows,
 	SidebarHeading,
@@ -284,7 +286,7 @@ export function PlacesNav({
 	/** Connect, Disconnect and Eject beside the shares and drives. */
 	shares?: ShareActions;
 	/** A machine whose files are shown: a row of its own after the places, marked as the open one. */
-	open?: { label: string; onOpen: () => void };
+	open?: { label: string; colour?: Color | undefined; onOpen: () => void };
 }) {
 	const active = placeOf(current, places)?.id;
 	const nav = useRef<HTMLElement>(null);
@@ -390,6 +392,7 @@ export function PlacesNav({
 
 	const machine = open ? (
 		<button
+			{...colourMark(open.colour)}
 			type="button"
 			className="nv-i on"
 			aria-current="true"
@@ -484,7 +487,7 @@ export function PlacesSidebar({
 }: {
 	current: string | undefined;
 	onOpen: (path: string) => void;
-	open?: { label: string; onOpen: () => void };
+	open?: { label: string; colour?: Color | undefined; onOpen: () => void };
 }) {
 	const home = useFilesHome();
 	const favorites = useFavorites();
@@ -522,9 +525,14 @@ export function OwnPlacesNav({
 	open?: { label: string; onOpen: () => void };
 	onOpen: (path: string) => void;
 }) {
+	const colourOf = useMachineColourByName();
 	return (
 		<FilesTargetProvider target={null}>
-			<PlacesSidebar current={undefined} onOpen={onOpen} open={open} />
+			<PlacesSidebar
+				current={undefined}
+				onOpen={onOpen}
+				open={open ? { ...open, colour: colourOf(open.label) } : undefined}
+			/>
 		</FilesTargetProvider>
 	);
 }
@@ -582,7 +590,7 @@ export function ServersNav({
 						onClick={() => onOpen(server.id)}
 					>
 						<span className="nv-l">
-							<i className="bx-dot" data-c={server.colour} />
+							<i className="bx-dot" {...colourMark(server.colour)} />
 						</span>
 						<span className="nv-t">{server.name}</span>
 						{problem ? (
@@ -626,7 +634,7 @@ function ServersList({ onOpen }: { onOpen: (id: string) => void }) {
 								}}
 							>
 								<span className="fb-place-ico">
-									<i className="bx-dot" data-c={server.colour} />
+									<i className="bx-dot" {...colourMark(server.colour)} />
 								</span>
 								<span className="fb-place-text">
 									<b>{server.name}</b>

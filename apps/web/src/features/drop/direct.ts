@@ -55,6 +55,8 @@ export interface DirectEntry {
 	error?: string;
 	/** The received file, as an object URL, once it is whole. */
 	url?: string;
+	/** The owner took the received file (the Save link). */
+	saved?: boolean;
 }
 
 export interface DirectDeps {
@@ -476,6 +478,14 @@ export class DirectEngine {
 		if (l?.entry.state !== "fallback" || !l.file) return;
 		this.deps.upload(l.file);
 		this.live.delete(id);
+		this.changed();
+	}
+
+	/** The owner took the received file: nothing of it is lost from here on. */
+	saved(id: string) {
+		const l = this.live.get(id);
+		if (!l) return;
+		l.entry.saved = true;
 		this.changed();
 	}
 

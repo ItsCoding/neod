@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/fields";
 import { Progress } from "@/components/ui/progress";
 import { formatBytes } from "@/lib/format";
+import { EditBoxDialog } from "./EditBoxDialog";
 import { HwLastLine } from "./hardware/HwLastLine";
 import { checkHref } from "./hardware/hrefs";
 import { awayText, boxSub, sinceClock, whyNot } from "./labels";
@@ -176,8 +177,11 @@ export function BoxCard({
 	waking,
 	retrying,
 	lastCheck,
+	boxes,
 }: {
 	box: BoxView;
+	/** This server and every box: the names "Edit…" may not take. */
+	boxes: readonly BoxView[];
 	/** The line with the last hardware check (shown while this is the only box, as in the approved mock). */
 	lastCheck?: boolean;
 	local: BoxView;
@@ -218,6 +222,7 @@ export function BoxCard({
 					{self ? <Badge kind="outline">This box</Badge> : null}
 					<StatusBadge box={box} />
 				</div>
+				<EditBoxDialog box={box} boxes={boxes} />
 			</div>
 			<Banners
 				box={box}

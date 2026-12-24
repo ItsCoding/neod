@@ -241,3 +241,23 @@ describe("the mock disk.scan", () => {
 	});
 });
 runHelperPowerContract("mock", () => ({ helper: createMockHelper() }));
+
+// The mock of the step neod takes before it deletes a machine with its files: it copies, and removes nothing.
+test("mock: keep leaves the staged and the live firmware state as they are and says where the copies are", async () => {
+	const helper = createMockHelperHandle();
+	const uuid = "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a77";
+	const write = (step: "stage" | "commit" | "keep") =>
+		helper.call("vm.firmware.write", {
+			name: "vm",
+			uuid,
+			step,
+			...(step === "stage" ? { nvram: "bmV3" } : {}),
+		});
+	await write("stage");
+	expect(await write("keep")).toEqual({
+		ok: true,
+		kept: `/var/lib/libvirt/neo-firmware/${uuid}`,
+	});
+	await write("commit");
+	expect(helper.firmware(uuid)).toMatchObject({ nvram: "bmV3" });
+});

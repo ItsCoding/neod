@@ -105,6 +105,7 @@ export {
 } from "./key-options.js";
 export type { LanDriver, LanInterface } from "./lan.js";
 export { backupVolumeName, isScratchVolume } from "./libvirt/backup.js";
+export { OwnerStep } from "./libvirt/backup-snapshot.js";
 export {
 	assertReadable,
 	firmwareHoldersOf,
@@ -125,6 +126,7 @@ export {
 	type DiskUse,
 	type GuardOptions,
 	hardDiskVolumes,
+	headOf,
 	readQcow2Head,
 } from "./libvirt/image-guard.js";
 export {
@@ -142,6 +144,10 @@ export {
 export { buildDomainXml } from "./libvirt/xml/build.js";
 export { editDomain } from "./libvirt/xml/edit.js";
 export { FIRMWARE, NVRAM_DIR } from "./libvirt/xml/firmware.js";
+export {
+	type FirmwareElsewhere,
+	firmwareElsewhere,
+} from "./libvirt/xml/firmware-place.js";
 export { createMockActivity } from "./mock/activity.js";
 export {
 	MOCK_APT_CHECK_LOG,
@@ -216,6 +222,7 @@ export {
 export type {
 	ActivityDriver,
 	AttachOptions,
+	BackupSnapshot,
 	CaddyAdmin,
 	ComposeModel,
 	ComposeProject,

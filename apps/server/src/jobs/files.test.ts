@@ -1,4 +1,5 @@
 import {
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	rmSync,
@@ -17,6 +18,7 @@ import {
 	readPid,
 	readProgress,
 	readStatus,
+	sweepJobSecrets,
 	writeParams,
 	writePid,
 	writeProgress,
@@ -144,5 +146,16 @@ describe("where a job keeps the key of its boxes", () => {
 		expect(jobKeyDir(root, ID, { RUNTIME_DIRECTORY: "relative" })).toBe(
 			jobDir(root, ID),
 		);
+	});
+});
+
+describe("what a killed job leaves", () => {
+	test("the folder with restic's env file (the repository password) is removed, the rest stays", () => {
+		writeStatus(root, ID, { state: "failed", message: "", result: null });
+		const dir = join(jobDir(root, ID), "restic-Ab12Cd");
+		mkdirSync(dir, { mode: 0o700 });
+		writeFileSync(join(dir, "restic.env"), "RESTIC_PASSWORD=x\n");
+		sweepJobSecrets(root, ID);
+		expect(readdirSync(jobDir(root, ID))).toEqual(["status"]);
 	});
 });

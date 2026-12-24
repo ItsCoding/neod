@@ -31,6 +31,7 @@ import { HeroCard } from "@/features/native/HeroCard";
 import { errorText } from "@/features/settings/format";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 
 export const IMAGE_TABS = [
 	{ id: "files", label: "Files" },
@@ -57,6 +58,9 @@ function ImageFilesTab({
 }) {
 	const api = useFilesApi();
 	const loadBack = useLoadBack(project.name);
+	const [dirty, setDirty] = useState(false);
+	const [uploading, setUploading] = useState(false);
+	useKeepMounted(dirty || uploading);
 	const home = useQuery({
 		queryKey: api.homeKey,
 		queryFn: api.home,
@@ -86,7 +90,12 @@ function ImageFilesTab({
 	if (app) {
 		return (
 			<div className="dkr-files">
-				<FilesBrowser root={app.folder} rootLabel={project.name} />
+				<FilesBrowser
+					root={app.folder}
+					rootLabel={project.name}
+					onDirtyChange={setDirty}
+					onUploadingChange={setUploading}
+				/>
 			</div>
 		);
 	}
@@ -126,6 +135,8 @@ function ImageFilesTab({
 			<FilesBrowser
 				root={`${trimSlashes(place.path)}/.images/${project.name}`}
 				rootLabel={project.name}
+				onDirtyChange={setDirty}
+				onUploadingChange={setUploading}
 			/>
 		</div>
 	);

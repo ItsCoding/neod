@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { shownColor } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -462,5 +463,75 @@ describe("machines of a box that is away (fix round 1)", () => {
 		).toBeTruthy();
 		expect(screen.queryByText(/has been offline since/)).toBeNull();
 		expect(screen.queryByRole("button", { name: "Wake box-2" })).toBeNull();
+	});
+});
+
+describe("the colour of a machine in the list", () => {
+	const tileOf = (name: string) => {
+		const row = rowOf(name) ?? screen.getByText(name).closest("article");
+		return row?.querySelector<HTMLElement>(".bx-tile[data-colour]");
+	};
+	const colourOf = (name: string) =>
+		tileOf(name)?.style.getPropertyValue("--c-dark");
+	const own = [
+		machine({ ...DEBIAN, box: "local", color: "#aa3300" }),
+		machine({ ...WIN11, box: SECOND.id }),
+	];
+
+	it("with one box and nothing picked every tile is the plain one, as before", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.list.mockResolvedValue([machine({ ...DEBIAN, box: "local" })]);
+		renderPage();
+		await screen.findByText(DEBIAN.name);
+		await waitFor(() => expect(mocks.boxesList).toHaveBeenCalled());
+		expect(document.querySelector("[data-colour]")).toBeNull();
+		expect(rowOf(DEBIAN.name).querySelector(".cell-name .tile")).not.toBeNull();
+	});
+
+	it("is its own, else its box's once there is a second box", async () => {
+		mocks.list.mockResolvedValue(own);
+		renderPage();
+		await screen.findByText(WIN11.name);
+		await waitFor(() => expect(colourOf(WIN11.name)).toBe("#4ade80"));
+		expect(tileOf(DEBIAN.name)?.style.getPropertyValue("--c-dark")).toBe(
+			shownColor("#aa3300", "dark"),
+		);
+	});
+
+	it.each([
+		["a machine has a colour of its own", LOCAL, "pink" as const],
+		[
+			"this server's colour was picked",
+			{ ...LOCAL, colorPicked: true as const },
+			undefined,
+		],
+	])(
+		"is this server's colour with one box when %s",
+		async (_why, box, color) => {
+			mocks.boxesList.mockResolvedValue([box]);
+			mocks.list.mockResolvedValue([
+				machine({ ...DEBIAN, box: "local" }),
+				machine({ ...WIN11, box: "local", color }),
+			]);
+			renderPage();
+			await screen.findByText(DEBIAN.name);
+			await waitFor(() => expect(colourOf(DEBIAN.name)).toBe("#5aa0ff"));
+		},
+	);
+
+	it("is on the cards of a phone too", async () => {
+		mockViewport(false);
+		mocks.list.mockResolvedValue(own);
+		renderPage();
+		await screen.findByText(WIN11.name);
+		await waitFor(() =>
+			expect(
+				screen
+					.getByText(WIN11.name)
+					.closest("article")
+					?.querySelector<HTMLElement>(".bx-tile[data-colour]")
+					?.style.getPropertyValue("--c-dark"),
+			).toBe("#4ade80"),
+		);
 	});
 });

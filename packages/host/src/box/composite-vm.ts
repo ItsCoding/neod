@@ -1,9 +1,4 @@
-import {
-	type BoxId,
-	type Machine,
-	NeoError,
-	SETTLE_APPROVED,
-} from "@neo/shared";
+import { type BoxId, type Machine, NeoError } from "@neo/shared";
 import { parseDomainXml } from "../libvirt/parse.js";
 import type { DomainStats, HelperClient, VmDriver, VmEvent } from "../ports.js";
 import type { BoxConnection } from "./connection.js";
@@ -472,7 +467,7 @@ export function createCompositeVm(o: {
 		if (same.length > 0)
 			throw new NeoError(
 				"CONFLICT",
-				`${runs}${name} is defined on ${where}: the same machine (UUID ${own?.id}). neod ${what === "start" ? "starts neither" : "deletes neither by its name"} while both are defined. ${SETTLE_APPROVED ? "On Home, settle it and choose the one to keep" : "Home says more about it"}`,
+				`${runs}${name} is defined on ${where}: the same machine (UUID ${own?.id}). neod ${what === "start" ? "starts neither" : "deletes neither by its name"} while both are defined. On Home, settle it and choose the one to keep`,
 			);
 		throw new NeoError(
 			"CONFLICT",
@@ -609,6 +604,19 @@ export function createCompositeVm(o: {
 			byName(name, (d) => d.revertSafetySnapshot(name, id, xml)),
 		releaseSafetySnapshot: (name, id) =>
 			byName(name, (d) => d.releaseSafetySnapshot(name, id)),
+		backupSnapshotSupport: (name, targets) =>
+			byName(name, (d) => d.backupSnapshotSupport(name, targets)),
+		beginBackupSnapshot: (name, id, targets) =>
+			byName(name, (d) => d.beginBackupSnapshot(name, id, targets)),
+		// the layer is box 1's (see below): merging by the name would ask the other box where both define the machine, which
+		// answers "nothing", and box 1's layer would stay
+		endBackupSnapshot: (name, id, targets) =>
+			local.endBackupSnapshot(name, id, targets),
+		backupOverlayBytes: (name, id) =>
+			byName(name, (d) => d.backupOverlayBytes(name, id)),
+		// layers of a backup are only ever made on this server
+		backupOverlays: () => local.backupOverlays(),
+		removeBackupLayer: (volume, opts) => local.removeBackupLayer(volume, opts),
 		snapshots: (name) => byName(name, (d) => d.snapshots(name)),
 		createSnapshot: (name, input, opts) =>
 			byName(name, (d) => d.createSnapshot(name, input, opts)),

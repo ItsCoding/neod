@@ -1,3 +1,4 @@
+import type { Color } from "@neo/shared";
 import type { ReactElement, ReactNode } from "react";
 import type { IconName } from "@/components/icons";
 import type { StatusKind } from "@/components/ui/status-dot";
@@ -12,6 +13,8 @@ export type SidebarItem = {
 	count?: number;
 	/** A few words at the end of the row ("Win 2": the session is open in another Terminal window). */
 	tag?: string;
+	/** The colour the owner gave what the row names: a line down its left. */
+	colour?: Color | undefined;
 	/** A small icon at the end of the row: the entry opens another app (Settings > Backups) and not a screen of this one. */
 	trail?: IconName;
 	/** What the trailing icon means in words, for assistive technology ("Opens the Backups app"); the entry's name stays as it is. */
@@ -32,6 +35,8 @@ export type SidebarItem = {
 export type SidebarSection = {
 	id: string;
 	title?: string;
+	/** A dot in this colour before the title. */
+	colour?: Color | undefined;
 	/** A button beside the title ("+"), going to `href`. */
 	action?: { label: string; icon: IconName; href: string };
 	items: SidebarItem[];

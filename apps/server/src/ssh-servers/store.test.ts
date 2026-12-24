@@ -118,3 +118,17 @@ describe("SshServerStore", () => {
 		expect(store.get(row.id)?.address).toBe("192.168.1.50");
 	});
 });
+
+describe("the colour read back", () => {
+	test("an own colour is kept; one no way in would take reads as blue", () => {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		const store = new SshServerStore(db);
+		const row = store.insert(server({ colour: "#a1b2c3" }));
+		expect(store.require(row.id).colour).toBe("#a1b2c3");
+		db.$client.prepare("UPDATE ssh_server SET colour = 'red;'").run();
+		expect(store.require(row.id).colour).toBe("blue");
+		expect(store.list().map((r) => r.colour)).toEqual(["blue"]);
+		db.$client.close();
+	});
+});

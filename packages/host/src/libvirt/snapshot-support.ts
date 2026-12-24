@@ -17,6 +17,8 @@ const MIXED_REASON =
 	"This machine has internal and external snapshots; delete one kind before taking another snapshot";
 const SAFETY_REASON =
 	"Auto-update's safety snapshot of this machine is in place; wait until it is merged before taking a snapshot";
+const BACKUP_REASON =
+	"A backup is reading this machine's disks (or neod has not merged its working layer yet); wait until it is done before taking a snapshot";
 const RAW_NVRAM_REASON =
 	"This machine's UEFI variables are stored raw; live snapshots are not possible";
 
@@ -47,6 +49,9 @@ export function snapshotSupport(
 	// auto-update's overlay is merged into the base later; a snapshot taken on top of it would be lost with it
 	if (writable.some((d) => d.volume?.includes(".neo-au-")))
 		return refuse(SAFETY_REASON);
+	// the same for the working layer of a backup: it is merged away too
+	if (writable.some((d) => d.volume?.includes(".neo-bk-")))
+		return refuse(BACKUP_REASON);
 	if (hasInternal && hasExternal) return refuse(MIXED_REASON);
 
 	const qcow2 = writable.every((d) => d.format === "qcow2");

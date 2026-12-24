@@ -54,7 +54,7 @@ export async function sendBytes(
 	source: Readable,
 	bytes: number,
 	signal: AbortSignal | undefined,
-): Promise<void> {
+): Promise<{ kept?: string }> {
 	const reader = new LineReader(duplex, AGENT_MAX_LINE_BYTES);
 	// the box may say why it stopped taking bytes before they are all sent
 	const answer = reader.readLine().then(
@@ -106,6 +106,8 @@ export async function sendBytes(
 			parsed.value.failed.code,
 			parsed.value.failed.message.replace(/[^\x20-\x7e]/g, "?").slice(0, 200),
 		);
+	const kept = parsed.value.kept?.replace(/[^\x20-\x7e]/g, "?");
+	return kept ? { kept } : {};
 }
 
 const BLOCK = 4096;

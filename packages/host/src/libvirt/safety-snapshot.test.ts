@@ -165,6 +165,23 @@ describe("safetySupport", () => {
 		expect(commandNames(r.calls)).not.toContain("snapshot-create-as");
 	});
 
+	test("a machine that a backup is reading (on a backup layer) is refused, and it is not a safety leftover", async () => {
+		const xml = onChain("fx-linux-disk0.neo-bk-abc123def456.qcow2", [
+			"fx-linux-disk0.qcow2",
+		]);
+		const r = rig({ xml });
+		const support = await r.safety.safetySupport("fx-linux");
+		expect(support).toMatchObject({ ok: false });
+		expect(support.ok === false && support.reason).toBe(
+			"a backup is reading fx-linux's disks",
+		);
+		expect(support).not.toHaveProperty("leftover");
+		await expect(r.safety.safetySnapshot("fx-linux", ID)).rejects.toMatchObject(
+			{ code: "CONFLICT" },
+		);
+		expect(commandNames(r.calls)).not.toContain("snapshot-create-as");
+	});
+
 	test("a disk or drive name that could add an option to the snapshot command (a comma, an equals sign) is refused", async () => {
 		const volume = FILE_DISK.replaceAll(
 			"fx-linux-disk0.qcow2",
@@ -364,6 +381,31 @@ describe("safetySnapshot", () => {
 			OVERLAY,
 		]);
 	});
+
+	// a virsh that was killed says nothing about libvirtd, which may still switch the disk to the overlay
+	// these words reach Home in the failed run, which shows 119 characters of them after its own 32
+	test.each([
+		[
+			"a lost connection",
+			"error: End of file while reading data\n",
+			"libvirt gave no answer; the VM may still move to a safety layer. Run it again to check",
+		],
+		["a refusal", "error: internal error: no space\n", "no space"],
+	])(
+		"a snapshot call that fails with %s deletes nothing and says what it means",
+		async (_what, stderr, said) => {
+			const r = rig({
+				table: {
+					[`snapshot-create-as --domain fx-linux --name neo-au-${ID} --disk-only --atomic --no-metadata --diskspec vda,snapshot=external,file=${DIR}/${OVERLAY} --diskspec sda,snapshot=no`]:
+						{ code: 1, stderr },
+				},
+			});
+			await expect(r.safety.safetySnapshot("fx-linux", ID)).rejects.toThrow(
+				said,
+			);
+			expect(commandNames(r.calls)).not.toContain("vol-delete");
+		},
+	);
 
 	test("an unsupported machine is CONFLICT and nothing is created", async () => {
 		const r = rig({ xml: TWO_DISKS });

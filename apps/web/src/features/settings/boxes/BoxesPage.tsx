@@ -109,6 +109,7 @@ export function BoxesPage() {
 					<BoxCard
 						box={local}
 						local={local}
+						boxes={list}
 						lastCheck
 						onWake={() => {}}
 						onReboot={() => {}}
@@ -130,6 +131,7 @@ export function BoxesPage() {
 						key={box.id}
 						box={box}
 						local={local}
+						boxes={list}
 						waking={wake.isPending && wake.variables?.id === box.id}
 						retrying={
 							retryUpdate.isPending && retryUpdate.variables?.id === box.id

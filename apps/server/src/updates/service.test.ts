@@ -616,6 +616,90 @@ describe("rollback", () => {
 
 // ---- the feed: check, channel, "Update now" ----
 
+describe("after a rollback with the database copy", () => {
+	test("the next start takes the notes over from the replaced database, once", async () => {
+		const { db, service } = make();
+		mkdirSync(p("var/backups"), { recursive: true });
+		const copy = p(`var/backups/pre-rollback-${NEW}.db`);
+		await db.$client.backup(copy);
+		const old = new Database(copy);
+		old
+			.prepare(
+				"insert into backup_note (run_id, item_id, note, keep, updated_at) values ('r1', 'neo', null, 'forever', 5)",
+			)
+			.run();
+		old.close();
+		const notes = () =>
+			db.$client.prepare("select run_id from backup_note").all();
+		service.start();
+		service.stop();
+		expect(notes()).toEqual([{ run_id: "r1" }]);
+		// removed by the owner afterwards: it does not come back
+		db.$client.exec("delete from backup_note");
+		service.start();
+		service.stop();
+		expect(notes()).toEqual([]);
+	});
+
+	/** A copy of a rollback that holds one choice, taken at `at`. */
+	const rollbackCopy = async (
+		db: ReturnType<typeof make>["db"],
+		at: number,
+	) => {
+		mkdirSync(p("var/backups"), { recursive: true });
+		const copy = p(`var/backups/pre-rollback-${NEW}.db`);
+		await db.$client.backup(copy);
+		const old = new Database(copy);
+		old
+			.prepare(
+				"insert into backup_note (run_id, item_id, note, keep, updated_at) values ('r1', 'neo', null, '7d', 5)",
+			)
+			.run();
+		old.close();
+		utimesSync(copy, new Date(at), new Date(at));
+	};
+	const rows = (db: ReturnType<typeof make>["db"]) =>
+		db.$client.prepare("select run_id from backup_note").all();
+
+	test("a restore that replaces the database does not bring a removed choice back", async () => {
+		const { db, service } = make();
+		await rollbackCopy(db, now);
+		service.start();
+		service.stop();
+		// the owner removes it, then neod is restored from a backup older than the rollback
+		db.$client.exec("delete from backup_note; delete from setting");
+		service.start();
+		service.stop();
+		expect(rows(db)).toEqual([]);
+	});
+
+	test("a rollback that never replaced the database gives nothing to take over", async () => {
+		const { db, service } = make({}, { version: NEW, migrations: 31 });
+		// the run of the rollback is still here: a replaced database would not hold it
+		db.$client
+			.prepare(
+				"insert into neo_update (id, kind, from_version, to_version, state, from_migrations, to_migrations, actor, started_at) values ('dddddddddddddddd', 'rollback', ?, ?, 'failed', 31, 28, 'o', ?)",
+			)
+			.run(NEW, OLD, now - 1000);
+		await rollbackCopy(db, now);
+		service.start();
+		service.stop();
+		expect(rows(db)).toEqual([]);
+	});
+
+	test("a copy of a version without notes is passed over", async () => {
+		const errors: string[] = [];
+		const { service } = make({ onError: (what) => errors.push(what) });
+		mkdirSync(p("var/backups"), { recursive: true });
+		const old = new Database(p(`var/backups/pre-rollback-${OLD}.db`));
+		old.exec("create table setting (key text)");
+		old.close();
+		service.start();
+		service.stop();
+		expect(errors.filter((e) => e.includes("notes"))).toEqual([]);
+	});
+});
+
 describe("the feed", () => {
 	interface FakeFeed extends ReleaseFeed {
 		checks: number;

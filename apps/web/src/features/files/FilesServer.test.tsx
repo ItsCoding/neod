@@ -270,6 +270,14 @@ const type = async (
 	return box;
 };
 
+/** The dot as it is really drawn: marked with `colourMark`, which the colour's CSS reads. web-02 is blue. */
+const expectBlueDot = (inside: Element | undefined) => {
+	const dot = inside?.querySelector<HTMLElement>(".bx-dot");
+	expect(dot?.hasAttribute("data-colour")).toBe(true);
+	expect(dot?.style.getPropertyValue("--c-dark")).toBe("#5aa0ff");
+	expect(dot?.style.getPropertyValue("--c-light")).toBe("#0b63e5");
+};
+
 describe("the Servers group", () => {
 	it("is a group of its own between the places and the folders, each server with its colour", async () => {
 		const { frame } = await open("/files");
@@ -282,7 +290,7 @@ describe("the Servers group", () => {
 			"nas-01",
 			"db-01",
 		]);
-		expect(buttons[0]?.querySelector('.bx-dot[data-c="blue"]')).toBeTruthy();
+		expectBlueDot(buttons[0]);
 		// a server that cannot be used says so; one that answers says nothing
 		expect(buttons[0]?.textContent).toBe("web-02");
 		expect(buttons[2]?.textContent).toContain("Not reachable");
@@ -318,6 +326,7 @@ describe("the Servers group", () => {
 		const user = userEvent.setup();
 		const { frame } = await open("/files", "phone");
 		const list = await within(frame).findByRole("list", { name: "Servers" });
+		expectBlueDot(within(list).getByRole("link", { name: /web-02/ }));
 		await user.click(within(list).getByRole("link", { name: /web-02/ }));
 		const places = await within(frame).findByRole("list", { name: "Places" });
 		expect(
@@ -345,7 +354,7 @@ describe("a server's files", () => {
 		const strip = await banner(frame);
 		expect(strip.textContent).toContain("web-02");
 		expect(strip.textContent).toContain("user@192.168.1.50 · over SFTP");
-		expect(strip.querySelector('.bx-dot[data-c="blue"]')).toBeTruthy();
+		expectBlueDot(strip);
 		// opened from the sidebar: there is no terminal to go to
 		expect(
 			within(strip)
@@ -793,6 +802,61 @@ describe("every way out of a place asks first", () => {
 			await screen.findByRole("button", { name: "Discard changes" }),
 		);
 		expect((await banner(frame)).textContent).toContain("web-02");
+	});
+
+	it("the phone's Files item keeps a running upload, to a server and to the host", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref(), "phone");
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		const signal = await runningUpload(frame, user);
+		// the root is another place: the page holds back and says so
+		await user.click(await dock("Files"));
+		expect(await screen.findByText(BUSY)).toBeTruthy();
+		expect(signal.aborted).toBe(false);
+		expect((await banner(frame)).textContent).toContain("web-02");
+	});
+
+	// the host's places are the same browser: the upload runs on behind them, and nothing needs to be asked
+	it("the phone's Files item leaves the host's files for the places while an upload runs on", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open("/files", "phone");
+		const home = async () =>
+			within(
+				await within(frame).findByRole("list", { name: "Places" }),
+			).findByRole("link", { name: /^Home/ });
+		await user.click(await home());
+		await within(frame).findByRole("row", { name: "notes.txt" });
+		const signal = await runningUpload(frame, user);
+		await user.click(await dock("Files"));
+		await user.click(await home());
+		await waitFor(() => expect(frame.textContent).toContain("1 uploading"));
+		expect(signal.aborted).toBe(false);
+	});
+
+	// the same place: the browser itself asks, as its editor closes on the way to the places
+	it("the phone's Files item and Back ask before they drop unsaved text of the host's file", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open("/files", "phone");
+		const places = await within(frame).findByRole("list", { name: "Places" });
+		await user.click(
+			await within(places).findByRole("link", { name: /^Home/ }),
+		);
+		await within(frame).findByRole("row", { name: "notes.txt" });
+		const box = await type(frame, user, "notes.txt", "x");
+		for (const leave of [
+			() => dock("Files"),
+			() => screen.findByRole("button", { name: /^Back to / }),
+		]) {
+			await user.click(await leave());
+			await user.click(await screen.findByRole("button", { name: /Keep/ }));
+			expect(box.isConnected).toBe(true);
+			expect((box as HTMLTextAreaElement).value).toContain("x");
+		}
+		await user.click(await dock("Files"));
+		await user.click(
+			await screen.findByRole("button", { name: "Discard changes" }),
+		);
+		await waitFor(() => expect(box.isConnected).toBe(false));
 	});
 
 	it("the phone's Files item asks before it drops unsaved text of a server's file", async () => {

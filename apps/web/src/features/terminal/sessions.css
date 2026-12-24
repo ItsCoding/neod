@@ -215,6 +215,10 @@
 	font-size: 12.5px;
 	color: var(--fg-2);
 }
+/* a coloured machine: that rule is its colour */
+.trm-grp[data-colour] > .trm-grp-list {
+	border-left: 3px solid var(--bx);
+}
 /* The rows sit indented below the machine, with a rule down the left that ties them to its header. */
 .trm-grp-list {
 	list-style: none;

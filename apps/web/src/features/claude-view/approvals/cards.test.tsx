@@ -1,6 +1,7 @@
 import type { ApprovalView, ToolCallItem } from "@neo/server";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { keptApp } from "@/test/kept-app";
 import { ToolCard } from "../cards/ToolCard";
 import { ApprovalsContext, contextOf } from "./context";
 import { FormCard } from "./FormCard";
@@ -347,5 +348,79 @@ describe("the thread", () => {
 		);
 		expect(screen.queryByText("allowed in neod")).toBeNull();
 		expect(screen.getByText("allowed by hook")).toBeTruthy();
+	});
+});
+
+// A typed answer lives in the card only: on a phone its app must not be dropped while the question is open.
+describe("an answer that is being written keeps the phone app mounted", () => {
+	const later = (view: ApprovalView) => ({
+		...props(),
+		view,
+		now: view.deadline + 1,
+	});
+
+	it("a question card", () => {
+		const { Kept, held } = keptApp();
+		const { rerender } = render(<QuestionCard view={question} {...props()} />, {
+			wrapper: Kept,
+		});
+		expect(held()).toBe(false);
+		fireEvent.click(screen.getByLabelText("SQLite"));
+		expect(held()).toBe(true);
+		rerender(<QuestionCard {...later(question)} />);
+		expect(held()).toBe(false);
+	});
+
+	it("a plan card", () => {
+		const { Kept, held } = keptApp();
+		const view: ApprovalView = {
+			...base,
+			kind: "plan",
+			tool: "ExitPlanMode",
+			display: { type: "plan", plan: "1. do it" },
+		};
+		const { rerender } = render(<PlanCard view={view} {...props()} />, {
+			wrapper: Kept,
+		});
+		expect(held()).toBe(false);
+		fireEvent.change(screen.getByLabelText(/Feedback for Claude/), {
+			target: { value: "smaller steps" },
+		});
+		expect(held()).toBe(true);
+		rerender(<PlanCard {...later(view)} />);
+		expect(held()).toBe(false);
+	});
+
+	it("a form card", () => {
+		const { Kept, held } = keptApp();
+		const view: ApprovalView = {
+			...base,
+			event: "Elicitation",
+			kind: "form",
+			tool: "mcp__demo",
+			display: {
+				type: "form",
+				server: "demo",
+				message: shown("Which team?"),
+				fields: [
+					{
+						name: "name",
+						title: shown("Name"),
+						type: "string",
+						required: true,
+					},
+				],
+			},
+		};
+		const { rerender } = render(<FormCard view={view} {...props()} />, {
+			wrapper: Kept,
+		});
+		expect(held()).toBe(false);
+		fireEvent.change(screen.getByLabelText(/Name/), {
+			target: { value: "red" },
+		});
+		expect(held()).toBe(true);
+		rerender(<FormCard {...later(view)} />);
+		expect(held()).toBe(false);
 	});
 });

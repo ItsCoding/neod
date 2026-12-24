@@ -64,3 +64,15 @@ describe("a confined one-shot container", () => {
 		).rejects.toMatchObject({ code: "INVALID" });
 	});
 });
+
+describe("a container whose standard input is kept open", () => {
+	it("gets -i right after run, and only then", () => {
+		expect(runOnceArgv({ ...spec, stdin: true }).argv.slice(0, 3)).toEqual([
+			"run",
+			"-i",
+			"--rm",
+		]);
+		expect(runOnceArgv(spec).argv).not.toContain("-i");
+		expect(runOnceArgv({ ...spec, stdin: false }).argv).not.toContain("-i");
+	});
+});

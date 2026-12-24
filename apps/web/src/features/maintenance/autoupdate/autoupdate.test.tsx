@@ -33,6 +33,7 @@ import { detailOf, machine } from "@/features/machines/test-fixtures";
 import { MaintenancePage } from "@/features/maintenance/MaintenancePage";
 import { TargetDetail } from "@/features/maintenance/TargetDetail";
 import { confirmRequiredError, trpcError } from "@/test/errors";
+import { keptApp } from "@/test/kept-app";
 import { mockViewport } from "@/test/media";
 import { AutoUpdateLine } from "./AutoUpdateLine";
 import { scheduleText } from "./labels";
@@ -66,6 +67,8 @@ vi.mock("@/features/machines/detail/TerminalAccessCard", () => ({
 const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
 	features: { list: { query: vi.fn() } },
+	// the VM page's colour card reads the boxes
+	boxes: { list: { query: vi.fn() }, watch: { subscribe: vi.fn() } },
 	host: { info: { query: vi.fn() } },
 	jobs: { watch: { subscribe: vi.fn() }, logTail: { subscribe: vi.fn() } },
 	maintenance: {
@@ -257,7 +260,10 @@ function Page() {
 	);
 }
 
-function wrap(path = "/maintenance/auto-update") {
+function wrap(
+	path = "/maintenance/auto-update",
+	wrapper?: (props: { children: ReactNode }) => ReactNode,
+) {
 	const root = createRootRoute();
 	const router = createRouter({
 		routeTree: root.addChildren([
@@ -290,6 +296,7 @@ function wrap(path = "/maintenance/auto-update") {
 				</ConfirmProvider>
 			</ToastProvider>
 		</QueryClientProvider>,
+		{ wrapper },
 	);
 	return { ...result, router };
 }
@@ -335,6 +342,8 @@ beforeEach(() => {
 	);
 	api.autoUpdate.markSeen.mutate.mockResolvedValue({ ok: true });
 	api.stacks.revisions.query.mockResolvedValue([]);
+	api.boxes.list.query.mockResolvedValue([]);
+	api.boxes.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
 	api.jobs.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
 	api.jobs.logTail.subscribe.mockReturnValue({ unsubscribe: () => {} });
 });
@@ -416,6 +425,22 @@ describe("Auto-update: the tab, the defaults and the items", () => {
 		expect((save as HTMLButtonElement).disabled).toBe(true);
 		await user.click(save);
 		expect(api.autoUpdate.setDefaults.mutate).not.toHaveBeenCalled();
+	});
+
+	it("the defaults keep their phone app mounted while changed and not saved", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		wrap(undefined, Kept);
+		const window = await screen.findByLabelText("Window (minutes)");
+		expect(held()).toBe(false);
+		await user.clear(window);
+		// not a number yet: typed all the same
+		expect(held()).toBe(true);
+		await user.type(window, "60");
+		expect(held()).toBe(true);
+		await user.clear(window);
+		await user.type(window, String(DEFAULT_AUTO_UPDATE.windowMinutes));
+		expect(held()).toBe(false);
 	});
 
 	it("a valid save sends the whole object", async () => {

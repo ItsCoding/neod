@@ -242,17 +242,19 @@ describe("backing up a stack", () => {
 			readOnly: true,
 			type: "bind",
 		});
+		const [run] = rig.service.runs({ limit: 5 });
 		expect(rig.restic.repo?.snapshots[0]).toMatchObject({
 			tags: [
 				"neo",
 				"stack:app",
+				// the clean-up finds the run's row, and its note and own time, by this
+				`run:${run?.id}`,
 				"volume:app_data",
 				"project",
 				expect.stringMatching(/^item:stack-[a-z0-9]{12}$/),
 			],
 			paths: ["/data/app_data", "/data/_project"],
 		});
-		const [run] = rig.service.runs({ limit: 5 });
 		expect(run).toMatchObject({
 			stack: "app",
 			result: "succeeded",

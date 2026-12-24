@@ -158,6 +158,32 @@ describe("appCategoryOf", () => {
 		).toBe("documents");
 	});
 
+	// apps of the public catalogs that carry the mark and are no desktop: what their template says decides
+	test.each([
+		[
+			"emulatorjs",
+			{
+				image: "lscr.io/linuxserver/emulatorjs:1.9.2",
+				category: "gaming",
+				desktop: true as const,
+			},
+			"life",
+		],
+		// an image with a variable in it cannot be read, so it is marked as a precaution
+		[
+			"invidious",
+			{
+				image: "quay.io/invidious/invidious${CAP_VERSION}",
+				port: 3000,
+				desktop: true as const,
+			},
+			"other",
+		],
+		["openvpn-as", { port: null, desktop: true as const }, "other"],
+	])("%s is not on the desktop shelf", (appId, o, category) => {
+		expect(app(appId, o)).toBe(category);
+	});
+
 	test.each([
 		["minecraft", { category: "games" }],
 		["palworld", { category: "games" }],

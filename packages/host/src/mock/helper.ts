@@ -316,7 +316,7 @@ export interface MockHelper extends HelperClient {
 	firmware(uuid: string): MockFirmware | null;
 	/** Every `vm.firmware.*` call so far, in order. */
 	firmwareCalls(): {
-		op: "read" | "stage" | "commit" | "revert";
+		op: "read" | "stage" | "commit" | "revert" | "keep";
 		uuid: string;
 	}[];
 	/** The next call of this step fails (the restore tests use it to prove a rollback). */
@@ -438,7 +438,7 @@ export function createMockHelperHandle(
 	const firmware = new Map<string, MockFirmware>();
 	const staged = new Map<string, MockFirmware>();
 	const firmwareLog: {
-		op: "read" | "stage" | "commit" | "revert";
+		op: "read" | "stage" | "commit" | "revert" | "keep";
 		uuid: string;
 	}[] = [];
 	let failing: "stage" | "commit" | "revert" | null = null;
@@ -455,7 +455,7 @@ export function createMockHelperHandle(
 		}
 		const { uuid, step, nvram, tpm } = data as {
 			uuid: string;
-			step: "stage" | "commit" | "revert";
+			step: "stage" | "commit" | "revert" | "keep";
 			nvram?: string;
 			tpm?: { name: string; data: string }[];
 		};
@@ -477,6 +477,11 @@ export function createMockHelperHandle(
 				tpm: next.tpm ?? old?.tpm ?? null,
 			});
 			staged.delete(uuid);
+		} else if (step === "keep") {
+			// copies only: nothing of the machine's state changes
+			return firmware.has(uuid) || staged.has(uuid)
+				? { ok: true, kept: `/var/lib/libvirt/neo-firmware/${uuid}` }
+				: { ok: true };
 		} else {
 			staged.delete(uuid);
 		}
