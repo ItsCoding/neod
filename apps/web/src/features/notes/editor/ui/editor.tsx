@@ -5,6 +5,7 @@ import type { PlateContentProps } from "platejs/react";
 import { PlateContainer, PlateContent } from "platejs/react";
 import type * as React from "react";
 
+import { renderLater } from "@/features/notes/editor/ui/later-node";
 import { cn } from "@/lib/utils";
 
 const editorContainerVariants = cva(
@@ -70,6 +71,7 @@ export const Editor = ({
 		disableDefaultStyles
 		disabled={disabled}
 		ref={ref}
+		renderElement={renderLater}
 		{...props}
 	/>
 );

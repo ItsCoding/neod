@@ -16,6 +16,11 @@ import { DndKit } from "@/features/notes/editor/plugins/dnd-kit";
 import { ExitBreakKit } from "@/features/notes/editor/plugins/exit-break-kit";
 import { FixedToolbarKit } from "@/features/notes/editor/plugins/fixed-toolbar-kit";
 import { FloatingToolbarKit } from "@/features/notes/editor/plugins/floating-toolbar-kit";
+import {
+	LaterFirstKit,
+	LaterKit,
+	LaterLastKit,
+} from "@/features/notes/editor/plugins/later-kit";
 import { LinkKit } from "@/features/notes/editor/plugins/link-kit";
 import { ListKit } from "@/features/notes/editor/plugins/list-kit";
 import { MediaKit } from "@/features/notes/editor/plugins/media-kit";
@@ -24,6 +29,10 @@ import { TableKit } from "@/features/notes/editor/plugins/table-kit";
 import { ToggleKit } from "@/features/notes/editor/plugins/toggle-kit";
 
 export const NotesEditorKit = [
+	// Elements of a later version. `LaterFirstKit` stays first and `LaterLastKit` last: see there.
+	...LaterFirstKit,
+	...LaterKit,
+
 	// Elements
 	...BasicBlocksKit,
 	...CodeBlockKit,
@@ -53,4 +62,6 @@ export const NotesEditorKit = [
 	...BlockPlaceholderKit,
 	...FixedToolbarKit,
 	...FloatingToolbarKit,
+
+	...LaterLastKit,
 ];
