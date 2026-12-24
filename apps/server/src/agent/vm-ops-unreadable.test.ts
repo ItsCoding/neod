@@ -10,6 +10,7 @@ import { describe, expect, test } from "vitest";
 import { createAgentOps } from "./ops.js";
 import type { AgentVm } from "./safe-write.js";
 import { runAgentSession } from "./session.js";
+import { memoryLocks } from "./volume-locks.js";
 
 // m-L: a machine whose definitions or chain cannot be read must refuse what it can matter for, and nothing else. An operation that
 // names another machine opens that machine's own disks; an operation on a volume, or a define, may meet what the unknown machine holds.
@@ -42,7 +43,12 @@ async function ask(vm: AgentVm, op: string, args: unknown) {
 		input,
 		output,
 		hello,
-		ops: createAgentOps({ info, now: () => 1, vm }),
+		ops: createAgentOps({
+			info,
+			now: () => 1,
+			vm,
+			volumeLocks: memoryLocks(),
+		}),
 		openTimeoutMs: 2000,
 		log: () => {},
 	});

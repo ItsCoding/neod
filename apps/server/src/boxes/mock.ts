@@ -16,6 +16,7 @@ import {
 	readBoxInfo,
 	realInfoSources,
 } from "../agent/ops.js";
+import { memoryLocks } from "../agent/volume-locks.js";
 import type { SecretStore } from "../secrets/store.js";
 import { makeBoxKeys, saveBoxKeys } from "./keys.js";
 import type { BoxServiceDeps } from "./service.js";
@@ -67,6 +68,8 @@ export function mockTransportFor(o: {
 	if (o.vm) {
 		const vm = o.vm;
 		const helper = lastingMockHelper();
+		// one for every session, as the lock files of a box are
+		const volumeLocks = memoryLocks();
 		const transport = inProcessTransport({
 			ops: () =>
 				createAgentOps({
@@ -80,6 +83,7 @@ export function mockTransportFor(o: {
 					loginUser: async () => "user",
 					helper,
 					vm,
+					volumeLocks,
 					docker: o.docker,
 					containerShell: localShellSpawner(),
 				}),
