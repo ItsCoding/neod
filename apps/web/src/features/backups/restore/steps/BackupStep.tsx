@@ -16,8 +16,20 @@ const CONSISTENCY = {
 /** Step 1: which backup. The list is the real restore points of the repository; it is blocked, with the reason, while the share is down. */
 export function BackupStep({ item, draft, update, ctx }: StepProps) {
 	const points = sortedPoints(ctx.points);
+	const gone =
+		draft.pointId !== null &&
+		!ctx.pointsPending &&
+		!points.some((p) => p.pointId === draft.pointId);
 	return (
 		<div className="stack-12">
+			{gone && !ctx.pointsError ? (
+				<Banner
+					kind="warn"
+					title="The backup you had chosen is not there any more"
+				>
+					Choose another one. neod takes none by itself.
+				</Banner>
+			) : null}
 			{ctx.blocker ? (
 				<Banner kind="error" title="Restore is not possible now">
 					{ctx.blocker}
