@@ -86,9 +86,17 @@ function doorOf(client: QueryClient, key: string): Door {
 }
 
 /**
- * Until the place has answered one call of this account, the home folder and the listings are asked one at a time, and the
- * refusal of the first is the answer of those that wait: an account it does not take is one failed ssh sign-in, not one for
- * each call that would have been on its way (files opened at a folder, or another account seen when the tab comes back).
+ * neod's sentences for a call that failed by itself, not at the sign-in or the connection: what it asked for did not answer
+ * in time, or what came back could not be read.
+ */
+const OWN_FAILURE =
+	/did not answer in time|sent an answer neod does not accept|answer is (garbled|too complex)|sent more data than it should have/;
+
+/**
+ * Until the place has answered one call of this account, the home folder and the listings are asked one at a time, and a
+ * failed sign-in or connection of the first is the answer of those that wait: an account it does not take is one failed ssh
+ * sign-in, not one for each call that would have been on its way (files opened at a folder, or another account seen when the
+ * tab comes back). After any other failure the next one asks for itself.
  */
 async function oneFirst<T>(door: Door, call: () => Promise<T>): Promise<T> {
 	while (!door.answered && door.first) await door.first;
@@ -101,7 +109,7 @@ async function oneFirst<T>(door: Door, call: () => Promise<T>): Promise<T> {
 			},
 			(error) => {
 				door.first = undefined;
-				if (isRefusal(error)) throw error;
+				if (isRefusal(error) && !OWN_FAILURE.test(error.message)) throw error;
 			},
 		);
 		// nobody may be waiting; the caller has the answer itself

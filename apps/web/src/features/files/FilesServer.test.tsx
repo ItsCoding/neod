@@ -1079,6 +1079,19 @@ describe("small truths", () => {
 		]).toEqual([1, 0]);
 	});
 
+	it.each([
+		"web-02 did not answer in time",
+		"web-02 sent an answer neod does not accept",
+	])(
+		"a folder on screen that fails by itself (%s) does not fail the home folder",
+		async (sentence) => {
+			api.list.mockRejectedValue(trpcError(sentence, "UNAVAILABLE"));
+			const { frame } = await open(serverHref());
+			await within(frame).findAllByText(new RegExp(sentence));
+			await waitFor(() => expect(serverCalls(api.home)).not.toEqual([]));
+		},
+	);
+
 	it("the home folder is read once the folder on screen has answered", async () => {
 		let answer: () => void = () => {};
 		const listing = api.list.getMockImplementation() as NonNullable<
