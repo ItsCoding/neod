@@ -319,6 +319,13 @@ textarea.db-input {
 	grid-template-columns: repeat(7, 1fr);
 	gap: 2px;
 }
+/* The rows of the grid are for the ears only: the days stand in one grid. */
+.db-week {
+	display: contents;
+}
+.db-week[role="gridcell"] > button {
+	width: 100%;
+}
 .db-dow {
 	text-align: center;
 	color: var(--fg-3);

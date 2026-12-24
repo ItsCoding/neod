@@ -685,3 +685,35 @@ it("has the keyboard in the editor after a double click, also without a text fie
 		expect(document.activeElement?.closest(".db-pop")).not.toBeNull(),
 	);
 });
+
+it("moves through the days of a month as a grid does", async () => {
+	entries[0] = {
+		...(entries[0] as DbEntry),
+		values: { [TEXT]: { time: false, start: "2026-12-16" } },
+	};
+	api = new FakeNotesDbApi(
+		{ ...schema, columns: [{ id: TEXT, name: "When", type: "date" }] },
+		entries,
+	);
+	notes.db = api;
+	await mount();
+	await userEvent.click(cell(TEXT));
+	const grid = screen.getByRole("grid", { name: "December 2026" });
+	const at = () => document.activeElement?.getAttribute("aria-label");
+	expect(at()).toBe("16 December 2026");
+	for (const [key, day] of [
+		["ArrowRight", "17 December 2026"],
+		["Home", "14 December 2026"],
+		["End", "20 December 2026"],
+		["PageDown", "20 January 2027"],
+		["PageUp", "20 December 2026"],
+	]) {
+		await userEvent.keyboard(`{${key}}`);
+		await waitFor(() => expect(at()).toBe(day));
+	}
+	const stops = [...document.querySelectorAll<HTMLElement>(".db-day")].filter(
+		(d) => d.tabIndex === 0,
+	);
+	expect(stops).toHaveLength(1);
+	expect(within(grid).getAllByRole("row").length).toBeGreaterThanOrEqual(6);
+});

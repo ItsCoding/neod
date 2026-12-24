@@ -36,7 +36,22 @@ const spoken = (day: string) => {
 	return `${d} ${MONTHS[m - 1]} ${y}`;
 };
 
-/** A month to pick a day from: one tab stop, the arrows move by days and weeks. */
+/** The same day of another month, or its last one. */
+const sameDay = (day: string, months: number): string => {
+	const [y = 0, m = 1, d = 1] = day.split("-").map(Number);
+	const last = new Date(y, m + months, 0, 12).getDate();
+	return dayOfInstant(
+		new Date(y, m - 1 + months, Math.min(d, last), 12).getTime(),
+	);
+};
+
+/** Monday is 0. */
+const weekday = (day: string) => (new Date(`${day}T12:00:00`).getDay() + 6) % 7;
+
+/**
+ * A month to pick a day from, as a grid: one tab stop, the arrows move by days and weeks, Home and End to the ends of
+ * the week, Page up and down by months.
+ */
 export function MiniMonth({
 	value,
 	today,
@@ -53,15 +68,19 @@ export function MiniMonth({
 	const days = Array.from({ length: 42 }, (_, i) => addDays(start, i));
 
 	const move = (event: KeyboardEvent<HTMLDivElement>) => {
-		const step = {
-			ArrowLeft: -1,
-			ArrowRight: 1,
-			ArrowUp: -7,
-			ArrowDown: 7,
-		}[event.key];
-		if (!step) return;
+		const steps: Record<string, () => string> = {
+			ArrowLeft: () => addDays(focus, -1),
+			ArrowRight: () => addDays(focus, 1),
+			ArrowUp: () => addDays(focus, -7),
+			ArrowDown: () => addDays(focus, 7),
+			Home: () => addDays(focus, -weekday(focus)),
+			End: () => addDays(focus, 6 - weekday(focus)),
+			PageUp: () => sameDay(focus, -1),
+			PageDown: () => sameDay(focus, 1),
+		};
+		const next = steps[event.key]?.();
+		if (!next) return;
 		event.preventDefault();
-		const next = addDays(focus, step);
 		setFocus(next);
 		const box = event.currentTarget;
 		requestAnimationFrame(() =>
@@ -90,31 +109,52 @@ export function MiniMonth({
 					variant="ghost"
 				/>
 			</div>
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: the keys come from the day buttons inside */}
-			<div className="db-days" onKeyDown={move}>
-				{WEEK.map((d) => (
-					<span aria-hidden="true" className="db-dow" key={d}>
-						{d}
-					</span>
-				))}
-				{days.map((day) => (
-					<button
-						aria-current={day === today ? "date" : undefined}
-						aria-label={spoken(day)}
-						aria-pressed={day === value}
-						className={clsx(
-							"db-day",
-							day.slice(0, 7) !== month && "is-outside",
-						)}
-						data-autofocus={day === focus || undefined}
-						data-day={day}
-						key={day}
-						onClick={() => onPick(day)}
-						tabIndex={day === focus ? 0 : -1}
-						type="button"
-					>
-						{Number(day.slice(8))}
-					</button>
+			{/* biome-ignore lint/a11y/useSemanticElements: a grid of buttons, not a table of data */}
+			<div
+				aria-label={`${MONTHS[first.getMonth()]} ${first.getFullYear()}`}
+				className="db-days"
+				onKeyDown={move}
+				role="grid"
+				tabIndex={-1}
+			>
+				{/* biome-ignore lint/a11y/useSemanticElements: see above */}
+				{/* biome-ignore lint/a11y/useFocusableInteractive: the days inside take the focus */}
+				<div className="db-week" role="row">
+					{WEEK.map((d) => (
+						// biome-ignore lint/a11y/useSemanticElements: see above
+						// biome-ignore lint/a11y/useFocusableInteractive: a heading, not a stop
+						<span className="db-dow" key={d} role="columnheader">
+							{d}
+						</span>
+					))}
+				</div>
+				{[0, 1, 2, 3, 4, 5].map((week) => (
+					// biome-ignore lint/a11y/useSemanticElements: see above
+					// biome-ignore lint/a11y/useFocusableInteractive: the days inside take the focus
+					<div className="db-week" key={week} role="row">
+						{days.slice(week * 7, week * 7 + 7).map((day) => (
+							// biome-ignore lint/a11y/useSemanticElements: see above
+							// biome-ignore lint/a11y/useFocusableInteractive: its button does
+							<span className="db-week" key={day} role="gridcell">
+								<button
+									aria-current={day === today ? "date" : undefined}
+									aria-label={spoken(day)}
+									aria-pressed={day === value}
+									className={clsx(
+										"db-day",
+										day.slice(0, 7) !== month && "is-outside",
+									)}
+									data-autofocus={day === focus || undefined}
+									data-day={day}
+									onClick={() => onPick(day)}
+									tabIndex={day === focus ? 0 : -1}
+									type="button"
+								>
+									{Number(day.slice(8))}
+								</button>
+							</span>
+						))}
+					</div>
 				))}
 			</div>
 		</div>
