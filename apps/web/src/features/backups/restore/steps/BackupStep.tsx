@@ -65,8 +65,18 @@ export function BackupStep({ item, draft, update, ctx }: StepProps) {
 									!whatOptions(item, ctx.config, ctx.paths, next).some(
 										(o) => JSON.stringify(o.what) === picked,
 									));
+							// what was said for one part is not said for the whole, nor for a backup chosen after the other one went
 							update(
-								stale ? { pointId, what: { kind: "whole" } } : { pointId },
+								stale
+									? {
+											pointId,
+											what: { kind: "whole" },
+											mode: "copy",
+											confirm: "",
+										}
+									: gone
+										? { pointId, confirm: "" }
+										: { pointId },
 							);
 						}}
 						options={points.map((p) => ({

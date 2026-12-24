@@ -570,7 +570,9 @@ describe("choosing another backup", () => {
 			/>,
 		);
 		await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
-		expect(patches).toEqual([{ pointId: "older", what: { kind: "whole" } }]);
+		expect(patches).toEqual([
+			{ pointId: "older", what: { kind: "whole" }, mode: "copy", confirm: "" },
+		]);
 	});
 
 	it.each([
@@ -594,7 +596,13 @@ describe("choosing another backup", () => {
 			render(
 				<BackupStep
 					item={stack}
-					draft={{ ...initialDraft(stack, { pointId: "newer" }), what }}
+					// a name typed to replace this one part must not stand for replacing the whole stack
+					draft={{
+						...initialDraft(stack, { pointId: "newer" }),
+						what,
+						mode: "in-place",
+						confirm: "immich",
+					}}
 					update={(p) => patches.push(p)}
 					ctx={ctxOf({
 						points: [
@@ -605,12 +613,23 @@ describe("choosing another backup", () => {
 				/>,
 			);
 			await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
-			expect(patches).toEqual([{ pointId: "older", what: { kind: "whole" } }]);
+			expect(patches).toEqual([
+				{
+					pointId: "older",
+					what: { kind: "whole" },
+					mode: "copy",
+					confirm: "",
+				},
+			]);
 		},
 	);
 
 	it.each([
-		["lacks it", ["cache"], { pointId: "older", what: { kind: "whole" } }],
+		[
+			"lacks it",
+			["cache"],
+			{ pointId: "older", what: { kind: "whole" }, mode: "copy", confirm: "" },
+		],
 		["holds it too", ["pgdata"], { pointId: "older" }],
 	])(
 		"keeps a named volume that was picked only while the backup holds it: the older one %s",
