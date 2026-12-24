@@ -11,7 +11,10 @@ import {
 	type RouteUpstream,
 	zoneOf,
 } from "@neo/shared";
-import { COPIED_HEADERS } from "../app-login/identity.js";
+import {
+	COPIED_HEADERS,
+	PUBLIC_COPIED_HEADERS,
+} from "../app-login/identity.js";
 import {
 	IGNORE_PATH,
 	type SleepInput,
@@ -55,6 +58,11 @@ export interface TunnelRoute {
 	pathPrefix: "/hooks/" | null;
 	/** neod's data says a Cloudflare Access policy protects this name; without it what Cloudflare would set is removed. */
 	cloudflareAccess?: boolean;
+	/**
+	 * A stack's or a machine's name behind Cloudflare Access. With sign-in to apps neod is asked before every request
+	 * (`app-login/public-gate.ts`); without it a name that tells the app who signed in (`tellApp`) is closed.
+	 */
+	check?: { tellApp: boolean };
 }
 
 /**
@@ -444,32 +452,35 @@ function signInRoute(host: string, socket: string): Record<string, unknown> {
  * The headers that say who signed in, copied from the check's 2xx answer onto the request, each only when the answer has
  * it (the shape Caddy's own `forward_auth` produces). What a visitor sent under these names is gone before.
  */
-const copyIdentity = COPIED_HEADERS.map((name) => {
-	const value = `{http.reverse_proxy.header.${name}}`;
-	return {
-		match: [{ not: [{ vars: { [value]: [""] } }] }],
-		handle: [{ handler: "headers", request: { set: { [name]: [value] } } }],
-	};
-});
+const copyFromAnswer = (names: readonly string[]) =>
+	names.map((name) => {
+		const value = `{http.reverse_proxy.header.${name}}`;
+		return {
+			match: [{ not: [{ vars: { [value]: [""] } }] }],
+			handle: [{ handler: "headers", request: { set: { [name]: [value] } } }],
+		};
+	});
+const copyIdentity = copyFromAnswer(COPIED_HEADERS);
 
 /**
- * Caddy's `reverse_proxy` takes off a request whatever its `Connection` header lists, also what `copyIdentity` has just
- * set on it. So no name neod writes stays listed there. A whole entry goes that holds one: taking out only the name could
- * leave another one behind.
+ * Caddy's `reverse_proxy` takes off a request whatever its `Connection` header lists, also what was just copied from the
+ * check's answer. So no name neod writes stays listed there. A whole entry goes that holds one: taking out only the name
+ * could leave another one behind.
  */
-const keepCopiedNames = {
+const keepNames = (names: readonly string[]) => ({
 	handler: "headers",
 	request: {
 		replace: {
 			Connection: [
 				{
-					search_regexp: `(?i)[^,]*(${COPIED_HEADERS.join("|")})[^,]*`,
+					search_regexp: `(?i)[^,]*(${names.join("|")})[^,]*`,
 					replace: "",
 				},
 			],
 		},
 	},
-};
+});
+const keepCopiedNames = keepNames(COPIED_HEADERS);
 
 /** The encoder of Caddy's default log: a line about a request keeps the method, the host, the status and what went wrong. */
 const LOG_FILTER = {
@@ -694,6 +705,47 @@ const HTTPS_ORIGIN =
 const TUNNEL_HOST =
 	/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
+/** A name that tells the app who signed in, while the feature that names anybody is off. */
+const CLOSED = {
+	handler: "static_response",
+	status_code: "403",
+	body: "neod does not serve this address right now.",
+};
+
+/**
+ * What a checked public address does before the app. Cloudflare's headers reach the check as Cloudflare set them, but for
+ * the e-mail: the check reads the signed pass alone. Only a 2xx answer goes on, and then everything of Cloudflare's and
+ * of neod's is taken off the request once more and written from the answer. Every other answer, and a listener that is
+ * down or hangs, ends there.
+ */
+function publicCheck(svcAuthSocket: string): Record<string, unknown>[] {
+	return [
+		stripIdentity({ cloudflareAccess: true }),
+		keepNames(PUBLIC_COPIED_HEADERS),
+		{
+			handler: "headers",
+			request: { delete: ["Cf-Access-Authenticated-User-Email"] },
+		},
+		{
+			...svcAuthProxy(svcAuthSocket, {
+				"X-Forwarded-Method": ["{http.request.method}"],
+				"X-Neo-Uri": ["{http.request.uri}"],
+			}),
+			rewrite: { method: "GET", uri: PUBLIC_CHECK_PATH },
+			handle_response: [
+				{
+					match: { status_code: [2] },
+					routes: [
+						{ handle: [{ handler: "vars" }] },
+						{ handle: [stripIdentity()] },
+						...copyFromAnswer(PUBLIC_COPIED_HEADERS),
+					],
+				},
+			],
+		},
+	];
+}
+
 /**
  * The `tunnel` server: loopback only, trusting `Cf-Connecting-Ip` from cloudflared (and nowhere else), every route sets
  * `X-Neo-Listener: tunnel` and the one client address itself (a value the client sent is overwritten), the last route
@@ -702,8 +754,9 @@ const TUNNEL_HOST =
 function tunnelServer(
 	tunnel: CaddyTunnelInput,
 	names: GatewayNames,
-	/** Sign-in to apps is on: the panel's public name is held to https. */
+	/** Sign-in to apps is on: the panel's public name is held to https, and a checked name asks neod. */
 	signIn: boolean,
+	svcAuthSocket: string,
 	sleep?: SleepInput,
 ): Record<string, unknown> {
 	mustBe(
@@ -783,41 +836,63 @@ function tunnelServer(
 				a.host.localeCompare(b.host) ||
 				(a.pathPrefix ?? "~").localeCompare(b.pathPrefix ?? "~"),
 		)
-		.map((r) => ({
-			match: [
+		.map((r) => {
+			const match = [
 				{
 					host: [r.host],
 					...(r.pathPrefix ? { path: [`${r.pathPrefix}*`] } : {}),
 				},
-			],
-			handle: [
-				// the panel's public name is the only one that leads to neod with neod's own page behind it
-				stripIdentity({
-					cloudflareAccess: r.cloudflareAccess === true,
-					toNeod: r.to.kind === "ingress" && r.pathPrefix === null,
-				}),
-				// the panel's public name
-				...(signIn && r.to.kind === "ingress" && r.pathPrefix === null
-					? [HSTS]
-					: []),
-				...(r.to.kind === "upstream"
-					? sleepHandlers(sleep, `public:${r.host}`)
-					: []),
-				r.to.kind === "ingress"
-					? proxy(`127.0.0.1:${tunnel.ingressPort}`)
-					: r.to.kind === "drop"
-						? proxy(`unix/${tunnel.dropSocket}`)
-						: proxy(dial(r.to.upstream), upstreamTransport(r.to.upstream)),
-			],
-			terminal: true,
-		}));
+			];
+			const asked = signIn && r.check !== undefined;
+			if (!signIn && r.check?.tellApp)
+				return { match, handle: [CLOSED], terminal: true };
+			return {
+				match,
+				handle: [
+					...(asked
+						? publicCheck(svcAuthSocket)
+						: // the panel's public name is the only one that leads to neod with neod's own page behind it
+							[
+								stripIdentity({
+									cloudflareAccess: r.cloudflareAccess === true,
+									toNeod: r.to.kind === "ingress" && r.pathPrefix === null,
+								}),
+							]),
+					// the panel's public name
+					...(signIn && r.to.kind === "ingress" && r.pathPrefix === null
+						? [HSTS]
+						: []),
+					// after the check: whoever may not use the app cannot wake it either
+					...(r.to.kind === "upstream"
+						? sleepHandlers(
+								sleep,
+								`public:${r.host}`,
+								asked ? PUBLIC_COPIED_HEADERS : [],
+							)
+						: []),
+					r.to.kind === "ingress"
+						? proxy(`127.0.0.1:${tunnel.ingressPort}`)
+						: r.to.kind === "drop"
+							? proxy(`unix/${tunnel.dropSocket}`)
+							: proxy(dial(r.to.upstream), upstreamTransport(r.to.upstream)),
+				],
+				terminal: true,
+			};
+		});
 	return {
 		listen: [`127.0.0.1:${tunnel.port}`],
 		automatic_https: { disable: true },
 		trusted_proxies: { source: "static", ranges: ["127.0.0.1/32", "::1/128"] },
 		client_ip_headers: ["Cf-Connecting-Ip"],
 		routes: [...routes, ...pageRoutes(TUNNEL_NOT_FOUND, null)],
-		errors: errorRoutes(TUNNEL_UPSTREAM_DOWN, null),
+		errors: errorRoutes(
+			TUNNEL_UPSTREAM_DOWN,
+			null,
+			// a failure of neod's check is not the app's
+			signIn && tunnel.routes.some((r) => r.check !== undefined)
+				? svcAuthSocket
+				: undefined,
+		),
 		...sleepServerLogs(
 			tunnel.routes
 				.filter((r) => sleep?.routes.has(`public:${r.host}`))
@@ -1040,6 +1115,7 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 			input.tunnel,
 			input.names,
 			input.appLogin !== undefined,
+			svcAuthSocket,
 			sleep,
 		);
 	if (sleep)

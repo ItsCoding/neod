@@ -20,6 +20,13 @@ export const COPIED_HEADERS = [
 	"X-Neo-Jwt-Assertion",
 ] as const;
 
+/** At a public address the check also answers Cloudflare's two headers: the app gets them as neod read them. */
+export const PUBLIC_COPIED_HEADERS: readonly string[] = [
+	...COPIED_HEADERS,
+	"Cf-Access-Jwt-Assertion",
+	"Cf-Access-Authenticated-User-Email",
+];
+
 const DROPPED = /[\p{Cc}\u2028\u2029]/gu;
 /** Half of a surrogate pair is no text and cannot be encoded. */
 const HALF_PAIRS = /\p{Cs}/gu;

@@ -1,5 +1,6 @@
 import { AccessPolicy, type RouteOwner, type RouteUpstream } from "@neo/shared";
 import { eq } from "drizzle-orm";
+import { publicName } from "../app-login/public-names.js";
 import type { Db } from "../db/open.js";
 import { publicHostname } from "../db/schema.js";
 import type { CaddyTunnelInput, TunnelRoute } from "../gateway/caddy-config.js";
@@ -93,6 +94,17 @@ function behindAccess(row: typeof publicHostname.$inferSelect): boolean {
 	return policy.success && policy.data.mode === "access" && !!row.accessAppId;
 }
 
+/**
+ * A stack's or a machine's name with a policy behind Access, whether or not Cloudflare has its application yet: with
+ * sign-in to apps neod is asked about each request to it, and refuses where it cannot check.
+ */
+function askedAbout(db: Db, row: typeof publicHostname.$inferSelect) {
+	const policy = AccessPolicy.safeParse(row.access);
+	return policy.success && policy.data.mode === "access"
+		? { check: { tellApp: publicName(db, row.id).tellApp } }
+		: {};
+}
+
 export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 	const rows = d.db
 		.select()
@@ -151,6 +163,7 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 				},
 				pathPrefix: null,
 				...access,
+				...askedAbout(d.db, row),
 			});
 		} else if (row.kind === "machine" && row.machineId) {
 			// The name stores its own target (pinned when it was saved): a web address of the machine plays no part.
@@ -161,6 +174,7 @@ export function tunnelInput(d: TunnelInputDeps): CaddyTunnelInput | null {
 				to: { kind: "upstream", upstream },
 				pathPrefix: null,
 				...access,
+				...askedAbout(d.db, row),
 			});
 		}
 	}

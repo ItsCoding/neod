@@ -249,7 +249,8 @@ type Target =
 	| "tunnel"
 	| "tunnel-panel"
 	| "tunnel-access"
-	| "tunnel-panel-access";
+	| "tunnel-panel-access"
+	| "tunnel-check";
 
 /** Everything that starts `X-Neo-`, the only part of the namespace neod can ever read. */
 const neoNamespace = [
@@ -269,6 +270,8 @@ const survivors: Record<Target, string[]> = {
 	tunnel: benign,
 	"tunnel-panel": [...benign, ...addressSent, ...neoNamespace],
 	"tunnel-access": [...benign, ...cloudflareSets],
+	// neod's check of a public address: of what a visitor can send, Cloudflare's signed pass alone, which neod verifies
+	"tunnel-check": [...benign, "Cf-Access-Jwt-Assertion"],
 	"tunnel-panel-access": [
 		...benign,
 		...addressSent,
@@ -406,6 +409,10 @@ const full: CaddyInput = {
 			}),
 			tunnelUpstream("sleepy.example.net"),
 			{
+				...tunnelUpstream("music.example.net", {}, true),
+				check: { tellApp: true },
+			},
+			{
 				host: "hooks.example.net",
 				to: { kind: "ingress" },
 				pathPrefix: "/hooks/",
@@ -515,6 +522,17 @@ function proxiesOf(config: unknown): Proxy[] {
 						...(h.handle_response ?? []).flatMap((r: Json) => r.routes ?? []),
 					] as Json[])
 						walk(sub.handle ?? [], gone, cookie);
+					// what an answer that lets the request go on takes off it stays off for the handlers after the subrequest
+					// (a route of it with a matcher is a copy from the answer)
+					for (const route of (h.handle_response ?? []).flatMap(
+						(r: Json) => r.routes ?? [],
+					) as Json[]) {
+						if (route.match) continue;
+						for (const step of route.handle ?? []) {
+							gone = [...gone, ...(step.request?.delete ?? [])];
+							cookie = [...cookie, ...(step.request?.replace?.Cookie ?? [])];
+						}
+					}
 				}
 			};
 			walk(outer.handle ?? [], [], []);
@@ -533,6 +551,8 @@ const protectedNames = (input: CaddyInput) =>
 
 function targetOf(proxy: Proxy, access: Set<string>): Target {
 	const tunnel = proxy.server === "tunnel";
+	if (tunnel && proxy.host === "music.example.net")
+		return proxy.dial.startsWith("unix/") ? "tunnel-check" : "tunnel";
 	const panel =
 		proxy.path === null &&
 		proxy.host === (tunnel ? PANEL_PUBLIC : panelHost(names));
@@ -560,7 +580,7 @@ function leaks(config: unknown, access: Set<string>): string[] {
 		const left = leftOfEverything(proxy.removed);
 		const expected = sorted(survivors[target]);
 		const cookie = pairs(caddyReplace(COOKIE_SENT, proxy.cookie));
-		const cookieExpected = target.endsWith("access")
+		const cookieExpected = /access|check/.test(target)
 			? pairs(COOKIE_SENT)
 			: OTHER_COOKIES;
 		return JSON.stringify(left) === JSON.stringify(expected) &&

@@ -20,7 +20,7 @@ import {
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { saveClient, storedClient } from "../app-login/clients.js";
 import type { Context } from "../context.js";
-import { publicHostname, stackExposure } from "../db/schema.js";
+import { appPublic, publicHostname, stackExposure } from "../db/schema.js";
 import { reserveLabel } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
 import { machineUpstreamCheck } from "../machines/web-address.js";
@@ -1789,6 +1789,30 @@ describe("tunnelInput", { timeout: 30_000 }, () => {
 			pending: false,
 			leftover: false,
 			odd: false,
+		});
+		// what neod is asked about: every name with a policy behind Access, also one Cloudflare has no application for yet
+		h.db
+			.insert(appPublic)
+			.values({ hostnameId: "pending.example.test", tellApp: true })
+			.run();
+		const again = tunnelInput({
+			db: h.db,
+			store: h.service.store,
+			ipam,
+			port: 8444,
+			ingressPort: 8091,
+			machineRoute: () => null,
+		});
+		expect(
+			Object.fromEntries(
+				(again?.routes ?? []).map((r) => [r.host.split(".")[0], r.check]),
+			),
+		).toEqual({
+			protected: { tellApp: false },
+			open: undefined,
+			pending: { tellApp: true },
+			leftover: undefined,
+			odd: undefined,
 		});
 	});
 
