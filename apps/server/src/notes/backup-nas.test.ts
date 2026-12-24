@@ -375,6 +375,42 @@ describe("a page that did not answer", () => {
 	});
 });
 
+describe("what a run left in .tmp/", () => {
+	test("unfinished writes are removed; a whole copy of a page the database does not know is set aside", async () => {
+		const w = await backedUp();
+		const whole = read("Page 1.json");
+		const unknown = whole.replaceAll(id(1), id(9));
+		writeFileSync(join(root, ".tmp/bk-half"), whole.slice(0, 20));
+		writeFileSync(join(root, ".tmp/bk-known"), whole);
+		writeFileSync(join(root, ".tmp/bk-unknown"), unknown);
+		bodies.set(id(1), "edited");
+		ask(w, 1);
+		await run(w);
+		expect(files().filter((f) => f.startsWith(".tmp/"))).toEqual([]);
+		const aside = files().filter((f) => f.startsWith(".orphaned/"));
+		expect(aside.map((f) => f.split("/").at(-1))).toEqual(["bk-unknown"]);
+		expect(read(aside[0] as string)).toBe(unknown);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
+	test("one whose call is still out is left alone", async () => {
+		nodes = [page(1), page(2)];
+		const w = await backedUp();
+		bodies.set(id(1), "edited");
+		share.fault = (call) =>
+			call.op === "rename" && call.to === join(root, "Page 1.json")
+				? never()
+				: undefined;
+		ask(w, 1);
+		await run(w);
+		bodies.set(id(2), "edited");
+		ask(w, 2);
+		await run(w);
+		expect(read("Page 2.json")).toContain("edited");
+		expect(files().filter((f) => f.startsWith(".tmp/bk-"))).toHaveLength(1);
+	});
+});
+
 describe("a write that lands after its run ended", () => {
 	const firstWrite = async () => {
 		nodes = [page(1), page(2)];

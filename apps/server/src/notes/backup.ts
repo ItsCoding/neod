@@ -9,7 +9,7 @@ import {
 	rmdir,
 	unlink,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { NotesBackupStatus } from "@neo/shared";
 import {
 	attachmentIdsOf,
@@ -501,6 +501,8 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			TMP_DIR,
 			`bk-${randomBytes(10).toString("hex")}`,
 		);
+		// held with the page while a call on it is out, so that `keepParked` leaves it alone
+		calls.also(basename(tmp));
 		let handle: Awaited<ReturnType<typeof open>> | null = null;
 		try {
 			handle = await ioOpen(open(tmp, "wx", 0o600), tmp);
@@ -607,24 +609,36 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	}
 
 	/**
-	 * A page file that a run left in `.tmp/` while moving it (the run ended, or a call did not answer) is set aside in
-	 * `.orphaned/`: kept, never deleted, and not left where nobody looks.
+	 * What a run left in `.tmp/` (it ended, or a call did not answer). A page file that was being moved (`mv-`) is set aside
+	 * in `.orphaned/`: kept and not left where nobody looks. A write that never got into place (`bk-`) is removed, as the copy
+	 * it was to replace is still there; only a whole copy of a page this database does not know is set aside too.
 	 */
 	async function keepParked(root: string, stamp: string) {
 		calls.workOn([]);
 		const names = await io(readdir(joinInside(root, TMP_DIR)));
 		for (const name of names) {
-			if (!name.startsWith("mv-") || calls.holds([name])) continue;
+			if (!/^(mv|bk)-/.test(name) || calls.holds([name])) continue;
 			calls.workOn([name]);
+			const file = joinInside(root, TMP_DIR, name);
 			try {
+				if (name.startsWith("bk-")) {
+					const bytes = await readBounded(file);
+					const parsed = bytes === null ? null : parseBackup(bytes);
+					if (
+						!parsed?.ok ||
+						deps.tree.get(parsed.file.id) !== null ||
+						deps.deleted?.has(parsed.file.id)
+					) {
+						await io(unlink(file));
+						continue;
+					}
+				}
 				const aside = await io(ensureDirChain(root, [ORPHANED, stamp]));
-				await io(
-					rename(joinInside(root, TMP_DIR, name), joinInside(aside, name)),
-				);
+				await io(rename(file, joinInside(aside, name)));
 			} catch (error) {
 				if (error instanceof Unanswered) throw error;
-				// one file that cannot be moved must not stop the backup of every page
-				deps.onError?.("a moved note file could not be set aside", error);
+				// one file that cannot be dealt with must not stop the backup of every page
+				deps.onError?.("a file left in .tmp could not be cleared", error);
 			}
 		}
 	}
