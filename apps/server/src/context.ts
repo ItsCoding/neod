@@ -47,6 +47,7 @@ import type { DriveHealthService } from "./disk/health/service.js";
 import type { DiskOwners } from "./disk/owners.js";
 import type { DiskService } from "./disk/service.js";
 import type { DiskStore } from "./disk/store.js";
+import type { DiskUseService } from "./diskuse/service.js";
 import type { DnsDeps, DnsService } from "./dns/service.js";
 import type { ImageProjectService } from "./docker/image-projects/service.js";
 import type { DockerServices } from "./docker/services.js";
@@ -298,6 +299,8 @@ export interface AppServices {
 	disk?: DiskParts;
 	/** The health of the drives of every box (`disk.health`). */
 	driveHealth?: DriveHealthService;
+	/** Who reads and writes how much (Activity > Disk use): what was counted. */
+	diskUse?: DiskUseService;
 	/** neo Drop: the history, the devices, the uploads and the Drop folder. Always present in the app; tests may leave it out. */
 	drop?: DropParts;
 	/** TV versions for Jellyfin stacks: the scan, the queue and the moves; present with Docker. */

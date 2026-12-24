@@ -3362,6 +3362,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		processOverview,
 		disk: disk.parts,
 		driveHealth,
+		diskUse: diskUse.service,
 		drop,
 		media: deps.services?.media ?? mediaWiring?.service,
 		netflows: netflowsService,

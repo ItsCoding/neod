@@ -22,8 +22,11 @@ import { ActivityStore } from "../activity/store.js";
 import { createApp } from "../app.js";
 import { type Auth, createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
+import { hostZone } from "../backups/time.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { diskAppDay } from "../db/schema.js";
+import { dayKey, shiftDay } from "../diskuse/days.js";
 import type { Timers } from "../metrics/service.js";
 
 const ORIGIN = "https://neo.test";
@@ -108,7 +111,7 @@ async function setup(
 		pending.shift()?.callback();
 		await new Promise((resolve) => setImmediate(resolve));
 	}
-	return { app, service, events, tick, state, auth };
+	return { app, service, events, tick, state, auth, db };
 }
 
 async function signIn(app: FastifyInstance, auth: Auth): Promise<string> {
@@ -587,5 +590,61 @@ describe("activity.hardware", () => {
 			if (!frame.error) frame = (await socket.next()) as typeof frame;
 			expect(frame.error?.data.neoCode).toBe("NOT_FOUND");
 		});
+	});
+});
+
+describe("disk use", () => {
+	const input = { box: "local", range: "today" };
+
+	test("answers with the counted rows of the box, per range", async () => {
+		const h = await setup();
+		for (const [daysAgo, written] of [
+			[0, 2e9],
+			[3, 5e9],
+		] as const)
+			h.db
+				.insert(diskAppDay)
+				.values({
+					box: "local",
+					day: shiftDay(dayKey(T0, hostZone()), -daysAgo),
+					appKind: "machine",
+					app: "build-vm",
+					part: "",
+					readBytes: 1e9,
+					writeBytes: written,
+				})
+				.run();
+		const cookie = await signIn(h.app, h.auth);
+		const today = await query(h.app, cookie, "activity.diskUse", input);
+		expect(today.statusCode).toBe(200);
+		expect(today.json().result.data).toMatchObject({
+			box: "local",
+			range: "today",
+			at: T0,
+			firstDayOnly: false,
+			away: null,
+			writtenBytes: 2e9,
+			rows: [{ id: "machine:build-vm", name: "build-vm", writtenBytes: 2e9 }],
+		});
+		const week = await query(h.app, cookie, "activity.diskUse", {
+			box: "local",
+			range: "7",
+		});
+		expect(week.json().result.data.writtenBytes).toBe(7e9);
+	});
+
+	test("needs a session, the feature, a box that is there and a range it knows", async () => {
+		const h = await setup();
+		const cookie = await signIn(h.app, h.auth);
+		const status = async (as: string | undefined, value: unknown) =>
+			(await query(h.app, as, "activity.diskUse", value)).statusCode;
+		expect(await status(undefined, input)).toBe(401);
+		expect(await status(cookie, { ...input, box: "box-0000dead" })).toBe(404);
+		expect(await status(cookie, { ...input, range: "365" })).toBe(400);
+		const off = await setup(["home"]);
+		const other = await signIn(off.app, off.auth);
+		expect(
+			(await query(off.app, other, "activity.diskUse", input)).statusCode,
+		).toBe(404);
 	});
 });

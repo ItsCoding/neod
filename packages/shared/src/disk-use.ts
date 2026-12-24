@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BoxColor } from "./colors.js";
 import { BoxId } from "./ids.js";
 
 // Who reads and writes how much (Activity > Disk use), and the raw counters it is counted from. Both boxes are read by the same
@@ -135,9 +136,6 @@ export const DISK_USE_RANGE_DAYS: Record<DiskUseRange, number> = {
 export const DiskUseInput = z.strictObject({ box: BoxId, range: DiskUseRange });
 export type DiskUseInput = z.infer<typeof DiskUseInput>;
 
-export const DiskUseNoticeInput = z.strictObject({ enabled: z.boolean() });
-export type DiskUseNoticeInput = z.infer<typeof DiskUseNoticeInput>;
-
 /** A box that cannot be asked now: its numbers are the stored ones. */
 export const BoxAway = z.strictObject({
 	/** `updating`: it runs another release than this server. */
@@ -147,15 +145,17 @@ export const BoxAway = z.strictObject({
 });
 export type BoxAway = z.infer<typeof BoxAway>;
 
-/** What a row opens to: a program of an app on this box, a container of a stack on a box, or the rest of the app. */
+/** A row or part that read and wrote less than this is folded into one line with the others like it. */
+export const DISK_USE_SMALL_BYTES = 1e8;
+export const DISK_USE_ROWS_MAX = 500;
+export const DISK_USE_PARTS_MAX = 100;
+export const DISK_USE_SMALL_NAMES_MAX = 50;
+
+/** What a row opens to: a container of a stack, a unit of neod, or the smaller ones of either together. */
 export const DiskUsePart = z.strictObject({
 	name: z.string().max(200),
-	/** Under the name ("database", "smaller and ended programs"). */
-	detail: z.string().max(200).nullable(),
 	readBytes: Count,
 	writtenBytes: Count,
-	/** False: an estimate, shown as "about ...". */
-	exact: z.boolean(),
 });
 export type DiskUsePart = z.infer<typeof DiskUsePart>;
 
@@ -167,9 +167,20 @@ export const DiskUseRow = z.strictObject({
 	name: z.string().max(200),
 	readBytes: Count,
 	writtenBytes: Count,
-	parts: z.array(DiskUsePart).max(100),
+	/** Of a stack and of neod; empty otherwise. */
+	parts: z.array(DiskUsePart).max(DISK_USE_PARTS_MAX),
 });
 export type DiskUseRow = z.infer<typeof DiskUseRow>;
+
+/** The rows that are not listed one by one. */
+export const DiskUseSmall = z.strictObject({
+	count: Count,
+	readBytes: Count,
+	writtenBytes: Count,
+	/** Of the ones that wrote the most. */
+	names: z.array(z.string().max(200)).max(DISK_USE_SMALL_NAMES_MAX),
+});
+export type DiskUseSmall = z.infer<typeof DiskUseSmall>;
 
 /**
  * The name neod gives a drive in addresses, Home items and rows: 16 hex digits of the hash of box and drive id, so that no serial
@@ -193,27 +204,22 @@ export const DiskUseView = z.strictObject({
 	at: Count,
 	/** When neod began to count this box (epoch ms); null: nothing is counted yet. */
 	since: Count.nullable(),
-	/** Nothing older than today is stored: all three ranges show the same, and a banner says so with `since`. */
+	/** Nothing older than today is stored: all three ranges show the same. */
 	firstDayOnly: z.boolean(),
 	away: BoxAway.nullable(),
-	/** Any order. They add up to the totals; a row's share is its `writtenBytes` of the total. */
-	rows: z.array(DiskUseRow).max(2000),
+	/** Every computer neod counts, this one first: with more than one, the page has a switch. */
+	boxes: z.array(
+		z.strictObject({
+			box: BoxId,
+			name: z.string().max(253),
+			color: BoxColor.nullable(),
+		}),
+	),
+	/** Any order. With `small` they add up to the totals; a row's share is its `writtenBytes` of the total. */
+	rows: z.array(DiskUseRow).max(DISK_USE_ROWS_MAX),
+	small: DiskUseSmall.nullable(),
 	readBytes: Count,
 	writtenBytes: Count,
 	drives: z.array(DiskUseDrive).max(64),
-	/** The switch "Tell me when an app writes far more than usual", and what it has found today on this box. */
-	notice: z.strictObject({
-		enabled: z.boolean(),
-		unusual: z
-			.array(
-				z.strictObject({
-					rowId: z.string().min(1).max(300),
-					name: z.string().max(200),
-					todayBytes: Count,
-					usualBytes: Count,
-				}),
-			)
-			.max(200),
-	}),
 });
 export type DiskUseView = z.infer<typeof DiskUseView>;

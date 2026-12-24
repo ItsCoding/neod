@@ -663,6 +663,11 @@ export class DiskUseService implements DriveCounts {
 		return [...out.values()];
 	}
 
+	/** The oldest day with written app rows of a box. */
+	firstDay(id: string): DiskDayKey | null {
+		return this.store.firstAppDay(id);
+	}
+
 	/**
 	 * Since when a box is counted, when its last reading was (its last good answer), and whether nothing older than today is
 	 * stored.

@@ -217,6 +217,18 @@ export class DiskUseStore {
 		);
 	}
 
+	/** The oldest day with app rows of a box; null when there is none. */
+	firstAppDay(box: string): DiskDayKey | null {
+		const row = this.db
+			.select({ day: diskAppDay.day })
+			.from(diskAppDay)
+			.where(eq(diskAppDay.box, box))
+			.orderBy(diskAppDay.day)
+			.limit(1)
+			.get();
+		return row?.day ?? null;
+	}
+
 	/** Whether anything of a box is stored for a day before `day`. */
 	hasBefore(box: string, day: DiskDayKey): boolean {
 		return [
