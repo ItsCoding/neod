@@ -66,6 +66,8 @@ vi.mock("@/features/machines/detail/TerminalAccessCard", () => ({
 const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
 	features: { list: { query: vi.fn() } },
+	// the VM page's colour card reads the boxes
+	boxes: { list: { query: vi.fn() }, watch: { subscribe: vi.fn() } },
 	host: { info: { query: vi.fn() } },
 	jobs: { watch: { subscribe: vi.fn() }, logTail: { subscribe: vi.fn() } },
 	maintenance: {
@@ -335,6 +337,8 @@ beforeEach(() => {
 	);
 	api.autoUpdate.markSeen.mutate.mockResolvedValue({ ok: true });
 	api.stacks.revisions.query.mockResolvedValue([]);
+	api.boxes.list.query.mockResolvedValue([]);
+	api.boxes.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
 	api.jobs.watch.subscribe.mockReturnValue({ unsubscribe: () => {} });
 	api.jobs.logTail.subscribe.mockReturnValue({ unsubscribe: () => {} });
 });
