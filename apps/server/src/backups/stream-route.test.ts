@@ -428,7 +428,7 @@ describe("layers a backup left behind", () => {
 			id: `vm-backup-layer-unread:${STRAY}`,
 			level: "warn",
 			title: "A backup layer is kept: neod cannot read all disk files",
-			detail: `neod cannot follow the disk files of own-box, other box to their end, so it cannot tell whether ${STRAY} is in use, and keeps it. Do not delete it. neod looks again every hour; a disk file outside its VM pool can be read when it lies in a libvirt storage pool`,
+			detail: `neod cannot follow the disk files of own-box, other box to their end, so it cannot tell whether ${STRAY} is in use, and keeps it. Do not delete it. neod looks again every hour. If something you made while that backup ran is missing, shut down the machine whose disk the file name starts with, so that its disk changes no further, and get help before you do anything with the file`,
 			href: "/backups",
 		});
 		expect(items()).not.toContain(`vm-backup-layer-kept:${STRAY}`);

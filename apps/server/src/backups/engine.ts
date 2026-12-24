@@ -578,7 +578,7 @@ export class BackupService {
 				level: "warn" as const,
 				title: `A backup layer is kept${this.onWhere(box)}: neod cannot read all disk files`,
 				detail:
-					`neod cannot follow the disk files of ${machines.join(", ").slice(0, 300)}${this.onWhere(box)} to their end, so it cannot tell whether ${volume} is in use, and keeps it. Do not delete it. neod looks again every hour; a disk file outside its VM pool can be read when it lies in a libvirt storage pool`.slice(
+					`neod cannot follow the disk files of ${machines.join(", ").slice(0, 300)}${this.onWhere(box)} to their end, so it cannot tell whether ${volume} is in use, and keeps it. Do not delete it. neod looks again every hour. If something you made while that backup ran is missing, shut down the machine whose disk the file name starts with, so that its disk changes no further, and get help before you do anything with the file`.slice(
 						0,
 						1000,
 					),
