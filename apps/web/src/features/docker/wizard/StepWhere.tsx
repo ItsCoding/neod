@@ -142,8 +142,10 @@ export function StepWhere({
 			</div>
 			<div className="bx-where" role="radiogroup" aria-label="Box">
 				{cards.map(({ id, box, figures, verdict }) => {
-					const takes = verdict.state !== "away";
 					const small = verdict.title === "Too small.";
+					// a box that is away, or does not take the file, cannot be picked; a too small one can, and says why
+					const takes =
+						verdict.state !== "away" && (verdict.state !== "refused" || small);
 					const free = figures ? figures.memoryFreeMiB * MIB : 0;
 					const total = figures ? figures.memoryTotalMiB * MIB : 0;
 					return (

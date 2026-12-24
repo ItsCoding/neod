@@ -232,7 +232,7 @@ describe("NewStackWizard with a second box", () => {
 		expect(cardText("box-2")).toContain("Wake it first, or pick neo-host.");
 	});
 
-	it("holds Continue back for a file the box does not take", async () => {
+	it("does not offer a box for a file it does not take", async () => {
 		mocks.validate.mockImplementation(async (input: { box?: string }) =>
 			input.box
 				? composeCheck({
@@ -256,14 +256,8 @@ describe("NewStackWizard with a second box", () => {
 				"Not possible here. On box-2, a stack can only use its own folder.",
 			),
 		);
-		await user.click(card("box-2"));
-		await next(user);
-		expect(
-			screen.getByText(/its own folder\. Pick another box first\./),
-		).toBeTruthy();
-		expect(screen.getByText("Step 2 of 6")).toBeTruthy();
-		// this server takes it, so the pick can be changed back and the wizard goes on
-		await user.click(card("neo-host"));
+		// as for a box that is offline, it cannot be picked
+		expect(card("box-2").hasAttribute("disabled")).toBe(true);
 		await next(user);
 		expect(await screen.findByText("Step 3 of 6")).toBeTruthy();
 	});
