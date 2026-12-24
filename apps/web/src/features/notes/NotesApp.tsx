@@ -145,7 +145,9 @@ function NotesShell({
 		noteId: string;
 		versionId: string | null;
 	} | null>(() =>
-		historyHere ? { noteId: historyHere, versionId: null } : null,
+		historyHere && historyHere === noteId
+			? { noteId: historyHere, versionId: null }
+			: null,
 	);
 	const [pageNow, setPageNow] = useState<PageNow | null>(null);
 	const readOnly = useAccess()?.levels?.notes === "view";
@@ -175,6 +177,7 @@ function NotesShell({
 
 	useEffect(() => {
 		if (noteId !== madeHere) madeHere = null;
+		if (noteId !== historyHere) historyHere = null;
 	}, [noteId]);
 
 	// The last page of this browser comes back on its own, once the tree is there (not over a deep link or a choice).
@@ -215,11 +218,15 @@ function NotesShell({
 		selected?.kind === "page" && history?.noteId === selected.id
 			? selected
 			: undefined;
+	// Only when the open page changes: a history may be asked for just before its page is opened.
+	const lastSelected = useRef(selectedId);
 	useEffect(() => {
-		if (!history || !selectedId) return;
-		historyHere = null;
-		if (history.noteId !== selectedId) setHistory(null);
-	}, [history, selectedId]);
+		if (lastSelected.current === selectedId) return;
+		lastSelected.current = selectedId;
+		setHistory((current) =>
+			current && current.noteId !== selectedId ? null : current,
+		);
+	}, [selectedId]);
 	const shownPage = livePage ?? historyNote;
 	const versionShown =
 		historyNote !== undefined && (narrow || history?.versionId != null);

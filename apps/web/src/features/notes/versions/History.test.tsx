@@ -2,6 +2,7 @@ import type { NoteVersionContent } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
@@ -411,6 +412,44 @@ describe("a page in the trash", () => {
 		await userEvent.click(
 			screen.getByRole("button", { name: "Version history of Spring plan" }),
 		);
+		expect(await screen.findByRole("region", { name: "History" })).toBeTruthy();
+	});
+
+	it("is reached from the trash also when the address mounts the app again", async () => {
+		api = new FakeNotesApi(trashed());
+		api.versionRows = rows();
+		client = new QueryClient({
+			defaultOptions: { queries: { retry: false, gcTime: 0 } },
+		});
+		// As in the app: `/notes` and `/notes/<id>` are two routes, and another page was open before.
+		const Routed = () => {
+			const [route, setRoute] = useState<string | null>(null);
+			return (
+				<NotesApp
+					api={api}
+					key={route ?? "list"}
+					noteId={route ?? undefined}
+					now={() => NOW}
+					// The address changes a moment after the app asked for it.
+					onOpenNote={(next) => setTimeout(() => setRoute(next), 20)}
+				/>
+			);
+		};
+		render(
+			<QueryClientProvider client={client}>
+				<ToastProvider>
+					<Routed />
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		await userEvent.click(
+			await screen.findByRole("button", { name: /^Trash/ }),
+		);
+		await userEvent.click(
+			screen.getByRole("button", { name: "Version history of Spring plan" }),
+		);
+		// Past the change of the address.
+		await act(() => new Promise((done) => setTimeout(done, 100)));
 		expect(await screen.findByRole("region", { name: "History" })).toBeTruthy();
 	});
 
