@@ -115,6 +115,7 @@ describe("a failed build of the unlock environment in the lockout check (E9)", (
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain("an authorized ssh key");
 		expect(problems[0]).toContain("sudo neo-preboot refresh --now");
+		expect(problems[0]).not.toContain("outdated");
 	});
 });
 
@@ -141,6 +142,9 @@ describe("an image that is only outdated in the lockout check (E9)", () => {
 		)();
 		expect(problems).toHaveLength(1);
 		expect(problems[0]).toContain("not rebuilt (an authorized ssh key)");
+		expect(problems[0]).toContain(
+			"The image that boots next is outdated and may still hold what was taken away (such as a removed ssh key)",
+		);
 	});
 
 	test("without one, it says outdated, not incomplete", async () => {

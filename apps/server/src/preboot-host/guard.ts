@@ -21,6 +21,9 @@ export const REBOOT_INCOMPLETE =
 /** A build failed, or has to happen (a rollback): the kept image would still unlock, but it may not match this system. */
 const rebootBuildFailed = (why: string) =>
 	`The unlock environment is not rebuilt (${why}), so a reboot is held back. If something failed, repair it, then run sudo neo-preboot refresh --now`;
+/** Said with a failed build when the image of the next boot is outdated too: a power cut boots it, and no guard stops that. */
+export const OUTDATED_IMAGE_WARNING =
+	"The image that boots next is outdated and may still hold what was taken away (such as a removed ssh key)";
 export const REBOOT_OUTDATED =
 	"The unlock environment is outdated: it was not rebuilt after its inputs changed and may still hold what was taken away (such as a removed ssh key), so a reboot is held back. Run sudo neo-preboot refresh --now";
 /** How `neo-preboot check` begins its reason for an image that a refresh could not replace (`stale_problem` in install/preboot/neo-preboot). */
@@ -45,8 +48,9 @@ function unlockBlocker(
 	const outdated = pinnedImageOnlyOutdated(pinned, checks);
 	if (!outdated && !pinnedImageOk(pinned, checks)) return REBOOT_INCOMPLETE;
 	const failed = unlockBuildFailure(checks);
-	if (failed !== null) return rebootBuildFailed(failed);
-	return outdated ? REBOOT_OUTDATED : null;
+	if (failed === null) return outdated ? REBOOT_OUTDATED : null;
+	const why = rebootBuildFailed(failed);
+	return outdated ? `${why}. ${OUTDATED_IMAGE_WARNING}` : why;
 }
 export const REBOOT_SPLIT =
 	"The split of the boot partition is not finished: rebooting now could leave the host unable to start. Run sudo neo-preboot inplace finish";

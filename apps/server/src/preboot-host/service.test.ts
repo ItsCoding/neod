@@ -545,6 +545,7 @@ describe("a failed build of the unlock environment on Home (E9)", () => {
 		});
 		expect(items[0]?.detail).toContain("an authorized ssh key");
 		expect(items[0]?.detail).toContain("sudo neo-preboot refresh --now");
+		expect(items[0]?.detail).not.toContain("outdated");
 	});
 
 	test("with the pinned image incomplete too, one item: the incomplete one", () => {
@@ -566,7 +567,10 @@ describe("an image that is only outdated on Home (E9)", () => {
 			}),
 		);
 		expect(items.map((i) => i.id)).toEqual(["preboot-build-failed"]);
-		expect(items[0]?.detail).toContain("an authorized ssh key");
+		// right after the reason, where the 500-character cut cannot drop it
+		expect(items[0]?.detail).toContain(
+			"Reason: an authorized ssh key. The image that boots next is outdated and may still hold what was taken away (such as a removed ssh key). A reboot is held back",
+		);
 	});
 
 	test("without one, it says outdated, not incomplete", () => {

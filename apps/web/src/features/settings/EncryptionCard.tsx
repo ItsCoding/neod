@@ -201,7 +201,9 @@ export function EncryptionCard() {
 	const panel = gateway.data?.panelUrl ?? null;
 	// an image that is only outdated is not "incomplete": the failed build (its cause) is said, or else that it is outdated
 	const pinnedOutdated =
-		s.pinnedKernel !== null && s.outdatedKernels.includes(s.pinnedKernel);
+		// `?.`: an older server (a tab left open over a rollback) does not send the list
+		s.pinnedKernel !== null &&
+		s.outdatedKernels?.includes(s.pinnedKernel) === true;
 	const incomplete =
 		s.broken === null &&
 		!pinnedOutdated &&
@@ -286,9 +288,12 @@ export function EncryptionCard() {
 							kind="error"
 							title="The unlock environment is not rebuilt: do not reboot"
 						>
-							Reason: {buildFailed}. A reboot is held back until every image is
-							built and passes its check. If something failed, repair it, then
-							press Rebuild now.
+							Reason: {buildFailed}.{" "}
+							{pinnedOutdated
+								? "The image that boots next is outdated and may still hold what was taken away (such as a removed ssh key). "
+								: null}
+							A reboot is held back until every image is built and passes its
+							check. If something failed, repair it, then press Rebuild now.
 						</Banner>
 					) : null}
 					{outdated ? (
@@ -356,7 +361,7 @@ export function EncryptionCard() {
 											built {formatDateTime(c.builtAt)}
 											{c.ok
 												? ""
-												: `, ${s.outdatedKernels.includes(c.kernel) ? "" : "missing: "}${c.missing.join("; ") || "something"}`}
+												: `, ${s.outdatedKernels?.includes(c.kernel) ? "" : "missing: "}${c.missing.join("; ") || "something"}`}
 										</span>
 									</li>
 								))

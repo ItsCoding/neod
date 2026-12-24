@@ -333,8 +333,10 @@ describe("an image that is only outdated (E9)", () => {
 	// check.json as part E9 of the proof left it, the ssh keys taken away
 	const KERNEL = "6.12.122+deb13-amd64";
 	const E9_CHECK = `[{"kernel":"6.12.122+deb13-amd64","ok":false,"missing":["not rebuilt since its inputs changed: it may still hold what was taken away ?a removed ssh key?"],"builtAt":1798116112000},{"kernel":"unlock-build","ok":false,"missing":["an authorized ssh key"],"builtAt":1798116686000}]`;
-	const expected =
+	const notRebuilt =
 		"The unlock environment is not rebuilt (an authorized ssh key), so a reboot is held back. If something failed, repair it, then run sudo neo-preboot refresh --now";
+	// a power cut boots the outdated image whatever the button says: the removed key must not go unsaid
+	const expected = `${notRebuilt}. The image that boots next is outdated and may still hold what was taken away (such as a removed ssh key)`;
 	const fromStatus = (
 		pinnedKernel: string | null,
 		initramfs: ReturnType<typeof verdict>[],
@@ -404,7 +406,7 @@ describe("an image that is only outdated (E9)", () => {
 								? expected.replace("an authorized ssh key", "why")
 								: REBOOT_OUTDATED;
 						else if (known && name === "ok")
-							want = expected.replace("an authorized ssh key", "why");
+							want = notRebuilt.replace("an authorized ssh key", "why");
 						else want = REBOOT_INCOMPLETE;
 					}
 					const label = `${pinned} / ${name} / ${JSON.stringify(build)}`;

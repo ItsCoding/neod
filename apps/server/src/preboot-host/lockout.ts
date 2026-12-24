@@ -3,7 +3,7 @@ import {
 	pinnedImageOk,
 	unlockBuildFailure,
 } from "@neo/shared";
-import { pinnedImageOnlyOutdated } from "./guard.js";
+import { OUTDATED_IMAGE_WARNING, pinnedImageOnlyOutdated } from "./guard.js";
 import type { PrebootHost } from "./service.js";
 
 // The lockout check of a preboot host (statelock/lockout.ts shows the same Home item). The bind lock's questions are about sshd and the
@@ -30,7 +30,7 @@ export function prebootLockoutCheck(
 			const failed = unlockBuildFailure(s.initramfs);
 			if (failed !== null)
 				problems.push(
-					`the unlock environment is not rebuilt (${failed}), so the image in use may not match this system: run sudo neo-preboot refresh --now`,
+					`the unlock environment is not rebuilt (${failed}), so the image in use may not match this system: run sudo neo-preboot refresh --now${outdated ? `. ${OUTDATED_IMAGE_WARNING}` : ""}`,
 				);
 			else if (outdated)
 				problems.push(

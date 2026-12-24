@@ -6,7 +6,7 @@ import {
 	UNREADABLE_FILE_REMEDY,
 	unlockBuildFailure,
 } from "@neo/shared";
-import { pinnedImageOnlyOutdated } from "./guard.js";
+import { OUTDATED_IMAGE_WARNING, pinnedImageOnlyOutdated } from "./guard.js";
 
 // Home's items for preboot disk encryption. They come from the last `preboot.status` answer of the helper (the PrebootHost service reads
 // it every minute), so this is a plain function of that answer. The levels are warn and error only (the Home schema has no "info"):
@@ -163,7 +163,7 @@ export function prebootAttention(
 			level: "error",
 			title: "The unlock environment is not rebuilt: do not reboot",
 			detail:
-				`Reason: ${failed}. A reboot is held back until every image is built and passes its check. If something failed, repair it, then press Rebuild now on the Encryption card or run sudo neo-preboot refresh --now.`.slice(
+				`Reason: ${failed}. ${outdated ? `${OUTDATED_IMAGE_WARNING}. ` : ""}A reboot is held back until every image is built and passes its check. If something failed, repair it, then press Rebuild now on the Encryption card or run sudo neo-preboot refresh --now.`.slice(
 					0,
 					500,
 				),

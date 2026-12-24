@@ -388,6 +388,7 @@ describe("EncryptionCard", () => {
 			),
 		).toBeTruthy();
 		expect(screen.getByText(/an authorized ssh key/)).toBeTruthy();
+		expect(screen.queryByText(/is outdated/)).toBeNull();
 		const list = screen.getByRole("list", {
 			name: "Unlock environment per kernel",
 		});
@@ -537,7 +538,11 @@ describe("EncryptionCard: an image that is only outdated (E9)", () => {
 		answer(e9(), [KERNEL]);
 		mount();
 		expect(await screen.findByText(NOT_REBUILT)).toBeTruthy();
-		expect(screen.getByText(/Reason: an authorized ssh key/)).toBeTruthy();
+		expect(
+			screen.getByText(/Reason: an authorized ssh key/).textContent,
+		).toContain(
+			"Reason: an authorized ssh key. The image that boots next is outdated and may still hold what was taken away (such as a removed ssh key). A reboot is held back",
+		);
 		expect(screen.queryByText(INCOMPLETE)).toBeNull();
 		expect(screen.queryByText(OUTDATED)).toBeNull();
 		expect(list().textContent).toContain(
@@ -556,6 +561,16 @@ describe("EncryptionCard: an image that is only outdated (E9)", () => {
 		expect(screen.queryByText(INCOMPLETE)).toBeNull();
 		expect(screen.queryByText(NOT_REBUILT)).toBeNull();
 		expect(screen.queryByText(/need a keyboard/)).toBeNull();
+	});
+
+	it("an answer of an older server, without outdatedKernels, still renders", async () => {
+		api.encryption.status.query.mockResolvedValue({
+			...status({ initramfs: e9(), pinnedKernel: KERNEL }),
+			outdatedKernels: undefined,
+		});
+		mount();
+		expect(await screen.findByText(INCOMPLETE)).toBeTruthy();
+		expect(list().textContent).toContain("missing:");
 	});
 
 	it("with any other part missing it stays incomplete", async () => {
