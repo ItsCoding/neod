@@ -46,13 +46,17 @@ the arrow keys in the Dock). The apps scroll too only when they alone do not fit
 
 ### Where the keyboard is
 
-After anything you do with the mouse, the keyboard is in the window that looks focused, where you were last typing in it:
-after a press on a title bar, a desktop's number, a drop, a move to another desktop, a layout, *All desktops*, closing or
-minimising. It goes there when you let the button go. Text you select outside the windows (in a message, for example)
-stays selected and can be copied; the next key you type goes to the window. The keyboard stays elsewhere where you put it:
-in an open menu, search or drawer, in a field beside the windows, on a desktop icon, inside an embedded web app. If you use
-the keys, it stays on the Dock or the menu you are using, and a title-bar button you were on has it again when you come
-back from another desktop or from *All desktops*.
+When you let the mouse button go, the keyboard is in the window that looks focused, where you were last typing in it: after
+a press on a title bar, an edge or a shared border, a desktop's number, a drop, a move to another desktop, a layout, *All
+desktops*, closing or minimising. A click on the desktop itself leaves no window focused.
+
+- **Text you select outside the windows** (in a message, for example) stays selected, and the keyboard stays with it: keys
+  you type then do not go to the window. Once you copy the text, or click anything else, the window has the keyboard again.
+- **It stays where you put it** in an open menu, search or drawer, in a field beside the windows and on a desktop icon.
+- **Embedded web apps**: a click inside one gives it the keyboard, but does not bring its window forward; another window may
+  still look focused. A click outside it puts the keyboard back into the window that looks focused.
+- **If you use the keys**, it stays on the Dock or the menu you are using, and a title-bar button you were on has it again
+  when you come back from another desktop or from *All desktops*.
 
 ### Keys and known limits
 
