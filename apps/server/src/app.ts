@@ -1737,13 +1737,25 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		// Docker's networks are read before the first apply, so an app route that collides with one is never served. A Docker that
 		// does not answer is not waited for: the check then knows this server's interfaces (Docker's bridges are among them), and
 		// the gateway's later re-checks read the networks again.
-		await waitAMoment(
-			async () => appTargets?.refresh(),
-			failed("app target check failed"),
-		);
+		let answered = false;
+		const reading = (async () => {
+			await appTargets?.refresh();
+			answered = true;
+		})();
+		await waitAMoment(() => reading, failed("app target check failed"));
+		const late = !answered;
 		// An app route without an app (a crash between the two writes) is removed before the first configuration.
 		await desktopApps?.sweepOrphans().catch(() => undefined);
 		await gateway?.start();
+		// Networks read too late for the first configuration: the app routes are judged again with what was found.
+		if (late)
+			void reading
+				.then(
+					() => gateway?.recheckApps(),
+					// told above, by the wait
+					() => undefined,
+				)
+				.catch(failed("app target check failed"));
 	});
 	app.addHook("onClose", async () => gateway?.stop());
 	// The private DNS of the gateway: dnsmasq on the Tailscale address (and later the LAN address).

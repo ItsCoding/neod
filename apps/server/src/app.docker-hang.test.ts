@@ -14,6 +14,7 @@ import { createAuth } from "./auth/sessions.js";
 import { runMigrations } from "./db/migrate.js";
 import { type Db, openDb } from "./db/open.js";
 import { job, setting, stack, stackRevision } from "./db/schema.js";
+import { Gateway } from "./gateway/service.js";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -193,6 +194,29 @@ describe("neod while Docker does not answer", () => {
 		await vi.advanceTimersByTimeAsync(61_000);
 
 		expect(removed).toEqual(["remove"]);
+	}, 60_000);
+
+	test("app routes are judged again when the networks are read after the gateway started", async () => {
+		const server = await usedServer();
+		const judged = vi.spyOn(Gateway.prototype, "recheckApps");
+		cleanup.push(() => judged.mockRestore());
+		let answer = () => {};
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		everyCall(server.host, async (real, args) => {
+			await answered;
+			return real(...args);
+		});
+		const app = await server.start();
+		await app.ready();
+		expect(judged).not.toHaveBeenCalled();
+
+		answer();
+
+		await vi.waitFor(() => expect(judged).toHaveBeenCalled(), {
+			timeout: 10_000,
+		});
 	}, 60_000);
 
 	test("no call it makes by itself is left to fail unheard", async () => {
