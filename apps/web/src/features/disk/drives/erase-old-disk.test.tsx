@@ -108,7 +108,7 @@ const move = (over: Partial<SystemMoveInfo> = {}): SystemMoveInfo => ({
 const watch = createJobWatch();
 const SEEN = driveLayoutDigest(OLD);
 const PLAN = {
-	methods: ["ata-secure-erase-enhanced", "blkdiscard-secure", "zero-fill"],
+	methods: ["nvme-format-user", "blkdiscard-secure", "zero-fill"],
 	note: "",
 };
 
@@ -305,7 +305,7 @@ describe.each(["desktop", "phone"] as const)(
 					.getAllByRole("listitem")
 					.map((li) => li.textContent),
 			).toEqual([
-				"Firmware secure erase (enhanced)",
+				"NVMe format with user-data erase",
 				"Secure discard of every block",
 				"Zeros only: remapped blocks may keep old data",
 			]);
@@ -331,13 +331,17 @@ describe.each(["desktop", "phone"] as const)(
 			expect((erase as HTMLButtonElement).disabled).toBe(false);
 		});
 
-		it("says that the firmware erase was never tried on a real drive, only where one is on the list", async () => {
+		it("says what a cut leaves of a drive's own format and how to get out, only where a format is on the list", async () => {
 			const { dialog } = await openDialog();
-			expect(
-				await within(dialog).findByText(
-					/has not tried the firmware erase on a real drive/,
-				),
-			).toBeTruthy();
+			const text = await within(dialog).findByText(
+				/has not tried the drive's own format on a real drive/,
+			);
+			expect(text.textContent).toMatch(
+				/refuse reading and writing until a format has finished: run the erase again/,
+			);
+			expect(text.textContent).toContain(
+				"sudo nvme format /dev/NAME --ses=1 on the host, without --force.",
+			);
 			cleanup();
 			api.disk.systemMove.plan.query.mockResolvedValue({
 				...PLAN,
@@ -348,7 +352,7 @@ describe.each(["desktop", "phone"] as const)(
 				name: "Methods that will be tried",
 			});
 			expect(
-				within(plain.dialog).queryByText(/has not tried the firmware erase/),
+				within(plain.dialog).queryByText(/has not tried the drive's own/),
 			).toBeNull();
 		});
 
@@ -393,15 +397,15 @@ describe.each(["desktop", "phone"] as const)(
 				kind: "system-move.erase",
 				state: "succeeded",
 				progress: 100,
-				message: "Erased with firmware secure erase (enhanced)",
-				result: { ok: true, method: "ata-secure-erase-enhanced", note: "x" },
+				message: "Erased with NVMe format with user-data erase",
+				result: { ok: true, method: "nvme-format-user", note: "x" },
 			});
 			expect(
 				await screen.findByText("The old system disk is erased"),
 			).toBeTruthy();
 			expect(
 				screen.getByText(
-					/Erased with firmware secure erase \(enhanced\)\. You can now format it\./,
+					/Erased with NVMe format with user-data erase\. You can now format it\./,
 				),
 			).toBeTruthy();
 			await user.click(

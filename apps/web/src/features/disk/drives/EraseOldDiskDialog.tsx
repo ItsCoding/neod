@@ -23,19 +23,19 @@ import { formatSize } from "../format";
 import { deviceName, driveTitle } from "./format";
 import { DRIVES_KEY } from "./queries";
 
-/** The first word of each method as a sentence: "Firmware secure erase (enhanced)". */
+/** The first word of each method as a sentence: "Secure discard of every block". */
 const sentence = (text: string): string =>
 	`${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 
-/** The methods the drive's own firmware carries out. */
-const isFirmwareErase = (method: EraseMethod): boolean =>
-	method.startsWith("nvme-") || method.startsWith("ata-");
+/** An NVMe drive formatting itself: the one erase the drive's own firmware carries out. */
+const isDriveFormat = (method: EraseMethod): boolean =>
+	method.startsWith("nvme-format-");
 
 /**
  * Erases the old system disk after a system move. It says what goes (model, size, serial), that the way back ends, the methods that
- * will be tried in order (the helper's plan: a firmware erase where the drive offers one, zeros as the last resort, and why a
+ * will be tried in order (the helper's plan: an NVMe drive's own format where it offers one, zeros as the last resort, and why a
  * stronger one is not on the list), and asks for the device name typed by hand and the sign-in confirmation. The job then runs for as
- * long as the disk needs (a firmware erase takes minutes, a zero fill of a big disk hours); the dialog shows its progress and, at the
+ * long as the disk needs (a format takes minutes, a zero fill of a big disk hours); the dialog shows its progress and, at the
  * end, the method that worked.
  */
 export function EraseOldDiskDialog({
@@ -177,11 +177,16 @@ export function EraseOldDiskDialog({
 								{plan.data.note ? (
 									<p className="dim t12 mt8">{plan.data.note}</p>
 								) : null}
-								{plan.data.methods.some(isFirmwareErase) ? (
+								{plan.data.methods.some(isDriveFormat) ? (
 									<p className="dim t12 mt8">
-										neod has not tried the firmware erase on a real drive yet.
-										If it does not work, neod goes on with the next method and
-										names the one that worked.
+										neod has not tried the drive's own format on a real drive
+										yet. If the power fails while a drive formats, it can refuse
+										reading and writing until a format has finished: run the
+										erase again. If neod no longer offers the drive, look up the
+										name that carries its serial number (
+										<code>lsblk -o NAME,SERIAL</code>) and run{" "}
+										<code>sudo nvme format /dev/NAME --ses=1</code> on the host,
+										without <code>--force</code>.
 									</p>
 								) : null}
 								<p className="dim t12 mt8">
