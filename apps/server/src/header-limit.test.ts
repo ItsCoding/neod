@@ -63,7 +63,7 @@ const setCookies = (answer: string) =>
 		.filter((line) => line.toLowerCase().startsWith("set-cookie:"))
 		.map((line) => line.slice("set-cookie:".length).trim());
 
-async function panel(): Promise<number> {
+async function panel(features: string[] = ["app-login"]): Promise<number> {
 	const db = openDb(":memory:");
 	runMigrations(db);
 	open.push({ close: () => db.$client.close() });
@@ -75,7 +75,7 @@ async function panel(): Promise<number> {
 		config: {
 			port: 8080,
 			origins: ["http://127.0.0.1:8080"],
-			features: [],
+			features: features as never,
 			version: "9.9.9",
 			cookieSecure: "auto",
 		},
@@ -83,9 +83,10 @@ async function panel(): Promise<number> {
 	return port(app);
 }
 
-async function ingress(): Promise<number> {
+async function ingress(largeHeaders = true): Promise<number> {
 	return port(
 		await createIngressApp({
+			largeHeaders,
 			hooks: {
 				handleHook: async () => ({
 					status: 202,
@@ -170,4 +171,16 @@ describe.each(hosts)("%s", (_name, start, path, cookies) => {
 test("a request that is no HTTP is refused as before", async () => {
 	const answer = await send(await panel(), "nonsense\r\n\r\n");
 	expect(status(answer)).toBe("HTTP/1.1 400 Bad Request");
+});
+
+describe("without sign-in to apps", () => {
+	test.each([
+		["the panel", () => panel([])],
+		["the panel through the tunnel", () => ingress(false)],
+	])("%s keeps Node's own limit and answer", async (_name, start) => {
+		const answer = await send(await start(), get("/healthz", jar(15)));
+		expect(status(answer)).toBe("HTTP/1.1 431 Request Header Fields Too Large");
+		expect(setCookies(answer)).toEqual([]);
+		expect(answer).not.toContain("Too much to read");
+	});
 });

@@ -92,12 +92,10 @@ export const SVC_COOKIE = "__Host-neo_svc";
 /** The path prefix on a desktop-only host that belongs to neo's listener and never reaches the app. */
 export const SVC_WELL_KNOWN = "/.well-known/neo-desktop/";
 /**
- * What the private listener takes of request headers. Caddy's own limit (about 20 KiB) is used up by the cookies of a few
- * neighbour apps, and it refuses with a bare line no browser gets past. This is more than one browser holds for a domain,
- * so the panel and the sign-in host, which take 64 KiB, are the ones that refuse, with a page that removes neod's cookies.
- * The tunnel's server keeps Caddy's limit: what comes from the Internet is not given more room.
+ * What the private listener takes of request headers, with sign-in to apps: neod takes up to 64 KiB (`header-limit.ts`)
+ * and answers what is larger itself, so Caddy has to hand it on. The tunnel's server keeps Caddy's own limit.
  */
-const MAX_HEADER_BYTES = 1024 * 1024;
+const CADDY_MAX_HEADER_BYTES = 1024 * 1024;
 
 /** The paths of a `login` app's own host that neod answers: the end of a sign-in and signing out. */
 export const LOGIN_WELL_KNOWN = "/.well-known/neo-login/";
@@ -932,7 +930,9 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 			// One wildcard certificate, no certificate per name: a per-name certificate would also put every
 			// name into the public certificate transparency logs. Redirects from port 80 stay on (Caddy's own).
 			automatic_https: { disable_certificates: true },
-			max_header_bytes: MAX_HEADER_BYTES,
+			...(input.appLogin
+				? { max_header_bytes: CADDY_MAX_HEADER_BYTES }
+				: {}),
 			// Strict SNI: a handshake for a name outside the zone (or without a name) fails.
 			tls_connection_policies: [{ match: { sni: [wildcard] } }],
 			routes,

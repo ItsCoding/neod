@@ -261,13 +261,14 @@ describe("Strict-Transport-Security", () => {
 });
 
 describe("large headers", () => {
-	// Caddy's own limit is about 20 KiB, refused with a bare line, before neod can answer.
-	test("the private listener takes more than a browser holds for one domain, so neod refuses, with its page", () => {
+	test("with sign-in to apps the private listener hands large headers on; without it Caddy's limit stays", () => {
 		const { appLogin: _, ...without } = input;
-		for (const config of [input, without])
-			expect(
-				servers(buildCaddyConfig(config)).internal.max_header_bytes,
-			).toBeGreaterThanOrEqual(180 * 4096);
+		expect(
+			servers(buildCaddyConfig(input)).internal.max_header_bytes,
+		).toBeGreaterThanOrEqual(180 * 4096);
+		expect(servers(buildCaddyConfig(without)).internal).not.toHaveProperty(
+			"max_header_bytes",
+		);
 	});
 
 	test("every other server of Caddy, the tunnel's above all, keeps its own limit", () => {

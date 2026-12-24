@@ -390,7 +390,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		forceCloseConnections: true,
 		// A foreign domain may have a name of 200 non-ASCII characters; encoded in a path it is far over the default 100.
 		routerOptions: { maxParamLength: 4096 },
-		...headerLimit(PANEL_COOKIES),
+		// apps on neighbour names, and their cookies, are what sign-in to apps is about: without it Node's own limit stays
+		...(config.features.includes("app-login")
+			? headerLimit(PANEL_COOKIES)
+			: {}),
 	});
 	// Before the first request, so a client on the LAN is not taken for the Internet for a moment at start.
 	app.addHook("onReady", async () => accessService.refresh());
@@ -997,6 +1000,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => poller.stop());
 		if (deps.git?.ingress) {
 			const ingress = await createIngressApp({
+				largeHeaders: config.features.includes("app-login"),
 				hooks: git,
 				clock: deps.clock,
 				audit: createRefusalAudit(deps.db, deps.clock, "webhook"),

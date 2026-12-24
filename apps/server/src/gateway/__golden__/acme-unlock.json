@@ -62,7 +62,6 @@
 					"automatic_https": {
 						"disable_certificates": true
 					},
-					"max_header_bytes": 1048576,
 					"tls_connection_policies": [
 						{
 							"match": {
