@@ -23,6 +23,13 @@ import { and, eq, isNull } from "drizzle-orm";
 import { PRESET, writePolicy } from "../access/policy.js";
 import { storedClient } from "../app-login/clients.js";
 import {
+	accessOf,
+	giveAccess,
+	shareable,
+	takeAccess,
+} from "../app-login/guest-access.js";
+import { createGuests } from "../app-login/guests.js";
+import {
 	createPassKeys,
 	KEYS_PATH,
 	PASS_KEY_TAIL_MS,
@@ -69,7 +76,7 @@ import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
 const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -363,7 +370,21 @@ type AppLoginCommand =
 	| { sub: "show"; keys: boolean }
 	| { sub: "owner"; email: string; name: string | undefined }
 	| { sub: "rotate-key"; now: boolean }
-	| { sub: "public"; tell: PublicTell | null };
+	| { sub: "public"; tell: PublicTell | null }
+	| { sub: "guest"; action: "list" }
+	| {
+			sub: "guest";
+			action: "add";
+			name: string;
+			email: string;
+			shortName: string;
+	  }
+	| {
+			sub: "guest";
+			action: "link" | "off" | "on" | "remove" | "undo";
+			short: string;
+	  }
+	| { sub: "guest"; action: "give" | "take"; short: string; label: string };
 
 interface PublicTell {
 	hostname: string;
@@ -398,16 +419,143 @@ function parseAppLogin(
 		if (more.length > 0 && !confirmed) return null;
 		return { sub, tell: { hostname, on: state === "on", confirmed } };
 	}
-	if (sub !== "owner" || rest.length % 2 !== 0) return null;
+	if (sub === "guest") return parseGuest(rest);
+	if (sub !== "owner") return null;
+	const given = flags(rest, ["--email", "--name"]);
+	const email = given?.get("--email");
+	return email === undefined
+		? null
+		: { sub, email, name: given?.get("--name") };
+}
+
+/** `--a x --b y`: every flag one of `names` and given once; null otherwise. */
+function flags(rest: string[], names: string[]): Map<string, string> | null {
+	if (rest.length % 2 !== 0) return null;
 	const given = new Map<string, string>();
 	for (let i = 0; i < rest.length; i += 2) {
 		const name = rest[i] as string;
-		if ((name !== "--email" && name !== "--name") || given.has(name))
-			return null;
+		if (!names.includes(name) || given.has(name)) return null;
 		given.set(name, rest[i + 1] as string);
 	}
-	const email = given.get("--email");
-	return email === undefined ? null : { sub, email, name: given.get("--name") };
+	return given;
+}
+
+function parseGuest(rest: string[]): AppLoginCommand | null {
+	const [action, ...args] = rest;
+	const sub = "guest" as const;
+	const [short, label] = args;
+	if (action === "list") return args.length === 0 ? { sub, action } : null;
+	if (action === "add") {
+		const given = flags(args, ["--name", "--email", "--short"]);
+		const name = given?.get("--name");
+		const email = given?.get("--email");
+		const shortName = given?.get("--short");
+		return name === undefined || email === undefined || shortName === undefined
+			? null
+			: { sub, action, name, email, shortName };
+	}
+	if (
+		action === "link" ||
+		action === "off" ||
+		action === "on" ||
+		action === "remove" ||
+		action === "undo"
+	)
+		return short !== undefined && args.length === 1
+			? { sub, action, short }
+			: null;
+	if (action === "give" || action === "take")
+		return short !== undefined && label !== undefined && args.length === 2
+			? { sub, action, short, label }
+			: null;
+	return null;
+}
+
+type GuestCommand = Extract<AppLoginCommand, { sub: "guest" }>;
+
+/** `app-login guest …`: what the panel does with guests, as root and without a password. */
+function guestCommand(
+	db: Db,
+	now: () => number,
+	command: GuestCommand,
+	io: CliIo,
+): number {
+	const guests = createGuests(db, now);
+	const by = { actor: ACTOR };
+	const names = readGatewaySettings(db).names;
+	const routes = shareable(new RouteStore(db, now).list());
+	if (command.action === "list") {
+		const all = guests.list();
+		if (all.length === 0) io.out("There are no guests.");
+		for (const guest of all) {
+			const apps = accessOf(db, guest.id, routes).map((route) => route.label);
+			io.out(
+				[
+					guest.shortName,
+					guest.state,
+					guest.email,
+					guest.displayName,
+					`apps: ${apps.join(", ") || "none"}`,
+					...(guest.inviteUntil === null
+						? []
+						: [`link open until ${new Date(guest.inviteUntil).toISOString()}`]),
+				].join("  "),
+			);
+		}
+		return EXIT.done;
+	}
+	/** Prints an invitation's link; the one time it can be read. */
+	const link = (name: string, made: { secret: string; expiresAt: number }) => {
+		if (!names) return;
+		io.out(
+			`Send this link to ${name}. It works once, until ${new Date(made.expiresAt).toISOString()}:`,
+		);
+		io.out(`https://${internalHost(LOGIN_LABEL, names)}/invite#${made.secret}`);
+	};
+	const needsNames = () => {
+		if (names) return false;
+		io.err(
+			"The gateway has no names yet, so there is no address to invite to.",
+		);
+		return true;
+	};
+	if (command.action === "add") {
+		if (needsNames()) return EXIT.failed;
+		const made = guests.add(command, by);
+		link(command.name, made);
+		return EXIT.done;
+	}
+	const guest = guests.list().find((g) => g.shortName === command.short);
+	if (!guest) {
+		io.err(`There is no guest ${command.short}.`);
+		return EXIT.failed;
+	}
+	if (command.action === "link") {
+		if (needsNames()) return EXIT.failed;
+		link(guest.displayName, guests.newLink(guest.id, by));
+		return EXIT.done;
+	}
+	if (command.action === "give" || command.action === "take") {
+		const route = routes.find((r) => r.label === command.label);
+		if (!route) {
+			io.err(`There is no address ${command.label} that a guest can have.`);
+			return EXIT.failed;
+		}
+		if (command.action === "give") giveAccess(db, now(), guest.id, route, by);
+		else takeAccess(db, now(), guest.id, route, by);
+		io.out(
+			command.action === "give"
+				? `${guest.shortName} may open ${route.label}.`
+				: `${route.label} is taken from ${guest.shortName}.`,
+		);
+		return EXIT.done;
+	}
+	if (command.action === "off") guests.switchOff(guest.id, by);
+	else if (command.action === "on") guests.switchOn(guest.id, by);
+	else if (command.action === "remove") guests.remove(guest.id, by);
+	else guests.undo(guest.id, by);
+	io.out(`${guest.shortName}: ${guests.get(guest.id)?.state}`);
+	return EXIT.done;
 }
 
 const MAX_DISPLAY_NAME = 100;
@@ -618,6 +766,7 @@ async function appLogin(
 			}
 			return publicNames(db, now, command.tell, io);
 		}
+		if (command.sub === "guest") return guestCommand(db, now, command, io);
 		const keys = createPassKeys(db, new SecretStore(db, dataKey, now), now);
 		if (command.sub === "show") {
 			if (!command.keys) return showAppLogin(db, now, io);

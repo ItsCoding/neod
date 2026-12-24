@@ -33,6 +33,7 @@ import { issueSetupToken } from "../auth/setup-token.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import {
+	appAccess,
 	appPassKey,
 	appPerson,
 	appPublic,
@@ -1476,5 +1477,152 @@ describe("neod app-login", () => {
 		f.err.length = 0;
 		await f.printed("app-login", "public");
 		expect(f.err.join("\n")).toContain("switched off");
+	});
+});
+
+describe("neod app-login guest", () => {
+	async function guests() {
+		const dir = mkdtempSync(join(tmpdir(), "neo-cli-guest-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const made = await fixture({ NEO_FEATURES: "home,gateway,app-login" });
+		setGatewayNames(made.db, "example.net");
+		addStack(made.db, "immich");
+		new RouteStore(made.db, () => T).put({
+			owner: { kind: "stack", id: "immich" },
+			label: "immich",
+			upstream: {
+				host: "172.30.1.2",
+				port: 80,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+			access: { kind: "any" },
+			auth: "login",
+		});
+		const printed = async (...argv: string[]) => {
+			made.out.length = 0;
+			expect(await made.run(...argv), made.err.join("\n")).toBe(EXIT.done);
+			return made.out.join("\n");
+		};
+		await printed("app-login", "owner", "--email", "sam@example.com");
+		const guest = (...argv: string[]) => printed("app-login", "guest", ...argv);
+		const add = () =>
+			guest(
+				"add",
+				"--name",
+				"Robin",
+				"--email",
+				"robin@example.com",
+				"--short",
+				"robin",
+			);
+		const row = () =>
+			made.db.select().from(appPerson).where(eq(appPerson.kind, "guest")).get();
+		const apps = () => made.db.select().from(appAccess).all();
+		const actions = () =>
+			made.db
+				.select()
+				.from(audit)
+				.all()
+				.filter((r) => r.action.startsWith("guest."));
+		return { ...made, printed, guest, add, row, apps, actions };
+	}
+	const LINK =
+		/https:\/\/login\.[a-z.]*example\.net\/invite#([A-Za-z0-9_-]{43})/g;
+
+	test("adds a guest and prints the link once", async () => {
+		const f = await guests();
+		const out = await f.add();
+		const links = [...out.matchAll(LINK)];
+		expect(links).toHaveLength(1);
+		expect(f.row()).toMatchObject({
+			shortName: "robin",
+			email: "robin@example.com",
+			displayName: "Robin",
+			state: "invited",
+		});
+		expect(f.actions().map((r) => [r.action, r.actor])).toEqual([
+			["guest.added", "cli"],
+		]);
+		const secret = links[0]?.[1] as string;
+		expect(JSON.stringify(f.actions())).not.toContain(secret);
+		expect(f.err.join()).not.toContain(secret);
+	});
+
+	test("makes a new link", async () => {
+		const f = await guests();
+		const first = [...(await f.add()).matchAll(LINK)][0]?.[1];
+		const second = [...(await f.guest("link", "robin")).matchAll(LINK)][0]?.[1];
+		expect(second).toBeDefined();
+		expect(second).not.toBe(first);
+	});
+
+	test("switches off and on, removes and brings back", async () => {
+		const f = await guests();
+		await f.add();
+		await f.guest("off", "robin");
+		expect(f.row()?.state).toBe("off");
+		await f.guest("on", "robin");
+		expect(f.row()?.state).toBe("invited");
+		await f.guest("remove", "robin");
+		expect(f.row()?.state).toBe("removed");
+		await f.guest("undo", "robin");
+		expect(f.row()?.state).toBe("off");
+	});
+
+	test("gives and takes an app by its address", async () => {
+		const f = await guests();
+		await f.add();
+		await f.guest("give", "robin", "immich");
+		expect(f.apps()).toHaveLength(1);
+		expect(await f.guest("list")).toMatch(/immich/);
+		await f.guest("take", "robin", "immich");
+		expect(f.apps()).toEqual([]);
+	});
+
+	test("the list shows no secret", async () => {
+		const f = await guests();
+		const secret = [...(await f.add()).matchAll(LINK)][0]?.[1] as string;
+		const listed = await f.guest("list");
+		for (const text of ["robin", "robin@example.com", "Robin", "invited"])
+			expect(listed).toContain(text);
+		expect(listed).not.toContain(secret);
+		expect(listed).not.toContain("invite#");
+		expect(listed).not.toMatch(/[0-9a-f]{64}/);
+	});
+
+	test("says who or what is missing", async () => {
+		const f = await guests();
+		await f.add();
+		for (const argv of [
+			["off", "kim"],
+			["give", "robin", "nothing"],
+			["link", "sam"],
+		]) {
+			f.err.length = 0;
+			expect(await f.run("app-login", "guest", ...argv)).toBe(EXIT.failed);
+			expect(f.err.join()).toMatch(/There is no /);
+		}
+		expect(f.apps()).toEqual([]);
+	});
+
+	test("usage names the commands", async () => {
+		const f = await guests();
+		for (const argv of [
+			[],
+			["nonsense"],
+			["add", "--name", "Robin"],
+			["add", "--name", "Robin", "--name", "Kim", "--short", "a"],
+			["off"],
+			["give", "robin"],
+			["list", "extra"],
+		]) {
+			f.err.length = 0;
+			expect(await f.run("app-login", "guest", ...argv), argv.join(" ")).toBe(
+				EXIT.usage,
+			);
+			expect(f.err[0]).toContain("app-login guest add");
+		}
+		expect(f.row()).toBeUndefined();
 	});
 });
