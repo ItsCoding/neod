@@ -111,6 +111,9 @@ export async function makeRig(
 		guard?: DiskGuard;
 		/** How long a backup job waits for a box that is away when it removes its scratch copy there (default: the real wait). */
 		awayWait?: AwayWait;
+		/** How long a backup waits for another copy on a second box, and how long it reads on without a renewed lease. */
+		busyWait?: { maxMs: number; pollMs: number };
+		lostMs?: number;
 		/** What the engine calls a box (`boxName`). */
 		boxName?: (id: BoxId) => string | undefined;
 		/** The neo-helper the jobs get as `host.helper` (the UEFI and TPM state of box 1); the storage keeps using the mock one. */
@@ -245,6 +248,8 @@ export async function makeRig(
 		...(opts.watch ? { watch: opts.watch } : {}),
 		...(resticDeps ? { resticDeps } : {}),
 		...(opts.awayWait ? { awayWait: opts.awayWait } : {}),
+		...(opts.busyWait ? { busyWait: opts.busyWait } : {}),
+		...(opts.lostMs ? { lostMs: opts.lostMs } : {}),
 	});
 	jobs.register({
 		...backup,

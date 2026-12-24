@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import {
 	type HelperClient,
+	isCompositeVm,
 	type VmDriver,
 	type VmEvent,
 	vmOn,
@@ -117,10 +118,10 @@ const COPIES_DISKS: ReadonlySet<MachineOp> = new Set([
  * machine then, and a caller that words a busy machine for itself has to pass this reason on.
  */
 export class OnBackupLayer extends NeoError {
-	constructor(name: string) {
+	constructor(name: string, box?: string) {
 		super(
 			"CONFLICT",
-			`${name} still runs on the working layer of a backup; neod merges it first. Try again in a few minutes`,
+			`${name}${box ? ` on ${box}` : ""} still runs on the working layer of a backup; neod merges it first. Try again in a few minutes`,
 		);
 	}
 }
@@ -379,13 +380,29 @@ export class MachineService {
 		if (COPIES_DISKS.has(op)) {
 			// A disk on the working layer of a backup holds only what was written since: a copy of that one file, or new disks in
 			// its place, would lose the rest. Taken first and looked at second, so that nothing slips in between.
-			// Layers are only ever made on box 1: it is asked itself. By the name the other box would answer where both define it.
-			const detail = await vmOn(this.driver, "local")
-				.get(name)
-				.catch(() => null);
-			if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
-				release();
-				throw new OnBackupLayer(name);
+			// Every computer that has a machine of this name is asked itself: by the name alone one would answer for both where
+			// two define it. A box that does not answer cannot be worked on either.
+			const driver = this.driver;
+			const boxes: BoxId[] = ["local"];
+			if (isCompositeVm(driver))
+				boxes.push(
+					...driver
+						.boxes()
+						.filter((box) => driver.known(box).some((m) => m.name === name)),
+				);
+			for (const box of boxes) {
+				const detail = await vmOn(driver, box)
+					.get(name)
+					.catch(() => null);
+				if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
+					release();
+					throw new OnBackupLayer(
+						name,
+						box !== "local" && isCompositeVm(driver)
+							? (driver.nameOf(box) ?? "another box")
+							: undefined,
+					);
+				}
 			}
 		}
 		return release;

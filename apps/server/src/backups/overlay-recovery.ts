@@ -1,4 +1,4 @@
-import type { VmDriver } from "@neo/host";
+import { OwnerStep, type VmDriver } from "@neo/host";
 import type { JobService } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
 
@@ -35,6 +35,29 @@ export interface OverlayRecovery {
 	kept: string[];
 	/** Layers kept because these machines' disk files cannot all be read: one of them may lean on the layer. */
 	unread: { volume: string; machines: string[] }[];
+}
+
+/**
+ * A box's driver as the recovery asks it. A layer a unit of the box still works on is that unit's to merge (it does so by
+ * itself when nobody renews it); a command the owner has to type is typed in that box's Terminal.
+ */
+export function boxRecovery(
+	vm: VmDriver,
+	where: string,
+): OverlayRecoveryDeps["driver"] {
+	return {
+		backupOverlays: async () =>
+			((await vm.layers?.list())?.layers ?? [])
+				.filter((layer) => !layer.held)
+				.map(({ id, volume, machine }) => ({ id, volume, machine })),
+		endBackupSnapshot: (name, id, targets) =>
+			vm.endBackupSnapshot(name, id, targets).catch((error: unknown) => {
+				if (error instanceof OwnerStep)
+					throw new OwnerStep(`In the Terminal of ${where}: ${error.message}`);
+				throw error;
+			}),
+		removeBackupLayer: (volume, opts) => vm.removeBackupLayer(volume, opts),
+	};
 }
 
 export async function recoverBackupOverlays(

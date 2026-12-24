@@ -218,10 +218,12 @@ export async function startTestHost(
 	names: string[] = [],
 	boxPoolBytes?: number,
 	helper?: AgentHelper,
+	/** More of the box, built over its VM (layer units, an agent without some operations). */
+	more?: (vm: MockVm) => Parameters<typeof startTestBox>[0],
 ): Promise<TestHost> {
 	const vm = await emptyMockVm(boxPoolBytes);
 	for (const name of names) await addMachine(vm, name);
-	const box = await startTestBox({ vm, helper });
+	const box = await startTestBox({ vm, helper, ...more?.(vm) });
 	const local = createMockVm();
 	const composite = createCompositeVm({ local });
 	composite.attach(
