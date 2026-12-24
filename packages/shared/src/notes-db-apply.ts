@@ -289,6 +289,8 @@ const refuse = (code: DbRefusalCode, message: string): never => {
 
 const CHANGED =
 	"Another device changed this meanwhile, so it was left as it is.";
+const HAS_PAGE =
+	"This entry has a page now, so it was left. Delete the entry to remove it.";
 
 /** The same JSON, whatever the order of the keys. */
 export function sameJson(a: unknown, b: unknown): boolean {
@@ -537,6 +539,13 @@ function run(state: DbState, c: DbCommand): DbApplied {
 			// Without an expectation only what was deleted before goes for good.
 			if (c.expect === undefined && entry.deletedAt === null)
 				refuse("invalid", "Delete the entry first.");
+			// A page made since is the only difference: nobody else need have done that.
+			if (
+				c.expect?.pageId === null &&
+				entry.pageId !== null &&
+				sameJson({ ...c.expect, pageId: entry.pageId }, entry)
+			)
+				refuse("changed", HAS_PAGE);
 			expectSame(c.expect, entry);
 			return entryResult(
 				withEntry(state, entry.id, undefined),
