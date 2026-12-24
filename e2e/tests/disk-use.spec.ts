@@ -56,9 +56,7 @@ test.describe("two boxes, and a machine that writes most", () => {
 		await expect(rows.getByText("All together")).toBeVisible();
 		await expect(rows.getByText(/smaller ones$/)).toBeVisible();
 
-		await activity
-			.getByRole("button", { name: "Show dev-debian-01" })
-			.click();
+		await activity.getByRole("button", { name: "Show dev-debian-01" }).click();
 		await expect(rows.getByText("neod sees a machine only")).toBeVisible();
 		await expect(
 			rows.getByRole("link", { name: "Open terminal of dev-debian-01" }),
@@ -75,10 +73,7 @@ test.describe("two boxes, and a machine that writes most", () => {
 		await expect(rows.getByText("immich", { exact: true })).toHaveCount(0);
 
 		// to the box's drive, and from its sheet back to who writes to it
-		await activity
-			.locator(".use-drives a")
-			.first()
-			.click(FIRST_ROUND);
+		await activity.locator(".use-drives a").first().click(FIRST_ROUND);
 		const sheet = page.getByRole("dialog");
 		await expect(page).toHaveURL(/\/disk\/drives\/box-00000b02\/[0-9a-f]{16}$/);
 		await sheet.getByRole("link", { name: /See which apps write/ }).click();
