@@ -16,7 +16,7 @@ export function addColumn(
 	type: string,
 	newId: () => string,
 ): DbColumn {
-	const base = typeInfo(type).label;
+	const base = type === "status" ? "Status" : typeInfo(type).label;
 	const taken = new Set([
 		schema.titleName,
 		...schema.columns.map((c) => c.name),
@@ -25,6 +25,8 @@ export function addColumn(
 	for (let n = 2; taken.has(name); n++) name = `${base} ${n}`;
 	const column: DbColumn = { id: newId(), name, type };
 	if (type === "choice" || type === "choices") column.options = [];
+	// None chosen: a stack, else a machine of the line.
+	if (type === "status") column.from = [];
 	return column;
 }
 
@@ -130,6 +132,8 @@ const BECOMES: Record<string, string> = {
 	link: "a link",
 	file: "a file",
 	page: "a reference to a page",
+	thing: "a neod thing",
+	status: "a status",
 };
 
 const values = (n: number) =>

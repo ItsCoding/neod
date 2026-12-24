@@ -557,7 +557,12 @@ export class DbStore {
 
 	/** What a change of type would do, asked from the server, which has all entries. */
 	planType(columnId: string, type: NotesDbPlanTypeInput["to"]["type"]) {
-		return this.api.planType({ id: this.id, columnId, to: { type } });
+		return this.api.planType({
+			id: this.id,
+			columnId,
+			// A status starts out following by itself.
+			to: { type, ...(type === "status" ? { from: [] } : {}) },
+		});
 	}
 
 	upload(file: File) {

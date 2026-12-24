@@ -903,3 +903,11 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	/* A cell reached by keys comes out from under the header and the sums. */
 	scroll-margin: 34px 0;
 }
+
+/* ---- neod's things ------------------------------------------------------------------------------------------- */
+.db-pop .th-state {
+	font-size: 12px;
+}
+.db-things-note {
+	max-width: 230px;
+}

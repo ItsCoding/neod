@@ -32,6 +32,8 @@ const WIDTHS: Record<string, number> = {
 	link: 180,
 	file: 180,
 	page: 160,
+	thing: 190,
+	status: 170,
 };
 export const MIN_WIDTH = 60;
 export const MAX_WIDTH = 2000;
@@ -90,15 +92,22 @@ export const TYPE_INFO: Record<string, { label: string; icon: IconName }> = {
 	link: { label: "Link", icon: "link" },
 	file: { label: "File", icon: "paperclip" },
 	page: { label: "Reference to a page", icon: "file-text" },
+	thing: { label: "neod thing", icon: "at" },
+	status: { label: "Status of a neod thing", icon: "activity" },
 };
 
-/** The types a column can be given here. `thing` and `status` come later. */
+/** The types a column can be given here. */
 export const OFFERED_TYPES = Object.keys(TYPE_INFO);
 
 export const typeInfo = (type: string) =>
 	TYPE_INFO[type] ?? { label: "Needs a newer neod", icon: "info" as const };
 
-export const isEditableType = (type: string) => type in TYPE_INFO;
+/** Whether this neod knows how to show it. */
+export const isShownType = (type: string) => type in TYPE_INFO;
+
+/** A status comes from neod: nothing is typed into it. */
+export const isEditableType = (type: string) =>
+	isShownType(type) && type !== "status";
 
 // --- dates -------------------------------------------------------------------------------------------------------------
 
@@ -215,6 +224,13 @@ export function operatorsFor(type: string): Operator[] {
 			...EMPTINESS,
 		];
 	if (type === "page" || !isKnownColumnType(type)) return EMPTINESS;
+	// A thing is compared by the name that was stored with it.
+	if (type === "thing")
+		return [
+			{ op: "contains", label: "contains", needs: "text" },
+			{ op: "notContains", label: "does not contain", needs: "text" },
+			...EMPTINESS,
+		];
 	return [
 		{ op: "contains", label: "contains", needs: "text" },
 		{ op: "notContains", label: "does not contain", needs: "text" },
