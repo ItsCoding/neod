@@ -78,6 +78,8 @@ export interface StoredSession {
 }
 
 export interface StoredCommit {
+	/** When neod got it. */
+	receivedAt: number;
 	project: string;
 	device: string;
 	session: string | null;
@@ -92,6 +94,8 @@ export interface StoredCommit {
 }
 
 export interface StoredPrEvent {
+	/** When neod got it. */
+	receivedAt: number;
 	project: string;
 	number: number;
 	action: MemoryPrAction;
@@ -103,6 +107,8 @@ export interface StoredPrEvent {
 }
 
 export interface StoredUsage {
+	/** When neod got it. */
+	receivedAt: number;
 	device: string;
 	project: string;
 	session: string;
@@ -276,6 +282,7 @@ export function createActivity(deps: {
 								cacheRead: event.cacheRead,
 								cacheWrite: event.cacheWrite,
 								costTotal: event.costTotal ?? null,
+								receivedAt: now,
 							})
 							.onConflictDoNothing()
 							.run().changes,
@@ -323,6 +330,7 @@ export function createActivity(deps: {
 								files: event.files,
 								sealed,
 								byClaude: event.byClaude,
+								receivedAt: now,
 							})
 							.run();
 						took(1);
@@ -363,6 +371,7 @@ export function createActivity(deps: {
 								at,
 								deviceId: device,
 								session,
+								receivedAt: now,
 							})
 							.onConflictDoNothing()
 							.run().changes,
@@ -426,6 +435,7 @@ export function createActivity(deps: {
 					cacheRead: row.cacheRead,
 					cacheWrite: row.cacheWrite,
 					cost: row.costTotal === null ? null : (steps[i] as number),
+					receivedAt: row.receivedAt,
 				});
 			}
 		}
@@ -526,6 +536,7 @@ export function createActivity(deps: {
 					subject: content?.subject ?? null,
 					branch: content?.branch ?? null,
 					byClaude: row.byClaude,
+					receivedAt: row.receivedAt,
 				};
 			});
 	}
@@ -558,6 +569,7 @@ export function createActivity(deps: {
 				at: seen.at,
 				device: seen.deviceId,
 				session: seen.session,
+				receivedAt: seen.receivedAt,
 				url: pr.url,
 				title: null,
 			}));

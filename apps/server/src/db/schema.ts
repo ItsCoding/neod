@@ -2869,6 +2869,7 @@ export const memoryUsage = sqliteTable(
 		cacheWrite: integer("cache_write").notNull(),
 		/** The whole session's estimated cost so far. */
 		costTotal: real("cost_total"),
+		receivedAt: integer("received_at").notNull().default(0),
 	},
 	(table) => [
 		primaryKey({ columns: [table.deviceId, table.session, table.key] }),
@@ -2908,6 +2909,7 @@ export const memoryCommit = sqliteTable(
 		/** The subject and the branch. */
 		sealed: blob("sealed", { mode: "buffer" }),
 		byClaude: integer("by_claude", { mode: "boolean" }).notNull(),
+		receivedAt: integer("received_at").notNull().default(0),
 	},
 	(table) => [
 		primaryKey({ columns: [table.projectId, table.sha] }),
@@ -2942,6 +2944,7 @@ export const memoryPrSeen = sqliteTable(
 		at: integer("at").notNull(),
 		deviceId: text("device_id").notNull(),
 		session: text("session"),
+		receivedAt: integer("received_at").notNull().default(0),
 	},
 	(table) => [
 		primaryKey({

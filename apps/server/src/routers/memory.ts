@@ -6,13 +6,17 @@ import {
 	MemoryAgentRights,
 	MemoryComputer,
 	MemoryConversation,
+	MemoryDays,
+	MemoryDaysRequest,
 	MemoryDelete,
 	MemoryDeleteSize,
 	MemoryExportLink,
 	MemoryId,
 	MemoryInvite,
 	MemoryKeepMonths,
+	MemoryLimits,
 	MemoryLocation,
+	MemoryNoteAdd,
 	MemoryOverview,
 	MemoryProjectDetail,
 	MemoryProjectSummary,
@@ -20,7 +24,12 @@ import {
 	MemorySearchReply,
 	MemorySearchRequest,
 	MemorySessionPage,
+	MemorySpend,
+	MemorySpendRequest,
 	MemoryStorage,
+	MemoryTimeline,
+	MemoryTimelineRequest,
+	MemoryTimelineSettings,
 	NeoError,
 	panelOrigin,
 } from "@neo/shared";
@@ -242,6 +251,72 @@ const agentFiles = router({
 		}),
 });
 
+/** What happened, over all computers. A note's text is in no audit line. */
+const timeline = router({
+	range: panelOnly
+		.input(MemoryTimelineRequest)
+		.output(MemoryTimeline)
+		.query(({ ctx, input }) => memoryOf(ctx).activityViews.timeline(input)),
+	place: panelOnly
+		.input(
+			z.strictObject({
+				session: MemoryId,
+				at: z.number().int().nonnegative(),
+			}),
+		)
+		.output(z.strictObject({ number: z.number().int().positive().nullable() }))
+		.query(({ ctx, input }) =>
+			reaching(async () => ({
+				number: await memoryOf(ctx).views.place(input.session, input.at),
+			})),
+		),
+	noteAdd: panelOnly
+		.input(MemoryNoteAdd)
+		.output(z.strictObject({ id: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			const id = memoryOf(ctx).activity.notes.add(
+				input.project,
+				input.at,
+				input.text,
+			);
+			audit(ctx, "memory.timeline.noteAdd", id);
+			return { id };
+		}),
+	noteDelete: panelOnly
+		.input(z.strictObject({ id: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).activity.notes.delete(input.id);
+			audit(ctx, "memory.timeline.noteDelete", input.id);
+		}),
+	settings: panelOnly
+		.output(MemoryTimelineSettings)
+		.query(({ ctx }) => memoryOf(ctx).activityViews.settings()),
+	setSettings: panelOnly
+		.input(MemoryTimelineSettings)
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).activityViews.setSettings(input);
+			audit(ctx, "memory.timeline.settings");
+		}),
+});
+
+/** How much of the Claude limits is used, and by what. */
+const usage = router({
+	limits: panelOnly
+		.input(z.strictObject({ back: z.number().int().min(0).max(4).optional() }))
+		.output(MemoryLimits)
+		.query(({ ctx, input }) =>
+			memoryOf(ctx).activityViews.limits(input.back ?? 0),
+		),
+	spend: panelOnly
+		.input(MemorySpendRequest)
+		.output(MemorySpend)
+		.query(({ ctx, input }) => memoryOf(ctx).activityViews.spend(input)),
+	days: panelOnly
+		.input(MemoryDaysRequest)
+		.output(MemoryDays)
+		.query(({ ctx, input }) => memoryOf(ctx).activityViews.days(input)),
+});
+
 const storage = router({
 	/** "Rebuild index": search goes on with the old one until the new one is complete. */
 	rebuild: panelOnly.mutation(async ({ ctx }) => {
@@ -342,6 +417,8 @@ export const memoryRouter = router({
 	projects,
 	computers,
 	agentFiles,
+	timeline,
+	usage,
 	storage,
 	conversations: router({
 		/** A part of one conversation, from row `from` on. */

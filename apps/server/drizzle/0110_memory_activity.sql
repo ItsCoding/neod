@@ -2,7 +2,7 @@
 -- subject, a branch, a pull request title or a note as plain text: they are sealed with the key `memory/activity/<project>` of the
 -- secret store (`memory/activity/everywhere` for a note of no project). Deleting a project row takes its rows with it.
 -- `session`: Claude Code's session id. `key`: one request, so that a second delivery is known. `cost_total`: the estimated cost of
--- the whole session so far.
+-- the whole session so far. `received_at`: when neod got the row, to name a late delivery.
 CREATE TABLE IF NOT EXISTS `memory_usage` (
 	`device_id` text NOT NULL,
 	`session` text NOT NULL,
@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS `memory_usage` (
 	`cache_read` integer NOT NULL,
 	`cache_write` integer NOT NULL,
 	`cost_total` real,
+	`received_at` integer DEFAULT 0 NOT NULL,
 	PRIMARY KEY(`device_id`, `session`, `key`)
 );
 --> statement-breakpoint
@@ -47,6 +48,7 @@ CREATE TABLE IF NOT EXISTS `memory_commit` (
 	`files` integer NOT NULL,
 	`sealed` blob,
 	`by_claude` integer NOT NULL,
+	`received_at` integer DEFAULT 0 NOT NULL,
 	PRIMARY KEY(`project_id`, `sha`)
 );
 --> statement-breakpoint
@@ -74,6 +76,7 @@ CREATE TABLE IF NOT EXISTS `memory_pr_seen` (
 	`at` integer NOT NULL,
 	`device_id` text NOT NULL,
 	`session` text,
+	`received_at` integer DEFAULT 0 NOT NULL,
 	PRIMARY KEY(`project_id`, `number`, `action`, `at`)
 );
 --> statement-breakpoint

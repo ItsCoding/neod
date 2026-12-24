@@ -152,3 +152,226 @@ export const MemoryTimelineKind = z.enum([
 	"note",
 ]);
 export type MemoryTimelineKind = z.infer<typeof MemoryTimelineKind>;
+
+// What the Memory app asks: the timeline, the limits, what was spent. The server counts in ms; days are the browser's.
+
+/** The longest range of one answer. */
+export const MEMORY_RANGE_MAX_MS = 62 * 24 * MEMORY_HOUR_MS;
+export const MEMORY_ENTRIES_MAX = 2000;
+
+export const MemoryTimelineSettings = z.strictObject({
+	/** The hour a day ends at. */
+	dayEnds: z.union([z.literal(0), z.literal(4)]),
+	/** 1: Monday. */
+	weekStarts: z.union([z.literal(0), z.literal(1)]),
+	/** What the forecast goes on from. */
+	basis: z.enum(["average", "recent"]),
+	warn: z.enum(["off", "runs-out", "80", "90"]),
+	/** Show the estimated cost. */
+	cost: z.boolean(),
+	collect: z.strictObject({
+		usage: z.boolean(),
+		git: z.boolean(),
+		prs: z.boolean(),
+		/** Computers whose tokens and limits are not collected. */
+		usageOff: z.array(MemoryId).max(1000),
+	}),
+	/** The Assistant's model may write the short answer. */
+	answer: z.boolean(),
+});
+export type MemoryTimelineSettings = z.infer<typeof MemoryTimelineSettings>;
+
+export const MEMORY_TIMELINE_DEFAULTS: MemoryTimelineSettings = {
+	dayEnds: 0,
+	weekStarts: 1,
+	basis: "average",
+	warn: "runs-out",
+	cost: true,
+	collect: { usage: true, git: true, prs: true, usageOff: [] },
+	answer: true,
+};
+
+const inRange = (range: { from: number; to: number }) =>
+	range.to > range.from && range.to - range.from <= MEMORY_RANGE_MAX_MS;
+
+export const MemoryTimelineRequest = z
+	.strictObject({
+		from: At,
+		to: At,
+		project: MemoryId.optional(),
+		device: MemoryId.optional(),
+		kinds: z.array(MemoryTimelineKind).max(10).optional(),
+	})
+	.refine(inRange);
+export type MemoryTimelineRequest = z.infer<typeof MemoryTimelineRequest>;
+
+/** `late`: when neod got it, where that was more than a day after it happened and is less than a day ago. */
+const Late = At.nullable();
+
+export const MemoryTimelineEntry = z.discriminatedUnion("kind", [
+	z.strictObject({
+		kind: z.literal("session"),
+		at: At,
+		lastAt: At,
+		project: MemoryId,
+		device: MemoryId,
+		/** The stored conversation; null where none is kept. */
+		session: MemoryId.nullable(),
+		/** Claude Code's session id: what its commits and pull requests name. */
+		key: z.string(),
+		/** "" where no conversation is kept. */
+		title: z.string(),
+		tokens: Count,
+		/** The model that used most of them; null without usage. */
+		model: z.string().nullable(),
+		late: Late,
+	}),
+	z.strictObject({
+		kind: z.literal("commit"),
+		at: At,
+		project: MemoryId,
+		device: MemoryId,
+		session: MemoryId.nullable(),
+		key: z.string().nullable(),
+		sha: z.string(),
+		added: Count,
+		removed: Count,
+		files: Count,
+		subject: z.string().nullable(),
+		branch: z.string().nullable(),
+		byClaude: z.boolean(),
+		late: Late,
+	}),
+	z.strictObject({
+		kind: z.literal("pr"),
+		at: At,
+		project: MemoryId,
+		device: MemoryId.nullable(),
+		session: MemoryId.nullable(),
+		key: z.string().nullable(),
+		number: z.number().int().positive(),
+		url: z.string().nullable(),
+		title: z.string().nullable(),
+		state: z.enum(["open", "merged", "closed"]),
+		late: Late,
+	}),
+	z.strictObject({
+		kind: z.literal("note"),
+		at: At,
+		id: MemoryId,
+		project: MemoryId.nullable(),
+		text: z.string(),
+	}),
+]);
+export type MemoryTimelineEntry = z.infer<typeof MemoryTimelineEntry>;
+
+export const MemoryTimeline = z.strictObject({
+	/** Newest first. */
+	entries: z.array(MemoryTimelineEntry).max(MEMORY_ENTRIES_MAX),
+	/** There is more in the range than one answer holds. */
+	more: z.boolean(),
+	late: z.array(z.strictObject({ device: MemoryId, count: Count })),
+	/** Computers not heard from for a day that were in use in the last week. */
+	silent: z.array(z.strictObject({ device: MemoryId, since: At })),
+	/** The oldest thing on the timeline; null: there is none. */
+	first: At.nullable(),
+});
+export type MemoryTimeline = z.infer<typeof MemoryTimeline>;
+
+export const MemoryNoteAdd = z.strictObject({
+	project: MemoryId.nullable(),
+	at: At,
+	text: z.string().trim().min(1).max(2000),
+});
+
+export const MemoryLimitForecast = z.strictObject({
+	verdict: z.enum(["early", "ok", "tight", "runs-out", "reached"]),
+	percent: z.number(),
+	asOf: At,
+	resetsAt: At,
+	rate: z.number(),
+	projected: z.number(),
+	hitsAt: z.number().nullable(),
+	safeRate: z.number(),
+});
+
+export const MemoryLimit = z.strictObject({
+	window: MemoryLimitWindow,
+	/** How much is used now; null: not known, the window of the last reading is over. */
+	percent: z.number().nullable(),
+	resetsAt: At.nullable(),
+	/** The newest reading, and the computer that made it. */
+	asOf: At,
+	device: MemoryId,
+	forecast: MemoryLimitForecast.nullable(),
+	samples: z.array(z.strictObject({ at: At, percent: z.number() })),
+	drops: z.array(z.strictObject({ at: At, from: z.number(), to: z.number() })),
+	/** There is a window before this one. */
+	earlier: z.boolean(),
+});
+export type MemoryLimit = z.infer<typeof MemoryLimit>;
+
+export const MemoryLimits = z.strictObject({
+	/** One per Claude account; empty: no computer has reported a limit. */
+	accounts: z.array(
+		z.strictObject({
+			devices: z.array(MemoryId),
+			limits: z.array(MemoryLimit),
+		}),
+	),
+});
+export type MemoryLimits = z.infer<typeof MemoryLimits>;
+
+export const MemoryUsageBy = z.enum(["computer", "project", "model"]);
+export type MemoryUsageBy = z.infer<typeof MemoryUsageBy>;
+
+export const MemorySpendRequest = z.strictObject({
+	period: z.enum(["five_hour", "week", "30d"]),
+	by: MemoryUsageBy,
+	project: MemoryId.optional(),
+});
+export type MemorySpendRequest = z.infer<typeof MemorySpendRequest>;
+
+const Spent = {
+	/** Input, output and what was written to the cache. */
+	tokens: Count,
+	cacheRead: Count,
+	/** An estimate at list prices; null: not known, or switched off. */
+	costUsd: z.number().nullable(),
+};
+
+export const MemorySpend = z.strictObject({
+	from: At,
+	to: At,
+	rows: z.array(
+		z.strictObject({
+			/** A computer, project or model; null: the folders answered No. */
+			key: z.string().nullable(),
+			...Spent,
+			/** This row's part of the limit, in percent; an estimate. Null: not known. */
+			limitPart: z.number().nullable(),
+		}),
+	),
+	total: z.strictObject(Spent),
+});
+export type MemorySpend = z.infer<typeof MemorySpend>;
+
+export const MemoryDaysRequest = z
+	.strictObject({
+		from: At,
+		to: At,
+		by: MemoryUsageBy,
+		project: MemoryId.optional(),
+	})
+	.refine(inRange);
+export type MemoryDaysRequest = z.infer<typeof MemoryDaysRequest>;
+
+export const MemoryDays = z.strictObject({
+	/** Tokens per hour; the browser makes days of them in its own time zone. */
+	rows: z.array(
+		z.strictObject({ at: At, key: z.string().nullable(), tokens: Count }),
+	),
+	/** Times nothing is known of: before the first report and after the last delivery. */
+	noReport: z.array(z.strictObject({ from: At, to: At })),
+});
+export type MemoryDays = z.infer<typeof MemoryDays>;

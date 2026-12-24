@@ -16,6 +16,7 @@ import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
 import { type Activity, createActivity } from "./activity/store.js";
+import { type ActivityViews, createActivityViews } from "./activity/views.js";
 import {
 	type AfterRestore,
 	createAfterRestore,
@@ -144,6 +145,7 @@ export interface Memory {
 	/** The short facts neod keeps, with their history. */
 	facts: Facts;
 	activity: Activity;
+	activityViews: ActivityViews;
 	agentFiles?: AgentFiles;
 	agentRights: AgentRights;
 	places: MemoryLocations;
@@ -495,6 +497,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		raw,
 		facts,
 		activity,
+		activityViews: createActivityViews({ db, activity, clock }),
 		agentFiles,
 		agentRights: createAgentRights(db, clock),
 		places,
