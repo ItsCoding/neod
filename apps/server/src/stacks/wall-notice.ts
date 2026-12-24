@@ -37,6 +37,9 @@ export interface WallNoticeOptions {
 export class WallNotice {
 	private state: WallState | null = null;
 	private readonly problems = new Map<string, string>();
+	/** Stacks a look could not reach, and those already given their second try. */
+	private readonly later = new Set<string>();
+	private readonly tried = new Set<string>();
 	private looked = 0;
 	private running: Promise<void> | null = null;
 	private stopped = false;
@@ -97,10 +100,13 @@ export class WallNotice {
 			compose: this.o.docker.compose,
 			work: this.o.work,
 			...(this.o.wallPaths ? { wallPaths: this.o.wallPaths } : {}),
+			silent: new Set<string>(),
 		};
 		for (const stack of stacks) {
 			if (this.stopped) return;
-			const { problem } = await checkStack(deps, stack);
+			const { problem, unchecked } = await checkStack(deps, stack);
+			// left out (a share that did not answer yet): once more, at a later look
+			if (unchecked && !this.tried.has(stack.name)) this.later.add(stack.name);
 			if (problem === null) this.problems.delete(stack.name);
 			else this.problems.set(stack.name, problem);
 		}
@@ -110,13 +116,18 @@ export class WallNotice {
 	private refresh(): void {
 		if (this.now() - this.looked < STALE_MS) return;
 		const on = this.state?.on === true;
-		if (on && this.problems.size === 0) return;
-		this.run(() =>
-			this.look(
+		if (on && this.problems.size === 0 && this.later.size === 0) return;
+		this.run(() => {
+			const again = new Set(this.later);
+			for (const name of again) this.tried.add(name);
+			this.later.clear();
+			return this.look(
 				// after "not possible" nothing was looked at yet
-				this.o.stacks().filter((s) => !on || this.problems.has(s.name)),
-			),
-		);
+				this.o
+					.stacks()
+					.filter((s) => !on || this.problems.has(s.name) || again.has(s.name)),
+			);
+		});
 	}
 
 	attention(): AttentionItem[] {

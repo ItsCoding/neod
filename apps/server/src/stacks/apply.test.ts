@@ -122,6 +122,24 @@ describe("applyStack without a database or a vault", () => {
 		expect(logged.join("\n")).not.toContain(SECRET);
 	});
 
+	test("a build folder no build may open ends the deploy before `up`, with the way out", async () => {
+		let started = false;
+		host.docker.compose.up = async () => {
+			started = true;
+		};
+		const input = inputOf({
+			frozen: {
+				services: {
+					web: { image: "busybox:1.36", build: { context: "/var/lib/neo" } },
+				},
+			},
+		});
+		await expect(applyStack(input, envOf())).rejects.toThrow(
+			"The build section names /var/lib/neo, which is or leads to a folder of neod's or of the system",
+		);
+		expect(started).toBe(false);
+	});
+
 	test("an action and a removal work on what the deploy left", async () => {
 		await applyStack(inputOf(), envOf());
 		await applyStack(inputOf({ action: "stop" }), envOf());

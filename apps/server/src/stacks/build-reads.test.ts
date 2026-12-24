@@ -1,5 +1,14 @@
+import {
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ComposeModel } from "@neo/host";
-import { describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test } from "vitest";
 import { anchorCaches, buildReads } from "./build-reads.js";
 
 const dirs = { root: "/srv/stacks/blog", base: "/srv/stacks/blog/deploy" };
@@ -192,11 +201,57 @@ describe("a local build cache written as a relative path", () => {
 			"user/app:cache",
 			"type=registry,ref=user/app:cache",
 			"type=local,dest=/srv/cache",
-			// bare and leading out of the stack's folder: neod's check never saw it
-			"type=local,dest=a/../../../other",
 		]) {
 			const given = model([entry]);
 			expect(anchorCaches(given, dirs)).toBe(given);
 		}
+	});
+});
+
+describe("an entry is read as the builder reads it", () => {
+	test("a cache key in any case, a field in quotes, a bare path of a local cache", () => {
+		expect(reads({ cache_to: ["type=local,Dest=/srv/cache/a"] }).write).toEqual(
+			["/srv/cache/a"],
+		);
+		expect(
+			reads({ cache_to: ['type=local,"dest=/srv/cache/b,c"'] }).write,
+		).toEqual(["/srv/cache/b,c"]);
+		expect(reads({ cache_from: ["type=local,SRC=../../x"] }).read).toContain(
+			"/srv/stacks/x",
+		);
+		// bare, and leading out of the stack's folder: judged like any other
+		expect(
+			reads({ cache_to: ["type=local,dest=a/../../../other"] }).write,
+		).toEqual(["/srv/stacks/other"]);
+		// not a path: nothing of the host
+		expect(reads({ cache_to: ["type=registry,ref=user/app"] }).write).toEqual(
+			[],
+		);
+	});
+
+	test("several ssh keys in one entry", () => {
+		const two = ["/srv/keys/a", "/srv/keys/b"];
+		expect(reads({ ssh: ["id=/srv/keys/a,/srv/keys/b"] }).read).toEqual(
+			expect.arrayContaining(two),
+		);
+		expect(reads({ ssh: { id: "/srv/keys/a,/srv/keys/b" } }).read).toEqual(
+			expect.arrayContaining(two),
+		);
+	});
+});
+
+describe("the ignore file of a Dockerfile outside the folder", () => {
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "neo-ignore-")));
+	afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+	test("is judged like the rest: a link to a place no build may open is not given", () => {
+		writeFileSync(join(base, "web.Dockerfile"), "FROM busybox\n");
+		symlinkSync("/root/.ssh/id", join(base, "web.Dockerfile.dockerignore"));
+		const got = reads({
+			context: ".",
+			dockerfile: join(base, "web.Dockerfile"),
+		});
+		expect(got.read).not.toContain(join(base, "web.Dockerfile.dockerignore"));
+		expect(got.refused).toEqual([join(base, "web.Dockerfile.dockerignore")]);
 	});
 });

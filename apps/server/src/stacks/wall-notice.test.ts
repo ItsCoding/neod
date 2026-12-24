@@ -35,6 +35,8 @@ function rig(o: { state?: () => Promise<WallState> } = {}) {
 		onDisk("bcdefghijklm", "news"),
 	];
 	const broken = new Set<string>(["news"]);
+	/** Stacks whose look fails for a reason that is not the limit's. */
+	const silent = new Set<string>();
 	const asked: string[] = [];
 	let now = 1_000_000;
 	let state = o.state ?? (async (): Promise<WallState> => ({ on: true }));
@@ -45,6 +47,7 @@ function rig(o: { state?: () => Promise<WallState> } = {}) {
 			compose: {
 				config: async (project: ComposeProject) => {
 					asked.push(project.name);
+					if (silent.has(project.name)) throw new Error("no answer");
 					if (broken.has(project.name))
 						throw wallDeniedError({ path: "/srv/x.env" });
 					return { model: { services: { web: {} } }, warnings: [] };
@@ -61,6 +64,7 @@ function rig(o: { state?: () => Promise<WallState> } = {}) {
 		notice,
 		stacks,
 		broken,
+		silent,
 		asked,
 		report,
 		later: () => {
@@ -171,6 +175,22 @@ describe("what Home says about the limit on Compose", () => {
 		r.notice.attention();
 		await r.notice.settled();
 		expect(r.notice.attention()).toHaveLength(1);
+	});
+
+	test("a stack a look could not reach is asked once more, and only once", async () => {
+		const r = rig();
+		r.broken.clear();
+		r.silent.add("news");
+		expect(await started(r)).toEqual([]);
+		r.asked.length = 0;
+		r.later();
+		r.notice.attention();
+		await r.notice.settled();
+		expect(r.asked).toEqual(["news"]);
+		r.later();
+		r.notice.attention();
+		await r.notice.settled();
+		expect(r.asked).toEqual(["news"]);
 	});
 
 	test("stopping neod stops the look", async () => {

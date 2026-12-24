@@ -111,7 +111,8 @@ export async function revisionModel(o: {
 		name: o.row.name,
 		directory: o.work,
 		// an old revision may name a file of the stack's own folder in full (`also` below)
-		reads: [o.folder],
+		reads: [o.work],
+		also: [o.folder],
 		files: [file],
 		envFiles: [env.stackEnv, env.secretsEnv],
 	};

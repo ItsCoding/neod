@@ -17,8 +17,9 @@ import {
 } from "@neo/shared";
 import { unpausePaused } from "../jobs/kinds/unpause.js";
 import { ValueRedactor } from "../jobs/redact.js";
+import { firstSilent } from "./answers.js";
 import { commitSet, type KillPoint } from "./apply-journal.js";
-import { buildReads } from "./build-reads.js";
+import { buildReads, namedOutside, refusedBuildText } from "./build-reads.js";
 import { writeFileAtomic } from "./compose-file.js";
 import { writeEnvFile } from "./envfile.js";
 import type { StackFiles } from "./files-snapshot.js";
@@ -289,15 +290,32 @@ async function upBuilds(
 		const model = existsSync(layout.frozen)
 			? (JSON.parse(await readFile(layout.frozen, "utf8")) as ComposeModel)
 			: (await compose.config(project, { interpolate: true })).model;
-		return buildReads(model, {
-			root: layout.projectDir,
-			base: layout.composeDir,
-		});
+		const dirs = { root: layout.projectDir, base: layout.composeDir };
+		// a build input on a share that is gone is not looked at: a build that needs it fails by itself
+		if ((await firstSilent(namedOutside(model, dirs))) !== null)
+			return undefined;
+		return buildReads(model, dirs);
 	} catch (error) {
 		if (isWallError(error)) throw error;
 		// a model that cannot be read: the `up` has its own word about it
 		return undefined;
 	}
+}
+
+/** What the `up` of a deploy may build with; throws where a build input does not answer or may not be opened. */
+async function deployBuilds(
+	model: ComposeModel,
+	dirs: { root: string; base: string },
+) {
+	const silent = await firstSilent(namedOutside(model, dirs));
+	if (silent !== null)
+		throw new Error(
+			`The build section names ${silent}, which does not answer (is the server of that share reachable?). Nothing was started. Bring it back, then deploy.`,
+		);
+	const builds = buildReads(model, dirs);
+	const [refused] = builds.refused;
+	if (refused !== undefined) throw new Error(refusedBuildText(refused));
+	return builds;
 }
 
 /** `up`, `down`, `restart`, `stop`, `start`, `pause` or `unpause` of a stack that was deployed before. */
@@ -335,6 +353,8 @@ async function applyAction(
 				signal: env.signal,
 			});
 		} else if (action === "up") {
+			const wall = await env.docker.wall?.().catch(() => null);
+			if (wall && !wall.on) log(wallLine(wall));
 			const builds = await upBuilds(layout, compose, project);
 			await compose.up(project, {
 				...(builds ? { builds } : {}),
@@ -651,6 +671,10 @@ async function applyDeploy(
 
 	// ---- 5. build (done by `up --build`) ----
 	steps.begin(BUILD, hasBuild ? "Building images" : "Nothing to build");
+	// the build inputs of the model that was approved, for this one `up`: judged before anything is taken down
+	const builds = hasBuild
+		? await deployBuilds(model, { root: l.projectDir, base: l.composeDir })
+		: null;
 	if (hasBuild)
 		log("images with a build section are built as the stack starts");
 	steps.end(BUILD);
@@ -673,15 +697,7 @@ async function applyDeploy(
 		await compose.up(project, {
 			pull: "never",
 			build: hasBuild,
-			// the build inputs of the model that was approved, for this one `up`
-			...(hasBuild
-				? {
-						builds: buildReads(model, {
-							root: l.projectDir,
-							base: l.composeDir,
-						}),
-					}
-				: {}),
+			...(builds ? { builds } : {}),
 			wait: true,
 			waitTimeoutS: 300,
 			onLine: (line) => {

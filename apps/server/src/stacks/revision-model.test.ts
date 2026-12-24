@@ -73,5 +73,7 @@ test("the call for an old revision works in the private folder and may read the 
 	).projectDir;
 	const last = asked.at(-1);
 	expect(last?.directory).toBe(join(folder, "../work"));
-	expect(last?.reads).toEqual([folder]);
+	// neod's private folder is its own; the stack's folder is judged like any path
+	expect(last?.reads).toEqual([last?.directory]);
+	expect(last?.also).toEqual([folder]);
 });

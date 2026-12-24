@@ -4,6 +4,7 @@ import { isInside } from "./layout.js";
 import {
 	BIND_ROOTS,
 	buildRefs,
+	cacheEntry,
 	isLocalContext,
 	realPath,
 	refusedEither,
@@ -30,6 +31,10 @@ type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The sentence for a build input that no build may open. */
+export const refusedBuildText = (path: string): string =>
+	`The build section names ${path}, which is or leads to a folder of neod's or of the system that no build may open. Put the files into the stack's folder, or name another place, then deploy.`;
+
 /** The top-level secret files a service's `build.secrets` names. */
 function secretFiles(model: ComposeModel, service: Obj): string[] {
 	const build = isObj(service.build) ? service.build : {};
@@ -42,6 +47,22 @@ function secretFiles(model: ComposeModel, service: Obj): string[] {
 			? [secret.file]
 			: [];
 	});
+}
+
+/** What the `build` sections name outside the stack's folder, by name only: nothing is looked at. */
+export function namedOutside(
+	model: ComposeModel,
+	dirs: { root: string; base: string },
+): string[] {
+	const paths = Object.entries(model.services).flatMap(([name, value]) => {
+		const service = isObj(value) ? value : {};
+		if (service.build === undefined || service.build === null) return [];
+		return [
+			...buildRefs(name, service, dirs.base).map((ref) => ref.raw),
+			...secretFiles(model, service),
+		].map((raw) => resolve(dirs.base, raw));
+	});
+	return [...new Set(paths)].filter((path) => !isInside(dirs.root, path));
 }
 
 export function buildReads(
@@ -78,7 +99,8 @@ export function buildReads(
 			}
 			add(out.read, path);
 			if (ref.verb === "reads the Dockerfile") {
-				add(out.read, `${path}.dockerignore`);
+				const ignore = allowed(`${path}.dockerignore`);
+				if (ignore !== null) add(out.read, ignore);
 				add(out.list, dirname(path));
 			}
 			// an OCI layout may be named with a tag or a digest after it
@@ -102,9 +124,9 @@ export interface PinnedLink {
 
 /**
  * The model with such a link followed once, at the deploy: a build input that is written in the stack's folder and is a link
- * (or lies below one) to a place below `/srv`, `/mnt` or `/media` that is not a stack's folder is a place a build may name
- * without a question. The model that runs names that place itself, so the limit opens what was judged here, and a link that
- * is changed afterwards leads nowhere. Every other link stays as written, and the limit judges where it leads.
+ * (or lies below one) to a place below `/srv`, `/mnt` or `/media` that is not below the stacks folder is a place a build may
+ * name without a question. The model that runs names that place itself, so the limit opens what was judged here, and a link
+ * that is changed afterwards leads nowhere. Every other link stays as written, and the limit judges where it leads.
  */
 export function pinBuildLinks(
 	model: ComposeModel,
@@ -165,13 +187,14 @@ export function pinBuildLinks(
 			]),
 		);
 	};
+	/** The paths of one `ssh` value (see `sshPaths`). */
+	const keys = (value: string): string =>
+		value
+			.split(",")
+			.map((path) => (path === "" ? path : move(path)))
+			.join(",");
 	const cache = (entry: unknown) =>
-		typeof entry === "string"
-			? entry.replace(
-					/((?:src|dest)=)([./][^,]*)/g,
-					(_, key: string, path: string) => `${key}${move(path)}`,
-				)
-			: entry;
+		typeof entry === "string" ? cacheEntry(entry, move) : entry;
 	const secrets: Record<string, unknown> = { ...model.secrets };
 	const services = Object.fromEntries(
 		Object.entries(model.services).map(([name, value]) => {
@@ -200,7 +223,7 @@ export function pinBuildLinks(
 			}
 			if (spec.additional_contexts !== undefined)
 				spec.additional_contexts = each(spec.additional_contexts, context);
-			if (spec.ssh !== undefined) spec.ssh = each(spec.ssh, move);
+			if (spec.ssh !== undefined) spec.ssh = each(spec.ssh, keys);
 			for (const key of ["cache_from", "cache_to"] as const)
 				if (Array.isArray(spec[key]))
 					spec[key] = (spec[key] as unknown[]).map(cache);
@@ -236,27 +259,18 @@ export function pinBuildLinks(
 
 /**
  * Compose names every local path of a model in full, except a local build cache written as a relative one: the builder
- * reads that from where it was started, which is neod's own folder. Named in full here, it lands in the stack's folder, as
- * the compose file means it and as `buildReads` gives it.
+ * reads that from where it was started, which is neod's own folder. Named in full here, it is where the compose file means
+ * it, as neod's check judged it and as `buildReads` gives it. The same model when there is nothing to name.
  */
 export function anchorCaches(
 	model: ComposeModel,
-	dirs: { root: string; base: string },
+	dirs: { base: string },
 ): ComposeModel {
 	let changed = false;
 	const anchor = (entry: unknown) => {
-		if (typeof entry !== "string" || !/(^|,)type=local(,|$)/.test(entry))
-			return entry;
-		const named = entry.replace(
-			/((?:^|,)(?:src|dest)=)([^,]+)/g,
-			(all, key: string, path: string) => {
-				const full = resolve(dirs.base, path);
-				// a path that starts with `.` was judged by neod's own check; a bare one only counts inside the folder
-				return isAbsolute(path) ||
-					(!path.startsWith(".") && !isInside(dirs.root, full))
-					? all
-					: `${key}${full}`;
-			},
+		if (typeof entry !== "string") return entry;
+		const named = cacheEntry(entry, (path) =>
+			isAbsolute(path) ? path : resolve(dirs.base, path),
 		);
 		changed ||= named !== entry;
 		return named;

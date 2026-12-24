@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from "node:fs";
-import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
 	type ComposeModel,
@@ -11,13 +10,25 @@ import {
 	type WallDenial,
 	type WallPaths,
 	wallDeniedError,
-	wallDenies,
+	wallJudge,
+	wallPlaces,
 } from "@neo/host";
 import type { StackSource } from "@neo/shared";
 import { ValueRedactor } from "../jobs/redact.js";
-import { buildReads, pinBuildLinks } from "./build-reads.js";
+import { firstSilent, linksOut } from "./answers.js";
+import {
+	anchorCaches,
+	buildReads,
+	namedOutside,
+	pinBuildLinks,
+} from "./build-reads.js";
 import { parseDotenv } from "./dotenv.js";
-import { composeProjectOf, type StackRoots, stackLayout } from "./layout.js";
+import {
+	composeProjectOf,
+	isInside,
+	type StackRoots,
+	stackLayout,
+} from "./layout.js";
 import { readsProblem } from "./stack-file.js";
 
 // Whether a stack of this server would be stopped by the limit on what Compose may open: asked after each start of neod and
@@ -45,27 +56,12 @@ export interface WallCheckDeps {
 	work: string;
 	/** How paths are looked at (tests). */
 	wallPaths?: WallPaths;
-	/** How long a stack's folder may take to answer before the stack is left out (default 5 s), and its `stat` (tests). */
+	/** How long a folder may take to answer before the stack is left out (default 5 s), and its `stat` (tests). */
 	answerMs?: number;
 	stat?: (path: string) => Promise<unknown>;
-}
-
-const ANSWER_MS = 5000;
-
-/** Whether the file system answers about `path` at all; that nothing is there is an answer. */
-function answers(
-	path: string,
-	ms: number,
-	look: (path: string) => Promise<unknown> = stat,
-): Promise<boolean> {
-	return new Promise((done) => {
-		const timer = setTimeout(() => done(false), ms);
-		const answered = () => {
-			clearTimeout(timer);
-			done(true);
-		};
-		look(path).then(answered, answered);
-	});
+	/** What did not answer before in this look: asked once per mount (see `answers.ts`), and the mounts (tests). */
+	silent?: Set<string>;
+	mounts?: readonly string[];
 }
 
 const messageOf = (error: unknown): string =>
@@ -120,23 +116,35 @@ async function refusedPath(
 	const [never] = builds.refused;
 	if (never !== undefined)
 		return `The build section names ${never}, which neod does not let a build open.`;
-	const given = {
-		read: [...grant.read, ...builds.read],
-		write: [...grant.write, ...builds.write],
-		build: "stack" as const,
-	};
+	const places = wallPlaces({
+		stacksRoot: deps.roots.projects,
+		stateRoot: deps.roots.state,
+	});
+	// the rules of each are made once, however many paths are asked
+	const build = wallJudge(
+		{},
+		{
+			...grant,
+			read: [...grant.read, ...builds.read],
+			write: [...grant.write, ...builds.write],
+			build: "stack",
+		},
+		paths,
+		places,
+	);
+	const start = wallJudge({}, grant, paths, places);
 	const found = async (
 		path: string,
-		of: ReturnType<typeof projectGrant>,
+		judge: typeof build,
 	): Promise<WallDenial | null> =>
 		// what is not there is another matter, and Compose says it
-		(await paths.real(path)) ? wallDenies(path, {}, of, paths) : null;
-	for (const path of [...builds.read, ...builds.write]) {
-		const denial = await found(path, given);
+		(await paths.real(path)) ? judge(path) : null;
+	for (const path of [layout.projectDir, ...builds.read, ...builds.write]) {
+		const denial = await found(path, build);
 		if (denial) return wallDeniedError(denial, "stack").message;
 	}
 	for (const file of seccompFiles(model)) {
-		const denial = await found(resolve(layout.composeDir, file), grant);
+		const denial = await found(resolve(layout.composeDir, file), start);
 		if (denial) return wallDeniedError(denial).message;
 	}
 	return null;
@@ -147,11 +155,27 @@ async function check(
 	stack: WallStack,
 ): Promise<{ problem: string | null; unchecked?: string }> {
 	const layout = stackLayout(deps.roots, stack);
-	// asked before the folder is touched in a way that would hold up the server: a share that hangs never answers
-	if (
-		!(await answers(layout.projectDir, deps.answerMs ?? ANSWER_MS, deps.stat))
-	)
+	const silent = async (paths: readonly string[]) =>
+		(await firstSilent(paths, deps)) !== null;
+	// asked before anything is touched in a way that would hold up the server: a share that hangs never answers
+	if (await silent([layout.projectDir]))
 		return { problem: null, unchecked: "its folder does not answer" };
+	const links = await linksOut(layout.projectDir, deps);
+	if (links === null || (await silent(links)))
+		return {
+			problem: null,
+			unchecked: "something its folder leads to does not answer",
+		};
+	const dirs = { root: layout.projectDir, base: layout.composeDir };
+	/** What the model names outside the folder, asked before any of it is looked at. */
+	const unanswered = async (model: ComposeModel) =>
+		silent([
+			...namedOutside(model, dirs),
+			...seccompFiles(model)
+				.map((file) => resolve(layout.composeDir, file))
+				.filter((path) => !isInside(layout.projectDir, path)),
+		]);
+	const NAMED = "a folder or file its compose file names does not answer";
 	const deployed = existsSync(layout.frozen);
 	const config = async (project: ComposeProject) =>
 		(await deps.compose.config(project, { interpolate: true })).model;
@@ -177,22 +201,30 @@ async function check(
 			if (unread === null) {
 				const fresh = await config(asDeployed);
 				// as the next deploy would run it: a build's link is followed there
-				if (!model)
+				if (!model) {
+					if (await unanswered(fresh))
+						return { problem: null, unchecked: NAMED };
 					[project, model] = [
 						asDeployed,
-						pinBuildLinks(
-							fresh,
-							{ root: layout.projectDir, base: layout.composeDir },
-							{ stacksRoot: deps.roots.projects },
-						).model,
+						pinBuildLinks(fresh, dirs, { stacksRoot: deps.roots.projects })
+							.model,
 					];
+				}
 			}
 		}
 	} catch (error) {
 		if (isWallError(error) || !model) throw error;
 	}
 	if (!model) return { problem: null, unchecked: unread ?? undefined };
-	return { problem: await refusedPath(deps, layout, project, model) };
+	if (await unanswered(model)) return { problem: null, unchecked: NAMED };
+	const problem = await refusedPath(deps, layout, project, model);
+	// a model from before caches were named in full: what the builder opens is not what `buildReads` gives
+	if (problem === null && deployed && anchorCaches(model, dirs) !== model)
+		return {
+			problem:
+				"Its build cache is written as a relative path, which the builder opens in neod's own folder: a start that has to build the image would fail. Deploy the stack again.",
+		};
+	return { problem };
 }
 
 /** One stack. A failure that the limit did not cause is never laid at its door. */
@@ -229,9 +261,10 @@ export async function checkStacks(
 	stopped: () => boolean = () => false,
 ): Promise<CheckedStack[]> {
 	const out: CheckedStack[] = [];
+	const look = { silent: new Set<string>(), ...deps };
 	for (const stack of stacks) {
 		if (stopped()) break;
-		out.push(await checkStack(deps, stack));
+		out.push(await checkStack(look, stack));
 	}
 	return out;
 }

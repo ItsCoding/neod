@@ -333,8 +333,9 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		name: row.name,
 		directory: layout.composeDir,
 		root: layout.projectDir,
-		// the job's private folder holds the env files of this check: each is named, and so given
-		reads: [layout.neoDir],
+		// the job's private folder holds the env files of this check: each is named, and so given. The files of a stack
+		// on another box are read in such a folder of neod's own
+		reads: box ? [layout.neoDir, layout.projectDir] : [layout.neoDir],
 		files: [layout.composeFile],
 		envFiles: [layout.frozenEnvNext, probe.stackEnv, probe.secretsEnv],
 	};

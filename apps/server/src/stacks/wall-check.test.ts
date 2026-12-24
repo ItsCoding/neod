@@ -11,6 +11,7 @@ import { join } from "node:path";
 import {
 	type ComposeModel,
 	type ComposeProject,
+	nodeWallPaths,
 	wallDeniedError,
 	wallSetupError,
 } from "@neo/host";
@@ -226,6 +227,97 @@ describe("whether the limit would stop a stack", () => {
 			unchecked: "its folder does not answer",
 		});
 		expect(c.asked).toEqual([]);
+	});
+
+	test("a share that hangs is asked once, however many stacks are on it", async () => {
+		onDisk();
+		const c = compose();
+		let asked = 0;
+		const found = await checkStacks(
+			{
+				...c.deps,
+				answerMs: 10,
+				mounts: [roots.projects],
+				stat: () => {
+					asked++;
+					return new Promise(() => {});
+				},
+			},
+			[stack, { ...stack, id: "bcdefghijklm", name: "second" }],
+		);
+		expect(found.map((f) => f.unchecked)).toEqual([
+			"its folder does not answer",
+			"its folder does not answer",
+		]);
+		expect(asked).toBe(1);
+	});
+
+	test("a named folder that never answers: the stack is left out, and no rule is looked up for it", async () => {
+		onDisk();
+		const outside = join(base, "share");
+		const looked: string[] = [];
+		const c = compose(() => model({ build: outside }));
+		const found = await checkStack(
+			{
+				...c.deps,
+				answerMs: 10,
+				stat: (path) =>
+					path === outside ? new Promise(() => {}) : Promise.resolve(),
+				wallPaths: {
+					...nodeWallPaths,
+					real: (path) => {
+						looked.push(path);
+						return nodeWallPaths.real(path);
+					},
+				},
+			},
+			stack,
+		);
+		expect(found.unchecked).toBe(
+			"a folder or file its compose file names does not answer",
+		);
+		expect(looked).not.toContain(outside);
+	});
+
+	test("many build folders: the rules are made once, not once for each", async () => {
+		onDisk();
+		const services = Object.fromEntries(
+			Array.from({ length: 300 }, (_, i) => {
+				const dir = join(base, "outside", String(i));
+				mkdirSync(dir, { recursive: true });
+				return [`s${i}`, { build: dir }];
+			}),
+		);
+		let asked = 0;
+		const found = await checkStack(
+			{
+				...compose(() => ({ services })).deps,
+				wallPaths: {
+					...nodeWallPaths,
+					real: (path) => {
+						// one of the folders never given as a whole: looked up when rules are made
+						if (path === "/mnt") asked++;
+						return nodeWallPaths.real(path);
+					},
+				},
+			},
+			stack,
+		);
+		expect(found.problem).toBeNull();
+		expect(asked).toBeLessThanOrEqual(2);
+	});
+
+	test("a deployed build cache written as a relative path is named", async () => {
+		onDisk();
+		const found = await checkStack(
+			compose(() =>
+				model({
+					build: { context: ".", cache_to: ["type=local,dest=cache"] },
+				}),
+			).deps,
+			stack,
+		);
+		expect(found.problem).toContain("relative path");
 	});
 
 	test("one stack at a time, and none after neod says to stop", async () => {

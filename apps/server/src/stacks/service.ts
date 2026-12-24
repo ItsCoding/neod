@@ -1613,7 +1613,13 @@ export class StackService {
 				directory,
 				// a stack that exists: its folder and its state folder; a new one has only the private folder of this check
 				...(projectRoot ? { root: projectRoot } : {}),
-				reads: row ? [this.layoutOf(row).neoDir] : [work],
+				reads: row
+					? [
+							this.layoutOf(row).neoDir,
+							// where the check runs in its private folder (another box, a folder that is not there), that too
+							...(directory === work ? [work] : []),
+						]
+					: [work],
 				files: [file],
 				envFiles: withProjectEnv(directory, envFiles, existsSync),
 			};
