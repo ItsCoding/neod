@@ -45,11 +45,36 @@ function useSteady(content: unknown[]) {
 	}, [content]);
 }
 
+/** A page of more blocks takes seconds to compare: it is compared again only on request. */
+const LONG_PAGE = 800;
+
+/** The page the changes are worked out against: the page now, held still where that page is a long one. */
+function useCompared(pageNow: unknown[] | null) {
+	const [held, setHeld] = useState(pageNow);
+	const long = pageNow !== null && pageNow.length > LONG_PAGE;
+	if (held !== pageNow && (!long || held === null)) setHeld(pageNow);
+	const changed = useMemo(
+		() =>
+			long &&
+			held !== null &&
+			held !== pageNow &&
+			JSON.stringify(held) !== JSON.stringify(pageNow),
+		[long, held, pageNow],
+	);
+	return {
+		compared: long ? held : pageNow,
+		changed,
+		again: () => setHeld(pageNow),
+	};
+}
+
 export function VersionPage({ content, changes, pageNow }: VersionPageProps) {
 	const blocks = useMemo(() => pageBlocks(content), [content]);
+	const { compared, changed, again } = useCompared(pageNow);
 	const diff = useMemo(
-		() => (changes && pageNow ? diffPages(blocks, pageBlocks(pageNow)) : null),
-		[changes, blocks, pageNow],
+		() =>
+			changes && compared ? diffPages(blocks, pageBlocks(compared)) : null,
+		[changes, blocks, compared],
 	);
 	const shown = useSteady(diff ? diff.content : blocks);
 	// Kept here, for the editor that takes over when the page changed: the reader stays where they were.
@@ -65,6 +90,14 @@ export function VersionPage({ content, changes, pageNow }: VersionPageProps) {
 		diff.summary.added + diff.summary.removed + diff.summary.changed === 0;
 	return (
 		<div className="nt-version-page" data-changes={changes}>
+			{diff && changed ? (
+				<p className="nt-diff-legend" role="status">
+					The page has changed.{" "}
+					<Button icon="refresh" onClick={again} size="sm">
+						Compare again
+					</Button>
+				</p>
+			) : null}
 			{diff ? (
 				<p className="nt-diff-legend">
 					{same ? (

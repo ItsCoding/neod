@@ -264,3 +264,25 @@ describe("copying", () => {
 		expect(fragment(data)).toEqual([p("compost"), p("Fix")]);
 	});
 });
+
+describe("the changes of a very long page", () => {
+	const long = Array.from({ length: 900 }, (_, i) => p(`line ${i}`));
+
+	it("are compared again only on request", async () => {
+		const view = mount(long, long, true);
+		await waitFor(() => expect(editable().textContent).toContain("line 899"));
+		const now = [p("typed elsewhere"), ...long];
+		view.rerender(<VersionPage changes content={long} pageNow={now} />);
+		expect(screen.getByRole("status").textContent).toContain(
+			"The page has changed",
+		);
+		expect(editable().textContent).not.toContain("typed elsewhere");
+		await userEvent.click(
+			screen.getByRole("button", { name: "Compare again" }),
+		);
+		await waitFor(() =>
+			expect(editable().textContent).toContain("typed elsewhere"),
+		);
+		expect(screen.queryByRole("button", { name: "Compare again" })).toBeNull();
+	}, 60_000);
+});
