@@ -2,7 +2,7 @@
 
 import type { DbSchema, NotesDbPage } from "@neo/shared";
 import { describe, expect, test } from "vitest";
-import { nid, setup } from "../../test/notes-databases.js";
+import { cid, nid, setup } from "../../test/notes-databases.js";
 import { appOfProcedure, kindOfProcedure } from "../access/map.js";
 
 /** NOW of the app is 2027-01-15T08:00:00Z, a Friday. */
@@ -216,5 +216,190 @@ describe("range", () => {
 			}),
 		).toBe("notes");
 		expect(kindOfProcedure("notes.db.range", "query")).toBe("view");
+	});
+});
+
+describe("tick", () => {
+	const tick = (
+		t: Awaited<ReturnType<typeof setup>>,
+		id: string,
+		entryId: string,
+		done: boolean,
+		commandId = cid(),
+	) => t.dbs.tick({ id, entryId, done, commandId });
+
+	/** A project board: done is one choice of "Status". */
+	async function board() {
+		const t = await setup();
+		const id = await t.make("board");
+		const schema = await t.schemaOf(id);
+		const status = schema.columns[0]?.id as string;
+		const [idea, , doing, , done] = (schema.columns[0]?.options ?? []).map(
+			(o) => o.id,
+		) as [string, string, string, string, string];
+		const value = async (entryId: string) =>
+			(await t.read(id, entryId)).values[status] ?? null;
+		const set = (entryId: string, option: string) =>
+			t.apply(id, {
+				op: "entry.set",
+				entry: entryId,
+				column: status,
+				value: option,
+			});
+		return { t, id, status, idea, doing, done, value, set };
+	}
+
+	test("ticks a box and takes the tick away; sent twice it is done once; no audit line", async () => {
+		const t = await setup();
+		const list = await todoList(t);
+		const one = await list.task("one");
+		const command = cid();
+		const audits = t.audits().length;
+		const first = await tick(t, list.id, one, true, command);
+		expect(first).toMatchObject({
+			skipped: [],
+			entries: [{ id: one, values: { [list.done]: true } }],
+		});
+		await tick(t, list.id, one, false);
+		expect(await tick(t, list.id, one, true, command)).toEqual(first);
+		expect((await t.read(list.id, one)).values).toEqual({});
+		expect(t.audits()).toHaveLength(audits);
+	});
+
+	test("what is so already changes nothing", async () => {
+		const t = await setup();
+		const list = await todoList(t);
+		const one = await list.task("one");
+		const { rev } = await t.dbs.get({ id: list.id });
+		expect(await tick(t, list.id, one, false)).toMatchObject({
+			rev,
+			inverses: [],
+			entries: [{ id: one }],
+		});
+		expect((await t.dbs.get({ id: list.id })).rev).toBe(rev);
+	});
+
+	test("a choice: unticking puts back the choice from before, also right after it was chosen", async () => {
+		const b = await board();
+		const one = await b.t.add(b.id, "one", {
+			values: { [b.status]: b.idea },
+		});
+		// Typing within ten minutes is one line in the history: the tick is one of its own.
+		await b.set(one, b.doing);
+		await tick(b.t, b.id, one, true);
+		expect(await b.value(one)).toBe(b.done);
+		await tick(b.t, b.id, one, false);
+		expect(await b.value(one)).toBe(b.doing);
+	});
+
+	test("a choice: without one from before it is emptied", async () => {
+		const b = await board();
+		const fresh = await b.t.add(b.id, "made done", {
+			values: { [b.status]: b.done },
+		});
+		await tick(b.t, b.id, fresh, false);
+		expect(await b.value(fresh)).toBeNull();
+
+		const other = await b.t.add(b.id, "other", {
+			values: { [b.status]: b.doing },
+		});
+		await tick(b.t, b.id, other, true);
+		await b.t.apply(b.id, {
+			op: "option.delete",
+			column: b.status,
+			option: b.doing,
+		});
+		await tick(b.t, b.id, other, false);
+		expect(await b.value(other)).toBeNull();
+	});
+
+	test("its undo puts back what was there, and leaves what another device changed since", async () => {
+		const b = await board();
+		const one = await b.t.add(b.id, "one", { values: { [b.status]: b.idea } });
+		const two = await b.t.add(b.id, "two", { values: { [b.status]: b.idea } });
+		const first = await tick(b.t, b.id, one, true);
+		const second = await tick(b.t, b.id, two, true);
+		await b.set(two, b.doing);
+		const undo = (inverses: unknown[]) =>
+			b.t.dbs.change({
+				id: b.id,
+				commandId: cid(),
+				commands: inverses,
+				undo: true,
+			});
+		await undo(first.inverses);
+		expect(await b.value(one)).toBe(b.idea);
+		expect(await undo(second.inverses)).toMatchObject({
+			skipped: [{ code: "changed" }],
+		});
+		expect(await b.value(two)).toBe(b.doing);
+	});
+
+	test.each([
+		["the column was deleted", /column for “done” was deleted/],
+		["the choice was deleted", /choice for “done” was deleted/],
+		["the column holds text now", /column for “done” was changed/],
+		["no column is chosen", /no “done” yet/],
+	])(
+		"is refused in plain words when %s, and nothing changes",
+		async (what, message) => {
+			const b = await board();
+			const one = await b.t.add(b.id, "one", {
+				values: { [b.status]: b.idea },
+			});
+			const ticked = await b.t.add(b.id, "two");
+			const before = await tick(b.t, b.id, ticked, true);
+			if (what === "the column was deleted")
+				await b.t.apply(b.id, { op: "column.delete", column: b.status });
+			else if (what === "the choice was deleted")
+				await b.t.apply(b.id, {
+					op: "option.delete",
+					column: b.status,
+					option: b.done,
+				});
+			else if (what === "the column holds text now") {
+				const plan = await b.t.dbs.planType({
+					id: b.id,
+					columnId: b.status,
+					to: { type: "text" },
+				});
+				await b.t.apply(b.id, {
+					op: "column.changeType",
+					column: b.status,
+					to: plan.to,
+				});
+			} else
+				await b.t.apply(b.id, { op: "role.set", role: "done", value: null });
+			const { rev } = await b.t.dbs.get({ id: b.id });
+			const values = (await b.t.read(b.id, one)).values;
+			for (const done of [true, false])
+				await expect(tick(b.t, b.id, one, done)).rejects.toThrow(message);
+			expect((await b.t.dbs.get({ id: b.id })).rev).toBe(rev);
+			expect((await b.t.read(b.id, one)).values).toEqual(values);
+			// The undo of the earlier tick does no harm either.
+			await b.t.dbs.change({
+				id: b.id,
+				commandId: cid(),
+				commands: before.inverses,
+				undo: true,
+			});
+		},
+	);
+
+	test("refuses a deleted entry, one that is not there, and a database in the trash", async () => {
+		const t = await setup();
+		const list = await todoList(t);
+		const one = await list.task("one");
+		await t.apply(list.id, { op: "entry.delete", entry: one, at: 0 });
+		await expect(tick(t, list.id, one, true)).rejects.toThrow(/was deleted/);
+		await expect(tick(t, list.id, nid(), true)).rejects.toThrow(/not there/);
+		await t.notes.trash({ id: list.id });
+		await expect(tick(t, list.id, one, true)).rejects.toThrow(/in the trash/);
+		expect(kindOfProcedure("notes.db.tick", "mutation")).toBe("change");
+		expect(
+			appOfProcedure("notes.db.tick", undefined, {
+				targetOf: () => undefined,
+			}),
+		).toBe("notes");
 	});
 });

@@ -3,6 +3,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import {
 	applyAll,
 	boardGroups,
+	type DbColumn,
 	type DbCommand,
 	type DbContext,
 	type DbEntry,
@@ -10,12 +11,14 @@ import {
 	type DbState,
 	type DbStats,
 	dayOfInstant,
+	dbDone,
 	dbState,
 	entriesInRange,
 	entriesNeeded,
 	entryBytes,
 	groupDue,
 	groupEntries,
+	isDone,
 	type JsonValue,
 	NeoError,
 	type NoteNode,
@@ -35,6 +38,7 @@ import {
 	type NotesDbRangeInput,
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
+	type NotesDbTickInput,
 	type NotesDbTypePlan,
 	type NotesDbVersionContent,
 	type NotesDbVersionReason,
@@ -110,6 +114,8 @@ export interface NoteDatabases {
 	entry(id: string, entryId: string): DbEntry;
 	apply(input: NotesDbApplyInput, device: string): NotesDbDone;
 	planType(input: NotesDbPlanTypeInput): NotesDbTypePlan;
+	/** Does what ticking means in that list. */
+	tick(input: NotesDbTickInput, device: string): NotesDbApplied;
 	/** The page of an entry, made (or brought back from the trash) if need be. */
 	openPage(
 		id: string,
@@ -720,11 +726,19 @@ export function createNoteDatabases(deps: {
 		commandId: string,
 		commands: DbCommand[],
 		device: string,
-		{ undo = false, restore = false },
+		{
+			undo = false,
+			restore = false,
+			/** False: the change is a line of its own in the history, and no typing goes into it. */
+			typing = true,
+			/** Entries to send back also when no command names them. */
+			also = [] as string[],
+		},
 	): NotesDbDone => {
 		const now = clock();
 		const loaded = load(id);
-		const needed = entriesNeeded(commands);
+		const wanted = entriesNeeded(commands);
+		const needed = wanted === "all" ? wanted : [...wanted, ...also];
 		const done = applyAll(stateOf(loaded, needed), commands, { undo });
 		if (!done.ok)
 			return fail(
@@ -806,7 +820,7 @@ export function createNoteDatabases(deps: {
 				id,
 				touched.changes.filter((c) => !gone.has(c.entry)),
 				device,
-				!undo,
+				typing && !undo,
 			);
 			for (const entryId of touched.entries) {
 				const entry = state.entries.get(entryId);
@@ -903,6 +917,52 @@ export function createNoteDatabases(deps: {
 			);
 		for (const change of pages.emit) events.emit(change);
 		return { answer, audit: [...actions], purgePages: pages.purgePages };
+	};
+
+	/** The choice an entry had before it was ticked, if the history says so and the choice is still there. */
+	const choiceBefore = (
+		id: string,
+		entryId: string,
+		done: { column: DbColumn; option?: string },
+	): string | null => {
+		const last = changeLists
+			.list(id, entryId)
+			.find((c) => c.field === done.column.id);
+		if (last?.after !== done.option) return null;
+		const before = last?.before;
+		return typeof before === "string" &&
+			done.column.options?.some((o) => o.id === before)
+			? before
+			: null;
+	};
+
+	const tick: NoteDatabases["tick"] = (input, device) => {
+		const { id, entryId, commandId } = input;
+		row(id);
+		const before = replayed(id, commandId);
+		if (before) return before;
+		writable(id);
+		const loaded = load(id);
+		const done = dbDone(loaded.schema);
+		if (!done.ok) return fail("CONFLICT", done.message);
+		const entry =
+			loaded.entries.get(entryId) ??
+			fail("NOT_FOUND", "This entry is not there any more.");
+		if (entry.deletedAt !== null) fail("CONFLICT", "This entry was deleted.");
+		if (isDone(done, entry) === input.done)
+			return commit(id, commandId, [], device, { also: [entryId] }).answer;
+		const value = input.done
+			? (done.option ?? true)
+			: done.option === undefined
+				? false
+				: choiceBefore(id, entryId, done);
+		return commit(
+			id,
+			commandId,
+			[{ op: "entry.set", entry: entryId, column: done.column.id, value }],
+			device,
+			{ typing: false },
+		).answer;
 	};
 
 	const forgetRequests = () => {
@@ -1224,6 +1284,7 @@ export function createNoteDatabases(deps: {
 		},
 
 		apply,
+		tick,
 		openPage,
 		exists,
 		history,

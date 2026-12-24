@@ -12,6 +12,7 @@ import {
 	NotesDbPlanTypeInput,
 	NotesDbRangeInput,
 	NotesDbRestoreVersionInput,
+	NotesDbTickInput,
 	type NotesDbVersionContent,
 	type NotesDbVersionInfo,
 	NotesDbVersionInput,
@@ -158,6 +159,11 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				}
 				return done.answer;
 			}),
+
+		// A value of a cell: no audit line, as for any other.
+		tick: authedProcedure
+			.input(NotesDbTickInput)
+			.mutation(({ ctx, input }) => of(ctx).databases.tick(input, device(ctx))),
 
 		openPage: authedProcedure
 			.input(NotesDbEntryInput)
