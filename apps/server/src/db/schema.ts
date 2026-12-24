@@ -2605,3 +2605,105 @@ export const appGrant = sqliteTable(
 		index("app_grant_expires_idx").on(table.expiresAt),
 	],
 );
+
+// Drive health and disk use (migration 0099, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
+// a `DriveKey`. Two parts of neod write `disk_drive` and `disk_drive_day`: the counting and the drive health. An upsert sets only
+// the columns of its writer.
+
+/** Bytes per app and day; `appKind` is a `DiskAppKind`, `app` and `part` are "" where a row has none. */
+export const diskAppDay = sqliteTable(
+	"disk_app_day",
+	{
+		box: text("box").notNull(),
+		day: text("day").notNull(),
+		appKind: text("app_kind").notNull(),
+		app: text("app").notNull(),
+		part: text("part").notNull(),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.box, table.day, table.appKind, table.app, table.part],
+		}),
+	],
+);
+
+/** Bytes per program of this box and day; signed, a cancelled write takes an earlier one back. */
+export const diskProgramDay = sqliteTable(
+	"disk_program_day",
+	{
+		day: text("day").notNull(),
+		appKind: text("app_kind").notNull(),
+		app: text("app").notNull(),
+		part: text("part").notNull(),
+		program: text("program").notNull(),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.day, table.appKind, table.app, table.part, table.program],
+		}),
+	],
+);
+
+/** A drive's day. The counting writes the bytes and `coveredMs` (0: not counted), the health `badSectors` and `crcErrors`. */
+export const diskDriveDay = sqliteTable(
+	"disk_drive_day",
+	{
+		box: text("box").notNull(),
+		drive: text("drive").notNull(),
+		day: text("day").notNull(),
+		readBytes: integer("read_bytes").notNull().default(0),
+		writeBytes: integer("write_bytes").notNull().default(0),
+		coveredMs: integer("covered_ms").notNull().default(0),
+		badSectors: integer("bad_sectors"),
+		crcErrors: integer("crc_errors"),
+	},
+	(table) => [primaryKey({ columns: [table.box, table.drive, table.day] })],
+);
+
+/**
+ * What neod knows of a drive. The counting writes `ownBytes` and `countedSince`; the drive health `title` to `readAt`,
+ * `unitBytes` to `shortLife`. Both write `driveId` and `seenAt`.
+ */
+export const diskDrive = sqliteTable(
+	"disk_drive",
+	{
+		box: text("box").notNull(),
+		drive: text("drive").notNull(),
+		driveId: text("drive_id").notNull(),
+		title: text("title").notNull().default(""),
+		bus: text("bus").notNull().default("other"),
+		size: integer("size").notNull().default(0),
+		/** `DriveSummary`, parsed again by whoever reads it. */
+		summary: text("summary", { mode: "json" }).$type<unknown>(),
+		/** The drive health's last readings, parsed again by whoever reads them. */
+		reading: text("reading", { mode: "json" }).$type<unknown>(),
+		readAt: integer("read_at"),
+		ownBytes: integer("own_bytes").notNull().default(0),
+		countedSince: integer("counted_since"),
+		/** The unit of the drive's raw "total written", once found, and the point it is measured from. */
+		unitBytes: integer("unit_bytes"),
+		anchorRaw: integer("anchor_raw"),
+		anchorOwn: integer("anchor_own"),
+		ratingTb: real("rating_tb"),
+		/** The warning "lasts less than a year" is raised (it has a band to clear). */
+		shortLife: integer("short_life", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		seenAt: integer("seen_at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.box, table.drive] })],
+);
+
+/** The last raw counters of a box, stored in the transaction of the sums. `wallMs` is also the box's last good answer. */
+export const diskCountState = sqliteTable("disk_count_state", {
+	box: text("box").primaryKey(),
+	bootId: text("boot_id").notNull(),
+	uptimeMs: integer("uptime_ms").notNull(),
+	wallMs: integer("wall_ms").notNull(),
+	/** The counting's own state, parsed again when it is loaded. */
+	state: text("state", { mode: "json" }).notNull().$type<unknown>(),
+});
