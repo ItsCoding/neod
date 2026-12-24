@@ -33,7 +33,8 @@ export const cleanTitle = (title: string) => clean(title, MEMORY_TITLE_MAX);
 export const cleanName = (name: string) => clean(name, MEMORY_NAME_MAX);
 export const cleanFolder = (folder: string) => clean(folder, MEMORY_FOLDER_MAX);
 
-function cleanRow(row: MemoryRow, now: number): MemoryRow {
+/** The second pass over one row. Also run right before a row goes to a model. */
+export function cleanRow(row: MemoryRow, now: number): MemoryRow {
 	const { uuid, at, kind, file, lane } = row;
 	let { text, output } = row;
 	const secretFile = file !== undefined && isSecretFile(file);
