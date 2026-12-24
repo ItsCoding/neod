@@ -1304,3 +1304,11 @@ a.fb-place-row:focus-visible {
 	white-space: nowrap;
 	cursor: pointer;
 }
+/* a row without actions (a folder) is as high as the others */
+.fb-table td.c-act:empty {
+	height: 36px;
+}
+/* "Used by" stays on one line over an empty column */
+.fb-table th.c-time {
+	white-space: nowrap;
+}
