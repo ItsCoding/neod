@@ -57,6 +57,7 @@ export * from "./neo-update.js";
 export * from "./netflows.js";
 export * from "./network.js";
 export * from "./notes.js";
+export * from "./notes-db-api.js";
 export * from "./notes-db-apply.js";
 export * from "./notes-db-convert.js";
 export * from "./notes-db-map.js";
