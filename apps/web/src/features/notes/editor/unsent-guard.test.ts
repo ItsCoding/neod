@@ -120,6 +120,15 @@ function restored(state: Uint8Array) {
 }
 
 describe("the kept copy", () => {
+	it("removes a copy of the old form, which held the whole page", () => {
+		localStorage.setItem(
+			"neo.notes.unsent.n00000000001.old",
+			JSON.stringify({ v: 1, update: "AAA=", text: "A whole page", at: 1 }),
+		);
+		expect(unsentRecords()).toEqual([]);
+		expect(localStorage.length).toBe(0);
+	});
+
 	it("holds what the server does not have, and nothing of what it has", async () => {
 		server = serverWith("Alpha from the server");
 		const tab = await open();

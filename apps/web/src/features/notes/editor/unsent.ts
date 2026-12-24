@@ -91,6 +91,7 @@ export function watchUnsent(listener: () => void): () => void {
 
 export function unsentRecords(noteId?: string): UnsentRecord[] {
 	const found: UnsentRecord[] = [];
+	const old: string[] = [];
 	try {
 		for (let i = 0; i < localStorage.length; i++) {
 			const key = localStorage.key(i);
@@ -103,10 +104,14 @@ export function unsentRecords(noteId?: string): UnsentRecord[] {
 				const value = JSON.parse(raw) as Stored;
 				if (value?.v === VERSION)
 					found.push({ ...value, key, noteId: note, raw });
+				// The first form held the whole page: it is not kept, and never sent.
+				else if ((value as { v?: unknown })?.v === 1) old.push(key);
 			} catch {
 				// Not a copy of ours.
 			}
 		}
+		// After the walk: removing moves the others.
+		for (const key of old) localStorage.removeItem(key);
 	} catch {
 		// This browser gives no storage.
 	}
