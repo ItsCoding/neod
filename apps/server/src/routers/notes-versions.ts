@@ -108,7 +108,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 		/** How many versions go when this note is deleted for good (a folder: with everything below it). */
 		count: authedProcedure
 			.input(NoteVersionPageInput)
-			.output(z.object({ count: z.number() }))
+			.output(z.object({ count: z.number(), named: z.number() }))
 			.query(({ ctx, input }) => {
 				const { store, versions } = of(ctx);
 				const tree = store.tree();
@@ -116,7 +116,7 @@ export function notesVersionsRouter(notesOf: (ctx: Context) => NotesService) {
 				for (let i = 0; i < ids.length; i += 1)
 					for (const node of tree)
 						if (node.parentId === ids[i]) ids.push(node.id);
-				return { count: versions.count(ids) };
+				return versions.count(ids);
 			}),
 
 		keep: authedProcedure

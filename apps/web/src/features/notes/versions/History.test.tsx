@@ -538,7 +538,7 @@ describe("a page in the trash", () => {
 		);
 		const dialog = await screen.findByRole("dialog");
 		await waitFor(() =>
-			expect(dialog.textContent).toContain("3 kept versions"),
+			expect(dialog.textContent).toContain("3 kept versions (1 of them named)"),
 		);
 	});
 });

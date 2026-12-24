@@ -10,7 +10,7 @@ import {
 	thinningClock,
 	thinVersions,
 } from "@neo/shared";
-import { asc, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	noteLastEdit,
@@ -119,7 +119,7 @@ export interface NoteVersions {
 	 */
 	save(input: VersionInput): string;
 	setName(id: string, name: string | null): void;
-	count(noteIds: readonly string[]): number;
+	count(noteIds: readonly string[]): { count: number; named: number };
 	lastDevice(noteId: string): string;
 	setLastDevice(noteId: string, device: string): void;
 	/** Removes what the settings no longer keep, one page per turn of the event loop. Returns how many went. */
@@ -344,15 +344,19 @@ export function createNoteVersions(deps: {
 		},
 
 		count(noteIds) {
-			let total = 0;
-			for (let i = 0; i < noteIds.length; i += 400)
-				total +=
-					db
-						.select({ n: sql<number>`count(*)` })
-						.from(noteVersion)
-						.where(inArray(noteVersion.noteId, noteIds.slice(i, i + 400)))
-						.orderBy(asc(noteVersion.id))
-						.get()?.n ?? 0;
+			const total = { count: 0, named: 0 };
+			for (let i = 0; i < noteIds.length; i += 400) {
+				const part = db
+					.select({
+						count: sql<number>`count(*)`,
+						named: sql<number>`count(${noteVersion.name})`,
+					})
+					.from(noteVersion)
+					.where(inArray(noteVersion.noteId, noteIds.slice(i, i + 400)))
+					.get();
+				total.count += part?.count ?? 0;
+				total.named += part?.named ?? 0;
+			}
 			return total;
 		},
 

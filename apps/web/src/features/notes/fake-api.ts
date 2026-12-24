@@ -267,8 +267,10 @@ export class FakeNotesApi implements NotesApi {
 		count: async (input) => {
 			this.record("versions.count", input);
 			const ids = new Set(this.below(input.noteId));
+			const rows = this.versionRows.filter((v) => ids.has(v.noteId));
 			return {
-				count: this.versionRows.filter((v) => ids.has(v.noteId)).length,
+				count: rows.length,
+				named: rows.filter((v) => v.name !== null).length,
 			};
 		},
 		settings: async () => {

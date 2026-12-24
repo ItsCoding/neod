@@ -15,7 +15,7 @@ export type NoteVersionsApi = {
 	/** `keptId` is the page as it was before (restoring that one undoes this); null when it had nothing on it. */
 	restore(input: { id: string }): Promise<{ keptId: string | null }>;
 	/** Of a page, or of a folder with everything below it. */
-	count(input: { noteId: string }): Promise<{ count: number }>;
+	count(input: { noteId: string }): Promise<{ count: number; named: number }>;
 	settings(): Promise<NotesVersionsState>;
 	setSettings(input: NotesVersionsSettings): Promise<unknown>;
 };

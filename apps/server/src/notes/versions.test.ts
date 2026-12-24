@@ -589,6 +589,7 @@ describe("the router", () => {
 		]);
 		expect(await env.caller.notes.versions.count({ noteId: folder })).toEqual({
 			count: 2,
+			named: 2,
 		});
 
 		await env.caller.notes.versions.unname({ id: kept.id });
