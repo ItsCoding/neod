@@ -12,6 +12,7 @@ import { insertDatabaseBlock } from "../editor/database-element";
 import { LocalNoteEditor } from "../editor/Editor";
 import { askForDatabase } from "../editor/plugins/database-kit";
 import { installEditorDom } from "../editor/test-dom";
+import { withoutOwnIds } from "../editor/test-ids";
 import { insertBlock, setBlockType } from "../editor/transforms";
 import { FakeNotesApi, makeNote } from "../fake-api";
 import { NotesApiContext } from "../queries";
@@ -138,7 +139,12 @@ async function mount(
 	await waitFor(() => expect(editor).toBeTruthy());
 }
 
-const stored = () => JSON.parse(JSON.stringify(editor.children)) as Value;
+// The pages here are stored without ids of blocks: those the editor gives them in memory are left out.
+const stored = () =>
+	withoutOwnIds(
+		JSON.parse(JSON.stringify(editor.children)),
+		editor.children.map(() => ({})),
+	) as unknown as Value;
 const blocks = () => stored().filter((n) => n.type === "database");
 const grid = () => screen.findByRole("grid", { name: "House jobs" });
 const rows = async () =>
