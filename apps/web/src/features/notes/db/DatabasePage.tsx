@@ -12,6 +12,7 @@ import {
 } from "@neo/shared";
 import {
 	type KeyboardEvent,
+	type ReactNode,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -132,6 +133,7 @@ export function DatabasePage({
 	createSocket,
 	history = null,
 	onHistory,
+	pageTags,
 }: {
 	/** The note id of the database. */
 	id: string;
@@ -157,6 +159,8 @@ export function DatabasePage({
 	/** The history that is asked for (the page's menu). */
 	history?: HistoryView | null;
 	onHistory?: (view: HistoryView | null) => void;
+	/** The tags of an entry's page, to show and change. */
+	pageTags?: (pageId: string, disabled: boolean) => ReactNode;
 }) {
 	const [store, db] = useDbStore(id);
 	const toast = useToast();
@@ -164,6 +168,11 @@ export function DatabasePage({
 	const [editing, setEditing] = useState<Editing | null>(null);
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const [wide, setWide] = useState(false);
+	/** The entry whose page's version history is open. */
+	const [pastOf, setPastOf] = useState<string | null>(null);
+	// Another entry, or none, closes it.
+	if (pastOf !== null && pastOf !== panel?.entry) setPastOf(null);
+	const past = pastOf !== null && pastOf === panel?.entry;
 	/** Entries whose typed text is not in their page yet. */
 	// Also from before, so that it is sent now.
 	const [pending, setPending] = useState<readonly string[]>(() =>
@@ -1244,6 +1253,7 @@ export function DatabasePage({
 						set({ entry: panel.entry, column }, at === true ? undefined : true);
 					}}
 					open={panel !== null}
+					past={past}
 					panelRef={panelRef}
 					state={
 						panel?.gone || (panel?.entry && db.gone(panel.entry))
@@ -1260,6 +1270,10 @@ export function DatabasePage({
 								<div hidden={of.id !== panel?.entry} key={of.id}>
 									<EntryPage
 										createSocket={createSocket}
+										history={past && of.id === panel?.entry}
+										now={now}
+										onHistory={(open) => setPastOf(open ? of.id : null)}
+										tags={pageTags}
 										databaseId={id}
 										online={db.online}
 										deleted={of.deletedAt !== null}

@@ -972,3 +972,28 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 .db-entry-tabs {
 	margin-bottom: 12px;
 }
+.db-page-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.db-page-history {
+	margin-left: auto;
+}
+.db-entry-editor[hidden] {
+	display: none;
+}
+/* The history of the page takes the panel. */
+.db-page-past {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+.db-page-past > .nt-history {
+	flex: 1 1 auto;
+	margin: 0;
+	border-left: 0;
+	background: transparent;
+}

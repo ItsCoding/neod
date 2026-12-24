@@ -1,13 +1,22 @@
 // The page of an entry, below its columns. There is none until something is typed: looking at an entry makes nothing.
 // What is typed meanwhile stays in the box (and in this browser) until it is in the page.
 import type { PlateEditor } from "platejs/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	type ReactNode,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { useKeepMounted } from "@/lib/window";
 import type { SocketLike } from "../editor/collab";
 import { LazyNoteEditor } from "../NoteEditorLazy";
+import { History } from "../versions/History";
+import type { PageNow } from "../versions/model";
 import { typeInto } from "./draft-editor";
 import {
 	clearDraft,
@@ -34,6 +43,10 @@ export function EntryPage({
 	onPending,
 	notify,
 	createSocket,
+	history,
+	onHistory,
+	tags,
+	now,
 }: {
 	databaseId: string;
 	/** Whether the database's connection is there: a page that could not be made is tried again with it. */
@@ -53,6 +66,12 @@ export function EntryPage({
 	onPending(pending: boolean): void;
 	notify(message: string, kind: "error" | "info" | "success"): void;
 	createSocket?: (url: string) => SocketLike;
+	/** The version history of the page is shown in place of it. */
+	history: boolean;
+	onHistory(open: boolean): void;
+	/** The tags of the page, as a page has them. */
+	tags?(pageId: string, disabled: boolean): ReactNode;
+	now(): number;
 }) {
 	const [draft, setDraft] = useState(() => readDraft(entryId));
 	const [made, setMade] = useState<string | null>(null);
@@ -136,9 +155,62 @@ export function EntryPage({
 	};
 
 	const editor = pageId !== null && !deleted && !trashed;
+	const past = history && editor;
+	const [versionId, setVersionId] = useState<string | null>(null);
+	const [pageNow, setPageNow] = useState<PageNow | null>(null);
+	const historyButton = useRef<HTMLButtonElement>(null);
+	const wasPast = useRef(past);
+	useEffect(() => {
+		if (wasPast.current === past) return;
+		wasPast.current = past;
+		if (past) return;
+		setVersionId(null);
+		// After the history has gone.
+		if (shown.current) setTimeout(() => historyButton.current?.focus(), 0);
+	}, [past]);
+
+	// One step back, before the panel takes the key: from a version to the list, else out of the history.
+	const onHistoryKey = (event: KeyboardEvent) => {
+		if (event.key !== "Escape" || event.defaultPrevented) return;
+		if (!event.currentTarget.contains(event.target as Node)) return;
+		event.preventDefault();
+		if (versionId) setVersionId(null);
+		else onHistory(false);
+	};
 
 	return (
 		<div className="db-entry-page">
+			{editor && !past ? (
+				<div className="db-page-head">
+					{tags?.(pageId, readOnly || !online)}
+					<Button
+						className="db-page-history"
+						icon="history"
+						onClick={() => onHistory(true)}
+						ref={historyButton}
+						size="sm"
+						variant="ghost"
+					>
+						Version history
+					</Button>
+				</div>
+			) : null}
+			{past ? (
+				// biome-ignore lint/a11y/noStaticElementInteractions: Escape steps out of the history, from anywhere in it
+				<div className="db-page-past" onKeyDown={onHistoryKey}>
+					<History
+						narrow
+						noteId={pageId}
+						now={now()}
+						onClose={() => onHistory(false)}
+						onSelect={setVersionId}
+						page={pageNow}
+						readOnly={readOnly || !online}
+						trashed={false}
+						versionId={versionId}
+					/>
+				</div>
+			) : null}
 			{trashed ? (
 				<Banner
 					action={
@@ -202,7 +274,12 @@ export function EntryPage({
 				/>
 			)}
 			{editor ? (
-				<div className="db-entry-editor" data-waiting={!handed || undefined}>
+				// Stays behind the history: it goes on syncing, and it is what a version is compared with.
+				<div
+					className="db-entry-editor"
+					data-waiting={!handed || undefined}
+					hidden={past}
+				>
 					<LazyNoteEditor
 						createSocket={createSocket}
 						keep={keep}
@@ -210,6 +287,7 @@ export function EntryPage({
 						noteId={pageId}
 						notify={notify}
 						onEditorReady={takeOver}
+						onPage={setPageNow}
 						onState={ignore}
 						onUnsent={setUnsent}
 						readOnly={readOnly}

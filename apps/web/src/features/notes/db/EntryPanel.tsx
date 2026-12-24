@@ -69,6 +69,8 @@ export type EntryPanelProps = {
 	children: ReactNode;
 	/** What was changed in the entry, shown in place of its fields and page. */
 	changes(entry: DbEntry): ReactNode;
+	/** The page's version history is shown: it takes the place of the entry. */
+	past: boolean;
 };
 
 export function EntryPanel({
@@ -93,6 +95,7 @@ export function EntryPanel({
 	onClose,
 	children,
 	changes,
+	past,
 }: EntryPanelProps) {
 	const layer = useLayer();
 	const desktop = useIsDesktop();
@@ -213,6 +216,7 @@ export function EntryPanel({
 	};
 
 	const body = () => {
+		if (past) return null;
 		if (state === "loading") return <Skeleton kind="rows" lines={6} />;
 		if (state === "gone" || !entry)
 			return <p>This entry was deleted or no longer exists.</p>;
