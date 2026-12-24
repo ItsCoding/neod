@@ -70,6 +70,18 @@ const FORGED: string[] = [...IDENTITY, ...ADDRESS, ...CF_ACCESS]
 	.concat(["X-Neo-Listener", "x_neo_listener", "X-Neo-Anything", "X_Neo-Thing"])
 	.map((name) => `${name}: forged`);
 
+/** The other characters a header name may hold. Some servers read each of them like `-` or `_`. */
+const OTHER_CHARACTERS = "!#$%&'*+.^`|~";
+const otherwiseWritten = [...OTHER_CHARACTERS].flatMap((c) => [
+	`Remote${c}User: forged`,
+	`Anything${c}Else: forged`,
+]);
+/** The lines of a request whose header name holds one of them. */
+const oddlyNamed = (lines: string[]) =>
+	lines.filter((l) =>
+		[...l.slice(0, l.indexOf(":"))].some((c) => OTHER_CHARACTERS.includes(c)),
+	);
+
 /** How a CGI-like app reads a header name: no case, and `_` is `-`. */
 const read = (line: string) =>
 	line.slice(0, line.indexOf(":")).toLowerCase().replaceAll("_", "-");
@@ -316,6 +328,24 @@ describe.skipIf(skipRealHost)(
 					expect(neoIn(lines)).toEqual(["X-Neo-Listener: internal"]);
 					expect(addressIn(lines)).toEqual([]);
 				});
+
+		it("a header name with another character than letters, digits, - and _ is not handed on", () => {
+			const sent = [...otherwiseWritten, "X-Harmless: yes"];
+			// without the gateway they arrive, so that what follows can fail
+			expect(
+				oddlyNamed(get(`http://127.0.0.1:${APP_PORT}/`, sent)),
+			).toHaveLength(otherwiseWritten.length);
+			for (const version of ["--http1.1", "--http2"])
+				for (const name of ["open", "locked"]) {
+					const lines = get(`https://${name}.lab.example.test/`, sent, [
+						version,
+						"--resolve",
+						`${name}.lab.example.test:443:127.0.0.1`,
+					]);
+					expect(has(lines, "X-Harmless")).toBe(true);
+					expect(oddlyNamed(lines), `${name} ${version}`).toEqual([]);
+				}
+		});
 
 		// HTTP/1.1 only: HTTP/2 has no capitals in a header name
 		it("home, names in capitals: none of them arrives", () => {

@@ -102,7 +102,21 @@ const OTHERS = [
 ];
 /** Names a proxy or an app's own page uses for something else than saying who somebody is. */
 const TECHNICAL = ["X-authentik-CSRF", "X-Authentik-Remote-Ip"];
-const identitySent = anyCase([...IDENTITY, ...OTHERS].flatMap(allSpellings));
+/** Every other character a header name may hold (RFC 9110, "token"), written out again like the list above. */
+const OTHER_CHARACTERS = [..."!#$%&'*+.^`|~"];
+/** Some servers read each of them like `-` or `_`, so no such name goes on. */
+const otherwiseWritten = OTHER_CHARACTERS.flatMap((c) => [
+	`Remote${c}User`,
+	`X${c}Forwarded-Groups`,
+	`X-Authentik${c}Jwt`,
+	`Cf-Access${c}Jwt-Assertion`,
+	`X-Neo${c}Csrf`,
+	`Anything${c}Else`,
+]);
+const identitySent = [
+	...anyCase([...IDENTITY, ...OTHERS].flatMap(allSpellings)),
+	...anyCase(otherwiseWritten),
+];
 /** Names an app may take the address from: gone before an app, left towards neod, which reads none. */
 const addressSent = anyCase(
 	["X-Original-URL", "X-Rewrite-URL"].flatMap(allSpellings),

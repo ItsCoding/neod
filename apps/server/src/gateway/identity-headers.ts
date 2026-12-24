@@ -79,6 +79,14 @@ function spellings(name: string): string[] {
 const NEOD_ODD = ["X-Neo_*", "X_Neo-*", "X_Neo_*"];
 const CF_ACCESS_ODD = ["Cf-Access_*", "Cf_Access-*", "Cf_Access_*"];
 
+/**
+ * A header name may hold more than letters, digits, `-` and `_`, and servers differ in how they read the rest: some read
+ * every such character like `-` or `_`, which makes `Remote.User` the same variable as `Remote-User`. The lists here know
+ * `-` and `_`, so a name with any other character is not handed on at all. These are all of them, as patterns for
+ * "contains"; Caddy takes one `*` off each end, so `***` is "contains `*`".
+ */
+const OTHER_CHARACTERS = [..."!#$%&'*+.^`|~"].map((c) => `*${c}*`);
+
 // Cloudflare Access also leaves its signed token in a cookie. PHP reads `.`, ` ` and `[` in a cookie's name as `_`.
 const CF_COOKIE_STRIP = [
 	{
@@ -108,6 +116,7 @@ export function stripIdentity({
 		handler: "headers",
 		request: {
 			delete: [
+				...OTHER_CHARACTERS,
 				...[...IDENTITY_HEADERS, ...OTHER_IDENTITY].flatMap(spellings),
 				...IDENTITY_FAMILIES.flatMap(spellings).flatMap((n) => [
 					`${n}-*`,
