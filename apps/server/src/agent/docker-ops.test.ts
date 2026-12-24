@@ -198,6 +198,39 @@ describe("what the agent refuses", () => {
 		expect(errorOf(reply).code).toBe("INVALID");
 	});
 
+	test("a prune with a list removes what is in it and nothing else", async () => {
+		const docker = createMockDocker();
+		const before = (await docker.images()).map((i) => i.id);
+		const reply = await ask({ docker }, "docker.image.prune", {
+			all: true,
+			only: [],
+		});
+		expect(reply).toMatchObject({ ok: true, result: { removed: [] } });
+		expect((await docker.images()).map((i) => i.id)).toEqual(before);
+	});
+
+	// the list cuts an image's tags: what nobody saw whole is not removed with it
+	test("a prune with a list leaves an image whose tags the list did not show whole", async () => {
+		const docker = createMockDocker();
+		const real = docker.images.bind(docker);
+		const [first, second] = (await real()).map((i) => i.id);
+		const tags = Array.from({ length: 51 }, (_, n) => `app:${n}`);
+		docker.images = async () =>
+			(await real()).map((i) =>
+				i.id === first ? { ...i, repoTags: tags } : i,
+			);
+		let asked: readonly string[] | undefined;
+		docker.pruneImages = async (o) => {
+			asked = o.only;
+			return { removed: [], reclaimedBytes: 0 };
+		};
+		await ask({ docker }, "docker.image.prune", {
+			all: true,
+			only: [first as string, second as string],
+		});
+		expect(asked).toEqual([second]);
+	});
+
 	test.each([
 		["docker.container.action", { id: UNKNOWN, action: "stop" }],
 		[

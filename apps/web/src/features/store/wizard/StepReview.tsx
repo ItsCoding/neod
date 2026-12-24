@@ -1,4 +1,4 @@
-import type { RiskCode } from "@neo/shared";
+import { type RiskCode, riskValueText, splitRiskKey } from "@neo/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { useGo } from "@/components/shell/nav";
@@ -90,10 +90,17 @@ export function StepReview({
 					locations: context.locations,
 				}),
 				acknowledge: must,
+				// the version the ticks were given for
+				...(check?.version ? { version: check.version } : {}),
 			}),
 		onSuccess: (result) => onInstalled({ ...result, url }),
 		onError: () => {
 			sent.current = false;
+			// an app that changed in the store is looked at anew, and ticked anew
+			void preview.refetch().then(({ data }) => {
+				if (data?.version !== check?.version)
+					update((s) => ({ ...s, acknowledged: [] }));
+			});
 		},
 	});
 
@@ -198,12 +205,12 @@ export function StepReview({
 							))}
 						</ul>
 						{check?.riskKeys?.length ? (
-							<ul className="muted mono">
+							<ul className="muted mono" style={{ overflowWrap: "anywhere" }}>
 								{check.riskKeys.map((key) => {
-									const [code, service, ...rest] = key.split("|");
+									const { code, service } = splitRiskKey(key);
 									return needsAcknowledgement(code as RiskCode) ? (
 										<li key={key}>
-											{service}: {rest.join("|")}
+											{service}: {riskValueText(key)}
 										</li>
 									) : null;
 								})}

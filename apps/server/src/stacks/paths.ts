@@ -204,7 +204,8 @@ export async function browsePaths(
 					name,
 					dir: false,
 					sizeBytes: info.size,
-					composeFile: null,
+					// how the picker and the wizard tell that the folder has a compose file
+					composeFile: ComposeFileName.safeParse(name).data ?? null,
 				});
 		} catch {
 			// vanished while listing

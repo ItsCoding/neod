@@ -22,6 +22,7 @@ import {
 	type ComposeCheck,
 	type ComposeValidateInput,
 	catalogRepository,
+	catalogVersion,
 	type EnvVarInput,
 	type FolderChoice,
 	NeoError,
@@ -583,7 +584,11 @@ export class CatalogService {
 			},
 		);
 		// The file the review shows and the stack editor takes over: variables stay variables, no value is in it.
-		return { ...check, compose: rendered.compose };
+		return {
+			...check,
+			compose: rendered.compose,
+			version: catalogVersion(app),
+		};
 	}
 
 	/** A failure that no caller gets (the clean-up after a failed install): the server's log. */

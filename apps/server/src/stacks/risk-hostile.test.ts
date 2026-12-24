@@ -8,6 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ComposeModel } from "@neo/host";
+import { RISK_MORE, riskDetail } from "@neo/shared";
 import { afterAll, describe, expect, test } from "vitest";
 import {
 	footprintOf,
@@ -651,7 +652,7 @@ describe("a container can swap a bind source for a link between two starts (G1-2
 		expect(flags[0]).toMatchObject({
 			code: "bind_outside_roots",
 			service: "a",
-			detail: `nested:${DIR}/w>${DIR}/w/x`,
+			detail: writes(`nested:${DIR}/w>${DIR}/w/x`),
 		});
 	});
 
@@ -992,7 +993,7 @@ describe("smaller holes of the second review (G1-2 minors)", () => {
 			},
 		);
 		const flags = riskFlags(m, DIR).filter((f) => f.detail.includes("label:"));
-		expect(flags.map((f) => f.detail).sort()).toEqual([
+		expect(flags.map((f) => f.detail.split(RISK_MORE)[0]).sort()).toEqual([
 			"label:dev.neo.stack",
 			"n:label:dev.neo.nas",
 			"v:label:dev.neo.managed",
@@ -1085,7 +1086,7 @@ describe("volumes that are binds hold paths too (G1-3 C-4)", () => {
 		expect(flags).toHaveLength(1);
 		expect(flags[0]).toMatchObject({
 			service: "a",
-			detail: `nested:${DIR}/w>${DIR}/w/x`,
+			detail: writes(`nested:${DIR}/w>${DIR}/w/x`),
 		});
 	});
 
@@ -1195,7 +1196,7 @@ describe("what is deployed holds paths too (G1-3 I-9)", () => {
 		const flags = cross(mine("/srv/shared/x"), [fp]);
 		expect(flags).toHaveLength(1);
 		expect(flags[0]?.detail).toBe(
-			"cross:the stack holder:/srv/shared>/srv/shared/x",
+			writes("cross:the stack holder:/srv/shared>/srv/shared/x"),
 		);
 	});
 
@@ -1332,7 +1333,9 @@ describe("the owner's panel mounts are paths nobody may swap (G1-4 I-12)", () =>
 			{ service: "app", source: "/srv/media/library", readOnly: false },
 		]);
 		expect(flags).toHaveLength(1);
-		expect(flags[0]?.detail).toBe("nested:/srv/media>/srv/media/library");
+		expect(flags[0]?.detail).toBe(
+			writes("nested:/srv/media>/srv/media/library"),
+		);
 		// without the panel mount the same file raises nothing
 		expect(nestedFlags(m, [])).toEqual([]);
 	});
@@ -1394,7 +1397,7 @@ describe("the owner's panel mounts are paths nobody may swap (G1-4 I-12)", () =>
 		} as unknown as ComposeModel;
 		expect(
 			riskFlags(m, DIR).filter(
-				(f) => f.detail === "nested:/srv/up>/srv/up/deeper",
+				(f) => f.detail === writes("nested:/srv/up>/srv/up/deeper"),
 			),
 		).toHaveLength(1);
 	});
@@ -1409,7 +1412,7 @@ describe("the owner's panel mounts are paths nobody may swap (G1-4 I-12)", () =>
 			{ service: "app", source: join(media, "library"), readOnly: false },
 		]);
 		expect(flags.map((f) => f.detail)).toContain(
-			`nested:${media}>${join(media, "library")}`,
+			writes(`nested:${media}>${join(media, "library")}`),
 		);
 	});
 
@@ -1432,6 +1435,11 @@ describe("the owner's panel mounts are paths nobody may swap (G1-4 I-12)", () =>
 		expect(flags).toHaveLength(1);
 	});
 });
+
+/** The detail of a finding about a path a service can write to. */
+function writes(value: string): string {
+	return riskDetail(value, { level: "write" });
+}
 
 const cleanup: string[] = [];
 afterAll(() => {

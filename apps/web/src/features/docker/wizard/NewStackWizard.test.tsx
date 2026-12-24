@@ -42,7 +42,9 @@ const mocks = vi.hoisted(() => ({
 	approve: vi.fn(),
 	deployKey: vi.fn(),
 	dropDraftKey: vi.fn(),
+	keepDraftKey: vi.fn(),
 	testAccess: vi.fn(),
+	browse: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -56,9 +58,11 @@ vi.mock("@/lib/trpc", () => ({
 			compose: { validate: { mutate: mocks.validate } },
 			get: { query: mocks.get },
 			approve: { mutate: mocks.approve },
+			paths: { browse: { query: mocks.browse } },
 			git: {
 				deployKey: { mutate: mocks.deployKey },
 				dropDraftKey: { mutate: mocks.dropDraftKey },
+				keepDraftKey: { mutate: mocks.keepDraftKey },
 				testAccess: { mutate: mocks.testAccess },
 			},
 		},
@@ -153,6 +157,7 @@ beforeEach(() => {
 			}),
 		);
 	mocks.dropDraftKey.mockReset().mockResolvedValue(undefined);
+	mocks.keepDraftKey.mockReset().mockResolvedValue(undefined);
 	mocks.get.mockReset();
 	mocks.approve.mockReset();
 	mocks.testAccess
@@ -361,6 +366,33 @@ describe("NewStackWizard", () => {
 				acknowledge: ["network_mode_host"],
 				riskKeys: ["network_mode_host|web|"],
 			});
+		});
+
+		// the server takes no ticks for a folder: the approval on the stack's page is the one that counts
+		it("are not asked for a folder, which is allowed on the stack's page", async () => {
+			mocks.browse.mockResolvedValue([
+				{ name: "compose.yaml", dir: false, composeFile: "compose.yaml" },
+			]);
+			const user = userEvent.setup();
+			renderWizard();
+			await user.click(
+				await screen.findByRole("radio", { name: /Directory on host/ }),
+			);
+			await user.click(screen.getByPlaceholderText("/srv/stacks/my-project"));
+			await user.paste("/srv/stacks/old-app");
+			await screen.findByText("compose.yaml detected");
+			await waitFor(() => expect(mocks.validate).toHaveBeenCalled());
+			await toReview(user);
+			expect(screen.queryByRole("checkbox", { name: /host network/ })).toBe(
+				null,
+			);
+			expect(screen.getByText(/allow these on its page/)).toBeTruthy();
+			expect(
+				screen.getByText("Extra powers are asked for on the stack's page"),
+			).toBeTruthy();
+			await user.click(screen.getByRole("button", { name: "Deploy stack" }));
+			await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+			expect(mocks.create.mock.calls[0]?.[0].review).toBeUndefined();
 		});
 
 		it("are gone when the compose text changed after they were given", async () => {
@@ -760,6 +792,33 @@ describe("NewStackWizard with a Git source", { timeout: 20_000 }, () => {
 		expect(
 			(screen.getByLabelText("Compose file path") as HTMLInputElement).value,
 		).toBe("compose.yamlx");
+	});
+
+	it("keeps the key of a setup that stays open, from any step, and stops when it is left", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+			renderWizard();
+			await chooseGit(user);
+			const key = await shownKey();
+			await testAccess(user);
+			// a later step: the panel that shows the key is not on screen
+			await next(user);
+			const [draftId] = draftIds();
+			await vi.advanceTimersByTimeAsync(26 * 3_600_000);
+			expect(mocks.keepDraftKey.mock.calls.length).toBeGreaterThanOrEqual(25);
+			expect(mocks.keepDraftKey).toHaveBeenLastCalledWith({ draftId });
+			// keeping asks for no key, so none can be made unseen
+			expect(mocks.deployKey).toHaveBeenCalledTimes(1);
+			await user.click(screen.getByRole("button", { name: "Back" }));
+			expect(await shownKey()).toBe(key);
+			cleanup();
+			mocks.keepDraftKey.mockClear();
+			await vi.advanceTimersByTimeAsync(3 * 3_600_000);
+			expect(mocks.keepDraftKey).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("asks for no key and drops none when the setup never used one", async () => {

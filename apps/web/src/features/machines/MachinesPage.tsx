@@ -20,7 +20,7 @@ import {
 	isOffline,
 	isRunningLike,
 } from "@/features/machines/list-model";
-import { OfflineBoxesBanner } from "@/features/machines/MachineBox";
+import { BoxFilter, OfflineBoxesBanner } from "@/features/machines/MachineBox";
 import { MachineCards } from "@/features/machines/MachineCards";
 import "@/components/box-chip.css";
 import { MachineTable } from "@/features/machines/MachineTable";
@@ -259,30 +259,16 @@ export function MachinesPage() {
 							</fieldset>
 						)}
 						{boxes.multi ? (
-							<fieldset className="chips mch-boxes">
-								<legend className="sr-only">Filter by box</legend>
-								<Chip
-									pressed={activeBox === "all"}
-									count={total}
-									onClick={() => setBoxFilter("all")}
-								>
-									All boxes
-								</Chip>
-								{boxes.boxes.map((box) => (
-									<Chip
-										key={box.id}
-										color={box.color}
-										pressed={activeBox === box.id}
-										count={
-											machines.filter((m) => m.box === box.id).length +
-											originals.filter((o) => o.fromBox === box.id).length
-										}
-										onClick={() => setBoxFilter(box.id)}
-									>
-										{box.name}
-									</Chip>
-								))}
-							</fieldset>
+							<BoxFilter
+								boxes={boxes}
+								value={activeBox}
+								total={total}
+								count={(box) =>
+									machines.filter((m) => m.box === box).length +
+									originals.filter((o) => o.fromBox === box).length
+								}
+								onChange={setBoxFilter}
+							/>
 						) : null}
 						<div className="mch-search">
 							<Input

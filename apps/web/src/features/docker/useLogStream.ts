@@ -48,6 +48,7 @@ export function useLogStream({
 	const [lines, setLines] = useState<LogLine[]>([]);
 	const [skipped, setSkipped] = useState(0);
 	const [ended, setEnded] = useState<string[]>([]);
+	const [problems, setProblems] = useState<string[]>([]);
 	const [link, setLink] = useState<LogLink>("connecting");
 	const containerKey = containers?.join(",") ?? "";
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `containerKey` stands for `containers`
@@ -56,6 +57,7 @@ export function useLogStream({
 		setLines([]);
 		setSkipped(0);
 		setEnded([]);
+		setProblems([]);
 		setLink("connecting");
 		const subscription = trpcClient.docker.logs.stream.subscribe(
 			{ stack, tail, ...(containers ? { containers } : {}) },
@@ -64,6 +66,7 @@ export function useLogStream({
 					setLink("live");
 					if (event.kind === "snapshot") {
 						setLines(mergeLines([], event.lines));
+						setProblems(event.problems ?? []);
 						setEnded([]);
 					} else if (event.kind === "lines") {
 						setLines((prev) => mergeLines(prev, event.lines));
@@ -83,7 +86,7 @@ export function useLogStream({
 		return () => subscription.unsubscribe();
 	}, [stack, tail, containerKey, enabled]);
 	return useMemo(
-		() => ({ lines, skipped, ended, link }),
-		[lines, skipped, ended, link],
+		() => ({ lines, skipped, ended, link, problems }),
+		[lines, skipped, ended, link, problems],
 	);
 }
