@@ -9,6 +9,7 @@ import { type Border, bordersOf, moveBorder, type Snapped } from "./borders";
 import { useController, useWindowTitles } from "./context";
 import { placeRect } from "./layouts";
 import { KEY_STEP, KEY_STEP_BIG } from "./limits";
+import { leaveEmbeddedPage } from "./pointer";
 import { useStoreSelector } from "./store";
 import type { DesktopState, Place, WinId } from "./types";
 import { writeRect } from "./write-rect";
@@ -88,6 +89,7 @@ export function Splitters() {
 				total(border),
 			);
 			if (!next) return;
+			if (!pending.current) leaveEmbeddedPage();
 			pending.current = next.places;
 			for (const [id, place] of Object.entries(next.places)) {
 				const el = frame(id);

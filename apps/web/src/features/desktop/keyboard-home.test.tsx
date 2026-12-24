@@ -519,6 +519,41 @@ describe("after a mouse action the keyboard is in the window that looks focused"
 			fireEvent.pointerUp(bar, at);
 			leave.mockRestore();
 		});
+
+		// The other two drags that Escape gives up.
+		it.each<[string, (d: Desktop) => Element]>([
+			[
+				"a shared border",
+				() => screen.getByRole("separator", { name: /^Border between/ }),
+			],
+			[
+				"a Dock icon",
+				(d) => d.dock().getByRole("button", { name: "Long list" }),
+			],
+		])(
+			"takes the keyboard out of the page when %s is dragged, once",
+			(_name, target) => {
+				const { d } = embedded("list");
+				const leave = vi.spyOn(window, "focus").mockImplementation(() => {});
+				const held = target(d);
+				const move = (clientX: number) =>
+					act(() => {
+						fireEvent.pointerMove(held, {
+							pointerId: 1,
+							clientX,
+							clientY: 300,
+						});
+					});
+				fireEvent.pointerDown(held, { ...at, clientX: 300, clientY: 100 });
+				expect(leave).not.toHaveBeenCalled();
+				move(400);
+				move(450);
+				expect(leave).toHaveBeenCalledTimes(1);
+				fireEvent.keyDown(document.body, { key: "Escape" });
+				expect(d.controller.drag.get().dragging).toBe(false);
+				leave.mockRestore();
+			},
+		);
 	});
 
 	it("keeps a selection that was dragged from a message's icon into its text", async () => {

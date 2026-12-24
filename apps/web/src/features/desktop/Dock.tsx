@@ -31,6 +31,7 @@ import {
 	openApp,
 } from "./dock-model";
 import { DRAG_THRESHOLD } from "./limits";
+import { leaveEmbeddedPage } from "./pointer";
 import { type AppDef, refOfApp } from "./registry";
 import { useChromeState, useSignal } from "./store";
 
@@ -238,6 +239,7 @@ export function Dock({
 				Math.hypot(e.clientX - from.x, e.clientY - from.y) < DRAG_THRESHOLD
 			)
 				return;
+			if (!started) leaveEmbeddedPage();
 			started = true;
 			dragged.current = true;
 			const { desk } = dockHit(e.clientX, e.clientY);
