@@ -232,12 +232,14 @@ export const RestorePointView = z.strictObject({
 	filesStopped: z.boolean().optional(),
 	/** A stack's backup: the bind mounts that are in it, by key (B8; `bindKey` of the folder). */
 	binds: z.array(BindKey).max(50).optional(),
-	/** A stack's backup: the volumes in it that have no name of their own, and what each is called. */
+	/** A stack's backup: the volumes in it that have no name of their own, what each is called and where it was. */
 	unnamed: z
 		.array(
 			z.strictObject({
 				name: z.string().min(1).max(64),
 				label: z.string().max(4400),
+				service: z.string().max(100),
+				path: z.string().max(4096),
 			}),
 		)
 		.max(400)

@@ -200,7 +200,7 @@ export function placesOfTags(tags: readonly string[]): HeldPlaces {
 /** The unnamed volumes a snapshot holds, each called by its place; two at one place by their containers' numbers too. */
 export function heldUnnamed(
 	tags: readonly string[],
-): { name: string; label: string }[] {
+): { name: string; label: string; service: string; path: string }[] {
 	const held = [...placesOfTags(tags)].flatMap(([name, at]) =>
 		VolumeName.safeParse(name).success && at[0] ? [{ name, at: at[0] }] : [],
 	);
@@ -209,6 +209,8 @@ export function heldUnnamed(
 		times.set(placeKey(v.at), (times.get(placeKey(v.at)) ?? 0) + 1);
 	return held.map(({ name, at }) => ({
 		name,
+		service: at.service,
+		path: at.path,
 		label:
 			(times.get(placeKey(at)) ?? 0) > 1
 				? `${placeWords(at)} (container ${at.number})`
@@ -225,6 +227,42 @@ export interface VolumeRestorePlan {
 	into: string;
 	/** Where the unnamed volume was; null for a named one, which is restored by its name. */
 	place: StackVolumePlace | null;
+	/** In place: the containers that hold `into` there, to be asked for again right before anything is moved. */
+	at?: VolumeAt[];
+}
+
+export const VolumeAt = z.object({
+	service: z.string().min(1).max(100),
+	path: z.string().min(1).max(4096),
+	number: z.number().int().min(0),
+});
+export type VolumeAt = z.infer<typeof VolumeAt>;
+
+/** The containers of the stack that have `volume` at this place. */
+export const holdersOf = (
+	uses: StackUses,
+	volume: string,
+	place: StackVolumePlace,
+): VolumeAt[] =>
+	(uses.get(volume) ?? [])
+		.filter((u) => samePlace(u, place))
+		.map(({ service, path, number }) => ({ service, path, number }));
+
+/**
+ * Whether the containers that had the volume when the restore was planned still have it at that path. A redeploy in between
+ * leaves the old volume behind: it exists, and nothing uses it.
+ */
+export function stillMounted(
+	stack: string,
+	containers: readonly ContainerRecord[],
+	volume: string,
+	at: readonly VolumeAt[],
+): boolean {
+	const now = stackUses(stack, containers).get(volume) ?? [];
+	return (
+		at.length > 0 &&
+		at.every((a) => now.some((u) => samePlace(u, a) && u.number === a.number))
+	);
 }
 
 /**
@@ -258,10 +296,18 @@ export function planVolumeRestore(input: {
 		const sameNumber = found.filter(([, at]) =>
 			at.some((a) => now.some((n) => samePlace(a, n) && n.number === a.number)),
 		);
+		// the volume of another container's number is only meant when there is no choice on either side: replicas hold different data
+		const alone =
+			!uses.has(requested) ||
+			![...uses].some(
+				([name, list]) =>
+					name !== requested &&
+					list.some((u) => now.some((n) => samePlace(u, n))),
+			);
 		const pick =
 			sameNumber.length === 1
 				? sameNumber[0]
-				: found.length === 1
+				: found.length === 1 && alone
 					? found[0]
 					: undefined;
 		if (pick) from = pick[0];
@@ -270,6 +316,11 @@ export function planVolumeRestore(input: {
 			const what = place
 				? `the unnamed volume ${placeWords(place)}`
 				: "that unnamed volume";
+			if (found.length === 1 && place?.number !== undefined)
+				throw new NeoError(
+					"NOT_FOUND",
+					`This backup holds no volume of container ${place.number} of ${place.service} at ${place.path}. Choose another backup.`,
+				);
 			throw new NeoError(
 				found.length > 1 ? "CONFLICT" : "NOT_FOUND",
 				found.length > 1

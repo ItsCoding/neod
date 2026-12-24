@@ -18,6 +18,7 @@ import { defineJob } from "../../jobs/service.js";
 import { composeProjectOf, stackLayout } from "../../stacks/layout.js";
 import { StackStore } from "../../stacks/store.js";
 import { checkBind, storedBinds } from "../docker/binds.js";
+import { stillMounted, VolumeAt } from "../docker/unnamed.js";
 import {
 	type BackupJobDeps,
 	envBackupJobDeps,
@@ -65,6 +66,7 @@ const Root = z.strictObject({
 	/** An unnamed volume: the one the service has at that path now, which is not the one the snapshot names; and what it is called. */
 	volume: VolumeName.optional(),
 	label: z.string().max(4400).optional(),
+	at: z.array(VolumeAt).max(20).optional(),
 });
 
 export const FilesRestoreParams = z.strictObject({
@@ -99,6 +101,8 @@ interface Mounted {
 	/** The folder or volume name restic's container gets. */
 	source: string;
 	type: "volume" | "bind";
+	/** An unnamed volume: the containers that had it at its path when the restore was planned. */
+	at?: VolumeAt[] | undefined;
 	/** What a person calls it in a message. */
 	label: string;
 }
@@ -263,6 +267,7 @@ export function createFilesRestoreJob(getDeps: () => BackupJobDeps) {
 								source: volume ?? name,
 								type: "volume",
 								label: root.label ?? `the volume ${name}`,
+								at: root.at,
 							});
 						}
 					} else throw new Error("neod is restored whole to replace it");
@@ -411,6 +416,25 @@ export function createFilesRestoreJob(getDeps: () => BackupJobDeps) {
 						});
 					ctx.step(at.stop, "done");
 				}
+
+				// a redeploy since the restore was planned leaves a volume behind, unused: asked right before anything is moved
+				for (const root of mounted)
+					if (
+						p.stack &&
+						root.at &&
+						!stillMounted(
+							p.stack.name,
+							await ctx.host.docker.containers({
+								project: p.stack.name,
+								all: true,
+							}),
+							root.source,
+							root.at,
+						)
+					)
+						throw new Error(
+							`${root.label} changed while the restore was starting; nothing was touched, start it again`,
+						);
 
 				ctx.step(at.aside, "running");
 				ctx.progress(null, "Move the replaced files aside");

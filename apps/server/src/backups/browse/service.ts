@@ -91,6 +91,7 @@ export interface BrowseDeps {
 		| "bindsOf"
 		| "bindEnv"
 		| "volumePlan"
+		| "planReader"
 	>;
 	/** For the streams of downloads. */
 	docker: Pick<DockerDriver, "runOnceStream">;
@@ -857,6 +858,7 @@ export class BrowseService {
 	): Promise<void> {
 		const mine = await this.d.restic.mountsOf(item.name);
 		const row = this.d.stacks.byId(item.id.replace(/^stack-/, ""));
+		const read = row ? this.d.restic.planReader(row) : undefined;
 		for (const path of newest.paths) {
 			if (path === STACK_PROJECT) {
 				const dir = row ? this.d.projectDirOf(row) : null;

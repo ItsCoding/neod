@@ -18,7 +18,7 @@ import type { StackRow } from "../../stacks/store.js";
 import { checkBind } from "../docker/binds.js";
 import type { DockerBackupService } from "../docker/service.js";
 import { stampOf } from "../docker/service.js";
-import { placeWords } from "../docker/unnamed.js";
+import { placeWords, type VolumeRestorePlan } from "../docker/unnamed.js";
 import { ASIDE_EXCLUDE } from "../folders/aside.js";
 import {
 	checkHostFolder,
@@ -60,6 +60,7 @@ export interface FilesPlanDeps {
 		| "stackBusy"
 		| "assertCopyRoom"
 		| "volumePlan"
+		| "planReader"
 	>;
 	jobs: Pick<JobService, "start">;
 	db: Db;
@@ -212,6 +213,12 @@ export class FilesRestore {
 			stamp,
 			destDir,
 		};
+		// planning reads the repository, which takes a while: something may have started on the stack since
+		if (stack && this.d.restic.stackBusy(stack.name))
+			throw new NeoError(
+				"CONFLICT",
+				`${stack.name} is busy with another operation`,
+			);
 		const job = await this.d.jobs.start("files.restore", params);
 		this.record(kind, item, job.id, runId);
 		return { jobId: job.id };
@@ -310,7 +317,11 @@ export class FilesRestore {
 		const byRoot = new Map<string, string[]>();
 		const binds = new Map<string, string>();
 		/** The unnamed volumes among the roots: the volume of today each goes into. */
-		const unnamed = new Map<string, { volume: string; label: string }>();
+		const unnamed = new Map<
+			string,
+			{ volume: string; label: string; at: VolumeRestorePlan["at"] }
+		>();
+		const read = this.d.restic.planReader(row);
 		for (const path of paths) {
 			const root = stackRootOf(path) as string;
 			if (path === root) {
@@ -355,10 +366,12 @@ export class FilesRestore {
 					snapshotId,
 					name,
 					true,
+					read,
 				);
 				if (plan.place)
 					unnamed.set(root, {
 						volume: plan.into,
+						at: plan.at,
 						label: `the unnamed volume ${placeWords(plan.place)}`,
 					});
 				else if (!mounts.some((m) => m.id === `volume:${name}` && m.backupable))

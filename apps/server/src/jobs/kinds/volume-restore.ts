@@ -27,6 +27,7 @@ import {
 	resticSnapshot,
 	stackTag,
 } from "../../backups/docker/restic.js";
+import { stillMounted, VolumeAt } from "../../backups/docker/unnamed.js";
 import { ASIDE_EXCLUDE, ASIDE_SCRIPT } from "../../backups/folders/aside.js";
 import { GIVE_TO_NEO_SCRIPT, HOST_MOUNT } from "../../backups/folders/jobs.js";
 import {
@@ -64,6 +65,8 @@ export const VolumeRestoreParams = z.object({
 	from: VolumeName.optional(),
 	copyName: VolumeName.optional(),
 	label: z.string().max(4400).optional(),
+	/** An unnamed volume in place: the containers that had `item.name` at its path when the restore was planned. */
+	at: z.array(VolumeAt).max(20).optional(),
 	/** The stack's project folder (the item `projectDir`); null for a volume. */
 	projectDir: NormalisedAbsolutePath.nullable(),
 	stamp: z.string().regex(STAMP),
@@ -308,6 +311,24 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 						});
 					ctx.step(1, "done");
 
+					// a redeploy since the restore was planned leaves this volume behind, unused: asked right before anything is moved
+					if (
+						p.at &&
+						p.item.kind === "volume" &&
+						!stillMounted(
+							row.name,
+							await ctx.host.docker.containers({
+								project: row.name,
+								all: true,
+							}),
+							p.item.name,
+							p.at,
+						)
+					)
+						throw new Error(
+							`the unnamed volume ${p.label ?? ""} changed while the restore was starting; nothing was touched, start it again`,
+						);
+
 					ctx.step(2, "running");
 					ctx.progress(null, "Move the current content aside");
 					if (bind) {
@@ -420,7 +441,8 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 				// a restore that stops half way must say where the old content is
 				if (movedAside && error instanceof Error)
 					failure = new Error(
-						`${error.message}; the previous content is kept in ${ASIDE}${p.stamp} inside ${made}`,
+						// an unnamed volume by its place first: 64 characters alone tell the owner nothing
+						`${error.message}; the previous content is kept in ${ASIDE}${p.stamp} inside ${p.label && !bind ? `the volume of ${p.label} (${made})` : made}`,
 					);
 			} finally {
 				if (stopped.length > 0) {

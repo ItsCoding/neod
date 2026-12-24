@@ -348,12 +348,12 @@ describe("what a backup takes and what is missing", () => {
 			missing: [PLACE],
 			missingGone: [PLACE],
 		});
-		// switched off, it is not asked for again
+		// switched off, it is not asked for again, and the place is forgotten: a volume that comes back there is on by default
 		await switchData(false);
 		expect(await missing()).toEqual([]);
 		expect(await atData()).toEqual([]);
 		await act("up");
-		expect(await atData()).toMatchObject([{ enabled: false }]);
+		expect(await atData()).toMatchObject([{ enabled: true }]);
 	});
 
 	test("a named volume at the path now means nothing is missing there", async () => {
@@ -376,7 +376,7 @@ describe("restoring", () => {
 		const snap = await backup();
 		expect((await t.items.points(itemId))[0]).toMatchObject({
 			pointId: snap.id,
-			unnamed: [{ name, label: "web · /data" }],
+			unnamed: [{ name, label: "web · /data", service: "web", path: "/data" }],
 		});
 	});
 
@@ -455,6 +455,54 @@ describe("restoring", () => {
 		expect(restoredInto("app_named")).toBe("app_named");
 	});
 
+	test("a backup of one container gives a second one nothing: in place and as a copy say so", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		const second = replica();
+		for (const where of ["in-place", "copy"] as const)
+			await expect(
+				restore(snap.id, { kind: "volume", name: second }, where),
+			).rejects.toThrow(
+				"This backup holds no volume of container 2 of web at /data",
+			);
+		expect(restoreCalls()).toEqual([]);
+		// the first container's still goes back
+		await restore(snap.id, { kind: "volume", name: held }, "in-place");
+		expect(restoredInto(held)).toBe(held);
+	});
+
+	test("a restore that fails half way says where the old content is, by the place first", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		t.rig.restic.fail.restore = "no space left on device";
+		const job = await restore(
+			snap.id,
+			{ kind: "volume", name: held },
+			"in-place",
+		);
+		expect(job?.state).toBe("failed");
+		expect(JSON.stringify(job)).toContain(
+			`inside the volume of web · /data (${held})`,
+		);
+	});
+
+	test("the sentence for the whole stack says what can still be done", async () => {
+		const snap = await backup();
+		await act("down");
+		await expect(
+			restore(snap.id, { kind: "whole" }, "in-place"),
+		).rejects.toThrow(/restore the parts one by one/);
+	});
+
+	test("the backup's list is read once to check several volumes", async () => {
+		const first = await mountedAt("/data");
+		const second = replica();
+		const snap = await backup();
+		const before = t.rig.restic.calledWith("snapshots").length;
+		await t.rig.service.checkVolumeRestores("app", snap.id, [first, second]);
+		expect(t.rig.restic.calledWith("snapshots").length).toBe(before + 1);
+	});
+
 	test("the whole stack in place is refused before anything changes when one volume has nowhere to go", async () => {
 		const snap = await backup();
 		await act("down");
@@ -500,6 +548,121 @@ describe("restoring", () => {
 		const snap = await backup();
 		await redeploy();
 		await restore(snap.id, { kind: "volume", name: "app_named" }, "in-place");
+		expect(restoredInto("app_named")).toBe("app_named");
+	});
+});
+
+/** A redeploy that happens after the restore was planned: from the job's first look at the repository, /data is another volume. */
+function redeployedUnderTheJob() {
+	const runOnce = docker().runOnce.bind(docker());
+	const containers = docker().containers.bind(docker());
+	const next = "f".repeat(64);
+	let moved = false;
+	docker().runOnce = async (spec) => {
+		if (spec.args.includes("cat")) moved = true;
+		return runOnce(spec);
+	};
+	docker().containers = async (filter) => {
+		const list = await containers(filter);
+		if (!moved) return list;
+		return list.map((c) => ({
+			...c,
+			mounts: (c.mounts ?? []).map((m) =>
+				m.target === "/data" ? { ...m, volume: next } : m,
+			),
+		}));
+	};
+}
+
+/** The stack takes another operation up while the restore reads the backup. */
+function busyOncePlanned() {
+	const plan = t.rig.service.volumePlan.bind(t.rig.service);
+	const busy = t.rig.h.service.busyByName.bind(t.rig.h.service);
+	let taken = false;
+	t.rig.service.volumePlan = async (...args) => {
+		const out = await plan(...args);
+		taken = true;
+		return out;
+	};
+	t.rig.h.service.busyByName = () =>
+		taken ? new Map([["app", "down" as never]]) : busy();
+}
+
+/** Single files of the unnamed volume, in a backup of it. */
+async function withFile() {
+	const held = await mountedAt("/data");
+	t.rig.restic.synthVolumes = true;
+	const snap = await backup();
+	snap.files ??= new Map();
+	snap.files.set(`/data/${held}/a.txt`, Buffer.from("A"));
+	const what = { kind: "paths" as const, paths: [`/data/${held}/a.txt`] };
+	return { held, snap, what };
+}
+
+describe("what may change between planning a restore and writing", () => {
+	test("a redeploy before the job: nothing is written into the volume left behind, and the app runs again", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		redeployedUnderTheJob();
+		const job = await restore(
+			snap.id,
+			{ kind: "volume", name: held },
+			"in-place",
+		);
+		expect(job?.state).toBe("failed");
+		expect(JSON.stringify(job)).toContain("nothing was touched");
+		expect(restoreCalls()).toEqual([]);
+		expect(t.rig.restic.shells).toEqual([]);
+		const containers = await docker().containers({
+			project: "app",
+			all: true,
+		});
+		expect(containers.every((c) => c.state === "running")).toBe(true);
+	});
+
+	test("picked files are not written into a volume left behind either, also without stopping the stack", async () => {
+		const { snap, what } = await withFile();
+		redeployedUnderTheJob();
+		const job = await restore(snap.id, what, "in-place");
+		expect(job?.state).toBe("failed");
+		expect(JSON.stringify(job)).toContain("nothing was touched");
+		expect(restoreCalls()).toEqual([]);
+		expect(t.rig.restic.shells).toEqual([]);
+	});
+
+	test("a stack that got busy while the backup was read is not restored into", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		busyOncePlanned();
+		await expect(
+			t.rig.service.restore({
+				snapshotId: snap.id,
+				stack: "app" as never,
+				item: { kind: "volume", name: held },
+				target: "in-place",
+				confirm: "app",
+				opId: opId(),
+			}),
+		).rejects.toThrow("app is busy");
+	});
+
+	test("nor are picked files", async () => {
+		const { snap, what } = await withFile();
+		busyOncePlanned();
+		await expect(restore(snap.id, what, "in-place")).rejects.toThrow(
+			"app is busy",
+		);
+	});
+
+	test("a named volume goes back into a stack that was already down", async () => {
+		const snap = await backup();
+		await act("down");
+		const job = await restore(
+			snap.id,
+			{ kind: "volume", name: "app_named" },
+			"in-place",
+		);
+		expect(job?.state).toBe("succeeded");
 		expect(restoredInto("app_named")).toBe("app_named");
 	});
 });
