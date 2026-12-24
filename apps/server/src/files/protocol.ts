@@ -50,10 +50,20 @@ export interface Confinement {
 export type ByteRange =
 	{ start: number; end: number | null } | { last: number };
 
-export type HelperRequest = HelperOp & Confinement;
+/**
+ * Folders (NAS shares that do not answer) this request must not touch: a path in one, or one that leads there through a link,
+ * is refused before anything is followed, and a listing shows such a folder or link without looking at it.
+ */
+export interface Avoidance {
+	avoid?: string[];
+}
+
+export type HelperRequest = HelperOp & Confinement & Avoidance;
 
 type HelperOp =
 	| { op: "home" }
+	/** Where each path really leads (links resolved) and what is there, without following a link into an avoided folder. */
+	| { op: "resolve"; paths: string[] }
 	| { op: "list"; path: string }
 	| { op: "stat"; path: string }
 	| { op: "read"; path: string; noFollow?: boolean }

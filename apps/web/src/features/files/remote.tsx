@@ -16,8 +16,8 @@ import {
 	useServersFeature,
 } from "@/features/terminal/servers/queries";
 import { serverState } from "@/features/terminal/servers/server-state";
-import { neoCode } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
+import { heardOf } from "./server-heard";
 import { type FilesTarget, FilesTargetProvider } from "./target";
 
 /** What the remote view knows about the machine it was asked to show. */
@@ -259,25 +259,15 @@ export function useServerPlace(
 
 /**
  * Each call to a saved server that neod cannot reach, or that refused its key, is one ssh sign-in. While the last thing
- * heard of a server is that, nothing of it is asked again by itself when the tab gets the focus or the network is back:
- * "Try again" does that, and once something of it was read again, asking goes on as before.
+ * heard of a server is that (`server-heard`), nothing of it is asked again by itself when the tab gets the focus or the
+ * network is back: "Try again" does that, and once something of it was answered again, asking goes on as before.
  */
 function useNoAskingOnFocus() {
 	const queryClient = useQueryClient();
 	useState(() => {
-		const ask = (query: { queryKey: QueryKey }) => {
-			const all = queryClient
-				.getQueryCache()
-				// ["files", "server", id]
-				.findAll({ queryKey: query.queryKey.slice(0, 3) });
-			const failed = Math.max(
-				0,
-				...all.map((q) =>
-					neoCode(q.state.error) === "UNAVAILABLE" ? q.state.errorUpdatedAt : 0,
-				),
-			);
-			return failed === 0 || all.some((q) => q.state.dataUpdatedAt > failed);
-		};
+		// ["files", "server", id, …]
+		const ask = (query: { queryKey: QueryKey }) =>
+			!heardOf(queryClient, String(query.queryKey[2])).down;
 		queryClient.setQueryDefaults(["files", "server"], {
 			refetchOnWindowFocus: ask,
 			refetchOnReconnect: ask,

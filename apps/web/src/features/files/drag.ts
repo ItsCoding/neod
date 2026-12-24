@@ -10,6 +10,10 @@ import { hasControlChars, isWithin, joinPath } from "./paths";
 
 /** The type a drag of rows carries: it never looks like files from outside the page. */
 export const MOVE_TYPE = "application/x-neo-files-move";
+/** A folder dragged out of the tree: it can go to Favorites, and moves nothing. */
+export const FOLDER_TYPE = "application/x-neo-files-folder";
+/** A favorite dragged within Favorites; its data is the folder's path. */
+export const FAVORITE_TYPE = "application/x-neo-files-favorite";
 
 /**
  * Tells this page's drags from anyone else's. A drag type set with `setData` can be read by a drop target on another origin
@@ -95,8 +99,13 @@ export function decodeMove(text: string): MovePayload | null {
  * data cannot be read yet, but this can say that the row is one of the dragged ones, and the pane that started the drag knows
  * its ticks are the ones to clear. Cleared when the drag ends or is dropped.
  */
-let started: { pane: string; dir: string; names: readonly string[] } | null =
-	null;
+let started: {
+	pane: string;
+	dir: string;
+	names: readonly string[];
+	/** The dragged folders of this server, by path: what Favorites takes (none of a machine or a saved server). */
+	folders?: readonly string[];
+} | null = null;
 export const startDrag = (drag: NonNullable<typeof started>) => {
 	started = drag;
 };

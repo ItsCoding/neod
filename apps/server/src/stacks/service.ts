@@ -95,6 +95,7 @@ import {
 	writeComposeFile,
 	writeFileAtomic,
 } from "./compose-file.js";
+import { rawRefIssues, variableRefIssues } from "./compose-refs.js";
 import { type AutoTrigger, type DeployedHook, Deployer } from "./deploy.js";
 import { StackEnv } from "./env.js";
 import { writeEnvFile } from "./envfile.js";
@@ -130,10 +131,19 @@ import {
 import {
 	borrowedBy,
 	NOT_BACK,
+	SAVED_GONE,
 	undoRollback,
 	withNotBack,
 } from "./rollback-files.js";
 import { type Seal, serverSeal } from "./seal.js";
+import {
+	composeReads,
+	MAX_YAML,
+	readStackFile,
+	readsProblem,
+	StackFileRefused,
+	stackReader,
+} from "./stack-file.js";
 import type { StorageGates } from "./storage-gate.js";
 import {
 	type RevisionRow,
@@ -174,6 +184,9 @@ export interface StackServiceOptions {
 	onError?: (error: unknown) => void;
 	/** The stack files' snapshots (default: the repositories under `roots.state`). */
 	files?: StackFiles;
+	/** How long a put-back waits for Docker, and when it is first tried again (default 15 s and 30 s). */
+	dockerWaitMs?: number;
+	rollbackRetryMs?: number;
 }
 
 /** What the NAS storage of 3.18 gives the stack engine (set with `attachNas`, because the watch needs the engine too). */
@@ -299,6 +312,12 @@ export class StackService {
 	readonly store: StackStore;
 	readonly env: StackEnv;
 	readonly queue: OpQueue<StackOp>;
+	/** Put-backs that run now, by stack: a deploy, an action or a delete of it waits for them. */
+	private readonly putting = new Map<string, Promise<void>>();
+	private retry: NodeJS.Timeout | undefined;
+	private retryAfter = 0;
+	/** The stacks whose put-back did not work the last time. */
+	private readonly failing = new Set<string>();
 	readonly deployer: Deployer;
 	readonly roots: StackRoots;
 	/** The snapshots of the inline stacks' files (`files-snapshot.ts`). */
@@ -345,13 +364,18 @@ export class StackService {
 		});
 		this.events.setMaxListeners(100);
 		this.deployer = new Deployer({
+			putBackDone: (name) => this.putting.get(name),
 			store: this.store,
 			env: this.env,
 			jobs: opts.jobs,
 			clock: opts.clock,
 			layoutOf: (row) => this.layoutOf(row),
 			putBackRollback: (row) => this.putBackRollback(row),
-			composeText: (row) => this.composeText(row),
+			// (a git stack's file comes with the checkout, which also puts back what stood in its place)
+			composeText: (row) =>
+				row.source.kind === "git"
+					? this.composeTextOrNull(row)
+					: this.composeText(row),
 			busy: (name) => this.busyByName().get(name),
 			nasMounts: async () =>
 				((await opts.storage?.list().catch(() => [])) ?? []).filter(
@@ -546,20 +570,71 @@ export class StackService {
 
 	/**
 	 * I-8: a rollback whose job ended before its containers were made leaves nothing of it in the folder. The job does
-	 * this itself; this is for the one that was killed, or cut off by a restart. A stack with a job running is its job's.
+	 * this itself; this is for the one that was killed, or cut off by a restart, and for one whose job could not. A stack
+	 * with a job or another operation is left alone and looked at later.
 	 */
-	async putBackRollback(row: StackRow): Promise<void> {
+	putBackRollback(row: StackRow): Promise<void> {
+		const running = this.putting.get(row.name);
+		if (running) return running;
+		const run = this.putBack(row).finally(() => this.putting.delete(row.name));
+		this.putting.set(row.name, run);
+		return run;
+	}
+
+	/** Every put-back that is still open. Never waited for by the start: Docker may be slow or hung. */
+	async putBackRollbacks(): Promise<void> {
 		try {
-			if (
-				row.source.kind !== "inline" ||
-				isElsewhere(row) ||
-				this.busyByName().has(row.name)
-			)
-				return;
+			for (const row of this.store.list()) {
+				if (this.stopped) return;
+				await this.putBackRollback(row);
+			}
+			if (!this.retry) this.retryAfter = 0;
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
+	}
+
+	/**
+	 * A put-back that did not work is tried again later, further apart each time. A stack's first failure starts that over:
+	 * it does not wait as long as the others have come to.
+	 */
+	private retryLater(name: string): void {
+		if (this.stopped) return;
+		if (!this.failing.has(name)) {
+			this.failing.add(name);
+			this.retryAfter = 0;
+			clearTimeout(this.retry);
+			this.retry = undefined;
+		}
+		if (this.retry) return;
+		const wait = this.retryAfter || (this.opts.rollbackRetryMs ?? 30_000);
+		this.retryAfter = Math.min(wait * 2, 3_600_000);
+		this.retry = setTimeout(() => {
+			this.retry = undefined;
+			void this.putBackRollbacks();
+		}, wait);
+		this.retry.unref?.();
+	}
+
+	private async putBack(row: StackRow): Promise<void> {
+		try {
+			if (row.source.kind !== "inline" || isElsewhere(row)) return;
 			const layout = this.layoutOf(row);
 			const rev = borrowedBy(layout);
-			if (rev === null) return;
+			if (rev === null || this.stopped) {
+				this.failing.delete(row.name);
+				return;
+			}
+			if (
+				this.queue.busy(`stack:${row.name}`) ||
+				this.deployer.isStarting(row.name) ||
+				this.busyByName().has(row.name)
+			) {
+				this.retryLater(row.name);
+				return;
+			}
 			const told = await undoRollback({
+				waitMs: this.opts.dockerWaitMs,
 				files: this.files,
 				id: row.id,
 				name: row.name,
@@ -567,14 +642,20 @@ export class StackService {
 				docker: this.opts.docker,
 				log: () => {},
 			});
-			if (told === null) return;
-			this.opts.onError?.(new Error(`${row.name}: ${told}`));
+			if (told === null) {
+				this.failing.delete(row.name);
+				return;
+			}
+			const gone = told.includes(SAVED_GONE);
+			if (!gone) this.retryLater(row.name);
 			// where the owner looks: at the rollback itself, once however often it was tried
 			const note = this.store.revision(row.id, rev)?.note ?? "";
-			if (!note.includes(NOT_BACK))
+			if (!note.includes(gone ? SAVED_GONE : NOT_BACK)) {
+				this.opts.onError?.(new Error(`${row.name}: ${told}`));
 				this.store.updateRevision(row.id, rev, {
 					note: note === "" ? told : withNotBack(note, told, 500),
 				});
+			}
 		} catch (error) {
 			this.opts.onError?.(error);
 		}
@@ -584,7 +665,6 @@ export class StackService {
 		this.stopped = false;
 		this.store.scrubStoredKeys();
 		this.recoverStates();
-		for (const row of this.store.list()) await this.putBackRollback(row);
 		if (this.opts.seedMock && seedMockStacks(this))
 			await stopSeededStoppedStacks(this.opts.docker);
 		this.unwatch = this.opts.docker.watch((event) => this.onDockerEvent(event));
@@ -608,6 +688,8 @@ export class StackService {
 		this.unwatchBoxes = undefined;
 		for (const timer of this.timers.values()) clearTimeout(timer);
 		this.timers.clear();
+		clearTimeout(this.retry);
+		this.retry = undefined;
 	}
 
 	private readonly settingsHooks: Array<
@@ -682,6 +764,17 @@ export class StackService {
 	async project(name: string): Promise<ComposeProject> {
 		const row = this.require(name);
 		this.here(row, (box) => BOX_TEXT.later("Running Compose for", box));
+		// without a frozen model Compose reads the folder's compose file
+		const layout = this.layoutOf(row);
+		if (!existsSync(layout.frozen)) {
+			const unsafe = await readsProblem(
+				layout,
+				this.opts.docker.compose,
+				this.projectOf(row),
+				layout.neoDir,
+			);
+			if (unsafe) throw new NeoError("INVALID", unsafe);
+		}
 		return this.projectOf(row);
 	}
 
@@ -1012,7 +1105,7 @@ export class StackService {
 			row.deployedRev === null
 				? null
 				: this.store.revision(row.id, row.deployedRev);
-		const text = await this.composeText(row);
+		const text = await this.composeTextOrNull(row);
 		let commandLine = "";
 		try {
 			commandLine = this.opts.docker.compose.commandLine(project, "up");
@@ -1088,10 +1181,39 @@ export class StackService {
 		row: StackRow,
 	) => Pick<StackDetail, "webhook" | "poll" | "deployKey">;
 
-	/** The compose text as it is now: the draft of an inline stack, the file of a directory or git stack. */
+	/**
+	 * The compose text as it is now: the draft of an inline stack, the file of a directory or git stack. Throws
+	 * `StackFileRefused` for a file neod does not read.
+	 */
 	async composeText(row: StackRow): Promise<string | null> {
 		if (row.source.kind === "inline") return row.composeDraft;
-		return readTextOrNull(this.layoutOf(row).composeFile);
+		const layout = this.layoutOf(row);
+		const dirs = { root: layout.projectDir };
+		try {
+			return readStackFile(layout.composeFile, dirs, MAX_YAML);
+		} catch (error) {
+			if (!(error instanceof StackFileRefused)) throw error;
+			// the home folder is asked for only when the file leads out of the stack's own
+			const home = await this.linkHome(row);
+			if (!home) throw error;
+			return readStackFile(layout.composeFile, { ...dirs, home }, MAX_YAML);
+		}
+	}
+
+	/** `composeText` for what must work with a file neod does not read: what runs is shown and stopped all the same. */
+	private async composeTextOrNull(row: StackRow): Promise<string | null> {
+		try {
+			return await this.composeText(row);
+		} catch (error) {
+			if (error instanceof StackFileRefused) return null;
+			throw error;
+		}
+	}
+
+	/** The home folder a link of the stack's folder may lead into; none for a git stack or one on another box. */
+	private async linkHome(row: StackRow): Promise<string | null> {
+		if (row.source.kind === "git" || isElsewhere(row)) return null;
+		return (await this.opts.homeBinds?.folder()) ?? null;
 	}
 
 	/** The analysis of the current text, cached until the text or the variables change (a failure gives none). */
@@ -1101,7 +1223,7 @@ export class StackService {
 	}> {
 		const cached = this.analysed.get(row.id);
 		if (cached) return cached;
-		const text = await this.composeText(row);
+		const text = await this.composeTextOrNull(row);
 		if (text === null) return { services: [], variables: [] };
 		try {
 			const check = await this.validate({ name: row.name as StackName, text });
@@ -1530,6 +1652,37 @@ export class StackService {
 							})),
 						};
 			};
+			const linkHome =
+				far || source.kind === "git"
+					? null
+					: (o.homeFolder ?? (await this.opts.homeBinds?.folder()) ?? null);
+			// before Compose: what it cannot read it quotes, and a pipe it waits for
+			const reads = {
+				composeFile: file,
+				composeDir: directory,
+				projectDir: projectRoot ?? directory,
+				home: linkHome,
+				own: source.kind === "inline",
+			};
+			const refusedCheck = (issues: ComposeIssue[]) =>
+				rewriteWork(
+					{
+						ok: false,
+						// (the box's own reasons say it better than what is not here)
+						issues: written.length > 0 ? written : issues,
+						services: [],
+						variables: [],
+						risks: [],
+					},
+					work,
+					row
+						? this.layoutOf(row).projectDir
+						: input.name
+							? join(this.roots.projects, input.name)
+							: null,
+				);
+			const refs = composeReads(reads);
+			if (refs.issues.length > 0) return refusedCheck(refs.issues);
 			const compose = this.opts.docker.compose;
 			let raw: Awaited<ReturnType<typeof compose.config>>["model"] | undefined;
 			try {
@@ -1537,6 +1690,23 @@ export class StackService {
 			} catch (error) {
 				return unreadable(error);
 			}
+			// the paths with a variable, and what Compose itself lists, before it opens one of them
+			const judged = {
+				base: directory,
+				projectDir: reads.projectDir,
+				...stackReader(reads),
+			};
+			const unsafe = [
+				...rawRefIssues(raw, refs.variables, judged),
+				...(await variableRefIssues({
+					...judged,
+					variables: refs.variables,
+					compose,
+					project,
+					work,
+				})),
+			];
+			if (unsafe.length > 0) return refusedCheck(unsafe);
 			let interpolated: Awaited<ReturnType<typeof compose.config>>;
 			try {
 				interpolated = await compose.config(project, { interpolate: true });
@@ -1572,6 +1742,7 @@ export class StackService {
 					);
 			if (o.homeOut) o.homeOut.report = home;
 			const result = analyzeCompose(interpolated.model, {
+				linkHome,
 				projectDir: projectRoot ?? directory,
 				baseDir: directory,
 				panel,
@@ -1600,6 +1771,7 @@ export class StackService {
 						directory,
 						root: projectRoot ?? directory,
 						home: home?.folder,
+						linkHome,
 						others,
 						panel,
 						seal,
@@ -1656,6 +1828,7 @@ export class StackService {
 			directory: string;
 			root: string;
 			home: string | undefined;
+			linkHome: string | null;
 			others: Footprint[];
 			panel: PanelMount[];
 			seal: Seal;
@@ -1694,7 +1867,7 @@ export class StackService {
 						docker: this.opts.docker,
 						dirs: far
 							? { root: folder, base: folder }
-							: { root: o.root, base: o.directory },
+							: { root: o.root, base: o.directory, linkHome: o.linkHome },
 						policy: { ...policy, ...(o.home ? { home: o.home } : {}) },
 						others: o.others,
 						panel: o.panel,
@@ -1965,6 +2138,7 @@ export class StackService {
 			input.opId,
 			"delete",
 			async () => {
+				await this.putting.get(input.name);
 				const row = this.require(input.name, input.id);
 				// an app on another box is removed there: its box has to be at hand
 				// a removed one can be asked nothing: the delete only forgets what is kept here
@@ -2233,7 +2407,7 @@ export class StackService {
 		if (row.approval !== null) return true;
 		if (row.deployedRev === null) return false;
 		const deployed = this.store.revision(row.id, row.deployedRev);
-		const text = await this.composeText(row);
+		const text = await this.composeTextOrNull(row);
 		return (
 			deployed !== null &&
 			text !== null &&
@@ -2286,6 +2460,8 @@ export class StackService {
 	/** Startup, after `jobs.startup()`: settles the revisions of jobs that ended and watches the ones that still run. */
 	async settleDeploys(): Promise<void> {
 		await this.deployer.settle();
+		// after the revisions are settled (settling writes their note anew), and not waited for
+		void this.putBackRollbacks();
 	}
 
 	/** The settings of a stack. They apply to the next deploy; nothing running is touched. */

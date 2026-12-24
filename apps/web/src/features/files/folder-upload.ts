@@ -15,6 +15,8 @@ export interface FolderApi {
 	create: (path: string, kind: "file" | "dir") => Promise<unknown>;
 	stat: (path: string) => Promise<FileEntry>;
 	remove: (path: string, recursive: boolean) => Promise<unknown>;
+	/** Whether a failure is a saved server refusing: then nothing more of the work is tried. */
+	refused?: (error: unknown) => boolean;
 }
 
 export interface SendInput {
@@ -130,7 +132,7 @@ export async function uploadFolder(input: {
 	plan: FolderPlan;
 	inspection: Inspection;
 	replace: boolean;
-	api: Pick<FolderApi, "create" | "stat">;
+	api: Pick<FolderApi, "create" | "stat" | "refused">;
 	send: (input: SendInput) => Promise<void>;
 	signal: AbortSignal;
 	onProgress: (progress: Progress) => void;
@@ -166,6 +168,8 @@ export async function uploadFolder(input: {
 				await api.create(path, "dir");
 				made.dirs.push(path);
 			} catch (error) {
+				// A server that refused is not asked a second time about the same folder.
+				if (api.refused?.(error)) throw error;
 				// Made by someone else meanwhile: fine when it is a folder.
 				const there = await api.stat(path).catch(() => null);
 				if (!there || !isFolder(there)) throw error;
@@ -235,15 +239,19 @@ export interface RollbackResult {
 /** Removes what an upload made: its new files, then its new folders, deepest first. Never recursive, never a folder that was there before. */
 export async function rollback(
 	made: Made,
-	api: Pick<FolderApi, "remove">,
+	api: Pick<FolderApi, "remove" | "refused">,
 ): Promise<RollbackResult> {
 	const result: RollbackResult = { removed: 0, left: [] };
 	const paths = [...made.files.reverse(), ...made.dirs.reverse()];
-	for (const path of paths) {
+	for (const [at, path] of paths.entries()) {
 		try {
 			await api.remove(path, false);
 			result.removed += 1;
 		} catch (error) {
+			if (api.refused?.(error)) {
+				result.left.push(...paths.slice(at));
+				break;
+			}
 			// Gone already is as good as removed.
 			if (neoCode(error) === "NOT_FOUND") result.removed += 1;
 			else result.left.push(path);

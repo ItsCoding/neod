@@ -60,8 +60,8 @@ desktops*, closing or minimising. A click on the desktop itself leaves no window
 
 ### Keys and known limits
 
-- Option/Alt with the arrows does what it did before in a text field, a terminal, a menu, a dialog and the notes tree
-  (word jump, reordering).
+- Option/Alt with the arrows does what it did before in a text field, a terminal, a menu, a dialog, the notes tree and
+  the Favorites of Files (word jump, reordering).
 - While something is being dragged, or a window fills the screen, the keys that change the desktop do nothing.
 - Keys typed into an embedded web app never reach neod. Click the menu bar or the Dock first.
 - On Windows and Linux, Alt+Left and Alt+Right are the browser's Back and Forward. With two or more desktops neod takes

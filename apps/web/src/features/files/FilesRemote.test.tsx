@@ -182,6 +182,18 @@ describe("the remote view", () => {
 				).toBeNull();
 		});
 
+		it("draws the open machine in the colour that was picked for it", async () => {
+			api.machines.mockResolvedValue([
+				{ name: "vm-web", ip: "192.168.1.21", color: "#a1b2c3" },
+			]);
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const { nav } = await places();
+			await waitFor(() => {
+				const machine = within(nav).getByRole("button", { name: "vm-web" });
+				expect(machine.style.getPropertyValue("--c-dark")).toBe("#a1b2c3");
+			});
+		});
+
 		it("an own place leaves for that folder of this server's files", async () => {
 			const user = userEvent.setup();
 			renderNative(remoteHref(), { device: "desktop", features: FEATURES });

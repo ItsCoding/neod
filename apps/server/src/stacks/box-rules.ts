@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { ComposeModel } from "@neo/host";
 import { isLocalImageRef } from "@neo/shared";
-import { parse as parseYaml } from "yaml";
+import { looseYaml } from "./compose-yaml.js";
 import { isInside } from "./layout.js";
 
 // What a stack on another box may use (second-box phase 3, D8, as the owner answered question 1 on 2026-12-23): everything this
@@ -14,8 +14,8 @@ import { isInside } from "./layout.js";
 export type BoxRefusalCode =
 	"build" | "outside" | "env-file" | "volume" | "profile";
 
-/** `seccomp:<file>`: a profile of its own, not `unconfined`, `builtin` or written out. */
-export const SECCOMP_FILE = /^seccomp[:=](?!unconfined$|builtin$|\{)(.+)$/i;
+/** `seccomp:<file>`: Compose takes every value for the name of a file but exactly `unconfined` and `builtin`. */
+export const SECCOMP_FILE = /^seccomp[:=](?!(?:unconfined|builtin)$)([\s\S]+)$/;
 
 export interface BoxRefusal {
 	code: BoxRefusalCode;
@@ -81,14 +81,9 @@ function fileSources(model: Obj): string[] {
 }
 
 function written(text: string | undefined): Obj {
-	if (text === undefined) return {};
-	try {
-		// `<<` merge keys as Compose reads them; a duplicate key is Compose's to refuse (the check is quadratic)
-		const doc = parseYaml(text, { merge: true, uniqueKeys: false });
-		return isObj(doc) ? doc : {};
-	} catch {
-		return {};
-	}
+	// (the lenient reading: it also sees an include or extends in a form that neod's own walk of the file refuses)
+	const doc = text === undefined ? null : looseYaml(text)?.doc;
+	return isObj(doc) ? doc : {};
 }
 
 /**

@@ -1,8 +1,58 @@
-import type { FileExtractInput, FileSaveInput } from "@neo/shared";
+import {
+	FILE_PLACE_INFO_MAX,
+	type FileExtractInput,
+	type FilePlaceInfo,
+	type FileSaveInput,
+} from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { trpcClient } from "@/lib/trpc";
+import { heardOf, isRefusal, noteRefusal } from "./server-heard";
 import { scopeOf, useFilesTarget, whereOf } from "./target";
+import { sendUpload } from "./upload";
+
+/**
+ * How long one `placeInfo` call may take before a change asks without its answer (dialogs.tsx, outside.ts): the server
+ * gives a share that is just waking up 5 s.
+ */
+const QUESTION_MS = 10_000;
+/** The most path text of one call: the server takes a body of 1 MiB. */
+const QUESTION_BYTES = 512 * 1024;
+
+/** `paths` in pieces that one call each takes, in order. */
+function pieces(paths: readonly string[]): string[][] {
+	const out: string[][] = [];
+	const encoder = new TextEncoder();
+	let bytes = 0;
+	for (const path of paths) {
+		const size = encoder.encode(JSON.stringify(path)).length + 1;
+		const last = out.at(-1);
+		if (
+			!last ||
+			last.length >= FILE_PLACE_INFO_MAX ||
+			bytes + size > QUESTION_BYTES
+		) {
+			out.push([path]);
+			bytes = size;
+		} else {
+			last.push(path);
+			bytes += size;
+		}
+	}
+	return out;
+}
+
+/** `answer`, or a failure when it takes too long. */
+function inTime<T>(answer: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		answer,
+		new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error("No answer in time")), ms);
+		}),
+	]).finally(() => clearTimeout(timer));
+}
 
 export const homeKey = ["files", "home"] as const;
 export const listKey = (path: string) => ["files", "list", path] as const;
@@ -10,11 +60,12 @@ export const listKey = (path: string) => ["files", "list", path] as const;
 /**
  * The calls of the file browser. Each one runs again after a sign-in when the server asks for one
  * (the confirm dialog opens), like creating a terminal session does. For a machine or a saved server they carry what names
- * it (`whereOf`), and their cache keys are its own (`scopeOf`).
+ * it (`whereOf`), and their cache keys are its own (`scopeOf`). What a saved server answers is noted (`server-heard`).
  */
 export function useFilesApi() {
-	const retry = useRetryAfterConfirm();
+	const confirm = useRetryAfterConfirm();
 	const target = useFilesTarget();
+	const queryClient = useQueryClient();
 	// The way to a place can change while something runs (the terminal session ends): every call takes the way of now, also
 	// one made by a folder upload or a batch that started before.
 	const way = useRef(whereOf(target));
@@ -25,6 +76,24 @@ export function useFilesApi() {
 		// A saved server's address or account can change under the same id: its home and listings are kept per account. The text
 		// open in the editor keeps its key (it stays on screen, and its save compares the file before it writes).
 		const account = target?.kind === "server" ? [target.account] : [];
+		const heard =
+			target?.kind === "server"
+				? heardOf(queryClient, target.serverId)
+				: undefined;
+		const noting = <T>(answer: Promise<T>): Promise<T> =>
+			heard
+				? answer.then(
+						(value) => {
+							heard.down = false;
+							return value;
+						},
+						(error) => {
+							noteRefusal(heard, error);
+							throw error;
+						},
+					)
+				: answer;
+		const retry = <T>(call: () => Promise<T>) => noting(confirm(call));
 		return {
 			home: () =>
 				retry(() =>
@@ -41,6 +110,27 @@ export function useFilesApi() {
 			/** `stat` with the owner and group. */
 			info: (path: string) =>
 				retry(() => trpcClient.files.info.query({ path, ...way.current })),
+			/** Who uses these paths of this server, machine disks included (this server's files only). */
+			placeInfo: async (paths: readonly string[]): Promise<FilePlaceInfo> => {
+				const all: FilePlaceInfo = { items: [], users: [], unchecked: false };
+				// one after the other: each takes processes on the server
+				for (const piece of pieces(paths)) {
+					const info = await retry(() =>
+						inTime(
+							trpcClient.files.placeInfo.mutate(
+								{ paths: piece },
+								// alone: batched calls would share one body
+								{ context: { skipBatch: true } },
+							),
+							QUESTION_MS,
+						),
+					);
+					for (const item of info.items) all.items.push(item);
+					for (const user of info.users) all.users.push(user);
+					all.unchecked ||= info.unchecked;
+				}
+				return all;
+			},
 			/** The size of a folder. */
 			count: (path: string) =>
 				retry(() => trpcClient.files.count.query({ path, ...way.current })),
@@ -75,6 +165,18 @@ export function useFilesApi() {
 				retry(() =>
 					trpcClient.files.extract.mutate({ ...input, ...way.current }),
 				),
+			/** One file of an upload, to the folder and by the way of now. */
+			upload: (input: Omit<Parameters<typeof sendUpload>[0], "where">) =>
+				noting(sendUpload({ ...input, where: way.current })),
+			/** The latest thing heard of the saved server is a refusal: nothing is asked of it that the person did not ask for. */
+			down: () => heard?.down === true,
+			/** How often the saved server has refused so far: work notes it when it is queued. Always 0 elsewhere. */
+			refusals: () => heard?.refusals ?? 0,
+			/** What the saved server said, when it has refused since `refusals()` answered `count`; else undefined. */
+			refusedSince: (count: number) =>
+				heard && heard.refusals > count ? heard.message : undefined,
+			/** Whether this failure is the saved server refusing (not neod being busy, not a fault of the one file). */
+			refused: (error: unknown) => heard !== undefined && isRefusal(error),
 			key,
 			/** The query key of the home answer / of a folder's listing. */
 			homeKey: key("home", ...account),
@@ -85,9 +187,9 @@ export function useFilesApi() {
 			get where() {
 				return way.current;
 			},
-			retry,
+			retry: confirm,
 		};
-	}, [retry, target]);
+	}, [confirm, target, queryClient]);
 }
 
 export type FilesApi = ReturnType<typeof useFilesApi>;

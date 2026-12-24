@@ -10,6 +10,13 @@ export type FakeNode =
 
 export const HOME = "/home/user";
 
+/** `files.placeInfo` of a server where nobody uses anything: a rename, delete or move goes on without a question. */
+export const nobodyUses = async ({ paths }: { paths: string[] }) => ({
+	items: paths.map((path) => ({ path, real: path, kind: "yours" as const })),
+	users: [],
+	unchecked: false,
+});
+
 export function createFakeFs() {
 	const nodes = new Map<string, FakeNode>();
 	const entryOf = (path: string, node: FakeNode): FileEntry => ({

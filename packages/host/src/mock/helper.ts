@@ -298,6 +298,8 @@ export interface MockMount {
 	state: NfsMountState;
 	message: string | null;
 	since: number | null;
+	/** The automount is active: an `unmounted` share mounts on first use. `setMountState` leaves it as it is. */
+	armed: boolean;
 }
 
 /** The mock helper, with a hand on its mounts for tests (the real one needs a server to be stalled). */
@@ -385,6 +387,8 @@ export function createMockHelperHandle(
 			if (opts.mountRoot) makeFolder(opts.mountRoot, spec.name, opts.seed);
 			shares.set(spec.name, {
 				spec,
+				// like the real helper: writing the units enables the automount
+				armed: true,
 				state: old?.state ?? "unmounted",
 				message: old?.message ?? null,
 				since: old?.since ?? null,
@@ -402,6 +406,7 @@ export function createMockHelperHandle(
 		}
 		if (op === "mount.start") {
 			const s = share(name);
+			s.armed = true;
 			s.state = "mounted";
 			s.message = null;
 			s.since = now();
@@ -409,19 +414,23 @@ export function createMockHelperHandle(
 		}
 		if (op === "mount.stop") {
 			const s = share(name);
+			s.armed = false;
 			s.state = "unmounted";
 			s.message = null;
 			s.since = now();
 			return { ok: true };
 		}
 		const s = shares.get(name);
+		// a server named `silent.…` never answers: how the browser shows a share that hangs
+		const state = s?.spec.server.startsWith("silent.") ? "stalled" : s?.state;
 		return {
 			name,
-			state: s ? s.state : "missing",
+			state: state ?? "missing",
 			since: s?.since ?? null,
 			message: s?.message ?? (s ? null : "The mount unit is gone"),
-			freeBytes: s?.state === "mounted" ? 2 * GIB * 100 : null,
-			sizeBytes: s?.state === "mounted" ? 4 * GIB * 1000 : null,
+			freeBytes: state === "mounted" ? 2 * GIB * 100 : null,
+			sizeBytes: state === "mounted" ? 4 * GIB * 1000 : null,
+			...(state === "unmounted" && s?.armed ? { onDemand: true } : {}),
 		};
 	};
 	const apt = createMockApt(opts.apt ?? {}, now);

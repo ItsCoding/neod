@@ -154,6 +154,8 @@ let unitDir: string;
 let mountRoot: string;
 let calls: string[][];
 let show: Record<string, string>;
+/** The `ActiveState` of the automount unit. */
+let automount: string;
 let failing: (args: string[]) => boolean;
 let probeCalls: string[];
 let probeImpl: (path: string) => Promise<MountProbe>;
@@ -165,6 +167,7 @@ beforeEach(() => {
 	mkdirSync(mountRoot);
 	calls = [];
 	show = { LoadState: "loaded", ActiveState: "inactive", Result: "success" };
+	automount = "inactive";
 	failing = () => false;
 	probeCalls = [];
 	probeImpl = async () => ({
@@ -182,7 +185,9 @@ const run: RunChild = async (call) => {
 	if (args[0] === "show")
 		return {
 			code: 0,
-			stdout: Object.entries(show)
+			stdout: Object.entries(
+				args.at(-1)?.endsWith(".automount") ? { ActiveState: automount } : show,
+			)
 				.map(([k, v]) => `${k}=${v}`)
 				.join("\n"),
 		};
@@ -677,6 +682,32 @@ describe("mount.status", () => {
 			since: 1793000100000,
 		});
 		expect(probeCalls).toEqual([]);
+	});
+
+	test("an idle share whose automount waits mounts on first use; a disconnected one does not", async () => {
+		const ops = await written();
+		automount = "active";
+		expect(await ops["mount.status"]({ name: "nas" })).toMatchObject({
+			state: "unmounted",
+			onDemand: true,
+		});
+		// the mount point under the automount is never touched: that would mount it
+		expect(probeCalls).toEqual([]);
+		automount = "inactive";
+		expect(await ops["mount.status"]({ name: "nas" })).not.toHaveProperty(
+			"onDemand",
+		);
+	});
+
+	test("a share that is autofs only and waits mounts on first use", async () => {
+		const ops = await written();
+		show = { LoadState: "loaded", ActiveState: "active" };
+		automount = "active";
+		probeImpl = async () => ({ type: "autofs", sizeBytes: 0, freeBytes: 0 });
+		expect(await ops["mount.status"]({ name: "nas" })).toMatchObject({
+			state: "unmounted",
+			onDemand: true,
+		});
 	});
 
 	test("a failed unit is failed with its result", async () => {

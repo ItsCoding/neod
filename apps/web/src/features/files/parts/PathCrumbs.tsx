@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import type { DragEvent } from "react";
+import { type DragEvent, useLayoutEffect, useRef } from "react";
 import { Icon } from "@/components/icons";
 import { breadcrumbsOf } from "../paths";
 import "../files.css";
@@ -35,9 +35,17 @@ export function PathCrumbs({
 	drag?: CrumbDrag;
 }) {
 	const crumbs = breadcrumbsOf(path, root, rootLabel);
+	const list = useRef<HTMLOListElement>(null);
+	// A path longer than its room shows its end, the folder that is shown, not the start. Left alone while a crumb has
+	// the focus, which the browser has scrolled into view.
+	useLayoutEffect(() => {
+		const el = list.current;
+		if (el && !el.contains(document.activeElement))
+			el.scrollLeft = el.scrollWidth;
+	});
 	return (
 		<nav className="fb-crumbs" aria-label={label}>
-			<ol>
+			<ol ref={list}>
 				{crumbs.map((crumb, index) => {
 					const last = index === crumbs.length - 1;
 					const marks = clsx(

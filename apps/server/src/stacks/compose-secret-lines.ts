@@ -77,6 +77,13 @@ const ADDRESS = named("[a-z][a-z0-9]*(?:-[a-z0-9]+)*-(?:url|address|endpoint)");
 /** `pass=` and its kin: a mount option, wherever the line was cut. */
 const PASSWORD_OPTION = /(?<![\w-])(?:password2?|passwd|pass)=/gi;
 
+/**
+ * A reference, also in quotes: it stays, and is not walked. A walk that hides nothing would be made again from every head
+ * of its line.
+ */
+const isReference = (text: string, at: number): boolean =>
+	/^["']?\$/.test(text.slice(at, at + 2));
+
 /** Every value behind `head`, changed by `hide`; a reference stays. */
 function inLines(
 	text: string,
@@ -87,11 +94,12 @@ function inLines(
 	let out = "";
 	let done = 0;
 	for (const match of text.matchAll(head)) {
-		if (match.index < done) continue;
-		const value = read(text, match.index + match[0].length);
+		const at = match.index + match[0].length;
+		if (match.index < done || isReference(text, at)) continue;
+		const value = read(text, at);
 		if (!value) continue;
 		const written = text.slice(value.from, value.to);
-		if (written === "" || written.startsWith("$")) continue;
+		if (written === "") continue;
 		out += text.slice(done, value.from) + hide(written);
 		done = value.to;
 	}
@@ -203,7 +211,10 @@ function hideNamed(
 			below = next(false, true);
 			break;
 		}
-		if (first === "$" || first === "{") continue;
+		// (in `"NAME=value"` a quote behind the `=` is part of the value)
+		const inName = quote !== "" && sep === "=";
+		if (first === "$" || first === "{" || (!inName && isReference(line, at)))
+			continue;
 		if (line.startsWith(SECRET_HIDDEN, at)) {
 			below = start ? next(false, false) : null;
 			continue;
@@ -216,7 +227,7 @@ function hideNamed(
 				to: close < 0 ? line.length : close + 1,
 				open: close < 0,
 			};
-		} else if (quote !== "" && sep === "=")
+		} else if (inName)
 			// `"NAME=value"`: the quote stands before the name
 			value = quoted(line, at, line.length, quote);
 		else value = valueAt(line, at, start ? "" : ",}]");

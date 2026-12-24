@@ -15,7 +15,7 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { encodeMove, MOVE_TYPE, startDrag } from "./drag";
 import { FilesBrowser } from "./FilesBrowser";
 import { type FilesTarget, FilesTargetProvider } from "./target";
-import { createFakeFs, HOME } from "./test-fixtures";
+import { createFakeFs, HOME, nobodyUses } from "./test-fixtures";
 
 const fake = createFakeFs();
 const api = vi.hoisted(() => ({
@@ -35,6 +35,9 @@ vi.mock("@/lib/trpc", () => ({
 			list: { query: api.list },
 			stat: { query: api.stat },
 			rename: { mutate: api.rename },
+			placeInfo: {
+				mutate: (input: { paths: string[] }) => nobodyUses(input),
+			},
 			copy: { mutate: api.copy },
 		},
 	},

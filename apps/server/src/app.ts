@@ -18,6 +18,7 @@ import {
 	helperOn,
 	linkGuest,
 	type MockRemote,
+	parseDomainXml,
 } from "@neo/host";
 import {
 	type AttentionItem,
@@ -185,6 +186,7 @@ import { DROP_PUBLIC_SOCKET } from "./drop/internal-protocol.js";
 import { registerDropRoutes } from "./drop/owner-routes.js";
 import { createDrop } from "./drop/wiring.js";
 import { MachineFiles } from "./files/machines.js";
+import { silentFolders } from "./files/places.js";
 import {
 	type ArchiveTicketValue,
 	registerFilesRoutes,
@@ -303,7 +305,7 @@ import { HomeTargets } from "./storage/home-targets.js";
 import { readLayout } from "./storage/layout.js";
 import { StorageService } from "./storage/service.js";
 import { diskExportUser } from "./storage/users.js";
-import type { WhereDeps } from "./storage/where.js";
+import { machinePaths, type WhereDeps } from "./storage/where.js";
 import { PasteService } from "./terminal/paste.js";
 import { registerTerminalPaste } from "./terminal/paste-route.js";
 import { TerminalRegistry } from "./terminal/registry.js";
@@ -2313,7 +2315,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 								(e) => e.id === slot,
 							);
 							if (!row || !name) return undefined;
-							const text = await stacks.composeText(row);
+							// (a file neod does not read gives no icon)
+							const text = await stacks.composeText(row).catch(() => null);
 							return text === null
 								? undefined
 								: iconLabelOf(text, name.service);
@@ -3202,40 +3205,71 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		wireStackIcons(stacks, stackIcons);
 	}
+	// The file browser leaves a share that does not answer alone, whatever asks it (files/places.ts).
+	if (storage) deps.files?.avoidFrom(() => silentFolders(storage.known()));
 	// What "Where things are" reads: the settings, the shares, the stack folders, the login user's home and the machines' disks.
 	const storageWhere =
 		deps.services?.storageWhere ??
 		(storage
-			? async (): Promise<WhereDeps> => ({
+			? async (o?: {
+					home?: string;
+					definitions?: boolean;
+				}): Promise<WhereDeps> => ({
 					db: deps.db,
 					storage,
 					env: {
 						stacksRoot: stackRoots.projects,
 						stacksState: stackRoots.state,
-						loginHome: deps.files
-							? await deps.files.home().then(
-									(h) => h.home,
-									() => null,
-								)
-							: null,
+						loginHome:
+							o?.home ??
+							(deps.files
+								? await deps.files.home().then(
+										(h) => h.home,
+										() => null,
+									)
+								: null),
 					},
 					machines: machines
 						? {
-								list: async () =>
-									Promise.all(
+								list: async () => {
+									let asked:
+										| ReturnType<typeof machines.driver.pools>
+										| undefined;
+									const pools = () => {
+										asked ??= machines.driver.pools();
+										return asked;
+									};
+									return Promise.all(
 										machines
 											// the disks of a machine on another box are paths of that box, not of this one
 											.list()
 											.filter((m) => m.box === "local")
 											.map(async (m) => ({
 												name: m.name,
-												disks: (await machines.get(m.name)).disks.map(
-													(d) => d.path,
-												),
+												...(o?.definitions
+													? await machinePaths(
+															parseDomainXml(
+																await machines.driver.dumpXml(m.name),
+															),
+															pools,
+														)
+													: {
+															disks: (await machines.get(m.name)).disks.map(
+																(d) => d.path,
+															),
+														}),
 											})),
-									),
+									);
+								},
 							}
 						: undefined,
+					// of both computers, stopped ones included: what is bound, whoever started it
+					containers:
+						o?.definitions && config.features.includes("docker")
+							? {
+									list: () => deps.host.dockers.containers({ all: true }),
+								}
+							: undefined,
 				})
 			: undefined);
 	const services: AppServices = {
