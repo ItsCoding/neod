@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { firstSilent, mustAnswer, shareMounts } from "./answers.js";
+import { firstSilent, mustAnswer, shareMounts, waiting } from "./answers.js";
 
 // The looks themselves: which paths share one, when a path is asked again and how many may wait at once.
 
@@ -72,6 +72,12 @@ describe("one silent path", () => {
 		]);
 		await firstSilent(["/srv/stacks/a/gone"], look);
 		expect(asked).toHaveLength(1);
+	});
+
+	test("keeps nothing of the questions whose time is up", async () => {
+		for (let n = 0; n < 5; n++) await firstSilent(["/srv/stacks/w/gone"], look);
+		expect(asked).toHaveLength(1);
+		expect(waiting()).toBe(0);
 	});
 
 	test("is not asked twice while the first look is out, unless its share was mounted again", async () => {

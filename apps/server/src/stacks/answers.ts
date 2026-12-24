@@ -60,7 +60,8 @@ interface Look {
 	place: string;
 	share: boolean;
 	server: string | undefined;
-	done: Promise<void>;
+	/** The questions waiting for its end; one whose time is up takes itself out. */
+	waiting: Set<() => void>;
 }
 
 /**
@@ -88,15 +89,21 @@ const newest = new Map<string, Look>();
 const askOnce = (path: string): Promise<unknown> => statfs(path);
 
 function start(path: string, at: Place, o: Asking): void {
-	const look = { ...at } as Look;
+	const look: Look = { ...at, waiting: new Set() };
 	const ended = () => {
 		open.delete(look);
 		if (newest.get(path) === look) newest.delete(path);
+		for (const wake of look.waiting) wake();
+		look.waiting.clear();
 	};
-	look.done = counted((o.stat ?? askOnce)(path)).then(ended, ended);
+	counted((o.stat ?? askOnce)(path)).then(ended, ended);
 	open.add(look);
 	newest.set(path, look);
 }
+
+/** How many questions wait on looks that have not ended (tests). */
+export const waiting = (): number =>
+	[...open].reduce((sum, look) => sum + look.waiting.size, 0);
 
 /** The looks of which one has to end before another starts at `place`, else null. */
 function inTheWay({ place, share, server }: Place): Look[] | null {
@@ -124,7 +131,16 @@ async function answers(path: string, at: Place, o: Asking): Promise<boolean> {
 	});
 	/** True once one of `looks` has ended, false when the time is up. */
 	const one = (looks: Look[]) =>
-		Promise.race([late, ...looks.map((l) => l.done.then(() => true))]);
+		new Promise<boolean>((done) => {
+			const end = (ended: boolean) => {
+				for (const look of looks) look.waiting.delete(wake);
+				done(ended);
+			};
+			const wake = () => end(true);
+			// (a look that never ends must not keep every question it was ever asked)
+			for (const look of looks) look.waiting.add(wake);
+			void late.then(end);
+		});
 	try {
 		for (;;) {
 			const known = newest.get(path);
