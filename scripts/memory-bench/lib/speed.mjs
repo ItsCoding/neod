@@ -32,8 +32,8 @@ const spreadOf = (values) => {
 
 /**
  * Per model, from runs of `{ model, turn, values }`: each value's middle, least, most and spread (most minus least, in
- * percent of the middle), and the names of the values whose runs differ by more than 10 %. A model of `models` without a
- * run is "not measured".
+ * percent of the middle), the names of the values whose runs differ by more than 10 %, and the hours one million pieces
+ * would take at the middle speed. A model of `models` without a run is "not measured".
  */
 export const summarise = (runs, models = runs.map((run) => run.model)) =>
 	Object.fromEntries(
@@ -45,6 +45,9 @@ export const summarise = (runs, models = runs.map((run) => run.model)) =>
 				summary[name] = spreadOf(own.map((run) => run.values[name]));
 				if (summary[name].spreadPercent > 10) summary.unstable.push(name);
 			}
+			const rate = summary.piecesPerSecond?.median;
+			if (rate)
+				summary.hoursForMillion = Math.round(1e7 / rate / 3600) / 10;
 			return [model, summary];
 		}),
 	);

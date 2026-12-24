@@ -976,6 +976,8 @@ describe("speed", () => {
 		expect(summary.a.queryMs.spreadPercent).toBe(0);
 		expect(summary.b.unstable).toEqual([]);
 		expect(summary.a.runs).toBe(3);
+		// From the middle speed: 1,000,000 / 21 / 3600.
+		expect(summary.a.hoursForMillion).toBe(13.2);
 	});
 	test("says which models were not measured", () => {
 		const summary = summarise([run("a", 1, 20)], ["a", "b"]);
