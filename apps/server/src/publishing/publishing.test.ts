@@ -1514,7 +1514,31 @@ describe("publishing: nothing opens beside a name that asks for sign-in", {
 		confirmed = false;
 		await expect(caller().removeInternal(remove)).rejects.toThrow(/Confirm/);
 		expect(await nameId("blog", 0)).toBe(login);
+		// and no other way of opening the app beside its sign-in works for them
 		confirmed = true;
+		const before = await names();
+		const assistant = caller({ assistant: { chatId: "c1" } });
+		for (const call of [
+			() =>
+				assistant.addInternal({
+					name: "blog",
+					label: "side",
+					service: "web",
+					port: 8080,
+					widen: true,
+				}),
+			() => assistant.setDirect({ ...direct, widen: true }),
+			() =>
+				assistant.updateInternal({
+					name: "blog",
+					id: login,
+					service: "api",
+					widen: true,
+				}),
+		])
+			await expect(call()).rejects.toThrow();
+		expect(await names()).toEqual(before);
+		expect(confirmed).toBe(true);
 		await caller().removeInternal(remove);
 		expect((await names()).map(([label]) => label)).toEqual(["docs"]);
 	});

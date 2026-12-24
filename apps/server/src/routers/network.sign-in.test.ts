@@ -7,17 +7,23 @@ import {
 	createMockTailscale,
 	createMockUnits,
 } from "@neo/host";
-import { DEFAULT_LOGIN_POLICY, type LoginPolicy, NeoError } from "@neo/shared";
+import {
+	DEFAULT_LOGIN_POLICY,
+	type GatewayRoute,
+	type LoginPolicy,
+	NeoError,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { clientOf } from "../app-login/clients.js";
+import { giveAccess } from "../app-login/guest-access.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit, publicHostname, stack } from "../db/schema.js";
+import { appPerson, audit, publicHostname, stack } from "../db/schema.js";
 import { Gateway } from "../gateway/service.js";
 import { appRouter } from "./index.js";
 
@@ -401,6 +407,97 @@ describe("opening to more", () => {
 		confirmed = true;
 		await api().set({ id, auth: "none", widen: true });
 		expect(authOf(id)).toBe("none");
+	});
+});
+
+describe("the Assistant switches a sign-in on", () => {
+	const run = () => api({ assistant: { chatId: "c1" } } as Partial<Context>);
+
+	test("for an open address, with the default rules and no password", async () => {
+		const id = await addressOf("app", "nas");
+		confirmed = true;
+		await expect(run().signInOn({ id })).resolves.toMatchObject({
+			auth: "login",
+			policy: DEFAULT_LOGIN_POLICY,
+		});
+		expect(authOf(id)).toBe("login");
+		expect(confirmed).toBe(true);
+		expect(actions()).toContain("gateway.route.sign-in login nas");
+		// again: nothing to do
+		await run().signInOn({ id });
+		expect(authOf(id)).toBe("login");
+	});
+
+	test("with the rules the address had, and never loosening them", async () => {
+		const id = await addressOf("app", "nas");
+		const strict = policy({ require: "passkey" });
+		await api().set({ id, auth: "login", policy: strict });
+		await expect(run().signInOn({ id })).resolves.toMatchObject({
+			policy: strict,
+		});
+	});
+
+	test("not where that lets more in: a desktop-only address that guests were given", async () => {
+		const id = await addressOf("app", "nas");
+		await api().set({ id, auth: "neo" });
+		db.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const route = gateway.routes().find((r) => r.id === id) as GatewayRoute;
+		giveAccess(db, T0, "guest", route, {});
+		confirmed = true;
+		await expect(run().signInOn({ id })).rejects.toThrow(
+			/needs your password in the panel/,
+		);
+		expect(authOf(id)).toBe("neo");
+		expect(confirmed).toBe(true);
+	});
+
+	test("a stack's name is switched by way of its stack", async () => {
+		const id = await addressOf("stack");
+		await run().signInOn({ id });
+		expect(authOf(id)).toBe("login");
+		expect(stackCalls).toEqual([["paperless", "", "login", { widen: false }]]);
+	});
+
+	test("not without the feature", async () => {
+		const id = await addressOf("app", "nas");
+		features = ["gateway"];
+		await expect(run().signInOn({ id })).rejects.toThrow(/app-login/);
+		expect(authOf(id)).toBe("none");
+	});
+
+	test("and can set nothing else: not off, not looser, not the rules", async () => {
+		const id = await addressOf("app", "nas");
+		await api().set({ id, auth: "login" });
+		const before = await api().get({ id });
+		confirmed = true;
+		for (const change of [
+			{ id, auth: "none" as const, widen: true },
+			{ id, auth: "neo" as const, widen: true },
+			{ id, auth: "login" as const, policy: policy({ tellApp: true }) },
+			{
+				id,
+				auth: "login" as const,
+				policy: policy({ skipLan: true }),
+				widen: true,
+			},
+			{ id, auth: "login" as const, policy: policy({ require: "passkey" }) },
+		])
+			await expect(run().set(change)).rejects.toSatisfy(
+				(error) => code(error) === "FORBIDDEN",
+			);
+		await expect(api().get({ id })).resolves.toEqual(before);
+		expect(confirmed).toBe(true);
 	});
 });
 

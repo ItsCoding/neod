@@ -1787,6 +1787,33 @@ describe("desktop.apps: an app behind neod's sign-in", () => {
 		expect(appRoutes()).toEqual([]);
 	});
 
+	test("nor does the Assistant open it beside itself, in any way, whatever it sends", async () => {
+		const app = await made();
+		confirmed = true;
+		const assistant = caller(true, {
+			assistant: { chatId: "c1" },
+		} as never).desktop.apps;
+		for (const call of [
+			() =>
+				assistant.create({
+					title: "Beside",
+					url: NAS,
+					route: { ...route, label: "beside", auth: "none" },
+					widen: true,
+				} as never),
+			() =>
+				assistant.update({
+					id: app.id,
+					url: "http://192.168.1.50:9999",
+					widen: true,
+				}),
+		])
+			await expect(call()).rejects.toSatisfy(isCode("FORBIDDEN"));
+		expect(confirmed).toBe(true);
+		expect(rows()).toHaveLength(1);
+		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
+	});
+
 	test("deleting it takes the panel session and no password", async () => {
 		const app = await made();
 		for (const over of [
