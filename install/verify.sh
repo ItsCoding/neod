@@ -871,6 +871,7 @@ apt_units_are_roots() {
 	[ "$(stat -c '%a %U:%G' /var/lib/neo-apt)" = '755 root:root' ] &&
 		[ "$(stat -c '%a %U:%G' /var/lib/neo-apt/auto-update)" = '700 root:root' ] &&
 		[ "$(stat -c '%a %U:%G' /usr/share/neo/apt/neo-apt-upgrade-list.sh)" = '755 root:root' ] &&
+		[ "$(stat -c '%a %U:%G' /usr/share/neo/apt/neo-apt-security-kernel.sh)" = '755 root:root' ] &&
 		[ "$(stat -c '%a %U:%G' /usr/share/neo/apt/52neo-security-updates)" = '644 root:root' ] &&
 		[ "$(stat -c '%a %U:%G' /usr/share/neo/apt/52neo-security-updates.off)" = '644 root:root' ]
 }

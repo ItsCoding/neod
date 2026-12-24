@@ -29,6 +29,7 @@ function setup(
 		activeJobs?: string[];
 		/** A machine takes this long to shut down (the default: it is off at once). */
 		slowStopMs?: number;
+		kernelNotStarted?: boolean;
 	} = {},
 ) {
 	const db = openDb(":memory:");
@@ -60,6 +61,17 @@ function setup(
 			listsChangedAt: () => null,
 			unattendedInstalled: () => false,
 			unattendedLog: () => null,
+			kernelRelease: () => helper.apt.kernelRelease(),
+			// a newer kernel that was there before this start and does not run
+			newerKernel: () =>
+				o.kernelNotStarted
+					? {
+							running: "6.12.38+deb13-amd64",
+							newest: "6.12.43+deb13-amd64",
+							installedAt: 1,
+							complete: true,
+						}
+					: null,
 		},
 		onError: () => {},
 		waitPollMs: 5,
@@ -165,6 +177,8 @@ describe("a host run on the mock host", () => {
 		expect(t.helper.apt.installedLists()).toEqual([["libssl3t64"]]);
 		expect(row?.held.map((h) => [h.what, h.reason])).toEqual([
 			["openssh-server", "restart"],
+			// the security kernel waits for a permission to reboot
+			["linux-image-amd64", "reboot"],
 			// the new libssl makes needrestart list nginx, and restarts are not allowed
 			["Services", "restart"],
 		]);
@@ -193,7 +207,10 @@ describe("a host run on the mock host", () => {
 			["libssl3t64", "openssh-server"],
 		]);
 		expect(t.helper.apt.restartedServices()).toEqual(["nginx.service"]);
-		expect(row?.held).toEqual([]);
+		// restarting services is not restarting the host: the kernel still waits
+		expect(row?.held.map((h) => [h.what, h.reason])).toEqual([
+			["linux-image-amd64", "reboot"],
+		]);
 	});
 
 	test("C-1: a service that needrestart does not restart by itself is listed again after the restart and held; the summary says so", async () => {
@@ -206,6 +223,7 @@ describe("a host run on the mock host", () => {
 		expect(result.summary).toMatch(/1 service restarted/);
 		expect(result.summary).toMatch(/1 service still waits for a restart/);
 		expect(row?.held).toEqual([
+			expect.objectContaining({ what: "linux-image-amd64", reason: "reboot" }),
 			expect.objectContaining({
 				what: "Services",
 				reason: "restart",
@@ -280,8 +298,23 @@ describe("a host run on the mock host", () => {
 		expect(settled?.steps.at(-1)).toMatchObject({
 			name: "Reboot",
 			state: "done",
-			detail: "The host restarted",
+			detail: "The host restarted and runs kernel 6.12.43+deb13-amd64",
 		});
+	});
+
+	test("a newer kernel the last start did not use: no machine is stopped and nothing reboots, although a reboot is wanted and allowed", async () => {
+		const t = setup({
+			rebootRequired: true,
+			machines: ["haos"],
+			kernelNotStarted: true,
+		});
+		t.store.setOverrides(t.item.id, { mode: "auto", allowReboot: true });
+		const { result, row } = await runOnce(t);
+		expect(result).toMatchObject({ outcome: "updated", rebootWaiting: true });
+		expect(t.power).toEqual([]);
+		expect(t.helper.apt.rebootCalls()).toBe(0);
+		expect(row?.held.map((h) => h.what)).toContain("Reboot");
+		expect(t.helper.apt.installedLists()).toHaveLength(1);
 	});
 
 	test("I-H2/M-H3: a running backup or restore blocks the reboot before any machine is stopped", async () => {
