@@ -1,0 +1,163 @@
+import type { ComposeModel } from "@neo/host";
+import { describe, expect, test } from "vitest";
+import { buildReads } from "./build-reads.js";
+
+const dirs = { root: "/srv/stacks/blog", base: "/srv/stacks/blog/deploy" };
+
+const reads = (build: unknown, extra: Partial<ComposeModel> = {}) =>
+	buildReads({ services: { web: { build } }, ...extra } as ComposeModel, dirs);
+
+const nothing = { read: [], write: [], make: [], list: [], refused: [] };
+
+describe("what the build sections of a model name", () => {
+	test("the short form: the context, from where relative paths start", () => {
+		expect(reads("./app").read).toEqual(["/srv/stacks/blog/deploy/app"]);
+		expect(reads("../../../shared-code").read).toEqual(["/srv/shared-code"]);
+		expect(reads("/srv/shared-code").read).toEqual(["/srv/shared-code"]);
+	});
+
+	test("no build section names nothing", () => {
+		expect(
+			buildReads(
+				{ services: { web: { image: "busybox", volumes: ["/srv/x:/x"] } } },
+				dirs,
+			),
+		).toEqual(nothing);
+	});
+
+	test("the long form: context, Dockerfile with its ignore file, its folder listed", () => {
+		expect(
+			reads({ context: "/srv/app", dockerfile: "/srv/docker/web.Dockerfile" }),
+		).toEqual({
+			...nothing,
+			read: [
+				"/srv/app",
+				"/srv/docker/web.Dockerfile",
+				"/srv/docker/web.Dockerfile.dockerignore",
+			],
+			list: ["/srv/docker"],
+		});
+		// relative to the context, not to where the compose file's paths start
+		expect(
+			reads({ context: "/srv/app", dockerfile: "../docker/Dockerfile" }).read,
+		).toContain("/srv/docker/Dockerfile");
+	});
+
+	test.each([
+		["a map", { lib: "/srv/lib", up: "../up" }],
+		["a list", ["lib=/srv/lib", "up=../up"]],
+	])("additional contexts as %s", (_what, additional_contexts) => {
+		expect(reads({ context: ".", additional_contexts }).read).toEqual([
+			"/srv/stacks/blog/deploy",
+			"/srv/lib",
+			"/srv/stacks/blog/up",
+		]);
+	});
+
+	test("an OCI layout, with and without a tag", () => {
+		expect(
+			reads({
+				context: ".",
+				additional_contexts: {
+					a: "oci-layout:///srv/layouts/a",
+					b: "oci-layout:///srv/layouts/b:latest",
+				},
+			}).read,
+		).toEqual([
+			"/srv/stacks/blog/deploy",
+			"/srv/layouts/a",
+			"/srv/layouts/b:latest",
+			"/srv/layouts/b",
+		]);
+	});
+
+	test("remote contexts are not paths of this host", () => {
+		for (const context of [
+			"https://example.com/repo.git",
+			"git@example.com:repo.git",
+			"docker-image://alpine",
+		])
+			expect(reads({ context })).toEqual(nothing);
+		expect(
+			reads({
+				context: "https://example.com/repo.git",
+				additional_contexts: {
+					a: "docker-image://alpine",
+					b: "service:other",
+				},
+			}),
+		).toEqual(nothing);
+	});
+
+	test.each([
+		["strings", ["default=/srv/keys/id"]],
+		["a map", { default: "/srv/keys/id" }],
+	])("ssh keys as %s; the agent's socket names no file", (_what, ssh) => {
+		expect(reads({ context: "/srv/app", ssh }).read).toEqual([
+			"/srv/app",
+			"/srv/keys/id",
+		]);
+		expect(reads({ context: "/srv/app", ssh: ["default"] }).read).toEqual([
+			"/srv/app",
+		]);
+	});
+
+	test("build secrets that are files, by name and by entry; other secrets are the daemon's", () => {
+		const secrets = {
+			a: { file: "/srv/secrets/a" },
+			b: { file: "./b" },
+			c: { environment: "C" },
+			runtime: { file: "/srv/secrets/runtime" },
+		};
+		expect(
+			reads(
+				{
+					context: "/srv/app",
+					secrets: ["a", { source: "b", target: "x" }, "c", "missing"],
+				},
+				{ secrets },
+			).read,
+		).toEqual(["/srv/app", "/srv/secrets/a", "/srv/stacks/blog/deploy/b"]);
+	});
+
+	test("a local build cache is read from and written to; one outside the folder is made first", () => {
+		expect(
+			reads({
+				context: "/srv/app",
+				cache_from: ["type=local,src=/srv/cache/in", "type=registry,ref=x"],
+				cache_to: ["type=local,dest=/srv/cache/out", "type=local,dest=./c"],
+			}),
+		).toEqual({
+			...nothing,
+			read: ["/srv/app", "/srv/cache/in"],
+			write: ["/srv/cache/out", "/srv/stacks/blog/deploy/c"],
+			make: ["/srv/cache/out"],
+		});
+	});
+
+	test("a path neod refuses is not given, wherever the build names it", () => {
+		const found = reads(
+			{
+				context: "/etc/neo",
+				dockerfile: "/var/lib/neo/Dockerfile",
+				additional_contexts: { a: "/var/lib/neo/stacks/other" },
+				ssh: ["default=/root/.ssh/id"],
+				cache_to: ["type=local,dest=/etc/cache"],
+				secrets: ["s"],
+			},
+			{ secrets: { s: { file: "/etc/shadow" } } },
+		);
+		expect(found.read).toEqual([]);
+		expect(found.write).toEqual([]);
+		expect(found.make).toEqual([]);
+		expect(found.list).toEqual([]);
+		expect(found.refused).toEqual([
+			"/etc/neo",
+			"/var/lib/neo/Dockerfile",
+			"/var/lib/neo/stacks/other",
+			"/root/.ssh/id",
+			"/etc/cache",
+			"/etc/shadow",
+		]);
+	});
+});
