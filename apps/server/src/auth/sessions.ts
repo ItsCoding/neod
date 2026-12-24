@@ -195,7 +195,8 @@ export interface Auth {
 		} & PasskeyRequest,
 	): Promise<PublicKeyCredentialRequestOptionsJSON>;
 	/**
-	 * Verifies the passkey behind the limiter (counted before the verify, reset only by a finished sign-in). Then, like a password:
+	 * Verifies the passkey behind the limit per address, which counts passkeys apart from passwords (counted before the verify,
+	 * reset only by a finished sign-in). Then, like a password:
 	 * with "Ask for the code with a passkey" in force a code challenge, else a known device gets its session and a new one waits
 	 * for its approval. UNAUTHENTICATED `PASSKEY_FAILED` on every miss.
 	 */
@@ -207,8 +208,9 @@ export interface Auth {
 	): Promise<PublicKeyCredentialRequestOptionsJSON>;
 	/**
 	 * Confirms a critical call with a passkey (and the 6-digit app code while "Ask for the code with a passkey" is in force), behind
-	 * the shared limiter. The passkey is the first factor and the code is checked only after it verified, in one call. A call
-	 * with a code is counted for the browser (`signin-limit.ts`) and may have to wait; the passkey alone never does.
+	 * the limit per address for passkeys. The passkey is the first factor and the code is checked only after it verified, in one
+	 * call. A call with a code is counted for the browser (`signin-limit.ts`) and may have to wait; the passkey alone is not
+	 * counted there.
 	 */
 	confirmPasskey(
 		session: Session,
@@ -356,10 +358,38 @@ export function endTimedOutOnPurpose(db: Db, where?: SQL): number {
 		.run().changes;
 }
 
+/**
+ * The key of the limit per address. Passwords and passkeys are counted apart, and an approved browser apart from everybody
+ * else at its address.
+ */
+function addressKey(
+	method: "password" | "passkey",
+	ip: string,
+	deviceId: string | null | undefined,
+): string {
+	const key = method === "passkey" ? `passkey:${ip}` : ip;
+	return deviceId ? `${key} device:${deviceId}` : key;
+}
+
 export function createAuth(db: Db, opts: AuthOptions): Auth {
 	const { now } = opts;
 	const limiter = new RateLimiter(opts.maxFailures, opts.windowMs);
 	const accountLimit = createSigninLimit(db);
+	// `neo signin unlock` runs in another process: it changes the mark, and this process drops its counts per address.
+	let unlockMark = accountLimit.unlockMark();
+	const addressBlocked = (key: string, t: number): boolean => {
+		const mark = accountLimit.unlockMark();
+		if (mark !== unlockMark) {
+			unlockMark = mark;
+			limiter.clear();
+		}
+		return limiter.blocked(key, t);
+	};
+	/** A finished sign-in: the counts of this browser at this address start again, for passwords and passkeys. */
+	const resetAddress = (ip: string, deviceId: string | null | undefined) => {
+		limiter.reset(addressKey("password", ip, deviceId));
+		limiter.reset(addressKey("passkey", ip, deviceId));
+	};
 	const devices = createDevices(db, now);
 
 	// `maxAgeSeconds` null: a cookie without `Max-Age` ends with the browser's window.
@@ -585,13 +615,14 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		ip: string,
 		t: number,
 	) => {
-		if (limiter.blocked(ip, t)) {
+		const address = addressKey("password", ip, s.deviceId);
+		if (addressBlocked(address, t)) {
 			throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 		}
 		// Counted before the slow verify, as in `login`.
 		const key = signinKeyOf(s.network, s.deviceId);
 		countAttempt(key, s.network, t);
-		limiter.fail(ip, t);
+		limiter.fail(address, t);
 		const row = db.select().from(owner).get();
 		let ok = row
 			? await verifyPassword(row.passwordHash, password)
@@ -605,7 +636,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			// FORBIDDEN, not UNAUTHENTICATED: the caller is signed in, and the page treats 401 as signed out.
 			throw new NeoError("FORBIDDEN", BAD_CREDENTIALS);
 		}
-		limiter.reset(ip);
+		limiter.reset(address);
 		accountLimit.clear(key);
 	};
 
@@ -825,14 +856,15 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			const { password, ip, network } = input;
 			// Refusals that cost the limiter nothing: they say nothing about the password.
 			const { rule, device } = beforeProof(network, input.cookie, "password");
-			if (limiter.blocked(ip, t)) {
+			const address = addressKey("password", ip, device?.id);
+			if (addressBlocked(address, t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
 			const key = signinKeyOf(network, device?.id);
 			countAttempt(key, network, t);
 			// Counted before the slow verify: a request that arrives while it runs must see this attempt,
 			// or a burst of parallel guesses all pass the check above. Success resets the count.
-			limiter.fail(ip, t);
+			limiter.fail(address, t);
 			const row = db.select().from(owner).get();
 			const ok = row
 				? await verifyPassword(row.passwordHash, password)
@@ -858,7 +890,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 					setCookies: [],
 				};
 			}
-			limiter.reset(ip);
+			resetAddress(ip, device?.id);
 			accountLimit.clear(key);
 			return proven(input, rule, device, t, {
 				method: "password",
@@ -868,8 +900,8 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 
 		async passkeyLoginOptions(input) {
 			const t = now();
-			beforeProof(input.network, input.cookie, "passkey");
-			if (limiter.blocked(input.ip, t)) {
+			const { device } = beforeProof(input.network, input.cookie, "passkey");
+			if (addressBlocked(addressKey("passkey", input.ip, device?.id), t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
 			return passkeys.authenticationOptions({
@@ -879,6 +911,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				origin: input.origin,
 				allowedOrigins: input.allowedOrigins,
 				sessionId: null,
+				deviceId: device?.id,
 			});
 		},
 
@@ -887,11 +920,12 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			const { ip, network } = input;
 			// The same refusals again (sign-in may have been switched off meanwhile), then the limiter.
 			const { rule, device } = beforeProof(network, input.cookie, "passkey");
-			if (limiter.blocked(ip, t)) {
+			const address = addressKey("passkey", ip, device?.id);
+			if (addressBlocked(address, t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
 			// Counted before the verify, as the password is; only a finished sign-in resets it.
-			limiter.fail(ip, t);
+			limiter.fail(address, t);
 			const result = await passkeys.verifyAuthentication(
 				{
 					purpose: "login",
@@ -934,7 +968,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 					setCookies: [],
 				};
 			}
-			limiter.reset(ip);
+			resetAddress(ip, device?.id);
 			accountLimit.clear(signinKeyOf(network, device?.id));
 			return proven(input, rule, device, t, {
 				method: "passkey",
@@ -953,7 +987,9 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				input.cookie,
 				entry?.method ?? "password",
 			);
-			if (limiter.blocked(ip, t)) {
+			// The count of the method that made the challenge.
+			const address = addressKey(entry?.method ?? "password", ip, device?.id);
+			if (addressBlocked(address, t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
 			const own = signinKeyOf(network, device?.id);
@@ -961,26 +997,26 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			const key =
 				entry?.method === "passkey" && !device ? PASSKEY_CODE_KEY : own;
 			// Behind a password, that step counted an attempt and the first code belongs to it. Behind a passkey nothing was
-			// counted (a passkey never waits), so every code is.
+			// counted for the account, so every code is.
 			if (entry) {
 				if (entry.method === "passkey" || entry.codeTried)
 					countAttempt(key, network, t);
 				entry.codeTried = true;
 			}
-			limiter.fail(ip, t);
+			limiter.fail(address, t);
 			// UNAUTHENTICATED sends the page back to the password step: the challenge is unknown, expired, used or another IP's.
 			if (!entry) {
 				writeAudit(db, t, { action: "login.totp-failure", ip });
 				throw new NeoError("UNAUTHENTICATED", BAD_CREDENTIALS);
 			}
 			// The code is only looked at behind a valid challenge, so nobody can spend codes without having passed step one.
-			// A wrong code leaves the challenge alive (the IP limiter bounds the guesses) and answers with another code.
+			// A wrong code leaves the challenge alive (the limit per address bounds the guesses) and answers with another code.
 			if (!totp.verify(code)) {
 				writeAudit(db, t, { action: "login.totp-failure", ip });
 				throw new NeoError("FORBIDDEN", BAD_CREDENTIALS);
 			}
 			dropChallenge(entry);
-			limiter.reset(ip);
+			resetAddress(ip, device?.id);
 			accountLimit.clear(own);
 			accountLimit.clear(key);
 			return proven(input, rule, device, t, {
@@ -1066,7 +1102,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 
 		async passkeyConfirmOptions(s, input) {
 			const t = now();
-			if (limiter.blocked(input.ip, t)) {
+			if (addressBlocked(addressKey("passkey", input.ip, s.deviceId), t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
 			return passkeys.authenticationOptions({
@@ -1076,22 +1112,24 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				origin: input.origin,
 				allowedOrigins: input.allowedOrigins,
 				sessionId: s.id,
+				deviceId: s.deviceId,
 			});
 		},
 
 		async confirmPasskey(s, input) {
 			const t = now();
 			const { ip } = input;
-			if (limiter.blocked(ip, t)) {
+			const address = addressKey("passkey", ip, s.deviceId);
+			if (addressBlocked(address, t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
 			// A call that brings a code is an attempt at the code: counted for this browser before anything is looked at. The
-			// passkey alone is never counted.
+			// passkey alone is not counted for the account.
 			const key = signinKeyOf(s.network, s.deviceId);
 			if (passkeys.codeWithPasskey() && input.code !== undefined)
 				countAttempt(key, s.network, t);
 			// Counted before the verify, as the password is; only a finished confirm resets it.
-			limiter.fail(ip, t);
+			limiter.fail(address, t);
 			const result = await passkeys.verifyAuthentication(
 				{
 					purpose: "confirm",
@@ -1123,7 +1161,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 				if (!/^\d{6}$/.test(input.code) || !totp.verify(input.code))
 					return refuse(BAD_CREDENTIALS);
 			}
-			limiter.reset(ip);
+			limiter.reset(address);
 			accountLimit.clear(key);
 			db.update(session)
 				.set({ passkeyAt: t })

@@ -1173,7 +1173,7 @@ describe("Passkey only is inert while no passkey works", () => {
 });
 
 describe("the limiter", () => {
-	test("five failing passkey verifies from one address block the passkey and the password path for it", async () => {
+	test("five failing passkey verifies from one address block passkeys for it, not the password", async () => {
 		const t = await setup();
 		const device = knownDevice(t.auth);
 		for (let i = 0; i < 5; i++)
@@ -1184,14 +1184,12 @@ describe("the limiter", () => {
 					)
 				).message,
 			).toBe(PASSKEY_FAILED);
-		// Blocked: a correct passkey, the options and the password.
+		// Blocked: a correct passkey and the options.
 		expect((await fail(t.pkLogin({ cookie: device }))).message).toBe(
 			"Too many attempts, try again later",
 		);
-		expect(
-			(await fail(login(t.auth, PASSWORD, IP, undefined, false, "lan", device)))
-				.message,
-		).toBe("Too many attempts, try again later");
+		// The password is counted apart.
+		await login(t.auth, PASSWORD, IP, undefined, false, "lan", device);
 		// Another address is fine.
 		expect(
 			(await t.pkLogin({ cookie: device, ip: "10.0.0.2" })).answer.kind,
@@ -1221,7 +1219,7 @@ describe("the limiter", () => {
 		expect(t.auditRow("passkey.counter-regression")).toHaveLength(1);
 	});
 
-	test("failing confirms by passkey count against the same limiter", async () => {
+	test("failing confirms by passkey count against the limit for passkeys", async () => {
 		const t = await setup();
 		const s = t.sessionFor("lan");
 		for (let i = 0; i < 5; i++)

@@ -21,7 +21,7 @@ import { audit, owner, signinFailure } from "../db/schema.js";
 import { decrypt } from "../secrets/cipher.js";
 import { createAuth, type Session } from "./sessions.js";
 import { issueSetupToken } from "./setup-token.js";
-import { MAX_WAIT_MS } from "./signin-limit.js";
+import { createSigninLimit, MAX_WAIT_MS } from "./signin-limit.js";
 import { totpAt } from "./totp.js";
 
 const T0 = 1_800_000_000_000;
@@ -336,6 +336,48 @@ describe("the sign-in counts attempts for the account", () => {
 		for (let i = 0; i < 8; i++)
 			await fail(t.attempt(WRONG, { ip: "10.9.9.9" }));
 		expect(t.counts()).toEqual({ "network:lan": 5 });
+	});
+
+	test("wrong passwords from an address leave passkeys from it open", async () => {
+		const t = await setup();
+		const passkey = await withPasskey(t);
+		const ip = "10.9.9.9";
+		for (let i = 0; i < 8; i++) await fail(t.attempt(WRONG, { ip }));
+		expect((await passkey.login(ip)).answer.kind).toBe("approval");
+	});
+
+	test("wrong passwords of others at an address leave an approved browser there open", async () => {
+		const t = await setup();
+		const cookie = knownDevice(t.auth, "Mine", true);
+		const ip = "10.9.9.9";
+		for (let i = 0; i < 8; i++) await fail(t.attempt(WRONG, { ip }));
+		expect((await fail(t.attempt(PASSWORD, { ip }))).message).toBe(WAIT);
+		expect((await t.attempt(PASSWORD, { ip, cookie })).answer.kind).toBe(
+			"session",
+		);
+	});
+
+	test("an approved browser has five wrong passwords of its own at an address", async () => {
+		const t = await setup();
+		const cookie = knownDevice(t.auth, "Mine", true);
+		const ip = "10.9.9.9";
+		for (let i = 0; i < 5; i++) await fail(t.attempt(WRONG, { ip, cookie }));
+		expect((await fail(t.attempt(PASSWORD, { ip, cookie }))).message).toBe(
+			WAIT,
+		);
+		// and they leave the others at that address open
+		await t.miss(1);
+		expect((await t.attempt(PASSWORD, { ip })).answer.kind).toBe("approval");
+	});
+
+	test("unlocking from another process clears the counts per address too", async () => {
+		const t = await setup();
+		const ip = "10.9.9.9";
+		for (let i = 0; i < 8; i++) await fail(t.attempt(WRONG, { ip }));
+		expect((await fail(t.attempt(PASSWORD, { ip }))).message).toBe(WAIT);
+		// what `neo signin unlock` calls: the database only, not this server's memory
+		createSigninLimit(t.db).clearAll();
+		expect((await t.attempt(PASSWORD, { ip })).answer.kind).toBe("approval");
 	});
 
 	test("a wait on one network leaves the others alone", async () => {

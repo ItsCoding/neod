@@ -443,7 +443,7 @@ describe("neo signin unlock", () => {
 		expect(await run("signin", "unlock")).toBe(EXIT.done);
 		expect(db.select().from(signinFailure).all()).toEqual([]);
 		expect(out.join("\n")).toContain("Cleared 2 sign-in counts.");
-		expect(out.join("\n")).toContain("15 minutes");
+		expect(out.join("\n")).toContain("per address");
 		const rows = db
 			.select()
 			.from(audit)

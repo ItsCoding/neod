@@ -469,7 +469,7 @@ export async function runNeo(
 			const cleared = createSigninLimit(db).clearAll();
 			writeAudit(db, now(), { actor: ACTOR, action: "signin.unlocked" });
 			io.out(
-				`Cleared ${cleared} sign-in count${cleared === 1 ? "" : "s"}. A wait for one address ends by itself within 15 minutes.`,
+				`Cleared ${cleared} sign-in count${cleared === 1 ? "" : "s"}. The counts per address are cleared too.`,
 			);
 			return EXIT.done;
 		} catch (error) {

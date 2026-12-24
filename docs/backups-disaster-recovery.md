@@ -148,8 +148,9 @@ database of the backup, the restore stops and nothing changes.
   factor and you set it up anew.
 - Wrong passwords from browsers neod does not know are counted together for each network: after ten, each further try there
   waits, up to five minutes. While somebody keeps trying on a network, a password from a new browser there mostly has to wait:
-  use a passkey, a browser you approved, or another network. `sudo neo signin unlock` clears these waits, which helps once the
-  tries have stopped. It approves no browser and does not end the 15-minute stop of one address.
+  use a passkey, a browser you approved, or another network. Five wrong passwords from one address also stop further passwords
+  from it for 15 minutes; passkeys and approved browsers are counted apart. `sudo neo signin unlock` clears these waits and
+  stops, which helps once the tries have stopped. It approves no browser.
 
 ## Restoring without neod
 
