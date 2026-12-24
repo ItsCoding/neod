@@ -31,11 +31,21 @@ const named = (path: string): string => {
 
 /** The sentence for a path the call was not allowed to open. */
 export function wallDeniedError(
-	found: { path: string; below?: string },
+	found: { path: string; below?: string; target?: string },
 	build?: "stack" | "folder",
 ): WallError {
 	const path = named(found.path);
-	// a link that leads out is named by where it is, never by where it leads
+	// a build of a stack that goes through a link: the link, where it leads, and the way out
+	if (
+		build === "stack" &&
+		found.below !== undefined &&
+		found.target !== undefined
+	)
+		return new WallError(
+			"denied",
+			`The build follows a link: ${named(found.below)} leads to ${named(found.target)}, which is outside this stack's folder. Put the files themselves into the stack's folder, or write ${named(found.target)} in the compose file's build section, then deploy.`,
+		);
+	// any other link that leads out is named by where it is, never by where it leads
 	if (found.below !== undefined)
 		return new WallError(
 			"denied",

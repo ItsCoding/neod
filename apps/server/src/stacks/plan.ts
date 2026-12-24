@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import type { ComposeModel, DockerDriver } from "@neo/host";
 import {
 	type BoxId,
@@ -40,6 +40,7 @@ import {
 	boxWrittenRules,
 } from "./box-rules.js";
 import { BOX_TEXT, boxOf, rebasePaths } from "./boxes.js";
+import { pinBuildLinks } from "./build-reads.js";
 import {
 	sha256Hex,
 	writeComposeFile,
@@ -481,6 +482,11 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		linkHome,
 		profiles,
 	};
+	// a build input that goes through a link of the folder, followed now, while what it leads to is what was just judged
+	// (a box builds nothing)
+	const links = box
+		? { model, pinned: [] }
+		: pinBuildLinks(model, dirs, { stacksRoot: policy.projectsRoot });
 	/** What the model of a revision asks for, judged as the new file is. */
 	const asksFor = async (model: ComposeModel | null) =>
 		modelKeys(model, {
@@ -595,7 +601,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	// a seccomp profile is read by Compose at every `up`: it gets neod's copy of what was just judged and approved
 	const frozen = box
 		? model
-		: pinProfiles(model, dirs, join(layout.neoDir, "profiles"));
+		: pinProfiles(links.model, dirs, join(layout.neoDir, "profiles"));
 	writeFileAtomic(layout.frozenNext, JSON.stringify(frozen), { mode: 0o600 });
 	// G1-4 I-11: stacks are queued one by one, not across each other, and this check was made minutes ago. Written
 	// first, read now: of two deploys in flight at least one sees the other's model here. Anything that was not in
@@ -625,6 +631,12 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			"up",
 		),
 	);
+	for (const link of links.pinned)
+		log(
+			e.redactor.apply(
+				`The build follows a link: ${relative(at.projectDir, link.written)} leads to ${link.target}, which this deploy builds from by that name.`,
+			),
+		);
 	// The published services are those of the enabled internal names (rows of `stack_exposure`) and public names.
 	const internalServices = publishedServices(deps.db, row.id);
 	const missingService = internalServices.find(

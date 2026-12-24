@@ -500,6 +500,25 @@ describe("when a call was refused", () => {
 		expect(message).not.toContain("other");
 	});
 
+	test("a stack's build through such a link: the link, where it leads and the way out", async () => {
+		const found = await denied(open(`${STACK}/linked.env`), {
+			...grant,
+			build: "stack",
+		});
+		expect(found).toEqual({
+			path: `${STACK}/linked.env`,
+			below: "linked.env",
+			target: "/srv/stacks/other/note.env",
+		});
+		expect(wallDeniedError(found as { path: string }, "stack").message).toBe(
+			"The build follows a link: linked.env leads to /srv/stacks/other/note.env, which is outside this stack's folder. Put the files themselves into the stack's folder, or write /srv/stacks/other/note.env in the compose file's build section, then deploy.",
+		);
+		// a build of a folder names no target
+		expect(
+			await denied(open(`${STACK}/linked.env`), { ...grant, build: "folder" }),
+		).toEqual({ path: `${STACK}/linked.env`, below: "linked.env" });
+	});
+
 	test("a file that is not there yet, in a folder outside", async () => {
 		expect(await denied("mkdir /srv/cache/new: permission denied")).toEqual({
 			path: "/srv/cache/new",

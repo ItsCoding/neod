@@ -15,7 +15,7 @@ import {
 } from "@neo/host";
 import type { StackSource } from "@neo/shared";
 import { ValueRedactor } from "../jobs/redact.js";
-import { buildReads } from "./build-reads.js";
+import { buildReads, pinBuildLinks } from "./build-reads.js";
 import { parseDotenv } from "./dotenv.js";
 import { composeProjectOf, type StackRoots, stackLayout } from "./layout.js";
 import { readsProblem } from "./stack-file.js";
@@ -123,10 +123,11 @@ async function refusedPath(
 	const given = {
 		read: [...grant.read, ...builds.read],
 		write: [...grant.write, ...builds.write],
+		build: "stack" as const,
 	};
 	const found = async (
 		path: string,
-		of: typeof given,
+		of: ReturnType<typeof projectGrant>,
 	): Promise<WallDenial | null> =>
 		// what is not there is another matter, and Compose says it
 		(await paths.real(path)) ? wallDenies(path, {}, of, paths) : null;
@@ -175,7 +176,16 @@ async function check(
 			unread = await readsProblem(layout, deps.compose, asDeployed, deps.work);
 			if (unread === null) {
 				const fresh = await config(asDeployed);
-				if (!model) [project, model] = [asDeployed, fresh];
+				// as the next deploy would run it: a build's link is followed there
+				if (!model)
+					[project, model] = [
+						asDeployed,
+						pinBuildLinks(
+							fresh,
+							{ root: layout.projectDir, base: layout.composeDir },
+							{ stacksRoot: deps.roots.projects },
+						).model,
+					];
 			}
 		}
 	} catch (error) {

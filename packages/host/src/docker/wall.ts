@@ -57,6 +57,8 @@ export interface WallDenial {
 	path: string;
 	/** A path written inside one of the call's folders that leads out of it: its name below that folder. */
 	below?: string;
+	/** Where such a path leads: said only for the build of a stack, whose owner can name that place instead. */
+	target?: string;
 }
 
 export interface ComposeWall {
@@ -297,7 +299,11 @@ export async function wallDenies(
 	if (given) return null;
 	const folder = [...grant.write, ...grant.read].find((f) => below(f, path));
 	return folder
-		? { path, below: relative(resolve(folder), resolve(path)) }
+		? {
+				path,
+				below: relative(resolve(folder), resolve(path)),
+				...(grant.build === "stack" ? { target: real } : {}),
+			}
 		: { path };
 }
 

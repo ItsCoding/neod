@@ -1,6 +1,7 @@
 import {
 	mkdirSync,
 	mkdtempSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -154,7 +155,7 @@ describe("whether the limit would stop a stack", () => {
 		expect(c.asked).toEqual([]);
 	});
 
-	test("a build folder outside is given; a link that leads out of the stack's folder is not", async () => {
+	test("a build folder outside is given; a link that leads out of the stack's folder is not, and is named with its way out", async () => {
 		const l = onDisk();
 		const outside = join(base, "shared-code");
 		mkdirSync(outside);
@@ -171,7 +172,7 @@ describe("whether the limit would stop a stack", () => {
 				)
 			).problem,
 		).toBe(
-			"linked leads to a place outside this stack's folder. Put the file itself there.",
+			`The build follows a link: linked leads to ${realpathSync(outside)}, which is outside this stack's folder. Put the files themselves into the stack's folder, or write ${realpathSync(outside)} in the compose file's build section, then deploy.`,
 		);
 	});
 

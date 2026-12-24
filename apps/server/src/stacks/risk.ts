@@ -972,7 +972,7 @@ const LOG_DRIVERS = new Set(["local", "json-file", "journald", "none"]);
 const SECURITY_UNCONFINED = /^(seccomp|apparmor|systempaths)[:=]unconfined$/i;
 
 /** D8: a bind from the project folder, `/srv`, `/mnt` or `/media` is not a risk by itself. */
-const BIND_ROOTS = ["/srv", "/mnt", "/media"];
+export const BIND_ROOTS = ["/srv", "/mnt", "/media"];
 
 /** Service keys whose meaning is known (handled below or harmless). Any other key is `unreviewed_option`. */
 const SERVICE_KEYS = new Set(
