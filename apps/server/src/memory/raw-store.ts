@@ -5,6 +5,7 @@ import {
 	mkdir,
 	open,
 	readdir,
+	readFile,
 	rename,
 	rm,
 	rmdir,
@@ -94,6 +95,16 @@ export interface RawStore {
 	): Promise<void>;
 	/** The owner's Stop: ends a move that runs or waits; everything stays where it was, what was copied goes. */
 	stopMove(): Promise<void>;
+	/**
+	 * For the time after a restore of neod, when the database is older than the files. A session whose file is not there gets
+	 * the one of `copy` (the backup's folder of conversations; null: none is to be put back), and the rows a file holds beyond
+	 * the database's count are counted again. A file that is there is never written to. "missing": no file, and none put back.
+	 * Throws `MemoryLater`.
+	 */
+	takeBack(
+		session: RawSession,
+		copy: string | null,
+	): Promise<"there" | "missing">;
 	/** Goes on with a move or a clean-up that a restart or an error cut off. */
 	resume(): Promise<void>;
 	moveProgress(): MoveProgress | null;
@@ -105,6 +116,10 @@ export interface RawStoreDeps {
 	places: MemoryLocations;
 	/** Writes all of `data` at `position`; tests replace it to fill the disk or to act in the middle of a write. */
 	write?: (handle: FileHandle, data: Buffer, position: number) => Promise<void>;
+	/** Counts that rows were stored, in the step that stores them (`count`) and after it (`keep`, which must not throw). */
+	written?: { count(): void; keep(): void };
+	/** True while nothing may be moved (a restore is not done with). */
+	holdMoves?: () => boolean;
 	/** How many sessions' row ids are kept in memory, and how many ids in all. */
 	cacheSessions?: number;
 	cacheUuids?: number;
@@ -532,6 +547,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 					.run();
 				if (done.changes === 0) return "gone";
 				options.onStored?.(fresh);
+				deps.written?.count();
 				return "stored";
 			});
 		} catch (error) {
@@ -542,11 +558,86 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			await cut();
 			throw outcome === "stopped" ? new MemoryStopped() : new MemoryLater(5);
 		}
+		deps.written?.keep();
 		for (const row of writing) known.add(row.uuid);
 		const entry = cache.get(session.id);
 		if (entry) entry.bytes = position + data.length;
 		trim();
 		return result;
+	}
+
+	// ---------------------------------------------------------------------------------------------------------- after a restore
+
+	async function takeBackNow(
+		session: RawSession,
+		copy: string | null,
+	): Promise<"there" | "missing"> {
+		const have = rowOf(session.id);
+		if (!have || have.projectId !== session.projectId) return "there";
+		const place = places.state().at;
+		const root = await places.root(place);
+		const file = fileOf(root, session);
+		const sizeThere = () =>
+			places.io(
+				place,
+				async () => (await stat(file).catch(ignoreMissing))?.size,
+			);
+		let size = await sizeThere();
+		if (size === undefined) {
+			const data = copy
+				? await readFile(fileOf(copy, session)).catch(ignoreMissing)
+				: undefined;
+			if (!data) return "missing";
+			if (await places.low(place, root)) throw new MemoryLater(600);
+			// written beside its name first: a file that is cut off must not count as one that is there
+			const part = `${file}.part`;
+			await places.io(place, () => writeAt(part, data, 0), data.length);
+			if ((await sizeThere()) === undefined)
+				await places.io(place, () => rename(part, file));
+			else await places.io(place, () => rm(part, { force: true }));
+			size = (await sizeThere()) ?? 0;
+		}
+		cache.delete(session.id);
+		const key = keys.get(session.projectId);
+		if (size === have.bytes || !key) return "there";
+		const length = size;
+		const content = await places.io(
+			place,
+			() => readUpTo(file, length),
+			length,
+		);
+		// the rows the file holds for certain: whole frames that open at their number
+		const times: number[] = [];
+		let count = 0;
+		let end = 0;
+		let since = 0;
+		for (const frame of framesOf(content)) {
+			try {
+				const { at } = unseal(key, session, count + 1, frame);
+				if (count >= have.rows) times.push(at);
+			} catch {
+				break;
+			}
+			count++;
+			end += frame.length;
+			since += frame.length;
+			if (since > BREATH) {
+				since = 0;
+				await breathe();
+			}
+		}
+		// fewer than the database says: the file is left as it is
+		if (count >= have.rows && (count !== have.rows || end !== have.bytes))
+			db.update(memorySession)
+				.set({
+					rows: count,
+					bytes: end,
+					startedAt: times.reduce((a, b) => Math.min(a, b), have.startedAt),
+					lastAt: times.reduce((a, b) => Math.max(a, b), have.lastAt),
+				})
+				.where(eq(memorySession.id, session.id))
+				.run();
+		return "there";
 	}
 
 	// ----------------------------------------------------------------------------------------------------------------- moving
@@ -699,6 +790,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 	const moveTo: RawStore["moveTo"] = async (target, onProgress, signal) => {
 		if (running)
 			throw new NeoError("CONFLICT", "The conversations are being moved");
+		if (deps.holdMoves?.()) throw new MemoryLater(60);
 		const stop = new AbortController();
 		let done = () => {};
 		running = {
@@ -862,6 +954,16 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 					);
 					return openAll(key, session, content, from, count);
 				}),
+			);
+		},
+		takeBack: async (session, copy) => {
+			checked(session);
+			return locked(session.projectId, () =>
+				gate.shared(() =>
+					orLater("memory: a conversation could not be taken back", () =>
+						takeBackNow(session, copy),
+					),
+				),
 			);
 		},
 		removeSession: (session) => purge([], [session]),

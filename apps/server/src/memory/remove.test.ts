@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
@@ -199,6 +199,7 @@ describe("deleting conversations", () => {
 	test("when it cannot be noted, nothing is deleted", async () => {
 		const a = await stored("p1");
 		// a file where the folder of the list should be
+		await rm(memory.dirs.deletions, { recursive: true, force: true });
 		await writeFile(memory.dirs.deletions, "");
 		await expect(
 			memory.removal.delete({ by: "everything" }),

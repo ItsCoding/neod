@@ -252,6 +252,16 @@ describe("search", () => {
 		);
 		expect(confirmed).toHaveBeenCalled();
 	});
+
+	test("says that a restore is still being finished, with nothing to confirm", async () => {
+		api.memory.receiving.state.query.mockResolvedValue({
+			open: false,
+			reason: "restoring",
+		});
+		renderMemory("/memory");
+		expect(await text(/putting your conversations back/)).toBeDefined();
+		expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+	});
 });
 
 describe("a conversation", () => {

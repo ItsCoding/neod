@@ -497,13 +497,20 @@ export type MemoryComputer = z.infer<typeof MemoryComputer>;
 
 /**
  * Whether neod takes what computers send, and why not. `list-missing` and `list-damaged`: the list of what was decided
- * (kept beside the database, not in a backup) cannot be trusted, and the owner confirms once. `disk-full` and `nas-away`:
- * it goes on by itself when there is room or the share answers.
+ * (kept beside the database, not in a backup) cannot be trusted, and the owner confirms once. `disk-full`, `nas-away` and
+ * `restoring` (after a restore of neod, until what is missing is back) go on by themselves: when there is room, when the
+ * share answers, when the files are through.
  */
 export const MemoryReceiving = z.strictObject({
 	open: z.boolean(),
 	reason: z
-		.enum(["list-missing", "list-damaged", "disk-full", "nas-away"])
+		.enum([
+			"list-missing",
+			"list-damaged",
+			"disk-full",
+			"nas-away",
+			"restoring",
+		])
 		.nullable(),
 });
 export type MemoryReceiving = z.infer<typeof MemoryReceiving>;

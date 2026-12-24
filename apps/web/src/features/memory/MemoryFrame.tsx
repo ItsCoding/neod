@@ -100,6 +100,8 @@ const CLOSED = {
 		"neod’s disk is almost full. Computers keep their conversations and send them when there is room.",
 	"nas-away":
 		"The NAS does not answer. Computers keep their conversations and send them when it is back.",
+	restoring:
+		"neod was restored and is putting your conversations back. Computers keep theirs and send them when this is done.",
 } as const;
 
 /** Shown while neod takes nothing from the computers. */

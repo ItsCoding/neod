@@ -20,6 +20,7 @@ describe("where the conversations are", () => {
 			deletions: "/x/memory-deletions",
 			index: "/x/memory-index",
 			model: "/x/memory-model",
+			restored: "/x/memory-restored",
 		});
 	});
 

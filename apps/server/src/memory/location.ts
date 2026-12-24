@@ -19,9 +19,13 @@ import { createNasGuard } from "./nas-guard.js";
 
 // Where the conversations are: neod's own disk, or `<box>/memory` on the neo share. All of it is storage kind "neod".
 
-/** The one configured folder (`NEO_MEMORY_DIR`) and the folders beside it. Only `raw` is backed up. */
+/**
+ * The one configured folder (`NEO_MEMORY_DIR`) and the folders beside it. Only `raw` is backed up. `restored` is where a
+ * restore of neod leaves the backup's copy of it, until what is missing has been taken from there (`after-restore.ts`).
+ */
 export const memoryDirs = (dir: string) => ({
 	raw: dir,
+	restored: `${dir}-restored`,
 	deletions: `${dir}-deletions`,
 	index: `${dir}-index`,
 	model: `${dir}-model`,
@@ -45,7 +49,7 @@ const RawPlace = z.discriminatedUnion("location", [
 ]);
 export type RawPlace = z.infer<typeof RawPlace>;
 
-const PlaceState = z.object({
+export const PlaceState = z.object({
 	/** Where the conversations are now. */
 	at: RawPlace,
 	/** A move in progress: its target. */
@@ -73,6 +77,8 @@ export interface LocationDeps {
 	hostname: () => string;
 	/** How long one operation on the NAS may take (10 s; tests shorten it). */
 	nasLimitMs?: number;
+	/** Told of every change of the places before it is kept; it may throw, and then nothing changes. */
+	saving?: (state: PlaceState) => void;
 	/** Replaces `statfs`, for tests. */
 	statfs?: (
 		path: string,
@@ -140,6 +146,7 @@ export function createLocations(deps: LocationDeps): MemoryLocations {
 		save(next) {
 			const value = PlaceState.parse(next);
 			const now = deps.clock();
+			deps.saving?.(value);
 			deps.db
 				.insert(setting)
 				.values({ key: SETTING_KEY, value, updatedAt: now })

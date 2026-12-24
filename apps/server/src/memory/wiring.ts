@@ -12,11 +12,17 @@ import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
 import {
+	type AfterRestore,
+	createAfterRestore,
+	createKeptRecord,
+} from "./after-restore.js";
+import {
 	applyDecisions,
 	createDecisionLog,
 	type DecisionLog,
 } from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
+import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
 import { createKeep, type Keep } from "./keep.js";
 import { createProjectKeys } from "./keys.js";
@@ -52,6 +58,9 @@ import { createViews, type MemoryViews } from "./views.js";
 // Memory's parts, put together in one place. Nothing here runs while the feature `memory` is off: no folder, no key, no
 // route and no timer.
 
+/** How often a restore that could not be finished is tried again. */
+const RETRY_MS = 60_000;
+
 export interface MemoryDeps {
 	db: Db;
 	secrets: Pick<SecretStore, "get" | "put" | "delete">;
@@ -73,6 +82,8 @@ export interface MemoryDeps {
 	/** For tests: see `LocationDeps`. */
 	nasLimitMs?: number;
 	statfs?: LocationDeps["statfs"];
+	/** How often a restore that could not be finished is tried again (a minute; tests shorten it). */
+	restoreRetryMs?: number;
 }
 
 export interface Memory {
@@ -93,6 +104,10 @@ export interface Memory {
 	/** What the app reads. */
 	views: MemoryViews;
 	export: MemoryExport;
+	/** What a restore of neod left to do; `start` goes on with it by itself. */
+	restore: AfterRestore;
+	/** The folder a backup of neod reads the conversations from. Throws `MemoryLater` when it cannot be read now. */
+	backupSource(): Promise<string>;
 	/** Starts the move as a job; returns its id. Throws `NeoError` (no NAS set up, already there, a move runs). */
 	startMove(to: MemoryLocation): Promise<string>;
 	/** Ends a move: everything stays where it was. */
@@ -119,8 +134,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 	const { db, tokens, clock, log } = deps;
 	const dirs = memoryDirs(deps.dir);
 	const decisions = createDecisionLog(dirs.deletions, log);
-	const record = (decision: Parameters<DecisionLog["record"]>[0]) =>
+	const note = (decision: Parameters<DecisionLog["record"]>[0]) =>
 		void decisions.record(decision);
+	const record = createKeptRecord({
+		db,
+		dir: dirs.deletions,
+		clock,
+		log,
+	});
 	const places = createLocations({
 		db,
 		clock,
@@ -130,6 +151,17 @@ export function createMemory(deps: MemoryDeps): Memory {
 		hostname: deps.hostname ?? osHostname,
 		nasLimitMs: deps.nasLimitMs,
 		statfs: deps.statfs,
+		saving: record.placeSaved,
+		log,
+	});
+	// Before anything looks at a place: after a restore the database names the places of the backup's time.
+	const restore = createAfterRestore({
+		db,
+		record,
+		places,
+		raw: () => raw,
+		restoredDir: dirs.restored,
+		listed: decisions.state() === "ok",
 		log,
 	});
 	const raw = createRawStore({
@@ -137,13 +169,15 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keys: createProjectKeys(deps.secrets),
 		places,
 		write: deps.write,
+		written: record.written(() => places.state()),
+		holdMoves: () => restore.pending(),
 		log,
 	});
 	const devices = createDevices({
 		db,
 		tokens,
 		clock,
-		record,
+		record: note,
 		first() {
 			try {
 				decisions.begin(clock());
@@ -155,7 +189,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			}
 		},
 	});
-	const projects = createProjects({ db, clock, record });
+	const projects = createProjects({ db, clock, record: note });
 	const listeners = new Set<(session: RawSession) => void>();
 	const failed = (what: string) => (error: unknown) =>
 		log?.(what, { code: (error as Error).name });
@@ -169,6 +203,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			devices,
 		});
 	const removal = createRemoval({ db, raw, decisions, clock });
+	restore.follow(removal);
 	const keep = createKeep({ db, clock, removal, log });
 	const exporter = createExport({
 		db,
@@ -189,6 +224,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 	jobs?.register(createMoveJob(raw) as Parameters<JobService["register"]>[0]);
 	const moves = () => jobs?.list({ active: true, kind: "memory.move" }) ?? [];
 	const startMove: Memory["startMove"] = async (to) => {
+		if (restore.pending())
+			throw new NeoError(
+				"CONFLICT",
+				"The conversations are still being put back after a restore",
+			);
 		if (!jobs) throw new NeoError("UNAVAILABLE", "Moving is not available");
 		// says at once that no NAS is set up
 		places.target(to);
@@ -215,13 +255,36 @@ export function createMemory(deps: MemoryDeps): Memory {
 		failed("memory: the list of decisions could not be applied")(error);
 	}
 	removal.after(deleted);
+	// receiving is closed until this is through
+	void deleted.then(() => restore.run());
 	deps.nas?.registerUser?.(async (share) => places.usersOf(share));
-	const open = () =>
+	const listed = () =>
 		applied && (!devices.known() || decisions.state() === "ok");
+	const open = () => listed() && !restore.pending();
+	let retry: ReturnType<typeof setTimeout> | undefined;
+	let stopped = false;
+	/** What waits for a restore to be done with: the keep rounds, and a move that was cut off. */
+	const goOn = async (): Promise<void> => {
+		if (!(await restore.run())) {
+			if (stopped) return;
+			retry = setTimeout(
+				() => void goOn().catch(failed("memory: a move could not go on")),
+				deps.restoreRetryMs ?? RETRY_MS,
+			);
+			retry.unref();
+			return;
+		}
+		if (stopped) return;
+		keep.start();
+		const { moving } = places.state();
+		// a move that was cut off goes on where it can be seen and stopped
+		if (moving && jobs) await startMove(moving.location);
+		else await raw.resume();
+	};
 	const receiving: Memory["receiving"] = {
 		open,
 		async state() {
-			if (!open())
+			if (!listed())
 				return {
 					open: false,
 					reason:
@@ -237,6 +300,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 					reason: place.location === "nas" ? "nas-away" : "disk-full",
 				};
 			}
+			if (restore.pending()) return { open: false, reason: "restoring" };
 			return { open: true, reason: null };
 		},
 		confirm() {
@@ -264,6 +328,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keep,
 		views,
 		export: exporter,
+		restore,
+		async backupSource() {
+			// a backup made now would hold the files without those still to be put back
+			if (restore.pending()) throw new MemoryLater(60);
+			return places.root(places.state().at);
+		},
 		startMove,
 		async stopMove() {
 			// it may have ended meanwhile
@@ -283,17 +353,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 			return () => void listeners.delete(listener);
 		},
 		start() {
-			void deleted
-				.then(async () => {
-					keep.start();
-					const { moving } = places.state();
-					// a move that was cut off goes on where it can be seen and stopped
-					if (moving && jobs) await startMove(moving.location);
-					else await raw.resume();
-				})
-				.catch(failed("memory: a move could not go on"));
+			stopped = false;
+			void deleted.then(goOn).catch(failed("memory: a move could not go on"));
 		},
-		stop: () => keep.stop(),
+		stop() {
+			stopped = true;
+			clearTimeout(retry);
+			keep.stop();
+		},
 		route: {
 			db,
 			clock,
