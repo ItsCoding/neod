@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
 	isSecretFile,
+	isSettingsFile,
 	namesSecretFile,
 	namesSecretPath,
 	removeSecrets,
@@ -1857,4 +1858,39 @@ describe("long lines", () => {
 		removeSecrets(text);
 		expect(performance.now() - before).toBeLessThan(500);
 	});
+});
+
+describe("files that hold secrets, by names that came later", () => {
+	test.each([
+		".dev.vars",
+		".dev.vars.production",
+		".token",
+		"token.txt",
+		"passwords.txt",
+		"values-secrets.yaml",
+		"deploy/db.secrets.yaml",
+	])("%s is one", (name) => {
+		expect(isSecretFile(name)).toBe(true);
+	});
+
+	test.each([
+		"appsettings.json",
+		"appsettings.Development.json",
+		".mcp.json",
+		"config/database.yml",
+		"docker-compose.override.yml",
+		"compose.yaml",
+		"application.yml",
+	])("%s is an ordinary file whose secret values are cut", (name) => {
+		expect(isSecretFile(name)).toBe(false);
+		expect(isSettingsFile(name)).toBe(true);
+	});
+
+	test.each(["src/token.ts", "docs/compose.md", "package.json", "tokens.css"])(
+		"%s is neither",
+		(name) => {
+			expect(isSecretFile(name)).toBe(false);
+			expect(isSettingsFile(name)).toBe(false);
+		},
+	);
 });

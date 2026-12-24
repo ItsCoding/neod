@@ -361,6 +361,38 @@ describe("values of the project's files of secrets", () => {
 		expect(neod.bytes()).not.toContain("VALUE");
 	});
 
+	it("are read anew while a long conversation is being sent", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		write(pc, `${ROOT}/.env`, "K=first-value-7x\n");
+		const chunk = "const answer = await compute(first, second);\n".repeat(
+			2_000,
+		);
+		write(
+			pc,
+			CURRENT,
+			lines([
+				...Array.from({ length: 60 }, () => ran("pnpm test", chunk)).flat(),
+				typed(`KEEP ${VALUE}`),
+			]),
+			START,
+		);
+		// a key that is made while the first part is on its way
+		neod.onRows = () => {
+			pc.now += 20_000;
+			write(pc, `${ROOT}/.env`, `K=first-value-7x\nNEW=${VALUE}\n`, pc.now);
+		};
+		pc.replies = ["Yes"];
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await claude.turn();
+		await pass(pc, 120_000);
+		await claude.turn();
+		await pass(pc, 120_000);
+		expect(neod.bytes()).toContain("KEEP");
+		expect(neod.bytes()).not.toContain("VALUE");
+	});
+
 	it("cost little for a long conversation", async () => {
 		const chunk = "const answer = await compute(first, second);\n".repeat(
 			2_000,
