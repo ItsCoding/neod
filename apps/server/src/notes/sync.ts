@@ -357,22 +357,22 @@ export function registerNotesSync(
 		}
 	};
 
-	/** The bytes `change` would add to the page, measured on a copy of it (nothing is saved or relayed). */
-	const sizeOfChange = (
+	/** What `change` does to the page, made on a copy of it (nothing is saved or relayed): one update, or none. */
+	const updateOfChange = (
 		open: OpenDoc,
 		change: (content: Y.XmlText) => void,
-	): number => {
+	): Uint8Array | undefined => {
 		const scratch = new Y.Doc();
 		try {
 			Y.applyUpdate(scratch, Y.encodeStateAsUpdate(open.doc));
-			let added = 0;
+			let made: Uint8Array | undefined;
 			scratch.on("update", (update: Uint8Array) => {
-				added += update.byteLength;
+				made = update;
 			});
 			scratch.transact(() =>
 				change(scratch.get(NOTES_YJS_CONTENT_KEY, Y.XmlText)),
 			);
-			return added;
+			return made;
 		} finally {
 			scratch.destroy();
 		}
@@ -591,9 +591,10 @@ export function registerNotesSync(
 				// A restore brings back what the page had, so it only has to fit (below).
 				if (open.failed || (!restore && open.docBytes > limits.maxDocBytes / 2))
 					throw new NeoError("INVALID", "That page is too big to change here");
-				// The result is judged too: the change runs once on a copy, and what it would add must fit under the limit. The
-				// page is then left as it was. Like the socket, fold first when only the not yet folded updates make it too big.
-				const added = sizeOfChange(open, change);
+				// The result is judged too: the change runs once, on a copy, and what it adds must fit under the limit before it
+				// is applied to the page. Like the socket, fold first when only the not yet folded updates make it too big.
+				const made = updateOfChange(open, change);
+				const added = made?.byteLength ?? 0;
 				if (
 					open.docBytes + added > limits.maxDocBytes &&
 					open.updatesSinceSnapshot > 0
@@ -625,7 +626,7 @@ export function registerNotesSync(
 						? { kind: "restore", device: restore.device }
 						: { kind: "ai", device: "assistant" },
 				);
-				open.doc.transact(() => change(content), LIVE_ORIGIN);
+				if (made) Y.applyUpdate(open.doc, made, LIVE_ORIGIN);
 				if (open.failed) {
 					// Not saved: the memory differs from the store, as in `onSync`. Everybody reconnects and syncs from the store.
 					dropAll(open, 1011, "could not save");
