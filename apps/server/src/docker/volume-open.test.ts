@@ -262,6 +262,39 @@ function holding(said: string) {
 	};
 	return { held, start };
 }
+/**
+ * A reading container that has said all of `said`, and whose client has not ended yet: it does when the test calls one of
+ * `exits`, or when it is killed. `killed` counts the kills, each of which would remove the container once more.
+ */
+function lingering(said: string) {
+	const held = { started: 0, killed: 0, exits: [] as (() => void)[] };
+	const start: DockerDriver["readVolume"] = () => {
+		held.started += 1;
+		const stdout = new PassThrough();
+		const listeners: ((code: number | null) => void)[] = [];
+		let exited = false;
+		const exit = () => {
+			if (exited) return;
+			exited = true;
+			for (const listener of listeners) listener(0);
+		};
+		held.exits.push(exit);
+		stdout.end(said);
+		return {
+			stdout,
+			stderr: new PassThrough(),
+			kill() {
+				held.killed += 1;
+				stdout.destroy();
+				exit();
+			},
+			onExit(cb) {
+				listeners.push(cb);
+			},
+		};
+	};
+	return { held, start };
+}
 /** A reading container whose output ends after `said`: a reader that died, or a file that shrank. */
 const dying = (said: string): DockerDriver["readVolume"] => {
 	return () => {
@@ -929,6 +962,101 @@ describe("how many readers run, and for how long", () => {
 	});
 });
 
+// A reader that has given everything ends by itself, and `--rm` removes its container: a kill would remove it again.
+describe("a reader that has given all it has", () => {
+	const HEADER = "NEOVOL1 FILE 3 1700000000 1700000000 1\nabc";
+	const later = () => new Promise((done) => setTimeout(done, 50));
+
+	const answers: [string, () => Promise<unknown>][] = [
+		[
+			"a piece of a player",
+			async () => {
+				const ticket = await show("/film.mp4");
+				readVolume = lingered.start;
+				return get(ticket, { range: "bytes=0-2" });
+			},
+		],
+		[
+			"a shown picture",
+			async () => {
+				const ticket = await show("/photo.png");
+				readVolume = lingered.start;
+				return get(ticket);
+			},
+		],
+		[
+			"a download",
+			async () => {
+				const { ticket } = await api().prepareDownload(file("/notes.txt"));
+				readVolume = lingered.start;
+				return get(ticket);
+			},
+		],
+		[
+			"an opened text",
+			() => {
+				readVolume = lingered.start;
+				return api().openText(file("/notes.txt"));
+			},
+		],
+		[
+			"a copy",
+			() => {
+				readVolume = lingered.start;
+				return copy("/notes.txt");
+			},
+		],
+	];
+	let lingered: ReturnType<typeof lingering>;
+
+	test.each(answers)("is left to end by itself: %s", async (what, answer) => {
+		// the players' tickets hold the version of the mock's file
+		lingered = lingering(
+			what === "a piece of a player"
+				? `NEOVOL1 FILE ${FILM.length} 1700000000 1700000000 1\nabc`
+				: what === "a shown picture"
+					? `NEOVOL1 FILE 3 1700000000 1700000000 1\nabc`
+					: HEADER,
+		);
+		await answer();
+		await later();
+		expect(lingered.held.started).toBe(1);
+		expect(lingered.held.killed).toBe(0);
+		for (const exit of lingered.held.exits) exit();
+		await later();
+		expect(lingered.held.killed).toBe(0);
+	});
+
+	test("is killed where it does not end in a moment", async () => {
+		volumes = new VolumeFiles({
+			docker: driver(),
+			image: () => IMAGE,
+			exitMs: 20,
+		});
+		const { held, start } = lingering(HEADER);
+		readVolume = start;
+		await api().openText(file("/notes.txt"));
+		await vi.waitFor(() => expect(held.killed).toBe(1));
+		const downloaded = await volumes.download("v", "/notes.txt");
+		for await (const _ of downloaded.body);
+		await vi.waitFor(() => expect(held.killed).toBe(2));
+	});
+
+	test("keeps its place until it is gone: the next read waits for it and starts no container before", async () => {
+		const { held, start } = lingering(HEADER);
+		readVolume = start;
+		await api().openText(file("/notes.txt"));
+		await api().openText(file("/notes.txt"));
+		const third = api().openText(file("/notes.txt"));
+		await later();
+		expect(held.started).toBe(2);
+		held.exits[0]?.();
+		await expect(third).resolves.toMatchObject({ kind: "text" });
+		expect(held.started).toBe(3);
+		for (const exit of held.exits) exit();
+	});
+});
+
 // The calls are mutations: their request has been read in full long before the answer, and that must not count as leaving.
 describe("opening and copying over real HTTP", () => {
 	let http: FastifyInstance;
@@ -975,6 +1103,17 @@ describe("opening and copying over real HTTP", () => {
 			size: 11,
 		});
 		expect(home()).toEqual(["copy.txt"]);
+	});
+
+	// here the call has a signal of the request: its end with the answer must not count as a caller who left
+	test("a reader that has given all is not killed once the answer has gone", async () => {
+		const { held, start } = lingering("NEOVOL1 FILE 3 1 1 1\nabc");
+		readVolume = start;
+		const text = await post("openText", file("/notes.txt"));
+		expect((await text.json()).result.data.content).toBe("abc");
+		await new Promise((done) => setTimeout(done, 100));
+		expect(held.killed).toBe(0);
+		for (const exit of held.exits) exit();
 	});
 
 	test("a browser that leaves during a copy stops the container and leaves nothing", async () => {

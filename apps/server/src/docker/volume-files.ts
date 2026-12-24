@@ -27,6 +27,9 @@ const STDERR_MAX = 4096;
 /** Listings at the same time; downloads are held to `VOLUME_FILES.READS_AT_ONCE`. */
 const LISTS_AT_ONCE = 4;
 
+/** How long a reader that has given all it has may take to end by itself, before it is killed. */
+const EXIT_MS = 2_000;
+
 /** The caller went away: the container is removed and there is nobody to tell more. */
 const stopped = () => new NeoError("UNAVAILABLE", "The read was stopped");
 
@@ -35,6 +38,7 @@ export interface VolumeFilesOptions {
 	/** The backup tool's image (`NEO_RESTIC_IMAGE`): it has the few programs the reading script uses. */
 	image: () => string | undefined;
 	listMs?: number;
+	exitMs?: number;
 	readMaxBytes?: number;
 	maxEntries?: number;
 }
@@ -43,8 +47,11 @@ export interface VolumeDownload {
 	name: string;
 	size: number;
 	body: Readable;
-	/** Breaks the read off and removes the container. Safe to call more than once. */
-	abort(): void;
+	/**
+	 * Ends the read: a container that still has bytes to give is removed at once; one that has given all of them is left to
+	 * end by itself. Resolves when the reader is gone or has been killed. Safe to call more than once.
+	 */
+	abort(): Promise<void>;
 	/** The read ended by itself before it had given `size` bytes. */
 	short(): boolean;
 }
@@ -58,6 +65,32 @@ interface Opened {
 	/** A kill was asked for: the exit may never come. */
 	killed(): boolean;
 	done: Promise<number | null>;
+	/** All the bytes are here: a caller that goes from now on does not kill the reader, which is about to end. */
+	complete(): void;
+}
+
+/**
+ * For a reader that has given all it has: it ends by itself in a moment, and `--rm` removes its container, so it is not
+ * killed as well (a kill removes the container by name, twice). Resolves when it is gone, or when it was killed
+ * because it did not go.
+ */
+function letEnd(opened: Opened, ms: number): Promise<void> {
+	opened.complete();
+	// whatever is behind the last byte is read away, so that the end of the output is seen
+	void (async () => {
+		while (!(await opened.iterator.next()).done);
+	})().catch(() => {});
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => {
+			opened.kill();
+			resolve();
+		}, ms);
+		timer.unref();
+		void opened.done.then(() => {
+			clearTimeout(timer);
+			resolve();
+		});
+	});
 }
 
 const refusal: Record<string, [NeoError["code"], string]> = {
@@ -95,6 +128,8 @@ const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 export class VolumeFiles {
 	#reads = 0;
 	#lists = 0;
+	/** Reads that have given all they have and wait for their reader to end; each resolves when its place is free. */
+	readonly #ending = new Set<Promise<void>>();
 
 	constructor(private readonly o: VolumeFilesOptions) {}
 
@@ -193,6 +228,7 @@ export class VolumeFiles {
 							kill,
 							killed: () => killed,
 							done,
+							complete: () => signal?.removeEventListener("abort", kill),
 						},
 					};
 				}
@@ -312,8 +348,13 @@ export class VolumeFiles {
 		return this.o.readMaxBytes ?? VOLUME_FILES.READ_MAX_BYTES;
 	}
 
-	/** Takes one of the places of downloads (a download, an opened text, a copy out); the function returned gives it back. */
-	#takeRead(): () => void {
+	/**
+	 * Takes one of the places of downloads (a download, an opened text, a copy out); the function returned gives it back.
+	 * Where none is free but a finished read still waits for its reader to end, this waits for that place.
+	 */
+	async #takeRead(): Promise<() => void> {
+		while (this.#reads >= VOLUME_FILES.READS_AT_ONCE && this.#ending.size > 0)
+			await Promise.race(this.#ending);
 		if (this.#reads >= VOLUME_FILES.READS_AT_ONCE)
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -327,6 +368,16 @@ export class VolumeFiles {
 				this.#reads -= 1;
 			}
 		};
+	}
+
+	/** Gives a download's place back once its reader is gone. */
+	#backWhen(gone: Promise<void>, release: () => void): Promise<void> {
+		const freed: Promise<void> = gone.then(() => {
+			release();
+			this.#ending.delete(freed);
+		});
+		this.#ending.add(freed);
+		return freed;
 	}
 
 	/**
@@ -381,7 +432,9 @@ export class VolumeFiles {
 	): Promise<VolumeTextResult> {
 		if (signal?.aborted) throw stopped();
 		await this.#mustExist(volume);
-		const release = this.#takeRead();
+		const release = await this.#takeRead();
+		// set once all of the file is here: the reader is then left to end, and holds its place until it has
+		let ending: Promise<void> | undefined;
 		try {
 			const { header, opened } = await this.#open(volume, path, "read", signal);
 			const timer = setTimeout(
@@ -408,6 +461,7 @@ export class VolumeFiles {
 					chunks.push(chunk);
 					got += chunk.length;
 				}
+				if (got >= size) ending = letEnd(opened, this.o.exitMs ?? EXIT_MS);
 				if (signal?.aborted) throw stopped();
 				if (got < size)
 					throw opened.killed()
@@ -419,10 +473,11 @@ export class VolumeFiles {
 				return { kind: "text", content: content.toString("utf8"), size };
 			} finally {
 				clearTimeout(timer);
-				opened.kill();
+				if (!ending) opened.kill();
 			}
 		} finally {
-			release();
+			if (ending) void this.#backWhen(ending, release);
+			else release();
 		}
 	}
 
@@ -434,24 +489,24 @@ export class VolumeFiles {
 		name: string,
 		size: number,
 		opened: Opened,
-		release: () => void,
+		/** Gives the download's place back; a player's piece has none here. */
+		release?: () => void,
 	): VolumeDownload {
 		let short = false;
+		let sent = 0;
+		const count = (part: Buffer) => {
+			sent += part.length;
+			if (sent >= size) opened.complete();
+			return part;
+		};
 		const generate = async function* () {
-			let sent = 0;
-			if (opened.rest.length > 0) {
-				const part = opened.rest.subarray(0, size);
-				sent += part.length;
-				yield part;
-			}
+			if (opened.rest.length > 0) yield count(opened.rest.subarray(0, size));
 			while (sent < size) {
 				const next = await opened.iterator.next();
 				if (next.done) break;
 				const chunk =
 					typeof next.value === "string" ? Buffer.from(next.value) : next.value;
-				const part = chunk.subarray(0, size - sent);
-				sent += part.length;
-				yield part;
+				yield count(chunk.subarray(0, size - sent));
 			}
 			if (sent < size) {
 				// Not a stream this server ended itself: the container stopped, or the file shrank.
@@ -459,21 +514,33 @@ export class VolumeFiles {
 				throw new NeoError("INTERNAL", "The file ended before its size");
 			}
 		};
+		const exitMs = this.o.exitMs ?? EXIT_MS;
+		let ending: Promise<void> | undefined;
+		// Once: a reader that still has bytes to give is killed, one that has given them all is left to end.
+		const end = () => {
+			if (ending) return ending;
+			if (sent < size) {
+				opened.kill();
+				release?.();
+				ending = Promise.resolve();
+			} else {
+				const gone = letEnd(opened, exitMs);
+				ending = release ? this.#backWhen(gone, release) : gone;
+			}
+			return ending;
+		};
 		const body = Readable.from(generate(), { objectMode: false });
-		body.once("close", () => {
-			opened.kill();
-			release();
-		});
-		void opened.done.then(() => release());
+		body.once("close", () => void end());
+		void opened.done.then(() => release?.());
 		return {
 			name,
 			size,
 			body,
 			short: () => short,
 			abort: () => {
-				opened.kill();
+				const gone = end();
 				body.destroy();
-				release();
+				return gone;
 			},
 		};
 	}
@@ -488,7 +555,7 @@ export class VolumeFiles {
 		signal?: AbortSignal,
 	): Promise<VolumeDownload> {
 		await this.#mustExist(volume);
-		const release = this.#takeRead();
+		const release = await this.#takeRead();
 		try {
 			const { header, opened } = await this.#open(volume, path, "read", signal);
 			try {
@@ -536,7 +603,7 @@ export class VolumeFiles {
 					"CONFLICT",
 					"The file changed since it was opened; open it again",
 				);
-			return this.#bytes(baseName(path), part.size, opened, () => {});
+			return this.#bytes(baseName(path), part.size, opened);
 		} catch (error) {
 			opened.kill();
 			throw error;

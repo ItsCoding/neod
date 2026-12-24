@@ -138,10 +138,8 @@ export function registerVolumeFileRoute(
 				error: "Too many files of volumes are being opened; try again",
 			});
 		let file: VolumeDownload | undefined;
-		const end = () => {
-			file?.abort();
-			slot.release();
-		};
+		// the place is given back when the reader is gone
+		const end = () => void file?.abort().then(() => slot.release());
 		// Registered before the wait below: a player gives up on requests all the time, and a `close` that has already
 		// happened is never heard. It also stops a container that has not answered yet.
 		const left = new AbortController();
