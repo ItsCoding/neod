@@ -878,6 +878,11 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 .db-entry .db-check:disabled {
 	opacity: 1;
 }
+/* In the panel there is no cell around it that takes the click. */
+.db-entry .db-check:not(:disabled) {
+	pointer-events: auto;
+	cursor: pointer;
+}
 .db-table {
 	user-select: text;
 }
