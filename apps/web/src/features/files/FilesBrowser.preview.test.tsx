@@ -173,21 +173,21 @@ describe("opening by type", () => {
 		expect(screen.queryByRole("menuitem", { name: "Open" })).toBeNull();
 	});
 
-	it("a machine's file is previewed through its session", async () => {
+	it("a machine's file is previewed from that machine, by its UUID", async () => {
 		const user = userEvent.setup();
 		renderBrowser(
 			{},
 			{
-				sessionId: "abcde12345",
-				device: "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c",
 				kind: "machine",
+				machineId: "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b",
 				machine: "vm-web",
+				account: "dev",
 			},
 		);
 		await user.dblClick(await row("photo.png"));
 		const dialog = await screen.findByRole("dialog", { name: "photo.png" });
 		expect(dialog.querySelector("img")?.getAttribute("src")).toContain(
-			"&session=abcde12345",
+			"&machine=1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b",
 		);
 	});
 

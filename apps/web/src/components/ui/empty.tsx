@@ -6,11 +6,14 @@ export function Empty({
 	title = "Nothing here",
 	text,
 	actions,
+	children,
 }: {
 	icon?: IconName;
 	title?: string;
 	text?: string;
 	actions?: ReactNode;
+	/** More than one line of text: paragraphs under the title, before the actions. */
+	children?: ReactNode;
 }) {
 	return (
 		<div className="empty">
@@ -19,6 +22,7 @@ export function Empty({
 			</div>
 			<h3>{title}</h3>
 			{text ? <p>{text}</p> : null}
+			{children}
 			{actions ? <div className="acts">{actions}</div> : null}
 		</div>
 	);

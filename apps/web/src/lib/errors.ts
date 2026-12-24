@@ -9,6 +9,14 @@ export function neoCode(error: unknown) {
 		: undefined;
 }
 
+/** neod said no by itself, without trying another computer (`data.neodOwn`). */
+export function isNeodOwn(error: unknown): boolean {
+	return (
+		error instanceof TRPCClientError &&
+		(error as TRPCClientError<AppRouter>).data?.neodOwn === true
+	);
+}
+
 const forbiddenMessage = (error: unknown) =>
 	neoCode(error) === "FORBIDDEN" && error instanceof Error
 		? error.message

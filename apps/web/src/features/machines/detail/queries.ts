@@ -6,6 +6,13 @@ import { trpcClient } from "@/lib/trpc";
 export const detailKey = (name: string) =>
 	["machines", "detail", name] as const;
 
+export const snapshotsKey = (name: string) =>
+	["machines", "snapshots", name] as const;
+
+/** `machines.terminal.status`: whether neod has terminal access to a machine, and as whom. */
+export const terminalAccessKey = (name: string) =>
+	["machines", "terminal", name] as const;
+
 /** `machines.get` for one machine. Live fields come from `machines.watch` through `mergeIntoDetails`. */
 export function useMachineDetail(name: string) {
 	return useQuery({

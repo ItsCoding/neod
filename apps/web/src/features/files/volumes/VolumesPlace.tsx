@@ -15,7 +15,7 @@ import { useOpenGroups } from "../groups";
 import { type FilesView, filesAddress } from "../href";
 import { FolderState } from "../parts/FolderState";
 import { baseName } from "../paths";
-import { OwnPlacesNav, ServersNav } from "../places";
+import { PlaceSidebar } from "../places";
 import { useFilesSidebarSlot } from "../sidebar-slot";
 import {
 	placesTrouble,
@@ -163,13 +163,10 @@ export function VolumesPlace({ view }: { view: FilesView }) {
 			{body()}
 			{sidebarSlot
 				? createPortal(
-						<>
-							<OwnPlacesNav onOpen={(to) => go({ path: to })} />
-							<ServersNav
-								current={undefined}
-								onOpen={(server) => go({ server })}
-							/>
-						</>,
+						<PlaceSidebar
+							onOpen={(to) => go({ path: to })}
+							onServer={(server) => go({ server })}
+						/>,
 						sidebarSlot,
 					)
 				: null}

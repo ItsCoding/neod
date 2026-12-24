@@ -9,14 +9,12 @@ import { useToast } from "@/components/ui/toast";
 import {
 	detailKey,
 	messageOf,
+	snapshotsKey,
 	useFeatureIds,
 } from "@/features/machines/detail/queries";
 import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
 import { usePower } from "../useMachines";
-
-export const snapshotsKey = (name: string) =>
-	["machines", "snapshots", name] as const;
 
 /** `<yyyy-mm-dd>-HHMM` in the host's time zone: a valid snapshot name (lowercase, digits, dashes). */
 export function snapshotStamp(at: number, timeZone?: string): string {

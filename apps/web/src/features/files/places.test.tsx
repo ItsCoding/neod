@@ -125,25 +125,6 @@ describe("the grouped places", () => {
 		);
 	});
 
-	it("has the open machine in a group of its own", () => {
-		const onOpenMachine = vi.fn();
-		const made = actions();
-		render(
-			<PlacesNav
-				places={grouped}
-				current={undefined}
-				onOpen={vi.fn()}
-				favorites={made.favorites}
-				shares={made.shares}
-				open={{ label: "vm-web", onOpen: onOpenMachine }}
-			/>,
-		);
-		expect(head("Machines").getAttribute("aria-expanded")).toBe("true");
-		expect(head("vm-web").getAttribute("aria-current")).toBe("true");
-		fireEvent.click(head("vm-web"));
-		expect(onOpenMachine).toHaveBeenCalled();
-	});
-
 	it("takes a dragged folder into Favorites", () => {
 		const { favorites } = show();
 		startDrag({

@@ -8,10 +8,10 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { SectionHead } from "@/components/ui/page-header";
+import { snapshotsKey } from "@/features/machines/detail/queries";
 import {
 	DeleteSnapshotDialog,
 	RollbackDialog,
-	snapshotsKey,
 	TakeSnapshotDialog,
 } from "@/features/machines/detail/SnapshotDialogs";
 import {
