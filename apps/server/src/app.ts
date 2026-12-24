@@ -164,6 +164,7 @@ import {
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
 import { createDisk } from "./disk/wiring.js";
+import { createDiskUse } from "./diskuse/wiring.js";
 import { Dns } from "./dns/service.js";
 import { imageProjectFiles } from "./docker/image-projects/files.js";
 import { ImageProjectService } from "./docker/image-projects/service.js";
@@ -3107,6 +3108,18 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Scans a stopped neo left running are over before the job service settles its own rows.
 	app.addHook("onReady", async () => disk.start());
 	app.addHook("onClose", async () => disk.stop());
+	// Who reads and writes how much (Disk > Drives, Activity > Disk use): one look a minute at this server and each box.
+	const diskUse = createDiskUse({
+		db: deps.db,
+		host: deps.host,
+		// the box service itself, not a stand-in a test puts in its place
+		boxes: boxesParts?.service,
+		clock: deps.clock,
+		log: (line) => app.log.warn(line),
+		onError: (what, error) => failed(what)(error),
+	});
+	app.addHook("onReady", async () => diskUse.start());
+	app.addHook("onClose", async () => diskUse.stop());
 	// neo Drop: the history, devices, uploads and the Drop folder. Always on (a NAS target needs the storage service).
 	const drop = createDrop({
 		db: deps.db,
