@@ -230,3 +230,34 @@ tokens or the Assistant), are written to no log, and names of deleted files and 
   `DELETE FROM process_recorded; DELETE FROM share_minute; DELETE FROM process_minute;`
 - **Size:** about 40 MB in an ordinary week with 40 containers; about 250 MB if every row of a week were as full as it
   can be.
+
+## Disk use
+
+**Activity › Disk use** says which app read and wrote how much on the drives: today, in the last 7 days and in the last 30, for
+this server and for each other box. It looks back over stored days; the Processes list above it is live.
+
+- **What is counted.** Once a minute neod reads the kernel's counters of every control group and of every drive, without root,
+  and adds the difference to the sum of the day. What is written and read on the drives of one computer is added together; NAS
+  shares are not drives of it and are not counted. On an encrypted disk, writes are taken from the encryption layer, as the
+  kernel no longer says there who wrote.
+- **From when.** Counting starts when the version with this page is installed, and on a box when it first answers: nothing
+  from before is shown. A restart of neod or of the computer loses nothing that was stored (every ten minutes, at midnight and
+  at a stop). While there is less than a day of numbers, the page says since when. 30 days and today are kept.
+- **The rows.** A machine; a stack, which opens to its containers; a container without a stack; neod itself, which opens to its
+  units; a program of the host. An app that was removed keeps its days under the name it had. neod sees a machine only as a
+  whole, so its row leads to its terminal.
+  Pulling an image and copying files into one is done by Docker itself and shows as `docker` or `containerd`.
+- **The rows that are not one app.** **Ended containers and builds**: what containers and image builds that have finished read
+  and wrote; an ending container's last minute lands here. **Other programs of the host**: a computer whose services have no
+  counter of their own counts them together. **Not from one app**: what the drives did beyond all control groups, such as the
+  file system's own notes; a stopping machine's last minute lands here.
+- **Small ones.** Rows that read and wrote under 0.1 GB each are one line, which names them. All lines together add up to
+  "All together".
+- **A box that does not answer** (or runs another release, while it is being updated) shows the stored numbers and until when
+  they go. What it did meanwhile is added when it answers again, unless it was also restarted before that.
+- **Storage.** The sums are neod's own data in its database (`/var/lib/neo`): the day, the box, the names of the app and its
+  container or unit, and the bytes. They are shown to the owner signed in to the panel, not to API tokens or the Assistant.
+  Removing a box removes its rows.
+- **Who may open it.** As the rest of Activity (the Activity row of the network access policy). With the feature `activity`
+  off there is no page; counting goes on, for the drives.
+

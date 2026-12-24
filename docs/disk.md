@@ -227,13 +227,19 @@ the other fails.
 | Temperature | the last reading | **Not reported**; **Unknown** while the box does not answer |
 
 Where the wear figure says too little and the drive has a total, the card offers **Type in the maker's rating** (the TBW figure of
-the data sheet). neod keeps it with the drive. A day that was not counted is a dash in the chart, not a zero.
+the data sheet). neod keeps it with the drive. While a typed rating is what "Time left" is worked out from, the sheet has a
+**Change** next to it: the same dialog, filled with the value; saved empty, the rating is gone. A day that was not counted is a
+dash in the chart, not a zero.
+
+**See which apps write** in the sheet opens Activity › Disk use for that computer over 30 days ([processes.md](processes.md#disk-use)).
+It is there while the Activity app is on.
 
 Home also has a **Drives** row: how many there are, or how many are failing or warned about. It is left out on a network that may
 not open the Disk app.
 
 On the mock host `NEO_MOCK_DRIVE_HEALTH` picks the situation: `healthy` (the default), `worn`, `failing`, `unused`, `nowear`,
-`twodays`, `notool` or `boxoff`; `NEO_MOCK_BOX=1` adds a second box with its drive.
+`twodays`, `notool` or `boxoff`; `NEO_MOCK_BOX=1` adds a second box with its drive. The apps of Activity › Disk use have days
+before today that go with the situation; `NEO_MOCK_DISK_USE=fresh` leaves them out, as right after the install.
 
 ## Warnings on Home
 
