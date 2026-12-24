@@ -157,6 +157,86 @@ describe("the Access JWT verifier", () => {
 	});
 });
 
+describe("what a pass says and why one is refused", () => {
+	const at = (options: { cacheMaxAgeMs?: number; cooldownMs?: number } = {}) =>
+		createJwtVerifier({
+			teamDomain: `${fake.team}.cloudflareaccess.com`,
+			certsUrl: fake.certs,
+			cooldownMs: 0,
+			...options,
+		});
+	const refusal = (of: JwtVerifier, token: string) =>
+		of.verify(token, AUD).then(
+			() => "accepted",
+			(e: JwtError) => e.code,
+		);
+
+	test("an identity login is of type app and names an e-mail", async () => {
+		const identity = await verifier.verify(
+			fake.issueJwt({ aud: AUD, email: "me@example.test", sub: "u1" }),
+			AUD,
+		);
+		expect(identity).toMatchObject({ type: "app", email: "me@example.test" });
+	});
+
+	test("the type of a pass is told as it is", async () => {
+		const identity = await verifier.verify(
+			fake.issueJwt({ aud: AUD, type: "org" }),
+			AUD,
+		);
+		expect(identity.type).toBe("org");
+	});
+
+	test("a service token's pass has no e-mail and an empty subject", async () => {
+		const identity = await verifier.verify(
+			fake.issueJwt({ aud: AUD, commonName: "abc123.access" }),
+			AUD,
+		);
+		expect(identity).toMatchObject({ subject: "", email: "", type: "app" });
+	});
+
+	test("a pass without a subject that is no service token is refused", async () => {
+		expect(await code(fake.issueJwt({ aud: AUD, sub: "" }))).toBe("malformed");
+	});
+
+	test("keys that were fetched are used while the address is down, until they are too old", async () => {
+		const cached = at({ cacheMaxAgeMs: 300 });
+		const token = fake.issueJwt({ aud: AUD });
+		expect(await refusal(cached, token)).toBe("accepted");
+		fake.setCertsDown(true);
+		expect(await refusal(cached, token)).toBe("accepted");
+		await new Promise((r) => setTimeout(r, 400));
+		expect(await refusal(cached, token)).toBe("keys_unreachable");
+		fake.setCertsDown(false);
+		expect(await refusal(cached, token)).toBe("accepted");
+	});
+
+	test("an address that was never reached refuses with keys_unreachable", async () => {
+		fake.setCertsDown(true);
+		expect(await refusal(at(), fake.issueJwt({ aud: AUD }))).toBe(
+			"keys_unreachable",
+		);
+		const nowhere = createJwtVerifier({
+			teamDomain: `${fake.team}.cloudflareaccess.com`,
+			certsUrl: "http://127.0.0.1:9/certs",
+		});
+		expect(await refusal(nowhere, fake.issueJwt({ aud: AUD }))).toBe(
+			"keys_unreachable",
+		);
+	});
+
+	test("a new key is fetched once for an unknown key id", async () => {
+		const fetched = countCerts();
+		const cached = at();
+		await cached.verify(fake.issueJwt({ aud: AUD }), AUD);
+		fake.rotateKey(true);
+		const after = fake.issueJwt({ aud: AUD });
+		await cached.verify(after, AUD);
+		await cached.verify(after, AUD);
+		expect(fetched()).toBe(2);
+	});
+});
+
 describe("extractAccessToken", () => {
 	test("reads the header, then the CF_Authorization cookie, never a lookalike", () => {
 		expect(extractAccessToken({ "cf-access-jwt-assertion": "h" })).toBe("h");
