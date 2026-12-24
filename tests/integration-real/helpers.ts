@@ -222,7 +222,7 @@ export function removeGateway() {
 
 /** Removes everything an install leaves, so a test starts on a host without neo. */
 export function removeNeo() {
-	run([
+	const left = run([
 		"bash",
 		"-c",
 		// The NEO-FLOWS-MARK chain names neo's uid (stage 70, installed by the release): a new install gets another uid after the userdel
@@ -235,6 +235,10 @@ export function removeNeo() {
 		// The network flows part (stage 79) goes whole, units and boot files, as the uninstaller takes it: verify.sh judges it by the
 		// unit file, and an install with --no-netflows leaves a disabled one as it is, so the next file's verify.sh would fail.
 		// One `systemctl disable` per part: it does nothing at all when one of the units it is given does not exist.
-		"systemctl disable --now neo-flows-marks.service 2>/dev/null; /usr/local/lib/neo/flows/neo-flows-marks.sh remove 2>/dev/null; systemctl disable --now neo.service; systemctl disable --now neo-flows-ct.socket neo-flows-ctdump.socket neo-flows-pcap.socket 2>/dev/null; systemctl disable --now neo-drop-public.socket neo-drop-public.service neo-drop-files.service 2>/dev/null; systemctl stop 'neo-flows-ct@*.service' 'neo-flows-ctdump@*.service' 'neo-flows-pcap@*.service' 2>/dev/null; rm -rf /run/neo-flows /run/neo-drop-public.sock /run/neo-drop/*; rm -rf /etc/systemd/system/neo-flows-* /usr/local/lib/neo/flows /etc/modules-load.d/neo-flows.conf /etc/sysctl.d/61-neo-flows.conf; rm -rf /opt/neo /etc/neo /var/lib/neo /etc/systemd/system/neo.service /etc/systemd/system/neo.service.d /usr/local/bin/neo /usr/share/neo /root/neo-recovery-code.txt; systemctl daemon-reload; userdel neo; getent group neo && groupdel neo; true",
+		// userdel refuses while a process of neo runs (a `virsh event` that outlived its `docker exec`, say), and the account then
+		// stays in its groups, docker among them: the next file's install would take it over and fail its verify.sh. So they are
+		// ended first, as the uninstaller does it, and what is left is said.
+		"systemctl disable --now neo-flows-marks.service 2>/dev/null; /usr/local/lib/neo/flows/neo-flows-marks.sh remove 2>/dev/null; systemctl disable --now neo.service; systemctl disable --now neo-flows-ct.socket neo-flows-ctdump.socket neo-flows-pcap.socket 2>/dev/null; systemctl disable --now neo-drop-public.socket neo-drop-public.service neo-drop-files.service 2>/dev/null; systemctl stop 'neo-flows-ct@*.service' 'neo-flows-ctdump@*.service' 'neo-flows-pcap@*.service' 2>/dev/null; rm -rf /run/neo-flows /run/neo-drop-public.sock /run/neo-drop/*; rm -rf /etc/systemd/system/neo-flows-* /usr/local/lib/neo/flows /etc/modules-load.d/neo-flows.conf /etc/sysctl.d/61-neo-flows.conf; rm -rf /opt/neo /etc/neo /var/lib/neo /etc/systemd/system/neo.service /etc/systemd/system/neo.service.d /usr/local/bin/neo /usr/share/neo /root/neo-recovery-code.txt; systemctl daemon-reload; pkill -KILL -u neo 2>/dev/null; timeout 10 sh -c 'while pgrep -u neo >/dev/null 2>&1; do sleep 0.2; done'; userdel neo; getent group neo && groupdel neo; if getent passwd neo >/dev/null; then echo 'the account neo is still there:' >&2; pgrep -a -u neo >&2; exit 1; fi; true",
 	]);
+	if (left.status !== 0) console.error(left.err);
 }
