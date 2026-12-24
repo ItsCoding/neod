@@ -15,6 +15,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { formatDate, formatShortDate, formatTime } from "@/lib/format";
 import { createJobWatch } from "@/test/job-watch";
 import { renderNative } from "@/test/render-native";
 import { driveFacts } from "./health-format";
@@ -72,6 +73,14 @@ function at(back: number, hour: number, minute: number): number {
 	d.setHours(hour, minute, 0, 0);
 	return d.getTime();
 }
+
+/** A time of day as the page words it: the browser's locale writes it. */
+const clock = (hour: number, minute: number) => formatTime(at(0, hour, minute));
+/** A date as the page words it: with the year when it is another one. */
+const dated = (moment: number) =>
+	new Date(moment).getFullYear() === new Date().getFullYear()
+		? formatShortDate(moment)
+		: formatDate(moment);
 
 /** The key the health of a drive of this box is under, as `view` makes it for the drive of that name. */
 const keyOf = (path: string) => "a".repeat(15) + path.slice(-1);
@@ -451,7 +460,9 @@ describe("Disk > Drives, health", () => {
 				"The USB adapter does not pass on health data. neod still counts what is written to it.",
 			),
 		).toBeTruthy();
-		expect(within(usb).getByText(/^Written since \d/)).toBeTruthy();
+		expect(
+			within(usb).getByText(`Written since ${dated(at(30, 0, 0))}`),
+		).toBeTruthy();
 		expect(within(usb).getByText("about 48 GB")).toBeTruthy();
 		expect(within(usb).getByText("neod's own count")).toBeTruthy();
 		expect(within(usb).getAllByText("Not reported")).toHaveLength(2);
@@ -530,7 +541,9 @@ describe("Disk > Drives, health", () => {
 		const here = await cardOf(frame, "Drives");
 		expect(within(here).queryByText("38 °C")).toBeNull();
 		expect(within(here).getByText("Unknown")).toBeTruthy();
-		expect(within(here).getByText("last read yesterday at 21:40")).toBeTruthy();
+		expect(
+			within(here).getByText(`last read yesterday at ${clock(21, 40)}`),
+		).toBeTruthy();
 	});
 
 	it("shows no stored temperature as current before the drive was asked again", async () => {
@@ -541,7 +554,9 @@ describe("Disk > Drives, health", () => {
 		const { frame } = await open();
 		const here = await cardOf(frame, "Drives");
 		expect(within(here).queryByText("38 °C")).toBeNull();
-		expect(within(here).getByText("last read yesterday at 21:40")).toBeTruthy();
+		expect(
+			within(here).getByText(`last read yesterday at ${clock(21, 40)}`),
+		).toBeTruthy();
 	});
 
 	it("takes absurd hours of a drive without breaking, and the larger count of failed reads", () => {
@@ -577,7 +592,7 @@ describe("Disk > Drives, health", () => {
 		expect(within(second).getByText("box-2 is offline")).toBeTruthy();
 		expect(
 			within(second).getByText(
-				"These are its values from yesterday at 21:40. They update when it answers again.",
+				`These are its values from yesterday at ${clock(21, 40)}. They update when it answers again.`,
 			),
 		).toBeTruthy();
 		expect(within(second).getByText("Healthy when last read")).toBeTruthy();
@@ -603,13 +618,15 @@ describe("Disk > Drives, health", () => {
 		expect(within(here).getByText("Asleep")).toBeTruthy();
 		expect(
 			within(here).getByText(
-				"Asleep, last read yesterday at 14:05. neod does not wake it.",
+				`Asleep, last read yesterday at ${clock(14, 5)}. neod does not wake it.`,
 			),
 		).toBeTruthy();
 		// what was measured then is not the temperature of now
 		expect(within(here).queryByText("38 °C")).toBeNull();
 		expect(within(here).getByText("Unknown")).toBeTruthy();
-		expect(within(here).getByText("last read yesterday at 14:05")).toBeTruthy();
+		expect(
+			within(here).getByText(`last read yesterday at ${clock(14, 5)}`),
+		).toBeTruthy();
 		const second = await cardOf(frame, "Drives on box-2");
 		expect(within(second).getByText("box-2 is being updated")).toBeTruthy();
 		expect(
@@ -698,8 +715,15 @@ describe("a drive's sheet", () => {
 		expect(within(sheet).getByText("Power cycles")).toBeTruthy();
 		expect(within(sheet).getByText("Failed reads and writes")).toBeTruthy();
 		expect(within(sheet).getByText("Spare space left")).toBeTruthy();
-		expect(within(sheet).getByText(/^Passed, about \d+ \w{3}$/)).toBeTruthy();
-		expect(within(sheet).getByText("Read today at 14:05")).toBeTruthy();
+		// the test ran 96 hours of power-on before the reading of today 14:05
+		expect(
+			within(sheet).getByText(
+				`Passed, about ${dated(at(0, 14, 5) - 96 * 3_600_000)}`,
+			),
+		).toBeTruthy();
+		expect(
+			within(sheet).getByText(`Read today at ${clock(14, 5)}`),
+		).toBeTruthy();
 		expect(
 			within(sheet).getByText("The lighter last bar is today so far."),
 		).toBeTruthy();
@@ -725,7 +749,12 @@ describe("a drive's sheet", () => {
 		await user.keyboard("{ArrowLeft}");
 		expect(within(bars).getByText("Yesterday: 40 GB")).toBeTruthy();
 		await user.keyboard("{Home}");
-		expect(within(bars).getByText(/^\d+ \w{3}: 40 GB$/)).toBeTruthy();
+		// the first of the thirty days, the day as the server wrote it
+		expect(
+			within(bars).getByText(
+				`${formatShortDate(Date.parse(dayKey(29)), "UTC")}: 40 GB`,
+			),
+		).toBeTruthy();
 		await user.click(
 			within(sheet).getByRole("button", { name: "Show as table" }),
 		);
@@ -791,7 +820,7 @@ describe("a drive's sheet", () => {
 		await open(`/disk/drives/${BOX}/${view({ box: BOX }).key}`);
 		const sheet = await screen.findByRole("dialog", { name: "NVMe SSD 1 TB" });
 		expect(
-			within(sheet).getByText("Last read yesterday at 21:40"),
+			within(sheet).getByText(`Last read yesterday at ${clock(21, 40)}`),
 		).toBeTruthy();
 		expect(
 			within(sheet).getByText("These values are not current."),

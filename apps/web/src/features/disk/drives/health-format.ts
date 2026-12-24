@@ -4,68 +4,40 @@ import {
 	formatWritten,
 	LIFE_IDLE_BYTES_PER_DAY,
 } from "@neo/shared";
+import {
+	calendarDay,
+	formatDate,
+	formatShortDate,
+	formatTime,
+} from "@/lib/format";
 
 // The words of the numbers of Disk > Drives. The sentences about a drive's health come from the server (`text`,
 // `estimate.basis`); nothing here judges a drive.
 
-const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const DAY_MS = 86_400_000;
 
-/** `2026-12-20` as "20 Dec". */
-export function dayWords(day: string): string {
-	const [, month, date] = day.split("-").map(Number);
-	return `${date} ${MONTHS[(month ?? 1) - 1]}`;
-}
-
-interface Clock {
-	year: number;
-	month: number;
-	day: number;
-	time: string;
-}
-
-/** The date and time of `at` in the host's zone (the browser's while it is not known). */
-function clockOf(at: number, timeZone: string | undefined): Clock {
-	const parts = new Intl.DateTimeFormat("en-GB", {
-		...(timeZone ? { timeZone } : {}),
-		year: "numeric",
-		month: "numeric",
-		day: "numeric",
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-	}).formatToParts(at);
-	const of = (type: Intl.DateTimeFormatPartTypes) =>
-		parts.find((p) => p.type === type)?.value ?? "";
-	return {
-		year: Number(of("year")),
-		month: Number(of("month")),
-		day: Number(of("day")),
-		time: `${of("hour")}:${of("minute")}`,
-	};
-}
-
-const dateOf = (c: Clock) => `${c.day} ${MONTHS[c.month - 1]}`;
+/** `2026-12-20`, a day as the server writes it, as "20 Dec". */
+export const dayWords = (day: string): string =>
+	formatShortDate(Date.parse(day), "UTC");
 
 /** "today at 14:05", "yesterday at 21:40", "on 20 Dec at 14:05". */
 export function whenText(at: number, timeZone: string | undefined): string {
-	const then = clockOf(at, timeZone);
-	const now = clockOf(Date.now(), timeZone);
-	const days = Math.round(
-		(Date.UTC(now.year, now.month - 1, now.day) -
-			Date.UTC(then.year, then.month - 1, then.day)) /
-			86_400_000,
-	);
-	if (days === 0) return `today at ${then.time}`;
-	if (days === 1) return `yesterday at ${then.time}`;
-	return `on ${dateOf(then)} at ${then.time}`;
+	const days =
+		(Date.parse(calendarDay(Date.now(), timeZone)) -
+			Date.parse(calendarDay(at, timeZone))) /
+		DAY_MS;
+	const time = formatTime(at, timeZone);
+	if (days === 0) return `today at ${time}`;
+	if (days === 1) return `yesterday at ${time}`;
+	return `on ${formatShortDate(at, timeZone)} at ${time}`;
 }
 
 /** The date of `at` as "20 Dec", with the year when it is another one. */
 export function dateText(at: number, timeZone: string | undefined): string {
-	const then = clockOf(at, timeZone);
-	return then.year === clockOf(Date.now(), timeZone).year
-		? dateOf(then)
-		: `${dateOf(then)} ${then.year}`;
+	const year = (moment: number) => calendarDay(moment, timeZone).slice(0, 4);
+	return year(at) === year(Date.now())
+		? formatShortDate(at, timeZone)
+		: formatDate(at, timeZone);
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;

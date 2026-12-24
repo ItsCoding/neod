@@ -4,26 +4,10 @@ import {
 	formatWritten,
 } from "@neo/shared";
 import { dateText, whenText } from "@/features/disk/drives/health-format";
+import { calendarDay, formatTime } from "@/lib/format";
 
 // The words of Activity > Disk use. neod counts from the day it was installed, so a range is only named by its length where
 // the numbers reach back that far.
-
-/** `2026-12-24` in the server's zone. */
-const dayOf = (at: number, timeZone: string | undefined): string =>
-	new Intl.DateTimeFormat("en-CA", {
-		...(timeZone ? { timeZone } : {}),
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-	}).format(at);
-
-const timeOf = (at: number, timeZone: string | undefined): string =>
-	new Intl.DateTimeFormat("en-GB", {
-		...(timeZone ? { timeZone } : {}),
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-	}).format(at);
 
 /** "today at 11:20", "yesterday at 21:40", "21 Dec at 09:00". */
 export const momentText = (at: number, timeZone: string | undefined): string =>
@@ -35,8 +19,8 @@ export function sinceWords(
 	since: number,
 	timeZone: string | undefined,
 ): string {
-	return dayOf(since, timeZone) === dayOf(view.at, timeZone)
-		? `since ${timeOf(since, timeZone)}`
+	return calendarDay(since, timeZone) === calendarDay(view.at, timeZone)
+		? `since ${formatTime(since, timeZone)}`
 		: `since ${dateText(since, timeZone)}`;
 }
 
@@ -52,8 +36,8 @@ export function rangeWords(
 	timeZone: string | undefined,
 ): string {
 	const days = DISK_USE_RANGE_DAYS[view.range];
-	const first = daysBefore(dayOf(view.at, timeZone), days - 1);
-	if (view.since !== null && dayOf(view.since, timeZone) >= first)
+	const first = daysBefore(calendarDay(view.at, timeZone), days - 1);
+	if (view.since !== null && calendarDay(view.since, timeZone) >= first)
 		return sinceWords(view, view.since, timeZone);
 	return view.range === "today" ? "today" : `in the last ${days} days`;
 }

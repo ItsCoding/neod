@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { formatDate, formatShortDate, formatTime } from "@/lib/format";
 import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
 import { rangeWords } from "./format";
@@ -182,7 +183,9 @@ describe("Activity > Disk use", () => {
 				/Written and read on the drives of neo-host, added together\. NAS shares are not counted/,
 			),
 		).toBeTruthy();
-		expect(frame.textContent).toContain("neod has counted since 14 Dec.");
+		expect(frame.textContent).toContain(
+			`neod has counted since ${formatShortDate(NOW - 10 * DAY, "UTC")}.`,
+		);
 		// one computer: nothing to switch
 		expect(within(frame).queryByRole("group", { name: "Box" })).toBeNull();
 		expect((await axe(frame)).violations).toEqual([]);
@@ -482,7 +485,7 @@ describe("Activity > Disk use", () => {
 		// not "in the last 7 days": there are three hours of them
 		await waitFor(() =>
 			expect(frame.querySelector(".use-say p")?.textContent).toContain(
-				"since 11:20",
+				`since ${formatTime(NOW - 3 * HOUR, "UTC")}`,
 			),
 		);
 	});
@@ -507,7 +510,9 @@ describe("Activity > Disk use", () => {
 			await table(frame);
 			expect(within(frame).getByText(title)).toBeTruthy();
 			await waitFor(() =>
-				expect(frame.textContent).toMatch(/numbers up to .*21:40\./),
+				expect(frame.textContent).toContain(
+					`numbers up to yesterday at ${formatTime(NOW - 16 * HOUR - 40 * 60_000, "UTC")}.`,
+				),
 			);
 		},
 	);
@@ -526,7 +531,7 @@ describe("Activity > Disk use", () => {
 		[
 			"just installed",
 			{ since: NOW - 60_000, firstDayOnly: true },
-			"No numbers since 14:19",
+			`No numbers since ${formatTime(NOW - 60_000, "UTC")}`,
 			"neod adds to them about once a minute.",
 		],
 		[
@@ -615,6 +620,6 @@ describe("the words of a range", () => {
 		// their first day
 		expect(
 			rangeWords({ at, range: "7", since: since + DAY }, "Europe/Berlin"),
-		).toBe("since 23 Mar 2027");
+		).toBe(`since ${formatDate(since + DAY, "Europe/Berlin")}`);
 	});
 });
