@@ -4,10 +4,8 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/fields";
 import { AddressBadges } from "@/features/app-access/AddressBadges";
-import {
-	ConfirmCancelledError,
-	useRetryAfterConfirm,
-} from "@/features/auth/ConfirmDialog";
+import { useWidening } from "@/features/app-access/widening";
+import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
 import { useOpenService } from "@/lib/open-service";
@@ -45,7 +43,7 @@ export function DesktopAccess(props: {
 function DesktopSwitch({ routeId, scope }: { routeId: string; scope: string }) {
 	const service = useServiceByRoute(routeId);
 	const queryClient = useQueryClient();
-	const retry = useRetryAfterConfirm();
+	const widening = useWidening();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [unapplied, setUnapplied] = useState(false);
@@ -57,13 +55,11 @@ function DesktopSwitch({ routeId, scope }: { routeId: string; scope: string }) {
 		setError(null);
 		setUnapplied(false);
 		try {
-			await retry(() =>
+			await widening((extra) =>
 				trpcClient.desktop.services.setAuth.mutate({
 					routeId,
 					auth,
-					// Another address of this app may ask for sign-in with neod. The server then asks for the password (the
-					// dialog of `retry`) and opens this one; without such an address `widen` changes nothing.
-					...(auth === "none" ? { widen: true } : {}),
+					...extra,
 				}),
 			);
 		} catch (cause) {

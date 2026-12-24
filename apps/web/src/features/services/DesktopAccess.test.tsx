@@ -9,7 +9,7 @@ import {
 } from "@/features/app-access/fixtures";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { OpenServiceProvider } from "@/lib/open-service";
-import { confirmRequiredError, trpcError } from "@/test/errors";
+import { trpcError } from "@/test/errors";
 import { DesktopAccess, OpenInDesktop } from "./DesktopAccess";
 
 const mocks = vi.hoisted(() => ({
@@ -153,26 +153,58 @@ describe("DesktopAccess", () => {
 		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
-	it("switching off needs the recent login: the confirm dialog opens and the change runs again after it", async () => {
+	const WHAT =
+		"wiki.lab.example.test asks for sign-in with neod, and wiki would be open beside it";
+	/** As the server answers where another address of the app asks for sign-in. */
+	const besideSignIn = async ({
+		auth,
+		widen,
+	}: {
+		auth: ServiceApp["auth"];
+		widen?: boolean;
+	}) => {
+		if (auth === "none" && !widen)
+			throw trpcError(
+				`${WHAT}. Send widen: true (your password is asked), or switch that sign-in off first.`,
+				"INVALID",
+			);
+		stored = auth;
+		return { ok: true };
+	};
+
+	it("switching off where nothing opens beside a sign-in asks nothing and sends no widen", async () => {
 		stored = "neo";
-		mocks.setAuth.mockReset().mockImplementation(async ({ auth }) => {
-			if (!mocks.confirm.mock.calls.length) throw confirmRequiredError();
-			stored = auth;
-			return { ok: true };
-		});
+		renderAccess();
+		fireEvent.click(await toggle());
+		await vi.waitFor(async () =>
+			expect(((await toggle()) as HTMLInputElement).checked).toBe(false),
+		);
+		expect(mocks.setAuth.mock.calls).toEqual([
+			[{ routeId: "aaaaaaaaaaaa", auth: "none" }],
+		]);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("switching off beside a sign-in says what would open and runs again after the password", async () => {
+		stored = "neo";
+		mocks.setAuth.mockReset().mockImplementation(besideSignIn);
 		renderAccess();
 		fireEvent.click(await toggle());
 		const dialog = await screen.findByRole("dialog", {
 			name: "Confirm it's you",
 		});
+		expect(screen.getByText(`${WHAT}.`)).toBeTruthy();
 		fireEvent.change(screen.getByLabelText("Password"), {
 			target: { value: "pw" },
 		});
-		fireEvent.click(
-			screen.getByRole("button", { name: /Confirm|Continue|Sign in/ }),
+		await vi.waitFor(() =>
+			expect(
+				(screen.getByRole("button", { name: "Confirm" }) as HTMLButtonElement)
+					.disabled,
+			).toBe(false),
 		);
+		fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
 		await vi.waitFor(() => expect(mocks.setAuth).toHaveBeenCalledTimes(2));
-		// `widen`: the server may open the app beside an address that asks for sign-in, after this password
 		expect(mocks.setAuth).toHaveBeenLastCalledWith({
 			routeId: "aaaaaaaaaaaa",
 			auth: "none",
@@ -186,7 +218,7 @@ describe("DesktopAccess", () => {
 
 	it("cancelling the confirm dialog leaves it desktop-only and says so plainly", async () => {
 		stored = "neo";
-		mocks.setAuth.mockReset().mockRejectedValue(confirmRequiredError());
+		mocks.setAuth.mockReset().mockImplementation(besideSignIn);
 		renderAccess();
 		fireEvent.click(await toggle());
 		await screen.findByRole("dialog", { name: "Confirm it's you" });

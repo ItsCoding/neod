@@ -1,6 +1,6 @@
 import type { DesktopApp, UrlContext } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -129,6 +129,11 @@ beforeEach(() => {
 	});
 });
 
+async function fillDevice(user: ReturnType<typeof userEvent.setup>) {
+	await user.type(name(), "Home Assistant");
+	await user.type(address(), "http://192.168.1.50:8123");
+}
+
 describe("Add app: the address as it is typed", () => {
 	it("says what an external address, an address of neod and a home device will do", async () => {
 		const user = userEvent.setup();
@@ -229,11 +234,6 @@ describe("Add app: a link", () => {
 });
 
 describe("Add app: routing a device through neod", () => {
-	async function fillDevice(user: ReturnType<typeof userEvent.setup>) {
-		await user.type(name(), "Home Assistant");
-		await user.type(address(), "http://192.168.1.50:8123");
-	}
-
 	it("offers 'Route through neod' by default, with a name from the app's name and the desktop-only choice", async () => {
 		const user = userEvent.setup();
 		renderDialog();
@@ -841,5 +841,91 @@ describe("Edit app: accessibility of the icon and Open in controls", () => {
 		renderDialog({ app: routed });
 		await screen.findByLabelText("Open in");
 		expect((await axe(screen.getByRole("dialog"))).violations).toEqual([]);
+	});
+});
+
+describe("Add and edit app: a save that would open an app beside its sign-in", () => {
+	const WHAT =
+		"wiki.lab.example.test asks for sign-in with neod, and nas would be open beside it";
+	const refusing = async (input: { widen?: boolean }) => {
+		if (!input.widen)
+			throw trpcError(
+				`${WHAT}. Send widen: true (your password is asked), or switch that sign-in off first.`,
+				"INVALID",
+			);
+		return SAVED;
+	};
+
+	/** The question names what would open; after the password the same call runs once more, with `widen`. */
+	async function confirms(
+		user: ReturnType<typeof userEvent.setup>,
+		call: typeof mocks.create,
+	) {
+		const question = await screen.findByRole("dialog", {
+			name: "Confirm it's you",
+		});
+		expect(within(question).getByText(`${WHAT}.`)).toBeTruthy();
+		expect(call).toHaveBeenCalledTimes(1);
+		await user.type(within(question).getByLabelText("Password"), "pw");
+		await user.click(within(question).getByRole("button", { name: "Confirm" }));
+		await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+		expect(call.mock.calls[1]?.[0]).toEqual({
+			...(call.mock.calls[0]?.[0] as object),
+			widen: true,
+		});
+	}
+
+	it("a new app", async () => {
+		mocks.create.mockImplementation(refusing);
+		const user = userEvent.setup();
+		const { onSaved } = renderDialog();
+		await fillDevice(user);
+		await user.click(primary("Check address"));
+		await screen.findByText(/Routes to 192.168.1.50:8123/);
+		await user.click(primary("Add app"));
+		await confirms(user, mocks.create);
+		await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+	});
+
+	it("a change of a routed app", async () => {
+		mocks.update.mockImplementation(refusing);
+		const user = userEvent.setup();
+		const { onSaved } = renderDialog({
+			app: {
+				...SAVED,
+				route: {
+					routeId: "cccccccccccc",
+					label: "nas",
+					origin: "https://nas.lab.example.test",
+					auth: "neo",
+					access: { kind: "any" },
+					tlsInsecure: false,
+					ip: "192.168.1.50",
+					port: 8123,
+					scheme: "http",
+					disabled: null,
+				},
+			},
+		});
+		await user.click(await screen.findByRole("button", { name: "Save" }));
+		await confirms(user, mocks.update);
+		await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+	});
+
+	it("a stack's service made available in the desktop", async () => {
+		mocks.sources.mockResolvedValue({
+			publicNames: [],
+			direct: [],
+			candidates: [{ stack: "media", service: "web", port: 8096 }],
+		});
+		mocks.addInternal.mockImplementation(refusing);
+		const user = userEvent.setup();
+		renderDialog();
+		await user.click(
+			await screen.findByRole("button", {
+				name: "Make available in the desktop",
+			}),
+		);
+		await confirms(user, mocks.addInternal);
 	});
 });

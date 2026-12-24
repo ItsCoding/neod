@@ -23,6 +23,7 @@ import { useToast } from "@/components/ui/toast";
 import { AddressBadges } from "@/features/app-access/AddressBadges";
 import { useAppLogin, useSignInList } from "@/features/app-access/queries";
 import { SignInDialog } from "@/features/app-access/SignInDialog";
+import { useWidening } from "@/features/app-access/widening";
 import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
@@ -61,7 +62,7 @@ const defaultLabel = (stack: string) =>
  * (spec 9.5): the same call as the Publishing tab, with `auth: "neo"`, so the same guards apply as there.
  */
 function Candidates() {
-	const retry = useRetryAfterConfirm();
+	const widening = useWidening();
 	const toast = useToast();
 	const client = useQueryClient();
 	const [busy, setBusy] = useState<string | null>(null);
@@ -79,8 +80,9 @@ function Candidates() {
 		setBusy(key);
 		setError(null);
 		try {
-			await retry(() =>
+			await widening((extra) =>
 				trpcClient.stacks.publishing.addInternal.mutate({
+					...extra,
 					name: c.stack,
 					label: defaultLabel(c.stack),
 					service: c.service,
@@ -164,6 +166,7 @@ export function AppDialog({
 	openIn?: OpenIn;
 }) {
 	const retry = useRetryAfterConfirm();
+	const widening = useWidening();
 	const client = useQueryClient();
 	const serviceFeatures = useServiceFeatures();
 	const [title, setTitle] = useState(app?.title ?? "");
@@ -284,7 +287,7 @@ export function AppDialog({
 		setError(null);
 		try {
 			const input = wantsRoute ? routeInput() : undefined;
-			const saved = await retry(async () => {
+			const saved = await widening(async (extra) => {
 				// the sign-in may have been set in its own dialog since this one opened: an earlier choice is never sent back
 				const route =
 					input && signInRoute
@@ -299,12 +302,14 @@ export function AppDialog({
 						: input;
 				return app === null
 					? trpcClient.desktop.apps.create.mutate({
+							...extra,
 							title: title.trim(),
 							url: trimmed,
 							icon: iconChoice(),
 							...(route ? { route } : {}),
 						})
 					: trpcClient.desktop.apps.update.mutate({
+							...extra,
 							id: app.id,
 							title: title.trim(),
 							icon: iconChoice(),
