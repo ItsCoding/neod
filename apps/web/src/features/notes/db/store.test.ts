@@ -308,3 +308,27 @@ describe("undo after the own order got new keys", () => {
 		expect(messages).toEqual([]);
 	});
 });
+
+describe("an answer that is older than what is here", () => {
+	it("does not put older entries back", async () => {
+		const { api, store, id, value, set } = await setup();
+		const change = api.change.bind(api);
+		let release = () => {};
+		const held = new Promise<void>((r) => {
+			release = r;
+		});
+		// neod does the change at once, its answer is slow.
+		api.change = async (input) => {
+			const answer = await change(input);
+			await held;
+			return answer;
+		};
+		set(7);
+		await vi.waitFor(() => expect(api.rev).toBe(2));
+		api.remote([{ op: "entry.set", entry: id, column: COST, value: 9 }]);
+		release();
+		await settled(store);
+		expect(value()).toBe(9);
+		expect(store.getSnapshot().rev).toBe(3);
+	});
+});

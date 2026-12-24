@@ -712,6 +712,11 @@ export class DbStore {
 			for (const [i, job] of this.queue.entries())
 				job.commands = lists[kept.length + i] as DbCommand[];
 		}
+		// An older answer: what is here is newer, and everything is read again.
+		if (news.rev < this.info.rev) {
+			this.refreshSoon(true);
+			return;
+		}
 		this.info = {
 			...this.info,
 			rev: Math.max(this.info.rev, news.rev),
