@@ -77,7 +77,7 @@ test("a stack is made on box-2, runs there and carries its box everywhere", asyn
 	// a table row on desktop, a card on the phone (the sidebar lists every stack whatever the filter says)
 	const listed = (name: string) =>
 		docker.locator("tbody tr, article").filter({ hasText: name });
-	// with two computers the table still fits a window of the default size
+	// the table fits a window of the default size
 	await expect(listed("jellyfin")).toContainText("Running");
 	if (test.info().project.name === "desktop")
 		await expect

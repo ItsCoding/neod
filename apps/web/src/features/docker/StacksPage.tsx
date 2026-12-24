@@ -326,7 +326,7 @@ export function StacksPage() {
 					</fieldset>
 				</div>
 			) : null}
-			<div className={boxes.multi ? "mt16 bx-tbl bx-stacks" : "mt16"}>
+			<div className={`mt16 dkr-stacks${boxes.multi ? " bx-tbl" : ""}`}>
 				{wide ? (
 					<StacksTable
 						rows={visible}
