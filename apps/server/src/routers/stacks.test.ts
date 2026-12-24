@@ -309,6 +309,43 @@ describe("stacks.env (3.6)", () => {
 		expect(audit).not.toContain("zzz-value");
 	});
 
+	test("nothing is saved on a stack made again under the name of the one looked at", async () => {
+		await caller().stacks.create(inlineInput("envr"));
+		await set("envr", "KEPT", "plain", "1");
+		const id = "stalestack99";
+		for (const save of [
+			() =>
+				caller().stacks.env.set({
+					name: "envr",
+					id,
+					key: "KEPT",
+					kind: "plain",
+					value: "2",
+				}),
+			() => caller().stacks.env.delete({ name: "envr", id, key: "KEPT" }),
+			() =>
+				caller().stacks.env.import({
+					name: "envr",
+					id,
+					text: "NEW=3\n",
+					secretsByName: false,
+				}),
+			() =>
+				caller().stacks.settings.update({
+					name: "envr",
+					id,
+					patch: { description: "typed for another" },
+				}),
+		])
+			await expect(save()).rejects.toMatchObject({ code: "CONFLICT" });
+		expect((await caller().stacks.env.list({ name: "envr" })).vars).toEqual([
+			expect.objectContaining({ key: "KEPT", value: "1" }),
+		]);
+		expect((await caller().stacks.get({ name: "envr" })).description).not.toBe(
+			"typed for another",
+		);
+	});
+
 	test("every env call needs a session and a mutation needs CSRF", async () => {
 		await expect(
 			caller(signedOut).stacks.env.list({ name: "envr" }),

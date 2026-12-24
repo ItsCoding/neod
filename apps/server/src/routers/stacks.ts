@@ -486,6 +486,7 @@ export const stacksRouter = router({
 			.output(EnvSummary)
 			.mutation(async ({ ctx, input }) => {
 				const stacks = stacksOf(ctx);
+				stacks.assertShown(input.name, input.id);
 				stacks.env.set(input.name, input.key, input.kind, input.value);
 				auditStack(ctx, "stack.env.set", `${input.name} ${input.key}`);
 				return stacks.env.list(input.name);
@@ -495,6 +496,7 @@ export const stacksRouter = router({
 			.output(EnvSummary)
 			.mutation(async ({ ctx, input }) => {
 				const stacks = stacksOf(ctx);
+				stacks.assertShown(input.name, input.id);
 				stacks.env.delete(input.name, input.key);
 				auditStack(ctx, "stack.env.delete", `${input.name} ${input.key}`);
 				return stacks.env.list(input.name);
@@ -503,7 +505,9 @@ export const stacksRouter = router({
 			.input(EnvImportInput)
 			.output(EnvImportResult)
 			.mutation(({ ctx, input }) => {
-				const result = stacksOf(ctx).env.import(
+				const stacks = stacksOf(ctx);
+				stacks.assertShown(input.name, input.id);
+				const result = stacks.env.import(
 					input.name,
 					input.text,
 					input.secretsByName,

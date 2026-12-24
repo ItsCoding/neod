@@ -701,6 +701,11 @@ export class StackService {
 		return (deployed?.riskKeys.length ?? 0) > 0;
 	}
 
+	/** For a change that does not pass through this class: refused when the name is another stack's than the caller's. */
+	assertShown(name: string, id: string | undefined): void {
+		if (id !== undefined) this.require(name, id);
+	}
+
 	/** `id`: the stack the caller was looking at, when it says; the name may be another stack's by now. */
 	private require(name: string, id?: string): StackRow {
 		const row = this.store.byName(name);
@@ -2285,7 +2290,7 @@ export class StackService {
 
 	/** The settings of a stack. They apply to the next deploy; nothing running is touched. */
 	async updateSettings(input: StackSettingsInput): Promise<StackDetail> {
-		const row = this.require(input.name);
+		const row = this.require(input.name, input.id);
 		const patch = input.patch;
 		if (patch.hooks && (patch.hooks.pre.trim() || patch.hooks.post.trim()))
 			this.here(row, () =>

@@ -11,6 +11,7 @@ import { EnvVarInput } from "./stack-env.js";
 import {
 	NewStackName,
 	ServiceName,
+	ShownStackId,
 	StackId,
 	StackName,
 } from "./stack-names.js";
@@ -686,12 +687,6 @@ export const ComposeValidateInput = z.object({
 });
 export type ComposeValidateInput = z.infer<typeof ComposeValidateInput>;
 
-/**
- * The id of the stack the caller was looking at (the panel sends it): a name can be deleted and made again, on this
- * server or another computer, and a button of the old page must not act on the new stack. Absent: the name alone.
- */
-const ShownStackId = StackId.optional();
-
 export const DeployInput = z.object({
 	name: StackName,
 	id: ShownStackId,
@@ -765,6 +760,7 @@ export type StackSettingsPatch = z.infer<typeof StackSettingsPatch>;
 
 export const StackSettingsInput = z.object({
 	name: StackName,
+	id: ShownStackId,
 	patch: StackSettingsPatch,
 });
 export type StackSettingsInput = z.infer<typeof StackSettingsInput>;
