@@ -614,6 +614,20 @@
 		{
 			"idx": 87,
 			"version": "6",
+			"when": 1793500126000,
+			"tag": "0126_guests",
+			"breakpoints": true
+		},
+		{
+			"idx": 88,
+			"version": "6",
+			"when": 1793500127000,
+			"tag": "0127_guest_columns",
+			"breakpoints": true
+		},
+		{
+			"idx": 89,
+			"version": "6",
 			"when": 1793500129000,
 			"tag": "0129_app_public",
 			"breakpoints": true

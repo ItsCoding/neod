@@ -62,6 +62,16 @@ function seeded(): string {
 			('something/else', 'sealed too', 1);
 		insert into passkey (id, credential_id, public_key, device_type, backed_up, rp_id, name, created_at)
 			values ('p1', 'cred', x'010203', 'singleDevice', 0, 'example.com', 'Key', 1);
+		insert into app_person (id, kind, short_name, email, state, created_at, updated_at) values
+			('guest1', 'guest', 'robin', 'robin@example.com', 'active', 1, 1);
+		insert into app_passkey (id, person_id, credential_id, public_key, counter, rp_id, name, created_at)
+			values ('gp1', 'guest1', 'gcred', x'01', 0, 'example.com', 'Phone', 1);
+		insert into app_session (id, token_hash, person_id, passkey_id, network, created_at, expires_at)
+			values ('gs1', 'gt', 'guest1', 'gp1', 'lan', 1, 2);
+		insert into app_grant (id, token_hash, kind, person_id, guest_session_id, route_id, host, subject, network, created_at, expires_at, last_seen_at)
+			values ('g2', 'gg', 'login', 'guest1', 'gs1', 'r', 'app.example.com', 's', 'lan', 1, 2, 1);
+		insert into app_invite (id, person_id, secret_hash, created_at, expires_at) values ('i1', 'guest1', 'ih', 1, 2);
+		insert into app_access (person_id, owner_kind, owner_ref, created_at) values ('guest1', 'stack', 'immich', 1);
 	`);
 	db.$client.close();
 	return path;
@@ -80,6 +90,8 @@ const read = (path: string, sql: string): unknown[] => {
 const STILL_GOOD: Record<string, string> = {
 	api_token: "select count(*) as n from api_token where revoked_at is null",
 	app_grant: "select count(*) as n from app_grant",
+	app_invite: "select count(*) as n from app_invite",
+	app_session: "select count(*) as n from app_session",
 	app_pass_key: "select count(*) as n from app_pass_key",
 	login_approval: "select count(*) as n from login_approval",
 	login_device:
@@ -161,6 +173,13 @@ describe("signEverybodyOut", () => {
 			{ id: "a1", revoked_at: NOW },
 			{ id: "a2", revoked_at: 8 },
 			{ id: "a3", revoked_at: NOW },
+		]);
+		for (const table of ["app_invite", "app_session"])
+			expect(read(path, `select * from ${table}`), table).toEqual([]);
+		// what a guest may open and the passkey they signed in with stay as they are
+		expect(read(path, "select id from app_passkey")).toEqual([{ id: "gp1" }]);
+		expect(read(path, "select person_id, owner_ref from app_access")).toEqual([
+			{ person_id: "guest1", owner_ref: "immich" },
 		]);
 		expect(read(path, "select password_hash from owner")).toEqual([
 			{ password_hash: "the hash" },

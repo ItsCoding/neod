@@ -146,6 +146,7 @@ describe("migration app_login", () => {
 				createdAt: expect.any(Number),
 				// 0: the short name has not been set by anything yet
 				updatedAt: 0,
+				userHandle: null,
 			},
 		]);
 	});

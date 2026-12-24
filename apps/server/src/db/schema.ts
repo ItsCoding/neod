@@ -2540,6 +2540,8 @@ export const appPerson = sqliteTable(
 		createdAt: integer("created_at").notNull(),
 		/** 0 on the owner: the short name has not been set yet. */
 		updatedAt: integer("updated_at").notNull(),
+		/** What a guest's passkeys carry: random, and not the id apps see. Null on the owner. */
+		userHandle: text("user_handle"),
 	},
 	(table) => [
 		uniqueIndex("app_person_owner_idx")
@@ -2580,6 +2582,96 @@ export const appClient = sqliteTable(
 	],
 );
 
+/** A link that sets up a guest's passkey, once. Only the hash of its secret is stored. */
+export const appInvite = sqliteTable(
+	"app_invite",
+	{
+		id: text("id").primaryKey(),
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		secretHash: text("secret_hash").notNull(),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+		usedAt: integer("used_at"),
+	},
+	(table) => [
+		uniqueIndex("app_invite_secret_idx").on(table.secretHash),
+		index("app_invite_person_idx").on(table.personId),
+	],
+);
+
+/** A guest's passkey. Never looked up together with the owner's (`passkey`). */
+export const appPasskey = sqliteTable(
+	"app_passkey",
+	{
+		id: text("id").primaryKey(),
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		credentialId: text("credential_id").notNull(),
+		publicKey: blob("public_key", { mode: "buffer" }).notNull(),
+		counter: integer("counter").notNull(),
+		transports: text("transports", { mode: "json" }).$type<string[]>(),
+		rpId: text("rp_id").notNull(),
+		name: text("name").notNull(),
+		createdAt: integer("created_at").notNull(),
+		lastUsedAt: integer("last_used_at"),
+		lastUsedNetwork: text("last_used_network").$type<Network>(),
+	},
+	(table) => [
+		uniqueIndex("app_passkey_credential_idx").on(table.credentialId),
+		index("app_passkey_person_idx").on(table.personId),
+	],
+);
+
+/** A guest's sign-in on the sign-in host, made by one passkey and ended with it. Only the hash of its token is stored. */
+export const appSession = sqliteTable(
+	"app_session",
+	{
+		id: text("id").primaryKey(),
+		tokenHash: text("token_hash").notNull(),
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		passkeyId: text("passkey_id")
+			.notNull()
+			.references(() => appPasskey.id, { onDelete: "cascade" }),
+		network: text("network").notNull().$type<Network>(),
+		userAgent: text("user_agent").notNull().default(""),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("app_session_token_idx").on(table.tokenHash),
+		index("app_session_person_idx").on(table.personId),
+	],
+);
+
+/** Which guest may open which address, by the owner of its route: routes are deleted and made again. */
+export const appAccess = sqliteTable(
+	"app_access",
+	{
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		ownerKind: text("owner_kind").notNull(),
+		ownerRef: text("owner_ref").notNull(),
+		ownerSlot: text("owner_slot").notNull().default(""),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [
+				table.personId,
+				table.ownerKind,
+				table.ownerRef,
+				table.ownerSlot,
+			],
+		}),
+	],
+);
+
 /** The cookie a browser holds for one host; only the hash of its value is stored. */
 export const appGrant = sqliteTable(
 	"app_grant",
@@ -2592,6 +2684,10 @@ export const appGrant = sqliteTable(
 			.references(() => appPerson.id, { onDelete: "cascade" }),
 		/** The owner's sign-in to neod; null for a guest, who has no row in `session`. */
 		sessionId: text("session_id").references(() => session.id, {
+			onDelete: "cascade",
+		}),
+		/** A guest's sign-in; null for the owner. */
+		guestSessionId: text("guest_session_id").references(() => appSession.id, {
 			onDelete: "cascade",
 		}),
 		routeId: text("route_id").notNull(),
@@ -2610,6 +2706,7 @@ export const appGrant = sqliteTable(
 		index("app_grant_session_idx").on(table.sessionId),
 		index("app_grant_person_idx").on(table.personId),
 		index("app_grant_expires_idx").on(table.expiresAt),
+		index("app_grant_guest_session_idx").on(table.guestSessionId),
 	],
 );
 

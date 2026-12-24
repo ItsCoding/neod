@@ -10,7 +10,9 @@ import Database from "better-sqlite3";
 export const ENDED_TABLES: readonly string[] = [
 	"api_token",
 	"app_grant",
+	"app_invite",
 	"app_pass_key",
+	"app_session",
 	"login_approval",
 	"login_device",
 	"sealed_secret",
@@ -21,7 +23,9 @@ export const ENDED_TABLES: readonly string[] = [
 /** Tables with such names that stay as they are in the backup. */
 export const KEPT_TABLES: readonly string[] = [
 	"api_token_call",
+	"app_access",
 	"app_client",
+	"app_passkey",
 	"app_person",
 	"app_public",
 	"drop_device",
@@ -55,7 +59,10 @@ export function signEverybodyOut(database: string, now: number): string | null {
 		const has = (table: string) => columns(table).size > 0;
 		open.transaction(() => {
 			for (const table of [
+				// the grants first: a guest's hang on the sessions
 				"app_grant",
+				"app_session",
+				"app_invite",
 				"login_approval",
 				"signin_failure",
 				"app_pass_key",
