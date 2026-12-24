@@ -99,23 +99,9 @@ move_root_disk() {
 	local src
 	src="$(findmnt -no SOURCE / 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
 	[ -n "$src" ] || return 1
-	# an opened volume sits on a partition, which sits on the disk: the inverse tree names the disk (found by the QEMU proof E1: PKNAME alone left the
-	# opened volume itself, and finish refused "the disk that / is on (/dev/mapper/neo-root) is not the new disk")
-	local n=0 up inv
-	inv="$(move_inverse_first disk "$src")"
-	case "$inv" in /dev/*)
-		printf '%s' "$inv"
-		return 0
-		;;
-	esac
-	# go up until the device is a disk
-	while [ "$n" -lt 4 ] && [ "$(conv_lsfield TYPE "$src")" != disk ]; do
-		up="$(conv_parent_disk "$src")"
-		[ "$up" != "$src" ] || break
-		src="$up"
-		n=$((n + 1))
-	done
-	printf '%s' "$src"
+	# an opened volume sits on a partition, which sits on the disk (found by the QEMU proof E1: finish refused "the disk that / is on
+	# (/dev/mapper/neo-root) is not the new disk")
+	conv_parent_disk "$src"
 }
 
 move_status_next() { # role state mode

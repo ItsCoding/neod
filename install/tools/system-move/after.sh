@@ -22,25 +22,11 @@ move_after_record() {
 
 # the partition that holds / (for an opened volume, the partition under it), as a device
 move_root_partition() {
-	local dev type parent part n=0
+	local dev part
 	dev="$(findmnt -no SOURCE / 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
 	[ -n "$dev" ] || return 1
 	part="$(move_inverse_first part "$dev")"
-	case "$part" in /dev/*)
-		printf '%s' "$part"
-		return 0
-		;;
-	esac
-	while [ "$n" -lt 4 ]; do
-		type="$(conv_lsfield TYPE "$dev")"
-		[ "$type" != part ] || { printf '%s' "$dev"; return 0; }
-		[ "$type" != disk ] || return 1
-		parent="$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
-		[ -n "$parent" ] || return 1
-		dev="/dev/$parent"
-		n=$((n + 1))
-	done
-	return 1
+	case "$part" in /dev/*) printf '%s' "$part" ;; *) return 1 ;; esac
 }
 
 # this system must run from the disk and the root partition the record names as the new ones

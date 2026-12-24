@@ -171,11 +171,14 @@ conv_block_device() {
 	case "$type" in disk | part) ;; *) conv_die "$what $dev is not a block device (lsblk says: ${type:-nothing})." ;; esac
 }
 
-# The whole disk of a device: itself for a disk, its parent for a partition.
+# The whole disk of a device: itself for a disk, the disk under a partition or under an opened volume. Read from the inverse tree (-s: the device, then
+# what it sits on). Never `lsblk -no PKNAME`: that lists what sits ON the device as well, sorted by device number, so the opened volume (254:x) came before
+# its NVMe partition (259:x) and the "disk" of the partition was the partition itself (QEMU proof G5: the leak check read the wrong area).
+# A device with no disk under it, or with more than one (RAID), is given back as it is.
 conv_parent_disk() {
-	local dev="$1" parent
-	parent="$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
-	if [ -n "$parent" ]; then printf '/dev/%s' "$parent"; else printf '%s' "$dev"; fi
+	local dev="$1" up
+	up="$(lsblk -nsrpo NAME,TYPE "$dev" 2>/dev/null | awk '($2 == "disk" || $2 == "loop") && !seen[$1]++ { n++; d = $1 } END { if (n == 1) print d }' || true)"
+	printf '%s' "${up:-$dev}"
 }
 
 # True when the device or any partition of it is mounted somewhere.

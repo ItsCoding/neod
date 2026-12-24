@@ -136,9 +136,24 @@ lsblk)
 	dev="$last"
 	d="$(base_of "$dev")"
 	case "$flags" in
-	-dno | -bdno | -no)
+	-dno | -bdno)
 		field="$2"
 		[ -f "$FX/lsblk/$d.$field" ] && cat "$FX/lsblk/$d.$field"
+		exit 0
+		;;
+	-no)
+		field="$2"
+		# as util-linux 2.41 without --nodeps: it lists what sits on the device too, sorted by device number. An opened volume (254:x) comes before
+		# an NVMe partition (259:x) and after an sd one (8:x); its PKNAME is the partition it sits on.
+		above=""
+		if [ "$field" = PKNAME ]; then
+			for f in "$FX"/mapper-of-*; do
+				[ -e "$R/dev/mapper/${f##*/mapper-of-}" ] && [ "$(cat "$f")" = "$d" ] && above="$d"
+			done
+		fi
+		case "$d" in nvme*) [ -z "$above" ] || echo "$above" ;; esac
+		[ -f "$FX/lsblk/$d.$field" ] && cat "$FX/lsblk/$d.$field"
+		case "$d" in nvme*) ;; *) [ -z "$above" ] || echo "$above" ;; esac
 		exit 0
 		;;
 	-nro)
@@ -166,8 +181,21 @@ lsblk)
 		exit 0
 		;;
 	-nsrpo)
-		# the inverse tree of a device, NAME,TYPE, from fx/lsblk-inverse/<name> (none when the file is absent)
-		[ -f "$FX/lsblk-inverse/$d" ] && cat "$FX/lsblk-inverse/$d"
+		# the inverse tree of a device, NAME,TYPE (the device, then what it sits on): fx/lsblk-inverse/<name> when a test says it, else made
+		# from an opened volume's partition and the PKNAME of each device
+		if [ -f "$FX/lsblk-inverse/$d" ]; then
+			cat "$FX/lsblk-inverse/$d"
+			exit 0
+		fi
+		if [ -e "$R/dev/mapper/$d" ] && [ -f "$FX/mapper-of-$d" ]; then
+			echo "/dev/mapper/$d crypt"
+			d="$(cat "$FX/mapper-of-$d")"
+		fi
+		while [ -n "$d" ]; do
+			t="$(cat "$FX/lsblk/$d.TYPE" 2>/dev/null)"
+			echo "/dev/$d ${t:-disk}"
+			d="$(cat "$FX/lsblk/$d.PKNAME" 2>/dev/null)"
+		done
 		exit 0
 		;;
 	-bnro)

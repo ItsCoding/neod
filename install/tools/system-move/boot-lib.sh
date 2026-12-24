@@ -493,12 +493,19 @@ move_reserve_start() { # disk mode
 	move_layout "$(lsblk -bdno SIZE "$1" | head -n 1 | tr -d '[:space:]')" "$2" | sed -n 3p | awk '{ print $1 + $2 }'
 }
 
+# Where the last partition of a disk ends, in 512-byte sectors (lsblk gives START in sectors, -b gives SIZE in bytes). Nothing when there is none.
+move_last_end() { # disk
+	lsblk -bnro NAME,TYPE,START,SIZE "$1" 2>/dev/null | awk '$2 == "part" { e = $3 + $4 / 512; if (e > m) m = e } END { if (m) printf "%.0f", m }' || true
+}
+
 # The leak check after the final pass and the chroot work: the canary (a token the run folder carried through rsync) must be in the new root through the
 # mapping, and nowhere on the parts that are readable without the password: the ESP, /boot and the reserve at the end. (The ciphertext of the root is
 # not scanned: it would be a read of the whole disk inside the downtime.)
 move_leak_check() { # newroot
-	local root="$1" token n part end_mib disk
+	local root="$1" token n part end_mib disk last
 	disk="$(conv_parent_disk "$L_ROOT_PART")"
+	[ "$(conv_lsfield TYPE "$disk")" = disk ] ||
+		conv_die "the leak check cannot name the disk of $L_ROOT_PART (it got $disk, which is not a disk). The old disk is unchanged; the new disk must not be used."
 	# the raw read below sees the disk, not the page cache: what the copy and the chroot work wrote must be on it
 	sync
 	token="$(cat "$(move_run_dir)/canary" 2>/dev/null || true)"
@@ -510,6 +517,10 @@ move_leak_check() { # newroot
 		[ "$n" = 0 ] || conv_die "LEAK: the canary is on $part, which is readable without the password. The old disk is unchanged; the new disk must not be used."
 	done
 	end_mib="$(move_reserve_start "$disk" "$L_MODE")"
+	# the area that is read is the whole rest of the disk behind the last partition: it starts where that one ends (and move_raw_hits reads to the end)
+	last="$(move_last_end "$disk")"
+	[ "$last" = "$((end_mib * 2048))" ] ||
+		conv_die "the reserve of $disk (from MiB $end_mib) does not start where the last partition ends (sector ${last:-unknown}). The old disk is unchanged; the new disk must not be used."
 	# said before the scan: a log shows what was looked at, not only what was found
 	conv_note "leak check: reading the ESP $L_ESP_PART, /boot $L_BOOT_PART and the reserve of $disk from MiB $end_mib"
 	n="$(move_raw_hits "$disk" "$token" "$end_mib")"

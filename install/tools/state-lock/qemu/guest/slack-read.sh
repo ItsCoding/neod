@@ -5,7 +5,7 @@
 # the first MiB and the GPT's own sectors are not part of the old root and are skipped.
 set -u
 part="$(findmnt -no SOURCE / | head -1)"
-disk="/dev/$(lsblk -no PKNAME "$part" | head -1)"
+disk="/dev/$(lsblk -dno PKNAME "$part")"
 total=$(cat "/sys/class/block/$(basename "$disk")/size")
 last=$((total - 34))
 nonzero=0

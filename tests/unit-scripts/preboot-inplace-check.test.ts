@@ -107,7 +107,11 @@ describe("inplace check", () => {
 		test("an ESP on another disk", () => {
 			h = new InplaceHost();
 			h.out("findmnt", "-no FSTYPE,SOURCE /boot/efi", "vfat /dev/sdb1\n");
-			h.out("lsblk", "-no PKNAME /dev/sdb1", "sdb\n");
+			h.out(
+				"lsblk",
+				"-nsrpo NAME,TYPE /dev/sdb1",
+				"/dev/sdb1 part\n/dev/sdb disk\n",
+			);
 			h.out(
 				"lsblk",
 				"-dno PARTUUID /dev/sdb1",

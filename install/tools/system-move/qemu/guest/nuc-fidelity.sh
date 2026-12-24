@@ -15,7 +15,7 @@ cp /etc/fstab /etc/fstab.m5-before
 sed -i "s|^PARTUUID=$root_partuuid |UUID=$root_uuid |; s|^PARTUUID=$esp_partuuid |UUID=$esp_uuid |" /etc/fstab
 echo "fstab now:"
 cat /etc/fstab
-disk="/dev/$(lsblk -no PKNAME "$esp_part")"
+disk="/dev/$(lsblk -dno PKNAME "$esp_part")"
 part="$(cat "/sys/class/block/$(basename "$esp_part")/partition")"
 if ! efibootmgr | grep -q ' debian'; then
 	efibootmgr --create --disk "$disk" --part "$part" --label debian --loader '\EFI\debian\shimx64.efi' >/dev/null

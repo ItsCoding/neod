@@ -293,6 +293,49 @@ describe("cutover, encrypted", () => {
 		expect(m.record("state")).toBe("copied");
 	});
 
+	// The volume is open over the root partition while the check runs, and lsblk lists what sits on a partition too, by device number: the volume
+	// (254:x) before the NVMe partition (259:x). Asking for the parent that way gave the partition itself (found by the QEMU proof G5).
+	test("the reserve is read on the disk although the opened volume is listed before the root partition", () => {
+		ready();
+		m.h.set("raw/nvme0n1", "__CANARY__\n");
+		const r = cut();
+		expect(r.stdout).toContain(
+			"and the reserve of /dev/nvme0n1 from MiB 927610",
+		);
+		expect(r.stderr).toContain("LEAK: the canary is in the reserve");
+	});
+
+	test("what is not a disk is refused, not scanned", () => {
+		ready();
+		m.h.set("lsblk-inverse/nvme0n1p3", "/dev/nvme0n1p3 part\n");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(1);
+		expect(r.stderr).toContain("the leak check cannot name the disk");
+		expect(m.record("state")).toBe("copied");
+	});
+
+	// the area that is read has to be the whole rest of the disk behind the last partition, no more and no less
+	test.each([
+		["ends 1 MiB early", -2048],
+		["ends 1 MiB late", 2048],
+	])("a root partition that %s stops the check", (_what, sectors) => {
+		ready();
+		const parts = readFileSync(
+			join(m.h.fx, "lsblk-parts/nvme0n1"),
+			"utf8",
+		).split("\n");
+		const i = parts.findIndex((l) => l.startsWith("nvme0n1p3 "));
+		const [name, type, start, size] = (parts[i] ?? "").split(" ");
+		parts[i] =
+			`${name} ${type} ${start} ${Number(size) + Number(sectors) * 512}`;
+		m.h.set("lsblk-parts/nvme0n1", parts.join("\n"));
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(1);
+		expect(r.stderr).toContain("does not start where the last partition ends");
+		expect(m.record("state")).toBe("copied");
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+	});
+
 	test("a dd that fails is a failed check, not zero hits", () => {
 		ready();
 		m.h.set("dd-rc", "1");

@@ -366,7 +366,11 @@ export class InplaceHost {
 		}
 		for (const dev of [ROOT_DEV, ESP_DEV]) {
 			this.out("lsblk", `-dno TYPE ${dev}`, "part\n");
-			this.out("lsblk", `-no PKNAME ${dev}`, "sda\n");
+			this.out(
+				"lsblk",
+				`-nsrpo NAME,TYPE ${dev}`,
+				`${dev} part\n${DISK} disk\n`,
+			);
 		}
 		this.out("lsblk", `-dno TYPE ${DISK}`, "disk\n");
 		this.out("lsblk", `-dno PTTYPE ${DISK}`, "gpt\n");
