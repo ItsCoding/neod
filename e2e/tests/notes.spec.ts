@@ -25,6 +25,26 @@ const PNG_BASE64 =
 
 const editor = (page: Page) => page.getByRole("textbox", { name: "Note text" });
 
+/** Pastes a small picture into the note, as from the clipboard. */
+async function pastePicture(page: Page): Promise<void> {
+	await page.evaluate(async (b64) => {
+		const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+		const data = new DataTransfer();
+		data.items.add(new File([bytes], "dot.png", { type: "image/png" }));
+		const box = document.querySelector(
+			'[role="textbox"][aria-label="Note text"]',
+		) as HTMLElement;
+		box.focus();
+		box.dispatchEvent(
+			new ClipboardEvent("paste", {
+				clipboardData: data,
+				bubbles: true,
+				cancelable: true,
+			}),
+		);
+	}, PNG_BASE64);
+}
+
 /** Notes tab > New page > title > Create; ends in the empty editor of the new page. Returns the note id. */
 async function createPage(page: Page, title: string): Promise<string> {
 	await page.getByRole("button", { name: "New page" }).first().click();
@@ -109,22 +129,7 @@ test.describe("Notes", () => {
 		await other.close();
 
 		// A pasted image is uploaded and shown from the panel's own address.
-		await page.evaluate(async (b64) => {
-			const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-			const data = new DataTransfer();
-			data.items.add(new File([bytes], "dot.png", { type: "image/png" }));
-			const box = document.querySelector(
-				'[role="textbox"][aria-label="Note text"]',
-			) as HTMLElement;
-			box.focus();
-			box.dispatchEvent(
-				new ClipboardEvent("paste", {
-					clipboardData: data,
-					bubbles: true,
-					cancelable: true,
-				}),
-			);
-		}, PNG_BASE64);
+		await pastePicture(page);
 		const image = editor(page).locator('img[src^="/api/notes/files/"]');
 		await expect(image).toBeVisible();
 		const src = await image.getAttribute("src");
@@ -275,6 +280,129 @@ test.describe("Notes", () => {
 		await expect(lines).toHaveText(["one", "two", "four"]);
 		await page.reload();
 		await expect(lines).toHaveText(["one", "two", "four"]);
+	});
+
+	// The browser keeps one list of undo steps for the whole document. jsdom has none, so only a real browser can show this.
+	test("undo in a field beside the note never takes back the note's text", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await openNotes(page);
+		await createPage(page, "Kept");
+		const synced = expect(page.getByRole("status", { name: "Status" }));
+		const text = "Text that must stay";
+
+		await editor(page).click();
+		await page.keyboard.type(text);
+		await synced.toContainText("Synced");
+		const undoOften = async () => {
+			for (let n = 0; n < 40; n++) await page.keyboard.press("Control+z");
+		};
+		const stays = async () => {
+			await expect(editor(page)).toContainText(text);
+			await synced.toContainText("Synced");
+			await page.reload();
+			await expect(editor(page)).toContainText(text);
+		};
+
+		const tag = page.getByRole("combobox", { name: "Add a tag" });
+		await tag.click();
+		await page.keyboard.type("week");
+		await undoOften();
+		await expect(tag).toHaveValue("");
+		// the field's own redo still works
+		await page.keyboard.press("Control+Shift+z");
+		await expect(tag).not.toHaveValue("");
+		await stays();
+
+		await editor(page).getByText(text).click();
+		await page.keyboard.press("End");
+		await page.keyboard.type(" more");
+		const search = page.getByRole("searchbox", { name: "Search notes" });
+		await search.click();
+		await page.keyboard.type("kep");
+		await undoOften();
+		await expect(search).toHaveValue("");
+		await expect(editor(page)).toContainText(`${text} more`);
+		await stays();
+
+		// with the keyboard nowhere in particular, after a field
+		await editor(page).getByText(text).click();
+		await page.keyboard.press("End");
+		await page.keyboard.type(" still");
+		await search.click();
+		await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+		await undoOften();
+		await expect(editor(page)).toContainText(`${text} more still`);
+
+		// the browser's own Edit > Undo, as an editing command without a key
+		const cdp = await page.context().newCDPSession(page);
+		const menuUndo = async () => {
+			for (const type of ["keyDown", "keyUp"] as const)
+				await cdp.send("Input.dispatchKeyEvent", {
+					type,
+					commands: type === "keyDown" ? ["undo"] : [],
+				});
+		};
+		await editor(page).getByText(text).click();
+		await page.keyboard.press("End");
+		await page.keyboard.type(" menu");
+		await search.click();
+		for (let n = 0; n < 20; n++) await menuUndo();
+		await expect(editor(page)).toContainText(`${text} more still menu`);
+		// ... while in the text it undoes, as before
+		await editor(page).getByText(text).click();
+		await menuUndo();
+		await expect(editor(page)).not.toContainText("menu");
+
+		// Ctrl+Z in the text goes on as before
+		await page.keyboard.press("End");
+		await page.keyboard.press("Enter");
+		await page.keyboard.type("gone again");
+		await page.keyboard.press("Control+z");
+		await expect(editor(page)).not.toContainText("gone again");
+		await page.keyboard.press("Control+Shift+z");
+		await expect(editor(page)).toContainText("gone again");
+
+		// a block removed by the keyboard comes back with it
+		await editor(page).getByText("gone again").click();
+		await page.keyboard.press("Escape");
+		await page.keyboard.press("Delete");
+		await expect(editor(page)).not.toContainText("gone again");
+		await page.keyboard.press("Control+z");
+		await expect(editor(page)).toContainText("gone again");
+	});
+
+	test("undo in a picture's caption never takes back the note's text", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await openNotes(page);
+		await createPage(page, "Captioned");
+		const synced = expect(page.getByRole("status", { name: "Status" }));
+		await editor(page).click();
+		await page.keyboard.type("Above the picture");
+		await page.keyboard.press("Enter");
+		await pastePicture(page);
+		const image = editor(page).locator('img[src^="/api/notes/files/"]');
+		await expect(image).toBeVisible();
+		await synced.toContainText("Synced");
+
+		await image.click();
+		await page.getByRole("button", { name: "Caption", exact: true }).click();
+		const caption = page.getByPlaceholder("Write a caption...");
+		await expect(caption).toBeFocused();
+		await page.keyboard.type("dot");
+		await expect(caption).toHaveValue("dot");
+		for (let n = 0; n < 40; n++) await page.keyboard.press("Control+z");
+		await expect(editor(page)).toContainText("Above the picture");
+		await expect(image).toBeVisible();
+		await synced.toContainText("Synced");
+		await page.reload();
+		await expect(editor(page)).toContainText("Above the picture");
+		await expect(image).toBeVisible();
 	});
 
 	test("folders, tags, search, the trash and the device name", async ({

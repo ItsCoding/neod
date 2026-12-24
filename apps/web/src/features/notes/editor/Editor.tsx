@@ -12,6 +12,7 @@ import { NotesEditorKit } from "./plugins";
 import { Editor, EditorContainer } from "./ui/editor";
 import { RemoteCursors } from "./ui/remote-cursors";
 import { TooltipProvider } from "./ui/tooltip";
+import { useUndoStaysOutside } from "./undo-stays-outside";
 import { useCopyPictures } from "./use-copy-pictures";
 import { type NoteDoc, type NoteDocOptions, useNoteDoc } from "./useNoteDoc";
 import "./editor.css";
@@ -76,6 +77,7 @@ function EditorSurface({
 	onDrawn?: (editable: HTMLDivElement | null) => void;
 }) {
 	const copy = useCopyPictures();
+	useUndoStaysOutside();
 	return (
 		<EditorContainer className="notes-editor" {...copy}>
 			<Editor
