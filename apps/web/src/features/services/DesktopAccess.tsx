@@ -86,7 +86,7 @@ export function DesktopAccess({
 	return (
 		<div className="svc-access">
 			<Switch
-				label="Only through the neod desktop"
+				label={login ? "Sign in with neod" : "Only through the neod desktop"}
 				desc={
 					login
 						? `This ${scope} asks for sign-in with neod, so it is not open to everyone. That cannot be changed here.`

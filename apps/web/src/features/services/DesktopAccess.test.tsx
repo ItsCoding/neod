@@ -78,10 +78,15 @@ describe("DesktopAccess", () => {
 	it("shows an address that asks for sign-in with neod as protected, and changes nothing of it", async () => {
 		stored = "login";
 		renderAccess();
-		const control = (await toggle()) as HTMLInputElement;
+		const control = (await screen.findByRole("switch", {
+			name: "Sign in with neod",
+		})) as HTMLInputElement;
 		expect(control.checked).toBe(true);
 		expect(control.disabled).toBe(true);
 		expect(screen.getByText(/asks for sign-in with neod/)).toBeTruthy();
+		expect(
+			screen.queryByRole("switch", { name: "Only through the neod desktop" }),
+		).toBeNull();
 		// as in a browser: a disabled switch takes no click
 		await userEvent.setup().click(control);
 		expect(mocks.setAuth).not.toHaveBeenCalled();
