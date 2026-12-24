@@ -250,6 +250,8 @@ export class BackupService {
 	private readonly unusedLayers = new Map<string, number>();
 	/** Layers no machine uses that something was written into (kept, on Home). */
 	private keptLayers: string[] = [];
+	/** Layers kept because a machine's disk files cannot all be read (on Home). */
+	private unreadLayers: { volume: string; machines: string[] }[] = [];
 	/** Why the last look for layers that were left behind failed, or null (on Home). */
 	private layersUnknown: string | null = null;
 	private retryLayers: ReturnType<typeof setTimeout> | undefined;
@@ -435,6 +437,7 @@ export class BackupService {
 				unused: this.unusedLayers,
 			});
 			this.keptLayers = out.kept;
+			this.unreadLayers = out.unread;
 			this.layersUnknown = null;
 			// a machine that was busy keeps what was said of it; a layer that is gone is no problem any more
 			const still = new Map(
@@ -471,7 +474,21 @@ export class BackupService {
 			title: "A backup layer no machine uses holds data",
 			// nothing here tells the owner to remove it: it may be the only copy of what was written during a backup
 			detail:
-				`${volume} in the machine pool holds what was written during a backup, and no machine uses it. Often it was merged already, but neod cannot tell, so it keeps it. Do not delete it. If something you made while that backup ran is missing, shut that machine down now, so that its disk changes no further, and get help before you do anything with the file`.slice(
+				`${volume} in the machine pool holds what was written during a backup, and no machine uses it. Often it was merged already, but neod cannot tell, so it keeps it. Do not delete it. If something you made while that backup ran is missing, shut down the machine whose disk the file name starts with, so that its disk changes no further, and get help before you do anything with the file`.slice(
+					0,
+					1000,
+				),
+			href: "/backups",
+		}));
+	}
+
+	private unreadAttention(): AttentionItem[] {
+		return this.unreadLayers.map(({ volume, machines }) => ({
+			id: `vm-backup-layer-unread:${volume}`,
+			level: "warn" as const,
+			title: "A backup layer is kept: neod cannot read all disk files",
+			detail:
+				`neod cannot follow the disk files of ${machines.join(", ").slice(0, 300)} to their end, so it cannot tell whether ${volume} is in use, and keeps it. Do not delete it. neod looks again every hour; a disk file outside its VM pool can be read when it lies in a libvirt storage pool`.slice(
 					0,
 					1000,
 				),
@@ -1972,6 +1989,7 @@ export class BackupService {
 			...this.lookAttention(),
 			...this.mergeAttention(),
 			...this.keptAttention(),
+			...this.unreadAttention(),
 			...this.oldDiskAttention(),
 			...this.firmwareAttention(),
 		];
