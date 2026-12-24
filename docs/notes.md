@@ -77,6 +77,7 @@ Notes settings (the gear) > Versions sets the four numbers (how often while you 
 | Attachments | `<storage>/files/<random>.<ext>` |
 | Versions of pages | neod's database on the host, with copies in `<storage>/.versions/` |
 | A lossless backup of every page | `<storage>/<folders>/<title>.json`, one way (database to files) |
+| Databases | neod's database on the host, with a copy of each in `<storage>/.databases/` |
 
 `<storage>` is `<NAS share>/neo-notes` when you have chosen a share, otherwise the host's `/var/lib/neo/notes` (`NEO_NOTES_DIR`), and the status line under the page says which, with a warning for the local disk.
 
@@ -96,9 +97,19 @@ The backup is for keeping safe (the NAS has its own snapshots and backups) and f
 
 **Restoring from the backup** (the database lost, or a page deleted for good): the text is in the `content` array of the `.json` file; there is no import button yet. The file is valid JSON and every other field is described above, so a script can recreate pages from it, and the attachments are the files named in the `files` list: in `files/`, or in `.orphaned/<timestamp>/files/` if neod has set them aside since.
 
+### The copy of each database
+
+A database is written to `<storage>/.databases/<database id>.json` (plain JSON, `"format": "neo-notes-database"`, `"version": 1`): title, folders above it, tags, dates, whether it is in the Trash, the columns and views, every entry with its values (also deleted entries, with the date of deletion, and values of columns deleted since), the id of each entry's page and the list of files in cells (stored under `files/`). Columns that were kept in the database's history go to `<database id>.history.json.gz` beside it. The name is the id, so renaming or moving a database never moves a file. It is written about five seconds after a change (at most a minute after the first), looked at once after neod starts, and the storage is left alone while nothing changes. The status line says when it fails.
+
+The pages of entries are ordinary pages and are in the page backup, in a folder named after the database. The `.json` of the database's own page is empty.
+
+**Not in these files:** the list of changes of single entries (it is only in neod's own backup). **There is no import yet:** neod cannot read these files back into a database.
+
+A database in the Trash keeps its files, marked as trashed; deleting it for good removes both. neod only writes over or removes a file it knows it wrote. Anything else there (changed by hand, from another database, or newer than a database restored from an older copy) is moved to `.orphaned/<timestamp>/.databases/`.
+
 ## Between versions of neod
 
-A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database.
+A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. A neod without databases shows one as an empty page and leaves `.databases/` alone: the files stay as they were until the newer neod runs again.
 
 ## What it does not do
 
