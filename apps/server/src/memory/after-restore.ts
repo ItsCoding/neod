@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { MemoryId, NeoError } from "@neo/shared";
+import { type AttentionItem, MemoryId, NeoError } from "@neo/shared";
 import { and, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
@@ -52,8 +52,35 @@ const Kept = z.strictObject({
 	keepHeld: z.literal(true).optional(),
 	/** After a restore: listed conversations whose content is neither in its place nor in the backup. */
 	lost: z.number().int().positive().optional(),
+	/** When a restore was last seen: the owner is told for a while to look through the answers. */
+	answersAt: z.number().int().nonnegative().optional(),
 });
 type Kept = z.infer<typeof Kept>;
+
+/** How long after a restore Home says that the answers are to be looked through. */
+export const ANSWERS_LOOK_MS = 14 * 24 * 3_600_000;
+
+/** The lines of Memory under Attention on Home, with the one about the answers after a restore. */
+export const withAnswersLine =
+	(
+		lines: () => AttentionItem[],
+		restore: Pick<AfterRestore, "lookAtAnswers">,
+	) =>
+	(): AttentionItem[] => [
+		...lines(),
+		...(restore.lookAtAnswers()
+			? [
+					{
+						id: "memory-restore-answers",
+						level: "warn" as const,
+						title: "Memory was restored: look through the answers",
+						detail:
+							"A Yes can be back that was taken back after the backup. A computer that is connected again says its No and “Only facts” again by itself; one that is gone cannot.",
+						href: "/memory/projects",
+					},
+				]
+			: []),
+	];
 
 type Log = (message: string, detail?: Record<string, unknown>) => void;
 
@@ -150,6 +177,8 @@ export interface AfterRestore {
 	/** How many listed conversations the restore left without their content; told until `confirmKeep`. */
 	lost(): number;
 	confirmKeep(): void;
+	/** A restore was seen lately: an older database can hold a Yes that was taken back since. */
+	lookAtAnswers(): boolean;
 }
 
 export function createAfterRestore(deps: {
@@ -163,6 +192,7 @@ export function createAfterRestore(deps: {
 	restoredDir: string;
 	/** Whether the list of decisions is there and can be read. */
 	listed: boolean;
+	clock: () => number;
 	log?: Log;
 }): AfterRestore & {
 	follow(removal: Pick<Removal, "onRemove" | "tell">): void;
@@ -220,6 +250,7 @@ export function createAfterRestore(deps: {
 			writes: record.writes(),
 			restore,
 			keepHeld: true,
+			answersAt: deps.clock(),
 		});
 		return restore;
 	}
@@ -349,6 +380,10 @@ export function createAfterRestore(deps: {
 		// while the start could not tell, nothing goes by age either
 		keepHeld: () => keepHeld || open === "unknown",
 		lost: () => record.read()?.lost ?? 0,
+		lookAtAnswers() {
+			const at = record.read()?.answersAt;
+			return at !== undefined && deps.clock() - at < ANSWERS_LOOK_MS;
+		},
 		confirmKeep() {
 			if (open)
 				throw new NeoError(

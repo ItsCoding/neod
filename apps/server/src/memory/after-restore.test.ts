@@ -11,6 +11,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { AttentionItem } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
@@ -22,6 +23,8 @@ import {
 	setting,
 } from "../db/schema.js";
 import { SecretStore } from "../secrets/store.js";
+import { ANSWERS_LOOK_MS } from "./after-restore.js";
+import { givenBy } from "./search.js";
 import {
 	filesBelow,
 	makeStorage,
@@ -843,5 +846,75 @@ describe("what a backup reads", () => {
 		const state = await readFile(join(listDir(), "state.json"), "utf8");
 		expect(state).not.toContain("title");
 		expect(state).not.toContain("text of");
+	});
+});
+
+describe("the answers after a restore", () => {
+	const installation = "a".repeat(32);
+	/** A connection of one computer, with an answer for one folder. */
+	const connected = (memory: Memory, localId: string) => {
+		const { device } = memory.devices.connect({
+			name: "laptop",
+			platform: "linux",
+			installation,
+		});
+		return {
+			device,
+			say(answer: "yes" | "no") {
+				h.now.value += 1000;
+				memory.projects.answer(device, {
+					v: 1,
+					localId,
+					name: "app",
+					answer,
+				});
+			},
+		};
+	};
+
+	test("a No said after the backup holds once the computer says it again, over the older Yes", async () => {
+		const memory = start();
+		const localId = randomUUID();
+		const old = connected(memory, localId);
+		old.say("yes");
+		const gate = memory.projects.gate(old.device, localId);
+		const project = gate.allowed ? gate.projectId : "";
+		const copy = await backup(memory);
+		const later = connected(memory, localId);
+		later.say("no");
+		expect(givenBy(h.db, project, old.device)).toBe("nothing");
+
+		const again = await restore(copy);
+		await again.memory.restore.run();
+		// what the database of the backup knows
+		expect(givenBy(again.db, project, old.device)).toBe("all");
+		// the computer is added anew, and says what it remembers
+		const third = connected(again.memory, localId);
+		again.memory.projects.hold(third.device, [
+			{ localId, answer: "no", revision: 2, age: 500 },
+		]);
+		expect(givenBy(again.db, project, old.device)).toBe("nothing");
+	});
+
+	test("are to be looked through, which Home says for two weeks", async () => {
+		const memory = start();
+		computer(memory);
+		const lines = () =>
+			memory.attention().map(({ id, href }) => ({ id, href }));
+		expect(memory.restore.lookAtAnswers()).toBe(false);
+		expect(lines()).toEqual([]);
+		const copy = await backup(memory);
+		await computer(memory).session("a1");
+
+		const again = await restore(copy);
+		await again.memory.restore.run();
+		expect(again.memory.restore.lookAtAnswers()).toBe(true);
+		expect(again.memory.attention()).toMatchObject([
+			{ id: "memory-restore-answers", href: "/memory/projects" },
+		]);
+		for (const item of again.memory.attention())
+			expect(AttentionItem.safeParse(item).success).toBe(true);
+		h.now.value += ANSWERS_LOOK_MS;
+		expect(again.memory.attention()).toEqual([]);
 	});
 });

@@ -6,6 +6,7 @@ import {
 	memoryParagraph,
 	memoryProject,
 } from "../../db/schema.js";
+import { installed } from "../installation.js";
 import { acceptWrite } from "./accept.js";
 import {
 	type CollectDeps,
@@ -733,16 +734,8 @@ describe("whether a project's facts may be sent", () => {
 	test("not once the computer that said yes says no over a later connection", () => {
 		answered("d1", "yes", "p1", "folder");
 		answered("d2", "no", "p1", "folder");
-		h.db.update(memoryDevice).set({ installation: "one machine" }).run();
-		for (const [device, decidedAt] of [
-			["d1", 1],
-			["d2", 2],
-		] as const)
-			h.db
-				.update(memoryAnswer)
-				.set({ decidedAt })
-				.where(eq(memoryAnswer.deviceId, device))
-				.run();
+		installed(h.db, "d1", "one machine");
+		installed(h.db, "d2", "one machine");
 		expect(mayWrite(h.db, "p1")).toBe(false);
 	});
 

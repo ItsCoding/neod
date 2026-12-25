@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
-import { apiToken, memoryDevice } from "../db/schema.js";
+import { apiToken, memoryDevice, memoryInstallation } from "../db/schema.js";
 import { CODE_MS, createDevices } from "./devices.js";
-import { installationHash } from "./installation.js";
+import { connectionsOf, installationHash } from "./installation.js";
 import { makeStorage, type StorageHarness } from "./test-support.js";
 
 let h: StorageHarness;
@@ -116,7 +116,7 @@ describe("computers", () => {
 		expect(devices.of(id)?.waiting).toBe(0);
 	});
 
-	test("keeps of an installation's id only the hash, and takes a later one without losing a link", () => {
+	test("keeps of every installation id a connection said only the hash", () => {
 		const { devices } = make();
 		const id = "0123456789abcdef0123456789abcdef";
 		const a = devices.connect({
@@ -126,42 +126,35 @@ describe("computers", () => {
 		});
 		// connected before computers said it
 		const b = devices.connect({ name: "laptop", platform: "linux" });
-		const rows = () =>
-			Object.fromEntries(
-				h.db
-					.select()
-					.from(memoryDevice)
-					.all()
-					.map((row) => [row.id, row.installation]),
-			);
-		expect(rows()).toEqual({
-			[a.device]: installationHash(id),
-			[b.device]: null,
-		});
-		expect(
-			JSON.stringify(h.db.select().from(memoryDevice).all()),
-		).not.toContain(id);
+		const links = (device: string) => [...connectionsOf(h.db, device)].sort();
+		expect(links(b.device)).toEqual([b.device]);
 		devices.installed(b.device, id);
-		expect(rows()[b.device]).toBe(installationHash(id));
-		const next = "f".repeat(32);
-		devices.installed(b.device, next);
-		expect(rows()).toEqual({
-			[a.device]: installationHash(next),
-			[b.device]: installationHash(next),
-		});
+		// a second id, of the plugin's own store say, takes nothing away
+		devices.installed(b.device, "f".repeat(32));
+		expect(links(b.device)).toEqual([a.device, b.device].sort());
+		const kept = h.db.select().from(memoryInstallation).all();
+		expect(kept.map((row) => row.installation).sort()).toEqual(
+			[
+				installationHash(id),
+				installationHash(id),
+				installationHash("f".repeat(32)),
+			].sort(),
+		);
+		expect(JSON.stringify(kept)).not.toContain(id);
 	});
 
-	test("are linked as one by the owner, also where neither said an id", () => {
+	test("are linked as one by the owner, who can take that back", () => {
 		const { devices } = make();
 		const a = devices.connect({ name: "laptop", platform: "linux" });
 		const b = devices.connect({ name: "laptop", platform: "linux" });
 		devices.remove(a.device);
 		devices.same(b.device, a.device);
-		const [one, two] = h.db.select().from(memoryDevice).all();
-		expect(one?.installation).toMatch(/^[0-9a-f]{64}$/);
-		expect(two?.installation).toBe(one?.installation);
+		expect(connectionsOf(h.db, a.device).size).toBe(2);
 		// a removed access stays removed
 		expect(devices.active(a.device)).toBe(false);
+		// whichever way round it was said
+		devices.notSame(a.device, b.device);
+		expect(connectionsOf(h.db, a.device).size).toBe(1);
 		expect(() => devices.same(b.device, b.device)).toThrow(
 			"Choose another computer",
 		);

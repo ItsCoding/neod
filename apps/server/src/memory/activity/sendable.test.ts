@@ -3,6 +3,7 @@ import type { MemoryTimelineEntry } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { memoryAnswer, memoryDevice, memoryProject } from "../../db/schema.js";
+import { installed } from "../installation.js";
 import { makeStorage, type StorageHarness } from "../test-support.js";
 import { createSendable } from "./sendable.js";
 
@@ -148,16 +149,8 @@ describe("what a computer gave", () => {
 	test("goes without its words once the computer, connected again, says Only facts", () => {
 		const before = computer("d1", "yes");
 		const after = computer("d2", "facts");
-		h.db.update(memoryDevice).set({ installation: "one machine" }).run();
-		for (const [device, decidedAt] of [
-			[before, 1],
-			[after, 2],
-		] as const)
-			h.db
-				.update(memoryAnswer)
-				.set({ decidedAt })
-				.where(eq(memoryAnswer.deviceId, device))
-				.run();
+		for (const device of [before, after])
+			installed(h.db, device, "one machine");
 		expect(sendable(session(before))).toMatchObject({ title: "" });
 		expect(sendable(commit(before))).toMatchObject({
 			subject: null,

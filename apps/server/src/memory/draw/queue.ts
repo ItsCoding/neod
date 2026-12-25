@@ -21,7 +21,7 @@ import {
 } from "../../db/schema.js";
 import { MemoryLater } from "../errors.js";
 import { type Facts, factDevice } from "../facts/store.js";
-import { saidByComputer } from "../installation.js";
+import { answersFor, saidByComputer } from "../installation.js";
 import { mayWriteFrom } from "../pages/input.js";
 import type { RawStore } from "../raw-store.js";
 import { notesBy, notesSince } from "../running/settings.js";
@@ -166,10 +166,6 @@ const columns = {
 	attempts: sql<number>`coalesce(${memoryDraw.attempts}, 0)`,
 	nextAt: memoryDraw.nextAt,
 };
-
-/** A computer's folder in the project with this answer. */
-const answered = (answer: "yes" | "no") =>
-	sql`exists (select 1 from ${memoryAnswer} where ${memoryAnswer.projectId} = ${memorySession.projectId} and ${memoryAnswer.deviceId} = ${memorySession.deviceId} and ${memoryAnswer.answer} = ${answer})`;
 
 type Known = (KnownFact & { id: string })[];
 /**
@@ -420,6 +416,18 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	/** Sessions with rows to draw whose folder is answered Yes, newest first. */
 	function open(id?: string) {
 		const gone = deps.deleted?.();
+		const seen = new Map<string, boolean>();
+		// by every connection of its computer (`installation.ts`)
+		const yes = (project: string, device: string) => {
+			const key = `${project} ${device}`;
+			const known = seen.get(key);
+			if (known !== undefined) return known;
+			const is =
+				saidByComputer(db, project, device) === "all" &&
+				answersFor(db, project, device).includes("yes");
+			seen.set(key, is);
+			return is;
+		};
 		return db
 			.select(columns)
 			.from(memorySession)
@@ -429,8 +437,6 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				and(
 					eq(memoryProject.blocked, false),
 					sql`${memorySession.rows} > coalesce(${memoryDraw.upto}, 0)`,
-					answered("yes"),
-					sql`not ${answered("no")}`,
 					id === undefined ? undefined : eq(memorySession.id, id),
 				),
 			)
@@ -440,8 +446,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				(s) =>
 					!gone?.sessions.has(s.id) &&
 					!gone?.projects.has(s.projectId) &&
-					// a later No or "Only facts" the computer said over another connection
-					saidByComputer(db, s.projectId, s.deviceId) === "all",
+					yes(s.projectId, s.deviceId),
 			);
 	}
 	type Session = ReturnType<typeof open>[number];

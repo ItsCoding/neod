@@ -11,12 +11,12 @@ import {
 	memoryTextHash,
 	removeSecrets,
 } from "@neo/shared";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { memoryAnswer, memoryProject } from "../../db/schema.js";
 import { heldBack } from "../facts/permission.js";
 import { type Facts, factDevice } from "../facts/store.js";
-import { saidByComputer } from "../installation.js";
+import { answersFor, saidByComputer } from "../installation.js";
 import {
 	factLine,
 	outgoing,
@@ -123,22 +123,11 @@ export function mayWrite(db: Db, project: string): boolean {
 
 /**
  * Whether what a computer gave about a project may still be sent: it answers yes or only facts for it, and no for no folder
- * of it, as drawing does, and has not said No since over another connection. A computer with no answer left is a no.
+ * of it, as drawing does, over every connection it had. A computer with no answer left is a no.
  */
 export function mayWriteFrom(db: Db, project: string, device: string): boolean {
-	const answers = db
-		.select({ answer: memoryAnswer.answer })
-		.from(memoryAnswer)
-		.where(
-			and(
-				eq(memoryAnswer.projectId, project),
-				eq(memoryAnswer.deviceId, device),
-			),
-		)
-		.all()
-		.map((row) => row.answer);
+	const answers = answersFor(db, project, device);
 	return (
-		!answers.includes("no") &&
 		(answers.includes("yes") || answers.includes("facts")) &&
 		saidByComputer(db, project, device) !== "nothing"
 	);

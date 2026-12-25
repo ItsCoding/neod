@@ -156,6 +156,8 @@ export const SummaryReply = z.strictObject({
 	/** The facts. */
 	text: z.string().max(MEMORY_SUMMARY_MAX),
 	project: MemoryId.optional(),
+	/** With `project`: the folder's answer now. */
+	answer: z.enum(["yes", "facts"]).optional(),
 	/**
 	 * The last sessions and the recent notes, while running notes are on: a block of its own, told after `text` (also when that
 	 * is empty). A plugin from before the notes reads `text` alone.

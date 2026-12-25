@@ -18,12 +18,12 @@ import {
 	startMemoryApp,
 } from "../../../test/memory-app.js";
 import {
-	memoryDevice,
 	memoryImported,
 	memoryProject,
 	memorySession,
 	setting,
 } from "../../db/schema.js";
+import { installed } from "../installation.js";
 
 // `POST /api/memory/device/import` in the running app: what a computer's claude-mem brings, only where the owner said so,
 // once, and never again after the owner deleted it. Made-up names and notes only.
@@ -406,7 +406,8 @@ describe("only what the owner said Yes to", () => {
 			await laptop.start([{ name: "old-pump", project: project as string }]);
 			// the old connection still asks, the new one of the same installation says otherwise
 			const again = await app.computer("laptop again");
-			app.h.db.update(memoryDevice).set({ installation: "one machine" }).run();
+			for (const device of [laptop.device, again.device])
+				installed(app.h.db, device, "one machine");
 			app.h.clock.now += 1000;
 			await again.folder("pump", laptop.folder.localId).answer(answer);
 			const byName = await laptop.post({
@@ -421,6 +422,27 @@ describe("only what the owner said Yes to", () => {
 			expect(rows()).toHaveLength(0);
 		},
 	);
+
+	test("imports again once the owner counts the computer's present Yes over an earlier No", async () => {
+		const before = await app.computer("laptop before");
+		const laptop = await importing();
+		await before.folder("pump", laptop.folder.localId).answer("no");
+		for (const device of [before.device, laptop.device])
+			installed(app.h.db, device, "one machine");
+		const project = app.h.db.select().from(memoryProject).all()[0]?.id;
+		expect((await laptop.send(all)).json()).toEqual({
+			stop: true,
+			answer: "no",
+		});
+		await app.confirm();
+		await app.run("memory.computers.countNow", {
+			device: laptop.device,
+			project,
+		});
+		expect((await laptop.send(all)).json()).toMatchObject(
+			counted({ stored: 3 }),
+		);
+	});
 
 	test("what came by a name into a project of another computer is closed to that computer until the owner grants it", async () => {
 		const desktop = await computer({ name: "desktop" });

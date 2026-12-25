@@ -96,15 +96,21 @@ function notWhileRestoring(memory: ReturnType<typeof memoryOf>) {
 		);
 }
 
-/** `target`: an id, never a name. */
 /** The ways a call ends when the index process did not answer. */
 const NOT_RUNNING = new Set(["unreachable", "closed", "timeout", "waiting"]);
 
-const audit = (ctx: Context, action: string, target?: string) =>
+/** `target`, and every value of `detail`: an id, never a name. */
+const audit = (
+	ctx: Context,
+	action: string,
+	target?: string,
+	detail?: Record<string, string>,
+) =>
 	writeAudit(ctx.deps.db, ctx.deps.clock(), {
 		...auditActor(ctx),
 		action,
 		target,
+		detail,
 		ip: ctx.ip,
 	});
 
@@ -202,14 +208,35 @@ const computers = router({
 			audit(ctx, "memory.computer.remove", input.device);
 		}),
 	/**
-	 * "This is the same computer as …": what either says from now on holds back for what the other sent. It gives nothing
-	 * more to anyone, so it asks for no password.
+	 * "This is the same computer as …": the strictest of what either says holds for what the other sent. It only holds
+	 * back, so it asks for no password.
 	 */
 	same: panelOnly
 		.input(z.strictObject({ device: MemoryId, as: MemoryId }))
 		.mutation(({ ctx, input }) => {
 			memoryOf(ctx).devices.same(input.device, input.as);
-			audit(ctx, "memory.computer.same", input.device);
+			audit(ctx, "memory.computer.same", input.device, { as: input.as });
+		}),
+	/** Takes a wrong `same` back. It gives back what was, so it asks for the password. */
+	notSame: panelOnly
+		.input(z.strictObject({ device: MemoryId, as: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			consumeConfirmation(ctx);
+			memoryOf(ctx).devices.notSame(input.device, input.as);
+			audit(ctx, "memory.computer.notSame", input.device, { as: input.as });
+		}),
+	/**
+	 * The answer this computer has for the project now counts for everything it sent over its other connections too. It
+	 * gives more, so it asks for the password.
+	 */
+	countNow: panelOnly
+		.input(z.strictObject({ device: MemoryId, project: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			consumeConfirmation(ctx);
+			memoryOf(ctx).projects.countNow(input.project, input.device);
+			audit(ctx, "memory.computer.countNow", input.project, {
+				device: input.device,
+			});
 		}),
 	/** The further projects a computer may search and read. A project more asks for the password. */
 	setGrants: panelOnly

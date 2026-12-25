@@ -11,6 +11,15 @@ import { type Api, updateStored, type Went } from "./state.js";
 
 type Timer = { cancel: () => void };
 
+/** A place in one transcript file: how far it was read, and what stood before that place (`tailOf`). */
+export interface ReadTo {
+	at: number;
+	tail: string;
+	went?: Went;
+	localId: string;
+	session: string;
+}
+
 /** What one Claude Code process knows of its running notes. */
 export interface Noting {
 	/** neod's last hello said that this computer writes notes. */
@@ -29,7 +38,9 @@ export interface Noting {
 	/** The session neod was last told of that it gets no more notes of helper agents. */
 	full?: string;
 	/** How far this process has read its own transcripts, by the project's cursor of each file. */
-	read: Map<string, { at: number; went?: Went }>;
+	read: Map<string, ReadTo>;
+	/** Where each buffered row was read from, by its uuid: what another process would have to read again. */
+	from: Map<string, { key: string; at: number; went?: Went }>;
 	/** The times of turns that did not end with an answer: nothing of them is written of. */
 	skipped: [number, number][];
 	/** A turn of the conversation goes on. */
@@ -64,6 +75,7 @@ export const newNoting = (): Noting => ({
 	agents: new Set(),
 	failed: new Set(),
 	read: new Map(),
+	from: new Map(),
 	skipped: [],
 	running: false,
 	calling: false,
@@ -145,6 +157,196 @@ export const older = (noting: Noting, entry: StoredNotes): boolean =>
 export function forgetRows(noting: Noting): void {
 	noting.rows.clear();
 	noting.due.clear();
+}
+
+/** Forgets what was read of a session, so that it is read again from where the store says. */
+function forgetRead(noting: Noting, session: string): void {
+	for (const key of noting.rows.keys())
+		if (partsOf(key).session === session) noting.rows.delete(key);
+	for (const [key, to] of noting.read)
+		if (to.session === session) noting.read.delete(key);
+}
+
+// ----------------------------------------------------------------------------------------------- the process that notes
+
+/** How long a process keeps the right to note a session after it last used it: then it is taken to be gone. */
+const NOTER_MS = 300_000;
+
+/** The one that notes a session; `since`: from when the first one noted it. */
+interface Noter {
+	owner: string;
+	until: number;
+	since: number;
+}
+
+const noterKey = (session: string) => `noter:${session}`;
+
+const heldByOther = (
+	by: Partial<Noter> | undefined,
+	owner: string,
+	now: number,
+) => {
+	const left = Number(by?.until) - now;
+	// one further ahead than a claim lasts is of a clock that was set back
+	return by !== undefined && by.owner !== owner && left > 0 && left <= NOTER_MS;
+};
+
+/** Whether this process may note the session: nobody else holds the right. It is not taken by this. */
+export async function mayNote(
+	$: Api,
+	session: string,
+	owner: string,
+): Promise<boolean> {
+	const by = (await $.store.get(noterKey(session))) as
+		| Partial<Noter>
+		| undefined;
+	return !heldByOther(by, owner, await $.clock.now());
+}
+
+/**
+ * Takes or keeps the right to note a session: one process at a time, so that a session open twice is not noted twice.
+ * Null while another holds it. `since`: from when the first one noted, `started` for the first.
+ */
+export async function claimNoter(
+	$: Api,
+	noting: Noting,
+	session: string,
+	owner: string,
+	started: number,
+): Promise<{ since: number } | null> {
+	const key = noterKey(session);
+	const held = await $.store.get(key, { isVersioned: true });
+	const by = held.value as Partial<Noter> | undefined;
+	const now = await $.clock.now();
+	if (heldByOther(by, owner, now)) {
+		forgetRead(noting, session);
+		return null;
+	}
+	// taken over, or taken back: what is held in memory may be noted already
+	if (by && by.owner !== owner) forgetRead(noting, session);
+	const since = typeof by?.since === "number" ? by.since : started;
+	const { isSet } = await $.store.set(
+		key,
+		{ owner, until: now + NOTER_MS, since } satisfies Noter,
+		{ ifVersion: held.version },
+	);
+	return isSet ? { since } : null;
+}
+
+/** Gives the right up, and keeps from when the session was noted: the next one goes on from there. */
+export async function releaseNoter(
+	$: Api,
+	session: string,
+	owner: string,
+): Promise<void> {
+	const by = (await $.store.get(noterKey(session))) as
+		| Partial<Noter>
+		| undefined;
+	if (by?.owner !== owner) return;
+	await updateStored($, noterKey(session), (value) => {
+		if (value.owner === owner) value.until = 0;
+	});
+}
+
+// ------------------------------------------------------------------------------------------------------------- the marks
+
+/** How many ids of noted rows are kept for one file; older ones are passed over by their time. */
+const NOTED_KEPT = 100;
+
+/**
+ * How far one transcript file is dealt with, for whoever notes the session: everything before `at` is noted or passed
+ * over, and of what comes after it the rows in `noted` are too. Kept in the store, so that no row is noted twice and none
+ * is lost when another process takes over.
+ */
+export interface Mark {
+	at: number;
+	tail: string;
+	went?: Went;
+	/** Rows written before this are dealt with. */
+	floor: number;
+	/** Noted rows, by uuid and time. */
+	noted: [string, number][];
+}
+
+const markKey = (localId: string, session: string) =>
+	`noted:${localId}:${session}`;
+
+export async function readMark(
+	$: Api,
+	localId: string,
+	session: string,
+	path: string,
+): Promise<Mark | undefined> {
+	const value = (await $.store.get(markKey(localId, session))) as
+		| { files?: Record<string, Partial<Mark>> }
+		| undefined;
+	const mark = value?.files?.[path];
+	return typeof mark?.at === "number" &&
+		typeof mark.tail === "string" &&
+		typeof mark.floor === "number" &&
+		Array.isArray(mark.noted)
+		? (mark as Mark)
+		: undefined;
+}
+
+export async function writeMark(
+	$: Api,
+	localId: string,
+	session: string,
+	path: string,
+	to: Pick<Mark, "at" | "tail" | "went">,
+	noted: readonly MemoryRow[] = [],
+): Promise<void> {
+	await updateStored($, markKey(localId, session), (value) => {
+		const files = (value.files ?? {}) as Record<string, Mark>;
+		const had = files[path];
+		const all: [string, number][] = [
+			...(had?.noted ?? []),
+			...noted.map((row): [string, number] => [row.uuid, row.at]),
+		];
+		const dropped = all.slice(0, -NOTED_KEPT);
+		files[path] = {
+			at: to.at,
+			tail: to.tail,
+			...(to.went ? { went: to.went } : {}),
+			floor: Math.max(had?.floor ?? 0, ...dropped.map(([, at]) => at + 1)),
+			noted: all.slice(-NOTED_KEPT),
+		};
+		value.files = files;
+	});
+}
+
+// ------------------------------------------------------------------------------------------------------------ passed over
+
+const skipKey = (session: string) => `skips:${session}`;
+
+/** A turn without an answer, for whichever process notes the session. */
+export async function keepSkip(
+	$: Api,
+	session: string,
+	from: number,
+	to: number,
+): Promise<void> {
+	await updateStored($, skipKey(session), (value) => {
+		value.ranges = [
+			...((value.ranges ?? []) as unknown[]).slice(-19),
+			[from, to],
+		];
+	});
+}
+
+/** Passes over what another process of this session said is not to be written of. */
+export async function heardSkips(
+	$: Api,
+	noting: Noting,
+	session: string,
+): Promise<void> {
+	const value = (await $.store.get(skipKey(session))) as
+		| { ranges?: [number, number][] }
+		| undefined;
+	for (const [from, to] of value?.ranges ?? [])
+		if (!noting.skipped.some(([a, b]) => a === from && b === to))
+			skip(noting, session, from, to);
 }
 
 // --------------------------------------------------------------------------------------------------------------- the store

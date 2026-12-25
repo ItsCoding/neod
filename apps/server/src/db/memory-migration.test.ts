@@ -185,4 +185,29 @@ describe("the migration of Memory's tables", () => {
 		for (const table of ["memory_answer", "memory_grant", "memory_session"])
 			expect(count(db, table), table).toBe(1);
 	});
+
+	test("what links a computer's connections goes with them, and with the answer it was said of", () => {
+		const db = fresh();
+		for (const id of ["d", "e"]) device(db, id);
+		project(db, "p");
+		answer(db, "p", "d", "l");
+		for (const sql of [
+			"insert into memory_installation (device_id, installation) values ('d', 'h')",
+			"insert into memory_same (device_id, as_id) values ('e', 'd')",
+			"insert into memory_lift (device_id, local_id, by_device, level, revision) values ('d', 'l', 'e', 1, 0)",
+		])
+			run(db, sql);
+		// no lift without the answer it is said of
+		expect(() =>
+			run(
+				db,
+				"insert into memory_lift (device_id, local_id, by_device, level, revision) values ('d', 'other', 'e', 1, 0)",
+			),
+		).toThrow(/FOREIGN KEY/);
+		run(db, "delete from memory_project where id = 'p'");
+		expect(count(db, "memory_lift")).toBe(0);
+		run(db, "delete from memory_device");
+		for (const table of ["memory_installation", "memory_same"])
+			expect(count(db, table), table).toBe(0);
+	});
 });

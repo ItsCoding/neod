@@ -16,6 +16,8 @@ const TOLD_MAX = 8_000;
 export interface Told {
 	/** neod's id of the folder's project. */
 	project: string;
+	/** neod's answer for the folder is "Only facts": no words of its conversations come back. */
+	factsOnly: boolean;
 	facts: string;
 	/** The facts of this computer alone. */
 	own: string;
@@ -52,6 +54,7 @@ export async function askNow(
 	const facts = fenced(text, SUMMARY_MAX);
 	return {
 		project,
+		factsOnly: reply.data.answer === "facts",
 		facts,
 		own: fenced(own, SUMMARY_MAX),
 		notes: fenced(notes, TOLD_MAX - (facts ? facts.length + 1 : 0)),

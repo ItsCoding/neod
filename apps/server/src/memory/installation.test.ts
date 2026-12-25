@@ -1,15 +1,21 @@
 import type { MemoryAnswer } from "@neo/shared";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { memoryAnswer, memoryDevice, memoryProject } from "../db/schema.js";
-import { installationHash, link, saidByComputer } from "./installation.js";
+import {
+	memoryAnswer,
+	memoryDevice,
+	memoryProject,
+	memorySame,
+} from "../db/schema.js";
+import { installationHash, installed, saidByComputer } from "./installation.js";
 import { mayWriteFrom } from "./pages/input.js";
+import { createProjects } from "./projects.js";
 import { givenBy } from "./search.js";
 
-// What one computer says for all the connections it had: a later No, "Only facts" or block of it holds for what an earlier
-// connection sent, and nothing it says ever lets more go.
+// What one computer says over all the connections it had: the strictest of what each of them says holds for what any of them
+// sent. Only the owner lets a later answer count for what went before, and can undo a link made by mistake.
 
 let db: Db;
 beforeEach(() => {
@@ -18,20 +24,21 @@ beforeEach(() => {
 });
 afterEach(() => db.$client.close());
 
-const HASH = installationHash("0123456789abcdef0123456789abcdef");
+const ID = "0123456789abcdef0123456789abcdef";
+const HASH = installationHash(ID);
 
-const computer = (id: string, installation: string | null = HASH) =>
-	db
-		.insert(memoryDevice)
+const computer = (id: string, installation: string | null = HASH) => {
+	db.insert(memoryDevice)
 		.values({
 			id,
 			name: "laptop",
 			platform: "linux",
 			tokenId: `token-${id}`,
 			createdAt: 1,
-			installation,
 		})
 		.run();
+	if (installation) installed(db, id, installation);
+};
 const project = (id: string, blocked = false) =>
 	db
 		.insert(memoryProject)
@@ -56,6 +63,15 @@ const answered = (
 		})
 		.run();
 };
+const entry = (device: string, folder = "folder") =>
+	db
+		.select()
+		.from(memoryAnswer)
+		.where(
+			and(eq(memoryAnswer.deviceId, device), eq(memoryAnswer.localId, folder)),
+		)
+		.get();
+const projects = () => createProjects({ db, clock: () => 1000 });
 
 /** `old` said Yes in `p`, `again` is the same computer connected once more. */
 function reconnected(later: MemoryAnswer | null, inProject = "p2") {
@@ -110,14 +126,18 @@ describe("a computer connected again", () => {
 		expect(givenBy(db, "p", "old")).toBe("facts");
 	});
 
-	test("goes by the newest of yes, facts and no, and 'later' is none", () => {
+	test("the strictest connection counts, whoever answered last", () => {
 		reconnected("no");
 		computer("third");
-		answered("third", "p3", "later", 30);
-		expect(givenBy(db, "p", "old")).toBe("nothing");
+		answered("third", "p3", "facts", 30);
 		computer("fourth");
 		answered("fourth", "p4", "yes", 40);
-		expect(givenBy(db, "p", "old")).toBe("all");
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+		db.update(memoryAnswer)
+			.set({ answer: "yes" })
+			.where(eq(memoryAnswer.deviceId, "again"))
+			.run();
+		expect(givenBy(db, "p", "old")).toBe("facts");
 	});
 
 	test("may no longer be written from once it says No, and still may for Only facts", () => {
@@ -144,28 +164,203 @@ describe("a computer connected again", () => {
 		expect(saidByComputer(db, "p", "bare")).toBe("all");
 	});
 
-	test("that is said to be the same as another takes all of that one's ids along", () => {
+	test("that says a second id keeps what the first one linked", () => {
+		reconnected("no");
+		installed(db, "again", installationHash("e".repeat(32)));
+		computer("third", installationHash("e".repeat(32)));
+		answered("third", "p3", "yes", 30);
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+		expect(saidByComputer(db, "p3", "third")).toBe("nothing");
+	});
+});
+
+describe("the owner's link of two connections", () => {
+	const two = () => {
 		computer("a", null);
 		computer("b", null);
-		computer("c", installationHash("f".repeat(32)));
 		answered("a", "p", "yes", 10);
-		answered("c", "p3", "no", 30);
-		link(db, "a", HASH);
-		link(db, "b", HASH);
+		answered("b", "p2", "no", 20);
+	};
+	const linked = () =>
+		db.insert(memorySame).values({ deviceId: "b", asId: "a" }).run();
+
+	test("holds back what either says, and undone brings back what was", () => {
+		two();
+		linked();
+		expect(givenBy(db, "p", "a")).toBe("nothing");
+		db.delete(memorySame).run();
 		expect(givenBy(db, "p", "a")).toBe("all");
-		link(db, "c", HASH);
+	});
+
+	test("links on from there", () => {
+		two();
+		computer("c", installationHash("c".repeat(32)));
+		computer("d", installationHash("c".repeat(32)));
+		answered("c", "p3", "yes", 1, "c");
+		answered("d", "p4", "facts", 1);
+		linked();
+		db.insert(memorySame).values({ deviceId: "c", asId: "b" }).run();
+		expect(saidByComputer(db, "p3", "c")).toBe("all");
+		expect(saidByComputer(db, "p", "d")).toBe("nothing");
+	});
+});
+
+describe("the answer of now, counted for all the computer sent", () => {
+	test("is set on the earlier connections, and on nothing stricter than before", () => {
+		computer("old");
+		computer("older");
+		computer("again");
+		answered("old", "p", "no", 10);
+		answered("older", "p", null, 5, "x");
+		answered("again", "p", "yes", 20);
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+		expect(mayWriteFrom(db, "p", "old")).toBe(false);
+		projects().countNow("p", "again");
+		expect(givenBy(db, "p", "old")).toBe("all");
+		expect(mayWriteFrom(db, "p", "old")).toBe(true);
+		// no answer is rewritten, so the old connection is not made to send
+		expect(entry("old")).toMatchObject({ answer: "no", revision: 0 });
+		expect(projects().gate("old", "folder")).toMatchObject({ allowed: false });
+		expect(entry("older", "x")?.answer).toBeNull();
+	});
+
+	test("lifts what stands in another project for the same folder, and held back answers", () => {
+		reconnected("yes");
+		computer("third");
+		project("p9");
+		db.insert(memoryAnswer)
+			.values({
+				projectId: "p9",
+				deviceId: "third",
+				localId: "folder",
+				held: "facts",
+			})
+			.run();
+		expect(givenBy(db, "p", "old")).toBe("facts");
+		projects().countNow("p2", "again");
+		expect(givenBy(db, "p", "old")).toBe("all");
+		expect(entry("third")).toMatchObject({ answer: null, held: "facts" });
+	});
+
+	test("up to the answer of now: Only facts lifts a No to facts, not to all", () => {
+		reconnected("facts");
+		db.update(memoryAnswer)
+			.set({ answer: "no" })
+			.where(eq(memoryAnswer.deviceId, "old"))
+			.run();
+		projects().countNow("p2", "again");
+		expect(givenBy(db, "p", "old")).toBe("facts");
+	});
+
+	test("goes back where the link it went through is undone", () => {
+		computer("a", null);
+		computer("b", null);
+		answered("a", "p", "no", 10);
+		answered("b", "p", "yes", 20);
+		db.insert(memorySame).values({ deviceId: "b", asId: "a" }).run();
+		projects().countNow("p", "b");
+		expect(givenBy(db, "p", "a")).toBe("all");
+		db.delete(memorySame).run();
 		expect(givenBy(db, "p", "a")).toBe("nothing");
-		// a new id for one of them moves all that were linked
-		link(db, "b", installationHash("e".repeat(32)));
-		expect(
-			new Set(
-				db
-					.select()
-					.from(memoryDevice)
-					.all()
-					.map((d) => d.installation),
-			).size,
-		).toBe(1);
+		expect(entry("a")?.answer).toBe("no");
+	});
+
+	test("stays where the computer has said something since", () => {
+		computer("a", null);
+		computer("b", null);
+		answered("a", "p", "no", 10);
+		answered("b", "p", "yes", 20);
+		db.insert(memorySame).values({ deviceId: "b", asId: "a" }).run();
+		projects().countNow("p", "b");
+		projects().setAnswer("p", "a", "facts");
+		expect(givenBy(db, "p", "a")).toBe("facts");
+	});
+
+	test("a later No of the connection it was counted from counts again", () => {
+		computer("a", null);
+		computer("b", null);
+		answered("a", "p", "no", 10);
+		answered("b", "p", "yes", 20);
+		db.insert(memorySame).values({ deviceId: "b", asId: "a" }).run();
+		projects().countNow("p", "b");
+		projects().setAnswer("p", "b", "no");
 		expect(givenBy(db, "p", "a")).toBe("nothing");
+	});
+
+	test("needs an answer of now, and no block", () => {
+		reconnected(null, "p");
+		expect(() => projects().countNow("p", "again")).toThrow("has not answered");
+		expect(() => projects().countNow("p", "missing")).toThrow("no folder");
+		db.update(memoryProject).set({ blocked: true }).run();
+		expect(() => projects().countNow("p", "old")).toThrow("all computers");
+	});
+});
+
+describe("what a computer says again", () => {
+	const say = (
+		device: string,
+		answer: "no" | "facts",
+		revision = 3,
+		localId = "folder",
+	) => projects().hold(device, [{ localId, answer, revision, age: 100 }]);
+
+	test("a No holds on a new connection that has no folder yet", () => {
+		computer("old");
+		computer("again");
+		answered("old", "p", "yes", 10);
+		say("again", "no");
+		expect(entry("again")).toMatchObject({
+			projectId: "p",
+			answer: "no",
+			revision: 3,
+			decidedAt: 900,
+		});
+		expect(givenBy(db, "p", "old")).toBe("nothing");
+	});
+
+	test("Only facts holds back without letting anything leave the computer", () => {
+		computer("old");
+		computer("again");
+		answered("old", "p", "yes", 10);
+		say("again", "facts");
+		expect(entry("again")).toMatchObject({ answer: null, held: "facts" });
+		expect(givenBy(db, "p", "old")).toBe("facts");
+		expect(projects().gate("again", "folder")).toMatchObject({
+			allowed: false,
+		});
+		// the person's own newer answer on this connection takes its place
+		projects().answer("again", {
+			v: 1,
+			localId: "folder",
+			name: "garden",
+			answer: "yes",
+		});
+		expect(entry("again")).toMatchObject({ answer: "yes", held: null });
+	});
+
+	test("the stricter of the two is kept: never a looser one", () => {
+		computer("a");
+		answered("a", "p", "no", 10);
+		say("a", "facts");
+		expect(entry("a")?.answer).toBe("no");
+		db.update(memoryAnswer).set({ answer: "yes" }).run();
+		say("a", "facts");
+		expect(entry("a")).toMatchObject({ answer: "facts", revision: 3 });
+	});
+
+	test("what neod decided since counts: the computer adopts it", () => {
+		computer("a");
+		answered("a", "p", "yes", 10);
+		db.update(memoryAnswer).set({ revision: 3 }).run();
+		say("a", "no", 3);
+		expect(entry("a")?.answer).toBe("yes");
+	});
+
+	test("a folder nobody of this computer has is left alone", () => {
+		computer("a");
+		computer("other", installationHash("f".repeat(32)));
+		answered("other", "p", "yes", 10);
+		say("a", "no");
+		expect(entry("a")).toBeUndefined();
 	});
 });

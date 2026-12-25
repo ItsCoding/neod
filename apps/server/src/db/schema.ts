@@ -30,6 +30,7 @@ import { sql } from "drizzle-orm";
 import {
 	type AnySQLiteColumn,
 	blob,
+	foreignKey,
 	index,
 	integer,
 	primaryKey,
@@ -2992,8 +2993,6 @@ export const memoryDevice = sqliteTable(
 		revokedAt: integer("revoked_at"),
 		/** How many rows the computer last said still wait there. */
 		waiting: integer("waiting"),
-		/** The hash of its installation's random id (`memory/installation.ts`). */
-		installation: text("installation"),
 	},
 	(table) => [uniqueIndex("memory_device_token_unique").on(table.tokenId)],
 );
@@ -3025,6 +3024,8 @@ export const memoryAnswer = sqliteTable(
 		folder: text("folder"),
 		/** When the Yes in force began; a computer sends nothing written before it. */
 		yesAt: integer("yes_at"),
+		/** What a computer connected again holds back before it was asked here. */
+		held: text("held", { enum: ["facts"] }),
 	},
 	(table) => [
 		uniqueIndex("memory_answer_device_local_unique").on(
@@ -3032,6 +3033,57 @@ export const memoryAnswer = sqliteTable(
 			table.localId,
 		),
 		index("memory_answer_project_idx").on(table.projectId),
+	],
+);
+
+/** The hashes of the installation ids a connection has said (`memory/installation.ts`). */
+export const memoryInstallation = sqliteTable(
+	"memory_installation",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		installation: text("installation").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.deviceId, table.installation] })],
+);
+
+/** The owner's "this is the same computer as …". */
+export const memorySame = sqliteTable(
+	"memory_same",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		asId: text("as_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+	},
+	(table) => [primaryKey({ columns: [table.deviceId, table.asId] })],
+);
+
+/** The owner let the answer of `byDevice` count for what another connection's holds back. */
+export const memoryLift = sqliteTable(
+	"memory_lift",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		localId: text("local_id").notNull(),
+		byDevice: text("by_device")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		/** Up to what it counts: 1, all; 2, facts. */
+		level: integer("level").notNull(),
+		/** The revision of the answer it was said of; a later one counts again. */
+		revision: integer("revision").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.deviceId, table.localId, table.byDevice] }),
+		foreignKey({
+			columns: [table.deviceId, table.localId],
+			foreignColumns: [memoryAnswer.deviceId, memoryAnswer.localId],
+		}).onDelete("cascade"),
 	],
 );
 

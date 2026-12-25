@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { memoryAnswer, memoryDevice, memoryProject } from "../../db/schema.js";
+import { installed } from "../installation.js";
 import { makeStorage, type StorageHarness } from "../test-support.js";
 import { githubRepos } from "./repos.js";
 
@@ -60,7 +60,8 @@ describe("the repositories asked about", () => {
 		(answer) => {
 			computer("d1", "yes", 1);
 			computer("d2", answer, 2);
-			h.db.update(memoryDevice).set({ installation: "one machine" }).run();
+			installed(h.db, "d1", "one machine");
+			installed(h.db, "d2", "one machine");
 			expect(asked()).toEqual([]);
 		},
 	);
@@ -69,16 +70,8 @@ describe("the repositories asked about", () => {
 		computer("d1", "yes", 1);
 		computer("d2", "no", 2);
 		computer("d3", "yes", 1);
-		h.db
-			.update(memoryDevice)
-			.set({ installation: "one machine" })
-			.where(eq(memoryDevice.id, "d1"))
-			.run();
-		h.db
-			.update(memoryDevice)
-			.set({ installation: "one machine" })
-			.where(eq(memoryDevice.id, "d2"))
-			.run();
+		installed(h.db, "d1", "one machine");
+		installed(h.db, "d2", "one machine");
 		expect(asked()).toEqual(["p1"]);
 	});
 });
