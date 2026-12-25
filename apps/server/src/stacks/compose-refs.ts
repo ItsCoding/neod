@@ -12,7 +12,12 @@ import {
 	relative,
 	resolve,
 } from "node:path";
-import type { ComposeModel, ComposeProject, DockerDriver } from "@neo/host";
+import {
+	type ComposeModel,
+	type ComposeProject,
+	type DockerDriver,
+	isWallError,
+} from "@neo/host";
 import type { ComposeIssue } from "@neo/shared";
 import { writeFileAtomic } from "./compose-file.js";
 import { composeYaml, MAX_GROWN, MAX_YAML } from "./compose-yaml.js";
@@ -768,7 +773,9 @@ export async function variableRefIssues(
 				{ interpolate: true },
 			);
 			values = (model as unknown as Obj)["x-neod-paths"];
-		} catch {
+		} catch (error) {
+			// Compose was not let run, or not let open a file: that says nothing about the variable
+			if (isWallError(error)) throw error;
 			values = undefined;
 		}
 		bounded(out, () => {

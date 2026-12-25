@@ -26,12 +26,18 @@ export interface Api {
 				kind: "file" | "dir" | "other";
 				size: number;
 				mtimeMs: number;
+				/** A symbolic link, which is listed as `other`. */
+				isLink: boolean;
 			}[]
 		>;
 		stat: (
 			path: string,
 			options: { resolve: true },
-		) => Promise<{ realPath?: string }>;
+		) => Promise<{
+			kind?: "file" | "dir" | "other";
+			size?: number;
+			realPath?: string;
+		}>;
 		exists: (path: string) => Promise<boolean>;
 	};
 	store: {
@@ -253,12 +259,22 @@ export async function identify($: Api): Promise<Identity> {
 }
 
 export interface Project extends Identity {
+	/** Folders of it that may have become another project: nothing of them is sent until somebody answered there. */
+	parted?: string[];
 	/** The random id neod knows the folder by. */
 	localId: string;
 	/** Folders of Claude Code's transcripts that belong to it. */
 	dirs: string[];
+	/** Which folder the sessions of each of these were started in. */
+	startedIn?: Record<string, string>;
+	/** So many messages of an earlier record of its folder wait and are not sent: to be said once. */
+	left?: number;
+	/** Transcripts of other projects' sessions that went on in this one. */
+	guests?: string[];
 	answer: MemoryAnswer | null;
 	older: boolean | null;
+	/** Noted where nobody could be asked: neod is not told of the folder until someone is there. */
+	quiet?: boolean;
 	/** neod's counter of changes of the answer, as last heard. */
 	revision: number;
 	/** Answered here, not yet taken by neod. */
@@ -269,13 +285,23 @@ export interface Project extends Identity {
 	since: number;
 	/** "Only facts": neod has taken it once, and `since` is that moment. */
 	taking?: true;
+	/** neod's `yesAt` for the Yes or "Only facts" this computer goes by. */
+	yesAt?: number;
+	/** When neod was last heard about this folder, and how far this computer's clock was from neod's then. */
+	heard?: { at: number; offset: number };
 	used: number;
+	/** It was not searched wholly; and what neod was last told of that. */
+	tooLarge?: boolean;
+	toldLarge?: boolean;
+	/** Rows of it are held here, for a folder that is gone or in doubt, or a file that cannot be read; and as neod was told. */
+	waits?: boolean;
+	toldWaits?: boolean;
 	/** A Yes or "Only facts" (or older sessions) just chosen: not in effect before `until`, and what stood before it. */
 	held?: {
 		until: number;
 		before: Pick<
 			Project,
-			"answer" | "older" | "since" | "pending" | "described"
+			"answer" | "older" | "since" | "pending" | "described" | "yesAt"
 		>;
 	};
 }
@@ -298,21 +324,31 @@ export async function loadProjects($: Api): Promise<Projects> {
 	return object(await $.store.get("projects")) as Projects;
 }
 
-/** Reads, changes and writes the projects in one step, also against other sessions. */
+/** Reads, changes and writes one thing of the store in one step, also against other sessions. */
+export async function updateStored(
+	$: Api,
+	key: string,
+	change: (value: Record<string, unknown>) => void,
+): Promise<Record<string, unknown>> {
+	for (let attempt = 0; attempt < 10; attempt++) {
+		const held = await $.store.get(key, { isVersioned: true });
+		const value = object(held.value);
+		change(value);
+		const { isSet } = await $.store.set(key, value, {
+			ifVersion: held.version,
+		});
+		if (isSet) return value;
+	}
+	throw new Error("the store is busy");
+}
+
 export async function updateProjects(
 	$: Api,
 	change: (projects: Projects) => void,
 ): Promise<Projects> {
-	for (let attempt = 0; attempt < 10; attempt++) {
-		const held = await $.store.get("projects", { isVersioned: true });
-		const projects = object(held.value) as Projects;
-		change(projects);
-		const { isSet } = await $.store.set("projects", projects, {
-			ifVersion: held.version,
-		});
-		if (isSet) return projects;
-	}
-	throw new Error("the store is busy");
+	return (await updateStored($, "projects", (value) => {
+		change(value as Projects);
+	})) as Projects;
 }
 
 export function randomId(): string {
@@ -324,12 +360,22 @@ export function randomId(): string {
 
 // --------------------------------------------------------------------------------------------------------------- cursors
 
+/** Where the calls of one answer may have left the session, by the id of the answer. */
+export interface Went {
+	id: string;
+	folders: string[] | null;
+}
+
 export interface Cursor {
 	/** Bytes of the file that are dealt with: confirmed by neod, or nothing to send. */
 	at: number;
 	/** The bytes just before `at`, to notice a file that was written anew. */
 	tail: string;
 	title?: string;
+	/** The last answer with calls in it, and the folders they may have left the session in; null: nobody can say. */
+	went?: Went;
+	/** Folders outside the project this conversation reached: what their files of secrets hold is cut too. Paths only. */
+	near?: string[];
 }
 
 export const cursorKey = (localId: string, path: string) =>

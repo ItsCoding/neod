@@ -60,7 +60,12 @@ import type { DumpTransport } from "../dumps/transport.js";
 import { ItemStore, ownScheduleOf } from "../items/store.js";
 import { BackupNotes } from "../notes.js";
 import type { SubjectKind } from "../scheduler.js";
-import { copyRoomProblem, type SpaceDeps } from "../space.js";
+import {
+	copyRoomProblem,
+	roomProblem,
+	type SpaceDeps,
+	snapshotBytes,
+} from "../space.js";
 import { lastPlanned, nextPlanned, zonedParts } from "../time.js";
 import { SNAPSHOT_ID, type VmResticPort, vmTag } from "../vm-restic.js";
 import { type BindEnv, bindProblem, checkBind, storedBinds } from "./binds.js";
@@ -135,6 +140,8 @@ interface StackVolumes {
 }
 /** How long the expected parts of a stack are trusted before they are worked out again (a volume can go without any change of the stack). */
 const PARTS_TTL_MS = 60_000;
+/** Where Docker keeps volumes on this computer (a volume that is not on the NAS). */
+const DOCKER_ROOT = "/var/lib/docker";
 
 /** One thing of a stack that an auto-update's safety copy can cover. */
 export interface StackMount {
@@ -1853,11 +1860,33 @@ export class DockerBackupService {
 					copyName = copyVolumeName(row.name, plan.place, plan.from, stamp);
 			} else {
 				const volume = live.find((v) => v.name === name);
-				if (volume?.nfs)
-					throw new NeoError(
-						"INVALID",
-						"A volume on the NAS is not in the backups",
+				// one that moved to the NAS since: a backup from before holds it, and a copy of that touches nothing on the NAS
+				if (volume?.nfs) {
+					const held = (await this.snapshotsWithTag(stackTag(row.name)))
+						.find(
+							(s) =>
+								s.id === input.snapshotId ||
+								(input.snapshotId.length >= 8 &&
+									s.id.startsWith(input.snapshotId)),
+						)
+						?.tags.includes(`volume:${name}`);
+					if (!held)
+						throw new NeoError(
+							"INVALID",
+							"A volume on the NAS is not in the backups",
+						);
+					if (input.target === "in-place")
+						throw new NeoError(
+							"INVALID",
+							`The volume ${name} is on the NAS now; restore it as a copy`,
+						);
+					await this.assertNasVolumes(
+						row.name,
+						input.snapshotId,
+						[name],
+						"copy",
 					);
+				}
 				if (input.target === "in-place" && !volume)
 					throw new NeoError(
 						"NOT_FOUND",
@@ -2094,6 +2123,40 @@ export class DockerBackupService {
 			destDir,
 		);
 		if (problem) throw new NeoError("INVALID", problem);
+	}
+
+	/**
+	 * The volumes of a backup that are on the NAS now: nothing of them goes back in place, and their copies are written to this
+	 * computer's Docker disk, which must take them (and `alongside`, what else the restore writes here) beside the reserve. Asked
+	 * before the first step of a restore.
+	 */
+	async assertNasVolumes(
+		stack: string,
+		snapshotId: string,
+		names: readonly string[],
+		target: "copy" | "in-place",
+		alongside: readonly string[] = [],
+	): Promise<void> {
+		const live = await this.d.volumes();
+		const nas = names.filter((name) =>
+			live.some((v) => v.stack === stack && v.name === name && v.nfs),
+		);
+		if (nas.length === 0) return;
+		if (target === "in-place")
+			throw new NeoError(
+				"INVALID",
+				`The volume ${nas[0]} is on the NAS now. Restore it as a copy. The other parts can be restored one by one.`,
+			);
+		const bytes = await snapshotBytes(await this.resticSetup(), snapshotId, [
+			...nas.map((name) => `/data/${name}`),
+			...alongside,
+		]);
+		const problem = await roomProblem(this.spaceDeps(), DOCKER_ROOT, bytes);
+		if (problem)
+			throw new NeoError(
+				"INVALID",
+				`${problem}. The copy of a volume that is on the NAS now is written to this computer's disk; make room, or restore less of it`,
+			);
 	}
 
 	/** `check` of the repository now (the weekly run also prunes). */

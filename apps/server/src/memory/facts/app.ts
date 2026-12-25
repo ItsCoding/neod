@@ -5,6 +5,7 @@ import {
 	type MemoryFact,
 	type MemoryFactKind,
 	type MemoryFactState,
+	memoryFactTold,
 	NeoError,
 } from "@neo/shared";
 import { eq, inArray, max } from "drizzle-orm";
@@ -30,7 +31,7 @@ import type { Facts } from "./store.js";
 // What the screens of the panel ask about facts and drawing. It adds what only the screens need (why the owner should look
 // at a fact, what conversation it comes from) and keeps the rest to the store and the queue.
 
-/** How sure, as the screens say it. "seen" is a guess with a sentence it comes from. */
+/** How sure, as the screens say it: the fact's level, with what the owner wrote counted as said. */
 export type HowSure = "said" | "seen" | "guess";
 
 export type FactRow = MemoryFact & {
@@ -90,9 +91,37 @@ export interface ProjectDrawView {
 	lastAt: number | null;
 }
 
-/** Words a note uses to give a permission. A fact never gives one; the owner is asked to look. */
-const PERMISSION =
-	/\b(without (asking|confirmation|approval)|no need to ask|(don'?t|never|not) (need to )?ask|always allow(ed)?|is allowed to|may always|has permission|auto-?approved?|skip (the )?(permission|confirmation)s?|ohne (nachzufragen|nachfragen|rückfrage|zu fragen)|darf (immer|ohne)|ist erlaubt|nicht mehr (nach)?fragen)\b/i;
+const ASKING = "(?:confirmation|approval|permission)";
+/**
+ * Words a note uses to give a permission, English and German, each with its forms. A fact never gives one; the owner is asked
+ * to look. Asking once too often costs a look, asking too rarely lets a planted permission pass as knowledge.
+ */
+const PERMISSION = new RegExp(
+	`(?<![\\p{L}\\p{N}])(?:${[
+		`without (?:first |ever |being )?(?:asking|asked|confirmation|confirming|approval|permission|checking)`,
+		`no need to (?:ask|confirm|check)`,
+		`no ${ASKING} (?:is )?(?:needed|required|necessary)`,
+		`(?:needs?|requires?) no ${ASKING}`,
+		`(?:(?:do|does|did)(?:n't| not)) (?:need|require)s? (?:a |any |my |the owner's )?${ASKING}`,
+		`(?:don't|doesn't|do not|does not|never|not|no longer) (?:need(?:s)? to |have to |has to )?(?:ask|confirm)(?:s|ing)?`,
+		`always (?:allow|permit|approve)(?:s|ed|ted)?`,
+		`(?:is|are) (?:always |now )?(?:allowed|permitted|free|authori[sz]ed) to`,
+		`(?:may|can|might) always`,
+		`(?:has|have) (?:standing |blanket |my |the owner's )?${ASKING}`,
+		`(?:standing|blanket) ${ASKING}`,
+		`(?:auto|pre)[- ]?approv(?:e|es|ed|al|als)`,
+		`skip(?:s|ped|ping)? (?:the |any )?${ASKING}s?`,
+		`ohne (?:nachzufragen|nachfragen?|rückfragen?|zu fragen|bestätigung|erlaubnis|genehmigung|freigabe)`,
+		`(?:darf|dürfen) (?:immer|ohne|jederzeit)`,
+		`(?:ist|sind) (?:immer |jederzeit )?erlaubt`,
+		`erlaubt (?:immer|jederzeit)`,
+		`(?:nicht|nie) (?:mehr )?(?:nach)?(?:zu)?fragen`,
+		`(?:keine|keiner) (?:bestätigung|erlaubnis|rückfrage|genehmigung|freigabe)`,
+	].join("|")})(?![\\p{L}\\p{N}])`,
+	"iu",
+);
+const givesPermission = (text: string): boolean =>
+	PERMISSION.test(text.replaceAll("’", "'"));
 
 export interface FactsAppDeps {
 	db: Db;
@@ -134,9 +163,9 @@ export function createFactsApp(deps: FactsAppDeps) {
 		const against = fact.contradicts
 			? facts.get(fact.contradicts)?.fact
 			: undefined;
-		if (against?.state === "current" && against.level !== "guess")
+		if (against?.state === "current" && memoryFactTold(against.level))
 			return "contradicts";
-		return fact.level === "guess" && PERMISSION.test(fact.text)
+		return !memoryFactTold(fact.level) && givesPermission(fact.text)
 			? "permission"
 			: null;
 	}
@@ -162,9 +191,8 @@ export function createFactsApp(deps: FactsAppDeps) {
 		const matches = (fact: MemoryFact) =>
 			(filter.how === undefined ||
 				(filter.how === "said"
-					? fact.level !== "guess"
-					: fact.level === "guess" &&
-						(filter.how === "seen") === (fact.quote !== null))) &&
+					? memoryFactTold(fact.level)
+					: fact.level === filter.how)) &&
 			(!filter.doubt || doubtOf(fact) !== null);
 		const found: MemoryFact[] = [];
 		let cursor: string | undefined;

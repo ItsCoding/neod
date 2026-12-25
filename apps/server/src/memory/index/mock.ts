@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Embedder } from "./embed.js";
+import type { StoreKind } from "./store.js";
 import { plainStore } from "./store-memory.js";
 import { inProcessTransport, type Transport } from "./transport.js";
 import { createWorker } from "./worker.js";
@@ -25,11 +26,15 @@ const fakeEmbedder: Embedder = {
 	async close() {},
 };
 
-export function inProcessIndex(dir: string, clock: () => number): Transport {
+export function inProcessIndex(
+	dir: string,
+	clock: () => number,
+	store: StoreKind = plainStore,
+): Transport {
 	return inProcessTransport(() =>
 		createWorker({
 			dir,
-			store: plainStore,
+			store,
 			embedder: async () => fakeEmbedder,
 			clock,
 		}),

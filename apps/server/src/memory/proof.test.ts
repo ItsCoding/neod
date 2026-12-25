@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { chmod, cp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,13 +19,20 @@ import {
 	startMemoryApp,
 } from "../../test/memory-app.js";
 import { createStore } from "../assistant/store.js";
-import { memoryFact, memorySession, sealedSecret } from "../db/schema.js";
+import {
+	memoryFact,
+	memorySession,
+	sealedSecret,
+	setting,
+} from "../db/schema.js";
 import { SecretStore } from "../secrets/store.js";
+import type { NasStorage } from "../stacks/nas.js";
 import { createPending } from "./draw/pending.js";
 import { createFacts } from "./facts/store.js";
+import { engine, engineBuilt } from "./index/engine.js";
 import { createFactKeys } from "./keys.js";
 import { memoryDirs } from "./location.js";
-import { bytesBelow, filesBelow } from "./test-support.js";
+import { bytesBelow, fakeNas, filesBelow } from "./test-support.js";
 
 // THE PROOF: what is deleted is nowhere any more. Marker texts go in through the real receiving route, the owner deletes
 // through the app's calls, and then every table of the database file, the file's bytes (free pages and write-ahead log),
@@ -60,17 +67,33 @@ let dir: string;
 let dbPath: string;
 let logs: string[];
 let app: MemoryApp;
-const dataKey = randomBytes(32);
+/** The share the conversations can be moved to; it is used once a test sets it up. */
+let nas: ReturnType<typeof fakeNas>;
+let dataKey: Buffer;
+
+/** neod over this test's database and folders; a second call is a restart. */
+const boot = () =>
+	startMemoryApp(join(dir, "memory"), {
+		dbPath,
+		logs,
+		appDeps: {
+			dataKey,
+			services: { nasStorage: nas as unknown as NasStorage },
+			// with the search database of a real host, so that the proof is about its files
+			memory: {
+				dir: join(dir, "memory"),
+				...(engineBuilt ? { store: engine } : {}),
+			},
+		},
+	});
 
 beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "neo-memory-proof-"));
 	dbPath = join(dir, "neo.db");
 	logs = [];
-	app = await startMemoryApp(join(dir, "memory"), {
-		dbPath,
-		logs,
-		appDeps: { dataKey },
-	});
+	nas = fakeNas(join(dir, "nas"));
+	dataKey = randomBytes(32);
+	app = await boot();
 });
 afterEach(async () => {
 	await app.h.close();
@@ -117,18 +140,24 @@ function places(extra: Place[] = []): Place[] {
 			name: `the file names of the ${kind} folder`,
 			read: async () => (await filesBelow(path)).join("\n"),
 		})),
+		{ name: "the NAS", read: () => bytesBelow(join(dir, "nas")) },
+		{
+			name: "the file names on the NAS",
+			read: async () => (await filesBelow(join(dir, "nas"))).join("\n"),
+		},
 		{ name: "the logs", read: async () => logs.join("\n") },
 		...extra,
 	];
 }
 
-/** "<marker> in <place>" for every one that is found. */
+/** "<marker> in <place>" for every one that is found, in any way of writing it: a word index holds lower case. */
 async function found(markers: Record<string, string>, extra: Place[] = []) {
 	const hits: string[] = [];
 	for (const place of places(extra)) {
-		const content = await place.read();
+		const content = (await place.read()).toString("latin1").toLowerCase();
 		for (const [what, marker] of Object.entries(markers))
-			if (content.includes(marker)) hits.push(`${what} in ${place.name}`);
+			if (content.includes(marker.toLowerCase()))
+				hits.push(`${what} in ${place.name}`);
 	}
 	return hits;
 }
@@ -505,5 +534,100 @@ test("a computer's deletion keeps what was asked for, without its link and its q
 	for (const fact of before)
 		if (!left.some((f) => f.id === fact.id))
 			expect(database.includes(fact.sealed)).toBe(false);
-	expect(await found(DRAWN)).toEqual([]);
+	// the two that stay are searched, so the index may hold their text, and nothing else holds any of it
+	expect(
+		(await found(DRAWN)).filter(
+			(hit) => !/^(command|own) in the index folder$/.test(hit),
+		),
+	).toEqual([]);
 }, 60_000);
+
+/** neod's neo share, as Storage notes it. */
+function setUpShare() {
+	const value = {
+		v: 1,
+		neoShare: "nas1",
+		homeShare: null,
+		labels: {},
+		boxFolders: { local: "box1" },
+	};
+	app.h.db
+		.insert(setting)
+		.values({ key: "storage.layout", value, updatedAt: 1 })
+		.run();
+}
+
+async function moveTo(to: "disk" | "nas") {
+	await app.run("memory.storage.move", { to });
+	await expect
+		.poll(async () => {
+			const { move, settings } =
+				await app.get<MemoryStorage>("memory.storage.get");
+			return move === null && settings.location === to;
+		})
+		.toBe(true);
+}
+
+/**
+ * A move back to neod's disk that could copy everything and remove nothing: the old files stay on the share, and neod
+ * keeps the share noted as a place it still has to clean.
+ */
+async function moveBackLeavingCopies(share: string) {
+	const folders = (await readdir(share, { withFileTypes: true })).filter(
+		(entry) => entry.isDirectory(),
+	);
+	const writable = (mode: number) =>
+		Promise.all(folders.map((f) => chmod(join(share, f.name), mode)));
+	await writable(0o500);
+	await moveTo("disk");
+	await writable(0o700);
+}
+
+test.each([
+	["on the share", async (_share: string) => {}],
+	["left behind on the share by a move", moveBackLeavingCopies],
+])(
+	"deleted while the NAS is away, conversations %s: neod restarts and nothing of them is left there",
+	async (_, arrange) => {
+		const { project, kept } = await send();
+		setUpShare();
+		await moveTo("nas");
+		const share = join(dir, "nas", "nas1", "box1", "memory");
+		const of = async (id: string) =>
+			(await filesBelow(share)).filter((f) => f.startsWith(id));
+		expect(await of(project)).toHaveLength(2);
+		// what a copy cut off and a copy that met something else leave beside a file
+		const [first = "", second = ""] = await of(project);
+		await cp(join(share, first), join(share, `${first}.part`));
+		await writeFile(
+			join(share, `${second}.kept`),
+			await readFile(join(share, second)),
+		);
+		await arrange(share);
+		expect(await of(project)).toHaveLength(4);
+
+		nas.state.gone = true;
+		await app.confirm();
+		await app.run("memory.storage.delete", { by: "project", project });
+		expect(await found(CONTENT)).toEqual([]);
+		expect(sealedKey(project)).toBeUndefined();
+		// the share was away: they are still there, sealed with a key that is gone
+		expect(await of(project)).toHaveLength(4);
+
+		await app.h.close();
+		nas.state.gone = false;
+		app = await boot();
+		await expect.poll(() => of(project), { timeout: 10_000 }).toEqual([]);
+		// what was not deleted has its file where the conversations are now
+		expect(
+			[...(await of(kept)), ...(await filesBelow(join(dir, "memory")))].filter(
+				(f) => f.startsWith(kept) && f.endsWith(".mem"),
+			),
+		).not.toEqual([]);
+
+		await app.confirm();
+		await app.run("memory.projects.forget", { project });
+		expect(await found({ ...CONTENT, ...NAMES })).toEqual([]);
+	},
+	60_000,
+);

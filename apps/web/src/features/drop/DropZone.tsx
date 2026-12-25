@@ -245,7 +245,8 @@ export function DropZone({
 
 	const addText = async () => {
 		if (text.trim() === "" || busy) return;
-		await onText(text);
+		// false: it was not taken (the caller said why), and what was typed stays
+		if ((await onText(text)) === false) return;
 		setText("");
 		setWriting(false);
 	};

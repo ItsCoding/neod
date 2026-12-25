@@ -134,6 +134,8 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 					answer: request.answer,
 					older: request.older ?? null,
 					revision: 1,
+					now: 1,
+					...(request.answer === "yes" ? { yesAt: 1 } : {}),
 				});
 			const reply =
 				path === "hello"
@@ -145,6 +147,7 @@ function setup(on: any, choice: string, dataRules: string[] | undefined = []) {
 										answer: null,
 										older: null,
 										revision: 0,
+										now: 1,
 									},
 							),
 						}
@@ -234,9 +237,10 @@ test(
 		await $.session.start(start);
 		await clock.settle();
 		await clock.advance(70_000);
-		const first = await $.prompt.submit({ text: "hello", wait: false });
+		const typed = { wait: false, origin: { kind: "composer" as const } };
+		const first = await $.prompt.submit({ ...typed, text: "hello" });
 		expect(first.context).toContain(SUMMARY);
-		const second = await $.prompt.submit({ text: "again", wait: false });
+		const second = await $.prompt.submit({ ...typed, text: "again" });
 		expect((second.context ?? []).includes(SUMMARY)).toBe(false);
 		const found = await $.tool.call({
 			tool: "mcp__neo__memory_search",
@@ -244,7 +248,12 @@ test(
 		});
 		expect(found.result).toBe("FOUND");
 		// a plugin's run is not the owner typing
-		const run = await $.command.run({ command: "neo-remember", args: "x" });
+		const run = await $.command.run({
+			command: "neo-remember",
+			args: "x",
+			origin: { kind: "sdk" },
+			presentation: { isFullscreen: false, columns: 80 },
+		});
 		expect(run.text).toContain("only when you type it here");
 		expect(sent.map((s) => s.path)).not.toContain("remember");
 	},

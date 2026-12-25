@@ -1,9 +1,11 @@
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import { fromSqlite } from "./sqlite-errors.js";
 import type { PieceKey } from "./store.js";
 
-// What an index has taken in, beside its database: ids and numbers only, never a word of a conversation.
+// What an index has taken in, beside its database: ids and numbers only, never a word of a conversation. It is the
+// index's own notes, not the search database, and stays when that changes.
 
 export interface Progress {
 	/** The number of the last row of the session that is in the index; 0 for none. */
@@ -47,13 +49,30 @@ export function openProgress(dir: string): Progress {
 	const file = join(dir, "progress.db");
 	// made before SQLite opens it, so that it and its journal are the owner's alone
 	closeSync(openSync(file, "a", 0o600));
-	const db = new Database(file);
+	let db: Database.Database | undefined;
 	try {
-		return progressIn(db);
+		db = new Database(file);
+		return translated(progressIn(db));
 	} catch (error) {
-		db.close();
-		throw error;
+		db?.close();
+		throw fromSqlite(error);
 	}
+}
+
+/** The errors of its methods as the worker knows them. */
+function translated(progress: Progress): Progress {
+	return Object.fromEntries(
+		Object.entries(progress).map(([name, method]) => [
+			name,
+			(...args: unknown[]) => {
+				try {
+					return (method as (...all: unknown[]) => unknown)(...args);
+				} catch (error) {
+					throw fromSqlite(error);
+				}
+			},
+		]),
+	) as unknown as Progress;
 }
 
 function progressIn(db: Database.Database): Progress {

@@ -1,9 +1,8 @@
 // What a session is told at its start: the notes neod built of this project, handed to the model beside the first prompt. It
 // is content of the conversation, never part of the system prompt, and it is not sent back to neod.
 
-import { post, type Runtime } from "./send.js";
+import { approvedFolder, post, type Runtime } from "./send.js";
 import type { Api } from "./state.js";
-import { approvedFolder } from "./tools.js";
 
 /** How long the first prompt waits for it. */
 const WAIT_MS = 2_000;

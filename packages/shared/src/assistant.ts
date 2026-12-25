@@ -148,6 +148,8 @@ export const MemoryEntry = z.object({
 	sourceTitle: z.string().nullable(),
 	/** True when the owner wrote the entry; the Assistant may not forget it (spec 9). */
 	manual: z.boolean(),
+	/** With Memory on: the fact behind the entry, to open it there. */
+	fact: z.string().min(1).optional(),
 });
 export type MemoryEntry = z.infer<typeof MemoryEntry>;
 

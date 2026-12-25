@@ -32,6 +32,7 @@ import {
 	helperOfJob,
 	type LeftoverNotes,
 	leftoverNotes,
+	undoNeeds,
 	vmOfJob,
 	whileAway,
 } from "./on-box.js";
@@ -235,6 +236,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 		],
 		target: (p) => p.name,
 		boxes: (p) => boxesOf(p),
+		// a stopped creation deletes what it made through libvirt, after the helper has copied UEFI and TPM files aside
+		stopAfter: (p) => undoNeeds(p),
 		// It converts and decompresses images from the library: no network.
 		offline: true,
 		// A cancel waits for the undo; a volume that libvirt is still building is waited for (see `deleteVolumeWhenFree`).

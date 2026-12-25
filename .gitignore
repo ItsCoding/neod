@@ -32,3 +32,4 @@ tests/support/**/*.js
 tests/support/**/*.js.map
 tests/support/**/*.d.ts
 tests/support/**/*.d.ts.map
+apps/server/native/

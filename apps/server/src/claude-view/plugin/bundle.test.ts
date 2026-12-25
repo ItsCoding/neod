@@ -61,9 +61,9 @@ describe("the embedded bundle", () => {
 			"1.3.5":
 				"8685988f691f65e3006186062a458a6f180f6ea00e7693f064f8c63eaa9173cf",
 			"1.4.0":
-				"35cbcc99fbc89922d55f96e126abbe063566a2edd944146d8b9f6a7f11096164",
+				"b9953deb418811a4f73028910612e268aeba623403b5cc9f2862cab3db759975",
 			"1.5.0":
-				"16c74c045aa6ab13000d0228b928b46d2f39ddfaa1bab3b14e9213a91af1f49c",
+				"90a22566e36de5508b89a22472cff0203f054c24ef7c9fee71f81c829987ed76",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -81,13 +81,20 @@ describe("the embedded bundle", () => {
 			["neo/hooks/neo-approve.sh", 0o755],
 			["neo/hooks/register.ts", 0o644],
 			["neo/hooks/memory/ask.ts", 0o644],
+			["neo/hooks/memory/folders.ts", 0o644],
+			["neo/hooks/memory/gate.ts", 0o644],
 			["neo/hooks/memory/memory.ts", 0o644],
-			["neo/hooks/memory/memory-paths.ts", 0o644],
+			["neo/hooks/memory/memory-code.ts", 0o644],
+			["neo/hooks/memory/memory-outputs.ts", 0o644],
 			["neo/hooks/memory/memory-quote.ts", 0o644],
+			["neo/hooks/memory/memory-reach.ts", 0o644],
 			["neo/hooks/memory/memory-rows.ts", 0o644],
 			["neo/hooks/memory/memory-secrets.ts", 0o644],
+			["neo/hooks/memory/memory-shell.ts", 0o644],
 			["neo/hooks/memory/memory-tools.ts", 0o644],
+			["neo/hooks/memory/memory-values.ts", 0o644],
 			["neo/hooks/memory/rows.ts", 0o644],
+			["neo/hooks/memory/scan.ts", 0o644],
 			["neo/hooks/memory/send.ts", 0o644],
 			["neo/hooks/memory/state.ts", 0o644],
 			["neo/hooks/memory/summary.ts", 0o644],
@@ -139,6 +146,14 @@ describe("the embedded bundle", () => {
 					join(folder, `${target}.ts`),
 				);
 		}
+	});
+
+	it("names every environment variable as it is, or Claude Code does not load the mod", () => {
+		const calls = BUNDLE.files
+			.filter((f) => f.path.endsWith(".ts"))
+			.flatMap(({ content }) => content.match(/\$\.env\.\w+\([^,)]*/g) ?? []);
+		expect(calls.length).toBeGreaterThan(3);
+		for (const call of calls) expect(call).toMatch(/^\$\.env\.\w+\("\w+"$/);
 	});
 
 	it("is version 1.5.0 and carries the mod from its one source, the hooks beside the module", () => {

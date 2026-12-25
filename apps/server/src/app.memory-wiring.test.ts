@@ -214,6 +214,7 @@ describe("Memory in the app", () => {
 				v: 1,
 				localId,
 				session: "claude-1",
+				yesAt: answered.json().yesAt,
 				rows: [{ uuid: "u1", at: 1, kind: "message", text: "hello" }],
 			},
 			token,

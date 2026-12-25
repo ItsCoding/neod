@@ -140,6 +140,20 @@ describe("with Memory on", () => {
 		memory = start();
 	});
 
+	test("each row of the pane names its fact, to open it in Memory", () => {
+		memory = start();
+		const { entry } = memory.notes.add({
+			text: "The hose is green",
+			manual: true,
+		});
+		const fact = facts()[0]?.id;
+		expect(entry.fact).toBe(fact);
+		expect(memory.notes.list().map((e) => e.fact)).toEqual([fact]);
+		expect(memory.notes.update(entry.id, "The hose is red").fact).toBe(
+			memory.notes.list()[0]?.fact,
+		);
+	});
+
 	test("add, edit, delete and forget are the same in the table and in the facts", () => {
 		h.db
 			.insert(assistantChat)

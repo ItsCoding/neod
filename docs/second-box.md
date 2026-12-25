@@ -132,6 +132,14 @@ Its sessions run in tmux in the machine, and the pasted files go the same way.
   reach its box.
 - **A machine that moves** keeps its access: it follows the machine's UUID.
 
+### Files of machines on the second box
+
+The group "Machines" of the Files app lists the machines of both boxes, each with its box's chip and colour. Their files work
+as on the first box once terminal access is set up: neod signs in directly at the machine's own LAN address, not through the
+second box, and writes nothing on the second box itself. A machine with a network card that is not on the LAN bridge stays at
+"Set up access once". While a box is away its machines are shown as they were last known; one that ran at a known address is
+still tried, and its disks are shown again when the box is back. The second box's own folders cannot be browsed.
+
 ## Removing a box
 
 Remove deletes the panel's key on the box and the pin the panel kept for it. Nothing on the box is stopped, and the box can be
@@ -205,6 +213,8 @@ on box-2 is not answering yet." (with your box's name). A box without Docker by 
   `/etc/docker/daemon.json` where they are missing and then restarts Docker: without `live-restore` your containers stop, and
   only those with the restart policy `always` or `unless-stopped` come back by themselves. Its firewall also keeps your
   containers off your LAN and tailnet (DNS stays open), even when `daemon.json` did not change.
+- **What Compose can open** there is limited as on the first box ([stack-files.md](stack-files.md#what-compose-can-open)). Home
+  on the first box does not say when the second one cannot do it: the deploy log and `verify.sh` on that box do.
 - **Removing neod** from the second box keeps Docker, its containers and volumes, and what is in `/srv/stacks`.
 
 ### Using it from the first box
@@ -514,8 +524,8 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
   Choose **Go back** again in Machines, or, while the copy is still there, keep it with **Settle this move**, "Keep it on (box)".
   That also works while the box is away, and does not call it gone for good. Once neod has begun to delete the copy, or did not find
   it any more, "Keep it" is not offered: the machine may be on neither box. Home says so until a box has it again, also while a box is
-  away and after a restart. **Go back** brings the original back when both boxes answer. It also deletes what is left of the copy's
-  disks: Home and the dialog name them and say when they were written since the move, and "Settle this move" keeps them. The same
+  away and after a restart. **Go back** brings the original back when both boxes answer and all of the original's disks are still
+  there. It also deletes what is left of the copy's disks: Home and the dialog name them and say when they were written since the move, and "Settle this move" keeps them. The same
   notice comes when you deleted the moved machine yourself and its original is still kept. After a restart of neod in the middle, neod
   goes on only when both boxes answer, the copy is off, and its disks are as they were when neod had shut it down; otherwise it
   asks in the same way. When it goes on, the original stays switched off: Home says so when it ran before the move, and where the UEFI and

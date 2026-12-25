@@ -51,7 +51,7 @@ function takeTurns<H extends Ranked>(ranked: H[]): H[] {
 export function joinHits<H extends Ranked>(
 	meaning: H[][],
 	words: H[],
-	{ balance = true, k = 60, most = 200 } = {},
+	{ balance = false, k = 60, most = 200 } = {},
 ): H[] {
 	const joined = new Map<string, H>();
 	const rankings = [

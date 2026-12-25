@@ -166,9 +166,11 @@ describe("the words of each choice", () => {
 		expect(text).not.toContain("before-restore");
 		// every part of a backup of neo except its configuration file (kept to compare, never put in place) is listed
 		for (const part of NEO_SELF_CONTENTS.included.filter(
-			(c) => c.id !== "config",
+			(c) => c.id !== "config" && c.id !== "memory",
 		))
 			expect(text.toLowerCase()).toContain(part.label.toLowerCase());
+		// Memory's conversations are not replaced: only what is missing comes back
+		expect(text).toContain("only what is missing is put back");
 		expect(text).toContain("configuration");
 		expect(text).toContain("stacks that are running are stopped");
 		expect(inPlaceWarning(neo, "today").text).toContain(NEO_KEPT_ASIDE);
@@ -570,6 +572,90 @@ describe("choosing another backup", () => {
 			/>,
 		);
 		await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
-		expect(patches).toEqual([{ pointId: "older", what: { kind: "whole" } }]);
+		expect(patches).toEqual([
+			{ pointId: "older", what: { kind: "whole" }, mode: "copy", confirm: "" },
+		]);
 	});
+
+	it.each([
+		[
+			"project folder",
+			{ kind: "project-dir" as const },
+			{ projectDir: true },
+			{ projectDir: false },
+		],
+		[
+			"bind mount",
+			{ kind: "bind" as const, key: "media-0a1b2c3d" },
+			{ binds: ["media-0a1b2c3d"] },
+			{},
+		],
+	])(
+		"starts at the whole again when the older backup has no %s that was picked",
+		async (_part, what, held, older) => {
+			const user = userEvent.setup();
+			const patches: Partial<RestoreDraft>[] = [];
+			render(
+				<BackupStep
+					item={stack}
+					// a name typed to replace this one part must not stand for replacing the whole stack
+					draft={{
+						...initialDraft(stack, { pointId: "newer" }),
+						what,
+						mode: "in-place",
+						confirm: "immich",
+					}}
+					update={(p) => patches.push(p)}
+					ctx={ctxOf({
+						points: [
+							point({ pointId: "newer", at: 2_000_000, ...held }),
+							point({ pointId: "older", at: 1_000_000, ...older }),
+						],
+					})}
+				/>,
+			);
+			await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
+			expect(patches).toEqual([
+				{
+					pointId: "older",
+					what: { kind: "whole" },
+					mode: "copy",
+					confirm: "",
+				},
+			]);
+		},
+	);
+
+	it.each([
+		[
+			"lacks it",
+			["cache"],
+			{ pointId: "older", what: { kind: "whole" }, mode: "copy", confirm: "" },
+		],
+		["holds it too", ["pgdata"], { pointId: "older" }],
+	])(
+		"keeps a named volume that was picked only while the backup holds it: the older one %s",
+		async (_case, volumes, patch) => {
+			const user = userEvent.setup();
+			const patches: Partial<RestoreDraft>[] = [];
+			render(
+				<BackupStep
+					item={stack}
+					draft={{
+						...initialDraft(stack, { pointId: "newer" }),
+						what: { kind: "volume", name: "pgdata" },
+					}}
+					update={(p) => patches.push(p)}
+					ctx={ctxOf({
+						points: [
+							point({ pointId: "newer", at: 2_000_000, volumes: ["pgdata"] }),
+							point({ pointId: "older", at: 1_000_000, volumes }),
+						],
+					})}
+				/>,
+			);
+			await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
+			expect(patches).toEqual([patch]);
+		},
+	);
 });

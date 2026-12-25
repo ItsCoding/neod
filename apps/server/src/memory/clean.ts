@@ -1,5 +1,6 @@
 import { setImmediate as breathe } from "node:timers/promises";
 import {
+	blankAssignments,
 	isSecretFile,
 	MEMORY_FILE_MAX,
 	MEMORY_FOLDER_MAX,
@@ -7,8 +8,11 @@ import {
 	MEMORY_TEXT_MAX,
 	MEMORY_TITLE_MAX,
 	type MemoryRow,
-	namesSecretFile,
+	printsEnvironment,
+	programName,
 	removeSecrets,
+	touchesSecretFile,
+	withoutSecretOutputs,
 } from "@neo/shared";
 
 // The second pass over everything a computer sends (the first ran there). Only what comes out of here is stored; what went
@@ -26,10 +30,15 @@ function clip(text: string, max: number): string {
 	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
 }
 
+/** What a secret file holds, shown by whatever brought it, then the secrets known by shape and name. */
+const scrub = (text: string) => removeSecrets(withoutSecretOutputs(text)).text;
+
+/** Names, folders and file paths hold no file's content: shapes and labels only. */
 const clean = (text: string, max: number) =>
 	clip(removeSecrets(text).text, max);
 
-export const cleanTitle = (title: string) => clean(title, MEMORY_TITLE_MAX);
+export const cleanTitle = (title: string) =>
+	clip(scrub(title), MEMORY_TITLE_MAX);
 export const cleanName = (name: string) => clean(name, MEMORY_NAME_MAX);
 export const cleanFolder = (folder: string) => clean(folder, MEMORY_FOLDER_MAX);
 
@@ -38,20 +47,31 @@ export function cleanRow(row: MemoryRow, now: number): MemoryRow {
 	const { uuid, at, kind, file, lane } = row;
 	let { text, output } = row;
 	const secretFile = file !== undefined && isSecretFile(file);
-	// a read is a name and a target, never a content
-	if (kind === "read") text = secretFile ? "" : clip(text, MEMORY_FILE_MAX);
+	// a read is a name and a target, never a content; of a search in a secret file the names only
+	if (kind === "read")
+		text =
+			secretFile || (/\s/.test(text) && touchesSecretFile(text))
+				? ""
+				: clip(text, MEMORY_FILE_MAX);
 	if (kind === "change" && secretFile) {
 		text = SECRET_FILE;
 		output = undefined;
 	}
 	// decided here, not by the computer: it may not have dropped the output, or not said that it did
+	const named = kind === "command" && touchesSecretFile(text);
 	const leftOut =
 		kind === "command" &&
-		(row.outputLeftOut === true || secretFile || namesSecretFile(text));
+		(row.outputLeftOut === true ||
+			secretFile ||
+			named ||
+			printsEnvironment(text));
 	if (leftOut) output = undefined;
-	const cleaned = removeSecrets(text).text;
+	// a command that does more with a secret file than read it (a pure read comes as a read): its program's name only
+	if (named) text = programName(text);
+	const cleaned = kind === "read" ? removeSecrets(text).text : scrub(text);
+	// the net for values that no file on the computer holds any more
 	const cleanedOutput =
-		output === undefined ? undefined : removeSecrets(output).text;
+		output === undefined ? undefined : blankAssignments(scrub(output));
 	const cut =
 		row.cut === true ||
 		cleaned.length > MEMORY_TEXT_MAX ||

@@ -81,12 +81,16 @@ export function DumpRestoreSheet({
 	const { job } = useWatchJob(jobId, { invalidate: [BACKUPS_KEY] });
 
 	const withDump = pointsWithDump(points.data ?? [], service);
-	const chosen = pointId ?? withDump[0]?.pointId ?? null;
+	// pinned as soon as the list is in: one that arrives later is offered, not taken, and a gone one is chosen again by hand
+	const newest = withDump[0]?.pointId;
+	if (pointId === null && newest) setPointId(newest);
+	const chosen = pointId ?? newest ?? null;
 	const point = withDump.find((p) => p.pointId === chosen);
+	const gone = pointId !== null && points.data !== undefined && !point;
 	const loading = mode === "load";
 	const problem = blocker
 		? blocker
-		: !chosen
+		: !chosen || gone
 			? "Choose a backup."
 			: loading && confirm.trim() !== service
 				? `Type ${service} to confirm.`
@@ -179,6 +183,14 @@ export function DumpRestoreSheet({
 								{blocker}
 							</Banner>
 						) : null}
+						{gone ? (
+							<Banner
+								kind="warn"
+								title="The backup you had chosen is not there any more"
+							>
+								Choose another one. neod takes none by itself.
+							</Banner>
+						) : null}
 						{points.isPending ? (
 							<Skeleton lines={3} />
 						) : points.isError ? (
@@ -196,7 +208,11 @@ export function DumpRestoreSheet({
 								<RadioCards
 									name="bk-dump-point"
 									value={chosen ?? ""}
-									onValueChange={setPointId}
+									onValueChange={(id) => {
+										// chosen again after the other one went: the name is typed for this one
+										if (gone) setConfirm("");
+										setPointId(id);
+									}}
 									options={withDump.map((p) => ({
 										value: p.pointId,
 										title: formatDateTime(p.at, zone),

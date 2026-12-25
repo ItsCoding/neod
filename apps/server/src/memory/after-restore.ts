@@ -50,6 +50,8 @@ const Kept = z.strictObject({
 	restore: Restore.optional(),
 	/** A restore brought a keep time back that the owner has not confirmed. */
 	keepHeld: z.literal(true).optional(),
+	/** After a restore: listed conversations whose content is neither in its place nor in the backup. */
+	lost: z.number().int().positive().optional(),
 });
 type Kept = z.infer<typeof Kept>;
 
@@ -145,6 +147,8 @@ export interface AfterRestore {
 	answer(putBack: boolean): void;
 	/** Nothing goes by age until the owner has confirmed the keep time that came back. */
 	keepHeld(): boolean;
+	/** How many listed conversations the restore left without their content; told until `confirmKeep`. */
+	lost(): number;
 	confirmKeep(): void;
 }
 
@@ -267,6 +271,13 @@ export function createAfterRestore(deps: {
 		}
 	}
 
+	const heldRows = (id: string) =>
+		db
+			.select({ id: memorySession.id })
+			.from(memorySession)
+			.where(and(eq(memorySession.id, id), gt(memorySession.rows, 0)))
+			.get() !== undefined;
+
 	let heard: Pick<Removal, "tell"> | undefined;
 
 	async function finish(): Promise<boolean> {
@@ -291,15 +302,7 @@ export function createAfterRestore(deps: {
 				return false;
 			}
 			if (putBack === false) {
-				const taken = missing.filter((session) =>
-					db
-						.select({ id: memorySession.id })
-						.from(memorySession)
-						.where(
-							and(eq(memorySession.id, session.id), gt(memorySession.rows, 0)),
-						)
-						.get(),
-				);
+				const taken = missing.filter((session) => heldRows(session.id));
 				// what else holds their text hears of it first
 				if (taken.length) await heard?.tell({ projects: [], sessions: taken });
 				for (const session of taken)
@@ -309,10 +312,21 @@ export function createAfterRestore(deps: {
 			}
 			if (copy) await putBackStrangers(new Set(sessions.map((s) => s.id)));
 			asking = false;
+			// with No they left the list above
+			const lost =
+				putBack === false
+					? 0
+					: missing.filter(
+							(session) => !inCopy(session) && heldRows(session.id),
+						).length;
 			// the backup still has it; here it would hold what is deleted from now on
 			for (const name of copied())
 				await rm(join(restoredDir, name), { recursive: true, force: true });
-			record.change({ place: places.state(), restore: undefined });
+			record.change({
+				place: places.state(),
+				restore: undefined,
+				lost: lost || undefined,
+			});
 			open = undefined;
 			return true;
 		} catch (error) {
@@ -334,6 +348,7 @@ export function createAfterRestore(deps: {
 		},
 		// while the start could not tell, nothing goes by age either
 		keepHeld: () => keepHeld || open === "unknown",
+		lost: () => record.read()?.lost ?? 0,
 		confirmKeep() {
 			if (open)
 				throw new NeoError(
@@ -341,7 +356,11 @@ export function createAfterRestore(deps: {
 					"The conversations are still being put back after a restore",
 				);
 			if (!keepHeld) return;
-			record.change({ place: places.state(), keepHeld: undefined });
+			record.change({
+				place: places.state(),
+				keepHeld: undefined,
+				lost: undefined,
+			});
 			keepHeld = false;
 		},
 		run() {

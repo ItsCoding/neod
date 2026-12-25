@@ -784,6 +784,19 @@ describe("an end that is told which disks were switched", () => {
 		expect(l.ran("overtaken")).toEqual(["overtaken vda"]);
 	});
 
+	// a failed merge is tried again: it must not count as a merge somebody else did, or the second try's backup is refused
+	test("a merge that fails with the disk still on its layer is not told as somebody else's", async () => {
+		const l = libvirtd();
+		l.onLayer();
+		l.behaviour.overtaken = () => {};
+		await expect(
+			l.backup.endBackupSnapshot("web", ID, ["vda"], {
+				overtaken: () => l.calls.push("overtaken vda"),
+			}),
+		).rejects.toThrow();
+		expect(l.ran("overtaken")).toEqual([]);
+	});
+
 	// the recovery names no disks: a job it finds is a merge of neod's that was cut
 	test("without names a job that is there is aborted and the merge is whole", async () => {
 		const l = libvirtd();

@@ -215,6 +215,14 @@ function ReceivingBanner() {
 						are kept {keep === null ? "with no limit" : `for ${keep} months`}.
 						Nothing is deleted by age until you confirm. To change it, open
 						Storage.
+						{state.confirmKeep.lost ? (
+							<span className="mt8" style={{ display: "block" }}>
+								{state.confirmKeep.lost === 1
+									? "1 conversation is listed without its content"
+									: `${state.confirmKeep.lost} conversations are listed without their content`}
+								: the restored backup did not hold it.
+							</span>
+						) : null}
 						<span className="row g8 wrap-f mt8">
 							<Button
 								size="sm"

@@ -8,8 +8,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { trpcClient } from "@/lib/trpc";
-import { heardOf, isRefusal, noteRefusal } from "./server-heard";
-import { scopeOf, useFilesTarget, whereOf } from "./target";
+import { stampOf } from "./machines/stamp";
+import { heardOf, isRefusal, noteAnswered, noteRefusal } from "./server-heard";
+import { nameOf, scopeOf, useFilesTarget, whereOf } from "./target";
 import { sendUpload } from "./upload";
 
 /**
@@ -73,22 +74,32 @@ export function useFilesApi() {
 	return useMemo(() => {
 		/** A cache key of this place: `["files", "list", path]` for the host, its scope in between for any other. */
 		const key = (...parts: string[]) => ["files", ...scopeOf(target), ...parts];
-		// A saved server's address or account can change under the same id: its home and listings are kept per account. The text
-		// open in the editor keeps its key (it stays on screen, and its save compares the file before it writes).
-		const account = target?.kind === "server" ? [target.account] : [];
-		const heard =
+		// A saved server's address or account (a machine's account) can change under the same id: its home and listings are kept
+		// per account. The text open in the editor keeps its key (it stays on screen, and its save compares the file before it
+		// writes).
+		const account = target ? [target.account] : [];
+		const id =
 			target?.kind === "server"
-				? heardOf(queryClient, target.serverId)
-				: undefined;
+				? target.serverId
+				: target?.kind === "machine"
+					? target.machineId
+					: undefined;
+		const heard = id === undefined ? undefined : heardOf(queryClient, id);
 		const noting = <T>(answer: Promise<T>): Promise<T> =>
 			heard
 				? answer.then(
 						(value) => {
-							heard.down = false;
+							noteAnswered(heard);
 							return value;
 						},
 						(error) => {
-							noteRefusal(heard, error);
+							noteRefusal(
+								heard,
+								error,
+								target?.kind === "machine"
+									? stampOf(queryClient, target.machineId)
+									: undefined,
+							);
 							throw error;
 						},
 					)
@@ -168,14 +179,14 @@ export function useFilesApi() {
 			/** One file of an upload, to the folder and by the way of now. */
 			upload: (input: Omit<Parameters<typeof sendUpload>[0], "where">) =>
 				noting(sendUpload({ ...input, where: way.current })),
-			/** The latest thing heard of the saved server is a refusal: nothing is asked of it that the person did not ask for. */
+			/** The latest thing heard of the machine or saved server is a refusal: nothing is asked of it unless the person asks. */
 			down: () => heard?.down === true,
-			/** How often the saved server has refused so far: work notes it when it is queued. Always 0 elsewhere. */
+			/** How often it has refused so far: work notes it when it is queued. Always 0 on this server. */
 			refusals: () => heard?.refusals ?? 0,
-			/** What the saved server said, when it has refused since `refusals()` answered `count`; else undefined. */
+			/** What it said, when it has refused since `refusals()` answered `count`; else undefined. */
 			refusedSince: (count: number) =>
 				heard && heard.refusals > count ? heard.message : undefined,
-			/** Whether this failure is the saved server refusing (not neod being busy, not a fault of the one file). */
+			/** Whether this failure is the place refusing (not neod being busy, not a fault of the one file). */
 			refused: (error: unknown) => heard !== undefined && isRefusal(error),
 			key,
 			/** The query key of the home answer / of a folder's listing. */
@@ -183,6 +194,8 @@ export function useFilesApi() {
 			listKey: (path: string) => key("list", ...account, path),
 			/** What the owner calls the saved server these are on; undefined elsewhere. */
 			serverName: target?.kind === "server" ? target.name : undefined,
+			/** What the owner calls the computer the files are on; undefined for this server. */
+			placeName: nameOf(target),
 			/** The fields a download or upload request adds for a machine or a server. */
 			get where() {
 				return way.current;

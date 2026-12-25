@@ -12,3 +12,4 @@ install/dev-target
 **/*.tsbuildinfo
 **/__pycache__
 apps/server/templates/*/data
+apps/server/native

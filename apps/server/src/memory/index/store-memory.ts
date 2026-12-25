@@ -227,6 +227,10 @@ function open(dir: string, dims: number): IndexStore {
 				unembedded: waiting().length,
 			};
 		},
+		// one file: a damaged one fails to open, and the index starts again
+		async damaged() {
+			return [];
+		},
 		async close() {
 			closed = true;
 			kept = new Map();
@@ -236,6 +240,7 @@ function open(dir: string, dims: number): IndexStore {
 
 export const plainStore: StoreKind = {
 	name: "plain",
+	version: "1",
 	plainText: true,
 	open: async (dir, dims) => open(dir, dims),
 };

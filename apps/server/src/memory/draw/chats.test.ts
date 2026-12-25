@@ -198,7 +198,7 @@ describe("drawing from a chat", () => {
 			answer("The shed gate should stay shut"),
 		);
 		await s.quiet();
-		expect(s.all().map((f) => f.level)).toEqual(["guess", "guess"]);
+		expect(s.all().map((f) => f.level)).toEqual(["seen", "seen"]);
 	});
 
 	test("an answer that looked in Memory is not read", async () => {

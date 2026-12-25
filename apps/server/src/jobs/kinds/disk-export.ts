@@ -27,7 +27,7 @@ import {
 	parseInfo,
 	type RunTool,
 } from "./machine-create.js";
-import { boxesOf, JobBox, vmOfJob, whileAway } from "./on-box.js";
+import { boxesOf, JobBox, undoNeeds, vmOfJob, whileAway } from "./on-box.js";
 
 export const DiskExportParams = z.object({
 	name: DomainName,
@@ -166,6 +166,8 @@ export function createDiskExportJob(
 		readWritePaths: (p) =>
 			p.destination === "nas" && p.nasDir && !p.restic ? [p.nasDir] : [],
 		boxes: (p) => boxesOf(p),
+		// a stopped export removes its scratch copy through libvirt
+		stopAfter: (p) => undoNeeds(p),
 		async run(ctx) {
 			const p = ctx.params;
 			const vm = vmOfJob(ctx.host, p.box);

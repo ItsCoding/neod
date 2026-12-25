@@ -66,6 +66,7 @@ the row's ⋮ has the same entries. Which ones show depends on the session:
 - **Forget…**: only for a session neod cannot reach; takes it off the list, nothing is stopped.
 - **Remove**: an ended session.
 
-A machine's heading in the sidebar, and a saved server's entry, offer **New session here** and **Files**; a server also
+A machine's heading in the sidebar, and a saved server's entry, offer **New session here** and **Files** (the machine's or
+the server's files in the Files app, no session needed: `docs/files-browser.md`, "Files in a machine"); a server also
 **Test**, **Edit**, **Sign-in**, **Host key** and **Remove**. The arrow keys reach a heading as they reach a session, and
 Shift+F10 or the menu key opens its menu. Everywhere else the browser's own menu stays.

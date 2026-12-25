@@ -24,6 +24,7 @@ import {
 	splitRow,
 	tildePath,
 	titleOf,
+	withoutPasteTags,
 } from "./memory-rows.js";
 
 const AT = "2026-12-20T10:00:00.000Z";
@@ -121,6 +122,48 @@ describe("prepareRow: what the owner typed", () => {
 			prepareRow(user("<ide_opened_file>The user opened x</ide_opened_file>")),
 		).toBeNull();
 		expect(prepareRow(user("<system-reminder>unclosed"))).toBeNull();
+		expect(
+			valid(user("look\n<task-notification>\nOTHERS\n\nwords"))?.text,
+		).toBe("look");
+	});
+
+	it("keeps what was typed and what was pasted, in any order", () => {
+		const paste =
+			'<pasted_content id="a1">\nTypeError: x is undefined\n</pasted_content id="a1">';
+		for (const text of [
+			`${paste}\nwhy does the build fail?`,
+			`why does the build fail?\n${paste}`,
+			`${paste}\nand\n${paste}`,
+			paste,
+		]) {
+			const row = valid(user(text, { origin: { kind: "human" } }));
+			expect(row).toMatchObject({ kind: "message", text });
+		}
+		expect(titleOf(`${paste}\nwhy does the build fail?`)).toBe(
+			"why does the build fail?",
+		);
+		expect(titleOf(paste)).toBe("TypeError: x is undefined");
+		expect(withoutPasteTags(`${paste}\nwhy?`)).toBe(
+			"TypeError: x is undefined\nwhy?",
+		);
+	});
+
+	it("drops only Claude Code's own blocks, wherever they stand", () => {
+		expect(
+			valid(
+				user(
+					'<pasted_content id="a1">\nlog\n<system-reminder>SECRETFILE</system-reminder>\n</pasted_content id="a1">\n<task-notification>DONE</task-notification>\nwhy?',
+				),
+			)?.text,
+		).toBe(
+			'<pasted_content id="a1">\nlog\n\n</pasted_content id="a1">\n\nwhy?',
+		);
+		for (const typed of [
+			"<my-element> is not drawn, why?",
+			"<user_id> has to be a number\nin every row",
+			"what does the <system-reminder> tag do?\nand the next line?",
+		])
+			expect(valid(user(typed))?.text).toBe(typed);
 	});
 
 	it("marks a message as typed only where the transcript says a person typed it", () => {
@@ -188,7 +231,10 @@ describe("prepareRow: what the owner typed", () => {
 			user('<teammate-message teammate_id="b">do it</teammate-message>'),
 			user("<local-command-stdout>output</local-command-stdout>"),
 			user("<bash-stdout>out</bash-stdout><bash-stderr></bash-stderr>"),
-			user("<some-new-wrapper>x</some-new-wrapper>"),
+			user('<pasted_content id="a1">\n \n</pasted_content id="a1">'),
+			user(
+				"<bash-input>cat ../x</bash-input>\n<persisted-output>x</persisted-output>",
+			),
 			user([{ type: "image", source: { type: "base64", data: "AAAA" } }]),
 			user([{ type: "document", source: { data: "AAAA" } }]),
 			user([{ type: "tool_result", tool_use_id: "toolu_1", content: "x" }]),
@@ -362,9 +408,14 @@ describe("prepareRow: answers and tools", () => {
 			tool("AskUserQuestion", { questions: [] }),
 			tool("ExitPlanMode", { plan: "x" }),
 			tool("Skill", { skill: "x" }),
-			tool("SomethingNew", { command: "x" }),
+			tool("not a name", { command: "x" }),
 		])
 			expect(prepareRow(raw)).toBeNull();
+		// a tool that is new gives its name and nothing it was given
+		expect(read("SomethingNew", { command: "x" })).toMatchObject({
+			kind: "read",
+			text: "SomethingNew",
+		});
 	});
 
 	it("names the lane of a subagent", () => {

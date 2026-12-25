@@ -59,9 +59,9 @@ const whoSaid = (fact: MemoryFact) =>
 		? "You: written or confirmed in neod"
 		: fact.level === "said"
 			? "You, in your own words"
-			: fact.quote === null
-				? "A guess of neod"
-				: "Seen in a conversation, not typed by you";
+			: fact.level === "seen"
+				? "Seen in a conversation, not typed by you"
+				: "A guess of neod";
 
 export function createMemoryChanges(deps: {
 	db: Db;

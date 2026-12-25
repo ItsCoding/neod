@@ -1,9 +1,20 @@
 // The memory part of the mod: its hooks, and the question whether neod remembers a project. Without an address and a token it
 // registers nothing. No hook here waits for neod or for the owner: Claude Code's work goes on behind all of it.
 
+import {
+	floorOf,
+	loadPlaces,
+	lookAtPlaces,
+	markOf,
+	type Seen,
+	seenAt,
+	standingOf,
+	updatePlaces,
+} from "./folders.js";
 import type { MemoryAnswer } from "./memory.js";
 import { logFiles } from "./rows.js";
 import {
+	countWaiting,
 	later,
 	newRuntime,
 	REFUSED,
@@ -16,6 +27,7 @@ import {
 	forgetCursors,
 	HOLD_MS,
 	identify,
+	inside,
 	isHeld,
 	loadProjects,
 	mayLeave,
@@ -40,7 +52,7 @@ const ANSWERS = [
 	{
 		answer: "yes",
 		label: "Yes",
-		hint: "Messages, answers, commands and file changes. Files only read: the name. Known secrets are removed here first; this finds much, not everything. With “Draw facts” on in neod, they also go to Anthropic.",
+		hint: "Messages, answers, commands and file changes. Files only read: the name. Commands that reach another folder: the program’s name. Known secrets and what .env and key files hold are cut here first; this finds much, not everything. With “Draw facts” on in neod, they also go to Anthropic.",
 	},
 	{
 		answer: "facts",
@@ -76,7 +88,7 @@ const rank = (answer: MemoryAnswer | null) =>
 
 /** Keeps what stood before an answer that lets more leave, so that it can be undone. */
 function hold(project: Project): void {
-	const { answer, older, since, pending, described } = project;
+	const { answer, older, since, pending, described, yesAt } = project;
 	project.held = {
 		until: OPEN,
 		before: project.held?.before ?? {
@@ -85,6 +97,7 @@ function hold(project: Project): void {
 			since,
 			pending,
 			described,
+			yesAt,
 		},
 	};
 }
@@ -132,9 +145,16 @@ async function askOlder($: Api, rt: Runtime, localId: string): Promise<number> {
 	if (project?.answer !== "yes") return 0;
 	const current = await $.session.id();
 	const files = [];
-	for (const dir of project.dirs)
+	const places = await loadPlaces($);
+	/** What was written before, in a folder where something else stood then, is not this project's. */
+	let floor = 0;
+	for (const dir of project.dirs) {
+		const from = floorOf(places, project.startedIn?.[dir] ?? "/");
+		floor = Math.max(floor, from);
 		for (const file of await logFiles($, dir, current))
-			if (!file.lane && !file.current && file.size > 0) files.push(file);
+			if (!file.lane && !file.current && file.size > 0 && file.mtimeMs >= from)
+				files.push(file);
+	}
 
 	let older = false;
 	if (files.length > 0) {
@@ -158,6 +178,12 @@ async function askOlder($: Api, rt: Runtime, localId: string): Promise<number> {
 				[
 					`There ${count === 1 ? "is 1 older session" : `are ${count} older sessions`} of this project on this computer.`,
 					`${span(Math.min(...times), Math.max(...times))} · ${size < 1_000_000 ? "less than 1" : Math.round(size / 1_000_000)} MB`,
+					"This is everything written before your Yes, also while the answer was No or Only facts.",
+					...(floor > 0
+						? [
+								`A folder came to this project on ${span(floor, floor)}: what was written there before is not among them and stays here.`,
+							]
+						: []),
 				],
 				options,
 			),
@@ -264,6 +290,12 @@ async function undo($: Api, localId: string): Promise<boolean> {
 	return undone;
 }
 
+/** What an earlier record of the folder had not sent yet: it is not dropped without a word. */
+const leftBehind = (count: number): string =>
+	count === 1
+		? "1 message from before waits here. It is not sent, whatever you answer."
+		: `${count} messages from before wait here. They are not sent, whatever you answer.`;
+
 /** The first question. `again`: asked for with /neo-memory, where Esc leaves the answer as it is. */
 async function askProject(
 	$: Api,
@@ -279,6 +311,12 @@ async function askProject(
 			"Remember this project in neod?",
 			[
 				await shownAs($, project),
+				...(project.repository
+					? [
+							"Your answer counts in every folder of this repository on this computer.",
+						]
+					: []),
+				...(project.left ? [leftBehind(project.left)] : []),
 				"neod is your own server. It would keep this project’s conversations so that you can search them later.",
 				"Until you answer, neod only knows the folder’s name.",
 				"Work projects may have rules against storing them privately.",
@@ -300,14 +338,17 @@ async function askProject(
 		else delete mine.held;
 		// "Only facts" starts anew: from when neod next takes it
 		if (answer !== before) delete mine.taking;
-		if (answer === "yes" && before !== "yes") {
-			// what was written under another answer stays here
-			mine.since = before === null || before === "later" ? rt.started : now;
+		// what was written before the Yes stays here
+		if (answer === "yes" && before !== "yes") mine.since = now;
+		if (answer !== before || (answer !== "yes" && answer !== "facts")) {
+			// older sessions are asked about again under each Yes
 			mine.older = null;
+			delete mine.yesAt;
 		}
 		mine.answer = answer;
 		mine.pending = true;
 		mine.described = false;
+		if (answer !== "later") delete mine.left;
 	});
 	await sync($, rt);
 	if (answer === "yes") {
@@ -371,6 +412,14 @@ async function ask(
 		try {
 			const first =
 				again || project.answer === null || project.answer === "later";
+			if (!first && project.left) {
+				$.ui.log(
+					`neod memory: ${leftBehind(project.left).replace(", whatever you answer", "")}`,
+				);
+				await updateProjects($, (all) => {
+					delete all[localId]?.left;
+				});
+			}
 			if (first || (project.answer === "yes" && project.older === null)) {
 				const older = first
 					? await askProject($, rt, localId, again)
@@ -397,17 +446,57 @@ async function record(
 ): Promise<string | undefined> {
 	const identity = await identify($);
 	const dir = parentOf((await $.session.info()).transcriptPath);
+	const started = await $.session.root();
 	const now = await $.clock.now();
+	const places = await loadPlaces($);
+	const seen = new Map<string, Seen | null>();
+	/** Folders where something else stood before, by what is known. */
+	const replaced = new Set<string>();
+	for (const root of identity.roots) {
+		const was = places[root]?.mark;
+		const found = await seenAt($, root, was);
+		if (found?.unread !== undefined) continue;
+		seen.set(root, found);
+		const here = rt.here.has(root);
+		if (was && standingOf(was, found, { here, started: rt.started }) !== "same")
+			replaced.add(root);
+	}
+	const isReplaced = replaced.has(identity.roots[0] as string);
+	const projects = await loadProjects($);
+	const known = Object.values(projects).find((p) => p.key === identity.key);
+	// nobody can be asked: what is known of the folder stays as it is, and so nothing of it is sent
+	if (!create && isReplaced && !(known && identity.repository)) {
+		rt.open = undefined;
+		return undefined;
+	}
+	/** From when on what is written there is this record's: where something else stood, or where an earlier Yes covers a new path. */
+	const floors = new Map<string, number>();
+	const isNew = (root: string) =>
+		known?.answer === "yes" && !known.roots.includes(root);
+	for (const root of seen.keys())
+		if (replaced.has(root) || isNew(root))
+			floors.set(root, rt.here.has(root) ? now : Math.min(now, rt.started));
+	const waiting = await countWaiting($, projects, floors);
 	let localId: string | undefined;
 	await updateProjects($, (all) => {
+		let left = waiting;
 		let mine = Object.values(all).find((p) => p.key === identity.key);
-		// a folder belongs to one project at a time, also when its new one is not asked about here
+		// a folder is told by its path only: where something else stands there now, the answer was not for this one
+		if (mine && !identity.repository && isReplaced) {
+			mine.key = `${mine.key}#${mine.localId}`;
+			mine = undefined;
+		}
 		const here = new Set(identity.roots.map(normalPath));
-		for (const other of Object.values(all))
-			if (other !== mine)
-				other.roots = other.roots.filter((r) => !here.has(normalPath(r)));
-		if (!mine) {
-			if (!create) return;
+		// a folder of its own inside a recorded one is noted also where nobody can be asked (a renamed folder that was
+		// answered No, say): unanswered, it does not go with the outer one's Yes
+		const inner = Object.values(all).some((p) =>
+			p.roots.some((root) =>
+				identity.roots.some(
+					(r) => inside(r, root) && normalPath(r) !== normalPath(root),
+				),
+			),
+		);
+		if (!mine && (create || inner)) {
 			mine = {
 				...identity,
 				localId: randomId(),
@@ -417,24 +506,92 @@ async function record(
 				revision: 0,
 				pending: false,
 				described: false,
+				...(create ? {} : { quiet: true }),
 				since: rt.started,
 				used: now,
 			};
 			all[mine.localId] = mine;
 		}
+		// a folder belongs to one project at a time, so that an old Yes does not go on for what became another one. Where no
+		// record takes it over, what was written there waits for one.
+		for (const other of Object.values(all)) {
+			const isHere = (r: string) => here.has(normalPath(r));
+			if (other === mine || !other.roots.some(isHere)) continue;
+			// not said yet, as nobody answered there
+			if (mine && other.left) {
+				left += other.left;
+				delete other.left;
+			}
+			const parted = (other.parted ?? []).filter((r) => !isHere(r));
+			if (mine) other.roots = other.roots.filter((r) => !isHere(r));
+			else parted.push(...other.roots.filter(isHere));
+			if (parted.length > 0) other.parted = parted;
+			else delete other.parted;
+		}
+		if (!mine) return;
+		const parted = (mine.parted ?? []).filter((r) => !here.has(normalPath(r)));
+		if (parted.length > 0) mine.parted = parted;
+		else delete mine.parted;
+		if (left > 0) mine.left = (mine.left ?? 0) + left;
+		if (create) delete mine.quiet;
 		Object.assign(mine, {
 			name: identity.name,
 			label: identity.label,
 			repository: identity.repository,
 			folder: identity.folder,
 			roots: [...new Set([...mine.roots, ...identity.roots])],
+			...(dir.length > 1
+				? { startedIn: { ...mine.startedIn, [dir]: started } }
+				: {}),
 			dirs: [...new Set([...mine.dirs, ...(dir.length > 1 ? [dir] : [])])],
 			used: now,
 		});
 		localId = mine.localId;
 	});
+	// (after the projects: cut off in between, the folder is found replaced once more)
+	await updatePlaces($, (all) => {
+		for (const [root, found] of seen) {
+			const since = floors.get(root) ?? all[root]?.since;
+			all[root] = {
+				mark: markOf(found),
+				...(since === undefined ? {} : { since }),
+			};
+		}
+	});
+	for (const root of identity.roots) rt.here.add(root);
 	rt.open = localId;
 	return localId;
+}
+
+/** For how long at most a turn is followed, and how often it is looked at. */
+const WATCH_MS = 2_000;
+const WATCHES = 1_800;
+
+/**
+ * While a turn runs in a folder that no git tells apart, it is looked at again and again: what Claude changes there step by step is
+ * the same folder still, and what another one put in its place is not.
+ */
+async function watch(
+	$: Api,
+	rt: Runtime,
+	turn: string | undefined,
+	left = WATCHES,
+): Promise<void> {
+	try {
+		if (rt.turn !== turn) return;
+		await lookAtPlaces($, [...rt.here], () => true, rt.started);
+		const places = await loadPlaces($);
+		const plain = [...rt.here].some((root) => {
+			const mark = places[root]?.mark;
+			return mark && mark.origin === undefined && mark.head === undefined;
+		});
+		if (plain && turn !== undefined && left > 0)
+			$.clock.after(WATCH_MS, () => {
+				void watch($, rt, turn, left - 1);
+			});
+	} catch {
+		// never anything Claude Code would notice
+	}
 }
 
 /** Lets `work` run on after `ms`. */
@@ -545,14 +702,34 @@ export function registerMemory(on: On, options: unknown): void {
 		},
 	);
 
+	on(
+		"turn.start",
+		{ turnId: /(?:)/ },
+		async ($, e: { turnId: string; agentId?: string }, next) => {
+			if (rt.booted && e.agentId === undefined) {
+				rt.turn = e.turnId;
+				void watch($, rt, rt.turn);
+			}
+			return next(e);
+		},
+	);
+
 	// the transcript has grown; while neod is away the growing pauses decide, not the turns
-	on("turn.complete", { turnId: /(?:)/ }, async ($, e, next) => {
-		if (rt.booted && rt.failures === 0)
-			await later($, rt, SEND_AFTER_TURN_MS).catch(() => {});
-		// the answer may have changed, here or in the app
-		if (rt.booted) await offerTools($, rt).catch(() => {});
-		return next(e);
-	});
+	on(
+		"turn.complete",
+		{ turnId: /(?:)/ },
+		async ($, e: { agentId?: string }, next) => {
+			if (rt.booted && e.agentId === undefined) {
+				rt.turn = undefined;
+				void watch($, rt, undefined);
+			}
+			if (rt.booted && rt.failures === 0)
+				await later($, rt, SEND_AFTER_TURN_MS).catch(() => {});
+			// the answer may have changed, here or in the app
+			if (rt.booted) await offerTools($, rt).catch(() => {});
+			return next(e);
+		},
+	);
 
 	on(
 		"prompt.submit",

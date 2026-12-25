@@ -160,6 +160,8 @@ jobs:
       - uses: ./.github/actions/setup
       # The tests import the other packages through their built output, so the project references are built first.
       - run: pnpm exec tsc -b
+      # The search database's extension, as the release builder compiles it: its tests fail without it here (CI is set).
+      - run: sh install/release/build-vec1.sh apps/server/native
       # Tests that need a tool a runner may lack (Caddy, ffmpeg, an sshd, shellcheck, unzip) skip themselves or use a fake.
       - run: pnpm exec vitest run --passWithNoTests --project unit --project contract --shard=${{ matrix.shard }}/${{ needs.gate.outputs.unit_shards }}
 

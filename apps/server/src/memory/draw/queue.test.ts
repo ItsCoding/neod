@@ -239,7 +239,7 @@ describe("when a session is drawn", () => {
 				replaces: null,
 			}));
 		await s.quiet();
-		expect(s.all().map((f) => f.level)).toEqual(["guess", "guess"]);
+		expect(s.all().map((f) => f.level)).toEqual(["seen", "seen"]);
 	});
 
 	test("only reads are marked as drawn without a call", async () => {
