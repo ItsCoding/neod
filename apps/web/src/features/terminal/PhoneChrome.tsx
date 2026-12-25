@@ -11,7 +11,7 @@ import { SessionAnswerTag } from "./AnswerTag";
 import { AttachButton } from "./AttachButton";
 import { SessionSwitcher } from "./SessionSwitcher";
 import { connection, tagTakesPlace } from "./StatusBar";
-import { dotKind, SilentMark, StateDot } from "./TabStrip";
+import { SessionDot, StateDot } from "./TabStrip";
 import type { TerminalSocket } from "./useTerminalSocket";
 import { VsCodeMenu } from "./VsCodeMenu";
 import { FONT_MAX, FONT_MIN } from "./xterm";
@@ -98,10 +98,10 @@ export function PhoneHeader({
 				onClick={() => setSwitching(true)}
 				{...colourMark(colour)}
 			>
-				{colour && current?.answering?.state === "silent" ? (
-					<SilentMark />
+				{current ? (
+					<SessionDot session={current} device={device} />
 				) : (
-					<StateDot kind={current ? dotKind(current, device) : "det"} />
+					<StateDot kind="det" />
 				)}
 				<span className="trm-ph-n">
 					<b>{name}</b>
