@@ -2551,7 +2551,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					cloudflareRef?.unreadableNames(),
 				),
 			);
-			attentionSources.push(() => loginMethodAttention(deps.db));
+			attentionSources.push(() => loginMethodAttention(deps.db, deps.clock()));
 			appLogin.panel(app, (request) => networkOfRequest(request));
 			const signInSocket = config.features.includes("app-login.provider")
 				? deps.signIn?.apiSocket

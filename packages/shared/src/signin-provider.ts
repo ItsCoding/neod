@@ -219,8 +219,22 @@ export interface CfMethodStatus {
 	held: "restore" | "other-server" | null;
 	/** Cloudflare does not have neod's newest secret yet. */
 	waiting: boolean;
+	/**
+	 * Set when neod does not know whether it has: `both` secrets are right for now, or `old` alone once a day is over.
+	 */
+	unsure: CfSecretDoubt | null;
 	problem: string | null;
 }
+
+export type CfSecretDoubt = "both" | "old";
+
+/** What the page, the answer to a new secret and the overview say while neod does not know which secret is there. */
+export const cfSecretDoubt = (unsure: CfSecretDoubt): string =>
+	`neod does not know whether Cloudflare has the new secret. ${
+		unsure === "both"
+			? "Press Repair to finish it. Until then, for at most 24 hours, neod accepts the old and the new secret."
+			: "Signing in may fail until you press Repair."
+	}`;
 
 /** An Access application, by the ID Cloudflare gave it. */
 export interface CfApplication {

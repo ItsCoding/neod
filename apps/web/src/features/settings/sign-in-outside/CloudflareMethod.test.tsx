@@ -94,6 +94,7 @@ const at = (over: Partial<CfMethodStatus> = {}): CfMethodStatus => ({
 	name: "neod neo-host",
 	held: null,
 	waiting: false,
+	unsure: null,
 	problem: null,
 	...over,
 });

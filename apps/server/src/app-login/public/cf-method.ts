@@ -4,6 +4,7 @@ import {
 	CF_METHOD_RIGHT_MISSING,
 	CF_ONLY_METHOD,
 	CF_SHORT_LIST,
+	cfSecretDoubt,
 	type CfApplication,
 	type CfApplications,
 	type CfMethodStatus,
@@ -39,6 +40,7 @@ import {
 	type By,
 	isCloudflare,
 	type OidcClients,
+	unsureSecret,
 	waitingSecretName,
 } from "./clients.js";
 
@@ -122,6 +124,8 @@ function said(error: unknown): NeoError {
 const surelyNot = (error: unknown) =>
 	error instanceof NeoError ||
 	(error instanceof CloudflareError &&
+		// an earlier try of the same call got no answer: this one's no says nothing about that one
+		!error.maybeDone &&
 		error.status >= 400 &&
 		error.status < 500 &&
 		error.status !== 408);
@@ -287,7 +291,19 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			problem: null,
 		};
 		const secret = clients.secrets.latest(made.clientId);
-		await replaceEntry(d, id, body(next, secret));
+		// marked first: a neod that stops during the call does not know either
+		const began = clients.secrets.sending(made.clientId);
+		try {
+			await replaceEntry(d, id, body(next, secret));
+		} catch (error) {
+			if (surelyNot(error)) {
+				if (began) clients.secrets.refused(made.clientId);
+				throw error;
+			}
+			const unsure = clients.secrets.unsure(made.clientId);
+			if (unsure) throw new NeoError("UNAVAILABLE", cfSecretDoubt(unsure));
+			throw error;
+		}
 		save(next);
 		clients.secrets.use(made.clientId, secret, by);
 	}
@@ -333,6 +349,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			name: made?.name ?? null,
 			held: made ? holdOf(made) : null,
 			waiting: clients.secrets.waiting(app),
+			unsure: clients.secrets.unsure(app),
 			problem: made?.problem ?? null,
 		};
 		try {
@@ -543,6 +560,12 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				"neod was restored or runs on another server. Press Repair on the login method first, or let neod forget it.",
 			);
 		sameAccount(made, readCloudflareSettings(db).account?.id);
+		// a third one would make three that could be there: the one in doubt is finished first
+		if (clients.secrets.unsure(clientId))
+			throw new NeoError(
+				"CONFLICT",
+				"neod does not know yet whether Cloudflare has the last new secret. Press Repair first.",
+			);
 		clients.secrets.stage(clientId);
 		try {
 			await access(["access_org_read"], async (d) => {
@@ -563,7 +586,9 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			const problem =
 				error.message === REFUSED ? CF_METHOD_RIGHT_MISSING : error.message;
 			const now = readStored(db);
-			if (now) save({ ...now, problem });
+			// while it is unsure the page has that sentence already, from the status
+			const said = clients.secrets.unsure(clientId) ? null : problem;
+			if (now) save({ ...now, problem: said });
 			return { applied: false, problem };
 		}
 		return { applied: true, problem: null };
@@ -653,8 +678,8 @@ export function keptAtCloudflare(db: Db, clientId: string): boolean {
 	return !made.success || made.data.clientId === clientId;
 }
 
-/** The overview says it while Cloudflare does not have an app's newest secret. */
-export function loginMethodAttention(db: Db): AttentionItem[] {
+/** The overview says it while Cloudflare does not have an app's newest secret, or neod does not know whether it has. */
+export function loginMethodAttention(db: Db, now: number): AttentionItem[] {
 	const row = db
 		.select()
 		.from(setting)
@@ -675,13 +700,17 @@ export function loginMethodAttention(db: Db): AttentionItem[] {
 		.where(eq(oidcClient.id, made.data.clientId))
 		.get();
 	if (!app) return [];
+	const unsure = unsureSecret(db, made.data.clientId, now);
 	return [
 		{
 			id: "app-login-cloudflare-secret",
 			level: "warn",
-			title: "Cloudflare does not have the new secret yet",
-			detail:
-				"The old secret stays in use until Cloudflare has the new one. Open Sign-in from outside and press Repair. If the old one may be known to somebody else, remove the app.",
+			title: unsure
+				? "neod does not know whether Cloudflare has the new secret"
+				: "Cloudflare does not have the new secret yet",
+			detail: unsure
+				? `${cfSecretDoubt(unsure)} It is under Sign-in from outside.`
+				: "The old secret stays in use until Cloudflare has the new one. Open Sign-in from outside and press Repair. If the old one may be known to somebody else, remove the app.",
 			href: "/settings/sign-in-outside",
 		},
 	];

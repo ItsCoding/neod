@@ -155,8 +155,8 @@ export interface FakeCloudflare {
 	failCreate: Set<string>;
 	/** Make the next requests with this `METHOD path-prefix` answer 500 (consumed one by one). */
 	failNext: Array<{ method: string; path: string }>;
-	/** As `failNext`, but the call is carried out first: an answer that got lost on the way back. */
-	failAfter: Array<{ method: string; path: string }>;
+	/** As `failNext`, but the call is carried out first: an answer that got lost on the way back. `then` runs after it. */
+	failAfter: Array<{ method: string; path: string; then?: () => void }>;
 	/** Every record that was ever created, whether or not it was deleted again. */
 	created: FakeRecord[];
 	requests: Array<{ method: string; path: string; authorization: string }>;
@@ -395,8 +395,9 @@ export async function startFakeCloudflare(
 				(f) => f.method === method && url.pathname.includes(f.path),
 			);
 			if (after >= 0) {
-				failAfter.splice(after, 1);
+				const then = failAfter.splice(after, 1)[0]?.then;
 				lost = true;
+				if (then) res.once("finish", then);
 			}
 			const token = tokens.get(authorization.replace(/^Bearer /, ""));
 			const path = url.pathname.replace(/^\/client\/v4/, "");

@@ -5,11 +5,17 @@ import {
 	OidcClientInput,
 	PersonEmail,
 	type ProviderClient,
+	stillRuns,
 } from "@neo/shared";
 import { and, asc, count, eq } from "drizzle-orm";
 import { writeAudit } from "../../auth/audit.js";
 import type { Db } from "../../db/open.js";
-import { appPerson, oidcClient, oidcClientAccess } from "../../db/schema.js";
+import {
+	appPerson,
+	oidcClient,
+	oidcClientAccess,
+	setting,
+} from "../../db/schema.js";
 import type { SecretStore } from "../../secrets/store.js";
 import type { Records } from "./records.js";
 
@@ -31,6 +37,30 @@ const SECRET_PREFIX = "app-login/client/";
 /** After an app's secret name: its new secret that Cloudflare does not have yet. */
 export const WAITING = "/next";
 export const waitingSecretName = (id: string) => SECRET_PREFIX + id + WAITING;
+
+/** After an app's id, the setting that says since when neod does not know whether Cloudflare has its waiting secret. */
+const UNSURE = "signin-secret-unsure:";
+/** How long both secrets are right then. */
+const BOTH_MS = 24 * 3_600_000;
+
+/**
+ * Whether neod knows which secret Cloudflare has. It does not after an answer that got lost, or when it stopped while it
+ * sent one: `both` are right then, and after a day `old` alone (the one in use) until a later send gets a clear answer.
+ */
+export function unsureSecret(
+	db: Db,
+	clientId: string,
+	now: number,
+): "both" | "old" | null {
+	const row = db
+		.select()
+		.from(setting)
+		.where(eq(setting.key, UNSURE + clientId))
+		.get();
+	const since = (row?.value as { since?: unknown } | undefined)?.since;
+	if (typeof since !== "number") return null;
+	return stillRuns(since + BOTH_MS, now, BOTH_MS) ? "both" : "old";
+}
 
 /** Who acts, as `auditActor` says it. */
 export interface By {
@@ -56,11 +86,18 @@ export interface OidcClients {
 	 * For an app whose secret neod also keeps at Cloudflare: a new one waits beside the one in use until Cloudflare has it.
 	 * `latest` is the newest (the waiting one, else the one in use); `use` makes one of them the one in use; `drop` forgets
 	 * the waiting one.
+	 *
+	 * `sending` is called before the waiting one goes out: until a clear answer, neod cannot tell which one Cloudflare has
+	 * (`unsure`). It is true for the call that began that doubt, and only that call's refusal may end it (`refused`): a
+	 * refusal of a later send says nothing about an earlier one. `use` of the waiting one and `drop` end it too.
 	 */
 	secrets: {
 		stage(id: string): void;
 		latest(id: string): string;
 		waiting(id: string): boolean;
+		sending(id: string): boolean;
+		refused(id: string): void;
+		unsure(id: string): "both" | "old" | null;
 		use(id: string, secret: string, by: By): void;
 		drop(id: string): void;
 	};
@@ -148,6 +185,16 @@ export function createOidcClients(
 
 	const read = (name: string) => secrets.get(name)?.reveal();
 	const waitingName = (id: string) => SECRET_PREFIX + id + WAITING;
+	const settle = (id: string) =>
+		db
+			.delete(setting)
+			.where(eq(setting.key, UNSURE + id))
+			.run();
+	/** The waiting secret and the doubt about it go together. */
+	const dropWaiting = (id: string) => {
+		secrets.delete(waitingName(id));
+		settle(id);
+	};
 
 	return {
 		secrets: {
@@ -164,11 +211,28 @@ export function createOidcClients(
 				return secret;
 			},
 			waiting: (id) => secrets.has(waitingName(id)),
+			sending(id) {
+				if (!secrets.has(waitingName(id))) return false;
+				return (
+					db
+						.insert(setting)
+						.values({
+							key: UNSURE + id,
+							value: { since: clock() },
+							updatedAt: clock(),
+						})
+						// the day counts from the first send whose answer is missing
+						.onConflictDoNothing()
+						.run().changes === 1
+				);
+			},
+			refused: settle,
+			unsure: (id) => unsureSecret(db, id, clock()),
 			use(id, secret, by) {
 				unlocked();
 				// another one may have been staged while this one was on its way: that one keeps waiting
 				const settled = () => {
-					if (read(waitingName(id)) === secret) secrets.delete(waitingName(id));
+					if (read(waitingName(id)) === secret) dropWaiting(id);
 				};
 				if (!rowOf(id) || read(SECRET_PREFIX + id) === secret) return settled();
 				change(by, "secret-changed", id, () => {
@@ -177,9 +241,7 @@ export function createOidcClients(
 					records.endClient(id);
 				});
 			},
-			drop: (id) => {
-				secrets.delete(waitingName(id));
-			},
+			drop: dropWaiting,
 		},
 
 		list() {
@@ -222,7 +284,7 @@ export function createOidcClients(
 				known(id);
 				secrets.put(SECRET_PREFIX + id, secret);
 				// an older one that still waited for Cloudflare must never replace this one
-				secrets.delete(SECRET_PREFIX + id + WAITING);
+				dropWaiting(id);
 				records.endClient(id);
 			});
 			return secret;
@@ -233,7 +295,7 @@ export function createOidcClients(
 				known(id);
 				db.delete(oidcClient).where(eq(oidcClient.id, id)).run();
 				secrets.delete(SECRET_PREFIX + id);
-				secrets.delete(SECRET_PREFIX + id + WAITING);
+				dropWaiting(id);
 				records.endClient(id);
 			});
 		},
@@ -291,10 +353,16 @@ export function createOidcClients(
 				// sealed under another key: the app cannot be served
 				return null;
 			}
+			// made by neod and sent to Cloudflare only: right as well while nobody knows which of the two is there
+			const next =
+				unsureSecret(db, id, clock()) === "both"
+					? read(waitingName(id))
+					: undefined;
 			return secret
 				? {
 						client_id: row.id,
 						client_secret: secret,
+						...(next ? { client_secret_next: next } : {}),
 						client_name: row.name,
 						redirect_uris: row.redirectUris as string[],
 					}

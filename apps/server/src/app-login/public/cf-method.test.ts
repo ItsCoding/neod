@@ -28,6 +28,8 @@ import { Gateway } from "../../gateway/service.js";
 import { appRouter } from "../../routers/index.js";
 import { SecretStore } from "../../secrets/store.js";
 import { loginMethodAttention } from "./cf-method.js";
+import { createOidcClients } from "./clients.js";
+import { createRecords } from "./records.js";
 
 // The login method neod makes in the owner's Cloudflare account, against a fake Cloudflare that holds others: whatever
 // neod does, those stay byte for byte as they were.
@@ -37,6 +39,8 @@ const NAMES = { base: "example.test", sub: "lab" };
 const PANEL = "https://neo.lab.example.test";
 const HOST = "signin.example.test";
 const T0 = 1_800_000_000_000;
+/** The time as the sign-in sees it; a test may move it. */
+let at = T0;
 const KEY = "signin-cloudflare-method";
 const NARROW = "Access: Identity Providers: Edit";
 const WIDE = "Access: Organizations, Identity Providers, and Groups: Edit";
@@ -59,6 +63,7 @@ async function start(
 		idps?: FakeCloudflareOptions["idps"];
 	} = {},
 ) {
+	at = T0;
 	dir = mkdtempSync(join(tmpdir(), "neo-cf-method-"));
 	fake = await startFakeCloudflare({
 		zones: [NAMES.base],
@@ -131,7 +136,7 @@ const ctx = (over: Partial<Context> = {}): Context =>
 		deps: {
 			db,
 			dataKey,
-			clock: () => T0,
+			clock: () => at,
 			config: { features: ["gateway", "app-login", "app-login.provider"] },
 			signIn: { hostname: () => host },
 			auth: {
@@ -200,7 +205,15 @@ const stored = (id: string) =>
 	new SecretStore(db, dataKey, () => T0)
 		.get(`app-login/client/${id}`)
 		?.reveal();
-const attention = () => loginMethodAttention(db);
+const attention = () => loginMethodAttention(db, at);
+/** What neod gives the public sign-in for the app. */
+const given = (id: string) =>
+	createOidcClients(
+		db,
+		new SecretStore(db, dataKey, () => at),
+		() => at,
+		createRecords(db, () => at),
+	).metadata(id);
 
 describe("setting it up", () => {
 	test("makes one login method with neod's values and leaves the others as they are", async () => {
@@ -572,7 +585,12 @@ describe("a new secret", () => {
 		expect(answer.problem).toContain(NARROW);
 		expect(stored(app.id)).toBe(app.secret);
 		expect(mine()?.config?.client_secret).toBe(app.secret);
-		expect((await calls().cloudflareMethod())?.waiting).toBe(true);
+		expect(await calls().cloudflareMethod()).toMatchObject({
+			waiting: true,
+			unsure: null,
+		});
+		// a refusal: only the one in use is right
+		expect(given(app.id)?.client_secret_next).toBeUndefined();
 		expect(attention()).toMatchObject([
 			{ id: "app-login-cloudflare-secret", level: "warn" },
 		]);
@@ -608,7 +626,12 @@ describe("a new secret", () => {
 			"left-waiting",
 		);
 		expect(attention()).toHaveLength(1);
-		expect((await calls().cloudflareMethod())?.waiting).toBe(true);
+		expect(await calls().cloudflareMethod()).toMatchObject({
+			waiting: true,
+			unsure: null,
+		});
+		// never sent, so it is not one neod accepts
+		expect(given(app.id)?.client_secret_next).toBeUndefined();
 	});
 
 	test("a secret left waiting does not come back after one made by hand", async () => {
@@ -826,5 +849,139 @@ describe("removing it", () => {
 		await sure().cloudflareRemove({});
 		expect(added()).toHaveLength(0);
 		expect(record()).toBeUndefined();
+	});
+});
+
+describe("a new secret whose arrival neod does not know", () => {
+	const DAY = 24 * 3_600_000;
+	const DOUBT = "does not know whether Cloudflare has the new secret";
+	const PUT = { method: "PUT", path: "/identity_providers" };
+	/** Every try of the next write is carried out and its answer lost. */
+	const lose = () => fake.failAfter.push(PUT, PUT, PUT, PUT);
+	const theirs = () => mine()?.config?.client_secret as string;
+	const token = () => fake.tokens.get(TOKEN) as FakeToken;
+	const state = () => calls().cloudflareMethod();
+
+	test("is neither taken nor refused: both are right until Repair, then only the new one", async () => {
+		const { app } = await made();
+		lose();
+		const answer = await sure().clientNewSecret({ id: app.id });
+		const sent = theirs();
+
+		expect(answer).toMatchObject({ secret: null, applied: false });
+		expect(answer.problem).toContain(DOUBT);
+		expect(given(app.id)).toMatchObject({
+			client_secret: app.secret,
+			client_secret_next: sent,
+		});
+		expect(await state()).toMatchObject({
+			waiting: true,
+			unsure: "both",
+			problem: null,
+		});
+		expect(attention()).toMatchObject([
+			{
+				title: "neod does not know whether Cloudflare has the new secret",
+				detail: expect.stringContaining("at most 24 hours"),
+			},
+		]);
+		expect(
+			JSON.stringify([answer, attention(), db.select().from(audit).all()]),
+		).not.toContain(sent);
+
+		await sure().cloudflareRepair({});
+
+		expect(theirs()).toBe(sent);
+		expect(given(app.id)?.client_secret).toBe(sent);
+		expect(given(app.id)?.client_secret_next).toBeUndefined();
+		expect(await state()).toMatchObject({ waiting: false, unsure: null });
+		expect(attention()).toEqual([]);
+	});
+
+	test("for a day: then only the old one is right and the overview asks for Repair", async () => {
+		const { app } = await made();
+		lose();
+		await sure().clientNewSecret({ id: app.id });
+
+		at = T0 + DAY - 1;
+		expect(given(app.id)?.client_secret_next).toBe(theirs());
+		at = T0 + DAY;
+		expect(given(app.id)?.client_secret).toBe(app.secret);
+		expect(given(app.id)?.client_secret_next).toBeUndefined();
+		expect(await state()).toMatchObject({ waiting: true, unsure: "old" });
+		expect(attention()).toMatchObject([
+			{ detail: expect.stringContaining("may fail until you press Repair") },
+		]);
+	});
+
+	test("another lost answer does not start the day again", async () => {
+		const { app } = await made();
+		lose();
+		await sure().clientNewSecret({ id: app.id });
+		at = T0 + DAY - 3_600_000;
+		lose();
+		await expect(sure().cloudflareRepair({})).rejects.toThrow(DOUBT);
+		at = T0 + DAY + 3_600_000;
+		expect(given(app.id)?.client_secret_next).toBeUndefined();
+	});
+
+	test("it is marked before it is sent: a neod that stops on the way is not sure either", async () => {
+		const { app } = await made();
+		let during: string | undefined;
+		fake.failAfter.push({
+			...PUT,
+			then: () => {
+				during = given(app.id)?.client_secret_next;
+			},
+		});
+		await sure().clientNewSecret({ id: app.id });
+		expect(during).toBe(theirs());
+	});
+
+	test("a refusal after a lost answer says nothing about the first try", async () => {
+		const { app } = await made();
+		fake.failAfter.push({
+			...PUT,
+			then: () => {
+				token().idpEdit = false;
+			},
+		});
+		const answer = await sure().clientNewSecret({ id: app.id });
+
+		expect(answer.applied).toBe(false);
+		expect(await state()).toMatchObject({ unsure: "both" });
+		expect(given(app.id)?.client_secret_next).toBe(theirs());
+	});
+
+	test("nor does a later refusal undo what is not known", async () => {
+		const { app } = await made();
+		lose();
+		await sure().clientNewSecret({ id: app.id });
+		token().idpEdit = false;
+		await expect(sure().cloudflareRepair({})).rejects.toThrow(NARROW);
+		expect(given(app.id)?.client_secret_next).toBe(theirs());
+		token().idpEdit = true;
+		await sure().cloudflareRepair({});
+		expect(given(app.id)?.client_secret).toBe(theirs());
+	});
+
+	test("no second new one until the first is settled", async () => {
+		const { app } = await made();
+		lose();
+		await sure().clientNewSecret({ id: app.id });
+		const sent = theirs();
+		await expect(sure().clientNewSecret({ id: app.id })).rejects.toThrow(
+			"Press Repair first",
+		);
+		expect(given(app.id)?.client_secret_next).toBe(sent);
+	});
+
+	test("forgetting the login method ends it", async () => {
+		const { app } = await made();
+		lose();
+		await sure().clientNewSecret({ id: app.id });
+		await calls().cloudflareForget();
+		expect(given(app.id)?.client_secret).toBe(app.secret);
+		expect(given(app.id)?.client_secret_next).toBeUndefined();
 	});
 });
