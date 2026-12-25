@@ -30,6 +30,9 @@ what neod does with the people Cloudflare lets in, "Tell the app who signed in" 
 how long. While it may use the app, the chat says until when, with "End". "Access to apps", reached from the Assistant's
 settings, lists what it was let into and every request it sent there.
 
+neod can also sign people in to apps from outside, and be the login method of Cloudflare Access:
+[app-login-provider.md](app-login-provider.md).
+
 ## What a visitor goes through
 
 The first visit of a browser to such an app goes to `login.<zone>`, from there to the panel (which checks that you are signed
@@ -109,8 +112,9 @@ see their apps and set up a passkey, on a device that can hold one. A new or a l
 (`guest link <short name>`); a guest has five passkeys at most. Later they open an app and use "Sign in with passkey", or go
 to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out here or everywhere.
 
-- **At home and over Tailscale only.** neod refuses a guest from the Internet. A sign-in lasts 12 hours, and another network
-  asks for the passkey again.
+- **At home and over Tailscale only.** neod refuses a guest from the Internet at these addresses. A sign-in lasts 12 hours,
+  and another network asks for the passkey again. [The sign-in from outside](app-login-provider.md) is the one thing a guest
+  can use from there, for the apps you gave them in it.
 - **What an app is told:** the guest's short name, e-mail and name, and the group `guest`.
 - **Signing out of one app** ends that app only. The guest stays signed in at `login.<zone>`, so the same browser opens the
   app again without the passkey; the page says so and leads to "Sign out everywhere".
@@ -122,6 +126,8 @@ to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out
   app was given stays good for up to five minutes.
 - **The screens and the guest's own page say so** wherever a public name is behind Cloudflare Access: what neod ends at
   its own door ends at the next request, and who gets in at the public name stays Cloudflare's list.
+- **Switching someone off stops new sign-ins at once. A session that Cloudflare or an app already gave them lasts until it
+  ends there:** revoke it there as well (Cloudflare: Zero Trust, Users, Revoke).
 - **The audit log** says when a guest was added, given or refused an app, signed in or was switched off, by id.
 
 ### After a restore
