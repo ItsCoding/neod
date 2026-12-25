@@ -1436,6 +1436,14 @@ export class CloudflareService {
 						`The stack has no service named ${input.service}`,
 					);
 			}
+			// the machine's address of now, where the save pins it
+			if (target?.machineHost)
+				assertNoGuestLeftNamelessByName(
+					this.o.db,
+					this.o.gateway?.routes?.() ?? [],
+					before,
+					{ ...after, host: target.machineHost },
+				);
 			// Once more, with no wait left before the first write: the sign-in may have been switched on since.
 			this.checkPublic(
 				target?.machineHost ? { ...after, host: target.machineHost } : after,

@@ -35,6 +35,7 @@ import {
 	toldBesideAnyone,
 } from "../app-login/public-rules.js";
 import {
+	arrivesAtTold,
 	assertNoGuestLeftNameless,
 	homePlace,
 	samePlace,
@@ -585,6 +586,11 @@ export class Gateway implements GatewayService {
 					auth: previous,
 				});
 		}
+		// an address that tells nothing keeps no guest where it comes to lead to an app that is told a name
+		const elsewhere =
+			input.elsewhere === true ||
+			(existing !== undefined &&
+				arrivesAtTold(this.db, this.store.list(), existing, upstream.data));
 		// before the put, which may give the address a new id for its passes
 		const builtBefore = existing ? this.#built(existing) : null;
 		if (input.auth === "login") {
@@ -604,7 +610,7 @@ export class Gateway implements GatewayService {
 			label: label.data,
 			upstream: upstream.data,
 			access: access.data,
-			...(input.elsewhere ? { elsewhere: true } : {}),
+			...(elsewhere ? { elsewhere: true } : {}),
 			...(input.owner.kind === "vscode"
 				? { auth: "neo" as const }
 				: auth?.success

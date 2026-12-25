@@ -1120,6 +1120,27 @@ describe("a guest at an app that is told a name", () => {
 		expect(guestsAt(vm)).toEqual([]);
 	});
 
+	/** The custom app leads somewhere else now, under the same origin. */
+	const resolvedTo = (host: string) =>
+		gateway.putRoute({
+			owner: { kind: "app", id: "nasappnasapp" },
+			label: "nas",
+			upstream: { host, port: 80, scheme: "http", tlsInsecure: false },
+		});
+
+	test("an address that tells nothing and comes to lead to a told app keeps no guest", async () => {
+		const { nas, vm } = await twoWays();
+		await resolvedTo("172.30.1.3");
+		await switchOn(vm);
+		give(nas);
+		// another address with no told app there: the guest stays
+		await resolvedTo("172.30.1.9");
+		expect(guestsAt(nas)).toEqual([ROBIN]);
+		await resolvedTo("172.30.1.2");
+		expect(guestsAt(nas)).toEqual([]);
+		expect(routeOf(nas).upstream).toMatchObject({ host: "172.30.1.2" });
+	});
+
 	test("a second address of a machine is refused with the way that works", async () => {
 		const { vm } = await twoWays();
 		await switchOn(vm);

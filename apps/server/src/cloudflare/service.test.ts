@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { GatewayRoute } from "@neo/shared";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -8,6 +9,8 @@ import {
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import {
+	appAccess,
+	appPerson,
 	publicHostname,
 	sealedSecret,
 	setting,
@@ -1071,6 +1074,82 @@ describe("public names of machines", () => {
 			svc.updateHostname({ id: added.id, port: 9000 }),
 		).rejects.toMatchObject({ code: "INVALID" });
 		expect(svc.list()[0]?.target).toEqual(added.target);
+	});
+
+	test("a told name's target is not saved where a guest has an address that tells nothing", async () => {
+		const guest = "a".repeat(32);
+		const nas = {
+			id: "nasroute",
+			owner: { kind: "app", id: "nasappnasapp" },
+			label: "nas",
+			upstream: {
+				host: "192.168.122.77",
+				port: 8123,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+			auth: "login",
+		} as unknown as GatewayRoute;
+		svc.stop();
+		svc = build({
+			gateway: {
+				names: () => ({ base: BASE, sub: "lab" }),
+				routes: () => [nas],
+			},
+			machines: {
+				byName: (name) => known.find((m) => m.name === name),
+				byId: (id) => known.find((m) => m.id === id),
+				assertUpstream,
+				loaded: () => loaded,
+			},
+		});
+		await ready();
+		db.insert(appPerson)
+			.values({
+				id: guest,
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		db.insert(appAccess)
+			.values({
+				personId: guest,
+				ownerKind: "app",
+				ownerRef: "nasappnasapp",
+				ownerSlot: "",
+				createdAt: 1,
+			})
+			.run();
+		const added = await svc.addMachineHostname(
+			"ha",
+			machineSpec("told", { mode: "access", emails: ["sam@example.com"] }),
+		);
+		await svc.updateHostname({
+			id: added.id,
+			tellApp: true,
+			confirmNoOtherWay: true,
+		});
+		const save = () =>
+			svc.updateHostname(
+				{
+					id: added.id,
+					target: { port: 8123, scheme: "http", tlsInsecure: false },
+				},
+				{ allow: () => {} },
+			);
+		await save();
+		machineIp = "192.168.122.77";
+		await expect(save()).rejects.toThrow(
+			/At nas neod tells the app no name, and a guest has that address/,
+		);
+		expect(db.select().from(publicHostname).get()?.machineHost).toBe(
+			"192.168.122.41",
+		);
 	});
 
 	test("the acknowledgement that let the router / a nameserver address through is audited per save, add and update alike", async () => {

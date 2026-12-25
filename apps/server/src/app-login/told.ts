@@ -41,6 +41,11 @@ export function samePlace(a: AppPlace, b: AppPlace): boolean {
 	);
 }
 
+/** The same place at the same address: a machine keeps its place when its address changes, what is pinned does not. */
+const sameTarget = (a: AppPlace, b: AppPlace) =>
+	samePlace(a, b) &&
+	(a.stack !== undefined || b.stack !== undefined || a.host === b.host);
+
 /** Where a home address leads; null: the panel, VS Code, or a name of a stack that neod does not have. */
 export function homePlace(
 	db: Db,
@@ -250,8 +255,39 @@ export function assertNoGuestLeftNamelessByName(
 	if (!after.tellApp) return;
 	const from = publicPlace(before);
 	const to = publicPlace(after);
-	if (before.tellApp && from && to && samePlace(from, to)) return;
-	assertNoGuestLeftNameless(db, routes, to);
+	if (before.tellApp && from && to && sameTarget(from, to)) return;
+	// what was beside it where it led is as it was
+	assertNoGuestLeftNameless(
+		db,
+		routes,
+		to,
+		undefined,
+		before.tellApp ? from : null,
+	);
+}
+
+/**
+ * Whether this home address, which tells its app no name, comes to lead to another app that is told one. Its guests were
+ * given what it led to before: they do not come along.
+ */
+export function arrivesAtTold(
+	db: Db,
+	routes: readonly GatewayRoute[],
+	address: GatewayRoute,
+	upstream: RouteUpstream,
+): boolean {
+	const { owner } = address;
+	// (a stack's name loses its guests with every change of what it leads to, where that change is made)
+	if (owner.kind !== "machine" && owner.kind !== "app") return false;
+	const marked = otherNeodsOf(db, [address]).size > 0;
+	// the mark goes with such a move, and with it an address that tells is checked as a told one that moves
+	if (addressTells(db, address) && !marked) return false;
+	if (guestsOf(db, owner).length === 0) return false;
+	const from = homePlace(db, address);
+	const to = homePlace(db, { owner, upstream });
+	if (!to || (from && sameTarget(from, to))) return false;
+	const told = toldAt(db, routes, to, { owner });
+	return told !== null && told.at !== toldAt(db, routes, from, { owner })?.at;
 }
 
 /** The addresses at `place` other than `self` that a guest has and that tell the app no name. */
@@ -312,9 +348,17 @@ export function assertNoGuestLeftNameless(
 	routes: readonly GatewayRoute[],
 	place: AppPlace | null,
 	self?: { owner: RouteOwner; auth: RouteAuth },
+	/** Where the telling address led before: what was nameless beside it there is not asked about again. */
+	was: AppPlace | null = null,
 ): void {
 	if (!place) return;
-	const [other, ...more] = namelessWithGuests(db, routes, place, self?.owner);
+	const before = was ? namelessWithGuests(db, routes, was, self?.owner) : [];
+	const [other, ...more] = namelessWithGuests(
+		db,
+		routes,
+		place,
+		self?.owner,
+	).filter((now) => !before.some((then) => sameOwner(then.owner, now.owner)));
 	if (!other) return;
 	const inTheWay =
 		more.length > 0 ||
