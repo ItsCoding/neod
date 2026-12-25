@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { createPassKeys, PASS_KEY_OVERLAP_MS } from "../app-login/keys.js";
+import {
+	createPassKeys,
+	PASS_KEY_OVERLAP_MS,
+	PASS_KEY_TAIL_MS,
+} from "../app-login/keys.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
@@ -128,8 +132,10 @@ describe("appLogin from the panel", () => {
 			signsFrom: T0,
 		});
 		confirmed = true;
+		// a copied list is copied again once the old key has left, so the panel is told when
 		await expect(api().key.rotate({ immediately: false })).resolves.toEqual({
 			signsFrom: T0 + PASS_KEY_OVERLAP_MS,
+			oldLeaves: T0 + PASS_KEY_OVERLAP_MS + PASS_KEY_TAIL_MS,
 		});
 		confirmed = true;
 		await expect(api().key.rotate({ immediately: true })).resolves.toEqual({

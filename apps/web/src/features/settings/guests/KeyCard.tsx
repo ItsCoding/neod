@@ -1,3 +1,4 @@
+import type { KeyRotated } from "@neo/shared";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -18,16 +19,17 @@ export function KeyCard() {
 	const retry = useRetryAfterConfirm();
 	const [asking, setAsking] = useState(false);
 	const [atOnce, setAtOnce] = useState(false);
-	const [signsFrom, setSignsFrom] = useState<number>();
+	const [made, setMade] = useState<KeyRotated>();
 	const [busy, setBusy] = useState(false);
 
 	const change = async (immediately: boolean) => {
 		setBusy(true);
 		try {
-			const made = await retry(() =>
-				trpcClient.appLogin.key.rotate.mutate({ immediately }),
+			setMade(
+				await retry(() =>
+					trpcClient.appLogin.key.rotate.mutate({ immediately }),
+				),
 			);
-			setSignsFrom(made.signsFrom);
 		} catch (cause) {
 			if (!(cause instanceof ConfirmCancelledError))
 				toast("Not done", { kind: "error", sub: errorText(cause) });
@@ -51,10 +53,11 @@ export function KeyCard() {
 			>
 				Change key
 			</Button>
-			{signsFrom === undefined ? null : (
+			{made === undefined ? null : (
 				<p className="gs-text" role="status">
-					New key made. It signs from {formatShortDateTime(signsFrom)}. A copy
-					of the list has to be given again.
+					{made.oldLeaves === undefined
+						? "New key made. It signs now. If you gave an app a copy of the list, give it the new one now."
+						: `New key made. It signs from ${formatShortDateTime(made.signsFrom)}. A copied list has to be copied twice: now, and once more after ${formatShortDateTime(made.oldLeaves)}.`}
 				</p>
 			)}
 			<Dialog
@@ -80,10 +83,9 @@ export function KeyCard() {
 			>
 				<div className="stack-16">
 					<p className="gs-text">
-						Change the pass key? An app that fetches the list gets the new key
-						by itself; it starts to sign in an hour. If you gave an app a copy
-						of the list, give it the new one. Until an app has the new list it
-						still accepts the old key.
+						{atOnce
+							? "Change the pass key? The new key signs at once. An app that fetches the list gets it when it next fetches. If you gave an app a copy of the list, give it the new one."
+							: "Change the pass key? An app that fetches the list gets the new key by itself; it starts to sign in an hour. A list you copied to an app by hand has to be copied twice: within that hour, and once more after the old key has left. Until an app has the new list it still accepts the old key."}
 					</p>
 					<Checkbox
 						label="Change at once"

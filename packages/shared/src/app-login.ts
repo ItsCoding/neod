@@ -149,7 +149,11 @@ export type OwnerDetails = z.infer<typeof OwnerDetails>;
 export const KeyRotate = z.strictObject({ immediately: z.boolean() });
 export type KeyRotate = z.infer<typeof KeyRotate>;
 
-export const KeyRotated = z.strictObject({ signsFrom: z.number().int() });
+export const KeyRotated = z.strictObject({
+	signsFrom: z.number().int(),
+	/** Set where another key signed until now: when it leaves the list, and a copied list is copied again. */
+	oldLeaves: z.number().int().optional(),
+});
 export type KeyRotated = z.infer<typeof KeyRotated>;
 
 /**

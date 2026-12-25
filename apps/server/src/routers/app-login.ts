@@ -1,4 +1,5 @@
 import { KeyRotate, KeyRotated, NeoError, OwnerDetails } from "@neo/shared";
+import { PASS_KEY_TAIL_MS } from "../app-login/keys.js";
 import { ownerDetails, setOwnerDetails } from "../app-login/owner.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
@@ -71,7 +72,12 @@ export const appLoginRouter = router({
 					ip: ctx.ip,
 					detail: { kid: made.kid, immediately: input.immediately },
 				});
-				return { signsFrom: made.signsFrom };
+				return {
+					signsFrom: made.signsFrom,
+					...(keys.retiring() !== null && {
+						oldLeaves: made.signsFrom + PASS_KEY_TAIL_MS,
+					}),
+				};
 			}),
 	}),
 });

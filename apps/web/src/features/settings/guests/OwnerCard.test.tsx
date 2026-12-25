@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatShortDateTime } from "@/lib/format";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { guest } from "./fixtures";
 import { GuestsPage } from "./GuestsPage";
@@ -64,9 +65,12 @@ beforeEach(() => {
 		stored = body;
 		return body;
 	});
-	mocks.rotate.mockReset().mockImplementation(async () => {
+	mocks.rotate.mockReset().mockImplementation(async (body) => {
 		asksPassword();
-		return { signsFrom: new Date(2026, 11, 24, 16, 30).getTime() };
+		const signsFrom = new Date(2026, 11, 24, 16, 30).getTime();
+		return body.immediately
+			? { signsFrom }
+			: { signsFrom, oldLeaves: signsFrom + 6 * 60_000 };
 	});
 	mocks.confirm.mockReset().mockResolvedValue({ csrfToken: "c" });
 	mocks.totp.mockReset().mockResolvedValue({ enabled: false });
@@ -158,16 +162,17 @@ describe("the pass key", () => {
 		expect(mocks.rotate).not.toHaveBeenCalled();
 		expect(
 			within(dialog).getByText(
-				"Change the pass key? An app that fetches the list gets the new key by itself; it starts to sign in an hour. If you gave an app a copy of the list, give it the new one. Until an app has the new list it still accepts the old key.",
+				"Change the pass key? An app that fetches the list gets the new key by itself; it starts to sign in an hour. A list you copied to an app by hand has to be copied twice: within that hour, and once more after the old key has left. Until an app has the new list it still accepts the old key.",
 			),
 		).toBeTruthy();
 		await user.click(
 			within(dialog).getByRole("button", { name: "Change key" }),
 		);
 		await confirmWithPassword(user);
+		const signsFrom = new Date(2026, 11, 24, 16, 30).getTime();
 		expect(
 			await screen.findByText(
-				/New key made\. It signs from .+\. A copy of the list has to be given again\./,
+				`New key made. It signs from ${formatShortDateTime(signsFrom)}. A copied list has to be copied twice: now, and once more after ${formatShortDateTime(signsFrom + 6 * 60_000)}.`,
 			),
 		).toBeTruthy();
 		expect(mocks.rotate).toHaveBeenLastCalledWith({ immediately: false });
@@ -187,12 +192,22 @@ describe("the pass key", () => {
 			),
 		).toBeTruthy();
 		await user.click(tick);
+		// nothing about an hour stays on the screen beside the tick
+		expect(dialog.textContent).not.toContain("an hour");
+		expect(
+			within(dialog).getByText(
+				"Change the pass key? The new key signs at once. An app that fetches the list gets it when it next fetches. If you gave an app a copy of the list, give it the new one.",
+			),
+		).toBeTruthy();
 		await user.click(
 			within(dialog).getByRole("button", { name: "Change key" }),
 		);
 		await confirmWithPassword(user);
-		await waitFor(() =>
-			expect(mocks.rotate).toHaveBeenLastCalledWith({ immediately: true }),
-		);
+		expect(
+			await screen.findByText(
+				"New key made. It signs now. If you gave an app a copy of the list, give it the new one now.",
+			),
+		).toBeTruthy();
+		expect(mocks.rotate).toHaveBeenLastCalledWith({ immediately: true });
 	});
 });
