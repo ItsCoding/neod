@@ -66,6 +66,8 @@ export interface Drawn {
 		sessions: string[];
 		/** Those the keep time took. */
 		aged: string[];
+		/** The projects that lost one of `sessions`: the copies of their memory in chats go again. */
+		touched: string[];
 	}): Promise<void>;
 }
 
@@ -465,14 +467,14 @@ export function createRemoval(deps: {
 				if (d.facts === "kept") aged.add(d.id);
 			} else if (d.kind === "fact") facts.push(d.id);
 		}
+		const taken = [...sessions].filter(([id]) => !aged.has(id));
 		if (untold)
 			await drawn?.finish({
 				facts,
 				projects: [...projects],
-				sessions: [...sessions]
-					.filter(([id]) => !aged.has(id))
-					.map(([id]) => id),
+				sessions: taken.map(([id]) => id),
 				aged: [...aged],
+				touched: [...new Set(taken.map(([, project]) => project))],
 			});
 		if (projects.size === 0 && sessions.size === 0) return;
 		for (const id of projects)

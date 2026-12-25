@@ -526,12 +526,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 			offPages();
 		},
 		aged: facts.unquote,
-		async finish({ facts: noted, projects, sessions, aged }) {
+		async finish({ facts: noted, projects, sessions, aged, touched }) {
 			facts.drop(noted);
 			facts.unlinkSessions(sessions);
 			facts.unquote(aged);
 			const waiting = projects.map((id) => pending.removeFor({ forget: id }));
-			scrubMemory(db, projects);
+			// an older database has the copies in chats again that the deletion took
+			scrubMemory(db, [...new Set([...projects, ...touched])]);
 			await Promise.all(waiting);
 			facts.dropKeys(projects);
 			offPages();
