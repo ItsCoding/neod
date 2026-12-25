@@ -709,7 +709,15 @@ export function createMemory(deps: MemoryDeps): Memory {
 					},
 				})
 			: undefined;
-	const tools = createMemoryTools({ db, facts, views, search, clock });
+	const tools = createMemoryTools({
+		db,
+		facts,
+		views,
+		search,
+		timeline: activityViews.timeline,
+		clock,
+	});
+	const agentRights = createAgentRights(db, clock);
 	const changes = createMemoryChanges({ db, facts });
 	const weekAnswer = createWeekAnswer({
 		views: activityViews,
@@ -739,7 +747,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		github,
 		attention: limitAttention(activityViews, clock),
 		agentFiles,
-		agentRights: createAgentRights(db, clock),
+		agentRights,
 		notes,
 		draw: { model: drawModel, queue },
 		changes,
@@ -831,7 +839,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 			limits: deps.limits,
 			log,
 			delivered: queue.delivered,
-			mcp: createMemoryMcp({ db, tools, projects, log }),
+			mcp: createMemoryMcp({
+				db,
+				tools,
+				projects,
+				agentFiles,
+				rights: agentRights,
+				log,
+			}),
 			stored(session) {
 				for (const listener of listeners)
 					try {

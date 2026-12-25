@@ -806,6 +806,21 @@ export function registerMemory(on: On, options: unknown): void {
 	on("tool.call", { tool: "mcp__neo__memory_project" }, async ($, e) => ({
 		result: await callTool($, rt, "memory_project", e),
 	}));
+	on("tool.call", { tool: "mcp__neo__memory_timeline" }, async ($, e) => ({
+		result: await callTool($, rt, "memory_timeline", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__agent_files_list" }, async ($, e) => ({
+		result: await callTool($, rt, "agent_files_list", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__agent_files_read" }, async ($, e) => ({
+		result: await callTool($, rt, "agent_files_read", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__agent_files_write" }, async ($, e) => ({
+		result: await callTool($, rt, "agent_files_write", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__agent_files_delete" }, async ($, e) => ({
+		result: await callTool($, rt, "agent_files_delete", e),
+	}));
 
 	on("command.run", { command: "neo-memory" }, async ($) => ({
 		text: await askAgain($, rt),

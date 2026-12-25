@@ -58,7 +58,11 @@ const LIMITS_MS = 42 * DAY;
 export interface ActivityViews {
 	settings(): MemoryTimelineSettings;
 	setSettings(next: MemoryTimelineSettings): void;
-	timeline(request: MemoryTimelineRequest): MemoryTimeline;
+	/** `github: false` leaves out everything GitHub told: what a computer may get. */
+	timeline(
+		request: MemoryTimelineRequest,
+		options?: { github?: boolean },
+	): MemoryTimeline;
 	/** `back`: 0 the current window of each limit, 1 the one before. */
 	limits(back: number): MemoryLimits;
 	spend(request: MemorySpendRequest): MemorySpend;
@@ -237,7 +241,11 @@ export function createActivityViews(deps: {
 		);
 	}
 
-	function prEntries(range: ActivityRange): MemoryTimelineEntry[] {
+	/** `github` false: only the number, the day and what computers saw happen to it. */
+	function prEntries(
+		range: ActivityRange,
+		github: boolean,
+	): MemoryTimelineEntry[] {
 		const groups = new Map<string, StoredPrEvent[]>();
 		for (const event of activity.prs(range)) {
 			const key = JSON.stringify([
@@ -272,10 +280,10 @@ export function createActivityViews(deps: {
 						: null,
 				key: first.session,
 				number: first.number,
-				url: first.url,
-				title: first.title,
+				url: github ? first.url : null,
+				title: github ? first.title : null,
 				state:
-					first.state ??
+					(github ? first.state : null) ??
 					prState(
 						all.get(JSON.stringify([first.project, first.number])) ?? events,
 					),
@@ -390,7 +398,10 @@ export function createActivityViews(deps: {
 		return oldest.length > 0 ? Math.min(...oldest) : null;
 	}
 
-	function timeline(request: MemoryTimelineRequest): MemoryTimeline {
+	function timeline(
+		request: MemoryTimelineRequest,
+		{ github = true }: { github?: boolean } = {},
+	): MemoryTimeline {
 		const { kinds, from, to, project, device } = request;
 		const range = { from, to, project, device };
 		const { git, prs } = settings().collect;
@@ -399,7 +410,7 @@ export function createActivityViews(deps: {
 			...(wanted("session") ? sessionEntries(range) : []),
 			...(git && wanted("commit") ? commitEntries(range) : []),
 			...(prs && wanted("pr")
-				? [...prEntries(range), ...githubEntries(range)]
+				? [...prEntries(range, github), ...(github ? githubEntries(range) : [])]
 				: []),
 			...(wanted("note") ? noteEntries(range) : []),
 			...(wanted("fact") ? factEntries(range) : []),

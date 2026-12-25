@@ -78,6 +78,7 @@ describe("the exclusion list", () => {
 			"memory_read",
 			"memory_remember",
 			"memory_search",
+			"memory_timeline",
 			"web_access",
 		]);
 	});
@@ -1873,6 +1874,7 @@ const EXCLUDED_IN_REAL_REGISTRY: string[] = [
 	"memory_read",
 	"memory_remember",
 	"memory_search",
+	"memory_timeline",
 	"web_access",
 ];
 const OFFERED: string[] = [

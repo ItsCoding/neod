@@ -15,6 +15,9 @@ import {
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { memoryAnswer } from "../db/schema.js";
+import type { AgentRights } from "./agent-files/rights.js";
+import type { AgentFiles } from "./agent-files/store.js";
+import { toldContent, toldList } from "./agent-files/told.js";
 import type { Projects } from "./projects.js";
 import { deviceScope } from "./search.js";
 import {
@@ -32,6 +35,9 @@ export interface MemoryMcpDeps {
 	db: Db;
 	tools: MemoryTools;
 	projects: Pick<Projects, "visible">;
+	/** The shared folder, and which computers the owner lets use it. */
+	agentFiles?: AgentFiles;
+	rights?: Pick<AgentRights, "computer">;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
@@ -41,6 +47,68 @@ interface Answer {
 }
 
 const refused = (text: string): Answer => ({ text, isError: true });
+
+/** The projects this computer sends to neod: those of its folders with a Yes or Only facts, and in reach. */
+const ownProjects = (db: Db, device: string, reach: readonly string[] | null) =>
+	db
+		.select({ project: memoryAnswer.projectId })
+		.from(memoryAnswer)
+		.where(
+			and(
+				eq(memoryAnswer.deviceId, device),
+				inArray(memoryAnswer.answer, ["yes", "facts"]),
+			),
+		)
+		.all()
+		.map((a) => a.project)
+		.filter((id) => reach?.includes(id));
+
+/** A tool of the shared folder, for a computer the owner lets use it. */
+async function fileTool(
+	deps: MemoryMcpDeps,
+	device: string,
+	tool: Extract<MemoryToolName, `agent_files_${string}`>,
+	input: unknown,
+	reach: readonly string[] | null,
+): Promise<Answer> {
+	const files = deps.agentFiles;
+	if (!files || !deps.rights?.computer(device))
+		return refused(
+			"The owner has not allowed this computer to use Agent files (in neod: Memory, Computers).",
+		);
+	const ok = (text: string): Answer => ({ text, isError: false });
+	const { name, text, offset, overwrite, project } = input as {
+		name: string;
+		text: string;
+		offset?: number;
+		overwrite?: boolean;
+		project?: string;
+	};
+	switch (tool) {
+		case "agent_files_list":
+			return ok(toldList((await files.list()).files));
+		case "agent_files_read":
+			return ok(toldContent(await files.read(name, offset)));
+		case "agent_files_write": {
+			const written = await files.write(
+				name,
+				text,
+				{
+					by: "computer",
+					device,
+					...(project && ownProjects(deps.db, device, reach).includes(project)
+						? { project }
+						: {}),
+				},
+				overwrite === true,
+			);
+			return ok(`Written (${written.size} bytes).`);
+		}
+		case "agent_files_delete":
+			await files.delete(name);
+			return ok("Deleted.");
+	}
+}
 
 /** One tool call of a computer. Never throws. */
 export async function callMemoryTool(
@@ -70,23 +138,19 @@ export async function callMemoryTool(
 				return ok(await tools.read(input, read));
 			case "memory_project":
 				return ok(tools.project(input, read));
+			case "memory_timeline":
+				return ok(tools.timeline(input, read));
+			case "agent_files_list":
+			case "agent_files_read":
+			case "agent_files_write":
+			case "agent_files_delete":
+				return await fileTool(deps, device, tool, input, read.projects);
 			case "memory_remember": {
 				const { project } = input as { project?: string };
 				if (!project)
 					return refused("Name a project this computer sends to neod.");
 				// its own folders with a Yes or Only facts: a project it was given is read only
-				const own = db
-					.select({ project: memoryAnswer.projectId })
-					.from(memoryAnswer)
-					.where(
-						and(
-							eq(memoryAnswer.deviceId, device),
-							inArray(memoryAnswer.answer, ["yes", "facts"]),
-						),
-					)
-					.all()
-					.map((a) => a.project)
-					.filter((id) => read.projects?.includes(id));
+				const own = ownProjects(db, device, read.projects);
 				return ok(
 					rememberedText(
 						tools.remember(

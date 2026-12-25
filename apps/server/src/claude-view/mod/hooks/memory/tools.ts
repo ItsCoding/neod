@@ -46,6 +46,31 @@ export async function offerTools($: Api, rt: Runtime): Promise<void> {
 			description: MEMORY_TOOLS.memory_project.description,
 			inputSchema: MEMORY_TOOLS.memory_project.inputSchema,
 		}),
+		$.tool.register({
+			name: "memory_timeline",
+			description: MEMORY_TOOLS.memory_timeline.description,
+			inputSchema: MEMORY_TOOLS.memory_timeline.inputSchema,
+		}),
+		$.tool.register({
+			name: "agent_files_list",
+			description: MEMORY_TOOLS.agent_files_list.description,
+			inputSchema: MEMORY_TOOLS.agent_files_list.inputSchema,
+		}),
+		$.tool.register({
+			name: "agent_files_read",
+			description: MEMORY_TOOLS.agent_files_read.description,
+			inputSchema: MEMORY_TOOLS.agent_files_read.inputSchema,
+		}),
+		$.tool.register({
+			name: "agent_files_write",
+			description: MEMORY_TOOLS.agent_files_write.description,
+			inputSchema: MEMORY_TOOLS.agent_files_write.inputSchema,
+		}),
+		$.tool.register({
+			name: "agent_files_delete",
+			description: MEMORY_TOOLS.agent_files_delete.description,
+			inputSchema: MEMORY_TOOLS.agent_files_delete.inputSchema,
+		}),
 	];
 	await Promise.all(rt.tools);
 }
@@ -116,7 +141,8 @@ export async function callTool(
 		for (const key of Object.keys(MEMORY_TOOLS[name].inputSchema.properties)) {
 			const value = call[key];
 			if (typeof value === "string") texts.push([key, value]);
-			else if (typeof value === "number") args[key] = value;
+			else if (typeof value === "number" || typeof value === "boolean")
+				args[key] = value;
 		}
 		const passed = await passTexts(
 			$,
@@ -128,7 +154,12 @@ export async function callTool(
 		for (const [at, [key, value]] of texts.entries()) {
 			args[key] = passed[at];
 			secret ||= passed[at] !== value;
+			// a file is named as it was asked for or not at all
+			if (key === "name" && passed[at] !== value) return SECRET;
 		}
+		// which of this computer's projects a file is written for: it goes when that project's data is deleted
+		if (name === "agent_files_write")
+			args.project = await projectOf($, rt, localId);
 		if (name === "memory_remember") {
 			if (secret) return SECRET;
 			const { text, quote, replaces, kind } = args as Record<

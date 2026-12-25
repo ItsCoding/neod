@@ -6,6 +6,7 @@ import {
 	type MemoryFact,
 	MemoryFactKind,
 	type MemoryFactSource,
+	type MemoryTimelineEntry,
 	type MemoryToolName,
 	type MemoryViewRow,
 	NeoError,
@@ -15,6 +16,7 @@ import { eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
 import { memoryProject, memorySession } from "../db/schema.js";
+import type { ActivityViews } from "./activity/views.js";
 import { type FactOutcome, type Facts, factDevice } from "./facts/store.js";
 import { IndexDown } from "./index/client.js";
 import { wordsForSearch } from "./index/words.js";
@@ -76,6 +78,24 @@ export const MEMORY_INPUTS = {
 		replaces: id.optional(),
 	}),
 	memory_project: z.object({ project: id.optional() }),
+	memory_timeline: z.object({
+		from: z.iso.date(),
+		to: z.iso.date(),
+		project: id.optional(),
+	}),
+	agent_files_list: z.object({}),
+	agent_files_read: z.object({
+		name: z.string().min(1).max(200),
+		offset: z.number().int().min(0).optional(),
+	}),
+	// `project`: the plugin's, never the model's; whose deletion takes the file
+	agent_files_write: z.object({
+		name: z.string().min(1).max(200),
+		text: z.string().max(1024 * 1024),
+		overwrite: z.boolean().optional(),
+		project: id.optional(),
+	}),
+	agent_files_delete: z.object({ name: z.string().min(1).max(200) }),
 } satisfies Record<MemoryToolName, z.ZodType>;
 
 export interface Remembered {
@@ -104,6 +124,11 @@ export interface MemoryTools {
 		by: RememberBy,
 	): Remembered;
 	project(input: { project?: string }, scope: ToolScope): string;
+	/** A computer (a scope with a `device`) is told nothing that GitHub told. */
+	timeline(
+		input: { from: string; to: string; project?: string },
+		scope: ToolScope,
+	): string;
 }
 
 export interface MemoryToolsDeps {
@@ -112,6 +137,8 @@ export interface MemoryToolsDeps {
 	views: Pick<MemoryViews, "conversation">;
 	/** Absent: this server has no search index. */
 	search?: Search;
+	/** What the timeline screen shows. Absent: the tool knows of nothing. */
+	timeline?: ActivityViews["timeline"];
 	clock: () => number;
 }
 
@@ -132,6 +159,44 @@ const TRUST = {
 	seen: "seen in a conversation",
 	guess: "guess",
 } as const;
+
+const DAY_MS = 86_400_000;
+const TIMELINE_DAYS = 62;
+const TIMELINE_ENTRIES = 400;
+const ENTRY_CHARS = 300;
+
+/** The entry as one line, with where to read more of it. */
+function entryLine(entry: MemoryTimelineEntry, project: string): string {
+	const when = `${new Date(entry.at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+	const line = (what: string[], text: string, at?: string) =>
+		`- ${when} [${[...what, ...(project ? [project] : [])].join(", ")}] ${cut(text, ENTRY_CHARS)}${at ? ` — ${at}` : ""}`;
+	const read = (session: string | null) =>
+		session ? `memory_read ${formatAddress(session, 1)}` : undefined;
+	switch (entry.kind) {
+		case "session":
+			return line(
+				["session"],
+				entry.title || "(numbers only)",
+				read(entry.session),
+			);
+		case "commit":
+			return line(
+				["commit", `+${entry.added} -${entry.removed}`],
+				`${entry.subject ?? "(no subject kept)"} (${entry.sha.slice(0, 7)})`,
+				read(entry.session),
+			);
+		case "pr":
+			return line(
+				[`pull request ${entry.number}`, entry.state],
+				entry.title ?? "",
+				read(entry.session),
+			);
+		case "fact":
+			return line(["fact", entry.factKind], entry.text, `fact ${entry.id}`);
+		default:
+			return line(["the owner's note"], entry.text);
+	}
+}
 
 const factLine = (fact: MemoryFact, more: string[] = []) =>
 	`- [${[fact.kind, TRUST[fact.level], day(fact.happenedAt), ...more, `fact ${fact.id}`].join(", ")}] ${fact.text}`;
@@ -337,7 +402,54 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 		]);
 	}
 
+	/** Whether an entry of the timeline is in reach: by the project and, where only its own shows, the computer. */
+	const inReach = (scope: ToolScope, entry: MemoryTimelineEntry) => {
+		if (entry.project === null) return scope.everywhere;
+		if (entry.kind === "fact") return seenFact(scope, entry.id) !== null;
+		return showsFrom(
+			scope,
+			entry.project,
+			entry.kind === "note" ? undefined : (entry.device ?? undefined),
+		);
+	};
+
 	return {
+		timeline(input, scope) {
+			const from = Date.parse(input.from);
+			const to = Date.parse(input.to) + DAY_MS;
+			if (!(to > from) || to - from > TIMELINE_DAYS * DAY_MS)
+				throw new NeoError(
+					"INVALID",
+					`Give two days, the first not after the second, at most ${TIMELINE_DAYS} apart`,
+				);
+			if (input.project !== undefined && !reaches(scope, input.project))
+				throw notFound();
+			const found = deps.timeline?.(
+				{ from, to, project: input.project },
+				{ github: scope.device === undefined },
+			);
+			const entries = (found?.entries ?? []).filter((entry) =>
+				inReach(scope, entry),
+			);
+			const shown = entries.slice(0, TIMELINE_ENTRIES);
+			const projects = shown.flatMap((entry) => entry.project ?? []);
+			const names = namesOf(scope, [...new Set(projects)]);
+			return fence(projects, [
+				`From ${input.from} to ${input.to}:`,
+				...(shown.length > 0
+					? shown.map((entry) =>
+							entryLine(
+								entry,
+								entry.project === null ? "" : named(names, entry.project),
+							),
+						)
+					: ["Nothing."]),
+				...(entries.length > shown.length || found?.more
+					? [`Only the newest ${shown.length} are shown; ask for fewer days.`]
+					: []),
+			]);
+		},
+
 		async search(input, scope) {
 			const within = narrowed(scope, input.project);
 			const words = [

@@ -410,6 +410,32 @@ describe("days", () => {
 	});
 });
 
+describe("without what GitHub told", () => {
+	// for a computer: it names its repository itself, so this would let it read what the owner's key can
+	test("no title, no address, no state and no pull request that only GitHub knows", () => {
+		const url = "https://github.com/example-user/garden/pull/4";
+		send([{ type: "pr", at: NOW - HOUR, number: 4, action: "created", url }]);
+		for (const number of [4, 9])
+			activity.github.put("p1", {
+				number,
+				url: `https://github.com/example-user/garden/pull/${number}`,
+				title: "MARKERtitle from GitHub",
+				state: "merged",
+				openedAt: NOW - 2 * HOUR,
+				mergedAt: NOW - HOUR,
+				closedAt: NOW - HOUR,
+			});
+		const found = views.timeline({ ...week }, { github: false });
+		expect(
+			found.entries.flatMap((e) =>
+				e.kind === "pr" ? [[e.number, e.title, e.url, e.state]] : [],
+			),
+		).toEqual([[4, null, null, "open"]]);
+		expect(JSON.stringify(found)).not.toContain("MARKERtitle");
+		expect(JSON.stringify(timeline())).toContain("MARKERtitle");
+	});
+});
+
 describe("facts on the timeline", () => {
 	const fact = (text: string, extra: Partial<FactInput> = {}) =>
 		facts.add({

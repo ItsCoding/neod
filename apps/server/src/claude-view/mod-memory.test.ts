@@ -2233,6 +2233,11 @@ describe("memory inside a session", () => {
 		"memory_read",
 		"memory_remember",
 		"memory_project",
+		"memory_timeline",
+		"agent_files_list",
+		"agent_files_read",
+		"agent_files_write",
+		"agent_files_delete",
 	];
 	const SUMMARY = fencedMemory("t4g", ["p-garden"], ["- the hose is green"]);
 
@@ -2274,7 +2279,50 @@ describe("memory inside a session", () => {
 		},
 	);
 
-	it("an approved folder has the four tools and the command", async () => {
+	it("a file for the shared folder says which project it is of, and leaves cut", async () => {
+		const value = "Zq9-plover-77x";
+		const pc = setup([...YES_NEW]);
+		write(pc, `${ROOT}/.env`, `DB_PASSWORD=${value}\n`);
+		const neod = new Neod();
+		neod.summary = SUMMARY;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await pass(pc, HOLD);
+		const calls = () =>
+			after(neod, "mcp").map((c) => c.params.arguments as object);
+		await claude.tool("agent_files_write", {
+			name: "plan.md",
+			text: `log in with ${value}`,
+			overwrite: true,
+			project: "p-of-the-model",
+		});
+		expect(calls()).toEqual([
+			{
+				name: "plan.md",
+				text: expect.stringContaining("log in with"),
+				overwrite: true,
+				project: "p-garden",
+			},
+		]);
+		expect(neod.bytes()).not.toContain(value);
+		expect(neod.bytes()).not.toContain("p-of-the-model");
+		for (const name of [
+			"agent_files_write",
+			"agent_files_read",
+			"agent_files_delete",
+		])
+			expect(await claude.tool(name, { name: `${value}.md`, text: "x" })).toBe(
+				"Not stored: it looks like a key or password.",
+			);
+		expect(calls()).toHaveLength(1);
+		await claude.tool("memory_timeline", {
+			from: "2026-12-01",
+			to: "2026-12-07",
+		});
+		expect(calls().at(-1)).toEqual({ from: "2026-12-01", to: "2026-12-07" });
+	});
+
+	it("an approved folder has its tools and the command", async () => {
 		const { pc, claude } = await answered();
 		await claude.prompt("hello");
 		expect(pc.tools).toEqual(TOOLS);
