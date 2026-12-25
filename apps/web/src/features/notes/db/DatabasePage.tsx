@@ -657,7 +657,7 @@ export function DatabasePage({
 		setPanel({ entry, gone: false, ...next });
 	};
 
-	const useForReminders = (column: string) =>
+	const takeForReminders = (column: string) =>
 		change(
 			[{ op: "role.set", role: "reminder", value: { column } }],
 			"Reminders now go by this column",
@@ -1947,7 +1947,7 @@ export function DatabasePage({
 						away={leaveForElsewhere}
 						blocked={cellNotice !== null || locked}
 						now={now}
-						use={useForReminders}
+						take={takeForReminders}
 						schema={schema}
 						change={changeColumns}
 						close={() => close(true)}
@@ -2015,7 +2015,7 @@ export function DatabasePage({
 								away={leaveForElsewhere}
 								blocked={!db.online}
 								now={now}
-								use={() => useForReminders(column.id)}
+								take={() => takeForReminders(column.id)}
 								column={column}
 								done={done.ok && isDone(done, of)}
 								due={due ? asDate(of.values[due.id]) : null}

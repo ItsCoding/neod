@@ -71,7 +71,7 @@ export type ReminderEditorProps = {
 	/** The page goes elsewhere: what lies over it, a panel or a sheet, closes first. */
 	away(): void;
 	/** Makes this the column neod reminds and repeats by. */
-	use(): void;
+	take(): void;
 	now(): number;
 };
 
@@ -152,7 +152,7 @@ export function ReminderEditor({
 	keptOf,
 	lost,
 	away,
-	use,
+	take,
 	now,
 }: ReminderEditorProps) {
 	const say = useSayUnsaved();
@@ -459,7 +459,7 @@ export function ReminderEditor({
 						neod reminds and repeats only by the column chosen for this to-do
 						list.
 					</p>
-					<Button disabled={blocked} onClick={use} size="sm">
+					<Button disabled={blocked} onClick={take} size="sm">
 						Use this column for reminders
 					</Button>
 				</>

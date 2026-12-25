@@ -98,7 +98,7 @@ export type EditorProps = {
 	/** The page goes elsewhere: the popup and the panel under it close first. */
 	away(): void;
 	/** Makes a column the one neod reminds and repeats by. */
-	use(column: string): void;
+	take(column: string): void;
 	now(): number;
 	/** For what a column says about others: a status follows thing columns. */
 	schema: DbSchema;
@@ -1034,7 +1034,7 @@ function ReminderCell(props: EditorProps) {
 				done={done.ok && isDone(done, entry)}
 				due={due ? asDate(entry.values[due.id]) : null}
 				ruling={dbReminderColumn(schema)?.id === column.id}
-				use={() => props.use(column.id)}
+				take={() => props.take(column.id)}
 				value={rawCell(entry, column)}
 			/>
 		</div>
