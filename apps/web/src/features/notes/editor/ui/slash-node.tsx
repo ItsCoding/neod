@@ -67,7 +67,9 @@ export function SlashInputElement(
 											{entry.label}
 										</span>
 										{entry.mark ? (
-											<kbd className="nt-slash-mark">{entry.mark}</kbd>
+											<kbd aria-hidden className="nt-slash-mark">
+												{entry.mark}
+											</kbd>
 										) : null}
 									</InlineComboboxItem>
 								))}
