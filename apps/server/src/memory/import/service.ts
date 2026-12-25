@@ -410,9 +410,9 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 	}
 
 	async function refuse(current: Run, message: string) {
+		rmSync(current.file, { force: true });
 		current.state = "refused";
 		current.message = message;
-		await discard(current);
 	}
 
 	async function importAll(current: Run, preview: MemoryImportPreview) {
@@ -453,13 +453,13 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 			reason = current.ending ?? "failed";
 		}
 		report.at = clock();
+		// gone before it says done; after a full disk or a share that left, the owner starts again without a new upload
+		if (reason !== "storage") rmSync(current.file, { force: true });
 		current.reason = reason;
 		current.state = reason ? "stopped" : "done";
 		if (!reason) current.percent = 100;
 		save(LAST_KEY, report);
-		// after a full disk or a share that left, the owner starts again without a new upload
-		if (reason !== "storage") await discard(current);
-		else expire(current);
+		if (reason === "storage") expire(current);
 	}
 
 	const background = (current: Run, task: () => Promise<void>) => {
