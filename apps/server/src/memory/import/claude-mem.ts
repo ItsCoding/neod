@@ -21,7 +21,7 @@ import {
 	setting,
 } from "../../db/schema.js";
 import { monthsBefore } from "../keep.js";
-import type { Projects } from "../projects.js";
+import { type Projects, stopFor } from "../projects.js";
 import type { Deletion } from "../remove.js";
 import type { ImportedItem } from "../running/imported.js";
 import type { RunningNotes } from "../running/store.js";
@@ -196,10 +196,9 @@ export function createClaudeMemImport(deps: {
 			if (!gate.allowed || gate.store !== "keep")
 				return {
 					end: {
-						reply: {
-							stop: true,
-							answer: gate.allowed ? "facts" : gate.answer,
-						},
+						reply: gate.allowed
+							? { stop: true, answer: "facts" }
+							: stopFor(gate),
 					},
 				};
 			// a later No or "Only facts" the computer said over another connection

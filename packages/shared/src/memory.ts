@@ -321,6 +321,27 @@ export const HelloRequest = z.strictObject({
 });
 export type HelloRequest = z.infer<typeof HelloRequest>;
 
+/**
+ * The same computer said No or "Only facts" over another connection, and that holds this one back until the owner counts
+ * the newer answer. `at`: when the computer said it. It is no answer of this connection: the computer never takes it for
+ * something the person said here.
+ */
+export const MemoryHeldBack = z.strictObject({
+	answer: z.enum(["no", "facts"]),
+	at: At,
+});
+export type MemoryHeldBack = z.infer<typeof MemoryHeldBack>;
+
+/**
+ * Stop sending, with the answer that forbids it. With `heldBack` the answer is this connection's own and stands: what
+ * forbids is the older one.
+ */
+export const MemoryStop = z.strictObject({
+	stop: z.literal(true),
+	answer: MemoryAnswer.nullable(),
+	heldBack: MemoryHeldBack.optional(),
+});
+
 const HelloProject = z.strictObject({
 	localId: MemoryLocalId,
 	/** Null: not answered yet. */
@@ -338,6 +359,7 @@ const HelloProject = z.strictObject({
 	 * where the answer reads the same: nothing written before it is sent.
 	 */
 	yesAt: At.optional(),
+	heldBack: MemoryHeldBack.optional(),
 });
 
 export const HelloReply = z.strictObject({
@@ -420,7 +442,7 @@ export type RowsRequest = z.infer<typeof RowsRequest>;
 /** How many rows were stored and how many neod had already; or stop, with the answer that forbids sending. */
 export const RowsReply = z.union([
 	z.strictObject({ stored: Count, known: Count }),
-	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+	MemoryStop,
 ]);
 export type RowsReply = z.infer<typeof RowsReply>;
 
@@ -521,6 +543,8 @@ export const MemoryProjectComputer = z.strictObject({
 	bytes: Count,
 	/** It stopped sending, and the owner has not yet said whether to keep or delete what is stored. */
 	keepPending: z.boolean(),
+	/** It says Yes or "Only facts" and nothing of that is taken: `computers.countNow` counts it. */
+	heldBack: MemoryHeldBack.optional(),
 });
 export type MemoryProjectComputer = z.infer<typeof MemoryProjectComputer>;
 
@@ -577,6 +601,11 @@ export const MemoryComputer = z.strictObject({
 	granted: z.array(MemoryId).max(MEMORY_LIST_MAX),
 	/** Set when its access was removed; it is listed while something it sent is stored. */
 	removedAt: At.nullable(),
+	/** The projects it is held back in, by what it said over another connection. */
+	heldBack: z
+		.array(z.strictObject({ project: MemoryId, ...MemoryHeldBack.shape }))
+		.max(MEMORY_LIST_MAX)
+		.optional(),
 	/** What is stored of what it sent. */
 	sessions: Count,
 	bytes: Count,

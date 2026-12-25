@@ -41,7 +41,7 @@ import type { Pending } from "./draw/pending.js";
 import { MemoryLater, MemoryStopped } from "./errors.js";
 import { type Facts, factDevice } from "./facts/store.js";
 import type { ClaudeMemImport } from "./import/claude-mem.js";
-import { type Projects, TooManyFolders } from "./projects.js";
+import { type Projects, stopFor, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
 import type { NoteStatus } from "./running/status.js";
 import type { RunningNotes } from "./running/store.js";
@@ -425,10 +425,11 @@ export function registerMemoryRoute(
 		const found = projects.approved(device.id, localId);
 		if (!found) {
 			const gate = projects.gate(device.id, localId);
-			return reply.send({
-				stop: true,
-				answer: gate.allowed ? null : gate.answer,
-			} satisfies RememberReply);
+			return reply.send(
+				(gate.allowed
+					? { stop: true, answer: null }
+					: stopFor(gate)) satisfies RememberReply,
+			);
 		}
 		const session =
 			request.data.session === undefined
@@ -548,8 +549,7 @@ export function registerMemoryRoute(
 			const gate = projects.gate(device.id, localId);
 			// allowed again, or moved: it may send this once more
 			if (gate.allowed) return refuse(reply, 503, "later", 5);
-			const answered: RowsReply = { stop: true, answer: gate.answer };
-			return reply.send(answered);
+			return reply.send(stopFor(gate) satisfies RowsReply);
 		};
 		// nothing of a delivery is looked at without a Yes
 		if (!projects.gate(device.id, localId).allowed) return stop();
@@ -664,10 +664,9 @@ export function registerMemoryRoute(
 			const gate = projects.gate(device.id, localId);
 			// a full Yes only: nothing is noted of an "Only facts" folder
 			if (!gate.allowed || gate.store !== "keep")
-				return answered({
-					stop: true,
-					answer: gate.allowed ? "facts" : gate.answer,
-				});
+				return answered(
+					gate.allowed ? { stop: true, answer: "facts" } : stopFor(gate),
+				);
 			if ((yesAt ?? null) !== gate.yesAt)
 				return { end: refuse(reply, 503, "later", 5) };
 			if (!devices.active(device.id) || !tokens.isActive(token.id))

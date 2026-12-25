@@ -5,6 +5,7 @@ import {
 	type HelloRequest,
 	MEMORY_FOLDERS_MAX,
 	type MemoryAnswer,
+	type MemoryHeldBack,
 	NeoError,
 	repositoryKey,
 } from "@neo/shared";
@@ -24,7 +25,12 @@ import {
 	memorySession,
 } from "../db/schema.js";
 import type { Decision } from "./decisions.js";
-import { answerInForce, connectionsOf, holdsBack } from "./installation.js";
+import {
+	answerInForce,
+	connectionsOf,
+	heldBack,
+	holdsBack,
+} from "./installation.js";
 
 // Projects and the owner's answers. A folder of a computer (its random id) belongs to one project; the answer counts per
 // computer and project. A project blocked in the app ("No on all computers") answers No to every computer, and so does every
@@ -55,7 +61,19 @@ export type Gate =
 			store: "keep" | "facts";
 			yesAt: number | null;
 	  }
-	| { allowed: false; answer: MemoryAnswer | null };
+	/** `heldBack`: the answer is the connection's own; another connection of the computer forbids. */
+	| {
+			allowed: false;
+			answer: MemoryAnswer | null;
+			heldBack?: MemoryHeldBack;
+	  };
+
+/** The reply that stops a computer's sending, with why as the gate says it. */
+export const stopFor = (gate: Extract<Gate, { allowed: false }>) => ({
+	stop: true as const,
+	answer: gate.answer,
+	...(gate.heldBack && { heldBack: gate.heldBack }),
+});
 
 /** The answers under which rows of a folder leave its computer: Yes and "Only facts". */
 const sends = (answer: MemoryAnswer | null): boolean =>
@@ -211,6 +229,7 @@ export function createProjects(deps: {
 			entry.answer === "facts" &&
 			deps.takesFacts?.() &&
 			answerInForce(db, entry.projectId, deviceId, "facts") === "facts";
+		const held = heldBack(db, entry.projectId, deviceId);
 		return {
 			localId,
 			answer: blocked ? "no" : entry.answer,
@@ -221,6 +240,7 @@ export function createProjects(deps: {
 			...(!blocked && sends(entry.answer) && entry.yesAt !== null
 				? { yesAt: entry.yesAt }
 				: {}),
+			...(held && { heldBack: held }),
 		};
 	};
 
@@ -763,6 +783,8 @@ export function createProjects(deps: {
 			if (projectOf(entry.projectId)?.blocked !== false)
 				return { allowed: false, answer: "no" };
 			const { projectId, yesAt } = entry;
+			const held = heldBack(db, projectId, deviceId);
+			if (held) return { allowed: false, answer: entry.answer, heldBack: held };
 			const answer = answerInForce(db, projectId, deviceId, entry.answer);
 			if (answer === "yes")
 				return { allowed: true, projectId, store: "keep", yesAt };

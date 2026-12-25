@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MemoryAnswer, MemoryId, MemoryLocalId } from "./memory.js";
+import { MemoryId, MemoryLocalId, MemoryStop } from "./memory.js";
 import {
 	MEMORY_NOTE_FILE_MAX,
 	MEMORY_NOTE_FILES_MAX,
@@ -139,7 +139,7 @@ const Count = z.number().int().nonnegative();
  */
 export const NotesReply = z.union([
 	z.strictObject({ stored: Count, known: Count, refused: Count }),
-	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+	MemoryStop,
 	z.strictObject({ gone: z.literal(true) }),
 	z.strictObject({ off: z.literal(true) }),
 ]);

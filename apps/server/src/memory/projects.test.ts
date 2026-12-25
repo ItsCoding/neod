@@ -207,7 +207,8 @@ describe("answering", () => {
 		expect(hello()).not.toHaveProperty("take");
 		expect(drawing.gate("a", localId)).toEqual({
 			allowed: false,
-			answer: "no",
+			answer: "facts",
+			heldBack: { answer: "no", at: h.now.value },
 		});
 		expect(drawing.approved("a", localId)).toBeUndefined();
 	});

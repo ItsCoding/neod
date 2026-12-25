@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import type { MemoryAnswer } from "@neo/shared";
-import { eq, inArray } from "drizzle-orm";
+import type { AttentionItem, MemoryAnswer, MemoryHeldBack } from "@neo/shared";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
+	memoryDevice,
 	memoryInstallation,
 	memoryLift,
 	memoryProject,
@@ -79,6 +80,7 @@ function saying(db: Db, project: string, device: string) {
 			answer: memoryAnswer.answer,
 			held: memoryAnswer.held,
 			revision: memoryAnswer.revision,
+			at: memoryAnswer.decidedAt,
 			blocked: memoryProject.blocked,
 		})
 		.from(memoryAnswer)
@@ -139,6 +141,73 @@ export function answerInForce(
 	const said = saidByComputer(db, project, device);
 	if (said === "nothing") return "no";
 	return said === "facts" ? "facts" : own;
+}
+
+/**
+ * Where `device` says Yes or "Only facts" and another connection of its computer holds that back: what the strictest of
+ * those says, and when the computer last said it. Undefined where nothing holds it back, or it holds back itself.
+ */
+export function heldBack(
+	db: Db,
+	project: string,
+	device: string,
+): MemoryHeldBack | undefined {
+	const there = saying(db, project, device);
+	if (there.some((e) => e.blocked)) return;
+	const own = Math.max(
+		0,
+		...there.filter((e) => e.device === device).map(holdsBack),
+	);
+	if (own !== 1 && own !== 2) return;
+	const others = there.filter((e) => e.device !== device);
+	const most = Math.max(0, ...others.map(holdsBack));
+	if (most <= own) return;
+	return {
+		answer: most === 3 ? "no" : "facts",
+		at: Math.max(
+			0,
+			...others.filter((e) => holdsBack(e) === most).map((e) => e.at ?? 0),
+		),
+	};
+}
+
+/** Every computer that is held back in a project, for the list of them and the owner's attention. */
+export function allHeldBack(db: Db) {
+	return db
+		.select({
+			device: memoryAnswer.deviceId,
+			project: memoryAnswer.projectId,
+		})
+		.from(memoryAnswer)
+		.innerJoin(memoryDevice, eq(memoryDevice.id, memoryAnswer.deviceId))
+		.where(
+			and(
+				isNull(memoryDevice.revokedAt),
+				inArray(memoryAnswer.answer, ["yes", "facts"]),
+			),
+		)
+		.groupBy(memoryAnswer.deviceId, memoryAnswer.projectId)
+		.all()
+		.flatMap(({ device, project }) => {
+			const held = heldBack(db, project, device);
+			return held ? [{ device, project, ...held }] : [];
+		});
+}
+
+/** The owner's line for it, until each is counted, answered No or "Only facts" too, or unlinked. */
+export function heldAttention(db: Db): AttentionItem[] {
+	const computers = new Set(allHeldBack(db).map((held) => held.device)).size;
+	if (computers === 0) return [];
+	return [
+		{
+			id: "memory-held-back",
+			level: "warn",
+			title: `Memory holds ${computers === 1 ? "a computer" : `${computers} computers`} back: decide what counts`,
+			detail:
+				"A Yes is in force there, and the same computer said No or “Only facts” over another connection. Nothing of the newer answer is taken until you count it, in Memory, Computers.",
+			href: "/memory/computers",
+		},
+	];
 }
 
 /** `device`'s own answers for the project, with what the owner said counts in their place. */

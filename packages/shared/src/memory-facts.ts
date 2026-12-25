@@ -4,10 +4,10 @@
 import { z } from "zod";
 import { ASSISTANT_DEFAULT_MODEL, AssistantModel } from "./assistant.js";
 import {
-	MemoryAnswer,
 	MemoryId,
 	MemoryLocalId,
 	MemorySearchReply,
+	MemoryStop,
 	MemoryTitle,
 	Passage,
 } from "./memory.js";
@@ -197,7 +197,7 @@ export const RememberReply = z.union([
 		id: MemoryId.nullable(),
 		outcome: z.enum(["added", "known", "contradiction", "secret", "deleted"]),
 	}),
-	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+	MemoryStop,
 ]);
 export type RememberReply = z.infer<typeof RememberReply>;
 
