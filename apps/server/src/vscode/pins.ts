@@ -44,6 +44,10 @@ export const CODE_SERVER_PINS: Readonly<
 export const PINNED_URL_PREFIX =
 	"https://github.com/coder/code-server/releases/download/";
 
+/** What neod says of a saved server it has no release for (the server's own words for its system are left out). */
+export const SERVER_PLATFORMS_MESSAGE =
+	"VS Code server runs on Linux on x86_64 or arm64 only";
+
 /**
  * The pin for what `uname -s` and `uname -m` said on the machine. Only 64-bit Linux on x86_64 and arm64 has a release
  * neo trusts; anything else is refused with a sentence, never guessed.

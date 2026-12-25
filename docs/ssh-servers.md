@@ -36,7 +36,8 @@ A jump host is a saved server itself, with its own host key and sign-in. It cann
 ## Signing in with a key
 
 Each server gets an ed25519 key of its own, or uses one of yours from Keys & tokens. The line for the server's
-`authorized_keys` is `restrict,pty <key> neod-<id>`: a terminal and files, no port or agent forwarding. You add that line yourself,
+`authorized_keys` is `restrict,pty <key> neod-<id>`: a terminal and files, no port or agent forwarding (while "VS Code" is
+switched on for the server it also has `port-forwarding`, see below). You add that line yourself,
 or neod adds it after signing in once with the account's password, which it does not keep, and then signs in with the key to
 see that it is there. An `authorized_keys` that is a link to
 another file is not changed.
@@ -143,8 +144,8 @@ view: you read the conversation, write to Claude, and answer its permission dial
   connection. When neod has a newer plugin the section offers **Update**; neod never installs without your click.
 - **While a session runs there**, neod keeps one more ssh connection that runs a small Perl program. It listens on two sockets only
   that user can open (`~/.local/state/neo/claude/events.sock` and `approve.sock`), passes on what the plugin's hooks say, and
-  gives the approval hook the answer you gave. neod's key stays as
-  limited as it is: no forwarding, no other key, no new permission. The program ends with the connection.
+  gives the approval hook the answer you gave. Claude Code needs no forwarding, no other key and no new permission of neod's key
+  (only the "VS Code" switch allows forwarding). The program ends with the connection.
 - **That connection is shared** (OpenSSH connection multiplexing): the program above and what an open chat reads and types are
   channels of it, so they sign in once. At most 8 run at once, more wait in line; a server whose `MaxSessions` is very low says
   so. Its control socket is in neod's private runtime folder on this computer. A process that uses the connection cannot sign in
@@ -175,9 +176,47 @@ the same socket. When neod's plugin is there already as you switch it on, switch
 plugin and the state folder, and the section says so; that is also so for a server you removed from neod and added again. A
 plugin that the other side installs later cannot be told apart, and switching off removes it.
 
+## VS Code on a server
+
+"Open in VS Code" works for a session on a saved server as for one on a machine: the same button, the same progress, the same
+idle stop, a window of the Desktop view behind the gateway. It is off for every server until you switch it on in the server's
+details (**VS Code**), and switching asks for your password (and code). "On this computer" (your own VS Code over
+`vscode://`) needs no switch: it uses your own ssh, not neod's.
+
+- **What you need on the server:** Linux on x86_64 or arm64, `tmux` (or `systemd --user` with lingering), `curl` or `wget`,
+  `tar`, `sha256sum` or `shasum`, about 1.5 GB free in the home directory and access to github.com for the first start. neod
+  checks all but the space and the network when you switch it on.
+- **Switching on** installs nothing yet. When neod signs in with a key of its own, it changes the options of its own line in
+  `authorized_keys` from `restrict,pty` to `restrict,pty,port-forwarding`. No other line changes, none is added, and a line
+  you changed by hand or a file that is a link is left alone (the section says so). With a key of yours or a saved password
+  nothing is changed on the server: if the server refuses the forward, neod says so.
+- **What that permission allows:** sshd cannot grant the forward to one socket only. While the option is there, whoever holds
+  neod's key for this server can forward ports through it (to the server itself and whatever it can reach). neod opens only
+  the forward to VS Code's socket, and only while VS Code is in use.
+- **The first start** downloads the pinned `code-server` release on the server (about 230 MB, from GitHub, checked against a
+  SHA-256) into `~/.local/share/neo/code-server`. It listens on a unix socket only that user can open, never on a TCP port,
+  and it stops when nobody has used it for the idle time (Settings > Terminal & Claude Code).
+- **A server that sleeps** is not an error. The editor's page keeps trying and reconnects when the computer is back; neod
+  opens the forward again then. A server that neod has given up on after the idle time with no window open is started again
+  by the button. After a restart of neod while the computer sleeps, open VS Code again.
+- **The page comes from a computer neod does not manage.** It runs on its own name (`code-srv-<id>.<your zone>`), its own
+  origin in the browser. It cannot read the panel, its answers or its sign-in: the panel's cookies are bound to the panel's
+  name, none of neod's cookies is passed on to the server, and the panel refuses every change and every WebSocket from an
+  origin that is not its own. Towards other apps (this host's VS Code too) the gateway refuses its requests and WebSockets
+  (it may only send the browser there as a link does). Its window has the frame sandbox of every desktop app.
+- **Switching off** stops VS Code there, removes `~/.local/share/neo/code-server`, `code-server-data` (the editor's settings
+  and the extensions you installed in it) and `code-server-run`, and takes `port-forwarding` off neod's line again. A VS Code
+  or `code-server` of your own is not touched; `code-server` may leave `~/.local/share/code-server` behind. When the server
+  cannot be reached, it is off in neod at once, and the section says what may still be there, with a button to remove it
+  later. **Removing the server** does the same first; if the server cannot be reached, the message says what stays.
+- If the same account is also this computer, a machine or another neod, the folders are shared with that one. When they were
+  there already as you switched it on, switching off leaves them.
+
 ## What neod leaves on a server
 
-- the `neod-<id>` line in `~/.ssh/authorized_keys` (key sign-in),
+- the `neod-<id>` line in `~/.ssh/authorized_keys` (key sign-in; with `port-forwarding` while "VS Code" is on),
+- with "VS Code" switched on and used: `~/.local/share/neo/code-server`, `code-server-data`, `code-server-run`, and, only
+  while it is used, the VS Code server itself,
 - `~/.config/neo/tmux.conf` and a tmux socket,
 - with "Claude Code" switched on: neod's plugin in that user's Claude Code settings, `~/.config/neo/claude-marketplace`,
   `~/.local/state/neo/claude`, and, only while a session runs, the listening program,
@@ -191,7 +230,7 @@ server; when that does not work, neod says which line to remove.
 
 - The Assistant and API tokens have no access to saved servers, and no tool of theirs takes one.
 - Zip, unzip, copy, search and the folder size are not offered for files on a saved server. neod serves those files over SFTP and the Files app shows them (`docs/files-browser.md`, "Files on a saved server").
-- "Open in VS Code" is not offered for a session on a saved server.
+- "Open in VS Code" (in neod) is refused for a session on a saved server until its "VS Code" switch is on (above).
 - No bridge into Claude Code (neod's mod): a message is typed into the terminal. With "Claude Code" switched off there is no
   chat view and nothing can be answered.
 

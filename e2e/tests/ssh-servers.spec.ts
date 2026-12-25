@@ -521,3 +521,62 @@ test("Claude Code on a server: its conversation as a chat, written to, and kept 
 	await expect(chat.getByText("web-02 is away, retrying")).toHaveCount(0);
 	await expect(chat.getByText("You wrote 11 characters.")).toHaveCount(1);
 });
+
+test.describe("VS Code on a server", () => {
+	test.use({
+		serverEnv: {
+			NEO_FEATURES: "home,terminal,terminal.servers,settings,vscode",
+		},
+	});
+
+	const OFF =
+		"VS Code is off for web-02. Switch it on under Servers › web-02 › VS Code.";
+
+	test("off until its switch, which the greyed entry names; confirmed, and off again", async ({
+		page,
+	}) => {
+		const add = await addWithKey(page, "web-02", "192.168.1.50");
+		await expect(add.getByText("Linux 6.12.0")).toBeVisible();
+		const session = await openFromSheet(page, "web-02", "192.168.1.50");
+		const menu = async () => {
+			await page.goto(session);
+			await expect(output(page)).toContainText("a local shell stands in");
+			await page.getByRole("button", { name: "Open in VS Code" }).click();
+		};
+		const openDetails = async () => {
+			await page.goto("/terminal/servers");
+			await serverRow(page, "web-02")
+				.getByRole("button", { name: "web-02", exact: true })
+				.click();
+			return dialog(page, "web-02").getByRole("region", { name: "VS Code" });
+		};
+
+		await menu();
+		await expect(page.getByText(OFF)).toBeVisible();
+
+		const section = await openDetails();
+		const toggle = section.getByRole("switch", { name: "VS Code" });
+		await expect(toggle).not.toBeChecked();
+		await expect(section).toContainText(
+			"Installs a VS Code server for the user “user” on this server, runs it only while it is used, and lets neod's key open connections to that program",
+		);
+		await section.locator(".switch").click();
+		await confirm(page, "Switch VS Code on for web-02");
+		await expect(toggle).toBeChecked();
+
+		// on: what is missing on the mock host is the gateway, as for a machine
+		await menu();
+		await expect(
+			page.getByText(/needs the Desktop view and the gateway/),
+		).toBeVisible();
+		await expect(page.getByText(OFF)).toHaveCount(0);
+
+		const again = await openDetails();
+		await again.locator(".switch").click();
+		await confirm(page, "Switch VS Code off for web-02");
+		await expect(
+			again.getByRole("switch", { name: "VS Code" }),
+		).not.toBeChecked();
+		await expect(again.getByText(/Still on web-02/)).toHaveCount(0);
+	});
+});

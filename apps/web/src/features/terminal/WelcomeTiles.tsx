@@ -14,21 +14,23 @@ import {
 
 /**
  * The session VS Code starts from: the most recently active one that runs on a machine neo can reach and that this device
- * controls (VS Code is started on the machine of a session, by its controller).
+ * controls (VS Code is started on the machine of a session, by its controller). A session on a saved server counts only
+ * when there is no other: there VS Code is off until the server's switch.
  */
 export function vsCodeSession(
 	groups: readonly SessionGroup[],
 	device: DeviceInfo,
 ): TerminalSession | undefined {
-	return (
+	const newest = (server: boolean) =>
 		groups
-			// VS Code is opened on machines of this box, not on somebody else's
 			.flatMap((group) =>
-				isOffline(group) || group.kind === "server" ? [] : group.sessions,
+				isOffline(group) || (group.kind === "server") !== server
+					? []
+					: group.sessions,
 			)
 			.filter((s) => s.state === "running" && dotKind(s, device) === "here")
-			.sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0]
-	);
+			.sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
+	return newest(false) ?? newest(true);
 }
 
 function Tile({

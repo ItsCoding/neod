@@ -17,6 +17,7 @@ import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import {
 	authedProcedure,
+	isPanelSession,
 	requireTerminalShell,
 	router,
 	terminalShellProcedure,
@@ -28,6 +29,8 @@ import { featureOn } from "./machines.js";
 // "Open in VS Code" (docs/superpowers/specs/vscode-as-built.md). A server on a machine is a shell and the files of its
 // login user, so starting, stopping and opening one follow the terminal's rules: the transport rule,
 // the CSRF token, and (for what changes something) the controller of the session.
+// A saved ssh server follows the same rules; it is the panel's only (no API token, no Assistant run), needs `terminal.servers`
+// and its own "VS Code" switch (`vscode/servers.ts`).
 
 function vscodeOf(ctx: Context): VsCodeService {
 	const features = ctx.deps.config.features;
@@ -46,6 +49,26 @@ const audit = (ctx: Context, action: string, target: string) =>
 		ip: ctx.ip,
 	});
 
+/** What the server of this target needs on top of VS Code itself: a saved server, or a machine. */
+function assertTarget(ctx: Context, target: string, vm: boolean): void {
+	const features = ctx.deps.config.features;
+	if (isServerTarget(target)) {
+		if (!isPanelSession(ctx))
+			throw new NeoError(
+				"FORBIDDEN",
+				"Saved servers are not available to the Assistant.",
+			);
+		if (!features.includes("terminal.servers"))
+			throw new NeoError("UNAVAILABLE", "Saved servers are not enabled");
+		return;
+	}
+	if (vm && !features.includes("terminal.vms"))
+		throw new NeoError(
+			"UNAVAILABLE",
+			"Sessions on machines are not available (terminal.vms is off)",
+		);
+}
+
 /** The session and its machine; with `control`, only the device that controls the session passes. */
 function sessionOf(
 	ctx: Context,
@@ -56,19 +79,7 @@ function sessionOf(
 	if (!session) throw new NeoError("NOT_FOUND", "There is no such session");
 	if (session.state === "ended")
 		throw new NeoError("CONFLICT", "That session has ended");
-	if (isServerTarget(session.target))
-		throw new NeoError(
-			"UNAVAILABLE",
-			"VS Code is not available for saved servers.",
-		);
-	if (
-		session.target !== "host" &&
-		!ctx.deps.config.features.includes("terminal.vms")
-	)
-		throw new NeoError(
-			"UNAVAILABLE",
-			"Sessions on machines are not available (terminal.vms is off)",
-		);
+	assertTarget(ctx, session.target, session.target !== "host");
 	if (control && session.controller?.device.id !== input.device)
 		throw new NeoError(
 			"FORBIDDEN",
@@ -80,6 +91,8 @@ function sessionOf(
 /** Why the editor in neo cannot be started now, or null. The desktop opens it, so the desktop's own conditions apply. */
 function inNeoReason(ctx: Context, machine: VsCodeMachine): string | null {
 	const features = ctx.deps.config.features;
+	// a saved server's own reason first: it says where the switch is
+	if (machine.server && machine.unusable) return machine.unusable;
 	if (
 		!features.includes("gateway") ||
 		!features.includes("desktop") ||
@@ -112,11 +125,9 @@ export function gateVsCodeTicket(
 	const machine = service.machineOfOwner(ownerId);
 	if (!machine)
 		throw new NeoError("NOT_FOUND", "That app is not a desktop-only app");
-	if (machine.vm && !ctx.deps.config.features.includes("terminal.vms"))
-		throw new NeoError(
-			"UNAVAILABLE",
-			"Sessions on machines are not available (terminal.vms is off)",
-		);
+	assertTarget(ctx, machine.target, machine.vm);
+	if (machine.server?.off)
+		throw new NeoError("CONFLICT", "VS Code is not running on this machine");
 	service.running(machine.target);
 	const controls =
 		device !== undefined &&
@@ -150,11 +161,7 @@ function windowOwner(
 	if (route?.owner.kind !== "vscode") return null;
 	const machine = service.machineOfOwner(route.owner.id);
 	if (!machine) return null;
-	if (machine.vm && !ctx.deps.config.features.includes("terminal.vms"))
-		throw new NeoError(
-			"UNAVAILABLE",
-			"Sessions on machines are not available (terminal.vms is off)",
-		);
+	assertTarget(ctx, machine.target, machine.vm);
 	return { ownerId: route.owner.id, machine };
 }
 

@@ -240,6 +240,12 @@ export function createMockSshServers(
 				? "removed"
 				: "absent";
 		},
+		async keyForwarding(endpoint, comment, _forwarding, report) {
+			await login(endpoint, report);
+			return installed.has(`${endpoint.address} ${endpoint.user} ${comment}`)
+				? "changed"
+				: "absent";
+		},
 		async login(endpoint, report) {
 			const server = await login(endpoint, report);
 			if (endpoint.address === CHANGING) sessionLogins += 1;

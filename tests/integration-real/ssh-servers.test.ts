@@ -40,6 +40,7 @@ import {
 	KEY_INSTALL_SCRIPT,
 	KEY_REMOVE_SCRIPT,
 	removeServerKey,
+	setServerKeyForwarding,
 	testServer,
 } from "../../packages/host/src/remote/server-key-install.js";
 import {
@@ -1700,6 +1701,96 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				await executor.close();
 				runSecond(["gpasswd", "-d", LOGIN_USER, "neodshared"]);
 				runSecond(["rm", "-rf", dir]);
+			}
+		}, 300_000);
+
+		// VS Code on a saved server: sshd opens the forward's channel only while neod's key line allows forwarding.
+		it("VS Code: a forward to a program's socket works only while neod's key line allows it", async () => {
+			const keyFile = `/home/${ACCOUNT}/.ssh/authorized_keys`;
+			const remoteSocket = "/tmp/neod-vscode-standin.sock";
+			const localSocket = join(work, "vscode.sock");
+			const account = endpoint({
+				user: ACCOUNT,
+				signIn: { kind: "key", privateKey: ownKey },
+			});
+			const lines = () =>
+				runSecond(["cat", keyFile]).out.split("\n").filter(Boolean);
+			const lineWith = (options: string) => [
+				`${options} ${keyOf(ownPublic)} ${COMMENT}`,
+			];
+			runSecond(["rm", "-f", keyFile]);
+			await installServerKey({
+				target: {
+					address: "127.0.0.1",
+					port: Number(SECOND_SSH_PORT),
+					user: ACCOUNT,
+					hostKey: serverHostKey,
+				},
+				password: PASSWORD,
+				publicKeyLine: ownPublic,
+				comment: COMMENT,
+			});
+			expect(lines()).toEqual(lineWith("restrict,pty"));
+			const { driver } = driverFor("tmux", account);
+
+			/** What comes back through a new forward for "ping"; "" when sshd refuses to open the channel. */
+			const through = async (): Promise<string> => {
+				const tunnel = await driver.openTunnel?.({
+					target: TARGET,
+					localSocket,
+					remoteSocket,
+					savedServer: true,
+				});
+				if (!tunnel) throw new Error("no tunnel");
+				try {
+					return await new Promise<string>((resolve) => {
+						let got = "";
+						const socket = connect(localSocket, () => socket.write("ping"));
+						socket.setTimeout(10_000, () => socket.destroy());
+						socket.on("data", (chunk) => {
+							got += chunk.toString("utf8");
+							if (got.length >= 4) socket.destroy();
+						});
+						socket.on("error", () => {});
+						socket.on("close", () => resolve(got));
+					});
+				} finally {
+					tunnel.close();
+				}
+			};
+
+			// stands in for code-server: a program of the account that answers on a unix socket
+			const started = runSecond([
+				"systemd-run",
+				"--collect",
+				"--unit=neod-test-standin",
+				`--uid=${ACCOUNT}`,
+				"socat",
+				`UNIX-LISTEN:${remoteSocket},fork,mode=600`,
+				"EXEC:cat",
+			]);
+			expect(started.status, started.err).toBe(0);
+			try {
+				await waitFor(
+					() => runSecond(["test", "-S", remoteSocket]).status === 0,
+					() => "the stand-in's socket",
+				);
+				expect(await through()).toBe("");
+
+				expect(
+					await setServerKeyForwarding(account, COMMENT, true, { exec }),
+				).toBe("changed");
+				expect(lines()).toEqual(lineWith("restrict,pty,port-forwarding"));
+				expect(await through()).toBe("ping");
+
+				expect(
+					await setServerKeyForwarding(account, COMMENT, false, { exec }),
+				).toBe("changed");
+				expect(lines()).toEqual(lineWith("restrict,pty"));
+				expect(await through()).toBe("");
+			} finally {
+				runSecond(["systemctl", "stop", "neod-test-standin"]);
+				runSecond(["rm", "-f", keyFile, remoteSocket]);
 			}
 		}, 300_000);
 

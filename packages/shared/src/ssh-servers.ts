@@ -471,3 +471,13 @@ export const SshServerClaude = z.strictObject({
 	note: z.string().nullable(),
 });
 export type SshServerClaude = z.infer<typeof SshServerClaude>;
+
+/** "VS Code" in a saved server's details; fixed words of neod only, no text of the server. */
+export const SshServerVsCode = z.strictObject({
+	on: z.boolean(),
+	/** Off in neod, and what neod installed there, or the forwarding on its key line, may still be there. */
+	left: z.boolean(),
+	/** What the owner has to know: something of neod's that stays, or a key line neod did not change; else null. */
+	note: z.string().nullable(),
+});
+export type SshServerVsCode = z.infer<typeof SshServerVsCode>;

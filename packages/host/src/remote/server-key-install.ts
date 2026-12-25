@@ -60,10 +60,15 @@ const WRONG_PASSWORD = "Wrong user or password.";
 
 /** The options of neod's line in `authorized_keys`, exactly these. */
 export const SERVER_KEY_OPTIONS = "restrict,pty";
+/**
+ * The options while "VS Code" is switched on for the server: also the forward neod reaches its VS Code server by. sshd has no
+ * narrower grant for a unix socket, so this allows port forwarding with the key.
+ */
+export const SERVER_FORWARD_KEY_OPTIONS = `${SERVER_KEY_OPTIONS},port-forwarding`;
 
 /**
- * Runs on the server as its user, started as `sh -c <script> neo-key <type base64> <comment>`: the data arrives as positional
- * parameters, so nothing of it is parsed as shell. Idempotent: lines that end in the comment are replaced, every other line stays;
+ * Runs on the server as its user, started as `sh -c <script> neo-key <type base64> <comment> [forward]`: the data arrives as
+ * positional parameters, so nothing of it is parsed as shell. With `forward` the line also allows port forwarding. Idempotent: lines that end in the comment are replaced, every other line stays;
  * the file is replaced in one `mv` of a temporary file (0600).
  */
 export const KEY_INSTALL_SCRIPT = [
@@ -77,7 +82,44 @@ export const KEY_INSTALL_SCRIPT = [
 	'tmp="$file.neod.$$"; mine="$file.neod-own.$$"; own=" $comment""[[:space:]]*\\$"',
 	'trap \'rm -f "$tmp" "$mine"\' EXIT',
 	...SPLIT_AUTHORIZED_KEYS,
+	'if [ "${3:-}" = forward ]; then',
+	`printf '%s\\n' "${SERVER_FORWARD_KEY_OPTIONS} $key $comment" >> "$tmp"`,
+	"else",
 	`printf '%s\\n' "${SERVER_KEY_OPTIONS} $key $comment" >> "$tmp"`,
+	"fi",
+	'chmod 600 "$tmp"',
+	'mv "$tmp" "$file"',
+	"echo neod-key:ok",
+].join("\n");
+
+/**
+ * Sets only the options of neod's line (the one that ends in the comment): `sh -c <script> neo-key <comment> <forward|plain>`.
+ * It never adds a line and keeps the key that stands there. `neod-key:ok`, `neod-key:absent` (no line of neod's),
+ * `neod-key:link` (the file is a link) or `neod-key:edited` (neod's line has other options than neod writes: somebody changed
+ * it, and it stays). Every other line stays.
+ */
+export const KEY_FORWARDING_SCRIPT = [
+	"set -e",
+	"umask 077",
+	'comment="$1"; file="$HOME/.ssh/authorized_keys"',
+	`case \${2:-} in forward) opts=${SERVER_FORWARD_KEY_OPTIONS} ;; plain) opts=${SERVER_KEY_OPTIONS} ;; *) exit 64 ;; esac`,
+	'if [ ! -f "$file" ]; then echo neod-key:absent; exit 0; fi',
+	'own=" $comment""[[:space:]]*\\$"',
+	'if [ -L "$file" ]; then',
+	'found=0; LC_ALL=C grep -a -q "$own" "$file" || found=$?',
+	'if [ "$found" -eq 0 ]; then echo neod-key:link; exit 0; fi',
+	'[ "$found" -eq 1 ] || exit 1',
+	"echo neod-key:absent; exit 0",
+	"fi",
+	'tmp="$file.neod.$$"; mine="$file.neod-own.$$"',
+	'trap \'rm -f "$tmp" "$mine"\' EXIT',
+	...SPLIT_AUTHORIZED_KEYS,
+	'if [ ! -s "$mine" ]; then echo neod-key:absent; exit 0; fi',
+	`written='^${SERVER_KEY_OPTIONS}(,port-forwarding)? (ssh-|ecdsa-)'`,
+	'other=0; LC_ALL=C grep -a -v -q -E "$written" "$mine" || other=$?',
+	'if [ "$other" -eq 0 ]; then echo neod-key:edited; exit 0; fi',
+	'[ "$other" -eq 1 ] || exit 1',
+	'LC_ALL=C sed -E "s/^restrict,pty(,port-forwarding)? /$opts /" "$mine" >> "$tmp"',
 	'chmod 600 "$tmp"',
 	'mv "$tmp" "$file"',
 	"echo neod-key:ok",
@@ -130,6 +172,8 @@ export interface InstallServerKeyOptions extends ServerSshOptions {
 	publicKeyLine: string;
 	/** `neod-<id>`: how neod finds its line again. */
 	comment: string;
+	/** "VS Code" is on for the server: the line also allows port forwarding. */
+	forwarding?: true;
 	/** Runs ssh (`runSsh`). */
 	exec?: ServerSshDeps["exec"];
 	timeoutMs?: number;
@@ -205,6 +249,7 @@ export async function installServerKey(
 		"neo-key",
 		key,
 		options.comment,
+		...(options.forwarding ? ["forward"] : []),
 	);
 	// a typed password is for this one call: its hop has no gate and no stored sign-in
 	const signIn: Extract<ServerSignIn, { kind: "password" }> =
@@ -549,4 +594,31 @@ export async function removeServerKey(
 	if (result.code !== 0 || !answer)
 		throw new RemoteError("failed", "the key could not be removed", "dest");
 	return answer as "removed" | "absent";
+}
+
+/** What a change of the options of neod's line came to (`KEY_FORWARDING_SCRIPT`). */
+export type KeyForwardingOutcome = "changed" | "absent" | "link" | "edited";
+
+/**
+ * Sets whether neod's line in the account's `authorized_keys` allows port forwarding, over the connection's own sign-in. Only
+ * the options of a line neod wrote change; no line is added or removed.
+ */
+export async function setServerKeyForwarding(
+	ep: ServerEndpoint,
+	comment: string,
+	forwarding: boolean,
+	deps: ServerSshDeps,
+): Promise<KeyForwardingOutcome> {
+	if (!KEY_COMMENT.test(comment))
+		throw new NeoError("INVALID", "The key cannot be used");
+	const result = await signedInCommand(
+		ep,
+		KEY_FORWARDING_SCRIPT,
+		[comment, forwarding ? "forward" : "plain"],
+		deps,
+	);
+	const answer = /^neod-key:(ok|absent|link|edited)$/m.exec(result.stdout)?.[1];
+	if (result.code !== 0 || !answer)
+		throw new RemoteError("failed", "the key could not be changed", "dest");
+	return answer === "ok" ? "changed" : (answer as KeyForwardingOutcome);
 }

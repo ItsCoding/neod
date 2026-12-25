@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
 	closedAfterTyped,
 	type HostKeyProbe,
+	type KeyForwardingOutcome,
 	RemoteError,
 	type ServerAuthReport,
 	type ServerEndpoint,
@@ -22,8 +23,9 @@ import { SecretStore } from "../secrets/store.js";
 import { generateKey } from "../vault/keys.js";
 import { ServerConnections } from "./connect.js";
 import { ServerKeys, ServerPasswords } from "./keys.js";
-import { SshServerService } from "./service.js";
+import { SshServerService, type SshServerServiceDeps } from "./service.js";
 import { SshServerStore } from "./store.js";
+import { VsCodeSwitches } from "./vscode-switch.js";
 
 // What the tests of the saved servers share: the real store, keys and service over a database in memory, and a driver that
 // stands for the servers. It asks for a password the way ssh's askpass does (through the getter), and reports like the real one.
@@ -50,11 +52,15 @@ export interface FakeHost {
 	keyRefused?: boolean;
 	/** What removing neod's line finds. */
 	remove?: "removed" | "absent" | "fails";
+	/** What changing the options of neod's line finds. */
+	forwarding?: KeyForwardingOutcome | "fails";
 }
 
 export interface FakeCall {
-	op: "probe" | "installKey" | "test" | "removeKey";
+	op: "probe" | "installKey" | "test" | "removeKey" | "keyForwarding";
 	address: string;
+	/** Whether the key line was to allow forwarding (installKey, keyForwarding). */
+	forwarding?: boolean;
 	signIn?: "key" | "password";
 	gate?: string;
 	/** What the getters gave when ssh asked, by hop. */
@@ -172,6 +178,7 @@ export class FakeDriver implements SshServerDriver {
 
 	async #install(o: SshServerKeyInstall): Promise<void> {
 		const call = this.#call("installKey", o.target.address);
+		call.forwarding = o.forwarding === true;
 		await this.onInstall?.();
 		this.#jump(call, o.target.jump, o.report);
 		this.#pinned(o.target);
@@ -230,6 +237,25 @@ export class FakeDriver implements SshServerDriver {
 			throw new RemoteError("failed", "the key could not be removed", "dest");
 		return found;
 	}
+
+	async keyForwarding(
+		ep: ServerEndpoint,
+		_comment: string,
+		forwarding: boolean,
+		report?: ServerReportHandler,
+	): Promise<KeyForwardingOutcome> {
+		const call = this.#call("keyForwarding", ep.address);
+		call.signIn = ep.signIn.kind;
+		call.forwarding = forwarding;
+		this.#jump(call, ep.jump, report);
+		this.#pinned(ep);
+		if (ep.signIn.kind === "password")
+			this.#passwordLogin(call, "dest", ep, ep.signIn.password, report);
+		const found = this.#host(ep.address).forwarding ?? "changed";
+		if (found === "fails")
+			throw new RemoteError("failed", "the key could not be changed", "dest");
+		return found;
+	}
 }
 
 export const WHO = { actor: "owner1", ip: "192.168.1.10" };
@@ -244,7 +270,10 @@ export function servers() {
 	const vault = { db, dataKey, now };
 	generateKey(vault, WHO, { name: "work" });
 	const store = new SshServerStore(db, now);
-	const keys = new ServerKeys(secrets, vault);
+	const switches = new VsCodeSwitches(db, now);
+	const keys = new ServerKeys(secrets, vault, (id) => switches.on(id));
+	/** What a removal takes off first; set by the tests that need it. */
+	const hooks: { beforeRemove?: SshServerServiceDeps["beforeRemove"] } = {};
 	const driver = new FakeDriver();
 	const passwords = new ServerPasswords(secrets, store, now, (id) =>
 		driver.signInChanged(id),
@@ -265,6 +294,8 @@ export function servers() {
 		passwords,
 		connections,
 		driver,
+		beforeRemove: async (row, who) =>
+			(await hooks.beforeRemove?.(row, who)) ?? null,
 		sessions: () => ({
 			list: () => running,
 			endTarget: (target) =>
@@ -325,6 +356,8 @@ export function servers() {
 		connections,
 		driver,
 		service,
+		switches,
+		hooks,
 		events,
 		running,
 		addInput,
