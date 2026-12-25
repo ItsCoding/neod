@@ -30,7 +30,14 @@ export const hasOwnPicture = (nodes: readonly CopyNode[]): boolean =>
 	nodes.some((n) => isPicture(n) || hasOwnPicture(n.children ?? []));
 
 const isDrawn = (node: CopyNode): boolean =>
-	["inline_equation", "equation", "tabs", "callout"].includes(
+	[
+		"inline_equation",
+		"equation",
+		"tabs",
+		"callout",
+		"mention",
+		"thing_card",
+	].includes(
 		node.type ?? "",
 	) ||
 	(node.type === "code_block" && node.lang === "mermaid");
@@ -75,6 +82,7 @@ function link(href: string): string | null {
 const isBlock = (node: CopyNode) =>
 	node.text === undefined &&
 	node.type !== "a" &&
+	node.type !== "mention" &&
 	node.type !== "inline_equation";
 
 const MARKS: [string, string][] = [
@@ -112,6 +120,11 @@ export function buildCopy(
 
 	const inline = (nodes: readonly CopyNode[], parent: Node) => {
 		for (const node of nodes) {
+			// Its name is all a mail or a document can have of it.
+			if (node.type === "mention") {
+				parent.appendChild(doc.createTextNode(plainText(node)));
+				continue;
+			}
 			if (node.type === "inline_equation") {
 				element("code", parent, plainText(node));
 				continue;

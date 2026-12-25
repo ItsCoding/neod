@@ -64,11 +64,12 @@ async function open(
 		},
 		text: () => doc.ydoc.get("content", Y.XmlText).toString(),
 		/** An element with a text of its own, as a formula or the name of a tab is stored. */
-		embed(type: string, words: string) {
+		embed(type: string, words: string, inline = false) {
 			act(() => {
 				const content = doc.ydoc.get("content", Y.XmlText);
 				const element = new Y.XmlText();
 				element.setAttribute("type", type);
+				if (inline) element.setAttribute("neoInline", true as never);
 				element.insert(0, words);
 				content.insertEmbed(content.length, element);
 			});
@@ -284,5 +285,16 @@ describe("text of drawn things typed without a connection", () => {
 		await wait(500);
 		expect(unsentText(NOTE)).toContain("a^2+b^2");
 		expect(unsentText(NOTE)).toContain("build-vm");
+	});
+
+	it("has a mention put in offline as its name, without an id", async () => {
+		const tab = await open();
+		await wait();
+		lose();
+		tab.type("see ");
+		tab.embed("mention", "build-vm", true);
+		tab.type(" now");
+		await wait(500);
+		expect(unsentText(NOTE)).toContain("see build-vm now");
 	});
 });

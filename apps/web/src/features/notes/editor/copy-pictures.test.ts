@@ -1,7 +1,12 @@
-import { NOTE_COPY } from "@neo/shared";
+import {
+	mentionElement,
+	NOTE_COPY,
+	thingCardElement,
+} from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import {
 	buildCopy,
+	type CopyNode,
 	hasOwnPicture,
 	needsOwnCopy,
 	type PictureBytes,
@@ -337,4 +342,34 @@ describe("drawn things, copied to other programs", () => {
 		// text as text, never as markup
 		expect(made.html).toContain("a&lt;b");
 	});
+});
+
+it("copies a mention as its name in its line, and a card as the name of its thing", () => {
+	const nodes = [
+		{
+			type: "p",
+			children: [
+				{ text: "see " },
+				mentionElement("machine", "m-1-secret", "build-vm"),
+				{ text: " now" },
+			],
+		},
+		thingCardElement("backup", "item-secret", "Photos nightly"),
+		{
+			type: "p",
+			children: [
+				{ text: "" },
+				mentionElement("page", "abcdefghijkl", "<i>x</i>"),
+				{ text: "" },
+			],
+		},
+	] as CopyNode[];
+	expect(needsOwnCopy(nodes)).toBe(true);
+	const { html, text } = buildCopy(nodes, "x", () => null);
+	expect(text).toBe("see build-vm now\nPhotos nightly\n<i>x</i>");
+	expect(html).toContain("<p>see build-vm now</p>");
+	expect(html).toContain("&lt;i&gt;x&lt;/i&gt;");
+	expect(html.replace(/ data-slate-fragment="[^"]*"/, "")).not.toContain(
+		"secret",
+	);
 });

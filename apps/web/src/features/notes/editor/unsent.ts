@@ -278,6 +278,8 @@ function typedBeyond(doc: Y.Doc, held: Vector) {
 			} else if (nested) {
 				const before = parts.length;
 				walk(nested);
+				// A mention or a formula in a line is part of that line.
+				if ((nested as Y.XmlText).getAttribute?.("neoInline")) continue;
 				// A block with typed words in it is a line of its own.
 				if (parts.length === before) continue;
 				if (before > 0 && parts[before - 1] !== "\n")
