@@ -65,7 +65,8 @@ kill is then said in a short message. When the computer does not answer, or the 
 choose: the question has **Cancel**, **Leave running** and **Close session**, which does what the card's button does. A
 window asks the same way when none of the sessions it could kill is on a computer that answers. "Kill session…" in the
 sidebar, the sessions list and a tab's menu goes by the same rules. neod refuses to close a session on a computer that
-answers and still has it: that one is killed. A computer that neod does not know to be silent has 3 seconds to say so.
+answers and still has it: that one is killed. A computer that neod does not know to be silent has 3 seconds to say so, and
+one that was slower the last time it was asked has a second more than it took then, at most 10 seconds.
 
 ## Colours
 

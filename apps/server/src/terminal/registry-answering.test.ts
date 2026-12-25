@@ -66,6 +66,7 @@ function rig(target: string, options: { blocked?: boolean } = {}) {
 			return [
 				{ id: "host", label: "This host", kind: "host" },
 				{ id: VM, label: VM, kind: "vm", state: next.state },
+				{ id: SERVER, label: SERVER, kind: "server", state: "available" },
 			];
 		},
 		async list(asked = "host") {
@@ -270,5 +271,44 @@ describe("Forget, and a target that does not answer", () => {
 		await removed;
 		expect(t.registry.get(ID)).toBeUndefined();
 		t.release();
+	});
+
+	test.each([
+		["a slow machine", VM, 6_000, 7_000],
+		["a slow saved server", SERVER, 6_000, 7_000],
+		["a very slow machine", VM, 30_000, 10_000],
+	])(
+		"%s gets a little more than it took the last time, at most 10 s",
+		async (_what, target, lag, wait) => {
+			vi.useFakeTimers();
+			const t = rig(target);
+			t.next.lag = lag;
+			await t.round();
+			t.next.hold = true;
+			let done = false;
+			const removed = t.registry.remove(ID, { forget: true }).then(() => {
+				done = true;
+			});
+			await vi.advanceTimersByTimeAsync(wait - 1);
+			expect(done).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			await removed;
+			t.release();
+		},
+	);
+
+	test("a slow computer that answers after 6 s keeps its running session", async () => {
+		vi.useFakeTimers();
+		const t = rig(VM);
+		t.next.lag = 6_000;
+		await t.round();
+		t.next.hold = true;
+		const refused = expect(
+			t.registry.remove(ID, { forget: true }),
+		).rejects.toThrow(/still running there/);
+		await vi.advanceTimersByTimeAsync(6_000);
+		t.release();
+		await refused;
+		expect(t.registry.get(ID)?.state).toBe("running");
 	});
 });
