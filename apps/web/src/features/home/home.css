@@ -1297,6 +1297,7 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+.hm-today-note.is-reason,
 .hm-today-note.is-error,
 .hm-today-note.is-warn {
 	white-space: normal;
@@ -1332,5 +1333,48 @@
 	.hm-today li {
 		min-height: 40px;
 		font-size: 13.5px;
+	}
+}
+/* One column of a phone: the list goes under the title, and the button under the field. */
+.hm-today {
+	container-type: inline-size;
+}
+@container (max-width: 230px) {
+	.hm-today .hm-big {
+		flex-wrap: wrap;
+		white-space: normal;
+		row-gap: 0;
+	}
+	.hm-today li {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		column-gap: 8px;
+		row-gap: 0;
+		align-content: center;
+		padding: 2px 0;
+		line-height: 1.3;
+	}
+	.hm-today li .hm-tick {
+		grid-area: 1 / 1 / 3 / 2;
+	}
+	.hm-today li a {
+		grid-area: 1 / 2;
+	}
+	.hm-today li .hm-today-list {
+		grid-area: 2 / 2 / 3 / 4;
+		max-width: none;
+		font-size: 11px;
+	}
+	.hm-today li .hm-rs:not(.hm-today-list) {
+		grid-area: 1 / 3;
+	}
+	.hm-today-add > div {
+		flex-direction: column;
+		gap: 4px;
+	}
+	.hm-today-add .control {
+		flex: none;
+		width: 100%;
+		text-overflow: ellipsis;
 	}
 }

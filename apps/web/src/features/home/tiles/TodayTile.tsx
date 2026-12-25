@@ -405,7 +405,7 @@ function Todos({ viewOnly }: { viewOnly: string | undefined }) {
 				</>
 			)}
 			{viewOnly !== undefined ? (
-				<p className="hm-today-note">{viewOnly}</p>
+				<p className="hm-today-note is-reason">{viewOnly}</p>
 			) : (
 				<>
 					{!online ? (
