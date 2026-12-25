@@ -177,9 +177,11 @@ export async function* readExport(
 			}
 			if (!source || (request.mode === "check" && preview.chats === 0))
 				throw new Refused(
-					preview.tooLarge > 0
-						? "Every chat in this export is too large to import. Nothing was imported."
-						: "This export holds no chat with a message. Nothing was imported.",
+					preview.tooLarge === 0
+						? "This export holds no chat with a message. Nothing was imported."
+						: preview.empty === 0
+							? "Every chat in this export is too large to import. Nothing was imported."
+							: "No chat in this export could be imported: each holds no message or is too large. Nothing was imported.",
 				);
 			yield {
 				type: "done",

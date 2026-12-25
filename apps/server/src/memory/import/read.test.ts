@@ -491,6 +491,16 @@ describe("a chat over a limit", () => {
 			"Every chat in this export is too large to import. Nothing was imported.",
 		);
 	});
+
+	test("beside an empty one does not say that every chat is too large", async () => {
+		const empty = JSON.stringify(chatgptChat("empty", []));
+		// said by the look through the file; an import only ever follows one that found chats
+		expect((await read(raw(empty, bigs[0]?.[1] as string))).at(-1)).toEqual({
+			type: "refused",
+			message:
+				"No chat in this export could be imported: each holds no message or is too large. Nothing was imported.",
+		});
+	});
 });
 
 describe("a refusal", () => {
