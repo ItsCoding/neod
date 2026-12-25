@@ -23,8 +23,8 @@ import {
 	PopoverContent,
 	PopoverTrigger,
 } from "@/features/notes/editor/ui/popover";
+import { noteHref } from "../../href";
 import { usePages } from "../../mentions/scope";
-import { noteHref } from "../../NotesPage";
 import { ThingCard, ThingDot, useThing } from "../../things/react";
 import { isSelf, THING_INFO } from "../../things/words";
 import { refocus } from "../mention-transforms";
