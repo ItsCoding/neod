@@ -1,5 +1,5 @@
 // What the text lane puts into a line or between blocks: the date chip and the table of contents.
-import { KEYS } from "platejs";
+import { KEYS, type TElement } from "platejs";
 import { createPlatePlugin } from "platejs/react";
 import { RevealPlugin } from "../reveal";
 import { ContentsElement } from "../ui/contents";
@@ -12,6 +12,22 @@ const DatePlugin = createPlatePlugin({
 		isInline: true,
 		isVoid: true,
 		component: DateElement,
+	},
+	handlers: {
+		// Enter on a selected date opens its field.
+		onKeyDown: ({ editor, event }) => {
+			if (event.key !== "Enter" || event.shiftKey || editor.api.isExpanded())
+				return;
+			const found = editor.api.node<TElement>({
+				match: { type: editor.getType(KEYS.date) },
+				voids: true,
+			});
+			if (!found || editor.dom.readOnly) return;
+			event.preventDefault();
+			const inside = editor.api.toDOMNode(found[0]);
+			inside?.querySelector<HTMLButtonElement>("button.nt-date")?.click();
+			return true;
+		},
 	},
 });
 

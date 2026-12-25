@@ -107,6 +107,18 @@ describe("a date chip", () => {
 		expect(content()[0]?.children?.[1]).toEqual(date("2027-03-01"));
 	});
 
+	it("is opened by Enter when the cursor is on it", async () => {
+		const { editor } = await open(page);
+		await act(async () => editor.tf.select({ path: [0, 1, 0], offset: 0 }));
+		await act(async () => {
+			fireEvent.keyDown(screen.getByRole("textbox", { name: "Note text" }), {
+				key: "Enter",
+			});
+		});
+		expect(screen.getByLabelText("Day")).toBeTruthy();
+		expect(editor.children).toHaveLength(1);
+	});
+
 	it("has no field for someone who may only look", async () => {
 		await open(page, { readOnly: true });
 		expect(screen.queryByRole("button", { name: /^Date / })).toBeNull();
