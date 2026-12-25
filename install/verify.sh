@@ -852,13 +852,13 @@ power_selfcheck_result() {
 }
 if host_is_vm; then
 	check "a VM leaves the power key to the hypervisor (no neo-power.service, no logind drop-in)" "neo-power.service or $NEO_POWER_LOGIND_DROPIN exists on a VM: run the installer again (stage 61 removes them)" power_absent_on_vm
-	info "neo-power: this host is a VM (new devices are approved with sudo neo device approve)"
+	info "neo-power: this host is a VM (new devices are approved with sudo neo device approve <code>, with the code the waiting page shows)"
 else
 	check "logind ignores the power key (neo-power.conf)" "$NEO_POWER_LOGIND_DROPIN is missing or lacks HandlePowerKey=ignore or HandlePowerKeyLongPress=ignore" power_dropin_is_neos
 	check "neo-power.service starts at boot" "neo-power.service is not enabled" unit_enabled neo-power.service
 	if ! systemctl is-active --quiet neo-power.service; then
 		if journalctl -u neo-power.service --no-pager -n 20 2>/dev/null | grep -q 'no power button'; then
-			info "neo-power: this host has no power button (new devices are approved with sudo neo device approve)"
+			info "neo-power: this host has no power button (new devices are approved with sudo neo device approve <code>, with the code the waiting page shows)"
 		else
 			warn_check "neo-power.service is not running (journalctl -u neo-power)"
 		fi
