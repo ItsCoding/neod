@@ -19,6 +19,7 @@ import { useAppHost } from "@/features/native/app-host";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { FilterChip } from "./FilterChip";
+import { LastWeek } from "./LastWeek";
 import { MemoryFrame } from "./MemoryFrame";
 import { plural } from "./model";
 import { NoteDialog } from "./NoteDialog";
@@ -500,6 +501,12 @@ export function TimelinePage() {
 	else
 		body = (
 			<>
+				<LastWeek
+					thisWeek={thisWeek}
+					dayEnds={dayEnds}
+					writes={(settings ?? MEMORY_TIMELINE_DEFAULTS).answer}
+					project={ctx.project}
+				/>
 				{banners(data)}
 				{filters}
 				{data.more ? (

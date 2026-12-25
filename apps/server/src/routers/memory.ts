@@ -35,6 +35,8 @@ import {
 	MemoryTimeline,
 	MemoryTimelineRequest,
 	MemoryTimelineSettings,
+	MemoryWeek,
+	MemoryWeekRequest,
 	NeoError,
 	panelOrigin,
 } from "@neo/shared";
@@ -262,6 +264,14 @@ const timeline = router({
 		.input(MemoryTimelineRequest)
 		.output(MemoryTimeline)
 		.query(({ ctx, input }) => memoryOf(ctx).activityViews.timeline(input)),
+	// a change, not a read: it may ask a model, which costs money
+	answer: panelOnly
+		.input(MemoryWeekRequest)
+		.output(MemoryWeek)
+		.mutation(({ ctx, input }) => {
+			audit(ctx, "memory.timeline.answer");
+			return reaching(() => memoryOf(ctx).weekAnswer.answer(input));
+		}),
 	place: panelOnly
 		.input(
 			z.strictObject({

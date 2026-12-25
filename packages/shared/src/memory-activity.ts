@@ -208,6 +208,12 @@ export const MemoryTimelineRequest = z
 	.refine(inRange);
 export type MemoryTimelineRequest = z.infer<typeof MemoryTimelineRequest>;
 
+/** The week the answer is about. */
+export const MemoryWeekRequest = z
+	.strictObject({ from: At, to: At })
+	.refine((range) => inRange(range) && range.to - range.from <= 8 * 86_400_000);
+export type MemoryWeekRequest = z.infer<typeof MemoryWeekRequest>;
+
 /** `late`: when neod got it, where that was more than a day after it happened and is less than a day ago. */
 const Late = At.nullable();
 
@@ -290,6 +296,56 @@ export const MemoryTimeline = z.strictObject({
 	first: At.nullable(),
 });
 export type MemoryTimeline = z.infer<typeof MemoryTimeline>;
+
+// "What did I do last week?": counts neod made itself, and sentences a model wrote from the timeline, each with its sources.
+
+/** What one project (null: the owner's notes of none) had in the range. */
+export const MemoryWeekCount = z.strictObject({
+	project: MemoryId.nullable(),
+	sessions: Count,
+	commits: Count,
+	added: Count,
+	removed: Count,
+	prs: Count,
+	facts: Count,
+	notes: Count,
+});
+export type MemoryWeekCount = z.infer<typeof MemoryWeekCount>;
+
+/** One thing of the timeline a sentence rests on. `title` is words of others: text only. */
+export const MemoryWeekSource = z.strictObject({
+	kind: MemoryTimelineKind,
+	project: MemoryId.nullable(),
+	at: At,
+	title: z.string(),
+	/** The stored conversation it can be opened in. */
+	session: MemoryId.nullable(),
+	url: z.string().nullable(),
+});
+export type MemoryWeekSource = z.infer<typeof MemoryWeekSource>;
+
+export const MemoryWeekText = z.strictObject({
+	project: MemoryId.nullable(),
+	text: z.string(),
+	/** Numbers into `sources`, counted from 1. */
+	sources: z.array(z.number().int().positive()).min(1),
+});
+export type MemoryWeekText = z.infer<typeof MemoryWeekText>;
+
+export const MemoryWeek = z.strictObject({
+	counts: z.array(MemoryWeekCount),
+	/** With `written`: what it cites. Without: the newest things of each project, as a plain list. */
+	sources: z.array(MemoryWeekSource),
+	written: z
+		.strictObject({
+			parts: z.array(MemoryWeekText),
+			open: z.array(MemoryWeekText),
+		})
+		.nullable(),
+	/** Why no model wrote anything; null where one did. */
+	why: z.enum(["empty", "off", "no-key", "limit", "failed"]).nullable(),
+});
+export type MemoryWeek = z.infer<typeof MemoryWeek>;
 
 export const MemoryNoteAdd = z.strictObject({
 	project: MemoryId.nullable(),

@@ -9,6 +9,7 @@ import {
 	type MemorySpend,
 	type MemoryTimeline,
 	type MemoryTimelineSettings,
+	type MemoryWeek,
 } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
@@ -93,6 +94,17 @@ async function delivered() {
 const range = { from: AT - 7 * DAY, to: AT + DAY };
 
 describe("memory.timeline and memory.usage", () => {
+	test("the week's answer is asked for with a call of its own; without a model it is the list", async () => {
+		await delivered();
+		const found = await app.run<MemoryWeek>("memory.timeline.answer", {
+			from: AT - 6 * DAY,
+			to: AT + DAY,
+		});
+		expect(found).toMatchObject({ why: "off", written: null });
+		expect(found.sources.map((s) => s.title)).toContain("Raise the beds");
+		expect(found.counts[0]).toMatchObject({ sessions: 1 });
+	});
+
 	test("what was delivered is answered, and a place opens at its message", async () => {
 		const laptop = await delivered();
 		const found = await app.get<MemoryTimeline>("memory.timeline.range", range);

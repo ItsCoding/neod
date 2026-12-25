@@ -31,7 +31,7 @@ export type Api = {
 		agentFiles: Record<"list" | "read" | "rights", Q> &
 			Record<"delete" | "setAssistant" | "setComputer", M>;
 		timeline: Record<"range" | "place" | "settings", Q> &
-			Record<"noteAdd" | "noteDelete" | "setSettings", M>;
+			Record<"answer" | "noteAdd" | "noteDelete" | "setSettings", M>;
 		usage: Record<"limits" | "spend" | "days" | "countNo", Q> &
 			Record<"setCountNo" | "deleteCounts", M>;
 		github: Record<"status", Q> &
@@ -76,6 +76,7 @@ export const makeApi = (): Api => ({
 			range: query(),
 			place: query(),
 			settings: query(),
+			answer: mutate(),
 			noteAdd: mutate(),
 			noteDelete: mutate(),
 			setSettings: mutate(),

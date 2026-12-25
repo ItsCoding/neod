@@ -18,6 +18,7 @@ import type { FilesService } from "../files/service.js";
 import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
+import { createWeekAnswer, type WeekAnswer } from "./activity/answer.js";
 import { limitAttention } from "./activity/attention.js";
 import { type Counts, createCounts } from "./activity/counts.js";
 import { type Activity, createActivity } from "./activity/store.js";
@@ -192,6 +193,8 @@ export interface Memory {
 	facts: Facts;
 	activity: Activity;
 	activityViews: ActivityViews;
+	/** "What did I do last week?". */
+	weekAnswer: WeekAnswer;
 	/** The token sums of folders answered No. */
 	counts: Counts;
 	/** Pull requests asked from GitHub. */
@@ -708,8 +711,19 @@ export function createMemory(deps: MemoryDeps): Memory {
 			: undefined;
 	const tools = createMemoryTools({ db, facts, views, search, clock });
 	const changes = createMemoryChanges({ db, facts });
+	const weekAnswer = createWeekAnswer({
+		views: activityViews,
+		projectName: (id) =>
+			db
+				.select({ name: memoryProject.name })
+				.from(memoryProject)
+				.where(eq(memoryProject.id, id))
+				.get()?.name ?? "a project",
+		model: () => drawModel,
+	});
 	return {
 		devices,
+		weekAnswer,
 		machines: createMemoryMachines({
 			db,
 			clock,

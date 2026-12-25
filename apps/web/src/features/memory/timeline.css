@@ -259,3 +259,102 @@ button.tl-subrow:hover {
 	border-top: 1px solid var(--line);
 	border-left: 0;
 }
+
+/* "What did I do last week?" */
+.tl-askbox {
+	margin-bottom: 14px;
+}
+.tl-asks {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+}
+.tl-asks .dim {
+	flex: 1;
+	min-width: 220px;
+}
+.tl-ans {
+	margin-top: 10px;
+	font-size: 13.5px;
+	line-height: 1.6;
+}
+.tl-ans > p {
+	margin-top: 10px;
+	overflow-wrap: anywhere;
+}
+.tl-ans-h {
+	display: flex;
+	justify-content: space-between;
+	align-items: flex-start;
+	gap: 12px;
+}
+.tl-ans-h h3 {
+	font-size: 15px;
+	font-weight: 600;
+}
+.tl-ans-h p {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.tl-cite {
+	display: inline-grid;
+	place-items: center;
+	min-width: 17px;
+	height: 17px;
+	margin-left: 3px;
+	padding: 0 4px;
+	border: 1px solid var(--line-2);
+	border-radius: 5px;
+	font: 500 10.5px var(--font-mono);
+	color: var(--accent);
+	vertical-align: text-top;
+}
+a.tl-cite:hover {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+}
+.tl-srch {
+	margin: 14px 0 4px;
+	font-size: 11.5px;
+	font-weight: 500;
+	color: var(--fg-3);
+}
+.tl-sources {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+	gap: 2px 12px;
+}
+.tl-sources li {
+	min-width: 0;
+}
+.tl-sources li > * {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 6px;
+	border-radius: 6px;
+	min-width: 0;
+}
+.tl-sources a:hover {
+	background: var(--hover);
+}
+.tl-num {
+	width: 18px;
+	flex: none;
+	font: 500 11px var(--font-mono);
+	color: var(--fg-3);
+	text-align: right;
+}
+.tl-plain {
+	margin: 10px 0;
+	padding-left: 18px;
+	list-style: disc;
+	overflow-wrap: anywhere;
+}
+.tl-plain a {
+	color: var(--accent);
+}

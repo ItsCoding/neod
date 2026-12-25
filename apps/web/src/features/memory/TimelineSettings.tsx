@@ -100,6 +100,12 @@ export function TimelineSettingsCards() {
 					]}
 					onPick={(v) => void save({ weekStarts: v === "0" ? 0 : 1 })}
 				/>
+				<Switch
+					label="A model writes the answer about last week"
+					desc="Only when you ask. It sends that week’s titles, subjects, facts and notes to Anthropic, while “Draw facts” is on. Off: neod lists what happened."
+					checked={settings.answer}
+					onChange={(event) => void save({ answer: event.target.checked })}
+				/>
 			</Group>
 
 			<GithubCard />
