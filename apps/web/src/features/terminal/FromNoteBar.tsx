@@ -95,7 +95,7 @@ export function useFromNote(
 const WARNING =
 	"Put it only at an empty prompt: a program or a question that waits for a key would take it as input.";
 const TEXT: Record<State, string> = {
-	ready: `${WARNING} Keyboard: Ctrl+Shift+Enter leads to the button.`,
+	ready: WARNING,
 	put: `Press Enter to run. neod did not run it. If the line does not show, scroll down and put it again. ${WARNING}`,
 	late: "It waited too long and was not put here. Use “To terminal” in the note again.",
 	mirror: "Another device is in control. Take over to put it here.",
@@ -134,6 +134,11 @@ export function FromNoteBar({ note }: { note: FromNoteState }) {
 				<span>From “{from.page}”:</span>
 				<code>{from.line}</code>
 				<small>{TEXT[state]}</small>
+				{state === "ready" ? (
+					<small className="trm-from-note-keys">
+						Keyboard: Ctrl+Shift+Enter leads to the button.
+					</small>
+				) : null}
 			</div>
 			{offered ? (
 				<Button

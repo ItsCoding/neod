@@ -861,3 +861,9 @@
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
+/* no keys to speak of on a touch screen */
+@media (pointer: coarse) {
+	.trm-from-note-keys {
+		display: none;
+	}
+}
