@@ -7,13 +7,21 @@ import {
 	type MemoryFactKind,
 	type MemoryFactLevel,
 	type MemoryFactState,
-	memoryLine,
 	memoryTextHash,
 	removeSecrets,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import type { Db } from "../../db/open.js";
+import { memoryAnswer, memoryProject } from "../../db/schema.js";
 import { heldBack } from "../facts/permission.js";
 import type { Facts } from "../facts/store.js";
-import { factLine, pageLine, paragraphLine, removedLine } from "./prompt.js";
+import {
+	factLine,
+	outgoing,
+	pageLine,
+	paragraphLine,
+	removedLine,
+} from "./prompt.js";
 import type { PageParagraph, PageRow, Pages } from "./store.js";
 
 // What a request to write a project's pages holds: its new facts, its own paragraphs with the facts behind them, the titles
@@ -62,7 +70,31 @@ export interface WriteInput {
 	rules: string;
 }
 
+/**
+ * Whether a project's facts may be sent for pages: it is there and not blocked, and where computers were asked about it, one
+ * of them said yes or only facts. In doubt, no.
+ */
+export function mayWrite(db: Db, project: string): boolean {
+	const found = db
+		.select({ blocked: memoryProject.blocked })
+		.from(memoryProject)
+		.where(eq(memoryProject.id, project))
+		.get();
+	if (found?.blocked !== false) return false;
+	const answers = db
+		.select({ answer: memoryAnswer.answer })
+		.from(memoryAnswer)
+		.where(eq(memoryAnswer.projectId, project))
+		.all()
+		.map((row) => row.answer);
+	return (
+		answers.length === 0 || answers.includes("yes") || answers.includes("facts")
+	);
+}
+
 export interface CollectDeps {
+	/** `mayWrite`, and no deletion of the project noted. */
+	allowed(project: string): boolean;
 	facts: Pick<Facts, "get" | "changed">;
 	pages: Pick<Pages, "own" | "rows" | "paragraphs">;
 	/** The note of a page; null: it is in the trash or deleted, and not written. */
@@ -73,11 +105,8 @@ export interface CollectDeps {
 	zone?: string;
 }
 
-const clean = (text: string) => removeSecrets(text).text;
 const titled = (title: string) =>
-	[...clean(memoryLine(clean(title)))]
-		.slice(0, MEMORY_PAGE_TITLE_MAX)
-		.join("") || null;
+	[...outgoing(title)].slice(0, MEMORY_PAGE_TITLE_MAX).join("") || null;
 
 function listPages(
 	deps: CollectDeps,
@@ -134,7 +163,15 @@ export function collectWrite(
 	ownerTook: string[],
 ): { input: WriteInput; next: Cursor } | null {
 	const { facts, pages } = deps;
-	const rules = [...clean(deps.rules())].slice(0, MEMORY_RULES_MAX).join("");
+	if (!deps.allowed(project)) return null;
+	// the rules keep their lines: they are the owner's instruction, not inside the fence
+	const rules = [
+		...removeSecrets(
+			deps.rules().replace(/\p{Default_Ignorable_Code_Point}/gu, ""),
+		).text,
+	]
+		.slice(0, MEMORY_RULES_MAX)
+		.join("");
 	const written = pages.paragraphs({ project });
 	const listed = listPages(deps, project, new Set(written.map((p) => p.page)));
 	const numberOf = new Map(listed.map((page) => [page.id, page.n]));
@@ -144,7 +181,7 @@ export function collectWrite(
 	let removedSize = 0;
 	// the newest first, should they not all fit
 	for (const paragraph of written.filter((p) => took.has(p.id)).reverse()) {
-		const text = clean(paragraph.text);
+		const text = outgoing(paragraph.text);
 		removedSize += removedLine(text).length + 1;
 		if (removedSize > REMOVED_CHARS) break;
 		removed.unshift(text);
@@ -162,7 +199,7 @@ export function collectWrite(
 		kind: fact.kind,
 		level: fact.level,
 		state: fact.state,
-		text: clean(fact.text),
+		text: outgoing(fact.text),
 		date: dayIn(fact.happenedAt, deps.zone ?? "UTC", 0),
 		at: fact.happenedAt,
 	});
@@ -246,7 +283,7 @@ export function collectWrite(
 					n: i + 1,
 					id: p.id,
 					page: numberOf.get(p.page) as number,
-					text: clean(p.text),
+					text: outgoing(p.text),
 				})),
 			removed,
 			pages: listed,

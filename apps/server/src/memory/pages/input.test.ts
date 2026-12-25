@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { type CollectDeps, type Cursor, collectWrite } from "./input.js";
+import { memoryAnswer, memoryDevice, memoryProject } from "../../db/schema.js";
+import {
+	type CollectDeps,
+	type Cursor,
+	collectWrite,
+	mayWrite,
+} from "./input.js";
+import { writeRequest } from "./prompt.js";
 import { makePages, type PagesHarness } from "./test-support.js";
 
 let h: PagesHarness;
@@ -18,6 +25,7 @@ afterEach(async () => {
 });
 
 const deps = (): CollectDeps => ({
+	allowed: (project) => mayWrite(h.db, project),
 	facts: h.facts,
 	pages: h.pages,
 	note: (id) => {
@@ -202,6 +210,18 @@ describe("what a request holds", () => {
 		expect(JSON.stringify(must().input)).not.toContain(secret);
 	});
 
+	test("a secret split by characters nobody sees does not come together on the way", () => {
+		// facts that hide one are refused when they are written; titles, rules and paragraphs have this net only
+		const half = "a1B2".repeat(9);
+		rules = `Never name ghp_\u200b${half}`;
+		const page = own("p1", `Keys ghp_\u034f${half}`);
+		h.paragraph(page.id, "p1", `It is ghp_\u115f${half}.`, [
+			h.fact("p1", "The token is kept in the vault"),
+		]);
+		// the rules stand in the system text, the rest in the message
+		expect(JSON.stringify(writeRequest(must().input, "m"))).not.toContain(half);
+	});
+
 	test("the owner's rules are taken, at most so long", () => {
 		h.fact("p1", "The pond is filled in May");
 		rules = `Write in German.\n${"a".repeat(5000)}`;
@@ -255,6 +275,54 @@ describe("which pages are written on", () => {
 			title: null,
 			renamable: true,
 		});
+	});
+});
+
+describe("whether a project's facts may be sent", () => {
+	const answered = (
+		device: string,
+		answer: "yes" | "facts" | "no" | "later",
+	) => {
+		h.db
+			.insert(memoryDevice)
+			.values({
+				id: device,
+				name: device,
+				platform: "linux",
+				tokenId: `t-${device}`,
+				createdAt: 1,
+			})
+			.run();
+		h.db
+			.insert(memoryAnswer)
+			.values({
+				deviceId: device,
+				localId: `l-${device}`,
+				projectId: "p1",
+				answer,
+				revision: 1,
+			})
+			.run();
+	};
+
+	test("a project no computer was asked about, and one a computer said yes or only facts to", () => {
+		expect(mayWrite(h.db, "p1")).toBe(true);
+		answered("d1", "no");
+		answered("d2", "facts");
+		expect(mayWrite(h.db, "p1")).toBe(true);
+	});
+
+	test("not where the answers are no or still open, not a blocked project and not an unknown one", () => {
+		h.fact("p1", "The pond is filled in May");
+		answered("d1", "no");
+		expect(mayWrite(h.db, "p1")).toBe(false);
+		expect(collect()).toBeNull();
+		answered("d2", "later");
+		expect(mayWrite(h.db, "p1")).toBe(false);
+		expect(mayWrite(h.db, "p2")).toBe(true);
+		h.db.update(memoryProject).set({ blocked: true }).run();
+		expect(mayWrite(h.db, "p2")).toBe(false);
+		expect(mayWrite(h.db, "none")).toBe(false);
 	});
 });
 

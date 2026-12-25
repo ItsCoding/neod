@@ -4,12 +4,11 @@ import {
 	MEMORY_PARAGRAPH_LINKS,
 	MEMORY_PARAGRAPH_MAX,
 	MEMORY_PARAGRAPHS_PER_ANSWER,
-	memoryLine,
 	memoryTextHash,
-	removeSecrets,
 	weakestLevel,
 } from "@neo/shared";
 import type { WriteInput } from "./input.js";
+import { outgoing } from "./prompt.js";
 import type { PageChange, PageTarget } from "./store.js";
 
 // What is taken from an answer. A model decides nothing here but wording: it names facts, paragraphs and pages by the
@@ -41,9 +40,7 @@ const numbers = (value: unknown): number[] =>
 /** One line without a secret, at most `max` characters; "" where there is none. */
 function clean(value: unknown, max: number): string {
 	if (typeof value !== "string") return "";
-	// before and after: a secret may hide over lines, or behind invisible characters
-	const line = removeSecrets(memoryLine(removeSecrets(value).text)).text;
-	return [...line].slice(0, max).join("").trim();
+	return [...outgoing(value)].slice(0, max).join("").trim();
 }
 const same = (text: string) => memoryTextHash(text.toLowerCase());
 

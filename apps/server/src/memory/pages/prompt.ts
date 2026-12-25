@@ -3,6 +3,7 @@ import {
 	fencedMemory,
 	MEMORY_PARAGRAPH_MAX,
 	MEMORY_PARAGRAPHS_PER_ANSWER,
+	memoryLine,
 	removeSecrets,
 } from "@neo/shared";
 import type { WriteInput } from "./input.js";
@@ -70,6 +71,20 @@ export const WRITE_SCHEMA = object({
 export const CHECK_SCHEMA = object({
 	found: list(object({ paragraph: integer, fact: integer })),
 });
+
+/**
+ * A text as it may leave the server or be kept from an answer: one line, without a secret. The filter runs before and after:
+ * a secret may hide over lines, or behind characters nobody sees, which the fence takes out again.
+ */
+export const outgoing = (text: string): string =>
+	removeSecrets(
+		memoryLine(
+			removeSecrets(text).text.replace(
+				/\p{Default_Ignorable_Code_Point}/gu,
+				"",
+			),
+		),
+	).text;
 
 // The lines of the request; what is collected is measured by them.
 
@@ -145,7 +160,7 @@ export function checkRequest(
 				JSON.stringify({
 					paragraph: n,
 					// the owner's own text: secrets leave it here
-					text: removeSecrets(text).text.slice(0, MINE_MAX),
+					text: outgoing(text).slice(0, MINE_MAX),
 				}),
 			),
 			...facts.filter((fact) => fact.state === "current").map(factLine),
