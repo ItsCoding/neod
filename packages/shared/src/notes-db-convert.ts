@@ -52,8 +52,9 @@ export function convertValue(
 	from: DbColumn,
 	to: DbColumn,
 	value: unknown,
+	timeZone?: string,
 ): Converted {
-	const text = valueText(from, value);
+	const text = valueText(from, value, timeZone);
 	const empty = value === undefined || value === null;
 	if (empty) return { value: undefined, lost: false };
 	const nothing: Converted = { value: undefined, lost: true };
@@ -192,12 +193,14 @@ function namesFor(
 	column: DbColumn,
 	several: boolean,
 	entries: readonly DbEntry[],
+	timeZone: string | undefined,
 ): string[] {
 	const names = new Set<string>();
 	for (const entry of entries) {
 		const value = entry.values[column.id];
 		if (value === undefined) continue;
-		const text = column.type === "checkbox" ? "Yes" : valueText(column, value);
+		const text =
+			column.type === "checkbox" ? "Yes" : valueText(column, value, timeZone);
 		for (const name of several ? parts(text) : [text.trim()])
 			if (
 				name &&
@@ -230,7 +233,12 @@ export function planTypeChange(
 		to.options =
 			from.options && (from.type === "choice" || from.type === "choices")
 				? from.options.map((o) => ({ ...o }))
-				: namesFor(from, target.type === "choices", entries).map((name, i) => ({
+				: namesFor(
+						from,
+						target.type === "choices",
+						entries,
+						state.timeZone,
+					).map((name, i) => ({
 						id: newId(),
 						name,
 						colour: NOTES_DB_COLOURS[
@@ -246,13 +254,16 @@ export function planTypeChange(
 		const value = entry.values[columnId];
 		if (value === undefined) continue;
 		filled++;
-		const result = convertValue(from, to, value);
+		const result = convertValue(from, to, value, state.timeZone);
 		if (result.lost)
 			lost.push({
 				entryId: entry.id,
 				title: entry.title,
-				before: valueText(from, value),
-				after: result.value === undefined ? "" : valueText(to, result.value),
+				before: valueText(from, value, state.timeZone),
+				after:
+					result.value === undefined
+						? ""
+						: valueText(to, result.value, state.timeZone),
 			});
 	}
 	return {

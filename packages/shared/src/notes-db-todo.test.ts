@@ -1,7 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
 	addDays,
-	dayOfInstant,
 	dbDone,
 	dbDueColumn,
 	entriesInRange,
@@ -9,6 +8,7 @@ import {
 	isPageContent,
 } from "./notes-db-todo.js";
 import type { DbDateValue, DbEntry, DbSchema } from "./notes-db-types.js";
+import { dayOfInstant } from "./notes-db-zone.js";
 
 const DONE = "done00000000";
 const DUE = "due000000000";

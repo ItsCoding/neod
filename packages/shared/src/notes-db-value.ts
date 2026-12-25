@@ -12,6 +12,7 @@ import {
 	NotesDbId,
 	structuredCopy,
 } from "./notes-db-types.js";
+import { isoInZone } from "./notes-db-zone.js";
 
 // What a cell may hold, by the type of its column. Pure.
 
@@ -143,10 +144,13 @@ export function asDate(value: unknown): DbDate | null {
 		: null;
 }
 
-/** A date as text: the day, or the instant in UTC, with "–" before an end. */
-export function dateText(date: DbDate): string {
+/**
+ * A date as text: the day, or the instant with the clock of `timeZone` (the server's; without one, UTC) and its offset,
+ * with "–" before an end.
+ */
+export function dateText(date: DbDate, timeZone = "UTC"): string {
 	const one = (v: string | number) =>
-		typeof v === "string" ? v : new Date(v).toISOString();
+		typeof v === "string" ? v : isoInZone(v, timeZone);
 	return date.end === undefined
 		? one(date.start)
 		: `${one(date.start)} – ${one(date.end)}`;
@@ -156,7 +160,11 @@ export function dateText(date: DbDate): string {
  * What a cell says, as plain text: for the search, the sort and the list of what a type change loses. "" for an empty cell,
  * a value that does not fit its column (a deleted choice), an unknown type, and a page (its title is not known here).
  */
-export function valueText(column: DbColumn, value: unknown): string {
+export function valueText(
+	column: DbColumn,
+	value: unknown,
+	timeZone?: string,
+): string {
 	if (value === undefined || value === null) return "";
 	const name = (id: unknown) =>
 		column.options?.find((o) => o.id === id)?.name ?? "";
@@ -170,7 +178,7 @@ export function valueText(column: DbColumn, value: unknown): string {
 			return value === true ? "Yes" : "";
 		case "date": {
 			const date = asDate(value);
-			return date ? dateText(date) : "";
+			return date ? dateText(date, timeZone) : "";
 		}
 		case "choice":
 			return name(value);

@@ -71,6 +71,7 @@ export * from "./notes-db-renumber.js";
 export * from "./notes-db-todo.js";
 export * from "./notes-db-types.js";
 export * from "./notes-db-value.js";
+export * from "./notes-db-zone.js";
 export * from "./notes-diff.js";
 export * from "./notes-files.js";
 export * from "./notes-things.js";

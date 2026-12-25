@@ -10,6 +10,7 @@ import {
 	TITLE_COLUMN,
 } from "./notes-db-types.js";
 import { asDate, valueText } from "./notes-db-value.js";
+import { dayCounter } from "./notes-db-zone.js";
 
 // Filter, sort, group and sums over the entries of a database. The same on server and web: the time zone and the present
 // moment are given, and texts are compared by a rule of our own, not by the locale of whoever runs it. Pure.
@@ -26,53 +27,6 @@ export interface DbContext {
 }
 
 const DAY = 86_400_000;
-/** Every offset of a time zone, and every change of one, falls on a quarter of an hour. */
-const QUARTER = 900_000;
-
-/** The number of the calendar day (from 1970-01-01) an instant is on in a time zone. */
-export function dayCounter(timeZone: string): (at: number) => number {
-	const format = (zone: string) =>
-		new Intl.DateTimeFormat("en-US", {
-			timeZone: zone,
-			calendar: "gregory",
-			hourCycle: "h23",
-			era: "short",
-			year: "numeric",
-			month: "numeric",
-			day: "numeric",
-			hour: "numeric",
-			minute: "numeric",
-		});
-	let formatter: Intl.DateTimeFormat;
-	try {
-		formatter = format(timeZone);
-	} catch {
-		formatter = format("UTC");
-	}
-	// Asking Intl for 10,000 instants is slow; the offset is the same for a quarter of an hour.
-	const offsets = new Map<number, number>();
-	return (at) => {
-		const quarter = Math.floor(at / QUARTER);
-		let offset = offsets.get(quarter);
-		if (offset === undefined) {
-			const start = quarter * QUARTER;
-			const part: Record<string, string> = {};
-			for (const { type, value } of formatter.formatToParts(start))
-				part[type] = value;
-			const year = Number(part.year);
-			const wall = new Date(0);
-			wall.setUTCFullYear(
-				part.era === "BC" ? 1 - year : year,
-				Number(part.month) - 1,
-				Number(part.day),
-			);
-			wall.setUTCHours(Number(part.hour), Number(part.minute), 0, 0);
-			offset = wall.getTime() - start;
-			offsets.set(quarter, offset);
-		}
-		return Math.floor((at + offset) / DAY);
-	};
-}
 
 export const plainDay = (day: string): number =>
 	Date.parse(`${day}T00:00:00Z`) / DAY;
@@ -167,7 +121,7 @@ function cellText(entry: DbEntry, column: DbColumn, ctx: DbContext): string {
 	const value = rawValue(entry, column);
 	if (column.type === "page")
 		return typeof value === "string" ? (ctx.pageTitle?.(value) ?? "") : "";
-	return valueText(column, value);
+	return valueText(column, value, ctx.timeZone);
 }
 
 /** The thing a status column is about: the first filled one of its thing columns. */

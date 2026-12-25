@@ -3,11 +3,11 @@ import {
 	compareOwnOrder,
 	type DbGroup,
 	type DbSpan,
-	dayCounter,
 	plainDay,
 	spanOf,
 } from "./notes-db-query.js";
 import type { DbColumn, DbEntry, DbSchema } from "./notes-db-types.js";
+import { dayCounter } from "./notes-db-zone.js";
 
 // To-do lists and calendars: what "done" and "due" are in a database, the groups of a to-do list and the entries of a range
 // of days. The present moment and the day that counts as today are always given. Pure.
@@ -16,10 +16,6 @@ const DAY = 86_400_000;
 
 const dayText = (n: number): string =>
 	new Date(n * DAY).toISOString().slice(0, 10);
-
-/** The day an instant is on in a time zone. */
-export const dayOfInstant = (at: number, timeZone: string): string =>
-	dayText(dayCounter(timeZone)(at));
 
 export const addDays = (day: string, days: number): string =>
 	dayText(plainDay(day) + days);
