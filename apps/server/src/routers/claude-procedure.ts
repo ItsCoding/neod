@@ -40,8 +40,9 @@ export interface Checked {
 }
 
 /**
- * The session must exist, be running, and live on the host or on a machine; the feature and the service must be on. A container
- * shell is refused and audited, or (`quiet`, for the probe the page repeats every 15 s) answered with `"container"` and no row.
+ * The session must exist, be running, and live on the host, on a machine or on a switched-on saved server; the feature and the
+ * service must be on. A container shell is refused and audited, or (`quiet`, for the probe the page repeats every 15 s)
+ * answered with `"container"` and no row. A saved server without the chat view reads as a container shell to the probe.
  */
 export async function checked(ctx: Context, id: string): Promise<Checked>;
 export async function checked(
@@ -67,12 +68,19 @@ export async function checked(
 		);
 	if (session.state === "ended")
 		throw new NeoError("CONFLICT", `session ${id} has ended`);
-	// nothing of the chat view runs on a saved server (no chat view there, like in a container shell)
+	// a saved server has the chat view while its "Claude Code" switch is on, and never for a session neod keeps itself
 	if (isServerTarget(session.target)) {
+		if (
+			!session.kept &&
+			ctx.services?.claudeServers?.chatOn(session.target) === true
+		)
+			return { service, target: session.target };
 		if (quiet) return "container";
 		throw new NeoError(
 			"FORBIDDEN",
-			"The chat view is not available for saved servers.",
+			session.kept
+				? "neod keeps this session itself, so it has no chat view. Claude is seen only in sessions kept in tmux."
+				: "Switch on “Claude Code” in the server's details to use the chat view.",
 		);
 	}
 	if (session.target !== "host") {

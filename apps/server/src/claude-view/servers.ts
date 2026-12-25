@@ -1,11 +1,15 @@
 import { finished } from "node:stream/promises";
 import type {
+	ClaudeReadOptions,
+	ClaudeReadResult,
 	RunScriptOptions,
 	RunScriptResult,
+	ServerHold,
 	TerminalDriver,
 	Tunnel,
 } from "@neo/host";
 import {
+	type ClaudeProbe,
 	isServerTarget,
 	NeoError,
 	type SshServerClaude,
@@ -42,10 +46,12 @@ import {
 import type { Timers } from "./service.js";
 
 // Claude Code on saved ssh servers: the owner's switch per server ("Claude Code" in its details), neod's plugin there, and
-// while a session runs on a switched-on server a listener (server-listener.ts) that feeds a hub of the same kind as the
-// machines' one. Only state and push come of it: no chat view, no messages, no approvals, no bridge (`runScript` of the
-// driver keeps refusing saved servers). Everything a server says is untrusted: nothing of its output is shown or logged, and
-// it can speak only for the neod sessions that run on it.
+// while a session runs on a switched-on server one shared ssh connection (held here) with a listener (server-listener.ts) on
+// it that feeds a hub of the same kind as the machines' one. State, push and the chat view come of it (no bridge: a message
+// is typed into the pane). The chat view's scripts and reads go over the held connection only, never a sign-in of their own,
+// and only while the switch is on: without `savedServer` the driver refuses a saved server to everything else. Everything a
+// server says is untrusted: nothing of its error output is shown or logged, and it can speak only for the neod sessions
+// that run on it.
 
 const KEY = "claude.servers";
 /**
@@ -89,7 +95,14 @@ export interface ClaudeServersDeps {
 	store: Pick<SshServerStore, "get">;
 	/** Refuses, without any ssh, a server that nothing may be started on. */
 	connections: Pick<ServerConnections, "endpoint">;
-	driver: () => Pick<TerminalDriver, "spawnServerScript">;
+	driver: () => Pick<
+		TerminalDriver,
+		| "spawnServerScript"
+		| "holdServer"
+		| "resetServer"
+		| "runScript"
+		| "readClaudeTranscript"
+	>;
 	/** The terminal registry's sessions. */
 	sessions: () => ReadonlyArray<{
 		id: string;
@@ -129,8 +142,11 @@ export class ClaudeServers {
 	readonly #deps: ClaudeServersDeps;
 	readonly #timers: Timers;
 	readonly #listeners = new Map<string, Tunnel>();
-	/** This service's own hold of a server's link, and what the server was reached by when it was taken. */
-	readonly #holds = new Map<string, { release: () => void; way: string }>();
+	/** This service's own hold of a server's link and connection, and what the server was reached by when it was taken. */
+	readonly #holds = new Map<
+		string,
+		{ release: () => void; way: string; link?: ServerHold }
+	>();
 	/** The last reason a server was not listened to, in neod's words. */
 	readonly #why = new Map<string, string>();
 	/** Held servers that the session list had as silent: they are connected to again as soon as they answer. */
@@ -288,6 +304,81 @@ export class ClaudeServers {
 			: `neod is connecting to ${row.name}.`;
 	}
 
+	// ---- the chat view ----------------------------------------------------------------------------------------------------
+
+	/** Whether the chat view of this server is offered: the owner's switch. */
+	chatOn(target: string): boolean {
+		return this.#isOn(target);
+	}
+
+	/**
+	 * Whether Claude Code runs in a session of a server, and in what state. A session kept in neod has none. A server that is
+	 * not heard from now is "unreachable": what the panel last knew stands there, so an open chat stays.
+	 */
+	async probe(target: string, terminalId: string): Promise<ClaudeProbe> {
+		const none = { present: false, state: "none" as const };
+		const away = { present: false, state: "unreachable" as const };
+		const session = this.#deps
+			.sessions()
+			.find((s) => s.id === terminalId && s.target === target);
+		if (!this.#isOn(target) || !session || session.kept) return none;
+		if (this.status(target) !== "on" || this.#silent(target)) return away;
+		try {
+			const roster = await this.roster.get(target);
+			if (!resolveRoster(roster, terminalId).ok) return none;
+		} catch {
+			return away;
+		}
+		const state = await this.state(target, terminalId);
+		return { present: true, state: state === "none" ? "unknown" : state };
+	}
+
+	/** A script of the chat view on a server: over the held connection, only while the switch is on. */
+	async runScript(options: RunScriptOptions): Promise<RunScriptResult> {
+		const row = this.#chatRow(options.target);
+		const driver = this.#deps.driver();
+		if (!driver.runScript)
+			throw new NeoError("UNAVAILABLE", "Not available on this host");
+		try {
+			return await driver.runScript({ ...options, savedServer: true });
+		} catch (error) {
+			this.#noteFailure(row, error);
+			throw error;
+		}
+	}
+
+	/** The chat view's read of a transcript on a server, by the same rules as `runScript`. */
+	async readTranscript(
+		options: ClaudeReadOptions,
+	): Promise<ClaudeReadResult | null> {
+		const row = this.#chatRow(options.target);
+		const driver = this.#deps.driver();
+		if (!driver.readClaudeTranscript)
+			throw new NeoError("UNAVAILABLE", "Not available on this host");
+		try {
+			return await driver.readClaudeTranscript({
+				...options,
+				savedServer: true,
+			});
+		} catch (error) {
+			this.#noteFailure(row, error);
+			throw error;
+		}
+	}
+
+	/**
+	 * The server of a call of the chat view. It must be switched on and held (a session in tmux runs there and nothing
+	 * blocks it): the driver then uses the shared connection or fails, so this never signs in by itself.
+	 */
+	#chatRow(target: string | undefined): SshServerRow {
+		const row = this.#require(target ?? "");
+		if (!this.#isOn(row.id))
+			throw new NeoError("FORBIDDEN", `Claude Code is off for ${row.name}`);
+		if (!this.#holds.has(row.id) || this.#blocked(row))
+			throw new NeoError("UNAVAILABLE", `${row.name} does not answer`);
+		return row;
+	}
+
 	// ---- the switch -----------------------------------------------------------------------------------------------------
 
 	enable(id: string, who: Who): Promise<SshServerClaude> {
@@ -410,6 +501,7 @@ export class ClaudeServers {
 				this.#write(id, undefined);
 				this.#changed.delete(id);
 				this.drop(id);
+				this.#deps.driver().resetServer?.(id);
 			}
 		for (const id of new Set([
 			...Object.keys(switches),
@@ -430,25 +522,28 @@ export class ClaudeServers {
 				if (held.way !== way) {
 					held.way = way;
 					this.#checks.delete(id);
+					this.#deps.driver().resetServer?.(id);
 					this.#closeListener(id);
 				}
 				if (this.#silent(id)) this.#away.add(id);
 				else if (this.#away.delete(id)) this.hub.retry(id);
 				continue;
 			}
+			// before the hub asks for a link: the listener connects over this hold
+			const link = this.#deps.driver().holdServer?.(id);
+			const hold = { release: () => {}, way, ...(link ? { link } : {}) };
+			this.#holds.set(id, hold);
 			const release = this.hub.acquire(id, { background: true });
 			// a Claude that started or ended there is not in the kept look (the push loop, when it runs, looks by itself)
 			const unsubscribe = this.hub.subscribe(id, ({ event }) => {
 				if (event === "SessionStart" || event === "SessionEnd")
 					this.roster.forget(id);
 			});
-			this.#holds.set(id, {
-				release: () => {
-					unsubscribe();
-					release();
-				},
-				way,
-			});
+			hold.release = () => {
+				unsubscribe();
+				release();
+				link?.release();
+			};
 			this.hub.retry(id);
 		}
 	}
@@ -469,6 +564,9 @@ export class ClaudeServers {
 				this.#away.add(target);
 				throw new NeoError("UNAVAILABLE", `${row.name} does not answer`);
 			}
+			// the one sign-in of a held server; the listener is a channel of it, as is everything the chat view asks
+			this.#mayAsk(row);
+			await this.#holds.get(target)?.link?.connect();
 			const child = await this.#spawn(
 				row,
 				LISTENER_SCRIPT,
@@ -506,14 +604,19 @@ export class ClaudeServers {
 		tunnel?.close();
 	}
 
-	/** The one way a script reaches a saved server here: refused before any ssh when nothing may be started on it. */
-	async #spawn(row: SshServerRow, script: string, args?: string[]) {
+	/** Refuses, without any ssh, a server that nothing may be started on. */
+	#mayAsk(row: SshServerRow): void {
 		if (this.#blocked(row))
 			throw new NeoError(
 				"CONFLICT",
 				`neod asks nothing of ${row.name} until its sign-in is settled (Servers › ${row.name}).`,
 			);
 		this.#deps.connections.endpoint(row);
+	}
+
+	/** The one way a script of this service reaches a saved server: refused before any ssh when nothing may be started on it. */
+	async #spawn(row: SshServerRow, script: string, args?: string[]) {
+		this.#mayAsk(row);
 		const driver = this.#deps.driver();
 		if (!driver.spawnServerScript)
 			throw new NeoError("UNAVAILABLE", "Not available on this host");

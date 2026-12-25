@@ -135,6 +135,7 @@ import { createClaudeBridge } from "./claude-view/bridge/services.js";
 import { EventHub } from "./claude-view/events.js";
 import { ClaudeNotifier, type Observation } from "./claude-view/notifier.js";
 import { NotifyLoop } from "./claude-view/notify-loop.js";
+import { routeClaudeDriver, routeClaudeEvents } from "./claude-view/routed.js";
 import { ClaudeServers } from "./claude-view/servers.js";
 import { ClaudeViewService } from "./claude-view/service.js";
 import { TmuxSender } from "./claude-view/tmux-sender.js";
@@ -2126,9 +2127,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				})
 			: undefined);
 	claudeEventsRef = claudeEvents;
+	// The chat view works on saved servers too: their scripts, reads and events come from `ClaudeServers`.
+	const chatDriver = () =>
+		routeClaudeDriver(deps.host.terminal, () => claudeServers);
+	const chatEvents = claudeEvents
+		? routeClaudeEvents(claudeEvents, () => claudeServers?.hub)
+		: undefined;
 	// A message that waits for the mod (held while Claude works) keeps its machine's link open for up to 30 minutes, whether a chat view is open or not.
-	if (claudeBridge && claudeEvents) {
-		const letGo = holdLinksWhileOpen(claudeBridge.inbox, claudeEvents);
+	if (claudeBridge && chatEvents) {
+		const letGo = holdLinksWhileOpen(claudeBridge.inbox, chatEvents);
 		app.addHook("onClose", async () => letGo());
 	}
 	app.addHook("onClose", async () => claudeEvents?.stop());
@@ -2136,8 +2143,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		deps.services?.claudeView ??
 		(terminalOn
 			? new ClaudeViewService({
-					driver: () => deps.host.terminal,
-					...(claudeEvents ? { events: claudeEvents } : {}),
+					driver: chatDriver,
+					...(chatEvents ? { events: chatEvents } : {}),
 					...(claudeBridge ? { bridge: claudeBridge.inbox } : {}),
 				})
 			: undefined);
@@ -2145,12 +2152,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Without the mod, a message is typed into the pane (the tmux route): one worker per pane, started by the sender and by the view.
 	const claudeTmux =
 		deps.services?.claudeTmux ??
-		(claudeBridge && claudeView && claudeEvents && deps.host.terminal.runScript
+		(claudeBridge && claudeView && chatEvents && deps.host.terminal.runScript
 			? new TmuxSender({
 					inbox: claudeBridge.inbox,
 					service: claudeView,
-					driver: () => deps.host.terminal,
-					hub: claudeEvents,
+					driver: chatDriver,
+					hub: chatEvents,
 					now: deps.clock,
 				})
 			: undefined);
@@ -3078,11 +3085,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							serverFiles?.drop(target);
 							claudeServers?.drop(target);
 							terminal.endTarget(target);
+							deps.host.terminal.resetServer?.(target);
 						},
 						closeTarget: (target) => {
 							serverFiles?.drop(target);
 							claudeServers?.drop(target);
 							terminal.closeTarget(target);
+							deps.host.terminal.resetServer?.(target);
 						},
 						endKept: (target) => terminal.endKept(target),
 						askAgain: (target) => terminal.askAgain(target),

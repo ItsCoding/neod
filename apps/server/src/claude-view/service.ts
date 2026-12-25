@@ -1,9 +1,8 @@
 import type { TerminalDriver } from "@neo/host";
-import { type ClaudeFullField, NeoError } from "@neo/shared";
+import { type ClaudeFullField, isServerTarget, NeoError } from "@neo/shared";
 import type { BridgeInbox, InboxKey } from "./bridge/inbox.js";
 import { MateCache, scanCrew } from "./crew.js";
 import { type DeliveryUpdate, DeliveryWatcher } from "./delivery.js";
-import type { EventHub } from "./events.js";
 import { Follower, type FollowerLimits } from "./follower.js";
 import type { FullAnswer, ImagePart } from "./full.js";
 import type { LaneFollower, LaneMessage } from "./lanes.js";
@@ -12,6 +11,7 @@ import { MOD_VERSION } from "./mod/hooks/register.js";
 import type { SpoolEvent } from "./plugin/spool.js";
 import { probeSession, TERMINAL_ID } from "./probe.js";
 import { Roster, resolveRoster } from "./roster.js";
+import type { ChatEvents } from "./routed.js";
 import type { PaneRef } from "./tmux-scripts.js";
 import {
 	type HistoryPage,
@@ -51,6 +51,18 @@ export interface ServiceLimits {
 	maxLanes: number;
 	/** Viewers of agent views in one chat view, all lanes together. */
 	maxLaneViewers: number;
+	/**
+	 * A saved server is asked less often than a machine: each question is a command on a computer that may be small or far
+	 * away. Its hook events bring the next read forward when something happened.
+	 */
+	server: {
+		pollMs: number;
+		/** Between two reads while Claude waits for a prompt. */
+		idlePollMs: number;
+		probeMs: number;
+		scanMs: number;
+		eventPollMs: number;
+	};
 }
 
 export const SERVICE_LIMITS: ServiceLimits = {
@@ -66,6 +78,13 @@ export const SERVICE_LIMITS: ServiceLimits = {
 	scanMs: 3_000,
 	maxLanes: 4,
 	maxLaneViewers: 8,
+	server: {
+		pollMs: 3_000,
+		idlePollMs: 10_000,
+		probeMs: 10_000,
+		scanMs: 15_000,
+		eventPollMs: 500,
+	},
 };
 
 export interface Timers {
@@ -93,8 +112,8 @@ export interface ClaudeViewDeps {
 	now?: () => number;
 	/** One cached look per machine that answers every tab's probe; by default over the same driver. */
 	roster?: Roster;
-	/** The hook events of the machines (the neo plugin): a follower holds its machine's link and gets its events. */
-	events?: EventHub;
+	/** The hook events (the neo plugin): a follower holds its machine's link and gets its events. */
+	events?: ChatEvents;
 	/** The bridge's inbox: which sessions have a mod, and what the owner sent into them. Absent: no sending. */
 	bridge?: Pick<
 		BridgeInbox,
@@ -433,7 +452,10 @@ export class ClaudeViewService {
 		// backoff (an event is no sign that the machine answers).
 		if (entry.poll.brought || entry.follower.pollFailing) return;
 		this.#timers.clearTimeout(entry.poll.handle);
-		this.#arm(entry, "poll", undefined, this.#limits.eventPollMs);
+		const { eventPollMs } = isServerTarget(entry.target)
+			? this.#limits.server
+			: this.#limits;
+		this.#arm(entry, "poll", undefined, eventPollMs);
 	}
 
 	#deliver(viewer: Viewer, message: ViewMessage): void {
@@ -662,7 +684,7 @@ export class ClaudeViewService {
 		if (!failing) return base;
 		return Math.min(
 			Math.max(previous ?? base, base) * 2,
-			this.#limits.backoffMaxMs,
+			Math.max(this.#limits.backoffMaxMs, base),
 		);
 	}
 
@@ -678,6 +700,20 @@ export class ClaudeViewService {
 		this.#arm(entry, kind, undefined);
 	}
 
+	/** The base interval of a loop of this view. */
+	#interval(entry: Entry, kind: "poll" | "probe" | "scan"): number {
+		if (!isServerTarget(entry.target))
+			return {
+				poll: this.#limits.pollMs,
+				probe: this.#limits.probeMs,
+				scan: this.#limits.scanMs,
+			}[kind];
+		const { pollMs, idlePollMs, probeMs, scanMs } = this.#limits.server;
+		if (kind === "probe") return probeMs;
+		if (kind === "scan") return scanMs;
+		return entry.follower.status.state === "idle" ? idlePollMs : pollMs;
+	}
+
 	/** One timer of a loop; `delay` forces a wait (a poll brought forward by an event) instead of the base interval. */
 	#arm(
 		entry: Entry,
@@ -689,11 +725,7 @@ export class ClaudeViewService {
 			entry[kind] = null;
 			return;
 		}
-		const base = {
-			poll: this.#limits.pollMs,
-			probe: this.#limits.probeMs,
-			scan: this.#limits.scanMs,
-		}[kind];
+		const base = this.#interval(entry, kind);
 		const failing = {
 			poll: entry.follower.pollFailing,
 			probe: entry.follower.probeFailing,

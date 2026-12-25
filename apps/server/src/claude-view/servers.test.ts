@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
-import type { RemoteExit, ServerScriptOptions } from "@neo/host";
+import type {
+	ClaudeReadOptions,
+	RemoteExit,
+	RunScriptOptions,
+	ServerScriptOptions,
+} from "@neo/host";
 import { HOST_KEY_CHANGED_WORDS, NeoError } from "@neo/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { audit, type sshServer } from "../db/schema.js";
@@ -44,6 +49,29 @@ class Scripts {
 
 	count = (kind: Kind) => this.calls.filter((c) => c.kind === kind).length;
 	live = () => this.listeners.filter((l) => !l.killed);
+
+	/** What was asked of the shared connection, in order. */
+	shared: string[] = [];
+	holdServer = (target: string) => {
+		this.shared.push(`hold ${target}`);
+		return {
+			connect: async () => {
+				this.shared.push(`connect ${target}`);
+			},
+			release: () => {
+				this.shared.push(`release ${target}`);
+			},
+		};
+	};
+	resetServer = (target: string) => {
+		this.shared.push(`reset ${target}`);
+	};
+	runScript = vi.fn(async (_o: RunScriptOptions) => ({
+		code: 0,
+		stdout: "",
+		stderr: "",
+	}));
+	readClaudeTranscript = vi.fn(async (_o: ClaudeReadOptions) => null);
 
 	#answer(target: string, kind: Kind): string {
 		if (kind === "install") {
@@ -739,6 +767,113 @@ async function pushing() {
 	};
 	return { ...t, sent, loop, event };
 }
+
+describe("the chat view of a saved server", () => {
+	const ask = (t: Awaited<ReturnType<typeof setup>>) =>
+		t.claude.runScript({ target: t.id, script: "echo chat" });
+	const read = (t: Awaited<ReturnType<typeof setup>>) =>
+		t.claude.readTranscript({ target: t.id, path: "/p", from: 0, maxBytes: 1 });
+
+	it("asks nothing while the switch is off, and nothing while neod holds no connection", async () => {
+		const t = await setup();
+		t.session();
+		await expect(ask(t)).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await expect(read(t)).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await t.claude.enable(t.id, WHO);
+		t.sessions.length = 0;
+		t.claude.reconcile();
+		t.scripts.shared = [];
+		// switched on, and no session holds the server: nothing is started for a view
+		await expect(ask(t)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		await expect(read(t)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(t.scripts.runScript).not.toHaveBeenCalled();
+		expect(t.scripts.readClaudeTranscript).not.toHaveBeenCalled();
+		expect(t.scripts.shared).toEqual([]);
+		expect(await t.claude.probe(t.id, TERMINAL)).toEqual({
+			present: false,
+			state: "none",
+		});
+	});
+
+	it("holds the server, connects before the listener, and asks over that hold only", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.session();
+		await t.listening();
+		expect(t.scripts.shared).toEqual([`hold ${t.id}`, `connect ${t.id}`]);
+		await ask(t);
+		await read(t);
+		expect(t.scripts.runScript).toHaveBeenCalledWith(
+			expect.objectContaining({ target: t.id, savedServer: true }),
+		);
+		expect(t.scripts.readClaudeTranscript).toHaveBeenCalledWith(
+			expect.objectContaining({ target: t.id, savedServer: true }),
+		);
+		expect(await t.claude.probe(t.id, TERMINAL)).toEqual({
+			present: true,
+			state: "busy",
+		});
+		// the last session ends: the hold goes, and with it the chat
+		t.sessions.length = 0;
+		t.claude.reconcile();
+		expect(t.scripts.shared.at(-1)).toBe(`release ${t.id}`);
+		await expect(ask(t)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	it("lets the connection go when the way to the server changes", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.session();
+		await t.listening();
+		t.set({ port: 2222 });
+		t.claude.reconcile();
+		expect(t.scripts.shared).toContain(`reset ${t.id}`);
+	});
+
+	it.each([
+		[
+			"a refused password",
+			{ signIn: "password" as const, passwordRefusedAt: 1 },
+		],
+		["a host key nobody trusted", { hostKey: null }],
+		[
+			"a changed host key",
+			{ lastOk: false, lastText: `web-02 ${HOST_KEY_CHANGED_WORDS}.` },
+		],
+	])("asks nothing for the chat of a server with %s", async (_what, patch) => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.session();
+		await t.listening();
+		t.set(patch);
+		await expect(ask(t)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		await expect(read(t)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(t.scripts.runScript).not.toHaveBeenCalled();
+		expect(t.scripts.readClaudeTranscript).not.toHaveBeenCalled();
+	});
+
+	it("says of a session neod keeps that it has no Claude, and of a silent server that it is away", async () => {
+		const t = await setup();
+		await t.claude.enable(t.id, WHO);
+		t.session();
+		await t.listening();
+		Object.assign(t.sessions[0] ?? {}, { kept: true });
+		expect(await t.claude.probe(t.id, TERMINAL)).toEqual({
+			present: false,
+			state: "none",
+		});
+		Object.assign(t.sessions[0] ?? {}, {
+			kept: false,
+			answering: { state: "silent" },
+		});
+		const asked = t.scripts.calls.length;
+		expect(await t.claude.probe(t.id, TERMINAL)).toEqual({
+			present: false,
+			state: "unreachable",
+		});
+		expect(t.scripts.calls).toHaveLength(asked);
+	});
+});
 
 describe("state and push from a saved server", () => {
 	it("says that Claude needs you, with the server's name, and opens the terminal", async () => {

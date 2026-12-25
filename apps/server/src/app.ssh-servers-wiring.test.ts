@@ -242,7 +242,7 @@ describe("saved servers in the app on the mock host", () => {
 		});
 		const thread = await t.query("terminal.claude.commands", { id: session });
 		expect(messageOf(thread)).toBe(
-			"The chat view is not available for saved servers.",
+			"Switch on “Claude Code” in the server's details to use the chat view.",
 		);
 		const plugin = await t.query("terminal.claude.plugin.status", {
 			target: id,

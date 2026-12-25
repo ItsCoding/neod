@@ -157,15 +157,12 @@ export const terminalClaudeRouter = router({
 		.output(ClaudeProbe)
 		.query(async ({ ctx, input }) => {
 			const found = await checked(ctx, input.id, true);
-			if (found !== "container")
-				return found.service.probe(found.target, input.id);
-			// a saved server whose "Claude Code" switch is on says the state, and nothing else of the chat view
-			const target = ctx.terminal?.get(input.id)?.target;
-			const state =
-				target && isServerTarget(target)
-					? await ctx.services.claudeServers?.state(target, input.id)
-					: undefined;
-			return { present: false, state: state ?? "none" };
+			if (found === "container") return { present: false, state: "none" };
+			// a saved server is looked at over its own, rarer look (`ClaudeServers`)
+			const servers = ctx.services.claudeServers;
+			if (servers && isServerTarget(found.target))
+				return servers.probe(found.target, input.id);
+			return found.service.probe(found.target, input.id);
 		}),
 
 	/** The snapshot of the thread, then its patches and the status, until the client leaves. */
