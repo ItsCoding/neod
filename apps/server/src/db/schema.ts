@@ -3419,6 +3419,18 @@ export const memoryParagraph = sqliteTable(
 	],
 );
 
+/** Which project a paragraph came from, also once it is gone: a block the owner took over still names it. */
+export const memoryParagraphOrigin = sqliteTable(
+	"memory_paragraph_origin",
+	{
+		paragraphId: text("paragraph_id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+	},
+	(table) => [index("memory_paragraph_origin_project_idx").on(table.projectId)],
+);
+
 export const memoryParagraphVersion = sqliteTable(
 	"memory_paragraph_version",
 	{

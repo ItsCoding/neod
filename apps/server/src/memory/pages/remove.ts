@@ -17,6 +17,7 @@ import {
 	memoryPage,
 	memoryPageCursor,
 	memoryParagraph,
+	memoryParagraphOrigin,
 	memoryRunRequest,
 	memoryRunSource,
 	noteVersion,
@@ -112,6 +113,15 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 				),
 			)
 			.all();
+
+	/** Every paragraph a project ever had, also those that are gone: a block the owner took over still names one. */
+	const everOf = (project: string): string[] =>
+		db
+			.select({ id: memoryParagraphOrigin.paragraphId })
+			.from(memoryParagraphOrigin)
+			.where(eq(memoryParagraphOrigin.projectId, project))
+			.all()
+			.map((o) => o.id);
 
 	/** The owner's blocks on Memory's pages that came from these paragraphs. */
 	const takenFrom = (ids: ReadonlySet<string>): string[] =>
@@ -451,7 +461,9 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 					size.mine += 1;
 			}
 			size.paragraphs = ids.size;
-			size.taken = takenFrom(ids).length;
+			size.taken = takenFrom(
+				new Set([...ids, ...projects.flatMap(everOf)]),
+			).length;
 			return size;
 		},
 
@@ -461,9 +473,16 @@ export function createPageRemoval(deps: PageRemovalDeps): PageRemoval {
 				project,
 				keepMine: choice.keepMine ?? true,
 				takenToo: choice.takenToo ?? false,
-				// every paragraph, not only those a page shows as taken now: a kept version or a backup may hold one
+				// every paragraph it ever had, not only those a page shows as taken now: a kept version or a backup may hold one
 				taken: choice.takenToo
-					? paragraphsOf(project, Number.MAX_SAFE_INTEGER).map((p) => p.id)
+					? [
+							...new Set([
+								...everOf(project),
+								...paragraphsOf(project, Number.MAX_SAFE_INTEGER).map(
+									(p) => p.id,
+								),
+							]),
+						]
 					: [],
 				at: clock(),
 			})),

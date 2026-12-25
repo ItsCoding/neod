@@ -47,6 +47,15 @@ CREATE INDEX IF NOT EXISTS `memory_paragraph_page_idx` ON `memory_paragraph` (`p
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_paragraph_project_idx` ON `memory_paragraph` (`project_id`);
 --> statement-breakpoint
+-- Which project every paragraph ever made came from, ids only. It outlives the paragraph: a block the owner took over with
+-- "Edit" still names it (`from`) after its facts are gone, and "delete them too" has to find that block then.
+CREATE TABLE IF NOT EXISTS `memory_paragraph_origin` (
+	`paragraph_id` text PRIMARY KEY NOT NULL,
+	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade
+);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `memory_paragraph_origin_project_idx` ON `memory_paragraph_origin` (`project_id`);
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS `memory_paragraph_version` (
 	`paragraph_id` text NOT NULL REFERENCES `memory_paragraph`(`id`) ON DELETE cascade,
 	`n` integer NOT NULL,

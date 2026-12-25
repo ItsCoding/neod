@@ -339,6 +339,36 @@ describe("forgetting a project", () => {
 		expect(node(topic)).toBeUndefined();
 	});
 
+	// the paragraph's row goes with its last fact, long before the project: the block still says where it came from
+	test("delete them too: also a block whose own paragraph had vanished before", async () => {
+		const topic = topicPage("Backups", "p2");
+		const fact = h.fact("p1", "The one fact.");
+		const id = write(topic, "p1", "Original sentence.", fact);
+		appendBlocks(store, topic.noteId, [
+			p("edited zzmarker", { from: id }),
+			p("plain"),
+		]);
+		h.facts.delete([fact.id]);
+		removal.reconcile([fact.id]);
+		await new Promise((done) => setImmediate(done));
+		expect(rows()).toEqual([]);
+		expect(removal.size(["p1"])).toMatchObject({ paragraphs: 0, taken: 1 });
+		await forget("p1", { takenToo: true });
+		expect(blocks(topic)).toEqual([p("plain")]);
+	});
+
+	test("a block of a vanished paragraph stays where the owner did not tick the box", async () => {
+		const topic = topicPage("Backups", "p2");
+		const fact = h.fact("p1", "The one fact.");
+		const id = write(topic, "p1", "Original sentence.", fact);
+		appendBlocks(store, topic.noteId, [p("edited zzmarker", { from: id })]);
+		h.facts.delete([fact.id]);
+		removal.reconcile([fact.id]);
+		await new Promise((done) => setImmediate(done));
+		await forget("p1");
+		expect(JSON.stringify(blocks(topic))).toContain("zzmarker");
+	});
+
 	test("delete them too: also what only a kept version still has, after a restore", async () => {
 		const topic = topicPage("Backups", "p2");
 		const id = write(topic, "p1", "Original sentence.");

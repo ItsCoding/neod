@@ -14,6 +14,7 @@ import {
 	memoryAnswer,
 	memoryFact,
 	memoryGrant,
+	memoryParagraphOrigin,
 	memoryPending,
 	memoryProject,
 	memorySession,
@@ -288,6 +289,11 @@ export function createProjects(deps: {
 		db.update(memoryAnswer)
 			.set({ projectId: into })
 			.where(eq(memoryAnswer.projectId, from))
+			.run();
+		// a block the owner took over still names a paragraph of `from`: it is of `into` now
+		db.update(memoryParagraphOrigin)
+			.set({ projectId: into })
+			.where(eq(memoryParagraphOrigin.projectId, from))
 			.run();
 		// an OK to see `from` is none to see what `into` holds: those of `from` go with it
 		db.delete(memoryProject).where(eq(memoryProject.id, from)).run();

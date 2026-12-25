@@ -22,6 +22,7 @@ import {
 	memoryPage,
 	memoryParagraph,
 	memoryParagraphFact,
+	memoryParagraphOrigin,
 	memoryParagraphVersion,
 } from "../../db/schema.js";
 import { heldBack } from "../facts/permission.js";
@@ -397,6 +398,9 @@ export function createPages(deps: PagesDeps): Pages {
 					createdAt: at,
 					changedAt: at,
 				})
+				.run();
+			db.insert(memoryParagraphOrigin)
+				.values({ paragraphId: id, projectId: change.project })
 				.run();
 			cite(id, 1, change.facts);
 			return on.id;
