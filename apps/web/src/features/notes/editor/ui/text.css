@@ -181,3 +181,53 @@ html[data-theme="light"] {
 		grid-template-columns: repeat(8, 1fr);
 	}
 }
+
+/* the headings of the page */
+.nt-toc {
+	border-left: 2px solid var(--line-2, var(--line));
+}
+.nt-toc-entry {
+	display: block;
+	width: 100%;
+	padding-block: 2px;
+	text-align: left;
+	color: var(--fg-2, var(--fg));
+	overflow-wrap: anywhere;
+}
+.nt-toc-entry:hover {
+	color: var(--accent);
+}
+.nt-toc-empty,
+.nt-toc-title {
+	padding: 2px 10px;
+	font-size: 12px;
+	color: var(--fg-3, var(--fg));
+}
+.nt-toc-title {
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+}
+/* At the side only when the margin beside the text has room, and it stays while the page scrolls. */
+.notes-editor {
+	container-type: inline-size;
+}
+.nt-outline-anchor {
+	display: none;
+	position: sticky;
+	top: 16px;
+	z-index: 5;
+	height: 0;
+}
+.nt-outline {
+	position: absolute;
+	right: 12px;
+	width: 190px;
+	max-height: 60vh;
+	overflow-y: auto;
+	font-size: 13px;
+}
+@container (min-width: 1140px) {
+	.notes-editor:not(:has([data-width="full"])) .nt-outline-anchor {
+		display: block;
+	}
+}

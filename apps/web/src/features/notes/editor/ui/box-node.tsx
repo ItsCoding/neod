@@ -15,6 +15,7 @@ import {
 	type PlateElementProps,
 	useEditorRef,
 	useEditorSelector,
+	usePluginOption,
 	useReadOnly,
 } from "platejs/react";
 import { useState } from "react";
@@ -26,6 +27,7 @@ import {
 	PopoverTrigger,
 } from "@/features/notes/editor/ui/popover";
 import { BOX_KINDS, type BoxKind, boxKind } from "../drawn-transforms";
+import { keyOf, RevealPlugin } from "../reveal";
 import { useShowsAll } from "../use-drawn";
 import "./drawn.css";
 
@@ -65,6 +67,10 @@ export function BoxElement({
 	const [choosing, setChoosing] = useState(false);
 	// Who may only look opens and closes it for themselves.
 	const [mine, setMine] = useState<boolean | null>(null);
+	// Gone to from the list of headings or the search: it is shown, without a write.
+	const revealed = usePluginOption(RevealPlugin, "open").includes(
+		keyOf(element),
+	);
 	// A cursor that is in a folded box (a search, an undo) has to be seen.
 	const holdsCursor = useEditorSelector(
 		(e) => {
@@ -76,13 +82,24 @@ export function BoxElement({
 	);
 	const stored = element.folded === true;
 	const folded =
-		!showsAll && (readOnly ? (mine ?? stored) : stored && !holdsCursor);
+		!showsAll &&
+		!revealed &&
+		(readOnly ? (mine ?? stored) : stored && !holdsCursor);
 
 	const set = (changes: Record<string, unknown>) => {
 		const at = editor.api.findPath(element);
 		if (at) editor.tf.setNodes(changes as Partial<TElement>, { at });
 	};
 	const fold = () => {
+		if (revealed) {
+			editor.setOption(
+				RevealPlugin,
+				"open",
+				editor
+					.getOption(RevealPlugin, "open")
+					.filter((key) => key !== keyOf(element)),
+			);
+		}
 		if (readOnly) {
 			setMine(!folded);
 			return;

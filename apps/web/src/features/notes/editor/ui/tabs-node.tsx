@@ -14,6 +14,7 @@ import {
 	useEditorRef,
 	useEditorSelector,
 	usePath,
+	usePluginOption,
 	useReadOnly,
 } from "platejs/react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
@@ -40,6 +41,7 @@ import {
 	sideOf,
 	tabName,
 } from "../drawn-transforms";
+import { keyOf, RevealPlugin } from "../reveal";
 import { useShowsAll } from "../use-drawn";
 import "./drawn.css";
 
@@ -85,6 +87,14 @@ export function TabsElement(props: PlateElementProps) {
 	useEffect(() => {
 		if (cursorTab >= 0 && cursorTab !== active) show(cursorTab);
 	}, [cursorTab]);
+
+	// Gone to from the list of headings or the search.
+	const revealed = usePluginOption(RevealPlugin, "open");
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only when something new is gone to
+	useEffect(() => {
+		const index = tabs.findIndex((tab) => revealed.includes(keyOf(tab)));
+		if (index >= 0) show(index);
+	}, [revealed]);
 
 	const focusTab = (index: number) =>
 		bar.current?.querySelectorAll<HTMLElement>('[role="tab"]')[index]?.focus();
