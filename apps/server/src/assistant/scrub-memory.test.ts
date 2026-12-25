@@ -8,7 +8,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { assistantMessage } from "../db/schema.js";
 import { toModelMessages } from "./messages.js";
-import { MEMORY_REMOVED, scrubMemory } from "./scrub-memory.js";
+import { MEMORY_REMOVED, scrubFacts, scrubMemory } from "./scrub-memory.js";
 import { createStore, type StoredMessage } from "./store.js";
 
 // Made-up chats only. MARKER stands for what Memory held.
@@ -91,6 +91,65 @@ const answers = (): Content[] => [
 		said("And more."),
 	],
 ];
+
+const F1 = "aaaaaaaa-1111-4111-8111-111111111111";
+const F2 = "bbbbbbbb-2222-4222-8222-222222222222";
+const NOTE = "cccccccc-3333-4333-8333-333333333333";
+
+test("a deleted fact leaves the memory tools' results and notes of every chat", () => {
+	const s = setup();
+	const made = s.store.createChat({
+		model: "claude-sonnet-5-5",
+		level: "normal",
+	});
+	const line = `- [fact, said by the owner, 2027-01-15, fact ${F1}] ${MARKER}`;
+	s.store.appendMany(made.id, null, [
+		{ role: "user", content: [said(`remember ${MARKER}`)], status: "complete" },
+		{
+			role: "system",
+			content: [
+				said(
+					`[memory abc]\nMemory: notes.\n\n- (cccccccc, from the owner) ${MARKER}\n- (dddddddd) stays`,
+				),
+			],
+			status: "complete",
+		},
+		{
+			role: "assistant",
+			content: [
+				call(
+					"memory_remember",
+					"c1",
+					{ text: MARKER },
+					about(P1, `Remembered (fact ${F1}).`),
+				),
+				call("memory_search", "c2", { query: "heron" }, about(P1, line)),
+				call("memory_read", "c3", { fact: F2 }, about(P1, `fact ${F2} stays`)),
+				thought(`after ${MARKER}`),
+				said(`I noted ${MARKER}.`),
+			],
+			status: "complete",
+		},
+	]);
+	expect(scrubFacts(s.db, [{ id: F1, noteId: NOTE }])).toBe(3);
+	const [asked, note, answer] = contents(s, made.id) as Content[];
+	// what was written freely stays
+	expect(JSON.stringify(asked)).toContain(MARKER);
+	expect(JSON.stringify(note)).not.toContain(MARKER);
+	expect(JSON.stringify(note)).toContain("(cccccccc) (removed from Memory)");
+	expect(JSON.stringify(note)).toContain("(dddddddd) stays");
+	const parts = answer as { type: string }[];
+	expect(parts.map((part) => part.type)).toEqual([
+		"tool-memory_remember",
+		"tool-memory_search",
+		"tool-memory_read",
+		"text",
+	]);
+	expect(JSON.stringify(parts.slice(0, 2))).not.toContain(MARKER);
+	expect(JSON.stringify(parts[2])).toContain("stays");
+	// nothing left to take
+	expect(scrubFacts(s.db, [{ id: F1, noteId: NOTE }])).toBe(0);
+});
 
 test("only parts of that project change, and the reasoning from there on goes", () => {
 	const s = setup();

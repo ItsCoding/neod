@@ -3,10 +3,10 @@ import { asc, eq, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { assistantMessage } from "../db/schema.js";
 
-// What a memory tool gave the Assistant stays in its chat: a copy of Memory. When a project's data is deleted, that copy
-// goes too. The call and its result stay, because the API wants one for the other; only what they held is replaced. The
-// model's reasoning from there on goes with it: it may repeat what was read, and the API checks it against the messages
-// before it. An answer that says a fact in its own words stays.
+// What a memory tool gave the Assistant stays in its chat: a copy of Memory. When a project's data or a fact is deleted,
+// that copy goes too. The call and its result stay, because the API wants one for the other; only what they held is
+// replaced. The model's reasoning from there on goes with it: it may repeat what was read, and the API checks it against
+// the messages before it. What was written freely in a chat stays.
 
 export const MEMORY_REMOVED = "(removed from Memory)";
 
@@ -19,34 +19,37 @@ export const isRemovedMemory = (part: Part): boolean =>
 	isMemoryCall(part) &&
 	(part.input as { removed?: unknown } | undefined)?.removed === MEMORY_REMOVED;
 
-/** Replaces what memory calls about `projects` held, in every chat. Returns how many. */
-export function scrubMemory(db: Db, projects: string[]): number {
-	if (projects.length === 0) return 0;
-	const gone = new Set(projects);
-	const holds = (part: Part) => {
-		if (!isMemoryCall(part) || isRemovedMemory(part)) return false;
-		const asked = (part.input as { project?: unknown } | undefined)?.project;
-		if (typeof asked === "string" && gone.has(asked)) return true;
-		const text = (part.output as { text?: unknown } | undefined)?.text;
-		return (
-			typeof text === "string" &&
-			memoryProjectsOf(text).some((id) => gone.has(id))
-		);
+const withoutContent = (part: Part): Part => {
+	const { errorText, callProviderMetadata, ...kept } = part;
+	return {
+		...(kept as Part),
+		...(callProviderMetadata !== undefined && { callProviderMetadata }),
+		input: { removed: MEMORY_REMOVED },
+		...(part.output !== undefined && { output: { text: MEMORY_REMOVED } }),
+		...(errorText !== undefined && { errorText: MEMORY_REMOVED }),
 	};
-	const without = (part: Part): Part => {
-		const { errorText, callProviderMetadata, ...kept } = part;
-		return {
-			...(kept as Part),
-			...(callProviderMetadata !== undefined && { callProviderMetadata }),
-			input: { removed: MEMORY_REMOVED },
-			...(part.output !== undefined && { output: { text: MEMORY_REMOVED } }),
-			...(errorText !== undefined && { errorText: MEMORY_REMOVED }),
-		};
-	};
+};
+
+/**
+ * Rewrites the parts of every chat: `change` gives a part without what has to go, or nothing for a part that stays. Only
+ * chats that hold one of `marks` are read. Returns how many parts changed.
+ */
+function scrub(
+	db: Db,
+	marks: string[],
+	change: (part: Part) => Part | undefined,
+): number {
 	const chats = db
 		.selectDistinct({ id: assistantMessage.chatId })
 		.from(assistantMessage)
-		.where(sql`instr(${assistantMessage.content}, '"tool-memory_') > 0`)
+		.where(
+			sql.join(
+				marks.map(
+					(mark) => sql`instr(${assistantMessage.content}, ${mark}) > 0`,
+				),
+				sql` OR `,
+			),
+		)
 		.all()
 		.map((chat) => chat.id);
 	if (chats.length === 0) return 0;
@@ -65,8 +68,9 @@ export function scrubMemory(db: Db, projects: string[]): number {
 				const content: Part[] = [];
 				let changed = false;
 				for (const part of message.content) {
-					if (holds(part)) {
-						content.push(without(part));
+					const next = change(part);
+					if (next) {
+						content.push(next);
 						removed += 1;
 						after = true;
 						changed = true;
@@ -84,4 +88,55 @@ export function scrubMemory(db: Db, projects: string[]): number {
 	// the log of the database holds the old pages until here
 	if (removed > 0) db.$client.pragma("wal_checkpoint(TRUNCATE)");
 	return removed;
+}
+
+/** Replaces what memory calls about `projects` held, in every chat. Returns how many. */
+export function scrubMemory(db: Db, projects: string[]): number {
+	if (projects.length === 0) return 0;
+	const gone = new Set(projects);
+	return scrub(db, ['"tool-memory_'], (part) => {
+		if (!isMemoryCall(part) || isRemovedMemory(part)) return undefined;
+		const asked = (part.input as { project?: unknown } | undefined)?.project;
+		const text = (part.output as { text?: unknown } | undefined)?.text;
+		const holds =
+			(typeof asked === "string" && gone.has(asked)) ||
+			(typeof text === "string" &&
+				memoryProjectsOf(text).some((id) => gone.has(id)));
+		return holds ? withoutContent(part) : undefined;
+	});
+}
+
+/**
+ * The same for single facts: every memory call that names one of them, and their line in the Assistant's context notes
+ * (by the note they had, shown with its first eight characters).
+ */
+export function scrubFacts(
+	db: Db,
+	facts: { id: string; noteId: string | null }[],
+): number {
+	if (facts.length === 0) return 0;
+	const ids = facts.map((fact) => fact.id);
+	const notes = facts.flatMap((fact) =>
+		fact.noteId ? [fact.noteId.slice(0, 8)] : [],
+	);
+	const line =
+		notes.length > 0
+			? new RegExp(
+					`^- \\((${notes.join("|")})(?:, from the owner)?\\) (?!\\(removed from Memory\\)$).*$`,
+					"gm",
+				)
+			: undefined;
+	return scrub(db, ['"tool-memory_', ...(line ? ["[memory "] : [])], (part) => {
+		if (part.type === "text" && line) {
+			const text = String(part.text);
+			if (!text.startsWith("[memory ")) return undefined;
+			const next = text.replace(line, `- ($1) ${MEMORY_REMOVED}`);
+			return next === text ? undefined : { ...part, text: next };
+		}
+		if (!isMemoryCall(part) || isRemovedMemory(part)) return undefined;
+		const held = JSON.stringify([part.input, part.output, part.errorText]);
+		return ids.some((id) => held.includes(id))
+			? withoutContent(part)
+			: undefined;
+	});
 }

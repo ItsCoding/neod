@@ -155,6 +155,8 @@ export interface FactsDeps {
 	/** Writes down a deletion before it happens; false: it could not, and nothing is deleted. */
 	record?: (decision: Decision) => boolean;
 	mirror?: NoteMirror;
+	/** After `delete`: takes the copies of these facts that lie elsewhere. */
+	forgotten?: (facts: { id: string; noteId: string | null }[]) => void;
 	/** Knows a deleted or wrong fact again by a keyed hash of it: no word is kept. */
 	marks?: { of(value: string): string; gone(marks: string[]): boolean };
 	newId?: () => string;
@@ -1123,7 +1125,9 @@ export function createFacts(deps: FactsDeps): Facts {
 		delete(ids) {
 			const there = existing(ids);
 			record(there, true);
+			const gone = there.map((id) => ({ id, noteId: must(id).noteId }));
 			dropRows(there);
+			if (gone.length > 0) deps.forgotten?.(gone);
 		},
 
 		matching,

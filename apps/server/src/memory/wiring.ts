@@ -9,7 +9,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
-import { scrubMemory } from "../assistant/scrub-memory.js";
+import { scrubFacts, scrubMemory } from "../assistant/scrub-memory.js";
 import type { Usage } from "../assistant/usage.js";
 import type { Db } from "../db/open.js";
 import { assistantChat } from "../db/schema.js";
@@ -307,6 +307,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			gone: decisions.goneFact,
 		},
 		mirror: createNoteMirror(db),
+		forgotten: (gone) => void scrubFacts(db, gone),
 		log,
 	});
 	/** The Assistant's notes, with their facts behind them. */
