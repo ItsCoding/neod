@@ -127,7 +127,36 @@ export const TerminalSession = z.object({
 });
 export type TerminalSession = z.infer<typeof TerminalSession>;
 
+/** The most quick starts there can be. */
+export const MAX_QUICK_STARTS = 12;
+export const QUICK_START_NAME_MAX = 40;
+
+/**
+ * A named combination the owner starts with one click (card 14, 3.5.3). The command runs when the session starts, so only
+ * the panel writes and reads these. A target that no longer exists stays stored.
+ */
+export const QuickStart = z.object({
+	id: z.string().regex(/^[a-z0-9]{1,16}$/),
+	name: z
+		.string()
+		.min(1)
+		.max(QUICK_START_NAME_MAX)
+		.refine(noControl, CONTROL_MESSAGE),
+	target: ResourceName,
+	cwd: AbsolutePath.optional(),
+	command: SessionCommand.optional(),
+});
+export type QuickStart = z.infer<typeof QuickStart>;
+
 export const TerminalSettings = z.object({
+	// No default in the schema: `partial()` would fill it in, and a patch without them would take them all away.
+	templates: z
+		.array(QuickStart)
+		.max(MAX_QUICK_STARTS)
+		.refine(
+			(list) => new Set(list.map((q) => q.id)).size === list.length,
+			"Every quick start needs its own id",
+		),
 	autoDetach: z.boolean(),
 	autoDetachMin: z.number().int().min(1).max(1440),
 	scrollbackLines: z.number().int().min(500).max(50_000),
@@ -144,6 +173,7 @@ export const TerminalSettings = z.object({
 export type TerminalSettings = z.infer<typeof TerminalSettings>;
 
 export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
+	templates: [],
 	autoDetach: false,
 	autoDetachMin: 30,
 	scrollbackLines: 5000,

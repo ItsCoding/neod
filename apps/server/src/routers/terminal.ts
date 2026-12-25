@@ -25,11 +25,24 @@ import {
 	readTerminalSettings,
 	writeTerminalSettings,
 } from "../terminal/settings.js";
-import { authedProcedure, router, terminalShellProcedure } from "../trpc.js";
+import {
+	authedProcedure,
+	isPanelSession,
+	requireTerminalShell,
+	router,
+	terminalShellProcedure,
+} from "../trpc.js";
 import { changes } from "./changes.js";
 import { Ok } from "./stub.js";
 import { terminalClaudeRouter } from "./terminal-claude.js";
 import { targetsOf } from "./terminal-targets.js";
+
+/** An API token and the Assistant get the preferences without the quick starts: their commands are the owner's. */
+const forCaller = (
+	ctx: Context,
+	settings: TerminalSettings,
+): TerminalSettings =>
+	isPanelSession(ctx) ? settings : { ...settings, templates: [] };
 
 /**
  * The container targets with the access app a shell in them is judged as (`app`) and, for one that is not a dev container, the
@@ -333,12 +346,24 @@ export const terminalRouter = router({
 	settings: router({
 		get: authedProcedure
 			.output(TerminalSettings)
-			.query(({ ctx }) => readTerminalSettings(ctx.deps.db)),
+			.query(({ ctx }) => forCaller(ctx, readTerminalSettings(ctx.deps.db))),
 		set: authedProcedure
 			.input(TerminalSettingsPatch)
 			.output(TerminalSettings)
-			.mutation(({ ctx, input }) =>
-				writeTerminalSettings(ctx.deps.db, input, ctx.deps.clock()),
-			),
+			.mutation(({ ctx, input }) => {
+				// A quick start is a command that runs: the owner writes it in the panel, over a connection a shell is allowed on.
+				if (input.templates) {
+					if (!isPanelSession(ctx))
+						throw new NeoError(
+							"FORBIDDEN",
+							"Quick starts are written in the panel only.",
+						);
+					requireTerminalShell(ctx);
+				}
+				return forCaller(
+					ctx,
+					writeTerminalSettings(ctx.deps.db, input, ctx.deps.clock()),
+				);
+			}),
 	}),
 });

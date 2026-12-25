@@ -580,6 +580,81 @@ describe("terminal router", () => {
 		expect((await t.caller.terminal.settings.get()).fontSize).toBe(16);
 	});
 
+	describe("quick starts", () => {
+		const logs = {
+			id: "q1",
+			name: "Logs",
+			target: "host",
+			cwd: "/srv/app",
+			command: "docker compose logs -f",
+		};
+
+		test("are stored with the settings and kept by a change that does not name them", async () => {
+			const t = await setup();
+			expect((await t.caller.terminal.settings.get()).templates).toEqual([]);
+			const saved = await t.caller.terminal.settings.set({
+				templates: [logs],
+			});
+			expect(saved.templates).toEqual([logs]);
+			const after = await t.caller.terminal.settings.set({ bell: true });
+			expect(after.templates).toEqual([logs]);
+			expect(
+				(await t.caller.terminal.settings.set({ templates: [] })).templates,
+			).toEqual([]);
+		});
+
+		test("refuses more than 12, a long name, a relative folder, a NUL and a double id", async () => {
+			const t = await setup();
+			const many = Array.from({ length: 13 }, (_, i) => ({
+				...logs,
+				id: `q${i}`,
+			}));
+			for (const templates of [
+				many,
+				[{ ...logs, name: "x".repeat(41) }],
+				[{ ...logs, name: "" }],
+				[{ ...logs, cwd: "srv/app" }],
+				[{ ...logs, command: "a\0b" }],
+				[logs, logs],
+			]) {
+				await expect(
+					t.caller.terminal.settings.set({ templates }),
+				).rejects.toMatchObject({ code: "BAD_REQUEST" });
+			}
+			expect((await t.caller.terminal.settings.get()).templates).toEqual([]);
+		});
+
+		test("are written and read by the panel only, never by an API token or an Assistant run", async () => {
+			const t = await setup();
+			await t.caller.terminal.settings.set({ templates: [logs] });
+			for (const extra of [
+				{ apiToken: { id: "t1", name: "script" } },
+				{ assistant: { chatId: "c1" } },
+			]) {
+				const other = appRouter.createCaller({ ...t.ctx, ...extra });
+				await expect(
+					other.terminal.settings.set({ templates: [] }),
+				).rejects.toMatchObject({ code: "FORBIDDEN" });
+				expect((await other.terminal.settings.get()).templates).toEqual([]);
+				const changed = await other.terminal.settings.set({ bell: true });
+				expect(changed).toMatchObject({ bell: true, templates: [] });
+			}
+			expect((await t.caller.terminal.settings.get()).templates).toEqual([logs]);
+		});
+
+		test("are not written over a connection terminals are refused on", async () => {
+			const t = await setup();
+			t.ctx.peer = "192.168.1.20";
+			await expect(
+				t.caller.terminal.settings.set({ templates: [logs] }),
+			).rejects.toMatchObject({ message: TRANSPORT_REFUSED_MESSAGE });
+			// the other preferences are no command
+			await expect(
+				t.caller.terminal.settings.set({ bell: true }),
+			).resolves.toMatchObject({ bell: true, templates: [] });
+		});
+	});
+
 	test("stored garbage falls back to the defaults", async () => {
 		const t = await setup();
 		t.db
