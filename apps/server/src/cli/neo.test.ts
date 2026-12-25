@@ -173,6 +173,74 @@ describe("neo reset-password", () => {
 		expect(out.join("\n")).not.toContain(NEW);
 	});
 
+	/** An approved device, one waiting, the owner's passkey for outside and what it is signed in with there. */
+	async function known(f: Awaited<ReturnType<typeof fixture>>) {
+		const devices = createDevices(f.db, () => T);
+		devices.issue("Chrome on Linux", "cli", false);
+		devices.startApproval({
+			deviceName: "Safari on macOS",
+			network: "lan",
+			ip: "192.168.1.5",
+			via: "button",
+			method: "password",
+		});
+		nameOwnerPerson(f.db, "sam", T);
+		const person = f.db
+			.select()
+			.from(appPerson)
+			.where(eq(appPerson.kind, "owner"))
+			.get()?.id as string;
+		f.db
+			.insert(appPasskey)
+			.values({
+				id: "outside",
+				personId: person,
+				credentialId: "credential",
+				publicKey: Buffer.from([1]),
+				counter: 0,
+				rpId: "example.com",
+				name: "Phone",
+				createdAt: T,
+			})
+			.run();
+		createRecords(f.db, () => T).upsert(
+			"Session",
+			"there",
+			{ accountId: person, uid: "u" },
+			3600,
+		);
+		const count = (query: string) =>
+			f.db.$client.prepare(`select count(*) from ${query}`).pluck().get();
+		return { person, count };
+	}
+
+	test("a reset forgets devices, the waiting one and the passkey for outside", async () => {
+		const f = await fixture();
+		const { person, count } = await known(f);
+		expect(count("oidc_record where person_id is not null")).toBe(1);
+		expect(await f.run("reset-password")).toBe(EXIT.done);
+		expect(count("login_device where revoked_at is null")).toBe(0);
+		expect(count("login_approval")).toBe(0);
+		expect(count("login_approval_mark")).toBe(0);
+		expect(count("app_passkey")).toBe(0);
+		expect(count("oidc_record where person_id is not null")).toBe(0);
+		expect(createRecords(f.db, () => T).endedAt(person)).not.toBeNull();
+		expect(f.out).toContain(
+			"Each device is approved again at its next sign-in.",
+		);
+	});
+
+	test("reset-password --keep-devices keeps the approved devices and nothing else", async () => {
+		const f = await fixture();
+		const { count } = await known(f);
+		expect(await f.run("reset-password", "--keep-devices")).toBe(EXIT.done);
+		expect(count("login_device where revoked_at is null")).toBeGreaterThan(0);
+		expect(count("login_approval")).toBe(0);
+		expect(count("app_passkey")).toBe(0);
+		expect(f.out).toContain("The approved devices are kept.");
+		expect(await f.run("reset-password", "--keep-all")).toBe(EXIT.usage);
+	});
+
 	test("a common password changes nothing and is not printed", async () => {
 		const { db, run, err, setPassword } = await fixture();
 		const before = db.select().from(owner).get()?.passwordHash;

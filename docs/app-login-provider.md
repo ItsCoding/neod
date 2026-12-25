@@ -79,7 +79,8 @@ minutes, with a count. No code, token or secret is in it.
 there: revoke it there as well (Cloudflare: Zero Trust, Users, Revoke).**
 
 Switching a guest off or removing them, taking an app from them, removing their passkey, "Sign out everywhere", a restore of
-neod and `sudo neo app-login provider signout <short name>` end what neod gave them.
+neod and `sudo neo app-login provider signout <short name>` end what neod gave them. `sudo neo reset-password` removes your
+own passkeys for outside and ends what you were signed in with there: add the passkeys again afterwards.
 
 | What | How long it stays valid |
 | --- | --- |

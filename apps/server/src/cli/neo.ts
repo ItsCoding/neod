@@ -46,6 +46,7 @@ import {
 } from "../app-login/keys.js";
 import { setOwnerDetails } from "../app-login/owner.js";
 import { PASS_HEADER } from "../app-login/pass.js";
+import { createRecords } from "../app-login/public/records.js";
 import { publicAudience } from "../app-login/public-names.js";
 import { assertPublicNameAllowed } from "../app-login/public-rules.js";
 import {
@@ -66,8 +67,11 @@ import { clearTotp, createTotp } from "../auth/totp.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import {
+	appPasskey,
 	appPerson,
 	appPublic,
+	loginApproval,
+	loginApprovalMark,
 	owner,
 	publicHostname,
 	session,
@@ -105,7 +109,7 @@ import {
 import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
-const USAGE = `Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve <code> | device approve --button | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | ${PROVIDER_USAGE} | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)`;
+const USAGE = `Usage: neo reset-password [--keep-devices] | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve <code> | device approve --button | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | ${PROVIDER_USAGE} | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)`;
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -160,11 +164,15 @@ export async function readLine(
 	}
 }
 
-/** Sets a new password, signs every session out and clears the sign-in waits. Returns false when there is no owner yet. */
+/**
+ * Sets a new password, signs every session out, clears the sign-in waits, forgets the approved devices (`keepDevices` keeps
+ * them) and removes what signs the owner in from outside. Returns false when there is no owner yet.
+ */
 export async function resetPassword(
 	db: Db,
 	now: number,
 	password: string,
+	opts: { keepDevices?: boolean } = {},
 ): Promise<boolean> {
 	const problem = passwordProblem(password);
 	if (problem) throw new Error(problem);
@@ -179,11 +187,31 @@ export async function resetPassword(
 		// A session that had already timed out is ended on purpose now too: its run stops.
 		endTimedOutOnPurpose(db);
 		createSigninLimit(db).clearAll();
+		if (!opts.keepDevices) {
+			const devices = createDevices(db, () => now);
+			for (const d of devices.list()) devices.revoke(d.id, { actor: ACTOR });
+		}
+		// a device that was waiting asks again, with the new password
+		db.delete(loginApproval).run();
+		db.delete(loginApprovalMark).run();
+		forgetOwnerOutside(db, now);
 		// Resetting the password over SSH means the owner wants to use it: passwordless goes off (D14). The passkeys stay.
 		clearPasswordlessFlag(db, now);
 		writeAudit(db, now, { actor: ACTOR, action: "reset-password" });
 		return true;
 	})();
+}
+
+/** The owner's passkeys for signing in from outside, and what they are signed in with there. */
+function forgetOwnerOutside(db: Db, now: number): void {
+	const person = db
+		.select({ id: appPerson.id })
+		.from(appPerson)
+		.where(eq(appPerson.kind, "owner"))
+		.get();
+	if (!person) return;
+	db.delete(appPasskey).where(eq(appPasskey.personId, person.id)).run();
+	createRecords(db, () => now).endFor(person.id);
 }
 
 /** Removes the second factor. Returns false when there is no owner. */
@@ -1387,7 +1415,15 @@ export async function runNeo(
 	const isRevoke =
 		command === "sessions" && sub === "revoke" && rest.length <= 1;
 	const simple = ["reset-password", "disable-2fa", "setup-token"];
-	if (!isRevoke && !(simple.includes(command ?? "") && sub === undefined)) {
+	const keepDevices =
+		command === "reset-password" &&
+		sub === "--keep-devices" &&
+		rest.length === 0;
+	if (
+		!isRevoke &&
+		!keepDevices &&
+		!(simple.includes(command ?? "") && sub === undefined)
+	) {
 		io.err(USAGE);
 		return EXIT.usage;
 	}
@@ -1402,9 +1438,16 @@ export async function runNeo(
 		};
 		if (command === "reset-password") {
 			const wasPasswordless = db.select().from(owner).get()?.passwordless;
-			const done = await resetPassword(db, now(), await io.readPassword());
+			const done = await resetPassword(db, now(), await io.readPassword(), {
+				keepDevices,
+			});
 			if (!done) return noOwner();
 			io.out("The password was changed and all sessions were signed out.");
+			io.out(
+				keepDevices
+					? "The approved devices are kept."
+					: "Each device is approved again at its next sign-in.",
+			);
 			if (wasPasswordless)
 				io.out(
 					"Passwordless is off: password and code work again. Your passkeys are kept.",
