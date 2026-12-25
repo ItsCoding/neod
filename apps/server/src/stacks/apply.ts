@@ -323,8 +323,8 @@ async function upBuilds(
 		return closed ? { closed: closed.message } : { builds };
 	} catch (error) {
 		if (isWallError(error)) throw error;
-		// a model that cannot be read: the `up` has its own word about it
-		return {};
+		// what a build would read is not known, so nothing is built; the `up` has its own word about a broken model
+		return { closed: "neod could not look at what a build would read." };
 	}
 }
 
@@ -411,7 +411,10 @@ async function applyAction(
 				});
 			} catch (error) {
 				if (!closed || env.signal.aborted) throw error;
-				throw new Error(`${closed} ${messageOf(error)}`);
+				// what Docker said first: the job's message is cut, and the reason may have nothing to do with a build
+				throw new Error(
+					`${messageOf(error).slice(0, 300)} (A missing image was not built: ${closed})`,
+				);
 			}
 		} else {
 			await compose.action(project, action, {

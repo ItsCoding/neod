@@ -7,7 +7,7 @@ import type { TokenService } from "./service.js";
 
 const DAY_MS = 86_400_000;
 const WARN_BEFORE_MS = 7 * DAY_MS;
-const HREF = "/settings/api-tokens";
+const HREF = "/settings/keys#api-tokens";
 
 /** The host's local date (YYYY-MM-DD): a token that expires late in the evening is not announced a day late or early. */
 const dateOf = (at: number): string => {

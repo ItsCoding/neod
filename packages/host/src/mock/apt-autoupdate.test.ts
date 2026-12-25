@@ -1,7 +1,9 @@
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseKernelLines } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
+import { mockAptCheckLog } from "./apt.js";
 import { createMockHelperHandle } from "./helper.js";
 
 // The mock host's side of the auto-update operations: the same shapes and refusals as the real helper, and a scripted effect
@@ -219,5 +221,25 @@ describe("autoupdate.bundle.* on the mock host", () => {
 		]);
 		await h.call("autoupdate.bundle.prune", { keep: [] });
 		expect(existsSync(made.dir)).toBe(false);
+	});
+});
+
+describe("the kernel states of the dev server (NEO_MOCK_APT)", () => {
+	const lines = (state: string) =>
+		parseKernelLines(mockAptCheckLog(state) ?? "");
+
+	test("a security kernel that waits, one that is held, and a newer kernel of the main archive", () => {
+		expect(lines("security-kernel").waiting).toMatchObject([
+			{ meta: "linux-image-amd64", held: null },
+		]);
+		expect(lines("held-kernel").waiting[0]?.held).toContain("/boot has 20 MB");
+		expect(lines("newer-kernel")).toMatchObject({
+			waiting: [],
+			manual: [{ from: "6.12.41-1", to: "6.12.57-1" }],
+		});
+		// Nothing else waits in any of them, and another name leaves the usual check.
+		expect(mockAptCheckLog("newer-kernel")).not.toMatch(/^Inst /m);
+		expect(mockAptCheckLog(undefined)).toBeUndefined();
+		expect(mockAptCheckLog("nonsense")).toBeUndefined();
 	});
 });

@@ -1,9 +1,10 @@
-import type { TerminalRole } from "@neo/shared";
+import type { ClaudeProbe, TerminalRole } from "@neo/shared";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Menu } from "@/components/ui/menu";
 import { Tip } from "@/components/ui/tooltip";
+import { ClaudeStateChip } from "@/features/claude-view/ClaudeStateChip";
 import { ViewToggle } from "@/features/claude-view/ViewToggle";
 import type { ViewChoice } from "@/features/claude-view/view-choice";
 import { AttachButton } from "./AttachButton";
@@ -33,6 +34,7 @@ export function Toolbar({
 	onAttach,
 	view,
 	onView,
+	claudeState,
 }: {
 	sessionId: string;
 	role: TerminalRole | null;
@@ -61,12 +63,15 @@ export function Toolbar({
 	/** Chat or Terminal, for a session that runs Claude Code: the toggle shows only when both are given. */
 	view?: ViewChoice;
 	onView?: (view: ViewChoice) => void;
+	/** What Claude does in a session on a saved server (no chat view there). */
+	claudeState?: ClaudeProbe["state"];
 }) {
 	const win = useTerminalWindow();
 	const current = SCHEME_OPTIONS.find((o) => o.id === scheme);
 	return (
 		<div className="trm-tools">
 			{view && onView ? <ViewToggle value={view} onChange={onView} /> : null}
+			<ClaudeStateChip state={claudeState} />
 			<div className="trm-tg-g">
 				<Tip text="Smaller text">
 					<Button

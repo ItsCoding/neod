@@ -332,6 +332,35 @@ describe("a limited call", () => {
 		]);
 	});
 
+	test("a call that builds says the longer wait it gave a folder", async () => {
+		const cli = createDockerCli(fakeExec().exec, fakeSpawn(0).spawn, {
+			// (a test does not wait 30 s: what the line says is what is asserted)
+			wall: createComposeWall({
+				exec: async (_file, args) =>
+					args.at(-1) === "/etc/passwd"
+						? { code: 1, stdout: "", stderr: "cat: Permission denied\n" }
+						: { code: 0, stdout: "", stderr: "" },
+				buildAnswerMs: 20,
+				paths: {
+					real: (path) =>
+						path.startsWith("/srv/stacks/blog")
+							? new Promise(() => {})
+							: Promise.resolve(null),
+					readable: async () => true,
+					make: async () => {},
+				},
+			}),
+		});
+		const lines: string[] = [];
+		await cli.stream(["compose", "up"], {
+			onLine: (line) => lines.push(line),
+			wall: { ...grant, must: [] },
+		});
+		expect(lines).toEqual([
+			"/srv/stacks/blog did not answer within 30 seconds: Compose is started without it",
+		]);
+	});
+
 	test("a cancel while a path is looked at ends the call, and nothing is started", async () => {
 		const spawn = fakeSpawn(0);
 		const cli = createDockerCli(fakeExec().exec, spawn.spawn, {

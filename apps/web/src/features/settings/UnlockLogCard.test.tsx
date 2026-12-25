@@ -87,6 +87,16 @@ describe("UnlockLogCard", () => {
 		expect(screen.queryByRole("button", { name: /Dismiss/ })).toBeNull();
 	});
 
+	it("names a try that the unlock environment refused because of too many wrong ones", async () => {
+		api.statelock.status.query.mockResolvedValue(status({}));
+		api.statelock.attempts.query.mockResolvedValue([
+			row(2, "rate-limited", "192.168.1.20"),
+			row(1, "wrong", "192.168.1.20"),
+		]);
+		renderCard();
+		expect(await screen.findByText("Too many tries")).toBeTruthy();
+	});
+
 	it("failed tries show a notice with a dismiss button that clears it", async () => {
 		api.statelock.status.query.mockResolvedValue(
 			status({ failedSinceLast: 2 }),

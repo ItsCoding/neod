@@ -107,6 +107,21 @@ async function put(path: string, data: Buffer | string): Promise<void> {
 	await chmod(path, 0o600);
 }
 
+/** Why a disk of a machine cannot go into a backup, with what to do about it; null when it can. */
+export function diskRefusal(
+	machine: string,
+	disk: MachineDetail["disks"][number],
+): string | null {
+	const name = `The disk ${disk.target} of ${machine}`;
+	if (!isVmDiskPool(disk.pool) || !disk.volume) {
+		const at = disk.path ? `lies at ${disk.path},` : "is";
+		return `${name} cannot be backed up: it ${at} outside neod's machine storage. Move it to ${POOL_DIRS["neo-vms"]} and point the machine at it there, or leave this disk out of the backup.`;
+	}
+	return disk.readonly
+		? `${name} is read-only and cannot be backed up; leave it out of the backup.`
+		: null;
+}
+
 /** The disks a backup reads, and the ones the owner left out. */
 export function disksToBackUp(
 	p: { machine: string; excludeDisks: readonly string[] },
@@ -126,11 +141,8 @@ export function disksToBackUp(
 			});
 			continue;
 		}
-		if (disk.readonly || !isVmDiskPool(disk.pool) || !disk.volume)
-			throw new NeoError(
-				"CONFLICT",
-				`The disk ${disk.target} of ${p.machine} is not in neod's machine storage; leave it out of the backup`,
-			);
+		const refusal = diskRefusal(p.machine, disk);
+		if (refusal) throw new NeoError("CONFLICT", refusal);
 		included.push(disk);
 	}
 	if (included.length === 0)

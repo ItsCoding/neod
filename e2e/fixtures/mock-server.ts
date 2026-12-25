@@ -344,7 +344,7 @@ export async function pinDomTerminalRenderer(context: BrowserContext) {
 	});
 }
 
-/** Every Docker feature plus the pages they hang off (Settings > Network, Storage, Backups, Cloudflare): for the Docker specs that need the gateway, the tunnel, the NAS or backups. */
+/** Every Docker feature plus the pages they hang off (Settings > Names & DNS, Storage, Backups, Cloudflare): for the Docker specs that need the gateway, the tunnel, the NAS or backups. */
 export const DOCKER_FEATURES = [
 	"home",
 	"machines",

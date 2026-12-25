@@ -8,6 +8,8 @@ import {
 	NeoError,
 	type PasswordRefusal,
 	passwordRefusalText,
+	sshResetInUse,
+	sshTrouble,
 } from "@neo/shared";
 import { remoteCommand } from "../quote.js";
 import {
@@ -823,9 +825,21 @@ function classifyPlain(stderr: string, jumpSaid: string): RemoteError {
 			jump.kind !== "failed" ||
 			(own.kind !== "auth" && own.kind !== "host-key-changed")
 		)
-			return new RemoteError(jump.kind, jump.message, "jump");
+			return new SshSaidError(jump, "jump", clean(jumpSaid));
 	}
-	return new RemoteError(own.kind, own.message, "dest");
+	return new SshSaidError(own, "dest", clean(stderr));
+}
+
+/** A failure as ssh told it: its message is ssh's own line, which the owner is never shown. */
+class SshSaidError extends RemoteError {
+	constructor(
+		{ kind, message }: RemoteError,
+		hop: "jump" | "dest",
+		/** All that ssh printed. */
+		readonly said: string,
+	) {
+		super(kind, message, hop);
+	}
 }
 
 /** What stands where a server's own words would. */
@@ -844,6 +858,10 @@ const SSH_PHRASES = [
 	"Name or service not known",
 	"Network is unreachable",
 	"Host is down",
+	"no matching key exchange method",
+	"no matching host key type",
+	"no matching cipher",
+	"no matching MAC",
 ];
 
 function ownWords({ kind, message }: RemoteError): string {
@@ -852,11 +870,13 @@ function ownWords({ kind, message }: RemoteError): string {
 		const methods = loginMethodsOf(message).join(",");
 		return methods ? `Permission denied (${methods})` : "Permission denied";
 	}
-	if (kind !== "unreachable") return NOT_SHOWN;
+	if (kind !== "unreachable" && kind !== "failed") return NOT_SHOWN;
+	// kept in neod's words: without it, a reset of a connection in use reads as a drop at the first line
+	if (sshResetInUse(message)) return "client_loop: Connection reset";
 	const said = message.toLowerCase();
 	return (
 		SSH_PHRASES.find((phrase) => said.includes(phrase.toLowerCase())) ??
-		"the server cannot be reached"
+		(kind === "failed" ? NOT_SHOWN : "the server cannot be reached")
 	);
 }
 
@@ -880,12 +900,6 @@ export interface ServerWords {
 	/** The account on the jump host: a refusal there is about this one, not about `user`. */
 	jumpUser?: string;
 }
-
-// Without the seconds: behind a jump host ssh's limit is 13 s, not 10.
-const reasonOf = (message: string): string =>
-	/timed out/i.test(message)
-		? "connection timed out"
-		: message.replace(/^connect to host \S+ port \d+: /i, "").toLowerCase();
 
 /** The sentences of design section 6 for a saved password; `who` and `account` are the hop's. */
 function signInText(
@@ -946,29 +960,42 @@ export function serverFailureText(
 			`${who} refused neod's key for ${account}. Add the key on the server (Servers › ${who} › Sign-in) or set it up with the password.`,
 		);
 	}
-	if (error.kind === "unreachable") {
-		const reason = reasonOf(error.message);
-		if (error.hop === "jump")
-			return new NeoError(
-				"UNAVAILABLE",
-				`The jump host ${jumpName ?? "(jump)"} cannot be reached: ${reason}.`,
-			);
+	// ssh's line never reaches the owner: what kind of trouble it was, in neod's words
+	const said = error instanceof SshSaidError ? error.said : undefined;
+	const trouble =
+		error.kind === "unreachable" || error.kind === "failed"
+			? sshTrouble(said ?? error.message)
+			: undefined;
+	// Without words for it the cause would be nowhere: ssh's first line, for the journal alone. Only where `said` was kept,
+	// which is never for what a server with a saved password said (`withoutServerWords`; a jump host in front of it that signs
+	// in with a key keeps its line); printable and cut (`classifySshFailure`).
+	if (said !== undefined && !trouble)
+		console.warn(`ssh to ${hopName} failed (${error.kind}): ${error.message}`);
+	if (error.kind === "unreachable" || trouble) {
 		// ssh tells no reason here, so none is given
 		if (error.hop === "from-jump")
 			return new NeoError(
 				"UNAVAILABLE",
 				`${jumpName ?? "The jump host"} was reached, but ${name} cannot be reached from it: ${jumpName ?? "the jump host"} could not open the connection.`,
 			);
+		// without words for it: neod's own message (never ssh's)
+		const why = trouble
+			? `${trouble.reason}. ${trouble.advice}`
+			: `${said === undefined ? error.message.toLowerCase() : "no reason neod knows"}.`;
 		return new NeoError(
 			"UNAVAILABLE",
-			`${name} (${address}:${port}) cannot be reached: ${reason}.`,
+			error.hop === "jump"
+				? `The jump host ${jumpName ?? "(jump)"} cannot be reached: ${why}`
+				: `${name} (${address}:${port}) cannot be reached: ${why}`,
 		);
 	}
+	if (error.message === NO_ANSWER)
+		return new NeoError("UNAVAILABLE", `${hopName} did not answer in time`);
 	return new NeoError(
 		"UNAVAILABLE",
-		error.message === NO_ANSWER
-			? `${hopName} did not answer in time`
-			: `ssh to ${hopName} failed: ${error.message}`,
+		said === undefined
+			? `ssh to ${hopName} failed: ${error.message}`
+			: `ssh to ${hopName} failed for a reason neod has no words for`,
 	);
 }
 
@@ -1142,7 +1169,8 @@ export function guardedEndpoint(
 export const EXPIRED_PASSWORD =
 	/password change required|password has expired/i;
 const TOO_MANY = /Too many authentication failures/i;
-const DENIED = /^\S+@\S+: Permission denied \(/;
+// `user@host: ` with one place to split it (the first `@` after the first character): the server chooses much of these lines
+const DENIED = /^\S[^\s@]*@\S+: Permission denied \(/;
 
 /**
  * What an ssh that was run as the login check says about the gates. A gate opens only for a hop whose ssh left its mark,

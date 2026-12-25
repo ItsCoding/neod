@@ -10,9 +10,9 @@ import clsx from "clsx";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
-import { DONE, NavLink, useGo } from "@/components/shell/nav";
+import { DONE, isMac, NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
-import { useToast } from "@/components/ui/toast";
+import { type ToastOptions, useToast } from "@/components/ui/toast";
 import { accessMineKey } from "@/features/access/keys";
 import { useAccess } from "@/features/access/useAccess";
 import { ClaudeChatView } from "@/features/claude-view/ClaudeChatView";
@@ -28,8 +28,9 @@ import { hasControlChars, shellQuote } from "@/features/files/paths";
 import { registerTerminalCd } from "@/features/files/terminal-bridge";
 import { useAppHost, useImmersive } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
+import { neoCode } from "@/lib/errors";
 import { formatBytes } from "@/lib/format";
-import { useIsDesktop } from "@/lib/hooks";
+import { TOUCH_QUERY, useIsDesktop } from "@/lib/hooks";
 import { useTheme } from "@/lib/theme";
 import { trpcClient } from "@/lib/trpc";
 import { useWindow } from "@/lib/window";
@@ -37,7 +38,14 @@ import { SessionAnswerTag } from "./AnswerTag";
 import { ClipboardPanel } from "./ClipboardPanel";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { copyText } from "./clipboard";
-import { killFailure } from "./close-ask";
+import {
+	forgetSession,
+	isSilent,
+	killFailure,
+	notReached,
+	useCloseCalls,
+	whereOf,
+} from "./close-ask";
 import { currentDevice } from "./device";
 import { filesAccess } from "./files-access";
 import { checkGate, type SocketGateControl } from "./gate";
@@ -58,6 +66,7 @@ import {
 	pasteProblem,
 	uploadPasteFile,
 } from "./paste-files";
+import { withPaths } from "./paste-note";
 import { useSessionList, useTerminalSettings } from "./queries";
 import { useRenderer } from "./renderer";
 import { startHereHref } from "./SessionGroups";
@@ -65,6 +74,7 @@ import { StatusBar } from "./StatusBar";
 import { serversKey, useServers, useTargetColours } from "./servers/queries";
 import {
 	KeptNote,
+	knowsWhy,
 	ServerCard,
 	ServerEnded,
 	type ServerOfSession,
@@ -72,7 +82,7 @@ import {
 } from "./servers/ServerOverlay";
 import { lostTmux, ownState, serverState } from "./servers/server-state";
 import { useSessionActions } from "./session-actions";
-import { useSessionTitles } from "./session-info";
+import { useSessionContext, useSessionTitles } from "./session-info";
 import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
@@ -85,7 +95,12 @@ import {
 	useWindowClose,
 } from "./window-close";
 import { ownerOf, readTerminalWindows } from "./windows";
-import { createXterm, resolveScheme, type XtermHandle } from "./xterm";
+import {
+	createXterm,
+	resolveScheme,
+	type XtermHandle,
+	type XtermOptions,
+} from "./xterm";
 import "./terminal.css";
 import "./phone.css";
 
@@ -141,6 +156,43 @@ function Retrying({
 	);
 }
 
+/** How long a broken line may take to come back before the card says so. */
+export const LOST_CARD_MS = 3000;
+
+/** True once `on` has held for `ms`. */
+function useLasting(on: boolean, ms: number) {
+	const [held, setHeld] = useState(false);
+	useEffect(() => {
+		if (!on) return;
+		const timer = setTimeout(() => setHeld(true), ms);
+		return () => {
+			clearTimeout(timer);
+			setHeld(false);
+		};
+	}, [on, ms]);
+	return on && held;
+}
+
+/** The connection states in which "the computer does not answer" is the thing to say; the others have their own words. */
+const AWAY_STATES: readonly TerminalSocket["state"][] = [
+	"live",
+	"connecting",
+	"reconnecting",
+	"unreachable",
+];
+
+/** The session's computer does not answer: what the card over the terminal needs. */
+type Away = {
+	/** The computer's name. */
+	where: string;
+	/**
+	 * A line at the top instead of the card: "Wait for it" was chosen, or the terminal was connected when the silence began,
+	 * has not broken since and may be typed in (one listing that failed says nothing about it).
+	 */
+	small: boolean;
+	wait(): void;
+};
+
 /** What sits over the terminal: a card when it cannot be used, banners when it can. */
 function Overlay({
 	socket,
@@ -152,6 +204,11 @@ function Overlay({
 	server,
 	serverRemoved,
 	unlisted,
+	away,
+	cameBack,
+	closeSession,
+	closing,
+	closeTab,
 }: {
 	socket: TerminalSocket;
 	/** What the session is called on screen. */
@@ -167,18 +224,82 @@ function Overlay({
 	serverRemoved: boolean;
 	/** The name of the server whose tmux session neod stopped listing; the session may run on there. */
 	unlisted: string | undefined;
+	away: Away | undefined;
+	/** The computer's name, when it answered again and the session had ended meanwhile. */
+	cameBack: string | undefined;
+	/** Takes a running session off neod's list, without waiting for its computer; undefined: it does not run. */
+	closeSession: (() => void) | undefined;
+	closing: boolean;
+	closeTab: () => void;
 }) {
 	const win = useTerminalWindow();
 	let content: ReactNode = null;
 	let card = true;
-	// a server that cannot be used says why itself, in place of the connection's own words
-	if (server && serverCardFor(server, socket.state))
+	const close = closeSession ? (
+		<Button
+			size="sm"
+			loading={closing}
+			disabled={closing}
+			onClick={closeSession}
+		>
+			Close session
+		</Button>
+	) : null;
+	if (cameBack !== undefined)
 		return (
 			<div className="trm-ov has-card">
-				<ServerCard server={server} onRetry={socket.retry} />
+				<Card
+					icon="terminal"
+					tone="warn"
+					title={`${cameBack} is back, but this session ended meanwhile`}
+					actions={
+						<>
+							<Button size="sm" onClick={closeTab}>
+								Close
+							</Button>
+							{startHere ? (
+								<NavLink href={startHere} className="btn btn-sm btn-primary">
+									<Icon name="plus" size="sm" />
+									<span>New session here</span>
+								</NavLink>
+							) : null}
+						</>
+					}
+				>
+					Nothing of it runs there any more.
+				</Card>
 			</div>
 		);
-	switch (socket.state) {
+	if (away && !away.small)
+		return (
+			<div className="trm-ov has-card">
+				<Card
+					icon="alert-circle"
+					tone="warn"
+					title={`${away.where} does not answer`}
+					actions={
+						<>
+							{close}
+							<Button size="sm" variant="primary" onClick={away.wait}>
+								Wait for it
+							</Button>
+						</>
+					}
+				>
+					It may be asleep or switched off. The session continues if it comes
+					back.
+				</Card>
+			</div>
+		);
+	// a server that cannot be used says why itself, in place of the connection's own words
+	if (!away && server && serverCardFor(server, socket.state))
+		return (
+			<div className="trm-ov has-card">
+				<ServerCard server={server} onRetry={socket.retry} close={close} />
+			</div>
+		);
+	// waiting for a silent computer: the line, and of the banners only those of a terminal that is attached
+	switch (away ? "live" : socket.state) {
 		case "connecting":
 			content = (
 				<div className="trm-scrim is-soft">
@@ -248,6 +369,7 @@ function Overlay({
 					actions={
 						<>
 							<AllSessions />
+							{close}
 							<Button variant="primary" onClick={socket.retry}>
 								Try again
 							</Button>
@@ -265,7 +387,12 @@ function Overlay({
 					icon="alert-circle"
 					tone="bad"
 					title="Terminal not allowed"
-					actions={<AllSessions />}
+					actions={
+						<>
+							<AllSessions />
+							{socket.heldForServer ? close : null}
+						</>
+					}
 				>
 					{socket.reason ?? "The server refused this connection."}
 				</Card>
@@ -297,7 +424,20 @@ function Overlay({
 		default: {
 			card = false;
 			const banners: ReactNode[] = [];
-			if (socket.state === "reconnecting") {
+			if (away) {
+				banners.push(
+					<Banner
+						key="away"
+						icon="alert-circle"
+						tone="warn"
+						title={`Waiting for ${away.where}…`}
+						actions={close}
+					>
+						{null}
+					</Banner>,
+				);
+			}
+			if (!away && socket.state === "reconnecting") {
 				banners.push(
 					<Retrying
 						key="retry"
@@ -404,6 +544,8 @@ function Overlay({
 	return <div className={clsx("trm-ov", card && "has-card")}>{content}</div>;
 }
 
+const picturesOf = (n: number) => `${n} ${n === 1 ? "picture" : "pictures"}`;
+
 /**
  * One session: tab strip, toolbar, the terminal, status bar. The socket and the xterm instance live as long as this
  * component; the page keys it by session id.
@@ -451,6 +593,10 @@ export function Workspace({
 	modsRef.current = mods;
 	// Files pasted or dropped on the terminal; the handler below is current on every render.
 	const onFilesRef = useRef<(files: File[]) => void>(() => {});
+	const onPlainPicturesRef = useRef<() => void>(() => {});
+	const onPicturesRef = useRef<NonNullable<XtermOptions["onPictures"]>>(
+		() => {},
+	);
 
 	// Declared before the socket's effect: the terminal exists when the socket asks for its size.
 	const initial = useRef({ settings, theme, renderer });
@@ -485,6 +631,8 @@ export function Workspace({
 				socketRef.current?.resize(next.cols, next.rows);
 			},
 			onFiles: (files) => onFilesRef.current(files),
+			onPictures: (note, text) => onPicturesRef.current(note, text),
+			onPlainPictures: () => onPlainPicturesRef.current(),
 		});
 		termRef.current = term;
 		setSize(term.size());
@@ -613,6 +761,11 @@ export function Workspace({
 	const interactive = socket.state === "live" && socket.role === "controller";
 	const interactiveRef = useRef(interactive);
 	interactiveRef.current = interactive;
+	// why this device may not type, when it may not: no connection, or another device in control
+	const lostRef = useRef(false);
+	lostRef.current = ["connecting", "reconnecting", "unreachable"].includes(
+		socket.state,
+	);
 	useEffect(() => termRef.current?.setReadOnly(!interactive), [interactive]);
 	// The chat view hides the terminal (`visibility: hidden`); a hidden terminal is never focused by code.
 	const chatShownRef = useRef(false);
@@ -731,6 +884,49 @@ export function Workspace({
 	const filesAccessNow = filesAccess(sessionTarget, targets);
 	const filesAvailable = filesAccessNow.available;
 
+	// The computer does not answer, or the line to it broke and did not come back at once. neod keeps trying either way. A
+	// shell that neod holds is not one that can come back: it ends with its line.
+	const lostLong = useLasting(socket.lost && !socket.waiting, LOST_CARD_MS);
+	const away =
+		session?.state === "running" &&
+		// this host is not a computer that can be asleep while neod on it answers
+		sessionTarget !== "host" &&
+		!session.kept &&
+		!server?.kept &&
+		!(server && knowsWhy(server)) &&
+		AWAY_STATES.includes(socket.state) &&
+		(tagged?.answering?.state === "silent" || lostLong);
+	const targetNow = targets.data?.find((t) => t.id === sessionTarget);
+	const where =
+		server?.name ?? targetNow?.away ?? targetNow?.label ?? sessionTarget;
+	const [waits, setWaits] = useState(false);
+	useEffect(() => {
+		if (!away) setWaits(false);
+	}, [away]);
+	// neod says `hello` once it has started ssh, which is no word from the computer: a reconnect during a silence does not
+	// count as connected. Only what was attached before it began, and stayed so, keeps its terminal in sight.
+	const attached = useRef(false);
+	attached.current =
+		socket.state === "live" && !socket.lost && (!away || attached.current);
+	// What was away and turns out to have ended gets a card of its own; what answers again with its session does not.
+	const wasAway = useRef(false);
+	if (away) wasAway.current = true;
+	else if (
+		socket.state === "live" &&
+		!socket.lost &&
+		listed?.state === "running" &&
+		listed.answering?.state !== "silent"
+	)
+		wasAway.current = false;
+	const cameBack =
+		wasAway.current &&
+		listed?.state === "ended" &&
+		!server?.kept &&
+		!serverRemoved &&
+		unlisted === undefined
+			? where
+			: undefined;
+
 	// Chat or Terminal: offered only while Claude Code runs in the session. The choice is remembered per session on this device.
 	// The terminal below stays mounted in Chat (hidden), so its socket and screen are never torn down by the toggle.
 	// Only a session on the host or on a machine can run the chat view: a container shell has no tmux, and asking would only make
@@ -738,10 +934,13 @@ export function Workspace({
 	const chatTarget =
 		sessionTarget === "host" ||
 		targets.data?.find((target) => target.id === sessionTarget)?.kind === "vm";
+	// A saved server has no chat view: its probe says only what Claude does there, while the server's switch is on.
+	const serverSession = isServerTarget(sessionTarget);
 	const claude = useClaudeProbe(
 		sessionId,
-		session?.state === "running" && chatTarget,
+		session?.state === "running" && (chatTarget || serverSession),
 	);
+	const claudeState = serverSession ? (claude.state ?? undefined) : undefined;
 	const [chosen, setChosen] = useState<{ id: string; view: ViewChoice }>(
 		() => ({
 			id: sessionId,
@@ -820,8 +1019,65 @@ export function Workspace({
 		);
 	}, [interactive, sessionId]);
 
-	// Files pasted, dropped or chosen: each is uploaded to the machine the session runs on, then the paths are typed into
-	// the session (bracketed paste, no Enter) in one go. The terminal stays usable meanwhile; every file has its toast.
+	// Files pasted, dropped or chosen, and pictures pasted with a note's text: each is uploaded to the machine the session
+	// runs on, then the paths are typed into the session (bracketed paste, no Enter) in one go. The terminal stays usable
+	// meanwhile; every file has its toast.
+	const uploadFile = (file: File) =>
+		uploadPasteFile({ sessionId, device: device.id, file });
+	const uploadOne = async (file: File): Promise<string | undefined> => {
+		const label = labelOf(file);
+		const busy = toast(`Uploading ${label}…`, { kind: "busy" });
+		try {
+			const { path } = await uploadFile(file);
+			busy.replace(`Pasted as ${path}`, {
+				kind: "success",
+				sub: label === "file" ? undefined : label,
+				duration: 8000,
+				action: {
+					label: "Copy path",
+					onClick: () => {
+						copyText(path).catch(() =>
+							toast("The browser did not allow copying", { kind: "error" }),
+						);
+					},
+				},
+			});
+			return path;
+		} catch (error) {
+			busy.replace(`${label} was not pasted`, {
+				kind: "error",
+				sub: error instanceof PasteError ? error.message : "The upload failed",
+				duration: 8000,
+			});
+			return undefined;
+		}
+	};
+	// The terminal the paste went into: if the page has moved on (another session, the window closed) while it uploaded,
+	// the paths are shown but not typed anywhere.
+	const typeInto = (
+		target: XtermHandle | null,
+		text: string,
+		paths: readonly string[],
+	) => {
+		const refused =
+			target === null || termRef.current !== target
+				? "the terminal was closed"
+				: !interactiveRef.current
+					? lostRef.current
+						? "the connection was lost"
+						: "control of the session moved"
+					: null;
+		if (refused || target === null) {
+			toast(`The paths were not typed: ${refused}`, {
+				kind: "warn",
+				sub: paths.join(" "),
+				duration: 10_000,
+			});
+			return;
+		}
+		target.paste(text);
+		if (!chatShownRef.current) target.focus();
+	};
 	onFilesRef.current = (files) => {
 		if (!interactiveRef.current) {
 			toast("Files are not pasted into this session", {
@@ -835,62 +1091,127 @@ export function Workspace({
 			toast(problem, { kind: "error" });
 			return;
 		}
-		// The terminal these files were pasted into: if the page has moved on (another session, the window closed) while
-		// they uploaded, the paths are shown but not typed anywhere.
 		const target = termRef.current;
 		void (async () => {
 			const paths: string[] = [];
 			for (const file of files) {
-				const label = labelOf(file);
-				const busy = toast(`Uploading ${label}…`, { kind: "busy" });
+				const path = await uploadOne(file);
+				if (path) paths.push(path);
+			}
+			if (paths.length > 0) typeInto(target, pastePaths(paths), paths);
+		})();
+	};
+	// Why pictures cannot go into this session at all: only the text can.
+	const noPictures = () =>
+		!interactiveRef.current
+			? "This device only watches the session. Take it over first."
+			: targets.data?.find((t) => t.id === sessionTarget)?.kind === "container"
+				? "Pictures cannot be uploaded into a container's shell."
+				: null;
+	onPlainPicturesRef.current = () => {
+		if (noPictures()) return;
+		// a touch screen and a Mac have no Shift+Insert
+		const shiftInsert = !isMac() && !window.matchMedia(TOUCH_QUERY).matches;
+		toast(
+			shiftInsert
+				? "To paste the pictures too, press Shift+Insert."
+				: "The pictures were not pasted.",
+			{ duration: 8000 },
+		);
+	};
+	// A paste from a note: the pictures are uploaded one after the other, then the text is typed with their paths, and one
+	// message says what became of all of them.
+	onPicturesRef.current = ({ pictures, leftOut }, text) => {
+		const target = termRef.current;
+		const refused = noPictures();
+		if (refused) {
+			// A device that only watches types nothing at all.
+			const typed = interactiveRef.current;
+			if (typed) target?.paste(withPaths(text, []));
+			toast(typed ? "The pictures were not taken" : "The text was not pasted", {
+				kind: "warn",
+				sub: typed ? `${refused} The text was pasted without them.` : refused,
+			});
+			return;
+		}
+		const count = pictures.length + leftOut.kind + leftOut.limit;
+		const busy =
+			pictures.length > 0
+				? toast(`Uploading ${picturesOf(pictures.length)}…`, { kind: "busy" })
+				: null;
+		void (async () => {
+			const uploaded: { line: number; path: string }[] = [];
+			const reasons = new Set<string>();
+			if (leftOut.limit > 0)
+				reasons.add("At most 10 pictures and 20 MB per paste.");
+			if (leftOut.kind > 0)
+				reasons.add("Only PNG, JPEG, GIF and WebP pictures can be pasted.");
+			for (const { line, file } of pictures) {
 				try {
-					const result = await uploadPasteFile({
-						sessionId,
-						device: device.id,
-						file,
-					});
-					paths.push(result.path);
-					busy.update(`Pasted as ${result.path}`, {
-						kind: "success",
-						sub: label === "file" ? undefined : label,
-						duration: 8000,
-						action: {
-							label: "Copy path",
-							onClick: () => {
-								copyText(result.path).catch(() =>
-									toast("The browser did not allow copying", { kind: "error" }),
-								);
-							},
-						},
-					});
+					uploaded.push({ line, path: (await uploadFile(file)).path });
 				} catch (error) {
-					busy.update(`${label} was not pasted`, {
-						kind: "error",
-						sub:
-							error instanceof PasteError ? error.message : "The upload failed",
-						duration: 8000,
-					});
+					const why =
+						error instanceof PasteError ? error.message : "The upload failed";
+					reasons.add(`${why.replace(/\.$/, "")}.`);
 				}
 			}
-			if (paths.length === 0) return;
-			if (target === null || termRef.current !== target) {
-				toast("The paths were not typed: the terminal was closed", {
+			const paths = uploaded.map((p) => p.path);
+			const report = (message: string, options: ToastOptions) =>
+				busy ? busy.replace(message, options) : toast(message, options);
+			const copy = {
+				label: paths.length === 1 ? "Copy path" : "Copy paths",
+				onClick: () => {
+					copyText(paths.join(" ")).catch(() =>
+						toast("The browser did not allow copying", { kind: "error" }),
+					);
+				},
+			};
+			// Gone while it uploaded: the terminal is another one, or closed, or another device has control.
+			const gone =
+				target === null || termRef.current !== target
+					? "The terminal was closed."
+					: !interactiveRef.current
+						? lostRef.current
+							? "The connection was lost."
+							: "Control of the session moved."
+						: null;
+			if (gone || target === null) {
+				report("The text was not pasted", {
 					kind: "warn",
-					sub: paths.join(" "),
-					duration: 10_000,
+					sub: [
+						gone,
+						...reasons,
+						...(paths.length > 0 ? [`Uploaded: ${paths.join(" ")}`] : []),
+					].join(" "),
+					action: paths.length > 0 ? copy : undefined,
 				});
 				return;
 			}
-			if (!interactiveRef.current) {
-				toast("The paths were not typed: control of the session moved", {
-					kind: "warn",
-					sub: paths.join(" "),
-					duration: 10_000,
-				});
-				return;
-			}
-			target.paste(pastePaths(paths));
+			target.paste(withPaths(text, uploaded));
 			if (!chatShownRef.current) target.focus();
+			const missing = count - paths.length;
+			if (missing === 0) {
+				report(
+					`${picturesOf(count)} pasted as ${count === 1 ? "a path" : "paths"}`,
+					{ kind: "success", duration: 8000, action: copy },
+				);
+				return;
+			}
+			const why = [...reasons].join(" ");
+			if (paths.length === 0)
+				report(
+					`${picturesOf(missing)} ${missing === 1 ? "was" : "were"} not pasted`,
+					{
+						kind: "warn",
+						sub: `${why} The text was pasted without ${missing === 1 ? "it" : "them"}.`,
+					},
+				);
+			else
+				report(`${paths.length} of ${count} pictures pasted as paths`, {
+					kind: "warn",
+					sub: why,
+					action: copy,
+				});
 		})();
 	};
 
@@ -911,7 +1232,16 @@ export function Workspace({
 		name: string;
 		busy?: boolean;
 		error?: string;
+		/** The kill did not reach the session's computer. */
+		unreached?: boolean;
 	} | null>(null);
+	const calls = useCloseCalls();
+	const contextOf = useSessionContext(sessions.data);
+	const askedRow = sessions.data?.find((s) => s.id === closeAsk?.id);
+	/** The computer of the session the close question is about. */
+	const askedWhere = askedRow
+		? whereOf(contextOf(askedRow), askedRow)
+		: undefined;
 	// Closing the window asks once, about every running session among its tabs.
 	const windowClose = useWindowClose({
 		sessions: sessions.data,
@@ -966,11 +1296,24 @@ export function Workspace({
 		if (askedMoved) setCloseAsk(null);
 	}, [askedMoved]);
 	const askedBy = useSeenController(closeAsk?.id, askedNow?.controlledBy);
+	/** A tab whose session left neod's list goes; once another page took this one's place, only the tab. */
+	const mounted = useRef(true);
+	useEffect(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+		};
+	}, []);
+	const tabGone = (id: string) => {
+		if (mounted.current) finishTabClose(id);
+		else close(id);
+	};
 	const answerClose = async (choice: CloseChoice) => {
 		const ask = closeAsk;
-		// While the kill runs nothing else can be chosen.
-		if (!ask || ask.busy) return;
+		if (!ask) return;
+		// Also while a kill runs: its result is then said as a toast.
 		if (choice === "cancel") {
+			calls.stop();
 			setCloseAsk(null);
 			return;
 		}
@@ -979,20 +1322,28 @@ export function Workspace({
 			setCloseAsk(null);
 			return;
 		}
-		if (choice === "kill") {
+		if (choice === "force") {
 			if (at.controlledBy !== undefined) return;
+			calls.stop();
+			setCloseAsk(null);
+			if (await calls.forget(ask.id, ask.name)) tabGone(ask.id);
+			return;
+		}
+		if (choice === "kill") {
+			if (at.controlledBy !== undefined || ask.busy) return;
 			setCloseAsk({ ...ask, busy: true, error: undefined });
-			try {
-				await trpcClient.terminal.sessions.kill.mutate({ id: ask.id });
-			} catch (error) {
+			const killed = await calls.kill(ask.id, ask.name, (error) =>
 				// Still running: the dialog stays with the reason, and the tab with it.
 				setCloseAsk({
 					...ask,
 					busy: false,
 					error: killFailure(error),
-				});
-				return;
-			}
+					unreached: ask.unreached || notReached(error),
+				}),
+			);
+			if (!killed) return;
+		} else {
+			calls.stop();
 		}
 		setCloseAsk(null);
 		// left running, it is a plain close of the tab, whichever way the question was opened; a killed session takes its
@@ -1007,6 +1358,21 @@ export function Workspace({
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		if (listedTab?.state !== "running") return;
 		setCloseAsk({ id, name: titleOf(listedTab).full });
+	};
+	/** "Close session" of the cards: off neod's list at once, without a second question. */
+	const [closing, setClosing] = useState(false);
+	const closeSession = () => {
+		setClosing(true);
+		void forgetSession(sessionId)
+			.then(
+				() => tabGone(sessionId),
+				(error: unknown) => {
+					// it answers again and the session runs there: the usual question
+					if (neoCode(error) === "CONFLICT") killTab(sessionId);
+					else toast.error(`“${name}” was not closed`, error);
+				},
+			)
+			.finally(() => setClosing(false));
 	};
 	const actions = useSessionActions(sessions.data);
 	const strip = {
@@ -1080,6 +1446,7 @@ export function Workspace({
 						onAttach={(files) => onFilesRef.current(files)}
 						view={toggle?.view}
 						onView={toggle?.onView}
+						claudeState={claudeState}
 					/>
 				</div>
 			) : (
@@ -1141,6 +1508,21 @@ export function Workspace({
 						server={server}
 						serverRemoved={serverRemoved}
 						unlisted={unlisted}
+						away={
+							away
+								? {
+										where,
+										small: waits || attached.current,
+										wait: () => setWaits(true),
+									}
+								: undefined
+						}
+						cameBack={cameBack}
+						closeSession={
+							session?.state === "running" ? closeSession : undefined
+						}
+						closing={closing}
+						closeTab={() => closeTab(sessionId)}
 					/>
 					{history ? (
 						<HistoryViewer
@@ -1184,6 +1566,7 @@ export function Workspace({
 						size={size}
 						fontSize={settings.fontSize}
 						onFontSize={(fontSize) => update({ fontSize })}
+						claudeState={claudeState}
 					/>
 					<PhoneKeyBar
 						onSend={socket.send}
@@ -1214,11 +1597,17 @@ export function Workspace({
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}
+					where={askedWhere}
 					kept={sessions.data?.find((s) => s.id === closeAsk.id)?.kept}
 					busy={closeAsk.busy}
 					error={closeAsk.error}
 					controlledBy={askedBy}
 					unsent={closeAsk.id === sessionId && unsentMessage.current}
+					silent={
+						closeAsk.unreached ||
+						isSilent(sessions.data?.find((s) => s.id === closeAsk.id)) ||
+						(closeAsk.id === sessionId && away)
+					}
 					onChoice={(choice) => void answerClose(choice)}
 				/>
 			) : null}

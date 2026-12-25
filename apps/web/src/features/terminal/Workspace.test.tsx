@@ -21,6 +21,7 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { TRPCClientError } from "@trpc/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { DONE } from "@/components/shell/nav";
@@ -41,7 +42,7 @@ import { targetsKey } from "./NewSessionDialog";
 import { sessionsKey } from "./queries";
 import { DEVICE, FakeWebSocket, hello, PHONE, session } from "./test-socket";
 import { Workspace } from "./Workspace";
-import { moveTab, updateTerminalWindows } from "./windows";
+import { moveTab, readTerminalWindows, updateTerminalWindows } from "./windows";
 import type { Scheme, XtermOptions } from "./xterm";
 
 const mocks = vi.hoisted(() => ({
@@ -58,6 +59,7 @@ const mocks = vi.hoisted(() => ({
 	clipClear: vi.fn(),
 	targets: vi.fn(),
 	kill: vi.fn(),
+	remove: vi.fn(),
 	accessMine: vi.fn(),
 	claudeProbe: vi.fn(),
 	claudeWatch: vi.fn(),
@@ -88,6 +90,7 @@ vi.mock("@/lib/trpc", () => ({
 				list: { query: mocks.list },
 				watch: { subscribe: mocks.watch },
 				kill: { mutate: mocks.kill },
+				remove: { mutate: mocks.remove },
 			},
 			settings: {
 				get: { query: mocks.settingsGet },
@@ -962,6 +965,45 @@ describe("closing a terminal window", () => {
 		JSON.parse(localStorage.getItem("neo-terminal-windows:v1") ?? "{}").windows
 			?.main?.tabs ?? [];
 
+	it("Close session after the window's hanging kill was left: no toast says later that it was not killed", async () => {
+		const user = userEvent.setup();
+		const w = await twoTabs([]);
+		let fail: (error: Error) => void = () => {};
+		mocks.kill.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		mocks.remove.mockResolvedValue({ ok: true });
+		const closing = w.requestClose();
+		await user.click(
+			await screen.findByRole("button", { name: "Kill session and close" }),
+		);
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(await closing).toBe(false);
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, (list: TerminalSession[]) =>
+				list.map((s) =>
+					s.id === ID
+						? {
+								...s,
+								target: "vm-web",
+								answering: { state: "silent", retrySeconds: 30 },
+							}
+						: s,
+				),
+			);
+		});
+		await user.click(
+			await screen.findByRole("button", { name: "Close session" }),
+		);
+		await waitFor(() =>
+			expect(mocks.remove).toHaveBeenCalledWith({ id: ID, forget: true }),
+		);
+		await act(async () => fail(new Error("still no answer")));
+		expect(screen.queryByText("“build” was not killed")).toBeNull();
+	});
+
 	it("asks once about all sessions of the window, with Close window as the default", async () => {
 		const user = userEvent.setup();
 		const w = await twoTabs();
@@ -1477,7 +1519,7 @@ describe("closing a terminal window", () => {
 		expect(await closing).toBe(false);
 	});
 
-	it("shows progress while the kill runs and takes no other answer meanwhile", async () => {
+	it("shows progress while the kill runs; Cancel still works and the result is a toast", async () => {
 		const user = userEvent.setup();
 		let finish: (value: unknown) => void = () => {};
 		mocks.kill.mockReturnValue(
@@ -1489,26 +1531,102 @@ describe("closing a terminal window", () => {
 		renderWorkspace({}, w.win);
 		await live();
 		await waitFor(() => expect(w.guards).toHaveLength(1));
-		let settled: boolean | undefined;
-		const closing = w.requestClose().then((closed) => {
-			settled = closed;
-			return closed;
-		});
+		const closing = w.requestClose();
 		await user.click(
 			await screen.findByRole("button", { name: "Kill session and close" }),
 		);
 		const busy = await screen.findByRole("button", { name: "Killing…" });
 		expect((busy as HTMLButtonElement).disabled).toBe(true);
-		expect(
-			(screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement)
-				.disabled,
-		).toBe(true);
-		await user.keyboard("{Escape}");
-		expect(screen.getByRole("dialog", { name: "Close terminal" })).toBeTruthy();
-		expect(settled).toBeUndefined();
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(await closing).toBe(false);
+		expect(screen.queryByRole("dialog")).toBeNull();
 		await act(async () => finish({ ok: true }));
-		expect(await closing).toBe(true);
+		expect(await screen.findByText("Killed “build”")).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
 		expect(mocks.kill).toHaveBeenCalledTimes(1);
+	});
+
+	it("closing a window of silent computers offers Close sessions: off the list, no kill", async () => {
+		const user = userEvent.setup();
+		const answering = { state: "silent", retrySeconds: 30 } as const;
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", answering }),
+			session({ id: OTHER, name: "logs", controller: null, answering }),
+		]);
+		mocks.remove.mockResolvedValue({ ok: true });
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER]));
+		const w = guardedWindow();
+		renderWorkspace({}, w.win);
+		await live();
+		await waitFor(() => expect(w.guards).toHaveLength(1));
+		await waitFor(() =>
+			expect(
+				within(screen.getByTestId("title-bar")).getAllByRole("tab"),
+			).toHaveLength(2),
+		);
+		const closing = w.requestClose();
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain(
+			"This host does not answer. Closing takes the sessions off neod's list; they may still run there.",
+		);
+		expect(buttonsOf(dialog)).toEqual([
+			"Cancel",
+			"Leave running in the background",
+			"Close sessions",
+		]);
+		await user.click(
+			within(dialog).getByRole("button", { name: "Close sessions" }),
+		);
+		expect(await closing).toBe(true);
+		expect(mocks.remove.mock.calls.map(([input]) => input)).toEqual([
+			{ id: OTHER, forget: true },
+			{ id: ID, forget: true },
+		]);
+		expect(mocks.kill).not.toHaveBeenCalled();
+		await waitFor(() =>
+			expect(Object.values(readTerminalWindows()).flat()).toEqual([]),
+		);
+	});
+
+	it("Kill all with one computer silent kills the other, then offers to close what is left", async () => {
+		const user = userEvent.setup();
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build" }),
+			session({
+				id: OTHER,
+				name: "logs",
+				controller: null,
+				answering: { state: "silent", retrySeconds: 30 },
+			}),
+		]);
+		mocks.kill.mockImplementation(async ({ id }) => {
+			if (id === OTHER) throw new Error("logs did not answer");
+			return { ok: true };
+		});
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER]));
+		const w = guardedWindow();
+		renderWorkspace({}, w.win);
+		await live();
+		await waitFor(() => expect(w.guards).toHaveLength(1));
+		await waitFor(() =>
+			expect(
+				within(screen.getByTestId("title-bar")).getAllByRole("tab"),
+			).toHaveLength(2),
+		);
+		void w.requestClose();
+		await user.click(await screen.findByRole("button", { name: "Kill all…" }));
+		expect(screen.queryByRole("button", { name: /^Close session/ })).toBeNull();
+		await user.click(
+			screen.getByRole("button", { name: "Kill all and close" }),
+		);
+		expect((await screen.findByRole("alert")).textContent).toContain(
+			"logs did not answer",
+		);
+		expect(buttonsOf(screen.getByRole("dialog"))).toEqual([
+			"Cancel",
+			"Leave running in the background",
+			"Close session",
+		]);
 	});
 
 	it("a device that only mirrors is not offered the kill; it names who controls", async () => {
@@ -3068,6 +3186,241 @@ describe("pasting files", () => {
 		);
 	});
 
+	const note = (...lines: number[]) => ({
+		pictures: lines.map((line) => ({
+			line,
+			file: file(`picture-${line}.png`),
+		})),
+		leftOut: { kind: 0, limit: 0 },
+	});
+
+	it("text with pictures: uploads them and pastes the text with each path on its line", async () => {
+		fetchMock
+			.mockResolvedValueOnce(answer("/h/a.png"))
+			.mockResolvedValueOnce(answer("/h/my b.png"));
+		renderWorkspace();
+		const socket = await live();
+		act(() =>
+			screen_.options?.onPictures?.(
+				note(1, 3),
+				"Look\n[Image: a]\nand\n[Image: b]\n",
+			),
+		);
+		await waitFor(() =>
+			expect(screen_.pasted).toEqual(["Look\n/h/a.png\nand\n'/h/my b.png'"]),
+		);
+		expect(socket.stdin).toEqual([]);
+	});
+
+	const paste = (value: ReturnType<typeof note>, text: string) =>
+		act(() => screen_.options?.onPictures?.(value, text));
+
+	it("text with pictures: one message for all of them, with the paths to copy", async () => {
+		fetchMock
+			.mockResolvedValueOnce(answer("/h/a.png"))
+			.mockResolvedValueOnce(answer("/h/b.png"));
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+		renderWorkspace();
+		await live();
+		paste(note(0, 1), "[Image: a]\n[Image: b]");
+		expect(await screen.findByText("2 pictures pasted as paths")).toBeTruthy();
+		expect(screen.queryByText(/^Pasted as /)).toBeNull();
+		expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+		await userEvent.click(screen.getByRole("button", { name: "Copy paths" }));
+		expect(writeText).toHaveBeenCalledWith("/h/a.png /h/b.png");
+	});
+
+	it("text with pictures: a failed upload keeps its line, and the one message says why", async () => {
+		fetchMock
+			.mockResolvedValueOnce(refusal(507, "The disk is full"))
+			.mockResolvedValueOnce(answer("/h/b.png"));
+		renderWorkspace();
+		await live();
+		paste(note(0, 1), "[Image: a]\n[Image: b]");
+		expect(
+			await screen.findByText("1 of 2 pictures pasted as paths"),
+		).toBeTruthy();
+		expect(screen.getByText("The disk is full.")).toBeTruthy();
+		expect(screen_.pasted).toEqual(["[Image: a]\n/h/b.png"]);
+	});
+
+	it("text with pictures: the message names why some were not taken", async () => {
+		renderWorkspace();
+		await live();
+		paste({ ...note(0), leftOut: { kind: 1, limit: 2 } }, "[Image: a]");
+		expect(
+			await screen.findByText("1 of 4 pictures pasted as paths"),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"At most 10 pictures and 20 MB per paste. Only PNG, JPEG, GIF and WebP pictures can be pasted.",
+			),
+		).toBeTruthy();
+	});
+
+	it("text with pictures: a picture of another kind is not blamed on the limit", async () => {
+		renderWorkspace();
+		await live();
+		paste({ pictures: [], leftOut: { kind: 1, limit: 0 } }, "[Image: a]");
+		expect(await screen.findByText("1 picture was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Only PNG, JPEG, GIF and WebP pictures can be pasted. The text was pasted without it.",
+			),
+		).toBeTruthy();
+		expect(screen_.pasted).toEqual(["[Image: a]"]);
+	});
+
+	it("text with pictures: when every upload fails the text is pasted as it is, and said so", async () => {
+		fetchMock
+			.mockResolvedValueOnce(refusal(507, "The disk is full"))
+			.mockResolvedValueOnce(refusal(507, "The disk is full"));
+		renderWorkspace();
+		await live();
+		paste(note(0, 1), "[Image: a]\n[Image: b]");
+		expect(await screen.findByText("2 pictures were not pasted")).toBeTruthy();
+		expect(
+			screen.getByText("The disk is full. The text was pasted without them."),
+		).toBeTruthy();
+		expect(screen_.pasted).toEqual(["[Image: a]\n[Image: b]"]);
+	});
+
+	it("text with pictures: control that moves while they upload is said, and nothing is typed", async () => {
+		let finish: (value: Response) => void = () => {};
+		fetchMock.mockImplementationOnce(
+			() => new Promise<Response>((resolve) => (finish = resolve)),
+		);
+		renderWorkspace();
+		const socket = await live();
+		paste(note(0), "[Image: a]");
+		act(() =>
+			socket.serverSend({ t: "role", role: "mirror", session: session() }),
+		);
+		await act(async () => finish(refusal(403, "Another device controls it")));
+		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Control of the session moved. Another device controls it.",
+			),
+		).toBeTruthy();
+		expect(screen_.pasted).toEqual([]);
+	});
+
+	it("text with pictures: a device that only watches uploads and pastes nothing", async () => {
+		renderWorkspace();
+		await live("mirror");
+		paste(note(0), "[Image: a]");
+		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"This device only watches the session. Take it over first.",
+			),
+		).toBeTruthy();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(screen_.pasted).toEqual([]);
+	});
+
+	it("text with pictures: a container's shell gets the text alone", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST_TARGET,
+			{ id: "web-1", label: "web-1", kind: "container" },
+		]);
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", target: "web-1" }),
+		]);
+		renderWorkspace();
+		await live();
+		await waitFor(() => expect(mocks.targets).toHaveBeenCalled());
+		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+		paste(note(0), "[Image: a]");
+		expect(await screen.findByText("The pictures were not taken")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Pictures cannot be uploaded into a container's shell. The text was pasted without them.",
+			),
+		).toBeTruthy();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(screen_.pasted).toEqual(["[Image: a]"]);
+		// and no word about Shift+Insert there
+		act(() => screen_.options?.onPlainPictures?.());
+		expect(screen.queryByText(/press Shift\+Insert/)).toBeNull();
+	});
+
+	const slow = () => {
+		let finish: (value: Response) => void = () => {};
+		fetchMock.mockImplementationOnce(
+			() => new Promise<Response>((resolve) => (finish = resolve)),
+		);
+		return (value: Response) => act(async () => finish(value));
+	};
+
+	it("text with pictures: the message still comes when the one about uploading was dismissed", async () => {
+		const finish = slow();
+		renderWorkspace();
+		await live();
+		paste(note(0), "[Image: a]");
+		await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+		await waitFor(() => expect(screen.queryByText(/^Uploading/)).toBeNull());
+		await finish(answer("/h/a.png"));
+		expect(await screen.findByText("1 picture pasted as a path")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Copy path" })).toBeTruthy();
+	});
+
+	it("a pasted file: its path is still shown when the message about uploading was dismissed", async () => {
+		const finish = slow();
+		renderWorkspace();
+		await live();
+		act(() => screen_.options?.onFiles?.([file()]));
+		await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+		await waitFor(() => expect(screen.queryByText(/^Uploading/)).toBeNull());
+		await finish(answer());
+		expect(await screen.findByText(`Pasted as ${STORED}`)).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Copy path" })).toBeTruthy();
+	});
+
+	it("text with pictures: a lost connection is named, and the upload's reason is kept", async () => {
+		const finish = slow();
+		renderWorkspace();
+		const socket = await live();
+		paste(note(0), "[Image: a]");
+		act(() => socket.serverClose(1006));
+		await finish(refusal(507, "The disk is full"));
+		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText("The connection was lost. The disk is full."),
+		).toBeTruthy();
+	});
+
+	it.each([
+		["a touch device", () => mockViewport(true, { touch: true })],
+		[
+			"a Mac",
+			() => vi.stubGlobal("navigator", { ...navigator, platform: "MacIntel" }),
+		],
+	])(
+		"on %s the pictures of another tab are not said to come by Shift+Insert",
+		async (_, set) => {
+			set();
+			renderWorkspace();
+			await live();
+			act(() => screen_.options?.onPlainPictures?.());
+			expect(
+				await screen.findByText("The pictures were not pasted."),
+			).toBeTruthy();
+			expect(screen.queryByText(/Shift\+Insert/)).toBeNull();
+		},
+	);
+
+	it("says how to paste the pictures of another tab", async () => {
+		renderWorkspace();
+		await live();
+		act(() => screen_.options?.onPlainPictures?.());
+		expect(
+			await screen.findByText("To paste the pictures too, press Shift+Insert."),
+		).toBeTruthy();
+	});
+
 	it("an error toast says why, and nothing is typed", async () => {
 		fetchMock.mockResolvedValueOnce(
 			refusal(413, "That file is larger than 25 MiB"),
@@ -3488,7 +3841,7 @@ describe("the colour of the session on screen", () => {
 		expect(document.querySelector(".trm-pstat .bx-dot")).not.toBeNull();
 	});
 
-	it("leaves the phone's header as it was without a colour", async () => {
+	it("has no border in the phone's header without a colour, and the triangle all the same", async () => {
 		mockViewport(false);
 		mocks.targets.mockResolvedValue([HOST_TARGET]);
 		mocks.list.mockResolvedValue([
@@ -3500,7 +3853,288 @@ describe("the colour of the session on screen", () => {
 			name: "Switch session",
 		});
 		expect(switcher.hasAttribute("data-colour")).toBe(false);
-		expect(switcher.querySelector(".trm-silent")).toBeNull();
+		await waitFor(() =>
+			expect(switcher.querySelector(".trm-silent")).not.toBeNull(),
+		);
+		expect(switcher.querySelector(".trm-dot")).toBeNull();
 		expect(document.querySelector(".trm-pstat-t")).toBeNull();
+	});
+});
+
+describe("a computer that does not answer", () => {
+	const silent = { state: "silent", retrySeconds: 30 } as const;
+	const onVm = (over: Partial<TerminalSession> = {}) => [
+		session({ id: ID, name: "build", target: "vm-web", ...over }),
+		session({ id: OTHER, name: "logs", controller: null }),
+	];
+	const listNow = (sessions: TerminalSession[]) =>
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, sessions);
+		});
+	const card = () =>
+		screen.findByRole("alertdialog", { name: "vm-web does not answer" });
+	const press = (name: string) =>
+		userEvent.setup().click(screen.getByRole("button", { name }));
+
+	beforeEach(() => {
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER, ID]));
+		mocks.targets.mockResolvedValue([HOST_TARGET, vmTarget("available")]);
+		mocks.list.mockResolvedValue(onVm({ answering: silent }));
+		mocks.remove.mockResolvedValue({ ok: true });
+	});
+
+	async function open() {
+		const router = renderWorkspace();
+		const socket = await socketOf();
+		act(() => {
+			socket.open();
+			socket.serverSend(
+				hello("controller", { session: session({ target: "vm-web" }) }),
+			);
+		});
+		return { router, socket };
+	}
+
+	/** As `open`, and then the line to the computer breaks. */
+	async function openBroken() {
+		const opened = await open();
+		act(() => opened.socket.serverSend({ t: "lost" }));
+		return opened;
+	}
+	const line = () => screen.findByText("Waiting for vm-web…");
+
+	/** Connected first, and only then the list has the computer as silent. */
+	async function openThenSilent() {
+		mocks.list.mockResolvedValue(onVm());
+		const opened = await open();
+		await screen.findByText(/^Connected/);
+		listNow(onVm({ answering: silent }));
+		return opened;
+	}
+
+	it("puts no card over a terminal that is still connected, only the line with Close session", async () => {
+		await openThenSilent();
+		await line();
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(screen.getByRole("button", { name: "Close session" })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Wait for it" })).toBeNull();
+	});
+
+	// neod says hello as soon as it has started ssh: that is no word from the computer
+	it("keeps the card over the hello of a reconnect", async () => {
+		const { socket } = await openThenSilent();
+		await line();
+		act(() => socket.serverSend({ t: "lost" }));
+		await card();
+		vi.useFakeTimers();
+		act(() => {
+			socket.readyState = 3;
+			socket.onclose?.({ code: 1011, reason: "" } as { code: number });
+		});
+		act(() => vi.advanceTimersByTime(1000));
+		const again = FakeWebSocket.last;
+		expect(again).not.toBe(socket);
+		act(() => {
+			again.open();
+			again.serverSend(hello());
+		});
+		expect(
+			screen.getByRole("alertdialog", { name: "vm-web does not answer" }),
+		).toBeTruthy();
+		expect(screen.queryByText("Waiting for vm-web…")).toBeNull();
+	});
+
+	it("keeps the card after the hello of a session opened on a silent computer", async () => {
+		await open();
+		expect(await card()).toBeTruthy();
+		expect(screen.queryByText("Waiting for vm-web…")).toBeNull();
+		listNow(onVm());
+		await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+	});
+
+	it("shows the card at once when the line to it is broken too", async () => {
+		await openBroken();
+		const shown = await card();
+		expect(shown.textContent).toContain(
+			"It may be asleep or switched off. The session continues if it comes back.",
+		);
+		expect(
+			within(shown)
+				.getAllByRole("button")
+				.map((b) => b.textContent),
+		).toEqual(["Close session", "Wait for it"]);
+	});
+
+	it("Wait for it leaves a line at the top; the answer takes it away", async () => {
+		const { socket } = await openBroken();
+		await card();
+		await press("Wait for it");
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(screen.getByText("Waiting for vm-web…")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Close session" })).toBeTruthy();
+		act(() => socket.serverSend(hello()));
+		listNow(onVm());
+		await waitFor(() =>
+			expect(screen.queryByText("Waiting for vm-web…")).toBeNull(),
+		);
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		// it is back and connected: the next silence is the line, until the line to it breaks
+		listNow(onVm({ answering: silent }));
+		expect(await line()).toBeTruthy();
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		act(() => socket.serverSend({ t: "lost" }));
+		expect(await card()).toBeTruthy();
+	});
+
+	it("Close session takes it off the list and closes the tab, without a second question", async () => {
+		const { router } = await openBroken();
+		await card();
+		await press("Close session");
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
+		);
+		expect(mocks.remove).toHaveBeenCalledWith({ id: ID, forget: true });
+		expect(mocks.kill).not.toHaveBeenCalled();
+		expect(Object.values(readTerminalWindows()).flat()).toEqual([OTHER]);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("back with the session gone: says so, with a new session there or Close", async () => {
+		await openBroken();
+		await card();
+		listNow(onVm({ state: "ended" }));
+		const gone = await screen.findByRole("alertdialog", {
+			name: "vm-web is back, but this session ended meanwhile",
+		});
+		expect(
+			within(gone)
+				.getByRole("link", { name: "New session here" })
+				.getAttribute("href"),
+		).toContain("/terminal/new");
+		expect(within(gone).getByRole("button", { name: "Close" })).toBeTruthy();
+	});
+
+	it("a broken line that does not come back at once shows the card; one that does, nothing", async () => {
+		mocks.list.mockResolvedValue(onVm());
+		const { socket } = await open();
+		await screen.findByText(/^Connected/);
+		vi.useFakeTimers();
+		act(() => socket.serverSend({ t: "lost" }));
+		act(() => vi.advanceTimersByTime(2999));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		act(() => socket.serverSend(hello()));
+		act(() => vi.advanceTimersByTime(5000));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		act(() => socket.serverSend({ t: "lost" }));
+		act(() => vi.advanceTimersByTime(3000));
+		expect(
+			screen.getByRole("alertdialog", { name: "vm-web does not answer" }),
+		).toBeTruthy();
+	});
+
+	const footer = (dialog: HTMLElement) =>
+		[...dialog.querySelectorAll(".dlg-f button")].map((b) => b.textContent);
+	const unreachable = () =>
+		new TRPCClientError("vm-web did not answer", {
+			result: {
+				error: {
+					message: "vm-web did not answer",
+					code: -32603,
+					data: { neoCode: "UNAVAILABLE" },
+				},
+			},
+		});
+	const silentButtons = [
+		"Cancel",
+		"Leave running in the background",
+		"Close session",
+	];
+
+	it("the close question of a silent computer has three buttons; Close session closes the tab without a kill", async () => {
+		const { router } = await openThenSilent();
+		await line();
+		await press("Close build");
+		const dialog = await screen.findByRole("dialog");
+		expect(footer(dialog)).toEqual(silentButtons);
+		expect(dialog.textContent).toContain(
+			"vm-web does not answer. Closing takes the session off neod's list; it may still run there.",
+		);
+		expect(dialog.textContent).toContain("Leaving it running keeps it");
+		expect(dialog.textContent).not.toContain("tmux");
+		await userEvent
+			.setup()
+			.click(within(dialog).getByRole("button", { name: "Close session" }));
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
+		);
+		expect(mocks.remove).toHaveBeenCalledWith({ id: ID, forget: true });
+		expect(mocks.kill).not.toHaveBeenCalled();
+	});
+
+	it("changes to those buttons, the reason above, when the kill did not reach the computer", async () => {
+		mocks.list.mockResolvedValue(onVm());
+		await open();
+		await screen.findByText(/^Connected/);
+		mocks.kill.mockRejectedValue(unreachable());
+		await press("Close build");
+		expect(footer(await screen.findByRole("dialog"))).toEqual([
+			"Cancel",
+			"Leave running in the background",
+			"Kill session and close",
+		]);
+		await press("Kill session and close");
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"vm-web did not answer",
+		);
+		const changed = screen.getByRole("dialog");
+		expect(footer(changed)).toEqual(silentButtons);
+		expect(changed.textContent?.indexOf("vm-web did not answer")).toBeLessThan(
+			changed.textContent?.indexOf("vm-web does not answer.") ?? -1,
+		);
+	});
+
+	it("Leave running closes the tab while the kill hangs; the result is a toast", async () => {
+		mocks.list.mockResolvedValue(onVm());
+		const { router } = await open();
+		await screen.findByText(/^Connected/);
+		let fail: (error: Error) => void = () => {};
+		mocks.kill.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		await press("Close build");
+		await press("Kill session and close");
+		await press("Leave running in the background");
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
+		);
+		await act(async () => fail(new Error("still no answer")));
+		expect(await screen.findByText("“build” was not killed")).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("Close session while the kill hangs: no toast says later that it was not killed", async () => {
+		mocks.list.mockResolvedValue(onVm());
+		const { router } = await open();
+		await screen.findByText(/^Connected/);
+		let fail: (error: Error) => void = () => {};
+		mocks.kill.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		await press("Close build");
+		await press("Kill session and close");
+		listNow(onVm({ answering: silent }));
+		// the dialog changes its buttons; what is behind it cannot be reached meanwhile
+		await userEvent
+			.setup()
+			.click(await screen.findByRole("button", { name: "Close session" }));
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
+		);
+		await act(async () => fail(new Error("still no answer")));
+		expect(screen.queryByText("“build” was not killed")).toBeNull();
 	});
 });

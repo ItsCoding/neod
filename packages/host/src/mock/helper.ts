@@ -14,14 +14,32 @@ import {
 	type QemuImgInfo,
 } from "@neo/shared";
 import type { HelperClient } from "../ports.js";
-import { createMockApt, type MockApt, type MockAptOptions } from "./apt.js";
+import {
+	createMockApt,
+	type MockApt,
+	type MockAptOptions,
+	mockAptCheckLog,
+} from "./apt.js";
 import { type MockDiskMount, mockDiskScan } from "./disk.js";
 import {
+	type MockDriveScenario,
+	mockDriveReading,
+	mockDriveScenario,
+} from "./disk-use.js";
+import {
 	createMockDriveHost,
+	type MockSystemMoveMode,
 	mockDriveFormats,
 	mockDrivesFlag,
+	mockSystemMoveMode,
 } from "./drives.js";
 import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
+import {
+	createMockPreboot,
+	type MockEncryptionMode,
+	type MockPreboot,
+	mockEncryptionMode,
+} from "./preboot.js";
 import {
 	createProcessScenario,
 	type ProcessScenario,
@@ -60,10 +78,22 @@ export interface MockHelperOptions {
 	diskScanMs?: number;
 	/** `true`: the USB stick of the mock host is plugged in (`disk.drives`). Default: the `NEO_MOCK_DRIVES=usb` flag of the environment. */
 	usbStick?: boolean;
+	/** `true`: this is the helper of the mock second box, with its own one drive. */
+	secondBox?: boolean;
+	/** What the drives say (`drive.health`). Default: the `NEO_MOCK_DRIVE_HEALTH` of the environment, else `healthy`. */
+	driveHealth?: MockDriveScenario;
+	/** How long a `drive.health` takes, in ms (default 500). */
+	driveHealthMs?: number;
 	/** Where a mounted drive's folder is made (`drive.mount`); default: no folder is made (the mount point is only a name). */
 	mediaRoot?: string;
 	/** The file systems the mock can make (default: the `NEO_MOCK_DRIVES=ext4only` flag says ext4 only, else all three). */
 	driveFormats?: ("ext4" | "exfat" | "vfat")[];
+	/** A system move of the mock host: a second internal disk and the record of the move (`disk.drives`). Default: the `NEO_MOCK_SYSTEM_MOVE` flag of the environment, else none. */
+	systemMove?: MockSystemMoveMode;
+	/** How long each step of the mock erase of the old system disk takes (default 400 ms). */
+	eraseStepMs?: number;
+	/** Preboot disk encryption of the mock host (`preboot.status`). Default: the `NEO_MOCK_ENCRYPTION` flag of the environment, else none. */
+	encryption?: MockEncryptionMode;
 	/** Where `tailscale.routes.set` keeps the routes the NUC advertises (the mock Tailscale reports them). Default: a store of its own. */
 	tailscaleRoutes?: MockAdvertisedRoutes;
 }
@@ -349,9 +379,18 @@ export function createMockHelperHandle(
 	let bound: string | null = null;
 	let bindFailure: NeoError | null = null;
 	const tailscaleRoutes = opts.tailscaleRoutes ?? createMockAdvertisedRoutes();
+	const driveScenario =
+		opts.driveHealth ?? mockDriveScenario(process.env.NEO_MOCK_DRIVE_HEALTH);
+	const driveHealthMs = opts.driveHealthMs ?? 500;
 	const driveHost = createMockDriveHost({
+		secondBox: opts.secondBox,
 		usb: opts.usbStick ?? mockDrivesFlag(process.env.NEO_MOCK_DRIVES),
 		formats: opts.driveFormats ?? mockDriveFormats(process.env.NEO_MOCK_DRIVES),
+		systemMove:
+			opts.systemMove ?? mockSystemMoveMode(process.env.NEO_MOCK_SYSTEM_MOVE),
+		...(opts.eraseStepMs !== undefined
+			? { eraseStepMs: opts.eraseStepMs }
+			: {}),
 		...(opts.mediaRoot
 			? {
 					mediaRoot: "/media/neo",
@@ -433,7 +472,15 @@ export function createMockHelperHandle(
 			...(state === "unmounted" && s?.armed ? { onDemand: true } : {}),
 		};
 	};
-	const apt = createMockApt(opts.apt ?? {}, now);
+	const aptState = mockAptCheckLog(process.env.NEO_MOCK_APT);
+	const apt = createMockApt(
+		{ ...(aptState ? { checkLog: aptState } : {}), ...opts.apt },
+		now,
+	);
+	const preboot = createMockPreboot(
+		opts.encryption ?? mockEncryptionMode(process.env.NEO_MOCK_ENCRYPTION),
+		now,
+	);
 	const hwcheck = createMockHwcheck(opts.hwcheck ?? {}, now);
 	const firmware = new Map<string, MockFirmware>();
 	const staged = new Map<string, MockFirmware>();
@@ -575,6 +622,20 @@ export function createMockHelperHandle(
 			// ... and no state lock to check.
 			if (op === "statelock.lockout.check") return { problems: [] } as never;
 			if (op === "disk.drives") return driveHost.list(now()) as never;
+			if (op === "drive.health") {
+				const { driveId } = checked.data as { driveId: string };
+				// as slow as a drive that is asked, so the page has something to wait for
+				if (driveHealthMs > 0)
+					await new Promise((resolve) => setTimeout(resolve, driveHealthMs));
+				if (!driveHost.list(now()).drives.some((d) => d.id === driveId))
+					throw new NeoError(
+						"NOT_FOUND",
+						"That drive is not there any more. Look at the list again.",
+					);
+				return HELPER_OPS[op].result.parse(
+					mockDriveReading({ scenario: driveScenario, driveId, at: now() }),
+				) as never;
+			}
 			if (op === "drive.mount")
 				return driveHost.mount(checked.data as never) as never;
 			if (op === "drive.unmount")
@@ -585,6 +646,18 @@ export function createMockHelperHandle(
 				return driveHost.format(checked.data as never) as never;
 			if (op === "drive.partition")
 				return driveHost.partition(checked.data as never) as never;
+			if (op === "system-move.erase-plan")
+				return driveHost.erasePlan(checked.data as never) as never;
+			if (op === "system-move.erase-old")
+				return (await driveHost.eraseOld(checked.data as never, {
+					...(callOpts?.signal ? { signal: callOpts.signal } : {}),
+					...(callOpts?.onProgress
+						? {
+								onProgress: (p: unknown) =>
+									(callOpts.onProgress as (p: unknown) => void)(p),
+							}
+						: {}),
+				})) as never;
 			if (op === "disk.scan") {
 				const mounts: MockDiskMount[] = [
 					{
@@ -652,6 +725,9 @@ export function createMockHelperHandle(
 				op === "system.reboot"
 			)
 				return HELPER_OPS[op].result.parse(apt.call(op, checked.data)) as never;
+			if (op === "preboot.status") return preboot.status() as never;
+			if (op === "preboot.attempts") return preboot.attempts() as never;
+			if (op === "preboot.refresh") return preboot.refresh() as never;
 			// The mock host has no systemd to stop neo and no data to swap: the restore of neo in place stages and ends here.
 			if (op === "neo.self.restore") return { started: true } as never;
 			if (op.startsWith("neo.update."))

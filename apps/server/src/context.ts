@@ -27,6 +27,7 @@ import type { CatchUpGate } from "./catchup.js";
 import type { ApprovalService } from "./claude-view/approval/service.js";
 import type { ClaudeBridgeServices } from "./claude-view/bridge/services.js";
 import type { EventHub } from "./claude-view/events.js";
+import type { ClaudeServers } from "./claude-view/servers.js";
 import type { ClaudeViewService } from "./claude-view/service.js";
 import type { TmuxSender } from "./claude-view/tmux-sender.js";
 import type { CloudflareService } from "./cloudflare/service.js";
@@ -43,9 +44,11 @@ import type { ServiceGrants } from "./desktop/grants.js";
 import type { DesktopServices } from "./desktop/service.js";
 import type { WallpaperStore } from "./desktop/wallpaper.js";
 import type { DiskAttention } from "./disk/attention.js";
+import type { DriveHealthService } from "./disk/health/service.js";
 import type { DiskOwners } from "./disk/owners.js";
 import type { DiskService } from "./disk/service.js";
 import type { DiskStore } from "./disk/store.js";
+import type { DiskUseService } from "./diskuse/service.js";
 import type { DnsDeps, DnsService } from "./dns/service.js";
 import type { ImageProjectService } from "./docker/image-projects/service.js";
 import type { DockerServices } from "./docker/services.js";
@@ -86,6 +89,7 @@ import type { NetflowsService } from "./netflows/service.js";
 import type { NotesService } from "./notes/events.js";
 import type { NotifyService } from "./notify/service.js";
 import type { PanelPolicy } from "./panel-policy.js";
+import type { PrebootHost } from "./preboot-host/service.js";
 import type { Publishing } from "./publishing/service.js";
 import type { SpeedtestOptions, SpeedtestParts } from "./speedtest/wire.js";
 import type { SshServerService } from "./ssh-servers/service.js";
@@ -154,6 +158,8 @@ export interface AppServices {
 	memory?: import("./memory/wiring.js").Memory;
 	/** The unlock log of the encrypted state volume (migration 0054). Present when the host is built with the state lock configured; main.ts makes it. */
 	statelock?: UnlockLog;
+	/** Preboot disk encryption: the facts the root helper reads (Settings > Sign-in security, Home, the lockout watch). Present when the host is built for it; main.ts makes it. */
+	preboot?: PrebootHost;
 	/** Present when `machines` is in the features list. */
 	machines?: MachineService;
 	/** Moving a machine to the other box (start deps and the recovery); present with `machines` and the boxes. */
@@ -287,6 +293,8 @@ export interface AppServices {
 	boxes?: BoxService;
 	/** The saved ssh servers (Terminal > Servers); present with the feature `terminal`. */
 	sshServers?: SshServerService;
+	/** Claude Code on saved ssh servers: the switch per server, the listener and the state; present with the saved servers. */
+	claudeServers?: ClaudeServers;
 	/** The hardware check of a box (second box, phase 2); present with the feature `settings`. */
 	hwcheck?: HwcheckService;
 	/** The Processes tab of the Activity app (made on first use); needs the feature `activity` and the helper. */
@@ -297,6 +305,10 @@ export interface AppServices {
 	historyRuns?: LatestOnly;
 	/** The Disk app: file systems, the scan job and its nightly schedule, the stored scans. */
 	disk?: DiskParts;
+	/** The health of the drives of every box (`disk.health`). */
+	driveHealth?: DriveHealthService;
+	/** Who reads and writes how much (Activity > Disk use): what was counted. */
+	diskUse?: DiskUseService;
 	/** neo Drop: the history, the devices, the uploads and the Drop folder. Always present in the app; tests may leave it out. */
 	drop?: DropParts;
 	/** TV versions for Jellyfin stacks: the scan, the queue and the moves; present with Docker. */
@@ -349,6 +361,11 @@ export interface AppDeps {
 	 * provides it). Absent reads as no button: Settings then says to approve new devices with `sudo neo device approve`.
 	 */
 	powerButton?: () => boolean;
+	/**
+	 * Whether a record of a system move is there (one `lstat`; the real host). While it is not, the drives are never read for Home: on a
+	 * host with LVM that read reaches every block device and wakes a sleeping disk. Absent: read them (tests, the mock host).
+	 */
+	systemMoveRecord?: () => boolean;
 	/** Replaces parts of the VM services, for tests. */
 	services?: Partial<AppServices>;
 	/** The mock host's stand-in for a machine's files (`files/mock.ts`); a real host reaches the machine over ssh. */
@@ -493,6 +510,8 @@ export interface AppDeps {
 		peerAddress?: (request: IncomingMessage) => string | undefined;
 		/** How often an open terminal socket re-checks its session. */
 		revalidateMs?: number;
+		/** How long a client of a silent saved server runs before the server is asked again. */
+		silentAskMs?: number;
 	};
 	/** The connectivity monitor: the mock host answers its probes itself; tests replace the probe and the timer. */
 	connectivity?: ConnectivityOptions;
@@ -693,7 +712,7 @@ export interface BoxesOptions {
 	/** Another way to reach a box than ssh (the mock box runs the agent as a local child process). */
 	transportFor?: import("./boxes/service.js").BoxServiceDeps["transportFor"];
 	/** Dev mode (`NEO_MOCK_BOX=1`): one mock box whose agent runs as a child process with this entry, no ssh. */
-	mock?: { entry: string; stackProjects?: string };
+	mock?: { entry: string; stackProjects?: string; offline?: boolean };
 	/** Waits and timers (tests). */
 	timing?: import("./boxes/service.js").BoxServiceDeps["timing"];
 	/** The update of a box to this server's release (tests): another source of the signed build, shorter waits. */

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmod, mkdtemp, open, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { oneLineHas } from "@neo/shared";
 import { type RemoteConn, RemoteError, type RemoteHostKey } from "./types.js";
 
 // The ssh and rsync command lines of other servers (B6). One function builds each; nothing else in neo starts ssh for this.
@@ -286,9 +287,39 @@ const SSH_LOGIN_REFUSED = /^(?:\S+: )?Permission denied \(([a-z][a-z,-]*)\)/im;
 /** Strips everything but printable ASCII (a server's text is data, not terminal output). */
 const printable = (text: string): string => text.replace(/[^\x20-\x7e]/g, "?");
 
-/** One rsync complaint: `rsync: [sender] opendir "/x" failed: Permission denied (13)` (the part after `rsync: [side] `). */
-const RSYNC_COMPLAINT =
-	/^rsync: (?:\[\w+\] )?([^"]*"([^"]+)".*?([A-Za-z][^:()]* \(\d+\)))$/;
+/**
+ * One rsync complaint: `rsync: [sender] opendir "/x" failed: Permission denied (13)`. `what` is the part after `rsync: [side] `,
+ * `path` its first quoted words, `reason` the words and number at its end, after the path and the last `:`, `(` or `)`. Plain
+ * string work, not a pattern: the server chooses these lines, and a pattern takes quadratic time on a long one.
+ */
+function rsyncComplaint(
+	line: string,
+): { what: string; path: string; reason: string } | undefined {
+	if (!line.startsWith("rsync: ")) return;
+	const what = line.slice("rsync: ".length).replace(/^\[\w+\] /, "");
+	const open = what.indexOf('"');
+	const close = what.indexOf('"', open + 1);
+	if (open < 0 || close <= open + 1) return;
+	const paren = what.lastIndexOf("(");
+	if (what[paren - 1] !== " " || !what.endsWith(")")) return;
+	if (!/^\d+$/.test(what.slice(paren + 1, -1))) return;
+	const words = what.slice(0, paren - 1);
+	const from =
+		1 +
+		Math.max(
+			close,
+			words.lastIndexOf(":"),
+			words.lastIndexOf("("),
+			words.lastIndexOf(")"),
+		);
+	const letter = words.slice(from).search(/[A-Za-z]/);
+	if (letter < 0) return;
+	return {
+		what,
+		path: what.slice(open + 1, close),
+		reason: what.slice(from + letter),
+	};
+}
 
 /** Up to three paths rsync complained about, with their reasons, as `opendir "/x" failed: Permission denied (13)`. */
 function rsyncComplaints(lines: readonly string[]): {
@@ -298,11 +329,12 @@ function rsyncComplaints(lines: readonly string[]): {
 	const seen = new Set<string>();
 	const found: { text: string; reason: string }[] = [];
 	for (const raw of lines) {
-		const match = RSYNC_COMPLAINT.exec(printable(raw).trim());
-		const [, what, path, reason] = match ?? [];
-		if (!what || !path || !reason || seen.has(path)) continue;
+		const complaint = rsyncComplaint(printable(raw).trim());
+		if (!complaint || seen.has(complaint.path)) continue;
+		const { what, path, reason } = complaint;
 		seen.add(path);
-		found.push({ text: what.replace(path, path.slice(0, 200)), reason });
+		// a function: as a string, a `$&` of a path would be read as a pattern
+		found.push({ text: what.replace(path, () => path.slice(0, 200)), reason });
 		if (found.length === 3) break;
 	}
 	return found;
@@ -399,10 +431,12 @@ export function describeRsyncFailure(
 /** What ssh printed when it could not run the command, as a failure of one kind. `stderr` is cut to its first lines. */
 export function classifySshFailure(stderr: string): RemoteError {
 	const text = stderr.replace(/[^\x20-\x7e\n]/g, "?").trim();
+	// no `.*` and no two open-ended parts around one mark: the other side chooses these lines, see `oneLineHas`
 	if (
-		/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed|host key for .* has changed/i.test(
+		/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i.test(
 			text,
-		)
+		) ||
+		oneLineHas(text, ["host key for "], " has changed")
 	)
 		return new RemoteError("host-key-changed", "its host key changed");
 	// Only ssh's own refusal of the login: a line that starts with `Permission denied (publickey,password).` (after an optional
@@ -412,7 +446,8 @@ export function classifySshFailure(stderr: string): RemoteError {
 	const first = text.split("\n").find((l) => l.trim() !== "") ?? "";
 	const cleaned = first
 		.replace(/^ssh: /, "")
-		.replace(/^[^ ]+@[^ ]+: /, "")
+		// `user@host: `; the part before the first `@` holds no other, so there is one place to split
+		.replace(/^[^ ][^ @]*@[^ ]+: /, "")
 		.slice(0, 200);
 	if (
 		/Connection (refused|timed out|reset|closed)|timed out|No route|Could not resolve|Name or service not known|Network is unreachable|Host is down|kex_exchange|banner exchange/i.test(

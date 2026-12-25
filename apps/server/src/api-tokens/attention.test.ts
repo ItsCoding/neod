@@ -46,7 +46,7 @@ describe("tokenAttention", () => {
 			id: expect.stringMatching(/^api-token-expiring:/),
 			level: "warn",
 			title: `API token laptop expires on ${new Date(expiry).toLocaleDateString("sv-SE")}`,
-			href: "/settings/api-tokens",
+			href: "/settings/keys#api-tokens",
 		});
 	});
 
@@ -84,7 +84,7 @@ describe("tokenAttention", () => {
 		expect(items[0]).toMatchObject({
 			id: `api-token-expired:${id}`,
 			title: "API token laptop has expired",
-			href: "/settings/api-tokens",
+			href: "/settings/keys#api-tokens",
 		});
 		expect(AttentionItem.safeParse(items[0]).success).toBe(true);
 	});

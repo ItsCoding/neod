@@ -5,6 +5,7 @@ import type {
 	BoxId,
 	Container,
 	DiskBus,
+	DiskCounters,
 	ExportFormat,
 	FailedUnit,
 	GuestExecRequest,
@@ -157,6 +158,8 @@ export interface ActivityDriver {
 	nfsTables(): Promise<NfsTables>;
 	/** The TCP sockets of the host's network; `nas`: the addresses whose NFS service counts as the NAS. */
 	tcpSockets(nas: readonly string[]): Promise<TcpSockets>;
+	/** The read and write counters of the drives and cgroups since the start of the host, for the counting of disk use. */
+	diskCounters(): Promise<DiskCounters>;
 }
 
 // ---- hardware metrics (the Hardware tab of the Activity app) ----
@@ -487,6 +490,22 @@ export interface TerminalDriver {
 	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.
 	 */
 	openSftp?(target: string): Promise<RemoteProcess>;
+	/**
+	 * Runs one of neod's own fixed sh scripts on a saved server (the "Claude Code" switch of its details), with pipes, over the
+	 * same ssh and sign-in rules as its sessions. Only a saved server: `runScript` keeps refusing them, so nothing else that
+	 * works on machines reaches one. `signedIn`: a saved password is not yet accepted; a time limit counts from then.
+	 */
+	spawnServerScript?(
+		options: ServerScriptOptions,
+	): Promise<RemoteProcess & { signedIn?: Promise<void> }>;
+}
+
+export interface ServerScriptOptions {
+	/** `srv-...`. */
+	target: string;
+	script: string;
+	/** The words after `neo-script` (`$1`, `$2`, ...). */
+	args?: string[];
 }
 
 /** What a login with a saved password of one of these calls came to; see `ServerAuthReport`. */
@@ -1598,6 +1617,12 @@ export interface DockerDriver {
 	containers(filter?: {
 		project?: string;
 		all?: boolean;
+		/**
+		 * For a list that is only shown: one container that cannot be inspected then comes with what `docker ps` knows of it
+		 * (no mounts, privileges, ports or networks) instead of failing the whole list. Never for a decision about volumes,
+		 * folders or privileges.
+		 */
+		partial?: boolean;
 	}): Promise<ContainerRecord[]>;
 	container(id: string): Promise<ContainerRecord | null>;
 	containerAction(

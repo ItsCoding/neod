@@ -525,8 +525,10 @@ decisions, or when that list cannot be read, neod takes nothing until you have l
 
 ## After a restore of neod
 
-A restore brings an older database back. The conversations on the NAS or on neod's disk lived on since then, so neod does
-not replace them. The same holds for both places:
+A restore brings an older database back. It also signs everybody out and ends all API tokens, those of your computers
+among them ([Signing in after a restore](backups-disaster-recovery.md#signing-in-after-a-restore)): **add each computer
+again** under Computers. The conversations on the NAS or on neod's disk lived on since then, so neod does not replace
+them. The same holds for both places:
 
 - **Only what is missing is put back.** A file that is there is never written over; where it holds more than the older
   database counts, the newer messages count again.

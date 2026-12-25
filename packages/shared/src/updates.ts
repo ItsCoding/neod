@@ -225,6 +225,19 @@ export const AptKernelUpdate = z.object({
 });
 export type AptKernelUpdate = z.infer<typeof AptKernelUpdate>;
 
+/**
+ * A newer kernel of Debian's main archive (a point release) than the installed meta package's. neod names it and never
+ * installs it, and it is no security update. `security`: the security archive has a newer one than the installed one,
+ * underneath, so the installed kernel lacks security fixes.
+ */
+export const AptManualKernel = z.object({
+	meta: z.string().max(120),
+	from: z.string().max(120),
+	to: z.string().max(120),
+	security: z.boolean().optional(),
+});
+export type AptManualKernel = z.infer<typeof AptManualKernel>;
+
 const KERNEL_PKG = "([a-z0-9][a-z0-9+.-]{0,119})";
 const KERNEL_VERSION = "([A-Za-z0-9][A-Za-z0-9.+~:-]{0,99})";
 const KERNEL_WAITING = new RegExp(
@@ -236,11 +249,15 @@ const KERNEL_INSTALLED = new RegExp(
 const KERNEL_HELD = new RegExp(
 	`^neo-kernel-held: ${KERNEL_PKG} ([A-Za-z0-9 ,.;:()/+~_'-]{1,400})$`,
 );
+const KERNEL_MANUAL = new RegExp(
+	`^neo-kernel-manual: ${KERNEL_PKG} ${KERNEL_VERSION} ${KERNEL_VERSION}( security)?$`,
+);
 
 export interface KernelLines {
 	waiting: AptKernelUpdate[];
 	installed: { meta: string; to: string; image: string }[];
 	held: { meta: string; reason: string }[];
+	manual: AptManualKernel[];
 }
 
 /**
@@ -248,7 +265,12 @@ export interface KernelLines {
  * count, the first one per meta package.
  */
 export function parseKernelLines(text: string): KernelLines {
-	const out: KernelLines = { waiting: [], installed: [], held: [] };
+	const out: KernelLines = {
+		waiting: [],
+		installed: [],
+		held: [],
+		manual: [],
+	};
 	for (const raw of text.split("\n", 20_000)) {
 		const line = raw.trimEnd();
 		const waiting = KERNEL_WAITING.exec(line);
@@ -273,6 +295,18 @@ export function parseKernelLines(text: string): KernelLines {
 			const [, meta = "", reason = ""] = held;
 			if (out.held.length < 8 && !out.held.some((k) => k.meta === meta))
 				out.held.push({ meta, reason });
+			continue;
+		}
+		const manual = KERNEL_MANUAL.exec(line);
+		if (manual) {
+			const [, meta = "", from = "", to = "", fixes] = manual;
+			if (out.manual.length < 8 && !out.manual.some((k) => k.meta === meta))
+				out.manual.push({
+					meta,
+					from,
+					to,
+					...(fixes ? { security: true } : {}),
+				});
 		}
 	}
 	for (const kernel of out.waiting)
@@ -293,8 +327,8 @@ export function kernelFlavour(release: string): string | null {
 }
 
 /**
- * Whether Debian kernel release `a` has a newer version than `b` (false when either is of another shape). The flavour does not
- * count: the boot menu starts the highest version, whatever it is called.
+ * Whether the boot menu puts Debian kernel release `a` before `b` (false when either is of another shape): the higher version,
+ * whatever the flavour; of two equal versions the later flavour name (cloud and rt before the plain one, as `sort -V` has it).
  */
 export function isNewerKernel(a: string, b: string): boolean {
 	const [ma, mb] = [KERNEL_RELEASE.exec(a), KERNEL_RELEASE.exec(b)];
@@ -305,7 +339,43 @@ export function isNewerKernel(a: string, b: string): boolean {
 		const diff = (x[i] ?? -1) - (y[i] ?? -1);
 		if (diff !== 0) return diff > 0;
 	}
-	return false;
+	return (ma[2] ?? "") > (mb[2] ?? "");
+}
+
+// ---- a kernel that holds automatic reboots ----
+
+export const KernelHold = z.object({
+	/**
+	 * Why the host must not reboot by itself. `not-used`: a newer kernel was there before the last start and does not run;
+	 * `incomplete`: the newer kernel has no initramfs; `unreadable`: `/boot` cannot be listed.
+	 */
+	why: z.enum(["not-used", "incomplete", "unreadable"]),
+	running: z.string().max(120),
+	/** The newer kernel (null when `/boot` cannot be listed). */
+	newest: z.string().max(120).nullable(),
+});
+export type KernelHold = z.infer<typeof KernelHold>;
+
+/** What the owner reads wherever the hold shows. None of it asks for a reboot. */
+export function kernelHoldText(hold: KernelHold): {
+	title: string;
+	detail: string;
+} {
+	const { why, running, newest } = hold;
+	if (why === "unreadable")
+		return {
+			title: "Automatic reboots are off: /boot cannot be read",
+			detail: `neod cannot list /boot, so it cannot tell which kernel the next start would use, and auto-update does not reboot this host. A stock Debian allows it: sudo chmod 755 /boot. Where /boot is a FAT partition, that changes nothing: set umask=0022 for it in /etc/fstab and mount it again.`,
+		};
+	if (why === "incomplete")
+		return {
+			title: `Do not reboot: kernel ${newest} has no initramfs`,
+			detail: `This computer would not start with kernel ${newest}; it runs ${running} now. Do not reboot. First run sudo dpkg --configure -a, then, if the initramfs is still missing, sudo dpkg-reconfigure linux-image-${newest}.`,
+		};
+	return {
+		title: "The old kernel is still running",
+		detail: `This computer runs kernel ${running}. The newer ${newest} is installed, but the last start did not use it, so auto-update does not reboot this host. Stay on this kernel until a newer one arrives, or try the newer one only when you can reach the boot menu.`,
+	};
 }
 
 // ---- the check ----
@@ -334,8 +404,52 @@ export const AptCheckResult = z.object({
 	downloadBytes: z.number().int().nonnegative().nullable(),
 	/** Debian security kernels that wait (they need a new package, so `upgrade` only keeps them back). */
 	kernels: z.array(AptKernelUpdate).max(8).optional(),
+	/** Newer kernels of Debian's main archive that neod leaves to the owner. */
+	manualKernels: z.array(AptManualKernel).max(8).optional(),
 });
 export type AptCheckResult = z.infer<typeof AptCheckResult>;
+
+/** The plain words for them, wherever the updates are counted. */
+export const SECURITY_KERNEL_WAITS = "a security kernel waits";
+export const SECURITY_KERNEL_HELD = "a security kernel is held";
+/** How one that is not held gets in. It states the conditions: whether they are met here is auto-update's setting. */
+export const SECURITY_KERNEL_HOW =
+	"Auto-update installs a security kernel only when the host is set to update by itself and may reboot; otherwise sudo apt upgrade installs it, and it runs after the next reboot.";
+
+/**
+ * The kernels that wait beside the listed packages. One that Debian ships under the same name (an image updated in place) is
+ * among the packages, which `upgrade` installs, and counts there.
+ */
+export function kernelsBeside(
+	packages: readonly { name: string }[],
+	kernels: readonly AptKernelUpdate[] = [],
+): AptKernelUpdate[] {
+	const names = new Set(packages.map((p) => p.name));
+	return kernels.filter((k) => !names.has(k.meta));
+}
+
+/**
+ * What to say of the security kernel in one line, or null. A held one is told with the root script's own sentence, and
+ * nothing is promised for it.
+ */
+export function securityKernelNote(
+	packages: readonly { name: string }[],
+	kernels: readonly AptKernelUpdate[] = [],
+): string | null {
+	const held = kernels.find((k) => k.held !== null)?.held;
+	if (held) return `${SECURITY_KERNEL_HELD}: ${held}`;
+	return kernelsBeside(packages, kernels).length > 0
+		? SECURITY_KERNEL_WAITS
+		: null;
+}
+
+/** What to say of newer kernels of the main archive, or null. */
+export function newerKernelNote(
+	manual: readonly AptManualKernel[] = [],
+): string | null {
+	if (manual.length === 0) return null;
+	return `a newer kernel${manual.some((k) => k.security) ? " with security fixes" : ""} waits: sudo apt upgrade`;
+}
 
 // ---- runs (history) ----
 
@@ -393,6 +507,8 @@ export const AptStatusView = z.object({
 		required: z.boolean(),
 		packages: z.array(z.string().max(120)).max(100),
 	}),
+	/** Set while a reboot would be wrong or cannot be judged: then nothing asks for one. */
+	kernelHold: KernelHold.nullable().optional(),
 	securityUpdates: z.object({
 		/** Automatic upgrades are on in the effective apt configuration (whoever turned them on). */
 		enabled: z.boolean(),
@@ -423,6 +539,8 @@ export const AptRunInput = z.strictObject({ id: z.string().min(1).max(40) });
 export const RebootImpact = z.object({
 	machines: z.array(z.string().max(100)).max(200),
 	containers: z.number().int().nonnegative(),
+	/** Lines the dialog adds (a preboot host: "After the reboot the system waits for the password ..."). Absent: none. */
+	notes: z.array(z.string().max(300)).max(5).optional(),
 });
 export type RebootImpact = z.infer<typeof RebootImpact>;
 

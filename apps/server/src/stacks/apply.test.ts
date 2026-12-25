@@ -220,6 +220,24 @@ describe("applyStack without a database or a vault", () => {
 		expect(logged.join("\n")).toContain("A missing image is not built.");
 	});
 
+	test("an `up` whose look at the build fails builds nothing, and says Docker's own error first", async () => {
+		await applyStack(sharedCode(), envOf());
+		host.docker.compose.closedBuildInput = async () => {
+			throw new Error("setpriv did not run");
+		};
+		const started: unknown[] = [];
+		host.docker.compose.up = async (_p, o) => {
+			started.push(o);
+			throw new Error("port is already allocated");
+		};
+		await expect(
+			applyStack(inputOf({ action: "up" }), envOf()),
+		).rejects.toThrow(
+			/^port is already allocated \(A missing image was not built: neod could not look at what a build would read\.\)$/,
+		);
+		expect(started).toEqual([expect.objectContaining({ noBuild: true })]);
+	});
+
 	test("an `up` with the limit off says so in its log", async () => {
 		await applyStack(inputOf(), envOf());
 		host.docker.wall = async () => ({ on: false, why: "off" });

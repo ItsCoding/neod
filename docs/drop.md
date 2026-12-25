@@ -29,7 +29,7 @@ Your own items stay until you delete them. Guest items go away after 7 days unle
 and the Links tab says "Publish a Drop hostname first".
 
 To publish: open Drop > Settings > Public hostname and choose a name. The default is `drop`, which makes `drop.<your base domain>`
-through the Cloudflare tunnel. You need the base domain (Settings > Network) and the Cloudflare tunnel set up first. neod asks for
+through the Cloudflare tunnel. You need the base domain (Settings > Names & DNS) and the Cloudflare tunnel set up first. neod asks for
 your password again if you signed in a while ago, and shows a warning that the name is public. There is **no Cloudflare Access
 login** on this name: anyone on the internet can reach it. Only the links you make lead anywhere. Each has a long secret address,
 and the panel and the rest of neod stay behind their own login. The panel's own names and cookies are never served on this name.
@@ -45,11 +45,13 @@ On an iPhone the share menu cannot send to a web app, so Drop uses a Shortcut na
 ChromeOS, where neod is installed as an app, neod appears in the share menu by itself.
 
 1. Open Drop > Settings > iPhone Shortcut and make an **upload-only token**. It is shown once. Its lifetime is 1 year unless you
-   pick another. (It is a token of the kind `drop-upload`: it is listed here and not in Settings > API tokens.)
+   pick another. (It is a token of the kind `drop-upload`: it is listed here and not in Settings > Keys & tokens.)
 2. The page shows the steps to build the Shortcut: receive any input from the Share Sheet, "Get Contents of URL", method POST,
    request body Form, header `Authorization: Bearer <token>`, and a form field `file`, `text` or `url`.
 3. The address is `https://<the panel's name>/api/drop/inbox`, on the LAN or over Tailscale. It is **not** served through the
    public tunnel, so the Shortcut works only on your own network or over Tailscale.
+
+**A restore of neod ends this token** (as every API token): make a new one in Drop > Settings and put it into the Shortcut.
 
 The token can only add things to Drop. It cannot read the history, use MCP or do anything else. Revoke it in Drop > Settings when the
 phone is lost. One request carries at most 2,000,000,000 bytes and 50 files.

@@ -1,15 +1,41 @@
 # shellcheck shell=bash disable=SC2034
-# Stage 63: drives (Disk > Drives). Mounts a small tmpfs on /media/neo (install/units/media-neo.mount: root 0755, nosuid, nodev,
+# Stage 63: drives (Disk > Drives). First, on a panel and on a second box, smartmontools, which reads the health of a drive; the
+# rest is for the panel only. It mounts a small tmpfs on /media/neo (install/units/media-neo.mount: root 0755, nosuid, nodev,
 # noexec), the folder neo-helper mounts removable drives below (one folder per drive, made and removed by the helper). A tmpfs, so
 # that the folders, which are named after the drives' labels, never reach the root disk and none outlives a reboot. Then it makes
 # sure the programs that change a drive are there:
 #   mkfs.ext4 (e2fsprogs) and sfdisk (fdisk)  to make an ext4 file system and a partition table (a Debian 13 has both, a minimal
 #                                              image or a container may not)
 #   mkfs.exfat (exfatprogs), mkfs.vfat (dosfstools)  to format a drive for other computers
-# All four are OPTIONAL parts: when one cannot be installed (no network, a mirror that is down) this stage logs it and goes on, and
+#   nvme (nvme-cli)                            the format of an old NVMe system disk after a system move; without it the erase uses
+#                                              discards and zeros only
+#   efibootmgr                                 deletes the "neod old disk" firmware entry after that erase; only on a host that boots
+#                                              by UEFI (there is no /sys/firmware/efi on a BIOS host, where there is no entry to delete)
+# All of them are OPTIONAL parts: when one cannot be installed (no network, a mirror that is down) this stage logs it and goes on, and
 # Disk > Drives offers only what is there (the helper refuses a format or a partition whose program is missing, and says which
 # package gives it). Nothing here mounts or formats anything: the helper does that when the owner asks (a format and a partition
 # always with the sign-in confirmation).
+
+# smartmontools: `drive.health` of neo-helper runs /usr/sbin/smartctl. Optional like the tools below: when it cannot be installed
+# this logs it and goes on, and Disk > Drives says that the tool is missing. Installing it starts Debian's smartd, which watches
+# every drive and mails root: neod switches that service off where neod brought the package. A smartmontools that was there before
+# is not touched.
+if [ ! -x /usr/sbin/smartctl ]; then
+	smart_unit_state="$(systemctl show -p LoadState --value smartmontools.service 2>/dev/null || true)"
+	log "installing smartmontools (optional: Disk > Drives reads the health of the drives with it)"
+	DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+	if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends smartmontools >/dev/null 2>&1; then
+		log "drives: smartmontools could not be installed; Disk > Drives shows no drive health until it is (run the installer again)"
+	fi
+	if [ "$smart_unit_state" != loaded ] &&
+		[ "$(systemctl show -p LoadState --value smartmontools.service 2>/dev/null || true)" = loaded ]; then
+		systemctl disable --now smartmontools.service >/dev/null 2>&1 ||
+			log "drives: smartd could not be switched off (systemctl disable --now smartmontools.service)"
+	fi
+fi
+if neo_is_worker; then
+	return 0
+fi
 
 NEO_MEDIA_ROOT=/media/neo
 drives_changed=0
@@ -59,15 +85,19 @@ else
 fi
 
 # "<program> <package>": the program is looked for in the places the helper runs them from (/usr/sbin first).
+drives_tools=("mkfs.ext4 e2fsprogs" "sfdisk fdisk" "mkfs.exfat exfatprogs" "mkfs.vfat dosfstools" "nvme nvme-cli")
+if [ -d /sys/firmware/efi ]; then
+	drives_tools+=("efibootmgr efibootmgr")
+fi
 drives_missing=()
-for drives_tool in "mkfs.ext4 e2fsprogs" "sfdisk fdisk" "mkfs.exfat exfatprogs" "mkfs.vfat dosfstools"; do
+for drives_tool in "${drives_tools[@]}"; do
 	read -r drives_bin drives_pkg <<<"$drives_tool"
 	if [ ! -x "/usr/sbin/$drives_bin" ] && ! command -v "$drives_bin" >/dev/null 2>&1; then
 		drives_missing+=("$drives_pkg")
 	fi
 done
 if [ "${#drives_missing[@]}" -gt 0 ]; then
-	log "installing ${drives_missing[*]} (optional: Disk > Drives needs them to partition and format)"
+	log "installing ${drives_missing[*]} (optional: Disk > Drives needs them to partition, format and erase an old system disk)"
 	drives_updated=0
 	for drives_pkg in "${drives_missing[@]}"; do
 		if [ "$drives_updated" -eq 0 ]; then

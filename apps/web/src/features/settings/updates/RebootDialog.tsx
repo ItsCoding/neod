@@ -1,3 +1,4 @@
+import { kernelHoldText } from "@neo/shared";
 import { useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -7,7 +8,7 @@ import { Field, Input } from "@/components/ui/fields";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/features/settings/format";
 import { trpcClient } from "@/lib/trpc";
-import { useRebootImpact } from "./queries";
+import { useAptStatus, useRebootImpact } from "./queries";
 
 const reloadPage = () => window.location.reload();
 
@@ -91,6 +92,10 @@ export function RebootOverlay({
 export function RebootDialog({ onClose }: { onClose: () => void }) {
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const impact = useRebootImpact(true).data;
+	// what is in /boot decides what the question says: the button waits until it is known
+	const status = useAptStatus();
+	const hold = status.data?.kernelHold ?? null;
+	const incomplete = hold?.why === "incomplete";
 	const [typed, setTyped] = useState("");
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -118,7 +123,11 @@ export function RebootDialog({ onClose }: { onClose: () => void }) {
 		<Dialog
 			open
 			onOpenChange={(open) => !open && !busy && onClose()}
-			title="Reboot the host?"
+			title={
+				incomplete
+					? `Reboot although kernel ${hold.newest} would not start?`
+					: "Reboot the host?"
+			}
 			subtitle="neod is unreachable until it is back, usually a few minutes."
 			icon="alert-triangle"
 			tone="bad"
@@ -133,7 +142,7 @@ export function RebootDialog({ onClose }: { onClose: () => void }) {
 						solid
 						icon="power"
 						loading={busy}
-						disabled={busy || typed.trim() !== "reboot"}
+						disabled={busy || status.isPending || typed.trim() !== "reboot"}
 						onClick={() => void reboot()}
 					>
 						Reboot now
@@ -142,6 +151,14 @@ export function RebootDialog({ onClose }: { onClose: () => void }) {
 			}
 		>
 			<div className="stack-16">
+				{hold ? (
+					<Banner
+						kind={incomplete ? "error" : "warn"}
+						title={kernelHoldText(hold).title}
+					>
+						{kernelHoldText(hold).detail}
+					</Banner>
+				) : null}
 				<ul className="upd-list">
 					<li>
 						{machines.length > 0
@@ -158,6 +175,9 @@ export function RebootDialog({ onClose }: { onClose: () => void }) {
 						themselves; the others stay off until you start them.
 					</li>
 					<li>Terminal sessions are closed.</li>
+					{(impact?.notes ?? []).map((note) => (
+						<li key={note}>{note}.</li>
+					))}
 				</ul>
 				<Field label="Type reboot to confirm" htmlFor="upd-reboot-confirm">
 					<Input

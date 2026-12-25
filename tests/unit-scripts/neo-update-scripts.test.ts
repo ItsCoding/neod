@@ -415,6 +415,214 @@ describe("run.sh", () => {
 		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
 	});
 
+	describe("the unlock environment of an encrypted host", () => {
+		/** An encrypted host: preboot.conf exists, and a stand-in for neo-preboot that records its arguments. */
+		const encryptedHost = (rc = 0) => {
+			writeFileSync(p("preboot.conf"), '{ "version": 1 }\n');
+			writeFileSync(
+				p("neo-preboot"),
+				`#!/bin/bash\necho "neo-preboot $*" >> '${p("calls")}'\nexit ${rc}\n`,
+			);
+			chmodSync(p("neo-preboot"), 0o755);
+		};
+		const paths = () => ({
+			NEO_UPDATE_PREBOOT_CONF: p("preboot.conf"),
+			NEO_UPDATE_PREBOOT_BIN: p("neo-preboot"),
+		});
+
+		test("is rebuilt once neod answers with the new version, so the images carry the new preboot program", () => {
+			oldHost();
+			encryptedHost();
+			staged(switchTo());
+			answers();
+			const r = sh("run.sh", [RUN], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(calls()).toContain("neo-preboot refresh --now");
+			expect(status().state).toBe("succeeded");
+			expect(r.stdout).toContain("unlock environment");
+		});
+
+		test("a rebuild that fails does not fail the update", () => {
+			oldHost();
+			encryptedHost(1);
+			staged(switchTo());
+			answers();
+			const r = sh("run.sh", [RUN], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(status().state).toBe("succeeded");
+			expect(r.stdout).toContain("could not be rebuilt");
+		});
+
+		/** The stand-in's calls, without their times of day: the hold first, then the build. */
+		const preboot = () => calls().filter((c) => c.startsWith("neo-preboot"));
+		const HOLD = `neo-preboot build-failed neod was rolled back to ${OLD}: the initramfs images are being built again`;
+
+		// the installer of the undone release can have had apt build an image: it carries that release's node and unlock program
+		test("is built again, with the release that runs again, after an update that was undone", () => {
+			oldHost();
+			encryptedHost();
+			staged(switchTo());
+			answers("9.9.9");
+			sh("run.sh", [RUN], paths());
+			expect(status().state).toBe("rolled-back");
+			expect(preboot()).toEqual([HOLD, "neo-preboot refresh --now"]);
+		});
+
+		// review m10: such a release cannot rebuild the unlock environment and its panel does not know the host is encrypted
+		const beforePreboot = () =>
+			rmSync(p(`opt/releases/${OLD}/app/dist/preboot/main.js`));
+
+		test("a rollback by hand to a release from before preboot encryption is refused, and nothing is touched", () => {
+			releases();
+			beforePreboot();
+			encryptedHost();
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(3);
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+			expect(preboot()).toEqual([]);
+			expect(calls()).not.toContain("systemctl stop neo.service");
+			expect(status().message).toContain("before preboot encryption");
+		});
+
+		test("the undo of an update goes back to it all the same, and says what that means", () => {
+			releases();
+			beforePreboot();
+			encryptedHost();
+			writeFileSync(p("neo-answers"), "");
+			const r = sh("rollback.sh", [RUN, OLD, "no-db", "--auto"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+			expect(r.stdout).toContain("cannot be rebuilt");
+		});
+
+		test("a plain host rolls back to it as before", () => {
+			releases();
+			beforePreboot();
+			writeFileSync(p("neo-answers"), "");
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+		});
+
+		test("a rollback holds the reboot back and rebuilds the images", () => {
+			releases();
+			encryptedHost();
+			writeFileSync(p("neo-answers"), "");
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(preboot()).toEqual([HOLD, "neo-preboot refresh --now"]);
+			expect(status().state).toBe("succeeded");
+		});
+
+		// review of the merge fix, n2: recover.sh finds a switched release and calls the run done, so a hold recorded after the switch is lost with the power
+		test("the hold is recorded before the release is switched", () => {
+			releases();
+			encryptedHost();
+			writeFileSync(
+				p("neo-preboot"),
+				`#!/bin/bash\n[ "$1" != build-failed ] || readlink '${p("opt/current")}' >'${p("at-hold")}'\n`,
+			);
+			writeFileSync(p("neo-answers"), "");
+			sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(readFileSync(p("at-hold"), "utf8").trim()).toBe(`releases/${NEW}`);
+		});
+
+		test("a switch that fails says so and builds with the release that still runs, which ends the hold", () => {
+			releases();
+			encryptedHost();
+			writeFileSync(p("neo-answers"), "");
+			writeFileSync(
+				p("bin/mv"),
+				'#!/bin/bash\nfor a in "$@"; do case "$a" in */current.new) exit 1 ;; esac; done\nexec /bin/mv "$@"\n',
+			);
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(4);
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+			expect(preboot()).toEqual([HOLD, "neo-preboot refresh --now"]);
+			expect(calls()).toContain("systemctl start neo.service");
+			expect(status()).toMatchObject({ state: "failed" });
+		});
+
+		// review of n1 to n7, m7: the database is put back before the switch, so "nothing changed" is not what happened
+		const switchFails = () =>
+			writeFileSync(
+				p("bin/mv"),
+				'#!/bin/bash\nfor a in "$@"; do case "$a" in */current.new) exit 1 ;; esac; done\nexec /bin/mv "$@"\n',
+				{ mode: 0o755 },
+			);
+
+		test.each([
+			["with a copy of the newer database", true],
+			["without one (started from the shell)", false],
+		])(
+			"a switch that fails after the database was put back says so, %s",
+			(_name, saved) => {
+				releases();
+				writeFileSync(p("state/neo.db"), "new data");
+				const copy = p(`state/backups/pre-update-${OLD}.db`);
+				writeFileSync(copy, "old data");
+				utimesSync(copy, new Date(2020, 1, 1), new Date(2020, 1, 1));
+				if (saved)
+					writeFileSync(p(`state/backups/pre-rollback-${NEW}.db`), "new data");
+				switchFails();
+				const r = sh("rollback.sh", [RUN, OLD, "with-db"]);
+				expect(r.status, r.stderr + r.stdout).toBe(6);
+				expect(readFileSync(p("state/neo.db"), "utf8")).toBe("old data");
+				expect(status()).toMatchObject({
+					state: "failed",
+					message: expect.stringContaining(
+						`${NEW} still runs, but its database is already the copy from before the update`,
+					),
+				});
+				expect(r.stdout).toContain(
+					saved
+						? `first copy away what was saved since then: ${p(`state/backups/pre-rollback-${NEW}.db`)}`
+						: "What was saved since then is not in neod now",
+				);
+			},
+		);
+
+		test("a rollback after which neod does not answer leaves the hold and builds nothing with that release", () => {
+			releases();
+			encryptedHost();
+			const r = sh("rollback.sh", [RUN, OLD, "no-db"], paths());
+			expect(r.status).toBe(5);
+			expect(preboot()).toEqual([HOLD]);
+		});
+
+		test("a rollback at boot holds the reboot and starts the build without waiting for it", () => {
+			releases();
+			encryptedHost();
+			const r = sh("rollback.sh", [RUN, OLD, "no-db", "--boot"], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(preboot()).toEqual([HOLD]);
+			expect(calls()).toContain(
+				"systemctl start --no-block neo-preboot-refresh.service",
+			);
+		});
+
+		test("a host that is not encrypted never calls it", () => {
+			oldHost();
+			encryptedHost();
+			rmSync(p("preboot.conf"));
+			staged(switchTo());
+			answers();
+			const r = sh("run.sh", [RUN], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(calls().some((c) => c.startsWith("neo-preboot"))).toBe(false);
+		});
+
+		test("the two paths are not honoured without the test marker", () => {
+			oldHost();
+			encryptedHost();
+			staged(switchTo());
+			answers();
+			rmSync(p("test-only"));
+			const r = sh("run.sh", [RUN], paths());
+			expect(calls().some((c) => c.startsWith("neo-preboot"))).toBe(false);
+			expect(r.stdout + r.stderr).not.toContain("unlock environment");
+		});
+	});
+
 	test("neod answers once and not again 30 seconds later: undone", () => {
 		oldHost();
 		staged(switchTo());

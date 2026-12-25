@@ -320,19 +320,19 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 		await waitFor(() => stackRoutes().length === 1, "the route");
 		const id = h.service.store.byName("blog")?.id ?? "";
 		const slot = await nameId("blog");
-		const get = h.service.get.bind(h.service);
+		const known = h.service.knownServices.bind(h.service);
 		let narrowed = false;
-		h.service.get = async (name: string) => {
-			const detail = await get(name);
+		h.service.knownServices = async (name: string) => {
+			const services = await known(name);
 			if (!narrowed) {
 				narrowed = true;
 				// a desktop setAuth narrows the name while the update waits for the service list
 				await publishing.setAuth(id, slot, "neo");
 			}
-			return detail;
+			return services;
 		};
 		await editName("blog", { port: 7000 });
-		h.service.get = get;
+		h.service.knownServices = known;
 		expect(narrowed).toBe(true);
 		expect(publishing.routes.exposure(id, slot)).toMatchObject({
 			port: 7000,
@@ -1160,6 +1160,21 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 		await deployed("two");
 		await expect(addName("two", { label: "neo" })).rejects.toThrow();
 		expect(stackRoutes()).toEqual([]);
+	});
+
+	test("with a compose file that cannot be read, that is said, not that the service is missing", async () => {
+		await make("blog");
+		const { sha256 } = await h.service.composeGet("blog");
+		await h.service.composeSave({
+			name: "blog" as never,
+			text: "services: [",
+			baseSha256: sha256,
+		});
+		await expect(addName("blog")).rejects.toThrow(
+			/saved compose file of the stack cannot be read/,
+		);
+		// and what reads the stack is told, so that it does not take the empty list for the services
+		expect((await h.service.get("blog"))?.servicesUnread).toBe(true);
 	});
 
 	test("a service that does not exist or uses network_mode cannot be published", async () => {

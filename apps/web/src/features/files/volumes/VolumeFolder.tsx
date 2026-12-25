@@ -1,4 +1,8 @@
-import { VOLUME_FILES, type VolumeFilesListing } from "@neo/shared";
+import {
+	VOLUME_FILES,
+	type VolumeFilesListing,
+	type VolumeTextResult,
+} from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useToast } from "@/components/ui/toast";
@@ -16,6 +20,37 @@ const once: Retry = (run) => run();
 
 export const joinPath = (dir: string, name: string) =>
 	dir === "/" ? `/${name}` : `${dir}/${name}`;
+
+// sent alone: a call that reads a file answers when the file is read, and only a call of its own is closed by an abort
+const ALONE = { context: { skipBatch: true } };
+
+/** The address a ticket stands for. */
+const ticketHref = (ticket: string) =>
+	`${VOLUME_FILES.DOWNLOAD_PATH}?ticket=${encodeURIComponent(ticket)}`;
+
+/** The text of a file of a volume. The signal stops the container that reads it. */
+export const volumeText = (
+	volume: string,
+	path: string,
+	signal?: AbortSignal,
+): Promise<VolumeTextResult> =>
+	trpcClient.docker.volumes.files.openText.mutate(
+		{ volume, path },
+		{ ...ALONE, ...(signal ? { signal } : {}) },
+	);
+
+/** A link that shows a picture, a video, a sound or a PDF of a volume. The signal stops the check behind it. */
+export const volumeLink = async (
+	volume: string,
+	path: string,
+	signal?: AbortSignal,
+) => {
+	const prepared = await trpcClient.docker.volumes.files.prepareDownload.mutate(
+		{ volume, path, show: true },
+		{ ...ALONE, ...(signal ? { signal } : {}) },
+	);
+	return ticketHref(prepared.ticket);
+};
 
 export function useVolumeListing(
 	volume: string,
@@ -52,9 +87,7 @@ export function useVolumeDownload(volume: string, retry: Retry = once) {
 					path,
 				}),
 			);
-			startDownload(
-				`${VOLUME_FILES.DOWNLOAD_PATH}?ticket=${encodeURIComponent(prepared.ticket)}`,
-			);
+			startDownload(ticketHref(prepared.ticket));
 		} catch (error) {
 			toast.error("Could not download that", error);
 		} finally {

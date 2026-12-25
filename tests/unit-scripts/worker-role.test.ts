@@ -131,7 +131,7 @@ describe("the stages a worker runs", () => {
 				).status === 0,
 		);
 
-	test("a worker runs 10, 20, 30, 40, 59, 62, 65, 66, 67, 69, 70, 72 and 78", () => {
+	test("a worker runs 10, 20, 30, 40, 59, 62, 63, 65, 66, 67, 69, 70, 72 and 78", () => {
 		expect(runs("worker").map((s) => s.slice(0, 2))).toEqual([
 			"10",
 			"20",
@@ -139,6 +139,7 @@ describe("the stages a worker runs", () => {
 			"40",
 			"59",
 			"62",
+			"63",
 			"65",
 			"66",
 			"67",
@@ -155,7 +156,7 @@ describe("the stages a worker runs", () => {
 
 	test("stage 59 exists, and no stage of the panel is in the worker list by accident", () => {
 		expect(stages).toContain("59-agent.sh");
-		for (const s of ["50", "55", "58", "60", "61", "63", "64", "68", "71"])
+		for (const s of ["50", "55", "58", "60", "61", "64", "68", "71"])
 			expect(runs("worker").map((n) => n.slice(0, 2))).not.toContain(s);
 		for (const n of ["73", "74", "75", "76", "77", "79", "89", "90"])
 			expect(runs("worker").map((x) => x.slice(0, 2))).not.toContain(n);
@@ -229,6 +230,7 @@ describe("install.sh with the role", () => {
 			"40",
 			"59",
 			"62",
+			"63",
 			"65",
 			"66",
 			"67",

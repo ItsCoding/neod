@@ -18,6 +18,7 @@ import { devicesRouter } from "./devices.js";
 import { diskRouter } from "./disk.js";
 import { dockerRouter } from "./docker.js";
 import { dropRouter } from "./drop.js";
+import { encryptionRouter } from "./encryption.js";
 import { featuresRouter } from "./features.js";
 import { filesRouter } from "./files.js";
 import { healthRouter } from "./health.js";
@@ -105,6 +106,7 @@ export const appRouter = router({
 	sshServers: sshServersRouter,
 	stacks: stacksRouter,
 	statelock: statelockRouter,
+	encryption: encryptionRouter,
 	storage: storageRouter,
 	terminal: terminalRouter,
 	totp: totpRouter,

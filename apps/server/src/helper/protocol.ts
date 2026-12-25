@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Server, Socket } from "node:net";
 import { createServer } from "node:net";
 import {
@@ -111,6 +112,29 @@ function withoutSocketNumbers(op: HelperOp, args: unknown): unknown {
 	return { inodes: Array.isArray(inodes) ? inodes.length : "?" };
 }
 
+/**
+ * The id of a drive without a WWN holds its serial number (`disk.drives`): the journal of a `drive.*` operation gets a short
+ * hash of it instead. Only the fields named here go beside it: a refused request can carry an id under any other name.
+ */
+function withoutDriveSerial(op: HelperOp, args: unknown): unknown {
+	if (!op.startsWith("drive.")) return args;
+	const { driveId, partition, target, fs, label, table, parts, expect } =
+		(args ?? {}) as Record<string, unknown>;
+	return {
+		drive: createHash("sha256")
+			.update(String(driveId))
+			.digest("hex")
+			.slice(0, 12),
+		partition,
+		target,
+		fs,
+		label,
+		table,
+		parts,
+		expect,
+	};
+}
+
 /** The journal text of an operation's arguments: through the hook, secrets masked in every string, cut short. */
 function auditArgs(
 	deps: ProtocolDeps,
@@ -119,7 +143,10 @@ function auditArgs(
 	args: unknown,
 ): string {
 	try {
-		const bare = withoutSocketNumbers(op, withoutFirmwareBytes(op, args));
+		const bare = withoutDriveSerial(
+			op,
+			withoutSocketNumbers(op, withoutFirmwareBytes(op, args)),
+		);
 		const shown = deps.redactArgs ? deps.redactArgs(op, bare) : bare;
 		const text = JSON.stringify(shown, (_key, v: unknown) =>
 			typeof v === "string" ? redact(v) : v,

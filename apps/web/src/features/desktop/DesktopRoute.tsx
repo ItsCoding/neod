@@ -184,12 +184,13 @@ function DesktopEntry({
 			apps.some((app) => app.id === "settings")
 				? visibleSections(features)
 						.filter((section) => !section.opens)
-						.map(({ id, label, href, icon, sub }) => ({
+						.map(({ id, label, href, icon, sub, words }) => ({
 							id,
 							label,
 							href,
 							icon,
 							sub,
+							words,
 						}))
 				: [],
 		[apps, features],

@@ -45,7 +45,7 @@ take: on this server, or for a running machine of a second box on that box (and 
 "Copied the old way" and why. This happens for:
 
 - a running machine with snapshots of its own,
-- a disk that is not a qcow2 image in neod's machine storage (a raw disk, a disk on a NAS share or another path),
+- a disk in neod's machine storage that is not a qcow2 image (a raw disk),
 - a running machine with a disk that sits on a base image or keeps its data in a second file (a stopped one is not backed
   up: a copy of that file alone could not be restored),
 - a paused machine,
@@ -54,6 +54,10 @@ take: on this server, or for a running machine of a second box on that box (and 
 
 Without a repository, a backup is a plain folder on a NAS share, and the disks are always copied first. Such a backup carries
 no "Copied the old way" note: it never reads in place.
+
+A disk outside neod's machine storage (on a NAS share, on another drive or at another path) cannot be backed up either way.
+The backup is refused before anything starts and names the disk: move it into the machine storage
+(`/var/lib/libvirt/images/neo-vms/`) and point the machine at it there, or leave the disk out of the backup.
 
 ## If something goes wrong
 

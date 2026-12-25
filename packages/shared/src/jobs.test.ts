@@ -65,6 +65,8 @@ describe("job enums", () => {
 			"geoip.update",
 			"autoupdate.run",
 			"disk.scan",
+			"preboot.refresh",
+			"system-move.erase",
 			"media.scan",
 			"media.tv-version",
 			"media.tidy",

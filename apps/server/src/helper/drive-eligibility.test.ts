@@ -239,3 +239,113 @@ describe("eligibility", () => {
 		).toEqual(["lvm", "raid", "swap"]);
 	});
 });
+
+describe("eligibility: a system move and an encryption in progress", () => {
+	const kept = {
+		keptDisks: ["/dev/sdb"],
+		keptReason: "The old system disk: the way back until 2026-12-28",
+	};
+	const target = {
+		moveTargetDisks: ["/dev/sdb"],
+		moveTargetReason: "Being prepared as the new system disk",
+	};
+
+	it("the old system disk is locked with the date of the way back", () => {
+		expect(eligibility(drive(), facts(kept))).toEqual({
+			changeable: false,
+			lockedReason: "The old system disk: the way back until 2026-12-28",
+		});
+		expect(
+			eligibility(drive({ use: ["old-system"] }), facts()).lockedReason,
+		).toBe("The old system disk: the way back");
+	});
+
+	it("the new system disk is locked while it is prepared and after the way back", () => {
+		expect(eligibility(drive(), facts(target)).lockedReason).toBe(
+			"Being prepared as the new system disk",
+		);
+		expect(
+			eligibility(
+				drive(),
+				facts({
+					moveTargetDisks: ["/dev/sdb"],
+					moveTargetReason:
+						"Holds a newer copy of the system (moved 2026-12-21)",
+				}),
+			).lockedReason,
+		).toBe("Holds a newer copy of the system (moved 2026-12-21)");
+		expect(
+			eligibility(drive({ use: ["move-target"] }), facts()).changeable,
+		).toBe(false);
+	});
+
+	it("the system comes before the old-system and move-target locks", () => {
+		const both = facts({ ...kept, systemDisks: ["/dev/sdb"] });
+		expect(eligibility(drive(), both).lockedReason).toBe("Holds the system");
+		expect(
+			eligibility(drive({ use: ["system", "old-system"] }), facts())
+				.lockedReason,
+		).toBe("Holds the system");
+	});
+
+	it("the state and pool locks come before the move locks", () => {
+		expect(
+			eligibility(drive(), facts({ ...target, stateDisks: ["/dev/sdb"] }))
+				.lockedReason,
+		).toBe("Holds neod's own data");
+		expect(
+			eligibility(drive(), facts({ ...kept, poolDisks: ["/dev/sdb"] }))
+				.lockedReason,
+		).toBe("Holds the disks of the machines");
+	});
+
+	it("another disk is not touched by a kept or target disk elsewhere", () => {
+		expect(
+			eligibility(drive({ path: "/dev/sdd" }), facts({ ...kept, ...target }))
+				.changeable,
+		).toBe(true);
+	});
+
+	it("a record that cannot be read locks every internal drive, but not a stick", () => {
+		const broken = facts({ moveRecordBroken: true });
+		expect(eligibility(drive(), broken)).toEqual({
+			changeable: false,
+			lockedReason:
+				"The record of the system move cannot be read (/etc/neo/system-move.json)",
+		});
+		expect(eligibility(drive({ removable: true }), broken).changeable).toBe(
+			true,
+		);
+		expect(
+			eligibility(
+				drive(),
+				facts({ moveRecordBroken: true, systemDisks: ["/dev/sdb"] }),
+			).lockedReason,
+		).toBe("Holds the system");
+	});
+
+	it("the system disk under an in-place encryption says how far it is", () => {
+		const d = drive({ use: ["system", "encrypting"] });
+		expect(
+			eligibility(
+				d,
+				facts({ systemDisks: ["/dev/sdb"], encryptingPercent: 42 }),
+			).lockedReason,
+		).toBe("Being encrypted: 42 %");
+		expect(
+			eligibility(
+				d,
+				facts({
+					systemDisks: ["/dev/sdb"],
+					encryptingPercent: 42,
+					encryptingFailed: true,
+				}),
+			).lockedReason,
+		).toBe("Encryption stopped at 42 %");
+		// still locked when the percentage is unknown
+		expect(eligibility(d, facts({ systemDisks: ["/dev/sdb"] }))).toEqual({
+			changeable: false,
+			lockedReason: "Holds the system",
+		});
+	});
+});

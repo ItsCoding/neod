@@ -21,7 +21,7 @@ import {
 	memoryPendingSeen,
 } from "./schema.js";
 
-// Migration 0101: facts, their drawing state and the waiting rows of "Only facts". No text of a fact or of a row stands in a
+// The migration of Memory's facts: facts, their drawing state and the waiting rows of "Only facts". No text of a fact or of a row stands in a
 // column: it is sealed, or in a sealed file.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 type Journal = { entries: { idx: number; tag: string; when: number }[] };
@@ -54,13 +54,13 @@ const fresh = () => {
 	runMigrations(db);
 	return db;
 };
-/** A database as a release before 0101 left it. */
-const before0101 = () => {
+/** A database as a release without them left it. */
+const beforeFacts = () => {
 	const folder = mkdtempSync(join(tmpdir(), "neo-migration-"));
 	cleanup.push(() => rmSync(folder, { recursive: true, force: true }));
 	cpSync(drizzleDir, folder, { recursive: true });
 	const all = journal();
-	const at = all.entries.findIndex((e) => e.tag === "0101_memory_facts");
+	const at = all.entries.findIndex((e) => e.tag === "0151_memory_facts");
 	writeFileSync(
 		join(folder, "meta", "_journal.json"),
 		JSON.stringify({ ...all, entries: all.entries.slice(0, at) }),
@@ -93,13 +93,13 @@ const fact = (db: Db, id: string, projectId: string | null) =>
 		projectId,
 	);
 
-describe("migration 0101_memory_facts", () => {
+describe("the migration of Memory's facts", () => {
 	test("is in the journal after everything before it", () => {
 		const { entries } = journal();
-		const at = entries.findIndex((e) => e.tag === "0101_memory_facts");
+		const at = entries.findIndex((e) => e.tag === "0151_memory_facts");
 		expect(at).toBeGreaterThan(0);
 		const when = entries[at]?.when ?? 0;
-		expect(when).toBeGreaterThanOrEqual(1793500101000);
+		expect(when).toBeGreaterThanOrEqual(1793500151000);
 		for (const earlier of entries.slice(0, at))
 			expect(when).toBeGreaterThan(earlier.when);
 		for (const later of entries.slice(at + 1))
@@ -107,13 +107,13 @@ describe("migration 0101_memory_facts", () => {
 		expect(entries[at]?.idx).toBe(at);
 	});
 
-	test("applies on a 0100 database and twice", () => {
-		const db = before0101();
+	test("applies on a database of Memory without facts and twice", () => {
+		const db = beforeFacts();
 		expect(names(db, "memory_fact")).toEqual([]);
 		project(db, "p");
 		runMigrations(db);
 		const file = readFileSync(
-			join(drizzleDir, "0101_memory_facts.sql"),
+			join(drizzleDir, "0151_memory_facts.sql"),
 			"utf8",
 		);
 		for (const statement of file.split("--> statement-breakpoint"))

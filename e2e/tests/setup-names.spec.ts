@@ -62,7 +62,7 @@ test("setup asks for the names after the password and sets up the certificate", 
 	});
 });
 
-test("setup can be skipped: a plain-HTTP warning, and Settings > Network offers the set-up later", async ({
+test("setup can be skipped: a plain-HTTP warning, and Settings > Names & DNS offers the set-up later", async ({
 	page,
 	server,
 }) => {
@@ -84,8 +84,10 @@ test("setup can be skipped: a plain-HTTP warning, and Settings > Network offers 
 	await expect(page).toHaveURL(/\/home$/);
 
 	const reach = page.getByRole("region", { name: "Reachability" });
-	await expect(reach.getByText("Set up in Settings › Network")).toBeVisible();
-	await page.goto("/settings/network");
+	await expect(
+		reach.getByText("Set up in Settings › Names & DNS"),
+	).toBeVisible();
+	await page.goto("/settings/names");
 	await expect(
 		page.getByRole("button", { name: "Set up names and certificate" }),
 	).toBeVisible();

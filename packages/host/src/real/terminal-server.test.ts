@@ -372,7 +372,7 @@ describe("a saved server in tmux: ssh", () => {
 			],
 			[
 				"ssh: connect to host 192.168.1.50 port 22: Connection timed out",
-				/^web-02 \(192\.168\.1\.50:22\) cannot be reached: connection timed out\.$/,
+				/^web-02 \(192\.168\.1\.50:22\) cannot be reached: connection timed out\. Check that it is on and that no firewall drops the connection\.$/,
 			],
 		];
 		for (const [stderr, message] of cases) {
@@ -464,7 +464,14 @@ describe("a saved server in tmux: ssh", () => {
 			rows: 30,
 		});
 		const call = ptys[0];
-		expect(call?.args.slice(2, 5)).toEqual(["-tt", "--", "neo-dest"]);
+		// the shorter limits of an attached terminal stand before the config, so they win over it
+		expect(call?.args.slice(0, 4)).toEqual([
+			"-o",
+			"ServerAliveInterval=5",
+			"-o",
+			"ServerAliveCountMax=3",
+		]);
+		expect(call?.args.slice(6, 9)).toEqual(["-tt", "--", "neo-dest"]);
 		expect(tmuxRemote(call)).toContain(
 			"'attach-session' '-r' '-t' '=neo-abcdefghij'",
 		);

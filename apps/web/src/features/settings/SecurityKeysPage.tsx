@@ -1,77 +1,54 @@
-import { useState } from "react";
-import { Button } from "@/components/ui/button";
-import { SectionHead } from "@/components/ui/page-header";
-import { ClaudePluginCard } from "./ClaudePluginCard";
-import { DevicesCard } from "./DevicesCard";
-import { GenerateKeyDialog } from "./GenerateKeyDialog";
-import { ImportKeyDialog } from "./ImportKeyDialog";
-import { KeyTable, SSH_VAULT_UNAVAILABLE_REASON, useSshKeys } from "./KeyTable";
-import { KnownHostsCard } from "./KnownHostsCard";
-import { PasskeysCard } from "./PasskeysCard";
+import { useQuery } from "@tanstack/react-query";
+import { totpStatusQueryKey } from "@/lib/session";
+import { trpcClient } from "@/lib/trpc";
+import { DEVICES_QUERY_KEY, DevicesCard } from "./DevicesCard";
+import { EncryptionCard } from "./EncryptionCard";
+import { PASSKEYS_QUERY_KEY, PasskeysCard } from "./PasskeysCard";
 import { SettingsHead } from "./SettingsHead";
 import { TotpCard } from "./TotpCard";
 import { UnlockLogCard } from "./UnlockLogCard";
-import { VsCodeCard } from "./VsCodeCard";
+import { useScrollToHash } from "./use-scroll-to-hash";
 import "./settings.css";
 
-/** Settings > Security & keys: the two-factor card, the passkeys, the known devices, the SSH key vault and the known hosts. */
-export function SecurityKeysPage() {
-	const [dialog, setDialog] = useState<"generate" | "import">();
-	// While the vault cannot be read there is nothing to import into or generate for: both buttons wait, and say why.
-	const unavailable = useSshKeys().isError;
-	const why = unavailable ? SSH_VAULT_UNAVAILABLE_REASON : undefined;
+/**
+ * True once every card above the Encryption card has its first answer. The cards read for themselves; these only watch the same
+ * queries, so nothing is asked twice.
+ */
+function useCardsAboveSettled() {
+	const totp = useQuery({
+		queryKey: totpStatusQueryKey,
+		queryFn: () => trpcClient.totp.status.query(),
+	});
+	const passkeys = useQuery({
+		queryKey: PASSKEYS_QUERY_KEY,
+		queryFn: () => trpcClient.passkeys.list.query(),
+	});
+	const devices = useQuery({
+		queryKey: DEVICES_QUERY_KEY,
+		queryFn: () => trpcClient.devices.list.query(),
+	});
+	return !totp.isPending && !passkeys.isPending && !devices.isPending;
+}
+
+/**
+ * Settings > Sign-in security: the two-factor card, the passkeys, the known devices, the disk encryption and the unlock log. The
+ * file keeps its old name for now, so that a card another change adds above the unlock log still merges into it.
+ */
+export function SignInPage() {
+	// `/settings/sign-in#encryption` (the encryption notices) goes down to that card, again once the cards above are there.
+	const page = useScrollToHash(useCardsAboveSettled());
 	return (
-		<div className="set">
-			<SettingsHead current="security" />
+		<div className="set" ref={page}>
+			<SettingsHead current="signin" />
 			<div className="set-sections">
 				<TotpCard />
 				<PasskeysCard />
 				<DevicesCard />
-				<section>
-					<SectionHead
-						title="SSH key vault"
-						desc="Keys the Terminal uses to log in to the host and your machines. Private keys stay encrypted on this host."
-						actions={
-							<>
-								<Button
-									size="sm"
-									icon="upload"
-									disabledReason={why}
-									onClick={() => setDialog("import")}
-								>
-									Import key
-								</Button>
-								<Button
-									size="sm"
-									variant="primary"
-									icon="zap"
-									disabledReason={why}
-									onClick={() => setDialog("generate")}
-								>
-									Generate key
-								</Button>
-							</>
-						}
-					/>
-					<KeyTable />
-				</section>
-				<section>
-					<SectionHead
-						title="Known hosts"
-						desc="Host keys neod has verified. The Terminal warns you loudly if one of them ever changes."
-					/>
-					<KnownHostsCard />
-				</section>
-				<VsCodeCard />
-				<ClaudePluginCard />
+				<div id="encryption" tabIndex={-1}>
+					<EncryptionCard />
+				</div>
 				<UnlockLogCard />
 			</div>
-			{dialog === "generate" ? (
-				<GenerateKeyDialog onClose={() => setDialog(undefined)} />
-			) : null}
-			{dialog === "import" ? (
-				<ImportKeyDialog onClose={() => setDialog(undefined)} />
-			) : null}
 		</div>
 	);
 }

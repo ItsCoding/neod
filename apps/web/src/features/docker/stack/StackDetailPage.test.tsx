@@ -181,6 +181,21 @@ describe("StackDetailPage", () => {
 		expect(screen.queryByText("This name is also a Docker page")).toBeNull();
 	});
 
+	it("says why no services are listed when a folder of the stack does not answer", async () => {
+		mocks.get.mockResolvedValue({
+			...TRACKER_DETAIL,
+			services: [],
+			unanswered: "/mnt/neo/nas/media",
+		});
+		renderPage("tracker");
+		const title = await screen.findByText(
+			"A folder of this stack does not answer",
+		);
+		expect(title.closest(".banner")?.textContent).toContain(
+			"/mnt/neo/nas/media does not answer",
+		);
+	});
+
 	describe("the TV versions tab", () => {
 		const tabNames = async () => {
 			const tabs = await screen.findByRole("tablist", {

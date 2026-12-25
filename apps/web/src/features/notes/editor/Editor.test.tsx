@@ -35,6 +35,14 @@ async function mount(value?: Value) {
 }
 
 describe("the note editor", () => {
+	it("says which width the page has", async () => {
+		const view = render(<LocalNoteEditor />);
+		const text = await screen.findByRole("textbox", { name: "Note text" });
+		expect(text.getAttribute("data-width")).toBe("normal");
+		view.rerender(<LocalNoteEditor fullWidth />);
+		expect(text.getAttribute("data-width")).toBe("full");
+	});
+
 	it("renders an empty page with the fixed toolbar", async () => {
 		render(<LocalNoteEditor />);
 		const editor = await screen.findByRole("textbox", { name: "Note text" });

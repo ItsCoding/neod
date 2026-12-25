@@ -1,0 +1,1090 @@
+#!/usr/bin/env bash
+# neo-preboot: the command of the preboot disk encryption (docs/encrypted-state.md). Installed by stage 80 as /usr/local/sbin/neo-preboot.
+#
+#   neo-preboot prepare [--login NAME] [--tailscale host|off] [--ts-authkey-file FILE] [--wait-minutes N] [--check]
+#       the inputs of the unlock environment on a host that runs normally: the login user's ssh keys (each forced into the unlock menu), net.env and the
+#       IP= line from the network config, the panel certificate (neod copies it after the marker), and with --tailscale host the SEPARATE tagged
+#       Tailscale node of the unlock environment. Writes nothing to /boot and never runs update-initramfs.
+#   neo-preboot check [--image FILE] [--kernel VERSION]
+#       every /boot/initrd.img-* against install/preboot/allow-list.txt. Exit 0 only when the default kernel's image is fine.
+#   neo-preboot pin
+#       GRUB boots the newest kernel whose image passed `check`, never one that failed. No passing image: nothing changes, exit 1.
+#   neo-preboot refresh [--now]
+#       rebuilds the images when an input changed (at most once an hour unless --now), then check + pin.
+#   neo-preboot status [--json]
+#   neo-preboot inplace check|split|encrypt|cancel|finish|status|pause|resume
+#       the in-place encryption of a single-SSD host (inplace-lib.sh, docs/encrypt-in-place.md). `check` is read-only.
+#   neo-preboot ensure-packages [--offline-first]
+#       the packages and files an encrypted host needs before its first image build: dropbear-initramfs, its options, the lean image setting and
+#       the kernel hooks that pin GRUB after update-grub (install/preboot/ensure.sh: the ONE helper that stage 80, the system move's chroot of the
+#       new root and the in-place encryption all use). Needs /etc/neo/preboot.conf. Never rebuilds an image.
+#
+# The tool promises of install/tools/state-lock/common.sh hold: Linux and root only, no stray NEO_CONV_*/NEO_PREBOOT_* variables, and a secret
+# (the Tailscale auth key) is read from a file, never from argv or the environment.
+set -euo pipefail
+
+# resolve a symlink to this script (stage 80 links /usr/local/sbin/neo-preboot to the installed copy)
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+	target="$(readlink "$self")"
+	case "$target" in /*) self="$target" ;; *) self="$(dirname "$self")/$target" ;; esac
+done
+# shellcheck source=lib.sh
+# shellcheck source-path=SCRIPTDIR
+. "$(cd "$(dirname "$self")" && pwd)/lib.sh"
+# shellcheck source=inplace-lib.sh
+# shellcheck source-path=SCRIPTDIR
+. "$PB_LIB_DIR/inplace-lib.sh"
+
+ROOT="${NEO_CONV_ROOT:-}"
+ALLOW_LIST="$PB_LIB_DIR/allow-list.txt"
+UNLOCK_TLS=/etc/neo/unlock-tls
+UNLOCK_DNS=/etc/neo/unlock-dns
+CERT_MARKER=/etc/neo/unlock-cert.prepare
+NEO_ENV=/etc/neo/neo.env
+MENU_PREFIX='command="/neo-preboot/ssh-menu",no-port-forwarding,no-agent-forwarding,no-X11-forwarding'
+DIST=/opt/neo/current/app/dist
+NODE=/opt/neo/current/node/bin/node
+GRUB_DROPIN=/etc/default/grub.d/neo-preboot.cfg
+IP_CONF=/etc/initramfs-tools/conf.d/neo-preboot-ip.conf
+REFRESH_DEBOUNCE_S=3600
+# check.json's entry for a build of the unlock environment that failed (packages/shared/src/preboot.ts: UNLOCK_BUILD): not a kernel
+BUILD_ENTRY=unlock-build
+
+p() { conv_path "$1"; }
+
+usage() {
+	cat >&2 <<'USAGE'
+usage: neo-preboot prepare [--login NAME] [--tailscale host|off] [--ts-authkey-file FILE] [--wait-minutes N] [--check]
+       neo-preboot check [--image FILE] [--kernel VERSION]
+       neo-preboot pin
+       neo-preboot build-failed REASON | build-ok      (the initramfs hooks call these)
+       neo-preboot refresh [--now]
+       neo-preboot status [--json]
+       neo-preboot ensure-packages [--offline-first]
+       neo-preboot inplace check --root-part /dev/sdXN [--for split|encrypt]
+       neo-preboot inplace split|encrypt --root-part /dev/sdXN
+       neo-preboot inplace finish | cancel | status [--json] | pause | resume
+USAGE
+	exit 2
+}
+
+sha256_of() { # file -> hex
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+# a JSON string value: the characters of our own values are plain; anything else becomes `?`
+json_str() { printf '"%s"' "$(printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9._/+:@%,= -' '?' | cut -c1-120)"; }
+
+# ============================================================ prepare
+
+login_user() { # arg
+	local login="$1"
+	if [ -z "$login" ] && [ -f "$(p "$NEO_ENV")" ]; then
+		login="$(sed -n 's/^NEO_LOGIN_USER=//p' "$(p "$NEO_ENV")" | head -n 1)"
+	fi
+	[[ "$login" =~ ^[a-z_][a-z0-9_.-]*$ ]] || conv_die "no valid login user: pass --login NAME (NEO_LOGIN_USER is not in $NEO_ENV)"
+	printf '%s' "$login"
+}
+
+# The login user's public keys, each forced into the unlock menu. Only ed25519, ecdsa and RSA of 3072 bits or more; neo's own key is left out.
+prepare_keys() { # login
+	local login="$1" home src line type blob comment bits n=0 skipped=0 tmp out
+	src=""
+	home="$(getent passwd "$login" | cut -d: -f6 || true)"
+	if [ -n "$home" ] && [ -f "$(p "$home/.ssh/authorized_keys")" ]; then
+		src="$(p "$home/.ssh/authorized_keys")"
+	elif [ -f "$(p "/etc/ssh/authorized_keys/$login")" ]; then
+		src="$(p "/etc/ssh/authorized_keys/$login")"
+	fi
+	[ -n "$src" ] || conv_die "there is no authorized_keys file for $login: the unlock environment needs at least one ssh key of yours"
+	mkdir -p "$(p "$PB_DIR")"
+	chmod 0700 "$(p "$PB_DIR")"
+	out="$(p "$PB_DIR")/authorized_keys.new"
+	: >"$out"
+	chmod 0600 "$out"
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in '' | '#'*) continue ;; esac
+		case "$line" in *"$NEO_KEY_COMMENT_VALUE"*) continue ;; esac
+		# the key type is the first word that is one; options before it are dropped
+		type=""
+		blob=""
+		comment=""
+		set -f
+		# shellcheck disable=SC2086
+		set -- $line
+		set +f
+		while [ $# -gt 0 ]; do
+			case "$1" in
+			ssh-ed25519 | ssh-rsa | ecdsa-sha2-nistp256 | ecdsa-sha2-nistp384 | ecdsa-sha2-nistp521)
+				type="$1"
+				blob="${2:-}"
+				shift 2 || true
+				comment="$*"
+				break
+				;;
+			esac
+			shift
+		done
+		[ -n "$type" ] && [ -n "$blob" ] || continue
+		if [ "$type" = ssh-rsa ]; then
+			tmp="$(mktemp)"
+			printf '%s %s\n' "$type" "$blob" >"$tmp"
+			bits="$(ssh-keygen -l -f "$tmp" 2>/dev/null | cut -d' ' -f1 || true)"
+			rm -f "$tmp"
+			if ! [[ "$bits" =~ ^[0-9]+$ ]] || [ "$bits" -lt 3072 ]; then
+				conv_note "skipped an RSA key of ${bits:-unknown} bits ($comment): the unlock environment takes RSA keys of 3072 bits or more"
+				skipped=$((skipped + 1))
+				continue
+			fi
+		fi
+		printf '%s %s %s%s\n' "$MENU_PREFIX" "$type" "$blob" "${comment:+ $comment}" >>"$out"
+		n=$((n + 1))
+	done <"$src"
+	if [ "$n" -lt 1 ]; then
+		rm -f "$out"
+		conv_die "$src holds no usable key of yours (ed25519, ecdsa or RSA of 3072 bits or more; neo's own key does not count): add one, or ssh will not work while the host is locked"
+	fi
+	mv -f "$out" "$(p "$PB_DIR")/authorized_keys"
+	conv_say "the unlock environment accepts $n ssh key(s) of $login ($skipped skipped)"
+}
+
+mask_of() { # prefix -> dotted mask
+	local prefix="$1" mask="" bits
+	for _ in 1 2 3 4; do
+		if [ "$prefix" -ge 8 ]; then
+			bits=255
+			prefix=$((prefix - 8))
+		elif [ "$prefix" -gt 0 ]; then
+			bits=$((256 - (1 << (8 - prefix))))
+			prefix=0
+		else
+			bits=0
+		fi
+		mask="$mask${mask:+.}$bits"
+	done
+	printf '%s' "$mask"
+}
+
+prefix_of() { # dotted mask -> prefix
+	local mask="$1" n=0 octet
+	local IFS=.
+	for octet in $mask; do
+		case "$octet" in
+		255) n=$((n + 8)) ;;
+		254) n=$((n + 7)) ;;
+		252) n=$((n + 6)) ;;
+		248) n=$((n + 5)) ;;
+		240) n=$((n + 4)) ;;
+		224) n=$((n + 3)) ;;
+		192) n=$((n + 2)) ;;
+		128) n=$((n + 1)) ;;
+		0) ;;
+		*) return 1 ;;
+		esac
+	done
+	printf '%s' "$n"
+}
+
+# net.env and the IP= line from the network config of the interface of the default route.
+prepare_network() {
+	local iface nic member method conn addr prefix gw dns mode=dhcp mask
+	iface="$(ip route show default | sed -n 's/^default .* dev \([A-Za-z0-9._-]*\).*/\1/p' | head -n 1)"
+	[ -n "$iface" ] || conv_die "no default route: cannot tell which interface the unlock environment must bring up"
+	nic="$iface"
+	# a bridge (the house network of a host with VMs): the unlock environment brings up the physical member, which has the same MAC
+	if [ -d "$(p "/sys/class/net/$iface/bridge")" ]; then
+		nic=""
+		for member in "$(p "/sys/class/net/$iface/brif")"/*; do
+			if [ -e "$member" ]; then nic="$(basename "$member")"; break; fi
+		done
+		[ -n "$nic" ] || conv_die "$iface is a bridge without a member: cannot tell which network port the unlock environment must bring up"
+	fi
+	[[ "$nic" =~ ^[A-Za-z0-9._-]{1,15}$ ]] || conv_die "the interface name '$nic' is not usable"
+	addr=""
+	prefix=""
+	gw=""
+	dns=""
+	if command -v nmcli >/dev/null 2>&1; then
+		conn="$(nmcli -g GENERAL.CONNECTION device show "$iface" 2>/dev/null | head -n 1 || true)"
+		if [ -n "$conn" ]; then
+			method="$(nmcli -g ipv4.method connection show "$conn" 2>/dev/null | head -n 1 || true)"
+			if [ "$method" = manual ]; then
+				mode=static
+				addr="$(nmcli -g IP4.ADDRESS device show "$iface" | head -n 1)"
+				gw="$(nmcli -g IP4.GATEWAY device show "$iface" | head -n 1)"
+				dns="$(nmcli -g IP4.DNS device show "$iface" | head -n 1)"
+			fi
+		fi
+	fi
+	if [ "$mode" = dhcp ] && [ -f "$(p /etc/network/interfaces)" ]; then
+		# ifupdown: the stanza of the interface (or of the bridge it belongs to)
+		local stanza
+		stanza="$(awk -v i="$iface" '$1=="iface" && $2==i {on=1; print; next} $1=="iface" || $1=="auto" || $1=="allow-hotplug" {on=0} on {print}' "$(p /etc/network/interfaces)")"
+		# no pipes: under pipefail a reader that stops at its first match fails the writer (a static host read as dhcp)
+		if grep -Eq '^iface[[:space:]]+[^[:space:]]+[[:space:]]+inet[[:space:]]+static' <<<"$stanza"; then
+			mode=static
+			addr="$(awk '$1=="address" {print $2; exit}' <<<"$stanza")"
+			local m
+			m="$(awk '$1=="netmask" {print $2; exit}' <<<"$stanza")"
+			if [ -n "$m" ] && [[ "$addr" != */* ]]; then
+				prefix="$(prefix_of "$m")" || conv_die "the netmask $m of $iface is not a netmask"
+				addr="$addr/$prefix"
+			fi
+			gw="$(awk '$1=="gateway" {print $2; exit}' <<<"$stanza")"
+			dns="$(awk '$1=="dns-nameservers" {print $2; exit}' <<<"$stanza")"
+		fi
+	fi
+	if [ "$mode" = static ]; then
+		[[ "$addr" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] || conv_die "the static address '$addr' of $iface is not IPv4 with a prefix"
+		prefix="${addr#*/}"
+		addr="${addr%/*}"
+		[[ "$gw" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || conv_die "the gateway '$gw' of $iface is not an IPv4 address"
+		[ -z "$dns" ] || [[ "$dns" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || dns=""
+		mask="$(mask_of "$prefix")"
+	fi
+	mkdir -p "$(p "$PB_DIR")"
+	chmod 0700 "$(p "$PB_DIR")"
+	{
+		printf 'IFACE=%s\n' "$nic"
+		printf 'MODE=%s\n' "$mode"
+		if [ "$mode" = static ]; then
+			printf 'ADDR=%s\nPREFIX=%s\nGW=%s\nDNS=%s\n' "$addr" "$prefix" "$gw" "$dns"
+		fi
+	} >"$(p "$PB_DIR")/net.env.new"
+	chmod 0600 "$(p "$PB_DIR")/net.env.new"
+	mv -f "$(p "$PB_DIR")/net.env.new" "$(p "$PB_DIR")/net.env"
+	mkdir -p "$(dirname "$(p "$IP_CONF")")"
+	if [ "$mode" = static ]; then
+		printf 'IP=%s::%s:%s::%s:off%s\n' "$addr" "$gw" "$mask" "$nic" "${dns:+:$dns}" >"$(p "$IP_CONF")"
+	else
+		printf 'IP=:::::%s:dhcp\n' "$nic" >"$(p "$IP_CONF")"
+	fi
+	chmod 0644 "$(p "$IP_CONF")"
+	conv_say "unlock network: $nic, $mode${addr:+ $addr/$prefix via $gw}"
+}
+
+wait_for_certificate() { # minutes
+	local minutes="$1" waited=0 poll="${NEO_CONV_POLL_SECONDS:-10}"
+	while [ ! -s "$(p "$UNLOCK_TLS/cert.pem")" ] || [ ! -s "$(p "$UNLOCK_TLS/key.pem")" ]; do
+		if [ "$waited" -ge "$((minutes * 60))" ]; then
+			conv_warn "no certificate copy in $UNLOCK_TLS after $minutes minutes (the gateway needs the panel name and a DNS challenge). Run this again when it has a name."
+			return 1
+		fi
+		sleep "$poll"
+		waited=$((waited + poll))
+	done
+	conv_say "the lock page's certificate is in place"
+}
+
+prepare_certificate() { # wait-minutes
+	mkdir -p "$(p "$UNLOCK_TLS")"
+	chmod 0750 "$(p "$UNLOCK_TLS")"
+	if [ ! -e "$(p "$CERT_MARKER")" ]; then
+		printf 'neo should copy the lock page certificate (neo-preboot prepare)\n' >"$(p "$CERT_MARKER")"
+		chmod 0644 "$(p "$CERT_MARKER")"
+		conv_say "restarting neo once, so that it asks the gateway for the panel name's certificate"
+		systemctl restart neo.service || conv_warn "neo could not be restarted; restart it by hand so that it reads $CERT_MARKER"
+	fi
+	wait_for_certificate "$1"
+}
+
+# The SEPARATE locked-mode node: a second tailscaled with its own state joins the tailnet with an auth key tagged for it (the owner makes the key
+# once: runbook), is told not to touch netfilter, and is stopped again. Only its state file goes into the images; the host's own node is untouched.
+# Stops the second tailscaled of a run and removes everything that a node which is not proven left. tailscaled writes its state when it starts, before
+# any login, so the state is written under a temporary name and gets its real one only after the tag was seen: "the file exists" means "the node
+# joined" (prepare, prepare --check, move.sh check and the image hook look no further).
+ts_node_discard() { # dir [pid]
+	local dir="$1" pid="${2:-}"
+	if [ -z "$pid" ]; then
+		# a run that was killed: its pid may be another program's by now, so only a process whose command is tailscaled with a state in this folder is stopped
+		pid="$(cat "$dir/tailscaled.pid" 2>/dev/null || true)"
+		[[ "$pid" =~ ^[0-9]+$ ]] && tr '\0' '\n' 2>/dev/null <"$(p /proc)/$pid/cmdline" | grep -F -- "--state=$dir/" >/dev/null || pid=""
+	fi
+	if [ -n "$pid" ]; then
+		kill -TERM "$pid" 2>/dev/null || true
+		sleep 2
+	fi
+	rm -f "$dir/tailscaled.pid" "$dir/tailscaled.log" "$dir/tailscaled.state.new"
+}
+
+prepare_ts_node() { # authkey-file
+	local keyfile="$1" state new dir sock pid hostname_
+	dir="$(p "$PB_DIR/ts-unlock")"
+	state="$dir/tailscaled.state"
+	new="$state.new"
+	if [ -s "$state" ] && [ -z "$keyfile" ]; then
+		conv_note "the unlock node's Tailscale state exists and stays as it is (pass --ts-authkey-file to make a new one)"
+		return 0
+	fi
+	[ -n "$keyfile" ] || conv_die "--tailscale host needs --ts-authkey-file FILE: an auth key for tag:neod-unlock (one line, made in the Tailscale admin console; see docs/encrypted-state.md)"
+	[ -f "$keyfile" ] && [ -s "$keyfile" ] || conv_die "the auth key file $keyfile is missing or empty"
+	mkdir -p "$dir"
+	chmod 0700 "$dir"
+	ts_node_discard "$dir"
+	# the node of an earlier run stays until the new one has joined with the tag: a used or mistyped key must not cost a working node
+	sock="$(p /run)/neo-preboot-ts.sock"
+	hostname_="$(hostname -s 2>/dev/null || echo neo-host)-unlock"
+	TS_NO_LOGS_NO_SUPPORT=true tailscaled --state="$new" --socket="$sock" --tun=userspace-networking --port=0 >"$dir/tailscaled.log" 2>&1 &
+	pid=$!
+	echo "$pid" >"$dir/tailscaled.pid"
+	sleep 4
+	# The node joins the control server the host's own node uses (a self-hosted one included), never a default that the owner did not choose. A host
+	# without a configured one (or without a running tailscaled) gets the default, which is Tailscale's own.
+	local ctl="" login_args=()
+	ctl="$(tailscale debug prefs 2>/dev/null | sed -n 's/^[[:space:]]*"ControlURL": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+	if [ -n "$ctl" ]; then login_args=(--login-server="$ctl"); fi
+	# the key is read from the file by tailscale itself: it is never on a command line
+	if ! tailscale --socket="$sock" up --auth-key="file:$keyfile" --hostname="$hostname_" --accept-dns=false --accept-routes=false ${login_args[@]+"${login_args[@]}"}; then
+		ts_node_discard "$dir" "$pid"
+		conv_die "the unlock node did not join the tailnet (above): the auth key may be used already, expired or mistyped, or there is no network. Nothing of it was kept; make a new auth key and run this again."
+	fi
+	if ! tailscale --socket="$sock" set --netfilter-mode=off; then
+		ts_node_discard "$dir" "$pid"
+		conv_die "the unlock node could not be told to leave netfilter alone (above). Nothing of it was kept. Remove the node $hostname_ in the Tailscale admin console, make a new auth key and run this again."
+	fi
+	# An auth key without the tag makes an ordinary device of the owner out of this node: the rule of the tag (443 and 2222 only, nothing from it) would
+	# not hold, and its key would lie unencrypted on /boot. The node's own tags are read from `Self` (other nodes of the tailnet may carry the tag).
+	local self_tags
+	self_tags="$(tailscale --socket="$sock" status --json 2>/dev/null | awk '/^  "Self": \{/ { on = 1; next } on && /^  \}/ { exit } on { print }' || true)"
+	if ! grep -q '"tag:neod-unlock"' <<<"$self_tags"; then
+		ts_node_discard "$dir" "$pid"
+		conv_die "the auth key does not carry the tag tag:neod-unlock: the node $hostname_ joined as an untagged device of yours. Nothing of it was kept. Remove the node $hostname_ in the Tailscale admin console, make an auth key tagged tag:neod-unlock (docs/system-disk-move.md, Your part) and run this again."
+	fi
+	kill -TERM "$pid" 2>/dev/null || true
+	sleep 2
+	rm -f "$dir/tailscaled.pid" "$dir/tailscaled.log"
+	[ -s "$new" ] || conv_die "the unlock node did not write its state: it did not join the tailnet"
+	chmod 0600 "$new"
+	mv -f "$new" "$state"
+	conv_say "the unlock environment's Tailscale node $hostname_ joined the tailnet (its state is in $PB_DIR/ts-unlock)"
+}
+
+prepare_problems() { # tailscale-mode -> prints problems
+	local ts="$1"
+	[ -s "$(p "$PB_DIR/authorized_keys")" ] || echo "no ssh keys for the unlock environment ($PB_DIR/authorized_keys)"
+	[ -s "$(p "$PB_DIR/net.env")" ] || echo "no net.env ($PB_DIR/net.env)"
+	{ [ -s "$(p "$UNLOCK_TLS/cert.pem")" ] && [ -s "$(p "$UNLOCK_TLS/key.pem")" ]; } || echo "no certificate copy in $UNLOCK_TLS"
+	if [ "$ts" = host ] && [ ! -s "$(p "$PB_DIR/ts-unlock/tailscaled.state")" ]; then
+		echo "no Tailscale state of the unlock node ($PB_DIR/ts-unlock/tailscaled.state)"
+	fi
+}
+
+cmd_prepare() {
+	local login="" ts="" keyfile="" wait_min=10 check=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--login) login="${2:-}"; shift 2 ;;
+		--tailscale) ts="${2:-}"; shift 2 ;;
+		--ts-authkey-file) keyfile="${2:-}"; shift 2 ;;
+		--wait-minutes) wait_min="${2:-}"; shift 2 ;;
+		--check) check=1; shift ;;
+		*) usage ;;
+		esac
+	done
+	[[ "$wait_min" =~ ^[0-9]+$ ]] || conv_die "--wait-minutes must be a number"
+	if [ -z "$ts" ]; then
+		# the choice of the last prepare stays (move.sh check asks `prepare --check` without the option, after `prepare --tailscale off`); with no choice a host
+		# that has a tailscaled state means host mode
+		ts="$(tr -d '[:space:]' <"$(p "$PB_DIR/tailscale-mode")" 2>/dev/null || true)"
+		case "$ts" in host | off) ;; *)
+			if [ -f "$(p /var/lib/tailscale/tailscaled.state)" ]; then ts=host; else ts=off; fi
+			;;
+		esac
+	fi
+	case "$ts" in host | off) ;; *) conv_die "--tailscale must be host or off" ;; esac
+	if [ "$check" = 1 ]; then
+		local problems
+		problems="$(prepare_problems "$ts")"
+		if [ -n "$problems" ]; then
+			printf 'the unlock environment would be incomplete:\n%s\n' "$problems" >&2
+			return 1
+		fi
+		conv_say "ssh keys, net.env, the certificate copy$([ "$ts" = host ] && echo ' and the Tailscale state') are in place"
+		return 0
+	fi
+	login="$(login_user "$login")"
+	prepare_keys "$login"
+	prepare_network
+	if [ "$ts" = host ]; then prepare_ts_node "$keyfile"; fi
+	prepare_certificate "$wait_min" || return 1
+	local problems
+	problems="$(prepare_problems "$ts")"
+	if [ -n "$problems" ]; then
+		printf 'the unlock environment would be incomplete:\n%s\n' "$problems" >&2
+		return 1
+	fi
+	printf '%s\n' "$ts" >"$(p "$PB_DIR/tailscale-mode").new" && mv -f "$(p "$PB_DIR/tailscale-mode").new" "$(p "$PB_DIR/tailscale-mode")"
+	conv_say "the inputs of the unlock environment are ready (tailscale: $ts). Nothing was written to /boot."
+}
+
+# ============================================================ check
+
+# a leftover of a build or of a package (mkinitramfs makes <image>.new before it builds; update-initramfs keeps .dpkg-bak and .bak): never judged
+build_leftover() { # version
+	case "$1" in *.new | *.bak | *.dpkg-*) return 0 ;; esac
+	return 1
+}
+
+# the versions with a kernel in /boot, newest last
+installed_kernels() {
+	local f v
+	for f in "$(p /boot)"/vmlinuz-*; do
+		[ -f "$f" ] || continue
+		v="${f##*/vmlinuz-}"
+		build_leftover "$v" || printf '%s\n' "$v"
+	done | sort -V
+}
+
+# the installed kernels that have an initrd image: what is checked and pinned. No build writes any other initrd.img-* again, so a verdict on one could
+# never be repaired.
+kernel_versions() {
+	local v
+	for v in $(installed_kernels); do
+		[ ! -f "$(p "/boot/initrd.img-$v")" ] || printf '%s\n' "$v"
+	done
+}
+
+# the installed kernels without an image (a first build that failed): `update-initramfs -u` skips them
+missing_images() {
+	local v
+	for v in $(installed_kernels); do
+		[ -f "$(p "/boot/initrd.img-$v")" ] || printf '%s\n' "$v"
+	done
+}
+
+# says which images are left alone because no installed kernel has their name
+say_orphans() {
+	local f v
+	for f in "$(p /boot)"/initrd.img-*; do
+		[ -f "$f" ] || continue
+		v="${f##*/initrd.img-}"
+		if build_leftover "$v" || [ -f "$(p "/boot/vmlinuz-$v")" ]; then continue; fi
+		printf 'ignored /boot/initrd.img-%s: no kernel of that name is installed\n' "$v"
+	done
+}
+
+# prints one problem per line for an image's file list (on stdin) against the allow-list; `ts` and `dns` say which conditional lines count
+list_problems() { # ts dns
+	local ts="$1" dns="$2" listing kind pat re line
+	listing="$(cat)"
+	while IFS= read -r line; do
+		case "$line" in '' | '#'*) continue ;; esac
+		kind="${line%%[[:space:]]*}"
+		pat="$(printf '%s' "${line#"$kind"}" | sed 's/^[[:space:]]*//')"
+		case "$kind" in
+		require | require-if-ts | require-if-dns)
+			if [ "$kind" = require-if-ts ] && [ "$ts" != host ]; then continue; fi
+			if [ "$kind" = require-if-dns ] && [ "$dns" != 1 ]; then continue; fi
+			# a shell glob with `|` between alternatives, as an extended regular expression
+			re="^($(printf '%s' "$pat" | sed -e 's/[.+]/\\&/g' -e 's/\*/[^\/]*/g'))\$"
+			grep -Eq -- "$re" <<<"$listing" || echo "missing: ${pat%%|*}"
+			;;
+		forbid)
+			grep -E -- "$pat" <<<"$listing" | head -n 3 | sed 's/^/forbidden: /' || true
+			;;
+		esac
+	done <"$ALLOW_LIST"
+}
+
+grub_cfg_problem() { # prints a problem when grub.cfg has an empty root=
+	local cfg
+	cfg="$(p /boot/grub/grub.cfg)"
+	[ -f "$cfg" ] || return 0
+	if grep -Eq '(^|[[:space:]])root=([[:space:]]|$)' "$cfg"; then echo "grub.cfg: an empty root= (no UUID)"; fi
+}
+
+# an image's time as check.json records it
+image_ms() { # image
+	echo "$(($(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1") * 1000))"
+}
+
+# which file an image is: a build writes a new one beside it and moves it over (another inode)
+image_id() { stat -c '%i %Y' "$1" 2>/dev/null || stat -f '%i %m' "$1"; }
+
+# An image that a refresh could not replace after its inputs changed still holds what they were before (a removed ssh key). It is no checked image, whatever
+# its file list says, until a build writes a new one: without this the pin would take it again as the newest, and GRUB would boot it after a power cut.
+stale_problem() { # version image
+	[ "$(cat "$(p "$PB_STATE/stale/$1")" 2>/dev/null || true)" = "$(image_id "$2" 2>/dev/null)" ] || return 0
+	printf 'not rebuilt since its inputs changed: it may still hold what was taken away (a removed ssh key)\n'
+}
+
+check_one() { # version image ts dns -> prints problems; returns 0 when none
+	local image="$2" ts="$3" dns="$4" out
+	out="$( { stale_problem "$1" "$image"; lsinitramfs "$image" | list_problems "$ts" "$dns"; grub_cfg_problem; } 2>&1 )" || true
+	if [ -n "$out" ]; then
+		printf '%s\n' "$out"
+		return 1
+	fi
+	return 0
+}
+
+conf_value() { # key
+	[ -f "$(p "$PB_CONF")" ] && pb_conf_get "$(p "$PB_CONF")" "$1" 2>/dev/null || true
+}
+
+default_kernel() {
+	local pinned
+	pinned="$(cat "$(p "$PB_STATE/pinned")" 2>/dev/null || true)"
+	if [ -n "$pinned" ] && [ -f "$(p "/boot/initrd.img-$pinned")" ]; then printf '%s' "$pinned"; return; fi
+	kernel_versions | tail -n 1
+}
+
+cmd_check() {
+	local image="" kernel="" ts dns=0 v img ok_all=1 first=1 json="" problems default builtat miss
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--image) image="${2:-}"; shift 2 ;;
+		--kernel) kernel="${2:-}"; shift 2 ;;
+		*) usage ;;
+		esac
+	done
+	ts="$(conf_value tailscale)"
+	[ -f "$(p "$UNLOCK_DNS/lan.conf")" ] || [ -f "$(p "$UNLOCK_DNS/ts.conf")" ] && dns=1
+	local versions
+	if [ -n "$image" ]; then
+		versions="${kernel:-image}"
+	elif [ -n "$kernel" ]; then
+		versions="$kernel"
+	else
+		versions="$(kernel_versions)"
+		say_orphans
+	fi
+	[ -n "$versions" ] || conv_die "no initramfs image in /boot"
+	default="$(default_kernel)"
+	mkdir -p "$(p "$PB_STATE")"
+	local results="" default_ok=1 have_default=0
+	for v in $versions; do
+		img="${image:-$(p "/boot/initrd.img-$v")}"
+		[ -f "$img" ] || conv_die "$img does not exist"
+		# the time is read before the image is listed: apt can put a new one in place meanwhile, and the verdict of the old one must not carry its time
+		builtat="$(image_ms "$img")"
+		problems="$(check_one "$v" "$img" "$ts" "$dns" || true)"
+		miss=""
+		if [ -n "$problems" ]; then
+			printf 'problem %s:\n%s\n' "$v" "$(printf '%s\n' "$problems" | sed 's/^/    /')"
+			miss="$(head -n 20 <<<"$problems" | while IFS= read -r l; do json_str "$l"; printf ','; done)"
+			miss="${miss%,}"
+		else
+			printf 'ok %s\n' "$v"
+		fi
+		results="$results${results:+,}{\"kernel\":$(json_str "$v"),\"ok\":$([ -n "$problems" ] && echo false || echo true),\"missing\":[$miss],\"builtAt\":$builtat}"
+		if [ "$v" = "$default" ]; then
+			have_default=1
+			[ -z "$problems" ] || default_ok=0
+		fi
+		[ -z "$problems" ] || ok_all=0
+	done
+	# one kernel checked on its own keeps the others' results
+	if [ -n "$kernel" ] || [ -n "$image" ]; then
+		check_locked merge_check_json "$results" "$versions" || return 1
+	else
+		check_locked write_full_check "$results" || return 1
+	fi
+	[ "$first" = 1 ] || true
+	if [ "$have_default" = 1 ]; then
+		[ "$default_ok" = 1 ]
+	else
+		# a single kernel was checked and it is not the default one: its own result decides
+		[ "$ok_all" = 1 ]
+	fi
+}
+
+# check.json has one writer at a time, from its read to its replace: the hook of one build, the post-update check of another and a refresh run side by
+# side, and the entry of the one that read first would be lost
+check_locked() { # command...
+	local lock
+	lock="$(p /run/neo-preboot-check.lock)"
+	mkdir -p "$(p /run)"
+	(umask 077 && : >>"$lock")
+	chmod 0600 "$lock"
+	(
+		flock 7 || conv_die "the lock of check.json could not be taken. Nothing was written."
+		"$@"
+	) 7>>"$lock"
+}
+
+# the verdicts of all kernels, under the lock
+write_full_check() { # entries
+	local failed
+	# the old image of a failed build still passes: only a successful build removes that entry
+	failed="$(build_entry)"
+	write_check_json "[$1${failed:+,$failed}]"
+}
+
+# replaces the entries of the checked kernels in check.json and keeps the rest (under the lock)
+merge_check_json() { # new-entries versions
+	local new="$1" versions="$2" old keep="" entry v
+	old="$(cat "$(p "$PB_STATE/check.json")" 2>/dev/null || echo '[]')"
+	old="${old#[}"
+	old="${old%]}"
+	# the entries are flat objects without nested braces except the `missing` array: split on `},{"kernel"`
+	if [ -n "$old" ]; then
+		while IFS= read -r entry; do
+			[ -n "$entry" ] || continue
+			v="$(printf '%s' "$entry" | sed -n 's/^{"kernel":"\([^"]*\)".*/\1/p')"
+			case " $versions " in *" $v "*) continue ;; esac
+			keep="$keep${keep:+,}$entry"
+		done < <(printf '%s\n' "$old" | sed 's/},{"kernel"/}\n{"kernel"/g') # the newline: `read` drops a last line without one
+	fi
+	write_check_json "[$keep${new:+${keep:+,}}$new]"
+}
+
+# check.json is replaced as a whole: a reader must never see half a file
+write_check_json() { # text
+	local f
+	f="$(p "$PB_STATE/check.json")"
+	if ! { printf '%s\n' "$1" >"$f.new.$$" && chmod 0644 "$f.new.$$" && mv -f "$f.new.$$" "$f"; }; then
+		rm -f -- "$f.new.$$"
+		# a file that holds a reboot back already (a failed build, an unfinished boot split) stays: removing it would take the reason away
+		if grep -Eq "\"kernel\":\"($BUILD_ENTRY|boot-split)\"" "$f" 2>/dev/null; then
+			conv_warn "$f could not be written; it holds a reboot back already and stays as it was"
+			return 1
+		fi
+		# no verdict is safer than an old one, which would still allow a reboot: without the file the guard blocks
+		rm -f -- "$f"
+		conv_warn "$f could not be written and was removed: a reboot is held back until a check is recorded"
+		return 1
+	fi
+}
+
+# ============================================================ a failed build
+
+# the entry of the last failed build, or nothing
+build_entry() {
+	sed 's/},{"kernel"/}\n{"kernel"/g' "$(p "$PB_STATE/check.json")" 2>/dev/null | sed 's/^\[//; s/\]$//' | grep "^{\"kernel\":\"$BUILD_ENTRY\"" | head -n 1 || true
+}
+
+cmd_build_failed() { # reason
+	[ $# -eq 1 ] || usage
+	[ -f "$(p "$PB_CONF")" ] || return 0
+	mkdir -p "$(p "$PB_STATE")"
+	check_locked merge_check_json "{\"kernel\":\"$BUILD_ENTRY\",\"ok\":false,\"missing\":[$(json_str "$1")],\"builtAt\":$(($(conv_now) * 1000))}" "$BUILD_ENTRY"
+}
+
+cmd_build_ok() {
+	[ $# -eq 0 ] || usage
+	check_locked end_hold
+}
+
+# The hold ends only when every installed kernel has an image that passed and was built after the hold: one good build says nothing about another
+# kernel's image, nor about a build that failed after it (apt beside a refresh). Under the lock: no new hold can come in between.
+end_hold() {
+	local since v
+	since="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
+	[ -n "$since" ] || return 0
+	[ -z "$(missing_images)" ] && [ -z "$(first_bad_image)" ] || return 0
+	for v in $(kernel_versions); do
+		[ "$(image_ms "$(p "/boot/initrd.img-$v")")" -ge "$since" ] || return 0
+	done
+	merge_check_json "" "$BUILD_ENTRY"
+}
+
+# A hold dated after now was recorded before the clock was set back. Called under the lock once every kernel was built and has passed: the hold that is
+# removed is the one that was compared, never one that apt records meanwhile.
+end_future_hold() {
+	local at
+	at="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
+	[ -z "$at" ] || [ "$at" -le "$(($(conv_now) * 1000))" ] || merge_check_json "" "$BUILD_ENTRY"
+}
+
+# whether check.json holds a verdict of a kernel (a failed build alone is none)
+check_has_kernels() {
+	local found
+	found="$(grep -o '"kernel":"[^"]*"' "$(p "$PB_STATE/check.json")" 2>/dev/null | grep -v "\"$BUILD_ENTRY\"" || true)"
+	[ -n "$found" ]
+}
+
+# ============================================================ pin
+
+cmd_pin() {
+	local cfg dropin changed=0 want chosen="" v ok sub entry
+	dropin="$(p "$GRUB_DROPIN")"
+	# shellcheck disable=SC2016 # the backticks in the text are literal
+	want='# Written by neo-preboot (install/preboot): GRUB boots the kernel that `neo-preboot pin` saved, never a kernel whose initramfs failed the check.
+GRUB_DEFAULT=saved
+# a device-mapper root has no PARTUUID: without this every entry gets an empty root=PARTUUID=
+GRUB_DISABLE_LINUX_PARTUUID=true
+GRUB_DISABLE_LINUX_UUID=false'
+	if [ "$(cat "$dropin" 2>/dev/null || true)" != "$want" ]; then
+		mkdir -p "$(dirname "$dropin")"
+		printf '%s\n' "$want" >"$dropin"
+		chmod 0644 "$dropin"
+		changed=1
+	fi
+	check_has_kernels || cmd_check >/dev/null || true
+	# the newest kernel whose check is ok and whose entry is in grub.cfg
+	cfg="$(p /boot/grub/grub.cfg)"
+	[ "$changed" = 0 ] || update-grub >/dev/null 2>&1 || conv_warn "update-grub failed; the saved default may not match grub.cfg yet"
+	for v in $(kernel_versions | sort -rV); do
+		ok="$(check_json_ok "$v")"
+		[ "$ok" = true ] || continue
+		entry="$(grep -o "gnulinux-$v-advanced-[0-9a-f-]*" "$cfg" 2>/dev/null | head -n 1 || true)"
+		sub="$(grep -o 'gnulinux-advanced-[0-9a-f-]*' "$cfg" 2>/dev/null | head -n 1 || true)"
+		[ -n "$entry" ] && [ -n "$sub" ] || continue
+		chosen="$v"
+		grub-set-default "$sub>$entry"
+		break
+	done
+	if [ -z "$chosen" ]; then
+		# a pin of an image that is gone must not let a reboot through (GRUB would take its first entry)
+		v="$(cat "$(p "$PB_STATE/pinned")" 2>/dev/null || true)"
+		[ -z "$v" ] || [ -f "$(p "/boot/initrd.img-$v")" ] || rm -f -- "$(p "$PB_STATE/pinned")"
+		printf 'no kernel has an initramfs image that passed the check: the GRUB default is not changed\n' >&2
+		return 1
+	fi
+	mkdir -p "$(p "$PB_STATE")"
+	printf '%s\n' "$chosen" >"$(p "$PB_STATE/pinned")"
+	printf 'pinned %s\n' "$chosen"
+}
+
+# passed, and of the image that is there now: apt can write a new one and lose the power before its check
+check_json_ok() { # version -> true|false
+	local entry
+	entry="$(sed 's/},{"kernel"/}\n{"kernel"/g' "$(p "$PB_STATE/check.json")" 2>/dev/null | grep "\"kernel\":\"$1\"" | head -n 1 || true)"
+	case "$entry" in
+	*'"ok":true'*"\"builtAt\":$(image_ms "$(p "/boot/initrd.img-$1")")}"*) echo true ;;
+	*) echo false ;;
+	esac
+}
+
+# ============================================================ keys that may be in an image
+
+# The hook of every build appends the keys it copied into the image to keys.seen (public keys, under the lock of check.json). A refresh that builds sets
+# that aside as keys.older; once every image was built keys.older is gone, and keys.seen holds what those builds copied. So the two files together name
+# every key that can be in an image that can still boot, also one that the owner added and took away again while a build ran. A hook that cannot write
+# removes both: a record that is not there is not trusted (keys_lost).
+keys_now() { cat "$(p "$PB_DIR/authorized_keys")" 2>/dev/null || true; }
+
+keys_recorded() { # record files; both when none is named
+	[ $# -gt 0 ] || set -- "$(p "$PB_STATE/keys.older")" "$(p "$PB_STATE/keys.seen")"
+	cat "$@" 2>/dev/null || true
+}
+
+# type and key only: a comment or an option changes nothing about who gets in
+keys_of() {
+	sed '/^[[:space:]]*#/d' | grep -aoE '(sk-)?(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)(@openssh\.com)? +[A-Za-z0-9+/=]+' | tr -s ' ' || true
+}
+
+keys_set_aside() {
+	local older seen
+	older="$(p "$PB_STATE/keys.older")"
+	seen="$(p "$PB_STATE/keys.seen")"
+	[ -f "$seen" ] || return 0
+	{ (umask 077 && keys_recorded | sort -u >"$older.new.$$") && mv -f "$older.new.$$" "$older" && rm -f -- "$seen"; } || {
+		rm -f -- "$older.new.$$"
+		conv_warn "$older could not be written: the next run builds every image once more"
+	}
+}
+
+keys_settle() { rm -f -- "$(p "$PB_STATE/keys.older")"; }
+
+# whether a key that may be in an image (by the record files named; both when none is) is not authorized any more
+keys_removed() { # [record file]...
+	local key now
+	now="$(keys_now | keys_of)"
+	while IFS= read -r key; do
+		[ -z "$key" ] || grep -qxF -- "$key" <<<"$now" || return 0
+	done < <(keys_recorded "$@" | keys_of)
+	return 1
+}
+
+# there are images, and the record is gone or holds nothing (empty, or the zeros of a power cut): which keys they hold is not known
+keys_lost() { [ -n "$(kernel_versions)" ] && [ -z "$(keys_recorded | tr -d '\000[:space:]')" ]; }
+
+# after a run that could not build or check every image: whether the keys changed under it. The file is not what it was, or an image that was built
+# in this run copied a key that is not authorized now (keys.seen: what this run noted; keys.older still names what the images that stayed hold).
+keys_changed_under() { # the keys file at the start of the run
+	[ "$(keys_now)" != "$1" ] || keys_removed "$(p "$PB_STATE/keys.seen")"
+}
+
+# ============================================================ refresh
+
+inputs_hash() {
+	local f
+	{
+		# the step of an in-place encryption: the image of an encrypted host drops the set-password mode and the in-place tools when it ends
+		printf 'inplace-step %s\n' "$(ip_step)"
+		for f in "$PB_DIR/authorized_keys" "$PB_DIR/net.env" "$UNLOCK_TLS/cert.pem" "$UNLOCK_TLS/key.pem" "$PB_DIR/ts-unlock/tailscaled.state" \
+			"$UNLOCK_DNS/lan.conf" "$UNLOCK_DNS/ts.conf" "$PB_CONF" "$IP_CONF" "$NODE" \
+			/etc/initramfs-tools/hooks/neo-preboot /etc/initramfs-tools/scripts/init-premount/neo-preboot \
+			/etc/initramfs-tools/scripts/local-top/neo-preboot /etc/initramfs-tools/scripts/init-bottom/neo-preboot \
+			/etc/initramfs-tools/conf.d/neo-preboot.conf /etc/dropbear/initramfs/dropbear.conf \
+			/etc/dropbear/initramfs/dropbear_rsa_host_key /etc/dropbear/initramfs/dropbear_ecdsa_host_key /etc/dropbear/initramfs/dropbear_ed25519_host_key; do
+			if [ -f "$(p "$f")" ]; then printf '%s %s\n' "$f" "$(sha256_of "$(p "$f")")"; fi
+		done
+		for f in "$(p "$DIST")"/preboot/*.js "$(p "$DIST")"/statelock/{recovery,header-backup,rate,addresses,page}.js; do
+			if [ -f "$f" ]; then printf '%s %s\n' "${f#"$ROOT"}" "$(sha256_of "$f")"; fi
+		done
+	} | if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
+}
+
+cmd_refresh() {
+	local now=0 hash old at
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--now) now=1; shift ;;
+		*) usage ;;
+		esac
+	done
+	[ -f "$(p "$PB_CONF")" ] || { conv_note "no $PB_CONF: nothing to refresh"; return 0; }
+	# One refresh at a time: the path unit fires for the very change that "Rebuild now" is run for. The second one waits, then reads what the first one left.
+	# A build of apt beside this one is held off by the lock that conf/initramfs.conf.d/neo-preboot.conf takes inside mkinitramfs.
+	mkdir -p "$(p /run)"
+	# root alone: whoever can open the file can hold the lock, and with it every refresh
+	local lock
+	lock="$(p /run/neo-preboot-refresh.lock)"
+	(umask 077 && : >>"$lock")
+	chmod 0600 "$lock"
+	exec 9>"$lock"
+	flock 9 || conv_die "the lock of the refresh could not be taken. Nothing was changed."
+	refresh_locked "$now"
+}
+
+# one refresh, under the lock of cmd_refresh
+refresh_locked() { # 1 when asked with --now
+	local now="$1" hash old at
+	hash="$(inputs_hash)"
+	old="$(cat "$(p "$PB_STATE/inputs.sha256")" 2>/dev/null || true)"
+	# Pin on every run, rebuilt or not: a kernel update runs `pin` before `update-grub` has written the new entry (the kernel hook
+	# zzz-neo-preboot-pin covers that, this is the safety net). pin only moves the default to an image that passed its check.
+	# A build that failed is tried again whatever the hash says: an input that was removed and put back gives the old hash.
+	# An image that does not pass (apt wrote it) is built again too, whatever the hash says.
+	local failed bad started v how broken="" img before unbuilt="" why next keys removed="" lost=""
+	keys="$(keys_now)"
+	# a removed key: every image is built at once, whatever the hash and the hour say, and one that cannot be built is not booted by choice.
+	# A record that is gone counts the same: a key may have been removed since.
+	if keys_removed; then
+		removed=1
+	elif keys_lost; then
+		removed=1
+		lost=1
+	fi
+	failed="$(build_entry)"
+	bad="$(first_bad_image)"
+	if [ -z "$failed$bad$removed" ] && [ "$hash" = "$old" ]; then
+		conv_note "the inputs did not change"
+		cmd_pin >/dev/null || true
+		return 0
+	fi
+	at="$(cat "$(p "$PB_STATE/refresh.at")" 2>/dev/null || echo 0)"
+	[[ "$at" =~ ^[0-9]+$ ]] || at=0
+	if [ -z "$failed$bad$removed" ] && [ "$now" != 1 ] && [ "$(($(conv_now) - at))" -lt "$REFRESH_DEBOUNCE_S" ]; then
+		conv_note "the inputs changed, but the images were rebuilt less than an hour ago; the next run picks it up"
+		cmd_pin >/dev/null || true
+		return 0
+	fi
+	if [ -n "$lost" ]; then
+		conv_say "which ssh keys the initramfs images hold is not noted: rebuilding them at once"
+	elif [ -n "$removed" ]; then
+		conv_say "an ssh key was removed: rebuilding the initramfs images at once"
+	elif [ -n "$failed" ]; then
+		conv_say "the last build of the unlock environment failed: rebuilding the initramfs images"
+	elif [ -n "$bad" ] && [ "$hash" = "$old" ]; then
+		conv_say "an initramfs image did not pass its check: rebuilding the initramfs images"
+	else
+		conv_say "an input of the unlock environment changed: rebuilding the initramfs images"
+	fi
+	started="$(conv_now)"
+	# from here the builds note what they copy, apart from what the images held before
+	check_locked keys_set_aside || true
+	# One build per kernel, not `-u -k all`: Debian's loop ends at the first kernel that fails, and the image that boots must not keep what was taken
+	# away (a removed ssh key) because another kernel cannot be built. `-u` is for an image that is there; after a failed build, or when asked to, a
+	# kernel without one gets it made.
+	for v in $(installed_kernels | sort -rV); do
+		img="$(p "/boot/initrd.img-$v")"
+		before=""
+		if [ -f "$img" ]; then
+			how=-u
+			before="$(image_id "$img")"
+		elif [ -n "$failed" ] || [ "$now" = 1 ]; then
+			how=-c
+		else
+			continue
+		fi
+		if ! update-initramfs "$how" -k "$v"; then
+			conv_warn "update-initramfs failed for $v (above)"
+			broken="$broken${broken:+, }sudo update-initramfs $how -k $v"
+		elif [ ! -f "$img" ] || [ "$(image_id "$img")" = "$before" ]; then
+			# exit 0 and no new image: update_initramfs=no, or a /boot mounted read-only
+			conv_warn "update-initramfs built nothing for $v"
+			broken="$broken${broken:+, }sudo update-initramfs $how -k $v"
+			unbuilt=1
+		fi
+		if [ -n "$before" ] && [ "$(image_id "$img" 2>/dev/null)" = "$before" ] && { [ "$hash" != "$old" ] || [ -n "$removed" ]; }; then
+			mkdir -p "$(p "$PB_STATE/stale")" && printf '%s\n' "$before" >"$(p "$PB_STATE/stale/$v")" ||
+				conv_warn "the image of $v could not be marked as outdated"
+		else
+			rm -f -- "$(p "$PB_STATE/stale/$v")"
+		fi
+	done
+	if [ -n "$broken" ]; then
+		why="update-initramfs failed: $broken shows why"
+		[ -z "$unbuilt" ] ||
+			why="update-initramfs built nothing ($broken): /etc/initramfs-tools/update-initramfs.conf must say update_initramfs=yes and /boot must be writable"
+		# the hook has said what is missing when it was the one that failed; anything else gets a reason of its own
+		at="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
+		[ "${at:-0}" -ge "$((started * 1000))" ] || cmd_build_failed "$why" || true
+		# the images that were built are judged and pinned whatever became of the others
+		[ -z "$(kernel_versions)" ] || cmd_check || true
+		if cmd_pin; then
+			next="The next boot takes $(cat "$(p "$PB_STATE/pinned")" 2>/dev/null || true)"
+		else
+			next="No image passes the check: the next boot takes the one GRUB had, which may still hold what was taken away"
+		fi
+		conv_warn "$why: those kernels keep the image they had, a reboot is held back and the rebuild is tried again at the next run. $next"
+		keys_changed_under "$keys" || return 1
+		refresh_again
+		return
+	fi
+	mkdir -p "$(p "$PB_STATE")"
+	# the exit status of the whole check is that of the kernel that boots next: every rebuilt image is looked at below
+	cmd_check || true
+	bad="$(first_bad_image)"
+	if [ -z "$bad" ] && [ -n "$failed" ]; then
+		v="$(missing_images)"
+		[ -z "$v" ] || bad="there is no initramfs image of the installed kernel ${v%%$'\n'*}"
+	fi
+	if [ -n "$bad" ]; then
+		# held back like a failed build (and built again at the next run), whichever image the pin can still take
+		cmd_build_failed "$bad" || true
+		cmd_pin || true
+		conv_warn "$bad. A reboot is held back until a build passes"
+		keys_changed_under "$keys" || return 1
+		refresh_again
+		return
+	fi
+	# only now, after the check: the hold is never cleared before it
+	cmd_build_ok
+	check_locked end_future_hold
+	check_locked keys_settle || true
+	cmd_pin || true
+	printf '%s\n' "$hash" >"$(p "$PB_STATE/inputs.sha256")"
+	printf '%s\n' "$(conv_now)" >"$(p "$PB_STATE/refresh.at")"
+	# the file may be what it was and one image still have copied another key in between
+	if [ "$(keys_now)" != "$keys" ] || keys_removed; then
+		refresh_again
+	elif keys_lost; then
+		# once per run: looking again would not make the record writable
+		conv_warn "which ssh keys the initramfs images hold could not be noted ($PB_STATE/keys.seen): every run builds them again until it can"
+	fi
+}
+
+# The path unit starts no second run while one is running: keys that changed under this one are dealt with before it ends.
+refresh_again() {
+	# twice is a change during a change; more is a file that does not stop changing, or a record that cannot be cleared
+	REFRESH_AGAIN=$((${REFRESH_AGAIN:-0} + 1))
+	if [ "$REFRESH_AGAIN" -gt 2 ]; then
+		conv_warn "the ssh keys and what the images hold still differ: run sudo neo-preboot refresh --now"
+		return 1
+	fi
+	conv_say "the ssh keys changed while the images were built: looking again"
+	refresh_locked 0
+}
+
+# the first image that did not pass its check, as the reason of a failed build; nothing when all passed
+first_bad_image() {
+	local v why
+	for v in $(kernel_versions); do
+		[ "$(check_json_ok "$v")" = true ] && continue
+		why="$(sed 's/},{"kernel"/}\n{"kernel"/g' "$(p "$PB_STATE/check.json")" 2>/dev/null | grep "\"kernel\":\"$v\"" | sed -n 's/.*"missing":\["\([^"]*\)".*/\1/p' || true)"
+		printf 'the rebuilt image of %s failed the check: %s' "$v" "${why:-sudo neo-preboot check shows why}"
+		return 0
+	done
+}
+
+# ============================================================ status
+
+cmd_status() {
+	local json=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--json) json=1; shift ;;
+		*) usage ;;
+		esac
+	done
+	local configured=false layout="" uuid="" ts="" ssh="" cipher="" keysize=0 sector=0 pbkdf="" keyslots="" checks="[]" pinned="" re="null" out
+	if [ -f "$(p "$PB_CONF")" ]; then
+		configured=true
+		layout="$(conf_value layout)"
+		uuid="$(conf_value partUuid)"
+		ts="$(conf_value tailscale)"
+		ssh="$(conf_value sshPort)"
+	fi
+	if [ "$configured" = true ]; then
+		out="$(cryptsetup status "$PB_MAPPER" 2>/dev/null || true)"
+		cipher="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*cipher:[[:space:]]*//p' | head -n 1)"
+		keysize="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*keysize:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"
+		sector="$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*sector size:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"
+		local dev dump
+		dev="$(pb_device "$(p "$PB_CONF")" 2>/dev/null || true)"
+		if [ -n "$dev" ]; then
+			dump="$(cryptsetup luksDump "$dev" 2>/dev/null || true)"
+			pbkdf="$(printf '%s\n' "$dump" | sed -n 's/^[[:space:]]*PBKDF:[[:space:]]*//p' | head -n 1)"
+			keyslots="$(printf '%s\n' "$dump" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):[[:space:]]*luks2.*/\1/p' | paste -sd, - )"
+		fi
+		[ -f "$(p "$PB_STATE/check.json")" ] && checks="$(cat "$(p "$PB_STATE/check.json")")"
+		pinned="$(cat "$(p "$PB_STATE/pinned")" 2>/dev/null || true)"
+		[ -f "$(p "$PB_RUN/reencrypt.json")" ] && re="$(cat "$(p "$PB_RUN/reencrypt.json")")"
+	fi
+	if [ "$json" = 1 ]; then
+		printf '{"configured":%s,"layout":%s,"device":%s,"reencrypt":%s,"initramfs":%s,"pinnedKernel":%s,"sshPort":%s,"tailscale":%s}\n' \
+			"$configured" \
+			"$([ -n "$layout" ] && json_str "$layout" || echo null)" \
+			"$([ -n "$uuid" ] && printf '{"partUuid":%s,"cipher":%s,"keySize":%s,"pbkdf":%s,"sectorSize":%s,"keyslots":[%s]}' "$(json_str "$uuid")" "$(json_str "$cipher")" "${keysize:-0}" "$(json_str "$pbkdf")" "${sector:-0}" "$keyslots" || echo null)" \
+			"$re" "$checks" \
+			"$([ -n "$pinned" ] && json_str "$pinned" || echo null)" \
+			"${ssh:-2222}" "$(json_str "${ts:-off}")"
+		return 0
+	fi
+	if [ "$configured" != true ]; then
+		echo "not an encrypted host (no $PB_CONF)"
+		return 0
+	fi
+	printf 'layout: %s\npartition: %s\ncipher: %s (%s-bit key, sector %s)\nkdf: %s\nkeyslots: %s\nssh: port %s, tailscale: %s\npinned kernel: %s\nimages: %s\n' \
+		"$layout" "$uuid" "${cipher:-?}" "${keysize:-?}" "${sector:-?}" "${pbkdf:-?}" "${keyslots:-?}" "${ssh:-2222}" "${ts:-off}" "${pinned:-none}" "$checks"
+}
+
+# ============================================================ ensure-packages
+
+cmd_ensure_packages() {
+	local mode=""
+	case "${1:-}" in
+	--offline-first) mode=offline-first; shift ;;
+	esac
+	[ $# -eq 0 ] || usage
+	[ -f "$(p "$PB_CONF")" ] || conv_die "there is no $PB_CONF: this host is not encrypted, so there is nothing to make ready (the system move and the in-place encryption write it first)."
+	[ -f "$PB_LIB_DIR/ensure.sh" ] || conv_die "$PB_LIB_DIR/ensure.sh is missing: this installation of neo-preboot is older than the helper. Run the installer (stage 80)."
+	# shellcheck source=ensure.sh
+	# shellcheck source-path=SCRIPTDIR
+	. "$PB_LIB_DIR/ensure.sh"
+	pb_ensure_encrypted_host "$ROOT" "$PB_LIB_DIR" "$mode" || conv_die "the unlock environment could not be made ready (above): dropbear-initramfs or its files are missing."
+	conv_say "dropbear-initramfs, its options, the lean image setting and the kernel hooks are in place (nothing was rebuilt)"
+}
+
+# ============================================================ main
+
+main() {
+	local cmd="${1:-}"
+	[ -n "$cmd" ] || usage
+	shift
+	pb_refuse_overrides
+	conv_require_linux_root
+	case "$cmd" in
+	prepare) cmd_prepare "$@" ;;
+	check) cmd_check "$@" ;;
+	pin) cmd_pin "$@" ;;
+	build-failed) cmd_build_failed "$@" ;;
+	build-ok) cmd_build_ok "$@" ;;
+	refresh) cmd_refresh "$@" ;;
+	status) cmd_status "$@" ;;
+	ensure-packages) cmd_ensure_packages "$@" ;;
+	inplace) cmd_inplace "$@" ;;
+	*) usage ;;
+	esac
+}
+
+NEO_KEY_COMMENT_VALUE=neo-terminal
+trap conv_exit_guard EXIT
+main "$@"
+conv_done

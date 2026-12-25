@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost, type HostDrivers } from "@neo/host";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { NeoError } from "@neo/shared/errors";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { SecretStore } from "../secrets/store.js";
@@ -402,5 +403,85 @@ describe("the images of another computer", () => {
 		settle("stack.deploy", {});
 		await checker.idle();
 		expect(checker.status(REF, BOX)?.available).toBe(false);
+	});
+});
+
+describe("the timed check while Docker does not answer", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	// nobody waits for a timed check: a rejection that leaves it ends neod
+	test("is reported and ends there, at the first check and six hours later", async () => {
+		vi.useFakeTimers();
+		const unheard: string[] = [];
+		const listen = (error: unknown) => unheard.push(String(error));
+		process.on("unhandledRejection", listen);
+		const reported: string[] = [];
+		host.docker.containers = () =>
+			new Promise((_, reject) =>
+				setTimeout(
+					() =>
+						reject(
+							new NeoError("UNAVAILABLE", "docker did not finish in time"),
+						),
+					30_000,
+				),
+			);
+		const checker = new ImageUpdates({
+			db,
+			docker: host.docker,
+			registries: new Registries(
+				db,
+				new SecretStore(db, randomBytes(32), () => now),
+				() => now,
+			),
+			clock: () => now,
+			onError: (error) => reported.push(String(error)),
+		});
+		checker.start();
+		// the first check, a minute after the start
+		await vi.advanceTimersByTimeAsync(90_000);
+		await vi.advanceTimersByTimeAsync(6 * 3_600_000);
+		checker.stop();
+		vi.useRealTimers();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		process.off("unhandledRejection", listen);
+
+		expect(unheard).toEqual([]);
+		expect(reported).toEqual([
+			"NeoError: docker did not finish in time",
+			"NeoError: docker did not finish in time",
+		]);
+	});
+
+	test("one that failed as a whole is made again after some minutes, not only six hours later", async () => {
+		vi.useFakeTimers();
+		let asked = 0;
+		host.docker.containers = async () => {
+			if (++asked === 1)
+				throw new NeoError("UNAVAILABLE", "docker did not finish in time");
+			return [];
+		};
+		const checker = new ImageUpdates({
+			db,
+			docker: host.docker,
+			registries: new Registries(
+				db,
+				new SecretStore(db, randomBytes(32), () => now),
+				() => now,
+			),
+			clock: () => now,
+		});
+		checker.start();
+		await vi.advanceTimersByTimeAsync(61_000);
+		expect(asked).toBe(1);
+
+		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		expect(asked).toBe(2);
+		// it worked: nothing more until the next timed one
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		expect(asked).toBe(2);
+		checker.stop();
 	});
 });

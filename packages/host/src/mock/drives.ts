@@ -6,6 +6,11 @@ import {
 	driveLayoutDigest,
 	NeoError,
 	partitionFit,
+	type SystemMoveEraseArgs,
+	type SystemMoveErasePlan,
+	type SystemMoveEraseProgress,
+	type SystemMoveEraseResult,
+	type SystemMoveInfo,
 } from "@neo/shared";
 
 // What the mock helper answers to `disk.drives`: a believable small server, the same every time. A system NVMe, a data SATA disk
@@ -167,7 +172,178 @@ const USB_STICK: Drive = {
 	lockedReason: null,
 };
 
-/** True when the mock flag asks for the USB stick: `NEO_MOCK_DRIVES=usb` (a comma list of flags; only `usb` is known). */
+// ---- a system move (install/tools/system-move/) --------------------------------------------------------------------------------
+//
+// The mock flag `NEO_MOCK_SYSTEM_MOVE` puts a second internal disk and the record of a move into the mock host:
+//   `source-preparing`  the system still runs from the NVMe; a new disk is being prepared (the record says role source, copied)
+//   `target-kept-due`   the system runs from the NVMe (the new disk); the old system disk is plugged in, its keep period is over:
+//                       it can be erased (`system-move.erase-old` of the mock wipes it in a few steps)
+//   `target-erase-stopped`  as `target-kept-due`, but an erase was started and stopped: the old disk has no partition table and no
+//                       partitions any more, the record says the erase was started, and it can be erased again
+// Disk identities are serial and table id, as in the record of the real host.
+
+export type MockSystemMoveMode =
+	"none" | "source-preparing" | "target-kept-due" | "target-erase-stopped";
+
+export function mockSystemMoveMode(
+	env: string | undefined,
+): MockSystemMoveMode {
+	const flag = (env ?? "").trim();
+	return flag === "source-preparing" ||
+		flag === "target-kept-due" ||
+		flag === "target-erase-stopped"
+		? flag
+		: "none";
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The disk the system moved to in `source-preparing`: a bigger NVMe, with the three partitions `move.sh` makes. */
+const NEW_SYSTEM_DISK: Drive = {
+	id: "wwn-eui.0025385b21499999",
+	path: "/dev/nvme1n1",
+	model: "Samsung SSD 990 PRO 1TB",
+	vendor: null,
+	serial: "NEOMOVE000002",
+	bus: "nvme",
+	sizeBytes: 1000 * GIB,
+	removable: false,
+	readOnly: false,
+	table: "gpt",
+	tableId: "5f3c1a2e-7a40-4d0b-9a4c-0000000000b2",
+	partitions: [
+		part({
+			path: "/dev/nvme1n1p1",
+			number: 1,
+			start: 1 * MIB,
+			sizeBytes: 1 * GIB,
+			fsType: "vfat",
+			label: "EFI",
+			uuid: "7A3B-91C5",
+		}),
+		part({
+			path: "/dev/nvme1n1p2",
+			number: 2,
+			start: 1025 * MIB,
+			sizeBytes: 2 * GIB,
+			fsType: "ext4",
+			label: "boot",
+			uuid: "0c8d2d52-3e57-4f3f-9d7b-5a4c1f9a2002",
+		}),
+		part({
+			path: "/dev/nvme1n1p3",
+			number: 3,
+			start: 3 * GIB + 1 * MIB,
+			sizeBytes: 900 * GIB,
+			fsType: "crypto_LUKS",
+			uuid: "0c8d2d52-3e57-4f3f-9d7b-5a4c1f9a2003",
+		}),
+	],
+	use: ["move-target"],
+	changeable: false,
+	lockedReason: "Being prepared as the new system disk",
+};
+
+/** The old system disk in `target-kept-due`: a small SATA SSD with the layout of the old install. */
+const OLD_SYSTEM_DISK: Drive = {
+	id: "MOCK-M.2_SSD-NEOSSD000001-512110190592",
+	path: "/dev/sdd",
+	model: "Mock M.2 SSD 512GB",
+	vendor: "ATA",
+	serial: "NEOSSD000001",
+	bus: "sata",
+	sizeBytes: 512 * GIB,
+	removable: false,
+	readOnly: false,
+	table: "gpt",
+	tableId: "5f3c1a2e-7a40-4d0b-9a4c-0000000000b1",
+	partitions: [
+		part({
+			path: "/dev/sdd1",
+			number: 1,
+			start: 1 * MIB,
+			sizeBytes: 512 * MIB,
+			fsType: "vfat",
+			label: "EFI",
+			uuid: "7A3B-91C6",
+		}),
+		part({
+			path: "/dev/sdd2",
+			number: 2,
+			start: 513 * MIB,
+			sizeBytes: 480 * GIB,
+			fsType: "ext4",
+			uuid: "0c8d2d52-3e57-4f3f-9d7b-5a4c1f9a3002",
+		}),
+	],
+	use: ["old-system"],
+	changeable: false,
+	lockedReason: null,
+};
+
+/** The old system disk of `target-erase-stopped`: the same disk, the stopped erase removed its partition table. */
+const ERASE_STOPPED_DISK: Drive = {
+	...OLD_SYSTEM_DISK,
+	table: null,
+	tableId: null,
+	partitions: [],
+};
+
+const dateOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+/** The one drive of the second box of the mock host: its system disk. */
+const SECOND_NVME: Drive = {
+	id: "wwn-eui.002538c100000002",
+	path: "/dev/nvme0n1",
+	model: "Samsung SSD 980 PRO 1TB",
+	vendor: null,
+	serial: "S5MOCK0000000002",
+	bus: "nvme",
+	sizeBytes: 1000 * GIB,
+	removable: false,
+	readOnly: false,
+	table: "gpt",
+	tableId: "5f3c1a2e-7a40-4d0b-9a4c-0000000000b1",
+	partitions: [
+		part({
+			path: "/dev/nvme0n1p1",
+			number: 1,
+			start: 1 * MIB,
+			sizeBytes: 512 * MIB,
+			fsType: "vfat",
+			label: "EFI",
+			uuid: "3C1D-77A0",
+			mountpoints: ["/boot/efi"],
+			usedBytes: 6 * MIB,
+			use: ["system", "mounted"],
+		}),
+		part({
+			path: "/dev/nvme0n1p2",
+			number: 2,
+			start: 513 * MIB,
+			sizeBytes: 1000 * GIB - 513 * MIB,
+			fsType: "ext4",
+			uuid: "9d2e4f10-1a77-4c02-9b1d-6c3a5b8e2001",
+			mountpoints: ["/"],
+			usedBytes: 188 * GIB,
+			use: ["system", "mounted"],
+		}),
+	],
+	use: ["system", "mounted"],
+	changeable: false,
+	lockedReason: "Holds the system",
+};
+
+/** The ids of the mock host's drives, for what is scripted about them (`disk-use.ts`). */
+export const MOCK_DRIVE_IDS = {
+	system: NVME.id,
+	data: SATA_DATA.id,
+	spare: SATA_SPARE.id,
+	usb: USB_STICK.id,
+	second: SECOND_NVME.id,
+} as const;
+
+/** True when the mock flag asks for the USB stick:`NEO_MOCK_DRIVES=usb` (a comma list of flags; only `usb` is known). */
 export function mockDrivesFlag(env: string | undefined): boolean {
 	return (env ?? "")
 		.split(",")
@@ -184,13 +360,14 @@ export function mockDriveFormats(
 }
 
 /** The drives of the mock host; a fresh copy every call. */
-export function mockDrives(opts: { usb: boolean; at: number }): DriveList {
-	const drives = [
-		NVME,
-		SATA_DATA,
-		SATA_SPARE,
-		...(opts.usb ? [USB_STICK] : []),
-	];
+export function mockDrives(opts: {
+	usb: boolean;
+	at: number;
+	secondBox?: boolean;
+}): DriveList {
+	const drives = opts.secondBox
+		? [SECOND_NVME]
+		: [NVME, SATA_DATA, SATA_SPARE, ...(opts.usb ? [USB_STICK] : [])];
 	return { drives: structuredClone(drives), at: opts.at };
 }
 
@@ -206,7 +383,16 @@ const MEDIA_ROOT = "/media/neo";
 const BASE_LOCK: Readonly<Record<string, string>> = {
 	[NVME.id]: "Holds the system",
 	[SATA_DATA.id]: "Holds the disks of the machines",
+	[SECOND_NVME.id]: "Holds the system",
 };
+// The mock's old disk is a SATA one: the real helper asks none of its firmware and says why.
+const MOCK_ERASE_NOTE =
+	"Neod does not use a SATA drive's own secure erase: cut off, it leaves the drive locked.";
+const MOCK_ERASE_METHODS: SystemMoveErasePlan["methods"] = [
+	"blkdiscard-secure",
+	"blkdiscard-zero",
+	"zero-fill",
+];
 const MOUNTABLE_FS = new Set([
 	"ext4",
 	"ext3",
@@ -219,6 +405,14 @@ const MOUNTABLE_FS = new Set([
 
 export interface MockDriveHostOptions {
 	usb: boolean;
+	/** A system move in the mock host (`NEO_MOCK_SYSTEM_MOVE`): a second internal disk and a record. Default: none. */
+	systemMove?: MockSystemMoveMode;
+	/** The clock the keep period is counted from (default: the real one). */
+	now?: () => number;
+	/** How long each step of the mock erase takes (default 400 ms), so the page can show its progress. */
+	eraseStepMs?: number;
+	/** The second box's drives instead of this box's. A system move is this box's alone. */
+	secondBox?: boolean | undefined;
 	/** Which file systems the mock host can make (default: all three; `ext4` only for the "tools missing" case). */
 	formats?: ("ext4" | "exfat" | "vfat")[];
 	/** Where the mock makes a mount's folder (the file browser's tree); default: no folder is made. */
@@ -244,6 +438,14 @@ export interface MockDriveHost {
 		fs: "ext4" | "exfat" | "vfat";
 		label: string;
 	}): { ok: true };
+	erasePlan(args: SystemMoveEraseArgs): SystemMoveErasePlan;
+	eraseOld(
+		args: SystemMoveEraseArgs,
+		ctx?: {
+			signal?: AbortSignal;
+			onProgress?: (p: SystemMoveEraseProgress) => void;
+		},
+	): Promise<SystemMoveEraseResult>;
 	partition(args: {
 		driveId: string;
 		expect: string;
@@ -270,12 +472,60 @@ const mountName = (label: string | null, uuid: string | null, path: string) =>
 		.slice(0, 32) || "drive";
 
 export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
-	const drives: Drive[] = structuredClone([
-		NVME,
-		SATA_DATA,
-		SATA_SPARE,
-		...(opts.usb ? [USB_STICK] : []),
-	]);
+	const moveMode = opts.secondBox ? "none" : (opts.systemMove ?? "none");
+	const clock = opts.now ?? Date.now;
+	const keepUntil = clock() - DAY_MS;
+	// the old system disk of the two `target-` modes; after a stopped erase it has lost its table and its partitions
+	const oldKept =
+		moveMode === "target-kept-due"
+			? OLD_SYSTEM_DISK
+			: moveMode === "target-erase-stopped"
+				? ERASE_STOPPED_DISK
+				: null;
+	const drives: Drive[] = structuredClone(
+		opts.secondBox
+			? [SECOND_NVME]
+			: [
+					NVME,
+					SATA_DATA,
+					SATA_SPARE,
+					...(opts.usb ? [USB_STICK] : []),
+					...(moveMode === "source-preparing" ? [NEW_SYSTEM_DISK] : []),
+					...(oldKept ? [oldKept] : []),
+				],
+	);
+	const baseLock: Record<string, string> = { ...BASE_LOCK };
+	if (moveMode === "source-preparing")
+		baseLock[NEW_SYSTEM_DISK.id] = "Being prepared as the new system disk";
+	if (oldKept)
+		baseLock[OLD_SYSTEM_DISK.id] =
+			`The old system disk: the way back until ${dateOf(keepUntil)}`;
+	let move: SystemMoveInfo | null =
+		moveMode === "source-preparing"
+			? {
+					role: "source",
+					state: "copied",
+					mode: "encrypted",
+					keepUntil: null,
+					oldDriveId: NVME.id,
+					newDriveId: NEW_SYSTEM_DISK.id,
+					canErase: false,
+					broken: false,
+					method: null,
+				}
+			: oldKept
+				? {
+						role: "target",
+						state: "kept",
+						mode: "encrypted",
+						keepUntil,
+						oldDriveId: OLD_SYSTEM_DISK.id,
+						newDriveId: NVME.id,
+						canErase: true,
+						broken: false,
+						method: null,
+					}
+				: null;
 	const root = opts.mediaRoot ?? MEDIA_ROOT;
 	let uuidSeq = 0;
 	const newUuid = (): string => {
@@ -294,7 +544,7 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 		d.use = mounted ? [...base, "mounted"] : base;
 		const first = d.partitions.flatMap((p) => p.mountpoints)[0];
 		const lock =
-			BASE_LOCK[d.id] ?? (first ? `A partition is mounted at ${first}` : null);
+			baseLock[d.id] ?? (first ? `A partition is mounted at ${first}` : null);
 		d.changeable = lock === null;
 		d.lockedReason = lock;
 	};
@@ -326,7 +576,7 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 				"Only a removable drive can be mounted here",
 			);
 		if (
-			BASE_LOCK[d.id] ||
+			baseLock[d.id] ||
 			d.partitions.some((p) => p.mountpoints.some((m) => !neoMount(m)))
 		)
 			throw new NeoError(
@@ -356,6 +606,40 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 			);
 	};
 
+	/** The refusals of the real helper, in the same words: the record, the date, the identity. */
+	const eraseCheck = (args: SystemMoveEraseArgs): Drive => {
+		if (move === null)
+			throw new NeoError("CONFLICT", "No system move is recorded on this host");
+		if (move.role !== "target")
+			throw new NeoError(
+				"CONFLICT",
+				"This host still runs from the old system disk",
+			);
+		if (move.state === "erased")
+			throw new NeoError("CONFLICT", "The old system disk was erased already");
+		if (move.state !== "kept" || !move.canErase)
+			throw new NeoError(
+				"CONFLICT",
+				"The move is not finished: the old disk is the way back",
+			);
+		const d = drives.find((x) => x.id === args.driveId);
+		if (!d)
+			throw new NeoError(
+				"NOT_FOUND",
+				"That drive is not there any more. Look at the list again.",
+			);
+		if (
+			d.id !== move.oldDriveId ||
+			d.serial !== args.serial ||
+			(d.tableId ?? "") !== args.tableId
+		)
+			throw new NeoError(
+				"CONFLICT",
+				"That is not the old system disk of the move",
+			);
+		return d;
+	};
+
 	for (const d of drives) refresh(d);
 
 	return {
@@ -364,6 +648,7 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 				drives: structuredClone(drives),
 				at,
 				formats: opts.formats ?? ["ext4", "exfat", "vfat"],
+				...(move ? { systemMove: structuredClone(move) } : {}),
 			};
 		},
 		mount({ partition, driveId, expect }) {
@@ -443,6 +728,54 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 			}
 			refresh(d);
 			return { ok: true };
+		},
+		erasePlan(args) {
+			eraseCheck(args);
+			return { methods: MOCK_ERASE_METHODS, note: MOCK_ERASE_NOTE };
+		},
+		async eraseOld(args, ctx) {
+			const d = eraseCheck(args);
+			const report = (step: string, bytes: number): void =>
+				ctx?.onProgress?.({ step, bytes, total: d.sizeBytes });
+			report(
+				"Trying: a discard with zeros: remapped blocks may keep old data",
+				0,
+			);
+			for (let i = 1; i <= 3; i += 1) {
+				await new Promise((resolve) =>
+					setTimeout(resolve, opts.eraseStepMs ?? 400),
+				);
+				if (ctx?.signal?.aborted) {
+					// Like the real one: the first step has removed the partition table; the disk stays the old system disk and can be
+					// erased again (the record says an erase was started).
+					d.table = null;
+					d.tableId = null;
+					d.partitions = [];
+					refresh(d);
+					throw new NeoError(
+						"CONFLICT",
+						"The erase was stopped. Run it again.",
+					);
+				}
+				report("Erasing", Math.floor((d.sizeBytes * i) / 4));
+			}
+			d.table = null;
+			d.tableId = null;
+			d.partitions = [];
+			d.use = [];
+			delete baseLock[d.id];
+			refresh(d);
+			move = {
+				...(move as SystemMoveInfo),
+				state: "erased",
+				canErase: false,
+				method: "blkdiscard-zero",
+			};
+			return {
+				ok: true,
+				method: "blkdiscard-zero",
+				note: "Erased with a discard with zeros: remapped blocks may keep old data.",
+			};
 		},
 		partition({ driveId, expect, parts }) {
 			const d = find(driveId, expect);

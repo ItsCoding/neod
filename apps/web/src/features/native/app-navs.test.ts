@@ -110,6 +110,7 @@ describe("APP_NAVS", () => {
 		expect(ACTIVITY_TABS.map((t) => t.id)).toEqual([
 			"overview",
 			"processes",
+			"use",
 			"hardware",
 			"containers",
 			"vms",

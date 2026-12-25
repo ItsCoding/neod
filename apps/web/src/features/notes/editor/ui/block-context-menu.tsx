@@ -3,20 +3,24 @@ import {
 	BlockMenuPlugin,
 	BlockSelectionPlugin,
 } from "@platejs/selection/react";
-import { KEYS } from "platejs";
+import { KEYS, type TImageElement } from "platejs";
 import {
+	type PlateEditor,
 	useEditorPlugin,
 	useEditorReadOnly,
 	usePluginOption,
 } from "platejs/react";
 import type * as React from "react";
 import { useCallback } from "react";
+import { isOwnFileUrl } from "@/features/notes/editor/embed";
+import { useImageActions } from "@/features/notes/editor/image-actions";
 import { setBlockType } from "@/features/notes/editor/transforms";
 import {
 	ContextMenu,
 	ContextMenuContent,
 	ContextMenuGroup,
 	ContextMenuItem,
+	ContextMenuSeparator,
 	ContextMenuSub,
 	ContextMenuSubContent,
 	ContextMenuSubTrigger,
@@ -31,6 +35,18 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 	const readOnly = useEditorReadOnly();
 	const openId = usePluginOption(BlockMenuPlugin, "openId");
 	const isOpen = openId === BLOCK_CONTEXT_MENU_ID;
+	const selectedIds = usePluginOption(BlockSelectionPlugin, "selectedIds");
+	const imageActions = useImageActions();
+	// The picture the menu is about: the only selected block, and one the page shows.
+	const image = ((): TImageElement | undefined => {
+		if (!isOpen || selectedIds?.size !== 1) return undefined;
+		const node = editor
+			.getApi(BlockSelectionPlugin)
+			.blockSelection.getNodes()[0]?.[0] as TImageElement | undefined;
+		return node?.type === editor.getType(KEYS.img) && isOwnFileUrl(node.url)
+			? node
+			: undefined;
+	})();
 
 	const handleTurnInto = useCallback(
 		(type: string) => {
@@ -54,8 +70,33 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 		>
 			<ContextMenuTrigger
 				asChild
+				// A read-only page has no block menu: a picture there keeps the browser's own.
+				disabled={readOnly}
 				onContextMenu={(event) => {
-					const dataset = (event.target as HTMLElement).dataset;
+					const target = event.target as HTMLElement;
+					const dataset = target.dataset;
+					if (readOnly && target.tagName === "IMG") return;
+					// The menu key (Shift+F10) asks the editor itself: with a picture selected, ask the picture.
+					const keyboard = event.button !== 2 && !event.ctrlKey;
+					if (dataset?.slateEditor === "true" && keyboard && !readOnly) {
+						const img = selectedImage(editor);
+						if (img) {
+							event.preventDefault();
+							const rect = img.getBoundingClientRect();
+							setTimeout(() => {
+								img.dispatchEvent(
+									new MouseEvent("contextmenu", {
+										bubbles: true,
+										cancelable: true,
+										button: 2,
+										clientX: rect.left + 24,
+										clientY: rect.top + 24,
+									}),
+								);
+							}, 0);
+							return;
+						}
+					}
 					const disabled =
 						dataset?.slateEditor === "true" ||
 						readOnly ||
@@ -79,6 +120,18 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 						editor.getApi(BlockSelectionPlugin).blockSelection.focus();
 					}}
 				>
+					{image ? (
+						<>
+							<ContextMenuGroup>
+								{imageActions(image).map((action) => (
+									<ContextMenuItem key={action.label} onSelect={action.run}>
+										{action.label}
+									</ContextMenuItem>
+								))}
+							</ContextMenuGroup>
+							<ContextMenuSeparator />
+						</>
+					) : null}
 					<ContextMenuGroup>
 						<ContextMenuItem
 							onClick={() => {
@@ -147,4 +200,13 @@ export function BlockContextMenu({ children }: { children: React.ReactNode }) {
 			)}
 		</ContextMenu>
 	);
+}
+
+/** The <img> of the picture the text cursor is on, if the cursor is on one. */
+function selectedImage(editor: PlateEditor): HTMLImageElement | null {
+	const entry = editor.api.above({ match: { type: editor.getType(KEYS.img) } });
+	const found =
+		entry ?? editor.api.node({ match: { type: editor.getType(KEYS.img) } });
+	if (!found) return null;
+	return editor.api.toDOMNode(found[0])?.querySelector("img") ?? null;
 }

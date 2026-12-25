@@ -35,19 +35,15 @@ vi.mock("@/lib/trpc", () => ({
 		},
 	},
 }));
-vi.mock("@/components/shell/nav", () => ({
+vi.mock("@/components/shell/nav", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/components/shell/nav")>()),
 	useGo: () => mocks.go,
-	// the router is not part of this test
-	NavLink: ({ onClick, ...props }: React.ComponentProps<"a">) => (
-		<a
-			{...props}
-			href={props.href}
-			onClick={(event) => {
-				event.preventDefault();
-				onClick?.(event);
-			}}
-		/>
-	),
+}));
+// the router is not part of this test: the links are the real ones, over a router that goes nowhere
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@tanstack/react-router")>()),
+	useRouterState: () => "/",
+	useRouter: () => ({ history: { push: () => {} } }),
 }));
 
 const WEB = "0123456789ab";
@@ -96,11 +92,17 @@ describe("New terminal session: a machine without terminal access", () => {
 		const onOpenChange = vi.fn();
 		const user = userEvent.setup();
 		renderDialog({ onOpenChange });
-		await user.click(
-			await screen.findByRole("link", {
-				name: "Set up terminal access for media-server",
-			}),
-		);
+		const link = await screen.findByRole("link", {
+			name: "Set up terminal access for media-server",
+		});
+		// opened in a new tab or window: this page stays where it is, and so does the dialog
+		for (const key of ["Meta", "Control", "Shift"]) {
+			await user.keyboard(`{${key}>}`);
+			await user.click(link);
+			await user.keyboard(`{/${key}}`);
+		}
+		expect(onOpenChange).not.toHaveBeenCalled();
+		await user.click(link);
 		expect(onOpenChange).toHaveBeenCalledWith(false);
 	});
 

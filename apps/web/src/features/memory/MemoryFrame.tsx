@@ -111,9 +111,9 @@ const CLOSED = {
 	"nas-away":
 		"The NAS does not answer. Computers keep their conversations and send them when it is back.",
 	restoring:
-		"neod was restored and is putting your conversations back. Computers keep theirs and send them when this is done.",
+		"neod was restored and is putting your conversations back. A restore ends the computers’ access: add them again under Computers.",
 	"put-back":
-		"neod was restored and waits for your answer. Computers keep their conversations and send them after it.",
+		"neod was restored and waits for your answer. A restore ends the computers’ access: add them again under Computers.",
 } as const;
 
 /** Shown while neod takes nothing from the computers, and for what a restore of neod asks the owner. */

@@ -8,6 +8,8 @@ import {
 	E2E_FLOWS,
 	type HostSshIdentity,
 	loginGates,
+	mockDriveScenario,
+	mockEncryptionMode,
 } from "@neo/host";
 import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
@@ -21,6 +23,8 @@ import { isHttps } from "./context.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import { owner } from "./db/schema.js";
+import { seedMockDrives } from "./diskuse/mock-seed.js";
+import { seedMockDiskApps } from "./diskuse/mock-seed-apps.js";
 import { DROP_PUBLIC_SOCKET } from "./drop/internal-protocol.js";
 import { parseFeatureList } from "./feature-list.js";
 import {
@@ -36,19 +40,19 @@ import {
 import { withImageProjects } from "./files/ops.js";
 import { FilesService } from "./files/service.js";
 import { readGatewaySettings } from "./gateway/service.js";
+import { SYSTEM_MOVE_RECORD } from "./helper/paths.js";
 import { ChildRunner } from "./jobs/child-runner.js";
 import { offlineInaccessiblePaths } from "./jobs/offline-paths.js";
 import { SystemdRunner } from "./jobs/systemd-runner.js";
 import { mockGatewayNet, mockIconGet, mockQueryA } from "./mock-net.js";
 import { NetflowsTestEnv } from "./netflows/test-env.js";
 import { hasPowerButton } from "./power/button.js";
+import { isEncryptedHost, prebootConfPresent } from "./preboot-host/config.js";
+import { PrebootHost } from "./preboot-host/service.js";
 import { loadKeyFile } from "./secrets/keyfile.js";
 import { wallJobEnv, wallOptions } from "./stacks/wall-options.js";
 import { folderFailureText } from "./startup-error.js";
-import {
-	isStateLockedOrBroken,
-	UNLOCK_CERT_PREPARE_MARKER,
-} from "./statelock/config.js";
+import { UNLOCK_CERT_PREPARE_MARKER } from "./statelock/config.js";
 import { UnlockLog } from "./statelock/log.js";
 import { startPasteSweep } from "./terminal/paste.js";
 import { createSshIdentity } from "./vault/identity.js";
@@ -379,6 +383,22 @@ const { features, warning: appLoginWarning } = featuresWithAppLogin(
 nameOwnerPerson(db, env.NEO_LOGIN_USER, Date.now());
 // Mock host only (the guard is inside): 7 scripted days for Activity > Processes > History.
 seedMockHistory(db, { host: env.NEO_HOST, features, now: Date.now() });
+// ... and 30 days written per drive for Disk > Drives, in the situation `NEO_MOCK_DRIVE_HEALTH` names.
+const driveScenario = mockDriveScenario(process.env.NEO_MOCK_DRIVE_HEALTH);
+seedMockDrives(db, {
+	host: env.NEO_HOST,
+	scenario: driveScenario,
+	secondBox: process.env.NEO_MOCK_BOX === "1",
+	now: Date.now(),
+});
+// ... and what the apps read and wrote on those days, for Activity > Disk use (not with `NEO_MOCK_DISK_USE=fresh`).
+seedMockDiskApps(db, {
+	host: env.NEO_HOST,
+	scenario: driveScenario,
+	secondBox: process.env.NEO_MOCK_BOX === "1",
+	now: Date.now(),
+	fresh: process.env.NEO_MOCK_DISK_USE === "fresh",
+});
 // The file browser. On the real host two systemd socket units serve it, each starting a helper per connection: the
 // host one runs as the account the terminal runs as (home, /etc, /var/log ...), the roots one runs as the neo user in
 // a sandbox that sees the live NAS mounts (shares, stacks, VM images). No ssh: file bytes go straight between the
@@ -441,13 +461,38 @@ if (env.NEO_HOST === "real" && env.NEO_LOGIN_USER) {
 	});
 }
 let stateLockConfigError: string | null = null;
+// Preboot encryption: a preboot.conf (valid or not) on the real host; the mock host takes its mode from NEO_MOCK_ENCRYPTION (dev loop, e2e).
+const mockEncryption = mockEncryptionMode(process.env.NEO_MOCK_ENCRYPTION);
+const realHost = env.NEO_HOST === "real";
+const prebootEnabled = realHost
+	? prebootConfPresent()
+	: mockEncryption !== "none";
+// The real host asks about a preboot.conf every time (one lstat): a host that gets it while neod runs (an in-place encryption is armed)
+// is encrypted from then on without a restart. It also watches for the steps that come before the conf exists (an armed request, a
+// refusal, a split of /boot that is not finished): `watch`. The mock host decides by its mode, once.
+const preboot = new PrebootHost({
+	helper: host.helper,
+	enabled: realHost ? () => prebootConfPresent() : prebootEnabled,
+	watch: realHost,
+	now,
+});
+const encryptedAtStart =
+	realHost &&
+	(await isEncryptedHost({
+		onError: (e) => {
+			stateLockConfigError = e.message;
+		},
+	}));
+// `configured` means "this host is encrypted": the bind lock, preboot encryption, or a config file of either that is there but broken.
+// Every consumer of the unlock log that treats a locked host differently (no reboot by itself, no plain NAS export, ...) reads it.
 const unlockLog = new UnlockLog({
 	db,
-	configured:
-		env.NEO_HOST === "real" &&
-		(await isStateLockedOrBroken(undefined, (e) => {
-			stateLockConfigError = e.message;
-		})),
+	configured: realHost
+		? () => encryptedAtStart || prebootConfPresent()
+		: prebootEnabled,
+	...(realHost || prebootEnabled
+		? { readPrebootAttempts: () => preboot.attempts() }
+		: {}),
 	certificatePrepared:
 		env.NEO_HOST === "real" && existsSync(UNLOCK_CERT_PREPARE_MARKER),
 	now,
@@ -483,7 +528,11 @@ const app = await createApp({
 				})
 			: undefined,
 	powerButton: () => hasButton,
-	services: { statelock: unlockLog },
+	// the record is written by the move tool; the same one-lstat rule as for preboot.conf
+	...(realHost
+		? { systemMoveRecord: () => prebootConfPresent(SYSTEM_MOVE_RECORD) }
+		: {}),
+	services: { statelock: unlockLog, preboot },
 	// What neo missed while it was down (and, with the state lock, while it was locked) runs once, two minutes after the start and a
 	// minute apart; the mock host (dev, e2e) does not wait.
 	catchUp: createCatchUpGate(
@@ -669,6 +718,7 @@ const app = await createApp({
 						mock: {
 							entry: new URL("./agent/main.js", import.meta.url).pathname,
 							stackProjects: env.NEO_STACKS_ROOT,
+							offline: driveScenario === "boxoff",
 						},
 					}
 				: undefined
@@ -706,7 +756,7 @@ if (
 
 if (stateLockConfigError !== null) {
 	app.log.error(
-		`${stateLockConfigError}. neod starts anyway and treats this host as locked-configured (write /etc/neo/state-lock.conf readable by the neo user: 0640 root:neo)`,
+		`${stateLockConfigError}. neod starts anyway and treats this host as encrypted (state-lock.conf and preboot.conf must be readable by the neo user)`,
 	);
 }
 

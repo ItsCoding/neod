@@ -199,11 +199,23 @@ export {
 	type MockUnits,
 } from "./mock/caddy.js";
 export {
+	type MockDriveHistory,
+	type MockDriveScenario,
+	mockDriveHistory,
+	mockDriveReading,
+	mockDriveScenario,
+} from "./mock/disk-use.js";
+export {
 	createMockDocker,
 	type MockDocker,
 	type MockDockerOptions,
 } from "./mock/docker.js";
 export { mockRemoteDigest } from "./mock/docker-seed.js";
+export {
+	type MockSystemMoveMode,
+	mockDrives,
+	mockSystemMoveMode,
+} from "./mock/drives.js";
 export { createMockHardware } from "./mock/hardware.js";
 export {
 	createMockHelper,
@@ -230,6 +242,13 @@ export {
 	type MockFlowOptions,
 } from "./mock/netflows.js";
 export * from "./mock/netflows-packets.js";
+export {
+	createMockPreboot,
+	MOCK_ENCRYPTION_MODES,
+	type MockEncryptionMode,
+	type MockPreboot,
+	mockEncryptionMode,
+} from "./mock/preboot.js";
 export {
 	createMockRemote,
 	type MockRemote,
@@ -329,6 +348,7 @@ export type {
 	ScopeCounters,
 	ScopeSnapshot,
 	ServerReportHandler,
+	ServerScriptOptions,
 	SessionPresence,
 	ShellPty,
 	SpawnRemoteOptions,
@@ -364,6 +384,7 @@ export {
 export { remoteCommand, shellQuote } from "./quote.js";
 export { createRealAddresses, networkOf } from "./real/addresses.js";
 export { createRealCaddy } from "./real/caddy.js";
+export { readDiskCounters } from "./real/disk-counters.js";
 export { createRealDocker } from "./real/docker.js";
 export { createRealHostShell } from "./real/host-exec.js";
 export { createRealLan } from "./real/lan.js";

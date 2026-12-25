@@ -88,9 +88,9 @@ function inNeoReason(ctx: Context, machine: VsCodeMachine): string | null {
 	)
 		return "VS Code in neod needs the Desktop view and the gateway (the features desktop, desktop.services and gateway)";
 	if (!ctx.services.gateway?.names())
-		return "Set up the gateway first (Settings > Network): VS Code in neod is served through it";
+		return "Set up the gateway first (Settings > Names & DNS): VS Code in neod is served through it";
 	if (ctx.policy.transportMode() !== "gateway")
-		return "VS Code in neod needs the panel locked to the gateway (Settings > Network)";
+		return "VS Code in neod needs the panel locked to the gateway (Settings > Names & DNS)";
 	return machine.unusable;
 }
 

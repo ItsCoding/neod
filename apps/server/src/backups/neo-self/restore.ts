@@ -9,6 +9,7 @@ import {
 	NormalisedAbsolutePath,
 } from "@neo/shared";
 import { z } from "zod";
+import { signEverybodyOut } from "../../auth/sign-outs.js";
 import { defineJob } from "../../jobs/service.js";
 import { type BackupJobDeps, envBackupJobDeps } from "../docker/job-deps.js";
 import {
@@ -196,6 +197,18 @@ export function createNeoRestoreJob(
 					if (!info?.isFile())
 						throw new Error(`this backup holds no ${what.slice(2)}`);
 				}
+				// before a stack is stopped: nobody is signed in to the neod that starts from this database
+				const why = signEverybodyOut(
+					join(folder, "neo-self/database/neo.db"),
+					deps.stack.clock(),
+				);
+				if (why !== null)
+					throw new Error(
+						`the database of this backup could not be prepared (${why}); nothing was changed`,
+					);
+				ctx.log(
+					"In the restored database everybody is signed out and all API tokens are ended. Approve each browser again (the power button, or sudo neo device approve), and connect Claude Code and the iPhone upload again, and add Memory’s computers again.",
+				);
 				await writeFile(
 					join(folder, "meta.json"),
 					`${JSON.stringify(p.meta)}\n`,
@@ -268,7 +281,7 @@ export function createNeoRestoreJob(
 					restoredTo: null,
 					keptAside: join(p.restoredRoot, `${BEFORE_PREFIX}${p.stagingId}`),
 					preRestoreCopy: p.meta.preRestoreCopy,
-					note: `neod restarts with the restored data; the result follows after the restart${conversations ? "" : `. ${CONVERSATIONS_NOT_READ}`}`,
+					note: `neod restarts with the restored data; everybody is signed out and all API tokens are ended: connect Claude Code and the iPhone upload again, and add Memory’s computers again${conversations ? "" : `. ${CONVERSATIONS_NOT_READ}`}`,
 				};
 			} catch (error) {
 				// nothing was swapped in: the staged copy of an in-place restore is of no use (a copy for the owner stays, as far as it got)

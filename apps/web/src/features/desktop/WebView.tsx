@@ -464,8 +464,8 @@ export function WebView({
 					actions={
 						<>
 							{/gateway/i.test(state.message) ? (
-								<Button onClick={() => go("/settings/network")}>
-									Network settings
+								<Button onClick={() => go("/settings/names")}>
+									Open Names &amp; DNS
 								</Button>
 							) : null}
 							{again}

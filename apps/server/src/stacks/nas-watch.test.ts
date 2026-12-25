@@ -122,6 +122,19 @@ describe("NasWatch", () => {
 		expect(wanted.has("id1")).toBe(false);
 	});
 
+	test("the late word of a deploy does not want a stack the owner stopped after it", () => {
+		wanted.deployed("id1", 3);
+		expect(wanted.has("id1")).toBe(true);
+		// the stop: the newest revision then is 3, and the word of revision 2 or 3 may still be on its way
+		wanted.stopped("id1", 3);
+		wanted.deployed("id1", 2);
+		wanted.deployed("id1", 3);
+		expect(wanted.has("id1")).toBe(false);
+		// a deploy asked for after the stop is the owner wanting it again
+		wanted.deployed("id1", 4);
+		expect(wanted.has("id1")).toBe(true);
+	});
+
 	test("a refused start remembers that the owner wants the stack, also after a restart of neod", async () => {
 		running.id1 = { total: 1, running: 0 };
 		nas.set("nas", "unmounted");

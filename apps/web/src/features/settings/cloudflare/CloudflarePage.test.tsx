@@ -156,8 +156,8 @@ function renderAt(path: string, ui = <CloudflarePage />) {
 			}),
 			createRoute({
 				getParentRoute: () => root,
-				path: "/settings/security",
-				component: () => <p>security page</p>,
+				path: "/settings/appearance",
+				component: () => <p>first page</p>,
 			}),
 			createRoute({
 				getParentRoute: () => root,
@@ -805,8 +805,8 @@ describe("Settings > Cloudflare", () => {
 			"settings.network",
 			"docker",
 		]);
-		renderAt("/settings", <SettingsTabs current="security" />);
-		expect(await screen.findByRole("tab", { name: "Network" })).toBeTruthy();
+		renderAt("/settings", <SettingsTabs current="signin" />);
+		expect(await screen.findByRole("tab", { name: "Tailscale" })).toBeTruthy();
 		expect(screen.queryByRole("tab", { name: "Cloudflare" })).toBeNull();
 	});
 
@@ -818,14 +818,14 @@ describe("Settings > Cloudflare", () => {
 			"docker",
 			"docker.tunnel",
 		]);
-		renderAt("/settings", <SettingsTabs current="security" />);
+		renderAt("/settings", <SettingsTabs current="signin" />);
 		expect(await screen.findByRole("tab", { name: "Cloudflare" })).toBeTruthy();
 	});
 
-	it("the page itself leaves for Security without docker.tunnel and asks nothing of Cloudflare", async () => {
+	it("the page itself leaves for the first page without docker.tunnel and asks nothing of Cloudflare", async () => {
 		mocks.features.mockResolvedValue(["home", "settings"]);
 		renderAt("/settings/cloudflare");
-		expect(await screen.findByText("security page")).toBeTruthy();
+		expect(await screen.findByText("first page")).toBeTruthy();
 		expect(mocks.status).not.toHaveBeenCalled();
 	});
 

@@ -6,7 +6,7 @@ import {
 } from "@platejs/media/react";
 import { cva } from "class-variance-authority";
 import { Link, Trash2Icon } from "lucide-react";
-import { KEYS, type WithRequiredKey } from "platejs";
+import { KEYS, type TImageElement, type WithRequiredKey } from "platejs";
 import {
 	useEditorRef,
 	useEditorSelector,
@@ -18,6 +18,8 @@ import {
 } from "platejs/react";
 import * as React from "react";
 
+import { isOwnFileUrl } from "@/features/notes/editor/embed";
+import { useImageActions } from "@/features/notes/editor/image-actions";
 import { Button, buttonVariants } from "@/features/notes/editor/ui/button";
 import {
 	Popover,
@@ -64,6 +66,32 @@ export function MediaToolbar({
 	}, [open]);
 
 	const element = useElement();
+	const bar = React.useRef<HTMLDivElement>(null);
+	const imageActions = useImageActions();
+	const image =
+		plugin.key === KEYS.img && isOwnFileUrl((element as TImageElement).url)
+			? (element as TImageElement)
+			: null;
+
+	// The editor keeps Tab for indenting, so the toolbar of a picture could not be reached without a pointer: with a
+	// picture selected, Tab steps into it (Shift+Tab is still the editor's, and Tab is too on a list item).
+	const steps = open && image !== null && !image.listStyleType;
+	React.useEffect(() => {
+		if (!steps) return;
+		const editable = editor.api.toDOMNode(editor);
+		if (!editable) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			const plain = !event.shiftKey && !event.ctrlKey && !event.metaKey;
+			if (event.key !== "Tab" || !plain || event.target !== editable) return;
+			const first = bar.current?.querySelector("button");
+			if (!first) return;
+			event.preventDefault();
+			event.stopPropagation();
+			first.focus();
+		};
+		editable.addEventListener("keydown", onKeyDown, true);
+		return () => editable.removeEventListener("keydown", onKeyDown, true);
+	}, [steps, editor]);
 	const { props: buttonProps } = useRemoveNodeButton({ element });
 
 	return (
@@ -89,7 +117,17 @@ export function MediaToolbar({
 						</div>
 					</div>
 				) : (
-					<div className="box-content flex items-center">
+					<div
+						aria-label={image ? "Picture" : "Media"}
+						className="box-content flex items-center"
+						onKeyDown={(event) => {
+							if (event.key !== "Escape") return;
+							event.preventDefault();
+							editor.tf.focus();
+						}}
+						ref={bar}
+						role="toolbar"
+					>
 						{plugin.key === KEYS.mediaEmbed ? (
 							<FloatingMediaPrimitive.EditButton
 								className={buttonVariants({ size: "sm", variant: "ghost" })}
@@ -98,13 +136,33 @@ export function MediaToolbar({
 							</FloatingMediaPrimitive.EditButton>
 						) : null}
 
+						{image
+							? imageActions(image).map(({ label, icon: Icon, run }) => (
+									<Button
+										aria-label={label}
+										key={label}
+										onClick={run}
+										size="sm"
+										title={label}
+										variant="ghost"
+									>
+										<Icon />
+									</Button>
+								))
+							: null}
+
 						<CaptionButton size="sm" variant="ghost">
 							Caption
 						</CaptionButton>
 
 						<Separator className="mx-1 h-6" orientation="vertical" />
 
-						<Button size="sm" variant="ghost" {...buttonProps}>
+						<Button
+							aria-label="Delete"
+							size="sm"
+							variant="ghost"
+							{...buttonProps}
+						>
 							<Trash2Icon />
 						</Button>
 					</div>

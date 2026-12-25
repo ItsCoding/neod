@@ -649,6 +649,16 @@ describe("whether a machine's files can be opened", () => {
 		expect(JSON.stringify(silent)).not.toContain("words");
 	});
 
+	test("a machine that cannot be reached says what kind of failure it was, in neod's words", async () => {
+		vm.options.node = "ssh-down";
+		vm.options.stderr =
+			"ssh: connect to host 192.168.1.41 port 22: Connection refused";
+		expect(await state()).toMatchObject({
+			state: "unreachable",
+			text: "Connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
+		});
+	});
+
 	test("neod's own refusal is told with its sentence, never as silence or another host key", async () => {
 		for (const [code, sentence] of [
 			["UNAVAILABLE", "The vault has no default SSH key"],
@@ -669,7 +679,7 @@ describe("whether a machine's files can be opened", () => {
 		const refused = await state();
 		expect(refused).toMatchObject({
 			state: "notstarted",
-			text: expect.stringContaining("Security & keys"),
+			text: expect.stringContaining("Keys & tokens"),
 		});
 		expect(refused.text).not.toMatch(/EACCES|neo-ssh|\/run/);
 		// ssh itself that could not be started: there is no exit code

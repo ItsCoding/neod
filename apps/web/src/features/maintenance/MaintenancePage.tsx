@@ -9,7 +9,6 @@ import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { RootTabs } from "@/features/native/RootTabs";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { errorText } from "@/features/settings/format";
-import { aptStatusKey } from "@/features/settings/updates/queries";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 import { maintenanceNav } from "./app-nav";
@@ -19,8 +18,9 @@ import { ReportScreen } from "./changelogs/ReportScreen";
 import { ageText } from "./labels";
 import { OverviewTab } from "./OverviewTab";
 import {
-	maintenanceRefreshKeys,
+	refreshAfterCheckStart,
 	useMaintenanceStatus,
+	useRefreshHostAfterCheck,
 	useRefreshOnUpdateJobs,
 } from "./queries";
 import { CveScreen } from "./vulns/CveScreen";
@@ -74,6 +74,7 @@ export function MaintenancePage({
 	const features = useFeatures();
 	const status = useMaintenanceStatus();
 	useRefreshOnUpdateJobs(features?.includes("updates") === true);
+	useRefreshHostAfterCheck();
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const desktop = useWideLayout();
@@ -121,12 +122,7 @@ export function MaintenancePage({
 		setStarting(true);
 		try {
 			await trpcClient.maintenance.checkAll.mutate();
-			await Promise.all([
-				...maintenanceRefreshKeys.map((queryKey) =>
-					queryClient.invalidateQueries({ queryKey }),
-				),
-				queryClient.invalidateQueries({ queryKey: aptStatusKey }),
-			]);
+			await refreshAfterCheckStart(queryClient);
 		} catch (cause) {
 			toast("The check did not start", {
 				kind: "error",

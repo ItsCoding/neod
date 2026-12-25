@@ -29,7 +29,7 @@ import {
 	memoryUsage,
 } from "./schema.js";
 
-// Migrations 0110 and 0111: what computers report about their work, the pull requests asked from GitHub, the owner's notes on the
+// The migrations of Memory's activity and Agent files: what computers report about their work, the pull requests asked from GitHub, the owner's notes on the
 // timeline and the shared folder "Agent files". No column holds a commit subject, a branch, a title or a note as plain text.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 type Journal = { entries: { idx: number; tag: string; when: number }[] };
@@ -53,7 +53,7 @@ const TABLES = [
 	memoryAgentRight,
 	memoryAgentVersion,
 ];
-const TAGS = ["0110_memory_activity", "0111_memory_agent_file"];
+const TAGS = ["0152_memory_activity", "0153_memory_agent_file"];
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -71,8 +71,8 @@ const fresh = () => {
 	runMigrations(db);
 	return db;
 };
-/** A database as a release before 0110 left it. */
-const before0110 = () => {
+/** A database as a release without them left it. */
+const beforeActivity = () => {
 	const folder = mkdtempSync(join(tmpdir(), "neo-migration-"));
 	cleanup.push(() => rmSync(folder, { recursive: true, force: true }));
 	cpSync(drizzleDir, folder, { recursive: true });
@@ -97,14 +97,14 @@ const names = (db: Db, table: string) =>
 		.pluck()
 		.all(table) as string[];
 
-describe("migrations 0110 and 0111", () => {
+describe("the migrations of Memory's activity and Agent files", () => {
 	test("are in the journal after everything before them", () => {
 		const { entries } = journal();
 		for (const [i, tag] of TAGS.entries()) {
 			const at = entries.findIndex((e) => e.tag === tag);
 			expect(at).toBeGreaterThan(0);
 			const when = entries[at]?.when ?? 0;
-			expect(when).toBeGreaterThanOrEqual(1793500110000 + i * 1000);
+			expect(when).toBeGreaterThanOrEqual(1793500152000 + i * 1000);
 			for (const earlier of entries.slice(0, at))
 				expect(when).toBeGreaterThan(earlier.when);
 			expect(entries[at]?.idx).toBe(at);
@@ -112,7 +112,7 @@ describe("migrations 0110 and 0111", () => {
 	});
 
 	test("apply on the database of the release before and twice", () => {
-		const db = before0110();
+		const db = beforeActivity();
 		expect(names(db, "memory_usage")).toEqual([]);
 		runMigrations(db);
 		for (const table of TABLES)

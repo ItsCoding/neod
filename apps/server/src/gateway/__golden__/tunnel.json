@@ -9,6 +9,32 @@
 		"module": "file_system",
 		"root": "/var/lib/neo-caddy/data"
 	},
+	"logging": {
+		"logs": {
+			"default": {
+				"encoder": {
+					"format": "filter",
+					"wrap": {
+						"format": "json"
+					},
+					"fields": {
+						"request>headers": {
+							"filter": "delete"
+						},
+						"request>uri": {
+							"filter": "delete"
+						},
+						"resp_headers": {
+							"filter": "delete"
+						},
+						"headers": {
+							"filter": "delete"
+						}
+					}
+				}
+			}
+		}
+	},
 	"apps": {
 		"tls": {
 			"certificates": {

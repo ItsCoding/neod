@@ -126,7 +126,7 @@ describe("status and the Home item", () => {
 				level: "warn",
 				title: "2 failed unlock tries before the last unlock",
 				detail: expect.stringContaining("unlock log"),
-				href: "/settings/security",
+				href: "/settings/sign-in",
 			},
 		]);
 	});
@@ -290,5 +290,87 @@ describe("wantsUnlockCertificate", () => {
 		const prepared = make(false, true);
 		expect(prepared.wantsUnlockCertificate).toBe(true);
 		expect(prepared.configured).toBe(false);
+	});
+});
+
+describe("a preboot host (the unlock environment's attempts file, read through the helper)", () => {
+	const prebootLog = (read: () => Promise<string | null>) =>
+		new UnlockLog({
+			db,
+			configured: true,
+			now: () => now,
+			attemptsPath: "/run/neo-unlock/attempts",
+			readAttempts: async () => file,
+			readPrebootAttempts: read,
+		});
+
+	test("its lines come in: opened counts as the good unlock, rate-limited is accepted, the rest of the host's log is kept", async () => {
+		file = line(-9000, "console", "opened");
+		const l = prebootLog(async () =>
+			[
+				line(-3000, "192.168.1.20", "wrong"),
+				line(-2500, "192.168.1.20", "rate-limited"),
+				line(-2000, "ssh:192.168.1.21", "wrong"),
+				line(-1000, "192.168.1.21", "opened"),
+			].join("\n"),
+		);
+		expect(await l.importAttempts()).toBe(5);
+		expect(await l.importAttempts()).toBe(0);
+		const s = l.status();
+		expect(s.configured).toBe(true);
+		expect(s.lastUnlock?.source).toBe("192.168.1.21");
+		// two wrong tries came before the unlock of this boot; the earlier unlock (-9000) bounds them
+		expect(s.failedSinceLast).toBe(2);
+		expect(
+			l.attempts({ limit: 10 }).some((a) => a.result === "rate-limited"),
+		).toBe(true);
+		expect(l.attention()).toHaveLength(1);
+	});
+
+	test("a helper that fails does not stop the bind lock's file and is not an error", async () => {
+		file = line(-1000, "console", "opened");
+		const l = prebootLog(async () => {
+			throw new Error("helper is down");
+		});
+		expect(await l.importAttempts()).toBe(1);
+	});
+
+	test("no file in either place adds nothing; a host that is not encrypted never asks the helper", async () => {
+		file = null;
+		expect(await prebootLog(async () => null).importAttempts()).toBe(0);
+		let asked = 0;
+		const plain = new UnlockLog({
+			db,
+			configured: false,
+			now: () => now,
+			readPrebootAttempts: async () => {
+				asked++;
+				return line(0, "console", "opened");
+			},
+		});
+		expect(await plain.importAttempts()).toBe(0);
+		expect(asked).toBe(0);
+	});
+});
+
+describe("configured asked every time", () => {
+	test("a host that becomes encrypted while neod runs imports, shows its log and says configured from then on", async () => {
+		const state = { on: false };
+		file = line(-1000, "console", "wrong");
+		const l = new UnlockLog({
+			db,
+			configured: () => state.on,
+			now: () => now,
+			attemptsPath: "/run/neo-unlock/attempts",
+			readAttempts: async () => file,
+		});
+		expect(l.configured).toBe(false);
+		expect(await l.importAttempts()).toBe(0);
+		expect(l.status().configured).toBe(false);
+		expect(l.attention()).toEqual([]);
+		state.on = true;
+		expect(l.configured).toBe(true);
+		expect(await l.importAttempts()).toBe(1);
+		expect(l.status().configured).toBe(true);
 	});
 });

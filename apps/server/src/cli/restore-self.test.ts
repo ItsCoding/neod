@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { FakeRestic } from "../backups/docker/mock-restic.js";
 import type { NeoSelfPaths } from "../backups/neo-self/paths.js";
@@ -18,11 +19,13 @@ import { openDb } from "../db/open.js";
 import { owner, setting } from "../db/schema.js";
 import { type CliIo, runNeo } from "./neo.js";
 import {
-	endAppSignIns,
 	hasOwner,
+	makeStagingRoot,
 	parseRestoreSelfArgs,
+	prepareAdvice,
 	type RestoreSelfDeps,
 	restoreSelf,
+	runAs,
 	RESTORE_SELF_EXIT as X,
 } from "./restore-self.js";
 
@@ -94,12 +97,57 @@ const write = (p: string, t: string) => {
 	writeFileSync(p, t, { mode: 0o600 });
 };
 
+let empty: Buffer | undefined;
+
+/** A real database of neod, as the bytes of its file: `fill` writes into it first. */
+function databaseWith(fill: (client: Database.Database) => void): Buffer {
+	if (!empty) {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		empty = db.$client.serialize();
+		db.$client.close();
+	}
+	const client = new Database(empty);
+	fill(client);
+	const bytes = client.serialize();
+	client.close();
+	return bytes;
+}
+
+/** A database that says which backup it is of. */
+const databaseOf = (time: number): Buffer =>
+	databaseWith((client) => {
+		client
+			.prepare(
+				"insert into setting (key, value, updated_at) values ('test.marker', ?, 1)",
+			)
+			.run(JSON.stringify(`database of ${time}`));
+	});
+
+const rows = (path: string, sql: string): unknown[] => {
+	const client = new Database(path, { readonly: true, fileMustExist: true });
+	try {
+		return client.prepare(sql).all();
+	} finally {
+		client.close();
+	}
+};
+
+/** What the database in place says it is. */
+const markerOf = (path: string): unknown => {
+	const [row] = rows(
+		path,
+		"select value from setting where key = 'test.marker'",
+	) as { value: string }[];
+	return row ? JSON.parse(row.value) : null;
+};
+
 function seed(
 	time = Date.UTC(2026, 11, 14, 2, 30),
 	extra: Record<string, string | Buffer> = {},
 ) {
 	const files = new Map<string, Buffer>([
-		["/neo-self/database/neo.db", Buffer.from(`database of ${time}`)],
+		["/neo-self/database/neo.db", databaseOf(time)],
 		["/neo-self/vault-key/secret.key", Buffer.from("restored key")],
 		[
 			"/neo-self/stack-files/projects/app/compose.yaml",
@@ -321,7 +369,9 @@ describe("restoring after a total loss", () => {
 			deps(),
 		);
 		expect(code).toBe(X.done);
-		expect(text(paths.db)).toBe(`database of ${Date.UTC(2026, 11, 14, 2, 30)}`);
+		expect(markerOf(paths.db)).toBe(
+			`database of ${Date.UTC(2026, 11, 14, 2, 30)}`,
+		);
 		expect(text(paths.secretKey)).toBe("restored key");
 		expect(text(join(paths.stacksRoot, "app", "compose.yaml"))).toBe(
 			"restored compose",
@@ -370,7 +420,9 @@ describe("restoring after a total loss", () => {
 				deps(),
 			),
 		).toBe(X.done);
-		expect(text(paths.db)).toBe(`database of ${Date.UTC(2026, 11, 13, 2, 30)}`);
+		expect(markerOf(paths.db)).toBe(
+			`database of ${Date.UTC(2026, 11, 13, 2, 30)}`,
+		);
 	});
 
 	test("fifty backups of neod in the repository: the newest is chosen, and an older one can be named", async () => {
@@ -378,7 +430,7 @@ describe("restoring after a total loss", () => {
 		const start = Date.UTC(2026, 10, 1, 2, 30);
 		for (let i = 0; i < 50; i++) seed(start + i * day);
 		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(X.done);
-		expect(text(paths.db)).toBe(`database of ${start + 49 * day}`);
+		expect(markerOf(paths.db)).toBe(`database of ${start + 49 * day}`);
 		expect(out.join("\n")).toContain("Backups of neod in this repository: 50");
 	});
 
@@ -394,7 +446,7 @@ describe("restoring after a total loss", () => {
 				deps(),
 			),
 		).toBe(X.done);
-		expect(text(paths.db)).toBe(`database of ${start}`);
+		expect(markerOf(paths.db)).toBe(`database of ${start}`);
 	});
 
 	test("a list of backups that cannot be read is said, and is not 'no backup of neod'", async () => {
@@ -731,63 +783,160 @@ describe("finding the repository on a share without --folder", () => {
 	});
 });
 
-describe("the sign-ins to apps of a restored database", () => {
-	const made = () => {
-		const dir = mkdtempSync(join(tmpdir(), "neo-restore-grants-"));
-		return { dir, file: join(dir, "neo.db") };
+describe("running work as another user", () => {
+	const processOf = (user: number, group: number) => {
+		const calls: string[] = [];
+		const ids = {
+			geteuid: () => user,
+			getegid: () => group,
+			getgroups: () => [group, 4, 27],
+			setgroups: (ids: number[]) => {
+				calls.push(`groups ${ids.join(",")}`);
+			},
+			seteuid: (id: number) => {
+				calls.push(`user ${id}`);
+			},
+			setegid: (id: number) => {
+				calls.push(`group ${id}`);
+			},
+		};
+		return { calls, ids };
 	};
 
-	/** A database of neod with one sign-in to an app in it. */
-	function withSignIn(file: string): void {
-		const db = openDb(file);
-		runMigrations(db);
-		db.$client
-			.prepare(
-				"insert into app_grant (id, token_hash, kind, person_id, route_id, host, subject, network, created_at, expires_at, last_seen_at) values ('g1', 'h', 'login', (select id from app_person limit 1), 'r', 'wiki.example.test', 's', 'lan', 1, 2, 1)",
-			)
-			.run();
-		db.$client.close();
-	}
-	function signInsIn(file: string): unknown {
-		const db = openDb(file);
-		const row = db.$client.prepare("select count(*) as n from app_grant").get();
-		db.$client.close();
-		return row;
-	}
-
-	test("are taken out before it is put in place", () => {
-		const { dir, file } = made();
-		withSignIn(file);
-		expect(endAppSignIns(file)).toBe(true);
-		expect(signInsIn(file)).toEqual({ n: 0 });
-		rmSync(dir, { recursive: true, force: true });
-	});
-
-	test("a restore puts a database in place that signs nobody in to an app", async () => {
-		const { dir, file } = made();
-		withSignIn(file);
-		expect(signInsIn(file)).toEqual({ n: 1 });
-		seed(Date.UTC(2026, 11, 14, 2, 30), {
-			"/neo-self/database/neo.db": readFileSync(file),
-		});
-		const code = await restoreSelf(
-			["--repo", "/mnt/neo/nas/neo-backups/docker"],
-			env,
-			io(),
-			deps(),
+	test("takes that user's rights for the work and its own back afterwards", () => {
+		const { calls, ids } = processOf(0, 0);
+		const done = runAs(
+			998,
+			997,
+			() => {
+				calls.push("work");
+				return 5;
+			},
+			ids,
 		);
-		expect(code).toBe(X.done);
-		expect(signInsIn(paths.db)).toEqual({ n: 0 });
-		rmSync(dir, { recursive: true, force: true });
+		expect(done).toBe(5);
+		expect(calls).toEqual([
+			"groups 997",
+			"group 997",
+			"user 998",
+			"work",
+			"user 0",
+			"group 0",
+			"groups 0,4,27",
+		]);
 	});
 
-	test("a database that has no such table is fine, a file that is none is not", () => {
-		const { dir, file } = made();
-		writeFileSync(file, "");
-		expect(endAppSignIns(file)).toBe(true);
-		writeFileSync(file, "not a database, and long enough to be read as one");
-		expect(endAppSignIns(file)).toBe(false);
-		expect(endAppSignIns(join(dir, "missing.db"))).toBe(false);
-		rmSync(dir, { recursive: true, force: true });
+	test("takes its own rights back when the work throws", () => {
+		const { calls, ids } = processOf(0, 0);
+		const work = () => {
+			throw new Error("no");
+		};
+		expect(() => runAs(998, 997, work, ids)).toThrow("no");
+		expect(calls).toEqual([
+			"groups 997",
+			"group 997",
+			"user 998",
+			"user 0",
+			"group 0",
+			"groups 0,4,27",
+		]);
+	});
+
+	test("changes nothing for that user itself", () => {
+		const { calls, ids } = processOf(998, 997);
+		expect(runAs(998, 997, () => "done", ids)).toBe("done");
+		expect(calls).toEqual([]);
+	});
+});
+
+describe("the advice when a database cannot be prepared", () => {
+	test.each(["NOT_A_FILE", "SQLITE_CORRUPT", "SQLITE_NOTADB", "SQLITE_ERROR"])(
+		"%s: an older backup",
+		(why) => {
+			expect(prepareAdvice(why, "/s")).toContain("--snapshot");
+		},
+	);
+
+	test.each([
+		"EACCES",
+		"SQLITE_CANTOPEN",
+		"SQLITE_READONLY_DIRECTORY",
+		"SQLITE_FULL",
+	])("%s: the staging folder", (why) => {
+		expect(prepareAdvice(why, "/s")).toContain("must be able to write in /s");
+	});
+
+	test("an unknown code gets no advice", () => {
+		expect(prepareAdvice("UNKNOWN", "/s")).toBe("");
+	});
+});
+
+describe("making the staging folder", () => {
+	const given: string[] = [];
+	const own = async (path: string) => {
+		given.push(path);
+	};
+
+	beforeEach(() => given.splice(0));
+
+	test("what it makes is given away, the folders above included", async () => {
+		const root = join(base, "new", "staging");
+		await makeStagingRoot(root, 998, 997, own);
+		expect(existsSync(root)).toBe(true);
+		expect(given).toEqual([root, join(base, "new")]);
+	});
+
+	test("a folder that is there already keeps its owner", async () => {
+		const root = join(base, "staging");
+		mkdirSync(root);
+		await makeStagingRoot(root, 998, 997, own);
+		expect(given).toEqual([]);
+	});
+});
+
+describe("the sign-ins of a restored database", () => {
+	const AT = Date.UTC(2026, 11, 15, 2, 30);
+
+	test("nobody is signed in after a restore", async () => {
+		const bytes = databaseWith((client) => {
+			client.exec(`
+				insert into owner (id, password_hash, created_at) values ('owner', 'x', 1);
+				insert into session (id, token_hash, owner_id, created_at, last_seen_at, expires_at) values ('s1', 't', 'owner', 1, 1, 2);
+				insert into login_device (id, token_hash, name, created_at, approved_at, approved_via) values ('d1', 'h', 'Laptop', 1, 1, 'cli');
+				insert into app_grant (id, token_hash, kind, person_id, session_id, route_id, host, subject, network, created_at, expires_at, last_seen_at)
+					select 'g1', 'g', 'login', id, 's1', 'r', 'wiki.example.com', 's', 'lan', 1, 2, 1 from app_person where kind = 'owner';
+			`);
+		});
+		seed(Date.UTC(2026, 11, 14, 2, 30), {
+			"/neo-self/database/neo.db": bytes,
+		});
+		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(X.done);
+		expect(rows(paths.db, "select revoked_at from session")).toEqual([
+			{ revoked_at: AT },
+		]);
+		expect(rows(paths.db, "select revoked_at from login_device")).toEqual([
+			{ revoked_at: AT },
+		]);
+		expect(rows(paths.db, "select id from app_grant")).toEqual([]);
+		expect(out.join("\n")).toContain("Everybody is signed out");
+		expect(out.join("\n")).toContain("sudo neo device approve");
+		expect(out.join("\n")).toContain("Claude Code and the iPhone upload");
+	});
+
+	test("a database that cannot be prepared changes nothing", async () => {
+		seed(Date.UTC(2026, 11, 14, 2, 30), {
+			"/neo-self/database/neo.db": "not a database, only some text\n".repeat(
+				20,
+			),
+		});
+		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(
+			X.failed,
+		);
+		expect(err.join("\n")).toContain(
+			"The database of this backup could not be prepared (SQLITE_NOTADB); nothing was changed. Try an older backup with --snapshot.",
+		);
+		expect(systemctl).toEqual([]);
+		expect(text(paths.secretKey)).toBe("fresh key");
+		expect(readdirSync(join(paths.stagingRoot, "neo-self"))).toEqual([]);
 	});
 });

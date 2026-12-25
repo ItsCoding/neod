@@ -379,6 +379,29 @@ describe("SMART", () => {
 		});
 	});
 
+	test("a life attribute at 100 with raw 0 is not reported, not 0 % worn", () => {
+		const smart = (raw: number) =>
+			parseSmartJson(
+				JSON.stringify({
+					device: { type: "sat", protocol: "ATA" },
+					smart_status: { passed: true },
+					ata_smart_attributes: {
+						table: [
+							{
+								id: 177,
+								name: "Wear_Leveling_Count",
+								value: 100,
+								raw: { value: raw },
+							},
+						],
+					},
+				}),
+				"/dev/sda",
+			);
+		expect(smart(0)).toMatchObject({ wearPercent: null, verdict: "good" });
+		expect(smart(3).wearPercent).toBe(0);
+	});
+
 	test("a failing SATA disk: failed health and reallocated sectors", () => {
 		const d = parseSmartJson(fixture("smart-sata-failing.json"), "/dev/sdb");
 		expect(d.verdict).toBe("bad");

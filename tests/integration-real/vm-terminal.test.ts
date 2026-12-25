@@ -453,7 +453,11 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 		});
 		expect(r.filesAfterChange).toBeDefined();
 		expect(vmAsAccount("ls ~/must-not-exist 2>/dev/null").out).toBe("");
-		expect(r.filesStopped).toMatchObject({ state: "unreachable", text: null });
+		// neod's words for the kind of failure, none of ssh's
+		expect(r.filesStopped).toMatchObject({
+			state: "unreachable",
+			text: expect.stringMatching(/^Connection (refused|timed out)\. Check /),
+		});
 		expect(r.filesStopped.ms).toBeLessThan(15_000);
 	});
 

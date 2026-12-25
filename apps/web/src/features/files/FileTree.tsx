@@ -23,6 +23,10 @@ interface NodeProps {
 	blocked?: (path: string) => boolean;
 	/** Folders of this server can be dragged out, to Favorites. */
 	draggable?: boolean;
+	/** Nothing is asked for this folder now: what is held of it is shown. */
+	hold?: boolean;
+	/** Folders below one are asked only once it was answered (where each question can be a sign-in). */
+	inTurn?: boolean;
 }
 
 function Node(props: NodeProps) {
@@ -32,7 +36,7 @@ function Node(props: NodeProps) {
 	const listing = useQuery({
 		queryKey: api.listKey(path),
 		queryFn: () => api.list(path),
-		enabled: open,
+		enabled: open && !props.hold,
 		retry: false,
 	});
 	const folders = useMemo(
@@ -95,7 +99,8 @@ function Node(props: NodeProps) {
 							className="fb-ti-note"
 							style={{ paddingLeft: 30 + depth * 14 }}
 						>
-							Loading…
+							{/* held: nothing is asked while the folder on screen is not answered */}
+							{props.hold ? "Not read yet" : "Loading…"}
 						</li>
 					) : listing.isError ? (
 						<li
@@ -114,6 +119,10 @@ function Node(props: NodeProps) {
 								path={path === "/" ? `/${entry.name}` : `${path}/${entry.name}`}
 								label={entry.name}
 								depth={depth + 1}
+								hold={
+									props.inTurn === true &&
+									(props.hold === true || listing.isFetching || listing.isError)
+								}
 							/>
 						))
 					)}

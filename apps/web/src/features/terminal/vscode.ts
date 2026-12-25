@@ -11,6 +11,7 @@ import {
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
 import { serviceUrl } from "@/features/desktop/service-tab";
+import { reserveTab } from "@/features/files/preview";
 import { servicesKey } from "@/features/services/queries";
 import { errorText } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
@@ -73,18 +74,6 @@ const FOLLOW_LIMIT_MS = 25 * 60_000;
 
 const sleep = (ms: number) =>
 	new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-/** Opens a new tab now (inside the click), so it is not taken for a pop-up; the address follows when it is known. */
-function reserveTab(): Window | null {
-	try {
-		const tab = window.open("about:blank", "_blank");
-		// The app that loads in it must have no handle on neo's page.
-		if (tab) tab.opener = null;
-		return tab;
-	} catch {
-		return null;
-	}
-}
 
 /**
  * "In neo (web)" and "Stop": start (or find) the server, follow its progress in a toast, then open it in a window of the

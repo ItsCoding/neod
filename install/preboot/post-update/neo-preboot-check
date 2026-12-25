@@ -1,0 +1,37 @@
+#!/bin/sh
+# initramfs-tools post-update.d script (installed to /etc/initramfs/post-update.d/neo-preboot-check by stage 80; arguments: <version> <image>).
+# After every image build it checks the new image against install/preboot/allow-list.txt and pins GRUB to the newest kernel whose image passed.
+# It NEVER fails the package install: a bad image stops being the boot default (the previous kernel stays pinned) and holds a reboot back. POSIX sh.
+version="${1:-}"
+R=""
+BIN=/usr/local/sbin/neo-preboot
+if [ "${NEO_CONV_TESTING:-}" = 1 ]; then
+	R="${NEO_CONV_ROOT:-}"
+	BIN="${NEO_PREBOOT_BIN:-$BIN}"
+fi
+# dormant on a host that is not encrypted
+[ -f "$R/etc/neo/preboot.conf" ] || exit 0
+[ -n "$version" ] || exit 0
+
+if [ "${NEO_CONV_TESTING:-}" = 1 ]; then
+	runner="bash"
+else
+	runner=""
+fi
+# The check comes first: a hold is recorded after it and never cleared before it.
+# shellcheck disable=SC2086
+if out="$($runner "$BIN" check --kernel "$version")"; then
+	printf '%s\n' "$out"
+	# an earlier failed build is over, when every installed kernel has a good image again
+	# shellcheck disable=SC2086
+	$runner "$BIN" build-ok || true
+else
+	printf '%s\n' "$out"
+	why="$(printf '%s\n' "$out" | sed -n 's/^    //p' | head -n 1)"
+	# shellcheck disable=SC2086
+	$runner "$BIN" build-failed "the image of $version failed the check: ${why:-sudo neo-preboot check shows why}" || true
+	echo "neo-preboot: the initramfs image of $version did not pass the check; GRUB keeps booting the previous kernel and a reboot is held back until a build passes" >&2
+fi
+# shellcheck disable=SC2086
+$runner "$BIN" pin || echo "neo-preboot: no initramfs image passed the check; the GRUB default is not changed" >&2
+exit 0

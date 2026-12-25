@@ -1,6 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { AddMountInput } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { deployedFootprints } from "./footprint.js";
+import { StackMounts } from "./mounts.js";
+import { fakeNas } from "./nas-test-support.js";
 import type { StackRow } from "./store.js";
 import {
 	inlineInput,
@@ -9,16 +13,18 @@ import {
 	stackHarness,
 } from "./test-support.js";
 
-// A stack's folder on a share whose server is gone: an open there never ends, and neod goes on answering.
+// A stack's folder on a share whose server is gone: a look there never ends, and neod goes on answering.
 
 const gone = vi.hoisted(() => ({ folder: "", asked: [] as string[] }));
+/** The real timer, kept before a test fakes it: the clock must not run far ahead of the disk. */
+const later = globalThis.setTimeout;
 vi.mock("node:fs/promises", async (original) => {
 	const real = await original<typeof import("node:fs/promises")>();
 	return {
 		...real,
-		open: (path: string, ...rest: unknown[]) => {
+		statfs: (path: string, ...rest: unknown[]) => {
 			if (gone.folder === "" || !String(path).startsWith(gone.folder))
-				return real.open(path, ...(rest as []));
+				return real.statfs(path, ...(rest as []));
 			gone.asked.push(String(path));
 			return new Promise(() => {});
 		},
@@ -62,6 +68,188 @@ async function after(work: Promise<unknown>, ms: number): Promise<string> {
 	await vi.advanceTimersByTimeAsync(ms);
 	return end;
 }
+
+/** A second stack that binds a folder of its own outside the stack's: `bound`. */
+async function withBind(name: string): Promise<string> {
+	const bound = join(h.dirs.base, "bound", name);
+	mkdirSync(bound, { recursive: true });
+	await h.service.create(inlineInput(name, { compose: binds(bound) }));
+	return bound;
+}
+const binds = (source: string) =>
+	`services:\n  web:\n    image: busybox:1.36\n    volumes:\n      - ${source}:/data\n`;
+
+/** How `work` ends once the clock has moved far enough for any look. */
+async function settled(work: Promise<unknown>): Promise<string> {
+	let end = "waiting";
+	work.then(
+		() => {
+			end = "done";
+		},
+		(error: Error) => {
+			end = error.message;
+		},
+	);
+	for (let n = 0; n < 1000 && end === "waiting"; n++) {
+		await new Promise((turn) => later(turn, 5));
+		await vi.advanceTimersByTimeAsync(100);
+	}
+	return end;
+}
+const movedClock = () =>
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+
+describe("a folder or bind that does not answer", () => {
+	test("the check of a compose file that binds it says so and looks no further", async () => {
+		const bound = await withBind("media");
+		gone.folder = bound;
+		movedClock();
+		let found: Awaited<ReturnType<typeof h.service.validate>> | undefined;
+		await settled(
+			h.service
+				.validate({ name: "media", text: binds(bound) })
+				.then((check) => {
+					found = check;
+				}),
+		);
+		expect(found?.issues).toEqual([
+			expect.objectContaining({
+				code: "nas-down",
+				message: expect.stringContaining(`${bound} did not answer`),
+			}),
+		]);
+	});
+
+	test("a file the text includes from a share is asked for before anything follows it", async () => {
+		gone.folder = "/mnt/neo/neo-silent-test";
+		movedClock();
+		let found: Awaited<ReturnType<typeof h.service.validate>> | undefined;
+		await settled(
+			h.service
+				.validate({
+					name: "new-one",
+					text: `include:\n  - /mnt/neo/neo-silent-test/base.yaml\n${binds("./data")}`,
+				})
+				.then((check) => {
+					found = check;
+				}),
+		);
+		expect(found?.issues).toEqual([
+			expect.objectContaining({ code: "nas-down" }),
+		]);
+	});
+
+	test("what the stack has is not said to be nothing to what acts on it", async () => {
+		const bound = await withBind("media");
+		gone.folder = bound;
+		h.service["analysed"].clear();
+		movedClock();
+		expect(await settled(h.service.knownServices("media"))).toMatch(
+			/did not answer/,
+		);
+		// the page is still shown
+		let page: Awaited<ReturnType<typeof h.service.get>> = null;
+		await settled(
+			h.service.get("media").then((detail) => {
+				page = detail;
+			}),
+		);
+		expect(page).toMatchObject({ services: [], unanswered: bound });
+	});
+
+	test("a bind added in the panel: neither there nor missing, and not added anew", async () => {
+		// (a panel mount lies below /srv, /mnt or /media; nothing has to be there)
+		const bound = "/srv/neo-silent-test/data";
+		const panel = new StackMounts({
+			db: h.db,
+			store: h.service.store,
+			docker: h.host.docker,
+			storage: fakeNas([], join(h.dirs.base, "nas")),
+			volumes: async () => [],
+			composeView: async () => ({ services: ["web"], mounts: [] }),
+			composeText: (stack) => h.service.composeText(stack),
+			overrideText: () => null,
+		});
+		const add = (target: string) =>
+			panel.add({
+				name: "site",
+				service: "web",
+				kind: "bind",
+				source: bound,
+				target,
+				readOnly: false,
+			} as AddMountInput);
+		await add("/a");
+		gone.folder = bound;
+		movedClock();
+		let exists: (boolean | null)[] = [];
+		await settled(
+			panel.list("site").then((storage) => {
+				exists = storage.mounts.map((m) => m.exists);
+			}),
+		);
+		expect(exists).toEqual([null]);
+		expect(await settled(add("/b"))).toMatch(/did not answer/);
+		gone.folder = "/mnt/neo/neo-silent-test";
+		expect(
+			await settled(
+				panel.add({
+					name: "site",
+					service: "web",
+					kind: "nas",
+					source: "/mnt/neo/neo-silent-test/data",
+					target: "/c",
+					readOnly: false,
+				} as AddMountInput),
+			),
+		).toMatch(/did not answer/);
+	});
+
+	test("a stack that was never deployed: its page is shown, without a command line", async () => {
+		gone.folder = h.service.layoutOf(row).projectDir;
+		movedClock();
+		let commandLine: string | undefined;
+		await settled(
+			h.service.get("site").then((detail) => {
+				commandLine = detail?.commandLine;
+			}),
+		);
+		expect(commandLine).toBe("");
+	});
+
+	test("what a stack holds is left out of another's check, not waited on", async () => {
+		const bound = await withBind("media");
+		const layout = h.service.layoutOf(
+			h.service.store.byName("media") as StackRow,
+		);
+		mkdirSync(layout.neoDir, { recursive: true });
+		writeFileSync(
+			layout.frozen,
+			JSON.stringify({
+				services: {
+					web: { volumes: [{ type: "bind", source: bound, target: "/data" }] },
+				},
+			}),
+		);
+		const footprints = () =>
+			deployedFootprints(
+				h.service.store,
+				{ projects: h.dirs.projects, state: h.dirs.state },
+				row,
+				{ panelOf: () => [], volumes: async () => [], skipSilent: true },
+			);
+		expect(await footprints()).toHaveLength(1);
+		gone.folder = bound;
+		movedClock();
+		let left: unknown[] | undefined;
+		await settled(
+			footprints().then((found) => {
+				left = found;
+			}),
+		);
+		expect(left).toEqual([]);
+	});
+});
 
 describe("a stack whose folder does not answer", () => {
 	test("its compose file is refused after a short wait, and one thread waits for it", async () => {

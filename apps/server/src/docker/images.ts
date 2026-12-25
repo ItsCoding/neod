@@ -339,8 +339,13 @@ export class ImageService {
 			queueMicrotask(() => unwatch());
 			if (view.state !== "succeeded") return;
 			void (async () => {
-				const stacks =
-					(await this.users()).get(ref)?.stacks ?? new Set<string>();
+				let stacks: Iterable<StackName> = [];
+				try {
+					stacks = (await this.users()).get(ref)?.stacks ?? [];
+				} catch (error) {
+					// Docker does not say who runs the image: nothing is deployed, and that is told
+					this.h.onError?.(error);
+				}
 				for (const name of stacks) {
 					try {
 						await this.h.redeploy(name);

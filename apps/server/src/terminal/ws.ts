@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { PtyAttachment, TerminalDriver } from "@neo/host";
 import {
 	ClientFrame,
+	ContainerId,
 	type DeviceInfo,
 	isServerTarget,
 	type ServerFrame,
@@ -34,6 +35,8 @@ const FRAME_CHECK_MS = 1000;
 const IDLE_MS = 90_000;
 /** Frames waiting for the one in progress; beyond this a client is flooding and its frames are dropped. */
 const MAX_PENDING = 256;
+/** ssh gives up on a computer that is not there after 10 s (13 s behind a jump host): a client that runs longer may be through. */
+const SILENT_ASK_MS = 15_000;
 /** At most one `redraw` (a new tmux client, over ssh for a machine) per socket in this time; more are folded into one. */
 const REDRAW_MIN_MS = 1000;
 /** The bytes of those frames; beyond this the socket is closed with 1009. */
@@ -83,6 +86,7 @@ export interface TerminalWsDeps {
 	/** The address of the TCP peer. Tests replace it; it is never read from a header. */
 	peerAddress?: (request: IncomingMessage) => string | undefined;
 	revalidateMs?: number;
+	silentAskMs?: number;
 }
 
 const sizeOf = (data: RawData): number =>
@@ -193,6 +197,8 @@ export function registerTerminalWs(
 		const gone = new AbortController();
 		let pump: ReturnType<typeof createOutputPump> | undefined;
 		let timer: ReturnType<typeof setInterval> | undefined;
+		/** Set while a client runs on a saved server that neod has as silent: if it goes on running, the server is asked. */
+		let silentTimer: ReturnType<typeof setTimeout> | undefined;
 		let key = "";
 		let pending = 0;
 		let pendingBytes = 0;
@@ -216,6 +222,7 @@ export function registerTerminalWs(
 			gone.abort();
 			clearInterval(timer);
 			clearTimeout(redrawTimer);
+			clearTimeout(silentTimer);
 			generation += 1;
 			pump?.stop();
 			pty?.close();
@@ -338,6 +345,19 @@ export function registerTerminalWs(
 			next.onExit((code) => {
 				if (mine === generation) void ptyExited(code);
 			});
+			// a saved server that was silent is asked less and less often: a client that gets through says to ask now
+			clearTimeout(silentTimer);
+			const current = registry.get(id);
+			if (
+				current?.answering?.state === "silent" &&
+				isServerTarget(current.target)
+			) {
+				silentTimer = setTimeout(() => {
+					if (mine !== generation) return;
+					registry.askAgain(current.target);
+					void registry.look(current.target).catch(() => {});
+				}, deps.silentAskMs ?? SILENT_ASK_MS);
+			}
 		};
 
 		/** A new tmux client under the same socket: control and mirror are different clients. */
@@ -357,10 +377,20 @@ export function registerTerminalWs(
 		// reconcile already in flight may predate the exit); a tmux detach or a dropped ssh leaves it alive.
 		const ptyExited = async (code: number | null) => {
 			exited = { code };
-			// The saved servers are waited for only when this session is on one: a slow one holds up no other tab.
+			// Only the computer this session is on is asked: a slow one holds up no other tab.
 			const target = registry.get(id)?.target ?? "";
 			const servers = isServerTarget(target) ? target : false;
-			await registry.reconcile({ fresh: true, servers }).catch(() => {});
+			clearTimeout(silentTimer);
+			// 255 is ssh's own status: the line to the computer. Said before the look below, which waits for that computer.
+			if (
+				code === 255 &&
+				target !== "host" &&
+				!ContainerId.safeParse(target).success
+			)
+				send({ t: "lost" });
+			// any other status came from the computer itself: no reason to wait out what its silence set
+			else if (code !== null && servers) registry.askAgain(servers);
+			if (target) await registry.look(target).catch(() => {});
 			if (closed) return;
 			const current = registry.get(id);
 			if (!current || current.state === "ended") {

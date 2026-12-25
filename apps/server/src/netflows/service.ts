@@ -224,7 +224,7 @@ export class NetflowsService {
 		if (!this.running) return;
 		this.stops.push(this.loop(SYNC_EVERY_MS, () => this.sync()));
 		this.stops.push(this.loop(GEOIP_CHECK_EVERY_MS, () => this.geoipCheck()));
-		void this.geoipCheck();
+		void this.geoipCheck().catch((e) => this.d.onError(e));
 	}
 
 	/**

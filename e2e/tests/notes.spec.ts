@@ -7,7 +7,7 @@ import { firstRunSetup } from "../fixtures/session.ts";
 
 // The Notes app on the mock host: the real server (tRPC router, the /ws/notes sync socket, the attachment routes, the
 // JSON backup) with its files in a folder of the test (`server.notesDir`, the local fallback when no NAS share is chosen).
-// The cases run in the desktop project, except the one whose title says "on the phone", which runs in the phone project. The
+// The cases run in the desktop project, except those whose title says "on the phone", which run in the phone project. The
 // layout rules for a narrow box are covered by the component tests.
 
 test.use({
@@ -31,7 +31,13 @@ async function createPage(page: Page, title: string): Promise<string> {
 	const dialog = page.getByRole("dialog", { name: "New page" });
 	await dialog.getByLabel("Title").fill(title);
 	await dialog.getByRole("button", { name: "Create" }).click();
+	// the page before this one has an address and a text box too: wait until the dialog is gone and the new page is the one shown
+	await expect(dialog).toBeHidden();
+	await expect(
+		page.getByRole("heading", { level: 1, name: title, exact: true }),
+	).toBeVisible();
 	await expect(page).toHaveURL(/\/notes\/[a-z0-9]{12}$/);
+	await expect(editor(page)).toBeFocused();
 	await expect(editor(page)).toBeVisible();
 	return new URL(page.url()).pathname.split("/").pop() ?? "";
 }
@@ -164,6 +170,69 @@ test.describe("Notes", () => {
 				join(server.notesDir, "files", backup.files[0]?.storedName ?? "x"),
 			),
 		).toBe(true);
+	});
+
+	test("a page is switched to full width, keeps it, and new pages start with it", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await openNotes(page);
+		// a small window has little room beside the text to begin with
+		const maximize = () =>
+			page.getByRole("button", { name: "Maximize" }).last().click();
+		await maximize();
+		const before = await createPage(page, "Made before");
+		await createPage(page, "Wide");
+		await editor(page).pressSequentially("a line of text");
+		await expect(editor(page)).toContainText("a line of text");
+		const button = page.getByRole("button", { name: "Full width" });
+		// the paragraph is a block: its box is the text column
+		const line = () =>
+			editor(page)
+				.locator("[data-slate-node=element]")
+				.first()
+				.evaluate((el) => el.getBoundingClientRect().width);
+		await expect(button).toHaveAttribute("aria-pressed", "false");
+		const normal = await line();
+		await button.click();
+		await expect(button).toHaveAttribute("aria-pressed", "true");
+		await expect.poll(line).toBeGreaterThan(normal + 100);
+		const wide = await line();
+
+		await page.reload();
+		await expect(editor(page)).toContainText("a line of text");
+		await expect(button).toHaveAttribute("aria-pressed", "true");
+		await expect.poll(line).toBeCloseTo(wide, 0);
+
+		// the drag handle still fits beside the text
+		await editor(page).getByText("a line of text").hover();
+		const handle = await page
+			.getByRole("button", { name: "Drag to move the block" })
+			.first()
+			.boundingBox();
+		const box = await editor(page).boundingBox();
+		expect(handle?.x ?? 0).toBeGreaterThanOrEqual(box?.x ?? Infinity);
+
+		await createPage(page, "Made after");
+		await expect(button).toHaveAttribute("aria-pressed", "true");
+
+		await gotoApp(page, `/notes/${before}`);
+		await expect(editor(page)).toBeVisible();
+		await expect(button).toHaveAttribute("aria-pressed", "false");
+	});
+
+	test("on the phone there is no full width button", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/notes");
+		await createPage(page, "Small");
+		await expect(page.getByRole("button", { name: "Rename" })).toBeVisible();
+		await expect(page.getByRole("button", { name: "Full width" })).toHaveCount(
+			0,
+		);
 	});
 
 	test("typing right after Create lands in the new page's body", async ({

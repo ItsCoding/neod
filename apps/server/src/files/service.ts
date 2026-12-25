@@ -413,15 +413,17 @@ export class FilesService {
 		// refused for want of a slot must not look like a place that is not there.
 		const places: FilePlace[] = [];
 		for (const place of wanted) {
+			const gone = place.id === "home" && result.homeMissing === true;
 			const available =
-				this.#placesExist ||
-				(await this.#quickCall({
-					op: "stat",
-					path: place.path,
-				}).then(
-					() => true,
-					() => false,
-				));
+				!gone &&
+				(this.#placesExist ||
+					(await this.#quickCall({
+						op: "stat",
+						path: place.path,
+					}).then(
+						() => true,
+						() => false,
+					)));
 			// Removable drives: a place for each one that is mounted (a folder of its own below /media/neo each).
 			if (place.id === "drives") {
 				const entries = available
@@ -886,6 +888,8 @@ export class FilesService {
 			const started = call;
 			const stop = () => started.abort();
 			input.signal?.addEventListener("abort", stop, { once: true });
+			// called off while the helper was being started: that abort is not heard again
+			if (input.signal?.aborted) stop();
 			// The helper may answer before it has read everything (the name is taken): then its input closes under the pipe.
 			const piped = pipelineAsync(input.stream, started.stdin).catch(() => {});
 			// Once the whole body is in the helper's hands it must answer soon (a machine's helper may not): then it is stopped and the slot freed.

@@ -894,6 +894,14 @@ export const note = sqliteTable(
 	(table) => [index("note_parent_idx").on(table.parentId)],
 );
 
+/** How a page is shown (0099). No row: normal width. */
+export const noteView = sqliteTable("note_view", {
+	noteId: text("note_id")
+		.primaryKey()
+		.references(() => note.id, { onDelete: "cascade" }),
+	fullWidth: integer("full_width", { mode: "boolean" }).notNull(),
+});
+
 export const noteTag = sqliteTable(
 	"note_tag",
 	{
@@ -2098,6 +2106,13 @@ export const loginApproval = sqliteTable("login_approval", {
 	withCode: integer("with_code", { mode: "boolean" }).notNull().default(false),
 });
 
+/** Sign-in attempts counted for the account (0124, `auth/signin-limit.ts`): one row per known device or network. */
+export const signinFailure = sqliteTable("signin_failure", {
+	key: text("key").primaryKey(),
+	failures: integer("failures").notNull(),
+	lastAt: integer("last_at").notNull(),
+});
+
 // ---- notifications (refine round, B7) ----
 
 /** A browser of the owner that turned on push for neo. The endpoint is the push service's address for it. */
@@ -2612,7 +2627,7 @@ export const appGrant = sqliteTable(
 );
 
 /**
- * Memory (0100): sessions of Claude Code stored on neod. A project is what the owner answers for; `repositoryKey` makes the
+ * Memory (0150): sessions of Claude Code stored on neod. A project is what the owner answers for; `repositoryKey` makes the
  * clones of several computers one. `blocked`: No on all computers. Its key is in the secret store (`memoryKeyName`), its
  * sessions are sealed files; deleting the row takes answers, grants and session rows with it.
  */
@@ -2732,7 +2747,7 @@ export const memorySession = sqliteTable(
 );
 
 /**
- * Memory's facts (0101). `sealed` holds the text and the quote, sealed with the project's fact key; no column holds a byte of
+ * Memory's facts (0151). `sealed` holds the text and the quote, sealed with the project's fact key; no column holds a byte of
  * either. `projectId` null: a fact of no project.
  */
 export const memoryFact = sqliteTable(
@@ -2846,7 +2861,7 @@ export const memoryChatDraw = sqliteTable("memory_chat_draw", {
 	nextAt: integer("next_at"),
 });
 
-// Memory: timeline and usage (0110). Subjects, branches, titles and notes are only in the `sealed` columns.
+// Memory: timeline and usage (0152). Subjects, branches, titles and notes are only in the `sealed` columns.
 
 const memoryProjectRef = () =>
 	text("project_id").references(() => memoryProject.id, {
@@ -3027,7 +3042,7 @@ export const memoryNote = sqliteTable(
 	(table) => [index("memory_note_at_idx").on(table.at)],
 );
 
-/** Who wrote a file of "Agent files" last, and with what content (0111). */
+/** Who wrote a file of "Agent files" last, and with what content (0153). */
 export const memoryAgentFile = sqliteTable("memory_agent_file", {
 	name: text("name").primaryKey(),
 	by: text("by").$type<"assistant" | "computer" | "owner">().notNull(),
@@ -3041,7 +3056,7 @@ export const memoryAgentFile = sqliteTable("memory_agent_file", {
 	lookedAt: integer("looked_at"),
 });
 
-/** What a file of "Agent files" held before it was written over (0111). */
+/** What a file of "Agent files" held before it was written over (0153). */
 export const memoryAgentVersion = sqliteTable(
 	"memory_agent_version",
 	{
@@ -3068,4 +3083,106 @@ export const memoryAgentRight = sqliteTable("memory_agent_right", {
 		.primaryKey()
 		.references(() => memoryDevice.id, { onDelete: "cascade" }),
 	allowed: integer("allowed", { mode: "boolean" }).notNull(),
+});
+
+// Drive health and disk use (migration 0100, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
+// a `DriveKey`. Two parts of neod write `disk_drive` and `disk_drive_day`: the counting and the drive health. An upsert sets only
+// the columns of its writer.
+
+/** Bytes per app and day; `appKind` is a `DiskAppKind`, `app` and `part` are "" where a row has none. */
+export const diskAppDay = sqliteTable(
+	"disk_app_day",
+	{
+		box: text("box").notNull(),
+		day: text("day").notNull(),
+		appKind: text("app_kind").notNull(),
+		app: text("app").notNull(),
+		part: text("part").notNull(),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.box, table.day, table.appKind, table.app, table.part],
+		}),
+	],
+);
+
+/** Bytes per program of this box and day; signed, a cancelled write takes an earlier one back. */
+export const diskProgramDay = sqliteTable(
+	"disk_program_day",
+	{
+		day: text("day").notNull(),
+		appKind: text("app_kind").notNull(),
+		app: text("app").notNull(),
+		part: text("part").notNull(),
+		program: text("program").notNull(),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.day, table.appKind, table.app, table.part, table.program],
+		}),
+	],
+);
+
+/** A drive's day. The counting writes the bytes and `coveredMs` (0: not counted), the health `badSectors` and `crcErrors`. */
+export const diskDriveDay = sqliteTable(
+	"disk_drive_day",
+	{
+		box: text("box").notNull(),
+		drive: text("drive").notNull(),
+		day: text("day").notNull(),
+		readBytes: integer("read_bytes").notNull().default(0),
+		writeBytes: integer("write_bytes").notNull().default(0),
+		coveredMs: integer("covered_ms").notNull().default(0),
+		badSectors: integer("bad_sectors"),
+		crcErrors: integer("crc_errors"),
+	},
+	(table) => [primaryKey({ columns: [table.box, table.drive, table.day] })],
+);
+
+/**
+ * What neod knows of a drive. The counting writes `ownBytes` and `countedSince`; the drive health `title` to `readAt`,
+ * `unitBytes` to `shortLife`. Both write `driveId` and `seenAt`.
+ */
+export const diskDrive = sqliteTable(
+	"disk_drive",
+	{
+		box: text("box").notNull(),
+		drive: text("drive").notNull(),
+		driveId: text("drive_id").notNull(),
+		title: text("title").notNull().default(""),
+		bus: text("bus").notNull().default("other"),
+		size: integer("size").notNull().default(0),
+		/** `DriveSummary`, parsed again by whoever reads it. */
+		summary: text("summary", { mode: "json" }).$type<unknown>(),
+		/** The drive health's last readings, parsed again by whoever reads them. */
+		reading: text("reading", { mode: "json" }).$type<unknown>(),
+		readAt: integer("read_at"),
+		ownBytes: integer("own_bytes").notNull().default(0),
+		countedSince: integer("counted_since"),
+		/** The unit of the drive's raw "total written", once found, and the point it is measured from. */
+		unitBytes: integer("unit_bytes"),
+		anchorRaw: integer("anchor_raw"),
+		anchorOwn: integer("anchor_own"),
+		ratingTb: real("rating_tb"),
+		/** The warning "lasts less than a year" is raised (it has a band to clear). */
+		shortLife: integer("short_life", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		seenAt: integer("seen_at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.box, table.drive] })],
+);
+
+/** The last raw counters of a box, stored in the transaction of the sums. `wallMs` is also the box's last good answer. */
+export const diskCountState = sqliteTable("disk_count_state", {
+	box: text("box").primaryKey(),
+	bootId: text("boot_id").notNull(),
+	uptimeMs: integer("uptime_ms").notNull(),
+	wallMs: integer("wall_ms").notNull(),
+	/** The counting's own state, parsed again when it is loaded. */
+	state: text("state", { mode: "json" }).notNull().$type<unknown>(),
 });

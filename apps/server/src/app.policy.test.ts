@@ -94,7 +94,13 @@ const configure = () =>
 
 const login = (
 	origin: string,
-	over: { host?: string; remoteAddress?: string; xff?: string } = {},
+	over: {
+		host?: string;
+		remoteAddress?: string;
+		xff?: string;
+		/** The device cookie to send, `null` for none. Left out: a new approved browser for this call. */
+		browser?: string | null;
+	} = {},
 	password = PASSWORD,
 ) =>
 	app.inject({
@@ -106,7 +112,13 @@ const login = (
 			origin,
 			"content-type": "application/json",
 			// a known browser, its device cookie named for the scheme it is used on
-			cookie: knownDevice(auth, "Test browser", origin.startsWith("https:")),
+			...(over.browser === null
+				? {}
+				: {
+						cookie:
+							over.browser ??
+							knownDevice(auth, "Test browser", origin.startsWith("https:")),
+					}),
 			...(over.xff ? { "x-forwarded-for": over.xff } : {}),
 		},
 		payload: JSON.stringify({ password }),
@@ -279,57 +291,59 @@ describe("origins that follow the gateway", () => {
 
 describe("the client behind the gateway", () => {
 	const wrong = "wrong wrong wrong";
+	// five wrong passwords are answered, the sixth try and on are not looked at
+	const LOCKED = [401, 401, 401, 401, 401, 403, 403];
+
+	/** Seven wrong sign-ins, the `i`th as `over(i)`. */
+	const seven = async (
+		origin: string,
+		over: (i: number) => Parameters<typeof login>[1],
+	) => {
+		const codes: number[] = [];
+		for (let i = 0; i < 7; i++)
+			codes.push((await login(origin, over(i), wrong)).statusCode);
+		return codes;
+	};
 
 	test("the login rate limit counts the client in X-Forwarded-For, not 127.0.0.1", async () => {
 		await configure();
-		const as = (xff: string) =>
-			login(
-				PANEL,
-				{ host: "neo.lab.example.test", xff, remoteAddress: "127.0.0.1" },
-				wrong,
-			);
-		const first: number[] = [];
-		for (let i = 0; i < 7; i++)
-			first.push((await as("192.168.1.50")).statusCode);
-		expect(first.slice(0, 5)).toEqual([401, 401, 401, 401, 401]);
-		expect(first.slice(5)).toEqual([403, 403]);
+		// one browser for all of it: each approved browser is counted for itself
+		const browser = knownDevice(auth, "Mine", true);
+		const from = (xff: string) => () => ({
+			host: "neo.lab.example.test",
+			remoteAddress: "127.0.0.1",
+			xff,
+			browser,
+		});
+		expect(await seven(PANEL, from("192.168.1.50"))).toEqual(LOCKED);
 		// Another client behind the same Caddy is not locked out by the first one.
-		expect((await as("192.168.1.51")).statusCode).toBe(401);
+		expect((await login(PANEL, from("192.168.1.51")(), wrong)).statusCode).toBe(
+			401,
+		);
 	});
 
 	test("a spoofed X-Forwarded-For from a peer that is not loopback is ignored", async () => {
 		await configure();
-		const codes: number[] = [];
-		for (let i = 0; i < 7; i++)
-			codes.push(
-				(
-					await login(
-						LAN,
-						{
-							host: "192.168.1.5:8080",
-							remoteAddress: "192.168.1.77",
-							xff: `10.9.9.${i}`,
-						},
-						wrong,
-					)
-				).statusCode,
-			);
-		expect(codes.slice(0, 5)).toEqual([401, 401, 401, 401, 401]);
-		expect(codes.slice(5)).toEqual([403, 403]);
+		// an approved browser, then none: neither is told apart by the address it claims
+		for (const browser of [knownDevice(auth, "Mine"), null])
+			expect(
+				await seven(LAN, (i) => ({
+					host: "192.168.1.5:8080",
+					remoteAddress: "192.168.1.77",
+					xff: `10.9.9.${i}`,
+					browser,
+				})),
+			).toEqual(LOCKED);
 	});
 
 	test("without a configured gateway, X-Forwarded-For counts for nothing", async () => {
-		const codes: number[] = [];
-		for (let i = 0; i < 7; i++)
-			codes.push(
-				(
-					await login(
-						LOOP,
-						{ host: "127.0.0.1:8080", xff: `10.9.9.${i}` },
-						wrong,
-					)
-				).statusCode,
-			);
-		expect(codes.slice(5)).toEqual([403, 403]);
+		for (const browser of [knownDevice(auth, "Mine"), null])
+			expect(
+				await seven(LOOP, (i) => ({
+					host: "127.0.0.1:8080",
+					xff: `10.9.9.${i}`,
+					browser,
+				})),
+			).toEqual(LOCKED);
 	});
 });

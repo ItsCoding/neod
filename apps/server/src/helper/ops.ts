@@ -73,12 +73,22 @@ import {
 	defaultPowerDeps,
 	type PowerDeps,
 } from "./power.js";
+import {
+	createPrebootModule,
+	defaultPrebootDeps,
+	type PrebootDeps,
+} from "./preboot.js";
 import { createProcModule, defaultProcDeps, type ProcDeps } from "./proc.js";
 import {
 	createShareFilesModule,
 	defaultShareFilesDeps,
 	type ShareFilesDeps,
 } from "./share-files.js";
+import {
+	createSmartModule,
+	defaultSmartDeps,
+	type SmartDeps,
+} from "./smart.js";
 import {
 	createSocketsModule,
 	defaultSocketsDeps,
@@ -94,6 +104,11 @@ import {
 	defaultUnlockTlsDeps,
 	type UnlockTlsDeps,
 } from "./statelock-tls.js";
+import {
+	createSystemMoveEraseModule,
+	defaultEraseDeps,
+	type EraseDeps,
+} from "./system-move-erase.js";
 import {
 	createTailscaleModule,
 	defaultTailscaleDeps,
@@ -164,12 +179,18 @@ export interface OpsDeps {
 	unlockTls?: UnlockTlsDeps;
 	/** `statelock.lockout.check` (what would lock the owner out after a reboot); tests use temporary folders and a stand-in sshd. */
 	lockout?: LockoutDeps;
+	/** `preboot.status`, `preboot.attempts`, `preboot.refresh` (preboot disk encryption); tests use temporary files and stand-ins for the programs. */
+	preboot?: PrebootDeps;
 	/** `disk.scan` (the Disk app); tests replace the mount table, the probe and the walk. */
 	disk?: DiskDeps;
 	/** `disk.drives` (Disk > Drives); tests replace the programs, the files and the clock. */
 	drives?: DrivesDeps;
+	/** `drive.health` (drive health); tests replace systemd, the drives and the clock. */
+	smart?: SmartDeps;
 	/** `drive.mount`, `drive.unmount`, `drive.eject`, `drive.format`, `drive.partition` (Disk > Drives); tests replace the programs and the host. */
 	driveOps?: DriveOpsDeps;
+	/** `system-move.erase-plan`, `system-move.erase-old` (the old system disk after a move); tests replace the programs, the record and the drives. */
+	systemMoveErase?: EraseDeps;
 	/** `hwcheck.*` and `smart.read` (the hardware check); tests replace systemd, the folder and the tools. */
 	hwcheck?: HwcheckDeps;
 }
@@ -457,6 +478,10 @@ export function createOps(deps: OpsDeps): Handlers {
 		handlers,
 		createLockoutModule(deps.lockout ?? defaultLockoutDeps()),
 	);
+	registerOps(
+		handlers,
+		createPrebootModule(deps.preboot ?? defaultPrebootDeps()),
+	);
 	registerOps(handlers, createDiskModule(deps.disk ?? defaultDiskDeps()));
 	registerOps(handlers, createDrivesModule(deps.drives ?? defaultDrivesDeps()));
 	registerOps(
@@ -465,7 +490,15 @@ export function createOps(deps: OpsDeps): Handlers {
 	);
 	registerOps(
 		handlers,
+		createSystemMoveEraseModule(deps.systemMoveErase ?? defaultEraseDeps()),
+	);
+	registerOps(
+		handlers,
 		createHwcheckModule(deps.hwcheck ?? defaultHwcheckDeps()),
+	);
+	registerOps(
+		handlers,
+		createSmartModule(deps.smart ?? defaultSmartDeps(deps.drives)),
 	);
 	return complete(handlers);
 }

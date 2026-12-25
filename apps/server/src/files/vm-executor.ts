@@ -1,5 +1,5 @@
 import type { RemoteExit, RemoteProcess, TerminalDriver } from "@neo/host";
-import { FILES, NeoError } from "@neo/shared";
+import { FILES, NeoError, sshTrouble } from "@neo/shared";
 import {
 	awaitHeader,
 	type FilesExecutor,
@@ -28,11 +28,11 @@ const NOISE_LIMIT = 64 * 1024;
 const HEADER_LIMIT = 4 * 1024 * 1024;
 /** Objects and arrays in it: a listing has one or two per entry (the entry and its link), at most 20 000 entries. */
 const STRUCTURAL_LIMIT = 3 * FILES.LIST_MAX_ENTRIES + 64;
-/** The first line of the machine's standard error, cut: a message for the owner, not a log. */
+/** The first line of the machine's standard error, printable and cut. */
 const firstLine = (text: string) =>
 	text
 		.trim()
-		.split("\n")[0]
+		.split(/\r?\n/)[0]
 		?.replace(/[^\x20-\x7e]/g, "?")
 		.slice(0, 200) ?? "";
 
@@ -62,21 +62,64 @@ export interface SshExecutor extends FilesExecutor {
 const notStarted = (machine: string, why = "") =>
 	/ssh key vault is (disabled|off)/i.test(why)
 		? `The ssh key vault is off, so neod cannot sign in to ${machine}. Run "sudo neo secrets init" on the server.`
-		: `neod could not start ssh on this server, so ${machine} was not asked. Check that the ssh key vault has a default key (Settings > Security & keys) and that the server's temporary folder can be written.`;
+		: `neod could not start ssh on this server, so ${machine} was not asked. Check that the ssh key vault has a default key (Settings > Keys & tokens) and that the server's temporary folder can be written.`;
 
 /**
  * A refusal of the driver (a machine that is stopped, no ssh key) as the "cannot be reached" of the file service. It comes
- * before ssh runs, so it is neod's own.
+ * before ssh runs, so it is neod's own. An error that is not neod's may name a path or a key file: it is not repeated.
  */
 function unavailable(error: unknown, machine: string): HelperUnavailable {
-	return error instanceof NeoError
-		? new HelperUnavailable(error.message, { own: error.message })
-		: new HelperUnavailable(
-				`Could not reach the machine: ${error instanceof Error ? error.message : String(error)}`,
-				{
-					own: notStarted(machine, error instanceof Error ? error.message : ""),
-				},
-			);
+	const sentence =
+		error instanceof NeoError
+			? error.message
+			: notStarted(machine, error instanceof Error ? error.message : "");
+	return new HelperUnavailable(sentence, { own: sentence });
+}
+
+/** ssh's words when the other side does not take the key it was offered. */
+export const KEY_REFUSED = /Permission denied \([^)]*publickey/;
+
+/**
+ * A failure of ssh itself, in neod's words: never ssh's line, which the machine can choose. `own` where it is not the
+ * machine's silence (ssh never ran, or it answered and neod was turned away); `cause` tells which it was.
+ */
+function sshFailed(
+	machine: string,
+	{ code, stderr }: RemoteExit,
+	failure: Error,
+): HelperUnavailable {
+	const said = (sentence: string) =>
+		new HelperUnavailable(sentence, { cause: failure, own: sentence });
+	// without an exit code ssh never ran
+	if (code === null) return said(notStarted(machine));
+	// neod's own sentence about a changed host key
+	if (failure instanceof NeoError && failure.code === "CONFLICT")
+		return said(failure.message);
+	if (KEY_REFUSED.test(failure.message))
+		return said(
+			`${machine} refuses neod's key. Set up terminal access again (Machines > ${machine} > Terminal access)`,
+		);
+	// what kind of trouble it was, in neod's words; the advice fits the kind
+	const trouble = sshTrouble(`${stderr}\n${failure.message}`);
+	if (!trouble) {
+		// the cause is nowhere else: the first line, printable and cut, for the journal alone (a key sign-in: nothing of
+		// neod's is secret in it)
+		console.warn(
+			`ssh to machine ${machine} failed (exit ${code}): ${firstLine(stderr) || firstLine(failure.message)}`,
+		);
+		return new HelperUnavailable(
+			`neod cannot reach ${machine} over ssh. Check that it runs and that its ssh server is on`,
+			{ cause: failure },
+		);
+	}
+	const { reason, advice } = trouble;
+	return new HelperUnavailable(
+		`neod cannot reach ${machine} over ssh: ${reason}. ${advice}`,
+		{
+			cause: failure,
+			why: `${reason[0]?.toUpperCase()}${reason.slice(1)}. ${advice}`,
+		},
+	);
 }
 
 /** What a helper that ended without an answer said, as one sentence. */
@@ -86,7 +129,6 @@ function lastWordsOf(
 	exit: RemoteExit | undefined,
 ): string {
 	if (!exit) return "";
-	if (exit.failure) return exit.failure.message;
 	const line = firstLine(exit.stderr);
 	if (exit.code === 127 || exit.code === 126) {
 		return `Node.js is not installed in ${machine} any more (${node} cannot be started); open Files again to look for it`;
@@ -154,13 +196,7 @@ export function createSshExecutor(options: SshExecutorOptions): SshExecutor {
 		if (!exit) {
 			throw new HelperUnavailable(`${machine} did not answer in time`);
 		}
-		// the cause tells a changed host key from a machine that does not answer; without an exit code ssh never ran
-		if (exit.failure) {
-			throw new HelperUnavailable(exit.failure.message, {
-				cause: exit.failure,
-				...(exit.code === null ? { own: notStarted(machine) } : {}),
-			});
-		}
+		if (exit.failure) throw sshFailed(machine, exit, exit.failure);
 		return parseProbe(Buffer.concat(chunks).toString("utf8"));
 	}
 
@@ -220,7 +256,9 @@ export function createSshExecutor(options: SshExecutorOptions): SshExecutor {
 					header: HEADER_LIMIT,
 					structural: STRUCTURAL_LIMIT,
 				},
-			);
+			).catch((error) => {
+				throw last?.failure ? sshFailed(machine, last, last.failure) : error;
+			});
 			// A garbled or oversize answer ends the connection at once; nothing keeps reading it.
 			header.catch(() => remote.kill());
 			// An upload is answered after its body is in; everything else must be answered soon.

@@ -14,7 +14,6 @@ import {
 	DriveEjectResult,
 	DriveFormatInput,
 	DriveFormatResult,
-	DriveList,
 	DriveMountInput,
 	DriveMountResult,
 	DrivePartitionInput,
@@ -23,7 +22,11 @@ import {
 	DriveUnmountResult,
 	Filesystem,
 	JobId,
+	ListedDriveList,
 	NeoError,
+	SystemMoveEraseArgs,
+	SystemMoveEraseInput,
+	SystemMoveErasePlan,
 } from "@neo/shared";
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
@@ -32,7 +35,10 @@ import { compare } from "../disk/compare.js";
 import { checkTypedName, driveActions } from "../disk/drive-actions.js";
 import { listDrives } from "../disk/drives.js";
 import type { DiskScanRow } from "../disk/store.js";
+import { checkEraseInput, erasePlan } from "../disk/system-move.js";
+import { driveKey } from "../diskuse/contract.js";
 import { authedProcedure, criticalStep, router } from "../trpc.js";
+import { driveHealthRouter } from "./disk-health.js";
 
 const diskOf = (ctx: Context) => {
 	const disk = ctx.services.disk;
@@ -106,6 +112,9 @@ const scanOf = (ctx: Context, id: number) => {
  * scan write an audit row. Nothing here changes a file: the app looks, and the answers carry names and sizes only.
  */
 export const diskRouter = router({
+	/** `disk.health.*`: the health of the drives. */
+	health: driveHealthRouter,
+
 	/** The local file systems and mounted NAS shares with their space. */
 	filesystems: authedProcedure
 		.output(z.array(Filesystem))
@@ -113,11 +122,19 @@ export const diskRouter = router({
 
 	/**
 	 * The physical drives with their partitions, what uses each and whether it may be changed (Disk > Drives, read only). The page
-	 * asks every 5 s while it is in front; the helper reads `lsblk` and the mount table each time.
+	 * asks every 5 s while it is in front; the helper reads `lsblk` and the mount table each time. Each drive gets the key its
+	 * health is kept under: a device name may be another drive's by the next look.
 	 */
-	drives: authedProcedure
-		.output(DriveList)
-		.query(({ ctx }) => listDrives(ctx.deps.host.helper)),
+	drives: authedProcedure.output(ListedDriveList).query(async ({ ctx }) => {
+		const list = await listDrives(ctx.deps.host.helper);
+		return {
+			...list,
+			drives: list.drives.map((drive) => ({
+				...drive,
+				key: driveKey("local", drive.id),
+			})),
+		};
+	}),
 
 	/** The newest scan of a root that has a tree (null before the first one), without the tree. */
 	latest: authedProcedure
@@ -273,6 +290,56 @@ export const diskRouter = router({
 						})),
 					},
 					() => driveActions(ctx.deps.host.helper).partition(input),
+				),
+			),
+	}),
+
+	/**
+	 * The old system disk after a move (install/tools/system-move/). `plan` says which erase methods would be tried (the helper reads
+	 * the record and the drives again and refuses what is not the old disk after its keep period). `erase` is a critical call: the
+	 * sign-in confirmation (an API token or an Assistant run never passes) and the device name typed by hand. It starts the job
+	 * `system-move.erase` (hours on a big disk; the page follows it) and is audited, the refused ones too.
+	 */
+	systemMove: router({
+		plan: authedProcedure
+			.input(SystemMoveEraseArgs)
+			.output(SystemMoveErasePlan)
+			.query(({ ctx, input }) => erasePlan(ctx.deps.host.helper, input)),
+
+		erase: driveProcedure
+			.input(SystemMoveEraseInput)
+			.use(async ({ ctx, input, next }) => {
+				await checkEraseInput(ctx.deps.host.helper, input);
+				return next();
+			})
+			.use(criticalStep)
+			.output(z.object({ jobId: JobId }))
+			.mutation(({ ctx, input }) =>
+				audited(
+					ctx,
+					"disk.systemMove.erase",
+					input.driveId,
+					{ serial: input.serial },
+					async () => {
+						// The helper judges the record, the date and the identity now, so a refusal is an answer here and not a failed job.
+						await erasePlan(ctx.deps.host.helper, input);
+						if (
+							ctx.services.jobs.list({
+								active: true,
+								kind: "system-move.erase",
+							}).length > 0
+						)
+							throw new NeoError(
+								"CONFLICT",
+								"The old system disk is being erased already",
+							);
+						const job = await ctx.services.jobs.start("system-move.erase", {
+							driveId: input.driveId,
+							serial: input.serial,
+							tableId: input.tableId,
+						});
+						return { jobId: job.id as JobId };
+					},
 				),
 			),
 	}),

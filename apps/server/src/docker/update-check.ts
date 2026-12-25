@@ -8,6 +8,7 @@ import { type BoxId, type ImageInfo, isLocalImageRef } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { imageUpdate } from "../db/schema.js";
+import { type Retrying, retrying } from "../retrying.js";
 import type { Registries } from "./registries.js";
 import {
 	parseImageName,
@@ -19,6 +20,8 @@ const SIX_HOURS = 6 * 3_600_000;
 const HOUR = 3_600_000;
 const MANUAL_MIN_MS = 60_000;
 const FIRST_DELAY_MS = 60_000;
+/** The first pause before a timed check that failed is made again. */
+const RETRY_MS = 5 * 60_000;
 
 type Update = NonNullable<ImageInfo["update"]>;
 
@@ -126,6 +129,8 @@ export class ImageUpdates {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private first: ReturnType<typeof setTimeout> | null = null;
 	private running: Promise<void> | null = null;
+	/** The retries of a timed check that failed as a whole. */
+	private again: Retrying | null = null;
 	private unwatch: (() => void) | null = null;
 	/** Refreshes after a job that are still asking the registry. */
 	private readonly refreshing = new Set<Promise<void>>();
@@ -151,15 +156,30 @@ export class ImageUpdates {
 
 	start(): void {
 		if (this.timer) return;
-		this.timer = setInterval(() => void this.checkAll(), SIX_HOURS);
+		const again = retrying(
+			() => this.checkAll(),
+			RETRY_MS,
+			undefined,
+			(error) => this.o.onError?.(error),
+		);
+		this.again = again;
+		// Nobody waits for a timed check, so what stops one (Docker does not answer) is told here: a rejection that left it would end
+		// neod. One that failed as a whole is made again after some minutes.
+		const check = () =>
+			void this.checkAll().catch((error) => {
+				this.o.onError?.(error);
+				again.schedule(error);
+			});
+		this.timer = setInterval(check, SIX_HOURS);
 		this.timer.unref?.();
-		this.first = setTimeout(() => void this.checkAll(), FIRST_DELAY_MS);
+		this.first = setTimeout(check, FIRST_DELAY_MS);
 		this.first.unref?.();
 	}
 
 	stop(): void {
 		this.unwatch?.();
 		this.unwatch = null;
+		this.again?.stop();
 		if (this.timer) clearInterval(this.timer);
 		if (this.first) clearTimeout(this.first);
 		this.timer = null;

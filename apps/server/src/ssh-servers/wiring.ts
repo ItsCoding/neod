@@ -21,6 +21,8 @@ export function wireSshServers(o: {
 	targets: ServerTerminalTargets;
 	/** The saved servers as stored (their files are reached with what stands there). */
 	store: SshServerStore;
+	/** How a saved server is reached, with every refusal (the Claude Code switch asks before it starts an ssh). */
+	connections: ServerConnections;
 } {
 	const { db, secrets, dataKey, clock, driver, sessions } = o;
 	const store = new SshServerStore(db, clock);
@@ -41,6 +43,7 @@ export function wireSshServers(o: {
 	});
 	return {
 		store,
+		connections,
 		service: new SshServerService({
 			store,
 			keys,

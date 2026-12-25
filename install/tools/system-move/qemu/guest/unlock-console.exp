@@ -1,0 +1,24 @@
+#!/usr/bin/expect -f
+# Unlocks at the serial console of the unlock environment (the console prompt "neod is locked. Password or recovery key: "). The serial port of a VM is its ssh
+# port + 1000. The password is read from a FILE (one line) and typed at the prompt; it is never an argument and never printed.
+#   unlock-console.exp SERIAL_PORT PW_FILE [TIMEOUT]
+set port [lindex $argv 0]
+set pwfile [lindex $argv 1]
+set timeout [expr {[llength $argv] > 2 ? [lindex $argv 2] : 600}]
+set fh [open $pwfile r]
+set pw [string trim [read $fh]]
+close $fh
+log_user 1
+set chan [socket 127.0.0.1 $port]
+fconfigure $chan -translation binary -encoding iso8859-1
+spawn -open $chan
+send "\r"
+expect {
+	-re {Password or recovery key: } { send -- "$pw\r" }
+	timeout { puts "\nCONSOLE: no unlock prompt"; exit 3 }
+}
+expect {
+	-re {(Opened|opened|Starting|starting)} { puts "\nCONSOLE: answered"; exit 0 }
+	-re {(Wrong|wrong|not right|Too many)} { puts "\nCONSOLE: refused"; exit 2 }
+	timeout { puts "\nCONSOLE: no answer"; exit 3 }
+}

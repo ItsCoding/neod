@@ -13,7 +13,7 @@ import {
 	memorySession,
 } from "./schema.js";
 
-// Migration 0100: the tables of Memory (projects, computers, answers, grants, sessions). It leaves a gap after 0093 on purpose and
+// The migration of Memory's tables (projects, computers, answers, grants, sessions). Its number leaves a gap on purpose and it
 // comes after everything before it: drizzle runs only entries whose `when` is greater than the last one a database has run.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = () =>
@@ -77,10 +77,10 @@ const session = (
 		external,
 	);
 
-describe("migration 0100_memory", () => {
+describe("the migration of Memory's tables", () => {
 	test("is in the journal after everything before it", () => {
 		const { entries } = journal();
-		const at = entries.findIndex((e) => e.tag === "0100_memory");
+		const at = entries.findIndex((e) => e.tag === "0150_memory");
 		expect(at).toBeGreaterThan(0);
 		const when = entries[at]?.when ?? 0;
 		for (const earlier of entries.slice(0, at))
@@ -92,7 +92,7 @@ describe("migration 0100_memory", () => {
 
 	test("creates the columns the schema names, and runs a second time without an error", () => {
 		const db = fresh();
-		const file = readFileSync(join(drizzleDir, "0100_memory.sql"), "utf8");
+		const file = readFileSync(join(drizzleDir, "0150_memory.sql"), "utf8");
 		for (const statement of file.split("--> statement-breakpoint"))
 			db.$client.exec(statement);
 		for (const table of [
