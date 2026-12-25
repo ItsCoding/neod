@@ -233,9 +233,9 @@ describe("the G chords (go to an app)", () => {
 		expect(chord.feed(plain("m"), 1500)).toBe("machines");
 	});
 
-	it("every letter of the registry's chords: the classic h m d t n a u i s b, then w f k p o (Network, Files, Disk, Drop, App Store)", () => {
+	it("every letter of the registry's chords: the classic h m d t n a u i s b, then w f k p o y (Network, Files, Disk, Drop, App Store, Memory)", () => {
 		const apps = Object.fromEntries(
-			[..."hmdtnauisbwfkpo"].map((letter) => {
+			[..."hmdtnauisbwfkpoy"].map((letter) => {
 				const chord = createGoChord();
 				chord.feed(plain("g"), 0);
 				return [letter, chord.feed(plain(letter), 10)];
@@ -257,8 +257,9 @@ describe("the G chords (go to an app)", () => {
 			k: "disk",
 			p: "drop",
 			o: "store",
+			y: "memory",
 		});
-		expect(Object.keys(GO_KEYS).sort()).toEqual([..."hmdtnauisbwfkpo"].sort());
+		expect(Object.keys(GO_KEYS).sort()).toEqual([..."hmdtnauisbwfkpoy"].sort());
 	});
 
 	it("is case-insensitive", () => {
