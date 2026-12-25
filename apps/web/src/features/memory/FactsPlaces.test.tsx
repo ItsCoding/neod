@@ -252,11 +252,10 @@ describe("search", () => {
 			total: 2,
 			rebuilding: false,
 			facts: [
-				fact({
-					id: "f-near",
-					text: "The proxy renews by itself.",
+				{
+					...fact({ id: "f-near", text: "The proxy renews by itself." }),
 					nearest: true,
-				}),
+				},
 				fact({ id: "f-exact", text: "Caddy renews by itself." }),
 			],
 			factsTotal: 2,

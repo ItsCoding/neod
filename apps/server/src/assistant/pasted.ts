@@ -14,7 +14,7 @@ const wrapped = (text: string, n: number) =>
 	`<pasted_content_${n}>\n${text}\n</pasted_content_${n}>`;
 
 /** The text of a stored text part as Memory reads it. */
-export function markedText(part: { text?: unknown; pasted?: unknown }): string {
+export function markedText(part: Record<string, unknown>): string {
 	const text = String(part.text ?? "");
 	const whole = wrapped(text, 1);
 	if (!Array.isArray(part.pasted)) return whole;

@@ -60,7 +60,7 @@ export class Neod {
 	/** What `summary` tells an approved folder. */
 	summary = "";
 	/** What `remember` answers. */
-	outcome: "added" | "known" | "contradiction" | "secret" = "added";
+	outcome: "added" | "known" | "contradiction" | "secret" | "deleted" = "added";
 	/** A `summary` is not answered until the test says so. */
 	slow: Promise<void> | undefined;
 	/** The next reply is lost after the request was taken. */

@@ -203,7 +203,9 @@ export function createSearch(deps: {
 		docs: SearchDocs,
 		request: MemorySearchRequest,
 		words: string[],
-	): Promise<Pick<MemoryAppSearchReply, "facts" | "chats">> {
+	): Promise<
+		Pick<MemoryAppSearchReply, "facts" | "chats" | "factsTotal" | "chatsTotal">
+	> {
 		const { q, also, project, device, since, until, kind } = request;
 		if (kind !== undefined && kind !== "fact" && kind !== "chat") return {};
 		const ask = async (of: string) =>
