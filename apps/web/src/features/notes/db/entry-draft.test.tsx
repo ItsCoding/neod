@@ -5,6 +5,7 @@ import { NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import {
 	cleanup,
 	configure,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -221,6 +222,8 @@ describe("a draft for an entry's page", () => {
 
 	it("is typed where this database is, also when the Notes got a new id (a database from before)", async () => {
 		writeDraft(ENTRY, "Mine after all", DB);
+		// another window: one keeps the first it heard
+		setPlace(undefined);
 		setPlace("neod-two");
 		render(page());
 		await waitFor(() => expect(onServer()).toContain("Mine after all"));
@@ -319,4 +322,40 @@ describe("a draft for an entry's page", () => {
 		expect(times(onServer(), "Only the once")).toBe(1);
 		expect(readDraft(ENTRY)).toBe("");
 	}, 20_000);
+
+	it("says after a reload that there is more typed text than the box shows", async () => {
+		writeDraft(ENTRY, "one", DB, "a");
+		writeDraft(ENTRY, "two", DB, "b");
+		render(waiting("a", new Promise<string>(() => {})));
+		await screen.findByRole("textbox", { name: "Page text" });
+		expect(screen.getByText(/More text typed for this entry/)).toBeTruthy();
+	});
+
+	it("does not type twice what is being composed in one box while another takes the drafts", async () => {
+		let made = (_: string) => {};
+		const opening = new Promise<string>((done) => {
+			made = done;
+		});
+		render(
+			<>
+				{waiting("a", opening)}
+				{waiting("b", opening)}
+			</>,
+		);
+		const [first, second] = await screen.findAllByRole("textbox", {
+			name: "Page text",
+		});
+		await userEvent.type(first as HTMLElement, "First");
+		fireEvent.compositionStart(second as HTMLElement);
+		fireEvent.change(second as HTMLElement, { target: { value: "Kom" } });
+		made(PAGE);
+		await waitFor(() => expect(onServer()).toContain("First"));
+		await pause(200);
+		fireEvent.change(second as HTMLElement, { target: { value: "Komma" } });
+		fireEvent.compositionEnd(second as HTMLElement);
+		await waitFor(() => expect(onServer()).toContain("Komma"));
+		await pause(1500);
+		expect(times(onServer(), "Kom")).toBe(1);
+		expect(times(onServer(), "First")).toBe(1);
+	});
 });

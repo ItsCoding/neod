@@ -7,6 +7,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { mockViewport } from "@/test/media";
 import { FakeNotesApi, makeNote } from "../fake-api";
 import { NotesApp, type NotesAppProps } from "../NotesApp";
+import { forgetAllTyped, keepTyped, keptIn } from "./kept";
 
 vi.mock("../NoteEditorLazy", () => ({
 	LazyNoteEditor: ({ noteId }: { noteId: string }) => (
@@ -19,8 +20,10 @@ let api: FakeNotesApi;
 function mount(
 	nodes = [makeNote("home", { kind: "folder", title: "Home" })],
 	props: Partial<NotesAppProps> = {},
+	prepare?: (api: FakeNotesApi) => void,
 ) {
 	api = new FakeNotesApi(nodes);
+	prepare?.(api);
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false, gcTime: 0 } },
 	});
@@ -36,6 +39,7 @@ function mount(
 beforeEach(() => {
 	mockViewport(true);
 	localStorage.clear();
+	forgetAllTyped();
 });
 
 const tree = () => screen.getByRole("tree", { name: "Notes" });
@@ -332,5 +336,40 @@ describe("databases in the Notes app", () => {
 		expect(screen.getByRole("dialog", { name: "Entry in House jobs" })).toBe(
 			panel,
 		);
+	});
+});
+
+describe("values kept for a database", () => {
+	const keep = (databaseId: string, text: string) =>
+		keepTyped(`${databaseId}:cell`, {
+			databaseId,
+			what: `Cost of ${text}`,
+			text,
+			was: "",
+		});
+	const database = (id: string, trashedAt: number | null = null) =>
+		makeNote(id, { title: id, database: true, trashedAt });
+
+	it("are forgotten, and said, when the tree has the database no more", async () => {
+		keep("gonedbaaaaaa", "Roof");
+		keep("trashdbaaaaa", "Door");
+		mount([database("trashdbaaaaa", 4)]);
+		expect(
+			await screen.findByText(
+				/Cost of Roof\. The database was deleted meanwhile\..*“Roof”/,
+			),
+		).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Copy text" })).toBeTruthy();
+		expect(keptIn("gonedbaaaaaa")).toEqual([]);
+		expect(keptIn("trashdbaaaaa")).toHaveLength(1);
+	});
+
+	it("stay when the tree could not be read", async () => {
+		keep("gonedbaaaaaa", "Roof");
+		mount([], {}, (made) => {
+			made.tree = () => Promise.reject(new Error("no"));
+		});
+		await screen.findByRole("button", { name: /Try again|Retry/ });
+		expect(keptIn("gonedbaaaaaa")).toHaveLength(1);
 	});
 });

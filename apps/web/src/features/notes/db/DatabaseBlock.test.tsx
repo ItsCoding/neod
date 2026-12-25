@@ -382,6 +382,12 @@ describe("the database block in a note", () => {
 		cell.focus();
 		await userEvent.keyboard("{ArrowDown}");
 		await waitFor(() => expect(editor.selection?.anchor.path[0]).toBe(2));
+		// Leaving the block gives the text the keyboard once more, a moment later.
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				screen.getByRole("textbox", { name: "Note text" }),
+			),
+		);
 		cell.focus();
 		await userEvent.keyboard("{Escape}");
 		const { BlockSelectionPlugin } = await import("@platejs/selection/react");

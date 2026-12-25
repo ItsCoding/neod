@@ -23,6 +23,8 @@ const PREFIX = "neo.notes.unsent.";
 const VERSION = 2;
 /** A copy is written at once, and then at most this often while the typing goes on. */
 const WRITE_GAP_MS = 250;
+/** A write that took long (a page with a long past) is followed by a longer gap: ten times what it took, to this. */
+const WRITE_GAP_MAX_MS = 2000;
 /** How long after the last change the server is asked what it holds. It ignores a second question within one second. */
 const ASK_MS = 1200;
 const ASK_MAX_MS = 30_000;
@@ -68,10 +70,36 @@ const changed = () => {
 
 export { changed as notifyUnsent };
 
-/** Which Notes this is (`notes.status`); a copy made for another one is neither sent nor shown. */
+/** What this window kept before it knew which Notes this is: told when it does, to say so on it. */
+const placed: ((place: string) => void)[] = [];
+export const whenPlaced = (stamp: (place: string) => void) =>
+	placed.push(stamp);
+/** The copies this window wrote without it. */
+const unplaced = new Set<string>();
+whenPlaced((at) => {
+	for (const key of unplaced) {
+		const raw = read(key);
+		if (raw === null) continue;
+		const value = JSON.stringify({ ...JSON.parse(raw), place: at });
+		try {
+			localStorage.setItem(key, value);
+			holdInWindow(key, null);
+		} catch {
+			// This window's own copy.
+			holdInWindow(key, value);
+		}
+	}
+	unplaced.clear();
+});
+
+/**
+ * Which Notes this is (`notes.status`); a copy made for another one is neither sent nor shown. A window keeps the first it
+ * hears: a tab left open while neod was replaced does not put the new one's id on its text.
+ */
 export function setPlace(next: string | undefined): void {
-	if (place === next) return;
+	if (place === next || (place !== undefined && next !== undefined)) return;
 	place = next;
+	if (next !== undefined) for (const stamp of placed) stamp(next);
 	changed();
 }
 
@@ -101,17 +129,32 @@ export function watchUnsent(listener: () => void): () => void {
 const inWindow = new Map<string, string>();
 const stay = (event: Event) => event.preventDefault();
 
-/** Keeps `raw` under `key` in this window, or forgets it; the window asks before it closes while there is any. */
+/** The drafts of entry pages that are only in this window, by their names. */
+const draftsInWindow = new Set<string>();
+
+/** Keeps `raw` under `key` in this window, or forgets it. */
 function holdInWindow(key: string, raw: string | null): void {
 	if (raw === null) inWindow.delete(key);
 	else inWindow.set(key, raw);
+	askBeforeClosing();
+}
+
+/** A draft that only this window holds, or no more. */
+export function holdDraft(name: string, held: boolean): void {
+	if (held) draftsInWindow.add(name);
+	else draftsInWindow.delete(name);
+	askBeforeClosing();
+}
+
+/** The window asks before it closes while there is text that only it holds. */
+function askBeforeClosing(): void {
 	if (typeof window === "undefined") return;
-	if (inWindow.size > 0) window.addEventListener("beforeunload", stay);
+	if (onlyInWindow()) window.addEventListener("beforeunload", stay);
 	else window.removeEventListener("beforeunload", stay);
 }
 
 /** Whether some text is only in this window. */
-export const onlyInWindow = () => inWindow.size > 0;
+export const onlyInWindow = () => inWindow.size > 0 || draftsInWindow.size > 0;
 
 export function unsentRecords(noteId?: string): UnsentRecord[] {
 	const all = new Map<string, string>();
@@ -450,10 +493,12 @@ export function createKeeper(
 	const waiting: (() => void)[] = [];
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let wrote = Number.NEGATIVE_INFINITY;
+	let gap = WRITE_GAP_MS;
 
 	/** False when only the window holds it now. */
 	const store = (at: string, value: Stored): boolean => {
 		const raw = JSON.stringify(value);
+		if (value.place === undefined) unplaced.add(at);
 		try {
 			localStorage.setItem(at, raw);
 			holdInWindow(at, null);
@@ -482,10 +527,15 @@ export function createKeeper(
 		clearTimeout(timer);
 		timer = undefined;
 		wrote = Date.now();
+		const from = performance.now();
 		const stored = store(key, {
 			...record(typedBeyond(ydoc, held).text()),
 			...(refused ? { refused } : null),
 		});
+		gap = Math.min(
+			WRITE_GAP_MAX_MS,
+			Math.max(WRITE_GAP_MS, 10 * (performance.now() - from)),
+		);
 		// What was taken over is in this copy now.
 		for (const [other, raw] of absorbed)
 			if (stored) removeUnchanged(other, raw);
@@ -546,7 +596,16 @@ export function createKeeper(
 			for (const { key: at, noteId: _, raw, ...value } of left) {
 				// Another tab may have written or removed it since it was read.
 				if (read(at) !== raw) continue;
-				store(at, { ...value, stale: true });
+				const mark = { ...value, stale: true };
+				// Another tab's copy is never held in this window: its newer ones would be hidden behind it.
+				if (inWindow.has(at)) store(at, mark);
+				else
+					try {
+						localStorage.setItem(at, JSON.stringify(mark));
+					} catch {
+						// Not marked: it is looked at again next time.
+						continue;
+					}
 				changed();
 			}
 			return any;
@@ -568,7 +627,7 @@ export function createKeeper(
 			own = true;
 			if (timer !== undefined) return;
 			// Never longer than one gap, also when the clock was set back.
-			const wait = Math.min(wrote + WRITE_GAP_MS - Date.now(), WRITE_GAP_MS);
+			const wait = Math.min(wrote + gap - Date.now(), gap);
 			if (wait <= 0) write();
 			else timer = setTimeout(write, wait);
 		},
@@ -637,6 +696,11 @@ export type SendOptions = {
 };
 
 const senders = new Map<string, () => void>();
+/**
+ * A server that refuses the connection (signed out meanwhile) looks like none at all. The sender of a closed page gives
+ * up after this many tries in a row, some minutes; the copy stays, and goes when the page is next opened.
+ */
+const SEND_TRIES = 30;
 
 export function stopSender(noteId: string): void {
 	senders.get(noteId)?.();
@@ -671,12 +735,19 @@ export function sendKept(noteId: string, options: SendOptions = {}): void {
 			() => ask(),
 			() => keeper.pending,
 		);
+		const connect =
+			options.createSocket ??
+			((url: string) => new WebSocket(url) as unknown as SocketLike);
+		let tries = 0;
 		const provider = new NotesProvider({
 			doc,
 			awareness,
 			options: {
 				url: options.url ?? notesSocketUrl(noteId),
-				createSocket: options.createSocket,
+				createSocket: (url) => {
+					if (++tries >= SEND_TRIES) setTimeout(() => stopSender(noteId), 0);
+					return connect(url);
+				},
 				backoff: options.backoff,
 				connected: (question) => {
 					ask = question;
@@ -689,6 +760,7 @@ export function sendKept(noteId: string, options: SendOptions = {}): void {
 				onState: (state) => {
 					asker.stop();
 					if (state === "synced") {
+						tries = 0;
 						// Now the page is here, and what the server has of it is known.
 						if (keeper.load() || keeper.pending) asker.soon();
 						else setTimeout(() => stopSender(noteId), 0);

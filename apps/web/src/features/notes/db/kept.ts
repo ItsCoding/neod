@@ -27,9 +27,14 @@ export const keepTyped = (key: string, typed: Kept): void => {
 export const forgetTyped = (key: string): void => {
 	kept.delete(key);
 };
+/** Only for tests: the page itself never drops all of them. */
 export const forgetAllTyped = (): void => kept.clear();
 export const keptIn = (databaseId: string): [string, Kept][] =>
 	[...kept].filter(([, typed]) => typed.databaseId === databaseId);
+
+/** What is kept for databases that are not among these any more. */
+export const keptOutside = (databaseIds: Set<string>): [string, Kept][] =>
+	[...kept].filter(([, typed]) => !databaseIds.has(typed.databaseId));
 
 /** Why there is no place for it any more; null while there is. */
 export function whyGone(

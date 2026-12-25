@@ -347,6 +347,34 @@ describe("applyAll", () => {
 	});
 });
 
+describe("undoing a new entry that has a page since", () => {
+	const added = entry(id("e", 9), { title: "New entry", values: {} });
+	const undo = (change: Partial<DbEntry>) => {
+		const made = must(start(), { op: "entry.add", entry: added });
+		const entries = made.state.entries.set({ ...added, ...change });
+		const state = { ...made.state, entries };
+		const result = applyAll(state, [made.inverse], { undo: true });
+		if (!result.ok) throw new Error(result.message);
+		return result.skipped;
+	};
+
+	it("says that it has a page, when only that came in between", () => {
+		expect(undo({ pageId: id("p", 1) })).toMatchObject([
+			{
+				code: "changed",
+				message:
+					"This entry has a page now, so it was left. Delete the entry to remove it.",
+			},
+		]);
+	});
+
+	it("says another device when something else changed too", () => {
+		expect(undo({ pageId: id("p", 1), title: "Door" })[0]?.message).toContain(
+			"Another device",
+		);
+	});
+});
+
 describe("parseDbCommands", () => {
 	it("takes commands and refuses everything else", () => {
 		expect(parseDbCommands([set(E1, NUM, 1)]).ok).toBe(true);
