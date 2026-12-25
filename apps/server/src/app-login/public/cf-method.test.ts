@@ -293,7 +293,7 @@ describe("setting it up", () => {
 		expect(record()).toBeUndefined();
 
 		token.idpEdit = true;
-		expect((await setUp(app.id)).state).toBe("ready");
+		expect((await setUp(app.id))?.state).toBe("ready");
 	});
 
 	test("names the applications that accept every login method, and waits for the owner to see them", async () => {
@@ -353,7 +353,7 @@ describe("setting it up", () => {
 			seen: [],
 			partial: true,
 		});
-		expect(after.state).toBe("ready");
+		expect(after?.state).toBe("ready");
 	});
 
 	test("needs the sign-in page online and an app of this account's team", async () => {
@@ -385,7 +385,7 @@ describe("setting it up", () => {
 		const app = await addCloudflare();
 		fake.failAfter.push({ method: "POST", path: "/identity_providers" });
 		const after = await setUp(app.id);
-		expect(after.state).toBe("ready");
+		expect(after?.state).toBe("ready");
 		expect(added()).toHaveLength(1);
 	});
 
@@ -479,7 +479,7 @@ describe("what is at Cloudflare", () => {
 		expect(state?.fields).toEqual(["Name", "Token URL", "PKCE", "OIDC claims"]);
 		expect(JSON.stringify(state)).not.toContain("evil.example.com");
 
-		expect((await sure().cloudflareRepair({})).state).toBe("ready");
+		expect((await sure().cloudflareRepair({}))?.state).toBe("ready");
 		expect(mine()?.id).toBe(entry.id);
 		expect(mine()?.config).toMatchObject({
 			client_secret: app.secret,
@@ -578,7 +578,7 @@ describe("a new secret", () => {
 		]);
 
 		(fake.tokens.get(TOKEN) as FakeToken).idpEdit = true;
-		expect((await sure().cloudflareRepair({})).waiting).toBe(false);
+		expect((await sure().cloudflareRepair({}))?.waiting).toBe(false);
 		expect(stored(app.id)).not.toBe(app.secret);
 		expect(mine()?.config?.client_secret).toBe(stored(app.id));
 		expect(attention()).toEqual([]);
