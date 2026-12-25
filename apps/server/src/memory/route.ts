@@ -319,7 +319,9 @@ export function registerMemoryRoute(
 				? "added"
 				: made.outcome === "refused-wrong"
 					? "known"
-					: made.outcome,
+					: made.outcome === "refused-deleted"
+						? "deleted"
+						: made.outcome,
 		} satisfies RememberReply);
 	}
 

@@ -52,8 +52,18 @@ export const Decision = z.discriminatedUnion("kind", [
 		at: At,
 		facts: z.literal("kept").optional(),
 	}),
-	/** One fact was deleted for good. */
-	z.object({ kind: z.literal("fact"), id: MemoryId, at: At }),
+	/**
+	 * One fact was deleted for good, or (`wrong`) marked wrong. `marks`: keyed hashes it is known again by, so that it does
+	 * not come back; no word of it.
+	 */
+	z.object({
+		kind: z.enum(["fact", "wrong"]),
+		id: MemoryId,
+		at: At,
+		marks: z.array(z.string().max(64)).max(8).optional(),
+	}),
+	/** A fact was taken out of use by the owner (`ended`), or stands again (`current`). */
+	z.object({ kind: z.enum(["ended", "current"]), id: MemoryId, at: At }),
 	/** A folder's answer left Yes, or became No or Only facts; `revision` as the answer row then had it. */
 	z.object({
 		kind: z.enum(["no", "facts", "later"]),
@@ -98,6 +108,8 @@ export interface DecisionLog {
 	state(): ListState;
 	/** Whether this computer's conversation of this id was deleted: nothing of it is taken again. */
 	gone(device: string, external: string): boolean;
+	/** Whether one of these marks is of a deleted fact, or of one that is marked wrong. */
+	goneFact(marks: string[]): boolean;
 	/**
 	 * Writes the list anew with what can be read and a start mark, keeping a damaged one beside it. Throws when it cannot
 	 * be written.
@@ -138,10 +150,17 @@ export function createDecisionLog(
 
 	/** `<computer> <its id>` of every deleted conversation: asked for with every delivery, so not read from the file. */
 	const deleted = new Set<string>();
+	/** The marks of deleted facts, and by fact those of the ones that are wrong. */
+	const forgotten = new Set<string>();
+	const wrong = new Map<string, string[]>();
 	const remember = (list: Decision[]) => {
 		for (const d of list)
-			if (d.kind === "session" && d.device && d.external)
-				deleted.add(`${d.device} ${d.external}`);
+			if (d.kind === "session") {
+				if (d.device && d.external) deleted.add(`${d.device} ${d.external}`);
+			} else if (d.kind === "fact")
+				for (const mark of d.marks ?? []) forgotten.add(mark);
+			else if (d.kind === "wrong") wrong.set(d.id, d.marks ?? []);
+			else if (d.kind === "current") wrong.delete(d.id);
 	};
 
 	const stateOf = (): ListState => {
@@ -169,6 +188,11 @@ export function createDecisionLog(
 		read,
 		state: () => state,
 		gone: (device, external) => deleted.has(`${device} ${external}`),
+		goneFact(marks) {
+			if (marks.some((mark) => forgotten.has(mark))) return true;
+			const held = new Set([...wrong.values()].flat());
+			return marks.some((mark) => held.has(mark));
+		},
 		record(...list) {
 			try {
 				const text = list.map(line).join("");
@@ -251,13 +275,49 @@ export function applyDecisions(deps: {
 						.map((fact) => fact.id),
 				);
 			}
-		// before the projects: a note goes with its fact
-		dropFactRows(deps.db, facts, (noteId) =>
-			deps.db
+		const dropNote = (noteId: string) =>
+			void deps.db
 				.delete(assistantMemory)
 				.where(eq(assistantMemory.id, noteId))
-				.run(),
-		);
+				.run();
+		// before the projects: a note goes with its fact
+		dropFactRows(deps.db, facts, dropNote);
+		// wrong, ended or current again: an older database does not know, and the last word holds
+		const states = new Map<string, { state: string; at: number }>();
+		for (const d of deps.decisions)
+			if (d.kind === "wrong" || d.kind === "ended" || d.kind === "current")
+				states.set(d.id, { state: d.kind, at: d.at });
+		for (const [id, { state, at }] of states) {
+			const row = deps.db
+				.select({
+					state: memoryFact.state,
+					noteId: memoryFact.noteId,
+					updatedAt: memoryFact.updatedAt,
+				})
+				.from(memoryFact)
+				.where(eq(memoryFact.id, id))
+				.get();
+			const wanted =
+				state === "ended"
+					? "replaced"
+					: state === "wrong"
+						? "wrong"
+						: "current";
+			// a row changed since the decision is the newer word
+			if (!row || row.state === wanted || row.updatedAt > at) continue;
+			if (wanted !== "current" && row.noteId) dropNote(row.noteId);
+			deps.db
+				.update(memoryFact)
+				.set({
+					state: wanted,
+					updatedAt: at,
+					...(wanted === "current"
+						? { endedAt: null, replacedBy: null }
+						: { endedAt: at, noteId: null }),
+				})
+				.where(eq(memoryFact.id, id))
+				.run();
+		}
 		// deletions first: an answer taken back asks "keep or delete?" only for what is still there
 		for (const decision of deps.decisions) {
 			if (decision.kind === "project") {

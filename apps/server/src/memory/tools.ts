@@ -146,6 +146,8 @@ export function rememberedText(
 		known: `neod knew that already (fact ${result.id}).`,
 		contradiction: `Kept (fact ${result.id}), beside a fact it speaks against and cannot replace.`,
 		"refused-wrong": "Not stored: the owner marked this as wrong.",
+		"refused-deleted":
+			"Not stored: the owner deleted this. Only they can write it again, on the Facts page or with /neo-remember.",
 		secret: "Not stored: it looks like a key or password.",
 	}[result.outcome];
 	return fence(project ? [project] : [], [line]);

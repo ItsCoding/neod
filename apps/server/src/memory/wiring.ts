@@ -97,7 +97,7 @@ function deletedOf(decisions: Pick<DecisionLog, "read">) {
 
 export interface MemoryDeps {
 	db: Db;
-	secrets: Pick<SecretStore, "get" | "put" | "delete">;
+	secrets: Pick<SecretStore, "get" | "put" | "delete" | "mac">;
 	tokens: TokenService;
 	clock: () => number;
 	/** `NEO_MEMORY_DIR` (`/var/lib/neo/memory`); the other folders of Memory are beside it. */
@@ -302,6 +302,10 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keys: factKeys,
 		clock,
 		record: (decision) => decisions.record(decision),
+		marks: {
+			of: (value) => deps.secrets.mac("memory/forgotten", value),
+			gone: decisions.goneFact,
+		},
 		mirror: createNoteMirror(db),
 		log,
 	});

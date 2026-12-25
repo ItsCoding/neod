@@ -125,6 +125,8 @@ export function createNotes(deps: NotesDeps): FactNotes {
 			if (made.outcome === "secret") throw secret();
 			if (made.outcome === "refused-wrong")
 				throw new NeoError("CONFLICT", "The owner marked that as wrong.");
+			if (made.outcome === "refused-deleted")
+				throw new NeoError("CONFLICT", "The owner deleted that.");
 			const noteId = db
 				.select({ noteId: memoryFact.noteId })
 				.from(memoryFact)

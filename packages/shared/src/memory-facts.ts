@@ -41,10 +41,14 @@ export const memoryFactTold = (level: MemoryFactLevel): boolean =>
 	level === "owner" || level === "said";
 export const MemoryFactState = z.enum(["current", "replaced", "wrong"]);
 export type MemoryFactState = z.infer<typeof MemoryFactState>;
-/** The way a fact came in. */
+/**
+ * The way a fact came in: written on the page (`app`), typed as `/neo-remember` (`command`), noted by the Assistant or by
+ * Claude Code with its memory tool (`assistant`, `claude`), drawn from a session or a chat, or a note moved over.
+ */
 export const MemoryFactOrigin = z.enum([
 	"app",
 	"command",
+	"claude",
 	"assistant",
 	"session",
 	"chat",
@@ -81,6 +85,11 @@ export const MemoryFact = z.strictObject({
 	kind: MemoryFactKind,
 	text: chars(MEMORY_FACT_TEXT_MAX).refine((text) => text !== "", "Empty"),
 	quote: chars(MEMORY_FACT_QUOTE_MAX).nullable(),
+	/**
+	 * How a model worded a `said` fact, whose `text` is the sentence the owner typed. Only a title beside it on the screen:
+	 * nothing is told or matched by it.
+	 */
+	title: chars(MEMORY_FACT_DRAWN_MAX).optional(),
 	level: MemoryFactLevel,
 	state: MemoryFactState,
 	origin: MemoryFactOrigin,
@@ -175,20 +184,26 @@ export const SummaryReply = z.strictObject({
 });
 export type SummaryReply = z.infer<typeof SummaryReply>;
 
-/** What the owner asked neod to remember with a command in a session of this folder. */
+/**
+ * What a session of this folder asks neod to remember. `command`: the owner typed `/neo-remember`, and `text` is theirs.
+ * Anything else is the model's `memory_remember`: `quote` is the sentence the plugin found in what the owner typed, `text`
+ * the model's wording.
+ */
 export const RememberRequest = z.strictObject({
 	v: z.literal(1),
 	localId: MemoryLocalId,
 	session: MemoryId.optional(),
 	text: z.string().min(1).max(MEMORY_FACT_DRAWN_MAX),
 	kind: MemoryFactKind.optional(),
+	by: z.enum(["command", "claude"]).optional(),
+	quote: z.string().min(1).max(MEMORY_FACT_QUOTE_MAX).optional(),
 });
 export type RememberRequest = z.infer<typeof RememberRequest>;
 
 export const RememberReply = z.union([
 	z.strictObject({
 		id: MemoryId.nullable(),
-		outcome: z.enum(["added", "known", "contradiction", "secret"]),
+		outcome: z.enum(["added", "known", "contradiction", "secret", "deleted"]),
 	}),
 	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
 ]);
