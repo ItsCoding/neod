@@ -109,11 +109,11 @@ export const isEditableType = (type: string) =>
 
 /** A plain day, written without the year when it is this one. */
 function dayLabel(day: string, today: string): string {
-	// Noon, so that no time zone moves it to another day.
-	const at = new Date(`${day}T12:00:00`);
+	// A plain day, read and written in UTC: the zone of the device has no say.
+	const at = new Date(`${day}T12:00:00Z`);
 	return day.slice(0, 4) === today.slice(0, 4)
-		? formatShortDate(at)
-		: formatDate(at);
+		? formatShortDate(at, "UTC")
+		: formatDate(at, "UTC");
 }
 
 /** `today` and `timeZone` are the server's. */

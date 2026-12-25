@@ -27,7 +27,6 @@ import {
 	TITLE_COLUMN,
 } from "@neo/shared";
 import { TRPCClientError } from "@trpc/client";
-import { deviceTimeZone } from "@/lib/format";
 import type { NotesDbApi } from "./api";
 import { type DbQuestion, questionKey, ReadAnswers } from "./offline-view";
 import { plainError } from "./plain-error";
@@ -153,6 +152,18 @@ export const storeOf = (api: NotesDbApi, id: string, place = ""): DbStore =>
 const errorMessage = (error: unknown) =>
 	plainError(error, "That did not work.");
 
+/** What of a view decides which entries are read, and how many of them. */
+function shapeOf(schema: DbSchema, viewId: string | null): string {
+	const view = schema.views.find((v) => v.id === viewId);
+	return JSON.stringify([
+		schema.columns,
+		view?.filter,
+		view?.sorts,
+		view?.kind,
+		view?.groupBy,
+	]);
+}
+
 /** A new filter or order for a view. */
 const changesWhatIsShown = (command: DbCommand) =>
 	command.op === "view.change" &&
@@ -186,6 +197,8 @@ export class DbStore {
 	private unread = false;
 	/** Every matching entry has been read: count and sums can be worked out here. */
 	private complete = false;
+	/** What the entries read last were read as (`shapeOf`). */
+	private readAs = "";
 	private readOnly = false;
 	/** The live connection, the browser's own word, and a change that could not be sent. */
 	private link = true;
@@ -454,6 +467,8 @@ export class DbStore {
 			if (read !== this.reads || this.stopped) return;
 			this.sayViewGone(info.schema);
 			this.info = info;
+			// Not `info.schema` later on: another window's change is put into it before the entries are read again.
+			this.readAs = shapeOf(info.schema, viewId);
 			this.server = server;
 			this.fresh.clear();
 			this.query = { ...this.query, viewId };
@@ -468,18 +483,22 @@ export class DbStore {
 				day: part.day,
 				timeZone: part.timeZone,
 			};
-			this.complete =
-				!grouped &&
-				part.next === null &&
-				!part.board?.groups.some((g) => g.next !== null);
+			// A group of a board or of a to-do list may hold more than was read, though no part follows.
+			const partly =
+				part.next !== null ||
+				!!part.board?.groups.some((g) => g.next !== null) ||
+				(grouped && !!part.groups?.some((g) => (g.shown ?? 0) < g.count));
+			this.complete = !grouped && !partly;
 			this.asked = questionKey(this.question(viewId));
 			this.unread = false;
-			this.answers.remember(
-				this.question(viewId),
-				info.rev,
-				{ list: entries, page: this.page, sumsFor: this.sumsFor },
-				info.stats.live,
-			);
+			// A board of several choices gives an entry once for each of its groups.
+			const once = [...new Map(entries.map((e) => [e.id, e])).values()];
+			this.answers.remember(this.question(viewId), info.rev, {
+				list: once,
+				page: this.page,
+				sumsFor: this.sumsFor,
+				all: !partly && part.total === info.stats.live,
+			});
 			this.status = "ready";
 			this.settled = true;
 			this.error = null;
@@ -638,18 +657,9 @@ export class DbStore {
 		);
 	}
 
-	/** Whether the entries read so far were read for the same columns, filter and order. */
+	/** Whether the entries read so far were read for the same kind of view, columns, filter and order. */
 	private sameQuestion(schema: DbSchema, viewId: string | null): boolean {
-		const asked = (s: DbSchema) => {
-			const view = s.views.find((v) => v.id === viewId);
-			return JSON.stringify([
-				s.columns,
-				view?.filter,
-				view?.sorts,
-				view?.groupBy,
-			]);
-		};
-		return this.info !== null && asked(this.info.schema) === asked(schema);
+		return this.readAs === shapeOf(schema, viewId);
 	}
 
 	/**
@@ -684,7 +694,7 @@ export class DbStore {
 
 	/** Until neod has said its zone nothing with a day in it is drawn, and nothing asked that needs it. */
 	private timeZone(): string {
-		return this.zone ?? this.options.timeZone ?? deviceTimeZone();
+		return this.zone ?? this.options.timeZone ?? "UTC";
 	}
 
 	private now(): number {

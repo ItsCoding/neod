@@ -34,6 +34,7 @@ import { MiniMonth } from "../MiniMonth";
 import type { ShownColumn } from "../model";
 import { moveSort } from "../query";
 import { PART } from "../store";
+import { filled } from "./filled";
 import {
 	type DueGroupView,
 	type DueView,
@@ -144,15 +145,15 @@ export function TodoView({
 	const dragging = dragged !== null;
 	useEffect(() => {
 		if (!dragging) return;
-		const escape = (event: globalThis.KeyboardEvent) => {
+		const onEscape = (event: globalThis.KeyboardEvent) => {
 			if (event.key !== "Escape") return;
 			event.preventDefault();
 			event.stopPropagation();
 			if (press.current) press.current.off = true;
 			setDragged(null);
 		};
-		window.addEventListener("keydown", escape, true);
-		return () => window.removeEventListener("keydown", escape, true);
+		window.addEventListener("keydown", onEscape, true);
+		return () => window.removeEventListener("keydown", onEscape, true);
 	}, [dragging]);
 	/** The line of this list that is at a point of the screen. */
 	const rowAt = (x: number, y: number): string | undefined => {
@@ -276,13 +277,7 @@ export function TodoView({
 			: null;
 		const at = group.entries.findIndex((e) => e.id === entry.id);
 		const stop = entry.id === tab ? 0 : -1;
-		const values = quiet.filter((c) =>
-			c.type === "status"
-				? true
-				: c.type === "checkbox"
-					? entry.values[c.id] === true
-					: entry.values[c.id] !== undefined,
-		);
+		const values = quiet.filter((c) => filled(entry, c, context));
 		return (
 			<li
 				className={clsx(

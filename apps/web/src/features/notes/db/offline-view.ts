@@ -22,6 +22,8 @@ export type DbAnswer = {
 	page: Omit<NotesDbPage, "entries" | "rev">;
 	/** What the sums of the page were worked out as. */
 	sumsFor: Record<string, string>;
+	/** The list is every entry of the database, each once. Said with the answer: its length does not tell. */
+	all?: boolean;
 };
 
 export const questionKey = (q: DbQuestion): string =>
@@ -36,8 +38,8 @@ export class ReadAnswers {
 	/** All of it is of this revision of the database. */
 	private rev = -1;
 
-	/** Takes an answer of neod; `live` is how many entries the database has. */
-	remember(question: DbQuestion, rev: number, answer: DbAnswer, live: number) {
+	/** Takes an answer of neod. */
+	remember(question: DbQuestion, rev: number, answer: DbAnswer) {
 		if (rev !== this.rev) {
 			this.answers.clear();
 			this.whole = null;
@@ -50,8 +52,7 @@ export class ReadAnswers {
 			if (this.answers.size <= ANSWERS) break;
 			this.answers.delete(old);
 		}
-		if (answer.page.next === null && answer.list.length === live)
-			this.whole = answer.list;
+		if (answer.all) this.whole = answer.list;
 	}
 
 	/** The answer to another question, or null when it cannot be given without neod. */
