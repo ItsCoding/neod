@@ -11,6 +11,7 @@ import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import {
+	forgetSession,
 	isSilent,
 	killFailure,
 	notReached,
@@ -121,10 +122,13 @@ export function useSessionActions(
 		const session = forgetting;
 		const name = nameOf(session);
 		const after = forgetWords(session, sessions ?? [], labelOf(session)).after;
-		await trpcClient.terminal.sessions.remove.mutate({
-			id: session.id,
-			forget: session.state === "running",
-		});
+		// a running one by `forgetSession`: a kill of it that still hangs then has nothing left to say
+		if (session.state === "running") await forgetSession(session.id);
+		else
+			await trpcClient.terminal.sessions.remove.mutate({
+				id: session.id,
+				forget: false,
+			});
 		toast(`Forgot “${name}”`, { kind: "success", sub: after });
 	};
 
