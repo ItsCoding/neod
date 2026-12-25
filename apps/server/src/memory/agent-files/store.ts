@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { posix } from "node:path";
 import { Readable } from "node:stream";
 import { type FileEntry, NeoError, removeSecrets } from "@neo/shared";
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
@@ -112,7 +113,8 @@ export function createAgentFiles(deps: {
 		return run;
 	};
 
-	const path = async () => `${await files.homePath()}/${AGENT_FOLDER}`;
+	// joined, not glued: the home may be the root of the files, and a path with two slashes is refused
+	const path = async () => posix.join(await files.homePath(), AGENT_FOLDER);
 
 	async function entry(at: string): Promise<FileEntry | null> {
 		try {

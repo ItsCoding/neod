@@ -48,6 +48,20 @@ afterEach(() => {
 const folder = () => join(root, "home", "user", "Agent files");
 const assistant = { by: "assistant" } as const;
 
+test("a home folder that is the root of the files (the mock host) is served too", async () => {
+	const service = new FilesService({
+		user: "user",
+		maxUploadBytes: 8 * 1024 * 1024,
+		executor: createLocalExecutor({ root, user: "user" }),
+	});
+	const atRoot = createAgentFiles({ db, files: service, clock: () => clock });
+	await atRoot.write("notes.txt", "one", { by: "assistant" }, false);
+
+	expect((await atRoot.list()).files.map((f) => f.name)).toEqual(["notes.txt"]);
+	expect(existsSync(join(root, "Agent files", "notes.txt"))).toBe(true);
+	expect(await atRoot.path()).toBe("/Agent files");
+});
+
 describe("names", () => {
 	test("a plain file name is taken", () => {
 		for (const name of ["plan.md", "Garden beds (2).txt", "ä-ö.csv"])
