@@ -174,7 +174,7 @@ function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 	const start = asks && readable(sent) !== "";
 	return (
 		<section className="card" aria-label="What Claude is told">
-			<div className="card-h">
+			<div className="card-h mm-told-h">
 				<h2 className="card-title">What Claude is told</h2>
 				{asks ? (
 					<Segmented

@@ -458,7 +458,7 @@ export function SearchPage() {
 				<Empty
 					icon="search"
 					title="Search your conversations"
-					text={`${plural(data.sessions, "session")} from ${plural(data.computers, "computer")} in ${plural(data.projects, "project")}${data.oldestAt === null ? "" : `, the oldest from ${formatDate(data.oldestAt)}`}. Words in German or English, names, commands and error codes.`}
+					text={`${plural(data.sessions, "session")}${data.computers > 0 ? ` from ${plural(data.computers, "computer")}` : ""} in ${plural(data.projects, "project")}${data.oldestAt === null ? "" : `, the oldest from ${formatDate(data.oldestAt)}`}. Words in German or English, names, commands and error codes.`}
 				/>
 				<div className="mm-examples">
 					<span className="t12 dim">For example</span>

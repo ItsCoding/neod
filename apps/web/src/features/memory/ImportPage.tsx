@@ -10,7 +10,13 @@ const SUBTITLE =
 export function ImportPage() {
 	const claudeMem = useClaudeMem().data;
 	return (
-		<MemoryFrame section="import" title="Import" subtitle={SUBTITLE} narrow>
+		<MemoryFrame
+			section="import"
+			title="Import"
+			subtitle={SUBTITLE}
+			phoneSubtitle={SUBTITLE}
+			narrow
+		>
 			<div className="stack-16">
 				{importedAll(claudeMem) ? (
 					<Banner kind="success" title="claude-mem is imported">

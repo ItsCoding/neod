@@ -184,7 +184,10 @@ function Outcome({ status }: { status: MemoryClaudeMem }) {
 	const known = sum("known");
 	const held = notes + summaries;
 	if (held + known + out.length === 0) return null;
-	const both = `${notesText(notes)} and ${plural(summaries, "session summary", "session summaries")}`;
+	const both =
+		summaries === 0
+			? notesText(notes)
+			: `${notesText(notes)} and ${plural(summaries, "session summary", "session summaries")}`;
 	return (
 		<>
 			<dl className="mm-imp-kv">

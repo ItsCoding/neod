@@ -989,3 +989,8 @@
 		gap: 2px;
 	}
 }
+/* the choice of the moment goes below the title where both do not fit */
+.mm-told-h {
+	flex-wrap: wrap;
+	gap: 8px;
+}

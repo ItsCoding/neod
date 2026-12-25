@@ -132,7 +132,7 @@ async function computer({
 		});
 	};
 	const start = async (
-		names: { name: string; project: string }[] = [],
+		names: { name: string; project: string | null }[] = [],
 		skip?: string[],
 	) => {
 		await app.confirm();
