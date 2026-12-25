@@ -581,6 +581,39 @@ describe("in parts", () => {
 		expect((await part(id, third, piece(1))).statusCode).toBe(200);
 	});
 
+	test("a part sent again takes over from one whose connection went silent", async () => {
+		const { id } = (await begin()).json() as { id: string };
+		await app.h.app.listen({ port: 0, host: "127.0.0.1" });
+		const { port } = app.h.app.server.address() as AddressInfo;
+		const silent = request({
+			host: "127.0.0.1",
+			port,
+			method: "PUT",
+			path: `${URL_}/${id}`,
+			headers: {
+				...app.session.headers(),
+				host: new URL(ORIGIN).host,
+				"content-type": "application/zip",
+				"content-length": String(third),
+				"x-neo-offset": String(third),
+			},
+		});
+		const closed = new Promise<void>((resolve) => {
+			silent.on("error", () => resolve());
+			silent.on("close", () => resolve());
+			silent.on("response", (response) => response.resume());
+		});
+		silent.write(Buffer.alloc(third - 1, "x"));
+		await expect
+			.poll(async () => (await status()).percent, { timeout: 10_000 })
+			.toBeGreaterThan(50);
+		const again = await part(id, third, piece(1));
+		expect(again.json()).toEqual({ id, received: 2 * third });
+		await closed;
+		expect((await part(id, 2 * third, piece(2))).statusCode).toBe(200);
+		expect(await until("ready", "refused")).toMatchObject({ state: "ready" });
+	});
+
 	test("a part is refused for no upload, past the end and from anyone else", async () => {
 		const { id } = (await begin()).json() as { id: string };
 		expect((await part("another", third, piece(1))).statusCode).toBe(404);

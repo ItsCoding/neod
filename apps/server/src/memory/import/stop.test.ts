@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -151,6 +151,110 @@ describe("a stalled upload", () => {
 		await imports.stop();
 		expect(staged()).toEqual([]);
 		await ended;
+	});
+});
+
+/** `run` after `turns` turns of the microtask queue: no answer of the disk comes in between. */
+const afterTurns = (turns: number, run: () => void) => {
+	if (turns === 0) run();
+	else queueMicrotask(() => afterTurns(turns - 1, run));
+};
+/** A body of one chunk; `ended` runs shortly after its end, while the part closes its file. */
+async function* ending(text: string, ended: () => void) {
+	yield Buffer.from(text);
+	afterTurns(20, ended);
+}
+const answer = (promise: Promise<{ received: number }>) =>
+	promise.then(
+		({ received }) => ({ received }),
+		(error: { code?: string; received?: number }) => ({
+			code: error.code,
+			received: error.received,
+		}),
+	);
+
+describe("the same part again", () => {
+	/** An upload of nine bytes, the first three of which are there. */
+	async function begun() {
+		const imports = service();
+		const { id } = await imports.upload(all("abc"), 3, 9);
+		return { imports, id, file: join(dir, `${id}.zip`) };
+	}
+
+	test("takes over from one that hangs", async () => {
+		const { imports, id, file } = await begun();
+		let destroyed = false;
+		const hanging = Object.assign(stalled("xy"), {
+			destroy: () => {
+				destroyed = true;
+			},
+		});
+		const first = answer(imports.append(id, 3, hanging, 3));
+		await expect.poll(() => imports.status().percent).toBeGreaterThan(33);
+		await expect(imports.append(id, 3, all("def"), 3)).resolves.toMatchObject({
+			received: 6,
+		});
+		expect(await first).toMatchObject({ code: "CONFLICT" });
+		expect(destroyed).toBe(true);
+		expect(readFileSync(file, "utf8")).toBe("abcdef");
+		expect(imports.status().state).toBe("uploading");
+	});
+
+	test("sent twice at once: the later one is taken", async () => {
+		const { imports, id, file } = await begun();
+		const first = answer(imports.append(id, 3, stalled("xy"), 3));
+		await expect.poll(() => imports.status().percent).toBeGreaterThan(33);
+		const second = answer(imports.append(id, 3, stalled("z"), 3));
+		const third = answer(imports.append(id, 3, all("def"), 3));
+		expect(await third).toEqual({ received: 6 });
+		expect(await first).toMatchObject({ code: "CONFLICT" });
+		expect(await second).toMatchObject({ code: "CONFLICT" });
+		expect(readFileSync(file, "utf8")).toBe("abcdef");
+	});
+
+	test("does not end the one that hangs when it is wrong itself", async () => {
+		const { imports, id } = await begun();
+		const first = answer(imports.append(id, 3, stalled("xy"), 3));
+		await expect.poll(() => imports.status().percent).toBeGreaterThan(33);
+		expect(await answer(imports.append(id, 6, all("ghi"), 3))).toMatchObject({
+			code: "CONFLICT",
+			received: 3,
+		});
+		expect(
+			await answer(imports.append(id, 3, all("too long"), 8)),
+		).toMatchObject({ code: "INVALID" });
+		await imports.cancel();
+		expect(await first).toMatchObject({ code: "CONFLICT" });
+	});
+
+	test("while the first one closes its file is told where the upload stands", async () => {
+		const { imports, id } = await begun();
+		let again: ReturnType<typeof answer> | undefined;
+		const first = imports.append(
+			id,
+			3,
+			ending("def", () => {
+				again = answer(imports.append(id, 3, all("def"), 3));
+			}),
+			3,
+		);
+		await expect(first).resolves.toMatchObject({ received: 6 });
+		expect(await again).toEqual({ code: "CONFLICT", received: 6 });
+	});
+
+	test("a part whose upload ended while it closed its file is not taken", async () => {
+		const { imports, id } = await begun();
+		const first = answer(
+			imports.append(
+				id,
+				3,
+				ending("defghi", () => void imports.cancel()),
+				6,
+			),
+		);
+		expect(await first).toMatchObject({ code: "CONFLICT" });
+		expect(imports.status().state).toBe("idle");
+		expect(staged()).toEqual([]);
 	});
 });
 

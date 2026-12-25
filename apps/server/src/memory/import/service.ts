@@ -126,8 +126,10 @@ interface Run {
 	file: string;
 	total: number;
 	received: number;
-	/** A part is being taken. */
-	receiving: boolean;
+	/** The first part still waits for the disk to be looked at. */
+	starting: boolean;
+	/** The part being taken: `stop` ends that one alone, `done` resolves once it has let go of the file. */
+	part?: { stop: AbortController; done: Promise<void> };
 	idle?: ReturnType<typeof setTimeout>;
 }
 
@@ -497,18 +499,46 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 		rmSync(current.file, { force: true });
 	};
 
-	/** One request's bytes into the staged file; the last one starts the look through it. */
+	/** Takes one request's bytes, as the only one that writes to the file while it does. */
 	async function receive(
 		current: Run,
 		body: AsyncIterable<Buffer>,
 		bytes: number,
 	): Promise<MemoryImportReceived> {
-		const { signal } = current.abort;
+		const stop = new AbortController();
+		let release = () => {};
+		const done = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		current.part = { stop, done };
+		current.starting = false;
+		try {
+			return await takePart(current, body, bytes, stop.signal);
+		} finally {
+			current.part = undefined;
+			release();
+		}
+	}
+
+	/** One part into the staged file; the last one starts the look through it. */
+	async function takePart(
+		current: Run,
+		body: AsyncIterable<Buffer>,
+		bytes: number,
+		/** Aborted when the same part arrives again. */
+		replaced: AbortSignal,
+	): Promise<MemoryImportReceived> {
+		const ended = current.abort.signal;
+		const signal = AbortSignal.any([ended, replaced]);
 		const offset = current.received;
 		const last = offset + bytes;
 		const source = body[Symbol.asyncIterator]();
+		const cancelled = async () => {
+			// the file may have been made again after it was removed
+			await discard(current);
+			return new NeoError("CONFLICT", "The upload was cancelled");
+		};
 		let handle: FileHandle | undefined;
-		current.receiving = true;
 		current.idle?.refresh();
 		try {
 			handle = await open(current.file, offset === 0 ? "w" : "r+", 0o600);
@@ -532,9 +562,10 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				// the request still waits for bytes: it ends with its stream
 				(body as { destroy?: () => void }).destroy?.();
 				void source.return?.()?.catch(() => {});
-				// the file may have been made again after it was removed
-				await discard(current);
-				throw new NeoError("CONFLICT", "The upload was cancelled");
+				if (ended.aborted) throw await cancelled();
+				// what this request wrote goes: the other one writes it
+				await handle?.truncate(offset);
+				throw new NeoError("CONFLICT", "The part was sent again");
 			}
 			const code = (error as NodeJS.ErrnoException).code;
 			const full = code === "ENOSPC" || code === "EDQUOT";
@@ -556,9 +587,10 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 			if (error instanceof NeoError) throw error;
 			throw new NeoError("INVALID", "The upload was cut off");
 		} finally {
-			current.receiving = false;
 			await handle?.close();
 		}
+		// ended while the file was closed
+		if (ended.aborted) throw await cancelled();
 		current.received = last;
 		const received = { id: current.id, received: last };
 		if (last < current.total) {
@@ -633,7 +665,7 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				file: join(deps.dir, `${id}.zip`),
 				total,
 				received: 0,
-				receiving: true,
+				starting: true,
 			};
 			const before = run;
 			run = current;
@@ -661,16 +693,26 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 		},
 
 		async append(id, offset, body, bytes) {
-			const current = run;
-			if (!current || current.id !== id || current.state !== "uploading")
-				throw new NeoError("NOT_FOUND", "No such upload");
+			const uploading = () => {
+				if (!run || run.id !== id || run.state !== "uploading")
+					throw new NeoError("NOT_FOUND", "No such upload");
+				if (offset !== run.received) throw new WrongOffset(run.received);
+				return run;
+			};
+			let current = uploading();
 			taking();
-			if (current.receiving)
+			if (current.starting)
 				throw new NeoError("CONFLICT", "A part is being received");
-			if (offset !== current.received) throw new WrongOffset(current.received);
 			sized(bytes, current.total);
 			if (offset + bytes > current.total)
 				throw new NeoError("INVALID", "The file is larger than it was said");
+			// the same part again while the one before still waits for bytes: its connection went silent, and it gives way
+			while (current.part) {
+				current.idle?.refresh();
+				current.part.stop.abort();
+				await current.part.done;
+				current = uploading();
+			}
 			return receive(current, body, bytes);
 		},
 
