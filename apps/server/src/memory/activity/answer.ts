@@ -169,6 +169,8 @@ function newest(sources: readonly MemoryWeekSource[]): MemoryWeekSource[] {
 export function createWeekAnswer(deps: {
 	views: Pick<ActivityViews, "timeline" | "settings">;
 	projectName(id: string): string;
+	/** Whether a fact may still be sent: not where its computer no longer says yes to its project. */
+	mayGo(fact: string, project: string): boolean;
 	model(): DrawModel;
 }): WeekAnswer {
 	/** The entries as numbered lines; where they are too long, commit subjects go first, then the oldest. */
@@ -267,10 +269,16 @@ export function createWeekAnswer(deps: {
 			if (!deps.views.settings().answer || !model.write) return list("off");
 			const ready = model.ready();
 			if (ready !== "ready") return list(ready);
-			// a held fact is listed for the owner and given to no model
+			// a held fact, and one that stays home, is listed for the owner and given to no model
 			const unconfirmed = new Set<MemoryWeekSource>();
 			const given = sourcesOf(
-				entries.filter((entry) => !(entry.kind === "fact" && entry.held)),
+				entries.filter(
+					(entry) =>
+						!(
+							entry.kind === "fact" &&
+							(entry.held || !deps.mayGo(entry.id, entry.project))
+						),
+				),
 				unconfirmed,
 			);
 			if (given.length === 0) return list("failed");

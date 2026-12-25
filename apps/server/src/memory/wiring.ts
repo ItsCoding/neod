@@ -51,7 +51,7 @@ import {
 	createNotes,
 	type FactNotes,
 } from "./facts/notes.js";
-import { createFacts, type Facts } from "./facts/store.js";
+import { createFacts, type Facts, factDevice } from "./facts/store.js";
 import { createGithub, type Github } from "./github/sync.js";
 import { defaultReader, type ExportReader } from "./import/reader.js";
 import { type ChatImports, createChatImports } from "./import/service.js";
@@ -77,6 +77,7 @@ import { createMemoryMachines, type MemoryMachines } from "./machines.js";
 import { createMemoryMcp } from "./mcp.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
+import { mayWriteFrom } from "./pages/input.js";
 import {
 	type MemoryPluginDeps,
 	registerMemoryPluginRoute,
@@ -811,6 +812,11 @@ export function createMemory(deps: MemoryDeps): Memory {
 				.from(memoryProject)
 				.where(eq(memoryProject.id, id))
 				.get()?.name ?? "a project",
+		mayGo(id, project) {
+			const fact = facts.get(id)?.fact;
+			const device = fact && factDevice(fact);
+			return device === undefined || mayWriteFrom(db, project, device);
+		},
 		model: () => drawModel,
 	});
 	return {

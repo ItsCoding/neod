@@ -18,8 +18,10 @@ let ready: ReturnType<DrawModel["ready"]>;
 let written: unknown;
 let writes: boolean;
 let on: boolean;
+let goes: (fact: string, project: string) => boolean;
 
 beforeEach(() => {
+	goes = () => true;
 	entries = [];
 	asked = [];
 	ready = "ready";
@@ -43,6 +45,7 @@ const answer = async (extra: { zone?: string } = {}) =>
 				settings: () => ({ ...MEMORY_TIMELINE_DEFAULTS, answer: on }),
 			},
 			projectName: (id) => (id === "p1" ? "garden" : "shed"),
+			mayGo: (fact, project) => goes(fact, project),
 			model: () => ({
 				ready: () => ready,
 				keyed: () => true,
@@ -233,6 +236,28 @@ describe("what a model is given", () => {
 		expect(asked[0]?.system).toContain('"confirmed": false');
 		// the number the model named is the one it was given
 		expect(found.sources.map((s) => s.title)).toEqual(["The gate stays green"]);
+	});
+
+	test("a fact of a computer that no longer says yes to its project is not given", async () => {
+		const fact = (id: string, text: string): MemoryTimelineEntry => ({
+			kind: "fact",
+			at: FROM + HOUR,
+			id,
+			project: "p1",
+			factKind: "decision",
+			level: "owner",
+			text,
+		});
+		entries = [fact("f-home", "Kept at home"), fact("f-go", "Cedar beds")];
+		goes = (id, project) => !(id === "f-home" && project === "p1");
+		await answer();
+		expect(asked[0]?.prompt).toContain("Cedar beds");
+		expect(asked[0]?.prompt).not.toContain("Kept at home");
+		// the owner's list still has it
+		ready = "off";
+		expect((await answer()).sources.map((s) => s.title)).toContain(
+			"Kept at home",
+		);
 	});
 
 	test("a session that stands on two days is counted and given once", async () => {
