@@ -45,20 +45,24 @@ app, per computer.
 - **An answer is for what stood in the folder when you gave it.** When Claude Code starts there, before each sending and while
   Claude works, the plugin looks whether that still is so. What it notes for this (names, sizes and times of up to 40 files, the
   names in the folder, the commit) stays on the computer.
-  - **A repository with an address** is known by that address and nothing else, on this computer in all its folders.
+  - **A repository with an address** is known by that address and nothing else. The answer counts in every folder of it on this
+    computer, and the question says so. In a folder that comes to it later, what was written there before is not sent.
   - **A repository without an address** is the same while it is at the commit noted last, or git's own log there names it.
-  - **Any other folder** is the same while at least half of the files noted last are unchanged. While Claude works in it, it is
-    also enough that the names in it are the same ones, none more and none less.
-  - **An empty folder** says nothing: Claude Code asks at every start in it.
+  - **Any other folder** is the same while at least half of the files noted last are unchanged, or while it is empty as it was.
+  - Only for the session that is at work in the folder, more counts as the same: the same names in it, what comes into an empty
+    folder, and a `git init` or first commit made since that session started.
 - **In doubt nothing is sent and Claude Code asks**, at the next start in that folder, as if it were new. It can then ask once
   too often: after many files were changed outside Claude Code, say, or when a folder got its first repository address, or
-  another one. **The new answer reaches back to that start and no further**: "older sessions" does not offer what was written in
-  that folder before.
+  another one. **The new answer reaches back to that start and no further.** What waited there from before is not sent, whatever
+  you answer; the question says how many messages that are, or the terminal where nothing is asked. They stay in Claude Code's
+  own files on that computer and are not offered again, also not with "older sessions".
 - **What was written in a folder that is gone, empty or in doubt waits on the computer**, messages too, and so does what comes
-  after it in the same conversation. Claude Code says so in the terminal, and the Storage page names the project. When the folder
-  is back and is the same, it is sent. No for the project ends the waiting, and so does deleting the conversations on the
-  computer (Claude Code deletes old ones itself, after 30 days unless you changed that). When a repository with **another**
-  address stands there, what is written there is not this project's: it is left out and does not wait.
+  after it in the same conversation. Claude Code says so in the terminal, and the Storage page names the project. When the
+  folder is back and is the same, it is sent, unless Claude Code asked anew there in the meantime. The folder of a removed git
+  worktree does not come back: what was not sent from it waits until Claude Code deletes the conversation. No for the project
+  ends the waiting, and so does deleting the conversations on the computer (Claude Code deletes old ones itself, after 30 days
+  unless you changed that). When a repository with **another** address stands there, what is written there is not this
+  project's: it is left out and does not wait.
 - **A folder you rename** is a new one with a question of its own when Claude Code starts there; what was not sent under the old
   name waits as above. Only a repository with an address goes on under its answer. When it cannot be read what stands in a
   folder, the project waits.
@@ -180,7 +184,8 @@ Cutting by value and by name **finds much, not everything**. What still goes to 
   below their first 5,000 folders.
 - Secret files in folders the plugin does not look into (`node_modules`, `.git`, virtual environments and caches; of `build`,
   `dist`, `target` and `coverage` only the files that lie directly in them), in places outside the project that no command of
-  the conversation reached, or deleted before the sending: what they held is caught only by the other rules.
+  the conversation reached, or deleted before the sending (also in a folder that was empty before and is again): what they held
+  is caught only by the other rules.
 - **An answer or a message that quotes something read elsewhere is sent as it was written**, also from a file outside the
   project. Only what secret files hold is cut out of it.
 - What a command prints that reads other places by itself (a script, a test run, `make`, `docker compose logs`) is judged by
@@ -190,8 +195,8 @@ Cutting by value and by name **finds much, not everything**. What still goes to 
   made and removed again in between is not seen any more.
 - A folder that was replaced by one that looks the same. Without a repository's address that is one with the noted commit in its
   log (a copy of the repository), or with half of the noted files unchanged (a copy of the folder, an archive unpacked again).
-- What stood in a folder before the plugin first looked at it. When another project was there earlier, "older sessions" offers its
-  conversations too: Claude Code keeps them under the same path. The question names the time they are from.
+- What stood in a folder before the plugin first looked at it. When another project was there before your first answer, "older
+  sessions" offers its conversations too: Claude Code keeps them under the same path. The question names the time they are from.
 - The rules read commands as people and Claude write them. They are no fence against a program written to get around them.
 
 Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a

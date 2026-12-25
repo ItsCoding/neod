@@ -11,7 +11,7 @@ import type {
 	MemoryRow,
 	RowsRequest,
 } from "./memory.js";
-import { tildePath, titleOf } from "./memory-rows.js";
+import { prepareRow, splitRow, tildePath, titleOf } from "./memory-rows.js";
 import { valueCutter } from "./memory-values.js";
 import {
 	type LogFile,
@@ -390,6 +390,63 @@ const folderOfSession = (path: string): string =>
 		? parentOf(parentOf(parentOf(path)))
 		: parentOf(path);
 
+/** How many messages from before these times wait in these folders: a new record there does not send them. */
+export async function countWaiting(
+	$: Api,
+	projects: Projects,
+	floors: ReadonlyMap<string, number>,
+): Promise<number> {
+	let count = 0;
+	const places = await loadPlaces($);
+	const all = Object.values(projects);
+	const current = await $.session.id();
+	for (const project of all) {
+		const roots = project.roots.filter((root) => floors.has(root));
+		if (project.answer !== "yes" || roots.length === 0) continue;
+		const isOthers = (cwd: string, root: string) =>
+			all.some(
+				(p) =>
+					p !== project &&
+					p.roots.some(
+						(r) => !floors.has(r) && inside(r, root) && inside(cwd, r),
+					),
+			);
+		const waits = ({ row }: { row: Record<string, unknown> | null }) => {
+			const cwd = row?.cwd;
+			if (typeof cwd !== "string") return false;
+			const at = Date.parse(String(row?.timestamp));
+			return (
+				at >= Math.max(project.since, floorOf(places, cwd)) &&
+				roots.some(
+					(root) =>
+						inside(cwd, root) &&
+						at < (floors.get(root) as number) &&
+						!isOthers(cwd, root),
+				)
+			);
+		};
+		for (const file of await filesOf($, project, current)) {
+			const key = cursorKey(project.localId, file.path);
+			const cursor = (await $.store.get(key)) as Cursor | undefined;
+			if (!unsent(cursor, file, project.since)) continue;
+			let at = cursor && cursor.at <= file.size ? cursor.at : 0;
+			while (at < file.size) {
+				const { lines, length } = await readLines($, file, at);
+				for (const line of lines)
+					if (waits(line))
+						count += splitRow(line.row).filter(
+							(part) => prepareRow(part) !== null,
+						).length;
+				const end = lines.at(-1)?.end ?? at;
+				// half a line at the end, or one too long to be read at all
+				if (end === at && at + length >= file.size) break;
+				at = end === at ? at + length : end;
+			}
+		}
+	}
+	return count;
+}
+
 async function hasWaiting($: Api, project: Project): Promise<boolean> {
 	for (const file of await filesOf($, project, await $.session.id())) {
 		const key = cursorKey(project.localId, file.path);
@@ -758,6 +815,7 @@ async function rootsNow(
 		$,
 		project.roots.filter((root) => !parted.has(root)),
 		(root) => isOpen && rt.here.has(root),
+		rt.started,
 	);
 	if (unread !== undefined)
 		return { roots: project.roots, lost: [], held, unclear: unread };
@@ -792,7 +850,7 @@ async function sayReplaced(
 ): Promise<void> {
 	if (isNews(rt, project, root))
 		$.ui.log(
-			`neod memory: ${tildePath(root, await homesOf($))} no longer is the project you answered for (${project.name}), as far as can be told. Nothing from there is sent until you answer again: start Claude Code there, and it asks.`,
+			`neod memory: ${tildePath(root, await homesOf($))} no longer is the project you answered for (${project.name}), as far as can be told. Nothing from there is sent for now. Start Claude Code there and it asks anew; what waits there until then stays on this computer.`,
 		);
 }
 

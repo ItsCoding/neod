@@ -27,7 +27,7 @@ export interface Mark {
 
 export interface Place {
 	mark: Mark;
-	/** Something else stood here before this: nothing older is ever sent. */
+	/** The folder came to its project then, perhaps as something else before: nothing older is ever sent. */
 	since?: number;
 }
 export type Places = Record<string, Place>;
@@ -39,13 +39,15 @@ export interface Seen {
 	files: Map<string, string>;
 	/** git's own log of the commits it was at. */
 	log: string;
+	/** When its repository was made: its first commit, or git's files where nothing is committed. */
+	made?: number;
 	/** What is there and cannot be read: nobody can say what the folder is. */
 	unread?: string;
 }
 
 /**
- * `other`: surely another project (two addresses). `doubt`: perhaps another one. `gone`: nothing stands there any more, or an
- * empty folder. Only `same` lets anything leave.
+ * `other`: surely another project (two addresses). `doubt`: perhaps another one. `gone`: nothing stands there any more, or a
+ * folder that is empty now. Only `same` lets anything leave.
  */
 export type Standing = "same" | "other" | "doubt" | "gone";
 
@@ -58,6 +60,8 @@ const MARK_NAMES = 100;
 /** Folders are looked into until this many files are known, and no more than this many folders. */
 const ENOUGH = 10;
 const FOLDERS = 40;
+/** The line git writes for the first commit of a repository made here, with its time. */
+const FIRST_COMMIT = /^0+ [0-9a-f]+ .*> (\d+) [-+]\d{4}\tcommit \(initial\)/;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 /** What programs write again and again. */
 const MADE = new Set(
@@ -105,7 +109,7 @@ async function filesOf(
 	return { names, files };
 }
 
-/** Null: nothing stands there, or an empty folder. `known`: what it was known by, to look at the same files again. */
+/** Null: nothing stands there. `known`: what it was known by, to look at the same files again. */
 export async function seenAt(
 	$: Api,
 	root: string,
@@ -136,7 +140,7 @@ export async function seenAt(
 	while (!(await $.fs.exists(`${top}/.git`).catch(() => false))) {
 		const up = parentOf(top);
 		if (up === "/" || up === top || homes.some((home) => inside(home, up)))
-			return isNone(mark) ? null : { mark, files, log: "" };
+			return { mark, files, log: "" };
 		top = up;
 	}
 	const linked = /^gitdir:\s*(.+?)\s*$/m.exec(await read(`${top}/.git`))?.[1];
@@ -163,26 +167,32 @@ export async function seenAt(
 					?.split(" ")[0] ?? "";
 	}
 	if (COMMIT.test(head)) mark.head = head;
-	if (isNone(mark)) return null;
 	const logs = [await read(`${git}/logs/HEAD`)];
 	if (common !== git) logs.push(await read(`${common}/logs/HEAD`));
-	return { mark, files, log: logs.join("\n") };
+	const log = logs.join("\n");
+	const first = FIRST_COMMIT.exec(log)?.[1];
+	// a second counts to its end, as git writes no smaller part
+	let made = first === undefined ? undefined : (Number(first) + 1) * 1_000;
+	if (log.trim() === "" && mark.head === undefined)
+		made = (await $.fs.list(git).catch(() => [])).find(
+			({ name }) => name === "HEAD",
+		)?.mtimeMs;
+	return { mark, files, log, ...(made === undefined ? {} : { made }) };
 }
 
 /**
- * What stands at a folder now, against what it was known by. `start`: Claude Code was just started there, so somebody can be
- * asked, and time may have gone by since the last look. `here`: a session of this process runs in it since it was known so.
+ * What stands at a folder now, against what it was known by. An address or a commit counts where there is one. Without, at least
+ * half of the files it was known by must be there unchanged. `here`: the asking session is at work in the folder. What it changes
+ * there is what the answer was for, so for it alone the same names are enough, or a repository made since it `started`.
  */
 export function standingOf(
 	was: Mark,
 	now: Seen | null,
-	{ start, here }: { start: boolean; here: boolean },
+	{ here, started }: { here: boolean; started: number },
 ): Standing {
-	if (now === null) {
-		if (!isNone(was)) return "gone";
-		return start ? "doubt" : "same";
-	}
+	if (now === null) return "gone";
 	const { mark } = now;
+	if (isNone(mark)) return isNone(was) ? "same" : "gone";
 	if (was.origin !== undefined) {
 		if (mark.origin === was.origin) return "same";
 		return mark.origin === undefined ? "doubt" : "other";
@@ -192,16 +202,15 @@ export function standingOf(
 		return mark.head === was.head || now.log.includes(was.head)
 			? "same"
 			: "doubt";
-	// what comes into an empty folder while a session runs there is what the answer was for
-	if (isNone(was)) return here && !start ? "same" : "doubt";
-	const left = was.files.filter(
-		([name, size, time]) => now.files.get(name) === `${size} ${time}`,
-	).length;
-	if (left > 0 && left * 2 >= was.files.length) return "same";
 	const names =
 		was.count === mark.count &&
 		was.names.every((name, i) => name === mark.names[i]);
-	return !start && names ? "same" : "doubt";
+	if (here && (isNone(was) || names || (now.made ?? 0) >= started))
+		return "same";
+	const left = was.files.filter(
+		([name, size, time]) => now.files.get(name) === `${size} ${time}`,
+	).length;
+	return left > 0 && left * 2 >= was.files.length ? "same" : "doubt";
 }
 
 const isObject = (value: unknown): value is Places =>
@@ -225,7 +234,9 @@ export async function updatePlaces(
 export async function lookAtPlaces(
 	$: Api,
 	roots: readonly string[],
+	/** Whether the asking session is at work in it, and since when that runs. */
 	here: (root: string) => boolean,
+	started: number,
 ): Promise<{ standing: Map<string, Standing>; unread?: string }> {
 	const places = await loadPlaces($);
 	const standing = new Map<string, Standing>();
@@ -235,7 +246,7 @@ export async function lookAtPlaces(
 		const now = await seenAt($, root, was?.mark);
 		if (now?.unread !== undefined) return { standing, unread: now.unread };
 		const is = was
-			? standingOf(was.mark, now, { start: false, here: here(root) })
+			? standingOf(was.mark, now, { here: here(root), started })
 			: "doubt";
 		standing.set(root, is);
 		const mark = now?.mark ?? NONE;

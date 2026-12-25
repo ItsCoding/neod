@@ -236,6 +236,8 @@ export interface Computer {
 	commands: string[];
 	env: Record<string, string>;
 	redactions: number;
+	/** Folders that stand there also without a file. */
+	folders: Set<string>;
 	/** The folder it runs in may hold no file; else one lies in it from the first start on. */
 	bare?: boolean;
 	/** Files that are there and cannot be read. */
@@ -267,6 +269,7 @@ export function computer(): Computer {
 		env: { HOME },
 		redactions: 0,
 		unreadable: new Set(),
+		folders: new Set(),
 	};
 }
 
@@ -321,6 +324,7 @@ export function claudeCode(
 		return path;
 	};
 	const isDir = (path: string) =>
+		pc.folders.has(path) ||
 		[...pc.files.keys()].some((file) => file.startsWith(`${path}/`));
 	const $ = {
 		env: { get: async (name: string) => pc.env[name] },
@@ -504,6 +508,7 @@ export function claudeCode(
 		hooks,
 		emit,
 		start: async () => {
+			pc.folders.add(real(pc.root));
 			// what Claude Code says of a repository stands in its files
 			if (pc.repo?.remote) {
 				const config = `${pc.repo.root}/.git/config`;

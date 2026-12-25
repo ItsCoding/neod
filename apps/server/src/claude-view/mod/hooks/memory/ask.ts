@@ -14,6 +14,7 @@ import {
 import type { MemoryAnswer } from "./memory.js";
 import { logFiles } from "./rows.js";
 import {
+	countWaiting,
 	later,
 	newRuntime,
 	REFUSED,
@@ -178,7 +179,7 @@ async function askOlder($: Api, rt: Runtime, localId: string): Promise<number> {
 					"This is everything written before your Yes, also while the answer was No or Only facts.",
 					...(floor > 0
 						? [
-								`Something else stood in this folder until ${span(floor, floor)}: what was written before that is not among them and stays here.`,
+								`A folder came to this project on ${span(floor, floor)}: what was written there before is not among them and stays here.`,
 							]
 						: []),
 				],
@@ -287,6 +288,12 @@ async function undo($: Api, localId: string): Promise<boolean> {
 	return undone;
 }
 
+/** What an earlier record of the folder had not sent yet: it is not dropped without a word. */
+const leftBehind = (count: number): string =>
+	count === 1
+		? "1 message from before waits here. It is not sent, whatever you answer."
+		: `${count} messages from before wait here. They are not sent, whatever you answer.`;
+
 /** The first question. `again`: asked for with /neo-memory, where Esc leaves the answer as it is. */
 async function askProject(
 	$: Api,
@@ -302,6 +309,12 @@ async function askProject(
 			"Remember this project in neod?",
 			[
 				await shownAs($, project),
+				...(project.repository
+					? [
+							"Your answer counts in every folder of this repository on this computer.",
+						]
+					: []),
+				...(project.left ? [leftBehind(project.left)] : []),
 				"neod is your own server. It would keep this project’s conversations so that you can search them later.",
 				"Until you answer, neod only knows the folder’s name.",
 				"Work projects may have rules against storing them privately.",
@@ -331,6 +344,7 @@ async function askProject(
 		mine.answer = answer;
 		mine.pending = true;
 		mine.described = false;
+		if (answer !== "later") delete mine.left;
 	});
 	await sync($, rt);
 	if (answer === "yes") {
@@ -394,6 +408,14 @@ async function ask(
 		try {
 			const first =
 				again || project.answer === null || project.answer === "later";
+			if (!first && project.left) {
+				$.ui.log(
+					`neod memory: ${leftBehind(project.left).replace(", whatever you answer", "")}`,
+				);
+				await updateProjects($, (all) => {
+					delete all[localId]?.left;
+				});
+			}
 			if (first || (project.answer === "yes" && project.older === null)) {
 				const older = first
 					? await askProject($, rt, localId, again)
@@ -432,20 +454,28 @@ async function record(
 		if (found?.unread !== undefined) continue;
 		seen.set(root, found);
 		const here = rt.here.has(root);
-		if (was && standingOf(was, found, { start: !here, here }) !== "same")
+		if (was && standingOf(was, found, { here, started: rt.started }) !== "same")
 			replaced.add(root);
 	}
 	const isReplaced = replaced.has(identity.roots[0] as string);
-	const known = Object.values(await loadProjects($)).some(
-		(p) => p.key === identity.key,
-	);
+	const projects = await loadProjects($);
+	const known = Object.values(projects).find((p) => p.key === identity.key);
 	// nobody can be asked: what is known of the folder stays as it is, and so nothing of it is sent
 	if (!create && isReplaced && !(known && identity.repository)) {
 		rt.open = undefined;
 		return undefined;
 	}
+	/** From when on what is written there is this record's: where something else stood, or where an earlier Yes covers a new path. */
+	const floors = new Map<string, number>();
+	const isNew = (root: string) =>
+		known?.answer === "yes" && !known.roots.includes(root);
+	for (const root of seen.keys())
+		if (replaced.has(root) || isNew(root))
+			floors.set(root, rt.here.has(root) ? now : Math.min(now, rt.started));
+	const waiting = await countWaiting($, projects, floors);
 	let localId: string | undefined;
 	await updateProjects($, (all) => {
+		let left = waiting;
 		let mine = Object.values(all).find((p) => p.key === identity.key);
 		// a folder is told by its path only: where something else stands there now, the answer was not for this one
 		if (mine && !identity.repository && isReplaced) {
@@ -483,6 +513,11 @@ async function record(
 		for (const other of Object.values(all)) {
 			const isHere = (r: string) => here.has(normalPath(r));
 			if (other === mine || !other.roots.some(isHere)) continue;
+			// not said yet, as nobody answered there
+			if (mine && other.left) {
+				left += other.left;
+				delete other.left;
+			}
 			const parted = (other.parted ?? []).filter((r) => !isHere(r));
 			if (mine) other.roots = other.roots.filter((r) => !isHere(r));
 			else parted.push(...other.roots.filter(isHere));
@@ -493,6 +528,7 @@ async function record(
 		const parted = (mine.parted ?? []).filter((r) => !here.has(normalPath(r)));
 		if (parted.length > 0) mine.parted = parted;
 		else delete mine.parted;
+		if (left > 0) mine.left = (mine.left ?? 0) + left;
 		if (create) delete mine.quiet;
 		Object.assign(mine, {
 			name: identity.name,
@@ -511,11 +547,7 @@ async function record(
 	// (after the projects: cut off in between, the folder is found replaced once more)
 	await updatePlaces($, (all) => {
 		for (const [root, found] of seen) {
-			const since = replaced.has(root)
-				? rt.here.has(root)
-					? now
-					: Math.min(now, rt.started)
-				: all[root]?.since;
+			const since = floors.get(root) ?? all[root]?.since;
 			all[root] = {
 				mark: markOf(found),
 				...(since === undefined ? {} : { since }),
@@ -543,7 +575,7 @@ async function watch(
 ): Promise<void> {
 	try {
 		if (rt.turn !== turn) return;
-		await lookAtPlaces($, [...rt.here], () => true);
+		await lookAtPlaces($, [...rt.here], () => true, rt.started);
 		const places = await loadPlaces($);
 		const plain = [...rt.here].some((root) => {
 			const mark = places[root]?.mark;

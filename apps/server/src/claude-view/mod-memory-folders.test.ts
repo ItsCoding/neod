@@ -94,6 +94,7 @@ const move = (pc: Computer, from: string, to: string) => {
 			pc.files.delete(path);
 			pc.files.set(to + path.slice(from.length), file);
 		}
+	pc.folders.delete(from);
 };
 const clone = (pc: Computer, origin: string, root = ROOT) => {
 	write(pc, `${root}/.git/HEAD`, "ref: refs/heads/main\n");
@@ -240,14 +241,14 @@ describe("a folder told by its path only, at the start of Claude Code", () => {
 		expect(await now(before, after)).toEqual({ again: false, sent: true });
 	});
 
-	it("is asked about anew where it was empty and still is", async () => {
+	it("goes on where it was empty and still is", async () => {
 		const { pc, neod } = world();
 		await start(pc, neod, ["Yes"]);
 		pc.now += DAY;
 		const second = await start(pc, neod, [], { session: NEXT });
 		await second.says(typed("NEW plans", pc.now));
-		expect(asked(pc)).toBe(2);
-		expect(neod.bytes()).not.toContain("NEW plans");
+		expect(asked(pc)).toBe(1);
+		expect(neod.bytes()).toContain("NEW plans");
 	});
 
 	it("keeps its answer when something else stood there for a while, and only a script ran in that", async () => {
@@ -324,7 +325,9 @@ describe("what was written while something else stood in the folder", () => {
 		await third.turn();
 		expect(olderAsked(pc)).toHaveLength(1);
 		expect(olderAsked(pc)[0]?.question).toContain("There is 1 older session");
-		expect(olderAsked(pc)[0]?.question).toContain("Something else stood");
+		expect(olderAsked(pc)[0]?.question).toContain(
+			"A folder came to this project on",
+		);
 		expect(neod.bytes()).toContain("OWN older words");
 		expect(neod.bytes()).not.toContain("DIARY");
 	});
@@ -428,7 +431,11 @@ describe("rows of a folder that is gone, empty or in doubt", () => {
 		],
 	] as const)
 		it(`all wait while it is ${what}, and go when it is back`, async () => {
-			const { pc, neod, other } = await left(change);
+			let before = new Map<string, unknown>();
+			const { pc, neod, other } = await left((c) => {
+				before = new Map(c.files);
+				change(c);
+			});
 			expect(neod.bytes()).not.toMatch(/MESSAGE|PRINTED|VALUE/);
 			await other.turn();
 			const said = () =>
@@ -439,9 +446,10 @@ describe("rows of a folder that is gone, empty or in doubt", () => {
 			);
 			expect(waits(neod)).toBe(true);
 			empty(pc);
-			if (what === "emptied")
-				fill(pc, { "src/a.ts": "x", ".env": `K=${VALUE}\n` });
-			else move(pc, AWAY, ROOT);
+			if (what === "emptied") {
+				for (const [path, file] of before)
+					if (path.startsWith(`${ROOT}/`)) pc.files.set(path, file as never);
+			} else move(pc, AWAY, ROOT);
 			await other.turn();
 			await other.turn();
 			const texts = neod.all().map((r) => `${r.text} ${r.output ?? ""}`);
@@ -461,6 +469,169 @@ describe("rows of a folder that is gone, empty or in doubt", () => {
 			expect(neod.bytes()).not.toContain("LATER");
 			expect(said()).toHaveLength(2);
 		});
+
+	it("wait while it is filled with new files of the same names, whoever sends, and it is asked about", async () => {
+		const { pc, neod, other } = await left((c) => {
+			empty(c);
+			c.now += DAY;
+			fill(c, { "src/a.ts": "client", ".env": "K=another-4-harbour\n" });
+		});
+		await other.turn();
+		expect(neod.bytes()).not.toMatch(/MESSAGE|PRINTED|VALUE/);
+		const questions = asked(pc);
+		const next = await start(pc, neod, [], { session: NEXT });
+		await next.says(typed("CLIENT words", pc.now));
+		expect(asked(pc)).toBe(questions + 1);
+		expect(neod.bytes()).not.toMatch(/MESSAGE|PRINTED|VALUE|CLIENT/);
+	});
+
+	it("wait where only a script ran in such a folder, and its words are not sent", async () => {
+		const { pc, neod } = world({ "README.md": "garden", "src/a.ts": "a" });
+		await start(pc, neod, ["Yes"]);
+		empty(pc);
+		pc.now += DAY;
+		fill(pc, { "README.md": "client", "src/a.ts": "b" });
+		pc.interactive = false;
+		const script = await start(pc, neod, [], { session: NEXT });
+		await script.says(typed("SCRIPT words", pc.now));
+		expect(neod.bytes()).not.toContain("SCRIPT");
+		pc.interactive = true;
+		await start(pc, neod, []);
+		expect(asked(pc)).toBe(2);
+		expect(neod.bytes()).not.toContain("SCRIPT");
+	});
+
+	it("wait where the folder was noted empty and is gone, with what was made in it meanwhile", async () => {
+		const { pc, neod } = world();
+		fill(pc, { "b.ts": "y" }, OTHER);
+		await start(pc, neod, ["Yes"]);
+		const other = await start(pc, neod, ["Yes"], {
+			root: OTHER,
+			dir: OTHER_DIR,
+		});
+		append(
+			pc,
+			`${DIR}/${SESSION}.jsonl`,
+			lines([typed(`MESSAGE with ${VALUE}`, pc.now)]),
+		);
+		pc.folders.delete(ROOT);
+		await other.turn();
+		expect(neod.bytes()).not.toMatch(/MESSAGE|VALUE/);
+		expect(waits(neod)).toBe(true);
+	});
+
+	const question = (pc: Computer) =>
+		pc.asked.filter(({ options }) => options.includes("Yes")).at(-1)?.question;
+
+	it("are counted in the question when it is asked anew, and not sent by its Yes", async () => {
+		const { pc, neod } = await left((c) => {
+			empty(c);
+			fill(c, { "client.md": "z" });
+		});
+		const again = await start(pc, neod, [], { session: NEXT });
+		// a message, and a command with what it printed
+		expect(question(pc)).toContain(
+			"2 messages from before wait here. They are not sent, whatever you answer.",
+		);
+		await again.turn();
+		// nobody answered: said again, with the same number
+		await start(pc, neod, ["Yes"], {
+			session: "44444444-4444-4444-8444-444444444444",
+		});
+		expect(question(pc)).toContain("2 messages from before wait here.");
+		// one session more was written there since: that is not sent either
+		expect(
+			olderAsked(pc).every(({ question: q }) => !q.includes("2 older")),
+		).toBe(true);
+		expect(neod.bytes()).not.toMatch(/MESSAGE|PRINTED|VALUE/);
+		// answered: not said again
+		empty(pc);
+		fill(pc, { "third.md": "z" });
+		await start(pc, neod, [], {
+			session: "55555555-5555-4555-8555-555555555555",
+		});
+		expect(question(pc)).not.toContain("from before");
+	});
+
+	it("are counted without what was never to be sent, and without what is new", async () => {
+		const { pc, neod } = world({ "a.md": "1" });
+		const inner = `${ROOT}/inner`;
+		fill(pc, { "b.md": "2" }, inner);
+		const early = pc.now - DAY;
+		await start(pc, neod, ["Yes"]);
+		await start(pc, neod, ["No"], {
+			root: inner,
+			dir: `${HOME}/.claude/projects/-home-user-work-garden-planner-inner`,
+		});
+		append(
+			pc,
+			`${DIR}/${SESSION}.jsonl`,
+			lines([
+				typed("EARLY", early),
+				typed("INNER", pc.now, inner),
+				typed("WAITS", pc.now),
+				typed("NEW", pc.now + DAY),
+			]),
+		);
+		pc.now += 60_000;
+		empty(pc);
+		fill(pc, { "client.md": "z" });
+		await start(pc, neod, [], { session: NEXT });
+		expect(question(pc)).toContain("1 message from before waits here.");
+	});
+
+	it("are still counted when the folder changed again before anybody answered", async () => {
+		const { pc, neod } = await left((c) => {
+			empty(c);
+			fill(c, { "client.md": "z" });
+		});
+		await start(pc, neod, [], { session: NEXT });
+		empty(pc);
+		fill(pc, { "third.md": "z" });
+		await start(pc, neod, [], { session: NEXT });
+		expect(question(pc)).toContain("2 messages from before wait here.");
+	});
+
+	it("wait where the folder was noted empty and something stands in it that no session there made", async () => {
+		const { pc, neod } = world();
+		fill(pc, { "b.ts": "y" }, OTHER);
+		await start(pc, neod, ["Yes"]);
+		const other = await start(pc, neod, ["Yes"], {
+			root: OTHER,
+			dir: OTHER_DIR,
+		});
+		append(pc, `${DIR}/${SESSION}.jsonl`, lines([typed("MESSAGE", pc.now)]));
+		fill(pc, { "client.md": "z" });
+		await other.turn();
+		expect(neod.bytes()).not.toContain("MESSAGE");
+	});
+
+	it("are said in the terminal where nothing is asked, as the address has its answer", async () => {
+		const { pc, neod } = world({ "a.md": "1" });
+		const two = `${HOME}/work/two`;
+		clone(pc, GARDEN, two);
+		await start(pc, neod, ["Yes"], {
+			remote: GARDEN,
+			root: two,
+			dir: `${HOME}/.claude/projects/-home-user-work-two`,
+		});
+		await start(pc, neod, ["Yes"]);
+		append(
+			pc,
+			`${DIR}/${SESSION}.jsonl`,
+			lines([typed("ONE of before", pc.now)]),
+		);
+		const questions = asked(pc);
+		pc.now += 5_000;
+		empty(pc);
+		clone(pc, GARDEN);
+		await start(pc, neod, [], { remote: GARDEN, session: NEXT });
+		expect(asked(pc)).toBe(questions);
+		expect(neod.bytes()).not.toContain("ONE of before");
+		expect(pc.logs.filter((l) => l.includes("from before"))).toEqual([
+			"neod memory: 1 message from before waits here. It is not sent.",
+		]);
+	});
 
 	it("wait no longer after a No, and are not sent by a later Yes", async () => {
 		const { pc, neod, other } = await left((c) => move(c, ROOT, AWAY));
@@ -592,12 +763,16 @@ describe("rows of a folder that is gone, empty or in doubt", () => {
 });
 
 describe("a new project that becomes a repository", () => {
-	const commit = (pc: Computer) => {
+	const commit = (pc: Computer, at = pc.now) => {
 		const id = "a".repeat(40);
 		write(pc, `${ROOT}/.git/config`, "[core]\n");
 		write(pc, `${ROOT}/.git/HEAD`, "ref: refs/heads/main\n");
 		write(pc, `${ROOT}/.git/refs/heads/main`, `${id}\n`);
-		write(pc, `${ROOT}/.git/logs/HEAD`, `${"0".repeat(40)} ${id} u 1 +0\tc\n`);
+		write(
+			pc,
+			`${ROOT}/.git/logs/HEAD`,
+			`${"0".repeat(40)} ${id} user <user@example.com> ${Math.floor(at / 1_000)} +0000\tcommit (initial): start\n`,
+		);
 	};
 
 	it("is the same when its names are, also with every file changed", async () => {
@@ -609,12 +784,28 @@ describe("a new project that becomes a repository", () => {
 		expect(neod.bytes()).toContain("COMMIT it");
 	});
 
-	it("waits where it could be another one, and nothing is lost", async () => {
+	it.each(["a first commit", "git init"])(
+		"is the same after %s in the session at work, whatever else changed",
+		async (what) => {
+			const { pc, neod } = world({ "main.py": "print(1)\n" });
+			const one = await start(pc, neod, ["Yes"]);
+			fill(pc, { "main.py": "print('two')\n", "more.py": "x" });
+			if (what === "git init")
+				write(pc, `${ROOT}/.git/HEAD`, "ref: refs/heads/main\n");
+			else commit(pc);
+			await one.says(typed("COMMIT it", pc.now));
+			expect(neod.bytes()).toContain("COMMIT it");
+			await start(pc, neod, [], { session: NEXT, git: true });
+			expect(asked(pc)).toBe(1);
+		},
+	);
+
+	it("waits where a repository from before the session stands there, and nothing is lost", async () => {
 		const { pc, neod } = world({ "main.py": "print(1)\n" });
 		const one = await start(pc, neod, ["Yes"]);
 		const before = pc.files.get(`${ROOT}/main.py`);
 		fill(pc, { "main.py": "print('two')\n", "more.py": "x" });
-		commit(pc);
+		commit(pc, pc.now - DAY);
 		await one.says(typed("COMMIT it", pc.now));
 		expect(neod.bytes()).not.toContain("COMMIT it");
 		pc.files.set(`${ROOT}/main.py`, before as never);
@@ -636,4 +827,37 @@ it("a repository without an address is known by its commits alone, not by an equ
 	git("b".repeat(40));
 	await one.says(typed("SECOND", pc.now));
 	expect(neod.bytes()).not.toContain("SECOND");
+});
+
+describe("an address that has its answer, in a folder new to it", () => {
+	it("sends nothing that was written there before, and the question says what it is for", async () => {
+		const { pc, neod } = world();
+		const two = `${HOME}/work/two`;
+		const dir = `${HOME}/.claude/projects/-home-user-work-two`;
+		write(
+			pc,
+			`${dir}/${NEXT}.jsonl`,
+			lines([typed("ANOTHER project", pc.now - DAY, two)]),
+		);
+		write(
+			pc,
+			`${DIR}/${NEXT}.jsonl`,
+			lines([typed("OLDER words", pc.now - DAY)]),
+		);
+		clone(pc, GARDEN);
+		await start(pc, neod, ["Yes", "Yes, send this session"], {
+			remote: GARDEN,
+		});
+		expect(pc.asked[0]?.question).toContain(
+			"Your answer counts in every folder of this repository on this computer.",
+		);
+		await pass(pc, 120_000);
+		clone(pc, GARDEN, two);
+		const there = await start(pc, neod, [], { remote: GARDEN, root: two, dir });
+		await there.says(typed("CLONE words", pc.now, two));
+		expect(asked(pc)).toBe(1);
+		expect(neod.bytes()).toContain("OLDER words");
+		expect(neod.bytes()).toContain("CLONE words");
+		expect(neod.bytes()).not.toContain("ANOTHER project");
+	});
 });

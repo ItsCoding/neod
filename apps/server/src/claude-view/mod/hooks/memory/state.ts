@@ -262,6 +262,8 @@ export interface Project extends Identity {
 	dirs: string[];
 	/** Which folder the sessions of each of these were started in. */
 	startedIn?: Record<string, string>;
+	/** So many messages of an earlier record of its folder wait and are not sent: to be said once. */
+	left?: number;
 	/** Transcripts of other projects' sessions that went on in this one. */
 	guests?: string[];
 	answer: MemoryAnswer | null;
