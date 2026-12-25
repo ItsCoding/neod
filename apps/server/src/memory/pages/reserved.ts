@@ -38,6 +38,11 @@ export interface Reserved {
 	within(noteId: string): boolean;
 	isRules(noteId: string): boolean;
 	/**
+	 * Of the four notes neod keeps in place (the section's folder, "Projects", "Topics", "Rules for writing"): whether this
+	 * is one, or a folder with one below it. A page is none of them.
+	 */
+	fixed(noteId: string): "is" | "holds" | null;
+	/**
 	 * A message that may name a note of the section (a backup that failed names the page, or its file), without the name:
 	 * for those who may not see the section.
 	 */
@@ -71,21 +76,30 @@ export function createReserved(db: Db): Reserved {
 		);
 	};
 
+	/** The note and everything below it. */
+	const branch = (noteId: string) =>
+		db.all<{ id: string }>(sql`
+			with recursive below(id) as (
+				select id from note where id = ${noteId}
+				union
+				select n.id from note n join below on n.parent_id = below.id
+			)
+			select id from below`);
+
 	return {
 		ids,
 		holds: (noteId) => ids().has(noteId),
 		within(noteId) {
 			const held = ids();
 			if (held.size === 0) return false;
-			return db
-				.all<{ id: string }>(sql`
-					with recursive below(id) as (
-						select id from note where id = ${noteId}
-						union
-						select n.id from note n join below on n.parent_id = below.id
-					)
-					select id from below`)
-				.some((row) => held.has(row.id));
+			return branch(noteId).some((row) => held.has(row.id));
+		},
+		fixed(noteId) {
+			const section = readSectionIds(db);
+			if (!section) return null;
+			const kept = new Set(Object.values(section));
+			if (kept.has(noteId)) return "is";
+			return branch(noteId).some((row) => kept.has(row.id)) ? "holds" : null;
 		},
 		isRules: (noteId) => readSectionIds(db)?.rules === noteId,
 		mask(message) {

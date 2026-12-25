@@ -526,10 +526,55 @@ describe("the owner", () => {
 		const tree = await n.tree();
 		for (const id of w.ids.filter((id) => id !== w.ids.at(-1)))
 			expect(tree.map((node) => node.id)).toContain(id);
-		await n.rename({ id: w.rules, title: "My rules" });
+		await n.rename({ id: w.page, title: "My page" });
 		await n.writable({ id: w.rules });
+		await n.setTags({ id: w.rules, tags: ["mine"] });
 		expect(
 			w.t.db.select().from(setting).where(eq(setting.key, SECTION_KEY)).get(),
 		).toBeDefined();
+	});
+
+	test.each(["Memory", "Projects", "Topics", "Rules for writing"])(
+		"cannot rename, move or trash %s",
+		async (title) => {
+			const w = await world();
+			const n = w.t.notes;
+			const node = (await n.tree()).find((one) => one.title === title);
+			if (!node) throw new Error(`no ${title}`);
+			const before = w.state();
+			for (const call of [
+				() => n.rename({ id: node.id, title: "Other" }),
+				// into another place, and only up or down where it is
+				() => n.move({ id: node.id, parentId: null, index: 0 }),
+				() => n.move({ id: node.id, parentId: node.parentId, index: 0 }),
+				() => n.trash({ id: node.id }),
+			])
+				await expect(call()).rejects.toThrow(
+					"Memory keeps this where it is: it cannot be renamed, moved or put in the trash",
+				);
+			expect(w.state()).toBe(before);
+		},
+	);
+
+	test("cannot trash a folder that holds Memory, and may move it", async () => {
+		const w = await world();
+		const n = w.t.notes;
+		const before = w.state();
+		await expect(n.trash({ id: w.outer })).rejects.toThrow(
+			"This folder holds Memory: move your own notes out of it instead",
+		);
+		expect(w.state()).toBe(before);
+		await n.move({ id: w.outer, parentId: null, index: 0 });
+	});
+
+	test("moves, trashes, restores and deletes a page like any note", async () => {
+		const w = await world();
+		const n = w.t.notes;
+		await n.move({ id: w.page, parentId: null, index: 0 });
+		await n.trash({ id: w.page });
+		await n.restore({ id: w.page });
+		await n.trash({ id: w.page });
+		await n.deleteForever({ id: w.page });
+		expect((await n.tree()).map((node) => node.id)).not.toContain(w.page);
 	});
 });

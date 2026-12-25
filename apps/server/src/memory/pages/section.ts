@@ -33,8 +33,9 @@ import type {
 import { ownerTook } from "./sync.js";
 
 // The Memory section of Notes: its folders, the owner's rules and the notes of the pages. This is what of page writing
-// touches the tree; the documents are in `sync.ts`. A note is known by its id: the owner may rename and move it. A page in
-// the trash is not written, one deleted for good is not made again, and a title the owner changed is never changed.
+// touches the tree; the documents are in `sync.ts`. A note is known by its id: the owner may rename and move a page (the
+// folders and the rules stay, `routers/notes-reserved.ts`). A page in the trash is not written, one deleted for good is not
+// made again, and a title the owner changed is never changed.
 
 export type SectionNotes = Pick<NotesService, "store" | "events">;
 
