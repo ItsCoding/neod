@@ -1,0 +1,86 @@
+import type { Page } from "@playwright/test";
+import {
+	expect,
+	pinDomTerminalRenderer,
+	test,
+} from "../fixtures/mock-server.ts";
+import { firstRunSetup, PASSWORD } from "../fixtures/session.ts";
+
+// Answering a dialog of Claude Code on a saved server, against the mock host's pretend computer: its Claude Code asks one
+// permission dialog a moment after the session was switched on (`packages/host/src/mock/claude-server-approvals.ts`).
+
+test.use({
+	serverEnv: { NEO_FEATURES: "home,terminal,terminal.servers,settings" },
+});
+
+const dialog = (page: Page, name: string) =>
+	page.getByRole("dialog", { name, exact: true });
+
+/** Confirms the critical call whose dialog lists `summary`. */
+async function confirm(page: Page, summary: string | RegExp) {
+	const confirming = dialog(page, "Confirm it's you");
+	await expect(confirming.getByText(summary)).toBeVisible();
+	await confirming.getByLabel("Password").fill(PASSWORD);
+	await confirming.getByRole("button", { name: "Confirm" }).click();
+	await expect(confirming.getByText(summary)).toBeHidden();
+}
+
+/** web-02 with neod's own key and "Claude Code" switched on, and a session on it; returns the session's page. */
+async function sessionOnServer(page: Page): Promise<string> {
+	await page.goto("/terminal/servers?add=true");
+	const add = dialog(page, "Add a server");
+	await add.getByLabel("Name", { exact: true }).fill("web-02");
+	await add.getByLabel("Address").fill("192.168.1.50");
+	await add.getByLabel("User").fill("user");
+	await add.getByRole("button", { name: "Check" }).click();
+	await add.getByRole("button", { name: "Trust and continue" }).click();
+	await add.getByLabel("Password of user").fill("mock-password");
+	await add.getByRole("button", { name: "Set it up" }).click();
+	await confirm(page, /^Save the server web-02 /);
+	await confirm(page, "Put neod's key on web-02");
+	await add.getByRole("button", { name: "Open a session" }).click();
+	await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
+	const session = new URL(page.url()).pathname;
+
+	await page.goto("/terminal/servers");
+	await page.getByRole("button", { name: "web-02", exact: true }).click();
+	const section = dialog(page, "web-02").getByRole("region", {
+		name: "Claude Code",
+	});
+	await section.getByRole("switch", { name: "Claude Code" }).click();
+	await confirm(page, "Install neod's Claude Code plugin on web-02");
+	await expect(section.getByText("neod hears from web-02.")).toBeVisible({
+		timeout: 20_000,
+	});
+	return session;
+}
+
+test.beforeEach(async ({ page, server }) => {
+	await pinDomTerminalRenderer(page.context());
+	await firstRunSetup(page, server);
+});
+
+test("a dialog of Claude on a saved server is answered from the chat", async ({
+	page,
+}) => {
+	const session = await sessionOnServer(page);
+	await page.goto(`${session}?view=chat`);
+	await expect(page.getByText("Answer dialogs from neod: off")).toBeVisible({
+		timeout: 20_000,
+	});
+	await page.getByRole("button", { name: "Switch on" }).click();
+	await expect(
+		page.getByText(/Answer dialogs from neod: on until/),
+	).toBeVisible();
+	await expect(page.getByText(/cannot reach this/)).toBeHidden();
+
+	const card = page.getByRole("region", { name: "Permission for Bash" });
+	await expect(card).toContainText("npm run build", { timeout: 20_000 });
+	await card.getByRole("button", { name: "Allow" }).click();
+	// a command is confirmed in the chat's own dialog
+	await page.getByRole("button", { name: "Confirm", exact: true }).click();
+	await expect(card.getByText(/^Allowed/)).toBeVisible();
+
+	await page.getByRole("button", { name: "Switch off" }).click();
+	await expect(page.getByText("Answer dialogs from neod: off")).toBeVisible();
+});
