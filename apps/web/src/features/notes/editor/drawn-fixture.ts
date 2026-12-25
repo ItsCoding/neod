@@ -1,5 +1,6 @@
 // A page with every drawn thing in every place it can sit, for the tests of going back to an older neod, of two devices
 // and of the readers. This is the stored form: nothing here is made by the editor of today.
+import * as Y from "yjs";
 
 export type Node = {
 	type?: string;
@@ -94,4 +95,41 @@ export const asStored = (nodes: Node[]): Node[] =>
 				? children.filter((child) => child.text !== "")
 				: children;
 		return { ...node, children: asStored(kept) };
+	});
+
+// A page in Yjs as slate-yjs keeps it: an element is a Y.XmlText with its attributes, its children are inserted into it.
+
+type Insert = { insert: string | Y.XmlText; attributes?: object };
+
+const delta = (nodes: Node[]): Insert[] =>
+	nodes.flatMap((node): Insert[] => {
+		const { text, children, ...attributes } = node;
+		if (text !== undefined)
+			return text === "" ? [] : [{ insert: text, attributes }];
+		const element = new Y.XmlText();
+		for (const [key, value] of Object.entries(attributes))
+			element.setAttribute(key, value as string);
+		element.applyDelta(delta(children ?? []), { sanitize: false });
+		return [{ insert: element }];
+	});
+
+export const fill = (content: Y.XmlText, nodes: Node[]) =>
+	content.applyDelta(delta(JSON.parse(JSON.stringify(nodes))), {
+		sanitize: false,
+	});
+
+export const readYjs = (element: Y.XmlText): Node[] =>
+	(
+		element.toDelta() as {
+			insert: string | Y.XmlText;
+			attributes?: object;
+		}[]
+	).map((op) => {
+		if (typeof op.insert === "string")
+			return { ...op.attributes, text: op.insert };
+		const children = readYjs(op.insert);
+		return {
+			...op.insert.getAttributes(),
+			children: children.length ? children : [{ text: "" }],
+		} as Node;
 	});
