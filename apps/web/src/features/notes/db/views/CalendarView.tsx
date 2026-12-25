@@ -31,9 +31,11 @@ import { useToast } from "@/components/ui/toast";
 import { useIsDesktop } from "@/lib/hooks";
 import { CellPopup } from "../CellPopup";
 import type { CellContext } from "../CellValue";
+import { focusSoon } from "../focus-soon";
 import { newDbId } from "../ids";
 import { MiniMonth } from "../MiniMonth";
 import type { DbSnapshot, DbStore } from "../store";
+import { calendarPlace } from "./calendar-focus";
 import {
 	calendarColumn,
 	calendarOrder,
@@ -41,6 +43,7 @@ import {
 	type Dated,
 	dateOf,
 	daysBetween,
+	firstDayOf,
 	firstDayOfWeek,
 	layoutWeek,
 	longDay,
@@ -76,7 +79,7 @@ export type CalendarViewProps = {
 };
 
 type Popup = { anchor: HTMLElement } & (
-	| { kind: "entry" | "move"; entry: string }
+	| { kind: "entry" | "move"; entry: string; day?: string }
 	| { kind: "day"; day: string }
 	| { kind: "undated" }
 	| { kind: "column" }
@@ -87,9 +90,6 @@ const HEAD = 26;
 const LANE = 21;
 
 const nameOf = (entry: DbEntry) => entry.title || "Untitled";
-const spoken = (day: string) =>
-	`${Number(day.slice(8))} ${new Intl.DateTimeFormat("en-GB", { month: "long", timeZone: "UTC" }).format(Date.parse(`${day}T12:00:00Z`))} ${day.slice(0, 4)}`;
-
 export function CalendarView(props: CalendarViewProps) {
 	const { store, db, view, context, sorts, locked, readOnly } = props;
 	const { schema } = context;
@@ -153,6 +153,25 @@ export function CalendarView(props: CalendarViewProps) {
 	);
 	const optionOf = (entry: DbEntry) =>
 		colourColumn?.options?.find((o) => o.id === entry.values[colourColumn.id]);
+	/** neod gave only the first entries: from the last one's day on, a day may have more than are here. */
+	const cutDay = (day: string) =>
+		!!read?.more && read.until !== undefined && day >= read.until;
+	/** A day by its name, with how many entries it has. */
+	const dayName = (day: string) => {
+		const count = byDay.get(day)?.length ?? 0;
+		const counted = `${count} ${count === 1 ? "entry" : "entries"}`;
+		const more = cutDay(day)
+			? count
+				? `at least ${counted}`
+				: "not all entries shown"
+			: count
+				? counted
+				: "";
+		return [longDay(day), more].filter(Boolean).join(", ");
+	};
+	const notAll = (
+		<p className="db-cal-none">Not all entries of this day are shown.</p>
+	);
 
 	const inMonth = (day: string) =>
 		period === "week" || day.slice(0, 7) === anchor.slice(0, 7);
@@ -228,19 +247,14 @@ export function CalendarView(props: CalendarViewProps) {
 				message,
 			)
 		)
-			setSaid(`${nameOf(entry)}: ${message.toLowerCase()}.`);
+			setSaid(`${nameOf(entry)}: moved to ${shortDay(day)}.`);
 	};
 	/** "Move to…": the entry's first day becomes this one. */
 	const moveTo = (id: string, day: string) => {
 		const entry = store.getSnapshot().entry(id);
-		const date = column && entry && dateOf(entry, column.id);
-		if (date) {
-			const first =
-				typeof date.start === "string"
-					? date.start
-					: dayOfInstant(date.start, db.timeZone);
-			move(id, daysBetween(first, day));
-		} else if (entry) set(entry, { time: false, start: day });
+		const first = column && entry && firstDayOf(entry, column.id, db.timeZone);
+		if (first) move(id, daysBetween(first, day));
+		else if (entry) set(entry, { time: false, start: day });
 		else toast("This was changed meanwhile.", { kind: "warn" });
 	};
 
@@ -288,6 +302,10 @@ export function CalendarView(props: CalendarViewProps) {
 		else store.setCalendar({ period: null });
 	};
 
+	/** A day of another month: the phone shows only one month's days as chosen. */
+	const elsewhere = (day: string) =>
+		!within(day) || (!desktop && period === "month" && !inMonth(day));
+	/** Answers the day the arrows went to. */
 	const keys = (event: KeyboardEvent<HTMLElement>, day: string) => {
 		const steps: Record<string, number> = {
 			ArrowLeft: -1,
@@ -314,20 +332,31 @@ export function CalendarView(props: CalendarViewProps) {
 		}
 		refocus.current = next;
 		setFocused(next);
-		if (!within(next)) go(next);
+		if (elsewhere(next)) go(next);
+		return next;
 	};
 
 	const menu = (event: MouseEvent<HTMLElement>, entry: string) => {
 		event.preventDefault();
 		cancel();
-		setPopup({ kind: "entry", entry, anchor: event.currentTarget });
+		setPopup({
+			kind: "entry",
+			entry,
+			day: byDayFirst(items, entry),
+			anchor: event.currentTarget,
+		});
 	};
+	/** The entry as drawn, else its day. */
+	const focusEntry = (entry: string | undefined, day: string | undefined) =>
+		focusSoon(() => calendarPlace(root.current, entry, day));
 	const closePopup = () => {
-		const anchor = popup?.anchor;
+		const closed = popup;
 		setPopup(null);
-		setTimeout(() => {
-			if (anchor?.isConnected) anchor.focus();
-		}, 0);
+		if (!closed) return;
+		if (closed.anchor.isConnected)
+			focusSoon(() => closed.anchor as HTMLElement);
+		else if ("entry" in closed) focusEntry(closed.entry, closed.day);
+		else focusEntry(undefined, undefined);
 	};
 	const open = (entry: string) => {
 		setPopup(null);
@@ -411,6 +440,7 @@ export function CalendarView(props: CalendarViewProps) {
 		<button
 			aria-label={`Open ${nameOf(entry)}`}
 			className="db-cal-open"
+			data-cal-line={entry.id}
 			onClick={() => open(entry.id)}
 			type="button"
 		>
@@ -461,19 +491,32 @@ export function CalendarView(props: CalendarViewProps) {
 			</button>
 		);
 
-	const chipLabel = (entry: DbEntry, first: string) =>
-		[shortDay(first), timeOf(entry), locked ? "" : "Shift and F10 moves it"]
+	const chipLabel = (entry: DbEntry) => {
+		const item = items.find((i) => i.entry.id === entry.id);
+		const days =
+			item &&
+			(item.first === item.last
+				? shortDay(item.first)
+				: `${shortDay(item.first)} to ${shortDay(item.last)}`);
+		return [days, timeOf(entry), locked ? "" : "Shift and F10 moves it"]
 			.filter(Boolean)
 			.join(", ");
+	};
 
 	const weekRow = (week: string[]) => {
 		const placed = layoutWeek(week, items);
 		const lanes = Math.max(1, ...placed.map((p) => p.lane + 1));
+		const cutDays = week.map(cutDay);
 		const cut =
 			period === "week"
 				? { shown: placed, more: [] as number[] }
-				: cutLanes(placed, room);
-		const rows = period === "week" ? lanes : Math.min(lanes, room);
+				: cutLanes(placed, room, cutDays);
+		const rows =
+			period === "week"
+				? lanes
+				: cutDays.includes(true)
+					? room
+					: Math.min(lanes, room);
 		return (
 			<div
 				className="db-cal-week"
@@ -506,7 +549,10 @@ export function CalendarView(props: CalendarViewProps) {
 					>
 						<button
 							aria-current={day === today ? "date" : undefined}
-							aria-label={longDay(day)}
+							aria-description={
+								locked || props.full ? undefined : "Enter adds an entry"
+							}
+							aria-label={dayName(day)}
 							className="db-cal-num"
 							data-cal-day={day}
 							onClick={(event) => {
@@ -525,11 +571,10 @@ export function CalendarView(props: CalendarViewProps) {
 					</div>
 				))}
 				{cut.shown.map((p) => {
-					const first = week[p.col] as string;
 					const option = optionOf(p.entry);
 					return (
 						<button
-							aria-description={chipLabel(p.entry, first)}
+							aria-description={chipLabel(p.entry)}
 							aria-label={`Open ${nameOf(p.entry)}`}
 							className={clsx(
 								"db-cal-ev",
@@ -566,22 +611,41 @@ export function CalendarView(props: CalendarViewProps) {
 						</button>
 					);
 				})}
-				{cut.more.map((count, col) => {
-					const day = week[col] as string;
-					return count ? (
+				{week.map((day, col) => {
+					const count = cut.more[col] ?? 0;
+					const partly = cutDays[col];
+					if (!count && !partly) return null;
+					// A week draws all it has: the words go below the last of them.
+					const below = Math.max(
+						0,
+						...placed
+							.filter((p) => col >= p.col && col < p.col + p.span)
+							.map((p) => p.lane + 1),
+					);
+					return (
 						<button
-							aria-label={`${count} more on ${longDay(day)}`}
+							aria-label={
+								!partly
+									? `${count} more on ${longDay(day)}`
+									: count
+										? `At least ${count} more on ${longDay(day)}`
+										: `Not all entries of ${longDay(day)} are shown`
+							}
 							className="db-cal-more"
-							key={day}
+							key={`more-${day}`}
 							onClick={(event) =>
 								setPopup({ kind: "day", day, anchor: event.currentTarget })
 							}
-							style={{ gridColumn: col + 1, gridRow: room + 1 }}
+							style={{
+								gridColumn: col + 1,
+								gridRow: period === "week" ? below + 2 : room + 1,
+							}}
 							type="button"
 						>
-							+{count}
+							{count ? `+${count}` : ""}
+							{partly ? "…" : ""}
 						</button>
-					) : null;
+					);
 				})}
 			</div>
 		);
@@ -597,9 +661,10 @@ export function CalendarView(props: CalendarViewProps) {
 				</h4>
 				{list.length ? (
 					<ul className="db-cal-list">{list.map((i) => line(i.entry))}</ul>
-				) : (
+				) : cutDay(day) ? null : (
 					<p className="db-cal-none">Nothing this day.</p>
 				)}
+				{cutDay(day) ? notAll : null}
 			</>
 		);
 	};
@@ -618,13 +683,10 @@ export function CalendarView(props: CalendarViewProps) {
 			<div className="db-cal-dots">
 				{range.weeks.flat().map((day) => {
 					const list = byDay.get(day) ?? [];
-					const count = list.length
-						? `, ${list.length} ${list.length === 1 ? "entry" : "entries"}`
-						: "";
 					return (
 						<button
 							aria-current={day === today ? "date" : undefined}
-							aria-label={`${longDay(day)}${count}`}
+							aria-label={dayName(day)}
 							aria-pressed={day === selected}
 							className={clsx(
 								"db-cal-dot",
@@ -643,20 +705,8 @@ export function CalendarView(props: CalendarViewProps) {
 							}}
 							tabIndex={day === selected ? 0 : -1}
 							onKeyDown={(event) => {
-								keys(event, day);
-								if (event.key.startsWith("Arrow"))
-									setPicked(
-										addDays(
-											day,
-											event.key === "ArrowLeft"
-												? -1
-												: event.key === "ArrowRight"
-													? 1
-													: event.key === "ArrowUp"
-														? -7
-														: 7,
-										),
-									);
+								const next = keys(event, day);
+								if (next) setPicked(next);
 							}}
 							type="button"
 						>
@@ -672,6 +722,7 @@ export function CalendarView(props: CalendarViewProps) {
 										key={i.entry.id}
 									/>
 								))}
+								{cutDay(day) ? "…" : null}
 							</span>
 						</button>
 					);
@@ -830,9 +881,12 @@ export function CalendarView(props: CalendarViewProps) {
 					{popup.kind === "column" ? (
 						chooser
 					) : popup.kind === "day" ? (
-						<ul className="db-cal-list db-cal-pop">
-							{(byDay.get(popup.day) ?? []).map((i) => line(i.entry))}
-						</ul>
+						<div className="db-cal-pop">
+							<ul className="db-cal-list">
+								{(byDay.get(popup.day) ?? []).map((i) => line(i.entry))}
+							</ul>
+							{cutDay(popup.day) ? notAll : null}
+						</div>
 					) : popup.kind === "undated" ? (
 						<div className="db-cal-pop">
 							<ul className="db-cal-list">
@@ -852,8 +906,9 @@ export function CalendarView(props: CalendarViewProps) {
 						<MiniMonth
 							onPick={(day) => {
 								const { entry } = popup;
-								closePopup();
+								setPopup(null);
 								moveTo(entry, day);
+								focusEntry(entry, day);
 							}}
 							today={today}
 							value={byDayFirst(items, popup.entry)}

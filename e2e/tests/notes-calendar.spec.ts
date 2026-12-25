@@ -122,6 +122,17 @@ test.describe("Notes calendar", () => {
 		await expect(chip(page)).toBeVisible();
 		const chosen = page.locator('.db-cal-dot[aria-pressed="true"]');
 		await expect(chosen).toHaveAccessibleName(/, 1 entry$/);
+		// The number of today stands in the middle of its pill.
+		const off = await page
+			.locator(".db-cal-dot.is-today i")
+			.evaluate((pill) => {
+				const text = document.createRange();
+				text.selectNodeContents(pill);
+				const box = pill.getBoundingClientRect();
+				const drawn = text.getBoundingClientRect();
+				return Math.abs(drawn.left - box.left - (box.right - drawn.right));
+			});
+		expect(off).toBeLessThan(1.5);
 		const today = await chosen.getAttribute("data-day");
 		const next = Number(today?.slice(8)) === 1 ? 2 : 1;
 		await page.getByRole("button", { name: "Move New entry to…" }).click();

@@ -165,6 +165,6 @@ describe("moving an entry", () => {
 			1,
 			ZONE,
 		);
-		expect(Number(moved.end)).toBeGreaterThanOrEqual(Number(moved.start));
+		expect(Number(moved.end) - Number(moved.start)).toBe(30 * 60_000);
 	});
 });

@@ -133,6 +133,16 @@ export const dateOf = (
 		: undefined;
 };
 
+/** The first day an entry is on, in the server's zone. */
+export function firstDayOf(
+	entry: DbEntry,
+	column: string,
+	timeZone: string,
+): string | undefined {
+	const start = dateOf(entry, column)?.start;
+	return typeof start === "number" ? dayOfInstant(start, timeZone) : start;
+}
+
 export type Dated = {
 	entry: DbEntry;
 	/** The first and last day it is on. */
@@ -233,11 +243,13 @@ export function layoutWeek(
 export function cutLanes(
 	placed: readonly Placed[],
 	lanes: number,
+	/** The days that need their last line for words of their own. */
+	open: readonly boolean[] = [],
 ): { shown: Placed[]; more: number[] } {
 	const covers = (p: Placed, col: number) =>
 		col >= p.col && col < p.col + p.span;
 	const full = Array.from({ length: 7 }, (_, col) =>
-		placed.some((p) => covers(p, col) && p.lane >= lanes),
+		open[col] ? true : placed.some((p) => covers(p, col) && p.lane >= lanes),
 	);
 	const more = [0, 0, 0, 0, 0, 0, 0];
 	const shown = placed.filter((p) => {
@@ -269,9 +281,18 @@ export function movedBy(
 				(((value % 60_000) + 60_000) % 60_000);
 	const start = move(date.start);
 	const end = date.end === undefined ? undefined : move(date.end);
+	// A time the clock skips can put the start past the end: the length stays then.
+	const lost =
+		date.end !== undefined &&
+		end !== undefined &&
+		date.end > date.start &&
+		end <= start;
+	const last = lost
+		? Number(start) + (Number(date.end) - Number(date.start))
+		: end;
 	return {
 		time: date.time,
 		start,
-		...(end === undefined ? {} : { end: end < start ? start : end }),
+		...(last === undefined ? {} : { end: last }),
 	} as DbDateValue;
 }

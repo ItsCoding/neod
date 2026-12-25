@@ -21,8 +21,11 @@ import { ToastProvider } from "@/components/ui/toast";
 import { mockViewport } from "@/test/media";
 import { FakeNotesApi } from "../../fake-api";
 import { NotesApiContext } from "../../queries";
+import type { CellContext } from "../CellValue";
 import { DatabasePage } from "../DatabasePage";
 import { DB_ID, FakeNotesDbApi, fakeEntry } from "../fake-db-api";
+import type { DbSnapshot, DbStore } from "../store";
+import { stepOrder } from "./step-order";
 
 const DUE = "due000000001";
 const NEXT = "next00000001";
@@ -439,7 +442,8 @@ describe("a calendar", () => {
 	it("is moved through with the arrows", async () => {
 		await mount();
 		await shown();
-		const day = (name: string) => screen.getByRole("button", { name });
+		const day = (name: string) =>
+			screen.getByRole("button", { name: new RegExp(`^${name}(,|$)`) });
 		day("Thursday 24 December").focus();
 		await userEvent.keyboard("{ArrowRight}{ArrowDown}");
 		expect(document.activeElement).toBe(day("Friday 1 January"));
@@ -484,5 +488,239 @@ describe("a calendar", () => {
 		);
 		await press("Week");
 		await screen.findByRole("button", { name: "Open Gutters" });
+	});
+
+	const full = () =>
+		["Tap", "B", "C", "D", "E"].map((t) => entry(t, "2026-12-24"));
+
+	it("says on the days after the cut that not all entries are shown", async () => {
+		await mount({ rangeLimit: 2 });
+		await waitFor(() => expect(chips()).toContain("09:30 Call"));
+		const rest = "Not all entries of Thursday 24 December are shown";
+		await press(rest);
+		const popup = screen.getByRole("dialog", { name: "Thursday 24 December" });
+		expect(popup.textContent).toContain(
+			"Not all entries of this day are shown.",
+		);
+		expect(
+			screen.getByRole("button", {
+				name: "Thursday 24 December, not all entries shown",
+			}),
+		).toBeTruthy();
+		// The days before the last one given are complete.
+		expect(
+			screen.queryByRole("button", { name: /^Not all entries of Monday 21/ }),
+		).toBeNull();
+	});
+
+	it("counts a cut day as more than it was given", async () => {
+		await mount({ entries: full(), rangeLimit: 4 });
+		await shown();
+		const more = screen.getByRole("button", {
+			name: "At least 2 more on Thursday 24 December",
+		});
+		expect(more.textContent).toBe("+2…");
+	});
+
+	it("on a phone never calls a cut day empty", async () => {
+		mockViewport(false);
+		await mount({ rangeLimit: 2 });
+		await press("Thursday 24 December, not all entries shown");
+		expect(
+			screen.getByText("Not all entries of this day are shown."),
+		).toBeTruthy();
+		expect(screen.queryByText("Nothing this day.")).toBeNull();
+		await press("Week");
+		await waitFor(() => expect(title()).toBe("21 – 27 Dec 2026"));
+		await screen.findByRole("button", { name: "Open Gutters" });
+		// Monday and Wednesday have nothing; from Thursday, the last day given, on nothing is certain.
+		await waitFor(() =>
+			expect(screen.getAllByText("Nothing this day.")).toHaveLength(2),
+		);
+	});
+
+	const focused = (element: () => HTMLElement) =>
+		waitFor(() => expect(document.activeElement).toBe(element()));
+	const day = (name: RegExp) => () => screen.getByRole("button", { name });
+
+	it("gives the keyboard back to the entry after Move to, for Undo at once", async () => {
+		await mount();
+		await shown();
+		await moveTo("Tap", "31 December 2026");
+		await focused(() => chip("Tap"));
+		await userEvent.keyboard("{Control>}z{/Control}");
+		await waitFor(() =>
+			expect(due("Tap")).toEqual({ time: false, start: "2026-12-24" }),
+		);
+	});
+
+	it("gives the keyboard to the day when the entry is not on the screen", async () => {
+		await mount({ entries: full() });
+		await shown();
+		await press("3 more on Thursday 24 December");
+		await press("Move E to…");
+		await userEvent.click(
+			screen.getByRole("button", { name: "24 December 2026" }),
+		);
+		await focused(day(/^Thursday 24 December/));
+	});
+
+	it("gives the keyboard back to the entry after the panel is closed", async () => {
+		await mount();
+		await shown();
+		await userEvent.click(chip("Tap"));
+		const panel = await screen.findByRole("dialog", { name: "Entry in Jobs" });
+		await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
+		await focused(() => chip("Tap"));
+	});
+
+	it("gives the keyboard back after Escape in a menu, also of a deleted entry", async () => {
+		const entries = house();
+		await mount({ entries });
+		await shown();
+		fireEvent.contextMenu(chip("Tap"));
+		await screen.findByRole("button", { name: "Move to…" });
+		await userEvent.keyboard("{Escape}");
+		await focused(() => chip("Tap"));
+		fireEvent.contextMenu(chip("Tap"));
+		await screen.findByRole("button", { name: "Move to…" });
+		act(() =>
+			api.remote([
+				{ op: "entry.delete", entry: (entries[1] as DbEntry).id, at: 1 },
+			]),
+		);
+		await screen.findByText("This entry was deleted meanwhile.");
+		await userEvent.keyboard("{Escape}");
+		await focused(day(/^Thursday 24 December/));
+	});
+
+	it("says it has to have a column when New entry is pressed", async () => {
+		await mount({ views: [{ ...calendar, dateBy: undefined }] });
+		await press("New entry");
+		await screen.findByText("Choose a date column first.");
+		expect(changes()).toEqual([]);
+	});
+
+	it("says it too on a board and a to-do list that still ask for columns", async () => {
+		const board = await mount({
+			views: [
+				{ id: CAL, name: "Board", kind: "board", groupBy: "gone00000001" },
+			],
+		});
+		await press("New entry");
+		await screen.findByText("Choose a column to group by first.");
+		board.unmount();
+		await mount({ views: [{ id: CAL, name: "To do", kind: "todo" }] });
+		await press("New");
+		await screen.findByText("Choose the columns of the list first.");
+		expect(changes()).toEqual([]);
+	});
+
+	it("says how many entries a day has and what Enter does", async () => {
+		await mount({ entries: full() });
+		await shown();
+		const number = screen.getByRole("button", {
+			name: "Thursday 24 December, 5 entries",
+		});
+		expect(number.getAttribute("aria-description")).toBe("Enter adds an entry");
+	});
+
+	it("ends a drag when another window moves the entry within the week", async () => {
+		const entries = house();
+		await mount({ entries });
+		await shown();
+		pickUp("Tap");
+		expect(document.querySelector(".db-cal-ghost")).toBeTruthy();
+		act(() =>
+			api.remote([
+				{
+					op: "entry.set",
+					entry: (entries[1] as DbEntry).id,
+					column: DUE,
+					value: { time: false, start: "2026-12-22" },
+				},
+			]),
+		);
+		await screen.findByText("This was changed meanwhile.");
+		await waitFor(() =>
+			expect(document.querySelector(".db-cal-ghost")).toBeNull(),
+		);
+		dropOn("2026-12-17");
+		await act(() => new Promise((r) => setTimeout(r, 0)));
+		expect(changes()).toEqual([]);
+	});
+
+	it("reads again when another day has begun", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+		vi.setSystemTime(new Date("2026-12-24T22:59:50Z"));
+		await mount();
+		await shown();
+		const reads = api.called("range").length;
+		await act(() => vi.advanceTimersByTimeAsync(30_000));
+		await waitFor(() =>
+			expect(api.called("range").length).toBeGreaterThan(reads),
+		);
+		expect(
+			cell("2026-12-25").querySelector('[aria-current="date"]'),
+		).toBeTruthy();
+	});
+
+	it("says the last day of an entry over several days, and the month in a move", async () => {
+		await mount();
+		await shown();
+		expect(chip("Holiday").getAttribute("aria-description")).toContain(
+			"26 Dec to 5 Jan",
+		);
+		await moveTo("Tap", "31 December 2026");
+		await screen.findByText("Tap: moved to 31 Dec.");
+	});
+
+	it("goes with the arrows of a phone over the edge of the month", async () => {
+		mockViewport(false);
+		await mount();
+		await press(/^Thursday 31 December/);
+		await userEvent.keyboard("{ArrowRight}");
+		await waitFor(() => expect(title()).toBe("Jan 2027"));
+		await focused(day(/^Friday 1 January/));
+		expect(day(/^Friday 1 January/)().getAttribute("aria-pressed")).toBe(
+			"true",
+		);
+	});
+
+	it("starts the small month of Move to on the day the calendar does", async () => {
+		vi.spyOn(navigator, "language", "get").mockReturnValue("en-US");
+		await mount();
+		await shown();
+		fireEvent.contextMenu(chip("Tap"));
+		await press("Move to…");
+		const month = screen.getByRole("grid", { name: "December 2026" });
+		expect(
+			within(month)
+				.getAllByRole("columnheader")
+				.map((c) => c.textContent),
+		).toEqual(["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]);
+		screen.getByRole("button", { name: "24 December 2026" }).focus();
+		await userEvent.keyboard("{Home}");
+		await focused(day(/^20 December 2026$/));
+	});
+});
+
+describe("next and previous in the panel", () => {
+	it("go by date, whatever order the rows have", () => {
+		const entries = [
+			entry("Later", "2026-12-20"),
+			entry("None"),
+			entry("Sooner", "2026-12-02"),
+		];
+		const order = stepOrder({
+			store: {} as DbStore,
+			db: { rows: entries, timeZone: ZONE } as unknown as DbSnapshot,
+			schema: { titleName: "Name", columns, views: [calendar], roles: {} },
+			view: calendar,
+			sorts: undefined,
+			context: {} as CellContext,
+			entry: (entries[0] as DbEntry).id,
+		});
+		expect(order.list.map((e) => e.title)).toEqual(["Sooner", "Later", "None"]);
 	});
 });
