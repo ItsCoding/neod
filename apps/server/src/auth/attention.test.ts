@@ -43,6 +43,17 @@ describe("sign-in events the owner is told of", () => {
 		expect(t.items()).toEqual([]);
 	});
 
+	test("a changed password", () => {
+		const t = setup();
+		t.happened("password.changed");
+		expect(t.items()).toMatchObject([
+			{
+				detail: expect.stringContaining("the password was changed"),
+				href: "/settings/sign-in",
+			},
+		]);
+	});
+
 	test("a device that was approved, by name", () => {
 		const t = setup();
 		t.devices.issue("Chrome on Linux", "button", false);

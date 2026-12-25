@@ -22,6 +22,7 @@ const CHANGES: Record<string, string> = {
 	"disable-2fa": "two-factor was turned off",
 	"passkey.added": "a passkey was added",
 	"passkey.removed": "a passkey was removed",
+	"password.changed": "the password was changed",
 };
 const SLOWED = "login.slowed";
 const OUTSIDE = "signin.passkey.added";
