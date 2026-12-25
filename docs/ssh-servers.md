@@ -192,7 +192,10 @@ details (**VS Code**), and switching asks for your password (and code). "On this
 - **Switching on** installs nothing yet. When neod signs in with a key of its own, it changes the options of its own line in
   `authorized_keys` from `restrict,pty` to `restrict,pty,port-forwarding`. No other line changes, none is added, and a line
   you changed by hand or a file that is a link is left alone (the section says so). With a key of yours or a saved password
-  nothing is changed on the server: if the server refuses the forward, neod says so.
+  nothing is changed on the server: if the server refuses the forward, neod says so. When the line changed, the shared
+  connection is ended and signs in anew, as sshd reads the option at sign-in; an open approval card goes back to the
+  terminal then. When switching on breaks off while the line is being changed, VS Code stays off and the section says that
+  the line may already allow forwarding, with a button to take that back.
 - **What that permission allows:** sshd cannot grant the forward to one socket only. While the option is there, whoever holds
   neod's key for this server can forward ports through it (to the server itself and whatever it can reach). neod opens only
   the forward to VS Code's socket, and only while VS Code is in use.
@@ -209,20 +212,26 @@ details (**VS Code**), and switching asks for your password (and code). "On this
   origin that is not its own. Towards other apps (this host's VS Code too) the gateway refuses its requests and WebSockets
   (it may only send the browser there as a link does). Its window has the frame sandbox of every desktop app.
 - **Switching off** stops VS Code there, removes `~/.local/share/neo/code-server`, `code-server-data` (the editor's settings
-  and the extensions you installed in it) and `code-server-run`, and takes `port-forwarding` off neod's line again (a
+  and the extensions you installed in it) and `code-server-run` when they are this server entry's alone (below), and takes `port-forwarding` off neod's line again (a
   connection that "Claude Code" holds open at that moment is not cut: it keeps the permission until it ends, and neod opens no
   forward over it). A VS Code
   or `code-server` of your own is not touched; `code-server` may leave `~/.local/share/code-server` behind. When the server
   cannot be reached, it is off in neod at once, and the section says what may still be there, with a button to remove it
   later. **Removing the server** does the same first; if the server cannot be reached, the message says what stays.
-- If the same account is also this computer, a machine or another neod, the folders are shared with that one. When they were
-  there already as you switched it on, switching off leaves them.
+- **An account that somebody else uses too** (this computer, a machine, a second saved server for the same account, another
+  neod) has one set of these folders and one running VS Code for all of them. Each leaves an empty file with its own id in
+  `code-server-data/used-by/` when it starts VS Code or finds it running. neod removes the folders only when this entry's
+  file is there and no other, and only when they were not there already as you switched it on. In every other case they
+  stay, and the section (or the message of the removal) says so; delete them by hand if nothing needs them. Switching off
+  still stops a VS Code that this entry has open, also when another one was using the same program: open it there again.
+  Another neod of an older version leaves no such file: if it first uses the folders after this entry did, neod cannot see
+  it.
 
 ## What neod leaves on a server
 
 - the `neod-<id>` line in `~/.ssh/authorized_keys` (key sign-in; with `port-forwarding` while "VS Code" is on),
 - with "VS Code" switched on and used: `~/.local/share/neo/code-server`, `code-server-data`, `code-server-run`, and, only
-  while it is used, the VS Code server itself,
+  while it is used, the VS Code server itself (the folders stay when the account's VS Code is used by somebody else too),
 - `~/.config/neo/tmux.conf` and a tmux socket,
 - with "Claude Code" switched on: neod's plugin in that user's Claude Code settings, `~/.config/neo/claude-marketplace`,
   `~/.local/state/neo/claude`, and, only while a session runs, the listening program,
