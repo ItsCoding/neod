@@ -1,10 +1,10 @@
-import { COMMON_PASSWORDS } from "./common-passwords.js";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { knownDevice, login, signIn } from "../../test/signin.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { audit as auditTable, owner, session } from "../db/schema.js";
+import { COMMON_PASSWORDS } from "./common-passwords.js";
 import { hashPassword } from "./password.js";
 import { createAuth, SESSION_COOKIE } from "./sessions.js";
 import { issueSetupToken } from "./setup-token.js";
