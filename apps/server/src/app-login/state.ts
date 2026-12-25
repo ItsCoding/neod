@@ -7,14 +7,24 @@ import {
 	type Network,
 	panelHost,
 } from "@neo/shared";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
-import { appPerson, session } from "../db/schema.js";
+import {
+	appAssistantAccess,
+	appPasskey,
+	appPerson,
+	appSession,
+	session,
+} from "../db/schema.js";
 import type { ServiceGrants } from "../desktop/grants.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { clientOf, type LoginClient } from "./clients.js";
 import { Codes } from "./codes.js";
+import { createGuestPasskeys } from "./guest-passkeys.js";
+import { createGuestSessions } from "./guest-sessions.js";
+import { createGuests } from "./guests.js";
+import type { PassKeys } from "./keys.js";
 import { Pending } from "./pending.js";
 
 // What the three doors of a sign-in share: the pending sign-ins, the codes, and the few questions they ask the database.
@@ -38,6 +48,12 @@ export interface AppLoginDeps {
 	) => { id: string; tokenId?: string } | null;
 	/** The network a request that came through Caddy was made from. */
 	network: (headers: IncomingHttpHeaders, ip: string | undefined) => Network;
+	/** The keys that sign the pass an app is told who signed in with. */
+	passKeys: PassKeys;
+	/** The running version, for the link to its source on the pages. */
+	version?: string;
+	/** The picture neod holds of an app, without waiting for one. */
+	pictureOf?: (route: GatewayRoute) => { bytes: Buffer; mime: string } | null;
 }
 
 /** A sign-in that an app's host started; its id is the `state` of the way. */
@@ -59,10 +75,15 @@ export interface HopCode {
 	network: Network;
 }
 
+/** Who a code for an app was made for, and the sign-in it hangs on. */
+export type Who =
+	| { holder: "owner"; sessionId: string }
+	| { holder: "guest"; sessionId: string; personId: string };
+
 export interface AppCode {
 	state: string;
-	sessionId: string;
 	network: Network;
+	who: Who;
 }
 
 export type AppLoginState = ReturnType<typeof createState>;
@@ -71,6 +92,15 @@ export function createState(deps: AppLoginDeps) {
 	const { db, clock } = deps;
 	const refused = createRefusalAudit(db, clock, "app-login");
 	const written = new Map<string, number>();
+	/** Whether a line under `key` is due: at most one a minute. */
+	const due = (key: string): boolean => {
+		const now = clock();
+		const last = written.get(key);
+		if (last !== undefined && now - last < 60_000) return false;
+		if (written.size >= 1000) written.clear();
+		written.set(key, now);
+		return true;
+	};
 
 	const zoneHost = (label: string): string | null => {
 		const names = deps.names();
@@ -89,6 +119,33 @@ export function createState(deps: AppLoginDeps) {
 
 	return {
 		...deps,
+		/** The sign-ins of guests; the owner's are the panel's and are asked through `isLive` and `session`. */
+		guestSessions: createGuestSessions(db, clock),
+		/** For the invitation a guest opens and for "sign out everywhere"; the owner manages guests elsewhere. */
+		guests: createGuests(db, clock),
+		guestPasskeys: createGuestPasskeys(db, {
+			now: clock,
+			rpId: () => deps.names()?.base ?? null,
+			origin: () => {
+				const host = zoneHost(LOGIN_LABEL);
+				return host ? `https://${host}` : null;
+			},
+		}),
+		/** Whether some guest could use the passkey button; without one the pages are as they were without guests. */
+		anyGuestPasskey: (): boolean =>
+			db
+				.select({ id: appPasskey.id })
+				.from(appPasskey)
+				.innerJoin(
+					appPerson,
+					and(
+						eq(appPerson.id, appPasskey.personId),
+						eq(appPerson.kind, "guest"),
+						ne(appPerson.state, "removed"),
+					),
+				)
+				.limit(1)
+				.get() !== undefined,
 		appSignIns: new Pending<AppSignIn>(clock),
 		/** The id of the app's sign-in that a hop belongs to. */
 		hops: new Pending<{ state: string }>(clock),
@@ -108,6 +165,13 @@ export function createState(deps: AppLoginDeps) {
 				? { route: found.route, client: found.client }
 				: null;
 		},
+		/** Whether the owner confirmed the Assistant's leave with a passkey. */
+		assistantProven: (accessId: string): boolean =>
+			db
+				.select({ passkey: appAssistantAccess.passkey })
+				.from(appAssistantAccess)
+				.where(eq(appAssistantAccess.id, accessId))
+				.get()?.passkey === true,
 		passkeyProven: (sessionId: string): boolean =>
 			db
 				.select({ at: session.passkeyAt })
@@ -127,6 +191,12 @@ export function createState(deps: AppLoginDeps) {
 				.from(appPerson)
 				.where(eq(appPerson.kind, "owner"))
 				.get()?.state === "active",
+		guestSessionEnds: (sessionId: string): number | null =>
+			db
+				.select({ at: appSession.expiresAt })
+				.from(appSession)
+				.where(eq(appSession.id, sessionId))
+				.get()?.at ?? null,
 		sessionEnds: (sessionId: string): number | null =>
 			db
 				.select({ at: session.expiresAt })
@@ -138,17 +208,28 @@ export function createState(deps: AppLoginDeps) {
 			refused(reason, ip, clientId);
 		},
 		signedIn(clientId: string, ip: string): void {
-			const now = clock();
-			const key = `${clientId}|${ip}`;
-			const last = written.get(key);
-			if (last !== undefined && now - last < 60_000) return;
-			if (written.size >= 1000) written.clear();
-			written.set(key, now);
-			writeAudit(db, now, {
+			if (!due(`${clientId}|${ip}`)) return;
+			writeAudit(db, clock(), {
 				action: "app-login.signed-in",
 				target: clientId,
 				ip,
 			});
+		},
+		/**
+		 * The app was opened without the pass. The request is let through, so this is no refusal, and it never throws: whether
+		 * the line can be written changes nothing for the visitor.
+		 */
+		passMissing(clientId: string, ip: string): void {
+			if (!due(`pass|${clientId}`)) return;
+			try {
+				writeAudit(db, clock(), {
+					action: "app-login.pass-missing",
+					target: clientId,
+					ip,
+				});
+			} catch {
+				// a full disk or a locked database: the app opens all the same
+			}
 		},
 	};
 }

@@ -111,6 +111,7 @@ describe("setup page", () => {
 			kind: "approval",
 			challenge: "ch",
 			via: "button",
+			code: "k7m2qx",
 			expiresAt: Date.now() + 120_000,
 		});
 		mocks.approval
@@ -124,6 +125,7 @@ describe("setup page", () => {
 
 		expect(await screen.findByText(PRESS_BUTTON)).toBeTruthy();
 		expect(screen.getByText(RUN_CLI)).toBeTruthy();
+		expect(screen.getByText("sudo neo device approve k7m2qx")).toBeTruthy();
 		expect(router.state.location.pathname).toBe("/setup");
 		await waitFor(() => expect(router.state.location.pathname).toBe("/home"), {
 			timeout: 8000,

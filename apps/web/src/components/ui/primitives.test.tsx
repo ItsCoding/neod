@@ -5,7 +5,7 @@ import { keptApp } from "@/test/kept-app";
 import { mockViewport } from "@/test/media";
 import { Button } from "./button";
 import { Empty, EmptyLine, Skeleton } from "./empty";
-import { Slider } from "./fields";
+import { Field, Input, Slider } from "./fields";
 import { FormFooter } from "./form-footer";
 import { PageHeader } from "./page-header";
 import { Refreshing } from "./refreshing";
@@ -294,5 +294,34 @@ describe("Slider format", () => {
 		expect(slider.getAttribute("aria-valuetext")).toBeNull();
 		expect(screen.getByText("5")).toBeTruthy();
 		expect(screen.getByText("GB")).toBeTruthy();
+	});
+});
+
+describe("Field: its error reaches a screen reader", () => {
+	const form = (error?: string) => (
+		<Field label="Name" htmlFor="name" error={error}>
+			<div>
+				<Input id="name" aria-describedby="hint" />
+			</div>
+		</Field>
+	);
+
+	it("is announced and describes its control, and is gone with the error", () => {
+		const view = render(form("Enter a name."));
+		const control = screen.getByRole("textbox", { name: "Name" });
+		const error = screen.getByRole("alert");
+		expect(error.textContent).toContain("Enter a name.");
+		expect(control.getAttribute("aria-describedby")?.split(" ")).toEqual([
+			"hint",
+			error.id,
+		]);
+		view.rerender(form("That name is taken."));
+		expect(control.getAttribute("aria-describedby")?.split(" ")).toEqual([
+			"hint",
+			screen.getByRole("alert").id,
+		]);
+		view.rerender(form());
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(control.getAttribute("aria-describedby")).toBe("hint");
 	});
 });

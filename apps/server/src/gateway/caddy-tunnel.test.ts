@@ -7,14 +7,23 @@ import {
 	buildCaddyConfig,
 	type CaddyInput,
 	type CaddyTunnelInput,
+	type TunnelRoute,
 } from "./caddy-config.js";
+import { OTHER_SPELLINGS } from "./identity-headers.js";
+import { publicLeadsTo } from "./leads-to.js";
 import { assertNoPlaceholders, CADDY_PLACEHOLDERS } from "./placeholders.js";
 
 // 3.8: the `tunnel` server of the Caddy configuration. The golden file pins the whole output.
 
+/** The long run every route's removals begin with stands in the golden files as one entry. */
+const folded = (_: string, value: unknown) =>
+	Array.isArray(value) && OTHER_SPELLINGS.every((name, i) => value[i] === name)
+		? ["<OTHER_SPELLINGS>", ...value.slice(OTHER_SPELLINGS.length)]
+		: value;
+
 function golden(name: string, value: unknown): void {
 	const file = fileURLToPath(new URL(`./__golden__/${name}`, import.meta.url));
-	const text = `${JSON.stringify(value, null, "\t")}\n`;
+	const text = `${JSON.stringify(value, folded, "\t")}\n`;
 	if (process.env.NEO_UPDATE_GOLDEN === "1" || !existsSync(file)) {
 		mkdirSync(dirname(file), { recursive: true });
 		writeFileSync(file, text);
@@ -114,6 +123,42 @@ describe("the tunnel server", () => {
 			handler: "static_response",
 			status_code: 404,
 		});
+	});
+
+	test("a checked public name says to neod what its route was built for", () => {
+		const upstream = {
+			host: "172.30.1.2",
+			port: 8080,
+			scheme: "http" as const,
+			tlsInsecure: false,
+		};
+		const checked: CaddyInput = {
+			...base,
+			appLogin: { socket: "/run/neo/app-login.sock" },
+			tunnel: {
+				...tunnel,
+				routes: [
+					{
+						host: "blog.example.net",
+						to: { kind: "upstream", upstream },
+						pathPrefix: null,
+						cloudflareAccess: true,
+						check: { tellApp: false },
+					},
+				],
+			},
+		};
+		const config = (input: CaddyInput) =>
+			JSON.stringify(serversOf(buildCaddyConfig(input)).tunnel);
+		expect(
+			config({ ...checked, publicIdOf: (host) => `id-of-${host}` }),
+		).toContain(
+			`"X-Neo-Leads-To":["${publicLeadsTo("id-of-blog.example.net", upstream)}"]`,
+		);
+		// without an id to say, whatever a visitor sent under the name is taken off the question
+		const without = config(checked);
+		expect(without).not.toContain('"X-Neo-Leads-To":[');
+		expect(without).toContain('"delete":["X-Neo-Leads-To"]');
 	});
 
 	test("the internal server never serves a public name and the tunnel never an internal one", () => {
@@ -365,6 +410,118 @@ describe("the tunnel server", () => {
 			"X-Evil"
 		] = ["{env.NEO_SECRET}"];
 		expect(() => assertNoPlaceholders(tampered, CADDY_PLACEHOLDERS)).toThrow();
+	});
+});
+
+describe("the public name of the sign-in", () => {
+	const HOST = "signin.example.net";
+	const SOCKET = "/run/neo-signin-public.sock";
+	const route: TunnelRoute = {
+		host: HOST,
+		to: { kind: "signin" },
+		pathPrefix: null,
+	};
+	const withSignIn: CaddyTunnelInput = {
+		...tunnel,
+		signinHostname: HOST,
+		signinSocket: SOCKET,
+		routes: [...tunnel.routes, route],
+	};
+	const input: CaddyInput = { ...base, tunnel: withSignIn };
+
+	type Route = {
+		match?: { host?: string[]; path?: string[] }[];
+		handle: {
+			handler: string;
+			upstreams?: { dial: string }[];
+			headers?: { request: { set: unknown } };
+			request?: { delete?: string[] };
+		}[];
+	};
+	const routes = (config: unknown) =>
+		(serversOf(config).tunnel?.routes ?? []) as Route[];
+	const own = () =>
+		routes(buildCaddyConfig(input)).find(
+			(r) => r.match?.[0]?.host?.[0] === HOST,
+		);
+	const build = (over: Partial<CaddyTunnelInput>) => () =>
+		buildCaddyConfig({ ...base, tunnel: { ...withSignIn, ...over } });
+
+	test("golden: the sign-in name next to the others", () => {
+		golden("tunnel-signin.json", buildCaddyConfig(input));
+	});
+
+	test("the route reaches the sign-in socket and nothing else, and only that name does", () => {
+		const toSocket = routes(buildCaddyConfig(input)).filter((r) =>
+			r.handle.some((h) => h.upstreams?.[0]?.dial === `unix/${SOCKET}`),
+		);
+		expect(toSocket.map((r) => r.match?.[0]?.host?.[0])).toEqual([HOST]);
+		expect(own()?.match).toEqual([{ host: [HOST] }]);
+		expect(own()?.handle.flatMap((h) => h.upstreams ?? [])).toEqual([
+			{ dial: `unix/${SOCKET}` },
+		]);
+		expect(own()?.handle.at(-1)?.headers?.request.set).toEqual({
+			"X-Neo-Listener": ["tunnel"],
+			"X-Forwarded-For": ["{http.vars.client_ip}"],
+			"X-Forwarded-Proto": ["https"],
+			"X-Forwarded-Host": ["{http.request.host}"],
+		});
+	});
+
+	test("what a visitor says about who they are is taken off", () => {
+		const taken = own()?.handle.flatMap((h) => h.request?.delete ?? []);
+		expect(taken).toEqual(
+			expect.arrayContaining(["Remote-User", "X-Neo-*", "Cf-Access-*"]),
+		);
+		// an app sends its secret there
+		expect(taken).not.toContain("Authorization");
+	});
+
+	test("without the name there is no such route and no socket in the configuration", () => {
+		const text = JSON.stringify(buildCaddyConfig(base));
+		expect(text).not.toContain("neo-signin");
+		expect(text).not.toContain("signin.");
+	});
+
+	test("the name on another route, or another name on this socket, is refused", () => {
+		for (const to of [
+			{ kind: "ingress" },
+			{ kind: "drop" },
+			{
+				kind: "upstream",
+				upstream: {
+					host: "172.30.1.2",
+					port: 80,
+					scheme: "http",
+					tlsInsecure: false,
+				},
+			},
+		] as TunnelRoute["to"][])
+			expect(
+				build({ routes: [{ host: HOST, to, pathPrefix: null }] }),
+			).toThrow();
+		expect(build({ routes: [{ ...route, host: "blog.example.net" }] })).toThrow(
+			/not the sign-in hostname/,
+		);
+		expect(build({ signinHostname: null })).toThrow(/not the sign-in hostname/);
+	});
+
+	test("a bad socket, a path limit and a name below the internal zone throw", () => {
+		for (const signinSocket of [
+			undefined,
+			"127.0.0.1:8460",
+			"run/neo-signin-public.sock",
+			"/run/../etc/neo.sock",
+			"/run/{env.X}.sock",
+		])
+			expect(build({ signinSocket })).toThrow(/sign-in socket/);
+		expect(build({ routes: [{ ...route, pathPrefix: "/hooks/" }] })).toThrow(
+			/sign-in socket/,
+		);
+		const zone = `signin.${base.names?.sub}.${base.names?.base}`;
+		expect(
+			build({ signinHostname: zone, routes: [{ ...route, host: zone }] }),
+		).toThrow(/below the internal zone/);
 	});
 });
 

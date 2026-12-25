@@ -23,7 +23,8 @@ const AAD_PENDING = "owner-totp-pending";
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 // 30 symbols without i, l, o, u, 0, 1; 240 = 8 * 30 is the cut-off that keeps `byte % 30` uniform.
 const RECOVERY_ALPHABET = "23456789abcdefghjkmnpqrstvwxyz";
-const RECOVERY_RE = /^[a-z2-9]{5}-[a-z2-9]{5}$/;
+/** Five groups of five. A stored code of two groups counts too, until it is used. */
+const RECOVERY_RE = /^[a-z2-9]{5}(?:-[a-z2-9]{5}|(?:-[a-z2-9]{5}){4})$/;
 
 /** RFC 4648 base32 without padding (20 bytes is exactly 32 characters). */
 export function base32(bytes: Buffer): string {
@@ -69,17 +70,19 @@ export function matchStep(
 	return match;
 }
 
-/** `xxxxx-xxxxx`, lowercase, 30 symbols without look-alikes. */
+const RECOVERY_LENGTH = 25;
+
+/** `xxxxx-xxxxx-xxxxx-xxxxx-xxxxx`, lowercase, 30 symbols without look-alikes: about 122 bits. */
 export function newRecoveryCode(): string {
 	let chars = "";
-	while (chars.length < 10) {
-		for (const byte of randomBytes(16)) {
-			if (byte < 240 && chars.length < 10) {
+	while (chars.length < RECOVERY_LENGTH) {
+		for (const byte of randomBytes(32)) {
+			if (byte < 240 && chars.length < RECOVERY_LENGTH) {
 				chars += RECOVERY_ALPHABET[byte % 30];
 			}
 		}
 	}
-	return `${chars.slice(0, 5)}-${chars.slice(5)}`;
+	return (chars.match(/.{5}/g) as string[]).join("-");
 }
 
 export const isRecoveryCode = (code: string) => RECOVERY_RE.test(code);
@@ -95,8 +98,11 @@ export interface Totp {
 	begin(label: string): { secret: string; otpauthUri: string };
 	/** Checks `code` against the pending secret, turns TOTP on and returns the recovery codes, once. */
 	confirm(code: string): string[];
-	/** True for a 6-digit code of a time step not used before, or for an unused recovery code, which is then spent. */
-	verify(code: string): boolean;
+	/**
+	 * True for a 6-digit code of a time step not used before, or for an unused recovery code, which is then spent.
+	 * `beforeSpending` runs for a recovery code that would be spent: when it throws, the code is kept.
+	 */
+	verify(code: string, beforeSpending?: () => void): boolean;
 	/**
 	 * Turns TOTP off and forgets the secret, the pending secret, the step and the recovery codes. "Ask for the code with a passkey"
 	 * goes with it, in the same transaction (spec 3.2); `by` is the audit's account of who did it.
@@ -138,6 +144,13 @@ export function createTotp(
 				),
 			)
 			.run().changes === 1;
+
+	const unusedRecoveryCode = (code: string) =>
+		db
+			.select({ usedAt: totpRecoveryCode.usedAt })
+			.from(totpRecoveryCode)
+			.where(eq(totpRecoveryCode.codeHash, hashRecovery(code)))
+			.get()?.usedAt === null;
 
 	const spendRecoveryCode = (code: string) =>
 		db
@@ -241,7 +254,7 @@ export function createTotp(
 				.immediate();
 		},
 
-		verify(raw) {
+		verify(raw, beforeSpending) {
 			const r = row();
 			if (r?.totpSecretEnc == null || r.totpEnabledAt == null) return false;
 			const code = raw.trim().toLowerCase();
@@ -253,7 +266,9 @@ export function createTotp(
 				const step = matchStep(secret, code, now());
 				return step !== null && claimStep(step);
 			}
-			return isRecoveryCode(code) && spendRecoveryCode(code);
+			if (!isRecoveryCode(code) || !unusedRecoveryCode(code)) return false;
+			beforeSpending?.();
+			return spendRecoveryCode(code);
 		},
 
 		clear: (by = "panel") => void clearTotp(db, now(), by),

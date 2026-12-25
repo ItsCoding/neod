@@ -16,6 +16,7 @@ import {
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import {
+	approvalCode,
 	knownDevice,
 	login,
 	loginTotp,
@@ -634,7 +635,7 @@ describe("a passkey sign-in on a new device", () => {
 		expect(done.answer.via).toBe("button");
 		expect(done.setCookies).toEqual([]);
 		expect(t.db.select().from(loginApproval).get()?.method).toBe("passkey");
-		expect(t.auth.devices.approve("cli")).not.toBeNull();
+		expect(t.auth.devices.approve("cli", approvalCode(t.db))).not.toBeNull();
 		const finished = t.auth.finishApproval({
 			challenge: done.answer.challenge,
 			ip: IP,
@@ -711,7 +712,7 @@ describe("D3: a passkey does not need 2FA", () => {
 		const t = await setup();
 		const done = await t.pkLogin({ network: "tailscale" });
 		if (done.answer.kind !== "approval") throw new Error("approval");
-		t.auth.devices.approve("cli");
+		t.auth.devices.approve("cli", approvalCode(t.db));
 		const finished = t.auth.finishApproval({
 			challenge: done.answer.challenge,
 			ip: IP,
@@ -808,7 +809,7 @@ describe("Passkey only on the Internet", () => {
 			via: "cli",
 			method: "password",
 		});
-		t.auth.devices.approve("cli");
+		t.auth.devices.approve("cli", approvalCode(t.db));
 		t.rules((p) => {
 			p.signin.internet.passkeyOnly = true;
 		});
@@ -829,7 +830,7 @@ describe("Passkey only on the Internet", () => {
 		const t = await only();
 		const done = await t.pkLogin({ network: "internet" });
 		if (done.answer.kind !== "approval") throw new Error("approval");
-		t.auth.devices.approve("cli");
+		t.auth.devices.approve("cli", approvalCode(t.db));
 		expect(
 			t.auth.finishApproval({
 				challenge: done.answer.challenge,
@@ -1073,7 +1074,7 @@ describe("code with a passkey", () => {
 			withCode: true,
 		});
 		// The approved device's `login.success` row names the passkey and says a code was given.
-		expect(t.auth.devices.approve("cli")).not.toBeNull();
+		expect(t.auth.devices.approve("cli", approvalCode(t.db))).not.toBeNull();
 		expect(
 			t.auth.finishApproval({
 				challenge: second.answer.challenge,

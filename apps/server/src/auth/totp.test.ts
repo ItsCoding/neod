@@ -57,16 +57,19 @@ describe("RFC 6238", () => {
 });
 
 describe("recovery code format", () => {
-	test("xxxxx-xxxxx from an alphabet without ambiguous characters", () => {
+	test("five groups of five from an alphabet without ambiguous characters", () => {
 		for (let i = 0; i < 200; i++) {
 			const code = newRecoveryCode();
-			expect(code).toMatch(/^[a-z2-9]{5}-[a-z2-9]{5}$/);
+			expect(code).toMatch(/^[a-z2-9]{5}(-[a-z2-9]{5}){4}$/);
 			expect(code).not.toMatch(/[ilou]/);
 			expect(isRecoveryCode(code)).toBe(true);
 		}
 		expect(isRecoveryCode("12345")).toBe(false);
 		expect(isRecoveryCode("abcde-abcd")).toBe(false);
 		expect(isRecoveryCode("abcde_abcdef")).toBe(false);
+		// a code of two groups counts too, other lengths do not
+		expect(isRecoveryCode("abcde-fghjk")).toBe(true);
+		expect(isRecoveryCode("abcde-fghjk-mnpqr")).toBe(false);
 	});
 });
 

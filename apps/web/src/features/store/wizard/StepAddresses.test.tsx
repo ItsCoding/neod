@@ -10,6 +10,9 @@ vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
 
 beforeEach(() => {
 	mockViewport(true);
+	// tests below add them: they would stay for the next one
+	delete (api as { features?: unknown }).features;
+	delete (api as { network?: unknown }).network;
 	Object.assign(api, makeApi());
 	setupWizard(api);
 });
@@ -222,5 +225,101 @@ describe("the install wizard: a desktop with no login of its own", () => {
 		await add();
 		expect(signIn()).toHaveProperty("checked", false);
 		expect(word()).toBeNull();
+	});
+});
+
+describe("the install wizard: sign-in with neod and a way around it", () => {
+	const signIn = (n: number) =>
+		screen.getByRole("switch", {
+			name: `Ask for neod sign-in first, address ${n}`,
+		});
+	const refusal = () => screen.queryByText(/cannot be installed together/);
+
+	const withAppLogin = (certificate = "valid") => {
+		setupWizard(api);
+		Object.assign(api, {
+			network: {
+				gateway: {
+					status: {
+						query: vi.fn().mockResolvedValue({
+							certificate: { state: certificate },
+						}),
+					},
+				},
+			},
+			features: {
+				list: {
+					query: vi.fn().mockResolvedValue(["store", "gateway", "app-login"]),
+				},
+			},
+		});
+	};
+
+	/** A home address that asks for the sign-in, and a second card. */
+	async function two() {
+		await open();
+		await add();
+		await userEvent.click(signIn(1));
+		await add();
+	}
+
+	it("says before sending that a direct port goes around the sign-in, and lets either go", async () => {
+		withAppLogin();
+		await two();
+		await type(2, "Port");
+		await userEvent.type(
+			screen.getByLabelText("Port on the server of address 2"),
+			"3300",
+		);
+		expect(await screen.findByText(/a direct port cannot/)).toBeTruthy();
+		expect(next()).toHaveProperty("disabled", true);
+		await userEvent.click(signIn(1));
+		expect(refusal()).toBeNull();
+		expect(next()).toHaveProperty("disabled", false);
+		await userEvent.click(signIn(1));
+		await userEvent.click(card(2).getByRole("button", { name: "Remove" }));
+		expect(refusal()).toBeNull();
+		expect(next()).toHaveProperty("disabled", false);
+	});
+
+	it("says so for a home address without it and for a public address for anyone", async () => {
+		withAppLogin();
+		await two();
+		// the second home address has the sign-in off
+		expect(await screen.findByText(/a home address without it/)).toBeTruthy();
+		expect(next()).toHaveProperty("disabled", true);
+		await type(2, "Public");
+		await userEvent.type(
+			screen.getByLabelText("Email addresses of address 2"),
+			"a@example.org",
+		);
+		expect(refusal()).toBeNull();
+		await userEvent.click(card(2).getByRole("button", { name: "Anyone" }));
+		expect(screen.getByText(/a public address anyone can open/)).toBeTruthy();
+		expect(next()).toHaveProperty("disabled", true);
+	});
+
+	it("says nothing while the gateway has no certificate", async () => {
+		withAppLogin("missing");
+		await two();
+		await type(2, "Port");
+		await userEvent.type(
+			screen.getByLabelText("Port on the server of address 2"),
+			"3300",
+		);
+		expect(refusal()).toBeNull();
+		expect(next()).toHaveProperty("disabled", false);
+	});
+
+	it("says nothing without app-login", async () => {
+		setupWizard(api);
+		await two();
+		await type(2, "Port");
+		await userEvent.type(
+			screen.getByLabelText("Port on the server of address 2"),
+			"3300",
+		);
+		expect(refusal()).toBeNull();
+		expect(next()).toHaveProperty("disabled", false);
 	});
 });

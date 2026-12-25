@@ -619,6 +619,7 @@ describe("rolling back", () => {
 			screen.getByRole("button", { name: `Roll back to ${OLD}…` }),
 		);
 		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).not.toContain("signed out");
 		await user.type(within(dialog).getByRole("textbox"), OLD);
 		await user.click(
 			within(dialog).getByRole("button", { name: "Roll back neod" }),
@@ -651,6 +652,9 @@ describe("rolling back", () => {
 		);
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toContain("restores the database copy");
+		expect(dialog.textContent).toContain(
+			"Everybody is signed out, API tokens end and guests are switched off; each browser has to be approved again on the server.",
+		);
 		await user.type(within(dialog).getByRole("textbox"), OLD);
 		await user.click(
 			within(dialog).getByRole("button", { name: "Roll back neod" }),

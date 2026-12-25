@@ -1,8 +1,18 @@
 import { eq } from "drizzle-orm";
+import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterEach, describe, expect, test } from "vitest";
-import { appGrant, audit, session } from "../db/schema.js";
+import { createTokenService } from "../api-tokens/service.js";
+import {
+	appGrant,
+	appPerson,
+	audit,
+	publicHostname,
+	session,
+} from "../db/schema.js";
 import { CHECK_PATH } from "../gateway/caddy-config.js";
 import { CODE_TTL_MS } from "./codes.js";
+import { PASS_TYPE } from "./pass.js";
+import { PAGE_STYLE, STYLE_SOURCE } from "./style.js";
 import {
 	APP,
 	APP2,
@@ -691,6 +701,7 @@ describe("who passes, and what the app is told", () => {
 						"x-forwarded-method": "GET",
 						"x-forwarded-upgrade": "",
 						"x-forwarded-for": HOME_IP,
+						"x-neo-leads-to": w.saysAt(APP) ?? "",
 						"x-neo-uri": uri,
 					},
 				})
@@ -729,6 +740,7 @@ describe("who passes, and what the app is told", () => {
 						"x-forwarded-method": "GET",
 						"x-forwarded-upgrade": "",
 						"x-forwarded-for": HOME_IP,
+						"x-neo-leads-to": w.saysAt(APP) ?? "",
 						...extra,
 					},
 				})
@@ -812,6 +824,46 @@ describe("what is not a page view", () => {
 		expect(answer.status).toBe(401);
 		expect(answer.headers.location).toBeUndefined();
 		expect(answer.body).toContain('type:"neo-svc-auth"');
+		// the panel is a sibling of the app: its frame is not a foreign one
+		const desktop = await w.browser().request(appUrl("/x"), {
+			headers: { "sec-fetch-dest": "iframe" },
+			site: "same-site",
+		});
+		expect(desktop.body).toContain('type:"neo-svc-auth"');
+		expect(String(desktop.headers["content-security-policy"])).not.toContain(
+			"frame-ancestors *",
+		);
+	});
+
+	test("a foreign frame gets a page with a link out of it, and no cookie", async () => {
+		const w = await world();
+		const answer = await w.browser().request(appUrl("/x?a=1"), {
+			headers: { "sec-fetch-dest": "iframe" },
+			site: "cross-site",
+		});
+		expect(answer.status).toBe(403);
+		expect(answer.body).toContain("You are not signed in");
+		expect(answer.body).toContain(
+			`href="https://${APP}/x?a=1" target="_blank"`,
+		);
+		expect(answer.body.match(/<a /g)).toHaveLength(1);
+		expect(answer.body).not.toContain("<script");
+		expect(answer.headers["set-cookie"]).toBeUndefined();
+		expect(answer.headers["content-security-policy"]).toBe(
+			`default-src 'none'; style-src ${STYLE_SOURCE}; style-src-attr 'unsafe-inline'; frame-ancestors *`,
+		);
+	});
+
+	test("a page of an app's host may carry the one stylesheet", async () => {
+		const w = await world();
+		const stranger = w.browser({ signedIn: false });
+		await stranger.go(appUrl());
+		const out = await stranger.request(appUrl("/.well-known/neo-login/logout"));
+		expect(out.body).toContain(`<style>${PAGE_STYLE}</style>`);
+		expect(String(out.headers["content-security-policy"])).toContain(
+			`style-src ${STYLE_SOURCE};`,
+		);
+		expect(out.body).toContain(`<span>${APP}</span>`);
 	});
 });
 
@@ -830,11 +882,12 @@ describe("the sign-in host", () => {
 			},
 		});
 
-	test("has its three addresses and nothing else", async () => {
+	test("has its own addresses and nothing else", async () => {
 		const w = await world();
 		for (const url of [
-			"/",
 			"/logout",
+			"/guest",
+			"/guest/invite/open",
 			"/authorize",
 			"/oidc/authorize",
 			"/trpc/auth.login",
@@ -962,6 +1015,27 @@ describe("signing out of one app", () => {
 		expect((await browser.request(appUrl())).app).toBeUndefined();
 	});
 
+	test("beside a public name behind Cloudflare Access, it does not say the sign-out ends it there", async () => {
+		const w = await world();
+		const browser = w.browser();
+		w.db
+			.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: "0".repeat(32),
+				hostname: "films.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "access", emails: ["robin@example.com"] },
+				createdAt: 1,
+			})
+			.run();
+		await signInTo(browser);
+		const out = await browser.request(appUrl("/.well-known/neo-login/logout"));
+		expect(out.body).toContain("Signing out here does not end it there.");
+	});
+
 	test("a link somewhere else signs nobody out: it leads to a page that asks", async () => {
 		const w = await world();
 		const browser = w.browser();
@@ -1073,5 +1147,184 @@ describe("what is written down", () => {
 		expect(
 			w.db.select().from(appGrant).where(eq(appGrant.kind, "login")).all(),
 		).toHaveLength(1);
+	});
+});
+
+describe("the public keys", () => {
+	const JWKS = "/.well-known/jwks.json";
+
+	test("are served on the sign-in host to anyone who asks, as public keys only", async () => {
+		const w = await world();
+		const answer = await w
+			.browser({ signedIn: false })
+			.request(`https://${LOGIN}${JWKS}`);
+		expect(answer.status).toBe(200);
+		expect(String(answer.headers["content-type"])).toMatch(
+			/^application\/json/,
+		);
+		expect(answer.headers["set-cookie"]).toBeUndefined();
+		const { keys } = JSON.parse(answer.body);
+		expect(keys).toHaveLength(1);
+		expect(keys[0]).not.toHaveProperty("d");
+		expect(keys).toEqual(w.passKeys.published().keys);
+	});
+
+	test("are served nowhere else", async () => {
+		const w = await world();
+		const browser = w.browser();
+		const panel = await browser.request(`https://${PANEL}${JWKS}`);
+		expect(panel.status === 200 && panel.body.includes('"keys"')).toBe(false);
+		const app = await browser.request(appUrl(JWKS));
+		expect(app.body).not.toContain('"keys"');
+		expect(app.status).toBe(302);
+	});
+
+	test("need the sign-in host's name", async () => {
+		const w = await world();
+		const answer = await w.doors.signIn.inject({
+			url: JWKS,
+			headers: {
+				host: "other.lab.example.net",
+				"x-neo-listener": "app-login",
+			},
+		});
+		expect(answer.statusCode).toBe(421);
+	});
+});
+
+describe("the signed pass", () => {
+	type World = Awaited<ReturnType<typeof world>>;
+	/** As the app at `audience` checks it. */
+	const verify = (w: World, pass: string | undefined, audience: string) =>
+		jwtVerify(pass ?? "", createLocalJWKSet(w.passKeys.published()), {
+			issuer: `https://${LOGIN}`,
+			audience,
+			typ: PASS_TYPE,
+			algorithms: ["ES256"],
+			currentDate: new Date(w.clock.now),
+		});
+
+	test("arrives with the headers, for this app", async () => {
+		const w = await world();
+		const done = await signInTo(w.browser());
+		expect(done.app).toEqual(WHO);
+		const { payload } = await verify(w, done.pass, w.clients.immich);
+		const owner = w.db
+			.select()
+			.from(appPerson)
+			.where(eq(appPerson.kind, "owner"))
+			.get();
+		expect(payload.sub).toBe(owner?.id);
+		expect(payload.email).toBe(done.app?.["remote-email"]);
+		expect(payload.preferred_username).toBe("sam");
+	});
+
+	test("differs per app", async () => {
+		const w = await world();
+		const browser = w.browser();
+		await signInTo(browser);
+		const other = await browser.go(appUrl("/", APP2));
+		await expect(
+			verify(w, other.pass, w.clients.grafana),
+		).resolves.toBeDefined();
+		await expect(verify(w, other.pass, w.clients.immich)).rejects.toMatchObject(
+			{ claim: "aud" },
+		);
+	});
+
+	test("none when the app is not to be told", async () => {
+		const w = await world();
+		w.setPolicy("immich", { tellApp: false });
+		const done = await signInTo(w.browser());
+		expect(done.app).toEqual({});
+		expect(done.pass).toBeUndefined();
+	});
+
+	test("none on an open path without a sign-in, one there for the owner who is signed in", async () => {
+		const w = await world();
+		w.setPolicy("immich", { openPaths: ["/api/*"] });
+		const unknown = await w
+			.browser({ signedIn: false })
+			.request(appUrl("/api/x"));
+		expect(unknown.app).toEqual({});
+		expect(unknown.pass).toBeUndefined();
+		const browser = w.browser();
+		await signInTo(browser);
+		const known = await browser.request(appUrl("/api/x"));
+		await expect(
+			verify(w, known.pass, w.clients.immich),
+		).resolves.toBeDefined();
+	});
+
+	test("none while a direct port holds the identity back", async () => {
+		const w = await world();
+		const browser = w.browser();
+		expect((await signInTo(browser)).pass).toBeDefined();
+		w.addPort("immich");
+		const refused = await browser.request(appUrl());
+		expect(refused.status).toBe(403);
+		expect(refused.pass).toBeUndefined();
+		w.setPolicy("immich", { openPaths: ["/api/*"] });
+		const open = await browser.request(appUrl("/api/x"));
+		expect(open.app).toEqual({});
+		expect(open.pass).toBeUndefined();
+	});
+
+	test("without the vault key the app still opens, with the headers and no pass", async () => {
+		const w = await createWorld(cleanup, { vaultKey: false });
+		const done = await signInTo(w.browser());
+		expect(done.status).toBe(200);
+		expect(done.app).toEqual(WHO);
+		expect(done.pass).toBeUndefined();
+		expect(
+			w.db
+				.select()
+				.from(audit)
+				.all()
+				.map((r) => r.action),
+		).toContain("app-login.pass-missing");
+	});
+
+	test("a line about it that cannot be written does not close the app", async () => {
+		const w = await createWorld(cleanup, { vaultKey: false });
+		const browser = w.browser();
+		await signInTo(browser);
+		// the next request is due a line again, and the database refuses it
+		w.clock.now += 61_000;
+		w.db.$client.exec(
+			"create trigger audit_full before insert on audit begin select raise(abort, 'full'); end",
+		);
+		const got = await browser.request(appUrl());
+		expect(got.status).toBe(200);
+		expect(got.app).toEqual(WHO);
+	});
+
+	test("neod takes its pass nowhere", async () => {
+		const w = await world();
+		const { pass = "" } = await signInTo(w.browser());
+		expect(pass).not.toBe("");
+
+		// as the cookie of the app's host
+		const atApp = w.browser({ signedIn: false });
+		atApp.set(APP, "__Host-neo_svc", pass);
+		const refused = await atApp.request(appUrl());
+		expect(refused.app).toBeUndefined();
+		expect(refused.status).toBe(302);
+
+		// as a session of the panel
+		expect(w.auth.validate(`__Host-neo_session=${pass}`, "lan")).toBeNull();
+		const atPanel = w.browser({ signedIn: false });
+		const confirm = await upTo(atPanel, "/app-login/confirm");
+		atPanel.set(PANEL, "neo_session", pass);
+		atPanel.set(PANEL, "__Host-neo_session", pass);
+		const answer = await atPanel.request(confirm, { site: "same-site" });
+		expect(answer.status).toBe(200);
+		expect(answer.body).toContain("Sign in to neod first");
+		expect(answer.headers.location).toBeUndefined();
+
+		// as an API token
+		expect(
+			createTokenService(w.db, () => w.clock.now).authenticate(pass),
+		).toBeNull();
 	});
 });

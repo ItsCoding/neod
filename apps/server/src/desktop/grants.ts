@@ -11,6 +11,7 @@ import type { Db } from "../db/open.js";
 import { appPerson, session } from "../db/schema.js";
 import {
 	type GrantEntry,
+	type GrantHolder,
 	type GrantKind,
 	type GrantStore,
 	MemoryGrants,
@@ -38,7 +39,7 @@ const SEEN_EVERY_MS = 5 * 60 * 1000;
 const hashOf = (token: string) =>
 	createHash("sha256").update(token).digest("hex");
 
-export type { GrantKind } from "./grant-store.js";
+export type { GrantHolder, GrantKind } from "./grant-store.js";
 
 interface TicketEntry {
 	sessionId: string;
@@ -56,6 +57,10 @@ export interface ServiceGrantsDeps {
 	names: () => GatewayNames | null;
 	/** One indexed lookup (`Auth.isActive`): a revoked, expired or unknown session is not live. */
 	isLive: (sessionId: string) => boolean;
+	/** Whether a guest's sign-in is still good. Without it no grant of a guest is live. */
+	isGuestLive?: (sessionId: string) => boolean;
+	/** Whether the Assistant's leave for an app still runs. Without it no grant of the Assistant is live. */
+	isAssistantLive?: (accessId: string) => boolean;
 	ticketTtlMs?: number;
 	grantMaxMs?: number;
 	/** Where grants are kept between runs; memory only without. */
@@ -65,6 +70,8 @@ export interface ServiceGrantsDeps {
 }
 
 export interface LoginGrantInput {
+	/** Whose sign-in `sessionId` is. */
+	holder: GrantHolder;
 	/** Who signed in (`app_person`). */
 	personId: string;
 	sessionId: string;
@@ -126,7 +133,10 @@ export type CheckResult =
 	| {
 			ok: true;
 			/** Set on a `login` address: who passed, for the rules of that address. */
-			grant?: Pick<GrantEntry, "kind" | "sessionId" | "personId" | "clientId">;
+			grant?: Pick<
+				GrantEntry,
+				"kind" | "holder" | "sessionId" | "personId" | "clientId"
+			>;
 	  }
 	| {
 			ok: false;
@@ -228,6 +238,8 @@ export class ServiceGrants {
 			return { ok: false, reason: "session-ended" };
 		const made = this.make({
 			kind: "desktop",
+			// the desktop is the owner's: a guest never has a grant of this kind
+			holder: "owner",
 			personId: this.ownerPerson(),
 			sessionId: entry.sessionId,
 			sessionEndsAt: entry.sessionEndsAt,
@@ -251,7 +263,7 @@ export class ServiceGrants {
 		if (!route || !host) return { ok: false, reason: "route-gone" };
 		if (!this.opens("login", route.auth))
 			return { ok: false, reason: "route-not-login" };
-		if (!this.d.isLive(input.sessionId))
+		if (!this.live(input.holder, input.sessionId))
 			return { ok: false, reason: "session-ended" };
 		const made = this.make({ kind: "login", host, ...input });
 		return made
@@ -279,9 +291,18 @@ export class ServiceGrants {
 		return row?.network ?? null;
 	}
 
+	/** Whether the sign-in a grant hangs on is still good, each holder asked in its own way. */
+	private live(holder: GrantHolder, sessionId: string): boolean {
+		if (holder === "owner") return this.d.isLive(sessionId);
+		return holder === "guest"
+			? (this.d.isGuestLive?.(sessionId) ?? false)
+			: (this.d.isAssistantLive?.(sessionId) ?? false);
+	}
+
 	/** Null when it cannot be kept. */
 	private make(input: {
 		kind: GrantKind;
+		holder: GrantHolder;
 		sessionId: string;
 		sessionEndsAt: number;
 		routeId: string;
@@ -292,7 +313,7 @@ export class ServiceGrants {
 	}): { grant: string; maxAgeS: number } | null {
 		const now = this.d.clock();
 		this.sweep(now);
-		const mine = this.grants.ofSession(input.sessionId);
+		const mine = this.grants.ofSession(input.holder, input.sessionId);
 		const excess = Math.max(0, mine.length - MAX_GRANTS_PER_SESSION + 1);
 		for (const key of mine.slice(0, excess)) this.grants.delete(key);
 		const { sessionEndsAt, ...kept } = input;
@@ -351,8 +372,8 @@ export class ServiceGrants {
 			this.grants.delete(key);
 			return deny("route-not-neo", 401, true);
 		}
-		if (!this.d.isLive(grant.sessionId)) {
-			this.revokeSession(grant.sessionId);
+		if (!this.live(grant.holder, grant.sessionId)) {
+			this.revokeSession(grant.sessionId, grant.holder);
 			return deny("session-ended", 401, true);
 		}
 		// Not dead for good: back on that network it counts again.
@@ -376,19 +397,26 @@ export class ServiceGrants {
 			return deny("fetch-metadata-unsafe", 403);
 		if (now - grant.lastSeenAt >= SEEN_EVERY_MS) this.grants.seen(key, now);
 		if (route.auth !== "login") return { ok: true };
-		const { kind, sessionId, personId, clientId } = grant;
-		return { ok: true, grant: { kind, sessionId, personId, clientId } };
+		const { kind, holder, sessionId, personId, clientId } = grant;
+		return {
+			ok: true,
+			grant: { kind, holder, sessionId, personId, clientId },
+		};
 	}
 
 	/** Sign out of one app: the grant of this cookie, on its own host only. */
-	revoke(cookie: string, host: string): void {
+	revoke(cookie: string, host: string): GrantHolder | null {
 		const key = hashOf(cookie);
-		if (this.grants.get(key)?.host === host) this.grants.delete(key);
+		const grant = this.grants.get(key);
+		if (!grant || grant.host !== host) return null;
+		this.grants.delete(key);
+		return grant.holder;
 	}
 
 	/** Logout and `neo sessions revoke` call this; `check` would deny anyway (it asks `isLive` on every request). */
-	revokeSession(sessionId: string): void {
-		for (const key of this.grants.ofSession(sessionId)) this.grants.delete(key);
+	revokeSession(sessionId: string, holder: GrantHolder = "owner"): void {
+		for (const key of this.grants.ofSession(holder, sessionId))
+			this.grants.delete(key);
 		for (const [id, t] of this.tickets)
 			if (t.sessionId === sessionId) this.tickets.delete(id);
 	}
@@ -406,7 +434,7 @@ export class ServiceGrants {
 			tickets: [...this.tickets.values()].filter(
 				(t) => t.sessionId === sessionId,
 			).length,
-			grants: this.grants.ofSession(sessionId).length,
+			grants: this.grants.ofSession("owner", sessionId).length,
 		};
 	}
 

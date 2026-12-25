@@ -101,6 +101,12 @@ export const PublicHostname = HostnameSpec.extend({
 	 */
 	orphan: z.boolean().optional(),
 	enabled: z.boolean(),
+	/** Set (to true) for a name behind Cloudflare Access whose app is told who signed in. */
+	tellApp: z.boolean().optional(),
+	/** With `tellApp`: the audience of the passes for this name (`aud`), which the app is set up with. */
+	clientId: z.string().optional(),
+	/** With `tellApp`: why the app is not opened at this name for now. */
+	held: z.enum(["direct-port", "unconfirmed"]).optional(),
 	dns: z.enum(["ok", "missing", "conflict", "pending", "error"]),
 	lastCheck: z
 		.object({
@@ -222,9 +228,16 @@ export const SetLanAccessInput = z.object({
 });
 export type SetLanAccessInput = z.infer<typeof SetLanAccessInput>;
 
+/**
+ * Set to open a public address for anyone beside an address of the same app that asks for sign-in with neod, or to leave
+ * a told app a way without a name (`app-login/public-rules.ts`); the password is asked, as for every other such opening.
+ */
+const Widen = z.boolean().optional();
+
 export const HostnameAddInput = z.object({
 	name: StackName,
 	spec: HostnameSpec,
+	widen: Widen,
 });
 export type HostnameAddInput = z.infer<typeof HostnameAddInput>;
 
@@ -245,6 +258,7 @@ export const MachineHostnameAddInput = HostnameSpec.pick({
 	 * VM). Per save, and audited when it is what let the address through.
 	 */
 	acknowledgeInfrastructure: z.boolean().optional(),
+	widen: Widen,
 });
 export type MachineHostnameAddInput = z.infer<typeof MachineHostnameAddInput>;
 
@@ -263,10 +277,19 @@ export const HostnameUpdateInput = z.object({
 	target: MachineTarget.optional(),
 	/** With `target`: see `MachineHostnameAddInput`. */
 	acknowledgeInfrastructure: z.boolean().optional(),
+	/** A name behind Cloudflare Access only: whether the app is told who signed in. Off asks for the password. */
+	tellApp: z.boolean().optional(),
+	/** With `tellApp`: the owner's word that nothing but neod reaches the app, where neod cannot see that itself. */
+	confirmNoOtherWay: z.boolean().optional(),
+	widen: Widen,
 });
 export type HostnameUpdateInput = z.infer<typeof HostnameUpdateInput>;
 
-export const HostnameRemoveInput = z.object({ id: HostnameId });
+export const HostnameRemoveInput = z.object({
+	id: HostnameId,
+	/** To remove a name that tells the app who signed in (the password is asked). */
+	widen: Widen,
+});
 export type HostnameRemoveInput = z.infer<typeof HostnameRemoveInput>;
 
 export const HostnameTestInput = z.object({ id: HostnameId });
@@ -277,5 +300,7 @@ export const HostnameTestResult = z.object({
 	status: z.number().int().nullable(),
 	ms: z.number().int().nullable(),
 	error: z.string().nullable(),
+	/** Set (to true) when the answer sends the visitor to Cloudflare's sign-in. */
+	accessSignIn: z.boolean().optional(),
 });
 export type HostnameTestResult = z.infer<typeof HostnameTestResult>;

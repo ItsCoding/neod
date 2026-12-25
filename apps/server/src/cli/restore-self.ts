@@ -660,7 +660,7 @@ export async function restoreSelf(
 			io.out(`What was replaced is kept in ${result.keptAside}`);
 		if (result.ok)
 			io.out(
-				"Everybody is signed out; each browser is approved again (the power button, or sudo neo device approve). All API tokens are ended: connect Claude Code and the iPhone upload again.",
+				"Everybody is signed out; each browser is approved again (the power button, or sudo neo device approve with the code the page shows). All API tokens are ended: connect Claude Code and the iPhone upload again.",
 			);
 		if (result.ok && result.healthy) {
 			io.out(

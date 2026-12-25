@@ -19,6 +19,7 @@ import {
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { PRESET, writePolicy } from "../access/policy.js";
+import { directPorts } from "../app-login/ports.js";
 import { writeAudit } from "../auth/audit.js";
 import { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
@@ -33,6 +34,7 @@ import {
 	opId,
 	type StackHarness,
 	stackHarness,
+	waitFor,
 } from "../stacks/test-support.js";
 import { checkoutIcons, fetchCoolify } from "./fetch.js";
 import { CHOWN_SAME_FOLDER } from "./new-folders.js";
@@ -57,14 +59,21 @@ let backups: {
 	/** A folder the check of the backups refuses. */
 	refuse: string | null;
 };
+let features: string[];
+/** Whether the gateway serves a valid certificate. */
+let certificate: boolean;
 
 beforeEach(async () => {
 	h = stackHarness({ kinds: [catalogFolderJob as JobImpl<unknown>] });
 	srv = join(h.dirs.base, "srv");
 	mkdirSync(srv);
 	backups = { enabled: [], binds: [], checked: [], refuse: null };
+	features = ["docker", "gateway"];
+	certificate = false;
 	fake = await startFakeCloudflare({ zones: [BASE], tokens: { [TOKEN]: {} } });
 	gateway = new Gateway({
+		// the sign-in host is there; whether an app is given its sign-in is the feature's and the certificate's say
+		appLoginSocket: "/run/neo/app-login.sock",
 		db: h.db,
 		clock: () => h.now.value,
 		caddy: createMockCaddy(),
@@ -76,7 +85,14 @@ beforeEach(async () => {
 		tokenFile: join(h.dirs.base, "caddy", "cf-dns-token"),
 		cloudflare: { api: fake.api },
 		debounceMs: 1,
-		probe: async () => null,
+		probe: async () =>
+			certificate
+				? {
+						issuer: "Test CA",
+						notAfter: h.now.value + 90 * 86_400_000,
+						sans: [`*.lab.${BASE}`],
+					}
+				: null,
 	});
 	await gateway.configure({ names: { base: BASE, sub: "lab" }, token: TOKEN });
 	publishing = new Publishing({
@@ -192,6 +208,7 @@ function context(over: Record<string, unknown> = {}): Context {
 			clock: () => h.now.value,
 			host: h.host,
 			auth: { isActive: () => true, anyLive: () => true },
+			config: { features },
 			catalog: { localRoot: srv },
 			stacks: { lanIp: "192.168.1.50" },
 		},
@@ -465,6 +482,188 @@ describe("catalog.install", () => {
 			input({ addresses: [home, pub, direct] }),
 		);
 		expect((await deployed(again.jobId))?.state).toBe("succeeded");
+	});
+
+	const names = () => rows().names.map((n) => `${n.label} ${n.auth}`);
+	const installed = async (addresses: AddressInput[]) => {
+		const result = await caller().catalog.install(input({ addresses }));
+		expect((await deployed(result.jobId))?.state).toBe("succeeded");
+		return result;
+	};
+
+	test("a new app asks for sign-in with neod when that is offered", async () => {
+		features.push("app-login");
+		certificate = true;
+		await installed([home]);
+		expect(names()).toEqual(["gallery login"]);
+		await waitFor(
+			() =>
+				gateway
+					.routes()
+					.some((r) => r.label === "gallery" && r.auth === "login"),
+			"the route with sign-in",
+			20_000,
+		);
+	});
+
+	test.each([
+		["without the feature", false, true],
+		["without a certificate", true, false],
+	])(
+		"%s it opens in the desktop only, as before",
+		async (_what, on, served) => {
+			if (on) features.push("app-login");
+			certificate = served;
+			await installed([home]);
+			expect(names()).toEqual(["gallery neo"]);
+		},
+	);
+
+	test("an address without sign-in stays without it", async () => {
+		features.push("app-login");
+		certificate = true;
+		await installed([{ ...home, signIn: false }]);
+		expect(names()).toEqual(["gallery none"]);
+	});
+
+	const openName: AddressInput = {
+		...home,
+		label: "open-gallery",
+		signIn: false,
+	};
+	const anyone: AddressInput = { ...pub, access: "anyone", emails: [] };
+	const tail = " and lets visitors in without it. Install without it.";
+	const later = " It can be added later in the stack's Publishing tab";
+	/** What stands beside the sign-in, and the words the install is refused with. */
+	const BESIDE: [string, AddressInput, string][] = [
+		[
+			"a direct port",
+			direct,
+			`The direct port 3300 stands beside the sign-in with neod${tail}${later}, with your password.`,
+		],
+		[
+			"a home name without sign-in",
+			openName,
+			`The address open-gallery.lab.${BASE} stands beside the sign-in with neod${tail}${later}, with your password.`,
+		],
+		[
+			"a public address for anyone",
+			anyone,
+			`The public address photos.${BASE} stands beside the sign-in with neod${tail}${later}.`,
+		],
+	];
+	const ORDERS = BESIDE.flatMap(([what, other, message]) => [
+		[`${what}, after the sign-in`, [home, other], message] as const,
+		[`${what}, before the sign-in`, [other, home], message] as const,
+	]);
+	/** An install that would leave something of every kind behind: a stack, a folder, names, a port. */
+	const asked = (addresses: AddressInput[]) =>
+		input({
+			addresses,
+			folders: [
+				{ id: "gallery:/usr/src/photos", path: join(srv, "data/gallery") },
+			],
+			acknowledge: ["bind_outside_roots"],
+		});
+	const nothingLeft = () => {
+		expect(rows()).toEqual(NOTHING);
+		expect(existsSync(join(srv, "data"))).toBe(false);
+		expect(
+			auditRows().filter((a) => !a.action.startsWith("cloudflare")),
+		).toEqual([]);
+		expect([...fake.records.values()].flat()).toEqual(
+			expect.not.arrayContaining([
+				expect.objectContaining({ name: `photos.${BASE}` }),
+			]),
+		);
+	};
+
+	test.each(ORDERS)(
+		"%s: refused before anything is made",
+		async (_what, addresses, message) => {
+			features.push("app-login");
+			certificate = true;
+			await expect(
+				caller().catalog.install(asked([...addresses])),
+			).rejects.toMatchObject({ code: "BAD_REQUEST", message });
+			nothingLeft();
+		},
+	);
+
+	test.each(ORDERS)(
+		"%s: neither a token nor the Assistant installs it",
+		async (_what, addresses) => {
+			features.push("app-login");
+			certificate = true;
+			for (const over of [
+				{ apiToken: { id: "t1" } },
+				{ session: { id: "s1", ownerId: "owner", tokenId: "t1" } },
+				{ assistant: { run: "r1" } },
+			])
+				await expect(
+					caller(context(over)).catalog.install(asked([...addresses])),
+				).rejects.toMatchObject({ code: "FORBIDDEN" });
+			nothingLeft();
+		},
+	);
+
+	test("beside the sign-in of one service, a port of another is refused too, and later asks no password", async () => {
+		features.push("app-login");
+		certificate = true;
+		await expect(
+			caller().catalog.install(
+				asked([home, { ...direct, service: "db", port: 5432 }]),
+			),
+		).rejects.toMatchObject({
+			code: "BAD_REQUEST",
+			message: `The direct port 3300 stands beside the sign-in with neod${tail}${later}.`,
+		});
+		nothingLeft();
+	});
+
+	test("a public address for named people has a sign-in of its own and goes in beside", async () => {
+		features.push("app-login");
+		certificate = true;
+		await installed([home, pub]);
+		expect(names()).toEqual(["gallery login"]);
+		expect(rows().hostnames).toHaveLength(1);
+	});
+
+	test.each([
+		["the feature off", false],
+		["no certificate", true],
+	])(
+		"with %s there is no sign-in of neod to stand beside: all goes in",
+		async (_what, on) => {
+			if (on) features.push("app-login");
+			await installed([home, openName, direct]);
+			expect(names().sort()).toEqual(["gallery neo", "open-gallery none"]);
+			expect(h.service.store.byName("gallery")?.direct).toMatchObject({
+				hostPort: 3300,
+			});
+		},
+	);
+
+	test("a port the app's own file publishes is not open beside the sign-in", async () => {
+		features.push("app-login");
+		certificate = true;
+		const result = await caller().catalog.install(
+			input({
+				key: "coolify.web-server",
+				name: "web",
+				values: {},
+				addresses: [{ ...home, label: "web", service: "web", port: 80 }],
+			}),
+		);
+		expect((await deployed(result.jobId))?.state).toBe("succeeded");
+		const row = h.service.store.byName("web");
+		expect(await h.service.composeText(row as never)).toContain("8022:22");
+		expect(names()).toEqual(["web login"]);
+		// neod's override file takes every port of the app's own file away
+		expect(directPorts(h.db, { kind: "stack", id: row?.id ?? "" })).toEqual({
+			seen: true,
+			ports: [],
+		});
 	});
 
 	test("a risk that is not confirmed leaves no stack", async () => {

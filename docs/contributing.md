@@ -73,6 +73,13 @@ A new contributor's first pull request may also wait for approval before any wor
 
 Failed real-host and e2e runs upload their logs as artifacts (`real-host-logs-*`, `e2e-results-*`); they are kept for 7 days.
 
+## The OpenID conformance suite
+
+`.github/workflows/conformance.yml` runs the OpenID Foundation's suite against the public sign-in. It starts by hand only
+(`gh workflow run conformance.yml --ref <branch>`): run it after a change to the sign-in or to one of its libraries. It is not
+a required check and not a certification. What is under test, what is expected to fail and what to do when a sign-in library is
+updated: `tests/conformance/README.md`.
+
 ## The pre-push hook
 
 `scripts/hooks/pre-push` refuses a push whose new commits match a personal pattern (your login name, your domain, host

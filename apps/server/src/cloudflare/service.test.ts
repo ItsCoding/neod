@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { GatewayRoute } from "@neo/shared";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -7,7 +8,15 @@ import {
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { publicHostname, sealedSecret, setting } from "../db/schema.js";
+import {
+	appAccess,
+	appPerson,
+	publicHostname,
+	sealedSecret,
+	setting,
+	stack,
+	stackExposure,
+} from "../db/schema.js";
 import { SecretStore } from "../secrets/store.js";
 import {
 	CloudflareService,
@@ -455,6 +464,48 @@ describe("public hostnames", () => {
 		]);
 	});
 
+	test("a sign-in switched on while a change waits is looked at before anything is written", async () => {
+		db.insert(stack)
+			.values({
+				id: "stack000001a",
+				name: "blog",
+				sourceKind: "inline",
+				source: {},
+				tags: [],
+				autoDeploy: {},
+				restartPolicy: "unless-stopped",
+				hooks: [],
+				limits: {},
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		const view = await svc.addHostname("blog", spec("blog"));
+		svc.stop();
+		svc = build({
+			// the change asks Docker for the stack's services; meanwhile the owner asks for sign-in at home
+			services: async () => {
+				db.insert(stackExposure)
+					.values({
+						id: "home",
+						stackId: "stack000001a",
+						label: "home",
+						service: "api",
+						port: 8080,
+						access: { kind: "any" },
+						auth: "login",
+						updatedAt: 1,
+					})
+					.run();
+				return ["web", "api"];
+			},
+		});
+		await expect(
+			svc.updateHostname({ id: view.id, service: "api" }),
+		).rejects.toThrow(/asks for sign-in with neod/);
+		expect(db.select().from(publicHostname).get()?.service).toBe("web");
+	});
+
 	test("adding and disabling a hostname hands the new tunnel input to Caddy", async () => {
 		const before = refreshed;
 		const view = await svc.addHostname("blog", spec("blog"));
@@ -477,7 +528,10 @@ describe("public hostnames", () => {
 			spec("blog", { mode: "access", emails: ["a@example.test"] }),
 		);
 		expect(fake.apps.size).toBe(1);
-		await svc.updateHostname({ id: view.id, access: { mode: "public" } });
+		await svc.updateHostname(
+			{ id: view.id, access: { mode: "public" } },
+			{ allow: () => {} },
+		);
 		expect(fake.apps.size).toBe(0);
 		await svc.updateHostname({
 			id: view.id,
@@ -536,6 +590,82 @@ describe("public hostnames", () => {
 			`neo-hooks.${BASE}`,
 			undefined,
 		]);
+	});
+
+	describe("the public name of the sign-in", () => {
+		test("publishing makes one public name without Access", async () => {
+			expect(svc.signInHostname()).toBeNull();
+			expect(await svc.publishSignIn("signin")).toBe(`signin.${BASE}`);
+			expect(svc.signInHostname()).toBe(`signin.${BASE}`);
+			// a name that works is not a stuck one; one without a good record is
+			expect(svc.signInBroken()).toBeNull();
+			db.update(publicHostname).set({ dnsState: "conflict" }).run();
+			expect(svc.signInHostname()).toBeNull();
+			expect(svc.signInBroken()).toBe(`signin.${BASE}`);
+			db.update(publicHostname).set({ dnsState: "ok" }).run();
+			expect(fake.apps.size).toBe(0);
+			expect(tunnelOf()?.ingress.map((e) => e.hostname)).toContain(
+				`signin.${BASE}`,
+			);
+			expect(db.select().from(publicHostname).all()[0]).toMatchObject({
+				kind: "signin",
+				hostname: `signin.${BASE}`,
+				access: { mode: "public" },
+				accessAppId: null,
+				dnsState: "ok",
+			});
+			expect(audit.some((a) => a.includes("add signin"))).toBe(true);
+			// not a name of a stack, and there is one only
+			expect(svc.list()).toEqual([]);
+			await expect(svc.publishSignIn("other")).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			expect(db.select().from(publicHostname).all()).toHaveLength(1);
+		});
+
+		test("a taken or foreign name leaves nothing behind", async () => {
+			await svc.addHostname("blog", spec("blog"));
+			await expect(svc.publishSignIn("blog")).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			fake.records.set(fake.zones.get(BASE) as string, [
+				{
+					id: "ab".repeat(8),
+					type: "A",
+					name: `foreign.${BASE}`,
+					content: "192.0.2.1",
+				},
+			]);
+			await expect(svc.publishSignIn("foreign")).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			await expect(svc.publishSignIn("Bad.Name")).rejects.toMatchObject({
+				code: "INVALID",
+			});
+			expect(
+				db
+					.select()
+					.from(publicHostname)
+					.all()
+					.map((r) => r.kind),
+			).toEqual(["stack"]);
+			expect(svc.signInHostname()).toBeNull();
+		});
+
+		test("unpublishing takes the tunnel entry and the record, and Drop's name stays", async () => {
+			await svc.publishDrop("drop");
+			await svc.publishSignIn("signin");
+			await svc.unpublishSignIn();
+			expect(svc.signInHostname()).toBeNull();
+			expect(svc.dropHostname()).toBe(`drop.${BASE}`);
+			expect(tunnelOf()?.ingress.map((e) => e.hostname)).not.toContain(
+				`signin.${BASE}`,
+			);
+			const records = fake.records.get(fake.zones.get(BASE) as string) ?? [];
+			expect(records.map((r) => r.name)).not.toContain(`signin.${BASE}`);
+			// nothing happens when there is none
+			await svc.unpublishSignIn();
+		});
 	});
 
 	describe("neod Drop's public hostname", () => {
@@ -660,6 +790,26 @@ describe("public hostnames", () => {
 		});
 		expect(await svc.test(view.id)).toMatchObject({ ok: false, status: null });
 	});
+
+	test.each([
+		["https://team.cloudflareaccess.com/cdn-cgi/access/login/x", true],
+		["https://team.cloudflareaccess.com.example.com/login", false],
+		["http://team.cloudflareaccess.com/cdn-cgi/access/login/x", false],
+		["/login", false],
+	])(
+		"test() says whether the answer %s sends the visitor to Cloudflare's sign-in",
+		async (location, signIn) => {
+			const view = await svc.addHostname("blog", spec("blog"));
+			svc = build({
+				fetch: (async () =>
+					new Response(null, {
+						status: 302,
+						headers: { location },
+					})) as typeof fetch,
+			});
+			expect((await svc.test(view.id)).accessSignIn === true).toBe(signIn);
+		},
+	);
 });
 
 describe("public names of machines", () => {
@@ -924,6 +1074,82 @@ describe("public names of machines", () => {
 			svc.updateHostname({ id: added.id, port: 9000 }),
 		).rejects.toMatchObject({ code: "INVALID" });
 		expect(svc.list()[0]?.target).toEqual(added.target);
+	});
+
+	test("a told name's target is not saved where a guest has an address that tells nothing", async () => {
+		const guest = "a".repeat(32);
+		const nas = {
+			id: "nasroute",
+			owner: { kind: "app", id: "nasappnasapp" },
+			label: "nas",
+			upstream: {
+				host: "192.168.122.77",
+				port: 8123,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+			auth: "login",
+		} as unknown as GatewayRoute;
+		svc.stop();
+		svc = build({
+			gateway: {
+				names: () => ({ base: BASE, sub: "lab" }),
+				routes: () => [nas],
+			},
+			machines: {
+				byName: (name) => known.find((m) => m.name === name),
+				byId: (id) => known.find((m) => m.id === id),
+				assertUpstream,
+				loaded: () => loaded,
+			},
+		});
+		await ready();
+		db.insert(appPerson)
+			.values({
+				id: guest,
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		db.insert(appAccess)
+			.values({
+				personId: guest,
+				ownerKind: "app",
+				ownerRef: "nasappnasapp",
+				ownerSlot: "",
+				createdAt: 1,
+			})
+			.run();
+		const added = await svc.addMachineHostname(
+			"ha",
+			machineSpec("told", { mode: "access", emails: ["sam@example.com"] }),
+		);
+		await svc.updateHostname({
+			id: added.id,
+			tellApp: true,
+			confirmNoOtherWay: true,
+		});
+		const save = () =>
+			svc.updateHostname(
+				{
+					id: added.id,
+					target: { port: 8123, scheme: "http", tlsInsecure: false },
+				},
+				{ allow: () => {} },
+			);
+		await save();
+		machineIp = "192.168.122.77";
+		await expect(save()).rejects.toThrow(
+			/At nas neod tells the app no name, and a guest has that address/,
+		);
+		expect(db.select().from(publicHostname).get()?.machineHost).toBe(
+			"192.168.122.41",
+		);
 	});
 
 	test("the acknowledgement that let the router / a nameserver address through is audited per save, add and update alike", async () => {
@@ -1496,11 +1722,10 @@ describe("public names of machines", () => {
 		const off = await svc.updateHostname({ id: view.id, enabled: false });
 		expect(off).toMatchObject({ enabled: false, machine: "ha", stack: null });
 		expect(tunnelOf()?.ingress).toEqual([{ service: "http_status:404" }]);
-		const open = await svc.updateHostname({
-			id: view.id,
-			enabled: true,
-			access: { mode: "public" },
-		});
+		const open = await svc.updateHostname(
+			{ id: view.id, enabled: true, access: { mode: "public" } },
+			{ allow: () => {} },
+		);
 		expect(open.access).toEqual({ mode: "public" });
 		expect(fake.apps.size).toBe(0);
 		const back = await svc.updateHostname({

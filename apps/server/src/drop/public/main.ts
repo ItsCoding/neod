@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { listenOn, listenTargetOf } from "../../listen-fd.js";
 import { SocketApi } from "./api-client.js";
-import { listenOn, listenTargetOf } from "./listen.js";
 import { createPublicServer } from "./server.js";
 
 // The entry of neo-drop-public.service (a systemd unit with DynamicUser, no state and no secret of its own). It listens on the one
@@ -32,7 +32,7 @@ const env = z
 const REFRESH_MS = 60_000;
 const RETRY_MS = 3_000;
 
-const target = listenTargetOf(env, process.pid);
+const target = listenTargetOf(env, process.pid, "NEO_DROP_PUBLIC_PORT");
 const api = new SocketApi(env.NEO_DROP_API_SOCKET);
 let hostname: string | null =
 	env.NEO_DROP_HOSTNAME?.trim().toLowerCase() || null;

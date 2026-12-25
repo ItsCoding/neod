@@ -18,7 +18,8 @@ import type { SlotView } from "./watch";
 /** A chat the server has not titled yet (the title is made from its first message); not "New chat", the name of the button above the list. */
 const nameOf = (chat: AssistantChat) => chat.title.trim() || "Untitled chat";
 
-export type PaneName = "memory" | "rules" | "settings";
+/** `apps` ("Access to apps") is opened from the settings pane, not from the rail. */
+export type PaneName = "memory" | "rules" | "settings" | "apps";
 
 const PANES: { name: PaneName; label: string }[] = [
 	{ name: "memory", label: "Memory" },

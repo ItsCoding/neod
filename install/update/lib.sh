@@ -266,6 +266,21 @@ update_keep_build() {
 	update_say "kept the signed build of $version in $dir"
 }
 
+# update_note_signed_out <run id>: rollback.sh leaves word that an undo signed everybody out, for whoever writes the status.
+update_note_signed_out() {
+	(
+		umask 022
+		printf '%s\n' "$1" >"$NEO_UPDATE_ROOT/signed-out"
+	) 2>/dev/null || true
+}
+
+# update_signed_out_text <run id>: the sentence a status of an undo ends with when it signed everybody out; else nothing.
+update_signed_out_text() {
+	local note="$NEO_UPDATE_ROOT/signed-out"
+	update_root_owned "$note" f && [ "$(head -c 17 "$note" 2>/dev/null | tr -d '\n')" = "$1" ] || return 0
+	printf '%s' ". Everybody was signed out: approve each browser again; API tokens and guests are off"
+}
+
 # update_undo <run id> <from release> <with-db|no-db> <reason> <version> [--boot]: the one automatic undo of an update that did not
 # stay up: rollback.sh --auto, then the run's status says `rolled-back` (or `failed`, naming the command for the owner when going
 # back failed too). Never runs twice, never loops. Returns 0 when the old release is back.
@@ -286,15 +301,18 @@ update_undo() {
 	# an older release on the newer database would not start where the two differ
 	[ "$mode" != with-db ] || again="$again --with-db"
 	bash "$here/rollback.sh" "$run_id" "$from" "$mode" "$flag" || rc=$?
+	local signed
+	signed="$(update_signed_out_text "$run_id")"
 	if [ "$rc" -eq 0 ]; then
 		UPDATE_REASON="$reason"
-		update_status "$run_id" update rolled-back - "$version" "The update was undone and $from is running again"
+		update_status "$run_id" update rolled-back - "$version" "The update was undone and $from is running again$signed"
 		rm -f "$marker"
 		return 0
 	fi
 	UPDATE_REASON="$reason; going back failed: run '$again'"
 	if [ "$rc" -eq 6 ]; then
-		update_status "$run_id" update failed - "$version" "The update failed, and going back could not switch the release: $version still runs, on the database from before the update. Run: $again"
+		# the long sentence has no room beside this one (a status message is cut at 280 characters)
+		update_status "$run_id" update failed - "$version" "The update failed, and going back could not switch the release: $version still runs, on the database from before the update. Run: $again${signed:+. All are signed out}"
 	else
 		update_status "$run_id" update failed - "$version" "The update failed and going back also failed"
 	fi

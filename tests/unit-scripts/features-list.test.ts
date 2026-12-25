@@ -37,7 +37,7 @@ const ASSISTANT = ["assistant"];
 const SERVERS = ["terminal.servers"];
 
 // Features the owner switches on by hand (NEO_FEATURES in /etc/neo/neo.env): in no default list of the installer, new or old.
-const OPT_IN = ["vscode", "app-login"];
+const OPT_IN = ["vscode", "app-login", "app-login.provider"];
 
 describe("the default feature list of the installer", () => {
 	const all = listOf("NEO_ALL_FEATURES");

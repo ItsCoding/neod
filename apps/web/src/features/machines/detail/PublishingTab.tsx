@@ -7,6 +7,8 @@ import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { PublicSignInCard } from "@/features/app-access/PublicSignIn";
+import { useWidening } from "@/features/app-access/widening";
 import { HostnameDialog } from "@/features/docker/HostnameDialog";
 import {
 	type HostnameApi,
@@ -25,13 +27,22 @@ import { useMachineHostnames } from "@/features/machines/queries";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 
-const machineHostnameApi: HostnameApi = {
-	test: (id) => trpcClient.machines.hostnames.test.mutate({ id }),
-	setEnabled: (id, enabled) =>
-		trpcClient.machines.hostnames.update.mutate({ id, enabled }),
-	remove: (id) => trpcClient.machines.hostnames.remove.mutate({ id }),
-	takeOver: (id) => trpcClient.machines.hostnames.takeOver.mutate({ id }),
-};
+/** The list's calls on a machine's public names. Switching one off and removing it can open an app beside its sign-in. */
+function useMachineHostnameApi(): HostnameApi {
+	const widening = useWidening();
+	return {
+		test: (id) => trpcClient.machines.hostnames.test.mutate({ id }),
+		setEnabled: (id, enabled) =>
+			widening((extra) =>
+				trpcClient.machines.hostnames.update.mutate({ id, enabled, ...extra }),
+			),
+		remove: (id) =>
+			widening((extra) =>
+				trpcClient.machines.hostnames.remove.mutate({ id, ...extra }),
+			),
+		takeOver: (id) => trpcClient.machines.hostnames.takeOver.mutate({ id }),
+	};
+}
 
 /** The internal address: the machine's web addresses on the gateway (`WebAddressBlock`, moved here from the Hardware tab). */
 function InternalCard({ m }: { m: MachineDetail }) {
@@ -107,6 +118,7 @@ function PublicCard({ m }: { m: MachineDetail }) {
 	const queryClient = useQueryClient();
 	const features = useDockerFeatures();
 	const status = useTunnelStatus(features.tunnel);
+	const hostnameApi = useMachineHostnameApi();
 	const addresses = useQuery({
 		queryKey: webAddressKey(m.name),
 		queryFn: () => trpcClient.machines.webAddress.get.query({ name: m.name }),
@@ -191,7 +203,7 @@ function PublicCard({ m }: { m: MachineDetail }) {
 			) : (
 				<HostnameList
 					hostnames={hostnames}
-					api={machineHostnameApi}
+					api={hostnameApi}
 					refresh={refresh}
 					onEdit={setEditing}
 					notServed={(h) => notServedReason(m, h.target)}
@@ -200,6 +212,11 @@ function PublicCard({ m }: { m: MachineDetail }) {
 					ownerKeeps="The machine keeps running."
 				/>
 			)}
+			<PublicSignInCard
+				kind="machine"
+				hostnames={hostnames}
+				refresh={refresh}
+			/>
 			{adding ? (
 				<HostnameDialog
 					open

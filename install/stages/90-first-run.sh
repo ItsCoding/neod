@@ -51,3 +51,5 @@ fi
 # neo Drop's two services (stage 74) start once neo answers: the file process needs the links neo makes when it starts. Without
 # waiting; a service that is already running stays as it is (neo's restart restarts the ones that are PartOf it).
 systemctl start --no-block neo-drop-files.service neo-drop-public.socket neo-drop-public.service
+# the sign-in's socket only: its service is started by a connection, and there is none before a name is published
+systemctl start --no-block neo-signin-public.socket

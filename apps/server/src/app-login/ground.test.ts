@@ -124,6 +124,39 @@ describe("featuresWithAppLogin", () => {
 	});
 });
 
+describe("sign-in for apps from outside", () => {
+	test("stays on with app-login", () => {
+		const list = ["gateway", "app-login", "app-login.provider"] as const;
+		expect(featuresWithAppLogin(db(), [...list])).toEqual({
+			features: list,
+			warning: null,
+		});
+	});
+
+	test("without app-login it is off and says why", () => {
+		const result = featuresWithAppLogin(db(), [
+			"gateway",
+			"app-login.provider",
+		]);
+		expect(result.features).toEqual(["gateway"]);
+		expect(result.warning).toContain("app-login.provider");
+		expect(result.warning).toContain("needs app-login");
+	});
+
+	test("goes with app-login when that stays off for its name", () => {
+		const d = db();
+		route(d, "login");
+		const result = featuresWithAppLogin(d, [
+			"gateway",
+			"app-login",
+			"app-login.provider",
+		]);
+		expect(result.features).toEqual(["gateway"]);
+		expect(result.warning).toContain("already used");
+		expect(result.warning).toContain("app-login.provider");
+	});
+});
+
 describe("nameOwnerPerson", () => {
 	const owner = (d: ReturnType<typeof db>) =>
 		d.select().from(appPerson).where(eq(appPerson.kind, "owner")).get();

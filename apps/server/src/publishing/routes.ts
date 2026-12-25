@@ -222,11 +222,20 @@ export class StackRoutes {
 	 * its slot, and the other rows are synced all the same. The caller decides on the slot it is changing and reports the
 	 * rest (they go to `onError` here, except the slot in `own`, which the caller reports as its own error).
 	 */
-	async sync(stackId: string, own?: string): Promise<SyncReport> {
+	async sync(
+		stackId: string,
+		own?: string,
+		/** What the name of `own` was, where its route was taken away and is put again. */
+		stored?: RouteAuth,
+	): Promise<SyncReport> {
 		const failed = new Map<string, unknown>();
 		let result: SyncResult;
 		try {
-			result = await this.syncRows(stackId, failed);
+			result = await this.syncRows(
+				stackId,
+				failed,
+				own !== undefined && stored ? { slot: own, stored } : null,
+			);
 		} catch (error) {
 			// not a row's trouble (the gateway status, the bulk removal): kept as the stack's problem, the caller decides
 			this.refused.set(stackId, [
@@ -249,6 +258,7 @@ export class StackRoutes {
 	private async syncRows(
 		stackId: string,
 		failed: Map<string, unknown>,
+		moved: { slot: string; stored: RouteAuth } | null,
 	): Promise<SyncResult> {
 		const gateway = this.d.gateway;
 		if (!gateway) return "pending";
@@ -274,7 +284,11 @@ export class StackRoutes {
 		if (!status.configured) return "pending";
 		for (const { slot, ...route } of wanted) {
 			try {
-				await gateway.putRoute({ owner: ownerOf(stackId, slot), ...route });
+				await gateway.putRoute({
+					owner: ownerOf(stackId, slot),
+					...route,
+					...(moved?.slot === slot ? { stored: moved.stored } : {}),
+				});
 			} catch (error) {
 				failed.set(slot, error);
 			}

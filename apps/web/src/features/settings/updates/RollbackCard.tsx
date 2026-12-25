@@ -97,6 +97,9 @@ export function RollbackCard({
 					<>
 						neod stops, points back at {rollback.version}
 						{restore ? ", restores the database copy" : ""} and starts again.
+						{restore
+							? " Everybody is signed out, API tokens end and guests are switched off; each browser has to be approved again on the server."
+							: ""}{" "}
 						This page reconnects. Machines, containers and terminal sessions
 						keep running. Type the version to confirm.
 					</>

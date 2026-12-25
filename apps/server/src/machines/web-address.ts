@@ -19,6 +19,7 @@ import {
 } from "@neo/shared";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
+import type { AllowOpening } from "../gateway/routes.js";
 import { type GatewayService, onNotLive } from "../gateway/service.js";
 
 export interface WebAddressOptions {
@@ -339,10 +340,15 @@ export class WebAddressService {
 	}
 
 	/** Removes one web address of the machine; its other addresses and its public names stay. */
-	async remove(input: WebAddressRemoveInput, who: Who): Promise<void> {
+	async remove(
+		input: WebAddressRemoveInput,
+		who: Who,
+		/** The owner's password step: an address with the sign-in is not removed without it. */
+		allow?: AllowOpening,
+	): Promise<void> {
 		const machine = this.#machine(input.name);
 		const route = this.#routeOf(machine, input.slot);
-		await this.#o.gateway.removeRoute(route.owner);
+		await this.#o.gateway.removeRoute(route.owner, allow);
 		writeAudit(this.#o.db, this.#o.clock(), {
 			actor: who.actor,
 			action: `machine.webaddress.remove ${route.label} slot ${input.slot}`,

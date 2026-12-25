@@ -4,6 +4,7 @@ import { knownDevice, login, signIn } from "../../test/signin.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { audit as auditTable, owner, session } from "../db/schema.js";
+import { COMMON_PASSWORDS } from "./common-passwords.js";
 import { hashPassword } from "./password.js";
 import { createAuth, SESSION_COOKIE } from "./sessions.js";
 import { issueSetupToken } from "./setup-token.js";
@@ -100,6 +101,17 @@ describe("setup token", () => {
 		expect((await codeOf(auth.setupWithToken(token, "short"))).code).toBe(
 			"INVALID",
 		);
+		await auth.setupWithToken(token, PASSWORD);
+	});
+
+	test("a common password is refused at setup and the token stays good", async () => {
+		const { db, clock, auth } = setup();
+		const token = issueSetupToken(db, clock.t);
+		const [common = ""] = COMMON_PASSWORDS;
+		const refused = await codeOf(auth.setupWithToken(token, common));
+		expect(refused.code).toBe("INVALID");
+		expect(refused.message).toMatch(/common/);
+		expect(refused.message).not.toContain(common);
 		await auth.setupWithToken(token, PASSWORD);
 	});
 

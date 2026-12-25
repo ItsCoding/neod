@@ -1,5 +1,6 @@
 import { GatewayNames, type GatewayRoute, type RouteAuth } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { COPIED_HEADERS } from "../app-login/identity.js";
 import { buildCaddyConfig, type CaddyInput } from "./caddy-config.js";
 import {
 	assertNoPlaceholders,
@@ -91,6 +92,39 @@ const appProxy = (host: string) =>
 describe("a login address", () => {
 	const host = "immich.lab.example.net";
 
+	// Caddy's `reverse_proxy` takes off a request whatever its `Connection` header lists, also what was set on it just before
+	test("leaves none of the names neod writes listed in the visitor's Connection header", () => {
+		const rules = (name: string) =>
+			(routeFor(name).handle as Json[]).flatMap(
+				(h) => (h.request?.replace?.Connection ?? []) as Json[],
+			);
+		/** Go's `ReplaceAllString`; its leading `(?i)` is the flag `i` here. */
+		const after = (value: string) =>
+			rules(host).reduce(
+				(v, r) =>
+					v.replace(
+						new RegExp(r.search_regexp.replace("(?i)", ""), "gi"),
+						r.replace,
+					),
+				value,
+			);
+		/** What Caddy makes of the value: the entries, trimmed, the empty ones skipped. */
+		const listed = (value: string) =>
+			after(value)
+				.split(",")
+				.map((v) => v.trim())
+				.filter((v) => v !== "");
+		expect(listed(COPIED_HEADERS.join(", "))).toEqual([]);
+		expect(listed("keep-alive, remote-GROUPS,x-neo-jwt-assertion")).toEqual([
+			"keep-alive",
+		]);
+		expect(listed("Upgrade")).toEqual(["Upgrade"]);
+		// nothing is left that becomes such a name once its middle is taken out
+		expect(listed("Remote-Remote-UserUser, X-Other")).toEqual(["X-Other"]);
+		// only where neod writes names onto the request
+		expect(rules("grafana.lab.example.net")).toEqual([]);
+	});
+
 	test("sends neod's own paths to neod, the desktop's and those of the sign-in", () => {
 		expect((appRoutes(host)[0] as Json).match).toEqual([
 			{ path: ["/.well-known/neo-desktop/*", "/.well-known/neo-login/*"] },
@@ -122,6 +156,7 @@ describe("a login address", () => {
 			"Remote-Email",
 			"Remote-Name",
 			"Remote-Groups",
+			"X-Neo-Jwt-Assertion",
 		]);
 		for (const copy of copies) {
 			const name = Object.keys(copy.handle[0].request.set)[0] as string;
@@ -195,6 +230,56 @@ describe("a login address", () => {
 			"X-Neo-Uri"
 		] = ["{http.request.uri}"];
 		expect(() => assertNoPlaceholders(uri, allowed)).toThrow();
+	});
+});
+
+describe("a login address whose app is down", () => {
+	const errors = (config?: Json) =>
+		servers(config).internal.errors.routes as Json[];
+	const ofHost = (host: string) =>
+		errors().filter((r) => r.match?.[0]?.host?.includes(host));
+
+	test("answers with a page of its own, also when it is neod that is down", () => {
+		const own = ofHost("immich.lab.example.net");
+		expect(own).toHaveLength(2);
+		const [html, text] = own as [Json, Json];
+		for (const r of own) {
+			expect(r.match[0].expression).toBe(
+				"{http.error.status_code} in [502, 503, 504]",
+			);
+			expect(r.handle[0].status_code).toBe(502);
+			expect(r.terminal).toBe(true);
+		}
+		expect(html.match[0].header_regexp).toBeDefined();
+		expect(html.handle[0].body).toContain("immich can’t be reached");
+		expect(html.handle[0].headers["Content-Security-Policy"]).toEqual([
+			"default-src 'none'; style-src-attr 'unsafe-inline'; frame-ancestors https://neo.lab.example.net",
+		]);
+		expect(text.handle[0].body).toBe("immich cannot be reached");
+		// before the page that says neod's check did not answer
+		const authDown = errors().findIndex((r) =>
+			String(r.match?.[0]?.expression).includes(CHECK),
+		);
+		expect(errors().indexOf(html)).toBeLessThan(authDown);
+		// no other address says it
+		for (const other of ["grafana", "wiki"])
+			expect(ofHost(`${other}.lab.example.net`)).toEqual([]);
+	});
+
+	test("without the feature the pages are those of a desktop-only address", () => {
+		const { appLogin: _, ...without } = input;
+		const desktopOnly = {
+			...without,
+			routes: without.routes.map((r) =>
+				r.auth === "login" ? { ...r, auth: "neo" as const } : r,
+			),
+		};
+		expect(errors(buildCaddyConfig(without))).toEqual(
+			errors(buildCaddyConfig(desktopOnly)),
+		);
+		expect(JSON.stringify(buildCaddyConfig(without))).not.toContain(
+			"be reached",
+		);
 	});
 });
 
@@ -297,5 +382,41 @@ describe("large headers", () => {
 		for (const name of others)
 			expect(built[name], name).not.toHaveProperty("max_header_bytes");
 		expect(JSON.stringify(config).match(/max_header_bytes/g)).toHaveLength(1);
+	});
+});
+
+describe("the gate of a sleeping app", () => {
+	const gateOf = (route: string, config: unknown) => {
+		const found: Json[] = [];
+		const walk = (node: unknown) => {
+			if (typeof node !== "object" || node === null) return;
+			const own = node as Json;
+			if (own.headers?.request?.set?.["X-Neo-Wake"]) found.push(own);
+			Object.values(own).forEach(walk);
+		};
+		walk(routeFor(route, "internal", config as Json));
+		return found[0]?.headers.request.delete as string[];
+	};
+	const sleep: CaddyInput["sleep"] = {
+		wakerSocket: "/var/lib/neo-gateway/caddy/stack-wake.sock",
+		heartbeatSocket: "/run/neo-caddy/heartbeat.sock",
+		markerDir: "/var/lib/neo-gateway/caddy/sleep",
+		logPort: 8097,
+		routes: new Map(
+			["loginroute00", "neoroute0000"].map((id) => [
+				`private:${id}`,
+				{ slot: "private:s", tier: "internal" as const, ignore: [] },
+			]),
+		),
+	};
+
+	test("is asked without the names and the pass neod writes for the app", () => {
+		const made = buildCaddyConfig({ ...input, sleep });
+		const gone = gateOf("immich.lab.example.net", made);
+		for (const name of COPIED_HEADERS) expect(gone).toContain(name);
+		// where nothing is written for the app, the gate is as it was
+		expect(gateOf("grafana.lab.example.net", made)).not.toContain(
+			"Remote-User",
+		);
 	});
 });

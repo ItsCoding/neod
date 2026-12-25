@@ -4,6 +4,12 @@ import { type ReactNode, useRef } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import {
+	AppAccessCard,
+	type AppAsk,
+	appAsksOf,
+	appToolView,
+} from "./AppAccessCard";
 import { ApprovalCard } from "./ApprovalCard";
 import { SentFiles } from "./Attachments";
 import { type Filed, isKind } from "./attach";
@@ -154,6 +160,8 @@ export function Thread({
 	const { scrollRef, contentRef, isAtBottom, scrollToBottom } =
 		useStickToBottom({ resize: "smooth", initial: "instant" });
 	const last = messages.length - 1;
+	// the calls under which the owner is asked whether the Assistant may use an app
+	const appAsks = appAsksOf(messages);
 	const rows: ReactNode[] = [];
 	// A card is found by the call it is for: the approval id is the tool call's id. A call the owner was asked about keeps its card
 	// (it says Ran, Denied, Stopped...) instead of turning into a row when it finishes.
@@ -223,6 +231,8 @@ export function Thread({
 							shotUrl={shotUrl}
 							onAnswer={onAnswer}
 							level={level}
+							chatId={chatId}
+							appAsks={appAsks}
 						/>
 					))}
 					<Sources sources={sourcesOf(parts)} />
@@ -335,8 +345,12 @@ function PartView({
 	shotUrl,
 	onAnswer,
 	level,
+	chatId,
+	appAsks,
 }: {
 	part: Part;
+	chatId: string | null;
+	appAsks: ReadonlyMap<string, AppAsk>;
 	animating: boolean;
 	pendingById: ReadonlyMap<string, PendingApproval>;
 	asked: ReadonlySet<string>;
@@ -405,7 +419,13 @@ function PartView({
 				/>
 			);
 		}
-		return <ToolRow view={tool} />;
+		const ask = appAsks.get(tool.toolCallId);
+		return (
+			<>
+				<ToolRow view={appToolView(tool)} />
+				{ask && chatId ? <AppAccessCard chatId={chatId} {...ask} /> : null}
+			</>
+		);
 	}
 	// Reasoning, files, the step-limit part (it is the banner's) and any other data part are not drawn in the thread.
 	return null;

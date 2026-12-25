@@ -1,11 +1,11 @@
 import { INFRASTRUCTURE_HINT, type MachineTarget } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
-import { publicHostname } from "@/features/docker/test-fixtures";
+import { publicHostname, WEB_DETAIL } from "@/features/docker/test-fixtures";
 import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { HostnameDialog } from "./HostnameDialog";
@@ -15,6 +15,11 @@ const mocks = vi.hoisted(() => ({
 	providers: vi.fn(),
 	add: vi.fn(),
 	update: vi.fn(),
+	stackGet: vi.fn(),
+	stackAdd: vi.fn(),
+	stackUpdate: vi.fn(),
+	confirm: vi.fn(),
+	totp: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -27,6 +32,20 @@ vi.mock("@/lib/trpc", () => ({
 			hostnames: {
 				add: { mutate: mocks.add },
 				update: { mutate: mocks.update },
+			},
+		},
+		totp: { status: { query: mocks.totp } },
+		auth: {
+			confirm: { mutate: mocks.confirm },
+			status: { query: async () => ({}) },
+		},
+		stacks: {
+			get: { query: mocks.stackGet },
+			publishing: {
+				hostnames: {
+					add: { mutate: mocks.stackAdd },
+					update: { mutate: mocks.stackUpdate },
+				},
 			},
 		},
 	},
@@ -202,5 +221,166 @@ describe("HostnameDialog for a machine", () => {
 			acknowledgeInfrastructure: true,
 		});
 		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+	});
+});
+
+describe("HostnameDialog: a change that would open an app beside its sign-in", () => {
+	const WHAT =
+		"At ha.example.org the app knows who is there. At web.example.org neod tells it no name, and it may treat a visitor as its owner";
+	const refusing = async (input: { widen?: boolean }) => {
+		if (!input.widen)
+			throw trpcError(
+				`${WHAT}. Send widen: true (your password is asked), or leave it as it is.`,
+				"INVALID",
+			);
+		return [];
+	};
+	const WEB_NAME = publicHostname({
+		hostname: "web.example.org",
+		id: "h-web",
+		stack: "webapp",
+		service: "web",
+		port: 8080,
+	});
+
+	/** A new name is typed in; an edited one is saved as it stands. */
+	const typed = async (user: ReturnType<typeof userEvent.setup>) => {
+		await user.type(screen.getByLabelText("Subdomain"), "blog");
+		await user.type(
+			screen.getByLabelText("E-mail address"),
+			"me@example.org{Enter}",
+		);
+	};
+	const ofMachine = { machine: RUNNING };
+	const ofStack = { machine: undefined, stackName: "webapp" };
+	const CASES = [
+		{
+			does: "adding a machine's name",
+			call: mocks.add,
+			props: ofMachine,
+			fill: typed,
+			button: "Add address",
+		},
+		{
+			does: "changing a machine's name",
+			call: mocks.update,
+			props: { ...ofMachine, edit: NAME },
+			fill: null,
+			button: "Save changes",
+		},
+		{
+			does: "adding a stack's name",
+			call: mocks.stackAdd,
+			props: ofStack,
+			fill: typed,
+			button: "Add address",
+		},
+		{
+			does: "changing a stack's name",
+			call: mocks.stackUpdate,
+			props: { ...ofStack, edit: WEB_NAME },
+			fill: null,
+			button: "Save changes",
+		},
+	];
+
+	beforeEach(() => {
+		mocks.stackGet.mockResolvedValue(WEB_DETAIL);
+		mocks.stackAdd.mockResolvedValue({});
+		mocks.stackUpdate.mockResolvedValue({});
+		mocks.totp.mockResolvedValue({ enabled: false });
+		mocks.confirm.mockResolvedValue({ csrfToken: "c" });
+	});
+
+	/** Fills the dialog where needed and presses its button, once it can be pressed. */
+	async function save(
+		user: ReturnType<typeof userEvent.setup>,
+		{ fill, button }: (typeof CASES)[number],
+	) {
+		if (fill) await fill(user);
+		const go = screen.getByRole("button", { name: button });
+		await waitFor(() => expect((go as HTMLButtonElement).disabled).toBe(false));
+		await user.click(go);
+	}
+	const question = () =>
+		screen.findByRole("dialog", { name: "Confirm it's you" });
+	async function answer(
+		user: ReturnType<typeof userEvent.setup>,
+		password: string,
+	) {
+		const dialog = await question();
+		await user.type(within(dialog).getByLabelText("Password"), password);
+		await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+	}
+
+	it.each(CASES)(
+		"$does says what would open and sends widen only after the password",
+		async (at) => {
+			at.call.mockImplementation(refusing);
+			const user = userEvent.setup();
+			const { onOpenChange } = renderDialog(at.props);
+			await save(user, at);
+			expect(within(await question()).getByText(`${WHAT}.`)).toBeTruthy();
+			expect(at.call).toHaveBeenCalledTimes(1);
+			expect(at.call.mock.calls[0]?.[0]).not.toHaveProperty("widen");
+			await answer(user, "pw");
+			await waitFor(() => expect(at.call).toHaveBeenCalledTimes(2));
+			expect(at.call.mock.calls[1]?.[0]).toEqual({
+				...(at.call.mock.calls[0]?.[0] as object),
+				widen: true,
+			});
+			await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		},
+	);
+
+	it.each(CASES)("$does that opens nothing asks nothing", async (at) => {
+		const user = userEvent.setup();
+		const { onOpenChange } = renderDialog(at.props);
+		await save(user, at);
+		await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+		expect(at.call).toHaveBeenCalledTimes(1);
+		expect(at.call.mock.calls[0]?.[0]).not.toHaveProperty("widen");
+		expect(
+			screen.queryByRole("dialog", { name: "Confirm it's you" }),
+		).toBeNull();
+	});
+
+	it("says that a password was wrong, and keeps what was typed", async () => {
+		mocks.add.mockImplementation(refusing);
+		mocks.confirm.mockRejectedValue(
+			trpcError("Wrong password", "UNAUTHORIZED"),
+		);
+		const user = userEvent.setup();
+		const { onOpenChange } = renderDialog();
+		await save(user, CASES[0] as (typeof CASES)[number]);
+		await answer(user, "wrong");
+		const dialog = await question();
+		expect(await within(dialog).findByText("Wrong password")).toBeTruthy();
+		expect(mocks.add).toHaveBeenCalledTimes(1);
+		await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		expect((screen.getByLabelText("Subdomain") as HTMLInputElement).value).toBe(
+			"blog",
+		);
+		expect(screen.getByText("me@example.org")).toBeTruthy();
+		expect(onOpenChange).not.toHaveBeenCalled();
+	});
+
+	it("changes nothing when the question is cancelled", async () => {
+		mocks.add.mockImplementation(refusing);
+		const user = userEvent.setup();
+		const { onOpenChange } = renderDialog();
+		await save(user, CASES[0] as (typeof CASES)[number]);
+		await user.click(
+			within(await question()).getByRole("button", { name: "Cancel" }),
+		);
+		const go = screen.getByRole("button", { name: "Add address" });
+		await waitFor(() => expect((go as HTMLButtonElement).disabled).toBe(false));
+		expect(mocks.add).toHaveBeenCalledTimes(1);
+		expect(onOpenChange).not.toHaveBeenCalled();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByText(/confirmation cancelled/i)).toBeNull();
+		expect((screen.getByLabelText("Subdomain") as HTMLInputElement).value).toBe(
+			"blog",
+		);
 	});
 });

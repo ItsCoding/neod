@@ -7,21 +7,46 @@ import type {
 	RouteAuth,
 	RouteOwner,
 } from "@neo/shared";
+import type {
+	AuthenticationResponseJSON,
+	PublicKeyCredentialCreationOptionsJSON,
+	PublicKeyCredentialRequestOptionsJSON,
+	RegistrationResponseJSON,
+} from "@simplewebauthn/server";
 import { eq } from "drizzle-orm";
 import fastify, { type FastifyInstance } from "fastify";
 import { createAuth } from "../auth/sessions.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { appPerson, loginDevice, owner, session, stack } from "../db/schema.js";
+import {
+	appPasskey,
+	appPerson,
+	loginDevice,
+	owner,
+	session,
+	stack,
+} from "../db/schema.js";
 import { ServiceGrants } from "../desktop/grants.js";
 import { createServiceAuthApp } from "../desktop/listener.js";
-import { CHECK_PATH } from "../gateway/caddy-config.js";
-import { saveClient } from "./clients.js";
+import {
+	buildCaddyConfig,
+	CHECK_PATH,
+	SVC_COOKIE,
+} from "../gateway/caddy-config.js";
+import { LEADS_TO_HEADER } from "../gateway/leads-to.js";
+import { otherNeodsOf } from "../gateway/other-neod.js";
+import { SecretStore } from "../secrets/store.js";
+import { renewClient, saveClient, storedClient } from "./clients.js";
+import { giveAccess, takeAccess } from "./guest-access.js";
+import { createGuestSessions, GUEST_COOKIE } from "./guest-sessions.js";
+import { createGuests } from "./guests.js";
+import { createPassKeys } from "./keys.js";
 import { createAppLogin } from "./wiring.js";
 
 // A small world for the sign-in to apps: the three doors Caddy leads to (the check and the app host's own paths, the
 // sign-in host, the panel), a database, and browsers with cookie jars that follow redirects. The part of Caddy is played
-// by `Browser.request`: the check before every request of an app, identity headers copied from a 2xx answer only.
+// by `Browser.request`: the check before every request of an app, identity headers copied from a 2xx answer only. What
+// the check is told about the route comes from the configuration neod would write (`holdCaddy` keeps an older one).
 
 export const PANEL = "neo.lab.example.net";
 export const LOGIN = "login.lab.example.net";
@@ -69,6 +94,8 @@ export interface Answer {
 	body: string;
 	/** For a request that reached the app: the identity headers it was given. */
 	app?: Record<string, string>;
+	/** And the signed pass, when it was given one. */
+	pass?: string;
 }
 
 const sha256 = (text: string) =>
@@ -113,9 +140,9 @@ export function addStack(db: Db, id: string): void {
 			sourceKind: "inline",
 			source: { kind: "inline" },
 			tags: [],
-			autoDeploy: {},
+			autoDeploy: { mode: "manual", pollMinutes: 5 },
 			restartPolicy: "unless-stopped",
-			hooks: {},
+			hooks: { pre: "", post: "" },
 			limits: {},
 			createdAt: 1,
 			updatedAt: 1,
@@ -123,7 +150,15 @@ export function addStack(db: Db, id: string): void {
 		.run();
 }
 
-export async function createWorld(cleanup: Array<() => unknown>) {
+/** `vaultKey: false`: a server without `secret.key`. */
+export async function createWorld(
+	cleanup: Array<() => unknown>,
+	options: {
+		vaultKey?: boolean;
+		/** The picture neod holds of an app, by its route's id. */
+		pictures?: Record<string, { bytes: Buffer; mime: string }>;
+	} = {},
+) {
 	const db: Db = openDb(":memory:");
 	cleanup.push(() => db.$client.close());
 	runMigrations(db);
@@ -160,6 +195,13 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 		}),
 	};
 
+	const secrets = new SecretStore(
+		db,
+		options.vaultKey === false ? undefined : randomBytes(32),
+		() => clock.now,
+	);
+	const passKeys = createPassKeys(db, secrets, () => clock.now);
+
 	const network = (
 		_headers: IncomingHttpHeaders,
 		ip: string | undefined,
@@ -170,13 +212,66 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 				? "tailscale"
 				: "internet";
 
+	/** What each host's route says of itself in the configuration neod would write for the routes as they are now. */
+	const written = (): Map<string, string> => {
+		const config = buildCaddyConfig({
+			names: NAMES,
+			listen: { lan: "192.168.1.20", tailscale: null },
+			panelPort: 8080,
+			routes,
+			issuer: "internal",
+			acmeCa: "staging",
+			tokenFile: "/var/lib/neo-gateway/caddy/cf-dns-token",
+			svcAuthSocket: "/run/neo/svc-auth.sock",
+			appLogin: { socket: "/run/neo/app-login.sock" },
+			adminSocket: "unix//run/neo-caddy/admin.sock|0660",
+			storageRoot: "/var/lib/neo-caddy/data",
+			audienceOf: (r) => storedClient(db, r.owner)?.id ?? null,
+			otherNeods: otherNeodsOf(db, routes),
+		}) as {
+			apps: {
+				http: {
+					servers: {
+						internal: { routes: { match?: { host?: string[] }[] }[] };
+					};
+				};
+			};
+		};
+		const says = new Map<string, string>();
+		for (const entry of config.apps.http.servers.internal.routes) {
+			const host = entry.match?.[0]?.host?.[0];
+			const found = new RegExp(`"${LEADS_TO_HEADER}":\\["([^"]+)"\\]`).exec(
+				JSON.stringify(entry),
+			);
+			if (host && found?.[1] && !says.has(host)) says.set(host, found[1]);
+		}
+		return says;
+	};
+	/** Null: Caddy holds what neod would write now. */
+	let held: Map<string, string> | null = null;
+	const saysAt = (host: string) => (held ?? written()).get(host);
+
+	const guests = createGuests(db, () => clock.now);
+	const guestSessions = createGuestSessions(db, () => clock.now);
+	/** Every session id the grants asked the owner's session table about. */
+	const ownerAskedAbout: string[] = [];
+	const routeOf = (label: string): GatewayRoute => {
+		const found = routes.find((r) => r.label === label);
+		if (!found) throw new Error(`no address ${label}`);
+		return found;
+	};
+
 	/** As at a start of neod: everything that is kept in memory is new. */
 	const start = async () => {
 		const grants = new ServiceGrants({
 			clock: () => clock.now,
 			routes: () => routes,
 			names: () => NAMES,
-			isLive: (id) => auth.isActive(id),
+			isLive: (id) => {
+				ownerAskedAbout.push(id);
+				return auth.isActive(id);
+			},
+			isGuestLive: (id) => guestSessions.live(id),
 			db,
 			loginEnabled: () => true,
 		});
@@ -189,6 +284,8 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 			isLive: (id) => auth.isActive(id),
 			session: (cookie, at) => auth.validate(cookie, at),
 			network,
+			passKeys,
+			pictureOf: (route) => options.pictures?.[route.id] ?? null,
 		});
 		const listener = await createServiceAuthApp({
 			grants,
@@ -214,6 +311,7 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 		clock,
 		auth,
 		clients,
+		passKeys,
 		get doors() {
 			return doors;
 		},
@@ -221,6 +319,132 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 			doors = await start();
 		},
 		routes: () => routes,
+		saysAt,
+		/** Caddy takes no new configuration from here on: it goes on with what neod would write now. */
+		holdCaddy() {
+			held = written();
+		},
+		/** Caddy takes what neod writes again. */
+		loadCaddy() {
+			held = null;
+		},
+		/** The address leads elsewhere; `newId` as for a move (a machine that only got another address keeps its id). */
+		move(
+			label: string,
+			upstream: { host?: string; port?: number },
+			{ newId = true }: { newId?: boolean } = {},
+		) {
+			routes = routes.map((r) =>
+				r.label === label
+					? {
+							...r,
+							upstream: { ...r.upstream, ...upstream } as typeof r.upstream,
+						}
+					: r,
+			);
+			const owner = routes.find((r) => r.label === label)?.owner;
+			if (newId && owner?.kind === "stack")
+				renewClient(db, owner.kind, owner.id);
+		},
+		/** The address is removed. */
+		drop(label: string) {
+			routes = routes.filter((r) => r.label !== label);
+		},
+		/** The address gets another name; the app and its id stay. */
+		rename(label: string, to: string) {
+			routes = routes.map((r) => (r.label === label ? { ...r, label: to } : r));
+		},
+		guests,
+		guestSessions,
+		ownerAskedAbout,
+		/**
+		 * A guest who set up a passkey, has these apps and is signed in on the sign-in host from the browser's network. The
+		 * passkey is a row without a key: a test of the ceremony makes its own.
+		 */
+		guest(
+			name: string,
+			apps: ReadonlyArray<"immich" | "grafana">,
+			browser: Browser,
+		) {
+			const { id } = guests.add(
+				{ name, email: `${name}@example.com`, shortName: name },
+				{},
+			);
+			const passkeyId = randomUUID();
+			db.insert(appPasskey)
+				.values({
+					id: passkeyId,
+					personId: id,
+					credentialId: randomUUID(),
+					publicKey: Buffer.from([1]),
+					counter: 0,
+					rpId: NAMES.base,
+					name: "Phone",
+					createdAt: clock.now,
+				})
+				.run();
+			db.update(appPerson)
+				.set({ state: "active" })
+				.where(eq(appPerson.id, id))
+				.run();
+			for (const label of apps)
+				giveAccess(db, clock.now, id, routeOf(label), {});
+			const made = guestSessions.create({
+				personId: id,
+				passkeyId,
+				network: network({}, browser.ip),
+				userAgent: "Test browser",
+			});
+			browser.set(LOGIN, GUEST_COOKIE, made.token);
+			return {
+				id,
+				passkeyId,
+				sessionId: made.id,
+				sessionEndsAt: made.expiresAt,
+			};
+		},
+		/** The grant a sign-in to the app gives, set as the browser's cookie on the app's host. */
+		grantTo(
+			browser: Browser,
+			guest: { id: string; sessionId: string; sessionEndsAt: number },
+			label: "immich" | "grafana",
+		): string {
+			const result = doors.grants.issueLogin({
+				holder: "guest",
+				personId: guest.id,
+				sessionId: guest.sessionId,
+				sessionEndsAt: guest.sessionEndsAt,
+				routeId: routeOf(label).id,
+				clientId: clients[label],
+				network: network({}, browser.ip),
+			});
+			if (!result.ok) throw new Error(result.reason);
+			browser.set(label === "immich" ? APP : APP2, SVC_COOKIE, result.grant);
+			return result.grant;
+		},
+		/** A guest as the owner adds one, with these apps; `secret` is the one of the invitation's link. */
+		invite(name: string, apps: ReadonlyArray<"immich" | "grafana"> = []) {
+			const { id, secret } = guests.add(
+				{ name, email: `${name}@example.com`, shortName: name },
+				{},
+			);
+			for (const label of apps)
+				giveAccess(db, clock.now, id, routeOf(label), {});
+			return { id, secret };
+		},
+		give(guest: { id: string }, label: "immich" | "grafana") {
+			giveAccess(db, clock.now, guest.id, routeOf(label), {});
+		},
+		take(guest: { id: string }, label: "immich" | "grafana") {
+			takeAccess(db, clock.now, guest.id, routeOf(label), {});
+		},
+		/** A state written behind the back of the calls, as a command or a restore could. */
+		setState(guest: { id: string }, state: "active" | "off" | "removed") {
+			db.update(appPerson)
+				.set({ state })
+				.where(eq(appPerson.id, guest.id))
+				.run();
+		},
 		setAuth(label: string, value: RouteAuth) {
 			routes = routes.map((r) =>
 				r.label === label ? { ...r, auth: value } : r,
@@ -250,7 +474,7 @@ export async function createWorld(cleanup: Array<() => unknown>) {
 		},
 		/** A browser of the owner; `signedIn`: with a session of the panel on its network. */
 		browser(options: { signedIn?: boolean; ip?: string } = {}) {
-			const browser = new Browser(() => doors, options.ip ?? HOME_IP);
+			const browser = new Browser(() => doors, options.ip ?? HOME_IP, saysAt);
 			if (options.signedIn !== false) world.signIn(browser);
 			return browser;
 		},
@@ -278,6 +502,9 @@ export class Browser {
 			panel: FastifyInstance;
 		},
 		public ip: string,
+		/** What the route Caddy holds for a host says of itself (`leads-to.ts`). */
+		private readonly saysAt: (host: string) => string | undefined = () =>
+			undefined,
 	) {}
 
 	set(host: string, name: string, value: string): void {
@@ -325,6 +552,8 @@ export class Browser {
 			method?: string;
 			headers?: Record<string, string>;
 			site?: string;
+			/** For the sign-in host. */
+			body?: string;
 		} = {},
 	): Promise<Answer> {
 		const { host, pathname, search } = new URL(url);
@@ -361,6 +590,7 @@ export class Browser {
 				await signIn.inject({
 					method,
 					url: path,
+					...(options.body === undefined ? {} : { payload: options.body }),
 					headers: {
 						...headers,
 						...forwarded,
@@ -393,11 +623,16 @@ export class Browser {
 			return answer(
 				await listener.inject({ method, url: path, headers: listenerHeaders }),
 			);
+		// Caddy writes this itself, over whatever a visitor sent
+		const says = this.saysAt(host);
+		const asked: Record<string, string> = { ...listenerHeaders };
+		delete asked[LEADS_TO_HEADER.toLowerCase()];
+		if (says) asked[LEADS_TO_HEADER.toLowerCase()] = says;
 		const check = await listener.inject({
 			method: "GET",
 			url: CHECK_PATH,
 			headers: {
-				...listenerHeaders,
+				...asked,
 				"x-forwarded-method": method,
 				"x-forwarded-upgrade": headers.upgrade ?? "",
 				"x-neo-uri": path,
@@ -411,7 +646,36 @@ export class Browser {
 				return value ? [[name, String(value)]] : [];
 			}),
 		);
-		return { url, status: 200, headers: {}, body: "the app", app };
+		const pass = check.headers["x-neo-jwt-assertion"];
+		return {
+			url,
+			status: 200,
+			headers: {},
+			body: "the app",
+			app,
+			...(pass ? { pass: String(pass) } : {}),
+		};
+	}
+
+	/** What the sign-in host's script sends: JSON, from that host's own page. */
+	post(
+		url: string,
+		body: unknown,
+		headers: Record<string, string> = {},
+	): Promise<Answer> {
+		return this.request(url, {
+			method: "POST",
+			body: typeof body === "string" ? body : JSON.stringify(body),
+			headers: {
+				"content-type": "application/json",
+				origin: `https://${new URL(url).host}`,
+				"sec-fetch-site": "same-origin",
+				"sec-fetch-mode": "cors",
+				"sec-fetch-dest": "empty",
+				accept: "*/*",
+				...headers,
+			},
+		});
 	}
 
 	/** A navigation: redirects followed, at most 20; the trail says where it went. */
@@ -440,4 +704,55 @@ export class Browser {
 		return new URL((found[1] as string).replaceAll("&amp;", "&"), answer.url)
 			.href;
 	}
+}
+
+export const at = (path: string) => `https://${LOGIN}${path}`;
+
+/** What a test's authenticator does; `test/webauthn.ts` makes one (which the build cannot import). */
+export interface Authenticator {
+	register(
+		options: PublicKeyCredentialCreationOptionsJSON,
+		opts: { origin: string },
+	): RegistrationResponseJSON;
+	assert(
+		options: PublicKeyCredentialRequestOptionsJSON,
+		opts: { origin: string },
+	): AuthenticationResponseJSON;
+}
+
+/** The invitation page's ceremony: the link is opened, a passkey is made and sent. Answers the last answer. */
+export async function acceptInvitation(
+	browser: Browser,
+	secret: string,
+	authenticator: Authenticator,
+): Promise<Answer> {
+	const options = await browser.post(at("/guest/invite/options"), { secret });
+	if (options.status !== 200) return options;
+	const made = JSON.parse(options.body);
+	return browser.post(at("/guest/invite/register"), {
+		secret,
+		ceremony: made.ceremony,
+		name: "Phone",
+		response: authenticator.register(made.options, {
+			origin: `https://${LOGIN}`,
+		}),
+	});
+}
+
+/** The passkey button of the sign-in host; `app`: the sign-in under way that the page was opened for. */
+export async function passkeySignIn(
+	browser: Browser,
+	authenticator: Authenticator,
+	app?: string,
+): Promise<Answer> {
+	const options = await browser.post(at("/guest/signin/options"), {});
+	if (options.status !== 200) return options;
+	const made = JSON.parse(options.body);
+	return browser.post(at("/guest/signin"), {
+		ceremony: made.ceremony,
+		response: authenticator.assert(made.options, {
+			origin: `https://${LOGIN}`,
+		}),
+		...(app === undefined ? {} : { app }),
+	});
 }

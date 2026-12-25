@@ -1,8 +1,10 @@
+import type { ReactNode } from "react";
 import { Icon } from "@/components/icons";
 import { isPlainClick, useGo } from "@/components/shell/nav";
+import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { useAppHost } from "@/features/native/app-host";
-import { useScreen } from "@/features/native/ScreenChrome";
+import { type ScreenAction, useScreen } from "@/features/native/ScreenChrome";
 import { SettingsTabs } from "./SettingsTabs";
 import { SETTINGS_SECTIONS, type SectionId } from "./sections";
 
@@ -17,12 +19,21 @@ export function SettingsHead({
 	current,
 	title,
 	subtitle: given,
+	actions,
+	back,
+	badges,
 }: {
 	current: SectionId;
+	/** A page below a section: the way back to it (a window, and the breadcrumb; the phone's bar already is one). */
+	back?: { label: string; href: string };
+	/** What stands beside the title; the phone draws no title, so the page places it itself there. */
+	badges?: ReactNode;
 	/** The page's title; the section's label when it is left out. */
 	title?: string;
 	/** The line under the title; the section's `sub` (the one of the phone list) when it is left out. */
-	subtitle?: string;
+	subtitle?: ReactNode;
+	/** What the page can do: in the phone's navigation bar, elsewhere as buttons beside the title. */
+	actions?: ScreenAction[];
 }) {
 	const host = useAppHost();
 	const go = useGo();
@@ -31,14 +42,34 @@ export function SettingsHead({
 	const subtitle = given ?? section?.sub;
 	const inWindow = host?.kind === "window";
 	const appName = host?.app === "backups" ? "Backups" : "Settings";
-	useScreen(host ? { title: inWindow ? appName : label } : null);
+	useScreen(
+		host
+			? {
+					title: inWindow ? appName : label,
+					...(host.kind === "phone" && actions ? { actions } : {}),
+				}
+			: null,
+	);
 	if (host?.kind === "phone") {
 		return subtitle ? <p className="set-sub">{subtitle}</p> : null;
 	}
+	const buttons = actions?.length
+		? actions.map((action) => (
+				<Button
+					key={action.id}
+					variant={action.primary ? "primary" : "secondary"}
+					icon={action.icon}
+					disabled={action.disabled}
+					onClick={action.onSelect}
+				>
+					{action.label}
+				</Button>
+			))
+		: undefined;
 	if (host) {
 		return (
 			<>
-				{host.wide ? null : (
+				{host.wide || back ? null : (
 					<a
 						className="set-back"
 						href="/settings"
@@ -52,7 +83,13 @@ export function SettingsHead({
 						Settings
 					</a>
 				)}
-				<PageHeader title={label} subtitle={subtitle} />
+				<PageHeader
+					title={label}
+					badges={badges}
+					subtitle={subtitle}
+					back={back}
+					primary={buttons}
+				/>
 			</>
 		);
 	}
@@ -60,8 +97,14 @@ export function SettingsHead({
 		<>
 			<PageHeader
 				title={label}
+				badges={badges}
 				subtitle={subtitle}
-				crumbs={[{ label: "Settings", href: "/settings" }, { label }]}
+				crumbs={[
+					{ label: "Settings", href: "/settings" },
+					...(back ? [back] : []),
+					{ label },
+				]}
+				primary={buttons}
 			/>
 			<SettingsTabs current={current} />
 		</>

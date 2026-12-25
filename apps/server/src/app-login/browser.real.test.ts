@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import {
@@ -23,6 +24,7 @@ import {
 } from "@playwright/test";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
+import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 import {
@@ -38,7 +40,9 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { appPerson, gatewayRoute, owner, setting } from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
-import { saveClient } from "./clients.js";
+import { saveClient, storedClient } from "./clients.js";
+import { giveAccess, takeAccess } from "./guest-access.js";
+import { createGuests } from "./guests.js";
 import { addStack } from "./test-harness.js";
 
 // Signing in to apps in a real browser: Chromium on this machine, the real Caddy in the dev target with the configuration
@@ -61,6 +65,8 @@ const GRAFANA = `https://grafana.${ZONE}`;
 const PANEL = `https://neo.${ZONE}`;
 const LOGIN = `https://login.${ZONE}`;
 const ASK = "Continue as owner with neod";
+/** neod's `secret.key`, the same over restarts: it seals the key that signs the pass. */
+const DATA_KEY = randomBytes(32);
 
 /** The addresses the browser comes from, one per network. */
 const FROM: Record<"home" | "tailnet", string> = {
@@ -73,6 +79,9 @@ const APPS = [
 ];
 const PORT = 8123;
 const PANEL_PORT = 8080;
+
+/** Every `Cookie` line any app was sent. */
+const brought: string[] = [];
 
 /** An app that shows what it was told, on a page and over a WebSocket. */
 function appServer(label: string): Server {
@@ -87,9 +96,10 @@ function appServer(label: string): Server {
 			.replaceAll("<", "&lt;")
 			.replaceAll(">", "&gt;");
 	const server = createHttpServer((request, response) => {
+		brought.push(request.headers.cookie ?? "");
 		response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
 		response.end(
-			`<!doctype html><title>${label}</title><pre id="who">${text(JSON.stringify(told(request.headers)))}</pre><p id="path">${text(request.url ?? "")}</p>`,
+			`<!doctype html><title>${label}</title><pre id="who">${text(JSON.stringify(told(request.headers)))}</pre><pre id="pass">${text(String(request.headers["x-neo-jwt-assertion"] ?? ""))}</pre><p id="path">${text(request.url ?? "")}</p>`,
 		);
 	});
 	const sockets = new WebSocketServer({ server });
@@ -139,6 +149,8 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 	const servers: (Server | NetServer)[] = [];
 	const contexts: BrowserContext[] = [];
 	const units: string[] = [];
+	/** What each unit runs, so that a test that stopped one can start it again. */
+	const commands = new Map<string, string>();
 
 	async function startNeod(): Promise<MockCaddy> {
 		const host = createHost({ NEO_HOST: "mock" });
@@ -149,6 +161,7 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 			auth,
 			host,
 			clock: () => Date.now(),
+			dataKey: DATA_KEY,
 			config: {
 				port: PANEL_PORT,
 				origins: ["http://127.0.0.1:8080"],
@@ -183,6 +196,7 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 	function unit(name: string, command: string) {
 		const full = `neo-alb-${name}`;
 		units.push(full);
+		commands.set(name, command);
 		sh(
 			`systemctl stop ${full}.service 2>/dev/null; systemctl reset-failed ${full}.service 2>/dev/null; systemd-run --unit=${full} --setenv=XDG_CONFIG_HOME=${DIR}/config --setenv=HOME=${DIR} ${command}`,
 		);
@@ -468,6 +482,27 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 		expect(await who(page)).toEqual(SAM);
 	});
 
+	it("the app is given a pass that checks against the keys of the sign-in host", async () => {
+		const { page } = await owners();
+		await open(page, `${IMMICH}/`);
+		const pass = (await page.locator("#pass").textContent()) ?? "";
+		const listed = await page.goto(`${LOGIN}/.well-known/jwks.json`);
+		const { payload } = await jwtVerify(
+			pass,
+			createLocalJWKSet(await listed?.json()),
+			{
+				issuer: LOGIN,
+				audience: storedClient(db, { kind: "stack", id: "immich" })?.id ?? "",
+				typ: "neod-app+jwt",
+				algorithms: ["ES256"],
+			},
+		);
+		expect(payload).toMatchObject({
+			preferred_username: "sam",
+			email: "sam@example.com",
+		});
+	});
+
 	it("a link on another site leads in, and leads straight in once signed in", async () => {
 		const { context, page } = await owners();
 		await context.route("https://elsewhere.invalid/**", (route) =>
@@ -633,4 +668,128 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 		await open(page, `${IMMICH}/a`);
 		expect(await talk()).toBe("immich sam ping");
 	});
+
+	// only Chromium words a blocked style or script so that it can be told from any other console line
+	it.skipIf(ENGINE !== "chromium")(
+		"the styled pages pass their own policy: nothing is blocked, and the style is there",
+		async () => {
+			const guests = createGuests(db, () => Date.now());
+			const { secret } = guests.add(
+				{ name: "Kim", email: "kim@example.com", shortName: "kim" },
+				{},
+			);
+			const { context, page } = await owners();
+			const blocked: string[] = [];
+			page.on("console", (message) => {
+				if (message.text().includes("Content Security Policy"))
+					blocked.push(`${page.url()} ${message.text()}`);
+			});
+			/** A page without its style has Chromium's own margin around its body. */
+			const styled = () =>
+				page.evaluate(() => getComputedStyle(document.body).marginTop);
+
+			// the sign-in host's question, as a visitor without a sign-in at the app meets it
+			await page.goto(`${IMMICH}/styled`);
+			expect(new URL(page.url()).origin).toBe(LOGIN);
+			expect(await styled()).toBe("0px");
+			await page.getByRole("link", { name: ASK }).click();
+			await page.waitForURL(`${IMMICH}/styled`);
+
+			// Caddy's own page for an app that does not answer
+			sh("systemctl stop neo-alb-immich.service");
+			try {
+				const got = await page.goto(`${IMMICH}/down`);
+				expect(got?.status()).toBe(502);
+				expect(await title(page)).toBe("immich can’t be reached");
+				expect(await styled()).toBe("0px");
+			} finally {
+				unit("immich", commands.get("immich") as string);
+			}
+
+			// the invitation: a style and a script of its own
+			await context.clearCookies();
+			await page.goto(`${LOGIN}/invite#${secret}`);
+			await page.getByRole("button", { name: "Set up a passkey" }).waitFor();
+			expect(await styled()).toBe("0px");
+
+			expect(blocked).toEqual([]);
+		},
+		60_000,
+	);
+
+	// a virtual authenticator, which only Chromium's protocol offers
+	it.skipIf(ENGINE !== "chromium")(
+		"a guest accepts the invitation with a passkey, opens the app as that guest and loses it at the next request",
+		async () => {
+			const guests = createGuests(db, () => Date.now());
+			const { id, secret } = guests.add(
+				{ name: "Robin", email: "robin@example.com", shortName: "robin" },
+				{},
+			);
+			const route = new RouteStore(db, () => Date.now())
+				.list()
+				.find((r) => r.label === "immich");
+			if (!route) throw new Error("no address for immich");
+			giveAccess(db, Date.now(), id, route, {});
+
+			move("home");
+			// WebAuthn refuses a page with a certificate error unless the browser is told to overlook it altogether
+			const own = await chromium.launch({
+				proxy: { server: `http://127.0.0.1:${portOf(proxy)}` },
+				args: ["--ignore-certificate-errors"],
+			});
+			try {
+				const context = await own.newContext({ ignoreHTTPSErrors: true });
+				const page = await context.newPage();
+				const devtools = await context.newCDPSession(page);
+				await devtools.send("WebAuthn.enable");
+				await devtools.send("WebAuthn.addVirtualAuthenticator", {
+					options: {
+						protocol: "ctap2",
+						transport: "internal",
+						hasResidentKey: true,
+						hasUserVerification: true,
+						isUserVerified: true,
+						automaticPresenceSimulation: true,
+					},
+				});
+				const before = brought.length;
+				await page.goto(`${LOGIN}/invite#${secret}`);
+				await page.getByRole("button", { name: "Set up a passkey" }).click();
+				await page.getByRole("button", { name: "Create passkey" }).click();
+				await page.getByRole("link", { name: "Go to your page" }).click();
+				await page.waitForURL(`${LOGIN}/`);
+				await page.goto(`${IMMICH}/`);
+				expect(await who(page)).toEqual({
+					"remote-user": "robin",
+					"remote-email": "robin@example.com",
+					"remote-name": "Robin",
+					"remote-groups": "guest",
+				});
+				// the passkey button works on the way too, after the sign-in ended
+				await context.clearCookies();
+				await page.goto(`${IMMICH}/again`);
+				await page
+					.getByRole("button", { name: "Sign in with passkey" })
+					.click();
+				await page.waitForURL(`${IMMICH}/again`);
+				expect((await who(page))["remote-user"]).toBe("robin");
+
+				// the guest's cookie belongs to the sign-in host: no app is sent it
+				expect(brought.length).toBeGreaterThan(before);
+				expect(brought.slice(before).join("\n")).not.toContain("neo_guest");
+				// the link's secret stayed in the browser
+				expect(
+					sh("journalctl -u neo-alb-caddy --no-pager 2>/dev/null; true"),
+				).not.toContain(secret);
+
+				takeAccess(db, Date.now(), id, route, {});
+				await page.goto(`${IMMICH}/once-more`);
+				expect(await title(page)).toBe("You can’t open Immich");
+			} finally {
+				await own.close();
+			}
+		},
+		60_000,
+	);
 });

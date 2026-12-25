@@ -1,0 +1,79 @@
+/* Settings, "Sign-in from outside", as the approved screens draw it; rows and notes are the ones of Guests. */
+
+.so-page > .card,
+.so-page > .banner + .card {
+	margin-top: 0;
+}
+.so-page > .banner {
+	margin-bottom: 12px;
+}
+.so-page > .card + .card {
+	margin-top: 16px;
+}
+.so-form {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	min-width: 0;
+}
+.so-p {
+	margin: 0;
+	color: var(--fg-2);
+	font-size: 13px;
+	line-height: 1.55;
+}
+.so-copy {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding: 6px 6px 6px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.so-copy code {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-size: 12.5px;
+}
+.so-guests {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+.so-box {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.so-tile {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 30px;
+	height: 30px;
+	border-radius: 8px;
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+.so-tile.is-cloudflare {
+	background: var(--warn-soft);
+	color: var(--warn);
+}
+.so-h {
+	margin: 0;
+	font: inherit;
+}
+/* the shared suffix is too faint on the light theme */
+.so-form .input-group .suf {
+	color: var(--fg-2);
+}
+/* the gap of the column is the whole space between two fields */
+.so-form > .field + .field {
+	margin-top: 0;
+}

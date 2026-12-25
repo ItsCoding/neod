@@ -116,6 +116,13 @@ export const session = sqliteTable("session", {
 	passkeyAt: integer("passkey_at"),
 });
 
+/** A session made over plain http from another machine (`auth/session-transport.ts`): a row here marks it. */
+export const sessionTransport = sqliteTable("session_transport", {
+	sessionId: text("session_id")
+		.primaryKey()
+		.references(() => session.id, { onDelete: "cascade" }),
+});
+
 export const audit = sqliteTable(
 	"audit",
 	{
@@ -648,6 +655,27 @@ export const gatewayRoute = sqliteTable(
 			table.ownerRef,
 			table.ownerSlot,
 		),
+	],
+);
+/**
+ * An address the owner marked by command as leading to another neod (`gateway/other-neod.ts`), by the route's owner and
+ * slot. `host` is the name that neod answers to.
+ */
+export const gatewayNeod = sqliteTable(
+	"gateway_neod",
+	{
+		ownerKind: text("owner_kind", {
+			enum: ["panel", "machine", "stack", "app", "vscode"],
+		}).notNull(),
+		ownerRef: text("owner_ref").notNull(),
+		ownerSlot: text("owner_slot").notNull().default(""),
+		host: text("host").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.ownerKind, table.ownerRef, table.ownerSlot],
+		}),
 	],
 );
 /**
@@ -2251,6 +2279,13 @@ export const loginApproval = sqliteTable("login_approval", {
 	withCode: integer("with_code", { mode: "boolean" }).notNull().default(false),
 });
 
+/** Beside the one waiting approval: the code its page shows, and whether another device asked while it waited. */
+export const loginApprovalMark = sqliteTable("login_approval_mark", {
+	id: integer("id").primaryKey(),
+	code: text("code").notNull(),
+	contested: integer("contested", { mode: "boolean" }).notNull().default(false),
+});
+
 /** Sign-in attempts counted for the account (0124, `auth/signin-limit.ts`): one row per known device or network. */
 export const signinFailure = sqliteTable("signin_failure", {
 	key: text("key").primaryKey(),
@@ -2698,6 +2733,10 @@ export const appPerson = sqliteTable(
 		createdAt: integer("created_at").notNull(),
 		/** 0 on the owner: the short name has not been set yet. */
 		updatedAt: integer("updated_at").notNull(),
+		/** What a guest's passkeys carry: random, and not the id apps see. Null on the owner. */
+		userHandle: text("user_handle"),
+		/** A restore of neod passed over this guest: their passkeys are as in the backup. Null once switched on again. */
+		restoredAt: integer("restored_at"),
 	},
 	(table) => [
 		uniqueIndex("app_person_owner_idx")
@@ -2738,6 +2777,134 @@ export const appClient = sqliteTable(
 	],
 );
 
+/** A link that sets up a guest's passkey, once. Only the hash of its secret is stored. */
+export const appInvite = sqliteTable(
+	"app_invite",
+	{
+		id: text("id").primaryKey(),
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		secretHash: text("secret_hash").notNull(),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+		usedAt: integer("used_at"),
+	},
+	(table) => [
+		uniqueIndex("app_invite_secret_idx").on(table.secretHash),
+		index("app_invite_person_idx").on(table.personId),
+	],
+);
+
+/** A guest's passkey. Never looked up together with the owner's (`passkey`). */
+export const appPasskey = sqliteTable(
+	"app_passkey",
+	{
+		id: text("id").primaryKey(),
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		credentialId: text("credential_id").notNull(),
+		publicKey: blob("public_key", { mode: "buffer" }).notNull(),
+		counter: integer("counter").notNull(),
+		transports: text("transports", { mode: "json" }).$type<string[]>(),
+		rpId: text("rp_id").notNull(),
+		name: text("name").notNull(),
+		createdAt: integer("created_at").notNull(),
+		lastUsedAt: integer("last_used_at"),
+		lastUsedNetwork: text("last_used_network").$type<Network>(),
+	},
+	(table) => [
+		uniqueIndex("app_passkey_credential_idx").on(table.credentialId),
+		index("app_passkey_person_idx").on(table.personId),
+	],
+);
+
+/** A guest's sign-in on the sign-in host, made by one passkey and ended with it. Only the hash of its token is stored. */
+export const appSession = sqliteTable(
+	"app_session",
+	{
+		id: text("id").primaryKey(),
+		tokenHash: text("token_hash").notNull(),
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		passkeyId: text("passkey_id")
+			.notNull()
+			.references(() => appPasskey.id, { onDelete: "cascade" }),
+		network: text("network").notNull().$type<Network>(),
+		userAgent: text("user_agent").notNull().default(""),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("app_session_token_idx").on(table.tokenHash),
+		index("app_session_person_idx").on(table.personId),
+	],
+);
+
+/** Which guest may open which address, by the owner of its route: routes are deleted and made again. */
+export const appAccess = sqliteTable(
+	"app_access",
+	{
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		ownerKind: text("owner_kind").notNull(),
+		ownerRef: text("owner_ref").notNull(),
+		ownerSlot: text("owner_slot").notNull().default(""),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [
+				table.personId,
+				table.ownerKind,
+				table.ownerRef,
+				table.ownerSlot,
+			],
+		}),
+	],
+);
+
+/**
+ * The owner's leave for one conversation of the Assistant to use one app (`app-login`). No reference to the address or the
+ * session: the record stays when they go, and whether a leave runs is asked every time.
+ */
+export const appAssistantAccess = sqliteTable("app_assistant_access", {
+	id: text("id").primaryKey(),
+	/** The `app_client` of the address at the OK: another one, and the leave is over. */
+	clientId: text("client_id").notNull(),
+	/** The owner's panel session that gave the leave: signing it out ends the leave. */
+	sessionId: text("session_id").notNull(),
+	chatId: text("chat_id").notNull(),
+	/** The app's name, host and upstream as the owner was shown them. */
+	name: text("name").notNull(),
+	host: text("host").notNull(),
+	upstream: text("upstream").notNull(),
+	/** Whether the OK was confirmed with a passkey, which an address can ask for. */
+	passkey: integer("passkey", { mode: "boolean" }).notNull(),
+	createdAt: integer("created_at").notNull(),
+	expiresAt: integer("expires_at").notNull(),
+	endedAt: integer("ended_at"),
+});
+
+/** What the Assistant asked an app with a leave: written before it is sent. No query, header or body. */
+export const appAssistantRequest = sqliteTable(
+	"app_assistant_request",
+	{
+		id: integer("id").primaryKey(),
+		accessId: text("access_id")
+			.notNull()
+			.references(() => appAssistantAccess.id, { onDelete: "cascade" }),
+		at: integer("at").notNull(),
+		method: text("method").notNull(),
+		path: text("path").notNull(),
+		status: integer("status"),
+	},
+	(table) => [index("app_assistant_request_access_idx").on(table.accessId)],
+);
+
 /** The cookie a browser holds for one host; only the hash of its value is stored. */
 export const appGrant = sqliteTable(
 	"app_grant",
@@ -2752,6 +2919,15 @@ export const appGrant = sqliteTable(
 		sessionId: text("session_id").references(() => session.id, {
 			onDelete: "cascade",
 		}),
+		/** A guest's sign-in; null for the owner. */
+		guestSessionId: text("guest_session_id").references(() => appSession.id, {
+			onDelete: "cascade",
+		}),
+		/** For the one request of the Assistant with the owner's leave: never a browser's cookie. */
+		assistantAccessId: text("assistant_access_id").references(
+			() => appAssistantAccess.id,
+			{ onDelete: "cascade" },
+		),
 		routeId: text("route_id").notNull(),
 		clientId: text("client_id").references(() => appClient.id, {
 			onDelete: "cascade",
@@ -2768,8 +2944,36 @@ export const appGrant = sqliteTable(
 		index("app_grant_session_idx").on(table.sessionId),
 		index("app_grant_person_idx").on(table.personId),
 		index("app_grant_expires_idx").on(table.expiresAt),
+		index("app_grant_guest_session_idx").on(table.guestSessionId),
 	],
 );
+
+/** The public half of a key that signs the pass of an app (`app-login/keys.ts`); the private half is in the secret store. */
+export const appPassKey = sqliteTable("app_pass_key", {
+	/** The `kid`: the thumbprint of the public key. */
+	id: text("id").primaryKey(),
+	publicJwk: text("public_jwk").notNull(),
+	createdAt: integer("created_at").notNull(),
+	signsFrom: integer("signs_from").notNull(),
+	/** Null while nothing replaces it. */
+	retiredAt: integer("retired_at"),
+});
+
+/**
+ * What neod keeps about a public name behind Cloudflare Access; the row goes with the name. `confirmedTarget`: the machine
+ * and port the owner confirmed nothing else reaches. `passAudience`: the id this name's passes are made for. `accessAud` is
+ * the audience of the Access application `accessAppId` and counts only while the name still has that application.
+ */
+export const appPublic = sqliteTable("app_public", {
+	hostnameId: text("hostname_id")
+		.primaryKey()
+		.references(() => publicHostname.id, { onDelete: "cascade" }),
+	tellApp: integer("tell_app", { mode: "boolean" }).notNull().default(false),
+	confirmedTarget: text("confirmed_target"),
+	passAudience: text("pass_audience"),
+	accessAppId: text("access_app_id"),
+	accessAud: text("access_aud"),
+});
 
 // Drive health and disk use (migration 0100, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
 // a `DriveKey`. Two parts of neod write `disk_drive` and `disk_drive_day`: the counting and the drive health. An upsert sets only
@@ -2871,4 +3075,68 @@ export const diskCountState = sqliteTable("disk_count_state", {
 	wallMs: integer("wall_ms").notNull(),
 	/** The counting's own state, parsed again when it is loaded. */
 	state: text("state", { mode: "json" }).notNull().$type<unknown>(),
+});
+
+// The sign-in for apps from outside (migration 0131, feature `app-login.provider`). Storage kind: neod, part of the encrypted
+// self backup.
+
+/** An app the owner registered by hand. Its secret is in the secret store. */
+export const oidcClient = sqliteTable("oidc_client", {
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	redirectUris: text("redirect_uris", { mode: "json" })
+		.notNull()
+		.$type<unknown>(),
+	createdAt: integer("created_at").notNull(),
+});
+
+/** Which guest may sign in to which app; the owner has no row here and may to every one. */
+export const oidcClientAccess = sqliteTable(
+	"oidc_client_access",
+	{
+		clientId: text("client_id")
+			.notNull()
+			.references(() => oidcClient.id, { onDelete: "cascade" }),
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.clientId, table.personId] })],
+);
+
+/** A session, grant, code or token of the provider, under the hash of its id (`app-login/public/records.ts`). */
+export const oidcRecord = sqliteTable(
+	"oidc_record",
+	{
+		model: text("model").notNull(),
+		idHash: text("id_hash").notNull(),
+		payload: text("payload", { mode: "json" })
+			.notNull()
+			.$type<Record<string, unknown>>(),
+		grantId: text("grant_id"),
+		uid: text("uid"),
+		personId: text("person_id"),
+		clientId: text("client_id"),
+		expiresAt: integer("expires_at").notNull(),
+		consumedAt: integer("consumed_at"),
+	},
+	(table) => [
+		primaryKey({ columns: [table.model, table.idHash] }),
+		index("oidc_record_grant_idx").on(table.grantId),
+		index("oidc_record_uid_idx").on(table.model, table.uid),
+		index("oidc_record_person_idx").on(table.personId),
+		index("oidc_record_expires_idx").on(table.expiresAt),
+	],
+);
+
+/** The public half of a key that signs for apps outside (`app-login/public/keys.ts`); as `appPassKey`, for another use. */
+export const oidcKey = sqliteTable("oidc_key", {
+	/** The `kid`: the thumbprint of the public key. */
+	id: text("id").primaryKey(),
+	publicJwk: text("public_jwk").notNull(),
+	createdAt: integer("created_at").notNull(),
+	signsFrom: integer("signs_from").notNull(),
+	/** Null while nothing replaces it. */
+	retiredAt: integer("retired_at"),
 });

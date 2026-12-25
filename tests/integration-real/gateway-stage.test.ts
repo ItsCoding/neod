@@ -123,7 +123,7 @@ describe.skipIf(skipRealHost)("gateway stage (Caddy, accounts, polkit)", () => {
 					"systemctl show neo.service --property ReadWritePaths --value",
 				).trim(),
 			).toBe(
-				"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop /srv/stacks",
+				"/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop -/run/neo-signin /srv/stacks",
 			);
 			expect(sh("systemctl is-active neo.service").trim()).toBe("active");
 		},

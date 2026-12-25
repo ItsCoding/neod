@@ -59,6 +59,12 @@ describe("visitorRequest", () => {
 		expect(Object.keys(asked?.headers as object)).not.toContain("cookie");
 	});
 
+	test("asks the path it is given", async () => {
+		answer = "redirect";
+		await visitorRequest("192.168.1.20", "nas.lab.example.test", "/api/");
+		expect(asked).toMatchObject({ path: "/api/" });
+	});
+
 	test("says nothing came when the gateway does not answer", async () => {
 		answer = "error";
 		await expect(
