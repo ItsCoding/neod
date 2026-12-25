@@ -255,7 +255,7 @@ export function createSection(deps: {
 
 		list(filter) {
 			const found = pages.paragraphs({});
-			return pages.rows().flatMap((row) => {
+			const listed = pages.rows().flatMap((row) => {
 				const now = note(row.noteId);
 				const its = found.filter((p) => p.page === row.id);
 				if (
@@ -279,6 +279,7 @@ export function createSection(deps: {
 					},
 				];
 			});
+			return listed.sort((a, b) => a.title.localeCompare(b.title));
 		},
 	};
 }
