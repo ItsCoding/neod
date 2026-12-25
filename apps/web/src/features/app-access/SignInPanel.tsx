@@ -123,9 +123,11 @@ export function SignInPanel({
 			) : null}
 			{address.live ? null : <NotLive address={address} sign={sign} />}
 			{draft.auth !== "none" && address.publicName ? (
-				<Banner kind="warn" title="Still open to anyone">
-					{`${address.publicName} is a public address of ${app} without this sign-in: anyone on the Internet gets in there. Change or remove it under Publishing.`}
-				</Banner>
+				<div className="al-first">
+					<Banner kind="warn" title="Still open to anyone">
+						{`${address.publicName} is a public address of ${app} without this sign-in: anyone on the Internet gets in there. Change or remove it under Publishing.`}
+					</Banner>
+				</div>
 			) : null}
 			<RadioCards
 				name={`al-auth-${name}`}
