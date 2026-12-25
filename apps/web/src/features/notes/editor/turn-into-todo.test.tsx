@@ -180,6 +180,16 @@ describe("turning a check list into a to-do list", () => {
 		await saidOnce(page, /Made the to-do list “Before the frost”/);
 	});
 
+	it("works with a server that ignores a question coming within a second", async () => {
+		const page = await open();
+		page.server.questionGapMs = 1000;
+		await fromMenu(page, "Wrap the fig");
+		await waitFor(() => expect(types(page)).toContain("database"), {
+			timeout: 5000,
+		});
+		expect(page.said.map((s) => s.kind)).toEqual(["success"]);
+	}, 10_000);
+
 	it("takes the selected items only", async () => {
 		const page = await open();
 		await screen.findByText("Wrap the fig");

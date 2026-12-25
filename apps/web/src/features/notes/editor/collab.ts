@@ -76,6 +76,8 @@ type Handlers = {
 
 const OPEN = 1;
 const CATCH_UP_MS = 10_000;
+/** A little more than the server's least time between two questions. */
+const ASK_AGAIN_MS = 1_200;
 
 /** The address of a note's socket, derived from where the panel is served (wss on https). */
 export function notesSocketUrl(
@@ -152,10 +154,11 @@ export class NotesProvider implements UnifiedProvider {
 	#answered = false;
 	/** A question about what the server holds is waiting for its answer. */
 	#asked = false;
-	/** Sync step 1s sent on this socket, and step 2s received: the server answers each with one, in order. */
-	#questions = 0;
-	#answers = 0;
-	#waiting: { ticket: number; done: (caught: boolean) => void }[] = [];
+	/** When a sync step 1 was last sent on this socket, and whether no step 2 has come since. */
+	#questioned = 0;
+	#unanswered = false;
+	/** Who waits to be in step with the server; `asked`: their own question is out. */
+	#waiting: { asked: boolean; done: (caught: boolean) => void }[] = [];
 	#state: CollabState = "connecting";
 
 	constructor({
@@ -223,24 +226,41 @@ export class NotesProvider implements UnifiedProvider {
 	};
 
 	/**
-	 * Resolves true once all that the server had when it got this question is in the document (and it has what was sent
-	 * before); false when there is no connection, or no answer in time.
+	 * Resolves true once all that the server had when it got a question of this call is in the document (and it has what was
+	 * sent before); false when there is no connection, or no answer in time. The server ignores a question that comes within
+	 * a second of the one before (apps/server/src/notes/sync.ts), so one without an answer is asked again.
 	 */
 	catchUp = (timeoutMs = CATCH_UP_MS): Promise<boolean> => {
 		if (!this.#synced) return Promise.resolve(false);
 		return new Promise((resolve) => {
-			const timer = setTimeout(() => done(false), timeoutMs);
+			let again: ReturnType<typeof setTimeout> | undefined;
 			const done = (caught: boolean) => {
-				clearTimeout(timer);
-				this.#waiting = this.#waiting.filter((w) => w.done !== done);
+				clearTimeout(end);
+				clearTimeout(again);
+				this.#waiting = this.#waiting.filter((w) => w !== waiter);
 				resolve(caught);
 			};
-			this.#waiting.push({ ticket: this.#questions + 1, done });
-			this.#question(
-				this.#syncMessage((encoder) =>
-					syncProtocol.writeSyncStep1(encoder, this.document),
-				),
-			);
+			const end = setTimeout(() => done(false), timeoutMs);
+			const waiter = { asked: false, done };
+			const ask = () => {
+				// an answer to somebody else's question, still to come, must not pass for ours
+				const wait = this.#unanswered
+					? this.#questioned + ASK_AGAIN_MS - Date.now()
+					: 0;
+				if (wait > 0) {
+					again = setTimeout(ask, wait);
+					return;
+				}
+				waiter.asked = true;
+				this.#question(
+					this.#syncMessage((encoder) =>
+						syncProtocol.writeSyncStep1(encoder, this.document),
+					),
+				);
+				again = setTimeout(ask, ASK_AGAIN_MS);
+			};
+			this.#waiting.push(waiter);
+			ask();
 		});
 	};
 
@@ -249,7 +269,8 @@ export class NotesProvider implements UnifiedProvider {
 	}
 
 	#question(message: Uint8Array) {
-		this.#questions += 1;
+		this.#questioned = Date.now();
+		this.#unanswered = true;
 		this.#send(message);
 	}
 
@@ -297,8 +318,7 @@ export class NotesProvider implements UnifiedProvider {
 		this.#connected = false;
 		this.#answered = false;
 		this.#asked = false;
-		this.#questions = 0;
-		this.#answers = 0;
+		this.#unanswered = false;
 		for (const { done } of this.#waiting) done(false);
 		this.#setSynced(false);
 		// The other devices' cursors are only valid while we hear from them.
@@ -460,9 +480,8 @@ export class NotesProvider implements UnifiedProvider {
 					this.#setState("synced");
 				}
 				if (syncType === syncProtocol.messageYjsSyncStep2) {
-					this.#answers += 1;
-					for (const { ticket, done } of this.#waiting)
-						if (ticket <= this.#answers) done(true);
+					this.#unanswered = false;
+					for (const { asked, done } of this.#waiting) if (asked) done(true);
 				}
 				if (answer) {
 					this.#asked = false;
