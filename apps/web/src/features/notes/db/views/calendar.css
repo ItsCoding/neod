@@ -223,6 +223,7 @@ button.db-cal-by:hover {
 	border-bottom: 1px solid var(--line);
 }
 .db-cal-dot i {
+	text-align: center;
 	min-width: 20px;
 	height: 18px;
 	border-radius: 9px;

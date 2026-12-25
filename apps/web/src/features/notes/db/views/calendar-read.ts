@@ -16,8 +16,7 @@ import {
 	rangeOf,
 } from "./calendar-model";
 
-/** neod gives at most this many entries of a range, and of those without a date. */
-export const CALENDAR_LIMIT = 500;
+/** How many of the entries without a date are read. */
 export const UNDATED_LIMIT = 100;
 
 export type CalendarAsk = {

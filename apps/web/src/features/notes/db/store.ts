@@ -437,7 +437,12 @@ export class DbStore {
 		this.page = answer?.page ?? { total: 0, next: null, sums: {} };
 		// Worked out from all entries: what a calendar says beside them is counted here.
 		const days = this.calendarAsk(question.viewId);
-		if (answer && days && this.page.calendar?.from !== days.from) {
+		if (
+			answer &&
+			days &&
+			(this.page.calendar?.from !== days.from ||
+				this.page.calendar.to !== days.to)
+		) {
 			const undated = answer.list.filter((e) => !dateOf(e, days.column)).length;
 			this.page = {
 				...this.page,

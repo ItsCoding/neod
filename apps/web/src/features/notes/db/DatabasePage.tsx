@@ -81,8 +81,10 @@ import type { Leave } from "./typed-name";
 import { useDbStore } from "./useDbStore";
 import { ViewPanel } from "./ViewPanel";
 import { BoardView } from "./views/BoardView";
-import { statusColumn } from "./views/board-model";
+import { boardColumn, statusColumn } from "./views/board-model";
 import { CalendarView } from "./views/CalendarView";
+import { calendarPlace } from "./views/calendar-focus";
+import { firstDayOf } from "./views/calendar-model";
 import { GroupChooser } from "./views/GroupChooser";
 import { stepOrder } from "./views/step-order";
 import { TodoView } from "./views/TodoView";
@@ -644,8 +646,16 @@ export function DatabasePage({
 		focusSoon(() => {
 			const rows = store.getSnapshot().rows;
 			const at = rows[Math.min(row, rows.length - 1)];
+			const entry = opener && store.getSnapshot().entry(opener.entry);
 			const cell =
 				(opener && cellElement(opener)) ??
+				calendarPlace(
+					root.current,
+					opener?.entry,
+					entry && view?.dateBy
+						? firstDayOf(entry, view.dateBy, db.timeZone)
+						: undefined,
+				) ??
 				(at && cellElement({ entry: at.id, column: TITLE_COLUMN }));
 			return cell ?? root.current;
 		});
@@ -860,16 +870,25 @@ export function DatabasePage({
 	const addEntry = () => {
 		// A calendar adds on a day.
 		if (view?.kind === "calendar") {
-			root.current?.querySelector<HTMLElement>("[data-cal-new]")?.click();
+			const add = root.current?.querySelector<HTMLElement>("[data-cal-new]");
+			if (add) add.click();
+			else toast("Choose a date column first.", { kind: "info" });
 			return;
+		}
+		if (view?.kind === "board" && db.schema) {
+			if (boardColumn(db.schema, view).problem) {
+				toast("Choose a column to group by first.", { kind: "info" });
+				return;
+			}
 		}
 		// A to-do list has its own line for this.
 		if (view?.kind === "todo") {
 			const at = root.current?.querySelector<HTMLElement>(
 				"[data-todo-new], [data-todo-open]",
 			);
-			if (at?.matches("[data-todo-open]")) at.click();
-			else at?.focus();
+			if (!at) toast("Choose the columns of the list first.", { kind: "info" });
+			else if (at.matches("[data-todo-open]")) at.click();
+			else at.focus();
 			return;
 		}
 		if (!settle()) return;
