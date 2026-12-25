@@ -1,25 +1,27 @@
 import { z } from "zod";
 import { MemoryAnswer, MemoryId, MemoryLocalId } from "./memory.js";
+import {
+	MEMORY_NOTE_FILE_MAX,
+	MEMORY_NOTE_FILES_MAX,
+	MEMORY_NOTE_KINDS,
+	MEMORY_NOTE_SUMMARY_MAX,
+	MEMORY_NOTE_TEXT_MAX,
+	MEMORY_NOTE_TITLE_MAX,
+} from "./memory-note-clean.js";
 
 // Running notes: short notes of what happened in a session, and one summary per session. A model wrote every one of them: a
 // note is never the owner's word, never a fact by itself, and is labelled so wherever a model reads it. Strict objects and a
 // maximum for every text and list, as in `memory.ts`.
 
-export const MEMORY_NOTE_TITLE_MAX = 120;
-export const MEMORY_NOTE_TEXT_MAX = 600;
-export const MEMORY_NOTE_FILES_MAX = 10;
-/** The most characters of one path in a note. */
-export const MEMORY_NOTE_FILE_MAX = 300;
-/** The most characters of each part of a session's summary. */
-export const MEMORY_NOTE_SUMMARY_MAX = 300;
+export {
+	MEMORY_NOTE_FILE_MAX,
+	MEMORY_NOTE_FILES_MAX,
+	MEMORY_NOTE_SUMMARY_MAX,
+	MEMORY_NOTE_TEXT_MAX,
+	MEMORY_NOTE_TITLE_MAX,
+};
 
-export const MemoryNoteKind = z.enum([
-	"change",
-	"found",
-	"decision",
-	"problem",
-	"how-it-works",
-]);
+export const MemoryNoteKind = z.enum(MEMORY_NOTE_KINDS);
 export type MemoryNoteKind = z.infer<typeof MemoryNoteKind>;
 
 /** Which model wrote it: the computer's own, or the one neod asks when it draws facts. */
