@@ -133,8 +133,16 @@ function Formula(props: PlateElementProps & { display: boolean }) {
 		fresh.current = false;
 		setOpen(true);
 	}, [selected]);
+	// While the field is open the editor has no selection: it would otherwise put it back into the page after a write,
+	// which takes the focus out of the field.
+	const writing = open && !readOnly;
+	useEffect(() => {
+		if (writing) editor.tf.deselect();
+	}, [writing, editor]);
 	const done = () => {
 		setOpen(false);
+		const path = editor.api.findPath(element);
+		if (path) editor.tf.select(editor.api.start(path));
 		editor.tf.focus();
 	};
 
@@ -162,7 +170,7 @@ function Formula(props: PlateElementProps & { display: boolean }) {
 				"data-plate-open-context-menu": true,
 			}}
 		>
-			<Popover onOpenChange={setOpen} open={open && !readOnly}>
+			<Popover onOpenChange={setOpen} open={writing}>
 				<PopoverAnchor asChild>
 					{readOnly ? (
 						<Tag
