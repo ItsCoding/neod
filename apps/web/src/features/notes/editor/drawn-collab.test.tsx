@@ -467,11 +467,85 @@ describe("a menu, a field or a dialog that is open while another device changes 
 		if (still)
 			await act(async () => {
 				fireEvent.change(still, { target: { value: "2027-03-03" } });
+				fireEvent.keyDown(still, { key: "Enter" });
 			});
 		await settle();
 		const text = words(stored(server)[0] as Node);
 		expect(text).not.toContain("2027-01-01");
 		expect(text).toContain(still ? "2027-03-03" : "2027-02-02");
 		expect(field).toBeTruthy();
+	});
+});
+
+describe("the day of a date", () => {
+	const page = () => [
+		p(
+			t("sow "),
+			{
+				type: "date",
+				neoInline: true,
+				neoVoid: true,
+				children: [t("2027-01-10")],
+			},
+			t(" early"),
+		),
+	];
+	const days = (nodes: unknown) =>
+		((nodes as Node[])[0]?.children ?? [])
+			.filter((each) => each.type === "date")
+			.map(words);
+	const choose = async (view: number, day: string) => {
+		// (the cursor of the choice before has gone on by now)
+		await settle();
+		const here = within(views_[view] as HTMLElement);
+		await act(async () => here.getByRole("button", { name: /^Date / }).click());
+		const field = within(document.body).getByLabelText("Day");
+		await act(async () => {
+			fireEvent.change(field, { target: { value: day } });
+		});
+		return field;
+	};
+	const enter = (field: HTMLElement) =>
+		act(async () => {
+			fireEvent.keyDown(field, { key: "Enter" });
+		});
+
+	it("chosen on two devices at once is two days somebody chose, never a third", async () => {
+		const { server, first, second } = await two(page());
+		const held: Parameters<FakeNotesServer["receive"]>[] = [];
+		const hold = vi
+			.spyOn(server, "receive")
+			.mockImplementation((...message) => void held.push(message));
+		await enter(await choose(0, "2027-01-15"));
+		await enter(await choose(1, "2027-01-20"));
+		await settle();
+		hold.mockRestore();
+		await act(async () => {
+			for (const message of held) server.receive(...message);
+		});
+		await settle();
+		expect(days(stored(server)).sort()).toEqual(["2027-01-15", "2027-01-20"]);
+		expect(days(first.children)).toEqual(days(second.children));
+		expect(
+			words(stored(server)[0] as Node).replaceAll(/\d{4}-\d\d-\d\d|\|/g, ""),
+		).toBe("sow  early");
+	});
+
+	it("is one step of undo, and the step is a whole day", async () => {
+		const { server, first } = await two(page());
+		await enter(await choose(0, "2027-02-28"));
+		await settle();
+		await act(async () => first.undo());
+		await settle();
+		expect(days(stored(server))).toEqual(["2027-01-10"]);
+	});
+
+	it("chosen and not closed is written when the page is left", async () => {
+		const { server } = await two(page());
+		await choose(0, "2027-04-05");
+		await act(async () => (views[0] as () => void)());
+		views[0] = () => {};
+		await settle();
+		expect(days(stored(server))).toEqual(["2027-04-05"]);
 	});
 });

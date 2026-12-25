@@ -1,7 +1,9 @@
 // A date in a line. Its text is the day as it was chosen, "2027-02-15": no time and no time zone, so it never moves.
 
-import { KEYS, type SlateEditor, type TElement } from "platejs";
+import { KEYS, type Path, type SlateEditor, type TElement } from "platejs";
+import type { PlateEditor } from "platejs/react";
 import { makeRoom } from "@/features/notes/editor/room";
+import { asOwnStep } from "./undo-step";
 
 const MONTHS = [
 	"January",
@@ -69,4 +71,20 @@ export function insertDate(editor: SlateEditor) {
 		{ select: true },
 	);
 	editor.tf.move({ unit: "offset" });
+}
+
+/**
+ * Another day for the date at `at`: a new element in its place. The letters of two days merged would be a third day that
+ * nobody chose; two devices that change one date at once leave two chips instead.
+ */
+export function setDay(editor: PlateEditor, at: Path, day: string) {
+	asOwnStep(editor, () => {
+		const [now] = editor.api.node<TElement>(at) ?? [];
+		if (!now) return;
+		const { children: _, ...marks } = now;
+		editor.tf.removeNodes({ at, voids: true });
+		editor.tf.insertNodes({ ...marks, children: [{ text: day }] } as TElement, {
+			at,
+		});
+	});
 }
