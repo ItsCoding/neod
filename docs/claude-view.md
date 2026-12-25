@@ -135,7 +135,9 @@ Settings > Notifications has a **Claude Code sessions** card with four switches.
 
 - **Needs you** is the push for an approval in a session you switched on. It is sent whether or not you have the chat open. It
   names the session and the machine and, for a Bash command, the first line of the command (cut at 80 characters, tokens and
-  passwords masked); for another tool it says which tool. Approvals have their own limit of 60 an hour.
+  passwords masked); for another tool it says which tool. Approvals have their own limit of 60 an hour. Of those, one saved
+  ssh server sends at most 30 and all saved servers together at most 45, so this host and the machines keep theirs; a request
+  whose message is held back still shows its card in the chat.
 - **Waits for you** (a permission prompt or question that stayed open for 20 seconds), **finished** (a turn of a minute or more)
   and **stopped with an error** (a rate limit or another API error) are not sent while you have that session's chat open. They
   carry only a session name and a machine, never the text of the conversation. Together they are limited to 10 an hour; the host
@@ -170,11 +172,16 @@ card. What differs is the way there, as neod does not forward a socket to the se
   the hook does nothing and Claude asks in the terminal).
 - When the connection is lost (the computer sleeps, the network drops), the cards close and the dialog shows in the terminal there.
   The session stays switched on, and the next dialog comes to neod again once it is connected. A reply that did not get there is
-  lost; it is never turned into a yes.
-- Switching "Claude Code" off for the server, removing the server, or changing how it is reached (address, user, jump host)
-  switches every one of its sessions off.
+  lost; it is never turned into a yes. neod cannot know whether the hook took your answer, so the answered card says "Allow
+  sent" or "Deny sent", with the device.
+- Switching "Claude Code" off for the server, removing the server, or another way to it (address, port, user, jump host,
+  trusted host key or sign-in, also any of these of its jump host) switches every one of its sessions off. A server that only
+  slept keeps them.
 - The server is not trusted: a request from it counts only for a session you switched on on that very server, and it can neither
   switch a session on nor answer for you.
+- One server can ask 16 times at once and after that once every 3 seconds. What comes above is left to the terminal there, and
+  one audit line a minute says so. A server that sends and does not read what neod answers is cut off when more than 1 MiB
+  waits for it.
 
 ## Who may do this
 

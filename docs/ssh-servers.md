@@ -147,10 +147,17 @@ view: you read the conversation, write to Claude, and answer its permission dial
   gives the approval hook the answer you gave. Claude Code needs no forwarding, no other key and no new permission of neod's key
   (only the "VS Code" switch allows forwarding). The program ends with the connection.
 - **That connection is shared** (OpenSSH connection multiplexing): the program above, what an open chat reads and types, and
-  "VS Code" (below) use it, so they sign in once. At most 8 programs run over it at once, more wait in line; a server whose
-  `MaxSessions` is very low says so. A dialog that waits and VS Code's forward take none of those places. Its control socket is
-  in neod's private runtime folder on this computer. A process that uses the connection cannot sign in by itself. The
-  connection ends when nothing of the two needs it any more, when the server's settings change, and with neod.
+  "VS Code" (below) use it, so they sign in once. At most 8 programs run over it at once, more wait in line. When the server
+  allows fewer (`MaxSessions` in its `sshd_config`), or scripts that hang there still hold them, neod says that no session is
+  left on the shared connection; the listening program stays. A dialog that waits and VS Code's forward take none of those
+  places. Its control socket is in neod's private runtime folder on this computer. A process that uses the connection cannot
+  sign in by itself. The connection ends when nothing of the two needs it any more, when the server's settings change, and
+  with neod.
+- **Another way to the server** (address, port, user, jump host, trusted host key or sign-in, also any of these of its jump
+  host) ends what neod holds there: the shared connection, every session switched on to answer dialogs, what was heard from the
+  hooks so far, and VS Code's forward (open VS Code again). That is so whatever happened in between, for example when the server
+  was blocked by a changed host key or a refused password first. A saved password entered anew counts as another sign-in. A
+  server that only slept, or "Try the saved password again", changes nothing.
 - **Answering dialogs** is off until you switch it on for a session in its chat (**Answer dialogs from neod**), and needs `jq`
   on the server. While the connection is down nothing can be answered: Claude asks in the terminal there.
 - **When the connection is down** (a server that sleeps), the hooks keep the events in a file there and neod reads them when it
@@ -166,7 +173,8 @@ view: you read the conversation, write to Claude, and answer its permission dial
   ("waits for you" when only that switch is on), "finished" and "stopped with an error". They name the session and the server,
   never a command or a text, and open the session's chat. They share the 10 an hour of the other Claude Code messages, and
   one server can send at most 5 of them. A session switched on to answer dialogs sends the approval message instead, which
-  carries the first line of a Bash command, as on a machine (`claude-view.md`, "Push messages").
+  carries the first line of a Bash command, as on a machine; how many of those saved servers may send is in `claude-view.md`,
+  "Push messages".
 - **Switching off** stops the listener and removes the plugin and `~/.local/state/neo/claude` from the server (not when the
   plugin was there before, see below). When the server cannot be reached, it is off in neod at once, and the section says that the plugin may still be there, with a button to remove
   it. **Removing a server from neod does not remove the plugin from it: switch off first.**
