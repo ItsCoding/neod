@@ -1,5 +1,6 @@
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
+import { logoSvg } from "@neo/shared";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createSignInServer, type SignInServer } from "./server.js";
@@ -341,6 +342,38 @@ describe("the public sign-in", () => {
 		expect(() => new Function(script.body)).not.toThrow();
 		const options = await post(agent, `${page}/options`, {});
 		expect(JSON.parse(options.body)).toEqual({ challenge: "stand-in" });
+	});
+
+	test("the sign-in page carries neod's logo above the heading and names the app as the owner did", async () => {
+		const { browser, api } = await serve();
+		const client = api.client;
+		api.client = async (id) => {
+			const found = await client(id);
+			return found && { ...found, client_name: `Sam's <Photos> & "more"` };
+		};
+		const agent = browser();
+		const { page } = await authorize(agent);
+		const { body, statusCode } = await agent.get(page).then((answer) => ({
+			body: answer.body,
+			statusCode: answer.status,
+		}));
+		expect(statusCode).toBe(200);
+		expect(body).toContain(logoSvg(30));
+		expect(body.indexOf("<svg")).toBeLessThan(body.indexOf("<h1"));
+		expect(body).toContain(
+			"Sign in to continue to Sam&#39;s &lt;Photos&gt; &amp; &quot;more&quot;",
+		);
+		expect(body).not.toContain("<Photos>");
+	});
+
+	test("an app that was removed after the sign-in began gets no sign-in page", async () => {
+		const { browser, api } = await serve();
+		const agent = browser();
+		const { page } = await authorize(agent);
+		api.client = async () => null;
+		const answer = await agent.get(page);
+		expect(answer.status).not.toBe(200);
+		expect(answer.body).not.toContain("Use your passkey");
 	});
 
 	test("a post from another origin changes nothing", async () => {

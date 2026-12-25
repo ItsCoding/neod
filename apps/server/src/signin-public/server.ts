@@ -439,7 +439,12 @@ export async function createSignInServer(
 		}
 		if (details.prompt.name !== "login")
 			return html(reply, noticePage(START_AGAIN), 403);
-		if (!deps.login) return html(reply, signInPage());
+		if (!deps.login) {
+			// an app that is gone by now gets no sign-in
+			const client = await lookUp(String(details.params.client_id));
+			if (!client) return html(reply, noticePage(START_AGAIN), 403);
+			return html(reply, signInPage(client.client_name));
+		}
 		const shown = deps.login.show(details.uid);
 		return html(reply, shown.html, 200, shown.csp);
 	});
