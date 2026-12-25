@@ -1,0 +1,54 @@
+#!/bin/sh
+# initramfs-tools init-premount script of the unlock environment (installed by stage 80): the network, tailscaled on a tmpfs copy of its state,
+# dnsmasq for the house DNS. Runs after dropbear-initramfs' own premount (PREREQ), which also calls configure_networking: a second call is harmless.
+# Only a host with the unlock environment in its image has /neo-preboot: anywhere else this does nothing. POSIX sh (busybox ash).
+PREREQ="dropbear"
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+R=""
+FUNCS=/scripts/functions
+if [ "${NEO_CONV_TESTING:-}" = 1 ]; then
+	R="${NEO_PREBOOT_ROOT:-}"
+	FUNCS="${NEO_PREBOOT_FUNCTIONS:-$FUNCS}"
+fi
+[ -d "$R/neo-preboot" ] || exit 0
+# shellcheck disable=SC1090
+. "$FUNCS"
+
+RUN="$R/run/neo-preboot"
+mkdir -p "$RUN"
+chmod 0700 "$RUN"
+: >"$RUN/pids"
+
+# `lo` is down in the initramfs (dnsmasq on 127.0.0.1 would fail)
+ip link set lo up
+# IP= from the initramfs configuration (written by `neo-preboot prepare`): DHCP or the static address
+configure_networking
+
+if [ -f "$R/neo-preboot/ts/tailscaled.state" ] && command -v tailscaled >/dev/null 2>&1; then
+	modprobe tun
+	mkdir -p "$R/dev/net"
+	[ -c "$R/dev/net/tun" ] || mknod "$R/dev/net/tun" c 10 200
+	mkdir -p "$RUN/ts"
+	chmod 0700 "$RUN/ts"
+	# a tmpfs copy: nothing tailscaled writes persists
+	cp -p "$R/neo-preboot/ts/tailscaled.state" "$RUN/ts/tailscaled.state"
+	chmod 0600 "$RUN/ts/tailscaled.state"
+	# no log upload from the unlock environment (docs/outside-connections.md). The netfilter mode is `off` in the node's own preferences.
+	TS_NO_LOGS_NO_SUPPORT=true tailscaled --state="$RUN/ts/tailscaled.state" --socket="$RUN/ts/sock" --tun=tailscale0 >"$RUN/tailscaled.log" 2>&1 &
+	echo $! >>"$RUN/pids"
+fi
+
+if command -v dnsmasq >/dev/null 2>&1; then
+	for f in lan ts; do
+		[ -f "$R/neo-preboot/dns/$f.conf" ] || continue
+		dnsmasq --conf-file="$R/neo-preboot/dns/$f.conf" --pid-file="$RUN/dnsmasq-$f.pid" >>"$RUN/dnsmasq.log" 2>&1
+	done
+fi
+exit 0

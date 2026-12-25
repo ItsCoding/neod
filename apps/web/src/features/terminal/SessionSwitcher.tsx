@@ -5,7 +5,7 @@ import { NavLink } from "@/components/shell/nav";
 import { Dialog } from "@/components/ui/dialog";
 import { useTargetColours } from "./servers/queries";
 import { useSessionTitles } from "./session-info";
-import { dotKind, SilentMark, StateDot } from "./TabStrip";
+import { SessionDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
 
 /** The phone's session list as a bottom sheet: pick a session to open it here. */
@@ -49,12 +49,7 @@ export function SessionSwitcher({
 							}}
 							{...colourMark(colourOf(session.target))}
 						>
-							{colourOf(session.target) &&
-							session.answering?.state === "silent" ? (
-								<SilentMark />
-							) : (
-								<StateDot kind={dotKind(session, device)} />
-							)}
+							<SessionDot session={session} device={device} />
 							<span className="trm-switch-n">
 								<b>{titleOf(session).name}</b>
 								<small>

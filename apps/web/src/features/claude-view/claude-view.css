@@ -277,6 +277,22 @@
 .cv-queued .asst-ut {
 	opacity: 0.6;
 }
+/* a saved server's session: the state only, where the toggle would be */
+.cv-chip {
+	flex: none;
+	align-self: center;
+	padding: 2px 9px;
+	border: 1px solid var(--line);
+	border-radius: 11px;
+	color: var(--fg-2);
+	font-size: 12px;
+	white-space: nowrap;
+}
+.cv-chip[data-state="waiting"] {
+	border-color: var(--warn);
+	color: var(--warn);
+	font-weight: 600;
+}
 .cv-vt {
 	display: inline-flex;
 	border: 1px solid var(--line);

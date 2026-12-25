@@ -9,6 +9,15 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
+import {
+	forgetSession,
+	isSilent,
+	killFailure,
+	notReached,
+	useCloseCalls,
+	whereOf,
+} from "./close-ask";
 import { attachmentsOf } from "./SessionGroups";
 import { useSessionContext, useSessionTitles } from "./session-info";
 
@@ -41,7 +50,14 @@ export function useSessionActions(
 	const toast = useToast();
 	const titleOf = useSessionTitles(sessions);
 	const contextOf = useSessionContext(sessions);
-	const [killing, setKilling] = useState<TerminalSession>();
+	const [killing, setKilling] = useState<{
+		session: TerminalSession;
+		busy?: boolean;
+		error?: string;
+		/** The kill did not reach the session's computer. */
+		unreached?: boolean;
+	}>();
+	const calls = useCloseCalls();
 	const [forgetting, setForgetting] = useState<TerminalSession>();
 	const nameOf = (session: TerminalSession | undefined) =>
 		session ? titleOf(session).full : "";
@@ -69,11 +85,36 @@ export function useSessionActions(
 		);
 	};
 
-	// A refusal reaches the confirm dialog, which stays open and shows it.
-	const kill = async () => {
+	const answerKill = async (choice: CloseChoice) => {
 		if (!killing) return;
-		await trpcClient.terminal.sessions.kill.mutate({ id: killing.id });
-		toast("Session killed", { kind: "success" });
+		const { session } = killing;
+		const name = nameOf(session);
+		if (choice === "kill") {
+			if (killing.busy) return;
+			setKilling({ session, busy: true, unreached: killing.unreached });
+			const killed = await calls.kill(session.id, name, (error) =>
+				setKilling({
+					session,
+					error: killFailure(error),
+					unreached: killing.unreached || notReached(error),
+				}),
+			);
+			if (!killed) return;
+			setKilling(undefined);
+			toast("Session killed", { kind: "success" });
+			return;
+		}
+		// Cancel, "Leave running" and "Close session" work also while the kill runs: its result is then said as a toast.
+		calls.stop();
+		setKilling(undefined);
+		if (choice === "force") await calls.forget(session.id, name);
+	};
+	// as the session is now: it may stop answering while the question is open
+	const asked =
+		sessions?.find((s) => s.id === killing?.session.id) ?? killing?.session;
+	const ask = (session: TerminalSession) => {
+		calls.stop();
+		setKilling({ session });
 	};
 
 	const forget = async () => {
@@ -81,10 +122,13 @@ export function useSessionActions(
 		const session = forgetting;
 		const name = nameOf(session);
 		const after = forgetWords(session, sessions ?? [], labelOf(session)).after;
-		await trpcClient.terminal.sessions.remove.mutate({
-			id: session.id,
-			forget: session.state === "running",
-		});
+		// a running one by `forgetSession`: a kill of it that still hangs then has nothing left to say
+		if (session.state === "running") await forgetSession(session.id);
+		else
+			await trpcClient.terminal.sessions.remove.mutate({
+				id: session.id,
+				forget: false,
+			});
 		toast(`Forgot “${name}”`, { kind: "success", sub: after });
 	};
 
@@ -98,22 +142,22 @@ export function useSessionActions(
 
 	return {
 		detach,
-		kill: setKilling,
+		kill: ask,
 		forget: setForgetting,
 		remove,
 		dialog: (
 			<>
-				<ConfirmDialog
-					open={killing !== undefined}
-					onOpenChange={(open) => {
-						if (!open) setKilling(undefined);
-					}}
-					title={`Kill “${nameOf(killing)}”?`}
-					message={`This ends ${killing?.kept ? "the shell neod keeps for this session" : `tmux session neo-${killing?.id ?? ""}`} and everything running in it. Detaching keeps it running; killing cannot be undone.`}
-					confirmLabel="Kill session"
-					danger
-					onConfirm={kill}
-				/>
+				{killing && asked ? (
+					<CloseTerminalDialog
+						name={nameOf(asked)}
+						where={whereOf(contextOf(asked), asked)}
+						question={`This ends ${asked.kept ? "the shell neod keeps for this session" : `tmux session neo-${asked.id}`} and everything running in it. Detaching keeps it running; killing cannot be undone.`}
+						busy={killing.busy}
+						error={killing.error}
+						silent={isSilent(asked) || killing.unreached}
+						onChoice={(choice) => void answerKill(choice)}
+					/>
+				) : null}
 				<ConfirmDialog
 					open={forgetting !== undefined}
 					onOpenChange={(open) => {

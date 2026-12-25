@@ -6,6 +6,7 @@ import {
 	realpath,
 	rename,
 	rm,
+	stat,
 	symlink,
 	writeFile,
 } from "node:fs/promises";
@@ -13,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import type { DropSettings } from "@neo/shared";
 import { NeoError } from "@neo/shared";
+import { PB_CONF } from "../../preboot/paths.js";
+import { readPrebootConfig } from "../../preboot-host/config.js";
 import type { StorageService } from "../../storage/service.js";
 import { DropError } from "../errors.js";
 import { FilesClient } from "./client.js";
@@ -64,6 +67,10 @@ export interface TargetResolverDeps {
 	stagingRoot?: string;
 	stateRoot?: string;
 	stateLockConf?: string;
+	/** Preboot encryption: /etc/neo/preboot.conf. The whole root file system is encrypted then, not only /var/lib/neo. */
+	prebootConf?: string;
+	/** The device of a path (`stat().dev`); tests replace it. */
+	deviceOf?: (path: string) => Promise<number>;
 }
 
 export interface ResolvedTarget {
@@ -81,6 +88,22 @@ export interface ResolvedTarget {
  */
 export class TargetResolver {
 	constructor(private readonly deps: TargetResolverDeps) {}
+
+	/**
+	 * Preboot encryption is configured (a valid /etc/neo/preboot.conf) and `path` is on the root file system's device. A config that
+	 * cannot be read is "no": this flag only claims that the files are encrypted, so a doubt never says yes.
+	 */
+	private async onEncryptedRoot(path: string): Promise<boolean> {
+		try {
+			if ((await readPrebootConfig(this.deps.prebootConf ?? PB_CONF)) === null)
+				return false;
+			const deviceOf =
+				this.deps.deviceOf ?? (async (p: string) => (await stat(p)).dev);
+			return (await deviceOf(path)) === (await deviceOf("/"));
+		} catch {
+			return false;
+		}
+	}
 
 	async resolve(): Promise<ResolvedTarget> {
 		const staging = await this.stagingBase();
@@ -112,10 +135,12 @@ export class TargetResolver {
 		return {
 			root: {
 				path,
-				// The state lock encrypts /var/lib/neo: a Drop folder elsewhere is not on the encrypted volume.
+				// The state lock encrypts /var/lib/neo: a Drop folder elsewhere is not on the encrypted volume. With preboot encryption the
+				// folder is encrypted when it is on the root file system's device (not on another disk or a NAS).
 				encrypted:
-					existsSync(this.deps.stateLockConf ?? STATE_LOCK_CONF) &&
-					real.startsWith(stateRoot + sep),
+					(existsSync(this.deps.stateLockConf ?? STATE_LOCK_CONF) &&
+						real.startsWith(stateRoot + sep)) ||
+					(await this.onEncryptedRoot(real)),
 				kind: "local",
 			},
 			realRoot: real,

@@ -1,8 +1,9 @@
-import { execFile } from "node:child_process";
-import { readlinkSync, statSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, readlinkSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
-import { type CliDeps, readSecretFromTty, runCli } from "./cli.js";
+import { PB_CONF, PB_MAPPER_DEVICE } from "../preboot/paths.js";
+import { type CliDeps, runCli, secretPrompts } from "./cli.js";
 import {
 	bindsAreUp,
 	STATE_MAPPER_DEVICE,
@@ -51,11 +52,17 @@ const readLine = async (prompt: string): Promise<string> => {
 	}
 };
 
+// A preboot host (docs/encrypted-state.md): the volume was opened before this system booted; the same commands work on its device.
+const preboot = existsSync(PB_CONF);
+const NEO_PREBOOT = "/usr/local/sbin/neo-preboot";
+
+const prompts = secretPrompts(process.stdin, (t) => process.stderr.write(t));
+
 const deps: CliDeps = {
 	isRoot: () => process.getuid?.() === 0,
 	stdinIsTty: process.stdin.isTTY === true,
-	readSecretTty: (prompt) =>
-		readSecretFromTty(process.stdin, prompt, (t) => process.stderr.write(t)),
+	readSecretTty: prompts.read,
+	echoOn: prompts.done,
 	readStdin,
 	send: (req) => sendOpenRequest(req),
 	env: process.env,
@@ -63,20 +70,25 @@ const deps: CliDeps = {
 	out: (line) => process.stdout.write(`${line}\n`),
 	err: (line) => process.stderr.write(`${line}\n`),
 	// /srv/neo-state and every target of binds.list are mount points (binds.sh up made them): the state is usable, not only unlocked
-	stateBound: async () => {
-		try {
-			const [mountinfo, list] = await Promise.all([
-				readFile("/proc/self/mountinfo", "utf8"),
-				readFile("/usr/local/lib/neo/state-lock/binds.list", "utf8"),
-			]);
-			return bindsAreUp(mountinfo, list);
-		} catch {
-			return false;
-		}
-	},
+	// (a preboot host has no binds: its root is the volume, so nothing is asked)
+	...(preboot
+		? {}
+		: {
+				stateBound: async () => {
+					try {
+						const [mountinfo, list] = await Promise.all([
+							readFile("/proc/self/mountinfo", "utf8"),
+							readFile("/usr/local/lib/neo/state-lock/binds.list", "utf8"),
+						]);
+						return bindsAreUp(mountinfo, list);
+					} catch {
+						return false;
+					}
+				},
+			}),
 	deviceOpen: async () => {
 		try {
-			statSync(STATE_MAPPER_DEVICE);
+			statSync(preboot ? PB_MAPPER_DEVICE : STATE_MAPPER_DEVICE);
 			return true;
 		} catch {
 			return false;
@@ -99,7 +111,20 @@ const deps: CliDeps = {
 	conversionExempt: realConversionExemptDeps({
 		dbPath: process.env.NEO_DB ?? "/var/lib/neo/neo.db",
 	}),
+	preboot: {
+		present: async () => preboot,
+		status: () =>
+			new Promise<number>((resolve) => {
+				const child = spawn(NEO_PREBOOT, ["status"], { stdio: "inherit" });
+				child.on("error", () => {
+					process.stderr.write(`${NEO_PREBOOT} could not be started\n`);
+					resolve(3);
+				});
+				child.on("exit", (code) => resolve(code ?? 3));
+			}),
+	},
 	recovery: realRecoveryDeps({
+		preboot,
 		dbPath: process.env.NEO_DB ?? "/var/lib/neo/neo.db",
 		keyPath: process.env.NEO_SECRET_KEY ?? "/var/lib/neo/secret.key",
 		readLine,

@@ -72,6 +72,8 @@ export type TerminalSocket = {
 	heldForServer: boolean;
 	/** Connecting only: neod waits for another sign-in to the session's saved server before it signs in for this one. */
 	waiting: boolean;
+	/** The line to the session's computer broke and no `hello` has come since. */
+	lost: boolean;
 	/** Keystrokes and paste. Ignored unless this device controls the session. */
 	send: (data: string | Uint8Array) => void;
 	resize: (cols: number, rows: number) => void;
@@ -102,6 +104,7 @@ const INITIAL: Snapshot = {
 	restarted: false,
 	heldForServer: false,
 	waiting: false,
+	lost: false,
 };
 
 const BACKOFF_MS = [1000, 2000, 5000, 10_000];
@@ -293,6 +296,7 @@ export function useTerminalSocket(
 						reason: null,
 						retryAt: null,
 						attempt: 0,
+						lost: false,
 					});
 					clearInterval(pingTimer);
 					ping();
@@ -318,6 +322,9 @@ export function useTerminalSocket(
 						limitAttach(socket, WAIT_TIMEOUT_MS, WAIT_TIMEOUT_REASON);
 					else limitAttach(socket);
 					patch({ waiting: frame.on });
+					return;
+				case "lost":
+					patch({ lost: true });
 					return;
 				case "redrawn":
 					// What follows is the repainted screen.
@@ -492,7 +499,7 @@ export function useTerminalSocket(
 				drop();
 				finished = false;
 				attempt = 0;
-				patch({ state: "connecting", retryAt: null, attempt: 0 });
+				patch({ state: "connecting", retryAt: null, attempt: 0, lost: false });
 				connect();
 			},
 			recheck() {

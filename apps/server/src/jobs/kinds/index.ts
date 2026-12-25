@@ -45,10 +45,12 @@ import { machineCreateJob } from "./machine-create.js";
 import { mediaScanJob } from "./media-scan.js";
 import { mediaTidyJob } from "./media-tidy.js";
 import { mediaTvVersionJob } from "./media-tv-version.js";
+import { prebootRefreshJob } from "./preboot-refresh.js";
 import { stackActionJob } from "./stack-action.js";
 import { stackApplyJob } from "./stack-apply.js";
 import { stackDeleteJob } from "./stack-delete.js";
 import { stackDeployJob } from "./stack-deploy.js";
+import { systemMoveEraseJob } from "./system-move-erase.js";
 import { testSleep } from "./test-sleep.js";
 import { vmAptUpgradeJob } from "./vm-apt-upgrade.js";
 import { vmBackupJob } from "./vm-backup.js";
@@ -101,6 +103,8 @@ export const JOB_KINDS: JobImpl<unknown>[] = [
 	mediaScanJob as JobImpl<unknown>,
 	mediaTidyJob as JobImpl<unknown>,
 	mediaTvVersionJob as JobImpl<unknown>,
+	prebootRefreshJob as JobImpl<unknown>,
+	systemMoveEraseJob as JobImpl<unknown>,
 	stackActionJob as JobImpl<unknown>,
 	stackApplyJob as JobImpl<unknown>,
 	stackDeleteJob as JobImpl<unknown>,

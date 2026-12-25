@@ -51,7 +51,13 @@ async function createPage(page: Page, title: string): Promise<string> {
 	const dialog = page.getByRole("dialog", { name: "New page" });
 	await dialog.getByLabel("Title").fill(title);
 	await dialog.getByRole("button", { name: "Create" }).click();
+	// the page before this one has an address and a text box too: wait until the dialog is gone and the new page is the one shown
+	await expect(dialog).toBeHidden();
+	await expect(
+		page.getByRole("heading", { level: 1, name: title, exact: true }),
+	).toBeVisible();
 	await expect(page).toHaveURL(/\/notes\/[a-z0-9]{12}$/);
+	await expect(editor(page)).toBeFocused();
 	await expect(editor(page)).toBeVisible();
 	return new URL(page.url()).pathname.split("/").pop() ?? "";
 }

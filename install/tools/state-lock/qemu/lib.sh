@@ -8,7 +8,12 @@
 # Footprint rule: the whole $QC folder stays below 45 GB (35 before the NUC layout runs: they keep a second checkpoint) (qc_footprint_check).
 
 QC="${NEO_QEMU_CACHE:-$HOME/git/neo-os/.superpowers/qemu-cache}"
-QEMU_SHARE="${NEO_QEMU_SHARE:-/opt/homebrew/share/qemu}"
+if [ "$(uname -s)" = Linux ]; then
+	# on Linux setup.sh copies the firmware of the ovmf package to $QC/firmware under the names run.sh expects
+	QEMU_SHARE="${NEO_QEMU_SHARE:-$QC/firmware}"
+else
+	QEMU_SHARE="${NEO_QEMU_SHARE:-/opt/homebrew/share/qemu}"
+fi
 HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$HARNESS_DIR/../../../.." && pwd)"
 
@@ -22,7 +27,20 @@ USB_DISK_GIB="${NEO_QEMU_USB_GIB:-16}"
 GUEST_USER=user
 GUEST_PASSWORD='nuc-console-pw-1'
 SSH_KEY="$QC/ssh/id_ed25519"
-FOOTPRINT_CAP_GIB=45
+FOOTPRINT_CAP_GIB="${NEO_QEMU_CAP_GIB:-45}"
+
+# The accelerator of every guest: KVM when /dev/kvm is usable (a GitHub x64 runner), else TCG (an Apple-silicon Mac). NEO_QEMU_ACCEL=tcg|kvm forces one.
+# Every number a run prints is measured with one of the two; qc_accel_name says which.
+qc_accel_name() {
+	case "${NEO_QEMU_ACCEL:-auto}" in
+	kvm) printf KVM ;;
+	tcg) printf TCG ;;
+	*) if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then printf KVM; else printf TCG; fi ;;
+	esac
+}
+qc_accel() {
+	if [ "$(qc_accel_name)" = KVM ]; then printf kvm; else printf 'tcg,thread=multi'; fi
+}
 
 die() {
 	printf 'qemu-harness: %s\n' "$*" >&2

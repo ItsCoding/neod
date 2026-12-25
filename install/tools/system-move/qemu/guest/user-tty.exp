@@ -1,0 +1,43 @@
+#!/usr/bin/expect -f
+# Runs a command as the login user on the running host through ssh with a pseudo-terminal and answers a "Password: " prompt from a FILE (neo-unlock asks on
+# the terminal, without echo). The password is held only in this process and never printed.
+#   user-tty.exp PORT KEYFILE PW_FILE TIMEOUT COMMAND...
+set port [lindex $argv 0]
+set key [lindex $argv 1]
+set pwfile [lindex $argv 2]
+set timeout [lindex $argv 3]
+set command [join [lrange $argv 4 end] " "]
+set fh [open $pwfile r]
+set pw [string trim [read $fh]]
+close $fh
+# a new password (neo-unlock passwd asks "New password: " and "Type it again: "), from the FILE named by M5_NEWPW_FILE
+set npw ""
+if {[info exists env(M5_NEWPW_FILE)]} {
+	set fh [open $env(M5_NEWPW_FILE) r]
+	set npw [string trim [read $fh]]
+	close $fh
+}
+log_user 1
+spawn ssh -tt -p $port -i $key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=30 user@127.0.0.1 $command
+expect {
+	-re {Password: $} {
+		send -- "$pw\r"
+		exp_continue
+	}
+	-re {Current password: $} {
+		send -- "$pw\r"
+		exp_continue
+	}
+	-re {New password: $} {
+		send -- "$npw\r"
+		exp_continue
+	}
+	-re {Type it again: $} {
+		send -- "$npw\r"
+		exp_continue
+	}
+	timeout { puts "\nSSH: timeout"; exit 3 }
+	eof { }
+}
+catch wait result
+exit [lindex $result 3]

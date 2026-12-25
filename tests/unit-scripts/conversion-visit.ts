@@ -103,6 +103,16 @@ export const RECENT = () => Date.now() - 2 * 3_600_000;
 export const VM_UUID = "11111111-2222-3333-4444-555555555555";
 
 /** neo's database as the backup check reads it: the marker the tests read as the state, a stack and a VM, and their last successful backups. */
+/** An app on a second computer: a row of the same table, never backed up (docs/second-box.md). */
+export function otherBoxStack(path: string): void {
+	const r = spawnSync(
+		"sqlite3",
+		[path, "insert into stack values('s2','shelf','box-2');"],
+		{ encoding: "utf8" },
+	);
+	if (r.status !== 0) throw new Error(`sqlite3 failed: ${r.stderr}`);
+}
+
 export function neoDb(
 	path: string,
 	opts: {
@@ -119,8 +129,8 @@ export function neoDb(
 	const sql = [
 		"create table marker(v text);",
 		"insert into marker values('database v2 written after phase 1');",
-		"create table stack(id text primary key, name text);",
-		"insert into stack values('s1','web');",
+		"create table stack(id text primary key, name text, box text not null default 'local');",
+		"insert into stack(id, name) values('s1','web');",
 		"create table backup_stack(stack_id text primary key, config text not null, updated_at integer not null);",
 		opts.stackConfig === undefined
 			? ""

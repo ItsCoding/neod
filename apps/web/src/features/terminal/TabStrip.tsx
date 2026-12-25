@@ -78,7 +78,22 @@ export function StateDot({ kind }: { kind: DotKind }) {
 	);
 }
 
-/** In the dot's place while the target of a coloured tab does not answer. */
+/** The dot of a session: never that of one that runs well while its computer does not answer. */
+export function SessionDot({
+	session,
+	device,
+}: {
+	session: TerminalSession;
+	device: DeviceInfo;
+}) {
+	return session.answering?.state === "silent" ? (
+		<SilentMark />
+	) : (
+		<StateDot kind={dotKind(session, device)} />
+	);
+}
+
+/** In the dot's place while the session's computer does not answer. */
 export function SilentMark() {
 	return (
 		<span className="trm-silent" title="Not responding">
@@ -701,9 +716,6 @@ export function TabStrip({
 					const name = title?.full ?? id;
 					const entries = entriesOf(session);
 					const colour = session ? colourOf?.(session.target) : undefined;
-					// a coloured tab whose target does not answer says so in the dot's place; its colour stays
-					const silent =
-						colour !== undefined && session?.answering?.state === "silent";
 					const icon = (
 						<span className="trm-tg-i">
 							<Icon name={tabIcon(session)} />
@@ -780,10 +792,8 @@ export function TabStrip({
 										>
 											{icon}
 											<span className="trm-tab-n">{name}</span>
-											{silent ? (
-												<SilentMark />
-											) : session ? (
-												<StateDot kind={dotKind(session, device)} />
+											{session ? (
+												<SessionDot session={session} device={device} />
 											) : null}
 										</button>
 									)}

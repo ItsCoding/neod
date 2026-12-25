@@ -7,7 +7,11 @@
 #   mkfs.ext4 (e2fsprogs) and sfdisk (fdisk)  to make an ext4 file system and a partition table (a Debian 13 has both, a minimal
 #                                              image or a container may not)
 #   mkfs.exfat (exfatprogs), mkfs.vfat (dosfstools)  to format a drive for other computers
-# All four are OPTIONAL parts: when one cannot be installed (no network, a mirror that is down) this stage logs it and goes on, and
+#   nvme (nvme-cli)                            the format of an old NVMe system disk after a system move; without it the erase uses
+#                                              discards and zeros only
+#   efibootmgr                                 deletes the "neod old disk" firmware entry after that erase; only on a host that boots
+#                                              by UEFI (there is no /sys/firmware/efi on a BIOS host, where there is no entry to delete)
+# All of them are OPTIONAL parts: when one cannot be installed (no network, a mirror that is down) this stage logs it and goes on, and
 # Disk > Drives offers only what is there (the helper refuses a format or a partition whose program is missing, and says which
 # package gives it). Nothing here mounts or formats anything: the helper does that when the owner asks (a format and a partition
 # always with the sign-in confirmation).
@@ -81,15 +85,19 @@ else
 fi
 
 # "<program> <package>": the program is looked for in the places the helper runs them from (/usr/sbin first).
+drives_tools=("mkfs.ext4 e2fsprogs" "sfdisk fdisk" "mkfs.exfat exfatprogs" "mkfs.vfat dosfstools" "nvme nvme-cli")
+if [ -d /sys/firmware/efi ]; then
+	drives_tools+=("efibootmgr efibootmgr")
+fi
 drives_missing=()
-for drives_tool in "mkfs.ext4 e2fsprogs" "sfdisk fdisk" "mkfs.exfat exfatprogs" "mkfs.vfat dosfstools"; do
+for drives_tool in "${drives_tools[@]}"; do
 	read -r drives_bin drives_pkg <<<"$drives_tool"
 	if [ ! -x "/usr/sbin/$drives_bin" ] && ! command -v "$drives_bin" >/dev/null 2>&1; then
 		drives_missing+=("$drives_pkg")
 	fi
 done
 if [ "${#drives_missing[@]}" -gt 0 ]; then
-	log "installing ${drives_missing[*]} (optional: Disk > Drives needs them to partition and format)"
+	log "installing ${drives_missing[*]} (optional: Disk > Drives needs them to partition, format and erase an old system disk)"
 	drives_updated=0
 	for drives_pkg in "${drives_missing[@]}"; do
 		if [ "$drives_updated" -eq 0 ]; then

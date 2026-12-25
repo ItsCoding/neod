@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPIKE prototype of the plan's initramfs-tools hook (T6): throw-away, not the product hook. Knobs come from /etc/neo/preboot/spike.env:
+#   WITH_NODE=1|0   copy neod's node            WITH_CA=1|0    copy the CA bundle          TS_STATE=FILE|""   Tailscale state to copy (tmpfs copy at boot)
+#   WITH_CRYPTSETUP=1|0  copy cryptsetup ourselves (S4: does cryptsetup-initramfs already do it?)   WITH_DNSMASQ=1|0
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+prereqs) prereqs; exit 0 ;;
+esac
+. /usr/share/initramfs-tools/hook-functions
+
+[ -f /etc/neo/preboot.conf ] || exit 0 # dormant on a plain host
+# shellcheck disable=SC1091
+. /etc/neo/preboot/spike.env
+
+N="$DESTDIR/neo-preboot"
+mkdir -p "$N/tls" "$N/ts" "$N/dns" "$N/bin"
+if [ "${WITH_NODE:-1}" = 1 ]; then
+	copy_exec /opt/neo/current/node/bin/node /neo-preboot/bin/node
+fi
+cp /opt/neo/current/app/dist/preboot/*.js "$N/"
+cp /etc/neo/unlock-tls/cert.pem "$N/tls/cert.pem"
+cp /etc/neo/unlock-tls/key.pem "$N/tls/key.pem"
+chmod 0600 "$N/tls/key.pem"
+cp /etc/neo/preboot/conf.env "$N/conf.env"
+cp /etc/neo/preboot/hosts "$N/hosts"
+
+if [ "${WITH_CRYPTSETUP:-1}" = 1 ]; then
+	copy_exec /usr/sbin/cryptsetup
+fi
+manual_add_modules dm_crypt
+manual_add_modules tun
+# the NIC driver of IFACE: with MODULES=dep initramfs-tools adds NO network driver (measured: "Waiting up to 180 secs for enp0s2")
+# shellcheck disable=SC1091
+. /etc/neo/preboot/conf.env
+if [ -n "${IFACE:-}" ] && [ -e "/sys/class/net/$IFACE/device/driver/module" ]; then
+	manual_add_modules "$(basename "$(readlink -f "/sys/class/net/$IFACE/device/driver/module")")"
+fi
+
+if [ -n "${TS_STATE:-}" ]; then
+	copy_exec /usr/sbin/tailscaled
+	[ "${WITH_TSCLI:-1}" = 1 ] && copy_exec /usr/bin/tailscale
+	cp -p "$TS_STATE" "$N/ts/tailscaled.state"
+	chmod 0600 "$N/ts/tailscaled.state"
+fi
+if [ "${WITH_DNSMASQ:-1}" = 1 ]; then
+	copy_exec /usr/sbin/dnsmasq
+	cp /etc/neo/preboot/dnsmasq.conf "$N/dns/lan.conf"
+fi
+if [ "${WITH_CA:-1}" = 1 ]; then
+	mkdir -p "$DESTDIR/etc/ssl/certs"
+	cp /etc/ssl/certs/ca-certificates.crt "$DESTDIR/etc/ssl/certs/ca-certificates.crt"
+fi
+# dropbear: the dropbear-initramfs hook already copies /etc/dropbear/initramfs/authorized_keys and the host keys
+exit 0
