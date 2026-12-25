@@ -254,6 +254,16 @@
 .trm-row-main > .badge {
 	align-self: flex-start;
 }
+/* the name and, behind it, the window that has the session */
+.trm-row-n {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.trm-row-n > .badge {
+	flex: none;
+}
 .trm-row-name {
 	font-weight: 550;
 	font-size: 13.5px;

@@ -258,10 +258,8 @@
 .trm-panel {
 	display: flex;
 	flex-direction: column;
+	/* as tall as its form: the screen scrolls, and the buttons stay at the bottom of it */
 	flex: 0 0 340px;
-	position: sticky;
-	top: 0;
-	max-height: 100%;
 	min-width: 0;
 	border: 1px solid var(--line-2);
 	border-radius: var(--r-lg);
@@ -295,6 +293,11 @@
 	bottom: 0;
 	background: var(--surface);
 	border-radius: 0 0 var(--r-lg) var(--r-lg);
+}
+/* a window's body keeps 20px free below (desktop.css, native.css): the buttons sit on its edge,
+   or the form would show through under them */
+.wm-body .trm-panel-f {
+	bottom: -20px;
 }
 /* one column of fields and targets: the panel is narrow */
 .trm-panel .trm-nd-g,

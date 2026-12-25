@@ -488,7 +488,7 @@ export function SessionsPage({
 				) : null}
 				{sessions.data ? (
 					<>
-						{candidate ? (
+						{candidate && found(candidate) ? (
 							<ContinueCard
 								session={candidate}
 								title={titleOf(candidate).full}

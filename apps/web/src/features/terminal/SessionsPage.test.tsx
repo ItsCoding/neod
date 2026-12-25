@@ -1,4 +1,8 @@
-import { APP_IDS, refusalMessage } from "@neo/shared";
+import {
+	APP_IDS,
+	DEFAULT_TERMINAL_SETTINGS,
+	refusalMessage,
+} from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -62,6 +66,8 @@ const mocks = vi.hoisted(() => ({
 	servers: vi.fn(),
 	machines: vi.fn(),
 	boxes: vi.fn(),
+	settingsGet: vi.fn(),
+	settingsSet: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -97,6 +103,10 @@ vi.mock("@/lib/trpc", () => ({
 			},
 			targets: { list: { query: mocks.targets } },
 			events: { subscribe: mocks.events },
+			settings: {
+				get: { query: mocks.settingsGet },
+				set: { mutate: mocks.settingsSet },
+			},
 		},
 	},
 }));
@@ -188,6 +198,7 @@ beforeEach(() => {
 	mocks.create.mockResolvedValue(session({ id: "newsess123", name: "deploy" }));
 	mocks.features.mockResolvedValue(["terminal", "vscode"]);
 	mocks.vsStatus.mockResolvedValue(vsStatus());
+	mocks.settingsGet.mockResolvedValue({ ...DEFAULT_TERMINAL_SETTINGS });
 });
 
 /** The row of a session, found by its name (the continue card repeats one name, so only rows count). */
@@ -1864,6 +1875,203 @@ describe("machines of the other box", () => {
 		await within(dialog).findByText("neo-host (host)");
 		expect(mocks.machines).not.toHaveBeenCalled();
 		expect(within(dialog).queryByText("No terminal access yet")).toBeNull();
+	});
+});
+
+describe("the start screen", () => {
+	const VM = {
+		id: "dev-box",
+		label: "dev-box",
+		kind: "vm" as const,
+		state: "available" as const,
+	};
+	const STOPPED = { ...VM, id: "db-01", label: "db-01", state: "stopped" };
+	const QUICK = {
+		id: "q1",
+		name: "Logs",
+		target: "dev-box",
+		command: "docker compose logs -f",
+	};
+	const GONE = { id: "q2", name: "Old", target: "nas-01", command: "top" };
+	const where = () => screen.findByRole("region", { name: "Where" });
+	const search = () =>
+		screen.findByRole("searchbox", {
+			name: "Search sessions, machines and commands",
+		});
+
+	beforeEach(() => {
+		mocks.targets.mockResolvedValue([HOST, VM, STOPPED]);
+		mocks.settingsGet.mockResolvedValue({
+			...DEFAULT_TERMINAL_SETTINGS,
+			templates: [QUICK, GONE],
+		});
+		mocks.settingsSet.mockImplementation(async (patch) => ({
+			...DEFAULT_TERMINAL_SETTINGS,
+			...patch,
+		}));
+	});
+
+	it("one click on a place starts there, with the automatic name", async () => {
+		renderPage();
+		await userEvent.dblClick(
+			await within(await where()).findByRole("button", {
+				name: "New session on dev-box",
+			}),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+		// a double click is one session
+		expect(mocks.create).toHaveBeenCalledTimes(1);
+		expect(mocks.create).toHaveBeenCalledWith({
+			target: "dev-box",
+			name: "dev-box",
+			named: false,
+		});
+		expect(localStorage.getItem("neo-terminal-last-target")).toBe("dev-box");
+	});
+
+	it("a stopped machine says why on its tile and leads to Machines, nothing is started", async () => {
+		const router = renderPage();
+		await userEvent.click(
+			await within(await where()).findByRole("button", {
+				name: "db-01: Stopped. Start it to open a terminal.",
+			}),
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/machines/db-01"),
+		);
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("searches everything, says what Enter does, and does it", async () => {
+		renderPage();
+		const field = await search();
+		await screen.findByRole("region", { name: "Running" });
+		await userEvent.type(field, "vim");
+		expect(await screen.findByText("Enter opens build")).toBeTruthy();
+		expect(screen.queryByText("logs")).toBeNull();
+		await userEvent.clear(field);
+		await userEvent.type(field, "dev-b");
+		expect(
+			await screen.findByText("Enter starts a session on dev-box"),
+		).toBeTruthy();
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() =>
+			expect(mocks.create).toHaveBeenCalledWith(
+				expect.objectContaining({ target: "dev-box" }),
+			),
+		);
+		await userEvent.clear(field);
+		await userEvent.type(field, "zzz");
+		expect(screen.getByText("Nothing matches “zzz”.")).toBeTruthy();
+	});
+
+	it("shows a quick start in full before it runs one this browser has not seen", async () => {
+		renderPage();
+		const quick = await screen.findByRole("region", { name: "Quick starts" });
+		await userEvent.click(
+			within(quick).getByRole("button", { name: /^Logs/ }),
+		);
+		const ask = await screen.findByRole("dialog", { name: "Run “Logs”?" });
+		expect(within(ask).getByText("docker compose logs -f")).toBeTruthy();
+		expect(mocks.create).not.toHaveBeenCalled();
+		await userEvent.click(
+			within(ask).getByRole("button", { name: "Start and run" }),
+		);
+		await waitFor(() =>
+			expect(mocks.create).toHaveBeenCalledWith({
+				target: "dev-box",
+				name: "Logs",
+				named: true,
+				command: "docker compose logs -f",
+			}),
+		);
+		// seen now: the next press runs it at once
+		mocks.create.mockClear();
+		await userEvent.click(
+			within(quick).getByRole("button", { name: /^Logs/ }),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+		expect(screen.queryByRole("dialog", { name: "Run “Logs”?" })).toBeNull();
+	});
+
+	it("greys a quick start whose machine is gone, and renames and removes from its menu", async () => {
+		renderPage();
+		const quick = await screen.findByRole("region", { name: "Quick starts" });
+		const old = within(quick).getByRole("button", { name: /^Old/ });
+		expect(old.getAttribute("aria-disabled")).toBe("true");
+		expect(within(old).getByText("Machine not available")).toBeTruthy();
+		await userEvent.click(old);
+		expect(mocks.create).not.toHaveBeenCalled();
+
+		await userEvent.click(
+			within(quick).getByRole("button", { name: "More actions for Old" }),
+		);
+		await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+		const field = screen.getByLabelText("Name");
+		await userEvent.clear(field);
+		await userEvent.type(field, "Older{Enter}");
+		await waitFor(() =>
+			expect(mocks.settingsSet).toHaveBeenCalledWith({
+				templates: [QUICK, { ...GONE, name: "Older" }],
+			}),
+		);
+		await userEvent.click(
+			await within(quick).findByRole("button", {
+				name: "More actions for Older",
+			}),
+		);
+		await userEvent.click(screen.getByRole("menuitem", { name: "Remove…" }));
+		await userEvent.click(
+			screen.getByRole("button", { name: "Remove quick start" }),
+		);
+		await waitFor(() =>
+			expect(mocks.settingsSet).toHaveBeenLastCalledWith({
+				templates: [QUICK],
+			}),
+		);
+	});
+
+	it("shows five ended sessions and the rest on request", async () => {
+		mocks.list.mockResolvedValue(
+			Array.from({ length: 7 }, (_, i) =>
+				session({
+					id: `ended0000${i}`,
+					name: `job ${i}`,
+					state: "ended",
+					controller: null,
+					lastActivityAt: 100 - i,
+				}),
+			),
+		);
+		renderPage();
+		const recent = await screen.findByRole("region", { name: "Recent" });
+		expect(within(recent).getAllByRole("listitem")).toHaveLength(5);
+		await userEvent.click(
+			within(recent).getByRole("button", { name: "Show all (7)" }),
+		);
+		expect(within(recent).getAllByRole("listitem")).toHaveLength(7);
+	});
+
+	it("from a network that may only look, says so and offers no way to start", async () => {
+		mocks.accessMine.mockResolvedValue({
+			network: "tailscale",
+			ip: "100.101.102.103",
+			levels: Object.fromEntries(
+				APP_IDS.map((app) => [
+					app,
+					app === "shells" || app === "hostTerminal" ? "view" : "full",
+				]),
+			),
+			totpEnrolled: true,
+		});
+		renderPage({ access: true });
+		expect(
+			await screen.findByText(
+				"Not available from here: this network can only look at the session list.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByRole("region", { name: "Where" })).toBeNull();
+		expect(screen.queryByRole("region", { name: "Quick starts" })).toBeNull();
 	});
 });
 

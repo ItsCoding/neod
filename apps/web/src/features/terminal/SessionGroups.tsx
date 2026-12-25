@@ -285,16 +285,18 @@ function Row({
 	const row = (
 		<li className={ended ? "trm-row is-ended" : "trm-row"}>
 			<div className="trm-row-main">
-				<NavLink
-					href={win.href(`/terminal/${session.id}`)}
-					className="trm-row-name"
-					onClick={sayWhere}
-				>
-					{title.name}
-				</NavLink>
-				{windowNumber === undefined ? null : (
-					<Badge kind="outline">{`Window ${windowNumber}`}</Badge>
-				)}
+				<span className="trm-row-n">
+					<NavLink
+						href={win.href(`/terminal/${session.id}`)}
+						className="trm-row-name"
+						onClick={sayWhere}
+					>
+						{title.name}
+					</NavLink>
+					{windowNumber === undefined ? null : (
+						<Badge kind="outline">{`Window ${windowNumber}`}</Badge>
+					)}
+				</span>
 				{session.kept ? <Badge kind="outline">in neod</Badge> : null}
 				<span className="trm-row-detail mono" title={detail}>
 					{detail || STATUS_LABEL[sessionStatus(session, device)]}
