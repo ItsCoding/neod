@@ -1676,10 +1676,22 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				attached.write(
 					`cd ${chat}/proj && env FAKE_TUI_LOG=${chat}/log FAKE_TUI_CTL=${chat}/ctl ${chat}/node ${chat}/fake-tui.mjs\n`,
 				);
+				// The stand-in sends no hook event, which is what makes neod look at once: so it has to run before the first look, and
+				// a look from before it started is believed for SERVER_ROSTER_TTL_MS (60 s).
+				await waitFor(
+					() =>
+						runSecond([
+							"sh",
+							"-c",
+							`grep -q -F '"cwd":"${chat}/proj"' ${home}/.claude/sessions/*.json`,
+						]).status === 0,
+					() => "the stand-in to start",
+					30_000,
+				);
 				await waitFor(
 					async () => (await claude.probe(TARGET, ID)).present,
 					() => "Claude in the pane",
-					60_000,
+					90_000,
 				);
 				const before = signIns();
 
