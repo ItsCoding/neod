@@ -10,6 +10,12 @@ import { oidcRecord } from "../../db/schema.js";
 
 /** More than this and a new one is refused: strangers cannot make neod's database grow. */
 export const RECORDS_MAX = 2000;
+/** As many as one person holds: nobody fills the room of the others. */
+export const RECORDS_PER_PERSON = 100;
+/** How long the end of a person's sign-ins is remembered: longer than a passkey answer waits to be followed. */
+const ENDED_KEPT_MS = 15 * 60_000;
+/** The row that remembers it. Not a model of the provider's: no call over the socket names it. */
+const ENDED = "Ended";
 
 export interface Records {
 	upsert(
@@ -28,6 +34,8 @@ export interface Records {
 	revokeByGrantId(grantId: string): void;
 	/** Ends what a person holds, at one app or at all; how many rows. */
 	endFor(personId: string, clientId?: string): number;
+	/** When all of a person's sign-ins were last ended, as long as that matters; else null. */
+	endedAt(personId: string): number | null;
 	/** Ends what anybody holds at an app. */
 	endClient(clientId: string): number;
 	sweep(): void;
@@ -62,6 +70,13 @@ export function createRecords(db: Db, clock: () => number): Records {
 	const kept = () =>
 		db.select({ n: count() }).from(oidcRecord).get()?.n ?? RECORDS_MAX;
 
+	const keptFor = (personId: string) =>
+		db
+			.select({ n: count() })
+			.from(oidcRecord)
+			.where(eq(oidcRecord.personId, personId))
+			.get()?.n ?? RECORDS_PER_PERSON;
+
 	const remove = (where: SQL | undefined): number =>
 		db.delete(oidcRecord).where(where).run().changes;
 
@@ -83,9 +98,13 @@ export function createRecords(db: Db, clock: () => number): Records {
 						.from(oidcRecord)
 						.where(at(model, id))
 						.get();
-					if (!there && kept() >= RECORDS_MAX) {
+					const person = values.personId;
+					const full = () =>
+						kept() >= RECORDS_MAX ||
+						(person !== null && keptFor(person) >= RECORDS_PER_PERSON);
+					if (!there && full()) {
 						sweep();
-						if (kept() >= RECORDS_MAX) return "full" as const;
+						if (full()) return "full" as const;
 					}
 					db.insert(oidcRecord)
 						.values({ model, idHash: hash(id), ...values })
@@ -138,7 +157,7 @@ export function createRecords(db: Db, clock: () => number): Records {
 		},
 
 		endFor(personId, clientId) {
-			return remove(
+			const removed = remove(
 				and(
 					eq(oidcRecord.personId, personId),
 					clientId === undefined
@@ -146,6 +165,28 @@ export function createRecords(db: Db, clock: () => number): Records {
 						: eq(oidcRecord.clientId, clientId),
 				),
 			);
+			// an app taken is read again at every look; this is for a sign-in that has not arrived here yet
+			if (clientId === undefined) {
+				const values = {
+					payload: { at: clock() },
+					expiresAt: clock() + ENDED_KEPT_MS,
+				};
+				db.insert(oidcRecord)
+					.values({ model: ENDED, idHash: hash(personId), ...values })
+					.onConflictDoUpdate({
+						target: [oidcRecord.model, oidcRecord.idHash],
+						set: values,
+					})
+					.run();
+			}
+			return removed;
+		},
+
+		endedAt(personId) {
+			const at = one(
+				and(eq(oidcRecord.model, ENDED), eq(oidcRecord.idHash, hash(personId))),
+			)?.payload.at;
+			return typeof at === "number" ? at : null;
 		},
 
 		endClient(clientId) {

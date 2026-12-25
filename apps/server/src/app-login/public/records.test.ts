@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../../db/migrate.js";
 import { openDb } from "../../db/open.js";
-import { createRecords, RECORDS_MAX } from "./records.js";
+import { createRecords, RECORDS_MAX, RECORDS_PER_PERSON } from "./records.js";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -133,7 +133,8 @@ describe("the provider's records", () => {
 		expect(records.find("AccessToken", "sam-two")).not.toBeNull();
 		expect(records.find("Session", "s-sam")).not.toBeNull();
 		expect(records.endFor("sam")).toBe(2);
-		expect(rows()).toHaveLength(1);
+		// beside the row that remembers the end of sam's sign-ins
+		expect(rows().filter((row) => row.model !== "Ended")).toHaveLength(1);
 		expect(records.find("AccessToken", "robin-one")).not.toBeNull();
 	});
 
@@ -146,12 +147,55 @@ describe("the provider's records", () => {
 		expect(records.find("AccessToken", "sam-two")).not.toBeNull();
 	});
 
+	test("one person holds so many and no more, others are not held by it", () => {
+		const { records, clock } = setup();
+		for (let i = 0; i < RECORDS_PER_PERSON; i++)
+			expect(records.upsert("Grant", `g${i}`, { accountId: "sam" }, 60)).toBe(
+				"stored",
+			);
+		expect(records.upsert("Grant", "more", { accountId: "sam" }, 60)).toBe(
+			"full",
+		);
+		expect(records.upsert("Grant", "g1", { accountId: "sam" }, 60)).toBe(
+			"stored",
+		);
+		expect(records.upsert("Grant", "theirs", { accountId: "robin" }, 60)).toBe(
+			"stored",
+		);
+		clock.now += 61_000;
+		expect(records.upsert("Grant", "more", { accountId: "sam" }, 60)).toBe(
+			"stored",
+		);
+	});
+
+	test("ending a person is remembered for as long as a sign-in could wait", () => {
+		const { records, clock } = setup();
+		expect(records.endedAt("sam")).toBeNull();
+		records.endFor("sam", "one");
+		expect(records.endedAt("sam")).toBeNull();
+		records.endFor("sam");
+		const at = clock.now;
+		expect(records.endedAt("sam")).toBe(at);
+		expect(records.endedAt("robin")).toBeNull();
+		// a passkey answer waits ten minutes at most before it is followed
+		clock.now += 10 * 60_000;
+		records.sweep();
+		expect(records.endedAt("sam")).toBe(at);
+		clock.now += 10 * 60_000;
+		expect(records.endedAt("sam")).toBeNull();
+	});
+
 	test("the 2001st record is refused, and one already there can still be updated", () => {
 		const { records, clock, db } = setup();
 		db.$client.transaction(() => {
 			for (let i = 0; i < RECORDS_MAX; i++)
 				expect(
-					records.upsert("Grant", `g${i}`, { accountId: "a" }, i ? 600 : 60),
+					records.upsert(
+						"Grant",
+						`g${i}`,
+						{ accountId: `a${i}` },
+						i ? 600 : 60,
+					),
 				).toBe("stored");
 		})();
 		expect(RECORDS_MAX).toBe(2000);
