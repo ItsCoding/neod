@@ -34,7 +34,7 @@ export const TOKEN_NEEDS_SESSION = "Sign in to neod to use this token.";
 export const CODE_LEVEL_GONE =
 	"Full + 2FA code is gone: sign-in now asks for 2FA.";
 export const NO_POWER_BUTTON =
-	"No power button found. Approve new devices with sudo neo device approve.";
+	"No power button found. Approve new devices with sudo neo device approve <code>, with the code the waiting page shows.";
 
 /** What `auth.login` and `auth.loginTotp` answer. */
 export type LoginAnswer =

@@ -52,7 +52,7 @@ describe("the sign-in sentences", () => {
 			"Full + 2FA code is gone: sign-in now asks for 2FA.",
 		);
 		expect(NO_POWER_BUTTON).toBe(
-			"No power button found. Approve new devices with sudo neo device approve.",
+			"No power button found. Approve new devices with sudo neo device approve <code>, with the code the waiting page shows.",
 		);
 	});
 });

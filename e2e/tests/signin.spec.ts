@@ -102,7 +102,7 @@ test.describe("on the LAN", () => {
 		// The mock host has no power button to read: the card says to use the CLI.
 		await expect(
 			page.getByText(
-				"No power button found. Approve new devices with sudo neo device approve.",
+				"No power button found. Approve new devices with sudo neo device approve <code>, with the code the waiting page shows.",
 			),
 		).toBeVisible();
 	});

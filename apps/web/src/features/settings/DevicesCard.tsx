@@ -237,7 +237,7 @@ export function DevicesCard() {
 		<section>
 			<SectionHead
 				title="Devices"
-				desc={`Browsers this ${HOST_NOUN} has approved. A new one waits for the ${HOST_NOUN}'s power button or sudo neo device approve, depending on the network.`}
+				desc={`Browsers this ${HOST_NOUN} has approved. A new one waits for the ${HOST_NOUN}'s power button or sudo neo device approve with the code its page shows, depending on the network.`}
 			/>
 			{body}
 		</section>
