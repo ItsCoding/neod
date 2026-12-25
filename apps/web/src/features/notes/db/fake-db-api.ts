@@ -91,6 +91,8 @@ export class FakeNotesDbApi implements NotesDbApi {
 		this.remindersNow = { ...this.remindersNow, dayTime: input.time };
 		return { ...this.remindersNow, timeZone: this.zone };
 	}
+	/** What the next change says about repeating to-dos; the next ones themselves are the server's to make. */
+	repeats: NotesDbApplied["repeated"];
 	/** While set, a change waits for it. */
 	holding: Promise<void> | null = null;
 	/** How far the server's clock is ahead of the device's. */
@@ -468,7 +470,9 @@ export class FakeNotesDbApi implements NotesDbApi {
 			gone,
 			...(result.touched.schema ? { schema: this.state.schema } : {}),
 			...(renumbered ? { renumbered } : {}),
+			...(this.repeats ? { repeated: this.repeats } : {}),
 		};
+		this.repeats = undefined;
 		this.seen.set(input.commandId, applied);
 		this.emit({
 			rev: this.rev,

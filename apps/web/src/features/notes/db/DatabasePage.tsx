@@ -78,6 +78,7 @@ import { plainError } from "./plain-error";
 import { Chips, FilterPanel, RowPanel, SortPanel } from "./QueryPanels";
 import { copyView, moveBlocked, moveSort, newViewName, prefill } from "./query";
 import { ReminderEditor } from "./ReminderEditor";
+import { repeatedWords } from "./repeated";
 import { sayLost } from "./say-unsaved";
 import type { DbSnapshot } from "./store";
 import { PART } from "./store";
@@ -269,8 +270,9 @@ export function DatabasePage({
 						},
 					},
 				),
-			onSaved: (commands) => {
-				let message = words.current.get(commands);
+			onSaved: (commands, repeated) => {
+				const next = repeatedWords(repeated, store.getSnapshot().timeZone);
+				let message = next ?? words.current.get(commands);
 				const added = commands.find((c) => c.op === "entry.add");
 				const set = commands.find((c) => c.op === "entry.set");
 				// The page of an entry carries its title, and goes to the trash with it.
@@ -283,7 +285,7 @@ export function DatabasePage({
 					)
 				)
 					treeChanged.current?.();
-				if (added) message = "Entry added";
+				if (added && !next) message = "Entry added";
 				else if (set && !message) {
 					const title =
 						store.getSnapshot().entry(set.entry)?.title ?? "the entry";

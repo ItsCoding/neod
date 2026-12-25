@@ -1,6 +1,7 @@
 // A database view as a to-do list: the line to add one, the groups by due date and a line per entry to tick off.
 import {
 	asDate,
+	asReminder,
 	type DbColumn,
 	type DbCommand,
 	type DbDueGroup,
@@ -8,6 +9,7 @@ import {
 	type DbSchema,
 	dbDone,
 	dbDueColumn,
+	dbReminderColumn,
 	isDone,
 	TITLE_COLUMN,
 } from "@neo/shared";
@@ -33,6 +35,7 @@ import { useUnsaved } from "../kept";
 import { MiniMonth } from "../MiniMonth";
 import type { ShownColumn } from "../model";
 import { moveSort } from "../query";
+import { ReminderSigns } from "../ReminderSigns";
 import { PART } from "../store";
 import { filled } from "./filled";
 import {
@@ -186,10 +189,13 @@ export function TodoView({
 	const done = dbDone(schema);
 	const column = dbDueColumn(schema) as DbColumn;
 	const doneColumn = done.ok ? done.column : null;
+	const reminderColumn = dbReminderColumn(schema);
 	const quiet = columns.filter(
 		(c) =>
 			!c.isTitle &&
 			c.id !== column.id &&
+			// Its bell and repeat signs say it.
+			c.id !== reminderColumn?.id &&
 			!(c.id === doneColumn?.id && c.type === "checkbox"),
 	);
 
@@ -280,6 +286,9 @@ export function TodoView({
 		const at = group.entries.findIndex((e) => e.id === entry.id);
 		const stop = entry.id === tab ? 0 : -1;
 		const values = quiet.filter((c) => filled(entry, c, context));
+		const reminder = dbReminderColumn(context.schema);
+		const rule = reminder ? asReminder(entry.values[reminder.id]) : null;
+		const signed = !!(rule?.remind || rule?.repeat);
 		return (
 			<li
 				className={clsx(
@@ -368,7 +377,7 @@ export function TodoView({
 					>
 						{entry.title}
 					</button>
-					{values.length ? (
+					{values.length || signed ? (
 						// biome-ignore lint/a11y/useKeyWithClickEvents: the title beside it opens by keyboard
 						// biome-ignore lint/a11y/noStaticElementInteractions: a wider place to click
 						<div
@@ -377,6 +386,7 @@ export function TodoView({
 								if (!(event.target as Element).closest("a")) onOpen(entry.id);
 							}}
 						>
+							<ReminderSigns value={rule} />
 							{values.map((c) => (
 								<span key={c.id}>
 									{c.type === "checkbox" ? (

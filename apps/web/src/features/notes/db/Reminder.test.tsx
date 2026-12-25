@@ -47,8 +47,9 @@ const stored = () => api.entryList()[0]?.values[PING];
 
 async function mount(
 	values: Record<string, unknown> = { [DUE]: { time: true, start: DUE_AT } },
+	views: DbSchema["views"] = schema.views,
 ) {
-	api = new FakeNotesDbApi(schema, [
+	api = new FakeNotesDbApi({ ...schema, views }, [
 		fakeEntry("Water the plants", values as never, "1"),
 	]);
 	api.zone = ZONE;
@@ -66,7 +67,8 @@ async function mount(
 			</NotesApiContext.Provider>
 		</ToastProvider>,
 	);
-	await screen.findByRole("grid");
+	await screen.findByRole("tab", { name: views[0]?.name });
+	await screen.findByText("Water the plants");
 }
 async function openPanel() {
 	await userEvent.click(
@@ -245,5 +247,68 @@ describe("the reminder and the repeat in the entry panel", () => {
 		await waitFor(() => expect(stored()).toEqual({ remind: { before: 10 } }));
 		await waitFor(() => expect(cell.textContent).toBe("10 minutes before"));
 		expect(within(cell).getByRole("img", { name: "Reminder" })).toBeTruthy();
+	});
+});
+
+describe("the signs of a to-do", () => {
+	const values = {
+		[DUE]: { time: true, start: DUE_AT },
+		[PING]: {
+			remind: { before: 60 },
+			repeat: { every: "week", days: [4], from: "due" },
+		},
+	};
+	it.each(["todo", "board"])(
+		"shows a bell and a repeat on a %s",
+		async (kind) => {
+			await mount(values, [
+				{ id: "viewaaaaaaaa", name: "All", kind, groupBy: DONE },
+			]);
+			expect(await screen.findByRole("img", { name: "Reminder" })).toBeTruthy();
+			expect(screen.getByRole("img", { name: "Repeats Thu" })).toBeTruthy();
+			expect(text()).not.toContain("1 hour before");
+		},
+	);
+});
+
+describe("what is said after ticking", () => {
+	const next = (day: string) => ({
+		entryId: "a",
+		next: {
+			entryId: "b",
+			title: "Water the plants",
+			due: { time: true as const, start: at(day, "18:00") },
+		},
+	});
+	const tick = async () => {
+		await mount();
+		return () =>
+			userEvent.click(
+				document.querySelector(
+					`[data-cell="${api.entryList()[0]?.id}:${DONE}"]`,
+				) as HTMLElement,
+			);
+	};
+
+	it("names the next one, with one Undo", async () => {
+		const click = await tick();
+		api.repeats = [next("2027-01-14")];
+		await click();
+		await screen.findByText("Next one: Thu 14 Jan, 18:00");
+		await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+		await waitFor(() => expect(changes()).toBe(2));
+	});
+
+	it.each([
+		["until", "That was the last one."],
+		[
+			"full",
+			"No next one: the list is full. Delete entries, then untick this one and tick it again.",
+		],
+	] as const)("says why there is none (%s)", async (why, words) => {
+		const click = await tick();
+		api.repeats = [{ entryId: "a", next: null, why }];
+		await click();
+		await screen.findByText(words);
 	});
 });
