@@ -1497,6 +1497,13 @@ export async function runNeo(
 					? "The approved devices are kept."
 					: "Each device is approved again at its next sign-in.",
 			);
+			// for somebody who resets because of a break-in: what a reset does not end
+			io.out(
+				"Kept: API tokens (they work again once you sign in), passkeys for the panel, guests and the secrets of registered apps.",
+			);
+			io.out(
+				"Revoke what somebody else may have under Settings (API tokens, passkeys, guests, sign-in from outside).",
+			);
 			if (wasPasswordless)
 				io.out(
 					"Passwordless is off: password and code work again. Your passkeys are kept.",

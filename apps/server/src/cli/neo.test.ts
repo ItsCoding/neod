@@ -228,6 +228,9 @@ describe("neo reset-password", () => {
 		expect(f.out).toContain(
 			"Each device is approved again at its next sign-in.",
 		);
+		expect(f.out.join("\n")).toMatch(
+			/Kept: API tokens.*passkeys for the panel, guests and the secrets of registered apps/,
+		);
 	});
 
 	test("reset-password --keep-devices keeps the approved devices and nothing else", async () => {
