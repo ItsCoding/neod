@@ -197,6 +197,9 @@ export const RememberRequest = z.strictObject({
 	kind: MemoryFactKind.optional(),
 	by: z.enum(["command", "claude"]).optional(),
 	quote: z.string().min(1).max(MEMORY_FACT_QUOTE_MAX).optional(),
+	/** With a quote: the typed paragraph it stands in, and how many milliseconds ago it was typed. */
+	around: z.string().min(1).max(MEMORY_FACT_DRAWN_MAX).optional(),
+	typedAgo: z.number().int().nonnegative().optional(),
 });
 export type RememberRequest = z.infer<typeof RememberRequest>;
 
@@ -214,6 +217,9 @@ const FoundFact = MemoryFact.extend({
 	/** Found by meaning alone: none of the words stands in it. */
 	nearest: z.literal(true).optional(),
 	doubt: z.enum(["contradicts", "permission"]).nullable(),
+	against: z
+		.strictObject({ text: z.string(), happenedAt: z.number().int() })
+		.optional(),
 	/** The title of the conversation or chat it comes from; null: it is no longer kept. */
 	sourceTitle: z.string().nullable().optional(),
 });

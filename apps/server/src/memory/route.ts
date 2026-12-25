@@ -286,24 +286,27 @@ export function registerMemoryRoute(
 							),
 						)
 						.get();
-		// `command`: a person typed it, so it is theirs as written. Anything else is the model's call: only their typed
-		// sentence counts as theirs, checked again here
+		// `command`: a person typed it, so it is theirs as written. Anything else is the model's call: only what they typed
+		// counts as theirs, checked again here on the sentence and what the computer says stands around it
 		const command = request.data.by === "command";
 		const typed = command
 			? null
 			: saidSentence({
 					fact: text,
 					quote: request.data.quote ?? null,
-					source: request.data.quote ?? "",
+					source: request.data.around ?? request.data.quote ?? "",
 					byOwner: true,
 				});
+		const ago = request.data.typedAgo;
 		const made = deps.facts.add({
 			project: found.id,
 			kind: kind ?? "fact",
-			text: typed ?? text,
-			quote: typed,
+			text: typed?.told ?? text,
+			quote: typed?.sentence ?? null,
 			title: typed === null ? null : text,
 			level: command ? "owner" : typed === null ? "guess" : "said",
+			// by neod's clock: the computer only says how long ago
+			typedAt: typed === null || ago === undefined ? undefined : clock() - ago,
 			origin: command ? "command" : "claude",
 			source:
 				session && session.rows > 0

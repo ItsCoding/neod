@@ -94,7 +94,11 @@ function factTools(
 	/** The last thing the owner typed into the chat: what a quote can be checked against. */
 	const typed = (chatId: string) => {
 		const row = db
-			.select({ id: assistantMessage.id, content: assistantMessage.content })
+			.select({
+				id: assistantMessage.id,
+				content: assistantMessage.content,
+				at: assistantMessage.createdAt,
+			})
 			.from(assistantMessage)
 			.where(
 				and(
@@ -108,6 +112,7 @@ function factTools(
 		if (!row) return undefined;
 		return {
 			id: row.id,
+			at: row.at,
 			text: row.content
 				.filter((part) => part.type === "text")
 				.map(markedText)
@@ -172,6 +177,7 @@ function factTools(
 					tools.remember(input, OWNER, {
 						origin: "assistant",
 						ownerText: owner?.text,
+						typedAt: owner?.at,
 						source,
 					}),
 					input.project,

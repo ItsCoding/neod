@@ -325,6 +325,19 @@ describe("the facts", () => {
 		]);
 	});
 
+	test("a contradiction names the other side of the pair, with its date", async () => {
+		const mine = await add("Paint the shed green");
+		write({ text: "Paint the shed red", replaces: mine.id });
+		const [doubted] = (await list({ doubt: true })).facts;
+		expect(doubted).toMatchObject({
+			doubt: "contradicts",
+			against: {
+				text: "Paint the shed green",
+				happenedAt: expect.any(Number),
+			},
+		});
+	});
+
 	test("It is true makes it the owner's and replaces what it spoke against", async () => {
 		const mine = await add("Paint the shed green");
 		const against = write({

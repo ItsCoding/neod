@@ -86,6 +86,8 @@ export interface Runtime {
 	server: Map<string, HelloProject>;
 	/** The last prompt a person typed at this terminal; what a quote is checked against. */
 	typed?: string;
+	/** When they typed it. */
+	typedAt?: number;
 	/** The summary was asked for. */
 	told: boolean;
 	/** The id neod gave the folder's project. */

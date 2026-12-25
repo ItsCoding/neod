@@ -2430,13 +2430,15 @@ describe("memory inside a session", () => {
 		});
 		expect(sent()).toEqual([0, 6]);
 		expect(await claude.tool("memory_remember", input)).toBe(
-			'✓ neod remembers your words: "Note: the hose is green."',
+			'✓ neod remembers your words: "Note: the hose is green." (not confirmed until you say it is true)',
 		);
 		expect(sent()).toEqual([1, 6]);
 		expect(after(neod, "remember")[0]).toMatchObject({
 			by: "claude",
 			text: "The hose is green",
 			quote: "Note: the hose is green.",
+			around: "Note: the hose is green.",
+			typedAgo: expect.any(Number),
 		});
 		neod.outcome = "deleted";
 		expect(await claude.tool("memory_remember", input)).toContain(

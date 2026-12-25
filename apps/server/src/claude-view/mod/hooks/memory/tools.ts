@@ -2,7 +2,7 @@
 // or Only facts; everything that leaves through them is cleaned of secrets first. What counts as said by the owner is decided
 // by where it came from: the words the owner typed at this terminal, never what a model or a message claims.
 
-import { saidSentence } from "./memory-quote.js";
+import { type Said, saidSentence } from "./memory-quote.js";
 import { MEMORY_TOOLS, type MemoryToolName } from "./memory-tools.js";
 import { approvedFolder, passTexts, post, type Runtime } from "./send.js";
 import { type Api, stopped } from "./state.js";
@@ -57,8 +57,8 @@ async function keep(
 	localId: string,
 	text: string,
 	kind: string | undefined,
-	/** The sentence the owner typed, when this is the model's call; without it, the owner typed the command. */
-	typed?: string,
+	/** What the owner typed, when this is the model's call; without it, the owner typed the command. */
+	typed?: Said,
 ): Promise<string> {
 	const reply = await post($, rt, "remember", {
 		v: 1,
@@ -68,7 +68,12 @@ async function keep(
 		...(kind ? { kind } : {}),
 		...(typed === undefined
 			? { by: "command" }
-			: { by: "claude", quote: typed }),
+			: {
+					by: "claude",
+					quote: typed.sentence,
+					around: typed.told,
+					typedAgo: Math.max(0, (await $.clock.now()) - (rt.typedAt ?? 0)),
+				}),
 	});
 	if (reply.why !== "ok") return "neod cannot be reached, nothing was stored.";
 	const { stop, outcome } = reply.data;
@@ -79,7 +84,7 @@ async function keep(
 	if (outcome === "known") return "neod already knew that.";
 	return typed === undefined
 		? `✓ neod remembers: ${text}`
-		: `✓ neod remembers your words: "${typed}"`;
+		: `✓ neod remembers your words: "${typed.sentence}" (not confirmed until you say it is true)`;
 }
 
 /** `/neo-remember <text>`: only what a person typed at this terminal. */
@@ -156,9 +161,10 @@ export async function callTool(
 						})
 					: null;
 			if (text && typed !== null) {
-				const cleaned = await passTexts($, rt, [typed]);
+				const own = [typed.sentence, typed.told];
+				const cleaned = await passTexts($, rt, own);
 				if (!cleaned) return NOT_REMEMBERED;
-				if (cleaned[0] !== typed) return SECRET;
+				if (cleaned.some((value, at) => value !== own[at])) return SECRET;
 				return await keep($, rt, localId, text, kind, typed);
 			}
 			args.project ??= await projectOf($, rt, localId);

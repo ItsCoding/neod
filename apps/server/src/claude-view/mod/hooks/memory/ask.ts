@@ -747,8 +747,10 @@ export function registerMemory(on: On, options: unknown): void {
 		) => {
 			let prompt = e;
 			try {
-				if (e.origin?.kind === "composer" && !e.isMeta && !e.command)
+				if (e.origin?.kind === "composer" && !e.isMeta && !e.command) {
 					rt.typed = e.text;
+					rt.typedAt = await $.clock.now();
+				}
 				await offerTools($, rt);
 				const context = e.command ? "" : await startContext($, rt);
 				if (context)

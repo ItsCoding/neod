@@ -25,6 +25,7 @@ import {
 	shownName,
 	showsFrom,
 } from "./search.js";
+import { BACKGROUND } from "./summary.js";
 import type { MemoryViews } from "./views.js";
 
 // What the four memory tools answer, for the Assistant and for connected computers. The caller says what is in reach; what
@@ -51,6 +52,8 @@ export interface ToolScope extends SearchScope {
 export interface RememberBy {
 	origin: "assistant" | "session";
 	ownerText?: string;
+	/** When they typed it. */
+	typedAt?: number;
 	source: MemoryFactSource;
 }
 
@@ -82,6 +85,8 @@ export const MEMORY_INPUTS = {
 export interface Remembered {
 	id: string | null;
 	outcome: FactOutcome;
+	/** The fact is not the owner's: the model is told so. */
+	unconfirmed?: true;
 }
 
 export interface MemoryTools {
@@ -127,12 +132,17 @@ const cut = (text: string, max: number) => {
 	return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
 };
 
+/** Two labels, and no result that looks confirmed when it is not. */
 const TRUST = {
-	owner: "from the owner",
-	said: "said by the owner",
-	seen: "seen in a conversation",
-	guess: "guess",
+	owner: "confirmed by the owner",
+	said: "not confirmed: the owner's words from a conversation",
+	seen: "not confirmed: seen in a conversation",
+	guess: "not confirmed: a guess",
 } as const;
+const UNSURE = `What is marked not confirmed is ${BACKGROUND.replace("Background", "background")}`;
+/** The line that says what "not confirmed" means, where a result lists such a fact. */
+const unsure = (facts: MemoryFact[]) =>
+	facts.some((fact) => fact.level !== "owner") ? [UNSURE] : [];
 
 const factLine = (fact: MemoryFact, more: string[] = []) =>
 	`- [${[fact.kind, TRUST[fact.level], day(fact.happenedAt), ...more, `fact ${fact.id}`].join(", ")}] ${fact.text}`;
@@ -151,7 +161,10 @@ export function rememberedText(
 			"Not stored: the owner deleted this. Only they can write it again, on the Facts page or with /neo-remember.",
 		secret: "Not stored: it looks like a key or password.",
 	}[result.outcome];
-	return fence(project ? [project] : [], [line]);
+	const lines = result.unconfirmed
+		? [`${line} It is not confirmed until the owner says it is true.`]
+		: [line];
+	return fence(project ? [project] : [], lines);
 }
 
 export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
@@ -339,6 +352,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			...(history.length > 0
 				? ["Its history:", ...history.map((f) => factLine(f, state(f)))]
 				: []),
+			...unsure([fact, ...history]),
 		]);
 	}
 
@@ -369,6 +383,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 							),
 						]
 					: ["No fact matches."]),
+				...unsure(still),
 				...talks,
 			]);
 		},
@@ -390,7 +405,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			if (!reaches(scope, project)) throw notFound();
 			if (project !== null && namesOf(scope, [project]).size === 0)
 				throw notFound();
-			// only the owner's own typed sentence counts as theirs: it is kept, and the model's wording is its title
+			// only what the owner typed counts as theirs: it is kept, and the model's wording is its title
 			const typed = saidSentence({
 				fact: input.text,
 				quote: input.quote ?? null,
@@ -400,23 +415,28 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			const made = facts.add({
 				project,
 				kind: input.kind ?? "fact",
-				text: typed ?? input.text,
-				quote: typed,
+				text: typed?.told ?? input.text,
+				quote: typed?.sentence ?? null,
 				title: typed === null ? null : input.text,
 				level: typed === null ? "guess" : "said",
 				origin: by.origin,
 				source: by.source,
 				happenedAt: clock(),
+				typedAt: typed === null ? undefined : by.typedAt,
 				// what it cannot see it cannot replace
 				replaces:
 					input.replaces && seenFact(scope, input.replaces)
 						? input.replaces
 						: undefined,
 			});
+			const doubt =
+				made.fact && made.fact.level !== "owner"
+					? ({ unconfirmed: true } as const)
+					: {};
 			// a fact this computer may not see is not named to it
 			if (made.fact && !sees(scope, made.fact))
-				return { id: null, outcome: "added" };
-			return { id: made.fact?.id ?? null, outcome: made.outcome };
+				return { id: null, outcome: "added", ...doubt };
+			return { id: made.fact?.id ?? null, outcome: made.outcome, ...doubt };
 		},
 
 		project(input, scope) {
@@ -437,6 +457,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 			const names = namesOf(scope, [input.project]);
 			if (!reaches(scope, input.project) || names.size === 0) throw notFound();
 			const within = narrowed(scope, input.project);
+			const listed: MemoryFact[] = [];
 			const sections = (
 				[
 					["Open ends", "open"],
@@ -446,6 +467,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				] as const
 			).flatMap(([title, kind]) => {
 				const list = current(within, kind).slice(0, PER_KIND);
+				listed.push(...list);
 				return list.length > 0
 					? [`${title}:`, ...list.map((f) => factLine(f))]
 					: [];
@@ -455,6 +477,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): MemoryTools {
 				[
 					`Notes of ${named(names, input.project)}:`,
 					...(sections.length > 0 ? sections : ["Nothing yet."]),
+					...unsure(listed),
 				],
 			);
 		},

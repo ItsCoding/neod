@@ -59,9 +59,15 @@ function accept(item: DrawnFact, call: DrawCall): Accepted | null {
 		? item.replaces
 		: null;
 	const of = { kind: kind.data, row: row.number, replaces: known };
-	// the owner's: their sentence, never the model's wording, which is only its title
-	if (typed !== null && !hasSecret(typed))
-		return { ...of, text: typed, quote: typed, title: text, level: "said" };
+	// the owner's: what they typed, never the model's wording, which is only its title
+	if (typed !== null && !hasSecret(typed.told))
+		return {
+			...of,
+			text: typed.told,
+			quote: typed.sentence,
+			title: text,
+			level: "said",
+		};
 	return { ...of, text, quote, level: "guess" };
 }
 

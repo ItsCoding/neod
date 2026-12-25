@@ -38,6 +38,8 @@ export type HowSure = "said" | "seen" | "guess";
 export type FactRow = MemoryFact & {
 	/** Why the owner is asked to look at it. */
 	doubt: "contradicts" | "permission" | null;
+	/** With `contradicts`: what the other one of the pair says, and when. */
+	against?: { text: string; happenedAt: number };
 	/** The title of the conversation or chat it comes from; null: it is no longer kept. */
 	sourceTitle?: string | null;
 };
@@ -139,9 +141,17 @@ export function createFactsApp(deps: FactsAppDeps) {
 
 	function row(fact: MemoryFact): FactRow {
 		const sourceTitle = titleOf(fact);
+		const doubt = doubtOf(fact);
+		const other =
+			doubt === "contradicts" && fact.contradicts
+				? facts.get(fact.contradicts)?.fact
+				: undefined;
 		return {
 			...fact,
-			doubt: doubtOf(fact),
+			doubt,
+			...(other && {
+				against: { text: other.text, happenedAt: other.happenedAt },
+			}),
 			...(sourceTitle !== undefined && { sourceTitle }),
 		};
 	}
