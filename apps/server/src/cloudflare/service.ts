@@ -339,6 +339,31 @@ export class CloudflareService {
 		};
 	}
 
+	/**
+	 * The Access calls for a module of its own (neod's login method), one write at a time with the service's, with a token
+	 * checked for `need`.
+	 */
+	withAccess<T>(
+		need: RequiredScope[],
+		run: (d: access.AccessDeps) => Promise<T>,
+	): Promise<T> {
+		return this.serial(async () => {
+			const { s, client } = await this.writable(need);
+			return run(this.deps(s, client).access);
+		});
+	}
+
+	/**
+	 * Before a login method is added: where the owner never chose the default login methods, the One-time PIN counts only
+	 * while it is the account's only one. It is stored, so that the names which follow the default keep it.
+	 */
+	keepDefaultIdps(live: readonly { id: string; type: string }[]): void {
+		const s = this.settings();
+		if (s.idps.defaultIds !== null) return;
+		const ids = access.legacyDefault(live as IdentityProvider[]);
+		if (ids) this.patch({ idps: { ...s.idps, defaultIds: ids } });
+	}
+
 	// ---- token ----
 
 	/** Probes the token and stores the answer; returns it. A network error leaves the earlier answer. */
