@@ -113,6 +113,10 @@ sessions it made itself, at most 200, and leaves out a line it cannot show. A se
 neod's list: when "Forget…" takes the last one off, that session does not come back by itself, even if it still runs on the
 server. A shell that neod holds has no "Forget…": it is killed.
 
+A terminal that is attached gives a line that says nothing 15 to 20 seconds (ssh's `ServerAliveInterval` 5 and `CountMax`
+3), then attaches again; transfers, backups and the shells neod keeps have longer limits, about a minute. What the terminal
+shows while a server does not answer, and how to close its sessions, is in `terminal.md`.
+
 A session that a list does not name is asked for by name. It is shown as ended only when tmux says that it does not have it, or
 that no tmux server runs; a session that was shown as ended and turns up in a later list runs again. While a computer takes more
 than 5 seconds to answer, its sessions are tagged "Slow to respond", and while it gives no certain answer "Not responding ·
