@@ -31,55 +31,59 @@ const said = (neod: Neod) =>
 		.filter((s) => s.url.endsWith("/hello"))
 		.map((s) => JSON.parse(s.body).installation as string | undefined);
 
-const kept = (pc: Computer) => {
+const inFile = (pc: Computer) => {
 	const file = pc.files.get(FILE);
 	return file && new TextDecoder().decode(file.bytes);
 };
+const inStore = (pc: Computer) =>
+	JSON.parse(pc.store.get("installation")?.value ?? "null") as string | null;
 
 /** Everything the person or the model was shown. */
 const shown = (pc: Computer) =>
 	JSON.stringify([pc.logs, pc.toasts, pc.asked, pc.filled, pc.appended]);
 
 describe("the id of this installation", () => {
-	it("is made once, 128 random bits, and said at every hello", async () => {
+	it("is the one the command that connected the computer wrote", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		write(pc, FILE, `${ID}\n`);
+		pc.replies = ["Yes"];
+		await session(pc, neod);
+		expect(said(neod).length).toBeGreaterThan(0);
+		expect(new Set(said(neod))).toEqual(new Set([ID]));
+		expect(inStore(pc)).toBeNull();
+		expect(shown(pc)).not.toContain(ID);
+		expect(neod.refused).toEqual([]);
+	});
+
+	it("without that file is made once, 128 random bits, and kept in the plugin's store", async () => {
 		const pc = computer();
 		const neod = new Neod();
 		pc.replies = ["Yes"];
 		await session(pc, neod);
-		const id = kept(pc)?.trim() ?? "";
+		const id = inStore(pc) ?? "";
 		expect(id).toMatch(/^[0-9a-f]{32}$/);
 		await session(pc, neod);
-		expect(kept(pc)?.trim()).toBe(id);
+		expect(inStore(pc)).toBe(id);
 		expect(said(neod).length).toBeGreaterThan(1);
 		expect(new Set(said(neod))).toEqual(new Set([id]));
 		expect(shown(pc)).not.toContain(id);
-		expect(neod.refused).toEqual([]);
+		expect(inFile(pc)).toBeUndefined();
 		const other = computer();
 		const elsewhere = new Neod();
 		other.replies = ["Yes"];
 		await session(other, elsewhere);
-		expect(kept(other)?.trim()).not.toBe(id);
+		expect(inStore(other)).not.toBe(id);
 	});
 
-	it("is the one the command that connected the computer wrote", async () => {
-		const pc = computer();
-		const neod = new Neod();
-		write(pc, FILE, ID);
-		pc.replies = ["Yes"];
-		await session(pc, neod);
-		expect(new Set(said(neod))).toEqual(new Set([ID]));
-		expect(kept(pc)).toBe(ID);
-	});
-
-	it("is left out, and the file left alone, where what stands there is none", async () => {
+	it("is not taken from a file that holds none", async () => {
 		const pc = computer();
 		const neod = new Neod();
 		write(pc, FILE, "something else");
 		pc.replies = ["Yes"];
 		await session(pc, neod);
-		expect(said(neod).length).toBeGreaterThan(0);
-		expect(new Set(said(neod))).toEqual(new Set([undefined]));
-		expect(kept(pc)).toBe("something else");
+		expect(new Set(said(neod))).toEqual(new Set([inStore(pc)]));
+		expect(inFile(pc)).toBe("something else");
 		expect(neod.refused).toEqual([]);
 	});
 });

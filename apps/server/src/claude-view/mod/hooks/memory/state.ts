@@ -39,11 +39,6 @@ export interface Api {
 			realPath?: string;
 		}>;
 		exists: (path: string) => Promise<boolean>;
-		write: (
-			path: string,
-			data: string,
-			options: { ifVersion: number },
-		) => Promise<unknown>;
 	};
 	store: {
 		get(key: string): Promise<unknown>;
@@ -428,28 +423,37 @@ export function randomId(): string {
 
 // ------------------------------------------------------------------------------------------------------ the installation
 
+const isInstallationId = (value: unknown): value is string =>
+	typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+
 /**
- * The random id of this installation, made once and kept in a file of its own, which also the command that connects a
- * computer writes: by it neod knows the computer again when it is connected anew, so that a later No holds for what it
- * sent before. Never shown or logged. Undefined where none can be kept.
+ * The random id of this installation: the one in the file the command that connects a computer wrote, else one made once
+ * and kept in the plugin's store (the plugin writes no file). By it neod knows the computer again when it is connected
+ * anew, so that a later No holds for what it sent before. Never shown or logged.
  */
 export async function installationId($: Api): Promise<string | undefined> {
 	const home =
 		(await $.env.get("HOME")) ?? (await $.env.get("USERPROFILE")) ?? "";
-	if (!home) return;
-	const path = `${normalPath(home)}/.config/neo/installation`;
-	const kept = async () => {
-		const text = (await $.fs.read(path).catch(() => "")).trim();
-		return /^[0-9a-f]{32}$/.test(text) ? text : undefined;
-	};
-	const have = await kept();
-	if (have) return have;
+	const written = home
+		? (
+				await $.fs
+					.read(`${normalPath(home)}/.config/neo/installation`)
+					.catch(() => "")
+			).trim()
+		: "";
+	if (isInstallationId(written)) return written;
+	const held = await $.store.get("installation", { isVersioned: true });
+	if (isInstallationId(held.value)) return held.value;
 	const made = [...crypto.getRandomValues(new Uint8Array(16))]
 		.map((byte) => byte.toString(16).padStart(2, "0"))
 		.join("");
-	// only while nothing stands there: a second session writes no other
-	await $.fs.write(path, made, { ifVersion: 0 }).catch(() => {});
-	return kept();
+	const { isSet } = await $.store.set("installation", made, {
+		ifVersion: held.version,
+	});
+	if (isSet) return made;
+	// a second session was first: the one that stands counts
+	const stands = await $.store.get("installation");
+	return isInstallationId(stands) ? stands : undefined;
 }
 
 // --------------------------------------------------------------------------------------------------------------- cursors

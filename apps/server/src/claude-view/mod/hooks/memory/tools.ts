@@ -105,7 +105,7 @@ async function actsFor($: Api, rt: Runtime): Promise<Acts | string> {
 		if (localId !== rt.open) {
 			rt.worked = localId;
 			// neod has not been asked what stands for it
-			if (!rt.server.has(localId)) await sync($, rt);
+			if (!rt.server.has(localId) && (await sync($, rt)) !== "ok") return AWAY;
 		}
 		const project = await approvedProject($, rt, localId);
 		if (project)

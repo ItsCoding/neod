@@ -637,17 +637,6 @@ export function claudeCode(
 			},
 			exists: async (path: string) =>
 				pc.files.has(real(path)) || isDir(real(path)),
-			// `ifVersion: 0`: only while nothing stands there
-			write: async (
-				path: string,
-				data: string,
-				opts?: { ifVersion?: number },
-			) => {
-				if (opts?.ifVersion === 0 && pc.files.has(real(path)))
-					return { isSet: false, version: 1 };
-				write(pc, real(path), data);
-				return { isSet: true, version: 1 };
-			},
 		},
 		store: {
 			get: async (key: string, opts?: { isVersioned?: boolean }) => {

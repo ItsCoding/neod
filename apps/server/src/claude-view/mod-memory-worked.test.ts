@@ -167,6 +167,15 @@ describe("a session that works in another project", () => {
 		},
 	);
 
+	it("says that neod is away, not that the folder is unknown, where it cannot ask", async () => {
+		const s = await two();
+		s.neod.away = true;
+		s.pc.cwd = BILLING;
+		expect(await s.claude.tool("memory_search", { query: "ledger" })).toBe(
+			"neod cannot be reached right now, so memory is not available.",
+		);
+	});
+
 	it("takes a temporary folder for the session's own", async () => {
 		const s = await two();
 		s.pc.env.TMPDIR = "/tmp/claude-1";
