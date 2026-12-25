@@ -61,6 +61,22 @@ function fact(
 }
 const summary = () => summaryFor(memory.facts, PROJECT, "t4g");
 
+test("a fact's day is the day where the owner is", () => {
+	memory.facts.add({
+		project: "p1",
+		kind: "decision",
+		text: "beds have names",
+		level: "owner",
+		origin: "app",
+		source: { type: "none" },
+		happenedAt: Date.parse("2026-12-20T23:30:00Z"),
+	});
+	const told = (zone: string) =>
+		summaryFor(memory.facts, PROJECT, "t4g", undefined, zone);
+	expect(told("Europe/Berlin")).toContain("- 2026-12-21 beds have names");
+	expect(told("UTC")).toContain("- 2026-12-20 beds have names");
+});
+
 test("only what the owner wrote or said, current, of this project", () => {
 	expect(summary()).toBe("");
 	fact("a guess about leeks", { level: "guess" });

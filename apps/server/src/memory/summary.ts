@@ -1,4 +1,5 @@
 import {
+	dayIn,
 	fencedMemory,
 	MEMORY_SUMMARY_MAX,
 	type MemoryFact,
@@ -21,8 +22,8 @@ const SECTIONS: [title: string, kinds: MemoryFactKind[]][] = [
 	["Other notes", ["fact"]],
 ];
 
-const line = (fact: MemoryFact) =>
-	`- ${new Date(fact.happenedAt).toISOString().slice(0, 10)}${fact.kind === "lesson" ? " (lesson)" : ""} ${fact.text}`;
+const line = (fact: MemoryFact, zone: string) =>
+	`- ${dayIn(fact.happenedAt, zone, 0)}${fact.kind === "lesson" ? " (lesson)" : ""} ${fact.text}`;
 
 /** The summary of `project`: at most `MEMORY_SUMMARY_MAX` characters, whole facts only, "" when there is nothing. */
 export function summaryFor(
@@ -31,6 +32,8 @@ export function summaryFor(
 	tag: string,
 	/** Which of the project's facts may be told. */
 	may: (fact: MemoryFact) => boolean = () => true,
+	/** The time zone of the owner's page: a fact's day is named in it. */
+	zone = "UTC",
 ): string {
 	const trusted: MemoryFact[] = [];
 	let cursor: string | undefined;
@@ -77,7 +80,9 @@ export function summaryFor(
 	for (const [title, list] of sections) {
 		let titled = false;
 		for (const fact of list) {
-			const next = titled ? [line(fact)] : [`${title}:`, line(fact)];
+			const next = titled
+				? [line(fact, zone)]
+				: [`${title}:`, line(fact, zone)];
 			if (whole(next).length > MEMORY_SUMMARY_MAX) break;
 			lines.push(...next);
 			titled = true;

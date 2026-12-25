@@ -682,6 +682,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		model: drawModel,
 		monthMicros: () => drawing?.usage.sourceMonthMicros("memory") ?? 0,
 		clock,
+		zone: activityViews.zone,
 	});
 	const search =
 		client && indexer
@@ -838,6 +839,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			collect: () => activityViews.settings().collect,
 			raw,
 			facts,
+			zone: activityViews.zone,
 			pending,
 			open,
 			gone: decisions.gone,

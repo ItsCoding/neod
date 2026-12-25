@@ -87,7 +87,7 @@ type Dated = MemoryTimelineEntry & { since?: number };
 /** A session that stands on several days, once: at its newest entry, and since its oldest. */
 function once(entries: readonly MemoryTimelineEntry[]): Dated[] {
 	const sessions = new Map<string, Dated>();
-	return entries.flatMap((entry) => {
+	return entries.flatMap<Dated>((entry) => {
 		if (entry.kind !== "session") return [entry];
 		const key = `${entry.device} ${entry.project} ${entry.key}`;
 		const have = sessions.get(key);

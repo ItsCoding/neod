@@ -73,9 +73,7 @@ export function dayIn(
 ): string {
 	const { year, month, day, hour } = clockIn(at, zone);
 	// by the calendar, not by hours back: a night the clock is set back in is longer than it reads
-	return new Date(
-		Date.UTC(year, month - 1, hour < dayEndsHour ? day - 1 : day),
-	)
+	return new Date(Date.UTC(year, month - 1, hour < dayEndsHour ? day - 1 : day))
 		.toISOString()
 		.slice(0, 10);
 }
