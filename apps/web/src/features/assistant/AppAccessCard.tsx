@@ -35,7 +35,7 @@ export function appToolView(tool: ToolView): ToolView {
 	return tool.name === "app_request" && needsOwner(tool.output)
 		? {
 				...tool,
-				output: "Nothing was sent: the Assistant needs your OK first.",
+				output: "Nothing sent: needs your OK.",
 			}
 		: tool;
 }
