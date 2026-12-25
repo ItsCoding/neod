@@ -1460,14 +1460,16 @@ export function createNoteDatabases(deps: {
 		return made;
 	};
 
-	/** The answer to the same request before, while its database is still there. */
+	/** The answer to the same request before, while its database is still there and nobody has changed it. */
 	const fromListBefore = (
 		commandId: string,
 	): NotesDbFromListResult | undefined => {
 		const sent = requested<NotesDbFromListResult>(commandId);
 		if (!sent) return undefined;
 		const node = store.get(sent.id);
-		if (node && node.trashedAt === null) return sent;
+		// A changed one is somebody's by now: the lines may not be what it holds, so they get a list of their own.
+		if (node && node.trashedAt === null && stampOf(sent.id) === sent.stamp)
+			return sent;
 		db.delete(noteDatabaseRequest)
 			.where(eq(noteDatabaseRequest.commandId, commandId))
 			.run();

@@ -105,6 +105,21 @@ describe("fromList from a page", () => {
 		expect(again.id).not.toBe(made.id);
 		expect(trashed(t, again.id)).toBe(false);
 	});
+
+	test("the same request gets the first list back only while nobody has changed it", async () => {
+		const t = await setup();
+		const sent = request();
+		const made = await t.dbs.fromList(sent);
+		expect((await t.dbs.fromList(sent)).id).toBe(made.id);
+		await t.add(made.id, "written since");
+		const again = await t.dbs.fromList(sent);
+		expect(again.id).not.toBe(made.id);
+		expect((await t.list(again.id)).entries).toHaveLength(1);
+		// the changed one stays, and the new one is the one a further retry gets
+		expect(trashed(t, made.id)).toBe(false);
+		expect((await t.list(made.id)).entries).toHaveLength(2);
+		expect((await t.dbs.fromList(sent)).id).toBe(again.id);
+	});
 });
 
 describe("the files of a list", () => {
