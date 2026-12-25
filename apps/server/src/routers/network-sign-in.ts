@@ -83,11 +83,16 @@ async function change(ctx: Context, input: SignInSet) {
 	const plan = planSignIn(ctx.deps.db, route, input);
 	const widen = plan.openings.length > 0;
 	if (widen) {
-		if (!input.widen)
+		if (!input.widen) {
+			// a public name that only stays is no opening, and is not called one
+			const what =
+				plan.onlyStays ??
+				`This opens ${route.label} to more: ${plan.openings.join("; ")}`;
 			throw new NeoError(
 				"INVALID",
-				`This opens ${route.label} to more: ${plan.openings.join("; ")}. Send widen: true (your password is asked), or leave it as it is.`,
+				`${what}. Send widen: true (your password is asked), or leave it as it is.`,
 			);
+		}
 		consumeConfirmation(ctx);
 	}
 	// the one password above covers a public name for anyone beside the address, which the openings name
@@ -161,7 +166,7 @@ function signInAddress(
 ): SignInAddress {
 	const names = gateway.names();
 	const runs = gateway.appliedAuth(route.id);
-	const publicName = publicForAnyone(ctx.deps.db, route);
+	const open = publicForAnyone(ctx.deps.db, route);
 	return {
 		...signInSettings(ctx.deps.db, route),
 		host: names ? internalHost(route.label, names) : "",
@@ -170,7 +175,8 @@ function signInAddress(
 		runs,
 		clientId: storedClient(ctx.deps.db, route.owner)?.id ?? null,
 		guests: guestsOf(ctx.deps.db, route.owner),
-		...(publicName !== null && { publicName }),
+		...(open && { publicName: open.host }),
+		...(open && !open.samePort && { publicNameBeside: true as const }),
 		...(behindAccess(ctx.deps.db, route) && { behindAccess: true as const }),
 		...(otherNeodsOf(ctx.deps.db, [route]).size > 0 && {
 			otherNeod: true as const,

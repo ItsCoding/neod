@@ -28,7 +28,7 @@ import {
 	type VisitorCheck,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
-import { publicForAnyone } from "../app-login/public-rules.js";
+import { besideSentence, publicForAnyone } from "../app-login/public-rules.js";
 import type { Db } from "../db/open.js";
 import { setting, stackExposure } from "../db/schema.js";
 import { inCidrRange } from "../desktop/app-target.js";
@@ -558,7 +558,7 @@ export class Gateway implements GatewayService {
 			// a stack's name keeps its choice in its own row, which the calls that write it ask about themselves
 			if (previous !== "login" && this.#rowAuth(owner.data) !== "login")
 				this.confirmSignIn(
-					{ owner: owner.data, label: label.data },
+					{ owner: owner.data, label: label.data, upstream: upstream.data },
 					previous,
 					input.allow,
 				);
@@ -653,15 +653,17 @@ export class Gateway implements GatewayService {
 	 * writes anything.
 	 */
 	confirmSignIn(
-		route: Pick<GatewayRoute, "owner" | "label">,
+		route: Pick<GatewayRoute, "owner" | "label"> &
+			Partial<Pick<GatewayRoute, "upstream">>,
 		previous: RouteAuth | undefined,
 		allow?: AllowOpening,
 		guestsSaid = false,
 	): void {
 		const openings: Opening[] = [];
-		const host = publicForAnyone(this.db, route);
-		if (host !== null) {
-			const what = `The public address ${host} lets anyone in without this sign-in`;
+		const open = publicForAnyone(this.db, route);
+		if (open) {
+			const sentence = besideSentence(open, route);
+			const what = sentence.charAt(0).toUpperCase() + sentence.slice(1);
 			if (!allow)
 				throw new NeoError(
 					"INVALID",

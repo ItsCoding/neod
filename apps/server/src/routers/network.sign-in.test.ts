@@ -406,7 +406,8 @@ describe("opening to more", () => {
 				machineId: owner.uuid,
 				hostname: "vm.example.test",
 				zone: "example.test",
-				port: 3000,
+				// the port the address leads to: the claim can be flat
+				port: 80,
 				access: { mode: "public" },
 				createdAt: 1,
 			})
@@ -414,13 +415,20 @@ describe("opening to more", () => {
 		await expect(api().get({ id })).resolves.toMatchObject({
 			publicName: "vm.example.test",
 		});
+		await expect(api().get({ id })).resolves.not.toHaveProperty(
+			"publicNameBeside",
+		);
 		const stays =
 			"the public address vm\\.example\\.test lets anyone in without this sign-in";
+		const asks = "Send widen: true \\(your password is asked\\), or .+$";
 		const refusal = (first: string) =>
+			new RegExp(`^This opens .+ to more: ${first}${stays}\\. ${asks}`);
+		// switching the sign-in on opens nothing: the question is only about the name that stays open
+		await expect(api().set({ id, auth: "login" })).rejects.toThrow(
 			new RegExp(
-				`^This opens .+ to more: ${first}${stays}\\. Send widen: true \\(your password is asked\\), or .+$`,
-			);
-		await expect(api().set({ id, auth: "login" })).rejects.toThrow(refusal(""));
+				`^vm\\.example\\.test stays open to anyone, without this sign-in\\. ${asks}`,
+			),
+		);
 		confirmed = true;
 		await api().set({ id, auth: "login", widen: true });
 		// already with its sign-in: a later opening names it too
@@ -438,6 +446,42 @@ describe("opening to more", () => {
 			policy: policy({ require: "passkey" }),
 		});
 		expect(authOf(id)).toBe("login");
+	});
+
+	test("claims nothing flat of a public name on another port of the machine", async () => {
+		const id = await addressOf("machine", "vm");
+		const owner = gateway.routes().find((r) => r.id === id)?.owner;
+		if (owner?.kind !== "machine") throw new Error("not a machine's address");
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: owner.uuid,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 3000,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		await expect(api().get({ id })).resolves.toMatchObject({
+			publicName: "vm.example.test",
+			publicNameBeside: true,
+		});
+		await expect(api().set({ id, auth: "login" })).rejects.toThrow(
+			/^vm\.example\.test stays open to anyone, and reaches the same machine without this sign-in\. Send widen/,
+		);
+		confirmed = true;
+		await api().set({ id, auth: "login", widen: true });
+		await expect(
+			api().set({
+				id,
+				auth: "login",
+				policy: policy({ openPaths: ["/api/*"] }),
+			}),
+		).rejects.toThrow(
+			/; the public address vm\.example\.test, open to anyone, reaches the same machine without this sign-in\. Send widen/,
+		);
 	});
 
 	test("says where a public name behind Cloudflare Access leads to the same place", async () => {

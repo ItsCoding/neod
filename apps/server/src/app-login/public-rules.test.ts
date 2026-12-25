@@ -243,16 +243,24 @@ describe("beside a name that tells the app", () => {
 });
 
 describe("the public address first, the sign-in second", () => {
-	const route = (slot: string) =>
+	const route = (slot: string, port = 8080) =>
 		({
 			label: slot,
 			owner: { kind: "stack", id: STACK, slot },
+			upstream: { host: "172.30.1.2", port },
 		}) as unknown as GatewayRoute;
 
-	test("says which public address lets anyone in", () => {
+	test("says which public address lets anyone in, and whether it leads to the same port", () => {
 		home("music", { auth: "none" });
 		stored();
-		expect(publicForAnyone(db, route("music"))).toBe(`other.${BASE}`);
+		expect(publicForAnyone(db, route("music"))).toEqual({
+			host: `other.${BASE}`,
+			samePort: true,
+		});
+		expect(publicForAnyone(db, route("music", 9000))).toEqual({
+			host: `other.${BASE}`,
+			samePort: false,
+		});
 	});
 
 	test("the sign-in that is switched on beside it is something the owner is asked about", () => {

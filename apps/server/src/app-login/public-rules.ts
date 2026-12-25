@@ -265,20 +265,50 @@ export function behindAccess(
 	return rows.some((row) => row.enabled && modeOf(row.access) === "access");
 }
 
+/** A public name for anyone beside an address. `samePort`: neod knows that it leads to the very port the address does. */
+export interface OpenName {
+	host: string;
+	samePort: boolean;
+}
+
 /**
- * The public name for anyone that reaches what the address `route` leads to; null: none does. For the other order: the
- * sign-in is switched on while such a name stands.
+ * The public name for anyone that reaches the machine or service the address `route` leads to, one for its port first;
+ * null: none does. For the other order: the sign-in is switched on while such a name stands.
  */
 export function publicForAnyone(
 	db: Db,
-	route: Pick<GatewayRoute, "owner">,
-): string | null {
-	return (
-		namesBeside(db, route).find(
-			(row) => row.enabled && modeOf(row.access) === "public",
-		)?.hostname ?? null
+	route: Pick<GatewayRoute, "owner"> & Partial<Pick<GatewayRoute, "upstream">>,
+): OpenName | null {
+	const port =
+		route.upstream && "port" in route.upstream ? route.upstream.port : null;
+	const names = namesBeside(db, route).filter(
+		(row) => row.enabled && modeOf(row.access) === "public",
 	);
+	const same = names.find((row) => row.port === port);
+	const found = same ?? names[0];
+	return found ? { host: found.hostname, samePort: same !== undefined } : null;
 }
+
+const reached = (route: Pick<GatewayRoute, "owner">) =>
+	route.owner.kind === "machine" ? "machine" : "service";
+
+/** What a question says of such a name: a flat claim only where it leads to the port of the address. */
+export const besideSentence = (
+	name: OpenName,
+	route: Pick<GatewayRoute, "owner">,
+): string =>
+	name.samePort
+		? `the public address ${name.host} lets anyone in without this sign-in`
+		: `the public address ${name.host}, open to anyone, reaches the same ${reached(route)} without this sign-in`;
+
+/** The whole question, where a change opens nothing and such a name only stays as it was. */
+export const staysSentence = (
+	name: OpenName,
+	route: Pick<GatewayRoute, "owner">,
+): string =>
+	name.samePort
+		? `${name.host} stays open to anyone, without this sign-in`
+		: `${name.host} stays open to anyone, and reaches the same ${reached(route)} without this sign-in`;
 
 export function publicNamesOfService(db: Db, stackId: string, service: string) {
 	return db

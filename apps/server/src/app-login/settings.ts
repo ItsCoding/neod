@@ -14,7 +14,11 @@ import { otherNeodsOf } from "../gateway/other-neod.js";
 import { saveClient, storedClient } from "./clients.js";
 import { assertGuests, GUESTS_GET_IN, guestsOf } from "./guest-access.js";
 import { directPorts } from "./ports.js";
-import { publicForAnyone } from "./public-rules.js";
+import {
+	besideSentence,
+	publicForAnyone,
+	staysSentence,
+} from "./public-rules.js";
 
 // What an address's sign-in may be set to, and what a change opens.
 
@@ -67,6 +71,8 @@ export interface SignInPlan {
 	/** The guests to give the address, and those to take it from; both empty where the change names none. */
 	give: string[];
 	take: string[];
+	/** Set where nothing is opened and a public name for anyone only stays: then this is the question, not `openings`. */
+	onlyStays?: string;
 }
 
 /**
@@ -93,13 +99,13 @@ export function planSignIn(
 	const before: Reach = { auth: route.auth, policy: stored?.policy ?? null };
 	// named wherever something is opened: whoever reads the step sees that this name stays open to anyone
 	const open = publicForAnyone(db, route);
-	const stays = `the public address ${open} lets anyone in without this sign-in`;
+	const stays = open && besideSentence(open, route);
 	if (input.auth !== "login") {
 		const opened = [
 			...openings(before, { auth: input.auth, policy: null }),
 			...more,
 		];
-		if (open && opened.length > 0) opened.push(stays);
+		if (stays && opened.length > 0) opened.push(stays);
 		return {
 			openings: opened,
 			policy: null,
@@ -137,9 +143,19 @@ export function planSignIn(
 		found.push(GUESTS_GET_IN);
 	found.push(...more);
 	// the other order of "no public address for anyone beside a sign-in" (`public-rules.ts`): the address was there first
-	// Taking a sign-in there is an opening by itself; for an address that has one already it is only named.
-	if (open && (route.auth !== "login" || found.length > 0)) found.push(stays);
-	return { openings: found, policy, give, take };
+	// Taking a sign-in there is a question by itself; for an address that has one already it is only named.
+	const onlyStays =
+		open && route.auth !== "login" && found.length === 0
+			? staysSentence(open, route)
+			: undefined;
+	if (stays && (route.auth !== "login" || found.length > 0)) found.push(stays);
+	return {
+		openings: found,
+		policy,
+		give,
+		take,
+		...(onlyStays && { onlyStays }),
+	};
 }
 
 /** Stores the rules of a `login` address; the value of the address itself is the gateway's. */

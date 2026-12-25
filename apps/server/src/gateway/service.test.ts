@@ -1084,6 +1084,41 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		);
 	});
 
+	test("a public name on another port of the machine is refused in words that claim no more than neod knows", async () => {
+		probe = served();
+		const { gateway, db } = await configured({
+			appLoginSocket: "/run/neo/app-login.sock",
+		});
+		gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
+		db.insert(publicHostname)
+			.values({
+				id: "p1",
+				kind: "machine",
+				machineId: MACHINE.id,
+				hostname: "vm.example.test",
+				zone: "example.test",
+				port: 8080,
+				access: { mode: "public" },
+				createdAt: 1,
+			})
+			.run();
+		await expect(
+			gateway.putRoute({
+				owner: { kind: "machine", uuid: MACHINE.id, slot: "a1a1a1a1a1a1" },
+				label: "dev",
+				upstream: {
+					host: "192.168.122.50",
+					port: 3000,
+					scheme: "http",
+					tlsInsecure: false,
+				},
+				auth: "login",
+			}),
+		).rejects.toThrow(
+			/The public address vm\.example\.test, open to anyone, reaches the same machine without this sign-in\. Remove it/,
+		);
+	});
+
 	test("a sign-in is not switched on beside a public name for anyone without the owner's step, by any call", async () => {
 		probe = served();
 		const { gateway, db } = await configured({

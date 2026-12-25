@@ -200,6 +200,8 @@ export const SignInAddress = SignInSettings.extend({
 	guests: z.array(PersonId),
 	/** A public name of the same machine or service that lets anyone on the Internet in, without this sign-in. */
 	publicName: z.string().max(253).optional(),
+	/** neod does not know that the name leads to this address's port: it reaches the same machine or service. */
+	publicNameBeside: z.literal(true).optional(),
 	/** A public name behind Cloudflare Access leads there too: Cloudflare's list decides who gets in at it. */
 	behindAccess: z.literal(true).optional(),
 	/** Set for an address marked on the server as another neod: that one is told no name. */
