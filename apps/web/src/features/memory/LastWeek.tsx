@@ -31,7 +31,12 @@ const WHY: Record<NonNullable<MemoryWeek["why"]>, string> = {
 	limit:
 		"This month’s limit for Memory is reached, so neod lists what happened.",
 	failed: "The model gave no usable answer, so neod lists what happened.",
+	withheld:
+		"Nothing of last week may go to a model now, so neod lists what happened.",
 };
+
+const LEFT_OUT =
+	"Some entries, or their words, were left out of what the model may get: a computer no longer says Yes to their project.";
 
 const ICON: Record<MemoryWeek["sources"][number]["kind"], IconName> = {
 	session: "message-square",
@@ -124,7 +129,8 @@ function Answer({
 	week: MemoryWeek;
 	project: (id: string) => string;
 }) {
-	const { written, sources, counts, why } = week;
+	const { written, sources, counts, why, leftOut } = week;
+	const left = leftOut ? <p className="t12 dim">{LEFT_OUT}</p> : null;
 	if (why === "empty" && counts.length === 0) return <p>{WHY.empty}</p>;
 	if (!written)
 		return (
@@ -156,6 +162,7 @@ function Answer({
 					))}
 				</ul>
 				{why ? <p className="t12 dim">{WHY[why]}</p> : null}
+				{left}
 			</>
 		);
 	return (
@@ -202,6 +209,7 @@ function Answer({
 				The counts are counted. The sentences are written by a model from your
 				timeline; they can be wrong, so check the sources.
 			</p>
+			{left}
 		</>
 	);
 }

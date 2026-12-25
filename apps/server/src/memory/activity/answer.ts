@@ -11,12 +11,13 @@ import {
 	memoryLine,
 } from "@neo/shared";
 import type { DrawModel } from "../draw/model.js";
+import type { Sendable } from "./sendable.js";
 import type { ActivityViews } from "./views.js";
 
 // "What did I do last week?". The counts are counted here. A model writes a few sentences from the titles, subjects, facts
 // and notes of the timeline, which it gets as fenced data; of its answer only what names an entry that was sent is taken.
-// Without the switch, the key or room under the limit nothing is asked, and the newest entries stand as a list. Nothing is
-// stored.
+// What a computer gave goes only as its answer for the project allows now (`mayGo`, `sendable.ts`). Without the switch, the
+// key or room under the limit nothing is asked, and the newest entries stand as a list. Nothing is stored.
 
 /** The most characters of entries one question holds. */
 const PROMPT_CHARS = 60_000;
@@ -171,6 +172,8 @@ export function createWeekAnswer(deps: {
 	projectName(id: string): string;
 	/** Whether a fact may still be sent: not where its computer no longer says yes to its project. */
 	mayGo(fact: string, project: string): boolean;
+	/** What of a session, commit or pull request may still be sent. */
+	sendable: Sendable;
 	model(): DrawModel;
 }): WeekAnswer {
 	/** The entries as numbered lines; where they are too long, commit subjects go first, then the oldest. */
@@ -258,11 +261,15 @@ export function createWeekAnswer(deps: {
 			const entries = once(deps.views.timeline(request).entries);
 			const counts = countsOf(entries);
 			const sources = sourcesOf(entries);
-			const list = (why: NonNullable<MemoryWeek["why"]>): MemoryWeek => ({
+			const list = (
+				why: NonNullable<MemoryWeek["why"]>,
+				leftOut = false,
+			): MemoryWeek => ({
 				counts,
 				sources: newest(sources),
 				written: null,
 				why,
+				leftOut,
 			});
 			if (sources.length === 0) return list("empty");
 			const model = deps.model();
@@ -271,17 +278,21 @@ export function createWeekAnswer(deps: {
 			if (ready !== "ready") return list(ready);
 			// a held fact, and one that stays home, is listed for the owner and given to no model
 			const unconfirmed = new Set<MemoryWeekSource>();
-			const given = sourcesOf(
-				entries.filter(
-					(entry) =>
-						!(
-							entry.kind === "fact" &&
-							(entry.held || !deps.mayGo(entry.id, entry.project))
-						),
-				),
-				unconfirmed,
-			);
-			if (given.length === 0) return list("failed");
+			let leftOut = false;
+			const told = entries.flatMap<Dated>((entry) => {
+				if (entry.kind === "fact" && entry.held) return [];
+				const allowed =
+					entry.kind !== "fact"
+						? deps.sendable(entry)
+						: deps.mayGo(entry.id, entry.project)
+							? entry
+							: null;
+				if (allowed !== entry) leftOut = true;
+				return allowed ?? [];
+			});
+			const given = sourcesOf(told, unconfirmed);
+			if (given.length === 0)
+				return list(leftOut ? "withheld" : "failed", leftOut);
 			const found = await model.write({
 				system: SYSTEM,
 				prompt: prompt(given, unconfirmed, request),
@@ -294,6 +305,7 @@ export function createWeekAnswer(deps: {
 						found.code === "limit"
 						? found.code
 						: "failed",
+					leftOut,
 				);
 			const answer = taken(found.output, given);
 			return answer
@@ -302,8 +314,9 @@ export function createWeekAnswer(deps: {
 						sources: answer.cited,
 						written: answer.written,
 						why: null,
+						leftOut,
 					}
-				: list("failed");
+				: list("failed", leftOut);
 		},
 	};
 }

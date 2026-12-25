@@ -106,6 +106,7 @@ describe("what did I do last week", () => {
 				open: [{ project: "p-invoice", text: "Not merged yet.", sources: [2] }],
 			},
 			why: null,
+			leftOut: false,
 		});
 		await ask();
 		const card = (await screen.findByRole("region", {
@@ -148,10 +149,44 @@ describe("what did I do last week", () => {
 				open: [],
 			},
 			why: null,
+			leftOut: false,
 		});
 		await ask();
 		expect(await screen.findByText(/15 December to 17 December/)).toBeTruthy();
 	});
+
+	test.each([
+		[
+			"written",
+			{
+				parts: [{ project: "p-invoice", text: "Pages.", sources: [1] }],
+				open: [],
+			},
+			null,
+		],
+		["listed", null, "failed"],
+		["withheld", null, "withheld"],
+	] as const)(
+		"%s: says that something was left out",
+		async (_, written, why) => {
+			api.memory.timeline.answer.mutate.mockResolvedValue({
+				counts,
+				sources: [source("Break PDF pages by row")],
+				written: written && {
+					parts: [...written.parts],
+					open: [...written.open],
+				},
+				why,
+				leftOut: true,
+			});
+			await ask();
+			expect(
+				await screen.findByText(
+					/a computer no longer says Yes to their project/,
+				),
+			).toBeTruthy();
+		},
+	);
 
 	test.each([
 		["off", /written answer is off/],
@@ -164,10 +199,12 @@ describe("what did I do last week", () => {
 			sources: [source("Break PDF pages by row")],
 			written: null,
 			why,
+			leftOut: false,
 		});
 		await ask();
 		expect(await screen.findByText("Break PDF pages by row")).toBeTruthy();
 		expect(screen.getByText(text)).toBeTruthy();
+		expect(screen.queryByText(/were left out/)).toBeNull();
 	});
 
 	test("beside the answer the Assistant can be asked something else", async () => {
@@ -177,6 +214,7 @@ describe("what did I do last week", () => {
 			sources: [source("Break PDF pages by row")],
 			written: null,
 			why: "off",
+			leftOut: false,
 		});
 		await ask();
 		expect(
@@ -194,6 +232,7 @@ describe("what did I do last week", () => {
 			sources: [source("Break PDF pages by row")],
 			written: null,
 			why: "off",
+			leftOut: false,
 		});
 		await ask();
 		expect(await screen.findByText("Break PDF pages by row")).toBeTruthy();
@@ -206,6 +245,7 @@ describe("what did I do last week", () => {
 			sources: [],
 			written: null,
 			why: "empty",
+			leftOut: false,
 		});
 		await ask();
 		expect(await screen.findByText(/nothing to tell/)).toBeTruthy();

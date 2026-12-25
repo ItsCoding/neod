@@ -22,6 +22,7 @@ import type { StorageService } from "../storage/service.js";
 import { createWeekAnswer, type WeekAnswer } from "./activity/answer.js";
 import { limitAttention } from "./activity/attention.js";
 import { type Counts, createCounts } from "./activity/counts.js";
+import { createSendable } from "./activity/sendable.js";
 import { type Activity, createActivity } from "./activity/store.js";
 import { type ActivityViews, createActivityViews } from "./activity/views.js";
 import {
@@ -817,6 +818,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			const device = fact && factDevice(fact);
 			return device === undefined || mayWriteFrom(db, project, device);
 		},
+		sendable: createSendable(db),
 		model: () => drawModel,
 	});
 	return {

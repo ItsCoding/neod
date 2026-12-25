@@ -19,9 +19,11 @@ let written: unknown;
 let writes: boolean;
 let on: boolean;
 let goes: (fact: string, project: string) => boolean;
+let sendable: <T extends MemoryTimelineEntry>(entry: T) => T | null;
 
 beforeEach(() => {
 	goes = () => true;
+	sendable = (entry) => entry;
 	entries = [];
 	asked = [];
 	ready = "ready";
@@ -46,6 +48,7 @@ const answer = async (extra: { zone?: string } = {}) =>
 			},
 			projectName: (id) => (id === "p1" ? "garden" : "shed"),
 			mayGo: (fact, project) => goes(fact, project),
+			sendable: (entry) => sendable(entry),
 			model: () => ({
 				ready: () => ready,
 				keyed: () => true,
@@ -186,6 +189,80 @@ describe("counts and the list", () => {
 		entries = [session("Raise the beds")];
 		writes = false;
 		expect(await answer()).toMatchObject({ why: "failed", written: null });
+	});
+});
+
+describe("what may not go to a model", () => {
+	/** As if the computer of "shed" answered No now. */
+	const noShed = <T extends MemoryTimelineEntry>(entry: T) =>
+		"project" in entry && entry.project === "p2" ? null : entry;
+
+	test("is not sent, neither the line nor the project's name, and is said", async () => {
+		entries = [session("Raise the beds"), session("Oil the door", "p2")];
+		sendable = noShed;
+		written = { parts: [{ text: "You raised beds.", sources: [1] }], open: [] };
+		const found = await answer();
+		expect(asked[0]?.prompt).not.toMatch(/Oil the door|shed/);
+		expect(found).toMatchObject({ leftOut: true, why: null });
+		// the owner's own counts stay whole
+		expect(found.counts.map((c) => c.project)).toEqual(["p1", "p2"]);
+	});
+
+	test("goes without its words where only those may not, and is said", async () => {
+		entries = [session("Raise the beds"), commit("feat: boards")];
+		sendable = (entry) =>
+			entry.kind === "session" ? { ...entry, title: "" } : entry;
+		const found = await answer();
+		expect(asked[0]?.prompt).toContain("feat: boards");
+		expect(asked[0]?.prompt).not.toContain("Raise the beds");
+		expect(found.leftOut).toBe(true);
+	});
+
+	test("is said of a fact that stays home too", async () => {
+		entries = [
+			session("Raise the beds"),
+			{
+				kind: "fact",
+				at: FROM + HOUR,
+				id: "f-home",
+				project: "p1",
+				factKind: "decision",
+				level: "owner",
+				text: "Kept at home",
+			},
+		];
+		goes = () => false;
+		expect((await answer()).leftOut).toBe(true);
+	});
+
+	test("asks no model at all where nothing is left", async () => {
+		entries = [session("Oil the door", "p2")];
+		sendable = noShed;
+		const found = await answer();
+		expect(found).toMatchObject({
+			why: "withheld",
+			written: null,
+			leftOut: true,
+		});
+		expect(found.sources.map((s) => s.title)).toEqual(["Oil the door"]);
+		expect(asked).toEqual([]);
+	});
+
+	test("is not said where nothing would have been sent anyway", async () => {
+		entries = [session("Oil the door", "p2")];
+		sendable = noShed;
+		ready = "off";
+		expect(await answer()).toMatchObject({ why: "off", leftOut: false });
+		ready = "ready";
+		sendable = (entry) => entry;
+		expect((await answer()).leftOut).toBe(false);
+	});
+
+	test("is said too where the model then gives nothing", async () => {
+		entries = [session("Raise the beds"), session("Oil the door", "p2")];
+		sendable = noShed;
+		writes = false;
+		expect(await answer()).toMatchObject({ why: "failed", leftOut: true });
 	});
 });
 
