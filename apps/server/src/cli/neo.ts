@@ -95,11 +95,17 @@ import {
 	removeAlsoAt,
 } from "../settings/also-at.js";
 import { EXIT } from "./exit.js";
+import {
+	needsSecretKey,
+	PROVIDER_USAGE,
+	type ProviderCommand,
+	parseProvider,
+	providerCommand,
+} from "./provider.js";
 import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
-const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+const USAGE = `Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | ${PROVIDER_USAGE} | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)`;
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -408,7 +414,8 @@ type AppLoginCommand =
 			short: string;
 	  }
 	| { sub: "guest"; action: "give" | "take"; short: string; label: string }
-	| { sub: "guest"; action: "passkey-remove"; short: string; passkey: string };
+	| { sub: "guest"; action: "passkey-remove"; short: string; passkey: string }
+	| { sub: "provider"; command: ProviderCommand };
 
 interface PublicTell {
 	hostname: string;
@@ -444,6 +451,10 @@ function parseAppLogin(
 		return { sub, tell: { hostname, on: state === "on", confirmed } };
 	}
 	if (sub === "guest") return parseGuest(rest);
+	if (sub === "provider") {
+		const command = parseProvider(rest);
+		return command ? { sub, command } : null;
+	}
 	if (sub !== "owner") return null;
 	const given = flags(rest, ["--email", "--name"]);
 	const email = given?.get("--email");
@@ -804,7 +815,8 @@ async function appLogin(
 	try {
 		// the key first: without it nothing is changed, not even the database
 		const dataKey =
-			command.sub === "rotate-key"
+			command.sub === "rotate-key" ||
+			(command.sub === "provider" && needsSecretKey(command.command))
 				? loadKeyFile(env.NEO_SECRET_KEY ?? DEFAULT_SECRET_KEY)
 				: undefined;
 		db = openDb(env.NEO_DB ?? DEFAULT_DB);
@@ -824,6 +836,16 @@ async function appLogin(
 			}
 			return publicNames(db, now, command.tell, io);
 		}
+		if (command.sub === "provider")
+			return await providerCommand(
+				db,
+				now,
+				command.command,
+				listed,
+				dataKey,
+				io,
+				EXIT,
+			);
 		if (command.sub === "guest") {
 			// with sign-in off the command line takes access away and gives none
 			const takes = ["list", "take", "off", "remove", "passkey-remove"];

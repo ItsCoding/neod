@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { DEFAULT_LOGIN_POLICY } from "@neo/shared";
 import { eq } from "drizzle-orm";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	addPasskeyRow,
 	login,
@@ -26,6 +26,7 @@ import {
 } from "../access/policy.js";
 import { saveClient } from "../app-login/clients.js";
 import { nameOwnerPerson } from "../app-login/ground.js";
+import { createRecords } from "../app-login/public/records.js";
 import { addStack } from "../app-login/test-harness.js";
 import { createDevices } from "../auth/devices.js";
 import { type Auth, createAuth } from "../auth/sessions.js";
@@ -40,6 +41,8 @@ import {
 	appPublic,
 	audit,
 	gatewayNeod,
+	oidcClient,
+	oidcKey,
 	owner,
 	passkey,
 	publicHostname,
@@ -1984,5 +1987,264 @@ describe("neo gateway other-neod", () => {
 			["gateway.also-at add", url],
 			["gateway.also-at remove", url],
 		]);
+	});
+});
+
+describe("neod app-login provider", () => {
+	const ON = "home,gateway,app-login,app-login.provider";
+	const REDIRECT = "https://photos.example.com/callback";
+
+	async function provider(features = ON) {
+		const dir = mkdtempSync(join(tmpdir(), "neo-cli-provider-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const keyPath = join(dir, "secret.key");
+		generateKeyFile(keyPath);
+		const made = await fixture({
+			NEO_SECRET_KEY: keyPath,
+			NEO_FEATURES: features,
+		});
+		setGatewayNames(made.db, "example.net");
+		made.db
+			.update(appPerson)
+			.set({ email: "sam@example.com", shortName: "sam" })
+			.where(eq(appPerson.kind, "owner"))
+			.run();
+		made.db
+			.insert(appPerson)
+			.values({
+				id: "guest-robin",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const run = (...argv: string[]) =>
+			made.run("app-login", "provider", ...argv);
+		const printed = async (...argv: string[]) => {
+			made.out.length = 0;
+			expect(await run(...argv), made.err.join("\n")).toBe(EXIT.done);
+			return made.out.join("\n");
+		};
+		const clients = () => made.db.select().from(oidcClient).all();
+		const add = async () => {
+			const said = await printed(
+				"client",
+				"add",
+				"Photos",
+				"--redirect",
+				REDIRECT,
+			);
+			return {
+				id: /id:\s+(\S+)/.exec(said)?.[1] as string,
+				secret: /secret:\s+(\S+)/.exec(said)?.[1] as string,
+			};
+		};
+		const records = createRecords(made.db, () => T);
+		const signedIn = (who: string, client: string) => {
+			records.upsert(
+				"AccessToken",
+				`t-${who}`,
+				{ accountId: who, clientId: client },
+				300,
+			);
+			return () => records.find("AccessToken", `t-${who}`) !== null;
+		};
+		return { ...made, run, printed, clients, add, signedIn };
+	}
+
+	test("an app is added with its secret printed once; no list shows a secret", async () => {
+		const p = await provider();
+		const app = await p.add();
+		expect(app.secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		const list = await p.printed("client", "list");
+		expect(list).toContain(app.id);
+		expect(list).toContain("Photos");
+		expect(list).toContain(REDIRECT);
+		expect(list).not.toContain(app.secret);
+		expect(await p.printed("show")).not.toContain(app.secret);
+		const next = /secret:\s+(\S+)/.exec(
+			await p.printed("client", "secret", app.id),
+		)?.[1];
+		expect(next).not.toBe(app.secret);
+		expect(await p.printed("client", "add-cloudflare", "home")).toContain(
+			"secret:",
+		);
+		expect(await p.printed("client", "list")).toContain(
+			"https://home.cloudflareaccess.com/cdn-cgi/access/callback",
+		);
+		await p.printed("client", "remove", app.id);
+		expect(p.clients()).toHaveLength(1);
+	});
+
+	test("a guest is given an app and it is taken again, ending what was open; signout ends it too", async () => {
+		const p = await provider();
+		const app = await p.add();
+		await p.printed("client", "give", app.id, "robin");
+		expect(await p.printed("client", "list")).toContain("robin");
+		let open = p.signedIn("guest-robin", app.id);
+		await p.printed("client", "take", app.id, "robin");
+		expect(open()).toBe(false);
+		open = p.signedIn("guest-robin", app.id);
+		await p.printed("signout", "robin");
+		expect(open()).toBe(false);
+		expect(await p.run("signout", "nobody")).toBe(EXIT.failed);
+		expect(await p.run("client", "give", app.id, "nobody")).toBe(EXIT.failed);
+		expect(await p.run("client", "remove", "unknown")).toBe(EXIT.failed);
+	});
+
+	test("the owner's outside passkeys are listed and removed", async () => {
+		const p = await provider();
+		const owner = p.db
+			.select()
+			.from(appPerson)
+			.where(eq(appPerson.kind, "owner"))
+			.get()?.id as string;
+		expect(await p.printed("passkey", "list")).toContain("no passkey");
+		p.db
+			.insert(appPasskey)
+			.values({
+				id: "key-1",
+				personId: owner,
+				credentialId: "c1",
+				publicKey: Buffer.from([1]),
+				counter: 0,
+				rpId: "example.net",
+				name: "Laptop",
+				createdAt: T,
+			})
+			.run();
+		expect(await p.printed("passkey", "list")).toContain("key-1  Laptop");
+		await p.printed("passkey", "remove", "key-1");
+		expect(p.db.select().from(appPasskey).all()).toEqual([]);
+		expect(await p.run("passkey", "remove", "key-1")).toBe(EXIT.failed);
+	});
+
+	test("rotate-key lists a new key; --now makes it sign at once", async () => {
+		const p = await provider();
+		const keys = () => p.db.select().from(oidcKey).all();
+		await p.printed("rotate-key", "--now");
+		expect(keys()).toHaveLength(1);
+		expect(await p.printed("rotate-key")).toContain("signs from");
+		expect(keys()).toHaveLength(2);
+		expect(await p.printed("rotate-key", "--now")).toContain("signs now");
+		expect(keys()).toHaveLength(1);
+	});
+
+	test("show says the name and the three addresses once a name is published", async () => {
+		const p = await provider();
+		expect(await p.printed("show")).toContain("not published");
+		p.db
+			.insert(publicHostname)
+			.values({
+				id: "s1",
+				kind: "signin",
+				hostname: "signin.example.net",
+				zone: "example.net",
+				access: { mode: "public" },
+				dnsState: "ok",
+				createdAt: T,
+			})
+			.run();
+		const said = await p.printed("show");
+		for (const path of ["authorize", "token", "jwks"])
+			expect(said).toContain(`https://signin.example.net/${path}`);
+	});
+
+	test("check says what answers at the public name", async () => {
+		const p = await provider();
+		expect(await p.run("check")).toBe(EXIT.failed);
+		p.db
+			.insert(publicHostname)
+			.values({
+				id: "s1",
+				kind: "signin",
+				hostname: "signin.example.net",
+				zone: "example.net",
+				access: { mode: "public" },
+				dnsState: "ok",
+				createdAt: T,
+			})
+			.run();
+		const asked: string[] = [];
+		let answer = () =>
+			new Response('{"issuer":"https://signin.example.net","keys":[]}', {
+				status: 200,
+			});
+		vi.stubGlobal("fetch", async (url: string) => {
+			asked.push(url);
+			return answer();
+		});
+		try {
+			const good = await p.printed("check");
+			expect(asked).toEqual([
+				"https://signin.example.net/.well-known/openid-configuration",
+				"https://signin.example.net/jwks",
+			]);
+			expect(good).toContain("200");
+
+			answer = () =>
+				new Response(null, {
+					status: 302,
+					headers: { location: "https://home.cloudflareaccess.com/x?meta=y" },
+				});
+			expect(await p.run("check")).toBe(EXIT.failed);
+			expect(p.err.join("\n")).toContain("Cloudflare Access");
+			expect(p.err.join("\n")).not.toContain("meta=y");
+
+			answer = () => new Response("down", { status: 502 });
+			expect(await p.run("check")).toBe(EXIT.failed);
+			expect(p.err.join("\n")).toContain("502");
+
+			answer = () => {
+				throw new Error("getaddrinfo ENOTFOUND signin.example.net");
+			};
+			expect(await p.run("check")).toBe(EXIT.failed);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	test("with the feature off the commands give nothing and say so; taking away still works", async () => {
+		const p = await provider("home,gateway,app-login");
+		for (const argv of [
+			["client", "add", "Photos", "--redirect", REDIRECT],
+			["client", "add-cloudflare", "home"],
+			["client", "give", "x", "robin"],
+			["client", "secret", "x"],
+			["rotate-key"],
+		]) {
+			expect(await p.run(...argv), argv.join(" ")).toBe(EXIT.failed);
+		}
+		expect(p.err.join("\n")).toContain(
+			"add app-login.provider to NEO_FEATURES",
+		);
+		expect(p.err.join("\n")).toContain("Nothing was changed.");
+		expect(p.clients()).toEqual([]);
+		const open = p.signedIn("guest-robin", "x");
+		await p.printed("signout", "robin");
+		expect(open()).toBe(false);
+		await p.printed("client", "list");
+		await p.printed("passkey", "list");
+	});
+
+	test("usage names the commands", async () => {
+		const p = await provider();
+		for (const argv of [
+			[],
+			["client"],
+			["client", "add", "Photos"],
+			["client", "add", "Photos", "--redirect"],
+			["client", "give", "x"],
+			["passkey"],
+			["rotate-key", "--force"],
+			["nothing"],
+		]) {
+			p.err.length = 0;
+			expect(await p.run(...argv), argv.join(" ")).toBe(EXIT.usage);
+			expect(p.err.join("\n")).toContain("app-login provider");
+		}
 	});
 });
