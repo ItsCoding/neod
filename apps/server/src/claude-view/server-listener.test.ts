@@ -417,6 +417,34 @@ describe("neod's end of the listener", () => {
 		expect(server.killed()).toBe(true);
 	});
 
+	it("cuts a server off that sends events and never reads what neod answers", async () => {
+		const deaf = fake();
+		// nothing takes what neod writes: it waits in neod's memory
+		const input = deaf.child.stdin as PassThrough;
+		input.removeAllListeners("data");
+		input.pause();
+		const started = followListener(deaf.child, {
+			onLine: () => true,
+			limits: { linesPerSecond: 1_000_000 },
+		});
+		deaf.say("ready\n");
+		const tunnel = await started;
+		let ended = false;
+		tunnel.onExit(() => {
+			ended = true;
+		});
+		for (let n = 0; n < 400 && !deaf.killed(); n++) {
+			deaf.say("e 1 x\n".repeat(1_000));
+			await tick();
+		}
+		expect(deaf.killed()).toBe(true);
+		expect(deaf.child.stdin.writableLength).toBeLessThan(
+			LISTENER_LIMITS.waitingBytes + 64,
+		);
+		await tick();
+		expect(ended).toBe(true);
+	});
+
 	it("cuts a server off that sends an endless line or too many lines", async () => {
 		const long = fake();
 		const first = followListener(long.child, { onLine: () => true });

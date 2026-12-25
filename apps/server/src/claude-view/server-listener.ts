@@ -196,6 +196,11 @@ export const LISTENER_LIMITS = {
 	linesPerSecond: 500,
 	/** And one that sends more than this in one second (a request of the hook has at most 256 KiB). */
 	bytesPerSecond: 8 * 1024 * 1024,
+	/**
+	 * One that sends and does not read what neod answers is cut off when this much waits for it: what neod writes is kept
+	 * in memory until it is taken (a verdict has at most 8000 bytes).
+	 */
+	waitingBytes: 1024 * 1024,
 	/** A connection on the approve socket has this long to send its request. */
 	firstLineMs: APPROVAL_SOCKET_LIMITS.firstLineMs as number,
 	/** And is held no longer than this after it: a little more than the longest neod keeps a card. */
@@ -336,7 +341,12 @@ export function followListener(
 		stderr: () => "",
 	};
 	const say = (text: string): boolean => {
-		if (child.stdin.writableEnded || child.stdin.destroyed) return false;
+		if (closed || child.stdin.writableEnded || child.stdin.destroyed)
+			return false;
+		if (child.stdin.writableLength > limits.waitingBytes) {
+			close();
+			return false;
+		}
 		child.stdin.write(text);
 		return true;
 	};
