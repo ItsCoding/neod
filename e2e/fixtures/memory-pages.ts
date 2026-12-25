@@ -72,7 +72,7 @@ export const FACTS = [
 export const PARAGRAPHS = [
 	"The totals of an invoice are rounded once, after the sum.",
 	"Its backup starts at 02:00 each night.",
-];
+] as const;
 
 /** What the fake answers for the project's page. */
 export const written = (texts: readonly string[]) => ({
