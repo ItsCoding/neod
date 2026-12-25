@@ -47,11 +47,12 @@ a lost connection, no tmux and no running tmux server pause nothing.
 
 ## When a computer does not answer
 
-A machine, another computer or a saved server can go to sleep or be switched off while a session on it is open. While
-the terminal is still connected and neod has the computer as not answering, a line at the top says "Waiting for <name>…",
-with **Close session**, and the terminal stays in sight. It has a card, "<name> does not answer", when the line to it
-broke and did not come back within 3 seconds, or when it is not connected while neod has the computer as not answering.
-An attached terminal notices a dead line after 15 to 20 seconds.
+A machine, another computer or a saved server can go to sleep or be switched off while a session on it is open. A
+terminal that was connected when neod found the computer not answering, and whose line has not broken since, stays in
+sight under a line at the top, "Waiting for <name>…", with **Close session**. Otherwise a card covers it, "<name> does not
+answer": when the line to it broke and did not come back within 3 seconds, and, while neod has the computer as not
+answering, as soon as its line breaks and for a session opened during that time. A new try to connect does not take the
+card away before the computer has answered. An attached terminal notices a dead line after 15 to 20 seconds.
 
 - **Wait for it** shrinks the card to that line. neod keeps trying and reconnects by itself; a saved
   server is asked again when a terminal's connection to it holds, without waiting for the next try.

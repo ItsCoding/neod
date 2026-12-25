@@ -186,8 +186,8 @@ type Away = {
 	/** The computer's name. */
 	where: string;
 	/**
-	 * A line at the top instead of the card: "Wait for it" was chosen, or the terminal is still connected and may be typed
-	 * in (one listing that failed says nothing about it).
+	 * A line at the top instead of the card: "Wait for it" was chosen, or the terminal was connected when the silence began,
+	 * has not broken since and may be typed in (one listing that failed says nothing about it).
 	 */
 	small: boolean;
 	wait(): void;
@@ -903,6 +903,11 @@ export function Workspace({
 	useEffect(() => {
 		if (!away) setWaits(false);
 	}, [away]);
+	// neod says `hello` once it has started ssh, which is no word from the computer: a reconnect during a silence does not
+	// count as connected. Only what was attached before it began, and stayed so, keeps its terminal in sight.
+	const attached = useRef(false);
+	attached.current =
+		socket.state === "live" && !socket.lost && (!away || attached.current);
 	// What was away and turns out to have ended gets a card of its own; what answers again with its session does not.
 	const wasAway = useRef(false);
 	if (away) wasAway.current = true;
@@ -1507,7 +1512,7 @@ export function Workspace({
 							away
 								? {
 										where,
-										small: waits || (socket.state === "live" && !socket.lost),
+										small: waits || attached.current,
 										wait: () => setWaits(true),
 									}
 								: undefined

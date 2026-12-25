@@ -3903,12 +3903,53 @@ describe("a computer that does not answer", () => {
 	}
 	const line = () => screen.findByText("Waiting for vm-web…");
 
+	/** Connected first, and only then the list has the computer as silent. */
+	async function openThenSilent() {
+		mocks.list.mockResolvedValue(onVm());
+		const opened = await open();
+		await screen.findByText(/^Connected/);
+		listNow(onVm({ answering: silent }));
+		return opened;
+	}
+
 	it("puts no card over a terminal that is still connected, only the line with Close session", async () => {
-		await open();
+		await openThenSilent();
 		await line();
 		expect(screen.queryByRole("alertdialog")).toBeNull();
 		expect(screen.getByRole("button", { name: "Close session" })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "Wait for it" })).toBeNull();
+	});
+
+	// neod says hello as soon as it has started ssh: that is no word from the computer
+	it("keeps the card over the hello of a reconnect", async () => {
+		const { socket } = await openThenSilent();
+		await line();
+		act(() => socket.serverSend({ t: "lost" }));
+		await card();
+		vi.useFakeTimers();
+		act(() => {
+			socket.readyState = 3;
+			socket.onclose?.({ code: 1011, reason: "" } as { code: number });
+		});
+		act(() => vi.advanceTimersByTime(1000));
+		const again = FakeWebSocket.last;
+		expect(again).not.toBe(socket);
+		act(() => {
+			again.open();
+			again.serverSend(hello());
+		});
+		expect(
+			screen.getByRole("alertdialog", { name: "vm-web does not answer" }),
+		).toBeTruthy();
+		expect(screen.queryByText("Waiting for vm-web…")).toBeNull();
+	});
+
+	it("keeps the card after the hello of a session opened on a silent computer", async () => {
+		await open();
+		expect(await card()).toBeTruthy();
+		expect(screen.queryByText("Waiting for vm-web…")).toBeNull();
+		listNow(onVm());
+		await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 	});
 
 	it("shows the card at once when the line to it is broken too", async () => {
@@ -3937,8 +3978,10 @@ describe("a computer that does not answer", () => {
 			expect(screen.queryByText("Waiting for vm-web…")).toBeNull(),
 		);
 		expect(screen.queryByRole("alertdialog")).toBeNull();
-		// the next time it is the card again
+		// it is back and connected: the next silence is the line, until the line to it breaks
 		listNow(onVm({ answering: silent }));
+		expect(await line()).toBeTruthy();
+		expect(screen.queryByRole("alertdialog")).toBeNull();
 		act(() => socket.serverSend({ t: "lost" }));
 		expect(await card()).toBeTruthy();
 	});
@@ -4008,7 +4051,7 @@ describe("a computer that does not answer", () => {
 	];
 
 	it("the close question of a silent computer has three buttons; Close session closes the tab without a kill", async () => {
-		const { router } = await open();
+		const { router } = await openThenSilent();
 		await line();
 		await press("Close build");
 		const dialog = await screen.findByRole("dialog");
