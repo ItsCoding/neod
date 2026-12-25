@@ -1248,7 +1248,6 @@ export function Workspace({
 					onAttach={(files) => onFilesRef.current(files)}
 					view={toggle?.view}
 					onView={toggle?.onView}
-					claudeState={claudeState}
 				/>
 			)}
 			<div className="trm-main">
@@ -1330,6 +1329,7 @@ export function Workspace({
 						size={size}
 						fontSize={settings.fontSize}
 						onFontSize={(fontSize) => update({ fontSize })}
+						claudeState={claudeState}
 					/>
 					<PhoneKeyBar
 						onSend={socket.send}
