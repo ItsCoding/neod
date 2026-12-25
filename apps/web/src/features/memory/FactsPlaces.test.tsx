@@ -199,6 +199,29 @@ describe("search", () => {
 		expect(container.querySelector("img")).toBeNull();
 		expect(screen.queryByText("Nothing found")).toBeNull();
 	});
+
+	test("the kind filter keeps facts and chats when an answer has none of them", async () => {
+		// narrowed to a kind of message, the server answers without facts and chats
+		api.memory.search.mutate.mockResolvedValue({
+			conversations: [],
+			rebuilding: false,
+		});
+		setSearch({ q: "caddy" });
+		renderMemory("/memory");
+		expect(await text("Nothing found")).toBeTruthy();
+		await userEvent.click(await button("All kinds"));
+		expect(
+			screen.getByRole("menuitem", { name: /Facts/ }),
+		).toBeTruthy();
+		await userEvent.click(
+			screen.getByRole("menuitem", { name: /Assistant chats/ }),
+		);
+		await waitFor(() =>
+			expect(api.memory.search.mutate).toHaveBeenCalledWith(
+				expect.objectContaining({ kind: "chat" }),
+			),
+		);
+	});
 });
 
 describe("deleting in Storage", () => {

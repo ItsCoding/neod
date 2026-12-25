@@ -61,8 +61,7 @@ export function requestOf(
 		q: text,
 		...(filters.project ? { project: filters.project } : {}),
 		...(filters.device ? { device: filters.device } : {}),
-		// neod's request type learns "fact" and "chat" with the search index that holds them
-		...(filters.kind ? { kind: filters.kind as MemoryKind } : {}),
+		...(filters.kind ? { kind: filters.kind } : {}),
 		...(since === undefined ? {} : { since }),
 	};
 }

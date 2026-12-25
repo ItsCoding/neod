@@ -49,9 +49,6 @@ const EXAMPLES = [
 
 function FilterChips() {
 	const { filters } = useSearch();
-	const results = useSearchResults();
-	// offered once neod has answered with them
-	const extras = results.facts !== undefined || results.chats !== undefined;
 	const projects = useProjects().data ?? [];
 	const names = useNames();
 	const set = (patch: Partial<Filters>) =>
@@ -88,12 +85,12 @@ function FilterChips() {
 				value={filters.kind}
 				options={[
 					["", "All kinds"],
-					...(extras ? [["fact", "Facts"] as [string, string]] : []),
+					["fact", "Facts"],
 					...Object.entries(KINDS).map(([v, k]): [string, string] => [
 						v,
 						k.label,
 					]),
-					...(extras ? [["chat", "Assistant chats"] as [string, string]] : []),
+					["chat", "Assistant chats"],
 				]}
 				onPick={(kind) =>
 					set({
