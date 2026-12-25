@@ -672,7 +672,7 @@ function Loaded({ status }: { status: Outside }) {
 				<TakeDownDialog
 					apps={status.apps.length}
 					name={status.name as string}
-					cloudflare={hasCloudflare}
+					mayBeByHand={hasCloudflare && method?.state !== "not-set-up"}
 					method={made}
 					onClose={close}
 					takeDown={async (fate) => {

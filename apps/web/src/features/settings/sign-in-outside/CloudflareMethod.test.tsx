@@ -543,6 +543,15 @@ describe("Cloudflare’s login method", () => {
 		).toBeTruthy();
 	});
 
+	it("says nothing of it where Cloudflare holds none for the app", async () => {
+		method = none();
+		const { user } = show();
+		await (await card()).findByText(/Not set up/);
+		await press(user, "Take down");
+		const dialog = await screen.findByRole("dialog");
+		expect(within(dialog).queryByText(/before you take this page down/)).toBeNull();
+	});
+
 	it("shows the card where the page is down and neod's login method is left", async () => {
 		mocks.features.mockResolvedValue(["gateway", "app-login"]);
 		mocks.status.mockResolvedValue({ ...status, name: null });

@@ -455,7 +455,7 @@ export function KeyDialog({
 export function TakeDownDialog({
 	apps,
 	name,
-	cloudflare,
+	mayBeByHand,
 	method,
 	takeDown,
 	onClose,
@@ -463,8 +463,8 @@ export function TakeDownDialog({
 	apps: number;
 	/** The page's public name. */
 	name: string;
-	/** There is an app for Cloudflare. */
-	cloudflare: boolean;
+	/** There is an app for Cloudflare, and Cloudflare is not seen to hold no login method for it. */
+	mayBeByHand: boolean;
 	/** The login method neod made at Cloudflare, when there is one: whether to remove it too. */
 	method?: CfMethodStatus;
 	takeDown: (fate: Fate) => Promise<void>;
@@ -504,7 +504,7 @@ export function TakeDownDialog({
 					neod keeps {name} while the login method stands.
 				</p>
 			) : null}
-			{cloudflare && !method ? (
+			{mayBeByHand && !method ? (
 				<p className="so-p">
 					Remove the login method at Cloudflare before you take this page down,
 					or before you use its name for something else.

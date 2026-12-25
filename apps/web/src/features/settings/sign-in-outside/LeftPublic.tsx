@@ -59,7 +59,10 @@ export function LeftPublic() {
 				<TakeDownDialog
 					apps={status.data.apps.length}
 					name={name}
-					cloudflare={status.data.apps.some((app) => app.cloudflare)}
+					mayBeByHand={
+						status.data.apps.some((app) => app.cloudflare) &&
+						method?.state !== "not-set-up"
+					}
 					method={made}
 					onClose={() => setAsking(false)}
 					takeDown={async (fate) => {
