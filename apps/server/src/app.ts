@@ -2049,12 +2049,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Answering Claude Code's dialogs from the chat view: the arm records, the per-machine approval socket and the inbox. Its link and
 	// hook events come from the event hub below (read lazily: the hub needs the socket of this service first).
 	let claudeEventsRef: EventHub | undefined;
+	// Claude Code on saved ssh servers (made further down, with the servers): its hub and roster answer for `srv-*`.
+	let claudeServers: ClaudeServers | undefined;
+	const hubOf = (target: string) =>
+		isServerTarget(target) ? claudeServers?.hub : claudeEventsRef;
 	let approvalKey: Buffer | undefined;
 	const claudeApprovals =
 		deps.services?.claudeApprovals ??
 		(terminalOn && deps.host.terminal.runScript && claudeBridge
 			? new ApprovalService({
 					run: (options) => {
+						// a saved server is asked only while it is switched on and listened to
+						if (options.target && isServerTarget(options.target)) {
+							if (!claudeServers)
+								throw new Error("This host has no saved servers");
+							return claudeServers.run(options);
+						}
 						const driver = deps.host.terminal;
 						if (!driver.runScript)
 							throw new Error("This host cannot run scripts on a machine");
@@ -2062,13 +2072,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 					driverTarget: (target) => (target === "host" ? undefined : target),
 					link: {
-						acquire: (target) => claudeEventsRef?.acquire(target) ?? (() => {}),
-						transport: (target) => claudeEventsRef?.transport(target) ?? "off",
+						acquire: (target) => hubOf(target)?.acquire(target) ?? (() => {}),
+						transport: (target) => hubOf(target)?.transport(target) ?? "off",
 						pluginTrusted: (target) =>
-							claudeEventsRef?.pluginTrusted(target) ?? null,
+							hubOf(target)?.pluginTrusted(target) ?? null,
 					},
 					hookEvents: (target, cb) =>
-						claudeEventsRef?.subscribe(target, cb) ?? (() => {}),
+						hubOf(target)?.subscribe(target, cb) ?? (() => {}),
 					sessionName: (id) => terminal.title(id)?.full,
 					terminalEnded: (id) => {
 						const session = terminal.get(id);
@@ -2095,10 +2105,6 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => {
 			await claudeApprovals.stop();
 		});
-	// Claude Code on saved ssh servers (made further down, with the servers): its hub and roster answer for `srv-*` in the push loop.
-	let claudeServers: ClaudeServers | undefined;
-	const hubOf = (target: string) =>
-		isServerTarget(target) ? claudeServers?.hub : claudeEvents;
 	// The hook events of the neo plugin: one link per watched machine, held by the followers of that machine.
 	const claudeEvents =
 		deps.services?.claudeEvents ??
@@ -3113,6 +3119,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				connections: sshServers.connections,
 				driver: () => deps.host.terminal,
 				sessions: () => terminal.list(),
+				...(claudeApprovals ? { approvals: claudeApprovals } : {}),
 			});
 			claudeServers = created;
 			app.addHook("onReady", async () => created.start());

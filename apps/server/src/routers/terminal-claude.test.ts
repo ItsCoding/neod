@@ -535,14 +535,16 @@ describe("terminal.claude", () => {
 		expect(t.fake.runScript).not.toHaveBeenCalled();
 	});
 
-	test("a session on a saved server gets its state and nothing else: no chat, no message, no approval", async () => {
+	test("a session on a switched-off saved server gets its state and nothing else: no chat, no message, no approval", async () => {
 		const t = await setup(["home", "terminal"], { bridge: true });
 		const id = await hostSession(t);
 		t.db.update(terminalSession).set({ target: "srv-0a1b2c3d" }).run();
 		const probe = () => t.caller.terminal.claude.probe({ id });
 		await expect(probe()).resolves.toEqual({ present: false, state: "none" });
 		const state = vi.fn(async () => "waiting" as const);
-		Object.assign(t.ctx.services, { claudeServers: { state } });
+		// its switch is off: with it on, the dialogs can be answered (`terminal-claude-approvals.test.ts`)
+		const status = () => "off" as const;
+		Object.assign(t.ctx.services, { claudeServers: { state, status } });
 		await expect(probe()).resolves.toEqual({
 			present: false,
 			state: "waiting",

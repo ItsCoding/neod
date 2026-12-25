@@ -17,7 +17,7 @@ import type { Context } from "../context.js";
 import { createCsrf } from "../csrf.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { audit } from "../db/schema.js";
+import { audit, terminalSession } from "../db/schema.js";
 import { TerminalRegistry } from "../terminal/registry.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { appRouter } from "./index.js";
@@ -535,4 +535,101 @@ describe("terminal.claude.approvals", () => {
 			message: "Answering from neod is not available",
 		});
 	});
+});
+
+// The same calls for a session on a saved server: allowed while the server's "Claude Code" switch is on, and by nothing else.
+describe("terminal.claude.approvals of a session on a saved server", () => {
+	const SERVER = "srv-0a1b2c3d";
+
+	async function onServer(state: "on" | "away" | "off" | undefined) {
+		const t = await setup();
+		const id = await hostSession(t);
+		t.db.update(terminalSession).set({ target: SERVER }).run();
+		if (state)
+			Object.assign(t.ctx.services as object, {
+				claudeServers: { status: () => state },
+			});
+		return { ...t, id };
+	}
+
+	test("switched on: arm, watch, answer and disarm, with the server in the audit rows", async () => {
+		const t = await onServer("on");
+		await t.caller.terminal.claude.approvals.arm({ id: t.id });
+		expect((await firstMessage(t, t.id)).arm).toMatchObject({
+			claudeSession: A,
+		});
+		const sent: string[] = [];
+		t.approvals.take(
+			SERVER,
+			JSON.stringify({
+				v: 1,
+				id: "1766000000-1-0123456789ab",
+				event: "PermissionRequest",
+				session: A,
+				cwd: "/work/demo",
+				tool: "Bash",
+				input: { command: "npm test" },
+			}),
+			{
+				reply: (line) => sent.push(line) > 0,
+				close: () => {},
+				onClose: () => {},
+			},
+		);
+		await t.caller.terminal.claude.approvals.answer({
+			id: t.id,
+			request: "1766000000-1-0123456789ab",
+			verdict: "allow",
+		});
+		expect(sent).toEqual([
+			'{"v":1,"id":"1766000000-1-0123456789ab","verdict":"allow"}\n',
+		]);
+		await t.caller.terminal.claude.approvals.disarm({ id: t.id });
+		expect(
+			t
+				.auditRows()
+				.filter((r) => r.action.startsWith("claude.approvals."))
+				.map((r) => (r.detail as { machine?: string }).machine),
+		).toEqual([SERVER, SERVER]);
+		expect(
+			t.serviceRows.find((r) => r.action === "claude.approve")?.detail,
+		).toMatchObject({ machine: SERVER });
+	});
+
+	test("an API token and an Assistant run get nothing of it, switched on or not", async () => {
+		const t = await onServer("on");
+		for (const marker of [
+			{ apiToken: { id: "tok1", name: "ci" } },
+			{ assistant: { chatId: "c1" } },
+		]) {
+			const refused = appRouter.createCaller({
+				...t.ctx,
+				...marker,
+			} as Context);
+			await expect(
+				refused.terminal.claude.approvals.arm({ id: t.id }),
+			).rejects.toMatchObject({ code: "FORBIDDEN" });
+		}
+		expect(t.armCalls).toEqual([]);
+	});
+
+	test.each([["off"], [undefined]] as const)(
+		"switch %s: every call is refused and nothing is run",
+		async (state) => {
+			const t = await onServer(state);
+			for (const call of [
+				() => t.caller.terminal.claude.approvals.arm({ id: t.id }),
+				() => t.caller.terminal.claude.approvals.disarm({ id: t.id }),
+				() => firstMessage(t, t.id),
+				() =>
+					t.caller.terminal.claude.approvals.answer({
+						id: t.id,
+						request: "1766000000-1-0123456789ab",
+						verdict: "allow",
+					}),
+			])
+				await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+			expect(t.runScript).not.toHaveBeenCalled();
+		},
+	);
 });

@@ -19,6 +19,8 @@ import type { Db } from "../db/open.js";
 import { setting } from "../db/schema.js";
 import { isMarked, type ServerConnections } from "../ssh-servers/connect.js";
 import type { SshServerRow, SshServerStore } from "../ssh-servers/store.js";
+import type { ApprovalConnection } from "./approval/inbox.js";
+import type { ApprovalService } from "./approval/service.js";
 import { EventHub, type EventLimits } from "./events.js";
 import {
 	InstallFailure,
@@ -43,9 +45,9 @@ import type { Timers } from "./service.js";
 
 // Claude Code on saved ssh servers: the owner's switch per server ("Claude Code" in its details), neod's plugin there, and
 // while a session runs on a switched-on server a listener (server-listener.ts) that feeds a hub of the same kind as the
-// machines' one. Only state and push come of it: no chat view, no messages, no approvals, no bridge (`runScript` of the
-// driver keeps refusing saved servers). Everything a server says is untrusted: nothing of its output is shown or logged, and
-// it can speak only for the neod sessions that run on it.
+// machines' one; its listener also brings the requests of the decision hook to the approvals (`approval/`), which arm
+// sessions there through `run`. No bridge. Everything a server says is untrusted: nothing of its output is shown or logged,
+// and it can speak only for the neod sessions that run on it.
 
 const KEY = "claude.servers";
 /**
@@ -89,7 +91,9 @@ export interface ClaudeServersDeps {
 	store: Pick<SshServerStore, "get">;
 	/** Refuses, without any ssh, a server that nothing may be started on. */
 	connections: Pick<ServerConnections, "endpoint">;
-	driver: () => Pick<TerminalDriver, "spawnServerScript">;
+	driver: () => Pick<TerminalDriver, "spawnServerScript" | "runScript">;
+	/** Answering Claude's dialogs from neod: gets the requests the listeners bring, only of a switched-on server. */
+	approvals?: Pick<ApprovalService, "take" | "follow" | "endTarget">;
 	/** The terminal registry's sessions. */
 	sessions: () => ReadonlyArray<{
 		id: string;
@@ -395,6 +399,8 @@ export class ClaudeServers {
 		this.#holds.get(id)?.release();
 		this.#holds.delete(id);
 		this.#closeListener(id);
+		// what was armed was armed for this way there and with the switch on (at neod's own stop the approvals end themselves)
+		if (!this.#stopped) this.#deps.approvals?.endTarget(id);
 		this.#checks.delete(id);
 		this.#why.delete(id);
 		this.#away.delete(id);
@@ -431,6 +437,7 @@ export class ClaudeServers {
 					held.way = way;
 					this.#checks.delete(id);
 					this.#closeListener(id);
+					this.#deps.approvals?.endTarget(id);
 				}
 				if (this.#silent(id)) this.#away.add(id);
 				else if (this.#away.delete(id)) this.hub.retry(id);
@@ -474,8 +481,15 @@ export class ClaudeServers {
 				LISTENER_SCRIPT,
 				listenerArgs({ ...LISTENER_LIMITS, ...this.#deps.listener }),
 			);
+			const { approvals } = this.#deps;
 			const tunnel = await followListener(child, {
 				onLine,
+				...(approvals
+					? {
+							onRequest: (line: string, connection: ApprovalConnection) =>
+								this.#asked(target, line, connection),
+						}
+					: {}),
 				limits: this.#deps.listener,
 				timers: this.#timers,
 				now: this.#deps.clock,
@@ -488,6 +502,7 @@ export class ClaudeServers {
 			}
 			this.#listeners.set(target, tunnel);
 			this.#why.delete(target);
+			approvals?.follow(target);
 			tunnel.onExit(() => {
 				if (this.#listeners.get(target) === tunnel)
 					this.#listeners.delete(target);
@@ -496,6 +511,35 @@ export class ClaudeServers {
 		} catch (error) {
 			this.#noteFailure(row, error);
 			this.#why.set(target, messageOf(error));
+			throw error;
+		}
+	}
+
+	/** A hook of this server waits for an answer: for this server only, whatever the line says, and only while it may be. */
+	#asked(target: string, line: string, connection: ApprovalConnection): void {
+		const row = this.#deps.store.get(target);
+		if (row && this.#wanted(row))
+			this.#deps.approvals?.take(target, line, connection);
+		else connection.close();
+	}
+
+	/**
+	 * A script of the approvals on a switched-on server (the look at a pane, the arm files): only while it is listened to, so
+	 * that a sleeping one is asked nothing more and nothing is tried where no sign-in may be.
+	 */
+	async run(options: RunScriptOptions): Promise<RunScriptResult> {
+		const row = this.#require(options.target ?? "");
+		const driver = this.#deps.driver();
+		if (!this.#listeners.has(row.id) || !this.#wanted(row) || !driver.runScript)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`neod is not connected to ${row.name} right now.`,
+			);
+		this.#deps.connections.endpoint(row);
+		try {
+			return await driver.runScript({ ...options, savedServer: true });
+		} catch (error) {
+			this.#noteFailure(row, error);
 			throw error;
 		}
 	}

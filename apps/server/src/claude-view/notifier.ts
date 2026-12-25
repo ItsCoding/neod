@@ -238,7 +238,8 @@ export class ClaudeNotifier {
 
 	#push(kind: Kind, o: Observation, turnMs?: number): void {
 		const { notify } = this.#deps;
-		// a saved server has no approvals that would say "needs you": a dialog there is that push, or the "waits for you" one
+		// a dialog on a saved server is the "needs you" push also for a session whose dialogs neod does not answer (one that it
+		// answers has its own push from the approvals, and is left out below)
 		const needsYou =
 			kind === "waiting" &&
 			isServerTarget(o.target) &&
