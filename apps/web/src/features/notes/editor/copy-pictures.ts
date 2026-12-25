@@ -171,8 +171,9 @@ export function buildCopy(
 			let at = parent;
 			for (const [mark, tag] of MARKS) if (node[mark]) at = element(tag, at);
 			if (isStyled(node)) {
-				at = element("span", at);
-				paint(at, node);
+				const span = element("span", at);
+				paint(span, node);
+				at = span;
 			}
 			node.text.split("\n").forEach((part, i) => {
 				if (i > 0) element("br", at);
