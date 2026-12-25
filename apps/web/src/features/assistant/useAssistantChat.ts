@@ -62,7 +62,11 @@ function runReducer(
 	return { ...state, [action.chatId]: folded };
 }
 
-export type SendOptions = { attachments?: string[] };
+export type SendOptions = {
+	attachments?: string[];
+	/** What of the text came in by paste or drop (`pasted.ts`); Memory does not take it for typed words. */
+	pasted?: { at: number; text: string }[];
+};
 
 /**
  * The server refused the message (no key, another run holds the slot, a file is gone...). Nothing was stored or started. `message`
@@ -276,6 +280,7 @@ export function useAssistantChat(input: {
 				{
 					body: {
 						...(parent ? { parentId: parent } : {}),
+						...(options.pasted && { pasted: options.pasted }),
 						...(options.attachments?.length
 							? { attachments: options.attachments }
 							: {}),

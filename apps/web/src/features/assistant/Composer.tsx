@@ -10,6 +10,7 @@ import {
 } from "./Attachments";
 import { canSend } from "./attach";
 import { AutonomySwitch, ModelMenu, PhoneChip } from "./PromptBar";
+import { isTyping } from "./pasted";
 import type { ComposerBlock } from "./slot";
 
 /**
@@ -36,7 +37,8 @@ export function Composer({
 	noKey = false,
 }: {
 	value: string;
-	onChange(value: string): void;
+	/** `typed`: a person typed this change, so it is no pasted or dropped text. */
+	onChange(value: string, typed: boolean): void;
 	block: ComposerBlock;
 	phone: boolean;
 	model: AssistantModel;
@@ -132,7 +134,12 @@ export function Composer({
 								? "Waiting for the other chat to finish"
 								: placeholder
 						}
-						onChange={(event) => onChange(event.target.value)}
+						onChange={(event) =>
+							onChange(
+								event.target.value,
+								isTyping((event.nativeEvent as InputEvent).inputType),
+							)
+						}
 						onPaste={paste}
 						onKeyDown={(event) => {
 							// An Enter that confirms an input-method candidate must not send.

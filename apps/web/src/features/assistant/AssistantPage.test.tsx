@@ -466,6 +466,24 @@ describe("the banners", () => {
 	});
 });
 
+describe("what was pasted into the composer", () => {
+	it("is named with the message, and typed words are not", async () => {
+		const { server, user } = open(null);
+		await screen.findByText("What should the Assistant do?");
+		await user.click(await field());
+		await user.keyboard("Sum this up: ");
+		await user.paste("a line from a log");
+		await user.keyboard("{Enter}");
+		await waitFor(() =>
+			expect(
+				server.calls.find((c) => c.name === "stream")?.input,
+			).toMatchObject({
+				body: { pasted: [{ at: 13, text: "a line from a log" }] },
+			}),
+		);
+	});
+});
+
 describe("a new chat", () => {
 	it("is made by the first send and then opened", async () => {
 		const { server, user } = open(null);
