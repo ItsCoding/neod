@@ -48,6 +48,8 @@ import {
 import { RouteStore } from "../gateway/routes.js";
 import { createIngressApp } from "../ingress/app.js";
 import { appRouter } from "../routers/index.js";
+import { SocketSignInApi } from "../signin-public/api-client.js";
+import { createSignInServer } from "../signin-public/server.js";
 import {
 	type Credential,
 	compare,
@@ -70,9 +72,18 @@ const DESKTOP = "wiki.lab.example.net";
 const HOME = "192.168.1.50";
 /** A public name behind Cloudflare Access, of the stack `immich`. */
 const PUBLIC = "share.example.com";
+/** The public name of the sign-in for apps from outside. */
+const SIGNIN = "signin.example.net";
 const REPO = join(import.meta.dirname, "../../../..");
 
-type Door = "panel" | "sign-in" | "check" | "tunnel" | "drop-api";
+type Door =
+	| "panel"
+	| "sign-in"
+	| "check"
+	| "tunnel"
+	| "drop-api"
+	| "signin-api"
+	| "signin-public";
 
 /** A route that only the server behind this door has. */
 const MARKS: Record<Door, string> = {
@@ -81,6 +92,8 @@ const MARKS: Record<Door, string> = {
 	check: "/check",
 	tunnel: "/hooks/git/:hookId",
 	"drop-api": "/resolve",
+	"signin-api": "/record/:model/:id",
+	"signin-public": "/interaction/:uid",
 };
 
 /** Every source file that can open a socket: the door that walks it, or why there is nothing for a guest behind it. */
@@ -90,6 +103,8 @@ const SERVERS: Record<string, { door: Door } | { why: string }> = {
 	"apps/server/src/desktop/listener.ts": { door: "check" },
 	"apps/server/src/ingress/app.ts": { door: "tunnel" },
 	"apps/server/src/drop/internal-api.ts": { door: "drop-api" },
+	"apps/server/src/app-login/public/internal-api.ts": { door: "signin-api" },
+	"apps/server/src/signin-public/server.ts": { door: "signin-public" },
 	"apps/server/src/drop/public/server.ts": {
 		why: "the public side of Drop, a process of its own: it holds no sign-in of neod and no database, and asks neod over the socket the drop-api door walks",
 	},
@@ -237,6 +252,36 @@ const OPEN_ROUTES = new Map<string, number>([
 		"/room/events",
 	),
 	...answers("drop-api", 404, "GET", "/no-such-address"),
+	// The door of the public sign-in is a unix socket only its service's group can open: being able to connect is the
+	// right to ask, and nothing a browser sends is read. A made-up id is not found, a made-up shape refused.
+	...answers("signin-api", 200, "GET", "/config"),
+	...answers("signin-api", 404, "GET", "/client/:id", "/account/:id"),
+	...answers("signin-api", 400, "PUT DELETE GET", "/record/:model/:id"),
+	...answers("signin-api", 400, "GET", "/record/:model/by-uid/:uid"),
+	...answers("signin-api", 400, "POST", "/record/:model/:id/consume"),
+	...answers("signin-api", 204, "DELETE", "/grant/:id"),
+	...answers(
+		"signin-api",
+		400,
+		"POST",
+		"/passkey/options",
+		"/passkey/verify",
+		"/event",
+	),
+	...answers("signin-api", 404, "GET POST", "/no-such-address"),
+	// the public sign-in: what a provider publishes, its script, the page that says what this is, and refused requests
+	...answers(
+		"signin-public",
+		200,
+		"GET",
+		"/.well-known/openid-configuration",
+		"/jwks",
+		"/signin.js",
+		"/",
+	),
+	...answers("signin-public", 400, "GET", "/authorize"),
+	...answers("signin-public", 400, "POST", "/userinfo"),
+	...answers("signin-public", 404, "GET POST", "/no-such-address"),
 	// a sign-in that nobody started leads to "this link has expired"
 	...answers("sign-in", 400, "GET", "/start", "/continue", "/back"),
 	// the public keys an app checks the pass with
@@ -581,12 +626,27 @@ beforeAll(async () => {
 		desktop: { svcAuth: { socket: join(dir, "svc.sock") } },
 		appLogin: { socket: join(dir, "login.sock") },
 		drop: { dir: join(dir, "drop"), apiSocket: join(dir, "drop.sock") },
+		signIn: {
+			apiSocket: join(dir, "signin.sock"),
+			hostname: () => SIGNIN,
+		},
 		git: { ingress: { port: 0 } },
 	});
 	cleanup.push(() => app.close());
 	await app.ready();
 	await app.listen({ port: 0, host: "127.0.0.1" });
 	port = (app.server.address() as AddressInfo).port;
+	// the public part of the sign-in from outside is a process of its own: here it runs on neod's socket
+	const signInApi = new SocketSignInApi(join(dir, "signin.sock"));
+	const outside = await createSignInServer({
+		api: signInApi,
+		trustForwardedFrom: "loopback",
+	});
+	cleanup.push(async () => {
+		await outside.close();
+		signInApi.close();
+	});
+	await outside.ready();
 	recorder.stop();
 	built = recorder.instances();
 	doors = Object.fromEntries(
@@ -1061,6 +1121,30 @@ describe("a guest is never the owner", () => {
 					method,
 					url,
 					(credential) => ({ ...credential?.headers }),
+				)),
+			);
+		for (const { method, url } of plainRoutes("signin-api"))
+			findings.push(
+				...(await walkRoute(
+					"signin-api",
+					doors["signin-api"].app,
+					method,
+					url,
+					(credential) => ({ ...credential?.headers }),
+				)),
+			);
+		for (const { method, url } of plainRoutes("signin-public"))
+			findings.push(
+				...(await walkRoute(
+					"signin-public",
+					doors["signin-public"].app,
+					method,
+					url,
+					(credential) => ({
+						host: SIGNIN,
+						"x-forwarded-for": home(),
+						...credential?.headers,
+					}),
 				)),
 			);
 		for (const { method, url } of plainRoutes("sign-in")) {
