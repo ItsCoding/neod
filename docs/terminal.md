@@ -3,9 +3,62 @@
 Sessions run in tmux (on the host, a machine, another computer or a saved ssh server); a shell in a container, and on a
 server without tmux, is kept by neod. See `ssh-servers.md` for saved servers.
 
+## Starting a session
+
+**+** in a window's title bar starts a session at once where the terminal in front runs: the same host, machine, other
+computer, saved server or container. It copies the place only, never the folder or the command. With no terminal in front
+(the start screen, or an ended session) it takes the place a session was started on last. Where that cannot be used
+(stopped, away, not listed any more, not allowed from this network), nothing is started and the list behind the arrow opens
+and says why. A double click or a slow answer starts one session.
+
+The arrow beside it lists the places: the one **+** would take, the others, **Containers…**, your quick starts, the start
+screen and **New session with options…** (name, start directory, start command).
+
+### The start screen
+
+It shows when a window has nothing open, from **Start** in the sidebar and from the arrow. From top to bottom: a search
+(Enter does what the line under it says), a tile for every place, the sessions another device holds, what runs, what has
+ended and your quick starts. A running session that is open in a window says which; opening it brings that window forward.
+
+**Start again** on an ended session opens a plain shell on the same target, in the folder neod last saw it in. neod keeps
+no start command, so none is run again.
+
+### Quick starts
+
+A quick start is a name, a place, and optionally a folder and a command. Tick **Keep as a quick start** in the options to
+make one (12 at most); rename or remove it from its menu. It is stored with the Terminal's settings, so it is in neod's
+backups, readable for neod: think twice before a password goes into the command.
+
+Only the panel writes and reads quick starts; an API token and the Assistant cannot. A browser that has not seen a quick
+start's command as it is now shows it in full and asks before it runs it.
+
+## Keys
+
+In a Terminal window on the desktop (Option and Shift on a Mac):
+
+| Keys | What |
+| --- | --- |
+| Alt+Shift+T | New session, as **+** |
+| Alt+Shift+P | Choose where |
+| Alt+Shift+] and Alt+Shift+[ | Next and previous tab |
+| Alt+Shift+Page Down and Page Up | Move the tab right and left |
+| Alt+Shift+U | Move the tab to a new window |
+| Alt+Shift+X | Close the tab (asks if the session runs) |
+| F2 on a tab | Rename |
+| Alt+Shift+W | Close the window |
+
+They work while the terminal has the keyboard. An open dialog in the window holds them back.
+
+## On a phone
+
+The Terminal opens on the sessions: **New session on this host** (or on the place used last), **Choose where…**, what runs
+and what has ended. In a session, tap its name for the open sessions: hold the handle and drag to reorder, swipe a row to the
+left to close it. A swipe across the header goes to the neighbouring open session; a swipe down on the terminal opens its
+history.
+
 ## What a session is called
 
-A name you gave a session (in "New session" or with Rename…) always stays. A session nobody named is called by what runs
+A name you gave a session (in "New session with options" or with Rename…) always stays. A session nobody named is called by what runs
 in it:
 
 | In the session | Title | Second line (sidebar, sessions list) |
