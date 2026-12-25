@@ -234,7 +234,17 @@ export function createRequests(db: Db, now: () => number): Requests {
 				)
 				.run();
 	};
-	const swept = () => locked(() => sweep(now()));
+	/** For the lists, which are asked often: the write lock is taken only when a request has run out. */
+	const swept = () => {
+		const t = now();
+		const over = db
+			.select(SHOWN)
+			.from(loginRequest)
+			.where(eq(loginRequest.state, "waiting"))
+			.all()
+			.some((row) => !waits(row, t));
+		if (over) locked(() => sweep(t));
+	};
 
 	/** Ends a waiting request: the one place a request leaves "waiting" by somebody's doing. */
 	const answer = (

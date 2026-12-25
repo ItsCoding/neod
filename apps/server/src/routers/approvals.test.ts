@@ -306,7 +306,7 @@ describe("the code", () => {
 	test("is in no answer to an approved device, no audit row, no error and no attention item", async () => {
 		const t = await setup();
 		const asked = t.ask();
-		const me = await t.approver();
+		const me = await t.approver("lan", false);
 		const said: unknown[] = [];
 		const answer = async (run: () => Promise<unknown>) => {
 			try {
@@ -315,6 +315,11 @@ describe("the code", () => {
 				said.push(String(error), (error as Error).stack, error);
 			}
 		};
+		// refused for want of a confirmation, then with one
+		await answer(() =>
+			me.call.approvals.approve({ id: asked.id, code: wrongFor(asked.code) }),
+		);
+		await me.call.auth.confirm({ password: PASSWORD });
 		await answer(() => me.call.approvals.waiting());
 		await answer(() => me.call.attention.list());
 		await answer(() =>
