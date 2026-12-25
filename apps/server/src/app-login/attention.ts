@@ -102,7 +102,7 @@ export function appLoginAttention(
 			level: "warn",
 			title: "The gateway did not load its configuration",
 			detail:
-				"The gateway goes on as it last loaded: what was open stays open, also where you have narrowed who may reach it. Where an address already asked for sign-in, or a public name is behind Cloudflare Access, and where it leads has changed, nobody gets in there until it has loaded. neod tries again every minute. Look at the gateway in Settings > Network.",
+				"The gateway goes on as it last loaded: what was open stays open, also where you have narrowed who may reach it. Where an address already asked for sign-in, or a public name is behind Cloudflare Access, and where it leads has changed, nobody gets in there until it has loaded. neod tries again every minute. Look at the gateway in Settings > Names & DNS.",
 			href: null,
 		});
 	for (const route of routes) {

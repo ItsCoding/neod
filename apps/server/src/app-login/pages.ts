@@ -417,7 +417,7 @@ export const notLoadedPage = (app: string, host: string): Page => ({
 	host,
 	lines: [
 		"Something about this address changed and the gateway has not loaded it yet. neod lets nobody in here before it has.",
-		"Try again in a moment. If it stays, look at the gateway in neod (Settings > Network).",
+		"Try again in a moment. If it stays, look at the gateway in neod (Settings > Names & DNS).",
 	],
 });
 

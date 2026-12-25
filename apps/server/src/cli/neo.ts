@@ -1001,7 +1001,7 @@ function alsoAt(
 		io.out(
 			names
 				? `On the server that publishes it: sudo neo gateway other-neod <label> --host ${panelHost(names)}`
-				: "That server reaches this one through this gateway, which is not set up yet (Settings > Network).",
+				: "That server reaches this one through this gateway, which is not set up yet (Settings > Names & DNS).",
 		);
 	return EXIT.done;
 }

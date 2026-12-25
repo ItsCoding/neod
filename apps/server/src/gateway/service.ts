@@ -809,7 +809,7 @@ export class Gateway implements GatewayService {
 		);
 		if (seen === "ok") return null;
 		return seen === "certificate"
-			? "neod cannot check the gateway's certificate for this address, so it sends nothing there (Settings > Network)."
+			? "neod cannot check the gateway's certificate for this address, so it sends nothing there (Settings > Names & DNS)."
 			: "The gateway does not answer on this server's own address for this name.";
 	}
 
