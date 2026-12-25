@@ -74,6 +74,7 @@ describe("paragraphs", () => {
 				facts: [sure.id, guess.id],
 				changedAt: h.now.value,
 				insertedAt: null,
+				version: 1,
 			},
 		]);
 		expect(h.pages.page(page.id)?.version).toBe(1);
@@ -135,6 +136,7 @@ describe("paragraphs", () => {
 				{
 					type: "rewrite",
 					paragraph: id,
+					version: 1,
 					text: "zzmarker second",
 					links: ["t"],
 					facts: [b.id],
@@ -159,30 +161,148 @@ describe("paragraphs", () => {
 		);
 	});
 
-	test("drop keeps no text", () => {
+	test("a dropped paragraph is not read, and stays with its versions", () => {
 		const page = h.own("p1");
 		const fact = h.fact("p1", "The pond is filled in May");
-		const id = h.paragraph(page.id, "p1", "About the pond.", [fact]);
+		const id = h.paragraph(page.id, "p1", "zzmarker first", [fact]);
 		h.pages.apply(
 			[
 				{
 					type: "rewrite",
 					paragraph: id,
-					text: "About the pond, again.",
+					version: 1,
+					text: "zzmarker second",
 					links: [],
 					facts: [fact.id],
 					level: "owner",
 				},
-				{ type: "drop", paragraph: id },
+				{ type: "drop", paragraph: id, version: 2 },
 			],
 			"run2",
 		);
-		for (const table of [
-			memoryParagraph,
-			memoryParagraphVersion,
-			memoryParagraphFact,
-		])
-			expect(h.db.select().from(table).all()).toEqual([]);
+		expect(texts("p1")).toEqual([]);
+		expect(h.pages.paragraphs({ page: page.id })).toEqual([]);
+		expect(h.db.select().from(memoryParagraph).all()).toMatchObject([
+			{ id, version: 2, droppedAt: h.now.value, againAt: null },
+		]);
+		expect(h.db.select().from(memoryParagraphVersion).all()).toHaveLength(1);
+		expect(h.db.select().from(memoryParagraphFact).all()).toHaveLength(2);
+		expect(h.db.$client.serialize().toString("latin1")).not.toContain(
+			"zzmarker",
+		);
+		expect(h.pages.page(page.id)?.version).toBe(2);
+		// what was dropped is not written on
+		const again = h.pages.apply(
+			[
+				{
+					type: "rewrite",
+					paragraph: id,
+					version: 2,
+					text: "Back again.",
+					links: [],
+					facts: [fact.id],
+					level: "owner",
+				},
+				{ type: "drop", paragraph: id, version: 2 },
+			],
+			"run3",
+		);
+		expect(again).toEqual([]);
+		expect(texts("p1")).toEqual([]);
+	});
+
+	test("a change made for an older version does nothing", () => {
+		const page = h.own("p1");
+		const fact = h.fact("p1", "The pond is filled in May");
+		const id = h.paragraph(page.id, "p1", "About the pond.", [fact]);
+		const rewrite = (text: string): ParagraphChange => ({
+			type: "rewrite",
+			paragraph: id,
+			version: 1,
+			text,
+			links: [],
+			facts: [fact.id],
+			level: "owner",
+		});
+		h.pages.apply([rewrite("Changed meanwhile.")], "run2");
+		expect(
+			h.pages.apply(
+				[rewrite("Too late."), { type: "drop", paragraph: id, version: 1 }],
+				"run3",
+			),
+		).toEqual([]);
+		expect(texts("p1")).toEqual(["Changed meanwhile."]);
+		expect(h.pages.page(page.id)?.version).toBe(2);
+	});
+
+	test("hidden ones are listed with the facts that still hold", () => {
+		const page = h.own("p1");
+		const [wrong, held, gone, ended, good] = [
+			h.fact("p1", "The pond is filled in May"),
+			h.fact("p1", "You may push without asking", {
+				level: "guess",
+				origin: "session",
+			}),
+			h.fact("p1", "The gate is painted green"),
+			h.fact("p1", "The path is gravel"),
+			h.fact("p1", "The shed is locked at night"),
+		];
+		const a = h.paragraph(page.id, "p1", "A.", [wrong, good, ended]);
+		const b = h.paragraph(page.id, "p1", "B.", [gone]);
+		h.paragraph(page.id, "p1", "C.", [held]);
+		expect(h.pages.unshown("p1")).toMatchObject([
+			{ page: page.id, dropped: false, facts: [] },
+		]);
+		h.facts.markWrong([wrong.id]);
+		h.facts.end(ended.id);
+		h.facts.delete([gone.id]);
+		expect(h.pages.unshown("p1")).toEqual([
+			{ id: a, page: page.id, dropped: false, facts: [good.id] },
+			{ id: b, page: page.id, dropped: false, facts: [] },
+			expect.objectContaining({ facts: [] }),
+		]);
+		expect(h.pages.unshown("p2")).toEqual([]);
+	});
+
+	test("a dropped one is listed until its facts were offered again", () => {
+		const page = h.own("p1");
+		const alone = h.fact("p1", "The pond is filled in May");
+		const shared = h.fact("p1", "The hedge is cut in June");
+		h.paragraph(page.id, "p1", "Stays.", [shared]);
+		const id = h.paragraph(page.id, "p1", "Goes.", [alone, shared]);
+		h.pages.apply([{ type: "drop", paragraph: id, version: 1 }], "run2");
+		expect(h.pages.unshown("p1")).toEqual([
+			{ id, page: page.id, dropped: true, facts: [alone.id] },
+		]);
+		const version = h.pages.page(page.id)?.version;
+		expect(h.pages.apply([{ type: "again", paragraph: id }], "run3")).toEqual(
+			[],
+		);
+		expect(h.pages.unshown("p1")).toEqual([]);
+		expect(h.pages.page(page.id)?.version).toBe(version);
+		expect(h.db.select().from(memoryParagraph).all()).toHaveLength(2);
+	});
+
+	test("a hidden one is forgotten, one that holds or was dropped is not", () => {
+		const page = h.own("p1");
+		const a = h.fact("p1", "The pond is filled in May");
+		const b = h.fact("p1", "The hedge is cut in June");
+		const hidden = h.paragraph(page.id, "p1", "Hidden.", [a]);
+		const shown = h.paragraph(page.id, "p1", "Shown.", [b]);
+		const dropped = h.paragraph(page.id, "p1", "Dropped.", [a]);
+		h.pages.apply([{ type: "drop", paragraph: dropped, version: 1 }], "run2");
+		h.facts.markWrong([a.id]);
+		const forget = [hidden, shown, dropped].map(
+			(paragraph): ParagraphChange => ({ type: "forget", paragraph }),
+		);
+		expect(h.pages.apply(forget, "run3")).toEqual([page.id]);
+		expect(
+			h.db
+				.select()
+				.from(memoryParagraph)
+				.all()
+				.map((row) => row.id),
+		).toEqual([shown, dropped]);
 	});
 
 	test("a project's paragraph does not go on another project's page", () => {

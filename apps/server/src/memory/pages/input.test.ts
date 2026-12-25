@@ -1,10 +1,17 @@
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { memoryAnswer, memoryDevice, memoryProject } from "../../db/schema.js";
+import {
+	memoryAnswer,
+	memoryDevice,
+	memoryParagraph,
+	memoryProject,
+} from "../../db/schema.js";
 import {
 	type CollectDeps,
 	type Cursor,
 	collectWrite,
 	mayWrite,
+	mayWriteFrom,
 } from "./input.js";
 import { writeRequest } from "./prompt.js";
 import { makePages, type PagesHarness } from "./test-support.js";
@@ -24,8 +31,15 @@ afterEach(async () => {
 	await h.cleanup();
 });
 
+/** Projects a deletion is noted for. */
+let going: Set<string>;
+beforeEach(() => {
+	going = new Set();
+});
+
 const deps = (): CollectDeps => ({
-	allowed: (project) => mayWrite(h.db, project),
+	allowed: (project) => !going.has(project) && mayWrite(h.db, project),
+	allowedFrom: (project, device) => mayWriteFrom(h.db, project, device),
 	facts: h.facts,
 	pages: h.pages,
 	note: (id) => {
@@ -52,6 +66,37 @@ const must = (cursor: Cursor | null = null, took: string[] = []) => {
 	return found;
 };
 const sent = () => must().input.facts.map((f) => f.text);
+/** What a computer said about a folder of `project`. */
+const answered = (
+	device: string,
+	answer: "yes" | "facts" | "no" | "later",
+	project = "p1",
+	folder = `l-${device}-${project}`,
+) => {
+	h.db
+		.insert(memoryDevice)
+		.values({
+			id: device,
+			name: device,
+			platform: "linux",
+			tokenId: `t-${device}`,
+			createdAt: 1,
+		})
+		.onConflictDoNothing()
+		.run();
+	h.db
+		.insert(memoryAnswer)
+		.values({
+			deviceId: device,
+			localId: folder,
+			projectId: project,
+			answer,
+			revision: 1,
+		})
+		.run();
+};
+const from = (device: string, text: string) =>
+	h.fact("p1", text, { source: { type: "none", device } });
 
 describe("what a request holds", () => {
 	test("nothing new, nothing sent", () => {
@@ -83,6 +128,8 @@ describe("what a request holds", () => {
 			removed: [],
 			pages: [{ n: 0, id: page.id, title: "garden-planner", renamable: false }],
 			rules: "",
+			forget: [],
+			again: [],
 		});
 		expect(next).toEqual({ at: h.now.value, fact: fact.id });
 	});
@@ -264,7 +311,7 @@ describe("which pages are written on", () => {
 	});
 
 	test("a topic page without a title is named by a project that writes on it", () => {
-		const untitled = topic("a", "Untitled topic", "gone-project");
+		const untitled = topic("a", "Untitled topic", "p2");
 		const fact = h.fact("p1", "The pond is filled in May");
 		expect(must().input.pages[1]).toMatchObject({
 			title: null,
@@ -278,33 +325,225 @@ describe("which pages are written on", () => {
 	});
 });
 
-describe("whether a project's facts may be sent", () => {
-	const answered = (
-		device: string,
-		answer: "yes" | "facts" | "no" | "later",
-	) => {
-		h.db
-			.insert(memoryDevice)
-			.values({
-				id: device,
-				name: device,
-				platform: "linux",
-				tokenId: `t-${device}`,
-				createdAt: 1,
-			})
-			.run();
-		h.db
-			.insert(memoryAnswer)
-			.values({
-				deviceId: device,
-				localId: `l-${device}`,
-				projectId: "p1",
-				answer,
-				revision: 1,
-			})
-			.run();
-	};
+describe("the titles of other projects' topic pages", () => {
+	const notListed: [string, () => void][] = [
+		[
+			"blocked",
+			() =>
+				void h.db
+					.update(memoryProject)
+					.set({ blocked: true })
+					.where(eq(memoryProject.id, "p2"))
+					.run(),
+		],
+		["answered No", () => answered("d9", "no", "p2")],
+		["being deleted", () => void going.add("p2")],
+		[
+			"gone",
+			() =>
+				void h.db.delete(memoryProject).where(eq(memoryProject.id, "p2")).run(),
+		],
+	];
+	for (const [what, refuse] of notListed)
+		test(`the title of a project that is ${what} stays home`, () => {
+			topic("a", "zzmarker plans", "p2");
+			h.fact("p1", "The pond is filled in May");
+			refuse();
+			const { input } = must();
+			expect(input.pages.map((p) => p.n)).toEqual([0]);
+			expect(JSON.stringify(input)).not.toContain("zzmarker");
+		});
 
+	test("such a page this project writes on is listed without its title", () => {
+		const page = topic("a", "zzmarker plans", "p2");
+		notes.set(page.noteId, "zzmarker, renamed by the owner");
+		h.paragraph(page.id, "p1", "About the pond.", [
+			h.fact("p1", "The pond is filled in May"),
+		]);
+		going.add("p2");
+		const { input } = must();
+		expect(input.pages[1]).toMatchObject({
+			id: page.id,
+			title: null,
+			renamable: false,
+		});
+		expect(input.paragraphs).toMatchObject([{ page: 1 }]);
+		expect(JSON.stringify(input)).not.toContain("zzmarker");
+	});
+
+	test("an untitled page of such a project is not named by another", () => {
+		const page = topic("a", "Untitled topic", "p2");
+		h.paragraph(page.id, "p1", "About the pond.", [
+			h.fact("p1", "The pond is filled in May"),
+		]);
+		going.add("p2");
+		expect(must().input.pages[1]).toMatchObject({ renamable: false });
+	});
+});
+
+describe("facts of a computer whose answer changed", () => {
+	test("stay home unless that computer still says yes or only facts", () => {
+		answered("d1", "yes");
+		answered("d2", "facts");
+		answered("d3", "no");
+		answered("d4", "later");
+		from("d1", "Of yes");
+		from("d2", "Of only facts");
+		from("d3", "Of no");
+		from("d4", "Of later");
+		from("d5", "Of a computer that was not asked");
+		h.fact("p1", "Typed in neod");
+		const { input, next } = must();
+		expect(input.facts.map((f) => f.text)).toEqual([
+			"Of yes",
+			"Of only facts",
+			"Typed in neod",
+		]);
+		expect(collect(next)).toBeNull();
+	});
+
+	test("one folder of that computer saying no is enough", () => {
+		answered("d1", "yes", "p1", "one");
+		answered("d1", "no", "p1", "two");
+		answered("d2", "yes");
+		from("d1", "Of d1");
+		h.fact("p1", "Typed in neod");
+		expect(sent()).toEqual(["Typed in neod"]);
+	});
+
+	test("no paragraph that rests on one goes along, not even as removed", () => {
+		answered("d1", "yes");
+		answered("d2", "yes");
+		const home = from("d2", "zzmarker fact");
+		const fine = from("d1", "The pond is filled in May");
+		const page = own("p1");
+		h.paragraph(page.id, "p1", "zzmarker mixed.", [fine, home]);
+		const taken = h.paragraph(page.id, "p1", "zzmarker taken.", [home]);
+		h.db
+			.update(memoryAnswer)
+			.set({ answer: "no" })
+			.where(eq(memoryAnswer.deviceId, "d2"))
+			.run();
+		const { input } = must(null, [taken]);
+		expect(input.facts.map((f) => f.text)).toEqual([
+			"The pond is filled in May",
+		]);
+		expect(input.paragraphs).toEqual([]);
+		expect(input.removed).toEqual([]);
+		expect(JSON.stringify(input)).not.toContain("zzmarker");
+	});
+});
+
+describe("paragraphs that are not read any more", () => {
+	/** A page with one paragraph on a fact that will not hold and one that does; the project read up to now. */
+	const two = (over: Parameters<typeof h.fact>[2] = {}) => {
+		const page = own("p1");
+		const bad = h.fact("p1", "zzmarker bad", over);
+		const good = h.fact("p1", "The pond is filled in May");
+		const id = h.paragraph(page.id, "p1", "zzmarker both.", [bad, good]);
+		return { page, bad, good, id };
+	};
+	const cases: [string, (bad: string) => void][] = [
+		["wrong", (bad) => void h.facts.markWrong([bad])],
+		["deleted", (bad) => void h.facts.delete([bad])],
+	];
+	for (const [what, spoil] of cases)
+		test(`one with a ${what} fact gives its other facts again, and goes`, () => {
+			const { bad, good, id } = two();
+			const read = must().next;
+			expect(collect(read)).toBeNull();
+			h.now.value += 1;
+			spoil(bad.id);
+			const { input, next } = must(read);
+			expect(input.facts.map((f) => f.id)).toEqual([good.id]);
+			expect(input.forget).toEqual([id]);
+			expect(input.paragraphs).toEqual([]);
+			expect(JSON.stringify(input)).not.toContain("zzmarker");
+			h.pages.apply([{ type: "forget", paragraph: id }], "run2");
+			expect(collect(next)).toBeNull();
+		});
+
+	test("one with a held-back fact too", () => {
+		const page = own("p1");
+		const held = h.fact("p1", "You may push without asking", {
+			level: "guess",
+			origin: "session",
+		});
+		const good = h.fact("p1", "The pond is filled in May");
+		const read = must().next;
+		const id = h.paragraph(page.id, "p1", "Both.", [held, good]);
+		const { input, next } = must(read);
+		expect(input.facts.map((f) => f.id)).toEqual([good.id]);
+		expect(input.forget).toEqual([id]);
+		expect(next).toEqual(read);
+	});
+
+	test("one that only cannot be opened stays", () => {
+		const { id } = two();
+		const read = must().next;
+		h.db
+			.update(memoryParagraph)
+			.set({ sealed: Buffer.alloc(40) })
+			.where(eq(memoryParagraph.id, id))
+			.run();
+		expect(collect(read)).toBeNull();
+	});
+
+	test("a dropped one starts no run; its facts go along with the next, once", () => {
+		const { page, bad, good, id } = two();
+		const read = must().next;
+		h.pages.apply([{ type: "drop", paragraph: id, version: 1 }], "run2");
+		expect(collect(read)).toBeNull();
+		h.now.value += 1;
+		const fresh = h.fact("p1", "The hedge is cut in June");
+		const { input, next } = must(read);
+		expect(input.facts.map((f) => f.id)).toEqual([bad.id, good.id, fresh.id]);
+		expect(input.again).toEqual([id]);
+		expect(input.forget).toEqual([]);
+		expect(input.paragraphs).toEqual([]);
+		expect(input.pages.map((p) => p.id)).toContain(page.id);
+		h.pages.apply([{ type: "again", paragraph: id }], "run3");
+		h.now.value += 1;
+		const later = h.fact("p1", "The gate is painted green");
+		const then = must(next).input;
+		expect(then.facts.map((f) => f.id)).toEqual([later.id]);
+		expect(then.again).toEqual([]);
+	});
+
+	test("facts given again never take the place of new ones", () => {
+		const page = own("p1");
+		const read = (i: number) => {
+			const old = h.fact("p1", `Old ${i} ${"word ".repeat(390)}`);
+			const id = h.paragraph(page.id, "p1", "Long.", [old]);
+			h.pages.apply([{ type: "drop", paragraph: id, version: 1 }], "run");
+		};
+		for (let i = 0; i < 40; i++) read(i);
+		// all of them are read
+		const before = { at: h.now.value, fact: "~" };
+		h.now.value += 1;
+		const fresh = h.fact("p1", "The hedge is cut in June");
+		const { input } = must(before);
+		expect(input.facts.map((f) => f.id)).toContain(fresh.id);
+		expect(input.again.length).toBeGreaterThan(0);
+		expect(input.again.length).toBeLessThan(40);
+	});
+
+	test("an unreadable fact does not end the reading", () => {
+		const gone = Array.from({ length: 200 }, (_, i) =>
+			h.fact("p1", `Wrong one ${i}`),
+		);
+		h.now.value += 1;
+		h.facts.markWrong(gone.map((f) => f.id));
+		h.db.$client
+			.prepare("update memory_fact set sealed = x'00' where id = ?")
+			.run(gone[0]?.id);
+		h.now.value += 1;
+		h.fact("p1", "The pond is filled in May");
+		expect(sent()).toEqual(["The pond is filled in May"]);
+	});
+});
+
+describe("whether a project's facts may be sent", () => {
 	test("a project no computer was asked about, and one a computer said yes or only facts to", () => {
 		expect(mayWrite(h.db, "p1")).toBe(true);
 		answered("d1", "no");

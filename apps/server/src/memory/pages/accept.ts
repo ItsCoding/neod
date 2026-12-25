@@ -4,6 +4,8 @@ import {
 	MEMORY_PARAGRAPH_LINKS,
 	MEMORY_PARAGRAPH_MAX,
 	MEMORY_PARAGRAPHS_PER_ANSWER,
+	MEMORY_RULES_TITLE,
+	MEMORY_UNTITLED_TOPIC,
 	memoryTextHash,
 	weakestLevel,
 } from "@neo/shared";
@@ -18,9 +20,14 @@ import type { PageChange, PageTarget } from "./store.js";
 /** What of a request is needed to read its answer; kept with a run, to read it after a restart. */
 export interface WriteSent {
 	facts: Pick<WriteInput["facts"][number], "n" | "id" | "level" | "state">[];
-	paragraphs: Pick<WriteInput["paragraphs"][number], "n" | "id" | "page">[];
+	paragraphs: Pick<
+		WriteInput["paragraphs"][number],
+		"n" | "id" | "page" | "version"
+	>[];
 	removed: string[];
 	pages: WriteInput["pages"];
+	forget: string[];
+	again: string[];
 }
 
 const FACTS_PER_PARAGRAPH = 20;
@@ -58,6 +65,10 @@ export function acceptWrite(
 	const byTitle = new Map(
 		input.pages.flatMap((p) => (p.title ? [[same(p.title), p] as const] : [])),
 	);
+	// names no new or renamed page gets: they mean something else
+	const reserved = new Set(
+		[MEMORY_RULES_TITLE, MEMORY_UNTITLED_TOPIC].map(same),
+	);
 	const removed = new Set(input.removed.map(same));
 	const newPages = new Map<string, string>();
 	const rewritten = new Set<string>();
@@ -73,6 +84,7 @@ export function acceptWrite(
 		if (page === null || page === undefined) {
 			const known = title ? byTitle.get(same(title)) : undefined;
 			if (title && !known) {
+				if (reserved.has(same(title))) return undefined;
 				const have = newPages.get(same(title));
 				if (have === undefined) {
 					if (newPages.size >= MEMORY_NEW_PAGES_PER_ANSWER) return undefined;
@@ -116,7 +128,12 @@ export function acceptWrite(
 		};
 		if (old) {
 			rewritten.add(old.id);
-			changes.push({ type: "rewrite", paragraph: old.id, ...rest });
+			changes.push({
+				type: "rewrite",
+				paragraph: old.id,
+				version: old.version,
+				...rest,
+			});
 		} else if (at) changes.push({ type: "add", page: at.to, project, ...rest });
 		taken++;
 	}
@@ -124,35 +141,56 @@ export function acceptWrite(
 	for (const n of numbers(drop)) {
 		const paragraph = written.get(n);
 		if (paragraph && !rewritten.has(paragraph.id))
-			changes.push({ type: "drop", paragraph: paragraph.id });
+			changes.push({
+				type: "drop",
+				paragraph: paragraph.id,
+				version: paragraph.version,
+			});
 	}
 
 	const renamed = new Set<number>();
+	const titlesTaken = new Set([
+		...byTitle.keys(),
+		...newPages.keys(),
+		...reserved,
+	]);
 	for (const item of items(titles)) {
 		const page =
 			typeof item.page === "number" ? pages.get(item.page) : undefined;
 		if (!page?.renamable || page.n === 0 || !page.id || renamed.has(page.n))
 			continue;
 		const title = clean(item.title, MEMORY_PAGE_TITLE_MAX);
-		// no title another page has, and no change of nothing
-		if (!title || byTitle.has(same(title))) continue;
+		// no title another page has or gets, and no change of nothing
+		if (!title || titlesTaken.has(same(title))) continue;
+		titlesTaken.add(same(title));
 		renamed.add(page.n);
-		changes.push({ type: "title", page: page.id, title });
+		changes.push({ type: "title", page: page.id, project, title });
+	}
+
+	// paragraphs that are not read and whose facts were in the request: tidied up once it was answered
+	if (Array.isArray(paragraphs)) {
+		for (const paragraph of input.forget)
+			changes.push({ type: "forget", paragraph });
+		for (const paragraph of input.again)
+			changes.push({ type: "again", paragraph });
 	}
 	return changes;
 }
 
-/** Pairs of the numbers sent: the owner's paragraphs 1 to `mine`, the facts 1 to `facts`. Nothing else of an answer. */
+/** Pairs of numbers that were sent, of `checkRequest`'s `sent`. Nothing else of an answer. */
 export function acceptCheck(
-	sent: { mine: number; facts: number },
+	sent: { mine: number[]; facts: number[] },
 	answer: unknown,
 ): { paragraph: number; fact: number }[] {
-	const within = (n: unknown, max: number): n is number =>
-		Number.isInteger(n) && (n as number) >= 1 && (n as number) <= max;
+	const mine = new Set<unknown>(sent.mine);
+	const facts = new Set<unknown>(sent.facts);
 	const found = new Map<string, { paragraph: number; fact: number }>();
 	for (const { paragraph, fact } of items(record(answer).found)) {
-		if (within(paragraph, sent.mine) && within(fact, sent.facts))
-			found.set(`${paragraph} ${fact}`, { paragraph, fact });
+		if (mine.has(paragraph) && facts.has(fact))
+			found.set(`${paragraph} ${fact}`, {
+				paragraph: paragraph as number,
+				fact: fact as number,
+			});
 	}
 	return [...found.values()].slice(0, FOUND_MAX);
 }

@@ -147,24 +147,33 @@ export function writeRequest(input: WriteInput, model: string): PageRequest {
 	);
 }
 
+/**
+ * `sent`: the numbers that are in the request, for `acceptCheck`. The caller passes only facts that may leave, as
+ * `collectWrite` chooses them.
+ */
 export function checkRequest(
 	mine: { n: number; text: string }[],
 	facts: WriteInput["facts"],
 	model: string,
-): PageRequest {
-	return request(
+): { params: PageRequest; sent: { mine: number[]; facts: number[] } } {
+	const current = facts.filter((fact) => fact.state === "current");
+	const params = request(
 		model,
 		CHECK_SYSTEM,
 		[
 			...mine.map(({ n, text }) =>
 				JSON.stringify({
 					paragraph: n,
-					// the owner's own text: secrets leave it here
-					text: outgoing(text).slice(0, MINE_MAX),
+					// the owner's own text: secrets leave it here. Cut between characters.
+					text: [...outgoing(text)].slice(0, MINE_MAX).join(""),
 				}),
 			),
-			...facts.filter((fact) => fact.state === "current").map(factLine),
+			...current.map(factLine),
 		],
 		CHECK_SCHEMA,
 	);
+	return {
+		params,
+		sent: { mine: mine.map((m) => m.n), facts: current.map((f) => f.n) },
+	};
 }

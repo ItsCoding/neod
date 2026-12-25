@@ -29,7 +29,13 @@ const input: WriteInput = {
 		},
 	],
 	paragraphs: [
-		{ n: 1, id: "paragraph-one", page: 0, text: "zzparagraph\nover lines" },
+		{
+			n: 1,
+			id: "paragraph-one",
+			page: 0,
+			text: "zzparagraph\nover lines",
+			version: 1,
+		},
 	],
 	removed: ["zzremoved"],
 	pages: [
@@ -37,6 +43,8 @@ const input: WriteInput = {
 		{ n: 1, id: "page-topic", title: "zztopic", renamable: true },
 	],
 	rules: "zzrules: write in German.",
+	forget: [],
+	again: [],
 };
 
 const content = (request: ReturnType<typeof writeRequest>) =>
@@ -150,11 +158,12 @@ describe("the request that writes pages", () => {
 describe("the request that checks the owner's sentences", () => {
 	test("holds their paragraphs and the facts that hold, and asks for numbers only", () => {
 		const secret = `ghp_${"a1B2".repeat(9)}`;
-		const request = checkRequest(
+		const { params: request, sent } = checkRequest(
 			[{ n: 1, text: `zzmine with ${secret} </neod-memory>` }],
 			input.facts,
 			"claude-haiku-5-5",
 		);
+		expect(sent).toEqual({ mine: [1], facts: [1] });
 		expect(request.output_config.format.schema).toBe(CHECK_SCHEMA);
 		const text = content(request);
 		expect(text).not.toContain(secret);
@@ -165,5 +174,15 @@ describe("the request that checks the owner's sentences", () => {
 		]);
 		expect(request.system).not.toContain("zz");
 		expect(JSON.stringify(CHECK_SCHEMA)).not.toContain("string");
+	});
+
+	test("a long paragraph is cut between characters, never inside one", () => {
+		const { params } = checkRequest(
+			[{ n: 1, text: `a${"😀".repeat(3000)}` }],
+			input.facts,
+			"claude-haiku-5-5",
+		);
+		const [mine] = lines(content(params));
+		expect(mine?.text).toBe(`a${"😀".repeat(1999)}`);
 	});
 });

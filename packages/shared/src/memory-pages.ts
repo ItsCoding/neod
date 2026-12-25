@@ -17,6 +17,11 @@ export const MEMORY_PARAGRAPH_LINKS = 8;
 export const MEMORY_MAP_DOTS = 700;
 /** The title of a topic page whose own was taken away by a deletion, until a run names it. */
 export const MEMORY_UNTITLED_TOPIC = "Untitled topic";
+/**
+ * The note of the owner's rules for writing. No page made or renamed by a run is called so. The note itself is found by
+ * its id, never by this title.
+ */
+export const MEMORY_RULES_TITLE = "Rules for writing";
 /** The void element of a page's note that stands for one of neod's paragraphs. */
 export const MEMORY_PARAGRAPH_ELEMENT = "memory_paragraph";
 

@@ -718,8 +718,8 @@ describe("what changed in a project", () => {
 		const second = added(s, { text: "The second" });
 		added(s, { project: "p2", text: "Of another project" });
 		added(s, { project: null, text: "Of no project" });
-		const texts = (list: { fact: MemoryFact }[]) =>
-			list.map((c) => c.fact.text);
+		const texts = (list: { fact: MemoryFact | null }[]) =>
+			list.map((c) => c.fact?.text);
 		const all = s.facts.changed("p1", null, 10);
 		expect(texts(all)).toEqual(["The first", "The second"]);
 		expect(all.map((c) => c.at)).toEqual([at, at + 10]);
@@ -730,8 +730,23 @@ describe("what changed in a project", () => {
 		h.now.value = at + 20;
 		s.facts.end(first.id);
 		const after = s.facts.changed("p1", { at: at + 10, id: second.id }, 10);
-		expect(after.map((c) => [c.fact.id, c.fact.state, c.at])).toEqual([
+		expect(after.map((c) => [c.id, c.fact?.state, c.at])).toEqual([
 			[first.id, "replaced", at + 20],
 		]);
+	});
+
+	test("a fact that cannot be read is listed with its place, without text", () => {
+		const s = makeStore();
+		const first = added(s, { text: "The first" });
+		h.now.value += 1;
+		const second = added(s, { text: "The second" });
+		h.db.$client
+			.prepare("update memory_fact set sealed = x'00' where id = ?")
+			.run(first.id);
+		expect(s.facts.changed("p1", null, 10)).toMatchObject([
+			{ id: first.id, fact: null },
+			{ id: second.id },
+		]);
+		expect(s.facts.changed("p1", null, 1)).toHaveLength(1);
 	});
 });

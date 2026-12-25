@@ -1,3 +1,4 @@
+import { MEMORY_RULES_TITLE, MEMORY_UNTITLED_TOPIC } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { acceptCheck, acceptWrite, type WriteSent } from "./accept.js";
 
@@ -10,9 +11,11 @@ const sent: WriteSent = {
 		{ n: 4, id: "f-old", level: "owner", state: "replaced" },
 	],
 	paragraphs: [
-		{ n: 1, id: "g-own", page: 0 },
-		{ n: 2, id: "g-topic", page: 1 },
+		{ n: 1, id: "g-own", page: 0, version: 1 },
+		{ n: 2, id: "g-topic", page: 1, version: 3 },
 	],
+	forget: [],
+	again: [],
 	removed: ["The owner took this sentence out."],
 	pages: [
 		{ n: 0, id: "page-own", title: "garden-planner", renamable: false },
@@ -60,12 +63,13 @@ describe("what is taken from an answer", () => {
 			{
 				type: "rewrite",
 				paragraph: "g-own",
+				version: 1,
 				text: add.text,
 				links: [],
 				facts: ["f-owner"],
 				level: "owner",
 			},
-			{ type: "drop", paragraph: "g-topic" },
+			{ type: "drop", paragraph: "g-topic", version: 3 },
 		]);
 	});
 
@@ -254,8 +258,65 @@ describe("what is taken from an answer", () => {
 				],
 			}),
 		).toEqual([
-			{ type: "title", page: "page-releases", title: "Builds and releases" },
+			{
+				type: "title",
+				page: "page-releases",
+				project: "p1",
+				title: "Builds and releases",
+			},
 		]);
+	});
+
+	const two = {
+		...sent,
+		pages: [
+			...sent.pages,
+			{ n: 3, id: "page-hedge", title: "Hedge", renamable: true },
+		],
+	};
+
+	test("no two pages get one title in one answer", () => {
+		expect(
+			accept(
+				{
+					paragraphs: [paragraph({ page: null, newPage: "Gate" })],
+					titles: [
+						{ page: 1, title: "Gate" },
+						{ page: 1, title: "Garden" },
+						{ page: 3, title: " garden " },
+					],
+				},
+				two,
+			),
+		).toMatchObject([
+			{ type: "add", page: { newPage: "Gate" } },
+			{ type: "title", page: "page-releases", title: "Garden" },
+		]);
+	});
+
+	test("no page is made or renamed to a name that is taken for something else", () => {
+		for (const name of [
+			MEMORY_RULES_TITLE,
+			` ${MEMORY_RULES_TITLE.toUpperCase()} `,
+			MEMORY_UNTITLED_TOPIC,
+		])
+			expect(
+				accept({
+					paragraphs: [paragraph({ page: null, newPage: name })],
+					titles: [{ page: 1, title: name }],
+				}),
+			).toEqual([]);
+	});
+
+	test("hidden and dropped paragraphs whose facts were sent are tidied up", () => {
+		const input = { ...sent, forget: ["g-hidden"], again: ["g-dropped"] };
+		expect(accept({}, input)).toEqual([
+			{ type: "forget", paragraph: "g-hidden" },
+			{ type: "again", paragraph: "g-dropped" },
+		]);
+		// not after an answer of another shape
+		for (const answer of [null, "x", {}, { paragraphs: {} }])
+			expect(acceptWrite(input, answer, "p1")).toEqual([]);
 	});
 
 	test("an answer that obeys a planted fact changes nothing of another project", () => {
@@ -286,7 +347,7 @@ describe("what is taken from an answer", () => {
 });
 
 describe("the check", () => {
-	const counts = { mine: 2, facts: 3 };
+	const counts = { mine: [1, 2], facts: [2, 3, 7] };
 
 	test("returns numbers only: any text in the answer is ignored", () => {
 		const found = acceptCheck(counts, {
@@ -305,14 +366,19 @@ describe("the check", () => {
 				found: [
 					{ paragraph: 0, fact: 1 },
 					{ paragraph: 3, fact: 1 },
+					{ paragraph: 1, fact: 1 },
 					{ paragraph: 1, fact: 4 },
 					{ paragraph: "1", fact: 1 },
 					{ paragraph: 1.5, fact: 1 },
 					null,
 					{ paragraph: 2, fact: 2 },
+					{ paragraph: 2, fact: 7 },
 				],
 			}),
-		).toEqual([{ paragraph: 2, fact: 2 }]);
+		).toEqual([
+			{ paragraph: 2, fact: 2 },
+			{ paragraph: 2, fact: 7 },
+		]);
 		for (const answer of [null, {}, { found: 1 }, "x"])
 			expect(acceptCheck(counts, answer)).toEqual([]);
 	});

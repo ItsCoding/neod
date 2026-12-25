@@ -10,11 +10,11 @@ import {
 	memoryTextHash,
 	removeSecrets,
 } from "@neo/shared";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { memoryAnswer, memoryProject } from "../../db/schema.js";
 import { heldBack } from "../facts/permission.js";
-import type { Facts } from "../facts/store.js";
+import { type Facts, factDevice } from "../facts/store.js";
 import {
 	factLine,
 	outgoing,
@@ -22,12 +22,18 @@ import {
 	paragraphLine,
 	removedLine,
 } from "./prompt.js";
-import type { PageParagraph, PageRow, Pages } from "./store.js";
+import type {
+	PageParagraph,
+	PageRow,
+	Pages,
+	UnshownParagraph,
+} from "./store.js";
 
 // What a request to write a project's pages holds: its new facts, its own paragraphs with the facts behind them, the titles
 // of the pages it may write on and the owner's rules. Facts only, never a conversation, and nothing of another project but
-// the titles of topic pages. A fact that is wrong, deleted or held back from a model is never in it, and every text passes
-// the secret filter once more on its way out.
+// the titles of topic pages, and those only while that project's facts may be sent. A fact that is wrong, deleted, held
+// back from a model or of a computer that no longer says yes to it is never in it, nor a paragraph that rests on one, and
+// every text passes the secret filter once more on its way out.
 
 export const PAGE_FACTS_MAX = 150;
 export const PAGE_CHARS_MAX = 60_000;
@@ -53,8 +59,14 @@ export interface WriteInput {
 		text: string;
 		date: string;
 	}[];
-	/** `page`: the `n` of one of `pages`. */
-	paragraphs: { n: number; id: string; page: number; text: string }[];
+	/** `page`: the `n` of one of `pages`. `version`: not sent, but compared when the answer is applied. */
+	paragraphs: {
+		n: number;
+		id: string;
+		page: number;
+		text: string;
+		version: number;
+	}[];
 	/** What the owner took out or made theirs. */
 	removed: string[];
 	/**
@@ -68,6 +80,10 @@ export interface WriteInput {
 		renamable: boolean;
 	}[];
 	rules: string;
+	/** Not sent: hidden paragraphs whose facts are in `facts` again. They go once the answer is applied. */
+	forget: string[];
+	/** Not sent: dropped paragraphs whose facts are in `facts` again, so that they are offered once. */
+	again: string[];
 }
 
 /**
@@ -92,11 +108,35 @@ export function mayWrite(db: Db, project: string): boolean {
 	);
 }
 
+/**
+ * Whether what a computer gave about a project may still be sent: it answers yes or only facts for it, and no for no folder
+ * of it, as drawing does. A computer with no answer left is a no.
+ */
+export function mayWriteFrom(db: Db, project: string, device: string): boolean {
+	const answers = db
+		.select({ answer: memoryAnswer.answer })
+		.from(memoryAnswer)
+		.where(
+			and(
+				eq(memoryAnswer.projectId, project),
+				eq(memoryAnswer.deviceId, device),
+			),
+		)
+		.all()
+		.map((row) => row.answer);
+	return (
+		!answers.includes("no") &&
+		(answers.includes("yes") || answers.includes("facts"))
+	);
+}
+
 export interface CollectDeps {
 	/** `mayWrite`, and no deletion of the project noted. */
 	allowed(project: string): boolean;
+	/** `mayWriteFrom`. */
+	allowedFrom(project: string, device: string): boolean;
 	facts: Pick<Facts, "get" | "changed">;
-	pages: Pick<Pages, "own" | "rows" | "paragraphs">;
+	pages: Pick<Pages, "own" | "rows" | "paragraphs" | "unshown">;
 	/** The note of a page; null: it is in the trash or deleted, and not written. */
 	note(noteId: string): { title: string } | null;
 	/** The owner's "Rules for writing", as text. */
@@ -127,8 +167,11 @@ function listPages(
 
 	const topics = deps.pages.rows().flatMap((page) => {
 		if (page.kind !== "topic") return [];
+		// a title can say what a project is about: it goes only while the project whose run made the page may be sent
+		const told = page.madeBy !== null && deps.allowed(page.madeBy);
+		if (!told && !written.has(page.id)) return [];
 		const note = deps.note(page.noteId);
-		return note ? [{ page, title: note.title }] : [];
+		return note ? [{ page, title: note.title, told }] : [];
 	});
 	// those this project writes on, then the newest
 	const kept = new Set(
@@ -137,7 +180,8 @@ function listPages(
 			...topics.filter((t) => !written.has(t.page.id)).reverse(),
 		].slice(0, TOPICS_MAX),
 	);
-	const named = (page: PageRow, title: string) => {
+	const named = (page: PageRow, title: string, told: boolean) => {
+		if (!told) return { title: null, renamable: false };
 		// a title the owner changed is theirs
 		const ours = page.titleHash === memoryTextHash(title);
 		const untitled = ours && title === MEMORY_UNTITLED_TOPIC;
@@ -149,8 +193,8 @@ function listPages(
 	};
 	topics
 		.filter((t) => kept.has(t))
-		.forEach(({ page, title }, i) => {
-			listed.push({ n: i + 1, id: page.id, ...named(page, title) });
+		.forEach(({ page, title, told }, i) => {
+			listed.push({ n: i + 1, id: page.id, ...named(page, title, told) });
 		});
 	return listed;
 }
@@ -161,7 +205,7 @@ export function collectWrite(
 	project: string,
 	cursor: Cursor | null,
 	ownerTook: string[],
-): { input: WriteInput; next: Cursor } | null {
+): { input: WriteInput; next: Cursor | null } | null {
 	const { facts, pages } = deps;
 	if (!deps.allowed(project)) return null;
 	// the rules keep their lines: they are the owner's instruction, not inside the fence
@@ -172,15 +216,39 @@ export function collectWrite(
 	]
 		.slice(0, MEMORY_RULES_MAX)
 		.join("");
+	const known = new Map<string, MemoryFact | undefined>();
+	const factOf = (id: string) => {
+		if (!known.has(id)) known.set(id, facts.get(id)?.fact);
+		return known.get(id);
+	};
+	/** A fact of a computer stays home once that computer no longer says yes to the project. */
+	const goes = (fact: MemoryFact) => {
+		const device = factDevice(fact);
+		return device === undefined || deps.allowedFrom(project, device);
+	};
+	const mayGo = (paragraph: PageParagraph) =>
+		paragraph.facts.every((id) => {
+			const fact = factOf(id);
+			return fact !== undefined && goes(fact);
+		});
+
 	const written = pages.paragraphs({ project });
-	const listed = listPages(deps, project, new Set(written.map((p) => p.page)));
+	const unshown = pages.unshown(project);
+	const writtenOn = [...written, ...unshown.filter((p) => !p.dropped)];
+	const listed = listPages(
+		deps,
+		project,
+		new Set(writtenOn.map((p) => p.page)),
+	);
 	const numberOf = new Map(listed.map((page) => [page.id, page.n]));
 	const took = new Set(ownerTook);
 
 	const removed: string[] = [];
 	let removedSize = 0;
 	// the newest first, should they not all fit
-	for (const paragraph of written.filter((p) => took.has(p.id)).reverse()) {
+	for (const paragraph of written
+		.filter((p) => took.has(p.id) && mayGo(p))
+		.reverse()) {
 		const text = outgoing(paragraph.text);
 		removedSize += removedLine(text).length + 1;
 		if (removedSize > REMOVED_CHARS) break;
@@ -205,11 +273,19 @@ export function collectWrite(
 	});
 	const costOf = (fact: Chosen) =>
 		factLine({ ...fact, n: PAGE_FACTS_MAX }).length + 1;
+	/** Those of `ids` that are not chosen yet and may go. */
+	const unchosen = (ids: string[]) =>
+		ids
+			.filter((id) => !chosen.has(id))
+			.flatMap((id) => {
+				const fact = factOf(id);
+				return fact && goes(fact) ? [given(fact)] : [];
+			});
 
 	// the paragraphs and what they rest on: at most half, those out of date first
 	const half = size + (PAGE_CHARS_MAX - size) / 2;
 	const offered = written.filter(
-		(p) => !took.has(p.id) && numberOf.has(p.page),
+		(p) => !took.has(p.id) && numberOf.has(p.page) && mayGo(p),
 	);
 	const included = new Set<PageParagraph>();
 	const byNeed = [...offered].sort(
@@ -217,12 +293,7 @@ export function collectWrite(
 			Number(b.outdated) - Number(a.outdated) || b.changedAt - a.changedAt,
 	);
 	for (const paragraph of byNeed) {
-		const more = paragraph.facts
-			.filter((id) => !chosen.has(id))
-			.flatMap((id) => {
-				const fact = facts.get(id)?.fact;
-				return fact ? given(fact) : [];
-			});
+		const more = unchosen(paragraph.facts);
 		const cost =
 			paragraphLine({
 				n: offered.length,
@@ -238,10 +309,31 @@ export function collectWrite(
 		included.add(paragraph);
 	}
 
+	// the facts of paragraphs that are not read any more, all of one or none
+	let news = 0;
+	const offerAgain = (items: UnshownParagraph[]) =>
+		items.flatMap((item) => {
+			const more = unchosen(item.facts);
+			const cost = more.reduce((sum, fact) => sum + costOf(fact), 0);
+			if (
+				size + cost > PAGE_CHARS_MAX ||
+				chosen.size + more.length > PAGE_FACTS_MAX
+			)
+				return [];
+			size += cost;
+			for (const fact of more) chosen.set(fact.id, fact);
+			const given = item.facts.filter((id) => chosen.has(id)).length;
+			// one whose facts all stay home is left, for the day they may go
+			if (given === 0 && item.facts.length > 0) return [];
+			return [{ id: item.id, given }];
+		});
+	// what disappeared from a page is news by itself
+	const forget = offerAgain(unshown.filter((p) => !p.dropped));
+	for (const item of forget) news += item.given;
+
 	// then what changed since the last night, oldest first, as far as it fits
 	const cited = new Set([...included].flatMap((p) => p.facts));
 	let place = cursor;
-	let news = 0;
 	for (let more = true; more; ) {
 		const found = facts.changed(
 			project,
@@ -249,9 +341,11 @@ export function collectWrite(
 			READ,
 		);
 		more = found.length === READ;
-		for (const { fact, at } of found) {
+		for (const { id, fact, at } of found) {
 			const tells =
+				fact !== null &&
 				!heldBack(fact) &&
+				goes(fact) &&
 				(fact.state === "current" ||
 					(fact.state === "replaced" && cited.has(fact.id)));
 			if (tells) {
@@ -267,10 +361,12 @@ export function collectWrite(
 				}
 				news++;
 			}
-			place = { at, fact: fact.id };
+			place = { at, fact: id };
 		}
 	}
-	if (news === 0 || !place) return null;
+	if (news === 0) return null;
+	// last, in what room is left: they start no run and hold back nothing new
+	const again = offerAgain(unshown.filter((p) => p.dropped));
 
 	return {
 		input: {
@@ -284,10 +380,13 @@ export function collectWrite(
 					id: p.id,
 					page: numberOf.get(p.page) as number,
 					text: outgoing(p.text),
+					version: p.version,
 				})),
 			removed,
 			pages: listed,
 			rules,
+			forget: forget.map((item) => item.id),
+			again: again.map((item) => item.id),
 		},
 		next: place,
 	};

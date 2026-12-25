@@ -116,13 +116,13 @@ export interface Facts {
 	list(filter: FactFilter): { facts: MemoryFact[]; cursor?: string };
 	/**
 	 * The facts of a project that changed after a place, the oldest change first: what pages are written from. `at`: when the
-	 * fact was last changed.
+	 * fact was last changed. Every row comes, so that a reader gets past one that cannot be opened (`fact` null).
 	 */
 	changed(
 		project: string,
 		after: { at: number; id: string } | null,
 		limit: number,
-	): { fact: MemoryFact; at: number }[];
+	): { id: string; at: number; fact: MemoryFact | null }[];
 	/** The owner's text: a new `owner` fact, the old one `replaced`. */
 	correct(id: string, text: string, kind?: MemoryFactKind): MemoryFact;
 	/** What a wrong fact had replaced is current again. */
@@ -985,10 +985,7 @@ export function createFacts(deps: FactsDeps): Facts {
 				.orderBy(asc(memoryFact.updatedAt), asc(memoryFact.id))
 				.limit(limit)
 				.all()
-				.flatMap((row) => {
-					const fact = toFact(row);
-					return fact ? { fact, at: row.updatedAt } : [];
-				});
+				.map((row) => ({ id: row.id, at: row.updatedAt, fact: toFact(row) }));
 		},
 
 		correct(id, text, kind) {

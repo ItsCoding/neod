@@ -57,19 +57,37 @@ interface Written {
 
 export type PageChange =
 	| ({ type: "add"; page: PageTarget; project: string } & Written)
-	| ({ type: "rewrite"; paragraph: string } & Written)
-	| { type: "drop"; paragraph: string }
-	| { type: "title"; page: string; title: string };
+	/** `version`: the one the answer was made for. A paragraph changed since is left as it is. */
+	| ({ type: "rewrite"; paragraph: string; version: number } & Written)
+	/** Kept, with its versions, and not read any more. */
+	| { type: "drop"; paragraph: string; version: number }
+	/** A paragraph that is not true any more goes, with its versions. */
+	| { type: "forget"; paragraph: string }
+	/** The facts of a dropped paragraph were offered again. */
+	| { type: "again"; paragraph: string }
+	/** `project`: whose run gave the title, and so whose answers say whether it may be sent. */
+	| { type: "title"; page: string; project: string; title: string };
 
 /** The changes of paragraphs on pages that exist. Titles and new pages need the notes. */
 export type ParagraphChange =
 	| ({ type: "add"; page: string; project: string } & Written)
-	| Extract<PageChange, { type: "rewrite" | "drop" }>;
+	| Extract<PageChange, { type: "rewrite" | "drop" | "forget" | "again" }>;
 
 export type PageParagraph = MemoryParagraph & {
 	/** When its reference was first seen in the page's note. */
 	insertedAt: number | null;
+	version: number;
 };
+
+/** A paragraph that is not read, and what of it may be written again. */
+export interface UnshownParagraph {
+	id: string;
+	page: string;
+	/** A run took it out; else a fact of it no longer holds. */
+	dropped: boolean;
+	/** Its facts that are still true and current; of a dropped one, those no paragraph that is read rests on. */
+	facts: string[];
+}
 
 export interface Pages {
 	/** The row of a page whose note exists. A project has one page: asked again, it is the first. */
@@ -88,7 +106,9 @@ export interface Pages {
 	rows(): PageRow[];
 	/** What is true now, oldest first. */
 	paragraphs(filter: { project?: string; page?: string }): PageParagraph[];
-	/** All of them or none. Returns the pages touched. */
+	/** Of one project, oldest first: the hidden ones, and the dropped ones whose facts were not offered again. */
+	unshown(project: string): UnshownParagraph[];
+	/** All of them or none. Returns the pages whose paragraphs changed. */
 	apply(changes: ParagraphChange[], run: string | null): string[];
 }
 
@@ -183,29 +203,37 @@ export function createPages(deps: PagesDeps): Pages {
 			.all()
 			.map((row) => row.id);
 
-	/** The paragraph as it may be shown and sent; null: not true any more, or not readable. */
-	function read(
-		row: typeof memoryParagraph.$inferSelect,
-		/** Paragraphs read together often rest on the same facts. */
-		known: Map<string, MemoryFact | undefined>,
-	): PageParagraph | null {
-		const cited = factIds(row.id, row.version);
-		const levels: MemoryFactLevel[] = [];
-		let outdated = false;
-		for (const id of cited) {
-			if (!known.has(id)) known.set(id, facts.get(id)?.fact);
-			const fact = known.get(id);
-			if (
-				!fact ||
-				fact.project !== row.projectId ||
-				fact.state === "wrong" ||
-				heldBack(fact)
-			)
-				return null;
-			levels.push(fact.level);
-			outdated ||= fact.state === "replaced";
-		}
-		if (cited.length === 0) return null;
+	type Row = typeof memoryParagraph.$inferSelect;
+	/** Paragraphs read together often rest on the same facts. */
+	type Known = Map<string, MemoryFact | undefined>;
+
+	/** The fact, while a paragraph of `project` may rest on it. */
+	function holding(id: string, project: string, known: Known) {
+		if (!known.has(id)) known.set(id, facts.get(id)?.fact);
+		const fact = known.get(id);
+		return fact &&
+			fact.project === project &&
+			fact.state !== "wrong" &&
+			!heldBack(fact)
+			? fact
+			: null;
+	}
+
+	/** The facts of a paragraph; null: it is not true any more. */
+	function truth(row: Row, known: Known): MemoryFact[] | null {
+		const cited = factIds(row.id, row.version).flatMap(
+			(id) => holding(id, row.projectId, known) ?? [null],
+		);
+		return cited.length > 0 && cited.every((fact) => fact !== null)
+			? (cited as MemoryFact[])
+			: null;
+	}
+
+	/** The paragraph as it may be shown and sent; null: dropped, not true any more, or not readable. */
+	function read(row: Row, known: Known): PageParagraph | null {
+		if (row.droppedAt !== null) return null;
+		const cited = truth(row, known);
+		if (!cited) return null;
 		const key = keys.get(row.projectId);
 		let content: Content;
 		try {
@@ -221,11 +249,12 @@ export function createPages(deps: PagesDeps): Pages {
 			project: row.projectId,
 			text: content.text,
 			links: content.links,
-			level: weakestLevel(levels),
-			outdated,
-			facts: cited,
+			level: weakestLevel(cited.map((fact) => fact.level)),
+			outdated: cited.some((fact) => fact.state === "replaced"),
+			facts: cited.map((fact) => fact.id),
 			changedAt: row.changedAt,
 			insertedAt: row.insertedAt,
+			version: row.version,
 		};
 	}
 
@@ -282,8 +311,21 @@ export function createPages(deps: PagesDeps): Pages {
 		}
 		const row = paragraphRow(change.paragraph);
 		if (!row) return null;
+		const its = eq(memoryParagraph.id, row.id);
+		if (change.type === "forget") {
+			// only one that is still hidden
+			if (row.droppedAt !== null || truth(row, new Map())) return null;
+			db.delete(memoryParagraph).where(its).run();
+			return row.pageId;
+		}
+		if (change.type === "again") {
+			if (row.droppedAt !== null)
+				db.update(memoryParagraph).set({ againAt: at }).where(its).run();
+			return null;
+		}
+		if (row.droppedAt !== null || row.version !== change.version) return null;
 		if (change.type === "drop") {
-			db.delete(memoryParagraph).where(eq(memoryParagraph.id, row.id)).run();
+			db.update(memoryParagraph).set({ droppedAt: at }).where(its).run();
 			return row.pageId;
 		}
 		check(change);
@@ -368,6 +410,33 @@ export function createPages(deps: PagesDeps): Pages {
 				.orderBy(asc(memoryParagraph.createdAt), sql`rowid`)
 				.all()
 				.flatMap((row) => read(row, known) ?? []);
+		},
+
+		unshown(project) {
+			const known: Known = new Map();
+			const rows = db
+				.select()
+				.from(memoryParagraph)
+				.where(eq(memoryParagraph.projectId, project))
+				.orderBy(asc(memoryParagraph.createdAt), sql`rowid`)
+				.all();
+			const read = new Set(
+				rows.flatMap((row) =>
+					row.droppedAt === null && truth(row, known)
+						? factIds(row.id, row.version)
+						: [],
+				),
+			);
+			return rows.flatMap((row) => {
+				const dropped = row.droppedAt !== null;
+				if (dropped ? row.againAt !== null : truth(row, known)) return [];
+				const still = factIds(row.id, row.version).filter(
+					(id) =>
+						holding(id, project, known)?.state === "current" &&
+						!(dropped && read.has(id)),
+				);
+				return [{ id: row.id, page: row.pageId, dropped, facts: still }];
+			});
 		},
 
 		apply(changes, run) {
