@@ -309,6 +309,42 @@ describe("the graph", () => {
 		);
 	});
 
+	test("plus and minus zoom, 0 shows everything again", async () => {
+		const user = userEvent.setup();
+		renderMemory("/memory/map");
+		const drawing = await canvas();
+		const map = fixtureServer(fixtureDots(SMALL))(ALL);
+		const cam = fitDots(indexMap(map), map.nodes, size);
+		const dot = map.nodes.find((n) => n.id === "p1");
+		if (!cam || !dot) throw new Error("no dot");
+		const at = toScreen(cam, size, dot.x, dot.y);
+		const frame = () =>
+			act(
+				() => new Promise<void>((done) => requestAnimationFrame(() => done())),
+			);
+		/** What a press where the dot first stood chooses. */
+		const there = async () => {
+			await frame();
+			act(() => press(drawing, ...at));
+			const chosen = card()?.getAttribute("aria-label") ?? null;
+			if (chosen) {
+				drawing.focus();
+				await user.keyboard("{Escape}");
+			}
+			// not a double press with the next one
+			await new Promise((done) => setTimeout(done, 450));
+			return chosen;
+		};
+		drawing.focus();
+		expect(await there()).toBe("Project: invoice-tool");
+		await user.keyboard("0++++");
+		expect(await there()).not.toBe("Project: invoice-tool");
+		await user.keyboard("0");
+		expect(await there()).toBe("Project: invoice-tool");
+		await user.keyboard("----");
+		expect(await there()).not.toBe("Project: invoice-tool");
+	});
+
 	test("the card opens with the keyboard too", async () => {
 		const user = userEvent.setup();
 		renderMemory("/memory/map");
