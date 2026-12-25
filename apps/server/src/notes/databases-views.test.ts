@@ -821,6 +821,7 @@ describe("fromList", () => {
 			id: made.id,
 			viewId: schema.views[0]?.id,
 			rev: info.rev,
+			stamp: expect.any(String),
 		});
 		expect(await t.node(made.id)).toMatchObject({
 			parentId: folder.id,

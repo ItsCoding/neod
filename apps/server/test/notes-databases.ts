@@ -79,6 +79,7 @@ export async function setup({ timeZone = "UTC" } = {}) {
 			store: app.store,
 			events: app.service.events,
 			versions,
+			files: attachments,
 			timeZone,
 		});
 		cleanup.push(() => databases.stop());

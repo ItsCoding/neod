@@ -2490,6 +2490,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				store: notesBase.store,
 				events: notesBase.events,
 				versions: noteVersions,
+				files: notesFiles?.attachments,
 				onError: (what, error) => failed(what)(error),
 			}),
 	};
