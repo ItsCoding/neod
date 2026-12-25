@@ -1,0 +1,20 @@
+#!/bin/sh
+# Kernel hook (installed by stage 80 as /etc/kernel/postinst.d/zzz-neo-preboot-pin and /etc/kernel/postrm.d/zzz-neo-preboot-pin, only on a host with
+# /etc/neo/preboot.conf; arguments: <version> <image>, not used). Pins GRUB to the newest kernel whose initramfs image passed the check.
+# The name sorts after Debian's `zz-update-grub` ("zzz" > "zz-" in run-parts' C order): the pin of the initramfs post-update hook runs BEFORE
+# update-grub has written the entry of a new kernel, so it cannot find it; this one runs after. After a kernel removal it moves the saved
+# default off the removed kernel. It NEVER fails the package install: pin only ever chooses an image that passed. POSIX sh.
+R=""
+BIN=/usr/local/sbin/neo-preboot
+runner=""
+if [ "${NEO_CONV_TESTING:-}" = 1 ]; then
+	R="${NEO_CONV_ROOT:-}"
+	BIN="${NEO_PREBOOT_BIN:-$BIN}"
+	runner="bash"
+fi
+# dormant on a host that is not encrypted
+[ -f "$R/etc/neo/preboot.conf" ] || exit 0
+
+# shellcheck disable=SC2086
+$runner "$BIN" pin || echo "neo-preboot: no initramfs image passed the check; the GRUB default is not changed" >&2
+exit 0

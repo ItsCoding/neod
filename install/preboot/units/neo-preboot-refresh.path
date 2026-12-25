@@ -1,0 +1,16 @@
+[Unit]
+Description=Watch the inputs of the unlock environment (ssh keys, network, certificate, Tailscale node, locked DNS)
+ConditionPathExists=/etc/neo/preboot.conf
+
+[Path]
+PathChanged=/etc/neo/preboot/authorized_keys
+PathChanged=/etc/neo/preboot/net.env
+PathChanged=/etc/neo/preboot/ts-unlock/tailscaled.state
+PathChanged=/etc/neo/unlock-tls/cert.pem
+PathChanged=/etc/neo/unlock-tls/key.pem
+PathChanged=/etc/neo/unlock-dns/lan.conf
+PathChanged=/etc/neo/unlock-dns/ts.conf
+Unit=neo-preboot-refresh.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,209 @@
+#!/bin/sh
+# One stand-in for every command the preboot boot scripts run in the initramfs (ip, modprobe, mknod, tailscaled, dnsmasq, node, sleep, ...).
+# $STUB_STATE/calls gets one line per call. $STUB_STATE/fx/node-rcs lists the exit codes of successive `node` calls (default 0).
+name="$(basename "$0")"
+S="$STUB_STATE"
+case "$name" in
+tailscaled)
+	echo "tailscaled TS_NO_LOGS_NO_SUPPORT=${TS_NO_LOGS_NO_SUPPORT:-unset} $*" >>"$S/calls"
+	# the real one writes its state file once the node has joined (tests: `fx/ts-no-state` makes it not join)
+	if [ ! -f "$S/fx/ts-no-state" ]; then
+		for a in "$@"; do
+			case "$a" in --state=*) [ -f "${a#--state=}" ] || echo "state of a tailscale node" >"${a#--state=}" ;; esac
+		done
+	fi
+	exec /bin/sleep 20
+	;;
+dnsmasq)
+	echo "dnsmasq $*" >>"$S/calls"
+	pidfile=""
+	for a in "$@"; do
+		case "$a" in --pid-file=*) pidfile="${a#--pid-file=}" ;; esac
+	done
+	# like the real one: it goes to the background and returns
+	/bin/sleep 20 >/dev/null 2>&1 &
+	[ -n "$pidfile" ] && echo "$!" >"$pidfile"
+	exit 0
+	;;
+node)
+	echo "node $*" >>"$S/calls"
+	rcfile="$S/fx/node-rcs"
+	rc=0
+	if [ -s "$rcfile" ]; then
+		rc="$(head -n 1 "$rcfile")"
+		tail -n +2 "$rcfile" >"$rcfile.new"
+		mv "$rcfile.new" "$rcfile"
+	fi
+	exit "$rc"
+	;;
+uname)
+	echo "Linux"
+	exit 0
+	;;
+id)
+	echo "0"
+	exit 0
+	;;
+hostname)
+	echo "neo-host"
+	exit 0
+	;;
+getent)
+	echo "getent $*" >>"$S/calls"
+	if [ -f "$S/fx/getent-passwd" ]; then cat "$S/fx/getent-passwd"; else echo "$2:x:1000:1000::/home/$2:/bin/bash"; fi
+	exit 0
+	;;
+ip)
+	echo "ip $*" >>"$S/calls"
+	[ "$*" = "route show default" ] && [ -f "$S/fx/ip-route" ] && cat "$S/fx/ip-route"
+	exit 0
+	;;
+nmcli)
+	echo "nmcli $*" >>"$S/calls"
+	case "$*" in
+	"-g GENERAL.CONNECTION device show "*) [ -f "$S/fx/nmcli-conn" ] && cat "$S/fx/nmcli-conn" ;;
+	"-g ipv4.method connection show "*) [ -f "$S/fx/nmcli-method" ] && cat "$S/fx/nmcli-method" ;;
+	"-g IP4.ADDRESS device show "*) [ -f "$S/fx/nmcli-addr" ] && cat "$S/fx/nmcli-addr" ;;
+	"-g IP4.GATEWAY device show "*) [ -f "$S/fx/nmcli-gw" ] && cat "$S/fx/nmcli-gw" ;;
+	"-g IP4.DNS device show "*) [ -f "$S/fx/nmcli-dns" ] && cat "$S/fx/nmcli-dns" ;;
+	esac
+	exit 0
+	;;
+ssh-keygen)
+	echo "ssh-keygen $*" >>"$S/calls"
+	# the bits of a test key are in its blob: RSA2048 / RSA3072
+	for file in "$@"; do :; done
+	case "$(cat "$file")" in *RSA2048*) echo "2048 SHA256:x test (RSA)" ;; *RSA3072*) echo "3072 SHA256:x test (RSA)" ;; *) echo "256 SHA256:x test (ED25519)" ;; esac
+	exit 0
+	;;
+lsinitramfs)
+	echo "lsinitramfs $*" >>"$S/calls"
+	# fx/lsinitramfs-noise: what a damaged image says, at length
+	if [ -f "$S/fx/lsinitramfs-noise" ]; then cat "$S/fx/lsinitramfs-noise" >&2; fi
+	cat "$S/fx/lsinitramfs-$(basename "$1")"
+	# fx/lsinitramfs-swaps: apt puts another image in place while this one is being listed (its time is then that of 2030)
+	[ ! -f "$S/fx/lsinitramfs-swaps" ] || /usr/bin/touch -t 203001010000 "$1"
+	exit 0
+	;;
+update-initramfs)
+	echo "update-initramfs $*" >>"$S/calls"
+	# fx/update-initramfs-slow: two builds at the same time would write the same image
+	if [ -f "$S/fx/update-initramfs-slow" ]; then
+		(set -C && : >"$S/building") 2>/dev/null || echo "update-initramfs OVERLAP" >>"$S/calls"
+		/bin/sleep 1
+		rm -f "$S/building"
+	fi
+	rc="$(cat "$S/fx/update-initramfs-rc" 2>/dev/null || echo 0)"
+	boot="$NEO_CONV_ROOT/boot"
+	# one build of one kernel; fx/update-initramfs-fails names those that cannot be built. A good image holds the authorized ssh keys of that moment
+	build() {
+		if [ "$rc" != 0 ] || grep -qxF "$1" "$S/fx/update-initramfs-fails" 2>/dev/null; then return 1; fi
+		# update_initramfs=no, or a read-only /boot: Debian's exits 0 and writes nothing
+		[ ! -f "$S/fx/update-initramfs-noop" ] || return 0
+		# fx/keys-before-<v> and keys-after-<v>: the owner changes the keys while the builds run (each once)
+		keys="$NEO_CONV_ROOT/etc/neo/preboot/authorized_keys"
+		[ ! -f "$S/fx/keys-before-$1" ] || /bin/mv -f "$S/fx/keys-before-$1" "$keys"
+		# as mkinitramfs: a new file beside the old one, moved over it
+		{ echo image; cat "$keys" 2>/dev/null || true; } >"$boot/initrd.img-$1.new" &&
+			/bin/mv -f "$boot/initrd.img-$1.new" "$boot/initrd.img-$1" || return 1
+		# as the hook of the unlock environment: it notes the keys it copied (preboot-hook.test.ts). fx/keys-unnoted: it cannot, and takes the record away
+		if [ -f "$S/fx/keys-unnoted" ]; then
+			rm -f "$NEO_CONV_ROOT/var/lib/neo-preboot/keys.seen" "$NEO_CONV_ROOT/var/lib/neo-preboot/keys.older"
+		else
+			[ ! -f "$keys" ] || { mkdir -p "$NEO_CONV_ROOT/var/lib/neo-preboot" && cat "$keys" >>"$NEO_CONV_ROOT/var/lib/neo-preboot/keys.seen"; }
+		fi
+		[ ! -f "$S/fx/keys-after-$1" ] || /bin/mv -f "$S/fx/keys-after-$1" "$keys"
+	}
+	if [ "${3:-}" = all ]; then
+		# as Debian's: every kernel that has an image, newest first, and the first failure ends the loop (set -e)
+		for v in $(ls "$boot" | sed -n 's/^vmlinuz-//p' | sort -rV); do
+			if [ -f "$boot/initrd.img-$v" ]; then build "$v" || exit 1; fi
+		done
+	else
+		build "$3" || exit 1
+	fi
+	exit 0
+	;;
+flock)
+	# a real lock between the stand-ins: held until the script that asked for it has ended
+	echo "flock $*" >>"$S/calls"
+	# noclobber, not mkdir: that of uutils coreutils 0.6 to 0.8 can tell two callers at once that each of them made the folder
+	until (set -C && : >"$S/flock.held.$1") 2>/dev/null; do /bin/sleep 0.1; done
+	(
+		while kill -0 "$PPID" 2>/dev/null; do /bin/sleep 0.1; done
+		rm -f "$S/flock.held.$1"
+	) </dev/null >/dev/null 2>&1 8>&- 9>&- &
+	exit 0
+	;;
+cryptsetup)
+	echo "cryptsetup $*" >>"$S/calls"
+	case "$1" in
+	status) [ -f "$S/fx/cryptsetup-status" ] && cat "$S/fx/cryptsetup-status" ;;
+	luksDump) [ -f "$S/fx/cryptsetup-dump" ] && cat "$S/fx/cryptsetup-dump" ;;
+	esac
+	exit 0
+	;;
+install)
+	# install(1) without -o/-g (the tests do not run as root): install -d -m MODE DIR... | install -m MODE SRC DST
+	echo "install $*" >>"$S/calls"
+	d=0
+	mode=0755
+	files=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		-d) d=1 ;;
+		-m) mode="$2"; shift ;;
+		-o | -g) shift ;;
+		*) files="$files $1" ;;
+		esac
+		shift
+	done
+	# shellcheck disable=SC2086
+	set -- $files
+	if [ "$d" = 1 ]; then
+		for dir in "$@"; do mkdir -p "$dir" && chmod "$mode" "$dir"; done
+	else
+		mkdir -p "$(dirname "$2")" && cp "$1" "$2" && chmod "$mode" "$2"
+	fi
+	exit 0
+	;;
+dpkg-query)
+	echo "dpkg-query $*" >>"$S/calls"
+	if [ -f "$S/fx/dropbear-installed" ]; then printf 'install ok installed'; exit 0; fi
+	exit 1
+	;;
+apt-get)
+	echo "apt-get $*" >>"$S/calls"
+	# fx/apt-offline-rc: the install that must not download (--no-download) fails with this code
+	case "$*" in *--no-download*) if [ -f "$S/fx/apt-offline-rc" ]; then exit "$(cat "$S/fx/apt-offline-rc")"; fi ;; esac
+	exit "$(cat "$S/fx/apt-rc" 2>/dev/null || echo 0)"
+	;;
+mknod)
+	echo "mknod $*" >>"$S/calls"
+	# the "device node" is a plain file in the fake root, so that a second call is visible
+	: >"$1"
+	exit 0
+	;;
+tailscale)
+	echo "tailscale $*" >>"$S/calls"
+	# the control server of the host's own node (tests: fx/ts-prefs holds the JSON of `tailscale debug prefs`), and the node that just joined
+	# (fx/ts-status holds the JSON of `tailscale status --json`; the default is a node tagged for the unlock environment, as the real tool prints it)
+	# fx/ts-up-fails: a key that was used already or expired, or no network
+	case "$*" in *" up "*) [ ! -f "$S/fx/ts-up-fails" ] || { echo "backend error: invalid key" >&2; exit 1; } ;; esac
+	case "$*" in
+	*"debug prefs"*) [ -f "$S/fx/ts-prefs" ] && cat "$S/fx/ts-prefs" ;;
+	*"status --json"*)
+		if [ -f "$S/fx/ts-status" ]; then
+			cat "$S/fx/ts-status"
+		else
+			printf '%s\n' '{' '  "Version": "1.106.6",' '  "Self": {' '    "ID": "n1",' '    "Tags": [' '      "tag:neod-unlock"' '    ]' '  },' '  "Peer": {' '    "p1": {' '      "Tags": [' '        "tag:other"' '      ]' '    }' '  }' '}'
+		fi
+		;;
+	esac
+	exit 0
+	;;
+*)
+	echo "$name $*" >>"$S/calls"
+	exit 0
+	;;
+esac

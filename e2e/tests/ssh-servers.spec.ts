@@ -436,3 +436,39 @@ test.describe("its files", () => {
 		).toBeVisible();
 	});
 });
+
+test("Claude Code on a server: off until it is switched on, confirmed, and off again", async ({
+	page,
+}) => {
+	const add = await addWithKey(page, "web-02", "192.168.1.50");
+	await expect(add.getByText("Linux 6.12.0")).toBeVisible();
+	await openFromSheet(page, "web-02", "192.168.1.50");
+	const openDetails = async () => {
+		await page.goto("/terminal/servers");
+		await serverRow(page, "web-02")
+			.getByRole("button", { name: "web-02", exact: true })
+			.click();
+		return dialog(page, "web-02").getByRole("region", { name: "Claude Code" });
+	};
+	const section = await openDetails();
+	const toggle = section.getByRole("switch", { name: "Claude Code" });
+	await expect(toggle).not.toBeChecked();
+	await expect(section).toContainText(
+		"Installs neod's plugin for the user “user” on this server.",
+	);
+
+	await section.locator(".switch").click();
+	await confirm(page, "Install neod's Claude Code plugin on web-02");
+	await expect(toggle).toBeChecked();
+	// a session runs there: neod's listener is up within a moment
+	await expect(async () => {
+		await expect(
+			(await openDetails()).getByText("neod hears from web-02."),
+		).toBeVisible({ timeout: 2_000 });
+	}).toPass({ timeout: 30_000 });
+
+	await section.locator(".switch").click();
+	await confirm(page, "Switch Claude Code off for web-02");
+	await expect(toggle).not.toBeChecked();
+	await expect(section.getByText(/may still be there/)).toHaveCount(0);
+});

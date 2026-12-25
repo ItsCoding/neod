@@ -1,11 +1,11 @@
 import type { RemoteSession, TerminalDriver } from "@neo/host";
 import type { TargetAnswer, TerminalTarget } from "@neo/shared";
 import { TerminalSession } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { terminalSession } from "../db/schema.js";
-import { TerminalRegistry } from "./registry.js";
+import { FORGET_WAIT_MS, TerminalRegistry } from "./registry.js";
 
 // What the list says about how the target of a session answers: slow, not at all, or (nothing) as usual.
 
@@ -66,6 +66,7 @@ function rig(target: string, options: { blocked?: boolean } = {}) {
 			return [
 				{ id: "host", label: "This host", kind: "host" },
 				{ id: VM, label: VM, kind: "vm", state: next.state },
+				{ id: SERVER, label: SERVER, kind: "server", state: "available" },
 			];
 		},
 		async list(asked = "host") {
@@ -226,4 +227,88 @@ test("a saved server with a refused sign-in says nothing here: its own words sta
 	const t = rig(SERVER, { blocked: true });
 	await t.round();
 	expect(t.answering()).toBeUndefined();
+});
+
+describe("Forget, and a target that does not answer", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	test.each([
+		["a machine", VM],
+		["a saved server", SERVER],
+	])(
+		"%s that is known not to answer is not asked again",
+		async (_w, target) => {
+			const t = rig(target);
+			t.next.fail = true;
+			await t.round();
+			// a question would never come back
+			t.next.hold = true;
+			await t.registry.remove(ID, { forget: true });
+			expect(t.registry.get(ID)).toBeUndefined();
+		},
+	);
+
+	test("a saved server neod does not sign in to is not asked", async () => {
+		const t = rig(SERVER, { blocked: true });
+		t.next.hold = true;
+		await t.registry.remove(ID, { forget: true });
+		expect(t.registry.get(ID)).toBeUndefined();
+	});
+
+	test("one that says nothing for 3 s counts as not answering", async () => {
+		vi.useFakeTimers();
+		const t = rig(VM);
+		t.next.hold = true;
+		let done = false;
+		const removed = t.registry.remove(ID, { forget: true }).then(() => {
+			done = true;
+		});
+		await vi.advanceTimersByTimeAsync(FORGET_WAIT_MS - 1);
+		expect(done).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		await removed;
+		expect(t.registry.get(ID)).toBeUndefined();
+		t.release();
+	});
+
+	test.each([
+		["a slow machine", VM, 6_000, 7_000],
+		["a slow saved server", SERVER, 6_000, 7_000],
+		["a very slow machine", VM, 30_000, 10_000],
+	])(
+		"%s gets a little more than it took the last time, at most 10 s",
+		async (_what, target, lag, wait) => {
+			vi.useFakeTimers();
+			const t = rig(target);
+			t.next.lag = lag;
+			await t.round();
+			t.next.hold = true;
+			let done = false;
+			const removed = t.registry.remove(ID, { forget: true }).then(() => {
+				done = true;
+			});
+			await vi.advanceTimersByTimeAsync(wait - 1);
+			expect(done).toBe(false);
+			await vi.advanceTimersByTimeAsync(1);
+			await removed;
+			t.release();
+		},
+	);
+
+	test("a slow computer that answers after 6 s keeps its running session", async () => {
+		vi.useFakeTimers();
+		const t = rig(VM);
+		t.next.lag = 6_000;
+		await t.round();
+		t.next.hold = true;
+		const refused = expect(
+			t.registry.remove(ID, { forget: true }),
+		).rejects.toThrow(/still running there/);
+		await vi.advanceTimersByTimeAsync(6_000);
+		t.release();
+		await refused;
+		expect(t.registry.get(ID)?.state).toBe("running");
+	});
 });

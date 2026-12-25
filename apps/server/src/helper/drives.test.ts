@@ -13,8 +13,10 @@ import {
 	parseSwaps,
 	type RawHost,
 	readDrives,
+	readHost,
 } from "./drives.js";
 import { createOps, defaultOpsDeps, runOp } from "./ops.js";
+import type { MoveRecordRead } from "./system-move.js";
 
 // disk.drives: lsblk, mountinfo, swaps, mdstat and pvs fixtures of a few believable hosts. Nothing here runs a program: the
 // helper's `run`, `readText` and `listDir` are replaced by the text of the fixtures.
@@ -1078,4 +1080,270 @@ describe("the operation", () => {
 			});
 		},
 	);
+});
+
+describe("a system move and an encryption in progress", () => {
+	const GIB2 = 2 ** 30;
+	const second = (over: N = {}): N =>
+		dev({
+			kname: "sda",
+			"maj:min": "8:0",
+			type: "disk",
+			size: 1000 * GIB2,
+			tran: "sata",
+			model: "Test SSD",
+			serial: "NEOSSD000001",
+			ptuuid: "aaaa-1",
+			pttype: "gpt",
+			children: [part("sda1", "8:1", { size: 900 * GIB2, fstype: "ext4" })],
+			...over,
+		});
+	const moved = (): MoveRecordRead => ({
+		record: {
+			version: 1,
+			role: "target",
+			state: "kept",
+			mode: "encrypted",
+			startedAt: 1_799_000_000_000,
+			cutoverAt: 1_799_100_000_000,
+			finishedAt: 1_799_200_000_000,
+			keepUntil: 1_799_800_000_000,
+			source: {
+				path: "/dev/sda",
+				serial: "NEOSSD000001",
+				model: "Test SSD",
+				tableId: "aaaa-1",
+				sizeBytes: 1000 * GIB2,
+				partUuids: [],
+			},
+			target: {
+				path: "/dev/nvme0n1",
+				serial: "S6B1NX0T123456",
+				model: "Samsung SSD 980",
+				tableId: "bbbb-2",
+				sizeBytes: 500 * GIB2,
+				partUuids: [],
+			},
+		},
+		broken: false,
+	});
+	const nvmeWithTable = (): N => ({ ...nvme(), ptuuid: "bbbb-2" });
+	const run = (
+		extra: Partial<RawHost>,
+		disks: N[] = [nvmeWithTable(), second()],
+	) => analyse({ ...host({ lsblk: disks, mounts: NVME_MOUNTS }), ...extra });
+
+	it("the old disk is the way back: use, reason and canErase come from the record", () => {
+		const { list, facts } = run({ move: moved() });
+		const old = find(list.drives, "/dev/sda");
+		expect(old.use).toEqual(["old-system"]);
+		expect(old.changeable).toBe(false);
+		expect(old.lockedReason).toMatch(
+			/^The old system disk: the way back until /,
+		);
+		expect(find(list.drives, "/dev/nvme0n1").lockedReason).toBe(
+			"Holds the system",
+		);
+		expect(list.systemMove).toMatchObject({
+			role: "target",
+			state: "kept",
+			canErase: true,
+			oldDriveId: old.id,
+		});
+		expect(facts.keptDisks).toEqual(["/dev/sda"]);
+	});
+
+	it("it is not yet erasable one millisecond before keepUntil", () => {
+		const raw = host({
+			lsblk: [nvmeWithTable(), second()],
+			mounts: NVME_MOUNTS,
+		});
+		const { list } = analyse({
+			...raw,
+			move: moved(),
+			now: 1_799_800_000_000 - 1,
+		});
+		expect(list.systemMove?.canErase).toBe(false);
+	});
+
+	it("the new disk of a preparing move is locked as the move target, and a swap of /dev names changes nothing", () => {
+		const old = moved().record;
+		if (!old) throw new Error("fixture");
+		// the system runs from the NVMe (source); the SATA disk is the target, and it shows up as /dev/sdq: the name is not what matches
+		const preparing: MoveRecordRead = {
+			record: {
+				...old,
+				role: "source",
+				state: "copied",
+				source: old.target,
+				target: old.source,
+			},
+			broken: false,
+		};
+		const renamed = {
+			...second(),
+			kname: "sdq",
+			name: "sdq",
+			path: "/dev/sdq",
+		};
+		const { list } = run({ move: preparing }, [nvmeWithTable(), renamed]);
+		const target = find(list.drives, "/dev/sdq");
+		expect(target.use).toContain("move-target");
+		expect(target.lockedReason).toBeTruthy();
+	});
+
+	it("a broken record locks the internal drives, never a stick, and the page is told", () => {
+		const stick = dev({
+			kname: "sdz",
+			"maj:min": "8:64",
+			type: "disk",
+			size: 16 * GIB2,
+			tran: "usb",
+			rm: true,
+			model: "Stick",
+			serial: "STICK1",
+			pttype: "gpt",
+		});
+		const { list } = run({ move: { record: null, broken: true } }, [
+			nvmeWithTable(),
+			second(),
+			stick,
+		]);
+		expect(find(list.drives, "/dev/sda").lockedReason).toMatch(
+			/record of the system move cannot be read/,
+		);
+		expect(find(list.drives, "/dev/sdz").changeable).toBe(true);
+		expect(list.systemMove).toMatchObject({ broken: true, canErase: false });
+	});
+
+	describe("the old disk after an erase that was stopped (N1)", () => {
+		const wipedDisk = (over: N = {}): N =>
+			second({ ptuuid: null, pttype: null, children: [], ...over });
+		const startedRecord = (): MoveRecordRead => {
+			const read = moved();
+			if (!read.record) throw new Error("fixture");
+			const id = find(run({ move: moved() }).list.drives, "/dev/sda").id;
+			return {
+				record: {
+					...read.record,
+					eraseStartedAt: 1_799_700_000_000,
+					eraseDriveId: id,
+				},
+				broken: false,
+			};
+		};
+
+		it("with the erase started in the record, the blank disk is the old disk again: lock, use, canErase", () => {
+			const { list, facts } = run({ move: startedRecord() }, [
+				nvmeWithTable(),
+				wipedDisk(),
+			]);
+			const old = find(list.drives, "/dev/sda");
+			expect(old.table).toBeNull();
+			expect(old.use).toEqual(["old-system"]);
+			expect(old.changeable).toBe(false);
+			expect(list.systemMove).toMatchObject({
+				canErase: true,
+				oldDriveId: old.id,
+			});
+			expect(facts.keptDisks).toEqual(["/dev/sda"]);
+		});
+
+		it("without that note the same blank disk is not recognised (a blank disk that merely looks alike)", () => {
+			const { list } = run({ move: moved() }, [nvmeWithTable(), wipedDisk()]);
+			const blank = find(list.drives, "/dev/sda");
+			expect(blank.use).toEqual([]);
+			expect(blank.changeable).toBe(true);
+			expect(list.systemMove).toMatchObject({
+				canErase: false,
+				oldDriveId: null,
+			});
+		});
+
+		it("another serial, size or model of a blank disk is not the old disk, with the note", () => {
+			for (const other of [
+				{ serial: "OTHER0001" },
+				{ size: 999 * GIB2 },
+				{ model: "Another SSD" },
+			]) {
+				const { list } = run({ move: startedRecord() }, [
+					nvmeWithTable(),
+					wipedDisk(other),
+				]);
+				expect(list.systemMove?.oldDriveId, JSON.stringify(other)).toBeNull();
+				expect(list.systemMove?.canErase).toBe(false);
+			}
+		});
+
+		it("a blank disk with a partition or a mount is not the old disk", () => {
+			const { list } = run({ move: startedRecord() }, [
+				nvmeWithTable(),
+				wipedDisk({
+					children: [part("sda1", "8:1", { size: 900 * GIB2, fstype: "ext4" })],
+				}),
+			]);
+			expect(list.systemMove?.oldDriveId).toBeNull();
+		});
+	});
+
+	it("without a record there is no systemMove and nothing is locked by the move", () => {
+		const { list } = run({ move: { record: null, broken: false } });
+		expect(list.systemMove).toBeUndefined();
+		expect(find(list.drives, "/dev/sda").changeable).toBe(true);
+	});
+
+	it("the system disk shows the use 'encrypting' and its percentage while an in-place pass runs", () => {
+		const progress = (state: "running" | "paused" | "done" | "failed") => ({
+			state,
+			bytesDone: 420,
+			bytesTotal: 1000,
+			rateBps: 1,
+			etaSeconds: 10,
+			at: 1,
+		});
+		const running = run({ reencrypt: progress("running") }).list;
+		const sys = find(running.drives, "/dev/nvme0n1");
+		expect(sys.use.slice(0, 2)).toEqual(["system", "encrypting"]);
+		expect(sys.lockedReason).toBe("Being encrypted: 42 %");
+		expect(
+			find(run({ reencrypt: progress("paused") }).list.drives, "/dev/nvme0n1")
+				.lockedReason,
+		).toBe("Being encrypted: 42 %");
+		// a failed pass is tried again by the unit: the disk is still "being encrypted", and the reason says it stopped
+		const failed = find(
+			run({ reencrypt: progress("failed") }).list.drives,
+			"/dev/nvme0n1",
+		);
+		expect(failed.use.slice(0, 2)).toEqual(["system", "encrypting"]);
+		expect(failed.lockedReason).toBe("Encryption stopped at 42 %");
+		const done = find(
+			run({ reencrypt: progress("done") }).list.drives,
+			"/dev/nvme0n1",
+		);
+		expect(done.use).not.toContain("encrypting");
+		expect(done.lockedReason).toBe("Holds the system");
+	});
+});
+
+describe("reading the host: the move record and the encryption progress", () => {
+	it("readHost asks the optional readers and leaves them out when absent", async () => {
+		const base = rig(FILES).deps;
+		const without = await readHost(base);
+		expect(without.move).toBeUndefined();
+		expect(without.reencrypt).toBeUndefined();
+		const withBoth = await readHost({
+			...base,
+			moveRecord: async () => ({ record: null, broken: true }),
+			reencrypt: async () => ({
+				state: "running",
+				bytesDone: 1,
+				bytesTotal: 2,
+				rateBps: 1,
+				etaSeconds: null,
+				at: 1,
+			}),
+		});
+		expect(withBoth.move).toEqual({ record: null, broken: true });
+		expect(withBoth.reencrypt?.state).toBe("running");
+	});
 });

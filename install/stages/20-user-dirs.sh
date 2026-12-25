@@ -88,7 +88,7 @@ env_add_missing "$NEO_ENV_FILE" NEO_ORIGINS "$origin_list"
 # The default of a fresh install (phase 2c): everything the release builds. --skip-gateway leaves out what needs the gateway
 # (names, DNS, a web address per machine), --no-nas what needs a share (Settings > Storage, backups). Older defaults become
 # this one: phase 0 wrote exactly "home", phase 1 exactly "home,terminal,settings", phase 2 exactly the list below; any
-# other value is the owner's and stays (add the new names to it by hand, install/README.md lists them).
+# other value is the owner's and keeps its names and order; only names new to this host are appended (NEO_FEATURES_OFFERED, below).
 NEO_PHASE2_FEATURES=home,machines,machines.export,machines.iso-url,machines.iso-nas,machines.memory-snapshots,terminal,terminal.vms,settings
 # Phase 2c's default (exactly this string, or this string without what a flag leaves out) becomes the one below; Docker
 # (phase 3) is part of it: stacks, git, the tunnel, NAS folders and backups. A value the owner edited stays as it is.
@@ -146,8 +146,22 @@ NEO_DESKTOP_DEFAULT_FEATURES="$(default_features "$NEO_DESKTOP_FEATURES")"
 NEO_NOTES_DEFAULT_FEATURES="$(default_features "$NEO_NOTES_FEATURES")"
 NEO_ACTIVITY_DEFAULT_FEATURES="$(default_features "$NEO_ACTIVITY_FEATURES")"
 NEO_ASSISTANT_DEFAULT_FEATURES="$(default_features "$NEO_ASSISTANT_FEATURES")"
+# NEO_FEATURES_OFFERED remembers which default names this host was offered. A default name that is neither in it nor in
+# NEO_FEATURES is new and is switched on once, also in an edited list; a name in it that the list lacks was taken out by the
+# owner or left out by a flag, and stays out. A host without the line: a fresh one is offered the whole default, an earlier
+# install was offered the default before `terminal.servers`. Only such an install has an untouched older default list to
+# replace (older_list): later, a list the owner took names out of can look exactly like one.
+offered="$NEO_ALL_FEATURES"
+older_list=""
+if grep -q '^NEO_FEATURES_OFFERED=' "$NEO_ENV_FILE"; then
+	offered="$(env_get "$NEO_ENV_FILE" NEO_FEATURES_OFFERED)"
+	offered="${offered//[\"\' ]/}"
+elif grep -q '^NEO_FEATURES=' "$NEO_ENV_FILE"; then
+	offered="$NEO_ASSISTANT_FEATURES"
+	older_list="$(env_get "$NEO_ENV_FILE" NEO_FEATURES)"
+fi
 env_add_missing "$NEO_ENV_FILE" NEO_FEATURES "$NEO_DEFAULT_FEATURES"
-case "$(env_get "$NEO_ENV_FILE" NEO_FEATURES)" in
+case "$older_list" in
 home | home,terminal,settings | "$NEO_PHASE2_FEATURES" | "$NEO_2C_FEATURES" | "$NEO_2C_DEFAULT_FEATURES" | "$NEO_3_FEATURES" | "$NEO_3_DEFAULT_FEATURES" | "$NEO_DESKTOP_FEATURES" | "$NEO_DESKTOP_DEFAULT_FEATURES" | "$NEO_NOTES_FEATURES" | "$NEO_NOTES_DEFAULT_FEATURES" | "$NEO_ACTIVITY_FEATURES" | "$NEO_ACTIVITY_DEFAULT_FEATURES" | "$NEO_ASSISTANT_FEATURES" | "$NEO_ASSISTANT_DEFAULT_FEATURES")
 	env_set "$NEO_ENV_FILE" NEO_FEATURES "$NEO_DEFAULT_FEATURES"
 	;;
@@ -166,6 +180,24 @@ case ",$features_now," in
 	env_set "$NEO_ENV_FILE" NEO_FEATURES "${features_now:+$features_now,}desktop"
 	;;
 esac
+# The new names go to the end; what is there stays, in its order. The whole default then counts as offered, also what a flag of
+# this run leaves out, so a later run without the flag does not add it.
+features_now="$(env_get "$NEO_ENV_FILE" NEO_FEATURES)"
+features_now="${features_now//[\"\' ]/}"
+new_features=""
+IFS=, read -ra names <<<"$NEO_DEFAULT_FEATURES"
+for name in "${names[@]}"; do
+	[[ ",$offered,$features_now," == *",$name,"* ]] || new_features="${new_features:+$new_features,}$name"
+done
+if [ -n "$new_features" ]; then
+	log "NEO_FEATURES in $NEO_ENV_FILE: switching on new features: $new_features"
+	env_set "$NEO_ENV_FILE" NEO_FEATURES "${features_now:+$features_now,}$new_features"
+fi
+IFS=, read -ra names <<<"$NEO_ALL_FEATURES"
+for name in "${names[@]}"; do
+	[[ ",$offered," == *",$name,"* ]] || offered="${offered:+$offered,}$name"
+done
+env_set "$NEO_ENV_FILE" NEO_FEATURES_OFFERED "$offered"
 # The release keeps the built web app in web/, not where the server looks by default.
 env_add_missing "$NEO_ENV_FILE" NEO_WEB_DIST "$NEO_OPT/current/web"
 

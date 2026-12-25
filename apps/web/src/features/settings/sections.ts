@@ -82,7 +82,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "account",
 		icon: "shield",
 		sub: "Two-factor, passkeys, known devices",
-		words: "security & keys",
+		words: "security & keys disk encryption unlock log",
 	},
 	{
 		id: "keys",

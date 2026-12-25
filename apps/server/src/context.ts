@@ -30,6 +30,7 @@ import type { CatchUpGate } from "./catchup.js";
 import type { ApprovalService } from "./claude-view/approval/service.js";
 import type { ClaudeBridgeServices } from "./claude-view/bridge/services.js";
 import type { EventHub } from "./claude-view/events.js";
+import type { ClaudeServers } from "./claude-view/servers.js";
 import type { ClaudeViewService } from "./claude-view/service.js";
 import type { TmuxSender } from "./claude-view/tmux-sender.js";
 import type { CloudflareService } from "./cloudflare/service.js";
@@ -91,6 +92,7 @@ import type { NetflowsService } from "./netflows/service.js";
 import type { NotesService } from "./notes/events.js";
 import type { NotifyService } from "./notify/service.js";
 import type { PanelPolicy } from "./panel-policy.js";
+import type { PrebootHost } from "./preboot-host/service.js";
 import type { Publishing } from "./publishing/service.js";
 import type { SpeedtestOptions, SpeedtestParts } from "./speedtest/wire.js";
 import type { SshServerService } from "./ssh-servers/service.js";
@@ -157,6 +159,8 @@ export interface AppServices {
 	apiTokens?: TokenService;
 	/** The unlock log of the encrypted state volume (migration 0054). Present when the host is built with the state lock configured; main.ts makes it. */
 	statelock?: UnlockLog;
+	/** Preboot disk encryption: the facts the root helper reads (Settings > Sign-in security, Home, the lockout watch). Present when the host is built for it; main.ts makes it. */
+	preboot?: PrebootHost;
 	/** Present when `machines` is in the features list. */
 	machines?: MachineService;
 	/** Moving a machine to the other box (start deps and the recovery); present with `machines` and the boxes. */
@@ -294,6 +298,8 @@ export interface AppServices {
 	boxes?: BoxService;
 	/** The saved ssh servers (Terminal > Servers); present with the feature `terminal`. */
 	sshServers?: SshServerService;
+	/** Claude Code on saved ssh servers: the switch per server, the listener and the state; present with the saved servers. */
+	claudeServers?: ClaudeServers;
 	/** The hardware check of a box (second box, phase 2); present with the feature `settings`. */
 	hwcheck?: HwcheckService;
 	/** The Processes tab of the Activity app (made on first use); needs the feature `activity` and the helper. */
@@ -360,6 +366,11 @@ export interface AppDeps {
 	 * provides it). Absent reads as no button: Settings then says to approve new devices with `sudo neo device approve`.
 	 */
 	powerButton?: () => boolean;
+	/**
+	 * Whether a record of a system move is there (one `lstat`; the real host). While it is not, the drives are never read for Home: on a
+	 * host with LVM that read reaches every block device and wakes a sleeping disk. Absent: read them (tests, the mock host).
+	 */
+	systemMoveRecord?: () => boolean;
 	/** Replaces parts of the VM services, for tests. */
 	services?: Partial<AppServices>;
 	/** The mock host's stand-in for a machine's files (`files/mock.ts`); a real host reaches the machine over ssh. */
@@ -499,6 +510,8 @@ export interface AppDeps {
 		peerAddress?: (request: IncomingMessage) => string | undefined;
 		/** How often an open terminal socket re-checks its session. */
 		revalidateMs?: number;
+		/** How long a client of a silent saved server runs before the server is asked again. */
+		silentAskMs?: number;
 	};
 	/** The connectivity monitor: the mock host answers its probes itself; tests replace the probe and the timer. */
 	connectivity?: ConnectivityOptions;

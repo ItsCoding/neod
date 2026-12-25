@@ -34,6 +34,7 @@ import {
 	SOCKET_PATH_MAX,
 } from "../script.js";
 import { createFakeSftpServer } from "../sftp/fake-server.js";
+import { createMockClaudeServers } from "./claude-server.js";
 import { createMockServerFolders, MOCK_SERVER_HOME } from "./server-files.js";
 import type { MockSshServers } from "./ssh-servers.js";
 
@@ -129,6 +130,7 @@ export function createMockTerminal(
 ): TerminalDriver {
 	const sessions = new Map<string, Entry>();
 	const serverFolder = createMockServerFolders(options.serverFiles);
+	const claudeOnServer = createMockClaudeServers();
 	/** The listings `stuck-vm` still answers. */
 	let stuckAnswers = 1;
 	let resolver: TerminalTargetResolver | undefined;
@@ -569,6 +571,13 @@ export function createMockTerminal(
 				fake.io.stdout.once("close", () => resolve({ code: 0, stderr: "" }));
 			});
 			return { ...fake.io, exited, kill: () => fake.close() };
+		},
+
+		async spawnServerScript({ target, script }) {
+			const server = await reach(target, true);
+			if (!server)
+				throw new NeoError("INVALID", "Only a saved server takes this");
+			return claudeOnServer(server.address, script);
 		},
 
 		async removePaste(_target, name) {

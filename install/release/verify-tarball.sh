@@ -196,6 +196,47 @@ REQUIRED=(
   install/update/keys/release-1.pub
   install/update/keys/nightly/nightly-1.pub
   install/units/neo-update-recover.service
+  install/stages/80-preboot.sh
+  install/tools/state-lock/common.sh
+  install/tools/state-lock/manifest.sh
+  install/tools/system-move/move.sh
+  install/tools/system-move/lib.sh
+  install/tools/system-move/checks.sh
+  install/tools/system-move/copy-lib.sh
+  install/tools/system-move/boot-lib.sh
+  install/tools/system-move/prepare.sh
+  install/tools/system-move/cutover.sh
+  install/tools/system-move/after.sh
+  install/tools/system-move/root.list
+  install/preboot/lib.sh
+  install/preboot/ensure.sh
+  install/preboot/inplace-lib.sh
+  install/preboot/inplace-journal.sh
+  install/preboot/inplace-boot.sh
+  install/preboot/reencrypt-run.sh
+  install/preboot/neo-preboot
+  install/preboot/allow-list.txt
+  install/preboot/hooks/neo-preboot
+  install/preboot/scripts/init-premount/neo-preboot
+  install/preboot/scripts/local-top/neo-preboot
+  install/preboot/scripts/init-bottom/neo-preboot
+  install/preboot/post-update/neo-preboot-check
+  install/preboot/post-kernel/zzz-neo-preboot-pin
+  install/preboot/conf/dropbear.conf
+  install/preboot/conf/initramfs.conf.d/neo-preboot.conf
+  install/preboot/units/neo-preboot-refresh.service
+  install/preboot/units/neo-preboot-refresh.path
+  install/preboot/units/neo-preboot-refresh.timer
+  install/preboot/units/neo-preboot-inplace-finish.service
+  install/preboot/units/neo-preboot-reencrypt.service
+  app/dist/preboot/main.js
+  app/dist/preboot/page-main.js
+  app/dist/preboot/ssh-menu-main.js
+  app/dist/statelock/recovery.js
+  app/dist/statelock/header-backup.js
+  app/dist/statelock/rate.js
+  app/dist/statelock/addresses.js
+  app/dist/statelock/page.js
   install/units/neo-cloudflared.service
   app/dist/drop/public/main.js
   app/dist/listen-fd.js

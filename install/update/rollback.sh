@@ -15,6 +15,9 @@
 # Nothing here is chosen by a client: the helper checked that <release> is an installed release folder other than the running one
 # and that the copy exists; this script checks the same again, as root, before it stops anything.
 #
+# Exit 6: the release could not be switched and the database copy is already in place, so the release that was running runs on the
+# older database. The callers say so (update_undo, recover.sh).
+#
 # A fourth argument `--auto` is the undo of an update that did not stay up (run.sh and recover.sh): the status of the run is then
 # written by the caller, not here, and `with-db` takes the newest copy stage 40 made with neod stopped
 # (backup-pre-upgrade/<time>-<release>/, restored through the neo user like the other copy) before the online
@@ -185,6 +188,17 @@ main() {
 		fail "release $RELEASE has no Node that runs ($target/node); nothing was changed" 3
 		return 3
 	}
+	# An encrypted host builds its unlock environment from the release that runs. A release from before preboot encryption has no unlock program:
+	# every later build fails, its panel says nothing and holds no reboot back, and it does not know the record of a move (Drives would treat the old
+	# system disk as an ordinary one). The image that is there keeps working. By hand this is refused; the undo of an update that did not stay up goes
+	# on, because a release that does not run is worse.
+	if [ -f "$NEO_UPDATE_PREBOOT_CONF" ] && [ ! -f "$target/app/dist/preboot/main.js" ]; then
+		if [ "$AUTO" -eq 0 ]; then
+			fail "release $RELEASE is from before preboot encryption and this host is encrypted: it could not rebuild the unlock environment; nothing was changed" 3
+			return 3
+		fi
+		update_say "warning: release $RELEASE is from before preboot encryption: the unlock environment cannot be rebuilt while it runs. Update again before the next kernel update."
+	fi
 	if [ "$mode" = with-db ]; then
 		# The undo of an update prefers the copy stage 40 made with neod stopped: it holds the last write before the update.
 		if [ "$AUTO" -eq 1 ]; then upgrade_copy="$(newest_upgrade_copy || true)"; fi
@@ -237,20 +251,46 @@ main() {
 				fail "the sign-ins of the database copy could not be ended; nothing was changed" 4
 				return 4
 			fi
-			update_say "the sign-ins of the database copy could not be ended: end them in neod (Settings, Security)"
+			update_say "the sign-ins of the database copy could not be ended: end them in neod (Settings, Sign-in security)"
 		fi
 		rm -f "$db$KEPT" "$db-wal$KEPT" "$db-shm$KEPT"
 	fi
 
 	# The Node is part of the release (<release>/node, and /opt/neo/node is a link to current/node): this is its switch as well.
-	ln -sfn "releases/$RELEASE" "$NEO_UPDATE_OPT/current.new"
-	mv -T "$NEO_UPDATE_OPT/current.new" "$NEO_UPDATE_OPT/current"
+	# the reboot is held before the switch: a power cut right after it leaves a run that recover.sh only calls done
+	update_preboot_hold "$RELEASE"
+	if ! { ln -sfn "releases/$RELEASE" "$NEO_UPDATE_OPT/current.new" && mv -T "$NEO_UPDATE_OPT/current.new" "$NEO_UPDATE_OPT/current"; }; then
+		# nothing was switched: the images are built with the release that still runs, which ends the hold
+		if [ "$BOOT" -eq 1 ]; then
+			[ ! -f "$NEO_UPDATE_PREBOOT_CONF" ] || systemctl start --no-block neo-preboot-refresh.service 2>/dev/null || true
+		else
+			start_neo
+			update_preboot_refresh "${active#releases/}"
+		fi
+		if [ "$mode" != with-db ]; then
+			fail "the release could not be switched; the one that ran keeps running" 4
+			return 4
+		fi
+		# the database copy was put back before the switch: this is not "nothing changed"
+		local ran="${active#releases/}" newer said
+		said="The release could not be switched: $ran still runs, but its database is already the copy from before the update to $RELEASE."
+		# neod saves the database it is about to replace (a rollback started in the panel); a next rollback writes over that file
+		newer="$NEO_UPDATE_STATE/backups/pre-rollback-$ran.db"
+		if [ "$AUTO" -eq 0 ] && [ -f "$newer" ] && [ "$newer" -nt "$copy" ]; then
+			fail "$said Run the rollback again, but first copy away what was saved since then: $newer" 6
+		else
+			fail "$said What was saved since then is not in neod now. Run the rollback with the database again." 6
+		fi
+		return 6
+	fi
 	# The helper keeps the code and the Node it started with: stop it, as stage 67 does on every update, so the socket starts it again
 	# from the release that runs now.
 	systemctl stop neo-helper.service 2>/dev/null || true
 	# The newest modification time marks the release activated last (stage 40 keeps the newest ones).
 	touch "$target"
 	if [ "$BOOT" -eq 1 ]; then
+		# not waited for: neo.service starts after this unit, and a build takes minutes
+		[ ! -f "$NEO_UPDATE_PREBOOT_CONF" ] || systemctl start --no-block neo-preboot-refresh.service 2>/dev/null || true
 		# neo.service starts after the unit that runs this (Before=neo.service); starting it from here would wait for ourselves
 		update_say "current points at releases/$RELEASE; neo.service starts after this unit"
 		return 0
@@ -260,6 +300,7 @@ main() {
 
 	if wait_for_neo; then
 		update_say "neod answers"
+		update_preboot_refresh "$RELEASE"
 		if [ "$AUTO" -eq 0 ]; then update_status "$RUN_ID" rollback succeeded 0 "$RELEASE" -; fi
 		return 0
 	fi

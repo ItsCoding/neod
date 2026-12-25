@@ -28,10 +28,18 @@ import {
 } from "./disk-use.js";
 import {
 	createMockDriveHost,
+	type MockSystemMoveMode,
 	mockDriveFormats,
 	mockDrivesFlag,
+	mockSystemMoveMode,
 } from "./drives.js";
 import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
+import {
+	createMockPreboot,
+	type MockEncryptionMode,
+	type MockPreboot,
+	mockEncryptionMode,
+} from "./preboot.js";
 import {
 	createProcessScenario,
 	type ProcessScenario,
@@ -80,6 +88,12 @@ export interface MockHelperOptions {
 	mediaRoot?: string;
 	/** The file systems the mock can make (default: the `NEO_MOCK_DRIVES=ext4only` flag says ext4 only, else all three). */
 	driveFormats?: ("ext4" | "exfat" | "vfat")[];
+	/** A system move of the mock host: a second internal disk and the record of the move (`disk.drives`). Default: the `NEO_MOCK_SYSTEM_MOVE` flag of the environment, else none. */
+	systemMove?: MockSystemMoveMode;
+	/** How long each step of the mock erase of the old system disk takes (default 400 ms). */
+	eraseStepMs?: number;
+	/** Preboot disk encryption of the mock host (`preboot.status`). Default: the `NEO_MOCK_ENCRYPTION` flag of the environment, else none. */
+	encryption?: MockEncryptionMode;
 	/** Where `tailscale.routes.set` keeps the routes the NUC advertises (the mock Tailscale reports them). Default: a store of its own. */
 	tailscaleRoutes?: MockAdvertisedRoutes;
 }
@@ -372,6 +386,11 @@ export function createMockHelperHandle(
 		secondBox: opts.secondBox,
 		usb: opts.usbStick ?? mockDrivesFlag(process.env.NEO_MOCK_DRIVES),
 		formats: opts.driveFormats ?? mockDriveFormats(process.env.NEO_MOCK_DRIVES),
+		systemMove:
+			opts.systemMove ?? mockSystemMoveMode(process.env.NEO_MOCK_SYSTEM_MOVE),
+		...(opts.eraseStepMs !== undefined
+			? { eraseStepMs: opts.eraseStepMs }
+			: {}),
 		...(opts.mediaRoot
 			? {
 					mediaRoot: "/media/neo",
@@ -456,6 +475,10 @@ export function createMockHelperHandle(
 	const aptState = mockAptCheckLog(process.env.NEO_MOCK_APT);
 	const apt = createMockApt(
 		{ ...(aptState ? { checkLog: aptState } : {}), ...opts.apt },
+		now,
+	);
+	const preboot = createMockPreboot(
+		opts.encryption ?? mockEncryptionMode(process.env.NEO_MOCK_ENCRYPTION),
 		now,
 	);
 	const hwcheck = createMockHwcheck(opts.hwcheck ?? {}, now);
@@ -623,6 +646,18 @@ export function createMockHelperHandle(
 				return driveHost.format(checked.data as never) as never;
 			if (op === "drive.partition")
 				return driveHost.partition(checked.data as never) as never;
+			if (op === "system-move.erase-plan")
+				return driveHost.erasePlan(checked.data as never) as never;
+			if (op === "system-move.erase-old")
+				return (await driveHost.eraseOld(checked.data as never, {
+					...(callOpts?.signal ? { signal: callOpts.signal } : {}),
+					...(callOpts?.onProgress
+						? {
+								onProgress: (p: unknown) =>
+									(callOpts.onProgress as (p: unknown) => void)(p),
+							}
+						: {}),
+				})) as never;
 			if (op === "disk.scan") {
 				const mounts: MockDiskMount[] = [
 					{
@@ -682,6 +717,9 @@ export function createMockHelperHandle(
 				op === "system.reboot"
 			)
 				return HELPER_OPS[op].result.parse(apt.call(op, checked.data)) as never;
+			if (op === "preboot.status") return preboot.status() as never;
+			if (op === "preboot.attempts") return preboot.attempts() as never;
+			if (op === "preboot.refresh") return preboot.refresh() as never;
 			// The mock host has no systemd to stop neo and no data to swap: the restore of neo in place stages and ends here.
 			if (op === "neo.self.restore") return { started: true } as never;
 			if (op.startsWith("neo.update."))

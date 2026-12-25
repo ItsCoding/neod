@@ -10,7 +10,6 @@ import {
 	readNewSecret,
 	UnsupportedKeyError,
 } from "./cli.js";
-import type { StateLockConfig } from "./config.js";
 import {
 	decryptHeader,
 	HEADER_FILE,
@@ -21,9 +20,11 @@ import {
 	writeHeaderBackup,
 } from "./header-backup.js";
 import {
+	formatRecoveryKey,
 	type KitMaterial,
 	looksLikeRecoveryKey,
 	luksSecretOf,
+	newRecoveryKey,
 	parseRecoveryKey,
 	renderKitHtml,
 	renderKitText,
@@ -33,9 +34,17 @@ import {
 // Every password and key goes to cryptsetup on its standard input, or into a file of a private tmpfs folder that is overwritten and
 // removed afterwards; none is ever in an argument list, the environment, a log line or a message.
 
+/** The one fact of the encrypted device these commands read: the bind lock's config and the preboot config both have it. */
+export interface EncryptedConfig {
+	partUuid: string;
+	/** Preboot hosts: how the disk was encrypted (`inplace`: the volume was converted where it stood). */
+	layout?: "fresh" | "inplace" | null;
+}
+
 /** What these commands need besides the unlock CLI's own parts. */
 export interface RecoveryDeps {
-	config: () => Promise<StateLockConfig | null>;
+	/** The config of the encrypted device (state-lock.conf, or preboot.conf on a preboot host), or null when the host has none. */
+	config: () => Promise<EncryptedConfig | null>;
 	/** Runs cryptsetup with this argv. `stdin` (a secret) goes to its standard input and nowhere else. Resolves with the exit code. */
 	cryptsetup: (args: string[], stdin?: string) => Promise<number>;
 	/** The tmpfs folder the private ones are made in (`/run/neo-unlock`). */
@@ -59,7 +68,33 @@ export interface RecoveryDeps {
 	readLine: (prompt: string) => Promise<string>;
 	readFile: (path: string) => Promise<Buffer>;
 	now: () => number;
+	/**
+	 * Preboot hosts, in place: whether the background encryption pass of the disk is still running or paused. A header copy of an
+	 * unfinished pass is unsafe (the header describes a disk that is half converted), so none is made while this is true.
+	 */
+	reencryptRunning?: () => Promise<boolean>;
+	/** Preboot hosts: the owner has been shown the recovery key (the kit was printed); clears the "not written down yet" marker. */
+	recoveryKeyShown?: () => Promise<void>;
+	/**
+	 * Preboot hosts, in place: whether the background pass itself is over (the header shows no `online-reencrypt`, no progress says running
+	 * or paused). Unreadable counts as "not over". Only then can the recovery key be made.
+	 */
+	reencryptEnded?: () => Promise<boolean>;
+	/**
+	 * Preboot hosts, in place: the recovery key made after the pass. `stage` stores the new key BEFORE it is added to the volume (so no cut
+	 * loses it), `staged` gives the one a cut left, `commit` makes it the recovery key and sets the "not written down yet" marker.
+	 */
+	recoveryKeyFiles?: {
+		staged: () => Promise<string | null>;
+		stage: (dashed: string) => Promise<void>;
+		commit: () => Promise<void>;
+	};
+	/** Preboot hosts, in place: `neo-preboot inplace finish` (markers, step record, image). Resolves with its exit code. */
+	finishInplace?: () => Promise<number>;
 }
+
+const REENCRYPT_NOTE =
+	"The disk is still being encrypted in the background. A header backup of an unfinished encryption would be unsafe to restore, so none is made now. Run `sudo neo-unlock header-backup` when the encryption has finished.";
 
 const PBKDF = [
 	"--pbkdf",
@@ -70,10 +105,10 @@ const PBKDF = [
 	"2000",
 ] as const;
 
-const deviceOf = (config: StateLockConfig): string =>
+const deviceOf = (config: EncryptedConfig): string =>
 	`/dev/disk/by-partuuid/${config.partUuid.toLowerCase()}`;
 
-type Ctx = { deps: CliDeps; r: RecoveryDeps; config: StateLockConfig };
+type Ctx = { deps: CliDeps; r: RecoveryDeps; config: EncryptedConfig };
 
 async function context(deps: CliDeps): Promise<Ctx | number> {
 	const r = deps.recovery;
@@ -81,7 +116,7 @@ async function context(deps: CliDeps): Promise<Ctx | number> {
 		deps.err("this build of neo-unlock has no recovery commands");
 		return EXIT_FAILED;
 	}
-	let config: StateLockConfig | null;
+	let config: EncryptedConfig | null;
 	try {
 		config = await r.config();
 	} catch {
@@ -218,6 +253,7 @@ export async function runRecoveryKit(
 		secret = useStdin
 			? ((await stdinLines(deps))[0] ?? "")
 			: await deps.readSecretTty("Password: ");
+		deps.echoOn?.();
 	} catch (e) {
 		deps.err(
 			e instanceof UnsupportedKeyError
@@ -281,6 +317,14 @@ export async function runRecoveryKit(
 			"",
 		),
 	);
+	// Preboot hosts: the key was shown, so Home stops asking to write it down. A failure here is only told: the key was shown.
+	try {
+		await c.r.recoveryKeyShown?.();
+	} catch (e) {
+		deps.err(
+			`The note "recovery key not written down yet" could not be cleared (${(e as Error).message}).`,
+		);
+	}
 	return EXIT_OK;
 }
 
@@ -356,6 +400,7 @@ export async function runPasswd(
 				(t) => deps.err(t.replace(/\n$/, "")),
 			);
 		}
+		deps.echoOn?.();
 		if (newSecret === oldSecret) {
 			deps.err("The new password is the same as the current one.");
 			return EXIT_USAGE;
@@ -441,6 +486,12 @@ async function runPasswdByKey(args: string[], deps: CliDeps): Promise<number> {
 		deps.err(volume);
 		return EXIT_FAILED;
 	}
+	// In place, pass over, no recovery key: this command makes it (the password is asked, not a key).
+	if (c.config.layout === "inplace" && c.r.recoveryKeyFiles) {
+		const have = await c.r.material().catch(() => null);
+		if (have !== null && have.recoveryKey === null)
+			return runMakeRecoveryKey(args, deps, c, c.r.recoveryKeyFiles);
+	}
 	let keyText = "";
 	let newSecret = "";
 	let passphrase = "";
@@ -481,6 +532,7 @@ async function runPasswdByKey(args: string[], deps: CliDeps): Promise<number> {
 				(t) => deps.err(t.replace(/\n$/, "")),
 			);
 		}
+		deps.echoOn?.();
 		const device = deviceOf(c.config);
 		const step = (verb: string, ...rest: string[]) =>
 			c.r.cryptsetup(
@@ -559,6 +611,134 @@ async function runPasswdByKey(args: string[], deps: CliDeps): Promise<number> {
 	return headerBackupAfterChange(c);
 }
 
+/**
+ * `passwd --recovery-key` on a host that was encrypted IN PLACE and has no recovery key (the pass ended, the password was gone from
+ * memory before the key could be added): it makes the recovery key. The password (keyslot 0) is asked, the new key is stored BEFORE it
+ * goes into keyslot 1 (a cut loses nothing; a second run reuses the stored key), added, checked, made the recovery key, and the "not
+ * written down yet" marker is set. `neo-preboot inplace finish` then finishes the step record, and the header backup is made.
+ */
+async function runMakeRecoveryKey(
+	args: string[],
+	deps: CliDeps,
+	c: Ctx,
+	files: NonNullable<RecoveryDeps["recoveryKeyFiles"]>,
+): Promise<number> {
+	const useStdin = args.includes("--stdin");
+	if (!(await c.r.reencryptEnded?.().catch(() => false))) {
+		deps.err(
+			"The disk is still being encrypted in the background (or the state of the encryption cannot be read), so the recovery key cannot be made yet. Wait until the encryption has finished, then run this again.",
+		);
+		return EXIT_FAILED;
+	}
+	deps.err(
+		"This volume has no recovery key yet (the encryption was finished before one could be made). It is made now: you need the password.",
+	);
+	let secret = "";
+	let passphrase = "";
+	try {
+		secret = useStdin
+			? ((await stdinLines(deps))[0] ?? "")
+			: await deps.readSecretTty("Password: ");
+		deps.echoOn?.();
+		if (secret === "") {
+			deps.err("no password given");
+			return EXIT_USAGE;
+		}
+		try {
+			if (!(await passwordOpens(c, secret, 0))) {
+				deps.err("Wrong password.");
+				return EXIT_WRONG;
+			}
+		} catch (e) {
+			deps.err((e as Error).message);
+			return EXIT_FAILED;
+		}
+		let dashed = await files.staged();
+		if (dashed !== null && !parseRecoveryKey(dashed)) {
+			deps.err(
+				"The recovery key a cut left in /etc/neo/preboot/recovery/recovery-key.new is not a recovery key. Look at it, remove it, and run this again. Nothing was changed.",
+			);
+			return EXIT_FAILED;
+		}
+		if (dashed === null) {
+			dashed = formatRecoveryKey(newRecoveryKey());
+			await files.stage(dashed);
+		}
+		passphrase = luksSecretOf(dashed);
+		const owed = await markHeaderOwed(c.r);
+		if (owed) {
+			deps.err(owed);
+			return EXIT_FAILED;
+		}
+		let already = false;
+		try {
+			already = await passwordOpens(c, passphrase, 1);
+		} catch (e) {
+			deps.err((e as Error).message);
+			return EXIT_FAILED;
+		}
+		if (!already) {
+			const dir = await makePrivateDir(c.r.privateRoot);
+			try {
+				const newFile = join(dir.path, "new");
+				await writeFile(newFile, passphrase, { mode: 0o600 });
+				const code = await c.r.cryptsetup(
+					[
+						"luksAddKey",
+						deviceOf(c.config),
+						newFile,
+						"--key-slot",
+						"1",
+						"--key-file=-",
+						"--batch-mode",
+						...PBKDF,
+					],
+					secret,
+				);
+				if (code !== 0) {
+					deps.err(
+						`cryptsetup could not add the recovery key (exit code ${code}). Nothing else was changed; the key is kept in /etc/neo/preboot/recovery/recovery-key.new and the next run uses it.`,
+					);
+					return EXIT_FAILED;
+				}
+			} finally {
+				await dir.remove();
+			}
+			let opens = false;
+			try {
+				opens = await passwordOpens(c, passphrase, 1);
+			} catch {
+				opens = false;
+			}
+			if (!opens) {
+				deps.err(
+					"The recovery key was added but it does not open the disk. Do not reboot: run this again.",
+				);
+				return EXIT_FAILED;
+			}
+		}
+		await files.commit();
+	} catch (e) {
+		deps.err(
+			e instanceof UnsupportedKeyError || e instanceof Error
+				? e.message
+				: "could not make the recovery key",
+		);
+		return EXIT_FAILED;
+	} finally {
+		secret = "";
+		passphrase = "";
+	}
+	deps.out(
+		"The recovery key is made and kept on this host. Show it and write it down: sudo neo-unlock recovery-kit",
+	);
+	if ((await c.r.finishInplace?.().catch(() => 1)) !== 0)
+		deps.err(
+			"The finish of the encryption did not complete. Run: sudo neo-preboot inplace finish",
+		);
+	return headerBackupAfterChange(c);
+}
+
 /** What an older header copy is good for after a password change: it takes the old password together with the recovery key (m12). */
 const OLD_COPY_NOTE =
 	"they would accept the old password together with the recovery key";
@@ -574,6 +754,10 @@ async function headerBackupAfterChange(
 ): Promise<number> {
 	const { deps, r } = c;
 	const owed = "Run `sudo neo-unlock header-backup` when the cause is fixed.";
+	if (await r.reencryptRunning?.().catch(() => true)) {
+		deps.err(`No header backup was made. ${REENCRYPT_NOTE}`);
+		return EXIT_FAILED;
+	}
 	let have: Awaited<ReturnType<RecoveryDeps["material"]>>;
 	try {
 		have = await r.material();
@@ -649,6 +833,11 @@ export async function runHeaderBackup(
 		return EXIT_USAGE;
 	const c = await context(deps);
 	if (typeof c === "number") return c;
+	// Before the password is asked for: the answer would only be "no".
+	if (await c.r.reencryptRunning?.().catch(() => true)) {
+		deps.err(REENCRYPT_NOTE);
+		return EXIT_FAILED;
+	}
 	const useStdin = args.includes("--stdin");
 	if (!deps.stdinIsTty && !useStdin) {
 		deps.err(
@@ -669,6 +858,7 @@ export async function runHeaderBackup(
 		secret = useStdin
 			? ((await stdinLines(deps))[0] ?? "")
 			: await deps.readSecretTty("Password: ");
+		deps.echoOn?.();
 		if (secret === "") {
 			deps.err("no password given");
 			return EXIT_USAGE;
@@ -753,6 +943,7 @@ export async function runRestoreHeader(
 		);
 		return EXIT_USAGE;
 	}
+	deps.echoOn?.();
 	const key = parseRecoveryKey(keyText);
 	keyText = "";
 	if (!key) {

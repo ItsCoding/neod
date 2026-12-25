@@ -21,6 +21,8 @@ export type SidebarItem = {
 	trailLabel?: string;
 	/** A state dot (trailing); the item names its state in text for assistive technology. */
 	dot?: StatusKind;
+	/** Stands in the dot's place and says its state itself (a triangle where nothing answers). */
+	mark?: ReactNode;
 	/** What the dot says in text, where its kind's own word would be wrong ("Offline", not "Idle"). */
 	dotText?: string;
 	sub?: string;

@@ -350,7 +350,11 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 					"No such file",
 				);
 			} finally {
-				sh(`umount -l ${STATE}; true`);
+				// neod ends when its own folder is taken away under it: it is stopped first, and the next test needs it running
+				sh(
+					`systemctl stop neo.service; umount -l ${STATE}; systemctl start neo.service`,
+				);
+				await host.api.waitHealthy();
 			}
 		});
 

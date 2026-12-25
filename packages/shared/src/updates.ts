@@ -539,6 +539,8 @@ export const AptRunInput = z.strictObject({ id: z.string().min(1).max(40) });
 export const RebootImpact = z.object({
 	machines: z.array(z.string().max(100)).max(200),
 	containers: z.number().int().nonnegative(),
+	/** Lines the dialog adds (a preboot host: "After the reboot the system waits for the password ..."). Absent: none. */
+	notes: z.array(z.string().max(300)).max(5).optional(),
 });
 export type RebootImpact = z.infer<typeof RebootImpact>;
 

@@ -145,7 +145,7 @@ database of the backup, the restore stops and nothing changes.
   anew since then is the old one again. Your own passkeys for outside wait until you confirm them
   ([app-login-provider.md](app-login-provider.md#after-a-restore)).
 - **Connect Claude Code and the iPhone upload again**, and every other tool that used an API token. For Claude Code make a new
-  token in Settings > API tokens ([api-tokens.md](api-tokens.md)); for the iPhone Shortcut make a new upload token in
+  token in Settings > Keys & tokens ([api-tokens.md](api-tokens.md)); for the iPhone Shortcut make a new upload token in
   Drop > Settings and put it into the Shortcut ([drop.md](drop.md#the-iphone-shortcut)).
 - Guests of your apps are switched off: switch on those who should get in again, and remove the passkeys of theirs that
   you had removed since the backup
@@ -202,7 +202,7 @@ Give everything to the neo user (`sudo chown -R neo:neo <path>`), then `sudo sys
 
 A database copied by hand keeps its sessions, approved browsers and API tokens. After the start, end them:
 `sudo neo sessions revoke` (the sign-ins to apps end with it), `sudo neo device list` and `sudo neo device revoke <id>` for each
-browser, and revoke the API tokens in Settings > API tokens and, for the iPhone Shortcut, in Drop > Settings.
+browser, and revoke the API tokens in Settings > Keys & tokens and, for the iPhone Shortcut, in Drop > Settings.
 
 ### A single stack or volume
 

@@ -1,0 +1,9 @@
+# Stand-in for /scripts/functions of the initramfs (the boot scripts source it through NEO_PREBOOT_FUNCTIONS, tests only).
+log_begin_msg() { echo "log_begin_msg $*" >>"$STUB_STATE/calls"; }
+log_end_msg() { echo "log_end_msg $*" >>"$STUB_STATE/calls"; }
+log_failure_msg() { echo "log_failure_msg $*" >>"$STUB_STATE/calls"; }
+panic() {
+	echo "panic $*" >>"$STUB_STATE/calls"
+	exit 99
+}
+configure_networking() { echo "configure_networking" >>"$STUB_STATE/calls"; }

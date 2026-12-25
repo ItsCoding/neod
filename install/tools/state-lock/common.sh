@@ -36,6 +36,7 @@ CONV_RC=0
 conv_done() { CONV_DONE=1; }
 conv_exit_rc() { # rc -> CONV_RC
 	CONV_RC="$1"
+	conv_echo_on
 	if [ "$CONV_RC" -eq 0 ] && [ "${CONV_DONE:-0}" != 1 ]; then
 		printf 'error: %s stopped unexpectedly (an error in the script itself, such as an unset variable; see above). It did NOT finish: do not go on as if it had.\n' "$(basename "$0")" >&2
 		CONV_RC=70
@@ -47,17 +48,43 @@ conv_exit_guard() {
 	exit "$CONV_RC"
 }
 
+# ---- typed passwords ----
+# The terminal's echo is off from before the first password prompt until after the last. `read -s` alone turns it off only once the read has started,
+# after the prompt is out, and on again between two prompts: what is typed then would be on the screen.
+CONV_TTY=""
+conv_is_tty() { [ -t 0 ]; }
+conv_echo_off() {
+	if ! conv_is_tty || [ -n "$CONV_TTY" ]; then return 0; fi
+	CONV_TTY="$(stty -g)"
+	# a signal would end the script with the echo still off
+	trap 'conv_echo_on; kill -INT "$$"' INT
+	trap 'conv_echo_on; kill -TERM "$$"' TERM
+	trap 'conv_echo_on; kill -HUP "$$"' HUP
+	stty -echo
+}
+conv_echo_on() { # safe to call at any time: every end of a tool calls it
+	[ -n "$CONV_TTY" ] || return 0
+	stty "$CONV_TTY" || true
+	CONV_TTY=""
+	trap - INT TERM HUP
+}
+
 conv_say() { printf '==> %s\n' "$*"; }
 conv_note() { printf '    %s\n' "$*"; }
 conv_warn() { printf 'warning: %s\n' "$*" >&2; }
 conv_die() {
 	printf 'refusing: %s\n' "$*" >&2
+	conv_echo_on
 	exit 1
 }
 
 # The ext4 journal (review 14, I1): step 4 of convert.sh removes it for the scrub of the shrunk root (an old copy of a block can stay in a journal)
 # and puts it back; rollback.sh puts it back after a stop in between. The file system must not be mounted.
-conv_has_journal() { tune2fs -l "$1" 2>/dev/null | grep -q '^Filesystem features:.*has_journal'; }
+conv_has_journal() { # no pipe into grep -q: under pipefail its early end reads as "no journal"
+	local facts
+	facts="$(tune2fs -l "$1" 2>/dev/null)" || return 1
+	grep -q '^Filesystem features:.*has_journal' <<<"$facts"
+}
 conv_ensure_journal() { # device
 	conv_has_journal "$1" && return 0
 	tune2fs -O has_journal "$1" >/dev/null || return 1
@@ -130,7 +157,9 @@ conv_lsfield() { lsblk -dno "$1" "$2" 2>/dev/null | head -n 1 | sed 's/^[[:space
 # A device name that the tools accept: a whole disk or a partition of the usual Linux kinds. Never /dev/disk*, never a path in
 # another folder, never a link (resolved by the caller with conv_block_device).
 conv_device_name_ok() {
-	[[ "$1" =~ ^/dev/(sd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[0-9]+n[0-9]+(p[0-9]+)?|mmcblk[0-9]+(p[0-9]+)?)$ ]]
+	[[ "$1" =~ ^/dev/(sd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[0-9]+n[0-9]+(p[0-9]+)?|mmcblk[0-9]+(p[0-9]+)?)$ ]] && return 0
+	# loop devices are no disk of a host: only the tests' switch (the dev target's loop disks) lets them through
+	[ "${NEO_CONV_TESTING:-}" = 1 ] && [[ "$1" =~ ^/dev/loop[0-9]+(p[0-9]+)?$ ]]
 }
 
 # conv_block_device <dev> <what>: dies unless it is the name of a Linux block device (type disk or part per lsblk).
@@ -142,11 +171,14 @@ conv_block_device() {
 	case "$type" in disk | part) ;; *) conv_die "$what $dev is not a block device (lsblk says: ${type:-nothing})." ;; esac
 }
 
-# The whole disk of a device: itself for a disk, its parent for a partition.
+# The whole disk of a device: itself for a disk, the disk under a partition or under an opened volume. Read from the inverse tree (-s: the device, then
+# what it sits on). Never `lsblk -no PKNAME`: that lists what sits ON the device as well, sorted by device number, so the opened volume (254:x) came before
+# its NVMe partition (259:x) and the "disk" of the partition was the partition itself (QEMU proof G5: the leak check read the wrong area).
+# A device with no disk under it, or with more than one (RAID), is given back as it is.
 conv_parent_disk() {
-	local dev="$1" parent
-	parent="$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
-	if [ -n "$parent" ]; then printf '/dev/%s' "$parent"; else printf '%s' "$dev"; fi
+	local dev="$1" up
+	up="$(lsblk -nsrpo NAME,TYPE "$dev" 2>/dev/null | awk '($2 == "disk" || $2 == "loop") && !seen[$1]++ { n++; d = $1 } END { if (n == 1) print d }' || true)"
+	printf '%s' "${up:-$dev}"
 }
 
 # True when the device or any partition of it is mounted somewhere.
@@ -220,6 +252,7 @@ conv_secret_is_nfc() {
 # A password, asked twice (a terminal reads it without echo). Sets CONV_PASSWORD. Never exported, never in argv.
 conv_ask_new_password() {
 	local a b units jbytes nfc=0
+	conv_echo_off
 	conv_read_secret "New password for the encrypted state ($CONV_MIN_PASSWORD to $CONV_MAX_PASSWORD characters): " a
 	units="$(conv_secret_units "$a")"
 	[ "$units" -ge "$CONV_MIN_PASSWORD" ] || conv_die "the password is shorter than $CONV_MIN_PASSWORD characters."
@@ -235,19 +268,22 @@ conv_ask_new_password() {
 	*) conv_die "this system has no perl with Unicode::Normalize to prove that the password is in Unicode normal form C. Use a password of plain ASCII characters (it opens from every device), or install perl." ;;
 	esac
 	conv_read_secret "Again: " b
+	conv_echo_on
 	[ "$a" = "$b" ] || conv_die "the two entries differ."
 	CONV_PASSWORD="$a"
 }
 
 conv_ask_password() { # prompt
+	conv_echo_off
 	conv_read_secret "${1:-Password: }" CONV_PASSWORD
+	conv_echo_on
 	[ -n "$CONV_PASSWORD" ] || conv_die "no password."
 }
 
 conv_read_secret() { # prompt varname
 	local prompt="$1" __var="$2" __val
 	printf '%s' "$prompt" >&2
-	if [ -t 0 ]; then
+	if conv_is_tty; then
 		IFS= read -rs __val || conv_die "no input."
 		printf '\n' >&2
 	else
@@ -264,6 +300,54 @@ conv_luks_open() { # device mapper [extra args]
 	local dev="$1" name="$2"
 	shift 2
 	printf '%s' "$CONV_PASSWORD" | cryptsetup open --key-file=- "$@" -- "$dev" "$name"
+}
+
+# ---- the recovery key ----
+# In the form neo shows it (recovery.ts: key + 3 bytes of sha256("neo-recovery-key" || key), base32, 8 groups of 7). Used by convert.sh (the
+# state volume), the system move and the in-place encryption.
+conv_recovery_key_hex() { od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }
+conv_hex_bytes() { # hex -> bytes on stdout
+	local hex="$1" i
+	for ((i = 0; i < ${#hex}; i += 2)); do printf '%b' "\\x${hex:i:2}"; done
+}
+conv_recovery_passphrase() { # hex of the 32 bytes -> the 56 characters
+	local hex="$1" check
+	check="$({ printf 'neo-recovery-key'; conv_hex_bytes "$hex"; } | openssl dgst -sha256 -binary | od -An -tx1 -N3 | tr -d ' \n')"
+	printf '%s%s' "$hex" "$check" | awk '
+		BEGIN { a = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; h = "0123456789abcdef" }
+		{
+			n = length($0); bits = ""
+			for (i = 1; i <= n; i++) {
+				v = index(h, substr($0, i, 1)) - 1
+				bits = bits (v >= 8 ? "1" : "0") ((v % 8) >= 4 ? "1" : "0") ((v % 4) >= 2 ? "1" : "0") ((v % 2) >= 1 ? "1" : "0")
+			}
+			out = ""
+			for (i = 1; i + 4 <= length(bits); i += 5) {
+				c = 0
+				for (j = 0; j < 5; j++) c = c * 2 + (substr(bits, i + j, 1) == "1" ? 1 : 0)
+				out = out substr(a, c + 1, 1)
+			}
+			printf "%s", out
+		}'
+}
+conv_recovery_dashed() { # 56 characters -> 8 groups of 7
+	printf '%s' "$1" | awk '{ for (i = 1; i <= length($0); i += 7) printf "%s%s", (i > 1 ? "-" : ""), substr($0, i, 7) }'
+}
+
+# conv_add_recovery_key <partition> <passphrase of 56 characters>: keyslot 1. The password (CONV_PASSWORD) goes to cryptsetup on stdin, the new
+# passphrase through a descriptor (/dev/fd/N): neither is ever in argv. Then the passphrase is proven by --test-passphrase. Returns 1 on a failure
+# (CONV_RECOVERY_ERROR names which: added|test).
+CONV_RECOVERY_ERROR=""
+conv_add_recovery_key() {
+	CONV_RECOVERY_ERROR=""
+	printf '%s' "$CONV_PASSWORD" | cryptsetup luksAddKey --key-file=- --key-slot 1 --pbkdf argon2id --pbkdf-memory 524288 --iter-time 2000 -- "$1" <(printf '%s' "$2") || {
+		CONV_RECOVERY_ERROR=added
+		return 1
+	}
+	printf '%s' "$2" | cryptsetup open --test-passphrase --key-file=- -- "$1" || {
+		CONV_RECOVERY_ERROR="test"
+		return 1
+	}
 }
 
 # ---- numbers ----
@@ -376,9 +460,16 @@ conv_marker_get() { # file key
 # list-unit-files`), so the hold-back and the wiring agree. Sets CONV_HELD to the number of units held back; returns 1 when a drop-in could not
 # be written.
 CONV_HELD=0
-conv_holdback_write() { # root units.list rewire.sh
-	local root="$1" unit _flag dir
+#
+# The system move (install/tools/system-move/move.sh) holds back the OLD root the same way, with its own marker and its own drop-in name: the optional
+# 4th and 5th argument. The defaults are the conversion's, so its callers are unchanged. The drop-in names the marker it waits for.
+conv_holdback_write() { # root units.list rewire.sh [marker path (default: the conversion window marker)] [drop-in name]
+	local root="$1" unit _flag dir marker="${4:-$CONV_WINDOW_ROOT_FILE}" name="${5:-$CONV_HOLDBACK_DROPIN}" writer
 	CONV_HELD=0
+	[[ "$name" =~ ^[A-Za-z0-9._-]+\.conf$ ]] || return 1
+	case "$marker" in /?*) ;; *) return 1 ;; esac
+	writer="the conversion (install/tools/state-lock/convert.sh)"
+	[ "$marker" = "$CONV_WINDOW_ROOT_FILE" ] || writer="the system move (install/tools/system-move/move.sh)"
 	# shellcheck source=/dev/null
 	. "$3" || return 1
 	while read -r unit _flag; do
@@ -386,17 +477,17 @@ conv_holdback_write() { # root units.list rewire.sh
 		neo_unit_installed "$unit" "$root" || continue
 		dir="$root/etc/systemd/system/$unit.d"
 		mkdir -p "$dir" || return 1
-		printf '[Unit]\n# Written by the conversion (install/tools/state-lock/convert.sh) with %s: nothing that uses the state starts while that\n# file is there (a stop inside the conversion). Removed with it.\nConditionPathExists=!%s\n' "$CONV_WINDOW_ROOT_FILE" "$CONV_WINDOW_ROOT_FILE" >"$dir/$CONV_HOLDBACK_DROPIN" || return 1
+		printf '[Unit]\n# Written by %s with %s: nothing that uses the state starts while that\n# file is there (a stop inside the conversion). Removed with it.\nConditionPathExists=!%s\n' "$writer" "$marker" "$marker" >"$dir/$name" || return 1
 		CONV_HELD=$((CONV_HELD + 1))
 	done <"$2"
 	sync
 }
 
-conv_holdback_remove() { # root
-	local dir
+conv_holdback_remove() { # root [drop-in name]
+	local dir name="${2:-$CONV_HOLDBACK_DROPIN}"
 	for dir in "$1"/etc/systemd/system/*.d; do
-		[ -e "$dir/$CONV_HOLDBACK_DROPIN" ] || continue
-		rm -f "$dir/$CONV_HOLDBACK_DROPIN"
+		[ -e "$dir/$name" ] || continue
+		rm -f "$dir/$name"
 		rmdir "$dir" 2>/dev/null || true
 	done
 }
@@ -421,9 +512,10 @@ conv_window_close_root() { # root (mounted read-write)
 # apps/server/src/backups/docker/eligibility.ts that the backup service itself uses) and keeps the answer on the USB volume as backup-exempt.list:
 #   stack <name>     a stack with nothing to back up
 #   volume <name>    every Docker volume of the host at that moment
-# A stack is exempt only when that list names it, its stored settings STILL switch off the project folder and every named volume (they may have
-# changed since), and no volume folder exists below var/lib/docker/volumes that the list does not name (a volume made after phase 1 could be the
-# stack's). Without the list nothing is exempt.
+# A stack is exempt only when that list names it, its stored settings STILL switch off the project folder and every volume, database dump and bind
+# folder (they may have changed since), and no volume folder exists below var/lib/docker/volumes that the list does not name (a volume made after
+# phase 1 could be the stack's). Without the list nothing is exempt. The query walks each list with json_tree, which also takes a stored value that
+# is not a list: any "enabled": true in it counts, and nothing in it breaks the query.
 CONV_BACKUP_MAX_AGE_HOURS=24
 CONV_EXEMPT_FILE=backup-exempt.list
 
@@ -450,7 +542,8 @@ conv_unlisted_volumes() { # base list
 }
 
 # conv_backup_check <base: a folder that holds var/lib/neo/neo.db and etc/libvirt/qemu> <live: 1 when neo is running on it> [exempt list file]
-# Sets CONV_BACKUP_MISSING and CONV_BACKUP_EXEMPT (one "stack NAME" or "VM NAME" per line) and CONV_BACKUP_ERROR.
+# Sets CONV_BACKUP_MISSING and CONV_BACKUP_EXEMPT (one "stack NAME" or "VM NAME" per line) and CONV_BACKUP_ERROR, and CONV_BACKUP_ELSEWHERE: the apps on
+# another computer (stack.box), comma separated. Their data is not on this disk and neod does not back them up, so they are not asked for.
 # Returns 0 when nothing is missing, 1 when something is, 2 when the records cannot be read.
 # A stopped root is read from a COPY of neo.db with its -wal and -shm (a neo that was stopped without a checkpoint keeps its newest rows only in the
 # -wal, which an immutable open ignores); a running neo is opened in place, read only.
@@ -459,6 +552,7 @@ conv_backup_check() {
 	CONV_BACKUP_MISSING=""
 	CONV_BACKUP_EXEMPT=""
 	CONV_BACKUP_ERROR=""
+	CONV_BACKUP_ELSEWHERE=""
 	if [ -n "$exempt" ] && [ -f "$exempt" ]; then
 		unlisted="$(conv_unlisted_volumes "$base" "$exempt" | tr '\n' ' ')"
 	fi
@@ -503,11 +597,12 @@ conv_backup_check() {
 		[ -z "$tmp" ] || rm -rf "$tmp"
 		return 2
 	fi
-	out="$(sqlite3 -readonly "$dbfile" "SELECT s.name, EXISTS (SELECT 1 FROM backup_stack b WHERE b.stack_id = s.id AND json_valid(b.config) AND json_extract(b.config, '\$.projectDir') = 0 AND NOT EXISTS (SELECT 1 FROM json_each(b.config, '\$.volumes') v WHERE json_extract(v.value, '\$.enabled') = 1) AND NOT EXISTS (SELECT 1 FROM json_each(b.config, '\$.unnamed') u WHERE json_extract(u.value, '\$.enabled') = 1)) FROM stack s WHERE NOT EXISTS (SELECT 1 FROM docker_backup_run r WHERE r.stack_id = s.id AND r.kind = 'backup' AND r.result = 'succeeded' AND r.at >= $cutoff) ORDER BY s.name;" 2>&1)" || {
+	out="$(sqlite3 -readonly "$dbfile" "SELECT s.name, EXISTS (SELECT 1 FROM backup_stack b WHERE b.stack_id = s.id AND json_valid(b.config) AND json_extract(b.config, '\$.projectDir') = 0 AND NOT EXISTS (SELECT 1 FROM json_tree(b.config, '\$.volumes') t WHERE t.key = 'enabled' AND t.atom = 1) AND NOT EXISTS (SELECT 1 FROM json_tree(b.config, '\$.unnamed') t WHERE t.key = 'enabled' AND t.atom = 1) AND NOT EXISTS (SELECT 1 FROM json_tree(b.config, '\$.dumps') t WHERE t.key = 'enabled' AND t.atom = 1) AND NOT EXISTS (SELECT 1 FROM json_tree(b.config, '\$.bindMounts') t WHERE t.key = 'enabled' AND t.atom = 1)) FROM stack s WHERE s.box = 'local' AND NOT EXISTS (SELECT 1 FROM docker_backup_run r WHERE r.stack_id = s.id AND r.kind = 'backup' AND r.result = 'succeeded' AND r.at >= $cutoff) ORDER BY s.name;" 2>&1)" || {
 		CONV_BACKUP_ERROR="the backup records could not be read from $db: $out"
 		[ -z "$tmp" ] || rm -rf "$tmp"
 		return 2
 	}
+	CONV_BACKUP_ELSEWHERE="$(sqlite3 -readonly "$dbfile" "SELECT group_concat(name, ', ') FROM (SELECT name FROM stack WHERE box <> 'local' ORDER BY name);" 2>/dev/null || true)"
 	while IFS='|' read -r name flag; do
 		[ -n "$name" ] || continue
 		if [ "$flag" = 1 ] && [ -n "$exempt" ] && grep -qxF "stack $name" "$exempt" 2>/dev/null && [ -z "$unlisted" ]; then
@@ -563,6 +658,7 @@ The visit (convert.sh) REFUSES until each has one: back them up in neo (Backups)
 	*) conv_warn "$CONV_BACKUP_ERROR. The backup records are checked again at the visit, where a failure stops the conversion." ;;
 	esac
 	[ -z "$CONV_BACKUP_EXEMPT" ] || conv_note "not counted (nothing to back up):$CONV_BACKUP_EXEMPT"
+	[ -z "$CONV_BACKUP_ELSEWHERE" ] || conv_note "not checked, these apps are on another computer: $CONV_BACKUP_ELSEWHERE"
 	return 0
 }
 
@@ -623,7 +719,8 @@ conv_layout_problems() { # state KiB
 	local target_bytes=$((CONV_TARGET_ROOT_GIB * 1024 * 1024 * 1024)) margin=$((17 * 1024 * 1024))
 	root_src="$(findmnt -no SOURCE / | head -n 1)"
 	type="$(conv_lsfield TYPE "$root_src")"
-	if [ "$type" != part ]; then
+	# the name too: lsblk says `part` for a partition of a RAID array (/dev/md0p1)
+	if [ "$type" != part ] || ! conv_device_name_ok "$root_src"; then
 		printf 'the root file system is on %s (%s), not on a plain partition of a disk: the conversion cannot shrink it\n' "${root_src:-unknown}" "${type:-unknown}"
 		return 1
 	fi
@@ -749,4 +846,86 @@ conv_sync_named() {
 	fi
 	rm -f "$list"
 	printf '%s' "${n:-0}"
+}
+
+# ---- stopping and starting the host's services (copy.sh, the system move) ----
+# conv_units_to_stop <units.list>: the active units of the list, last first, as one line "a b c ".
+# conv_stop_units <units...> records them in CONV_STOPPED_UNITS and sets CONV_SERVICES_STOPPED=1 BEFORE the first stop, so a stop that fails half-way is
+# still undone by conv_restart_services; it dies when a unit is still active afterwards. conv_shut_down_vms shuts every running VM down with ACPI
+# (CONV_STOPPED_VMS) and dies when one does not stop in NEO_CONV_VM_WAIT_SECONDS (default 180).
+CONV_STOPPED_UNITS=()
+CONV_STOPPED_VMS=()
+CONV_SERVICES_STOPPED=0
+
+conv_units_to_stop() { # units.list
+	local entries unit out=""
+	entries="$(grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) print a[i] }' || true)"
+	while read -r unit _; do
+		[ -n "$unit" ] || continue
+		if systemctl is-active --quiet -- "$unit" 2>/dev/null; then out="$out$unit "; fi
+	done <<<"$entries"
+	printf '%s' "$out"
+}
+
+conv_running_vms() { virsh list --name 2>/dev/null | grep -v '^[[:space:]]*$' || true; }
+
+conv_running_jobs() { systemctl list-units --no-legend --plain --state=active 'neo-job-*' 2>/dev/null | awk '{ print $1 }' || true; }
+
+conv_shut_down_vms() {
+	local vm waited vms
+	vms="$(conv_running_vms)"
+	[ -n "$vms" ] || return 0
+	# set before the first shutdown, like conv_stop_units: a VM that does not stop in time ends the run, and the VMs that did stop must be started again
+	CONV_SERVICES_STOPPED=1
+	while read -r vm; do
+		[ -n "$vm" ] || continue
+		conv_note "shutting down the VM $vm (ACPI)"
+		virsh shutdown "$vm" >/dev/null 2>&1 || true
+		CONV_STOPPED_VMS+=("$vm")
+	done <<<"$vms"
+	waited=0
+	while [ -n "$(conv_running_vms)" ]; do
+		if [ "$waited" -ge "${NEO_CONV_VM_WAIT_SECONDS:-180}" ]; then
+			conv_die "these VMs did not shut down in time: $(conv_running_vms | tr '\n' ' '). Shut them down in neo (or in the guest), then run this again. No unit was stopped; the VMs that did shut down are started again. A VM named here that stops later stays off: start it in neo (or with virsh start <name>)."
+		fi
+		sleep "${NEO_CONV_POLL_SECONDS:-5}"
+		waited=$((waited + ${NEO_CONV_POLL_SECONDS:-5}))
+	done
+}
+
+conv_stop_units() { # units...
+	local unit
+	for unit in "$@"; do
+		CONV_STOPPED_UNITS+=("$unit")
+	done
+	CONV_SERVICES_STOPPED=1
+	for unit in "$@"; do
+		conv_note "stopping $unit"
+		systemctl stop -- "$unit" || true
+	done
+	for unit in "$@"; do
+		if systemctl is-active --quiet -- "$unit" 2>/dev/null; then
+			conv_die "$unit is still running after the stop: the final pass is not consistent. The services are started again."
+		fi
+	done
+}
+
+conv_restart_services() {
+	local unit i vm running
+	[ "$CONV_SERVICES_STOPPED" = 1 ] || return 0
+	conv_say "starting the services again"
+	for ((i = ${#CONV_STOPPED_UNITS[@]} - 1; i >= 0; i--)); do
+		unit="${CONV_STOPPED_UNITS[$i]}"
+		systemctl start -- "$unit" || conv_warn "$unit could not be started; start it by hand"
+	done
+	running="$(conv_running_vms)"
+	for vm in ${CONV_STOPPED_VMS[@]+"${CONV_STOPPED_VMS[@]}"}; do
+		# a VM that never stopped (the one that ended the shutdown) is running: nothing to start
+		if grep -qxF -- "$vm" <<<"$running"; then
+			conv_warn "the VM $vm was still shutting down and is not started; if it has stopped by now, start it in neo (or: virsh start $vm)"
+			continue
+		fi
+		virsh start "$vm" >/dev/null 2>&1 || conv_warn "the VM $vm could not be started; start it in neo"
+	done
+	CONV_SERVICES_STOPPED=0
 }

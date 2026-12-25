@@ -76,10 +76,14 @@ main() {
 			update_status "$run_id" rollback succeeded 0 "$version" -
 		else
 			update_say "a rollback to $version was interrupted by a restart of the host: running it again ($mode)"
-			if bash "$HERE/rollback.sh" "$run_id" "$version" "$mode" --boot-again; then
+			local rc=0 again="sudo neo update rollback $version" left=""
+			[ "$mode" != with-db ] || again="$again --with-db"
+			bash "$HERE/rollback.sh" "$run_id" "$version" "$mode" --boot-again || rc=$?
+			if [ "$rc" -eq 0 ]; then
 				update_status "$run_id" rollback succeeded 0 "$version" -
 			else
-				update_status "$run_id" rollback failed - "$version" "The rollback was interrupted by a restart of the host and could not be finished (sudo neo update rollback $version)"
+				[ "$rc" -ne 6 ] || left=": the database is already the older copy, the release was not switched"
+				update_status "$run_id" rollback failed - "$version" "The rollback was interrupted by a restart of the host and could not be finished$left ($again)"
 			fi
 		fi
 		;;

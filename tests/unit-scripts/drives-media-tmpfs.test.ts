@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
@@ -182,6 +183,105 @@ describe("stage 63", () => {
 		});
 		test("a drive mounted below is the one case that writes (keeps) it", () => {
 			expect(run({ drive: true, starts: true, old: false })).toBe(true);
+		});
+	});
+
+	// The part that installs the optional programs, cut out of the stage and run with a fake apt-get, a fake /usr/sbin and a fake
+	// /sys/firmware/efi: which packages it asks for, on a UEFI host and on a BIOS host, and that a failure only logs.
+	describe("the optional programs (the firmware erase of the old system disk needs nvme-cli and, on UEFI, efibootmgr)", () => {
+		const from = stage.indexOf('# "<program> <package>"');
+		const to = stage.indexOf('if [ "$drives_changed" -eq 0 ]');
+		const block = from >= 0 && to > from ? stage.slice(from, to) : undefined;
+
+		function run(opts: {
+			efi: boolean;
+			present?: string[];
+			failing?: string[];
+		}): { asked: string[]; logs: string[]; status: number | null } {
+			if (!block) throw new Error("the package block is not in stage 63");
+			const dir = mkdtempSync(join(tmpdir(), "neo-stage63-pkg-"));
+			try {
+				mkdirSync(join(dir, "sbin"));
+				for (const bin of opts.present ?? [])
+					writeFileSync(join(dir, "sbin", bin), "#!/bin/sh\n", { mode: 0o755 });
+				if (opts.efi) mkdirSync(join(dir, "efi"));
+				const asked = join(dir, "asked");
+				const logs = join(dir, "logs");
+				const fake = block
+					.replaceAll("/usr/sbin/$drives_bin", `${dir}/sbin/$drives_bin`)
+					.replaceAll("/sys/firmware/efi", `${dir}/efi`);
+				const failing = ` ${(opts.failing ?? []).join(" ")} `;
+				const script = [
+					"set -u",
+					"drives_changed=0",
+					`log() { printf '%s\n' "$*" >> ${logs}; }`,
+					// the programs are not on the PATH either
+					"command() { return 1; }",
+					`apt-get() { case " $* " in *" update "*) return 0 ;; esac; local p="\${@: -1}"; printf '%s\n' "$p" >> ${asked}; case "${failing}" in *" $p "*) return 100 ;; esac; return 0; }`,
+					fake,
+				].join("\n");
+				const r = spawnSync(TEST_BASH, ["-c", script], { encoding: "utf8" });
+				const read = (f: string) =>
+					existsSync(f)
+						? readFileSync(f, "utf8")
+								.split("\n")
+								.filter((l) => l !== "")
+						: [];
+				return { asked: read(asked), logs: read(logs), status: r.status };
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}
+
+		test("a UEFI host with nothing installed asks for all six packages", () => {
+			const r = run({ efi: true });
+			expect(r.status).toBe(0);
+			expect(r.asked).toEqual([
+				"e2fsprogs",
+				"fdisk",
+				"exfatprogs",
+				"dosfstools",
+				"nvme-cli",
+				"efibootmgr",
+			]);
+		});
+
+		test("a BIOS host never asks for efibootmgr (it has no firmware entries)", () => {
+			const r = run({ efi: false });
+			expect(r.status).toBe(0);
+			expect(r.asked).toContain("fdisk");
+			expect(r.asked).toContain("nvme-cli");
+			expect(r.asked).not.toContain("efibootmgr");
+		});
+
+		test("what is there is not installed again", () => {
+			const r = run({
+				efi: true,
+				present: ["mkfs.ext4", "sfdisk", "nvme", "efibootmgr"],
+			});
+			expect(r.asked).toEqual(["exfatprogs", "dosfstools"]);
+			const all = run({
+				efi: true,
+				present: [
+					"mkfs.ext4",
+					"sfdisk",
+					"mkfs.exfat",
+					"mkfs.vfat",
+					"nvme",
+					"efibootmgr",
+				],
+			});
+			expect(all.asked).toEqual([]);
+		});
+
+		test("a package that cannot be installed is logged with its name and the stage goes on with the next", () => {
+			const r = run({ efi: true, failing: ["dosfstools"] });
+			expect(r.status).toBe(0);
+			expect(r.asked).toContain("nvme-cli");
+			expect(r.asked).toContain("efibootmgr");
+			expect(
+				r.logs.some((l) => /dosfstools could not be installed/.test(l)),
+			).toBe(true);
 		});
 	});
 

@@ -114,3 +114,26 @@ describe("HeaderBackupWatch", () => {
 		expect(HEADER_WATCH_INTERVAL_MS).toBe(600_000);
 	});
 });
+
+describe("HeaderBackupWatch on a host that is not encrypted (yet)", () => {
+	test("no item while the host is not encrypted, the item once it is", async () => {
+		const state = { on: false };
+		const watch = new HeaderBackupWatch({
+			enabled: () => state.on,
+			mount: async () => null,
+			copies: async () => 0,
+			pending: async () => false,
+			shareHasFiles: async () => true,
+			log: { warn: () => {} },
+		});
+		await watch.run();
+		expect(watch.attention()).toEqual([]);
+		state.on = true;
+		await watch.run();
+		expect(watch.attention().map((i) => i.id)).toEqual([
+			"state-lock-header-none",
+		]);
+		state.on = false;
+		expect(watch.attention()).toEqual([]);
+	});
+});
