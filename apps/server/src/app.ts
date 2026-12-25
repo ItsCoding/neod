@@ -101,6 +101,7 @@ import { keyFromSecrets } from "./assistant/runner.js";
 import { readAssistantSettings } from "./assistant/settings.js";
 import { createUsage } from "./assistant/usage.js";
 import { createAssistant } from "./assistant/wiring.js";
+import { signInEvents } from "./auth/attention.js";
 import { writeAudit } from "./auth/audit.js";
 import { rpIdOf } from "./auth/passkeys.js";
 import { RateLimiter } from "./auth/ratelimit.js";
@@ -3589,6 +3590,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							: undefined,
 				})
 			: undefined);
+	// last, so that what needs a repair stands above what only needs a look
+	attentionSources.push(() => signInEvents(deps.db, deps.clock()));
 	const services: AppServices = {
 		...deps.services,
 		access: accessService,
