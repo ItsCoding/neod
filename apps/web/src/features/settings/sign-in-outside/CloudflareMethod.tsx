@@ -159,7 +159,8 @@ function SetUpDialog({
 	);
 }
 
-function RemoveDialog({
+// Not a `ConfirmDialog`: its message is one paragraph, and this window lists applications and says why it cannot.
+function RemoveMethod({
 	held,
 	onClose,
 	done,
@@ -638,7 +639,7 @@ export function CloudflareMethod({
 				/>
 			) : null}
 			{asking === "remove" ? (
-				<RemoveDialog
+				<RemoveMethod
 					held={held}
 					onClose={close}
 					done={() => done("Removed from Cloudflare")}
