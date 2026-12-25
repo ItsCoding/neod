@@ -4,6 +4,7 @@ import { NeoError } from "@neo/shared/errors";
 import type { ClaudeReadOptions, ClaudeReadResult } from "../claude-read.js";
 import type { RemoteExit, RemoteProcess } from "../ports.js";
 import type { RunScriptOptions, RunScriptResult } from "../script.js";
+import { createMockServerApprovals } from "./claude-server-approvals.js";
 
 // The pretend saved servers answering neod's scripts for the "Claude Code" switch and the chat view: nothing runs, the
 // answers are made from what was "installed" and "typed" here. Told apart by words of the scripts themselves. Once the plugin is
@@ -51,6 +52,7 @@ export function createMockClaudeServers(
 	const installed = new Map<string, Installed>();
 	const chats = new Map<string, Chat>();
 	const asleep = new Map<string, number>();
+	const approvals = createMockServerApprovals();
 
 	const install = (address: string, stdin: string) => {
 		const files = new Map<string, string>();
@@ -226,6 +228,7 @@ export function createMockClaudeServers(
 		/** `runScript` with `savedServer`. */
 		script(address: string, run: RunScriptOptions): RunScriptResult {
 			awake(address);
+			approvals.script(address, run.script, run.args);
 			const stdout = answer(address, run);
 			for (const line of stdout.split("\n")) if (line) run.onLine?.(line);
 			return { code: 0, stdout, stderr: "" };
@@ -251,8 +254,9 @@ export function createMockClaudeServers(
 		},
 
 		/** One script "on" the server at `address`. The listener stays until its input ends or it is killed. */
-		spawn(address: string, script: string): RemoteProcess {
+		spawn(address: string, script: string, args?: string[]): RemoteProcess {
 			awake(address);
+			approvals.script(address, script, args);
 			const stdin = new PassThrough();
 			const stdout = new PassThrough();
 			let done: (exit: RemoteExit) => void = () => {};
@@ -260,9 +264,11 @@ export function createMockClaudeServers(
 				done = resolve;
 			});
 			let over = false;
+			let gone: (() => void) | undefined;
 			const finish = (code: number | null, out = "") => {
 				if (over) return;
 				over = true;
+				gone?.();
 				stdout.end(out);
 				done({ code, stderr: "" });
 			};
@@ -285,7 +291,10 @@ export function createMockClaudeServers(
 					return finish(0, status(address));
 				finish(0, answer(address, { script }));
 			});
-			if (listening) stdout.write("ready\n");
+			if (listening) {
+				stdout.write("ready\n");
+				gone = approvals.listener(address, (line) => stdout.write(`${line}\n`));
+			}
 			return { stdin, stdout, exited, kill: () => finish(null) };
 		},
 	};

@@ -90,7 +90,7 @@ export function ClaudeSection({ server }: { server: SshServerView }) {
 			<h3>Claude Code</h3>
 			<Switch
 				label="Claude Code"
-				desc={`Shows when Claude works, needs you or is finished, and sends a message to your devices. In the terminals neod has there, its conversations are shown as a chat you can write in. Installs neod's plugin for the user “${user}” on this server.`}
+				desc={`Shows when Claude works, needs you or is finished, and sends a message to your devices. In the terminals neod has there, its conversations are shown as a chat you can read and write in, and you can switch on answering its dialogs from neod. Installs neod's plugin for the user “${user}” on this server.`}
 				checked={state?.on ?? false}
 				disabled={!state || busy}
 				onChange={(event) =>
