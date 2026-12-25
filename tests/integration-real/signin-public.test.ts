@@ -136,6 +136,8 @@ describe.skipIf(skipRealHost)(
 		let host: GatewayHost;
 		const app = { id: "", secret: "" };
 		const device = createSoftAuthenticator();
+		/** When this file began, by the target's clock: its journal keeps what earlier files wrote. */
+		let since = "";
 		/** Everything that must be in no journal line. */
 		const secrets: string[] = [OWNER_EMAIL];
 
@@ -145,6 +147,7 @@ describe.skipIf(skipRealHost)(
 		};
 
 		beforeAll(async () => {
+			since = sh("date +%s").trim();
 			host = await installGatewayHost(remote, [
 				"home",
 				"docker",
@@ -413,7 +416,7 @@ echo "sockets: $(nsenter -t $pid -m -- find /run -type s | tr '\\n' ' ')"
 			// the sign-in of the case above put its values in the list
 			expect(secrets.length).toBeGreaterThan(3);
 			const journal = sh(
-				`journalctl --no-pager -o cat -u neo.service -u neo-caddy.service -u ${SERVICE} -u ${SOCKET}`,
+				`journalctl --no-pager -o cat --since @${since} -u neo.service -u neo-caddy.service -u ${SERVICE} -u ${SOCKET}`,
 			);
 			expect(journal.length).toBeGreaterThan(0);
 			for (const [index, value] of secrets.entries())
