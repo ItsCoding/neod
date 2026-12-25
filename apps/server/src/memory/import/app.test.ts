@@ -265,6 +265,22 @@ describe("an import", () => {
 		expect((await status()).state).toBe("ready");
 	});
 
+	test("into no project is refused while the web chats are blocked", async () => {
+		await importZip(two());
+		await app.confirm();
+		await app.run("memory.projects.block", {
+			project: await chatsProject(),
+			blocked: true,
+		});
+		const looked = await ready(two());
+		const refused = await app.session.mutate("memory.imports.start", {
+			id: looked.id,
+			project: null,
+		});
+		expect(refused.status).toBe(409);
+		expect((await status()).state).toBe("ready");
+	});
+
 	test("is exported with its chats, and its service is no computer there", async () => {
 		await importZip(two());
 		await app.confirm();

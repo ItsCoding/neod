@@ -480,12 +480,11 @@ export function createChatImports(deps: ChatImportDeps): ChatImports {
 				throw new NeoError("CONFLICT", "There is no upload ready to import");
 			if (!deps.open())
 				throw new NeoError("CONFLICT", "Neod takes nothing into Memory now");
-			if (project !== null) {
-				const found = projectRow(project);
-				if (!found) throw new NeoError("NOT_FOUND", "No such project");
-				if (found.blocked)
-					throw new NeoError("CONFLICT", "This project is blocked");
-			}
+			const target = project === null ? webChats() : projectRow(project);
+			if (project !== null && !target)
+				throw new NeoError("NOT_FOUND", "No such project");
+			if (target?.blocked)
+				throw new NeoError("CONFLICT", "This project is blocked");
 			clearTimeout(forgetting);
 			Object.assign(current, {
 				state: "importing",
