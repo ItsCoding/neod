@@ -206,7 +206,7 @@ export function createFactsApp(deps: FactsAppDeps) {
 				? "off"
 				: !model.keyed()
 					? "no-key"
-					: model.ready() === "limit"
+					: model.ready() === "limit" || now.overLimit
 						? "limit"
 						: now.failing
 							? "failing"

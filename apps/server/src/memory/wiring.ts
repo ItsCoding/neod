@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import {
@@ -759,5 +760,8 @@ export function wireMemory(
 	dir: string | undefined,
 	deps: Omit<MemoryDeps, "dir">,
 ): Memory | undefined {
-	return enabled && dir ? createMemory({ ...deps, dir }) : undefined;
+	if (enabled && dir) return createMemory({ ...deps, dir });
+	// switched off, nothing would delete the text that waits for drawing after its day: it goes at once
+	if (dir) rmSync(memoryDirs(dir).pending, { recursive: true, force: true });
+	return undefined;
 }

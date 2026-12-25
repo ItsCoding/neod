@@ -58,6 +58,8 @@ export interface DrawStatus {
 	/** "Only facts" sessions whose text went without facts. */
 	lost: number;
 	failing: boolean;
+	/** Something waits that no longer fits the month's limit. */
+	overLimit: boolean;
 	/** Since when calls fail; null while they do not. */
 	failingSince: number | null;
 	lastAt: number | null;
@@ -160,8 +162,9 @@ const answered = (answer: "yes" | "no") =>
 	sql`exists (select 1 from ${memoryAnswer} where ${memoryAnswer.projectId} = ${memorySession.projectId} and ${memoryAnswer.deviceId} = ${memorySession.deviceId} and ${memoryAnswer.answer} = ${answer})`;
 
 type Known = (KnownFact & { id: string })[];
-/** What the model made of a session's calls; `stop`: no call can be made now. */
-type Asked = { found: Accepted[] } | { failed: string } | { stop: true };
+/** What the model made of a session's calls; `stop`: no call can be made now; `dear`: not this session's. */
+type Asked =
+	{ found: Accepted[] } | { failed: string } | { stop: true } | { dear: true };
 
 export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	const { db, raw, facts, model, clock, pending, log } = deps;
@@ -173,6 +176,8 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 	let pausedUntil = 0;
 	let failingSince: number | null = null;
 	let lastAt: number | null = null;
+	/** Whether the last round left a session that did not fit what is left of the month. */
+	let overLimit = false;
 	/** One session at a time, a round or one asked for by the owner. */
 	let tail: Promise<unknown> = Promise.resolve();
 	const alone = <T>(task: () => Promise<T>): Promise<T> => {
@@ -225,7 +230,11 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	async function ask(calls: DrawCall[]): Promise<Asked> {
 		// all of them or none: a session that stops halfway would pay for its first call again
-		if (calls.length > 0 && !model.affords(calls)) return { stop: true };
+		// too dear for what is left: this session waits, a smaller one may still fit
+		if (calls.length > 0 && !model.affords(calls)) {
+			overLimit = true;
+			return { dear: true };
+		}
 		const found: Accepted[] = [];
 		for (const call of calls) {
 			const result = await model.draw(call, stop.signal);
@@ -364,6 +373,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const known = knownOf(s.projectId, s.deviceId);
 		const asked = await ask(callsOf(rows, known, !!s.interactive));
 		if ("stop" in asked) return false;
+		if ("dear" in asked) return true;
 		if ("failed" in asked) {
 			failed(s, asked.failed);
 			return true;
@@ -461,6 +471,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const known = knownOf(p.projectId, p.deviceId);
 		const asked = await ask(callsOf(rows, known, p.interactive));
 		if ("stop" in asked) return false;
+		if ("dear" in asked) return true;
 		if ("failed" in asked) {
 			failedPending(p, asked.failed);
 			return true;
@@ -533,6 +544,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		const known = knownOf(null);
 		const asked = await ask(callsOf(rows, known, true));
 		if ("stop" in asked) return false;
+		if ("dear" in asked) return true;
 		if ("failed" in asked) {
 			failedChat(c, asked.failed);
 			return true;
@@ -581,6 +593,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		model.ready() === "ready";
 
 	async function run() {
+		overLimit = false;
 		await expire();
 		// each session once a round, so that one that stays due cannot hold the round
 		const seen = new Set<string>();
@@ -590,6 +603,8 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			if (text) {
 				seen.add(text.id);
 				if (!(await drawPending(text))) return;
+				// a long round must not keep the others past their day
+				await expire();
 				continue;
 			}
 			const now = clock();
@@ -603,6 +618,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			if (next) {
 				seen.add(next.id);
 				if (!(await draw(next))) return;
+				await expire();
 				continue;
 			}
 			const chat = chats().find((c) => !seen.has(c.id) && dueChat(c, now));
@@ -709,6 +725,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				lost: pending?.lost() ?? 0,
 				failing: clock() < pausedUntil,
 				failingSince: clock() < pausedUntil ? failingSince : null,
+				overLimit,
 				lastAt,
 			};
 		},

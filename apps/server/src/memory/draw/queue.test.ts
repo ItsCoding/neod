@@ -61,6 +61,8 @@ function setup() {
 		ready: "ready" as ReturnType<DrawModel["ready"]>,
 		fail: null as DrawFail | null,
 		affords: true,
+		/** Rows that hold this cost more than is left of the month. */
+		dear: "zz-nothing",
 		answer: quoting,
 		gone: new Set<string>(),
 		open: true,
@@ -71,7 +73,9 @@ function setup() {
 	const model: DrawModel = {
 		ready: () => state.ready,
 		keyed: () => state.ready !== "no-key",
-		affords: () => state.affords,
+		affords: (calls) =>
+			state.affords &&
+			!calls.some((c) => c.rows.some((r) => r.text.includes(state.dear))),
 		async draw(call) {
 			calls.push(call);
 			await state.during();
@@ -279,6 +283,22 @@ describe("what is not drawn", () => {
 		s.state.affords = true;
 		await s.queue.tick();
 		expect(s.texts()).toHaveLength(1);
+	});
+
+	test("a session that no longer fits the limit does not hold up the others", async () => {
+		const s = setup();
+		s.state.dear = "costly";
+		await s.session("p1", [
+			said("u1", "We deploy with make release", NOW - 100),
+		]);
+		await s.session("p2", [said("u1", "A costly sentence to draw")]);
+		await s.quiet();
+		expect(s.texts()).toEqual(["We deploy with make release"]);
+		expect(s.queue.status()).toMatchObject({ waiting: 1, overLimit: true });
+		s.state.dear = "zz-nothing";
+		await s.queue.tick();
+		expect(s.texts()).toHaveLength(2);
+		expect(s.queue.status().overLimit).toBe(false);
 	});
 
 	test("a call that finds no key or no room counts no attempt", async () => {

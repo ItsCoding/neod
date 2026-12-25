@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { MemoryRow } from "@neo/shared";
@@ -12,6 +13,7 @@ import {
 	row,
 	type StorageHarness,
 } from "../test-support.js";
+import { wireMemory } from "../wiring.js";
 import { createPending, type Pending } from "./pending.js";
 
 // Made-up rows only.
@@ -49,6 +51,14 @@ const rows = () => h.db.select().from(memoryPending).all();
 const only = () => rows()[0]?.id as string;
 const texts = async (pending: Pending, id = only()) =>
 	(await pending.read(id)).map((r) => [r.number, r.text]);
+
+test("with Memory switched off no text stays waiting", () => {
+	const dir = join(h.dir, "memory-off");
+	mkdirSync(`${dir}-pending`, { recursive: true });
+	writeFileSync(join(`${dir}-pending`, "p1"), "rows that wait");
+	expect(wireMemory(false, dir, {} as never)).toBeUndefined();
+	expect(existsSync(`${dir}-pending`)).toBe(false);
+});
 
 describe("what waits for its facts", () => {
 	test("is a sealed file, 0600, and the row holds no text", async () => {
