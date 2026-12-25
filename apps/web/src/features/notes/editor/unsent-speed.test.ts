@@ -132,6 +132,36 @@ function slowly(
 	if (trial.store.pendingStructs || trial.store.pendingDs) return false;
 	const there = letters(trial);
 	const { structs, ds } = Y.decodeUpdate(update);
+	const named = (client: number, at: number) =>
+		(ds.clients.get(client) ?? []).some(
+			(d) => d.clock <= at && at < d.clock + d.len,
+		);
+	// A block the copy takes away with a letter in it that it does not name: somebody else wrote that.
+	for (const { insert } of root(doc).toDelta() as { insert: Y.XmlText }[]) {
+		const item = (insert as unknown as { _item: Struct })._item;
+		if (!named(item.id.client, item.id.clock)) continue;
+		const alone = new Set<string>();
+		for (const d of insert.toDelta() as { insert: string }[])
+			if (typeof d.insert !== "string") throw new Error("letters only");
+		let next = (
+			insert as unknown as {
+				_start:
+					| (Struct & {
+							deleted: boolean;
+							content: { str?: string };
+							right: never;
+					  })
+					| null;
+			}
+		)._start;
+		for (; next; next = next.right) {
+			if (next.deleted || next.content.str === undefined) continue;
+			for (let i = 0; i < next.length; i++)
+				if (!named(next.id.client, next.id.clock + i))
+					alone.add(`${next.id.client}:${next.id.clock + i}`);
+		}
+		if (alone.size > 0) return false;
+	}
 	for (const struct of structs as unknown as Struct[]) {
 		if (struct.content?.str === undefined) continue;
 		const { client, clock } = struct.id;

@@ -16,6 +16,8 @@ import * as Y from "yjs";
 
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
+/** The origin of what a kept copy puts into a document: not typed here. */
+export const KEPT = "kept-copy";
 /** How long a question may stay without any answer before the connection is taken to be dead, and made anew. */
 const ANSWER_MS = 8_000;
 /** The same for the question asked after waking up: it is asked because the connection is in doubt. */
@@ -607,7 +609,14 @@ export class NotesProvider implements UnifiedProvider {
 	#onDocUpdate = (update: Uint8Array, origin: unknown) => {
 		if (origin === this || !this.#answered) return;
 		this.#send(
-			this.#syncMessage((encoder) => syncProtocol.writeUpdate(encoder, update)),
+			this.#syncMessage((encoder) => {
+				// A kept copy goes as the exchange of a new connection does: what it takes away was removed some time ago,
+				// and the server keeps a version first.
+				if (origin === KEPT) {
+					encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep2);
+					encoding.writeVarUint8Array(encoder, update);
+				} else syncProtocol.writeUpdate(encoder, update);
+			}),
 		);
 	};
 

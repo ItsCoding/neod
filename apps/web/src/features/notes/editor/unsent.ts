@@ -14,6 +14,7 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import {
 	type Backoff,
+	KEPT,
 	NotesProvider,
 	notesSocketUrl,
 	type SocketLike,
@@ -28,8 +29,6 @@ const WRITE_GAP_MAX_MS = 2000;
 /** How long after the last change the server is asked what it holds. It ignores a second question within one second. */
 const ASK_MS = 1200;
 const ASK_MAX_MS = 30_000;
-/** The origin of what a kept copy puts into a document: not typed here. */
-const KEPT = "kept-copy";
 
 /** Where an entry's page belongs: the database loads the entry to send its text. */
 export type KeptFor = { databaseId: string; entryId: string };
@@ -439,6 +438,41 @@ const contains = (has: Vector, wanted: Iterable<[number, number]>) => {
 };
 
 /**
+ * Whether these deletions take away a line that holds something they do not name: somebody's text that the removing tab
+ * never saw would go with it. (The server asks the same of a socket's update, version-keeper.ts.)
+ */
+function takesUnseen(
+	doc: Y.Doc,
+	ds: ReturnType<typeof Y.decodeUpdate>["ds"],
+): boolean {
+	const named = ({ client }: Y.ID, clock: number) =>
+		ds.clients
+			.get(client)
+			?.some((r) => r.clock <= clock && clock < r.clock + r.len);
+	const holdsUnseen = (type: Y.AbstractType<unknown>): boolean => {
+		for (let item = type._start; item; item = item.right) {
+			if (item.deleted || !item.countable) continue;
+			const { id, length } = item;
+			if (!named(id, id.clock) || !named(id, id.clock + length - 1))
+				return true;
+			if (
+				item.content instanceof Y.ContentType &&
+				holdsUnseen(item.content.type)
+			)
+				return true;
+		}
+		return false;
+	};
+	const top = doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText);
+	for (let item = top._start; item; item = item.right) {
+		if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
+		if (named(item.id, item.id.clock) && holdsUnseen(item.content.type))
+			return true;
+	}
+	return false;
+}
+
+/**
  * Whether the copy can go into `doc` as it is: the server, or the document it is about to get, has what it builds on,
  * nothing of it would wait for data that is missing, and every letter of it that is new here would be in the page to read.
  */
@@ -461,6 +495,7 @@ export function fits(doc: Y.Doc, server: Vector, record: Stored): boolean {
 			for (const d of items)
 				there.push({ client, clock: d.clock, end: d.clock + d.len });
 		const spans = spansOf(there);
+		if (takesUnseen(doc, ds)) return false;
 		for (const struct of structs) {
 			const item = struct as unknown as Item;
 			if (item.content?.str === undefined) continue;
@@ -815,6 +850,8 @@ export function sendKept(noteId: string, options: SendOptions = {}): void {
 	senders.set(noteId, () => {
 		clearTimeout(start);
 		senders.delete(noteId);
+		// Nobody asks any more whether the server takes changes.
+		setNoChanges(noteId, false);
 		end();
 	});
 }

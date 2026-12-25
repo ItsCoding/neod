@@ -73,6 +73,10 @@ export class FakeNotesServer {
 	reachable = true;
 	/** As notes/sync.ts treats a client that may only view: its changes are dropped, the socket stays. */
 	viewOnly = false;
+	/** How long an answer takes to arrive: a slow line. */
+	latency = 0;
+	/** Changes are dropped without a word. */
+	swallow = false;
 	/** Close code for new connections instead of opening them (4401, 4404, ...). */
 	refuseWith: number | null = null;
 
@@ -173,6 +177,7 @@ export class FakeNotesServer {
 		if (type === MESSAGE_SYNC) {
 			const question =
 				decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep1;
+			if (this.swallow && !question) return;
 			if (this.viewOnly && !question) {
 				this.tellAccess(socket);
 				return;
@@ -189,7 +194,10 @@ export class FakeNotesServer {
 				return;
 			}
 			if (encoding.length(encoder) > 1) {
-				socket.deliver(encoding.toUint8Array(encoder));
+				const answer = encoding.toUint8Array(encoder);
+				if (this.latency > 0)
+					setTimeout(() => socket.deliver(answer), this.latency);
+				else socket.deliver(answer);
 			}
 			if (question && (this.viewOnly || socket.toldNo)) this.tellAccess(socket);
 		} else if (type === MESSAGE_AWARENESS) {
