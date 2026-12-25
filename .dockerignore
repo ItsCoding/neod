@@ -3,6 +3,7 @@
 .superpowers
 dist-release
 install/dev-target
+scripts/memory-bench
 .env
 .env.*
 **/.env
