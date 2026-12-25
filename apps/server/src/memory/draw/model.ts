@@ -68,7 +68,7 @@ const WATCH_MS = 1000;
 export interface DrawModelDeps {
 	apiKey(): string | undefined;
 	settings(): MemoryDrawSettings;
-	usage: Pick<Usage, "recordMemory" | "sourceMonthMicros">;
+	usage: Pick<Usage, "reserveMemory" | "sourceMonthMicros">;
 	/** For tests: the fake's `/v1` address. */
 	baseURL?: string;
 	fetch?: typeof fetch;
@@ -77,18 +77,31 @@ export interface DrawModelDeps {
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
-/** The most a call of so many characters can cost: a token is at least three characters, and the answer is full. */
+/** The most a call of so many characters can take: a token is at least three characters, and the answer is full. */
+const worstCase = (chars: number, output: number) => ({
+	inputTokens: Math.ceil(chars / 3),
+	outputTokens: output,
+	cacheWriteTokens: 0,
+	cacheReadTokens: 0,
+});
+
 export const worstCaseMicros = (
 	model: string,
 	chars: number,
 	output = MAX_OUTPUT,
-) =>
-	costMicros(model, {
-		inputTokens: Math.ceil(chars / 3),
-		outputTokens: output,
-		cacheWriteTokens: 0,
-		cacheReadTokens: 0,
-	});
+) => costMicros(model, worstCase(chars, output));
+
+/** No connection was made, so nothing of the request arrived anywhere. */
+const UNSENT = new Set([
+	"ECONNREFUSED",
+	"ENOTFOUND",
+	"EAI_AGAIN",
+	"ENETUNREACH",
+	"EHOSTUNREACH",
+	"UND_ERR_CONNECT_TIMEOUT",
+]);
+const neverSent = (error: unknown) =>
+	UNSENT.has((error as { cause?: { code?: string } }).cause?.code ?? "");
 
 /** The characters a call sends. */
 export const charsOf = (call: DrawCall) =>
@@ -136,22 +149,52 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		const { model } = deps.settings();
 		let tokens: CountedTokens | undefined;
 		let stop: unknown;
+		let past: "limit" | null = null;
 		const base = deps.fetch ?? fetch;
-		// read from the answer itself, so that an answer that cannot be used is paid for too
+		const chars = system.length + prompt.length;
+		/** Where this cannot be written, the worst case stays, which is the safe side. */
+		const note = (write: () => void) => {
+			try {
+				write();
+			} catch {
+				log?.("memory: the cost of a call could not be recorded");
+			}
+		};
+		// here every request passes, the retries too; the cost is read from the answer itself, so that an answer that cannot
+		// be used is paid for too
 		const metered: typeof fetch = async (input, init) => {
-			// here every request passes, the retries too
-			if (!may()) throw new Error("held");
-			const response = await base(input, init);
+			if (!may() || init?.signal?.aborted) throw new Error("held");
+			// a request before this one may still be counted at its worst
+			if (over(deps.settings(), chars, output_)) {
+				past = "limit";
+				throw new Error(past);
+			}
+			const paid = usage.reserveMemory(model, worstCase(chars, output_));
+			let response: Response;
+			try {
+				response = await base(input, init);
+			} catch (error) {
+				if (neverSent(error)) note(paid.drop);
+				throw error;
+			}
 			if (response.ok)
 				try {
 					const body = (await response.clone().json()) as {
 						stop_reason?: unknown;
+						usage?: unknown;
 					};
-					tokens = usageFromMessage(body);
 					stop = body.stop_reason;
+					if (body.usage) {
+						const counted = usageFromMessage(body);
+						tokens = counted;
+						note(() => paid.settle(counted));
+					}
 				} catch {
-					// not an answer of the API: the call below fails on it
+					// not an answer of the API: the call below fails on it, and the worst case stays
 				}
+			// what the API turns away is not billed; after its own error the request may have been worked on
+			else if (response.status < 500 || response.status === 529)
+				note(paid.drop);
 			return response;
 		};
 		const provider = createAnthropic({
@@ -188,14 +231,9 @@ export function createDrawModel(deps: DrawModelDeps): DrawModel {
 		} finally {
 			clearInterval(watch);
 		}
-		if (tokens)
-			try {
-				usage.recordMemory(model, tokens);
-			} catch {
-				log?.("memory: the cost of a call could not be recorded");
-			}
 		if (failed !== null && withdrawn.signal.aborted)
 			return { ok: false, code: "held" };
+		if (failed !== null && past) return { ok: false, code: past };
 		if (stop === "refusal") return { ok: false, code: "refused" };
 		if (stop === "max_tokens") return { ok: false, code: "cut" };
 		if (failed === null && typeof output === "object" && output !== null)

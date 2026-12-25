@@ -316,6 +316,9 @@ what a fact replaced, with the date.
   many and what they would roughly cost.
 - A monthly limit, 10 dollars unless you change it. At the limit nothing more is sent until the next month or until you raise
   it. The model is the one neod uses for the Assistant by default; you can choose another.
+- What the month has used is an estimate. Each call is counted at the most it can cost before it goes, and put right by its
+  answer. A call that breaks off, by the network, the time limit or a restart of neod, stays counted at that most, so the
+  number can stand above what Anthropic bills.
 - **"Only facts" folders:** their text waits on neod, sealed, only until the facts are drawn and is then deleted, after 24
   hours at the latest, drawn or not. It is in no search, no export and no backup. These facts keep no quoted sentence beside
   them; a fact marked **You said** is itself what you typed, and stays.

@@ -9,7 +9,12 @@ import { createUsage } from "../../assistant/usage.js";
 import { runMigrations } from "../../db/migrate.js";
 import { openDb } from "../../db/open.js";
 import { assistantUsage } from "../../db/schema.js";
-import { createDrawModel, type WriteRequest } from "./model.js";
+import {
+	charsOf,
+	createDrawModel,
+	type WriteRequest,
+	worstCaseMicros,
+} from "./model.js";
 import type { DrawCall } from "./types.js";
 
 // The model is a fake on 127.0.0.1; rows are made up.
@@ -375,6 +380,97 @@ describe("cost and failures", () => {
 			code: "api",
 		});
 		expect(s.rows()).toHaveLength(4);
+	});
+
+	/** What `call` can cost at the most. */
+	const worst = () => worstCaseMicros("claude-sonnet-5-5", charsOf(call), 8000);
+	const arrived = () => expect.poll(() => fake.requests().length).toBe(1);
+
+	test("is written down at its worst before the call goes, and put right by its answer", async () => {
+		const s = setup();
+		fake.script([answer()]);
+		const hold = fake.holdNext();
+		const out = s.model.draw(call);
+		await arrived();
+		expect(s.rows()).toMatchObject([{ source: "memory", costMicros: worst() }]);
+		hold.release();
+		await out;
+		expect(s.rows()).toMatchObject([{ costMicros: 3_000 }]);
+	});
+
+	test("a call that breaks off stays counted at its worst, over a restart too", async () => {
+		const s = setup();
+		const hold = fake.holdNext();
+		const stop = new AbortController();
+		const out = s.model.draw(call, stop.signal);
+		await arrived();
+		stop.abort();
+		await out;
+		hold.release();
+		expect(createUsage(s.db).sourceMonthMicros("memory")).toBe(worst());
+	});
+
+	test("calls that break off reach the limit like calls that answer", async () => {
+		// room for one call at its worst, not for two
+		const s = setup({ limitUsd: (worst() * 1.5) / 1_000_000 });
+		const hold = fake.holdNext();
+		const stop = new AbortController();
+		const out = s.model.draw(call, stop.signal);
+		await arrived();
+		stop.abort();
+		await out;
+		hold.release();
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: false,
+			code: "limit",
+		});
+		expect(fake.requests()).toHaveLength(1);
+	});
+
+	test("an answer that cannot be read stays counted at its worst", async () => {
+		const s = setup();
+		const garbled = createDrawModel({
+			apiKey: () => "test-key",
+			settings: () => s.state.settings,
+			usage: s.usage,
+			baseURL: `${fake.url}/v1`,
+			maxRetries: 0,
+			fetch: async () => new Response("<html>", { status: 200 }),
+		});
+		await garbled.draw(call, yes);
+		expect(s.rows()).toMatchObject([{ costMicros: worst() }]);
+	});
+
+	test.each([
+		[429, 0],
+		[529, 0],
+		// the server's own error: what was sent may have been worked on
+		[500, 1],
+	] as const)("an HTTP %d leaves %d rows", async (status, rows) => {
+		const s = setup();
+		fake.refuseNext(1, { status });
+		await s.model.draw(call);
+		expect(s.rows()).toHaveLength(rows);
+	});
+
+	test("a connection that was never made costs nothing", async () => {
+		const s = setup();
+		await fake.close();
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: false,
+			code: "api",
+		});
+		expect(s.rows()).toEqual([]);
+	});
+
+	test("nothing goes where its cost cannot be written down", async () => {
+		const s = setup();
+		s.db.$client.pragma("query_only = 1");
+		await expect(s.model.draw(call)).resolves.toEqual({
+			ok: false,
+			code: "api",
+		});
+		expect(fake.requests()).toEqual([]);
 	});
 
 	test("no log line holds a row or the answer", async () => {

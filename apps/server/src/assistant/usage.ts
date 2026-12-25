@@ -287,7 +287,19 @@ export interface UsageWarning {
 
 export type UsageSource = "chat" | "maintenance" | "memory" | "pages";
 
+/** A call written down before it went: counted at its worst until its answer says what it took. */
+export interface Reserved {
+	settle(usage: TokenUsage): void;
+	/** Nothing is billed for it. */
+	drop(): void;
+}
+
 export interface Usage {
+	/**
+	 * Stores the row of one of Memory's calls before it goes, at the most it can cost: a call that breaks off, also with
+	 * neod itself, stays counted. Throws where nothing can be written; the call then must not go.
+	 */
+	reserveMemory(model: string, worst: TokenUsage): Reserved;
 	/**
 	 * Stores one usage row for a model call and adds its cost to the chat's `cost_micros`, in one transaction. An unknown model
 	 * is refused and nothing is written. Returns the call's cost and the new chat and month totals.
@@ -373,10 +385,11 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 		usage: TokenUsage,
 		cost: number,
 		runId: string | null,
+		id: string = randomUUID(),
 	) => {
 		db.insert(assistantUsage)
 			.values({
-				id: randomUUID(),
+				id,
 				chatId: null,
 				runId,
 				model,
@@ -393,6 +406,29 @@ export function createUsage(db: Db, clock: () => number = Date.now): Usage {
 		return { costMicros: cost };
 	};
 	return {
+		reserveMemory(model, worst) {
+			const id = randomUUID();
+			alone("memory", model, worst, costMicros(model, worst), null, id);
+			const row = eq(assistantUsage.id, id);
+			return {
+				settle(usage) {
+					db.update(assistantUsage)
+						.set({
+							inputTokens: usage.inputTokens,
+							outputTokens: usage.outputTokens,
+							cacheWriteTokens:
+								usage.cacheWriteTokens + (usage.cacheWrite1hTokens ?? 0),
+							cacheReadTokens: usage.cacheReadTokens,
+							costMicros: costMicros(model, usage),
+						})
+						.where(row)
+						.run();
+				},
+				drop() {
+					db.delete(assistantUsage).where(row).run();
+				},
+			};
+		},
 		recordMaintenance(model, usage, webSearches, runId = null) {
 			const cost =
 				costMicros(model, usage) +

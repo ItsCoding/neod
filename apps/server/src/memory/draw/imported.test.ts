@@ -464,7 +464,7 @@ describe("in Memory as it is wired", () => {
 			draw: {
 				apiKey: () => "key",
 				usage: {
-					recordMemory: () => ({ costMicros: 0 }),
+					reserveMemory: () => ({ settle() {}, drop() {} }),
 					sourceMonthMicros: () => 0,
 				},
 				model: {

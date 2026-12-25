@@ -135,7 +135,7 @@ describe("in neod", () => {
 			draw: {
 				apiKey: () => "test-key",
 				usage: {
-					recordMemory: () => ({ costMicros: 0 }),
+					reserveMemory: () => ({ settle() {}, drop() {} }),
 					sourceMonthMicros: () => 0,
 				},
 				model: {

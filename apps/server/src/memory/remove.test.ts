@@ -532,7 +532,7 @@ describe("a deletion with the queue in that very session", () => {
 			draw: {
 				apiKey: () => "key",
 				usage: {
-					recordMemory: () => ({ costMicros: 0 }),
+					reserveMemory: () => ({ settle() {}, drop() {} }),
 					sourceMonthMicros: () => 0,
 				},
 				model: {

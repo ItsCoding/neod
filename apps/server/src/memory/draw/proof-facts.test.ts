@@ -69,7 +69,7 @@ function start() {
 		draw: {
 			apiKey: () => (state.key ? "test-key" : undefined),
 			usage: {
-				recordMemory: () => ({ costMicros: 0 }),
+				reserveMemory: () => ({ settle() {}, drop() {} }),
 				sourceMonthMicros: () => 0,
 			},
 			model,

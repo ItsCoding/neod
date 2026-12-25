@@ -187,7 +187,7 @@ export interface MemoryDeps {
 	 */
 	draw?: {
 		apiKey(): string | undefined;
-		usage: Pick<Usage, "recordMemory" | "sourceMonthMicros"> &
+		usage: Pick<Usage, "reserveMemory" | "sourceMonthMicros"> &
 			/** Without it no page is written: nothing is sent that cannot be counted. */
 			Partial<Pick<Usage, "recordPages">>;
 		baseURL?: string;
