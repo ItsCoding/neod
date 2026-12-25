@@ -96,6 +96,27 @@ test("a dialog of Claude on a saved server is answered from the chat", async ({
 
 	const card = page.getByRole("region", { name: "Permission for Bash" });
 	await expect(card).toContainText("npm run build", { timeout: 20_000 });
+	// with a card open in a low window, the column of the chat shrinks: nothing of it lies over what is below it
+	const below = async (text: string) => {
+		const chat = await page.locator(".cv-chat").boundingBox();
+		const line = await page.getByText(text).boundingBox();
+		return (
+			(line?.y ?? 0) +
+			(line?.height ?? 0) -
+			(chat?.y ?? 0) -
+			(chat?.height ?? 0)
+		);
+	};
+	await expect
+		.poll(() => below("Typing through the terminal"))
+		.toBeLessThanOrEqual(0.5);
+	if (test.info().project.name === "desktop") {
+		await page.setViewportSize({ width: 1440, height: 680 });
+		await expect
+			.poll(() => below("Typing through the terminal"))
+			.toBeLessThanOrEqual(0.5);
+		await page.setViewportSize({ width: 1440, height: 900 });
+	}
 	await card.getByRole("button", { name: "Allow" }).click();
 	// a command is confirmed in the chat's own dialog
 	await page.getByRole("button", { name: "Confirm", exact: true }).click();

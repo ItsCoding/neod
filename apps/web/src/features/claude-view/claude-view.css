@@ -331,7 +331,9 @@
 
 /* sending: the strip of sent messages and the composer */
 .cv-sends {
-	flex: none;
+	/* gives way before the box to write in does (a low window) */
+	flex: 0 100 auto;
+	min-height: 36px;
 	max-height: 34%;
 	overflow-y: auto;
 	margin: 0;
@@ -560,7 +562,9 @@
 	gap: 8px;
 }
 .cv-dock {
-	flex: none;
+	/* In a low window the cards scroll in what is left, so that nothing of the chat lies over what is below it. */
+	flex: 0 100 auto;
+	min-height: 72px;
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
@@ -756,7 +760,8 @@
 	position: sticky;
 	top: 0;
 	z-index: 2;
-	flex: none;
+	flex: 0 1 auto;
+	min-height: 34px;
 	max-height: 40vh;
 	overflow-y: auto;
 	background: var(--surface);
