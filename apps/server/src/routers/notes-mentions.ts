@@ -1,4 +1,4 @@
-import { NotesNamingInput, PAGE_TARGET } from "@neo/shared";
+import { type NotesNaming, NotesNamingInput, PAGE_TARGET } from "@neo/shared";
 import type { Context } from "../context.js";
 import type { NotesService } from "../notes/events.js";
 import { authedProcedure, router } from "../trpc.js";
@@ -12,13 +12,16 @@ export function notesMentionsRouter(notesOf: (ctx: Context) => NotesService) {
 	return router({
 		naming: authedProcedure
 			.input(NotesNamingInput)
-			.query(async ({ ctx, input }) => {
+			.query(async ({ ctx, input }): Promise<NotesNaming> => {
 				const { mentions } = notesOf(ctx);
 				const { kind, ref } = input;
-				if (kind !== PAGE_TARGET && hiddenKinds(ctx).has(kind)) return [];
-				// What was typed a moment ago is listed too.
-				await mentions?.flush();
-				return mentions?.naming(kind, ref) ?? [];
+				if (kind !== PAGE_TARGET && hiddenKinds(ctx).has(kind))
+					return { pages: [], reading: false };
+				// What was typed a moment ago is listed too; the first reading of all pages is not waited for.
+				const reading = mentions?.reading() ?? false;
+				const read = mentions?.flush();
+				if (!reading) await read;
+				return { pages: mentions?.naming(kind, ref) ?? [], reading };
 			}),
 	});
 }

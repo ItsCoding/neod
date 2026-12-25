@@ -588,8 +588,7 @@ export function Workspace({
 	const termRef = useRef<XtermHandle | null>(null);
 	const socketRef = useRef<TerminalSocket | null>(null);
 	const [size, setSize] = useState(FALLBACK_SIZE);
-	// A line from a note waits for a quiet prompt (FromNoteBar).
-	const lastOutputRef = useRef(0);
+	// A line from a note, offered below the terminal (FromNoteBar).
 	const fromNoteRef = useRef<FromNoteState | null>(null);
 	// Sticky Ctrl/Alt of the phone key bar; the next typed character takes them too.
 	const [mods, setMods] = useState(NO_MODIFIERS);
@@ -687,7 +686,6 @@ export function Workspace({
 	const io = useMemo(
 		() => ({
 			onData: (bytes: Uint8Array) => {
-				lastOutputRef.current = Date.now();
 				termRef.current?.write(bytes);
 			},
 			onReset: () => termRef.current?.reset(),
@@ -779,16 +777,13 @@ export function Workspace({
 		interactive,
 		mirror: socket.state === "live" && socket.role === "mirror",
 		ended: socket.state === "ended",
-		lastOutput: () => lastOutputRef.current,
-		program: async () =>
-			(await trpcClient.terminal.sessions.list.query()).find(
-				(s) => s.id === sessionId,
-			)?.paneCommand ?? null,
 		paste: (line) => {
 			// An armed Ctrl or Alt of the key bar must not take a character of it.
 			modsRef.current = NO_MODIFIERS;
 			setMods(NO_MODIFIERS);
 			termRef.current?.paste(line);
+		},
+		focus: () => {
 			if (!chatShownRef.current) termRef.current?.focus();
 		},
 	});

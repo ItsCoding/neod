@@ -24,6 +24,8 @@ export interface MentionIndex {
 	/** Follows the changes and reads what is not indexed yet. */
 	start(): void;
 	stop(): void;
+	/** True while the pages that were behind at the start are still being read. */
+	reading(): boolean;
 	/** Reads the changed pages now. */
 	flush(): Promise<void>;
 	/** The pages that name this and may be listed: not in the trash, also not through a folder, and not itself. */
@@ -44,6 +46,8 @@ export function createMentionIndex(options: {
 	let timer: NodeJS.Timeout | undefined;
 	let off: (() => void) | undefined;
 	let running: Promise<void> | undefined;
+	/** The pages that were behind at the start and are not read yet. */
+	const first = new Set<string>();
 
 	/** How far into a page's updates its text goes now. */
 	const seqOf = (id: string): number => {
@@ -79,6 +83,7 @@ export function createMentionIndex(options: {
 			} catch (error) {
 				onError?.("a page could not be indexed", error);
 			}
+			first.delete(id);
 			await new Promise<void>((resolve) => setImmediate(resolve));
 		}
 	}
@@ -154,7 +159,10 @@ export function createMentionIndex(options: {
 				soon();
 			});
 			try {
-				for (const id of stale()) dirty.add(id);
+				for (const id of stale()) {
+					dirty.add(id);
+					first.add(id);
+				}
 			} catch (error) {
 				onError?.("the pages could not be listed", error);
 			}
@@ -167,6 +175,7 @@ export function createMentionIndex(options: {
 			timer = undefined;
 		},
 		flush,
+		reading: () => first.size > 0,
 		naming(kind, ref) {
 			const nodes = new Map(tree.nodes().map((node) => [node.id, node]));
 			const live = (id: string) => nodes.get(id)?.trashedAt === null;

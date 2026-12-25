@@ -25,14 +25,14 @@ export function NotesAtThing({ kind, id }: { kind: ThingKind; id: string }) {
 		retry: false,
 		refetchInterval: useInFrontInterval(REFRESH_MS, key),
 	});
-	if (!data?.length) return null;
+	if (!data || (!data.pages.length && !data.reading)) return null;
 	return (
 		<Card
 			className="nt-at-thing"
 			subtitle={`Notes that mention this ${THING_INFO[kind].label.toLowerCase()}.`}
 			title="Notes"
 		>
-			{data.map((page) => (
+			{data.pages.map((page) => (
 				<button
 					className="menu-item"
 					key={page.id}
@@ -50,6 +50,9 @@ export function NotesAtThing({ kind, id }: { kind: ThingKind; id: string }) {
 					</span>
 				</button>
 			))}
+			{data.reading ? (
+				<p className="dim t12">The pages are still being read.</p>
+			) : null}
 		</Card>
 	);
 }

@@ -107,3 +107,35 @@ describe("what of a code block may stand at a prompt", () => {
 		expect(lines("x".repeat(TERMINAL_TEXT_MAX))).toHaveLength(1);
 	});
 });
+
+describe("what is shown is what is typed", () => {
+	it("keeps the space behind a backslash, so the line stays the same line", () => {
+		expect(lines("ls \\ ")).toEqual(["ls \\ "]);
+		expect(lines("ls \\ ")[0]).toBe(lines(lines("ls \\ ")[0] as string)[0]);
+		expect(lines("echo a\\\t")).toEqual(["echo a\\ "]);
+	});
+
+	it("gives only lines that read the same again", () => {
+		const alphabet = ["a", " ", "\\", "#", "\n", "\t", ";"];
+		let seed = 11;
+		const next = (n: number) => {
+			seed = (seed * 48271) % 2147483647;
+			return seed % n;
+		};
+		for (let round = 0; round < 5000; round++) {
+			const code = Array.from(
+				{ length: next(16) },
+				() => alphabet[next(alphabet.length)],
+			).join("");
+			const made = terminalLines(code);
+			if ("refused" in made) continue;
+			for (const line of made.lines)
+				expect(lines(line), JSON.stringify(code)).toEqual([line]);
+		}
+	});
+
+	it("refuses characters that look like nothing", () => {
+		for (const blank of ["\u3164", "\uffa0", "\u2800", "\u034f", "\u115f"])
+			expect("refused" in terminalLines(`echo ${blank}a`)).toBe(true);
+	});
+});

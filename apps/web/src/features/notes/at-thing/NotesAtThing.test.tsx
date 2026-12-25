@@ -22,15 +22,18 @@ function show(naming: () => Promise<unknown>) {
 }
 
 it("lists the pages that name the thing and opens them", async () => {
-	const { asked } = show(async () => [
-		{
-			id: "aaaaaaaaaaaa",
-			title: "Runbook",
-			folder: "Home",
-			snippet: "restart <photos>",
-			updatedAt: 1,
-		},
-	]);
+	const { asked } = show(async () => ({
+		reading: false,
+		pages: [
+			{
+				id: "aaaaaaaaaaaa",
+				title: "Runbook",
+				folder: "Home",
+				snippet: "restart <photos>",
+				updatedAt: 1,
+			},
+		],
+	}));
 	fireEvent.click(await screen.findByRole("button", { name: /Runbook/ }));
 	expect(go).toHaveBeenCalledWith("/notes/aaaaaaaaaaaa");
 	expect(screen.getByText("Home · “restart <photos>”")).toBeTruthy();
@@ -39,7 +42,7 @@ it("lists the pages that name the thing and opens them", async () => {
 });
 
 it.each([
-	["nothing names it", async () => []],
+	["nothing names it", async () => ({ pages: [], reading: false })],
 	["Notes are off or closed here", async () => Promise.reject(new Error("no"))],
 ])("is not there when %s", async (_why, naming) => {
 	const { asked, view } = show(naming);

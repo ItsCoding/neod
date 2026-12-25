@@ -1,5 +1,5 @@
-// A line a note asked to have put at a prompt, on its way to the terminal. It is kept in this window's memory only, for a
-// short while, and taken once. It is typed, never sent off: nothing here or in the Terminal presses Enter.
+// A line a note asked to have at a prompt, on its way to the terminal. It is kept in this window's memory only. neod types
+// it on the owner's click and never by itself: nothing here or in the Terminal presses Enter.
 import { terminalLines } from "@neo/shared";
 
 export type FromNote = {
@@ -7,18 +7,17 @@ export type FromNote = {
 	/** The title of the page, and its id for the way back (null: unknown). */
 	page: string;
 	noteId: string | null;
-	/** The owner chose a terminal of which neod cannot see what runs there. */
-	unseen?: boolean;
 };
 
-/** Programs that read a line at a prompt. Anything else may take single letters as commands of its own. */
-export const SHELLS = /^-?(a|ba|c|da|fi|k|mk|pdk|tc|z)?sh$/;
+/** A line older than this is no longer put: the page may say something else by now. */
+export const FROM_NOTE_MS = 10 * 60_000;
 
-/** A line older than this is no longer what the owner is waiting for. */
-export const FROM_NOTE_MS = 60_000;
-
-const waiting = new Map<string, FromNote & { at: number; claimed?: boolean }>();
+type Waiting = FromNote & { at: number; claimed?: boolean };
+const waiting = new Map<string, Waiting>();
 const listeners = new Set<() => void>();
+const tell = () => {
+	for (const listener of listeners) listener();
+};
 
 /** Exactly one line that types as it is: no break, no control character, nothing that is not seen. */
 export function isTypable(line: string): boolean {
@@ -26,10 +25,12 @@ export function isTypable(line: string): boolean {
 	return "lines" in read && read.lines.length === 1 && read.lines[0] === line;
 }
 
-export function putForTerminal(sessionId: string, from: FromNote): void {
-	if (!isTypable(from.line)) return;
+/** False when it is not a line that can be typed; the caller says so. */
+export function putForTerminal(sessionId: string, from: FromNote): boolean {
+	if (!isTypable(from.line)) return false;
 	waiting.set(sessionId, { ...from, at: Date.now() });
-	for (const listener of listeners) listener();
+	tell();
+	return true;
 }
 
 export function subscribeFromNote(listener: () => void): () => void {
@@ -38,29 +39,24 @@ export function subscribeFromNote(listener: () => void): () => void {
 }
 
 /** What waits for this session, without taking it. */
-export function waitingFor(sessionId: string): FromNote | null {
-	const found = waiting.get(sessionId);
-	if (!found) return null;
-	if (Date.now() - found.at <= FROM_NOTE_MS) return found;
-	waiting.delete(sessionId);
-	return null;
-}
+export const waitingFor = (sessionId: string): Waiting | null =>
+	waiting.get(sessionId) ?? null;
 
-export function takeFromNote(sessionId: string): FromNote | null {
+export function takeFromNote(sessionId: string): Waiting | null {
 	const found = waitingFor(sessionId);
-	waiting.delete(sessionId);
+	if (waiting.delete(sessionId)) tell();
 	return found;
 }
 
-/** A terminal of this window has seen what waits for it. */
+/** A terminal of this window shows what waits for it. */
 export function claimFromNote(sessionId: string): void {
 	const found = waiting.get(sessionId);
 	if (found) found.claimed = true;
 }
 
 /**
- * Takes away what no terminal of this window asked for (it opened in another window, or not at all), so that it is not
- * typed by surprise later. True when there was such a line.
+ * Takes away what no terminal of this window asked for (it opened in another window, or not at all). True when there was
+ * such a line.
  */
 export function dropUnclaimed(sessionId: string): boolean {
 	const found = waiting.get(sessionId);

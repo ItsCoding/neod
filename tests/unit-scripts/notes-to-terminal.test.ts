@@ -75,6 +75,7 @@ const HOSTILE = [
 	"touch ran\u0085",
 	"touch ran\u009b201~\n",
 	"touch ran\t\n",
+	"touch ran \\ ",
 	"touch ran;\n",
 	"touch ran &\n",
 	"cat <<EOF\ntouch ran\nEOF\n",

@@ -148,7 +148,7 @@ test("a page mention links both ways", async ({ page, server }) => {
 	await expect(editor(page)).toContainText("read");
 });
 
-test("a line of a code block stands at the prompt and is not run", async ({
+test("a line of a code block is typed by the button at the terminal only, and not run", async ({
 	page,
 	server,
 }) => {
@@ -167,17 +167,21 @@ test("a line of a code block stands at the prompt and is not run", async ({
 	]);
 	await page.getByRole("button", { name: "To terminal" }).click();
 	const asked = page.getByRole("dialog");
-	await expect(asked).toContainText(
-		"The command waits there. You press Enter.",
-	);
+	await expect(asked).toContainText("there you choose “Put it at the prompt”");
 	await asked
 		.getByRole("button", { name: /neo-host|This server|host/i })
 		.click();
 	await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
-	await expect(
-		page.getByRole("status").filter({ hasText: "neod did not run it" }),
-	).toContainText("Put here from “Handy commands”");
+	const bar = page.locator(".trm-from-note");
+	await expect(bar).toContainText("From “Handy commands”:");
+	await expect(bar.locator("code")).toHaveText("echo not-run-yet");
 	const rows = page.locator(".xterm-rows > div");
+	// the prompt is there, and nothing was typed into it
+	await expect(rows.filter({ hasText: /\S/ }).first()).toBeVisible();
+	await page.waitForTimeout(1500);
+	await expect(rows.filter({ hasText: "echo not-run-yet" })).toHaveCount(0);
+	await bar.getByRole("button", { name: "Put it at the prompt" }).click();
+	await expect(bar).toContainText("neod did not run it");
 	await expect(rows.filter({ hasText: "echo not-run-yet" })).toHaveCount(1);
 	// no line of its own: the command has not been run
 	await expect(rows.filter({ hasText: /^not-run-yet\s*$/ })).toHaveCount(0);
@@ -444,8 +448,23 @@ test("by keyboard alone: mention, open its card, the card block and To terminal"
 	).toBeVisible();
 	await page.keyboard.press("Tab");
 	await page.keyboard.press("Enter");
-	await expect(page.locator(".trm-from-note")).toContainText("Put here");
 	await expect(page).not.toHaveURL(url);
+	const bar = page.locator(".trm-from-note");
+	await expect(bar.getByRole("button", { name: /^Put it/ })).toBeVisible();
+	// the keyboard is in the terminal; it is led to the button by its own keys
+	await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+	await page.keyboard.press("Control+Shift+Enter");
+	await expect(bar.getByRole("button", { name: /^Put it/ })).toBeFocused();
+	const rows = page.locator(".xterm-rows > div");
+	const typed = rows.filter({ hasText: "echo keys" });
+	await page.keyboard.down("Enter");
+	await page.keyboard.down("Enter");
+	await expect(typed).toHaveCount(0);
+	await page.keyboard.up("Enter");
+	await expect(typed).toHaveCount(1);
+	await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+	// put once, and not run
+	await expect(rows.filter({ hasText: /^keys\s*$/ })).toHaveCount(0);
 });
 
 test("view only: everything can be read and opened, nothing changed", async ({

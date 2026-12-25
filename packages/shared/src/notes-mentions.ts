@@ -14,6 +14,8 @@ export type MentionKind = ThingKind | typeof PAGE_TARGET;
 export const CARD_KINDS = ["machine", "stack", "backup"] as const;
 
 const SNIPPET_MAX = 140;
+/** The most things and pages one page is listed under. */
+export const NAMED_MAX = 1000;
 /** Looking through a page stops after this many nodes. */
 const MAX_NODES = 200_000;
 
@@ -90,6 +92,16 @@ function lineText(nodes: readonly Node[]): string {
 /** What a page names, each thing or page once, in the order of the page. Never recurses: a page may be hostile. */
 export function namedIn(content: readonly unknown[]): NamedRef[] {
 	const found = new Map<string, NamedRef>();
+	/** Each line is read once, however much it names. */
+	const lines = new Map<readonly Node[], string>();
+	const snippetOf = (line: readonly Node[]) => {
+		let text = lines.get(line);
+		if (text === undefined) {
+			text = lineText(line);
+			lines.set(line, text);
+		}
+		return text;
+	};
 	if (!Array.isArray(content)) return [];
 	const stack: { node: Node; around: readonly Node[] }[] = [];
 	const push = (nodes: readonly Node[]) => {
@@ -97,7 +109,11 @@ export function namedIn(content: readonly unknown[]): NamedRef[] {
 			stack.push({ node: nodes[i] as Node, around: nodes });
 	};
 	push(content as Node[]);
-	for (let seen = 0; stack.length > 0 && seen < MAX_NODES; seen++) {
+	for (
+		let seen = 0;
+		stack.length > 0 && seen < MAX_NODES && found.size < NAMED_MAX;
+		seen++
+	) {
 		const { node, around } = stack.pop() as (typeof stack)[number];
 		const named = mentionRefOf(node);
 		if (named) {
@@ -105,7 +121,7 @@ export function namedIn(content: readonly unknown[]): NamedRef[] {
 			if (!found.has(key))
 				found.set(key, {
 					...named,
-					snippet: node.type === THING_CARD ? "" : lineText(around),
+					snippet: node.type === THING_CARD ? "" : snippetOf(around),
 				});
 			continue;
 		}
@@ -119,6 +135,12 @@ export const NotesNamingInput = z.strictObject({
 	ref: DbThingValue.shape.id,
 });
 export type NotesNamingInput = z.infer<typeof NotesNamingInput>;
+
+/** `reading`: neod has not yet read every page since its start, so there may be more. */
+export interface NotesNaming {
+	pages: NotesNamer[];
+	reading: boolean;
+}
 
 /** A page (or a database, by one of its rows) that names a thing or another page. */
 export interface NotesNamer {

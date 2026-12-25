@@ -9,6 +9,8 @@
 	font-size: 12px;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
+	direction: ltr;
+	unicode-bidi: bidi-override;
 }
 .nt-tt-one {
 	display: block;

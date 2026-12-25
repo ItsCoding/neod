@@ -9,7 +9,7 @@ export const TERMINAL_TEXT_MAX = 4000;
 /** Every control character but tab, line feed and carriage return, which are dealt with below. */
 const CONTROL = /[^\P{Cc}\t\n\r]/u;
 /** Characters that show as nothing or change the order of what is shown; the two joiners are part of emoji and scripts. */
-const HIDDEN = /[^\P{Cf}\u200c\u200d]/u;
+const HIDDEN = /[^\P{Cf}\u200c\u200d]|[\u034f\u115f\u1160\u2800\u3164\uffa0]/u;
 const BREAK = /\r\n|\r|\n|\u2028|\u2029/;
 
 export type TerminalLines = { lines: string[] } | { refused: string };
@@ -22,7 +22,10 @@ export function terminalLines(code: string): TerminalLines {
 	const lines: string[] = [];
 	let joined = "";
 	const end = () => {
-		const line = joined.trim();
+		let line = joined.trim();
+		// A space behind a backslash is part of the command: without it the backslash would ask for one more line.
+		if ((/\\*$/.exec(line)?.[0].length ?? 0) % 2 === 1 && /\s$/.test(joined))
+			line += " ";
 		joined = "";
 		if (line !== "" && !line.startsWith("#")) lines.push(line);
 	};

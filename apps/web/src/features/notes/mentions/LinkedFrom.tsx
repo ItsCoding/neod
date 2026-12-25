@@ -23,11 +23,11 @@ export function LinkedFrom({
 		queryFn: () => api.naming(input),
 		refetchInterval: useInFrontInterval(REFRESH_MS, key),
 	});
-	if (!data?.length) return null;
+	if (!data || (!data.pages.length && !data.reading)) return null;
 	return (
 		<nav aria-label="Linked from" className="nt-linked">
 			<span>Linked from</span>
-			{data.map((page) => (
+			{data.pages.map((page) => (
 				<Button
 					icon="file-text"
 					key={page.id}
@@ -38,6 +38,9 @@ export function LinkedFrom({
 					<span className="truncate">{page.title}</span>
 				</Button>
 			))}
+			{data.reading ? (
+				<span className="dim">The pages are still being read.</span>
+			) : null}
 		</nav>
 	);
 }

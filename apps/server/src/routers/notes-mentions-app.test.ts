@@ -109,12 +109,12 @@ describe("notes.mentions in the app", () => {
 		const away = () => sessionOn(db, "tailscale", T0).cookie;
 		await vi.waitFor(async () => {
 			const res = await naming(away());
-			expect(res.json().result.data).toMatchObject([
+			expect(res.json().result.data.pages).toMatchObject([
 				{ id: page, title: "Builds", snippet: "on build-vm" },
 			]);
 		});
 		set("view", "hidden");
-		expect((await naming(away())).json().result.data).toEqual([]);
+		expect((await naming(away())).json().result.data.pages).toEqual([]);
 		set("hidden", "full");
 		const closed = await naming(away());
 		expect(closed.statusCode).toBe(403);
