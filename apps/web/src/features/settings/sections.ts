@@ -6,6 +6,8 @@ export type SectionId =
 	| "device"
 	| "signin"
 	| "keys"
+	| "guests"
+	| "sign-in-outside"
 	| "names"
 	| "tailscale"
 	| "cloudflare"
@@ -35,8 +37,8 @@ export type SettingsSection = {
 	sub: string;
 	/** Search words of the command palette beside the name and the line: what the page, or its group, was called before. */
 	words?: string;
-	/** Shown only when this feature is on; a row without one is always there. */
-	feature?: FeatureId;
+	/** Shown only when this feature is on, or all of these; a row without one is always there. */
+	feature?: FeatureId | readonly FeatureId[];
 	/** The entry opens another app instead of a page of Settings; the app's name. */
 	opens?: "Backups" | "Disk";
 };
@@ -90,6 +92,25 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		icon: "key",
 		sub: "SSH keys, known hosts, API tokens",
 		words: "security & keys",
+	},
+	{
+		id: "guests",
+		label: "Guests",
+		href: "/settings/guests",
+		group: "account",
+		icon: "users",
+		sub: "People who can open your apps",
+		feature: "app-login",
+	},
+	{
+		id: "sign-in-outside",
+		label: "Sign-in from outside",
+		href: "/settings/sign-in-outside",
+		group: "account",
+		icon: "log-out",
+		sub: "Passkeys for Cloudflare and apps",
+		words: "openid oidc cloudflare provider",
+		feature: ["app-login", "app-login.provider", "gateway"],
 	},
 	{
 		id: "names",
@@ -223,7 +244,10 @@ export const LEGACY_ADDRESSES: readonly {
 const isVisible = (
 	section: SettingsSection,
 	features: readonly FeatureId[] | undefined,
-) => !section.feature || Boolean(features?.includes(section.feature));
+) =>
+	[section.feature ?? []]
+		.flat()
+		.every((needed) => Boolean(features?.includes(needed)));
 
 export function visibleSections(
 	features: readonly FeatureId[] | undefined,

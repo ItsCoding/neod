@@ -44,6 +44,9 @@ export const FeatureId = z.enum([
 	// Sign in to apps with neod: apps behind the gateway ask neod who is there, guests get accounts of their own (needs
 	// "gateway"). Off by default: the owner adds it to NEO_FEATURES.
 	"app-login",
+	// Sign in to apps from outside: neod as the identity provider on a public name of its own, for apps and Cloudflare Access
+	// (needs "app-login"). Off by default.
+	"app-login.provider",
 ]);
 
 export type FeatureId = z.infer<typeof FeatureId>;

@@ -841,6 +841,7 @@ describe("fromList", () => {
 			id: made.id,
 			viewId: schema.views[0]?.id,
 			rev: info.rev,
+			stamp: expect.any(String),
 		});
 		expect(await t.node(made.id)).toMatchObject({
 			parentId: folder.id,
@@ -869,7 +870,7 @@ describe("fromList", () => {
 		).not.toMatch(/office|secret|Errands/);
 	});
 
-	test("sent again makes no second one, also after a restart or a delete for good in it", async () => {
+	test("sent again makes no second one, also after a restart, unless something was deleted in it", async () => {
 		const t = await setup();
 		const sent = request();
 		const made = await t.dbs.fromList(sent);
@@ -879,8 +880,9 @@ describe("fromList", () => {
 		const entryId = first?.id as string;
 		await t.apply(made.id, { op: "entry.delete", entry: entryId, at: 0 });
 		await t.apply(made.id, { op: "entry.purge", entry: entryId });
-		expect(await t.dbs.fromList(sent)).toEqual(made);
-		expect(t.count("note_database")).toBe(1);
+		// changed since: it is somebody's by now, and the request gets one of its own
+		expect((await t.dbs.fromList(sent)).id).not.toBe(made.id);
+		expect(t.count("note_database")).toBe(2);
 	});
 
 	test("takes 1,000 items and no more, titles of 200 characters and no longer", async () => {

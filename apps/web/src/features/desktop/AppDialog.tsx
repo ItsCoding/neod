@@ -20,6 +20,10 @@ import {
 	Select,
 } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
+import { AddressBadges } from "@/features/app-access/AddressBadges";
+import { useAppLogin, useSignInList } from "@/features/app-access/queries";
+import { SignInDialog } from "@/features/app-access/SignInDialog";
+import { useWidening } from "@/features/app-access/widening";
 import {
 	ConfirmCancelledError,
 	useRetryAfterConfirm,
@@ -58,7 +62,7 @@ const defaultLabel = (stack: string) =>
  * (spec 9.5): the same call as the Publishing tab, with `auth: "neo"`, so the same guards apply as there.
  */
 function Candidates() {
-	const retry = useRetryAfterConfirm();
+	const widening = useWidening();
 	const toast = useToast();
 	const client = useQueryClient();
 	const [busy, setBusy] = useState<string | null>(null);
@@ -76,8 +80,9 @@ function Candidates() {
 		setBusy(key);
 		setError(null);
 		try {
-			await retry(() =>
+			await widening((extra) =>
 				trpcClient.stacks.publishing.addInternal.mutate({
+					...extra,
 					name: c.stack,
 					label: defaultLabel(c.stack),
 					service: c.service,
@@ -95,11 +100,8 @@ function Candidates() {
 				client.invalidateQueries({ queryKey: candidatesKey }),
 			]);
 		} catch (cause) {
-			setError(
-				cause instanceof ConfirmCancelledError
-					? "Confirm your password to make this service available."
-					: messageOf(cause),
-			);
+			// the owner's own cancel is no error
+			if (!(cause instanceof ConfirmCancelledError)) setError(messageOf(cause));
 		} finally {
 			setBusy(null);
 		}
@@ -161,6 +163,7 @@ export function AppDialog({
 	openIn?: OpenIn;
 }) {
 	const retry = useRetryAfterConfirm();
+	const widening = useWidening();
 	const client = useQueryClient();
 	const serviceFeatures = useServiceFeatures();
 	const [title, setTitle] = useState(app?.title ?? "");
@@ -196,6 +199,16 @@ export function AppDialog({
 	const [checking, setChecking] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+
+	// with sign-in for apps, who may open a saved route is set in its own dialog, not here
+	const appLogin = useAppLogin();
+	const signInRoute =
+		appLogin && app?.route ? app.route.routeId : (null as string | null);
+	const signInStored = useSignInList()?.addresses.find(
+		(a) => a.id === signInRoute,
+	);
+	const [signInOpen, setSignInOpen] = useState(false);
+	const shownAuth = signInStored?.auth ?? auth;
 
 	const trimmed = address.trim();
 	const cls = useMemo(
@@ -256,11 +269,8 @@ export function AppDialog({
 			setChecked({ url: trimmed, result: found });
 		} catch (cause) {
 			setChecked(null);
-			setError(
-				cause instanceof ConfirmCancelledError
-					? "Confirm your password to check this address."
-					: messageOf(cause),
-			);
+			// the owner's own cancel is no error
+			if (!(cause instanceof ConfirmCancelledError)) setError(messageOf(cause));
 		} finally {
 			setChecking(false);
 		}
@@ -270,24 +280,38 @@ export function AppDialog({
 		setSaving(true);
 		setError(null);
 		try {
-			const route = wantsRoute ? routeInput() : undefined;
-			const saved = await retry(() =>
-				app === null
+			const input = wantsRoute ? routeInput() : undefined;
+			const saved = await widening(async (extra) => {
+				// the sign-in may have been set in its own dialog since this one opened: an earlier choice is never sent back
+				const route =
+					input && signInRoute
+						? {
+								...input,
+								auth: (
+									await trpcClient.network.gateway.route.get.query({
+										id: signInRoute,
+									})
+								).auth,
+							}
+						: input;
+				return app === null
 					? trpcClient.desktop.apps.create.mutate({
+							...extra,
 							title: title.trim(),
 							url: trimmed,
 							icon: iconChoice(),
 							...(route ? { route } : {}),
 						})
 					: trpcClient.desktop.apps.update.mutate({
+							...extra,
 							id: app.id,
 							title: title.trim(),
 							icon: iconChoice(),
 							...(trimmed !== app.url ? { url: trimmed } : {}),
 							// an object sets or changes the route; null stops routing a routed app; nothing leaves it
 							...(route ? { route } : app.route ? { route: null } : {}),
-						}),
-			);
+						});
+			});
 			await Promise.all([
 				client.invalidateQueries({ queryKey: customAppsKey }),
 				client.invalidateQueries({ queryKey: servicesKey }),
@@ -295,11 +319,8 @@ export function AppDialog({
 			onSaved(saved, pin, wantsRoute ? openIn : "window");
 			onClose();
 		} catch (cause) {
-			setError(
-				cause instanceof ConfirmCancelledError
-					? "Confirm your password to route this address through neod."
-					: messageOf(cause),
-			);
+			// the owner's own cancel is no error
+			if (!(cause instanceof ConfirmCancelledError)) setError(messageOf(cause));
 		} finally {
 			setSaving(false);
 		}
@@ -429,35 +450,55 @@ export function AppDialog({
 									/>
 								</Field>
 								<OpenInField value={openIn} onChange={setOpenIn} />
-								<Field
-									label="Who may open it"
-									htmlFor="ap-auth"
-									help={
-										signIn
-											? "Visitors sign in with neod. This is not changed here."
-											: "“Only through the neod desktop” makes the gateway ask neod about every request. The device stays reachable at its own address on your network either way."
-									}
-								>
-									<Select
-										id="ap-auth"
-										value={auth}
-										disabled={signIn}
-										options={[
-											...(signIn
-												? [{ value: "login", label: "Sign in with neod" }]
-												: []),
-											{ value: "neo", label: "Only through the neod desktop" },
-											{
-												value: "none",
-												label: "Anyone who can reach the address",
-											},
-										]}
-										onChange={(event) =>
-											setAuth(event.target.value === "none" ? "none" : "neo")
+								{signInRoute ? (
+									<div className="field">
+										<span className="label">Who may open it</span>
+										<AddressBadges routeId={signInRoute} />
+										<div>
+											<Button size="sm" onClick={() => setSignInOpen(true)}>
+												Sign-in settings
+											</Button>
+										</div>
+										<SignInDialog
+											routeId={signInRoute}
+											open={signInOpen}
+											onOpenChange={setSignInOpen}
+										/>
+									</div>
+								) : (
+									<Field
+										label="Who may open it"
+										htmlFor="ap-auth"
+										help={
+											signIn
+												? "Visitors sign in with neod. This is not changed here."
+												: "“Only through the neod desktop” makes the gateway ask neod about every request. The device stays reachable at its own address on your network either way."
 										}
-									/>
-								</Field>
-								{auth === "none" ? (
+									>
+										<Select
+											id="ap-auth"
+											value={auth}
+											disabled={signIn}
+											options={[
+												...(signIn
+													? [{ value: "login", label: "Sign in with neod" }]
+													: []),
+												{
+													value: "neo",
+													label: "Only through the neod desktop",
+												},
+												{
+													value: "none",
+													label: "Anyone who can reach the address",
+												},
+											]}
+											onChange={(event) =>
+												setAuth(event.target.value === "none" ? "none" : "neo")
+											}
+										/>
+									</Field>
+								)}
+								{shownAuth === "none" ? (
 									<Field label="From which networks" htmlFor="ap-access">
 										<Select
 											id="ap-access"

@@ -650,3 +650,12 @@ describe("choosing what a board groups by", () => {
 		expect(screen.queryByRole("region", { name: "Done" })).toBeNull();
 	});
 });
+
+describe("ticking on a board", () => {
+	it("says when that was the last one", async () => {
+		await mount();
+		api.repeats = [{ entryId: "x", next: null, why: "until" }];
+		await moveTo("Paint", "Done");
+		await screen.findByText("That was the last one.");
+	});
+});

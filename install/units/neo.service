@@ -49,7 +49,8 @@ PrivateTmp=yes
 # inside neo's namespace. This is no guarantee, and none at all against a compromised neo, which can ask the helper to remount
 # a share. Closing that gap (InaccessiblePaths=/mnt/neo, or an AppArmor deny rule) would cost neo its own reads of /mnt/neo
 # and is an open owner decision.
-ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop
+# /run/neo-signin is the public sign-in's: api.sock, which neo makes and neo-signin-public talks to (install/tmpfiles/neo-signin.conf).
+ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop -/run/neo-signin
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

@@ -9,7 +9,11 @@ import {
 	type DbSchema,
 	DbThingValue,
 	dayOfInstant,
+	dbDone,
+	dbDueColumn,
+	dbReminderColumn,
 	instantOf,
+	isDone,
 	type NoteNode,
 	noteFileUrl,
 	sameJson,
@@ -45,6 +49,7 @@ import {
 import { MiniMonth } from "./MiniMonth";
 import { plainError } from "./plain-error";
 import { NotSaved, Refused } from "./Refused";
+import { ReminderEditor } from "./ReminderEditor";
 import { useSayUnsaved } from "./say-unsaved";
 import { ThingPicker } from "./ThingPicker";
 import { checkTyped } from "./typed";
@@ -90,6 +95,11 @@ export type EditorProps = {
 	notify(message: string): void;
 	/** The value now, for a save that ends later. */
 	current(): unknown;
+	/** The page goes elsewhere: the popup and the panel under it close first. */
+	away(): void;
+	/** Makes a column the one neod reminds and repeats by. */
+	take(column: string): void;
+	now(): number;
 	/** For what a column says about others: a status follows thing columns. */
 	schema: DbSchema;
 };
@@ -1012,6 +1022,25 @@ function StatusCard({ entry, column, schema }: EditorProps) {
 	);
 }
 
+/** The reminder column's editor, with what the entry's other cells say about it. */
+function ReminderCell(props: EditorProps) {
+	const { entry, column, schema } = props;
+	const due = dbDueColumn(schema);
+	const done = dbDone(schema);
+	return (
+		<div className="db-edit">
+			<ReminderEditor
+				{...props}
+				done={done.ok && isDone(done, entry)}
+				due={due ? asDate(entry.values[due.id]) : null}
+				ruling={dbReminderColumn(schema)?.id === column.id}
+				take={() => props.take(column.id)}
+				value={rawCell(entry, column)}
+			/>
+		</div>
+	);
+}
+
 export function CellEditor(props: EditorProps) {
 	switch (props.column.type) {
 		case "thing": {
@@ -1033,6 +1062,8 @@ export function CellEditor(props: EditorProps) {
 			return <DateEditor {...props} />;
 		case "file":
 			return <FileEditor {...props} />;
+		case "reminder":
+			return <ReminderCell {...props} />;
 		case "page":
 			return <PageEditor {...props} />;
 		default:

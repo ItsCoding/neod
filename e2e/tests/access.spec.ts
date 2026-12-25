@@ -71,7 +71,7 @@ async function signInAway(
 		.fill(totpCode(secret, Date.now() + 30_000));
 	await away.getByRole("button", { name: "Sign in" }).click();
 	await expect(
-		away.getByText("Run sudo neo device approve on the host."),
+		away.getByText("Run this command on the host, with the code of this page."),
 	).toBeVisible();
 	await approveNewDevice(server);
 	await expect(away).toHaveURL(/\/home$/);

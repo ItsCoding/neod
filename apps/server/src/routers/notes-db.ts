@@ -6,6 +6,7 @@ import {
 	NotesDbByPageInput,
 	NotesDbCreateInput,
 	NotesDbDeletedInput,
+	NotesDbDiscardListInput,
 	NotesDbEntriesInput,
 	NotesDbEntryInput,
 	type NotesDbEvent,
@@ -15,6 +16,7 @@ import {
 	NotesDbPlanTypeInput,
 	NotesDbQuickAddInput,
 	NotesDbRangeInput,
+	NotesDbReminderTimeInput,
 	NotesDbRestoreVersionInput,
 	NotesDbTickInput,
 	NotesDbTodosInput,
@@ -52,6 +54,11 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 		const notes = of(ctx);
 		await notes.databases.warm(id);
 		return notes;
+	};
+	const reminders = (ctx: Context) => {
+		const found = notesOf(ctx).reminders;
+		if (!found) throw new NeoError("UNAVAILABLE", "Reminders are not set up");
+		return found;
 	};
 	const device = (ctx: Context) =>
 		(ctx.session as { deviceId: string }).deviceId;
@@ -160,6 +167,16 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 			.input(NotesDbTodosInput)
 			.query(({ ctx, input }) => of(ctx).databases.todos(input)),
 
+		reminders: authedProcedure.query(({ ctx }) => reminders(ctx).status()),
+
+		setReminderTime: authedProcedure
+			.input(NotesDbReminderTimeInput)
+			.mutation(({ ctx, input }) => {
+				const status = reminders(ctx).setDayTime(input.time);
+				audit(ctx, "reminderTime", "notes");
+				return status;
+			}),
+
 		// A word, without a value: the to-dos may be others now. Also once at the start, for what a device missed.
 		todosChanged: authedProcedure.subscription(async function* ({
 			ctx,
@@ -251,6 +268,18 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 				for (const action of done.audit) audit(ctx, action, done.answer.id);
 				if (done.made.length > 0) events.emit({ kind: "tree", ids: done.made });
 				return done.answer;
+			}),
+
+		discardList: authedProcedure
+			.input(NotesDbDiscardListInput)
+			.mutation(({ ctx, input }) => {
+				const { databases, events } = of(ctx);
+				const ids = databases.discardList(input);
+				if (ids.length > 0) {
+					audit(ctx, "trash", input.id);
+					events.emit({ kind: "trashed", ids });
+				}
+				return { trashed: ids.length > 0 };
 			}),
 
 		// A value of a cell: no audit line, as for any other.

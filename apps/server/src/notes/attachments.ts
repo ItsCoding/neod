@@ -1,13 +1,16 @@
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import { constants } from "node:fs";
 import {
+	copyFile,
 	type FileHandle,
+	link,
 	lstat,
 	open,
 	readdir,
 	rename,
 	unlink,
 } from "node:fs/promises";
+import { extname } from "node:path";
 import type { Readable } from "node:stream";
 import { NOTES_FILE_LIMITS, type NoteFileInfo, noteFileUrl } from "@neo/shared";
 import { eq, sql } from "drizzle-orm";
@@ -91,12 +94,33 @@ export interface OpenedFile {
 	stream: Readable;
 }
 
+export interface FileCopies {
+	/** The id of the copy, by the place of the file in what was asked for; none for one that is not there any more. */
+	ids: (string | undefined)[];
+	/** The name of each file that neod knows, by the same place. */
+	names: (string | undefined)[];
+	insert(at: number, noteId: string): void;
+	discard(): Promise<void>;
+	/**
+	 * Ends the copying, after `insert` or `discard`: until then it counts as a running upload, so that the daily look for
+	 * files without a row leaves the copies alone.
+	 */
+	release(): void;
+}
+
 export interface Attachments {
 	store(input: StoreInput): Promise<NoteFileInfo>;
 	open(fileId: string): Promise<OpenedFile>;
 	lookup(
 		fileId: string,
 	): { name: string; storedName: string; mime: string } | null;
+	/**
+	 * A second copy of each of these files, for another note to own: what is done with the first note's files (also by an
+	 * older neod) then does not reach them. The bytes are there when this returns, the rows are not: `insert` writes one
+	 * inside the caller's transaction, `discard` removes the bytes again when nothing came of it. A name that is no file
+	 * is left out.
+	 */
+	prepareCopies(fileIds: string[]): Promise<FileCopies>;
 	/** Deletes the files and rows of a note (call before deleting the note forever); returns how many. */
 	purgeNote(noteId: string): Promise<number>;
 	/** Bytes of the attachments of notes that exist. */
@@ -540,6 +564,20 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 		}
 	}
 
+	/** Whether only this file is gone: the folder of the files still answers. */
+	async function isGone(root: string, path: string, error: unknown) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+		const there = (at: string) =>
+			io(() => lstat(at)).then(
+				() => true,
+				(e: NodeJS.ErrnoException) => {
+					if (e.code === "ENOENT") return false;
+					throw e;
+				},
+			);
+		return (await there(joinInside(root, FILES_DIR))) && !(await there(path));
+	}
+
 	/** At most `maxConcurrent` uploads run at the same time: each one holds a temporary file on the storage. */
 	async function store(input: StoreInput): Promise<NoteFileInfo> {
 		if (active >= maxConcurrent)
@@ -625,6 +663,80 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			return row
 				? { name: row.name, storedName: row.storedName, mime: row.mime }
 				: null;
+		},
+		async prepareCopies(fileIds) {
+			// Read before the upload is counted: a failure here has nothing to take back.
+			const rows = fileIds.map(rowOf);
+			active++;
+			let released = false;
+			const release = () => {
+				if (!released) active--;
+				released = true;
+			};
+			const made: string[] = [];
+			const discard = async (root: string) => {
+				for (const name of made)
+					await io(() => unlink(joinInside(root, FILES_DIR, name))).catch(
+						() => {},
+					);
+			};
+			const copies = rows.map((row) =>
+				row
+					? {
+							...row,
+							id: newId(),
+							storedName: `${randomBytes(16).toString("hex")}${extname(row.storedName)}`,
+							from: row.storedName,
+						}
+					: undefined,
+			);
+			let root = "";
+			if (copies.some(Boolean)) {
+				root = (
+					await usableRoot().catch((error) => {
+						release();
+						throw error;
+					})
+				).root;
+				try {
+					for (const [at, copy] of copies.entries()) {
+						if (!copy) continue;
+						const from = joinInside(root, FILES_DIR, copy.from);
+						const to = joinInside(root, FILES_DIR, copy.storedName);
+						try {
+							// a second name for the same bytes where the storage can do that: it takes no room and no time
+							await io(() => link(from, to)).catch((error) => {
+								if (error instanceof DeadlineError) throw error;
+								return io(() => copyFile(from, to, constants.COPYFILE_EXCL));
+							});
+						} catch (error) {
+							if (!(await isGone(root, from, error))) throw error;
+							copies[at] = undefined;
+							continue;
+						}
+						made.push(copy.storedName);
+					}
+				} catch (error) {
+					await discard(root);
+					release();
+					return mapFsError(error);
+				}
+			}
+			return {
+				ids: copies.map((copy) => copy?.id),
+				names: rows.map((row) => row?.name),
+				insert(at, noteId) {
+					const copy = copies[at];
+					if (!copy) return;
+					const { from: _, ...row } = copy;
+					deps.db
+						.insert(noteFile)
+						.values({ ...row, noteId, createdAt: deps.clock() })
+						.run();
+				},
+				discard: () => discard(root),
+				release,
+			};
 		},
 		async purgeNote(noteId) {
 			const rows = deps.db

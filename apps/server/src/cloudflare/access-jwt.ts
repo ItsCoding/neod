@@ -17,7 +17,11 @@ export type JwtErrorCode =
 	| "wrong_audience"
 	| "wrong_issuer"
 	| "expired"
-	| "bad_algorithm";
+	| "bad_algorithm"
+	/** The team's keys could not be fetched and none that are young enough are kept. */
+	| "keys_unreachable"
+	/** A valid pass of another kind than the one asked for. */
+	| "wrong_type";
 
 export class JwtError extends Error {
 	constructor(
@@ -30,9 +34,13 @@ export class JwtError extends Error {
 }
 
 export interface AccessIdentity {
+	/** Empty for a service token, which stands for no person. */
 	subject: string;
+	/** Empty when the pass names no e-mail address. */
 	email: string;
 	expiresAt: number;
+	/** The claim `type` (`app` for a pass of an application); empty when there is none. */
+	type: string;
 }
 
 export interface JwtVerifier {
@@ -63,13 +71,29 @@ export interface JwtVerifierOptions {
 export function createJwtVerifier(options: JwtVerifierOptions): JwtVerifier {
 	const issuer = `https://${options.teamDomain}`;
 	const certs = new URL(options.certsUrl ?? accessCertsUrl(options.teamDomain));
-	const keySet =
+	const keys =
 		options.keySet ??
 		createRemoteJWKSet(certs, {
 			cooldownDuration: options.cooldownMs ?? 10_000,
 			cacheMaxAge: options.cacheMaxAgeMs ?? 600_000,
 			timeoutDuration: 5_000,
 		});
+	// jose reports a failed fetch in several ways; "the set has no such key" is the one answer that is not a failed fetch
+	const keySet: JWTVerifyGetKey = async (header, token) => {
+		try {
+			return await keys(header, token);
+		} catch (error) {
+			if (
+				error instanceof errors.JWKSNoMatchingKey ||
+				error instanceof errors.JWKSMultipleMatchingKeys
+			)
+				throw error;
+			throw new JwtError(
+				"keys_unreachable",
+				"the team's keys could not be fetched",
+			);
+		}
+	};
 
 	return {
 		async verify(token, expectedAudience) {
@@ -88,13 +112,16 @@ export function createJwtVerifier(options: JwtVerifierOptions): JwtVerifier {
 					requiredClaims: ["exp"],
 					clockTolerance: 60,
 				});
-				const subject = payload.sub;
-				if (!subject) throw new JwtError("malformed", "token has no subject");
+				const subject = payload.sub ?? "";
+				// only a service token stands for nobody: it names itself instead
+				if (!subject && typeof payload.common_name !== "string")
+					throw new JwtError("malformed", "token has no subject");
 				const email = typeof payload.email === "string" ? payload.email : "";
 				return {
 					subject,
 					email,
 					expiresAt: (payload.exp as number) * 1000,
+					type: typeof payload.type === "string" ? payload.type : "",
 				};
 			} catch (error) {
 				throw toJwtError(error);

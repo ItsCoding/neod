@@ -61,6 +61,14 @@ async function open() {
 				).flushLocalChanges();
 			});
 		},
+		erase() {
+			act(() => {
+				editor.tf.delete({ at: editor.api.end([0]), reverse: true });
+				(
+					editor as unknown as { flushLocalChanges(): void }
+				).flushLocalChanges();
+			});
+		},
 		editable: () =>
 			document
 				.querySelector("[data-slate-editor]")
@@ -138,6 +146,26 @@ describe("a connection that is dead and not closed", () => {
 		expect(page.server.sockets).not.toContain(socket);
 	});
 
+	it("is waited for ever longer on a line that is only very slow", async () => {
+		const page = await open();
+		page.server.latency = 20_000;
+		page.type(" typed");
+		await wait(180_000);
+		const socket = page.server.sockets[0];
+		expect(page.states.at(-1)).toBe("synced");
+		expect(unsentRecords(NOTE)).toEqual([]);
+		await wait(120_000);
+		expect(page.server.sockets).toEqual([socket]);
+		// and once it has confirmed, a dead one is given up as soon as before
+		page.server.latency = 0;
+		page.type(" more");
+		await wait(5_000);
+		page.server.silence();
+		page.type("!");
+		await wait(15_000);
+		expect(page.server.sockets).not.toContain(socket);
+	});
+
 	it("is tried at once when the computer wakes up, with nothing typed", async () => {
 		const page = await open();
 		page.server.silence();
@@ -148,6 +176,27 @@ describe("a connection that is dead and not closed", () => {
 		await wait(5_000);
 		expect(page.server.sockets).not.toContain(dead);
 		expect(page.states.at(-1)).toBe("synced");
+	});
+});
+
+describe("a deletion alone", () => {
+	it('that the server does not take says "not confirmed" too', async () => {
+		const page = await open();
+		page.server.swallow = true;
+		page.erase();
+		await wait(6_000);
+		expect(page.states.at(-1)).toBe("unconfirmed");
+		expect(page.onServer()).toBe("first");
+	});
+
+	it("that it takes is confirmed", async () => {
+		const page = await open();
+		page.states.length = 0;
+		page.erase();
+		await wait(20_000);
+		expect(page.states.filter((s) => s !== "synced")).toEqual([]);
+		expect(page.onServer()).toBe("firs");
+		expect(unsentRecords(NOTE)).toEqual([]);
 	});
 });
 

@@ -356,6 +356,20 @@ describe("the changes of an entry", () => {
 			.getAllByRole("listitem")
 			.map((li) => li.textContent);
 
+	it("say a reminder in words", async () => {
+		await mount({}, (fake) => {
+			fake.remote([
+				{
+					op: "column.add",
+					column: { id: "remindaaaaaa", name: "Reminder", type: "reminder" },
+				},
+			]);
+			fake.remote([set("remindaaaaaa", { remind: { before: 10 } })]);
+		});
+		const panel = await changes();
+		expect(rows(panel)[0]).toContain("Reminder: empty → 10 minutes before");
+	});
+
 	it("say what was changed from what to what, by which device", async () => {
 		await mount({}, (fake) => {
 			fake.remote([set(AREA, "cellaraaaaaa")]);

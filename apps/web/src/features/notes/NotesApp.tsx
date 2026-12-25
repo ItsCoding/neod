@@ -85,6 +85,8 @@ type Dialogs =
 	| null;
 
 export type NotesAppProps = {
+	/** An entry of the open database, named by the address: it opens in the panel. */
+	entry?: string;
 	/** The open page when the host owns that (a deep link `/notes/<id>`); leave out to let the app remember it. */
 	noteId?: string | null;
 	/** Told when the person opens or closes a page. */
@@ -118,6 +120,7 @@ export function NotesApp({ api, ...props }: NotesAppProps) {
 
 function NotesShell({
 	noteId,
+	entry,
 	onOpenNote,
 	createSocket,
 	now,
@@ -197,9 +200,10 @@ function NotesShell({
 		[onOpenNote, queryClient],
 	);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: an entry named by the address shows the page too
 	useEffect(() => {
 		if (noteId) setPane("note");
-	}, [noteId]);
+	}, [noteId, entry]);
 
 	useEffect(() => {
 		if (noteId !== madeHere) madeHere = null;
@@ -321,8 +325,16 @@ function NotesShell({
 	);
 
 	const notify = useCallback(
-		(message: string, kind: "error" | "info" | "success") =>
-			toast(message, { kind }),
+		(
+			message: string,
+			kind: "error" | "info" | "success",
+			action?: { label: string; onClick: () => void },
+		) =>
+			toast(message, {
+				kind,
+				// long enough to read and to take it back
+				...(action ? { action, duration: 10_000 } : {}),
+			}),
 		[toast],
 	);
 	const problem = useCallback(
@@ -804,6 +816,8 @@ function NotesShell({
 												onLive={setLive}
 												createSocket={createSocket}
 												linked={linked}
+												linkedEntry={entry}
+												onEntryLinkEnd={() => open(database.id, DONE)}
 												onLinkedClose={() => open(database.id, DONE)}
 												onLinkedMove={(pageId) => {
 													const named = nodes.some(
@@ -830,6 +844,7 @@ function NotesShell({
 													key={livePage.id}
 													label={label}
 													noteId={livePage.id}
+													title={livePage.title}
 													notify={notify}
 													onPage={setPageNow}
 													onPeers={setPeers}

@@ -1,15 +1,19 @@
 import type { IncomingHttpHeaders } from "node:http";
 import fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { headerLimit } from "../header-limit.js";
+import { mayOpen } from "./guest-access.js";
+import { guestNetwork, registerGuestRoutes, sendPage } from "./guest-host.js";
+import { GUEST_COOKIE } from "./guest-sessions.js";
+import { KEYS_PATH } from "./keys.js";
 import {
 	askPage,
 	expiredPage,
 	networkPage,
 	noAccessPage,
+	notSharedPage,
 	PAGE_HEADERS,
 	type Page,
 	passkeyPage,
-	renderPage,
 } from "./pages.js";
 import { pendingCookie, TOKEN } from "./pending.js";
 import {
@@ -30,12 +34,6 @@ export const APP_LOGIN_LISTENER = "app-login";
 const HOP_MAX_AGE_S = 10 * 60;
 const WAY_MAX_AGE_S = 180 * 24 * 60 * 60;
 
-const send = (reply: FastifyReply, page: Page) =>
-	reply
-		.code(page.status)
-		.type("text/html; charset=utf-8")
-		.send(renderPage(page));
-
 const redirect = (reply: FastifyReply, location: string, cookies: string[]) =>
 	reply
 		.code(303)
@@ -44,9 +42,10 @@ const redirect = (reply: FastifyReply, location: string, cookies: string[]) =>
 		.send();
 
 /**
- * The sign-in host, `login.<zone>`: an application of its own on a Unix socket of its own, with `/start`, `/continue` and
- * `/back` and nothing else. Nothing of the panel is registered here. It keeps no sign-in of the owner: whoever the owner is,
- * is asked at the panel every time.
+ * The sign-in host, `login.<zone>`: an application of its own on a Unix socket of its own, with `/start`, `/continue`,
+ * `/back`, the public keys of the pass and the pages of guests (`guest-host.ts`), and nothing else. Nothing of the panel is
+ * registered here. It keeps no sign-in of the owner: whoever the owner is, is asked at the panel every time. A guest's
+ * sign-in is this host's own.
  */
 export async function createSignInApp(
 	state: AppLoginState,
@@ -54,8 +53,11 @@ export async function createSignInApp(
 	const app = fastify({
 		logger: false,
 		exposeHeadRoutes: false,
-		...headerLimit([WAY_COOKIE]),
+		...headerLimit([WAY_COOKIE, GUEST_COOKIE]),
 	});
+
+	const send = (reply: FastifyReply, page: Page) =>
+		sendPage(reply, page, state.version);
 
 	app.addHook("onRequest", async (request, reply) => {
 		if (request.headers["x-neo-listener"] !== APP_LOGIN_LISTENER)
@@ -65,7 +67,10 @@ export async function createSignInApp(
 	});
 
 	app.addHook("onSend", async (_request, reply, payload) => {
+		// a page with the guests' script has set its own policy
+		const policy = reply.getHeader("content-security-policy");
 		reply.headers(PAGE_HEADERS);
+		if (policy !== undefined) reply.header("content-security-policy", policy);
 		return payload;
 	});
 
@@ -116,13 +121,47 @@ export async function createSignInApp(
 	page("/start", (query, headers, reply) => {
 		const found = pendingOf(query);
 		if (!found) return send(reply, expiredPage(null, null));
-		const { id, signIn, client } = found;
+		const { id, signIn, client, route } = found;
 		const on = `/continue?app=${id}`;
-		if (signIn.moved)
-			return send(reply, networkPage(client.name, signIn.host, on));
+		const ip = header(headers, "x-forwarded-for");
+		const network = state.network(headers, ip);
+		const passkey = guestNetwork(network) && state.anyGuestPasskey();
+		const ask = () =>
+			send(reply, askPage(client.name, signIn.host, on, passkey));
+		const moved = () =>
+			send(reply, networkPage(client.name, signIn.host, on, passkey));
+		// "Not the owner?" on the panel: forget which way this browser used and ask again
+		if (one(query, "choose") === "1") {
+			reply.header("set-cookie", clearCookie(WAY_COOKIE));
+			return ask();
+		}
+		const guest = state.guestSessions.of(headers.cookie);
+		if (guest) {
+			if (guest.network !== network) return moved();
+			if (!mayOpen(state.db, guest.personId, route.owner)) {
+				state.refuse("not-shared", ip ?? "unknown", client.id);
+				const email = state.guests.get(guest.personId)?.email;
+				return send(reply, notSharedPage(client.name, on, email));
+			}
+			const code = state.appCodes.issue({
+				state: id,
+				network,
+				who: {
+					holder: "guest",
+					sessionId: guest.id,
+					personId: guest.personId,
+				},
+			});
+			return redirect(
+				reply,
+				`https://${signIn.host}/.well-known/neo-login/callback?state=${id}&code=${code}`,
+				[],
+			);
+		}
+		if (signIn.moved) return moved();
 		return cookieOf(headers, WAY_COOKIE) === "owner"
 			? toPanel(reply, id, signIn, headers)
-			: send(reply, askPage(client.name, signIn.host, on));
+			: ask();
 	});
 
 	page("/continue", (query, headers, reply) => {
@@ -170,11 +209,15 @@ export async function createSignInApp(
 				reply,
 				passkeyPage(client.name, signIn.host, `https://${state.panelHost()}/`),
 			);
-		if (!state.ownerIsActive()) return send(reply, noAccessPage(client.name));
+		if (!state.ownerIsActive())
+			return send(
+				reply,
+				noAccessPage(client.name, { email: null, apps: null, out: null }),
+			);
 		const code = state.appCodes.issue({
 			state: hop.state,
-			sessionId: value.sessionId,
 			network: value.network,
+			who: { holder: "owner", sessionId: value.sessionId },
 		});
 		return redirect(
 			reply,
@@ -182,6 +225,15 @@ export async function createSignInApp(
 			own ? [clearCookie(cookie)] : [],
 		);
 	});
+
+	// What an app checks the pass with: public keys, for whoever asks. An app fetches it, so no navigation is asked for.
+	app.get(KEYS_PATH, async (_request, reply) => {
+		// so that a fetch before the first sign-in finds a key already
+		await state.passKeys.signing();
+		return reply.type("application/json").send(state.passKeys.published());
+	});
+
+	registerGuestRoutes(app, state);
 
 	app.setNotFoundHandler((_request, reply) =>
 		send(reply, {

@@ -136,6 +136,14 @@ licensed as their packages say (`pnpm licenses list`); this file lists what is c
   simplified.
 - Licence: public domain (Natural Earth's terms of use: no permission is needed, an attribution is welcome).
 
+## SecLists (common passwords)
+
+- File: `apps/server/src/auth/common-passwords.ts`, the entries of 12 characters and more from
+  `Passwords/Common-Credentials/xato-net-10-million-passwords-100000.txt` of SecLists
+  (https://github.com/danielmiessler/SecLists).
+- Use: neod refuses these as a new password. The list is bundled; neod never downloads it.
+- Licence: MIT, Copyright (c) 2018 Daniel Miessler. The licence text is at the top of the file.
+
 ## Claude Code (the chat view of terminal sessions)
 
 - neod does not contain, download or redistribute Claude Code. The chat view reads the files Claude Code writes in the login

@@ -1,7 +1,9 @@
 import { type ReactNode, useState } from "react";
 import { Icon } from "@/components/icons";
+import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
+import { useAppLogin } from "@/features/app-access/queries";
 import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { useKeepMounted } from "@/lib/window";
 import { useAssistantApi } from "../api";
@@ -242,6 +244,8 @@ export function SettingsPane({
 						</div>
 					</div>
 
+					<AppsCard />
+
 					<DataCard onAllChatsDeleted={onAllChatsDeleted} />
 
 					{dirty ? (
@@ -277,6 +281,24 @@ export function SettingsPane({
 				confirmLabel={AUTO_CONFIRM.confirmLabel}
 				onConfirm={() => set({ defaultLevel: "auto" })}
 			/>
+		</div>
+	);
+}
+
+/** The way to "Access to apps", while sign-in to apps is on. */
+function AppsCard() {
+	if (!useAppLogin()) return null;
+	return (
+		<div className="asst-pane-card">
+			<div className="asst-pane-ch">
+				Access to apps <span className="grow" />
+				<Button size="sm" iconRight="arrow-up-right" asChild>
+					<NavLink href="/assistant/apps">Open access to apps</NavLink>
+				</Button>
+			</div>
+			<div className="asst-pane-help">
+				The apps you let the Assistant use, and what it asked there.
+			</div>
 		</div>
 	);
 }

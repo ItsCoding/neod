@@ -1,4 +1,4 @@
-import { CONFIRM_MESSAGE } from "@neo/shared";
+import { CONFIRM_MESSAGE, PASSKEY_WRONG_ADDRESS } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	act,
@@ -623,5 +623,56 @@ describe("confirm dialog: what it confirms and where the focus is", () => {
 		await user.click(screen.getByRole("button", { name: "Ask with summary" }));
 		await screen.findByRole("button", { name: "Use a passkey" });
 		expect(document.activeElement).toBe(screen.getByLabelText("Password"));
+	});
+});
+
+function PasskeyAsk() {
+	const { requestConfirm } = useConfirm();
+	return (
+		<button
+			type="button"
+			onClick={() =>
+				void requestConfirm({ passkeyOnly: true }).catch(() => undefined)
+			}
+		>
+			Ask for a passkey
+		</button>
+	);
+}
+
+describe("confirm dialog for what only a passkey confirms", () => {
+	const ask = async () => {
+		render(
+			<QueryClientProvider
+				client={
+					new QueryClient({ defaultOptions: { queries: { retry: false } } })
+				}
+			>
+				<ConfirmProvider>
+					<PasskeyAsk />
+				</ConfirmProvider>
+			</QueryClientProvider>,
+		);
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: "Ask for a passkey" }));
+		return user;
+	};
+
+	it("offers no password, though the password works here", async () => {
+		api.auth.status.query.mockResolvedValue(statusOf({}));
+		await ask();
+		await screen.findByRole("button", { name: "Use a passkey" });
+		expect(screen.queryByLabelText("Password")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+		expect(screen.getByText("This one takes a passkey.")).toBeTruthy();
+	});
+
+	it("says why where no passkey works at this address", async () => {
+		api.auth.status.query.mockResolvedValue(
+			statusOf({ rpId: "other.example.com" }),
+		);
+		await ask();
+		await screen.findByText(PASSKEY_WRONG_ADDRESS);
+		expect(screen.queryByLabelText("Password")).toBeNull();
 	});
 });

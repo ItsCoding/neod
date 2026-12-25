@@ -13,6 +13,8 @@ const NoteEditor = lazy(() =>
 export type LazyNoteEditorProps = {
 	noteId: string;
 	notify: NoteEditorEnv["notify"];
+	/** The note's name. */
+	title?: string;
 	onState?: (state: CollabState) => void;
 	/** For the status line, which also says when something typed is not confirmed. */
 	onLive?: (state: LiveState) => void;

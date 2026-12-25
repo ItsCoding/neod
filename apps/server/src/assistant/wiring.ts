@@ -83,6 +83,8 @@ export interface AssistantWiringDeps extends FilesGateDeps {
 	/** The app builder's service: `container_exec` and the class of its calls need it. Given only while Docker is on. */
 	apps?: AppService;
 	vmDriver?: VmToolDeps["driver"];
+	/** The feature `app-login` is on: the tools around sign-in with neod are offered. */
+	appLogin?: boolean;
 	options?: AssistantOptions;
 }
 
@@ -172,6 +174,7 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 			dockerSecretValues: deps.dockerSecretValues,
 		}),
 		...(deps.apps && { apps: deps.apps }),
+		...(deps.appLogin && { appLogin: true }),
 		// The VM tools' own gate is the run's shell gate: every call that types, clicks, runs a command or writes a file goes through it.
 		...(deps.vmDriver && { vm: { driver: deps.vmDriver, shellGate } }),
 	};

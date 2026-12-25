@@ -90,6 +90,7 @@
 									"handler": "headers",
 									"request": {
 										"delete": [
+											"<OTHER_SPELLINGS>",
 											"Remote-User",
 											"Remote_User",
 											"Remote-Email",
@@ -420,6 +421,7 @@
 									"handler": "headers",
 									"request": {
 										"delete": [
+											"<OTHER_SPELLINGS>",
 											"Remote-User",
 											"Remote_User",
 											"Remote-Email",
@@ -596,6 +598,7 @@
 									"handler": "headers",
 									"request": {
 										"delete": [
+											"<OTHER_SPELLINGS>",
 											"Remote-User",
 											"Remote_User",
 											"Remote-Email",
@@ -773,6 +776,7 @@
 									"handler": "headers",
 									"request": {
 										"delete": [
+											"<OTHER_SPELLINGS>",
 											"Remote-User",
 											"Remote_User",
 											"Remote-Email",
@@ -949,6 +953,7 @@
 									"handler": "headers",
 									"request": {
 										"delete": [
+											"<OTHER_SPELLINGS>",
 											"Remote-User",
 											"Remote_User",
 											"Remote-Email",

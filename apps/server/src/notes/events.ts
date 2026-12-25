@@ -82,6 +82,8 @@ export interface NotesService {
 	databases?: import("./databases.js").NoteDatabases;
 	/** Which page names what. Absent where a test only needs the tree. */
 	mentions?: import("./mentions.js").MentionIndex;
+	/** Reminders of to-dos. */
+	reminders?: import("./db-reminders.js").Reminders;
 	/** The server-side editor of open pages; present once the sync socket is registered (feature on). */
 	live?: NotesLive;
 	/**

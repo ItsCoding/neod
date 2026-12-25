@@ -18,6 +18,7 @@ import {
 	setDeviceLabel,
 } from "./device";
 import { useNotesApi, useNotesShares } from "./queries";
+import { ReminderSettings } from "./ReminderSettings";
 import { VersionSettings } from "./versions/VersionSettings";
 
 const LOCAL = "";
@@ -46,6 +47,7 @@ export function SettingsDialog({
 				<DeviceName onLabel={onLabel} />
 				<StorageChoice />
 				<VersionSettings readOnly={readOnly} />
+				<ReminderSettings readOnly={readOnly} />
 			</div>
 		</Dialog>
 	);

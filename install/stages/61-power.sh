@@ -15,7 +15,7 @@ if host_is_vm; then
 	if power_button_remove; then
 		log "power: this host is a VM, so the power key stays with the hypervisor: removed neo-power.service and the logind drop-in"
 	else
-		log "power: this host is a VM, so the power key stays with the hypervisor: no neo-power.service and no logind drop-in (new devices are approved with sudo neo device approve)"
+		log "power: this host is a VM, so the power key stays with the hypervisor: no neo-power.service and no logind drop-in (new devices are approved with sudo neo device approve <code>, with the code the waiting page shows)"
 	fi
 	return 0
 fi

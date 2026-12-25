@@ -9,10 +9,13 @@ import {
 	type AddressInput,
 	type CatalogApp,
 	catalogVersion,
+	DEFAULT_LOGIN_POLICY,
 	exposesDesktop,
 	type InstallInput,
 	type InstallResult,
 	NeoError,
+	openings,
+	type Reach,
 } from "@neo/shared";
 import type { CloudflareService } from "../cloudflare/service.js";
 import type { JobService } from "../jobs/service.js";
@@ -38,6 +41,8 @@ export interface InstallDeps {
 	/** Runs the one container that gives a new folder to the app's user. */
 	docker: Pick<DockerDriver, "runOnce">;
 	publishing: Publishing | undefined;
+	/** Whether a new home address can ask for neod's sign-in: the feature is on and the gateway has its certificate. */
+	loginOffered(): Promise<boolean>;
 	cloudflare:
 		| Pick<
 				CloudflareService,
@@ -127,6 +132,43 @@ function assertAddresses(
 	}
 }
 
+const asksSignIn = (a: AddressInput) => a.type === "home" && a.signIn;
+
+const SIGN_IN: Reach = { auth: "login", policy: DEFAULT_LOGIN_POLICY };
+
+/**
+ * Nothing goes in beside neod's sign-in that lets more in than it does: whoever comes that way gets in without it, and by
+ * a direct port can also tell the app who they are. Beside a name that stands, neod takes such a thing with the owner's
+ * password only, which an install does not ask. Throws NeoError INVALID.
+ */
+function assertNothingBeside(
+	addresses: readonly AddressInput[],
+	d: InstallDeps,
+): void {
+	const beside = addresses.find(
+		(a) =>
+			openings(SIGN_IN, {
+				auth: exposesDesktop([a]) ? "none" : "login",
+				policy: null,
+			}).length > 0,
+	);
+	if (!beside) return;
+	const what =
+		beside.type === "direct"
+			? `The direct port ${beside.hostPort}`
+			: beside.type === "home"
+				? `The address ${beside.label}.${d.homeSuffix}`
+				: `The public address ${beside.domain}`;
+	// added later, the password is asked for another way to the same service, not for a public name
+	const password =
+		beside.type !== "public" &&
+		addresses.some((a) => asksSignIn(a) && a.service === beside.service);
+	throw new NeoError(
+		"INVALID",
+		`${what} stands beside the sign-in with neod and lets visitors in without it. Install without it. It can be added later in the stack's Publishing tab${password ? ", with your password" : ""}.`,
+	);
+}
+
 /** The app's own URL and host: the primary address, or its web service on the stack's own network. */
 function primaryOf(
 	app: CatalogApp,
@@ -168,6 +210,12 @@ export async function installApp(
 	assertFolders(input.folders, d.locations);
 	await assertHomeFolders(input.folders, d.locations, d.homeBinds);
 	assertAddresses(app, input.addresses, d, input.desktopAcknowledged === true);
+	// what "Ask for neod sign-in first" means on this server
+	const signIn =
+		input.addresses.some(asksSignIn) && (await d.loginOffered())
+			? "login"
+			: "neo";
+	if (signIn === "login") assertNothingBeside(input.addresses, d);
 	const address =
 		input.primary === null ? undefined : input.addresses[input.primary];
 	const rendered = renderApp(
@@ -215,7 +263,8 @@ export async function installApp(
 	try {
 		const row = d.stacks.store.byName(name);
 		if (!row) throw new NeoError("NOT_FOUND", `No stack named ${name}`);
-		for (const a of input.addresses) await addAddress(d, name, a, hostnames);
+		for (const a of input.addresses)
+			await addAddress(d, name, a, signIn, hostnames);
 		// before the deploy, which would have Docker make the missing ones for root
 		const warnings = await makeNewFolders(
 			d,
@@ -266,6 +315,7 @@ async function addAddress(
 	d: InstallDeps,
 	name: string,
 	address: AddressInput,
+	signIn: "login" | "neo",
 	hostnames: string[],
 ): Promise<void> {
 	const { publishing, cloudflare } = d;
@@ -278,7 +328,7 @@ async function addAddress(
 			service,
 			port,
 			access: { kind: address.reach === "both" ? "any" : address.reach },
-			auth: address.signIn ? "neo" : "none",
+			auth: address.signIn ? signIn : "none",
 		});
 		d.audit("stack.publishing.internal", `${name} ${address.label}`);
 	} else if (address.type === "public") {

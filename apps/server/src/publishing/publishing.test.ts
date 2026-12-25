@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -9,22 +10,33 @@ import {
 } from "@neo/host";
 import {
 	DEFAULT_LOGIN_POLICY,
+	type GatewayRoute,
 	NeoError,
 	ownerSlotOf,
 	type TcpUpstream,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { saveClient, storedClient } from "../app-login/clients.js";
+import { giveAccess, mayOpen } from "../app-login/guest-access.js";
+import { CloudflareService } from "../cloudflare/service.js";
 import type { Context } from "../context.js";
-import { publicHostname, stackExposure } from "../db/schema.js";
+import {
+	appAccess,
+	appPerson,
+	appPublic,
+	publicHostname,
+	stackExposure,
+} from "../db/schema.js";
 import { reserveLabel } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
 import { machineUpstreamCheck } from "../machines/web-address.js";
 import { appRouter } from "../routers/index.js";
+import { SecretStore } from "../secrets/store.js";
 import { ProxyIpam } from "../stacks/ipam.js";
 import {
 	inlineInput,
@@ -1393,6 +1405,262 @@ describe("publishing: nothing opens beside a name that asks for sign-in", {
 		expect(asked).toEqual(["blog", "blog", "blog"]);
 	});
 
+	/** A public name for anyone of the stack's service `api`. */
+	const openName = () =>
+		h.db
+			.insert(publicHostname)
+			.values({
+				id: "p-api",
+				stackId: h.service.store.byName("blog")?.id ?? "",
+				kind: "stack",
+				hostname: "api.example.test",
+				zone: "example.test",
+				service: "api",
+				port: 8080,
+				access: { mode: "public" },
+				createdAt: h.now.value,
+			})
+			.run();
+
+	test("a change that opens two things beside the sign-in asks once: a password counts once", async () => {
+		const { login } = await guarded();
+		openName();
+		const change = { name: "blog", id: login, service: "api" };
+		let asked = 0;
+		const allow = () => {
+			if (asked++ > 0)
+				throw new NeoError("INVALID", "Confirm with your password");
+		};
+		await publishing.updateInternal(change, { allow });
+		expect(asked).toBe(1);
+		asked = 0;
+		await publishing.addInternal(
+			{
+				name: "blog",
+				label: "second",
+				service: "api",
+				port: 8080,
+				auth: "login",
+			},
+			{ allow },
+		);
+		expect(asked).toBe(1);
+	});
+
+	const TOLD = /may treat a visitor as its owner/;
+	/** `blog` tells its app who signed in. */
+	const tells = (slot: string) =>
+		saveClient(
+			h.db,
+			h.now.value,
+			{
+				kind: "stack",
+				id: h.service.store.byName("blog")?.id ?? "",
+				slot,
+			},
+			{
+				name: "blog",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+				portsConfirmed: true,
+			},
+		);
+
+	test("beside an address that tells, a name that tells nothing takes the step", async () => {
+		const { login, open } = await guarded();
+		tells(login);
+		const before = await names();
+		for (const call of [
+			// with sign-in too: its visitors would arrive with no name
+			() => addName("blog", { label: "second", auth: "login" }),
+			() => publishing.updateInternal({ name: "blog", id: login, port: 8081 }),
+		])
+			await expect(call()).rejects.toThrow(TOLD);
+		expect(await names()).toEqual(before);
+		const asked: string[] = [];
+		const allow = ({ what }: { what: string }) => {
+			asked.push(what);
+		};
+		await publishing.addInternal(
+			{
+				name: "blog",
+				label: "second",
+				service: "web",
+				port: 8080,
+				auth: "login",
+			},
+			{ allow },
+		);
+		expect(asked).toEqual([
+			"At blog the app knows who is there. At second neod tells it no name, and it may treat a visitor as its owner",
+		]);
+		// another port is another app
+		asked.length = 0;
+		await publishing.updateInternal(
+			{ name: "blog", id: open, port: 8082 },
+			{ allow },
+		);
+		expect(asked).toEqual([]);
+	});
+
+	test("one open beside an address that asks for sign-in and tells: the step says both", async () => {
+		const { login } = await guarded();
+		tells(login);
+		const asked: string[] = [];
+		await publishing.addInternal(
+			{ name: "blog", label: "side", service: "web", port: 8080 },
+			{ allow: ({ what }) => asked.push(what) },
+		);
+		expect(asked).toHaveLength(1);
+		expect(asked[0]).toMatch(BESIDE);
+		expect(asked[0]).toContain("At blog the app knows who is there");
+	});
+
+	test("another number for a direct port asks nothing, beside an address that tells", async () => {
+		const { login } = await guarded();
+		tells(login);
+		await publishing.setDirect(direct, { allow: () => {} });
+		await publishing.setDirect({ ...direct, hostPort: 18_081 });
+		expect(h.service.store.byName("blog")?.direct?.hostPort).toBe(18_081);
+	});
+
+	/** Robin, who has the name `slot` of `blog`. */
+	const guestHas = (slot: string) => {
+		const id = "a".repeat(32);
+		h.db
+			.insert(appPerson)
+			.values({
+				id,
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		h.db
+			.insert(appAccess)
+			.values({
+				personId: id,
+				ownerKind: "stack",
+				ownerRef: h.service.store.byName("blog")?.id ?? "",
+				ownerSlot: slot,
+				createdAt: 1,
+			})
+			.run();
+	};
+
+	test("a told name is not pointed where a guest has a name that tells nothing", async () => {
+		const { login, open } = await guarded();
+		tells(login);
+		guestHas(open);
+		const before = await names();
+		await expect(
+			publishing.updateInternal(
+				{ name: "blog", id: login, service: "api" },
+				{ allow: () => {} },
+			),
+		).rejects.toThrow(
+			/At docs neod tells the app no name, and a guest has that address/,
+		);
+		expect(await names()).toEqual(before);
+		expect((await publishing.get("blog")).internal[0]?.service).toBe("web");
+	});
+
+	test("a told name is not pointed beside a public name for anyone", async () => {
+		const { login } = await guarded();
+		tells(login);
+		openName();
+		const move = (change: object) =>
+			publishing.updateInternal(
+				{ name: "blog", id: login, ...change },
+				{ allow: () => {} },
+			);
+		// another service and, with it there, the port that the public name leads to
+		await expect(move({ service: "api" })).rejects.toThrow(
+			/api\.example\.test is a public address for anyone and leads to the same app/,
+		);
+		h.db.update(publicHostname).set({ service: "web", port: 8081 }).run();
+		await expect(move({ port: 8081 })).rejects.toThrow(
+			/api\.example\.test is a public address for anyone/,
+		);
+		expect((await publishing.get("blog")).internal[0]).toMatchObject({
+			service: "web",
+			port: 8080,
+		});
+	});
+
+	test("a told name gets its sign-in back only where it may begin to tell", async () => {
+		const { open } = await guarded();
+		const id = h.service.store.byName("blog")?.id ?? "";
+		const allow = () => {};
+		const back = [
+			() => publishing.setAuth(id, open, "login", { allow }),
+			() =>
+				publishing.updateInternal(
+					{ name: "blog", id: open, auth: "login" },
+					{ allow },
+				),
+		];
+		tells(open);
+		await publishing.setAuth(id, open, "neo");
+		openName();
+		for (const call of back)
+			await expect(call()).rejects.toThrow(
+				/api\.example\.test is a public address for anyone and leads to the same app.*do not tell the app/,
+			);
+		expect(publishing.routes.exposure(id, open)?.auth).toBe("neo");
+	});
+
+	test("beside a public name that tells, an open address or a direct port takes the step", async () => {
+		await guarded();
+		openName();
+		h.db
+			.update(publicHostname)
+			.set({ access: { mode: "access", emails: ["sam@example.com"] } })
+			.run();
+		h.db.insert(appPublic).values({ hostnameId: "p-api", tellApp: true }).run();
+		for (const call of [
+			() => addName("blog", { label: "side", service: "api" }),
+			() => publishing.setDirect({ ...direct, service: "api" }),
+		])
+			await expect(call()).rejects.toThrow(TOLD);
+	});
+
+	test("a direct port takes back the owner's word about what reaches a public name", async () => {
+		await guarded();
+		openName();
+		h.db
+			.insert(appPublic)
+			.values({
+				hostnameId: "p-api",
+				tellApp: false,
+				confirmedTarget: "stack:x:api:8080",
+			})
+			.run();
+		const word = () => h.db.select().from(appPublic).get()?.confirmedTarget;
+		await publishing.setDirect({ ...direct, enabled: false });
+		expect(word()).toBe("stack:x:api:8080");
+		await publishing.setDirect(direct, { allow: () => {} });
+		expect(word()).toBeNull();
+	});
+
+	test("sign-in switched on beside a public name for anyone takes the owner's step", async () => {
+		const { open } = await guarded();
+		openName();
+		const id = h.service.store.byName("blog")?.id ?? "";
+		const stored = () => publishing.routes.exposure(id, open)?.auth;
+		const before = stored();
+		await expect(publishing.setAuth(id, open, "login")).rejects.toThrow(
+			/api\.example\.test lets anyone in/,
+		);
+		expect(stored()).toBe(before);
+		await publishing.setAuth(id, open, "login", { allow: () => {} });
+		expect(stored()).toBe("login");
+	});
+
 	test("over the API the Assistant and a token are refused; the panel needs widen and the password", async () => {
 		const { login } = await guarded();
 		let confirmed = true;
@@ -1444,7 +1712,31 @@ describe("publishing: nothing opens beside a name that asks for sign-in", {
 		confirmed = false;
 		await expect(caller().removeInternal(remove)).rejects.toThrow(/Confirm/);
 		expect(await nameId("blog", 0)).toBe(login);
+		// and no other way of opening the app beside its sign-in works for them
 		confirmed = true;
+		const before = await names();
+		const assistant = caller({ assistant: { chatId: "c1" } });
+		for (const call of [
+			() =>
+				assistant.addInternal({
+					name: "blog",
+					label: "side",
+					service: "web",
+					port: 8080,
+					widen: true,
+				}),
+			() => assistant.setDirect({ ...direct, widen: true }),
+			() =>
+				assistant.updateInternal({
+					name: "blog",
+					id: login,
+					service: "api",
+					widen: true,
+				}),
+		])
+			await expect(call()).rejects.toThrow();
+		expect(await names()).toEqual(before);
+		expect(confirmed).toBe(true);
 		await caller().removeInternal(remove);
 		expect((await names()).map(([label]) => label)).toEqual(["docs"]);
 	});
@@ -1468,6 +1760,387 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 			hostPort: 18_080,
 		});
 		expect(storedClient(h.db, owner)?.portsConfirmed).toBe(false);
+	});
+
+	test("a name that leads elsewhere gets a new id for its passes; a rename and a refused change keep it", async () => {
+		await make("blog");
+		await addName("blog", { label: "docs" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const owner = {
+			kind: "stack",
+			id: h.service.store.byName("blog")?.id ?? "",
+			slot: await nameId("blog"),
+		} as const;
+		saveClient(h.db, h.now.value, owner, {
+			name: "docs",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		const id = () => storedClient(h.db, owner)?.id;
+		const first = id();
+		await editName("blog", { label: "papers" });
+		await editName("blog", { service: "web", port: 8080 });
+		expect(id()).toBe(first);
+		await editName("blog", { port: 8081 });
+		const second = id();
+		expect(second).not.toBe(first);
+
+		// refused: the name stays where it was, and so does its id
+		const put = gateway.putRoute.bind(gateway);
+		// by what is put, not by which call comes first: a sync of everything may run beside the change
+		gateway.putRoute = async (input) => {
+			if (!("port" in input.upstream) || input.upstream.port !== 9000)
+				return put(input);
+			throw new NeoError("CONFLICT", "refused by the gateway");
+		};
+		await expect(editName("blog", { port: 9000 })).rejects.toThrow(
+			"refused by the gateway",
+		);
+		gateway.putRoute = put;
+		expect(id()).toBe(second);
+
+		await editName("blog", { service: "api" });
+		expect(id()).not.toBe(second);
+	});
+
+	test("a moved name with sign-in has no route under its new id until the new one is put", async () => {
+		await make("blog");
+		await addName("blog", { label: "docs" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const owner = {
+			kind: "stack",
+			id: h.service.store.byName("blog")?.id ?? "",
+			slot: await nameId("blog"),
+		} as const;
+		saveClient(h.db, h.now.value, owner, {
+			name: "docs",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		const before = stackRoutes()[0]?.id;
+		const first = storedClient(h.db, owner)?.id;
+		// whatever stands between the change and the new route sees no route for the address, so nothing can be told there
+		const put = gateway.putRoute.bind(gateway);
+		let between: unknown = "not asked";
+		gateway.putRoute = async (input) => {
+			// the first put after the change; a later sync of everything puts it again
+			if (between === "not asked") between = stackRoutes().map((r) => r.id);
+			return put(input);
+		};
+		await editName("blog", { port: 8081 });
+		expect(between).toEqual([]);
+		expect(storedClient(h.db, owner)?.id).not.toBe(first);
+		expect(stackRoutes()[0]?.id).not.toBe(before);
+
+		// refused: the old route stands again, with the id its passes had
+		const kept = { route: stackRoutes()[0], id: storedClient(h.db, owner)?.id };
+		// by what is put, not by which call comes first: a sync of everything may run beside the change
+		gateway.putRoute = async (input) => {
+			if (!("port" in input.upstream) || input.upstream.port !== 9000)
+				return put(input);
+			throw new NeoError("CONFLICT", "refused by the gateway");
+		};
+		await expect(editName("blog", { port: 9000 })).rejects.toThrow(
+			"refused by the gateway",
+		);
+		gateway.putRoute = put;
+		expect(stackRoutes()[0]?.id).toBe(kept.route?.id);
+		expect(storedClient(h.db, owner)?.id).toBe(kept.id);
+	});
+
+	/** A deployed stack with one internal name, `docs` on web, with rules of a sign-in. */
+	async function namedWithSignIn(over: Record<string, unknown> = {}) {
+		await make("blog");
+		await addName("blog", { label: "docs", ...over });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const owner = {
+			kind: "stack",
+			id: h.service.store.byName("blog")?.id ?? "",
+			slot: await nameId("blog"),
+		} as const;
+		if (over.auth !== "login")
+			saveClient(h.db, h.now.value, owner, {
+				name: "docs",
+				policy: DEFAULT_LOGIN_POLICY,
+				enabled: true,
+			});
+		const { caddy } = (
+			gateway as unknown as {
+				deps: {
+					caddy: {
+						load(config: unknown): Promise<void>;
+						config(): Promise<unknown>;
+					};
+				};
+			}
+		).deps;
+		return { owner, caddy, id: () => storedClient(h.db, owner)?.id };
+	}
+
+	test("a name moved to a service with no address yet leaves Caddy at once", async () => {
+		const w = await namedWithSignIn();
+		const served = async () => JSON.stringify(await w.caddy.config());
+		expect(await served()).toContain("docs.lab.example.test");
+		// `api` had no name at the deploy, so it has no address until the next one
+		await editName("blog", { service: "api" });
+		expect(stackRoutes()).toEqual([]);
+		expect(await served()).not.toContain("docs.lab.example.test");
+	});
+
+	test("and the owner is told when Caddy does not take it down", async () => {
+		const w = await namedWithSignIn();
+		w.caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(editName("blog", { service: "api" })).rejects.toThrow(
+			/docs may still lead where it led before.*Caddy refused/,
+		);
+	});
+
+	test("a name with sign-in can be moved while there is no certificate, and with the feature off", async () => {
+		await namedWithSignIn({ auth: "login" });
+		const inner = gateway as unknown as {
+			deps: { probe: () => Promise<null>; appLoginSocket?: string };
+			lastProbe: unknown;
+		};
+		inner.deps.probe = async () => null;
+		inner.lastProbe = null;
+		await editName("blog", { port: 8081 });
+		expect(stackRoutes()).toMatchObject([
+			{ auth: "login", upstream: { port: 8081 } },
+		]);
+		delete inner.deps.appLoginSocket;
+		await editName("blog", { port: 8082 });
+		expect(stackRoutes()).toMatchObject([
+			{ auth: "login", upstream: { port: 8082 } },
+		]);
+	});
+
+	test("of two changes to a name made at once, the second is refused", async () => {
+		const w = await namedWithSignIn();
+		const first = w.id();
+		const both = await Promise.allSettled([
+			editName("blog", { port: 8081 }),
+			editName("blog", { label: "papers" }),
+		]);
+		expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+		expect(both.find((r) => r.status === "rejected")).toMatchObject({
+			reason: { code: "CONFLICT" },
+		});
+		const name = (await publishing.get("blog")).internal[0];
+		// whichever came first, what moved has a new id and what did not move keeps its own
+		if (name?.port === 8081) expect(w.id()).not.toBe(first);
+		else expect([name?.label, w.id()]).toEqual(["papers", first]);
+	});
+
+	test("a refused change does not write its old values over one made meanwhile", async () => {
+		const w = await namedWithSignIn();
+		const id = await nameId("blog");
+		const put = gateway.putRoute.bind(gateway);
+		let other: string | undefined;
+		gateway.putRoute = async (input) => {
+			if (!("port" in input.upstream) || input.upstream.port !== 9000)
+				return put(input);
+			// another change of the same name lands while this one is at the gateway
+			h.db
+				.update(stackExposure)
+				.set({ port: 9001, updatedAt: h.now.value + 1 })
+				.where(eq(stackExposure.id, id))
+				.run();
+			other = w.id();
+			throw new NeoError("CONFLICT", "The name is taken");
+		};
+		try {
+			await expect(editName("blog", { port: 9000 })).rejects.toThrow(/taken/);
+		} finally {
+			gateway.putRoute = put;
+		}
+		expect((await publishing.get("blog")).internal[0]?.port).toBe(9001);
+		// nor the id of the passes it had before
+		expect(w.id()).toBe(other);
+	});
+
+	test("a move that cannot be written whole changes nothing", async () => {
+		const w = await namedWithSignIn();
+		const first = w.id();
+		h.db.$client.exec(
+			"create trigger crash before delete on gateway_route begin select raise(abort, 'crash'); end",
+		);
+		await expect(editName("blog", { port: 8081 })).rejects.toThrow("crash");
+		h.db.$client.exec("drop trigger crash");
+		expect((await publishing.get("blog")).internal[0]?.port).toBe(8080);
+		expect(w.id()).toBe(first);
+		expect(stackRoutes()).toHaveLength(1);
+	});
+
+	test("an edit does not switch on a sign-in that would let guests in, and stores nothing of it", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog", { label: "docs", auth: "neo" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes()[0]?.auth === "neo", "the route");
+		h.db
+			.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		giveAccess(
+			h.db,
+			h.now.value,
+			"guest",
+			stackRoutes()[0] as GatewayRoute,
+			{},
+		);
+		const stored = () =>
+			h.db
+				.select()
+				.from(stackExposure)
+				.where(eq(stackExposure.stackId, id))
+				.get();
+		const before = stored();
+		const refused = () =>
+			expect(
+				editName("blog", { auth: "login", label: "papers" }),
+			).rejects.toThrow(/guests you gave this address get in/);
+
+		await refused();
+		expect(stored()).toEqual(before);
+		expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
+		// switched off there is no route that would refuse it, and switched on again it would be made with the sign-in
+		await editName("blog", { enabled: false });
+		await refused();
+		await editName("blog", { enabled: true });
+		await waitFor(() => stackRoutes().length === 1, "the route again");
+		expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
+		// after the owner's password step it is switched on, and the guest has it
+		const route = stackRoutes()[0] as GatewayRoute;
+		const slot = (route.owner.kind === "stack" && route.owner.slot) || "";
+		await publishing.setAuth(id, slot, "login", { widen: true });
+		expect(stored()?.auth).toBe("login");
+		expect(stackRoutes()).toMatchObject([{ auth: "login" }]);
+		expect(mayOpen(h.db, "guest", route.owner)).toBe(true);
+	});
+
+	test("with the owner's step a name with guests takes a sign-in, said and asked once", async () => {
+		const id = (await make("blog"))?.id as string;
+		await addName("blog", { label: "docs", auth: "neo" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes()[0]?.auth === "neo", "the route");
+		h.db
+			.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		giveAccess(
+			h.db,
+			h.now.value,
+			"guest",
+			stackRoutes()[0] as GatewayRoute,
+			{},
+		);
+		const slot = await nameId("blog");
+		const stored = () =>
+			h.db
+				.select()
+				.from(stackExposure)
+				.where(eq(stackExposure.stackId, id))
+				.get();
+		const asked: string[] = [];
+		const no = ({ what }: { what: string }) => {
+			asked.push(what);
+			throw new NeoError("FORBIDDEN", "Not confirmed");
+		};
+		const yes = ({ what }: { what: string }) => {
+			asked.push(what);
+		};
+		const before = stored();
+		for (const call of [
+			() => publishing.setAuth(id, slot, "login", { allow: no }),
+			() =>
+				publishing.updateInternal(
+					{ name: "blog", id: slot, auth: "login", label: "papers" },
+					{ allow: no },
+				),
+		]) {
+			await expect(call()).rejects.toThrow("Not confirmed");
+			expect(stored()).toEqual(before);
+			expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
+		}
+		await publishing.setAuth(id, slot, "login", { allow: yes });
+		expect(stackRoutes()).toMatchObject([{ auth: "login" }]);
+		expect(stored()?.auth).toBe("login");
+		expect(asked).toHaveLength(3);
+		expect(asked[2]).toMatch(/guests you gave this address get in/);
+		// it has its sign-in now: a change of it asks no more
+		await publishing.updateInternal(
+			{ name: "blog", id: slot, auth: "login", label: "papers" },
+			{ allow: yes },
+		);
+		expect(asked).toHaveLength(3);
+	});
+
+	test("a name that leads elsewhere is taken from its guests, a renamed one is not", async () => {
+		await make("blog");
+		await addName("blog", { label: "docs" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		h.db
+			.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const route = () => stackRoutes()[0] as GatewayRoute;
+		const owner = route().owner;
+		const give = () => giveAccess(h.db, h.now.value, "guest", route(), {});
+		const has = () => mayOpen(h.db, "guest", owner);
+		give();
+		await editName("blog", { label: "papers" });
+		await editName("blog", { service: "web", port: 8080 });
+		expect(has()).toBe(true);
+		await editName("blog", { port: 8081 });
+		expect(has()).toBe(false);
+		await waitFor(() => stackRoutes().length === 1, "the route again");
+		give();
+		await editName("blog", { service: "api" });
+		expect(has()).toBe(false);
+
+		// with rules of a sign-in the old route goes in the same step, and the guests with it
+		await editName("blog", { service: "web" });
+		await waitFor(() => stackRoutes().length === 1, "the route back");
+		saveClient(h.db, h.now.value, owner, {
+			name: "papers",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		give();
+		await editName("blog", { port: 8082 });
+		expect(has()).toBe(false);
 	});
 
 	test("a direct port is stored, needs a deploy, conflicts with another stack and cannot be neod's own", async () => {
@@ -1618,6 +2291,46 @@ describe("tunnelInput", { timeout: 30_000 }, () => {
 			leftover: false,
 			odd: false,
 		});
+		// what neod is asked about: every name with a policy behind Access, also one Cloudflare has no application for yet
+		h.db
+			.insert(appPublic)
+			.values({ hostnameId: "pending.example.test", tellApp: true })
+			.run();
+		const again = tunnelInput({
+			db: h.db,
+			store: h.service.store,
+			ipam,
+			port: 8444,
+			ingressPort: 8091,
+			machineRoute: () => null,
+		});
+		expect(
+			Object.fromEntries(
+				(again?.routes ?? []).map((r) => [r.host.split(".")[0], r.check]),
+			),
+		).toEqual({
+			protected: { tellApp: false },
+			open: undefined,
+			pending: { tellApp: true },
+			leftover: undefined,
+			odd: undefined,
+		});
+		// a told name whose stored policy neod cannot read is not served past neod: it is asked, and refuses
+		h.db
+			.insert(appPublic)
+			.values({ hostnameId: "odd.example.test", tellApp: true })
+			.run();
+		const told = tunnelInput({
+			db: h.db,
+			store: h.service.store,
+			ipam,
+			port: 8444,
+			ingressPort: 8091,
+			machineRoute: () => null,
+		});
+		expect(
+			told?.routes.find((r) => r.host === "odd.example.test")?.check,
+		).toEqual({ tellApp: true });
 	});
 
 	test("is built from the enabled rows: a stack name to its address, the hooks and the panel to the ingress", async () => {
@@ -1751,6 +2464,64 @@ describe("tunnelInput for neod Drop's name", { timeout: 30_000 }, () => {
 	test("a Drop name whose DNS is a conflict is not served", () => {
 		drop({ dnsState: "conflict" });
 		expect(input("/run/neo-drop-public.sock")).toBeNull();
+	});
+});
+
+describe("tunnelInput for the sign-in's name", { timeout: 30_000 }, () => {
+	const SOCKET = "/run/neo-signin-public.sock";
+	const signin = (v: Partial<typeof publicHostname.$inferInsert> = {}) =>
+		h.db
+			.insert(publicHostname)
+			.values({
+				id: "signin1",
+				kind: "signin",
+				zone: "example.test",
+				hostname: "signin.example.test",
+				access: { mode: "public" },
+				createdAt: h.now.value,
+				...v,
+			})
+			.run();
+	const input = (signinSocket?: string) =>
+		tunnelInput({
+			db: h.db,
+			store: h.service.store,
+			ipam,
+			port: 8444,
+			ingressPort: 8091,
+			signinSocket,
+			machineRoute: () => null,
+		});
+
+	test("the name is a route to the sign-in's socket", () => {
+		signin();
+		const built = input(SOCKET);
+		expect(built).toMatchObject({
+			signinHostname: "signin.example.test",
+			signinSocket: SOCKET,
+		});
+		expect(built?.routes).toEqual([
+			{
+				host: "signin.example.test",
+				to: { kind: "signin" },
+				pathPrefix: null,
+			},
+		]);
+	});
+
+	test("without the feature, which gives no socket, a stored name is not served", () => {
+		signin();
+		const built = input(undefined);
+		expect(built?.routes).toEqual([]);
+		expect(built).not.toHaveProperty("signinHostname");
+	});
+
+	test("a name that is off or whose DNS is a conflict is not served", () => {
+		signin({ enabled: false });
+		expect(input(SOCKET)).toBeNull();
+		h.db.delete(publicHostname).run();
+		signin({ dnsState: "conflict" });
+		expect(input(SOCKET)).toBeNull();
 	});
 });
 
@@ -2246,5 +3017,244 @@ describe("the router", { timeout: 30_000 }, () => {
 			{ action: "stack.publishing.internal-off", target: "blog blog" },
 			{ action: "stack.publishing.internal-remove", target: "blog blog" },
 		]);
+	});
+});
+
+describe("publishing: a public address beside a name that asks for sign-in", {
+	timeout: 60_000,
+}, () => {
+	const BASE = "example.test";
+	const ANYONE = { mode: "public" as const };
+	const NAMED = { mode: "access" as const, emails: ["sam@example.com"] };
+	const spec = (access: object, label = "out") => ({
+		label,
+		zone: BASE,
+		service: "web",
+		port: 8080,
+		access: access as never,
+	});
+
+	/** The owner's calls: the panel's session, and whether the password was just asked. */
+	async function world(features = ["gateway", "docker", "app-login"]) {
+		const cloudflare = new CloudflareService({
+			db: h.db,
+			secrets: new SecretStore(h.db, randomBytes(32), () => h.now.value),
+			clock: () => h.now.value,
+			gateway,
+			refreshTunnel: () => publishing.refreshTunnel(),
+			api: fake.api,
+			certsUrl: fake.certs,
+			caddyPort: 8444,
+			stacks: h.service.store,
+			services: async () => ["web", "api"],
+			sleep: async () => {},
+			log: () => {},
+			audit: () => {},
+			onError: (e) => errors.push(e),
+		});
+		await cloudflare.setToken(TOKEN);
+		await cloudflare.accessDefaults({
+			teamDomain: fake.team,
+			sessionDuration: "24h",
+			defaultEmails: ["sam@example.com"],
+		});
+		await cloudflare.createTunnel("neo-host");
+		const step = { confirmed: true };
+		const caller = (over: object = {}) =>
+			appRouter.createCaller({
+				session: {
+					id: "s1",
+					ownerId: "owner",
+					expiresAt: h.now.value + 3_600_000,
+				},
+				ip: "192.168.1.9",
+				network: "lan",
+				peer: "127.0.0.1",
+				forwardedProto: "https",
+				listener: "internal",
+				origin: "https://neo.lab.example.test",
+				policy: { transportMode: () => "gateway" },
+				services: { gateway, publishing, stacks: h.service, cloudflare },
+				deps: {
+					db: h.db,
+					clock: () => h.now.value,
+					config: { features },
+					auth: {
+						isActive: () => true,
+						consumeCritical: () => {
+							if (!step.confirmed)
+								throw new NeoError("FORBIDDEN", "Confirm with your password");
+							step.confirmed = false;
+						},
+					},
+				},
+				csrf: { valid: () => true },
+				csrfHeader: "csrf",
+				...over,
+			} as unknown as Context).stacks.publishing;
+		const names = () =>
+			h.db
+				.select()
+				.from(publicHostname)
+				.all()
+				.map((r) => [r.hostname, (r.access as { mode: string }).mode]);
+		return { cloudflare, caller, step, names };
+	}
+
+	/** A deployed stack whose name `blog` asks for sign-in with neod, on `web`. */
+	async function guarded() {
+		await make("blog");
+		await addName("blog", { auth: "login" });
+		await deployed("blog");
+	}
+
+	const add = (access: object, widen?: boolean) => ({
+		name: "blog",
+		spec: spec(access),
+		...(widen ? { widen } : {}),
+	});
+
+	test("one for anyone needs widen and the password; a token and the Assistant are refused", async () => {
+		await guarded();
+		const { caller, step, names } = await world();
+		await expect(
+			caller({ assistant: { chatId: "c1" } }).hostnames.add(add(ANYONE, true)),
+		).rejects.toThrow();
+		await expect(
+			caller({ apiToken: { id: "t1" } }).hostnames.add(add(ANYONE, true)),
+		).rejects.toThrow();
+		expect(step.confirmed).toBe(true);
+		await expect(caller().hostnames.add(add(ANYONE))).rejects.toThrow(
+			/asks for sign-in with neod.*Send widen: true/,
+		);
+		step.confirmed = false;
+		await expect(caller().hostnames.add(add(ANYONE, true))).rejects.toThrow(
+			/Confirm/,
+		);
+		expect(names()).toEqual([]);
+		step.confirmed = true;
+		await caller().hostnames.add(add(ANYONE, true));
+		expect(names()).toEqual([["out.example.test", "public"]]);
+	});
+
+	test("one behind Access goes in as before, and changing it to anyone asks", async () => {
+		await guarded();
+		const { caller, step, names } = await world();
+		step.confirmed = false;
+		await caller().hostnames.add(add(NAMED));
+		const id = h.db.select().from(publicHostname).get()?.id ?? "";
+		await expect(
+			caller({ apiToken: { id: "t1" } }).hostnames.update({
+				id,
+				access: ANYONE,
+				widen: true,
+			}),
+		).rejects.toThrow();
+		await expect(
+			caller().hostnames.update({ id, access: ANYONE }),
+		).rejects.toThrow(/widen: true/);
+		expect(names()[0]?.[1]).toBe("access");
+		step.confirmed = true;
+		await caller().hostnames.update({ id, access: ANYONE, widen: true });
+		expect(names()[0]?.[1]).toBe("public");
+		expect(step.confirmed).toBe(false);
+	});
+
+	test("an app without a sign-in is as before", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		const { caller, step, names } = await world();
+		step.confirmed = false;
+		await caller().hostnames.add(add(ANYONE));
+		expect(names()).toEqual([["out.example.test", "public"]]);
+	});
+
+	test("the sign-in switched on second says so too", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const { caller, step } = await world();
+		await caller().hostnames.add(add(ANYONE));
+		const second = {
+			name: "blog",
+			label: "side",
+			service: "web",
+			port: 8080,
+			auth: "login" as const,
+		};
+		await expect(caller().addInternal(second)).rejects.toThrow(
+			/out\.example\.test is a public address for anyone.*Send widen: true/,
+		);
+		await expect(
+			caller({ apiToken: { id: "t1" } }).addInternal({
+				...second,
+				widen: true,
+			}),
+		).rejects.toThrow();
+		const blog = await nameId("blog", 0);
+		await expect(
+			caller().updateInternal({ name: "blog", id: blog, auth: "login" }),
+		).rejects.toThrow(/is a public address for anyone/);
+		step.confirmed = true;
+		await caller().addInternal({ ...second, widen: true });
+		expect(step.confirmed).toBe(false);
+		// a name that has its sign-in already asks nothing for another change
+		const side = await nameId("blog", 1);
+		await caller().updateInternal({ name: "blog", id: side, label: "aside" });
+	});
+
+	test("switching Tell the app off asks for the password, also beside an opening with one", async () => {
+		await guarded();
+		const { caller, step } = await world();
+		await caller().hostnames.add(add(NAMED));
+		const id = h.db.select().from(publicHostname).get()?.id ?? "";
+		const told = () =>
+			h.db.select().from(appPublic).where(eq(appPublic.hostnameId, id)).get()
+				?.tellApp;
+		step.confirmed = false;
+		const shown = await caller().hostnames.update({ id, tellApp: true });
+		expect(shown.hostnames?.[0]?.tellApp).toBe(true);
+		expect(told()).toBe(true);
+		await expect(
+			caller({ assistant: { chatId: "c1" } }).hostnames.update({
+				id,
+				tellApp: false,
+			}),
+		).rejects.toThrow();
+		await expect(
+			caller({ apiToken: { id: "t1" } }).hostnames.update({
+				id,
+				tellApp: false,
+			}),
+		).rejects.toThrow();
+		await expect(
+			caller().hostnames.update({ id, tellApp: false }),
+		).rejects.toThrow(/Confirm/);
+		await expect(
+			caller().hostnames.update({ id, access: ANYONE, widen: true }),
+		).rejects.toThrow(/cannot be a public address for anyone/);
+		expect(told()).toBe(true);
+		step.confirmed = true;
+		await caller().hostnames.update({
+			id,
+			tellApp: false,
+			access: ANYONE,
+			widen: true,
+		});
+		expect(told()).toBe(false);
+	});
+
+	test("without the feature nothing can be told", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		const { caller } = await world(["gateway", "docker"]);
+		await caller().hostnames.add(add(NAMED));
+		const id = h.db.select().from(publicHostname).get()?.id ?? "";
+		await expect(
+			caller().hostnames.update({ id, tellApp: true }),
+		).rejects.toThrow(/app-login/);
 	});
 });

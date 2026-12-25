@@ -7,6 +7,7 @@ import {
 	DbThingValue,
 	linkHref,
 	noteFileUrl,
+	reminderValueText,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import clsx from "clsx";
@@ -15,6 +16,7 @@ import { Icon } from "@/components/icons";
 import { ThingStatusValue, ThingValue } from "../things/react";
 import { statusThing } from "../things/source";
 import { dateLabel, dateTone, isShownType } from "./model";
+import { ReminderSigns } from "./ReminderSigns";
 
 export type CellContext = {
 	schema: DbSchema;
@@ -146,6 +148,15 @@ export const CellValue = memo(function CellValue({
 					{context.pageTitle(String(value)) ?? "A deleted page"}
 				</span>
 			);
+		case "reminder": {
+			const words = reminderValueText(value, context.timeZone);
+			return (
+				<>
+					<ReminderSigns value={value} />
+					<span className="truncate">{words}</span>
+				</>
+			);
+		}
 		default:
 			return <span className="truncate">{String(value)}</span>;
 	}

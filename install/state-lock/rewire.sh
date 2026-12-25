@@ -97,6 +97,10 @@ neo_rewire_units() {
 		[ ! -e "$root$systemd_dir/neo.service.wants/neo-drop-public.socket" ]; then
 		systemctl add-wants neo.service neo-drop-public.socket || status=1
 	fi
+	if neo_unit_installed neo-signin-public.socket && neo_unit_installed neo.service &&
+		[ ! -e "$root$systemd_dir/neo.service.wants/neo-signin-public.socket" ]; then
+		systemctl add-wants neo.service neo-signin-public.socket || status=1
+	fi
 	if [ "$changed" -ne 0 ]; then systemctl daemon-reload || status=1; fi
 	return "$status"
 }

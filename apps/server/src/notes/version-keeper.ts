@@ -95,10 +95,15 @@ function deletesMuch(doc: Y.Doc, update: Uint8Array): boolean {
 /**
  * Whether an update removes a line that holds something it does not name: what the removing device never saw, which goes
  * with the line although neod had it. No version has that text unless one is kept now.
+ *
+ * `first`: the exchange of a new connection. What it removes may have been removed long ago, and the device may have seen
+ * since what others wrote there (it arrived in a line that was gone for it), so it names that too: every line with
+ * something in it counts.
  */
-function takesUnseen(doc: Y.Doc, update: Uint8Array): boolean {
+function takesUnseen(doc: Y.Doc, update: Uint8Array, first: boolean): boolean {
 	const { ds } = Y.decodeUpdate(update);
 	const named = ({ client }: Y.ID, clock: number) =>
+		!first &&
 		ds.clients
 			.get(client)
 			?.some((r) => r.clock <= clock && clock < r.clock + r.len);
@@ -149,6 +154,8 @@ export interface ChangeCause {
 	device: string;
 	/** The update about to be applied, where there is one (a socket's). */
 	update?: Uint8Array;
+	/** The update is the answer to the server's state at the start of a connection (or a kept copy), not typing. */
+	first?: boolean;
 }
 
 export interface PageKeeper {
@@ -239,7 +246,9 @@ export function createVersionKeeper(deps: {
 							now < known.lookedAt ||
 							now - known.lookedAt >= every;
 						much = next.update !== undefined && deletesMuch(doc, next.update);
-						unseen = next.update !== undefined && takesUnseen(doc, next.update);
+						unseen =
+							next.update !== undefined &&
+							takesUnseen(doc, next.update, next.first === true);
 						if (copy || !(due || much || unseen || next.kind === "ai")) return;
 						const blocks = blocksOf(doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText));
 						const json = canonicalContent(blocks);

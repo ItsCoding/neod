@@ -1,3 +1,4 @@
+import { AppAccessPane } from "../AppAccessPane";
 import type { PaneSlotContext } from "../AssistantPage";
 import { MemoryPane } from "./MemoryPane";
 import { RulesPane } from "./RulesPane";
@@ -13,5 +14,7 @@ export function AssistantPanes({ ctx }: { ctx: PaneSlotContext }) {
 			return <RulesPane />;
 		case "settings":
 			return <SettingsPane onAllChatsDeleted={ctx.newChat} />;
+		case "apps":
+			return <AppAccessPane />;
 	}
 }

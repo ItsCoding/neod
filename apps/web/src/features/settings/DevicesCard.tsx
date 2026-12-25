@@ -19,7 +19,7 @@ export const DEVICES_QUERY_KEY = ["devices", "list"] as const;
 /** How the device was approved, as it is recorded: the one who approved stood at the host. */
 const VIA: Record<DeviceView["approvedVia"], string> = {
 	button: "by pressing the power button",
-	cli: "with sudo neo device approve",
+	cli: "by its code, with sudo neo device approve",
 };
 
 /** One line under the name: when it was first approved, when it was last seen and from where, and how it was approved. */
@@ -237,7 +237,7 @@ export function DevicesCard() {
 		<section>
 			<SectionHead
 				title="Devices"
-				desc={`Browsers this ${HOST_NOUN} has approved. A new one waits for the ${HOST_NOUN}'s power button or sudo neo device approve, depending on the network.`}
+				desc={`Browsers this ${HOST_NOUN} has approved. A new one waits for the ${HOST_NOUN}'s power button or sudo neo device approve with the code its page shows, depending on the network.`}
 			/>
 			{body}
 		</section>

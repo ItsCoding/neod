@@ -37,6 +37,18 @@ const shared = (editor: unknown): SharedEditor | null =>
 /** The origin of the repair's transaction: ours (not applied back to the editor), but none that undo tracks. */
 const REPAIR = Symbol("repair-block-ids");
 
+/** Makes a change that reaches the other devices like any edit and is no step of undo. */
+export function outsideUndo(editor: PlateEditor, change: () => void): void {
+	const yjs = shared(editor);
+	// what is still waiting is a step of its own, under its own origin
+	yjs?.flushLocalChanges();
+	editor.tf.withoutSaving(() => {
+		change();
+		// A transaction inside another takes the outer one's origin.
+		yjs?.sharedRoot.doc.transact(() => yjs.flushLocalChanges(), REPAIR);
+	});
+}
+
 /** Editors that are applying a change from the document right now. */
 const applyingRemote = new WeakSet<object>();
 
@@ -86,14 +98,7 @@ export function repairBlockIds(
 			});
 		}
 	};
-	const yjs = shared(editor);
-	// what is still waiting is a step of its own, under its own origin
-	yjs?.flushLocalChanges();
-	editor.tf.withoutSaving(() => {
-		renumber();
-		// A transaction inside another takes the outer one's origin.
-		yjs?.sharedRoot.doc.transact(() => yjs.flushLocalChanges(), REPAIR);
-	});
+	outsideUndo(editor, renumber);
 	if (alsoOpen.length > 0)
 		editor.getApi(TogglePlugin).toggle.toggleIds(alsoOpen, true);
 	return true;

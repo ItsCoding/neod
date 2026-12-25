@@ -379,8 +379,18 @@ describe("a list without done or due", () => {
 			screen.getByRole("button", { name: "Show the list" }),
 		);
 		await screen.findByRole("region", { name: /^Today 1/ });
-		expect(api.schema.roles).toEqual(schema.roles);
-		expect(api.commands().map((c) => c.op)).toEqual(["role.set", "role.set"]);
+		const added = api.schema.columns.find((c) => c.type === "reminder");
+		expect(added?.name).toBe("Reminder");
+		expect(api.schema.roles).toEqual({
+			...schema.roles,
+			reminder: { column: added?.id },
+		});
+		expect(api.commands().map((c) => c.op)).toEqual([
+			"column.add",
+			"role.set",
+			"role.set",
+			"role.set",
+		]);
 	});
 
 	it("asks again when the column for done is deleted", async () => {
@@ -558,5 +568,27 @@ describe("small things of a list", () => {
 		await waitFor(() => expect(value("Fresh", DONE)).toBeUndefined());
 		await wait(LINGER_MS + 500);
 		screen.getByRole("checkbox", { name: "Done: Fresh" });
+	});
+});
+
+describe("ticking by keyboard", () => {
+	it("says which one comes next", async () => {
+		await mount();
+		api.repeats = [
+			{
+				entryId: "x",
+				next: {
+					entryId: "y",
+					title: "Next",
+					due: { time: false, start: "2026-12-31" },
+				},
+			},
+		];
+		const line = screen
+			.getAllByRole("listitem")[0]
+			?.querySelector<HTMLElement>("[data-row-main]") as HTMLElement;
+		line.focus();
+		await userEvent.keyboard(" ");
+		await screen.findByText("Next one: Thu 31 Dec");
 	});
 });

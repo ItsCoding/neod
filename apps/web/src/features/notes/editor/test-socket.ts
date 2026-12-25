@@ -73,6 +73,13 @@ export class FakeNotesServer {
 	reachable = true;
 	/** As notes/sync.ts treats a client that may only view: its changes are dropped, the socket stays. */
 	viewOnly = false;
+	/** As notes/sync.ts: a question (sync step 1) this soon after the one before gets no answer. */
+	questionGapMs = 0;
+	private readonly questioned = new WeakMap<FakeSocket, number>();
+	/** How long an answer takes to arrive: a slow line. */
+	latency = 0;
+	/** Changes are dropped without a word. */
+	swallow = false;
 	/** Close code for new connections instead of opening them (4401, 4404, ...). */
 	refuseWith: number | null = null;
 
@@ -173,9 +180,16 @@ export class FakeNotesServer {
 		if (type === MESSAGE_SYNC) {
 			const question =
 				decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep1;
+			if (this.swallow && !question) return;
 			if (this.viewOnly && !question) {
 				this.tellAccess(socket);
 				return;
+			}
+			if (this.questionGapMs > 0 && question) {
+				const at = Date.now();
+				if (at - (this.questioned.get(socket) ?? 0) < this.questionGapMs)
+					return;
+				this.questioned.set(socket, at);
 			}
 			const encoder = encoding.createEncoder();
 			encoding.writeVarUint(encoder, MESSAGE_SYNC);
@@ -189,7 +203,10 @@ export class FakeNotesServer {
 				return;
 			}
 			if (encoding.length(encoder) > 1) {
-				socket.deliver(encoding.toUint8Array(encoder));
+				const answer = encoding.toUint8Array(encoder);
+				if (this.latency > 0)
+					setTimeout(() => socket.deliver(answer), this.latency);
+				else socket.deliver(answer);
 			}
 			if (question && (this.viewOnly || socket.toldNo)) this.tellAccess(socket);
 		} else if (type === MESSAGE_AWARENESS) {

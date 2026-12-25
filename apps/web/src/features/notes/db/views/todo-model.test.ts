@@ -192,30 +192,41 @@ describe("choosing done and due", () => {
 	};
 
 	it("guesses by name and type, and offers new columns", () => {
-		expect(guessRoles(bare)).toEqual({ due: DUE, done: DONE });
+		expect(guessRoles(bare)).toEqual({ due: DUE, done: DONE, reminder: NEW });
 		expect(guessRoles({ ...bare, columns: [status as never] })).toEqual({
 			due: NEW,
 			done: "statusaaaaaa:finishedaaaa",
+			reminder: NEW,
 		});
 		expect(guessRoles({ ...bare, columns: [] })).toEqual({
 			due: NEW,
 			done: NEW,
+			reminder: NEW,
 		});
+		const own = { id: "remindaaaaaa", name: "Ping", type: "reminder" };
+		expect(
+			guessRoles({ ...bare, columns: [...bare.columns, own] }).reminder,
+		).toBe(own.id);
 	});
 
 	it("changes columns and roles, never an entry", () => {
 		let n = 0;
 		const commands = roleCommands(
 			{ ...bare, columns: [{ id: DONE, name: "Due", type: "text" }] },
-			{ due: NEW, done: NEW },
+			{ due: NEW, done: NEW, reminder: NEW },
 			() => `newcolumn${String(++n).padStart(3, "0")}`,
 		);
 		expect(commands.map((c) => c.op)).toEqual([
 			"column.add",
 			"column.add",
+			"column.add",
+			"role.set",
 			"role.set",
 			"role.set",
 		]);
+		expect(commands[2]).toMatchObject({
+			column: { name: "Reminder", type: "reminder" },
+		});
 		expect(commands[0]).toMatchObject({ column: { name: "Due 2" } });
 		expect(parseDbSchema(schema).ok).toBe(true);
 	});
