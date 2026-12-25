@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { memoryProject } from "../../db/schema.js";
+import { createMemoryChanges } from "../changes.js";
 import { createDecisionLog } from "../decisions.js";
 import { createFactKeys } from "../keys.js";
 import {
@@ -99,6 +100,46 @@ describe("a correction of the kind alone", () => {
 		const next = s.facts.correct(guess.id, "The shed door sticks in winter");
 		expect(next).toMatchObject({ level: "owner", origin: "app" });
 		expect(next.id).not.toBe(guess.id);
+	});
+});
+
+describe("the card of a correction", () => {
+	const lines = (
+		s: ReturnType<typeof makeStore>,
+		change: { fact: string; text?: string; kind?: "decision" },
+	) =>
+		createMemoryChanges({ db: h.db, facts: s.facts }).card(
+			{ type: "correct", ...change },
+			"call-1",
+		).lines;
+	const after = (all: { label: string; text: string }[]) =>
+		all.filter((line) => line.label === "Afterwards").map((line) => line.text);
+
+	test("says that a changed text becomes the owner's and is told", () => {
+		const s = makeStore();
+		const seen = add(s, { quote: "the door of the shed sticks" });
+		const card = lines(s, { fact: seen.id, text: "The shed door is fine" });
+		expect(after(card)).toEqual([
+			"After this it counts as written by you, and Claude is told it at the start of a session.",
+		]);
+		expect(card).toContainEqual({
+			label: "Said by",
+			text: "Seen in a conversation",
+		});
+	});
+
+	test("says nothing of it for the kind alone", () => {
+		const s = makeStore();
+		const guess = add(s);
+		expect(after(lines(s, { fact: guess.id, kind: "decision" }))).toEqual([]);
+	});
+
+	test("of a fact of no project claims no session start", () => {
+		const s = makeStore();
+		const guess = add(s, { project: null });
+		expect(
+			after(lines(s, { fact: guess.id, text: "The door is fine" })),
+		).toEqual(["After this it counts as written by you."]);
 	});
 });
 

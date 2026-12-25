@@ -60,7 +60,7 @@ const whoSaid = (fact: MemoryFact) =>
 		: fact.level === "said"
 			? "You, in your own words"
 			: fact.level === "seen"
-				? "Seen in a conversation, not typed by you"
+				? "Seen in a conversation"
 				: "A guess of neod";
 
 export function createMemoryChanges(deps: {
@@ -123,6 +123,19 @@ export function createMemoryChanges(deps: {
 			{ label: "Project", text: projectName(fact.project) },
 			{ label: "Said by", text: whoSaid(fact) },
 		);
+		// a new text is the owner's from then on: the click says so
+		if (
+			change.type === "correct" &&
+			fact.level !== "owner" &&
+			lines.some((line) => line.label === "New")
+		)
+			lines.push({
+				label: "Afterwards",
+				text:
+					fact.project === null
+						? "After this it counts as written by you."
+						: "After this it counts as written by you, and Claude is told it at the start of a session.",
+			});
 		if (fact.state !== "current")
 			lines.push({ label: "State", text: fact.state });
 		return lines;
@@ -173,7 +186,9 @@ export function createMemoryChanges(deps: {
 			);
 			return fenced(
 				made.project,
-				`Corrected; the fact is now ${made.id}, the old one stays in its history.`,
+				made.id === fact.id
+					? `Changed the kind of fact ${made.id}.`
+					: `Corrected; the fact is now ${made.id}, the old one stays in its history.`,
 			);
 		},
 	};

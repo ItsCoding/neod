@@ -133,9 +133,8 @@ describe("correcting and deleting a fact in a chat", () => {
 		);
 		await answer(await card(), "allow");
 		await sent;
-		expect((await facts()).map((f) => [f.kind, f.state]).sort()).toEqual([
-			["decision", "replaced"],
-			["lesson", "current"],
+		expect(await facts()).toMatchObject([
+			{ id, kind: "lesson", state: "current", level: "owner" },
 		]);
 	});
 
