@@ -2,9 +2,12 @@ import {
 	type AttentionItem,
 	CF_METHOD_RIGHT,
 	CF_METHOD_RIGHT_MISSING,
+	CF_ONLY_METHOD,
+	CF_SHORT_LIST,
 	type CfApplication,
 	type CfApplications,
 	type CfMethodStatus,
+	type CfRemoved,
 	NeoError,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
@@ -183,6 +186,30 @@ const listed = (
 			name: plain(app.name) || plain(app.domain) || app.id,
 		}));
 const everyMethod = (idps: string[] | undefined) => !idps?.length;
+/** Names the method `id` and no other one the account has: without it the application may accept every one. */
+const onlyThis =
+	(id: string, methods: readonly IdpEntry[]) => (idps: string[] | undefined) =>
+		!!idps?.includes(id) &&
+		!idps.some(
+			(other) => other !== id && methods.some((method) => method.id === other),
+		);
+
+/** Why the method may not be removed; null when no application is left without one. */
+async function inTheWay(
+	d: AccessDeps,
+	id: string,
+	methods: readonly IdpEntry[],
+): Promise<string | null> {
+	const read = await readApps(d).catch((error: unknown) => {
+		if (!(error instanceof CloudflareError)) throw error;
+		return null;
+	});
+	if (!read?.complete) return CF_SHORT_LIST;
+	const only = listed(read.apps, onlyThis(id, methods));
+	return only.length
+		? `${CF_ONLY_METHOD} ${only.map((app) => app.name).join(", ")}.`
+		: null;
+}
 
 export function createLoginMethod(deps: LoginMethodDeps) {
 	const { db, clock, clients } = deps;
@@ -331,14 +358,16 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			try {
 				const { apps, complete } = await readApps(d);
 				const id = made?.idpId;
+				const methods = id ? await listEntries(d) : [];
 				return {
 					accepting: listed(apps, everyMethod),
 					naming: id ? listed(apps, (idps) => !!idps?.includes(id)) : [],
+					only: id ? listed(apps, onlyThis(id, methods)) : [],
 					complete,
 				};
 			} catch (error) {
 				if (!(error instanceof CloudflareError)) throw error;
-				return { accepting: [], naming: [], complete: false };
+				return { accepting: [], naming: [], only: [], complete: false };
 			}
 		});
 	}
@@ -534,7 +563,16 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 		return { applied: true, problem: null };
 	}
 
-	async function remove(takeOver: boolean, by: By): Promise<void> {
+	/**
+	 * Removes it unless an application would be left without a login method, or neod cannot tell. `orKeep`: the app or
+	 * the sign-in page is going anyway, so the answer says why it stays instead of failing.
+	 */
+	async function remove(
+		takeOver: boolean,
+		orKeep: boolean,
+		by: By,
+	): Promise<CfRemoved> {
+		const removed: CfRemoved = { removed: true, reason: null };
 		const before = readStored(db);
 		if (!before)
 			throw new NeoError(
@@ -542,17 +580,22 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 				"neod did not make a login method: it removes only its own.",
 			);
 		unless(holdOf(before) !== null, takeOver);
-		await access(["access_org_read"], async (d) => {
+		return access(["access_org_read", "access_apps_edit"], async (d) => {
 			// read again: a click before this one may have removed it
 			const made = readStored(db);
-			if (!made) return;
+			if (!made) return removed;
 			unless(holdOf(made) !== null, takeOver);
 			sameAccount(made, d.accountId);
-			const id =
-				made.idpId ?? (await listEntries(d)).find((e) => askedFor(e, made))?.id;
+			const methods = await listEntries(d);
+			const id = made.idpId ?? methods.find((e) => askedFor(e, made))?.id;
 			const entry = id ? await getEntry(d, id) : null;
 			if (entry) {
 				if (entry.clientId !== made.clientId) throw notOurs();
+				const reason = await inTheWay(d, entry.id, methods);
+				if (reason !== null) {
+					if (orKeep) return { removed: false, reason };
+					throw new NeoError("CONFLICT", reason);
+				}
 				try {
 					await deleteEntry(d, entry.id);
 				} catch (error) {
@@ -567,6 +610,7 @@ export function createLoginMethod(deps: LoginMethodDeps) {
 			if (clients.secrets.waiting(clientId))
 				clients.secrets.use(clientId, clients.secrets.latest(clientId), by);
 			audit(by, "removed", clientId);
+			return removed;
 		});
 	}
 

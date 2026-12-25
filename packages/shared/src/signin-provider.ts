@@ -156,8 +156,25 @@ export const CLOUDFLARE_DECIDES =
 // The login method neod makes in the owner's Cloudflare account, so that nobody has to fill in Cloudflare's form.
 
 /** The right the Cloudflare key needs for it. Not one neod asks for otherwise; only this uses it. */
-export const CF_METHOD_RIGHT =
-	"This needs one more right on neod’s Cloudflare key: Account > Access: Identity Providers: Edit. Add it in Cloudflare where you made the key (My Profile, API Tokens, or Manage account, Account API tokens). With it the key can add, change and delete every login method of your account; neod touches only the one it made. If Cloudflare still refuses, it wants Account > Access: Organizations, Identity Providers, and Groups: Edit, which also lets the key change your Zero Trust organisation’s settings and your Access groups. You can take the right away again afterwards: only Repair, a new secret and Remove need it.";
+export const CF_METHOD_RIGHT_LINE =
+	"neod’s Cloudflare key needs Account > Access: Identity Providers: Edit (in Cloudflare: My Profile > API Tokens, or Manage account > Account API tokens).";
+export const CF_METHOD_RIGHT_ALLOWS =
+	"With it the key can add, change and delete every login method of your account; neod touches only the one it made. If Cloudflare still refuses, it wants Account > Access: Organizations, Identity Providers, and Groups: Edit, which also lets the key change your Zero Trust organisation’s settings and your Access groups. You can take the right away again afterwards: only Repair, a new secret and Remove need it.";
+/** Both, where Cloudflare has just refused. */
+export const CF_METHOD_RIGHT = `${CF_METHOD_RIGHT_LINE} ${CF_METHOD_RIGHT_ALLOWS}`;
+
+// Why neod does not remove its login method: an application that is left without a method may accept every one.
+
+export const CF_ONLY_METHOD =
+	"These applications name only this login method, so they could accept every method once it is gone. Choose another method for each at Cloudflare first (for neod’s own names, “neo: …”, in Settings > Cloudflare).";
+export const CF_SHORT_LIST =
+	"neod could not read all your applications. One that names only this login method could accept every method once it is gone.";
+
+export interface CfRemoved {
+	removed: boolean;
+	/** Why it stands at Cloudflare still. */
+	reason: string | null;
+}
 
 /** The same in a line, for the notice that stays. */
 export const CF_METHOD_RIGHT_MISSING =
@@ -211,6 +228,8 @@ export interface CfApplications {
 	accepting: CfApplication[];
 	/** Those that name neod's login method. */
 	naming: CfApplication[];
+	/** Of those, the ones that name no other method there is. */
+	only: CfApplication[];
 	/** False: neod could not read every application. */
 	complete: boolean;
 }

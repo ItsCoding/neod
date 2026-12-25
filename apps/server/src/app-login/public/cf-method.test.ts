@@ -679,28 +679,108 @@ describe("after a restore, and on a second server", () => {
 });
 
 describe("removing it", () => {
-	test("removes neod's and nothing else", async () => {
-		const { entry } = await made();
-		fake.apps.set("uses", {
-			id: "uses",
-			aud: "uses",
-			name: "Uses it",
-			domain: "uses.example.test",
+	const naming = (id: string, name: string, idps: string[]) =>
+		fake.apps.set(id, {
+			id,
+			aud: id,
+			name,
+			domain: `${id}.example.test`,
 			type: "self_hosted",
 			session_duration: "24h",
-			allowed_idps: [entry.id],
+			allowed_idps: idps,
 			policies: [],
 		});
-		expect((await calls().cloudflareApplications()).naming).toEqual([
-			{ id: "uses", name: "Uses it" },
-		]);
+	/** Every page of the application list fails, retries included. */
+	const noList = () =>
+		fake.failNext.push(
+			...[1, 2, 3, 4].map(() => ({ method: "GET", path: "/access/apps" })),
+		);
+
+	test("removes neod's and nothing else", async () => {
+		const { entry } = await made();
+		naming("uses", "Uses it", [entry.id, otherIds[0] as string]);
+		expect(await calls().cloudflareApplications()).toMatchObject({
+			naming: [{ id: "uses", name: "Uses it" }],
+			only: [],
+		});
 		await expect(calls().cloudflareRemove({})).rejects.toThrow(/password/);
 
-		await sure().cloudflareRemove({});
+		expect(await sure().cloudflareRemove({})).toEqual({
+			removed: true,
+			reason: null,
+		});
 
 		expect(added()).toHaveLength(0);
 		expect(record()).toBeUndefined();
 		untouched();
+	});
+
+	test("refused while an application names only this method, which it then names", async () => {
+		const { entry } = await made();
+		naming("wiki", "Team wiki", [entry.id]);
+		// a method that is gone does not count as another one
+		naming("files", "Files", [entry.id, "f".repeat(32)]);
+		const apps = JSON.stringify([...fake.apps.values()]);
+		expect((await calls().cloudflareApplications()).only).toEqual([
+			{ id: "wiki", name: "Team wiki" },
+			{ id: "files", name: "Files" },
+		]);
+
+		const refused = await sure()
+			.cloudflareRemove({})
+			.catch((e: Error) => e.message);
+
+		for (const word of ["Team wiki", "Files", "Choose another method"])
+			expect(refused).toContain(word);
+		expect(added()).toHaveLength(1);
+		expect(record()).toBeDefined();
+		expect(JSON.stringify([...fake.apps.values()])).toBe(apps);
+		expect(writes().filter((r) => r.method === "DELETE")).toHaveLength(0);
+	});
+
+	test("refused when the applications cannot all be read, and says why", async () => {
+		await made();
+		noList();
+		await expect(sure().cloudflareRemove({})).rejects.toThrow(
+			/could not read all your applications/,
+		);
+		expect(added()).toHaveLength(1);
+		expect(record()).toBeDefined();
+	});
+
+	for (const [why, spoil, word] of [
+		[
+			"an application names only it",
+			(id: string) => naming("wiki", "Team wiki", [id]),
+			"Team wiki",
+		],
+		["the applications cannot be read", () => noList(), "could not read all"],
+	] as const) {
+		test(`with the app or the page going, it stays at Cloudflare where ${why}`, async () => {
+			const { app, entry } = await made();
+			spoil(entry.id);
+
+			const answer = await sure().cloudflareRemove({ orKeep: true });
+
+			expect(answer.removed).toBe(false);
+			expect(answer.reason).toContain(word);
+			expect(added()).toHaveLength(1);
+			// neod's own side goes all the same, and the method is still neod's to remove
+			await calls().clientRemove({ id: app.id });
+			expect(await calls().cloudflareMethod()).toMatchObject({
+				orphan: true,
+				byNeod: true,
+			});
+		});
+	}
+
+	test("with the app or the page going, it goes too where nothing stands against it", async () => {
+		await made();
+		expect(await sure().cloudflareRemove({ orKeep: true })).toEqual({
+			removed: true,
+			reason: null,
+		});
+		expect(added()).toHaveLength(0);
 	});
 
 	test("the app removed here first: it can still be removed there", async () => {

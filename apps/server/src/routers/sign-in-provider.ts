@@ -298,11 +298,14 @@ export const signInProviderRouter = router({
 
 	/** Critical. Also with the feature off: it takes something away. */
 	cloudflareRemove: criticalProcedure
-		.input(TakeOver)
+		.input(TakeOver.extend({ orKeep: z.boolean().optional() }))
 		.mutation(async ({ ctx, input }) => {
 			const w = world(ctx, false);
-			await w.method.remove(input.takeOver ?? false, w.by);
-			return DONE;
+			return w.method.remove(
+				input.takeOver ?? false,
+				input.orKeep ?? false,
+				w.by,
+			);
 		}),
 
 	/** neod's own note only; Cloudflare is not called. */
