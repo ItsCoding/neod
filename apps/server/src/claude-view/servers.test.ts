@@ -365,6 +365,32 @@ describe("the Claude Code switch of a saved server", () => {
 		expect(t.scripts.calls).toHaveLength(before + 1);
 	});
 
+	it.each([
+		["it has a new address", () => ({ address: "192.168.1.99" })],
+		["it has a new port", () => ({ port: 2222 })],
+		["a login worked since", (at: number) => ({ lastOk: true, lastAt: at })],
+	])(
+		"tries a server whose host key had changed again once %s",
+		async (_what, patch) => {
+			const t = await setup();
+			await t.claude.enable(t.id, WHO);
+			t.scripts.failure = `web-02 ${HOST_KEY_CHANGED_WORDS}.`;
+			t.session();
+			t.claude.reconcile();
+			await t.pause();
+			t.scripts.failure = undefined;
+			t.claude.drop(t.id);
+			t.claude.reconcile();
+			await t.pause();
+			expect((await t.claude.view(t.id)).note).toMatch(/sign-in is settled/);
+			t.clock.now += 1_000;
+			// the same trusted key as before
+			t.set(patch(t.clock.now));
+			await t.listening();
+			expect((await t.claude.view(t.id)).listening).toBe(true);
+		},
+	);
+
 	it("takes a sleeping server as normal: tries again, asks nothing else, notes nothing", async () => {
 		const t = await setup();
 		await t.claude.enable(t.id, WHO);

@@ -130,8 +130,8 @@ export class ClaudeServers {
 	readonly #why = new Map<string, string>();
 	/** Held servers that the session list had as silent: they are connected to again as soon as they answer. */
 	readonly #away = new Set<string>();
-	/** The host keys a server was last refused with as changed: nothing is tried again while they are the saved ones. */
-	readonly #changed = new Map<string, string>();
+	/** How a server was reached, and when, as it last showed a changed host key: nothing is tried again that way. */
+	readonly #changed = new Map<string, { way: string; at: number }>();
 	readonly #checks = new Map<string, SshServerClaudeCheck>();
 	/** One change of a server at a time. */
 	readonly #turns = new Map<string, Promise<unknown>>();
@@ -568,13 +568,14 @@ export class ClaudeServers {
 			serverFailureKind(row.lastText ?? "") === "host-key-changed"
 		)
 			return true;
-		return this.#changed.get(row.id) === this.#keys(row);
-	}
-
-	#keys(row: SshServerRow): string {
-		return this.#hops(row)
-			.map((hop) => hop.hostKey)
-			.join("\n");
+		const noted = this.#changed.get(row.id);
+		if (!noted) return false;
+		// a login that worked since then (the session list, Test) says that the server is itself again
+		if (row.lastOk === true && (row.lastAt ?? 0) > noted.at) {
+			this.#changed.delete(row.id);
+			return false;
+		}
+		return noted.way === this.#way(row);
 	}
 
 	#way(row: SshServerRow): string {
@@ -595,7 +596,10 @@ export class ClaudeServers {
 			error instanceof NeoError &&
 			serverFailureKind(error.message) === "host-key-changed"
 		)
-			this.#changed.set(row.id, this.#keys(row));
+			this.#changed.set(row.id, {
+				way: this.#way(row),
+				at: this.#deps.clock(),
+			});
 	}
 
 	#hasSession(id: string): boolean {
