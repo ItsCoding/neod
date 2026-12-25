@@ -65,7 +65,9 @@ app, per computer.
   computer sent"). No answer is rewritten for it and no computer starts to send. Nothing else passes between connections: the
   new one sees nothing of the old one and gets none of its permissions, and a removed access stays removed. A link you made
   can be taken back, which brings back exactly what held before; one by the id cannot. Two installations with the same id (a
-  copied home folder) hold back together. The screens for the link and for "count the answer of now" are not there yet. What
+  copied home folder) hold back together. Under **Computers**, **Same computer as…** makes the link and **Not the same**
+  takes it back; both say beforehand what is then held back or used again. **Count the answer of now** stands beside the line
+  of what is held back; it holds until that computer says No again, and a removed computer has no such button. What
   was sent before is found by the project, or by the random number the plugin keeps for the folder: where you deleted the
   plugin's store, a No cannot find a folder that is no repository.
 - **A computer remembers its No and Only facts** and says them again, by the folder's random number alone (no name): all of
@@ -414,8 +416,10 @@ The index and the model stay when `memory` is switched off, until `uninstall.sh 
 ## Running notes
 
 Short notes of what happened in a session, and one summary of it (asked, done, learned, next). **A model writes them**: a note
-is not your word and not a fact, it may be wrong, and it says so wherever a model reads it. The screens for them are not
-there yet.
+is not your word and not a fact, it may be wrong, and it says so wherever a model reads it. In neod: the setting and a
+switch for each computer under **Storage and settings**; summary and notes on a conversation's page, where you delete one
+or all; notes in the search; calls and tokens under **Usage**; on a project's page what Claude is told at the start and
+after a compaction.
 
 One setting for all computers, off at first: nobody writes, **the computer** writes while you work, or **neod** writes after
 a session, in the same call that draws the facts (so "Draw facts" has to be on, and the same monthly limit holds). A computer
@@ -489,18 +493,18 @@ reach it.
 ## Moving from claude-mem
 
 What [claude-mem](https://github.com/thedotmack/claude-mem) collected on a computer can be brought into neod once. **neod only
-reads it**: claude-mem and its data stay as they are, and neod never switches it off. The screens for it are not there yet.
+reads it**: claude-mem and its data stay as they are, and neod never switches it off. It is done under **Memory, Import**.
 
 1. **Connect the computer** to neod's memory (see [Computers](#computers)) and start Claude Code in each project you want to
    bring. Answer **Yes** there; say Yes to the older sessions too, or what claude-mem noted before your Yes stays.
 2. **Leave claude-mem running.** The plugin finds it by the port in its `worker.pid` (`~/.claude-mem`, or
    `CLAUDE_MEM_DATA_DIR`) and asks its service at `127.0.0.1`. Before you do anything, neod hears only that it is there and
    about how many notes it holds.
-3. **Press Import** for the computer in neod (it asks for your password). You can leave out a folder.
+3. **Press Import** for the computer in neod (it asks for your password). You can leave out a project.
 4. **Notes without a folder.** Claude Code keeps a conversation for a while only, and folders get renamed or removed. Then
    nothing says which folder a note came from, only the name claude-mem has for its project. neod hears how many such names there
    are. **Show names** (password) makes the computer tell them, never one that is the name of a folder you did not answer Yes.
-   Give a name a project of neod, or leave it out. A folder that still exists can be among them, when Claude Code no longer has
+   Give a name a project of neod or one of its own, or leave it out. A folder that still exists can be among them, when Claude Code no longer has
    its conversations: what you give a project there comes in, also what was noted before your Yes.
 5. **Wait.** While Claude Code runs on that computer, notes and summaries go in pieces of 100 after what your sessions write
    themselves; a restart goes on where it stopped. You see how far it is and, at the end, how many came in, how many neod
@@ -543,9 +547,10 @@ neod takes the export of your chats as the ZIP you download:
 - **ChatGPT:** Settings, Data controls, Export data. The link comes by mail.
 - **Claude** (claude.ai): Settings, Privacy, Export data. The link comes by mail.
 
-You give neod the ZIP (the screen for it is not there yet). neod looks through it first and says how many chats it holds and
+Under **Memory, Import** you give neod the ZIP. neod looks through it first and says how many chats it holds and
 from when to when, then you choose where they belong: a project, or none, which is only your own memory that no computer sees.
-Importing a newer export later adds only what is new.
+Importing a newer export later adds only what is new. **Remind me every month**, off at first, puts a line under Attention
+on Home a month after the last import.
 
 - Chats become conversations with their titles and times, marked with the service they came from. In ChatGPT's export, only
   the version of a chat that is shown last is taken.
@@ -766,7 +771,7 @@ them. The same holds for both places:
 - **Look through the answers.** An older database can hold a Yes you took back since. A computer you add again says its No
   and Only facts again by itself, and neod takes the stricter. One that is gone, or that you do not add again, cannot: for
   what it sent, only what the list outside the backup still has holds. Under Projects you see each computer's answer and can
-  change it. Home says so for two weeks after a restore.
+  change it. Home says so for two weeks after a restore, and the line leads to Computers.
 - **Without that list** (a new machine, for example) neod cannot know what you deleted. It asks once: "Put back the
   conversations from the backup?" What was deleted after that backup comes back too. **Yes** puts back what is missing.
   **No** leaves the files as they are and takes conversations without a file out of the lists. Until you answer, nothing is
